@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Claude Code session skips the Git snapshot before a Bash command made up only of simple reads such as `cat`, `grep` or `ls`. Other commands, including `git` and `rg`, still take it.
 - In Codex and Gemini sessions, an answer to one form does not also answer another open form when the form's id shows which one it was for. A desktop answer to such a form after its call has ended is sent to the agent as a message.
 - A message sent while Claude background work is running can join the reply in progress once that reply has started.
+- Archiving or deleting a worktree no longer deletes a folder or branch its repository does not own (another repository's worktree, or a moved, copied, locked or nested checkout), and no longer prunes the repository's other worktrees.
 
 ### Removed
 <!-- Removed features go here -->
