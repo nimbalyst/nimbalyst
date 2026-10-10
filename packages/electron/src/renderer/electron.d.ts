@@ -1810,7 +1810,7 @@ interface ElectronAPI {
   onGhCliStatusChanged: (callback: (status: GhCliStatus) => void) => () => void;
 
   // PR review panel — GitHub API (Phase C of issue #307)
-  prDetectRemote: (workspacePath: string) => Promise<{
+  prDetectRemote: (workspacePath: string, repoPath?: string) => Promise<{
     success: boolean;
     error?: string;
     data?: { remote: string; host: string; remoteName: string } | null;
@@ -1948,6 +1948,7 @@ interface ElectronAPI {
     remote: string,
     number: number,
     remoteName?: string,
+    repoPath?: string,
   ) => Promise<{
     success: boolean;
     error?: string;
