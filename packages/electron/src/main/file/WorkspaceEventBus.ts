@@ -13,6 +13,7 @@ import { shouldExcludeDir } from '../utils/fileFilters';
 import { isPathInWorkspace } from '../utils/workspaceDetection';
 import { validateWorkspaceWatchPath } from './workspaceWatchSafety';
 import { readGitExcludeRules, readGitExcludeRulesSync, resolveGlobalExcludesFile } from '../utils/gitExcludes';
+import { gitCommonDir, listIgnoredNestedRepositories } from '../utils/gitUtils';
 
 /**
  * .git is always ignored — it's an internal data structure, never user content.
@@ -196,6 +197,10 @@ interface BusEntry {
   nestedGitignoreCache: Map<string, Ignore>;
   /** Memoized git-root lookup keyed by directory, so the chokidar walk visits each ancestor at most once. */
   gitRootDirCache: Map<string, string | null>;
+  /** The workspace root's shared git dir; null when the root is not a repo. */
+  workspaceCommonDir: string | null;
+  /** Per checkout root: whether it belongs to another repository than the workspace's. */
+  separateCheckoutCache: Map<string, boolean>;
   /** Absolute paths that bypass gitignore filtering. */
   gitignoreBypassPaths: Set<string>;
   bypassOwners: Map<string, Set<string>>;
@@ -381,6 +386,34 @@ function ignoredBy(filter: Ignore, relativePath: string): boolean {
 }
 
 /**
+ * Whether `checkoutRoot` belongs to another repository than the workspace's: a
+ * separate clone, or a linked worktree of another repo. The workspace's own
+ * linked worktrees (an agent's under an ignored `.claude/worktrees`) do not
+ * count; they are copies of the workspace and keep its rules.
+ */
+function isSeparateCheckout(checkoutRoot: string, entry: BusEntry): boolean {
+  if (!entry.workspaceCommonDir) return false;
+  let separate = entry.separateCheckoutCache.get(checkoutRoot);
+  if (separate === undefined) {
+    const commonDir = gitCommonDir(checkoutRoot);
+    separate = commonDir !== null && commonDir !== entry.workspaceCommonDir;
+    entry.separateCheckoutCache.set(checkoutRoot, separate);
+  }
+  return separate;
+}
+
+/**
+ * Whether `folder`, which the root's rules ignore, is a separate checkout and so
+ * kept. Asked again for each path inside a kept clone, so a known checkout root
+ * is answered from the cache without a stat.
+ */
+function isKeptCheckoutFolder(folder: string, entry: BusEntry): boolean {
+  if (!entry.workspaceCommonDir) return false;
+  return entry.separateCheckoutCache.get(folder) ??
+    (fs.existsSync(path.join(folder, '.git')) && isSeparateCheckout(folder, entry));
+}
+
+/**
  * Returns true if git ignores `absolutePath` in the checkout that owns it.
  * Honors the layout from issue #207, where the workspace root (a checkout or
  * not) contains nested git repos with their own ignore rules. As in git, a
@@ -388,6 +421,11 @@ function ignoredBy(filter: Ignore, relativePath: string): boolean {
  * excludes file, `info/exclude`, `.gitignore`), so its `.gitignore` negations
  * win over a global pattern; the enclosing rules decide only whether the
  * nested checkout's folder itself is ignored.
+ *
+ * Unlike git, when the workspace root is itself a repo, the folder of a
+ * separate checkout that the root's rules ignore is kept. An umbrella repo
+ * ignores the clones it holds so its history stays its own, yet their files
+ * are what the user edits. The root's own linked worktrees stay ignored.
  */
 function isGitignoredScoped(
   absolutePath: string,
@@ -398,7 +436,11 @@ function isGitignoredScoped(
   if (wsRel === '' || wsRel.startsWith('..')) return false;
 
   const owningRoot = findGitRootForPathCached(absolutePath, workspaceAbs, entry.gitRootDirCache);
-  if (!owningRoot || owningRoot === workspaceAbs) return ignoredBy(entry.workspaceGitignoreFilter, wsRel);
+  if (!owningRoot || owningRoot === workspaceAbs) {
+    // A separate checkout's own folder is never dropped, or the watcher would
+    // not descend into it. Checked only for paths already ignored.
+    return ignoredBy(entry.workspaceGitignoreFilter, wsRel) && !isKeptCheckoutFolder(absolutePath, entry);
+  }
   if (isGitignoredScoped(owningRoot, workspaceAbs, entry)) return true;
 
   const rootRel = path.relative(owningRoot, absolutePath).split(path.sep).join('/');
@@ -564,12 +606,18 @@ export async function subscribe(
     lifecycle: null!, expandedPaths: new Set(), listeners: new Map([[subscriberId, listener]]),
     workspaceAbs: key, workspaceGitignoreFilter: ignore(), globalExcludesFile: null,
     excludesFileByRoot: new Map(), resolvingExcludesFor: new Set(), prunedPaths: new Set(), nestedGitignoreCache: new Map(),
-    gitRootDirCache: new Map(), gitignoreBypassPaths: new Set(), bypassOwners: new Map(), replayBuffer: [],
+    gitRootDirCache: new Map(), workspaceCommonDir: null, separateCheckoutCache: new Map(),
+    gitignoreBypassPaths: new Set(), bypassOwners: new Map(), replayBuffer: [],
   };
   entry.lifecycle = new RecoveringFileWatcher(async (current, fail, ready) => {
     // Running git is async, so it happens here, once per start, never in `ignored`.
     const globalExcludesFile = await resolveGlobalExcludesFile(key);
     const filter = await loadGitignoreFilter(key, globalExcludesFile);
+    const workspaceCommonDir = gitCommonDir(key);
+    // Listed before the handle exists, so the clones are added before chokidar's
+    // root scan can finish and `ready` waits for their scans too.
+    const nestedCheckouts = !supportsRecursiveWatch && workspaceCommonDir
+      ? await listIgnoredNestedRepositories(key) : [];
     if (!current()) return { close() {} } as NativeWatchHandle;
     entry.globalExcludesFile = globalExcludesFile;
     entry.workspaceGitignoreFilter = filter;
@@ -578,6 +626,8 @@ export async function subscribe(
     entry.excludesFileByRoot.clear();
     entry.resolvingExcludesFor.clear();
     entry.prunedPaths.clear();
+    entry.workspaceCommonDir = workspaceCommonDir;
+    entry.separateCheckoutCache.clear();
     entry.replayBuffer = [];
     const watcher = createWorkspaceNativeWatcher(key, current, fail,
       filePath => {
@@ -594,6 +644,9 @@ export async function subscribe(
     for (const file of new Set([...entry.expandedPaths, ...entry.gitignoreBypassPaths])) {
       addNativeWatchPath(watcher, file, true);
     }
+    // chokidar's depth budget counts from each added path. A clone the root
+    // ignores starts its own budget, so its deep trees are reached.
+    for (const checkout of nestedCheckouts) addNativeWatchPath(watcher, checkout, true);
     return watcher;
   }, (health, overflow) => {
     // Routine startup/stop is diagnostic; retain failures and successful recovery.
