@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- Bug fixes go here -->
 - The Linux AppImage and .deb start again on distributions with glibc older than 2.42, such as Ubuntu 24.04, Debian 12 and Linux Mint 22. Since 0.82.4 they stayed running at launch without ever opening a window (#1949).
 - Archiving or deleting a worktree no longer deletes a folder or branch its repository does not own (another repository's worktree, or a moved, copied, locked or nested checkout), and no longer prunes the repository's other worktrees.
+- Archiving or deleting a worktree no longer deletes another repository's checkout of the same project that sits inside the worktree's folder
 
 ### Removed
 <!-- Removed features go here -->
