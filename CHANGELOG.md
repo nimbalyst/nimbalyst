@@ -56,6 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In Codex and Gemini sessions, an answer to one form does not also answer another open form when the form's id shows which one it was for. A desktop answer to such a form after its call has ended is sent to the agent as a message.
 - A message sent while Claude background work is running can join the reply in progress once that reply has started.
 - Archiving or deleting a worktree no longer deletes a folder or branch its repository does not own (another repository's worktree, or a moved, copied, locked or nested checkout), and no longer prunes the repository's other worktrees.
+- A worktree of a repository cloned inside the project is created next to the project instead of inside it, and the new-worktree dialog names the repository it branches from.
 
 ### Removed
 <!-- Removed features go here -->
