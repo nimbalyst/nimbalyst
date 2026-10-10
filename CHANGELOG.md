@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Changing model visibility or default effort in Settings skips a redundant model list refresh
 - Improved contrast for run sheet step and finding labels, progress markers, and decision text and controls, including the disabled Answer button.
 - Archiving or deleting a worktree no longer deletes a folder or branch its repository does not own (another repository's worktree, or a moved, copied, locked or nested checkout), and no longer prunes the repository's other worktrees.
+- A worktree of a repository cloned inside the project is created next to the project instead of inside it, and the new-worktree dialog names the repository it branches from.
 
 ### Removed
 <!-- Removed features go here -->
