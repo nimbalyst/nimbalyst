@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- The New Worktree dialog no longer spends over a minute refreshing remote branches when the remote can't be reached; the fetch now gives up after 15 seconds and the dialog shows the local branches
+- Archiving a worktree shows a "Checking for unsaved work" notice when that check takes more than a second, instead of nothing happening on screen
 - Clicking an `@path` file mention in an agent reply now opens that file, instead of a path with the `@` that does not exist (#354).
 - Fix the Windows window and taskbar icon by loading the packaged ICO first and falling back to PNG assets.
 
