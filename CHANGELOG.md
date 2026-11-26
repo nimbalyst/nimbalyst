@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tracker type changes pending when the connection drops are sent again on reconnect
 - Stop cancels the active request in Claude chats using an API key
 - Changing model visibility or default effort in Settings skips a redundant model list refresh
+- On installs that use the SQLite database, each file an agent edits is now linked to the exact tool call that made the edit, so several edits to one file keep their own links, and once every edit in a session is linked the app no longer re-reads that session's transcript after each tool call.
 
 ### Removed
 <!-- Removed features go here -->
