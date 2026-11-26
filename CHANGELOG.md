@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tracker field edits, kanban card moves and archive actions that fail to save show an error with the reason, instead of appearing to do nothing
 - Changing model visibility or default effort in Settings skips a redundant model list refresh
 - Improved contrast for run sheet step and finding labels, progress markers, and decision text and controls, including the disabled Answer button.
+- On installs that use the SQLite database, each file an agent edits is now linked to the exact tool call that made the edit, so several edits to one file keep their own links, and once every edit in a session is linked the app no longer re-reads that session's transcript after each tool call.
 
 ### Removed
 <!-- Removed features go here -->
