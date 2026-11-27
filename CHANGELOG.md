@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 <!-- Bug fixes go here -->
 - The Linux AppImage and .deb start again on distributions with glibc older than 2.42, such as Ubuntu 24.04, Debian 12 and Linux Mint 22. Since 0.82.4 they stayed running at launch without ever opening a window (#1949).
-- On installs that use the SQLite database, each file an agent edits is now linked to the exact tool call that made the edit, so several edits to one file keep their own links, and once every edit in a session is linked the app no longer re-reads that session's transcript after each tool call. A file an agent created now also shows as a new file, not as an edit, in that tool call's changes.
+- On installs that use the SQLite database, each file Claude Code edits is now linked to the exact tool call that made the edit, so several edits to one file keep their own links, and once every edit in a session is linked the app no longer re-reads that session's transcript after each tool call. A file an agent created now also shows as a new file, not as an edit, in that tool call's changes.
 
 ### Removed
 <!-- Removed features go here -->
