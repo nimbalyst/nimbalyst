@@ -260,9 +260,9 @@ import {
 import { configureMcpServers } from '@nimbalyst/runtime/ai/server';
 import { matchesAllowPattern } from '@nimbalyst/runtime/ai/server/permissions/toolPermissionHelpers';
 import { resolveCodexPreEditHookScriptPath } from './services/ai/codexPreEditHookPath';
-import {configureCodexShellTracking} from './services/ai/codexShellTrackingHost';
+import {configureCodexShellTracking, shellTrackingCoverage} from './services/ai/codexShellTrackingHost';
 import {configureClaudeShellTracking, registerClaudeShellSession, releaseClaudeShellSession} from './services/ai/claudeShellTrackingHost';
-import {setShellWindowLifecycle} from './services/ai/HooklessAgentFileWatcher';
+import {setShellWindowLifecycle, setWatcherLossReporter} from './services/ai/HooklessAgentFileWatcher';
 import { createGrokAskUserQuestionHandler } from './services/ai/grokAskUserQuestionHandler';
 import { executeGeminiTool } from './services/ai/geminiToolExecutor';
 import { sessionFileTracker } from './services/SessionFileTracker';
@@ -2411,6 +2411,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     configureCodexShellTracking();
     configureClaudeShellTracking();
     setShellWindowLifecycle({ register: registerClaudeShellSession, release: releaseClaudeShellSession });
+    setWatcherLossReporter((sessionId) => shellTrackingCoverage.reportSession(sessionId, 'watcherLoss'));
     OpenAICodexProvider.setPreEditSidecarDirResolver((sessionId: string) => {
       if (!sessionId) return undefined;
       const safeId = sessionId.replace(/[^A-Za-z0-9_-]/g, '_');

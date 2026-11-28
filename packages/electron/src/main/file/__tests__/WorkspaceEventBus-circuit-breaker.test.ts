@@ -147,7 +147,7 @@ import { logger } from '../../utils/logger';
 import type { FileWatchHealth } from '../../../shared/fileWatchHealth';
 import { SessionFileWatcher } from '../SessionFileWatcher';
 import type { FileSnapshotCache } from '../FileSnapshotCache';
-import { createProjectSyncWatch } from '../../services/sync/projectSyncWatch';
+import { createProjectSyncWatch, PROJECT_SYNC_RESYNC_SETTLE_MS } from '../../services/sync/projectSyncWatch';
 
 // Mirrors the private constant in WorkspaceEventBus. The breaker trips when the
 // oldest entry in the ring buffer (size THRESHOLD) is still within the window,
@@ -484,7 +484,9 @@ describe('WorkspaceEventBus circuit breaker teardown (#629)', () => {
     expect(getBusEntryCount()).toBe(0);
   });
 
-  it('PM0-2: subscribers that join during an overflow episode mark it at once and resync once when it ends', async () => {
+  it('PM0-2: subscribers that join during an overflow episode mark it at once and resync once after it ends', async () => {
+    // Faked for doc sync's settle wait; the queue drains on real turns.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const { states, listener } = recordingListener();
     await subscribe(WORKSPACE, 'first', listener);
     fireBurst(CIRCUIT_BREAKER_THRESHOLD + 130);
@@ -509,6 +511,9 @@ describe('WorkspaceEventBus circuit breaker teardown (#629)', () => {
       if (turns > 100_000) throw new Error('the overflow episode never ended');
       await flushImmediate();
     }
+    await flushImmediate();
+    expect(resync).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(PROJECT_SYNC_RESYNC_SETTLE_MS);
     await flushImmediate();
     expect(resync).toHaveBeenCalledTimes(1);
     expect(onWatcherLoss).toHaveBeenCalledTimes(1);

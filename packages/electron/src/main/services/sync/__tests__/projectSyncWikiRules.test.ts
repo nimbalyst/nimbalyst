@@ -654,7 +654,20 @@ describe('project file sync inside a Local wiki', () => {
     const bus = () => ({ addGitignoreBypass: vi.fn(), removeGitignoreBypass: vi.fn() });
     const handlers = (resync: () => Promise<void> | void) => ({ saved: vi.fn(), deleted: vi.fn(), isOwnWrite: () => false, wikiCreated: vi.fn(), resync });
 
-    afterEach(() => { vi.unstubAllGlobals(); FakeSocket.last = undefined; });
+    // Only timers are faked, for the settle wait; builds and sends finish on real turns.
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); });
+    afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); FakeSocket.last = undefined; });
+    /** The root stays `watching` for the whole settle period. */
+    async function settle() {
+      const { PROJECT_SYNC_RESYNC_SETTLE_MS } = await import('../projectSyncWatch');
+      vi.advanceTimersByTime(PROJECT_SYNC_RESYNC_SETTLE_MS);
+    }
+    /** One outage: an overflow episode, then the root stays `watching` long enough. */
+    async function episode(watch: { listener: { onHealthChanged?: (health: FileWatchHealth) => void } }) {
+      watch.listener.onHealthChanged!(overflow(1));
+      watch.listener.onHealthChanged!(watching(1));
+      await settle();
+    }
 
     /** A real provider whose room is open, with the builder the service registers at connect. */
     async function connectRoom(getJwt: () => Promise<PersonalJwt> = async () => 'jwt' as PersonalJwt) {
@@ -682,7 +695,10 @@ describe('project file sync inside a Local wiki', () => {
       const { createProjectSyncWatch } = await import('../projectSyncWatch');
       const resync = vi.fn();
       const watch = createProjectSyncWatch(ws, 'sub', bus(), handlers(resync));
-      for (const health of sequence) watch.listener.onHealthChanged!(health);
+      for (const health of sequence) {
+        watch.listener.onHealthChanged!(health);
+        if (health.state === 'watching') await settle();
+      }
       await flushImmediate();
       expect(resync).toHaveBeenCalledTimes(resyncs);
       watch.dispose();
@@ -695,6 +711,7 @@ describe('project file sync inside a Local wiki', () => {
       watch.listener.onHealthChanged!(overflow(1));
       watch.dispose();
       watch.listener.onHealthChanged!(watching(1));
+      await settle();
       await flushImmediate();
       expect(resync).not.toHaveBeenCalled();
     });
@@ -704,10 +721,8 @@ describe('project file sync inside a Local wiki', () => {
       let finish!: () => void;
       const resync = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
       const watch = createProjectSyncWatch(ws, 'sub', bus(), handlers(resync));
-      watch.listener.onHealthChanged!(overflow(1));
-      watch.listener.onHealthChanged!(watching(1));
-      watch.listener.onHealthChanged!(overflow(1));
-      watch.listener.onHealthChanged!(watching(1));
+      await episode(watch);
+      await episode(watch);
       expect(resync).toHaveBeenCalledTimes(1);
       watch.dispose();
       finish();
@@ -721,8 +736,7 @@ describe('project file sync inside a Local wiki', () => {
       const resync = vi.spyOn(service, 'resync');
       const syncProject = vi.spyOn(service, 'syncProject');
       const watch = createProjectSyncWatch(ws, 'sub', bus(), createProjectFileSyncHandlers(service, ws, 'proj'));
-      watch.listener.onHealthChanged!(overflow(1));
-      watch.listener.onHealthChanged!(watching(1));
+      await episode(watch);
       await flushImmediate();
       expect(resync).toHaveBeenCalledTimes(1);
       expect(resync).toHaveBeenCalledWith('proj');
@@ -735,15 +749,13 @@ describe('project file sync inside a Local wiki', () => {
       const { builder, finishNext, socket } = await connectRoom();
       socket!.readyState = FakeSocket.CONNECTING;
       const watch = createProjectSyncWatch(ws, 'sub', bus(), createProjectFileSyncHandlers(service, ws, 'proj'));
-      watch.listener.onHealthChanged!(overflow(1));
-      watch.listener.onHealthChanged!(watching(1));
+      await episode(watch);
       await flushImmediate();
       expect(builder).not.toHaveBeenCalled();
       expect(syncRequests(socket)).toHaveLength(0);
 
       socket!.readyState = FakeSocket.OPEN;
-      watch.listener.onHealthChanged!(overflow(1));
-      watch.listener.onHealthChanged!(watching(1));
+      await episode(watch);
       expect(builder).toHaveBeenCalledTimes(1);
       finishNext();
       await flushImmediate();
@@ -757,8 +769,7 @@ describe('project file sync inside a Local wiki', () => {
       const { builder, socket } = await connectRoom(async () => { throw new Error('session expired'); });
       expect(socket).toBeUndefined();
       const watch = createProjectSyncWatch(ws, 'sub', bus(), createProjectFileSyncHandlers(service, ws, 'proj'));
-      watch.listener.onHealthChanged!(overflow(1));
-      watch.listener.onHealthChanged!(watching(1));
+      await episode(watch);
       await flushImmediate();
       expect(builder).not.toHaveBeenCalled();
       consoleError.mockRestore();
@@ -769,10 +780,8 @@ describe('project file sync inside a Local wiki', () => {
       const { createProjectSyncWatch, createProjectFileSyncHandlers } = await import('../projectSyncWatch');
       const { builder, finishNext, socket } = await connectRoom();
       const watch = createProjectSyncWatch(ws, 'sub', bus(), createProjectFileSyncHandlers(service, ws, 'proj'));
-      for (let episode = 0; episode < 3; episode++) {
-        watch.listener.onHealthChanged!(overflow(1));
-        watch.listener.onHealthChanged!(watching(1));
-      }
+      // Three storms, each settled, end while build 1 is pending.
+      for (let storm = 0; storm < 3; storm++) await episode(watch);
       await flushImmediate();
       expect(builder).toHaveBeenCalledTimes(1);
       finishNext();
@@ -784,9 +793,8 @@ describe('project file sync inside a Local wiki', () => {
       expect(builder).toHaveBeenCalledTimes(2);
       expect(syncRequests(socket)).toHaveLength(2);
 
-      // The next episode after things settle resyncs again.
-      watch.listener.onHealthChanged!(overflow(1));
-      watch.listener.onHealthChanged!(watching(1));
+      // The next storm after things settle resyncs again.
+      await episode(watch);
       expect(builder).toHaveBeenCalledTimes(3);
       finishNext();
       await flushImmediate();
@@ -798,10 +806,8 @@ describe('project file sync inside a Local wiki', () => {
       const { createProjectSyncWatch, createProjectFileSyncHandlers } = await import('../projectSyncWatch');
       const { builder, finishNext, socket } = await connectRoom();
       const watch = createProjectSyncWatch(ws, 'sub', bus(), createProjectFileSyncHandlers(service, ws, 'proj'));
-      watch.listener.onHealthChanged!(overflow(1));
-      watch.listener.onHealthChanged!(watching(1));
-      watch.listener.onHealthChanged!(overflow(1));
-      watch.listener.onHealthChanged!(watching(1));
+      await episode(watch);
+      await episode(watch);
       expect(builder).toHaveBeenCalledTimes(1);
       // stopProjectFileSync: the unsubscribe's `stopped`, dispose, then disconnectProject.
       watch.listener.onHealthChanged!(stopped(1));
@@ -812,6 +818,52 @@ describe('project file sync inside a Local wiki', () => {
       expect(syncRequests(socket)).toHaveLength(0);
       // No follow-up for the episode that ended during the build.
       expect(builder).toHaveBeenCalledTimes(1);
+    });
+
+    // Q-2 (owner, 2026-11-28): one resync per storm, once the root has stayed `watching` for the settle period.
+    it('PM0-8 Q-2 a storm of episodes inside the settle period resyncs once, after the last one ends', async () => {
+      const { createProjectSyncWatch, PROJECT_SYNC_RESYNC_SETTLE_MS } = await import('../projectSyncWatch');
+      const resync = vi.fn();
+      const watch = createProjectSyncWatch(ws, 'sub', bus(), handlers(resync));
+      const almost = () => vi.advanceTimersByTime(PROJECT_SYNC_RESYNC_SETTLE_MS - 1);
+      for (let n = 0; n < 4; n++) {
+        watch.listener.onHealthChanged!(overflow(1));
+        almost();
+        watch.listener.onHealthChanged!(watching(1));
+        almost();
+      }
+      // A native failure in the same storm: its retry's `starting` does not end the wait.
+      watch.listener.onHealthChanged!(failed(2));
+      watch.listener.onHealthChanged!(starting(2));
+      almost();
+      watch.listener.onHealthChanged!(watching(2));
+      almost();
+      expect(resync).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(resync).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(10 * PROJECT_SYNC_RESYNC_SETTLE_MS);
+      expect(resync).toHaveBeenCalledTimes(1);
+
+      // A second storm after the first has settled resyncs again.
+      await episode(watch);
+      await flushImmediate();
+      expect(resync).toHaveBeenCalledTimes(2);
+      watch.dispose();
+    });
+
+    it('PM0-9 Q-2 a watch disposed during the settle wait resyncs nothing', async () => {
+      const { createProjectSyncWatch } = await import('../projectSyncWatch');
+      const resync = vi.fn();
+      const watch = createProjectSyncWatch(ws, 'sub', bus(), handlers(resync));
+      watch.listener.onHealthChanged!(overflow(1));
+      watch.listener.onHealthChanged!(watching(1));
+      // stopProjectFileSync: the unsubscribe's `stopped`, then dispose.
+      watch.listener.onHealthChanged!(stopped(1));
+      watch.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+      await settle();
+      await flushImmediate();
+      expect(resync).not.toHaveBeenCalled();
     });
   });
 });

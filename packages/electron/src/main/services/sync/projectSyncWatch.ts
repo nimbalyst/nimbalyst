@@ -29,11 +29,22 @@ export interface ProjectSyncWatchHandlers {
   wikiCreated(): void;
   /**
    * The watcher recovered from an outage whose events were lost; re-announce
-   * current disk. Called on `watching` after `recovering`, one at a time: the
-   * episodes that end while it runs get one follow-up after it settles.
+   * current disk. Called once the root has stayed `watching` for
+   * PROJECT_SYNC_RESYNC_SETTLE_MS after `recovering`, one at a time: the
+   * outages that settle while it runs get one follow-up after it finishes.
    */
   resync?(): Promise<void> | void;
 }
+
+/**
+ * How long a root must stay `watching` after an outage before doc sync
+ * resyncs. Each resync builds a full manifest, O(sync files) on main, and a
+ * storm (`pnpm install`, a build, a checkout) overflows the event queue again
+ * as soon as it refills, so its episodes follow each other closely. Waiting
+ * this long makes one resync per storm instead of one per episode, and delays
+ * an edit missed during the storm by only this long after the storm ends.
+ */
+export const PROJECT_SYNC_RESYNC_SETTLE_MS = 5_000;
 
 /** The handlers `startProjectFileSync` gives the watch for one project. */
 export function createProjectFileSyncHandlers(
@@ -87,7 +98,9 @@ export function createProjectSyncWatch(workspacePath: string, owner: string, bus
 
   // OptimizedWorkspaceWatcher's pattern: `recovering` marks the outage, and the
   // `watching` that ends it resyncs; `starting` and `stopped` change nothing.
+  // The resync waits for the root to settle; a new outage restarts the wait.
   let recovering = false;
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
   let resyncing = false;
   let resyncAgain = false;
   function resync(): void {
@@ -104,10 +117,12 @@ export function createProjectSyncWatch(workspacePath: string, owner: string, bus
   }
   function healthChanged(health: FileWatchHealth): void {
     if (disposed) return;
-    if (health.state === 'recovering') recovering = true;
-    else if (health.state === 'watching' && recovering) {
+    if (health.state === 'recovering') {
+      recovering = true;
+      clearTimeout(settleTimer);
+    } else if (health.state === 'watching' && recovering) {
       recovering = false;
-      resync();
+      settleTimer = setTimeout(resync, PROJECT_SYNC_RESYNC_SETTLE_MS);
     }
   }
 
@@ -142,6 +157,7 @@ export function createProjectSyncWatch(workspacePath: string, owner: string, bus
     settled: () => tablesSettled,
     dispose(): void {
       disposed = true;
+      clearTimeout(settleTimer);
       for (const filePath of bypassed) bus.removeGitignoreBypass(workspacePath, filePath, owner);
       bypassed.clear();
     },
