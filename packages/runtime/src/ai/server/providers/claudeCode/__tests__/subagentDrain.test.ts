@@ -20,6 +20,12 @@ import {
 } from '../subagentDrain';
 
 describe('shouldSettleTaskFromToolResult', () => {
+  it('keeps a shell running only for its own launch acknowledgement', () => {
+    const task = { taskId: 'shell-1', taskType: 'local_bash', status: 'running' };
+    expect(shouldSettleTaskFromToolResult(task, 'Command was moved to the background (ID: shell-1)')).toBe(false);
+    expect(shouldSettleTaskFromToolResult(task, 'Command running in background with ID: shell-2.')).toBe(true);
+    expect(shouldSettleTaskFromToolResult(task, 'The service is running in the background')).toBe(true);
+  });
   // Regression: NIM-1470. A backgrounded Bash returns its "Command running in
   // background with ID: ..." tool_result immediately, while the task is still
   // running. Settling the task on that acknowledgement made hasRunningTasks()
@@ -424,8 +430,10 @@ describe('resolvePromptEndDelay', () => {
 });
 
 describe('resolveShellDrainMs', () => {
-  it('defaults to 30 minutes', () => {
-    expect(resolveShellDrainMs({})).toBe(DEFAULT_SHELL_DRAIN_MS);
+  it('waits for confirmed background shells and bounds unconfirmed shells', () => {
+    const windows = { shell: resolveShellDrainMs({}), subagent: 300_000, idle: 30_000 };
+    expect(resolvePromptEndDelay([{ status: 'running', taskType: 'local_bash', isBackgrounded: true }], windows)).toBeNull();
+    expect(resolvePromptEndDelay([{ status: 'running', taskType: 'local_bash' }], windows)).toBe(DEFAULT_SHELL_DRAIN_MS);
     expect(DEFAULT_SHELL_DRAIN_MS).toBe(1_800_000);
   });
 
@@ -434,9 +442,9 @@ describe('resolveShellDrainMs', () => {
   });
 
   it('falls back on a non-numeric or non-positive override', () => {
-    expect(resolveShellDrainMs({ NIMBALYST_CC_SHELL_DRAIN_MS: 'soon' })).toBe(DEFAULT_SHELL_DRAIN_MS);
-    expect(resolveShellDrainMs({ NIMBALYST_CC_SHELL_DRAIN_MS: '0' })).toBe(DEFAULT_SHELL_DRAIN_MS);
-    expect(resolveShellDrainMs({ NIMBALYST_CC_SHELL_DRAIN_MS: '-1' })).toBe(DEFAULT_SHELL_DRAIN_MS);
+    expect(resolveShellDrainMs({ NIMBALYST_CC_SHELL_DRAIN_MS: 'soon' })).toBeNull();
+    expect(resolveShellDrainMs({ NIMBALYST_CC_SHELL_DRAIN_MS: '0' })).toBeNull();
+    expect(resolveShellDrainMs({ NIMBALYST_CC_SHELL_DRAIN_MS: '-1' })).toBeNull();
   });
 });
 

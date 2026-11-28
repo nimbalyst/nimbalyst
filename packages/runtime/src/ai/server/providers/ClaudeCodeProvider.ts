@@ -707,6 +707,11 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     } else {
       // Abort any existing request before starting a new one
       if (this.abortController) {
+        if (this.drainingBackgroundTasks) {
+          this.reportLostShells(this.currentSessionId);
+          reapRunningTasks(this.activeTasks.values());
+          this.emitTaskUpdate(this.currentSessionId).catch(() => {});
+        }
         this.abortController.abort();
       }
 
@@ -893,6 +898,11 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           subagent: SUBAGENT_DRAIN_GRACE_MS,
           shell: shellDrainMs,
         });
+        if (delay === null) {
+          if (this.promptEndTimer === turnPromptEndTimer) this.promptEndTimer = null;
+          turnPromptEndTimer = null;
+          return;
+        }
         const timer = setTimeout(() => {
           if (this.promptEndTimer === timer) this.promptEndTimer = null;
           turnPromptEndTimer = null;
@@ -1344,7 +1354,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
                       // it. Keyed off the content, not off a declined settle:
                       // a terminal task declines for that reason alone and says
                       // nothing about how it was launched. #1410 / #1470.
-                      if (isBackgroundLaunchAcknowledgement(item.content)) {
+                      if (!toolCall.isError && isBackgroundLaunchAcknowledgement(item.content, task.taskType === 'local_bash' ? task.taskId : undefined)) {
                         if (recordBackgroundEvidence(task, this.drainTerminalNotifications)) {
                           this.emitTaskUpdate(sessionId).catch(() => {});
                         }
@@ -1425,12 +1435,22 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
                 yield* this.handleSystemInit(item.chunk, sessionId, hideMessages);
                 break;
 
-              case 'system_task':
+              case 'system_task': {
                 if (item.subtype === 'task_notification') {
                   state.sawTaskNotificationThisTurn = true;
                 }
-                this.handleSystemTask(item.subtype, item.chunk, sessionId);
+                let taskChunk = item.chunk;
+                if (item.subtype === 'task_started' && taskChunk.task_type === 'local_bash' && !taskChunk.is_backgrounded) {
+                  const launch = state.toolCallsById.get(taskChunk.tool_use_id);
+                  if (launch?.name === 'Bash' && !launch.isError && isBackgroundLaunchAcknowledgement(launch.result, taskChunk.task_id)) {
+                    taskChunk = { ...taskChunk, is_backgrounded: true };
+                  }
+                }
+                if (this.handleSystemTask(item.subtype, taskChunk, sessionId) && state.resultReceivedTime !== null) {
+                  armPromptEndTimer('grace-period-task-state-changed');
+                }
                 break;
+              }
 
               case 'system_compact':
                 state.receivedCompactBoundary = true;
@@ -1813,6 +1833,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     // make the NEXT turn's `result` defer teardown and burn the whole drain
     // grace on work nobody is waiting for -- the session sits 'running' and
     // its queued prompts stall behind it. NIM-2458.
+    if (this.drainingBackgroundTasks && !this.drainGraceExpired) {
+      this.reportLostShells(this.currentSessionId);
+    }
     const orphanedTasks = reapRunningTasks(this.activeTasks.values());
     if (orphanedTasks.length > 0) {
       console.warn(`[CLAUDE-CODE] SUBAGENT_TASK: abort orphaned ${orphanedTasks.length} running task(s); marking stopped. tasks=[${orphanedTasks.join(', ')}]`);
@@ -1947,6 +1970,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     // defer teardown to the drain loop: the session sits 'running' with its
     // queued prompts stalled behind it, and a silent drain then tells the
     // session a sub-agent was interrupted when none was. #1269.
+    if (this.drainingBackgroundTasks) this.reportLostShells(this.currentSessionId);
     const orphanedTasks = reapRunningTasks(this.activeTasks.values());
     if (orphanedTasks.length > 0) {
       console.warn(`[CLAUDE-CODE] SUBAGENT_TASK: interrupt orphaned ${orphanedTasks.length} running task(s); marking stopped. tasks=[${orphanedTasks.join(', ')}]`);
@@ -2502,6 +2526,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       cause: this.drainExitCause,
     });
 
+    const lostShells = outcome.autoContinue ? this.lostShellMessage() : undefined;
     if (outcome.markStopped) {
       const stranded = reapRunningTasks(this.activeTasks.values());
       console.warn(`[CLAUDE-CODE] SUBAGENT_DRAIN: loop exited (cause=${this.drainExitCause}) with ${stranded.length} unresolved sub-agent task(s); marking stopped. autoContinue=${outcome.autoContinue}. tasks=[${stranded.join(', ')}]`);
@@ -2516,7 +2541,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       this.teammateIdleMessagePending = true;
       this.emit('teammate:messageWhileIdle', {
         sessionId,
-        message:
+        message: lostShells ??
           '[System: A sub-agent you launched did not finish — its process was interrupted before returning results. Do not keep waiting for it; continue without it, or retry the delegation if the work still matters.]',
       });
       return;
@@ -2555,8 +2580,21 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     }
   }
 
-  /** Handle system task chunks (task_started, task_progress, task_notification). */
-  private handleSystemTask(subtype: string, chunk: any, sessionId: string | undefined): void {
+  private lostShellMessage(): string | undefined {
+    const shells = [...this.activeTasks.values()].filter(task =>
+      task.status === 'running' && task.taskType === 'local_bash' && task.isBackgrounded);
+    if (!shells.length) return undefined;
+    const names = shells.map(task => task.description || task.taskId).join(', ');
+    return `Stopped waiting for background commands: ${names}. Their outcome is unknown. Check the process or its result before retrying.`;
+  }
+
+  private reportLostShells(sessionId: string | undefined): void {
+    const message = this.lostShellMessage();
+    if (sessionId && message) this.logError(sessionId, 'claude-code', new Error(message), 'background_drain', 'background_shell_disconnected', false);
+  }
+
+  /** Apply the SDK event before choosing the remaining tasks' silence window. */
+  private handleSystemTask(subtype: string, chunk: any, sessionId: string | undefined): boolean {
     const changed = applySystemTaskChunk({
       subtype,
       chunk,
@@ -2570,6 +2608,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       this.emitTaskUpdate(sessionId).catch(() => {});
       this.publishBackgroundWait(sessionId);
     }
+    return changed;
   }
 
   /**

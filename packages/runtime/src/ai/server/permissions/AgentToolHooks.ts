@@ -296,6 +296,18 @@ export class AgentToolHooks {
       const isFileEdit = toolName === 'Edit' || toolName === 'Write' || toolName === 'MultiEdit';
       if (!isFileEdit) {
         const classifierOverride = await this.consumeClassifierOverride(toolName, toolInput);
+        if (toolName === 'Bash' && toolInput?.run_in_background === true && toolInput.timeout === undefined) {
+          // The bundled CLI defaults omitted background deadlines to 30 min.
+          // Its standard background ceiling is two hours. The CLI still applies
+          // its own maximum and the ordinary permission decision.
+          return {
+            hookSpecificOutput: {
+              ...classifierOverride?.hookSpecificOutput,
+              hookEventName: 'PreToolUse' as const,
+              updatedInput: { ...toolInput, timeout: 2 * 60 * 60_000 },
+            },
+          };
+        }
         if (classifierOverride) {
           return classifierOverride;
         }
