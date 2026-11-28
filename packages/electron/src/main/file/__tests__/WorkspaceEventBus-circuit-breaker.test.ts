@@ -134,14 +134,20 @@ vi.mock('ignore', () => {
   return { default: createMatcher };
 });
 
+// SessionFileWatcher notifies windows through electron; none exist here.
+vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => [] } }));
+
 // ---------------------------------------------------------------------------
 // Import after mocks are set up
 // ---------------------------------------------------------------------------
 
-import { subscribe, unsubscribe, resetBus, getBusEntryCount } from '../WorkspaceEventBus';
+import { subscribe, unsubscribe, resetBus, getBusEntryCount, addGitignoreBypass, removeGitignoreBypass } from '../WorkspaceEventBus';
 import type { WorkspaceEventListener } from '../WorkspaceEventBus';
 import { logger } from '../../utils/logger';
 import type { FileWatchHealth } from '../../../shared/fileWatchHealth';
+import { SessionFileWatcher } from '../SessionFileWatcher';
+import type { FileSnapshotCache } from '../FileSnapshotCache';
+import { createProjectSyncWatch } from '../../services/sync/projectSyncWatch';
 
 // Mirrors the private constant in WorkspaceEventBus. The breaker trips when the
 // oldest entry in the ring buffer (size THRESHOLD) is still within the window,
@@ -476,6 +482,41 @@ describe('WorkspaceEventBus circuit breaker teardown (#629)', () => {
     expect(states.map(health => health.state)).toEqual(['starting', 'watching', 'recovering', 'stopped']);
     expect(mockFsWatch).toHaveBeenCalledTimes(1);
     expect(getBusEntryCount()).toBe(0);
+  });
+
+  it('PM0-2: subscribers that join during an overflow episode mark it at once and resync once when it ends', async () => {
+    const { states, listener } = recordingListener();
+    await subscribe(WORKSPACE, 'first', listener);
+    fireBurst(CIRCUIT_BREAKER_THRESHOLD + 130);
+    expect(states.at(-1)).toMatchObject({ state: 'recovering', reason: 'event_queue_overflow' });
+
+    // Both join mid-episode; the bus hands each `recovering` inside subscribe.
+    const resync = vi.fn();
+    const watch = createProjectSyncWatch(WORKSPACE, 'project-sync', { addGitignoreBypass, removeGitignoreBypass }, {
+      saved: vi.fn(), deleted: vi.fn(), isOwnWrite: () => false, wikiCreated: vi.fn(), resync,
+    });
+    await subscribe(WORKSPACE, 'project-sync', watch.listener);
+    const onWatcherLoss = vi.fn();
+    const session = new SessionFileWatcher();
+    const cache = { getBeforeState: vi.fn(async () => null), updateSnapshot: vi.fn() } as unknown as FileSnapshotCache;
+    await session.start(WORKSPACE, 'session', cache, undefined, onWatcherLoss);
+    expect(onWatcherLoss).toHaveBeenCalledTimes(1);
+    expect(onWatcherLoss).toHaveBeenCalledWith(expect.objectContaining({ state: 'recovering', reason: 'event_queue_overflow' }));
+    expect(resync).not.toHaveBeenCalled();
+
+    // The episode ends once the backlog after the drop is delivered: count turns, not time.
+    for (let turns = 0; states.at(-1)?.state !== 'watching'; turns++) {
+      if (turns > 100_000) throw new Error('the overflow episode never ended');
+      await flushImmediate();
+    }
+    await flushImmediate();
+    expect(resync).toHaveBeenCalledTimes(1);
+    expect(onWatcherLoss).toHaveBeenCalledTimes(1);
+    expect(states.map(health => health.state)).toEqual(['starting', 'watching', 'recovering', 'watching']);
+
+    await session.stop();
+    unsubscribe(WORKSPACE, 'project-sync');
+    watch.dispose();
   });
 });
 

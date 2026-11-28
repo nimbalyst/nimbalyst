@@ -1,6 +1,8 @@
+// @vitest-environment node
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { FileSnapshotCache } from '../FileSnapshotCache';
 import type { WorkspaceEventListener } from '../WorkspaceEventBus';
+import type { FileWatchHealth } from '../../../shared/fileWatchHealth';
 
 // ---------------------------------------------------------------------------
 // Hoisted shared state for mocks (vi.hoisted runs before vi.mock factories)
@@ -9,11 +11,14 @@ import type { WorkspaceEventListener } from '../WorkspaceEventBus';
 const {
   capturedListeners,
   subscriberCountRef,
+  busHealth,
   mockReadFile,
   mockStat,
 } = vi.hoisted(() => ({
   capturedListeners: new Map<string, WorkspaceEventListener>(),
   subscriberCountRef: { value: 0 },
+  /** What the bus hands a listener inside `subscribe`, before it resolves, as the real bus does. */
+  busHealth: { atSubscribe: [] as FileWatchHealth[] },
   mockReadFile: vi.fn(),
   mockStat: vi.fn(),
 }));
@@ -43,13 +48,18 @@ vi.mock('../../utils/logger', () => ({
 // ---------------------------------------------------------------------------
 
 vi.mock('../WorkspaceEventBus', () => ({
+  // Like the real bus: a new entry publishes `starting` (and here `watching`)
+  // synchronously inside subscribe; an existing one hands over its current health.
   subscribe: vi.fn(async (_wp: string, id: string, listener: WorkspaceEventListener) => {
     capturedListeners.set(id, listener);
     subscriberCountRef.value++;
+    for (const health of busHealth.atSubscribe) listener.onHealthChanged?.(health);
   }),
   unsubscribe: vi.fn((_wp: string, id: string) => {
+    const listener = capturedListeners.get(id);
     capturedListeners.delete(id);
     subscriberCountRef.value--;
+    listener?.onHealthChanged?.({ state: 'stopped', generation: busHealth.atSubscribe.at(-1)?.generation ?? 0 });
   }),
   getSubscriberIds: vi.fn(() => [...capturedListeners.keys()]),
   getBusEntryCount: vi.fn(() => (capturedListeners.size > 0 ? 1 : 0)),
@@ -78,6 +88,14 @@ import {
 function flush(): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, 0));
 }
+
+// Health in the shapes RecoveringFileWatcher publishes. An overflow episode
+// keeps the generation; a native failure moves to the next one.
+const starting = (generation: number): FileWatchHealth => ({ state: 'starting', generation });
+const watching = (generation: number): FileWatchHealth => ({ state: 'watching', generation });
+const overflow = (generation: number): FileWatchHealth => ({ state: 'recovering', generation, reason: 'event_queue_overflow' });
+const failed = (generation: number, reason = 'ENOSPC'): FileWatchHealth => ({ state: 'recovering', generation, reason, nextRetryAt: 60_000 });
+const stopped = (generation: number): FileWatchHealth => ({ state: 'stopped', generation });
 
 function createMockCache(): FileSnapshotCache {
   return {
@@ -124,6 +142,7 @@ describe('SessionFileWatcher', () => {
     vi.clearAllMocks();
     capturedListeners.clear();
     subscriberCountRef.value = 0;
+    busHealth.atSubscribe = [starting(1), watching(1)];
 
     mockFileContents = {};
     mockReadFile.mockImplementation((filePath: string) => {
@@ -447,6 +466,70 @@ describe('SessionFileWatcher', () => {
       await flush();
 
       expect(callback).not.toHaveBeenCalled();
+    });
+  });
+  describe('watcher loss marks (D slice 0)', () => {
+    const deliver = (...sequence: FileWatchHealth[]) => {
+      for (const health of sequence) capturedListeners.get(sessionId)!.onHealthChanged!(health);
+    };
+
+    // The first element is what the bus hands over inside subscribe; the rest arrive later.
+    it.each<[string, FileWatchHealth[], number]>([
+      ['(a) a first start does not mark', [starting(1), watching(1)], 0],
+      ['(b) a failed first create marks once', [starting(1), failed(2), starting(2), watching(2)], 1],
+      ['(c) an overflow episode marks once', [starting(1), watching(1), overflow(1), watching(1)], 1],
+      ['(d) an overflow during the first crawl marks once', [starting(1), overflow(1), watching(1)], 1],
+      ['(e) an overflow, then a native failure in the same episode, marks once', [starting(1), watching(1), overflow(1), failed(2), starting(2), watching(2)], 1],
+      ['(f) recovering then stopped marks once', [starting(1), watching(1), overflow(1), stopped(1)], 1],
+      ['(g) two episodes mark twice', [starting(1), watching(1), overflow(1), watching(1), overflow(1), watching(1)], 2],
+      ['D:1012 recovering, starting, recovering, watching, recovering marks twice', [failed(1), starting(2), failed(3), watching(3), overflow(3)], 2],
+    ])('PM0-1 %s', async (_name, [first, ...rest], marks) => {
+      busHealth.atSubscribe = [first];
+      const onWatcherLoss = vi.fn();
+      const watcher = new SessionFileWatcher();
+      await watcher.start(workspacePath, sessionId, createMockCache(), undefined, onWatcherLoss);
+      deliver(...rest);
+      expect(onWatcherLoss).toHaveBeenCalledTimes(marks);
+      for (const [health] of onWatcherLoss.mock.calls) expect(health.state).toBe('recovering');
+      await watcher.stop();
+      // The unsubscribe's `stopped` adds nothing.
+      expect(onWatcherLoss).toHaveBeenCalledTimes(marks);
+    });
+
+    it('PM0-2 marks a session that subscribes during an episode, inside subscribe, before start resolves', async () => {
+      busHealth.atSubscribe = [overflow(1)];
+      let started = false;
+      const markedBeforeStart: boolean[] = [];
+      const watcher = new SessionFileWatcher();
+      await watcher.start(workspacePath, sessionId, createMockCache(), undefined, () => {
+        markedBeforeStart.push(!started);
+      }).then(() => { started = true; });
+      deliver(watching(1));
+      expect(markedBeforeStart).toEqual([true]);
+      await watcher.stop();
+    });
+
+    it('PM0-9 a stopped watcher marks nothing, even through a stale listener or after a restart', async () => {
+      const first = vi.fn();
+      const watcher = new SessionFileWatcher();
+      await watcher.start(workspacePath, sessionId, createMockCache(), undefined, first);
+      const stale = capturedListeners.get(sessionId)!;
+      stale.onHealthChanged!(overflow(1));
+      expect(first).toHaveBeenCalledTimes(1);
+      await watcher.stop();
+      stale.onHealthChanged!(watching(1));
+      stale.onHealthChanged!(overflow(1));
+      expect(first).toHaveBeenCalledTimes(1);
+
+      // The next turn's start gets its own episodes; the old closure stays inert.
+      const second = vi.fn();
+      await watcher.start(workspacePath, sessionId, createMockCache(), undefined, second);
+      stale.onHealthChanged!(overflow(1));
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(second).not.toHaveBeenCalled();
+      deliver(overflow(1));
+      expect(second).toHaveBeenCalledTimes(1);
+      await watcher.stop();
     });
   });
 });

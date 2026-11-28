@@ -11,6 +11,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as workspaceEventBus from '../file/WorkspaceEventBus';
+import type { FileWatchHealth } from '../../shared/fileWatchHealth';
 import {
   parseActionPromptsFile,
   type ActionPrompt,
@@ -37,6 +38,12 @@ export class ActionPromptService {
   private subscribed = false;
   private readonly subscriberId: string;
   private readonly changeListeners = new Set<ChangeListener>();
+  /**
+   * A watcher outage in progress. Kept here, not in the bus listener, because
+   * every `list()` replaces that listener, and a replacement made during an
+   * outage's retry hears only `starting`.
+   */
+  private recovering = false;
 
   constructor(workspacePath: string) {
     this.workspacePath = workspacePath;
@@ -113,17 +120,12 @@ export class ActionPromptService {
 
     const handleFsEvent = (filePath: string) => {
       if (path.resolve(filePath) !== path.resolve(this.absoluteFilePath)) return;
-      for (const listener of this.changeListeners) {
-        try {
-          listener();
-        } catch (err) {
-          console.error('[ActionPromptService] change listener threw:', err);
-        }
-      }
+      this.notifyChanged();
     };
 
     try {
       await workspaceEventBus.subscribe(this.workspacePath, this.subscriberId, {
+        onHealthChanged: health => this.healthChanged(health),
         onChange: handleFsEvent,
         onAdd: handleFsEvent,
         onUnlink: handleFsEvent,
@@ -137,8 +139,33 @@ export class ActionPromptService {
     }
   }
 
+  /**
+   * An edit to the file during an outage produced no event, so the `watching`
+   * that ends the outage notifies as that event would have.
+   */
+  private healthChanged(health: FileWatchHealth): void {
+    if (health.state === 'recovering') this.recovering = true;
+    else if (health.state === 'watching' && this.recovering) {
+      // Cleared first: a listener's list() re-subscribes, and the bus hands the
+      // new listener `watching` before list() returns.
+      this.recovering = false;
+      this.notifyChanged();
+    }
+  }
+
+  private notifyChanged(): void {
+    for (const listener of this.changeListeners) {
+      try {
+        listener();
+      } catch (err) {
+        console.error('[ActionPromptService] change listener threw:', err);
+      }
+    }
+  }
+
   async dispose(): Promise<void> {
     this.changeListeners.clear();
+    this.recovering = false;
     if (this.subscribed) {
       this.subscribed = false;
       try {

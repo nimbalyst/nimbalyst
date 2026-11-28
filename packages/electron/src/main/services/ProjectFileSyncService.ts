@@ -349,13 +349,15 @@ export class ProjectFileSyncService {
   }
 
   /**
-   * The wiki's marker just appeared here, so tables the server offered while it
-   * was missing were refused. Ask again; they return through the normal path.
+   * Re-announce current disk to a connected room, so the server re-offers what
+   * this desktop lacks and asks for what it missed: after the wiki's marker
+   * appears here (tables refused before it now arrive), and after a watcher
+   * outage. Resolves once the request is sent or skipped.
    */
-  resync(encryptedProjectId: string, opts: { fullRehash?: boolean } = {}): void {
-    void (opts.fullRehash
+  resync(encryptedProjectId: string, opts: { fullRehash?: boolean } = {}): Promise<void> {
+    return (opts.fullRehash
       ? this.provider?.resync(encryptedProjectId, { fullRehash: true })
-      : this.provider?.resync(encryptedProjectId));
+      : this.provider?.resync(encryptedProjectId)) ?? Promise.resolve();
   }
 
   /**
@@ -1000,7 +1002,7 @@ export class ProjectFileSyncService {
 
       logger.main.info(`[ProjectFileSync] Wrote remote file: ${file.relativePath}`);
       await this.wikiRules.afterRemoteWrite(projectId, workspacePath, filePath, file.content);
-      if (local.kind === 'absent' && isWikiMarkerPath(filePath, workspacePath)) this.resync(projectId);
+      if (local.kind === 'absent' && isWikiMarkerPath(filePath, workspacePath)) void this.resync(projectId);
       return 'written';
     } catch (err) {
       logger.main.error(`[ProjectFileSync] Failed to write remote file: ${file.relativePath}`, err);

@@ -13,7 +13,7 @@ import path from "path";
 import { createHash } from 'crypto';
 import { getProjectFileSyncService } from '../services/ProjectFileSyncService';
 import { isProjectSyncPath } from '../services/sync/projectSyncWikiRules';
-import { createProjectSyncWatch } from '../services/sync/projectSyncWatch';
+import { createProjectFileSyncHandlers, createProjectSyncWatch } from '../services/sync/projectSyncWatch';
 import { isSyncEnabled } from '../services/SyncManager';
 import { getReleaseChannel, getSessionSyncConfig, getWorkspaceRoots } from '../utils/store';
 import { anyWindowReferencesWorkspace } from '../window/windowState';
@@ -284,16 +284,8 @@ export async function startProjectFileSync(workspacePath: string): Promise<void>
 
   const service = getProjectFileSyncService();
 
-  const watch = createProjectSyncWatch(workspacePath, subscriberId, workspaceEventBus, {
-    isOwnWrite: filePath => service.isRecentlyWrittenFromRemote(filePath),
-    saved: (filePath, kind) => {
-      service.handleFileSaved(filePath, workspacePath, projectId).catch(err => {
-        logger.main.error(`[ProjectFileSync] handleFileSaved (${kind}) failed:`, err);
-      });
-    },
-    deleted: filePath => service.handleFileDeletedByPath(filePath, workspacePath, projectId),
-    wikiCreated: () => service.resync(projectId),
-  });
+  const watch = createProjectSyncWatch(workspacePath, subscriberId, workspaceEventBus,
+    createProjectFileSyncHandlers(service, workspacePath, projectId));
   // Every sweep (startup and each reconnect) registers what it found, which produced no add event.
   const offSwept = service.onSwept((sweptProjectId, filePaths) => {
     if (sweptProjectId === projectId) for (const filePath of filePaths) watch.track(filePath);

@@ -3,6 +3,7 @@ import * as path from 'path';
 import { BrowserWindow } from 'electron';
 import { logger } from '../utils/logger';
 import type { FileSnapshotCache } from './FileSnapshotCache';
+import type { FileWatchHealth } from '../../shared/fileWatchHealth';
 import * as workspaceEventBus from './WorkspaceEventBus';
 import { markKnownFileWrite } from './knownFileWrites';
 
@@ -66,6 +67,8 @@ export class SessionFileWatcher {
   private sessionId: string | null = null;
   private workspacePath: string | null = null;
   private active = false;
+  /** Identifies the current start, so a stopped one's listener stays inert. */
+  private run: object | null = null;
   private onFileChanged: ((event: SessionFileWatcherEditEvent) => Promise<void> | void) | null = null;
 
   /**
@@ -96,11 +99,18 @@ export class SessionFileWatcher {
     return true;
   }
 
+  /**
+   * `onWatcherLoss` hears each outage once: the first `recovering` after this
+   * start or after a `watching`. Events from the outage are lost, so the
+   * session's edit list may be incomplete. It can be called during `start`,
+   * when the root is already in an outage.
+   */
   async start(
     workspacePath: string,
     sessionId: string,
     cache: FileSnapshotCache,
-    onFileChanged?: (event: SessionFileWatcherEditEvent) => Promise<void> | void
+    onFileChanged?: (event: SessionFileWatcherEditEvent) => Promise<void> | void,
+    onWatcherLoss?: (health: FileWatchHealth) => void
   ): Promise<void> {
     await this.stop();
 
@@ -109,8 +119,19 @@ export class SessionFileWatcher {
     this.workspacePath = workspacePath;
     this.active = true;
     this.onFileChanged = onFileChanged ?? null;
+    const run = {};
+    this.run = run;
+    let lossReported = false;
 
     await workspaceEventBus.subscribe(workspacePath, sessionId, {
+      onHealthChanged: (health) => {
+        if (this.run !== run) return;
+        if (health.state === 'watching') lossReported = false;
+        else if (health.state === 'recovering' && !lossReported) {
+          lossReported = true;
+          onWatcherLoss?.(health);
+        }
+      },
       onChange: (filePath: string) => this.handleChange(filePath),
       onAdd: (filePath: string) => this.handleAdd(filePath),
       onUnlink: (filePath: string) => this.handleUnlink(filePath),
@@ -120,6 +141,7 @@ export class SessionFileWatcher {
   }
 
   async stop(): Promise<void> {
+    this.run = null;
     if (this.workspacePath && this.sessionId) {
       workspaceEventBus.unsubscribe(this.workspacePath, this.sessionId);
     }

@@ -34,6 +34,9 @@ vi.mock('../../../database/PGLiteDatabaseWorker', () => ({ database: { query: vi
 import { ProjectFileSyncService } from '../../ProjectFileSyncService';
 import { dirtyEditorRegistry } from '../../DirtyEditorRegistry';
 import { acquireWriteLock, openWiki } from '@nimbalyst/local-wiki';
+import { ProjectSyncProvider } from '@nimbalyst/runtime/sync/ProjectSyncProvider';
+import type { PersonalJwt, PersonalMemberId } from '@nimbalyst/runtime/auth/jwtScopes';
+import type { FileWatchHealth } from '../../../../shared/fileWatchHealth';
 
 const WIKI = 'nimbalyst-local/wiki';
 const ID = '01J9Z3K6V4C2W8N5QX7R1T0BHM';
@@ -42,6 +45,37 @@ const syncIdOf = (rel: string) => sha256(rel);
 const page = (id: string, body = '# Zebra\n\nNotes.\n') => `---\nid: ${id}\n---\n${body}`;
 const ack = async (_p: string, syncId: string) => ({ stored: [syncId], rejected: [], unconfirmed: [] });
 const ackBatch = async (_p: string, files: Array<{ syncId: string }>) => ({ stored: files.map((f) => f.syncId), rejected: [], unconfirmed: [] });
+
+// Health in the shapes RecoveringFileWatcher publishes: an overflow episode keeps the generation.
+const starting = (generation: number): FileWatchHealth => ({ state: 'starting', generation });
+const watching = (generation: number): FileWatchHealth => ({ state: 'watching', generation });
+const overflow = (generation: number): FileWatchHealth => ({ state: 'recovering', generation, reason: 'event_queue_overflow' });
+const failed = (generation: number, reason = 'ENOSPC'): FileWatchHealth => ({ state: 'recovering', generation, reason, nextRetryAt: 60_000 });
+const stopped = (generation: number): FileWatchHealth => ({ state: 'stopped', generation });
+const flushImmediate = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/** The project room's socket, as ProjectSyncProvider sees it (copied from the runtime's provider tests). */
+class FakeSocket {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static last: FakeSocket | undefined;
+  readyState = FakeSocket.OPEN;
+  sent: any[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((e: { data: string }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  constructor() { FakeSocket.last = this; }
+  send(data: string) { this.sent.push(JSON.parse(data)); }
+  close() { this.readyState = 3; }
+}
+
+/** A manifest builder whose builds finish only when the test says so. */
+function deferredBuilder() {
+  const pending: Array<() => void> = [];
+  const builder = vi.fn(() => new Promise<[]>((resolve) => { pending.push(() => resolve([])); }));
+  return { builder, finishNext: () => pending.shift()!() };
+}
 
 describe('project file sync inside a Local wiki', () => {
   let ws: string;
@@ -616,4 +650,168 @@ describe('project file sync inside a Local wiki', () => {
       if (how === 'injected') expect(hits).toContain(p.abs);
     });
   }
+  describe('resync after a watcher outage (D slice 0)', () => {
+    const bus = () => ({ addGitignoreBypass: vi.fn(), removeGitignoreBypass: vi.fn() });
+    const handlers = (resync: () => Promise<void> | void) => ({ saved: vi.fn(), deleted: vi.fn(), isOwnWrite: () => false, wikiCreated: vi.fn(), resync });
+
+    afterEach(() => { vi.unstubAllGlobals(); FakeSocket.last = undefined; });
+
+    /** A real provider whose room is open, with the builder the service registers at connect. */
+    async function connectRoom(getJwt: () => Promise<PersonalJwt> = async () => 'jwt' as PersonalJwt) {
+      vi.stubGlobal('WebSocket', FakeSocket);
+      const encryptionKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+      const provider = new ProjectSyncProvider({ serverUrl: 'https://sync.test', orgId: 'org', personalMemberId: 'member' as PersonalMemberId, encryptionKey, getJwt });
+      (service as any).provider = provider;
+      const { builder, finishNext } = deferredBuilder();
+      await provider.connect('proj', builder);
+      return { provider, builder, finishNext, socket: FakeSocket.last };
+    }
+    const syncRequests = (socket: FakeSocket | undefined) => (socket?.sent ?? []).filter((m) => m.type === 'projectSyncRequest');
+
+    // The first element is what the bus hands over inside subscribe; the rest arrive later.
+    it.each<[string, FileWatchHealth[], number]>([
+      ['(a) a first start does not resync', [starting(1), watching(1)], 0],
+      ['(b) a failed first create resyncs once', [starting(1), failed(2), starting(2), watching(2)], 1],
+      ['(c) an overflow episode resyncs once', [starting(1), watching(1), overflow(1), watching(1)], 1],
+      ['(d) an overflow during the first crawl resyncs once', [starting(1), overflow(1), watching(1)], 1],
+      ['(e) an overflow, then a native failure in the same episode, resyncs once', [starting(1), watching(1), overflow(1), failed(2), starting(2), watching(2)], 1],
+      ['(f) recovering then stopped does not resync', [starting(1), watching(1), overflow(1), stopped(1)], 0],
+      ['(g) two episodes resync twice', [starting(1), watching(1), overflow(1), watching(1), overflow(1), watching(1)], 2],
+      ['(PM0-2) subscribing during an episode resyncs when it ends', [overflow(1), watching(1)], 1],
+    ])('PM0-1 %s', async (_name, sequence, resyncs) => {
+      const { createProjectSyncWatch } = await import('../projectSyncWatch');
+      const resync = vi.fn();
+      const watch = createProjectSyncWatch(ws, 'sub', bus(), handlers(resync));
+      for (const health of sequence) watch.listener.onHealthChanged!(health);
+      await flushImmediate();
+      expect(resync).toHaveBeenCalledTimes(resyncs);
+      watch.dispose();
+    });
+
+    it('PM0-9 resyncs nothing once disposed, even through a stale listener', async () => {
+      const { createProjectSyncWatch } = await import('../projectSyncWatch');
+      const resync = vi.fn();
+      const watch = createProjectSyncWatch(ws, 'sub', bus(), handlers(resync));
+      watch.listener.onHealthChanged!(overflow(1));
+      watch.dispose();
+      watch.listener.onHealthChanged!(watching(1));
+      await flushImmediate();
+      expect(resync).not.toHaveBeenCalled();
+    });
+
+    it('PM0-9 drops the follow-up of a resync still running when the watch is disposed', async () => {
+      const { createProjectSyncWatch } = await import('../projectSyncWatch');
+      let finish!: () => void;
+      const resync = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+      const watch = createProjectSyncWatch(ws, 'sub', bus(), handlers(resync));
+      watch.listener.onHealthChanged!(overflow(1));
+      watch.listener.onHealthChanged!(watching(1));
+      watch.listener.onHealthChanged!(overflow(1));
+      watch.listener.onHealthChanged!(watching(1));
+      expect(resync).toHaveBeenCalledTimes(1);
+      watch.dispose();
+      finish();
+      await flushImmediate();
+      expect(resync).toHaveBeenCalledTimes(1);
+    });
+
+    it('PM0-10 wires the recovery to service.resync for the project, not syncProject', async () => {
+      const { createProjectSyncWatch, createProjectFileSyncHandlers } = await import('../projectSyncWatch');
+      (service as any).provider.isConnected = () => true;
+      const resync = vi.spyOn(service, 'resync');
+      const syncProject = vi.spyOn(service, 'syncProject');
+      const watch = createProjectSyncWatch(ws, 'sub', bus(), createProjectFileSyncHandlers(service, ws, 'proj'));
+      watch.listener.onHealthChanged!(overflow(1));
+      watch.listener.onHealthChanged!(watching(1));
+      await flushImmediate();
+      expect(resync).toHaveBeenCalledTimes(1);
+      expect(resync).toHaveBeenCalledWith('proj');
+      expect(syncProject).not.toHaveBeenCalled();
+      watch.dispose();
+    });
+
+    it('PM0-7 builds no manifest for a room that is not open, and one for an open room', async () => {
+      const { createProjectSyncWatch, createProjectFileSyncHandlers } = await import('../projectSyncWatch');
+      const { builder, finishNext, socket } = await connectRoom();
+      socket!.readyState = FakeSocket.CONNECTING;
+      const watch = createProjectSyncWatch(ws, 'sub', bus(), createProjectFileSyncHandlers(service, ws, 'proj'));
+      watch.listener.onHealthChanged!(overflow(1));
+      watch.listener.onHealthChanged!(watching(1));
+      await flushImmediate();
+      expect(builder).not.toHaveBeenCalled();
+      expect(syncRequests(socket)).toHaveLength(0);
+
+      socket!.readyState = FakeSocket.OPEN;
+      watch.listener.onHealthChanged!(overflow(1));
+      watch.listener.onHealthChanged!(watching(1));
+      expect(builder).toHaveBeenCalledTimes(1);
+      finishNext();
+      await flushImmediate();
+      expect(syncRequests(socket)).toHaveLength(1);
+      watch.dispose();
+    });
+
+    it('PM0-7 builds no manifest after a failed connect (an expired session leaves no socket)', async () => {
+      const { createProjectSyncWatch, createProjectFileSyncHandlers } = await import('../projectSyncWatch');
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { builder, socket } = await connectRoom(async () => { throw new Error('session expired'); });
+      expect(socket).toBeUndefined();
+      const watch = createProjectSyncWatch(ws, 'sub', bus(), createProjectFileSyncHandlers(service, ws, 'proj'));
+      watch.listener.onHealthChanged!(overflow(1));
+      watch.listener.onHealthChanged!(watching(1));
+      await flushImmediate();
+      expect(builder).not.toHaveBeenCalled();
+      consoleError.mockRestore();
+      watch.dispose();
+    });
+
+    it('PM0-8 runs one resync at a time: episodes that end during a build get one follow-up', async () => {
+      const { createProjectSyncWatch, createProjectFileSyncHandlers } = await import('../projectSyncWatch');
+      const { builder, finishNext, socket } = await connectRoom();
+      const watch = createProjectSyncWatch(ws, 'sub', bus(), createProjectFileSyncHandlers(service, ws, 'proj'));
+      for (let episode = 0; episode < 3; episode++) {
+        watch.listener.onHealthChanged!(overflow(1));
+        watch.listener.onHealthChanged!(watching(1));
+      }
+      await flushImmediate();
+      expect(builder).toHaveBeenCalledTimes(1);
+      finishNext();
+      await flushImmediate();
+      expect(syncRequests(socket)).toHaveLength(1);
+      expect(builder).toHaveBeenCalledTimes(2);
+      finishNext();
+      await flushImmediate();
+      expect(builder).toHaveBeenCalledTimes(2);
+      expect(syncRequests(socket)).toHaveLength(2);
+
+      // The next episode after things settle resyncs again.
+      watch.listener.onHealthChanged!(overflow(1));
+      watch.listener.onHealthChanged!(watching(1));
+      expect(builder).toHaveBeenCalledTimes(3);
+      finishNext();
+      await flushImmediate();
+      expect(syncRequests(socket)).toHaveLength(3);
+      watch.dispose();
+    });
+
+    it('PM0-9 sends nothing for a resync whose build finishes after doc sync stopped', async () => {
+      const { createProjectSyncWatch, createProjectFileSyncHandlers } = await import('../projectSyncWatch');
+      const { builder, finishNext, socket } = await connectRoom();
+      const watch = createProjectSyncWatch(ws, 'sub', bus(), createProjectFileSyncHandlers(service, ws, 'proj'));
+      watch.listener.onHealthChanged!(overflow(1));
+      watch.listener.onHealthChanged!(watching(1));
+      watch.listener.onHealthChanged!(overflow(1));
+      watch.listener.onHealthChanged!(watching(1));
+      expect(builder).toHaveBeenCalledTimes(1);
+      // stopProjectFileSync: the unsubscribe's `stopped`, dispose, then disconnectProject.
+      watch.listener.onHealthChanged!(stopped(1));
+      watch.dispose();
+      service.disconnectProject('proj');
+      finishNext();
+      await flushImmediate();
+      expect(syncRequests(socket)).toHaveLength(0);
+      // No follow-up for the episode that ended during the build.
+      expect(builder).toHaveBeenCalledTimes(1);
+    });
+  });
 });
