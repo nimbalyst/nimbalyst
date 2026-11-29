@@ -28,6 +28,7 @@ const flushInFlight = new Set<string>();
 export async function flushNextClaudeCliQueuedPromptForSession(
   sessionId: string,
   workspacePath: string,
+  heldReportSignal?: AbortSignal,
 ): Promise<boolean> {
   if (flushInFlight.has(sessionId)) return false;
   flushInFlight.add(sessionId);
@@ -52,11 +53,12 @@ export async function flushNextClaudeCliQueuedPromptForSession(
         claim: (id) => store.claim(id),
         complete: (id) => store.complete(id),
         fail: (id, m) => store.fail(id, m),
-        isEligible: async (id) => {
-          // The PID-idle flush can run long after the original queue drive.
+        releaseClaim: store.releaseClaim?.bind(store),
+        isEligible: heldReportSignal && (async (id) => {
+          if (heldReportSignal.aborted) return false;
           const recipient = await AISessionsRepository.get(id);
-          return !!recipient && !recipient.isArchived;
-        },
+          return !heldReportSignal.aborted && !!recipient && !recipient.isArchived;
+        }),
         submit: (input) => submitClaudeCliPromptProduction(input),
         // The flush runs from the PID-idle transition with no originating IPC
         // event, so there is no single target window; broadcasting is safe

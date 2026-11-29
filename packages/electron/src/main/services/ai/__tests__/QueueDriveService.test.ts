@@ -121,12 +121,29 @@ describe('QueueDriveService', () => {
     }
   });
 
+  it('keeps an ordinary idle retry armed when the parent is archived', async () => {
+    const attempt = vi.fn<QueueDriveDeps['attempt']>()
+      .mockResolvedValueOnce({ kind: 'deferred', reason: 'session-busy' })
+      .mockResolvedValueOnce({ kind: 'dispatched' });
+    const h = createHarness(attempt, Date.now, onSubtreeArchive);
+    try {
+      await h.service.requestDrive('parent', '/ws', 'meta-agent');
+      h.service.requestDeferredReportDrive('parent', '/ws');
+      await publishSubtreeArchive(['parent'], true);
+      h.idleListeners[0].listener();
+      await flush();
+      expect(attempt).toHaveBeenLastCalledWith({ sessionId: 'parent', workspacePath: '/ws', reason: 'session-idle' });
+    } finally {
+      h.service.dispose();
+    }
+  });
+
   it('archiving during a report attempt prevents it from rearming retries after restore', async () => {
     let finish!: (value: DriveOutcome) => void;
     const h = createHarness(() => new Promise(resolve => { finish = resolve; }), Date.now, onSubtreeArchive);
     try {
       h.service.requestDeferredReportDrive('parent', '/ws');
-      const signal = h.service.cancellationSignal('parent', '/ws');
+      const signal = h.service.reportSignal('parent')!;
       h.timerCalls[0].fn();
       await publishSubtreeArchive(['parent'], true);
       await publishSubtreeArchive(['parent'], false);
@@ -134,7 +151,7 @@ describe('QueueDriveService', () => {
       finish({ kind: 'deferred', reason: 'session-busy' });
       await flush();
       expect(signal.aborted).toBe(true);
-      expect(h.service.cancellationSignal('parent', '/ws').aborted).toBe(false);
+      expect(h.service.reportSignal('parent')!.aborted).toBe(false);
       expect(h.idleListeners).toHaveLength(0);
       expect(h.timerCalls).toHaveLength(2);
     } finally {
@@ -153,7 +170,7 @@ describe('QueueDriveService', () => {
     expect(h.idleListeners).toHaveLength(1);
     h.idleListeners[0].listener();
     await flush();
-    expect(attempt.mock.calls.map(([input]) => input.reason)).toEqual(['held-report', 'session-idle']);
+    expect(attempt.mock.calls.map(([input]) => input.reason)).toEqual(['held-report', 'held-report']);
   });
 
   it('lets an instruction drain early and cancels the obsolete deferred timer', async () => {

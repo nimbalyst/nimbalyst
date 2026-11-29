@@ -48,6 +48,18 @@ describe('flushNextClaudeCliQueuedPrompt', () => {
     expect(h.submit).not.toHaveBeenCalled();
   });
 
+  it('returns the claimed report to pending when archiving prevents submission', async () => {
+    const h = harness([{ id: 'report', prompt: 'child finished' }]);
+    const releaseClaim = vi.fn(async () => {});
+    const isEligible = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+    expect(await flushNextClaudeCliQueuedPrompt({ sessionId: 'parent', workspacePath: '/ws' }, {
+      ...h.deps, isEligible, releaseClaim,
+    })).toBe(false);
+    expect(releaseClaim).toHaveBeenCalledExactlyOnceWith('report');
+    expect(h.fail).not.toHaveBeenCalled();
+    expect(h.submit).not.toHaveBeenCalled();
+  });
+
   it('notifies the renderer (notifyClaimed) when a prompt is claimed so the queued-prompt UI clears', async () => {
     // Regression for NIM-830: the CLI flush path drained the prompt (DB status
     // -> completed) but never told the renderer, so it sat in the QUEUED list

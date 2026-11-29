@@ -84,6 +84,9 @@ export interface QueuedPromptsStore {
    */
   claim(id: string): Promise<QueuedPrompt | null>;
 
+  /** Return one undelivered claim to the pending queue without touching other turns. */
+  releaseClaim?(id: string): Promise<void>;
+
   /** Mark a prompt as completed */
   complete(id: string): Promise<void>;
 
@@ -341,6 +344,15 @@ export function createPGLiteQueuedPromptsStore(
 
       console.log(`[QueuedPromptsStore] claim: successfully claimed prompt ${id}`);
       return rowToQueuedPrompt(rows[0]);
+    },
+
+    async releaseClaim(id: string): Promise<void> {
+      await ensureReady();
+      await db.query(
+        `UPDATE queued_prompts SET status = 'pending', claimed_at = NULL
+         WHERE id = $1 AND status = 'executing' AND document_context->'inboxDelivery' IS NULL`,
+        [id],
+      );
     },
 
     async complete(id: string): Promise<void> {

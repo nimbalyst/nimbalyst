@@ -87,6 +87,7 @@ describe('queuedPromptDispatcher', () => {
         if (phase === 'claim') controller.abort();
         return row;
       },
+      releaseClaim: vi.fn(async () => {}),
       fail: vi.fn(async () => {}), complete: vi.fn(async () => {}),
     };
     const continueChain = vi.fn(async () => {});
@@ -101,7 +102,8 @@ describe('queuedPromptDispatcher', () => {
     expect(startSession).toHaveBeenCalledTimes(phase === 'claim' ? 0 : 1);
     expect(send).not.toHaveBeenCalled();
     expect(continueChain).not.toHaveBeenCalled();
-    expect(queueStore.fail).toHaveBeenCalledOnce();
+    expect(queueStore.releaseClaim).toHaveBeenCalledExactlyOnceWith('report');
+    expect(queueStore.fail).not.toHaveBeenCalled();
     expect(queueStore.complete).not.toHaveBeenCalled();
   });
 

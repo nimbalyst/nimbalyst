@@ -1,4 +1,5 @@
 import type { DocumentContext } from '@nimbalyst/runtime/ai/server/types';
+import { releaseUndeliveredClaim } from './releaseUndeliveredClaim';
 import { mergeClaimedRun, selectCoalescibleRun } from './coalesceQueuedPrompts';
 
 /**
@@ -69,6 +70,7 @@ export interface ClaimedQueuedPrompt {
 export interface QueuedPromptStoreLike {
   listPending(sessionId: string): Promise<ClaimedQueuedPrompt[]>;
   claim(promptId: string): Promise<ClaimedQueuedPrompt | null>;
+  releaseClaim?(promptId: string): Promise<void>;
   complete(promptId: string): Promise<void>;
   fail(promptId: string, errorMessage: string): Promise<void>;
 }
@@ -167,7 +169,13 @@ export async function dispatchClaimedQueuedPrompt(
         senderFrame: targetWindow.webContents.mainFrame,
       } as Electron.IpcMainInvokeEvent;
 
-      options.signal?.throwIfAborted();
+      if (options.signal?.aborted) {
+        for (const id of settleIds) {
+          await releaseUndeliveredClaim(queueStore, id).catch(error =>
+            logError(`[AIService] Failed to release cancelled claim ${id}:`, error));
+        }
+        return;
+      }
       await sendMessageHandler(mockEvent, claimed.prompt, docContext, sessionId, workspacePath);
       for (const promptId of settleIds) {
         await queueStore.complete(promptId);
@@ -341,7 +349,7 @@ export async function tryClaimAndDispatchNextQueuedPrompt(
     }
 
     if (options.signal?.aborted) {
-      for (const id of claimedIds) await queueStore.fail(id, 'Queue delivery cancelled before dispatch');
+      for (const id of claimedIds) await releaseUndeliveredClaim(queueStore, id);
       return false;
     }
     if (!sendMessageHandler) {

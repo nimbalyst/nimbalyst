@@ -444,7 +444,7 @@ export class AIService {
     workspacePath: string;
     reason: DriveReason;
   }): Promise<DriveOutcome> {
-    const signal = this.getQueueDrive().cancellationSignal(sessionId, workspacePath);
+    const signal = reason === 'held-report' ? this.getQueueDrive().reportSignal(sessionId) : undefined;
     const { getQueuedPromptsStore } = await import('../RepositoryManager');
     let queueStore: ReturnType<typeof getQueuedPromptsStore>;
     try {
@@ -940,7 +940,7 @@ export class AIService {
     workspacePath: string,
     targetWindow: Electron.BrowserWindow | null,
     source: string,
-    signal = this.getQueueDrive().cancellationSignal(sessionId, workspacePath),
+    signal?: AbortSignal,
   ): Promise<boolean> {
     // NIM-834: claude-code-cli sessions have no in-process turn driver — the SDK
     // dispatch below would call the provider's Phase 1 sendMessage stub and mark
@@ -948,10 +948,18 @@ export class AIService {
     // scheduled wakeups for CLI sessions). Route them onto the CLI's PTY
     // queue-drain rails instead: launch the genuine CLI if needed and let the
     // PID watcher's idle flush deliver the prompt.
-    const dispatchSession = await AISessionsRepository.get(sessionId);
-    if (signal.aborted) return false;
-    if (!dispatchSession || dispatchSession.isArchived) {
-      this.getQueueDrive().cancelSession(sessionId);
+    let dispatchSession: Awaited<ReturnType<typeof AISessionsRepository.get>> | null = null;
+    try {
+      dispatchSession = await AISessionsRepository.get(sessionId);
+      if (signal && !signal.aborted && (!dispatchSession || dispatchSession.isArchived)) {
+        this.getQueueDrive().cancelHeldReport(sessionId);
+        return false;
+      }
+    } catch (lookupError) {
+      logger.main.warn(`[AIService] ${source}: provider lookup failed before queued dispatch:`, lookupError);
+      if (signal) throw lookupError; // Retry the background report once eligibility can be checked.
+    }
+    if (signal?.aborted) {
       return false;
     }
     if (dispatchSession?.provider === 'claude-code-cli') {
@@ -1071,7 +1079,7 @@ export class AIService {
         getSnapshotStatus: (id) => getSessionStateManager().getSessionState(id)?.status ?? null,
         flushNext: (id, ws) => {
           signal?.throwIfAborted();
-          return flushNextClaudeCliQueuedPromptForSession(id, ws);
+          return flushNextClaudeCliQueuedPromptForSession(id, ws, signal);
         },
         logInfo: (message) => logger.main.info(`[AIService] ${source}: ${message}`),
         logWarn: (message) => logger.main.warn(`[AIService] ${source}: ${message}`),

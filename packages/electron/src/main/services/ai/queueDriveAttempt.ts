@@ -89,7 +89,7 @@ export async function runQueueDriveAttempt<W>(
   }
 
   // Window resolution can yield while a question, commit, or another turn starts.
-  if (isBlocked()) return { kind: 'deferred', reason: 'session-busy' };
+  if (reason === 'held-report' && isBlocked()) return { kind: 'deferred', reason: 'session-busy' };
   const dispatched = await deps.dispatch({
     sessionId,
     workspacePath,

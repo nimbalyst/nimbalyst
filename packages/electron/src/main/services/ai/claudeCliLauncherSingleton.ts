@@ -238,7 +238,7 @@ export interface EnsureClaudeCliSessionResult {
   claudeNotInstalled?: boolean;
 }
 
-const launchInFlight = new Map<string, Promise<EnsureClaudeCliSessionResult>>();
+const launchInFlight = new Map<string, { result: Promise<EnsureClaudeCliSessionResult>; ordinaryCallerJoined(): void }>();
 
 /**
  * Dedicated hookless file watcher for the CLI path. The SDK path runs its own
@@ -281,11 +281,13 @@ export async function ensureClaudeCliSession(
 
   const existingLaunch = launchInFlight.get(input.sessionId);
   if (existingLaunch) {
-    return existingLaunch;
+    if (!signal) existingLaunch.ordinaryCallerJoined();
+    return existingLaunch.result;
   }
 
   const stateManager = getSessionStateManager();
 
+  let firstIdleReportSignal = signal;
   const launchPromise = (async (): Promise<EnsureClaudeCliSessionResult> => {
     try {
       // Track the session so the PID watcher's updateActivity has in-memory state.
@@ -336,7 +338,7 @@ export async function ensureClaudeCliSession(
       // its own default rather than blocking the launch.
       const effortLevel = await resolveClaudeCliEffortLevel(input);
 
-      signal?.throwIfAborted();
+      firstIdleReportSignal?.throwIfAborted();
       await launcher.launch({
         sessionId: input.sessionId,
         workspacePath: input.workspacePath,
@@ -366,7 +368,9 @@ export async function ensureClaudeCliSession(
             void maybeAutoNameClaudeCliSessionProduction(input.sessionId);
             // Flush the next queued prompt (if any) into the now-idle CLI. The
             // write restarts the CLI, so the following idle drains the next one.
-            void flushNextClaudeCliQueuedPromptForSession(input.sessionId, input.workspacePath);
+            const reportSignal = firstIdleReportSignal;
+            firstIdleReportSignal = undefined;
+            void flushNextClaudeCliQueuedPromptForSession(input.sessionId, input.workspacePath, reportSignal);
           } else if (state === 'running') {
             void stateManager.updateActivity({ sessionId: input.sessionId, status: 'running', isStreaming: true });
             // Idempotent; cancels any pending scheduled-stop from a prior turn.
@@ -397,6 +401,9 @@ export async function ensureClaudeCliSession(
     }
   })();
 
-  launchInFlight.set(input.sessionId, launchPromise);
+  launchInFlight.set(input.sessionId, {
+    result: launchPromise,
+    ordinaryCallerJoined: () => { firstIdleReportSignal = undefined; },
+  });
   return launchPromise;
 }
