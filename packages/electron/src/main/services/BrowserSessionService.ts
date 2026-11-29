@@ -244,8 +244,8 @@ export function resolveBrowserPartitionName(partition?: string): string {
  */
 type CdpParams = Record<string, unknown>;
 
-/** Bound on one batch of CDP input, so a native dialog cannot hang the agent. */
-const CDP_INPUT_TIMEOUT_MS = 10_000;
+/** Bound on one input batch or screenshot attempt. */
+const BROWSER_COMMAND_TIMEOUT_MS = 10_000;
 
 /** `Input.dispatchKeyEvent` params that type `text`; `\n` (or `\r\n`) becomes Enter. */
 export function keyEventsForText(text: string): CdpParams[] {
@@ -286,20 +286,24 @@ export function clickEvents(x: number, y: number): CdpParams[] {
   ];
 }
 
-/** Sends events in order; rejects if the page does not answer in time. */
-async function sendCdpInput(dbg: Electron.Debugger, method: string, events: CdpParams[]): Promise<void> {
+async function withBrowserTimeout<T>(operation: Promise<T>, message: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error(`${method} timed out after ${CDP_INPUT_TIMEOUT_MS / 1000}s (is a page dialog open?)`)),
-      CDP_INPUT_TIMEOUT_MS,
-    );
+    timer = setTimeout(() => reject(new Error(message)), BROWSER_COMMAND_TIMEOUT_MS);
   });
   try {
-    await Promise.race([Promise.all(events.map((e) => dbg.sendCommand(method, e))), timeout]);
+    return await Promise.race([operation, timeout]);
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Sends events in order; rejects if the page does not answer in time. */
+async function sendCdpInput(dbg: Electron.Debugger, method: string, events: CdpParams[]): Promise<void> {
+  await withBrowserTimeout(
+    Promise.all(events.map(e => dbg.sendCommand(method, e))),
+    `${method} timed out after ${BROWSER_COMMAND_TIMEOUT_MS / 1000}s (is a page dialog open?)`,
+  );
 }
 
 export class BrowserSessionService extends EventEmitter {
@@ -692,29 +696,30 @@ export class BrowserSessionService extends EventEmitter {
 
   public async captureScreenshot(sessionId: string): Promise<Buffer> {
     const entry = this.requireEntry(sessionId);
-    // Headless and parked views live in a `show: false` host window that is
-    // never ordered onto a display, so Electron's `capturePage()` cannot grab
-    // a display surface. Capture via CDP `Page.captureScreenshot` instead, and
-    // fall back to `capturePage()` if the debugger cannot attach or fails.
-    if (entry.headless || entry.parkedIn != null) {
-      const dbg = await this.cdpInput(entry);
-      if (dbg) {
-        try {
-          const shot = (await dbg.sendCommand('Page.captureScreenshot', {
-            format: 'png',
-          })) as { data?: string };
-          if (shot && typeof shot.data === 'string' && shot.data.length > 0) {
-            return Buffer.from(shot.data, 'base64');
-          }
-        } catch (err) {
-          logger.main.warn(
-            `[BrowserSessionService] CDP Page.captureScreenshot failed for ${sessionId}, falling back to capturePage(): ${(err as Error)?.message}`,
-          );
-        }
+    const wc = entry.view.webContents;
+    if (!entry.headless && entry.parkedIn == null) return (await wc.capturePage()).toPNG();
+
+    // Hidden views may have no native display surface. Try CDP without enabling input focus.
+    try {
+      const dbg = this.attachDebugger(entry);
+      const shot = await withBrowserTimeout(
+        dbg.sendCommand('Page.captureScreenshot', { format: 'png' }),
+        'Page.captureScreenshot timed out',
+      );
+      const png = Buffer.from(shot?.data ?? '', 'base64');
+      if (png.length === 0) throw new Error('CDP returned no pixels');
+      return png;
+    } catch (cdpError) {
+      logger.main.warn(`[BrowserSessionService] CDP screenshot failed for ${sessionId}, trying capturePage(): ${cdpError}`);
+      try {
+        const image = await withBrowserTimeout(wc.capturePage(), 'capturePage timed out');
+        const png = image.toPNG();
+        if (image.isEmpty() || png.length === 0) throw new Error('capturePage returned no pixels');
+        return png;
+      } catch (nativeError) {
+        throw new Error(`Screenshot failed for ${sessionId}: ${cdpError}; fallback: ${nativeError}`);
       }
     }
-    const nativeImage = await entry.view.webContents.capturePage();
-    return nativeImage.toPNG();
   }
 
   // ============ INTERACTION (agentic control) ============
@@ -868,15 +873,20 @@ export class BrowserSessionService extends EventEmitter {
 
   // ============ INTERNAL ============
 
+  private attachDebugger(entry: SessionEntry): Electron.Debugger {
+    const dbg = entry.view.webContents.debugger;
+    if (!dbg.isAttached()) dbg.attach('1.3');
+    return dbg;
+  }
+
   /**
    * Attach the debugger once per session and enable focus emulation (idempotent,
    * survives navigation). Returns null when CDP is unavailable -- e.g. DevTools
    * already claimed the debugger -- so callers fall back to `sendInputEvent`.
    */
   private async cdpInput(entry: SessionEntry): Promise<Electron.Debugger | null> {
-    const dbg = entry.view.webContents.debugger;
     try {
-      if (!dbg.isAttached()) dbg.attach('1.3');
+      const dbg = this.attachDebugger(entry);
       await sendCdpInput(dbg, 'Emulation.setFocusEmulationEnabled', [{ enabled: true }]);
       return dbg;
     } catch (err) {

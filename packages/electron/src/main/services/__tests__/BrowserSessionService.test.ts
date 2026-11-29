@@ -679,7 +679,7 @@ describe('BrowserSessionService.captureScreenshot', () => {
     };
     return {
       debugger: dbg,
-      capturePage: vi.fn(async () => ({ toPNG: () => capturePagePng })),
+      capturePage: vi.fn(async () => ({ isEmpty: () => false, toPNG: () => capturePagePng })),
       close: vi.fn(),
     };
   }
@@ -729,6 +729,7 @@ describe('BrowserSessionService.captureScreenshot', () => {
     const buf = await service.captureScreenshot('parked-1');
 
     expect(buf).toEqual(cdpPng);
+    expect(wc.debugger.sendCommand).toHaveBeenCalledTimes(1);
     expect(wc.debugger.sendCommand).toHaveBeenCalledWith('Page.captureScreenshot', { format: 'png' });
     expect(wc.capturePage).not.toHaveBeenCalled();
   });
@@ -755,5 +756,36 @@ describe('BrowserSessionService.captureScreenshot', () => {
     registerSession('fallback-shot', wcShotErr, { headless: true });
     expect(await service.captureScreenshot('fallback-shot')).toEqual(capturePagePng);
     expect(wcShotErr.capturePage).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back after a stalled CDP capture and bounds a stalled fallback', async () => {
+    vi.useFakeTimers();
+    try {
+      const wc = fakeCaptureWebContents();
+      wc.debugger.sendCommand.mockImplementation(() => new Promise(() => {}));
+      wc.capturePage.mockImplementation(() => new Promise(() => {}));
+      const service = registerSession('stalled', wc, { headless: true });
+      const result = service.captureScreenshot('stalled').catch(err => err);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(wc.capturePage).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await result).message).toMatch(/Page.captureScreenshot timed out.*capturePage timed out/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([true, false])('rejects a fallback without pixels (empty image: %s)', async isEmpty => {
+    const wc = fakeCaptureWebContents({ cdpShotThrows: true });
+    wc.capturePage.mockResolvedValue({ isEmpty: () => isEmpty, toPNG: () => isEmpty ? capturePagePng : Buffer.alloc(0) });
+    const service = registerSession('empty', wc, { headless: true });
+    await expect(service.captureScreenshot('empty')).rejects.toThrow(/CDP capture failed.*no pixels/);
+  });
+
+  it('reports both errors if the debugger cannot attach and native capture fails', async () => {
+    const wc = fakeCaptureWebContents({ attachThrows: true });
+    wc.capturePage.mockRejectedValue(new Error('missing display surface'));
+    const service = registerSession('unavailable', wc, { headless: true });
+    await expect(service.captureScreenshot('unavailable')).rejects.toThrow(/already attached.*missing display surface/);
   });
 });
