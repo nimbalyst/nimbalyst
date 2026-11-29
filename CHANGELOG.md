@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- Changes to existing functionality go here -->
 
 ### Fixed
+- Local file links in the desktop Markdown editor open the adjacent file and offer file actions on right-click. WAV, MP3, FLAC, M4A, AAC and OGG recordings open in the default player when no editor handles them.
 <!-- Bug fixes go here -->
 
 ### Removed
