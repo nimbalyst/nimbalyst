@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
-- Reports queued to idle sessions are delivered without opening the session, with a longer batching delay during sustained report traffic.
+- Reports and status updates can now start a turn in an idle session after a batching delay, without opening its tab (#2024).
 
 ### Removed
 <!-- Removed features go here -->

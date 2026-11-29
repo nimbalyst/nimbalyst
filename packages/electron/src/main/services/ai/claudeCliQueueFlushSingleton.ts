@@ -10,6 +10,7 @@
  */
 
 import { BrowserWindow } from 'electron';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { getQueuedPromptsStore } from '../RepositoryManager';
 import { getSyncProvider } from '../SyncManager';
 import { submitClaudeCliPromptProduction } from './claudeCliSubmitSingleton';
@@ -51,7 +52,12 @@ export async function flushNextClaudeCliQueuedPromptForSession(
         claim: (id) => store.claim(id),
         complete: (id) => store.complete(id),
         fail: (id, m) => store.fail(id, m),
-        submit: (i) => submitClaudeCliPromptProduction(i),
+        isEligible: async (id) => {
+          // The PID-idle flush can run long after the original queue drive.
+          const recipient = await AISessionsRepository.get(id);
+          return !!recipient && !recipient.isArchived;
+        },
+        submit: (input) => submitClaudeCliPromptProduction(input),
         // The flush runs from the PID-idle transition with no originating IPC
         // event, so there is no single target window; broadcasting is safe
         // because the renderer filters by sessionId (NIM-830).

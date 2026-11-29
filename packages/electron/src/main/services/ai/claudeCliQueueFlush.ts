@@ -29,6 +29,7 @@ export interface FlushQueuedPrompt {
 
 export interface FlushClaudeCliQueueDeps {
   listPending: (sessionId: string) => Promise<FlushQueuedPrompt[]>;
+  isEligible?: (sessionId: string) => Promise<boolean>;
   claim: (promptId: string) => Promise<FlushQueuedPrompt | null>;
   complete: (promptId: string) => Promise<void>;
   fail: (promptId: string, errorMessage: string) => Promise<void>;
@@ -60,12 +61,16 @@ export async function flushNextClaudeCliQueuedPrompt(
   const pending = await deps.listPending(args.sessionId);
   if (pending.length === 0) return false;
 
+  if (deps.isEligible && !await deps.isEligible(args.sessionId)) return false;
   const claimed = await deps.claim(pending[0].id);
   if (!claimed) return false;
 
   deps.notifyClaimed?.(claimed.id);
 
   try {
+    if (deps.isEligible && !await deps.isEligible(args.sessionId)) {
+      throw new Error('Queued prompt recipient is missing or archived');
+    }
     const { submitted } = await deps.submit({
       sessionId: args.sessionId,
       workspacePath: args.workspacePath,

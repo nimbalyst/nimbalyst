@@ -6,11 +6,12 @@ import {
   type DriveOutcome,
   type QueueDriveDeps,
 } from '../QueueDriveService';
+import { onSubtreeArchive, publishSubtreeArchive } from '../../sessionHierarchy';
 import { runQueueDriveAttempt } from '../queueDriveAttempt';
 import { createWorkspaceWindowResolver } from '../resolveWorkspaceWindow';
 import { dispatchQueuedPromptToClaudeCli } from '../claudeCliQueueDispatch';
 
-function createHarness(attemptImpl: QueueDriveDeps['attempt'], now = () => Date.now()) {
+function createHarness(attemptImpl: QueueDriveDeps['attempt'], now = () => Date.now(), archive?: QueueDriveDeps['onSubtreeArchive']) {
   const windowListeners: Array<{ workspacePath: string; listener: () => void }> = [];
   const idleListeners: Array<{ sessionId: string; listener: () => void }> = [];
   const timerCalls: Array<{ fn: () => void; ms: number; handle: number }> = [];
@@ -37,6 +38,7 @@ function createHarness(attemptImpl: QueueDriveDeps['attempt'], now = () => Date.
 
   const deps: QueueDriveDeps = {
     attempt: attemptImpl,
+    onSubtreeArchive: archive,
     onWindowAvailable,
     onSessionIdle,
     logInfo: vi.fn(),
@@ -101,6 +103,43 @@ describe('QueueDriveService', () => {
     for (const timer of h.timerCalls) timer.fn();
     await flush();
     expect(attempt).not.toHaveBeenCalled();
+  });
+
+  it('archiving a parent cancels its pending report even if its timer callback was already queued', async () => {
+    const wake = vi.fn(async (): Promise<DriveOutcome> => ({ kind: 'dispatched' }));
+    const h = createHarness(wake, Date.now, onSubtreeArchive);
+    try {
+      h.service.requestDeferredReportDrive('parent', '/ws');
+      h.service.requestDeferredReportDrive('other', '/ws');
+      await publishSubtreeArchive(['parent', 'child'], true);
+      expect(h.clearedHandles).toEqual([h.timerCalls[0].handle]);
+      for (const timer of h.timerCalls) timer.fn();
+      await flush();
+      expect(wake).toHaveBeenCalledExactlyOnceWith({ sessionId: 'other', workspacePath: '/ws', reason: 'held-report' });
+    } finally {
+      h.service.dispose();
+    }
+  });
+
+  it('archiving during a report attempt prevents it from rearming retries after restore', async () => {
+    let finish!: (value: DriveOutcome) => void;
+    const h = createHarness(() => new Promise(resolve => { finish = resolve; }), Date.now, onSubtreeArchive);
+    try {
+      h.service.requestDeferredReportDrive('parent', '/ws');
+      const signal = h.service.cancellationSignal('parent', '/ws');
+      h.timerCalls[0].fn();
+      await publishSubtreeArchive(['parent'], true);
+      await publishSubtreeArchive(['parent'], false);
+      h.service.requestDeferredReportDrive('parent', '/ws');
+      finish({ kind: 'deferred', reason: 'session-busy' });
+      await flush();
+      expect(signal.aborted).toBe(true);
+      expect(h.service.cancellationSignal('parent', '/ws').aborted).toBe(false);
+      expect(h.idleListeners).toHaveLength(0);
+      expect(h.timerCalls).toHaveLength(2);
+    } finally {
+      h.service.dispose();
+    }
   });
 
   it('uses ordinary busy deferral and idle wake after the batching deadline', async () => {

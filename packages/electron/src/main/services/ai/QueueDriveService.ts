@@ -68,6 +68,7 @@ export interface QueueDriveDeps {
   onWindowAvailable(workspacePath: string, listener: () => void): () => void;
   /** Fire once this session leaves the running state. Returns an unsubscribe. */
   onSessionIdle(sessionId: string, listener: () => void): () => void;
+  onSubtreeArchive?(listener: (ids: string[], archived: boolean) => Promise<void>): () => void;
   /** Fire once the database is usable. Returns an unsubscribe. */
   onDatabaseReady?(listener: () => void): () => void;
   logInfo(message: string): void;
@@ -104,6 +105,7 @@ interface SessionDriveState {
   backoffIndex: number;
   backoffHandle: unknown | null;
   reportHandle: unknown | null;
+  cancellation: AbortController;
   reportGeneration: number;
   reportDispatchTimes: number[];
   lastReportDelayMs: number;
@@ -125,10 +127,15 @@ export class QueueDriveService {
   private readonly now: () => number;
   private readonly sessions = new Map<string, SessionDriveState>();
   private disposed = false;
+  private readonly unsubscribeArchive?: () => void;
 
   constructor(deps: QueueDriveDeps) {
     this.deps = deps;
     this.now = deps.now ?? Date.now;
+    this.unsubscribeArchive = deps.onSubtreeArchive?.(async (ids, archived) => {
+      if (!archived) return;
+      for (const id of ids) this.cancelSession(id);
+    });
     this.timers = deps.timers ?? {
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
@@ -149,10 +156,12 @@ export class QueueDriveService {
     state.reportGeneration += 1;
     if (state.reportHandle !== null) return { scheduled: true, coalesced: true };
     const delayMs = this.reportDelay(sessionId, state);
-    state.reportHandle = this.timers.setTimeout(() => {
+    const handle = this.timers.setTimeout(() => {
+      if (state.reportHandle !== handle || state.cancellation.signal.aborted) return;
       state.reportHandle = null;
       if (!this.disposed) this.requestDrive(sessionId, state.workspacePath, 'held-report');
     }, delayMs);
+    state.reportHandle = handle;
     return { scheduled: true, coalesced: false, delayMs };
   }
 
@@ -177,7 +186,7 @@ export class QueueDriveService {
       state = {
         workspacePath, inFlight: null, rerunReason: null,
         backoffIndex: 0, backoffHandle: null,
-        reportHandle: null, reportGeneration: 0,
+        reportHandle: null, reportGeneration: 0, cancellation: new AbortController(),
         reportDispatchTimes: [], lastReportDelayMs: HELD_REPORT_DRIVE_DELAY_MS,
         wakeSubscriptions: new Map(),
       };
@@ -220,14 +229,27 @@ export class QueueDriveService {
     return tracked;
   }
 
+  /** Invalidates callbacks already in flight as well as scheduled retries. */
+  cancelSession(sessionId: string): void {
+    const state = this.sessions.get(sessionId);
+    if (!state) return;
+    state.cancellation.abort();
+    this.clearReportTimer(state);
+    this.disarm(sessionId);
+    this.sessions.delete(sessionId);
+  }
+
+  /** The attempt keeps this signal across provider lookup, claim and handoff. */
+  cancellationSignal(sessionId: string, workspacePath: string): AbortSignal {
+    if (this.disposed) return AbortSignal.abort();
+    return this.stateFor(sessionId, workspacePath).cancellation.signal;
+  }
+
   /** Drop all timers and subscriptions (app shutdown). */
   dispose(): void {
     this.disposed = true;
-    for (const sessionId of Array.from(this.sessions.keys())) {
-      this.disarm(sessionId);
-      this.clearReportTimer(this.sessions.get(sessionId)!);
-    }
-    this.sessions.clear();
+    this.unsubscribeArchive?.();
+    for (const sessionId of this.sessions.keys()) this.cancelSession(sessionId);
   }
 
   private async run(sessionId: string, initialReason: DriveReason): Promise<DriveOutcome> {
@@ -258,6 +280,7 @@ export class QueueDriveService {
         outcome = { kind: 'deferred', reason: 'provider-unavailable' };
       }
 
+      if (state.cancellation.signal.aborted) return { kind: 'nothing-pending' };
       this.applyOutcome(sessionId, reason, outcome);
       // An arrival during the attempt owns its own timer. Never cancel it on
       // behalf of a batch that was already being claimed when it arrived.
@@ -322,7 +345,7 @@ export class QueueDriveService {
 
     const fire = () => {
       const current = this.sessions.get(sessionId);
-      if (!current) return;
+      if (current !== state) return;
       this.disarmWake(sessionId, blocked);
       this.requestDrive(sessionId, current.workspacePath, WAKE_REASON[blocked]);
     };
@@ -370,7 +393,7 @@ export class QueueDriveService {
 
     state.backoffHandle = this.timers.setTimeout(() => {
       const current = this.sessions.get(sessionId);
-      if (!current) return;
+      if (current !== state) return;
       current.backoffHandle = null;
       this.requestDrive(sessionId, current.workspacePath, 'safety-sweep');
     }, delay);

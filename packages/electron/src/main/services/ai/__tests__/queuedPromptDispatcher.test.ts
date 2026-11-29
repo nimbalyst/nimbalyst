@@ -75,6 +75,36 @@ describe('queuedPromptDispatcher', () => {
     expect(processingSet.has('session')).toBe(false);
   });
 
+  it.each(['claim', 'handoff'])('does not deliver a report archived during %s', async phase => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const row = { id: 'report', prompt: 'child finished' };
+    const startSession = vi.fn(async () => {});
+    const send = vi.fn(async () => ({ content: 'unexpected' }));
+    const queueStore = {
+      listPending: async () => [row],
+      claim: async () => {
+        if (phase === 'claim') controller.abort();
+        return row;
+      },
+      fail: vi.fn(async () => {}), complete: vi.fn(async () => {}),
+    };
+    const continueChain = vi.fn(async () => {});
+    await tryClaimAndDispatchNextQueuedPrompt({
+      signal: controller.signal, queueStore, startSession, sendMessageHandler: send,
+      continueQueuedPromptChain: continueChain, logError: vi.fn(), logInfo: vi.fn(), onPromptClaimed: vi.fn(),
+      processingSet: new SessionProcessingGuard(), sessionId: 'parent', workspacePath: '/ws', source: 'held-report',
+      targetWindow: { isDestroyed: () => false, webContents: { mainFrame: {} } } as unknown as Electron.BrowserWindow,
+    });
+    controller.abort();
+    await vi.runAllTimersAsync();
+    expect(startSession).toHaveBeenCalledTimes(phase === 'claim' ? 0 : 1);
+    expect(send).not.toHaveBeenCalled();
+    expect(continueChain).not.toHaveBeenCalled();
+    expect(queueStore.fail).toHaveBeenCalledOnce();
+    expect(queueStore.complete).not.toHaveBeenCalled();
+  });
+
   it('starts the session before dispatching a claimed queued prompt', async () => {
     vi.useFakeTimers();
 

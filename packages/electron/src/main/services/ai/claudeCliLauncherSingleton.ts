@@ -258,9 +258,11 @@ const cliFileWatcher = new HooklessAgentFileWatcher();
  * `SessionStateManager`.
  */
 export async function ensureClaudeCliSession(
-  input: EnsureClaudeCliSessionInput
+  input: EnsureClaudeCliSessionInput,
+  signal?: AbortSignal,
 ): Promise<EnsureClaudeCliSessionResult> {
   await claimExternalSessionForLocalExecution(input.sessionId);
+  signal?.throwIfAborted();
   const manager = getTerminalSessionManager();
   if (manager.isTerminalActive(input.sessionId)) {
     return { success: true, alreadyActive: true };
@@ -334,6 +336,7 @@ export async function ensureClaudeCliSession(
       // its own default rather than blocking the launch.
       const effortLevel = await resolveClaudeCliEffortLevel(input);
 
+      signal?.throwIfAborted();
       await launcher.launch({
         sessionId: input.sessionId,
         workspacePath: input.workspacePath,

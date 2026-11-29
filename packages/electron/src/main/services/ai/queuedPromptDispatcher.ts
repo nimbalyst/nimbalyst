@@ -74,6 +74,7 @@ export interface QueuedPromptStoreLike {
 }
 
 interface DispatchClaimedQueuedPromptOptions {
+  signal?: AbortSignal;
   claimed: ClaimedQueuedPrompt;
   /**
    * Every row this turn delivers. Defaults to `[claimed.id]`; a coalesced run
@@ -166,6 +167,7 @@ export async function dispatchClaimedQueuedPrompt(
         senderFrame: targetWindow.webContents.mainFrame,
       } as Electron.IpcMainInvokeEvent;
 
+      options.signal?.throwIfAborted();
       await sendMessageHandler(mockEvent, claimed.prompt, docContext, sessionId, workspacePath);
       for (const promptId of settleIds) {
         await queueStore.complete(promptId);
@@ -196,7 +198,7 @@ export async function dispatchClaimedQueuedPrompt(
         return;
       }
       try {
-        await continueQueuedPromptChain(
+        if (!options.signal?.aborted) await continueQueuedPromptChain(
           sessionId,
           workspacePath,
           targetWindow,
@@ -216,7 +218,7 @@ export async function dispatchClaimedQueuedPrompt(
           logError(`[AIService] ${source} finally: chain-settled hook failed:`, settledErr);
         }
       }
-      if (onAfterSettled) {
+      if (onAfterSettled && !options.signal?.aborted) {
         try {
           await onAfterSettled();
         } catch (afterErr) {
@@ -228,6 +230,7 @@ export async function dispatchClaimedQueuedPrompt(
 }
 
 interface TryClaimAndDispatchNextQueuedPromptOptions {
+  signal?: AbortSignal;
   continueQueuedPromptChain: DispatchClaimedQueuedPromptOptions['continueQueuedPromptChain'];
   logError: DispatchClaimedQueuedPromptOptions['logError'];
   logInfo: (message: string) => void;
@@ -304,6 +307,7 @@ export async function tryClaimAndDispatchNextQueuedPrompt(
     const nextPrompt = run[0];
     logInfo(`[AIService] ${source}: processing prompt ${nextPrompt.id} for session ${sessionId}`);
 
+    if (options.signal?.aborted) return false;
     const claimedHead = await queueStore.claim(nextPrompt.id);
     if (!claimedHead) {
       logInfo(`[AIService] ${source}: prompt ${nextPrompt.id} already claimed`);
@@ -315,6 +319,7 @@ export async function tryClaimAndDispatchNextQueuedPrompt(
     // the row behind it forward would deliver the run out of order.
     const claimedRun = [claimedHead];
     for (const queued of run.slice(1)) {
+      if (options.signal?.aborted) break;
       const claimedNext = await queueStore.claim(queued.id);
       if (!claimedNext) break;
       claimedRun.push(claimedNext);
@@ -335,6 +340,10 @@ export async function tryClaimAndDispatchNextQueuedPrompt(
       logInfo(`[AIService] ${source}: coalesced ${claimedRun.length} queued prompts into one turn for session ${sessionId}`);
     }
 
+    if (options.signal?.aborted) {
+      for (const id of claimedIds) await queueStore.fail(id, 'Queue delivery cancelled before dispatch');
+      return false;
+    }
     if (!sendMessageHandler) {
       for (const promptId of claimedIds) {
         await queueStore.fail(promptId, 'sendMessageHandler not initialized');
@@ -344,6 +353,7 @@ export async function tryClaimAndDispatchNextQueuedPrompt(
     }
 
     await dispatchClaimedQueuedPrompt({
+      signal: options.signal,
       claimed,
       claimedIds,
       continueQueuedPromptChain,

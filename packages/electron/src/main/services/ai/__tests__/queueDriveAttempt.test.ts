@@ -98,6 +98,19 @@ describe('runQueueDriveAttempt', () => {
     expect(deps.dispatch).not.toHaveBeenCalled();
   });
 
+  it('holds a report if the parent starts waiting for input during window resolution', async () => {
+    let waiting = false;
+    const deps = createDeps({
+      isAwaitingUserInput: () => waiting,
+      resolveWindow: async () => {
+        waiting = true;
+        return { kind: 'window', window: { id: 1 }, opened: false };
+      },
+    });
+    expect(await run(deps, 'held-report')).toEqual({ kind: 'deferred', reason: 'session-busy' });
+    expect(deps.dispatch).not.toHaveBeenCalled();
+  });
+
   it('defers as no-window rather than dropping the prompt', async () => {
     const deps = createDeps({
       resolveWindow: vi.fn(async () => ({ kind: 'deferred', reason: 'no-window' }) as const),

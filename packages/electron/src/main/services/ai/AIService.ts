@@ -81,6 +81,7 @@ import { registerModelHandlers } from './ipc/registerModelHandlers';
 import { registerProjectSettingsHandlers } from './ipc/registerProjectSettingsHandlers';
 import { registerExtensionChatHandlers } from './ipc/registerExtensionChatHandlers';
 import { SessionProcessingGuard, tryClaimAndDispatchNextQueuedPrompt } from './queuedPromptDispatcher';
+import { onSubtreeArchive } from '../sessionHierarchy';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import {
   QueueDriveService,
@@ -364,6 +365,7 @@ export class AIService {
     if (!this.queueDriveService) {
       this.queueDriveService = new QueueDriveService({
         attempt: (input) => this.attemptQueueDrive(input),
+        onSubtreeArchive,
         onWindowAvailable: (workspacePath, listener) =>
           onWorkspaceWindowAvailable((availablePath) => {
             if (availablePath === workspacePath) listener();
@@ -442,6 +444,7 @@ export class AIService {
     workspacePath: string;
     reason: DriveReason;
   }): Promise<DriveOutcome> {
+    const signal = this.getQueueDrive().cancellationSignal(sessionId, workspacePath);
     const { getQueuedPromptsStore } = await import('../RepositoryManager');
     let queueStore: ReturnType<typeof getQueuedPromptsStore>;
     try {
@@ -471,7 +474,7 @@ export class AIService {
           return failed;
         },
         dispatch: ({ sessionId: id, workspacePath: path, window, reason: driveReason }) =>
-          this.tryDispatchNextQueuedPrompt(id, path, window, `queue-drive:${driveReason}`),
+          this.tryDispatchNextQueuedPrompt(id, path, window, `queue-drive:${driveReason}`, signal),
         logWarn: (message) => logger.main.warn(message),
       },
       { sessionId, workspacePath, reason },
@@ -937,6 +940,7 @@ export class AIService {
     workspacePath: string,
     targetWindow: Electron.BrowserWindow | null,
     source: string,
+    signal = this.getQueueDrive().cancellationSignal(sessionId, workspacePath),
   ): Promise<boolean> {
     // NIM-834: claude-code-cli sessions have no in-process turn driver — the SDK
     // dispatch below would call the provider's Phase 1 sendMessage stub and mark
@@ -944,15 +948,14 @@ export class AIService {
     // scheduled wakeups for CLI sessions). Route them onto the CLI's PTY
     // queue-drain rails instead: launch the genuine CLI if needed and let the
     // PID watcher's idle flush deliver the prompt.
-    let dispatchSession: { provider?: string; model?: string | null; worktreeId?: string | null } | null = null;
-    try {
-      const { AISessionsRepository } = await import('@nimbalyst/runtime/storage/repositories/AISessionsRepository');
-      dispatchSession = await AISessionsRepository.get(sessionId);
-    } catch (lookupError) {
-      logger.main.warn(`[AIService] ${source}: provider lookup failed before queued dispatch:`, lookupError);
+    const dispatchSession = await AISessionsRepository.get(sessionId);
+    if (signal.aborted) return false;
+    if (!dispatchSession || dispatchSession.isArchived) {
+      this.getQueueDrive().cancelSession(sessionId);
+      return false;
     }
     if (dispatchSession?.provider === 'claude-code-cli') {
-      return this.dispatchQueuedPromptToClaudeCliSession(sessionId, workspacePath, dispatchSession, source);
+      return this.dispatchQueuedPromptToClaudeCliSession(sessionId, workspacePath, dispatchSession, source, signal);
     }
 
     const { getQueuedPromptsStore } = await import('../RepositoryManager');
@@ -966,6 +969,7 @@ export class AIService {
     let settledChildErrored = false;
 
     return tryClaimAndDispatchNextQueuedPrompt({
+      signal,
       continueQueuedPromptChain: (nextSessionId, nextWorkspacePath, nextTargetWindow, nextSource) =>
         this.continueQueuedPromptChain(nextSessionId, nextWorkspacePath, nextTargetWindow, nextSource),
       logError: (message, error) => logger.main.error(message, error),
@@ -1040,6 +1044,7 @@ export class AIService {
     workspacePath: string,
     session: { model?: string | null; worktreeId?: string | null },
     source: string,
+    signal?: AbortSignal,
   ): Promise<boolean> {
     let cwd: string | undefined;
     if (session.worktreeId) {
@@ -1058,10 +1063,16 @@ export class AIService {
     return dispatchQueuedPromptToClaudeCli(
       {
         isTerminalActive: (id) => terminalManager.isTerminalActive(id),
-        ensureSession: (input) => ensureClaudeCliSession(input),
+        ensureSession: (input) => {
+          signal?.throwIfAborted();
+          return ensureClaudeCliSession(input, signal);
+        },
         getLiveTurnState: (id) => terminalManager.getClaudeCliLiveTurnState(id),
         getSnapshotStatus: (id) => getSessionStateManager().getSessionState(id)?.status ?? null,
-        flushNext: (id, ws) => flushNextClaudeCliQueuedPromptForSession(id, ws),
+        flushNext: (id, ws) => {
+          signal?.throwIfAborted();
+          return flushNextClaudeCliQueuedPromptForSession(id, ws);
+        },
         logInfo: (message) => logger.main.info(`[AIService] ${source}: ${message}`),
         logWarn: (message) => logger.main.warn(`[AIService] ${source}: ${message}`),
       },
@@ -1429,6 +1440,7 @@ export class AIService {
   }
 
   public destroy() {
+    this.queueDriveService?.dispose();
     try {
       // Clean up all providers with error handling
       ProviderFactory.destroyAll();
