@@ -8,10 +8,12 @@ import { logger } from '../utils/logger';
  *
  * Only a confirmed absence means "not here": the path itself gives ENOENT or
  * ENOTDIR (checked with lstat too, so a symlink whose target is missing still
- * counts as an entry) while the workspace root is a folder this process can
- * list. A read error is not evidence of deletion: every other error (a folder
- * at the path reads as EISDIR) and a root that is missing or cannot be listed
- * are unknown. An unknown copy is left alone, with no delete, no write and no
+ * counts as an entry), no folder between the root and the path is a link whose
+ * target is missing, and the workspace root is a folder this process can list
+ * both before and after the path is probed. A read error is not evidence of
+ * deletion: every other error (a folder at the path reads as EISDIR), a
+ * dangling folder link and a root that is missing or cannot be listed are
+ * unknown. An unknown copy is left alone, with no delete, no write and no
  * baseline or stamp change, and the next manifest build or sync asks again.
  */
 export type LocalCopy =
@@ -58,7 +60,41 @@ export async function readLocalCopy(filePath: string, workspacePath: string): Pr
   } catch (err) {
     if (!ABSENT_CODES.has(errorCode(err))) return { kind: 'unknown', code: errorCode(err), reason: 'file' };
   }
+  const folder = await danglingFolderLink(filePath, workspacePath);
+  if (folder) return folder;
+  // The root may have moved while the path was probed; its ENOENT then says nothing about the doc.
+  const rootAfter = await rootProblem(workspacePath);
+  if (rootAfter) return { kind: 'unknown', code: rootAfter, reason: 'root' };
   return { kind: 'absent' };
+}
+
+/**
+ * lstat follows every part of a path but the last, so a doc inside a folder
+ * that is a link to an unplugged drive gives ENOENT like a deleted one. Walks
+ * up from the doc's folder to the first one that exists below the root: a
+ * link there whose target is missing makes the doc unknown.
+ */
+async function danglingFolderLink(filePath: string, workspacePath: string): Promise<LocalCopy | null> {
+  for (let dir = path.dirname(filePath); isBelow(dir, workspacePath); dir = path.dirname(dir)) {
+    try {
+      if (!(await fs.lstat(dir)).isSymbolicLink()) return null;
+    } catch (err) {
+      if (ABSENT_CODES.has(errorCode(err))) continue;
+      return { kind: 'unknown', code: errorCode(err), reason: 'file' };
+    }
+    try {
+      await fs.stat(dir);
+      return null;
+    } catch (err) {
+      return { kind: 'unknown', code: errorCode(err), reason: 'link' };
+    }
+  }
+  return null;
+}
+
+function isBelow(dir: string, workspacePath: string): boolean {
+  const rel = path.relative(workspacePath, dir);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
 /** What to do with one offered remote file, given what is on disk here. */
@@ -117,7 +153,7 @@ export class UnknownLocalCopyWarnings {
       logger.main.warn(`[ProjectFileSync] Workspace ${workspacePath} is missing or cannot be listed (${local.code}); sending no deletes and writing nothing for it until it is back`);
       return;
     }
-    const what = local.reason === 'link' ? 'is a link whose target is missing' : `exists but could not be read (${local.code})`;
+    const what = local.reason === 'link' ? 'is a link, or is in a linked folder, whose target is missing' : `exists but could not be read (${local.code})`;
     logger.main.warn(`[ProjectFileSync] ${path.relative(workspacePath, filePath)} ${what}; leaving it alone, with no delete and no overwrite, until a later sync can read it`);
   }
 }

@@ -39,7 +39,22 @@ type RemoteWriteOutcome =
   | 'written' | 'in-sync' | 'not-sync-path' | 'deferred-dirty'
   | 'kept-local-newer' | 'kept-local-diverged' | 'moved-away' | 'deleted-locally' | 'failed'
   // On disk but unreadable, or the workspace root is missing: nothing done (projectFileSyncLocalState).
-  | 'unknown-local';
+  | 'unknown-local'
+  // A delete held for its re-check that a later remote offer or delete of the doc replaced: nothing done.
+  | 'superseded'
+  // A held delete whose doc is open with unsaved edits at the re-check: nothing done or deferred.
+  | 'dirty-at-recheck';
+
+/**
+ * A delete decided on a missing file, held for its re-check. A remote offer or
+ * delete of the same doc that arrives meanwhile supersedes it: `fileDelete`
+ * carries no version, so the held delete would remove whatever the server
+ * holds by then, and the later message decides for itself.
+ */
+interface HeldDelete {
+  file: ProjectSyncFileUpdate;
+  superseded: boolean;
+}
 
 /**
  * The wait before a delete decided on a missing file is checked once more. An
@@ -71,6 +86,8 @@ export class ProjectFileSyncService {
   private unknownLocalWarnings = new UnknownLocalCopyWarnings();
   /** Watcher unlinks whose path is being checked again, by path; a save of the path supersedes the check. */
   private localDeleteChecks = new Map<string, { superseded: boolean }>();
+  /** Deletes waiting for their re-check, by syncId. */
+  private heldDeletes = new Map<string, HeldDelete>();
   /** The pause before a delete's re-check; a field so tests can stand in for the clock. */
   private waitBeforeLocalDelete = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, LOCAL_DELETE_RECHECK_MS));
   private wikiRules = new ProjectSyncWikiRules({
@@ -472,13 +489,17 @@ export class ProjectFileSyncService {
       if (outcome !== 'recheck') outcomes.set(outcome, [...(outcomes.get(outcome) ?? []), syncId]);
     };
     // Deletes the offers decided on, each decided again after one shared wait.
-    const recheck: ProjectSyncFileUpdate[] = [];
+    const recheck: HeldDelete[] = [];
     for (const file of filesToWrite) {
       record(await this.writeRemoteFileToDisk(projectId, cache.workspacePath, file, recheck), file.syncId);
     }
     if (recheck.length > 0) {
-      await this.waitBeforeLocalDelete();
-      for (const file of recheck) record(await this.writeRemoteFileToDisk(projectId, cache.workspacePath, file, 'confirmed'), file.syncId);
+      try {
+        await this.waitBeforeLocalDelete();
+        for (const held of recheck) record(await this.writeRemoteFileToDisk(projectId, cache.workspacePath, held.file, held), held.file.syncId);
+      } finally {
+        for (const held of recheck) this.releaseHeldDelete(held);
+      }
     }
     if (filesToWrite.length > 0) {
       // Per outcome, with the syncIds of everything not written. A set of files
@@ -491,6 +512,7 @@ export class ProjectFileSyncService {
 
     // Delete files that were deleted on server
     for (const syncId of response.deletedSyncIds) {
+      this.supersedeHeldDelete(syncId);
       const filePath = cache.fileMap.get(syncId);
       if (filePath) {
         // Don't delete a file open with unsaved edits; defer until the editor is
@@ -567,6 +589,7 @@ export class ProjectFileSyncService {
   private async handleRemoteFileDelete(_projectId: string, syncId: string): Promise<void> {
     const cache = this.fileMapFor(_projectId);
     if (!cache) return;
+    this.supersedeHeldDelete(syncId);
 
     const filePath = cache.fileMap.get(syncId);
     if (filePath) {
@@ -642,25 +665,35 @@ export class ProjectFileSyncService {
    *
    * @param deletes how a delete this offer decides on is confirmed. A sync
    *   response passes a list, gets 'recheck' back, and offers the file again
-   *   with 'confirmed' after one wait for the whole list; any other caller
+   *   with its held delete after one wait for the whole list; any other caller
    *   waits for its own file. The delete goes out only when the second look
-   *   decides it too.
+   *   decides it too and no later remote offer or delete of the doc has
+   *   superseded it.
    */
   private async writeRemoteFileToDisk(
     projectId: string,
     workspacePath: string,
     file: ProjectSyncFileUpdate,
-    deletes: ProjectSyncFileUpdate[] | 'wait' | 'confirmed' = 'wait',
+    deletes: HeldDelete[] | 'wait' | HeldDelete = 'wait',
   ): Promise<RemoteWriteOutcome | 'recheck'> {
     const filePath = path.join(workspacePath, file.relativePath);
     // An older client may have pushed wiki trash; it is not restored into the
     // trash here. Wiki tables are only written inside this desktop's wiki folder.
     if (!isProjectSyncPath(filePath, workspacePath)) return 'not-sync-path';
 
+    // A re-check acts only for the version it held; a first look is a newer
+    // message about the doc than any delete still held for it.
+    const held = typeof deletes === 'object' && !Array.isArray(deletes) ? deletes : null;
+    if (!held) this.supersedeHeldDelete(file.syncId);
+
     // Never overwrite an editor's unsaved buffer. Hold the remote write until the
     // editor saves or closes, then retry it through the normal guard below. A
     // newer write supersedes any pending delete for the same path.
     if (dirtyEditorRegistry.isDirty(filePath)) {
+      // A re-check does not defer: whatever was deferred for the path since its
+      // first look is newer, and the delete is not confirmed while the doc is
+      // open with unsaved edits. The next sync offers the doc again.
+      if (held) return 'dirty-at-recheck';
       this.deferredRemoteDeletes.delete(filePath);
       this.deferredRemoteWrites.set(filePath, { projectId, workspacePath, file });
       logger.main.info(`[ProjectFileSync] Deferring remote write to dirty editor: ${file.relativePath}`);
@@ -680,6 +713,8 @@ export class ProjectFileSyncService {
         inWiki: isInWiki(filePath, workspacePath),
         movedAway: local.kind === 'absent' && await this.wikiRules.isMovedAwayLocally(projectId, workspacePath, file),
       });
+      // Checked after the last read: a newer message may have arrived during the wait or the read.
+      if (held?.superseded) return 'superseded';
 
       if (plan === 'leave-unknown') {
         // Nothing deleted, written or recorded: the next manifest build or sync offers it again.
@@ -728,12 +763,17 @@ export class ProjectFileSyncService {
         // is still written. Inside the wiki the move rules decide, and restore
         // unless the moved copy provably holds the content.
         if (Array.isArray(deletes)) {
-          deletes.push(file);
+          deletes.push(this.holdDelete(file));
           return 'recheck';
         }
         if (deletes === 'wait') {
-          await this.waitBeforeLocalDelete();
-          return this.writeRemoteFileToDisk(projectId, workspacePath, file, 'confirmed');
+          const mine = this.holdDelete(file);
+          try {
+            await this.waitBeforeLocalDelete();
+            return await this.writeRemoteFileToDisk(projectId, workspacePath, file, mine);
+          } finally {
+            this.releaseHeldDelete(mine);
+          }
         }
         if (plan === 'delete-deleted-locally') logger.main.info(`[ProjectFileSync] Deleted locally since last sync: ${file.relativePath}`);
         this.handleFileDeleted(file.syncId, projectId);
@@ -776,6 +816,21 @@ export class ProjectFileSyncService {
       logger.main.error(`[ProjectFileSync] Failed to write remote file: ${file.relativePath}`, err);
       return 'failed';
     }
+  }
+
+  private holdDelete(file: ProjectSyncFileUpdate): HeldDelete {
+    const held = { file, superseded: false };
+    this.heldDeletes.set(file.syncId, held);
+    return held;
+  }
+
+  private supersedeHeldDelete(syncId: string): void {
+    const held = this.heldDeletes.get(syncId);
+    if (held) held.superseded = true;
+  }
+
+  private releaseHeldDelete(held: HeldDelete): void {
+    if (this.heldDeletes.get(held.file.syncId) === held) this.heldDeletes.delete(held.file.syncId);
   }
 
   /**

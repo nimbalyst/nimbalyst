@@ -1083,27 +1083,30 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
   let service: ProjectFileSyncService;
   let provider: Record<'pushFileContent' | 'pushFileBatch' | 'deleteFile' | 'resync' | 'disconnectAll', Mock>;
   let waits: Mock;
+  /** The service's own wait (a real timer), which `newService` replaces with `waits`. */
+  let productionWait: () => Promise<void>;
   let warn: MockInstance;
   let info: MockInstance;
   const locked: string[] = [];
   const extraDirs: string[] = [];
 
-  function newService(): { svc: ProjectFileSyncService; prov: typeof provider; wait: Mock } {
+  function newService(): { svc: ProjectFileSyncService; prov: typeof provider; wait: Mock; ownWait: () => Promise<void> } {
     const svc = new ProjectFileSyncService();
     const prov = {
       pushFileContent: vi.fn(ackContent), pushFileBatch: vi.fn(ackBatch), deleteFile: vi.fn(), resync: vi.fn(), disconnectAll: vi.fn(),
     };
     (svc as any).provider = prov;
+    const ownWait = (svc as any).waitBeforeLocalDelete;
     const wait = vi.fn(async () => {});
     (svc as any).waitBeforeLocalDelete = wait;
-    return { svc, prov, wait };
+    return { svc, prov, wait, ownWait };
   }
 
   beforeEach(async () => {
     dirtyEditorRegistry.clear();
     dbBaselineStore.clear();
     ws = await mkdtemp(path.join(os.tmpdir(), 'pfs-unreadable-'));
-    ({ svc: service, prov: provider, wait: waits } = newService());
+    ({ svc: service, prov: provider, wait: waits, ownWait: productionWait } = newService());
     (service as any)._fileMapCache = new Map([['proj', { fileMap: new Map(), workspacePath: ws }]]);
     (service as any).projectStates.set('proj', new Map());
     warn = vi.spyOn(logger.main, 'warn');
@@ -1893,6 +1896,355 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
     // The re-check really was in flight across the save.
     expect(held).toEqual([a.abs]);
     expect((service as any).localDeleteChecks.size).toBe(0);
+  });
+
+  // Review round 1: S-1 (a dangling folder link), S-3 (the root moves during the probe), B1 (the
+  // production wait, with fake timers) and B2 (a held delete acts only for the version it checked).
+
+  /** docs/ moved to another drive (a temp folder) and linked back, as `ln -s /media/usb/docs docs` leaves it. */
+  async function linkFolderToDrive(folder: string) {
+    const drive = await mkdtemp(path.join(os.tmpdir(), 'pfs-unreadable-drive-'));
+    extraDirs.push(drive, `${drive}-unplugged`);
+    const target = path.join(drive, path.basename(folder));
+    await rename(folder, target);
+    await symlink(target, folder);
+    return { target, unplug: () => rename(drive, `${drive}-unplugged`), replug: () => rename(`${drive}-unplugged`, drive) };
+  }
+
+  it.skipIf(process.platform === 'win32')('S-1: docs in a synced folder that is a link to an unplugged drive are not deleted by a sync or by the watcher', async () => {
+    const { docs, files } = await syncedFolder();
+    const drive = await linkFolderToDrive(docs);
+    // Mounted: the scan does not follow the linked folder, and the server's offers read as in sync.
+    expect(await (service as any).buildManifest(ws, 'proj', { seedBaseline: false })).toEqual([]);
+    await respond({ newFiles: files.map((f) => offer(f.rel, f.content)) });
+    expect(summaries()).toEqual([{ 'in-sync': { count: 2, ids: files.map((f) => f.syncId) } }]);
+    const before = files.map((f) => stateOf(f.syncId));
+    fsMock.spies.mkdir.mockClear();
+    fsMock.spies.writeFile.mockClear();
+
+    await drive.unplug();
+    await respond({ newFiles: files.map((f) => offer(f.rel, f.content)) });
+    for (const f of files) await service.handleFileDeletedByPath(f.abs, ws, 'proj');
+
+    expect(provider.deleteFile).not.toHaveBeenCalled();
+    expect(waits).not.toHaveBeenCalled();
+    expect(summaries()[1]).toEqual({ 'unknown-local': { count: 2, ids: files.map((f) => f.syncId) } });
+    expect(files.map((f) => stateOf(f.syncId))).toEqual(before);
+    for (const f of files) expect(warnings(f.rel).filter((m) => m.includes('linked folder'))).toHaveLength(1);
+    expect(fsMock.spies.mkdir.mock.calls.filter(([p]) => underWs(String(p)))).toEqual([]);
+    expect(fsMock.spies.writeFile.mock.calls.filter(([p]) => underWs(String(p)))).toEqual([]);
+    await drive.replug();
+    for (const f of files) expect(await readFile(f.abs, 'utf-8')).toBe(f.content);
+  });
+
+  it.skipIf(process.platform === 'win32')('S-1 (deeper): a doc two folders below a dangling folder link is not deleted', async () => {
+    const a = await seed(path.join('docs', 'sub', 'a.md'), '# A\n');
+    const drive = await linkFolderToDrive(path.join(ws, 'docs'));
+    await drive.unplug();
+    await respond({ newFiles: [offer(a.rel, a.content)] });
+    await service.handleFileDeletedByPath(a.abs, ws, 'proj');
+    expect(provider.deleteFile).not.toHaveBeenCalled();
+    expect(summaries()).toEqual([{ 'unknown-local': { count: 1, ids: [a.syncId] } }]);
+    await drive.replug();
+    expect(await readFile(a.abs, 'utf-8')).toBe('# A\n');
+  });
+
+  it.skipIf(process.platform === 'win32')('S-1 (mounted): a doc deleted inside a linked folder whose drive is mounted is still deleted on the server', async () => {
+    const { docs, files } = await syncedFolder();
+    const drive = await linkFolderToDrive(docs);
+    await rm(path.join(drive.target, 'a.md'));
+    await respond({ newFiles: files.map((f) => offer(f.rel, f.content)) });
+    expect(provider.deleteFile.mock.calls).toEqual([['proj', files[0].syncId]]);
+    expect(summaries()).toEqual([{ 'in-sync': { count: 1, ids: [files[1].syncId] }, 'deleted-locally': { count: 1, ids: [files[0].syncId] } }]);
+  });
+
+  it('S-1 (injected): a missing doc whose folder cannot be checked (EIO on lstat) is left alone', async () => {
+    const a = await seed(path.join('docs', 'a.md'), '# A\n');
+    await rm(a.abs);
+    const hits = failFs('lstat', (p) => p === path.join(ws, 'docs'), 'EIO');
+    await respond({ newFiles: [offer(a.rel, a.content)] });
+    await service.handleFileDeletedByPath(a.abs, ws, 'proj');
+    expect(provider.deleteFile).not.toHaveBeenCalled();
+    expect(hits).toEqual([path.join(ws, 'docs'), path.join(ws, 'docs')]);
+    expect(summaries()).toEqual([{ 'unknown-local': { count: 1, ids: [a.syncId] } }]);
+    expect(warnings(a.rel).filter((m) => m.includes('EIO'))).toHaveLength(1);
+  });
+
+  it('S-3: a workspace moved between the root check and the doc probe of the re-check sends no delete', async () => {
+    const { files } = await syncedFolder();
+    const a = files[0];
+    await rename(a.abs, `${a.abs}.saving`); // a safe save has the doc aside at the first look
+    waits.mockImplementation(async () => { await rename(`${a.abs}.saving`, a.abs); }); // and is done during the wait
+    let statsOfA = 0;
+    const previous = fsMock.spies.stat.getMockImplementation()!;
+    fsMock.spies.stat.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+      // The re-check's probe: the user's move of the workspace folder lands just before it.
+      if (String(p) === a.abs && ++statsOfA === 2) await rename(ws, `${ws}-moved`);
+      return previous(p, ...rest);
+    });
+    await respond({ newFiles: [offer(a.rel, a.content)] });
+    expect(statsOfA).toBe(2);
+    expect(provider.deleteFile).not.toHaveBeenCalled();
+    expect(await readFile(path.join(`${ws}-moved`, a.rel), 'utf-8')).toBe(a.content);
+    expect(summaries()).toEqual([{ 'unknown-local': { count: 1, ids: [a.syncId] } }]);
+    expect(warnings(ws)).toHaveLength(1);
+  });
+
+  it('S-3 (watcher): a workspace moved while an unlink is checked sends no delete', async () => {
+    const a = await seed(path.join('docs', 'a.md'), '# A\n');
+    let statsOfA = 0;
+    const previous = fsMock.spies.stat.getMockImplementation()!;
+    fsMock.spies.stat.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+      if (String(p) === a.abs && ++statsOfA === 1) await rename(ws, `${ws}-moved`);
+      return previous(p, ...rest);
+    });
+    await service.handleFileDeletedByPath(a.abs, ws, 'proj');
+    expect(statsOfA).toBe(1);
+    expect(provider.deleteFile).not.toHaveBeenCalled();
+    expect(stateOf(a.syncId).baseline?.contentHash).toBe(sha256('# A\n'));
+    expect(await readFile(path.join(`${ws}-moved`, a.rel), 'utf-8')).toBe('# A\n');
+  });
+
+  it('B1 (T4b): the production re-check wait lasts LOCAL_DELETE_RECHECK_MS, 250 ms', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let done = false;
+      const waited = productionWait().then(() => { done = true; });
+      await vi.advanceTimersByTimeAsync(249);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await waited;
+      expect(done).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // The production wait with fake timers (only setTimeout is faked, so the fs is real). Each case waits on
+  // conditions, never on the clock: before the 250 ms are up only the first look has run, whatever the load.
+  for (const via of ['response', 'broadcast', 'deferred write'] as const) {
+    it(`B1 (T4, ${via}): with the production wait, a doc missing for a moment is not decided on before LOCAL_DELETE_RECHECK_MS`, async () => {
+      const a = await seed(path.join('docs', 'a.md'), '# A\n');
+      (service as any).waitBeforeLocalDelete = productionWait;
+      const looks = vi.spyOn(service as any, 'writeRemoteFileToDisk');
+      if (via === 'deferred write') {
+        dirtyEditorRegistry.setDirty(a.abs, true);
+        await respond({ newFiles: [offer(a.rel, a.content)] });
+        expect(summaries()).toEqual([{ 'deferred-dirty': { count: 1, ids: [a.syncId] } }]);
+      }
+      const firstLooks = via === 'deferred write' ? 2 : 1;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        await rename(a.abs, `${a.abs}~`); // a safe save has the doc aside
+        let started: Promise<unknown>;
+        if (via === 'response') started = respond({ newFiles: [offer(a.rel, a.content)] });
+        else if (via === 'broadcast') started = (service as any).handleRemoteFileUpdate('proj', offer(a.rel, a.content));
+        else {
+          const flush = vi.spyOn(service as any, 'flushDeferredWrite');
+          dirtyEditorRegistry.setDirty(a.abs, false);
+          started = flush.mock.results[0].value;
+        }
+        let settled = false;
+        const pending = started.then(() => { settled = true; });
+        // Real I/O turns until the first look parks on its one timer (or finishes without one).
+        while (!settled && vi.getTimerCount() === 0) await new Promise((resolve) => setImmediate(resolve));
+        expect(vi.getTimerCount()).toBe(1);
+        expect(looks).toHaveBeenCalledTimes(firstLooks); // the re-check has not started
+        await vi.advanceTimersByTimeAsync(249);
+        for (let i = 0; i < 50; i++) await new Promise((resolve) => setImmediate(resolve));
+        expect(looks).toHaveBeenCalledTimes(firstLooks);
+        expect(provider.deleteFile).not.toHaveBeenCalled();
+        expect(settled).toBe(false);
+        await rename(`${a.abs}~`, a.abs); // the save is done inside the wait
+        await vi.advanceTimersByTimeAsync(1);
+        await pending;
+        expect(looks).toHaveBeenCalledTimes(firstLooks + 1);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect(await readFile(a.abs, 'utf-8')).toBe('# A\n');
+      expect(stateOf(a.syncId).baseline?.contentHash).toBe(sha256('# A\n'));
+    });
+  }
+
+  /** a.md synced at A, then removed here without its unlink reaching sync (a folder removal, or while the app was closed). */
+  const syncedThenRemoved = async () => {
+    const a = await seed(path.join('docs', 'a.md'), 'A\n');
+    await rm(a.abs);
+    return a;
+  };
+  const phoneB = (rel: string) => offer(rel, 'B from the phone\n', Date.now());
+
+  /** The next re-check wait holds until released; later waits pass at once. */
+  function holdNextWait(): { holding: Promise<void>; release: () => void } {
+    let release: (() => void) | undefined;
+    let reached!: () => void;
+    const holding = new Promise<void>((resolve) => { reached = resolve; });
+    waits.mockImplementationOnce(() => {
+      reached();
+      return new Promise<void>((resolve) => { release = resolve; });
+    });
+    return { holding, release: () => release!() };
+  }
+
+  /** The `n`th lstat of `p` waits until released, then gives the ENOENT it saw before a newer copy could land. */
+  function holdProbe(p: string, n: number): { reached: Promise<void>; release: () => void } {
+    let seen = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let reach!: () => void;
+    const reached = new Promise<void>((resolve) => { reach = resolve; });
+    const previous = fsMock.spies.lstat.getMockImplementation()!;
+    fsMock.spies.lstat.mockImplementation(async (q: unknown, ...rest: unknown[]) => {
+      if (String(q) !== p || ++seen !== n) return previous(q, ...rest);
+      reach();
+      await gate;
+      throw nodeError('ENOENT', 'lstat', p);
+    });
+    return { reached, release };
+  }
+
+  for (const via of ['response', 'broadcast'] as const) {
+    it(`B2 (T5, ${via}): a newer phone edit deferred for a dirty editor during the hold is kept, and no delete goes out`, async () => {
+      const a = await syncedThenRemoved();
+      const { holding, release } = holdNextWait();
+      const pending = via === 'response'
+        ? respond({ newFiles: [offer(a.rel, a.content)] })
+        : (service as any).handleRemoteFileUpdate('proj', offer(a.rel, a.content));
+      await holding;
+      // Inside the hold: the still-open tab gets an edit, and the phone saves a newer B.
+      dirtyEditorRegistry.setDirty(a.abs, true);
+      await (service as any).handleRemoteFileUpdate('proj', phoneB(a.rel));
+      release();
+      await pending;
+      expect((service as any).deferredRemoteWrites.get(a.abs)?.file.content).toBe('B from the phone\n');
+      if (via === 'response') expect(summaries()).toEqual([{ 'dirty-at-recheck': { count: 1, ids: [a.syncId] } }]);
+      expect((service as any).heldDeletes.size).toBe(0);
+
+      // The edits are discarded: the deferred B is written, and nothing is deleted.
+      const flush = vi.spyOn(service as any, 'flushDeferredWrite');
+      dirtyEditorRegistry.setDirty(a.abs, false);
+      await flush.mock.results[0].value;
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect(await readFile(a.abs, 'utf-8')).toBe('B from the phone\n');
+      expect(stateOf(a.syncId).baseline?.contentHash).toBe(sha256('B from the phone\n'));
+    });
+  }
+
+  for (const [editor, via] of [['dirty', 'response'], ['clean', 'response'], ['dirty', 'broadcast'], ['clean', 'broadcast']] as const) {
+    it(`B2 (${editor} editor, ${via}): a newer phone edit that arrives while the re-check reads the disk stops the held offer`, async () => {
+      const a = await syncedThenRemoved();
+      const probe = holdProbe(a.abs, 2); // the first look's lstat is the 1st, the re-check's the 2nd
+      const pending = via === 'response'
+        ? respond({ newFiles: [offer(a.rel, a.content)] })
+        : (service as any).handleRemoteFileUpdate('proj', offer(a.rel, a.content));
+      await probe.reached;
+      if (editor === 'dirty') dirtyEditorRegistry.setDirty(a.abs, true);
+      await (service as any).handleRemoteFileUpdate('proj', phoneB(a.rel));
+      probe.release();
+      await pending;
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      if (via === 'response') expect(summaries()).toEqual([{ superseded: { count: 1, ids: [a.syncId] } }]);
+      if (editor === 'dirty') {
+        const flush = vi.spyOn(service as any, 'flushDeferredWrite');
+        dirtyEditorRegistry.setDirty(a.abs, false);
+        await flush.mock.results[0].value;
+      }
+      expect(await readFile(a.abs, 'utf-8')).toBe('B from the phone\n');
+      expect(stateOf(a.syncId).baseline?.contentHash).toBe(sha256('B from the phone\n'));
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect((service as any).heldDeletes.size).toBe(0);
+    });
+  }
+
+  for (const via of ['broadcast', 'response'] as const) {
+    it(`B2 (T6, ${via}): a remote delete of the doc during the hold supersedes it, so the doc is not written back`, async () => {
+      const a = await syncedThenRemoved();
+      const { holding, release } = holdNextWait();
+      const pending = respond({ newFiles: [offer(a.rel, a.content)] });
+      await holding;
+      // Inside the hold: the still-open tab goes dirty, the phone deletes the doc, the tab is closed unsaved.
+      dirtyEditorRegistry.setDirty(a.abs, true);
+      if (via === 'broadcast') await (service as any).handleRemoteFileDelete('proj', a.syncId);
+      else await respond({ deletedSyncIds: [a.syncId] });
+      const flush = vi.spyOn(service as any, 'flushDeferredDelete');
+      dirtyEditorRegistry.setDirty(a.abs, false);
+      await flush.mock.results[0].value;
+      release();
+      await pending;
+      await expect(stat(a.abs)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect(summaries()).toEqual([{ superseded: { count: 1, ids: [a.syncId] } }]);
+      expect(stateOf(a.syncId)).toEqual({ baseline: undefined, row: undefined, stamp: undefined, mapped: undefined });
+      expect((service as any).heldDeletes.size).toBe(0);
+    });
+  }
+
+  it('B2 (two responses): a second sync response offering the doc during the hold supersedes the first, and one delete goes out', async () => {
+    const a = await syncedThenRemoved();
+    const { holding, release } = holdNextWait();
+    const first = respond({ newFiles: [offer(a.rel, a.content)] });
+    await holding;
+    await respond({ newFiles: [offer(a.rel, a.content)] }); // a resync's answer; its own wait passes at once
+    expect(provider.deleteFile.mock.calls).toEqual([['proj', a.syncId]]);
+    release();
+    await first;
+    expect(provider.deleteFile.mock.calls).toEqual([['proj', a.syncId]]);
+    await expect(stat(a.abs)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(summaries()).toEqual([{ 'deleted-locally': { count: 1, ids: [a.syncId] } }, { superseded: { count: 1, ids: [a.syncId] } }]);
+    expect((service as any).heldDeletes.size).toBe(0);
+  });
+
+  it('B2 (two holds): a hold released after a newer one replaced it leaves the newer one in place to be superseded', async () => {
+    const a = await syncedThenRemoved();
+    const first = holdNextWait();
+    const fromResponse = respond({ newFiles: [offer(a.rel, a.content)] });
+    await first.holding;
+    const second = holdNextWait();
+    const live = (service as any).handleRemoteFileUpdate('proj', offer(a.rel, a.content)); // the same version again, live
+    await second.holding;
+    first.release();
+    await fromResponse;
+    expect(summaries()).toEqual([{ superseded: { count: 1, ids: [a.syncId] } }]);
+    // Inside the live update's hold: the tab goes dirty, the phone deletes the doc, the tab is closed unsaved.
+    dirtyEditorRegistry.setDirty(a.abs, true);
+    await (service as any).handleRemoteFileDelete('proj', a.syncId);
+    const flush = vi.spyOn(service as any, 'flushDeferredDelete');
+    dirtyEditorRegistry.setDirty(a.abs, false);
+    await flush.mock.results[0].value;
+    second.release();
+    await live;
+    await expect(stat(a.abs)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(provider.deleteFile).not.toHaveBeenCalled();
+    expect((service as any).heldDeletes.size).toBe(0);
+  });
+
+  it('B2 (exit): a live update\'s hold that nothing superseded is released once its re-check has sent the delete', async () => {
+    const a = await syncedThenRemoved();
+    await (service as any).handleRemoteFileUpdate('proj', offer(a.rel, a.content));
+    expect(waits).toHaveBeenCalledTimes(1);
+    expect(provider.deleteFile.mock.calls).toEqual([['proj', a.syncId]]);
+    expect((service as any).heldDeletes.size).toBe(0);
+  });
+
+  it('B2 (next sync): a delete left at the re-check for a dirty editor goes out at the next sync once the editor is clean', async () => {
+    const a = await syncedThenRemoved();
+    const { holding, release } = holdNextWait();
+    const pending = respond({ newFiles: [offer(a.rel, a.content)] });
+    await holding;
+    dirtyEditorRegistry.setDirty(a.abs, true);
+    release();
+    await pending;
+    expect(summaries()).toEqual([{ 'dirty-at-recheck': { count: 1, ids: [a.syncId] } }]);
+    expect((service as any).deferredRemoteWrites.size).toBe(0);
+    dirtyEditorRegistry.setDirty(a.abs, false);
+    expect(provider.deleteFile).not.toHaveBeenCalled();
+    expect(stateOf(a.syncId).baseline?.contentHash).toBe(sha256('A\n'));
+
+    await respond({ newFiles: [offer(a.rel, a.content)] });
+    expect(provider.deleteFile.mock.calls).toEqual([['proj', a.syncId]]);
+    expect((service as any).heldDeletes.size).toBe(0);
   });
 
   it('PM-30: planRemoteWrite decides unknown before any delete or write, and keeps the guards in order', async () => {
