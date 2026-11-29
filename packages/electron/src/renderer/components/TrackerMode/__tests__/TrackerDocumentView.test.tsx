@@ -7,9 +7,9 @@
  */
 import { useEffect, useRef } from 'react';
 import { Provider } from 'jotai';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { store } from '@nimbalyst/runtime/store';
+import { store, editorDirtyAtom, makeEditorKey } from '@nimbalyst/runtime/store';
 import type { TrackerRecord } from '@nimbalyst/runtime/core/TrackerRecord';
 import { loadBuiltinTrackers } from '@nimbalyst/runtime/plugins/TrackerPlugin/models';
 import {
@@ -113,6 +113,25 @@ function renderView(overrides: Partial<Parameters<typeof TrackerDocumentView>[0]
 }
 
 describe('TrackerDocumentView', () => {
+  it.each([
+    ['E:\\project\\docs\\wiki/Product/Installer.md', 'E:\\project', 'E:\\project\\docs\\wiki/Product/Installer.md'],
+    ['\\\\server\\share\\wiki\\Installer.md', 'E:\\project', '\\\\server\\share\\wiki\\Installer.md'],
+    ['docs/wiki/Installer.md', '/project/', '/project/docs/wiki/Installer.md'],
+  ])('tracks unsaved changes for backing path %s', (documentPath, workspacePath, expectedPath) => {
+    store.set(replaceAllTrackerItemsAtom, [{
+      ...ITEM,
+      system: { ...ITEM.system, documentPath },
+    }]);
+    const dirtyAtom = editorDirtyAtom(makeEditorKey(expectedPath));
+    store.set(dirtyAtom, true);
+    renderView({ workspacePath });
+
+    expect(screen.getByTestId('tracker-document-breadcrumb').getAttribute('title')).toBe(expectedPath);
+    expect(screen.queryByTestId('tracker-document-breadcrumb-dirty')).not.toBeNull();
+    act(() => store.set(dirtyAtom, false));
+    expect(screen.queryByTestId('tracker-document-breadcrumb-dirty')).toBeNull();
+  });
+
   it('mounts the list-pane search between the pane header and the list, document view only', () => {
     const { unmount } = renderView({
       listPaneSearch: <div data-testid="stub-list-search">search</div>,
