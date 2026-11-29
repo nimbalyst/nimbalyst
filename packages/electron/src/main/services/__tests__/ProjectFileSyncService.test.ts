@@ -1,9 +1,38 @@
 // @vitest-environment node
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock, type MockInstance } from 'vitest';
 import * as os from 'os';
 import * as path from 'path';
 import { createHash } from 'crypto';
-import { mkdtemp, writeFile, rm } from 'fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, utimes, writeFile } from 'fs/promises';
+
+// Pass-through spies on the fs calls the service, its local-copy probe and the
+// inline manifest hasher and scan make (`fs/promises` and `node:fs/promises`
+// share them), so a test can fail one path the way Node fails it. Every other
+// path, and every test that injects nothing, gets the real call.
+const fsMock = vi.hoisted(() => {
+  const names = ['stat', 'lstat', 'readFile', 'readdir', 'opendir', 'writeFile', 'mkdir', 'utimes'] as const;
+  const state = {
+    names,
+    real: {} as Record<(typeof names)[number], (...args: any[]) => any>,
+    spies: {} as Record<(typeof names)[number], import('vitest').Mock>,
+    module: null as Record<string, unknown> | null,
+  };
+  return {
+    ...state,
+    async build(importOriginal: () => Promise<Record<string, unknown>>) {
+      if (state.module) return state.module;
+      const real = await importOriginal();
+      for (const name of names) {
+        state.real[name] = real[name] as (...args: any[]) => any;
+        state.spies[name] = vi.fn(state.real[name]);
+      }
+      state.module = { ...real, ...state.spies, default: { ...(real.default as object), ...state.spies } };
+      return state.module;
+    },
+  };
+});
+vi.mock('fs/promises', (importOriginal) => fsMock.build(importOriginal as () => Promise<Record<string, unknown>>));
+vi.mock('node:fs/promises', (importOriginal) => fsMock.build(importOriginal as () => Promise<Record<string, unknown>>));
 
 // SyncManager pulls in heavy main-process wiring; stub the only function the
 // service touches at import/runtime so the unit can construct in isolation.
@@ -1017,9 +1046,8 @@ describe('ProjectFileSyncService local delete', () => {
       project_id: 'proj-enc', sync_id: syncId, content_hash: 'abc', last_synced_mtime: 123,
     });
 
-    service.handleFileDeletedByPath(filePath, tmpDir, 'proj-enc');
-    // deleteBaseline persists asynchronously
-    await new Promise((r) => setTimeout(r, 20));
+    // Resolves once the path is checked again and the delete is sent.
+    await service.handleFileDeletedByPath(filePath, tmpDir, 'proj-enc');
 
     expect(deleteFile).toHaveBeenCalledWith('proj-enc', syncId);
     expect((service as any).projectStates.get('proj-enc').has(syncId)).toBe(false);
@@ -1035,5 +1063,859 @@ describe('ProjectFileSyncService local delete', () => {
 
     expect(service.getProjectStats('proj-enc')).toEqual({ connected: true, fileCount: 1 });
     expect(service.getProjectStats('unknown')).toEqual({ connected: true, fileCount: 0 });
+  });
+});
+
+/**
+ * A synced doc that is on disk but cannot be read was reported to the server as
+ * deleted (the catch-all around stat + read meant "not here"), so every other
+ * device lost it. Only ENOENT/ENOTDIR with the workspace root present is an
+ * absence; anything else is unknown, and unknown is left alone until a later
+ * sync can read it. A real absence is re-checked once before the delete goes
+ * out. Test titles carry the pre-mortem row ids of this fix.
+ */
+describe('ProjectFileSyncService with a synced doc it cannot read', () => {
+  const noChmod = process.getuid?.() === 0 || process.platform === 'win32';
+  /** Each chmod case also runs with the error injected at the fs boundary, so a root or Windows run still covers the logic. */
+  const HOWS = [['chmod', noChmod], ['injected', false]] as const;
+  const T0 = Math.floor((Date.now() - 120_000) / 1000) * 1000;
+  let ws: string;
+  let service: ProjectFileSyncService;
+  let provider: Record<'pushFileContent' | 'pushFileBatch' | 'deleteFile' | 'resync' | 'disconnectAll', Mock>;
+  let waits: Mock;
+  let warn: MockInstance;
+  let info: MockInstance;
+  const locked: string[] = [];
+  const extraDirs: string[] = [];
+
+  function newService(): { svc: ProjectFileSyncService; prov: typeof provider; wait: Mock } {
+    const svc = new ProjectFileSyncService();
+    const prov = {
+      pushFileContent: vi.fn(ackContent), pushFileBatch: vi.fn(ackBatch), deleteFile: vi.fn(), resync: vi.fn(), disconnectAll: vi.fn(),
+    };
+    (svc as any).provider = prov;
+    const wait = vi.fn(async () => {});
+    (svc as any).waitBeforeLocalDelete = wait;
+    return { svc, prov, wait };
+  }
+
+  beforeEach(async () => {
+    dirtyEditorRegistry.clear();
+    dbBaselineStore.clear();
+    ws = await mkdtemp(path.join(os.tmpdir(), 'pfs-unreadable-'));
+    ({ svc: service, prov: provider, wait: waits } = newService());
+    (service as any)._fileMapCache = new Map([['proj', { fileMap: new Map(), workspacePath: ws }]]);
+    (service as any).projectStates.set('proj', new Map());
+    warn = vi.spyOn(logger.main, 'warn');
+    info = vi.spyOn(logger.main, 'info');
+  });
+
+  afterEach(async () => {
+    warn.mockRestore();
+    info.mockRestore();
+    for (const name of fsMock.names) fsMock.spies[name].mockImplementation(fsMock.real[name]);
+    for (const p of locked.splice(0)) await chmod(p, 0o755).catch(() => undefined);
+    service.shutdown();
+    dirtyEditorRegistry.clear();
+    for (const dir of [ws, `${ws}-moved`, ...extraDirs.splice(0)]) await rm(dir, { recursive: true, force: true });
+  });
+
+  /** An error shaped like Node's own: code, errno, syscall, path, and its message format. */
+  function nodeError(code: string | undefined, syscall: string, filePath: string): NodeJS.ErrnoException {
+    if (code === undefined) return new Error('injected failure without a code');
+    const err = new Error(`${code}: injected, ${syscall} '${filePath}'`) as NodeJS.ErrnoException;
+    err.code = code;
+    const errno = (os.constants.errno as Record<string, number>)[code];
+    if (errno !== undefined) err.errno = -errno;
+    err.syscall = syscall;
+    err.path = filePath;
+    return err;
+  }
+
+  type FsCall = 'stat' | 'lstat' | 'readFile' | 'readdir' | 'opendir';
+  const SYSCALL: Record<FsCall, string> = { stat: 'stat', lstat: 'lstat', readFile: 'open', readdir: 'scandir', opendir: 'opendir' };
+  /** Fail `call` for every path `match` accepts. Returns the paths it failed, so a test can prove it was hit. */
+  function failFs(call: FsCall, match: (p: string) => boolean, code: string | undefined): string[] {
+    const hits: string[] = [];
+    const previous = fsMock.spies[call].getMockImplementation()!;
+    fsMock.spies[call].mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+      if (match(String(p))) {
+        hits.push(String(p));
+        throw nodeError(code, SYSCALL[call], String(p));
+      }
+      return previous(p, ...rest);
+    });
+    return hits;
+  }
+
+  async function lock(p: string, mode: number): Promise<void> {
+    locked.push(p);
+    await chmod(p, mode);
+  }
+
+  /** chmod 000, or the EACCES Node gives on opening such a file. Returns the injected hits. */
+  async function makeUnreadable(abs: string, how: 'chmod' | 'injected'): Promise<string[]> {
+    if (how === 'chmod') {
+      await lock(abs, 0o000);
+      return [];
+    }
+    return failFs('readFile', (p) => p === abs, 'EACCES');
+  }
+
+  /** A file this desktop synced at `content`: on disk, with a baseline (memory and table) and a file-map entry, no disk stamp. */
+  async function seed(rel: string, content: string, mtime = T0, svc = service, root = ws) {
+    const abs = path.join(root, rel);
+    await mkdir(path.dirname(abs), { recursive: true });
+    await writeFile(abs, content, 'utf-8');
+    await utimes(abs, new Date(mtime), new Date(mtime));
+    const syncId = syncIdFromPath(rel);
+    await (svc as any).setBaseline('proj', syncId, sha256(content), mtime);
+    (svc as any)._fileMapCache.get('proj').fileMap.set(syncId, abs);
+    return { rel, abs, syncId, content };
+  }
+
+  const offer = (rel: string, content: string, lastModifiedAt = T0) => ({
+    syncId: syncIdFromPath(rel), relativePath: rel, title: path.basename(rel, '.md'),
+    content, contentHash: sha256(content), lastModifiedAt, hasYjs: false,
+  });
+
+  const respond = (extra: Record<string, unknown>, svc = service) => (svc as any).handleSyncResponse('proj', {
+    updatedFiles: [], newFiles: [], deletedSyncIds: [], needFromClient: [], yjsUpdates: [], ...extra,
+  });
+
+  /** Everything sync keeps about one file. */
+  const stateOf = (syncId: string, svc = service) => ({
+    baseline: (svc as any).projectStates.get('proj')?.get(syncId),
+    row: dbBaselineStore.get(`proj|${syncId}`) ? { ...dbBaselineStore.get(`proj|${syncId}`) } : undefined,
+    stamp: (svc as any).diskStamps.get('proj')?.get(syncId),
+    mapped: (svc as any)._fileMapCache.get('proj')?.fileMap.get(syncId),
+  });
+
+  /** Each sync response's summary line: outcome -> { count, ids }, written -> { count }. */
+  function summaries(): Array<Record<string, { count: number; ids?: string[] }>> {
+    return info.mock.calls.map(([m]) => String(m)).filter((m) => m.includes('handleSyncResponse offered')).map((m) => {
+      const out: Record<string, { count: number; ids?: string[] }> = {};
+      for (const [, name, count, ids] of m.matchAll(/ ([a-z-]+)=(\d+)(?: \[([^\]]*)\])?/g)) {
+        out[name] = ids === undefined ? { count: Number(count) } : { count: Number(count), ids: ids.split(',') };
+      }
+      return out;
+    });
+  }
+
+  const warnings = (needle: string) => warn.mock.calls.map(([m]) => String(m)).filter((m) => m.includes(needle));
+  const underWs = (p: string) => p === ws || p.startsWith(ws + path.sep);
+
+  for (const [how, skip] of HOWS) {
+    it.skipIf(skip)(`PM-1 (${how}): an unreadable synced doc offered back at the agreed version is not deleted, written or forgotten`, async () => {
+      const a = await seed(path.join('docs', 'a.md'), '# A\n');
+      const hits = await makeUnreadable(a.abs, how);
+      const manifest = await (service as any).buildManifest(ws, 'proj', { seedBaseline: false });
+      expect(manifest.map((f: any) => f.syncId)).not.toContain(a.syncId);
+      const before = stateOf(a.syncId);
+
+      await respond({ newFiles: [offer(a.rel, a.content)] });
+
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect(summaries()).toEqual([{ 'unknown-local': { count: 1, ids: [a.syncId] } }]);
+      expect(stateOf(a.syncId)).toEqual(before);
+      expect(before.stamp).toBeUndefined();
+      expect(before.mapped).toBe(a.abs);
+      expect(await readdir(path.join(ws, 'docs'))).toEqual(['a.md']);
+      expect(provider.pushFileContent).not.toHaveBeenCalled();
+      expect(provider.pushFileBatch).not.toHaveBeenCalled();
+      expect(warnings(a.rel).filter((m) => m.includes('EACCES'))).toHaveLength(1);
+      if (how === 'chmod') expect((await stat(a.abs)).mode & 0o777).toBe(0);
+      else expect(hits.filter((p) => p === a.abs).length).toBeGreaterThanOrEqual(2); // the hasher and the offer path
+      fsMock.spies.readFile.mockImplementation(fsMock.real.readFile);
+      await chmod(a.abs, 0o644);
+      expect(await readFile(a.abs, 'utf-8')).toBe('# A\n');
+    });
+  }
+
+  /** a.md and b.md in docs/, synced and stamped by a real first sweep. */
+  async function syncedFolder() {
+    const docs = path.join(ws, 'docs');
+    await mkdir(docs);
+    const files = ['a.md', 'b.md'].map((name) => ({ rel: path.join('docs', name), abs: path.join(docs, name), syncId: syncIdFromPath(path.join('docs', name)), content: `# ${name}\n` }));
+    for (const f of files) {
+      await writeFile(f.abs, f.content, 'utf-8');
+      await utimes(f.abs, new Date(T0), new Date(T0));
+    }
+    await (service as any).buildManifest(ws, 'proj', { seedBaseline: true });
+    for (const f of files) expect(stateOf(f.syncId).stamp).toBeDefined();
+    return { docs, files };
+  }
+
+  for (const [label, mode, skip] of [['chmod 000', 0o000, noChmod], ['chmod 600', 0o600, noChmod], ['injected', null, false]] as const) {
+    it.skipIf(skip)(`PM-2 (${label}): a folder of synced docs that cannot be listed or entered is not deleted, and a new doc still arrives`, async () => {
+      const { docs, files } = await syncedFolder();
+      const injected = { readdir: [] as string[], stat: [] as string[] };
+      if (mode !== null) await lock(docs, mode);
+      else {
+        injected.readdir = failFs('readdir', (p) => p === docs, 'EACCES');
+        injected.stat = failFs('stat', (p) => p.startsWith(docs + path.sep), 'EACCES');
+        failFs('lstat', (p) => p.startsWith(docs + path.sep), 'EACCES');
+      }
+      const manifest = await (service as any).buildManifest(ws, 'proj', { seedBaseline: false });
+      expect(manifest).toEqual([]);
+      const before = files.map((f) => stateOf(f.syncId));
+
+      const fresh = path.join('notes', 'new.md');
+      await respond({ newFiles: [...files.map((f) => offer(f.rel, f.content)), offer(fresh, 'hello\n', Date.now())] });
+
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect(await readFile(path.join(ws, fresh), 'utf-8')).toBe('hello\n');
+      expect(summaries()).toEqual([{ 'unknown-local': { count: 2, ids: files.map((f) => f.syncId) }, written: { count: 1 } }]);
+      expect(files.map((f) => stateOf(f.syncId))).toEqual(before);
+      if (mode === null) {
+        expect(injected.readdir).toContain(docs);
+        expect(injected.stat).toEqual(expect.arrayContaining(files.map((f) => f.abs)));
+      }
+      await chmod(docs, 0o755);
+      for (const f of files) expect(await readFile(f.abs, 'utf-8')).toBe(f.content);
+    });
+  }
+
+  it.skipIf(noChmod)('PM-2 (chmod 300): a folder that can be entered but not listed is left out of the manifest, and its docs read as in sync', async () => {
+    const { docs, files } = await syncedFolder();
+    await lock(docs, 0o300);
+    expect(await (service as any).buildManifest(ws, 'proj', { seedBaseline: false })).toEqual([]);
+    await respond({ newFiles: files.map((f) => offer(f.rel, f.content)) });
+    expect(provider.deleteFile).not.toHaveBeenCalled();
+    expect(summaries()).toEqual([{ 'in-sync': { count: 2, ids: files.map((f) => f.syncId) } }]);
+  });
+
+  for (const [label, code] of [['EPERM everywhere, as macOS privacy settings deny a folder', 'EPERM'], ['EMFILE on every read', 'EMFILE']] as const) {
+    it(`PM-3 (${label}): a whole workspace the app cannot read sends no deletes and writes nothing`, async () => {
+      const docs = [];
+      for (let i = 0; i < 20; i++) docs.push(await seed(path.join('docs', `d${i}.md`), `# ${i}\n`));
+      const hitLists = code === 'EPERM'
+        ? (['stat', 'lstat', 'readFile', 'readdir', 'opendir'] as const).map((call) => failFs(call, underWs, 'EPERM'))
+        : [failFs('readFile', underWs, 'EMFILE')];
+      expect(await (service as any).buildManifest(ws, 'proj', { seedBaseline: false })).toEqual([]);
+      const before = docs.map((d) => stateOf(d.syncId));
+      fsMock.spies.writeFile.mockClear();
+      fsMock.spies.mkdir.mockClear();
+
+      await respond({ newFiles: docs.map((d) => offer(d.rel, d.content)) });
+
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect(fsMock.spies.writeFile.mock.calls.filter(([p]) => underWs(String(p)))).toEqual([]);
+      expect(fsMock.spies.mkdir.mock.calls.filter(([p]) => underWs(String(p)))).toEqual([]);
+      expect(summaries()[0]['unknown-local'].count).toBe(20);
+      expect(docs.map((d) => stateOf(d.syncId))).toEqual(before);
+      expect(hitLists.flat().length).toBeGreaterThan(0);
+    });
+  }
+
+  const UNKNOWN_CODES = ['EACCES', 'EPERM', 'EISDIR', 'EIO', 'EMFILE', 'ENFILE', 'EBUSY', 'ELOOP', 'ETIMEDOUT', 'ESTALE', 'EDEADLK', 'EAGAIN', 'ENAMETOOLONG', 'ERR_STRING_TOO_LONG', 'UNKNOWN', undefined];
+
+  it('PM-4: every stat or read error other than ENOENT and ENOTDIR leaves the doc alone; those two send the delete', async () => {
+    const rows: Array<{ code: string; call: string; outcome: string; deleted: boolean; hit: boolean }> = [];
+    for (const code of [...UNKNOWN_CODES, 'ENOENT', 'ENOTDIR']) {
+      for (const call of ['stat', 'readFile'] as const) {
+        const f = await seed(path.join('docs', `${code ?? 'no-code'}-${call}.md`), `# ${code} ${call}\n`);
+        const hits = failFs(call, (p) => p === f.abs, code);
+        // lstat fails the same way, as it does when the error comes from the path or a folder above it.
+        failFs('lstat', (p) => p === f.abs, code);
+        const outcome = await (service as any).writeRemoteFileToDisk('proj', ws, offer(f.rel, f.content));
+        rows.push({ code: code ?? 'no code', call, outcome, deleted: provider.deleteFile.mock.calls.some(([, id]) => id === f.syncId), hit: hits.includes(f.abs) });
+      }
+    }
+    // A doc whose name contains "ENOENT" behind an EACCES: the code decides, never the message.
+    const named = await seed(path.join('docs', 'ENOENT notes.md'), '# named\n');
+    const namedHits = failFs('readFile', (p) => p === named.abs, 'EACCES');
+    const namedOutcome = await (service as any).writeRemoteFileToDisk('proj', ws, offer(named.rel, named.content));
+
+    expect(rows).toEqual(rows.map((r) => ({
+      ...r,
+      outcome: r.code === 'ENOENT' || r.code === 'ENOTDIR' ? 'deleted-locally' : 'unknown-local',
+      deleted: r.code === 'ENOENT' || r.code === 'ENOTDIR',
+      hit: true,
+    })));
+    expect(namedOutcome).toBe('unknown-local');
+    expect(namedHits).toContain(named.abs);
+    expect(provider.deleteFile.mock.calls.map(([, id]) => id)).not.toContain(named.syncId);
+  });
+
+  it('PM-4 (real fs): a folder where the doc was (EISDIR) and a symlink loop (ELOOP) are left alone', async () => {
+    const dir = await seed(path.join('docs', 'dir.md'), '# dir\n');
+    await rm(dir.abs);
+    await mkdir(dir.abs);
+    const cases = [dir];
+    if (process.platform !== 'win32') {
+      const loop = await seed(path.join('docs', 'loop.md'), '# loop\n');
+      await rm(loop.abs);
+      await symlink('loop.md', loop.abs);
+      cases.push(loop);
+    }
+    await respond({ newFiles: cases.map((c) => offer(c.rel, c.content)) });
+    expect(provider.deleteFile).not.toHaveBeenCalled();
+    expect(summaries()).toEqual([{ 'unknown-local': { count: cases.length, ids: cases.map((c) => c.syncId) } }]);
+    expect(warnings(dir.rel).filter((m) => m.includes('(EISDIR)'))).toHaveLength(1);
+    expect((await stat(dir.abs)).isDirectory()).toBe(true);
+    if (cases[1]) expect(warnings(cases[1].rel).filter((m) => m.includes('(ELOOP)'))).toHaveLength(1);
+    if (cases[1]) expect((await lstat(cases[1].abs)).isSymbolicLink()).toBe(true);
+  });
+
+  it('PM-5: a doc locked right after another app saved it (EBUSY) is left alone, and its edit is pushed once the lock is gone', async () => {
+    const a = await seed(path.join('docs', 'a.md'), 'v1\n');
+    const saved = Math.floor((Date.now() - 30_000) / 1000) * 1000;
+    await writeFile(a.abs, 'v2 saved by another app\n', 'utf-8');
+    await utimes(a.abs, new Date(saved), new Date(saved));
+    const hits = failFs('readFile', (p) => p === a.abs, 'EBUSY');
+
+    expect((await (service as any).buildManifest(ws, 'proj', { seedBaseline: false })).map((f: any) => f.syncId)).not.toContain(a.syncId);
+    expect(hits).toHaveLength(1); // the hasher
+    await respond({ newFiles: [offer(a.rel, 'v1\n')] });
+    expect(hits).toHaveLength(2); // and the offer path
+    expect(provider.deleteFile).not.toHaveBeenCalled();
+    expect(summaries()).toEqual([{ 'unknown-local': { count: 1, ids: [a.syncId] } }]);
+
+    // The lock is gone; the next manifest carries the edit and the server asks for it.
+    fsMock.spies.readFile.mockImplementation(fsMock.real.readFile);
+    const manifest = await (service as any).buildManifest(ws, 'proj', { seedBaseline: false });
+    expect(manifest.find((f: any) => f.syncId === a.syncId)?.contentHash).toBe(sha256('v2 saved by another app\n'));
+    await respond({ needFromClient: [a.syncId] });
+    expect(provider.pushFileBatch).toHaveBeenCalledTimes(1);
+    expect(provider.pushFileBatch.mock.calls[0][1].map((f: any) => [f.syncId, f.content])).toEqual([[a.syncId, 'v2 saved by another app\n']]);
+    expect(stateOf(a.syncId).baseline.contentHash).toBe(sha256('v2 saved by another app\n'));
+  });
+
+  for (const [how, skip] of HOWS) {
+    for (const baseline of ['no baseline', 'a baseline the phone moved off'] as const) {
+      for (const list of ['newFiles', 'updatedFiles'] as const) {
+        it.skipIf(skip)(`PM-6 (${how}, ${baseline}, ${list}): a write-only doc is never overwritten with the remote copy`, async () => {
+          const rel = path.join('docs', 'w.md');
+          const abs = path.join(ws, rel);
+          await mkdir(path.dirname(abs), { recursive: true });
+          await writeFile(abs, 'LOCAL\n', 'utf-8');
+          await utimes(abs, new Date(T0), new Date(T0));
+          if (baseline !== 'no baseline') await (service as any).setBaseline('proj', syncIdFromPath(rel), sha256('LOCAL\n'), T0);
+          const hits = how === 'chmod' ? [] : failFs('readFile', (p) => p === abs, 'EACCES');
+          if (how === 'chmod') await lock(abs, 0o200);
+          const before = stateOf(syncIdFromPath(rel));
+
+          await respond({ [list]: [offer(rel, 'REMOTE\n', Date.now())] });
+
+          await chmod(abs, 0o644);
+          fsMock.spies.readFile.mockImplementation(fsMock.real.readFile);
+          expect(await readFile(abs, 'utf-8')).toBe('LOCAL\n');
+          expect(Math.floor((await stat(abs)).mtimeMs)).toBe(T0);
+          expect(await readdir(path.dirname(abs))).toEqual(['w.md']);
+          expect(stateOf(syncIdFromPath(rel))).toEqual(before);
+          expect(before.stamp).toBeUndefined();
+          expect(provider.resync).not.toHaveBeenCalled();
+          expect(provider.deleteFile).not.toHaveBeenCalled();
+          if (how === 'injected') expect(hits).toContain(abs);
+        });
+      }
+    }
+  }
+
+  it.skipIf(noChmod)('PM-7: two syncs over an unreadable doc and a write-only doc leave no conflict copy and push nothing', async () => {
+    const a = await seed(path.join('docs', 'a.md'), '# A\n');
+    const w = await seed(path.join('docs', 'w.md'), 'LOCAL\n');
+    await lock(a.abs, 0o000);
+    await lock(w.abs, 0o200);
+    for (let round = 0; round < 2; round++) {
+      await respond({ newFiles: [offer(a.rel, a.content)], updatedFiles: [offer(w.rel, 'REMOTE\n', Date.now())] });
+    }
+    expect((await readdir(path.join(ws, 'docs'))).sort()).toEqual(['a.md', 'w.md']);
+    expect(provider.pushFileContent).not.toHaveBeenCalled();
+    expect(provider.pushFileBatch).not.toHaveBeenCalled();
+    expect(provider.deleteFile).not.toHaveBeenCalled();
+  });
+
+  it('PM-11: a doc deleted while the app was closed is deleted on the server at the next launch, after one re-check', async () => {
+    const rel = path.join('docs', 'a.md');
+    await mkdir(path.join(ws, 'docs'));
+    await writeFile(path.join(ws, rel), '# A\n', 'utf-8');
+    await utimes(path.join(ws, rel), new Date(T0), new Date(T0));
+    await (service as any).buildManifest(ws, 'proj', { seedBaseline: true });
+    expect(dbBaselineStore.has(`proj|${syncIdFromPath(rel)}`)).toBe(true);
+    await rm(path.join(ws, rel));
+
+    const { svc: second, prov, wait } = newService();
+    await (second as any).loadBaseline('proj');
+    await (second as any).buildManifest(ws, 'proj', { seedBaseline: true });
+    await respond({ newFiles: [offer(rel, '# A\n')] }, second);
+    second.shutdown();
+
+    expect(prov.deleteFile.mock.calls).toEqual([['proj', syncIdFromPath(rel)]]);
+    expect(dbBaselineStore.has(`proj|${syncIdFromPath(rel)}`)).toBe(false);
+    expect(wait).toHaveBeenCalledTimes(1);
+    expect(wait.mock.invocationCallOrder[0]).toBeLessThan(prov.deleteFile.mock.invocationCallOrder[0]);
+  });
+
+  it('PM-12: a doc whose folder was replaced by a file (ENOTDIR) is deleted on the server after one re-check', async () => {
+    const a = await seed(path.join('docs', 'a.md'), '# A\n');
+    await rm(path.join(ws, 'docs'), { recursive: true });
+    await writeFile(path.join(ws, 'docs'), 'not a folder', 'utf-8');
+    await respond({ newFiles: [offer(a.rel, a.content)] });
+    expect(provider.deleteFile.mock.calls).toEqual([['proj', a.syncId]]);
+    expect(waits).toHaveBeenCalledTimes(1);
+  });
+
+  it('PM-13: a doc removed between the stat and the read is treated as absent, not unknown', async () => {
+    const a = await seed(path.join('docs', 'a.md'), '# A\n');
+    let removed = false;
+    fsMock.spies.readFile.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+      if (String(p) === a.abs && !removed) {
+        removed = true;
+        await rm(a.abs);
+        throw nodeError('ENOENT', 'open', a.abs);
+      }
+      return fsMock.real.readFile(p, ...rest);
+    });
+    await respond({ newFiles: [offer(a.rel, a.content)] });
+    expect(removed).toBe(true);
+    expect(provider.deleteFile.mock.calls).toEqual([['proj', a.syncId]]);
+    expect(waits).toHaveBeenCalledTimes(1);
+  });
+
+  it('PM-14: a new doc from the phone in a folder this desktop lacks is written, stamped and registered', async () => {
+    const rel = path.join('docs', 'new', 'x.md');
+    await respond({ newFiles: [offer(rel, 'x\n', T0)] });
+    expect(await readFile(path.join(ws, rel), 'utf-8')).toBe('x\n');
+    const state = stateOf(syncIdFromPath(rel));
+    expect(state.baseline?.contentHash).toBe(sha256('x\n'));
+    expect(state.stamp?.hash).toBe(sha256('x\n'));
+    expect(state.mapped).toBe(path.join(ws, rel));
+    expect(provider.deleteFile).not.toHaveBeenCalled();
+    expect(waits).not.toHaveBeenCalled();
+  });
+
+  it('PM-15: one unreadable doc in a mixed batch gets its own outcome and the rest of the batch still runs', async () => {
+    const unreadable = await seed(path.join('docs', 'u.md'), '# U\n');
+    const hits = failFs('readFile', (p) => p === unreadable.abs, 'EACCES');
+    const gone = await seed(path.join('old', 'gone.md'), '# gone\n');
+    await rm(path.join(ws, 'old'), { recursive: true });
+    const same = await seed(path.join('docs', 'same.md'), '# same\n');
+    const need = await seed(path.join('docs', 'need.md'), 'old\n');
+    await writeFile(need.abs, 'local edit\n', 'utf-8');
+    const tomb = await seed(path.join('docs', 'tomb.md'), '# tomb\n');
+    const fresh = path.join('docs', 'new.md');
+
+    await respond({
+      newFiles: [offer(unreadable.rel, unreadable.content), offer(gone.rel, gone.content), offer(fresh, 'new\n', Date.now()), offer(same.rel, same.content)],
+      needFromClient: [need.syncId], deletedSyncIds: [tomb.syncId],
+    });
+
+    expect(summaries()).toEqual([{
+      'unknown-local': { count: 1, ids: [unreadable.syncId] }, 'deleted-locally': { count: 1, ids: [gone.syncId] },
+      'in-sync': { count: 1, ids: [same.syncId] }, written: { count: 1 },
+    }]);
+    expect(provider.deleteFile.mock.calls).toEqual([['proj', gone.syncId]]);
+    expect(provider.pushFileBatch.mock.calls[0][1].map((f: any) => [f.syncId, f.content])).toEqual([[need.syncId, 'local edit\n']]);
+    expect(await readFile(path.join(ws, fresh), 'utf-8')).toBe('new\n');
+    expect(await readFile(tomb.abs, 'utf-8')).toBe('# tomb\n');
+    expect(hits).toContain(unreadable.abs);
+  });
+
+  /**
+   * Stands in for ProjectSyncRoom with the relay rules of projectSyncWikiRoundTrip.test.ts:
+   * the latest content per syncId, tombstones, and the manifest diff on connect.
+   */
+  class Room {
+    files = new Map<string, { syncId: string; relativePath: string; content: string; contentHash: string; lastModifiedAt: number; deleted: boolean }>();
+    hold(rel: string, content: string, lastModifiedAt = T0): void {
+      this.files.set(syncIdFromPath(rel), { syncId: syncIdFromPath(rel), relativePath: rel, content, contentHash: sha256(content), lastModifiedAt, deleted: false });
+    }
+    attach(svc: ProjectFileSyncService): void {
+      const prov = (svc as any).provider;
+      prov.pushFileBatch.mockImplementation(async (_p: string, files: Array<{ syncId: string; content: string; relativePath: string; lastModifiedAt: number }>) => {
+        for (const f of files) this.hold(f.relativePath, f.content, f.lastModifiedAt);
+        return ackBatch(_p, files);
+      });
+      prov.deleteFile.mockImplementation((_p: string, syncId: string) => {
+        const held = this.files.get(syncId);
+        if (held) held.deleted = true;
+      });
+    }
+    async connect(svc: ProjectFileSyncService, workspacePath: string) {
+      const manifest: Array<{ syncId: string; contentHash: string; lastModifiedAt: number }> =
+        await (svc as any).buildManifest(workspacePath, 'proj', { seedBaseline: false });
+      const listed = new Set(manifest.map((m) => m.syncId));
+      const wire = (f: { relativePath: string }) => ({ ...f, title: path.basename(f.relativePath, '.md'), hasYjs: false });
+      const response = { updatedFiles: [] as unknown[], newFiles: [] as unknown[], deletedSyncIds: [] as string[], needFromClient: [] as string[], yjsUpdates: [] };
+      for (const m of manifest) {
+        const held = this.files.get(m.syncId);
+        if (!held) response.needFromClient.push(m.syncId);
+        else if (held.deleted) response.deletedSyncIds.push(m.syncId);
+        else if (held.contentHash !== m.contentHash) {
+          if (held.lastModifiedAt > m.lastModifiedAt) response.updatedFiles.push(wire(held));
+          else response.needFromClient.push(m.syncId);
+        }
+      }
+      for (const held of this.files.values()) if (!held.deleted && !listed.has(held.syncId)) response.newFiles.push(wire(held));
+      await (svc as any).handleSyncResponse('proj', response);
+      return response;
+    }
+  }
+
+  /** A second desktop that holds the same doc, on its own workspace. */
+  async function secondDesktop(rel: string, content: string) {
+    const ws2 = await mkdtemp(path.join(os.tmpdir(), 'pfs-unreadable-2-'));
+    extraDirs.push(ws2);
+    const { svc } = newService();
+    (svc as any)._fileMapCache = new Map([['proj', { fileMap: new Map(), workspacePath: ws2 }]]);
+    (svc as any).projectStates.set('proj', new Map());
+    const doc = await seed(rel, content, T0, svc, ws2);
+    return { svc, ws2, doc };
+  }
+
+  for (const [how, skip] of HOWS) {
+    it.skipIf(skip)(`PM-16 (${how}): three syncs while unreadable then readable never delete, keep the server copy and the other desktop's`, async () => {
+      const room = new Room();
+      room.attach(service);
+      const a = await seed(path.join('docs', 'a.md'), '# A\n');
+      room.hold(a.rel, a.content);
+      const other = await secondDesktop(a.rel, a.content);
+      room.attach(other.svc);
+      const hits = await makeUnreadable(a.abs, how);
+      const before = stateOf(a.syncId);
+
+      const offered: string[][] = [];
+      for (const round of [1, 2, 3]) {
+        if (round === 3) {
+          await chmod(a.abs, 0o644);
+          fsMock.spies.readFile.mockImplementation(fsMock.real.readFile);
+        }
+        const response = await room.connect(service, ws);
+        offered.push((response.newFiles as Array<{ syncId: string }>).map((f) => f.syncId));
+        // Readable again, the manifest stamps what it hashed; the baseline still never moved.
+        if (round < 3) expect(stateOf(a.syncId)).toEqual(before);
+        else expect(stateOf(a.syncId).baseline).toEqual(before.baseline);
+        expect((service as any).deferredRemoteWrites.size + (service as any).deferredRemoteDeletes.size).toBe(0);
+      }
+
+      expect(offered).toEqual([[a.syncId], [a.syncId], []]);
+      expect(summaries()).toEqual([1, 2].map(() => ({ 'unknown-local': { count: 1, ids: [a.syncId] } })));
+      expect(warnings(a.rel)).toHaveLength(1); // once per file per app run
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect(room.files.get(a.syncId)?.deleted).toBe(false);
+      const otherResponse = await room.connect(other.svc, other.ws2);
+      expect(otherResponse.deletedSyncIds).toEqual([]);
+      expect(await readFile(other.doc.abs, 'utf-8')).toBe('# A\n');
+      if (how === 'injected') expect(hits).toContain(a.abs);
+      other.svc.shutdown();
+    });
+
+    it.skipIf(skip)(`PM-17 (${how}): an edit made while the doc was unreadable reaches the server and the other desktop once it is readable`, async () => {
+      const room = new Room();
+      room.attach(service);
+      const a = await seed(path.join('docs', 'a.md'), '# A\n');
+      room.hold(a.rel, a.content);
+      const other = await secondDesktop(a.rel, a.content);
+      room.attach(other.svc);
+      const edited = Math.floor((Date.now() - 10_000) / 1000) * 1000;
+      await writeFile(a.abs, 'EDITED\n', 'utf-8');
+      await utimes(a.abs, new Date(edited), new Date(edited));
+      const hits = await makeUnreadable(a.abs, how);
+
+      await room.connect(service, ws);
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      if (how === 'injected') expect(hits).toContain(a.abs);
+
+      await chmod(a.abs, 0o644);
+      fsMock.spies.readFile.mockImplementation(fsMock.real.readFile);
+      const round2 = await room.connect(service, ws);
+      expect(round2.needFromClient).toEqual([a.syncId]);
+      expect(provider.pushFileBatch.mock.calls[0][1].map((f: any) => f.content)).toEqual(['EDITED\n']);
+      expect(stateOf(a.syncId).baseline.contentHash).toBe(sha256('EDITED\n'));
+      expect(room.files.get(a.syncId)).toMatchObject({ content: 'EDITED\n', deleted: false });
+
+      await room.connect(other.svc, other.ws2);
+      expect(await readFile(other.doc.abs, 'utf-8')).toBe('EDITED\n');
+      other.svc.shutdown();
+    });
+
+    it.skipIf(skip)(`PM-18 (${how}): two launches while a doc cannot be read leave its baseline row exactly as it was`, async () => {
+      const rel = path.join('docs', 'a.md');
+      const abs = path.join(ws, rel);
+      await mkdir(path.dirname(abs));
+      await writeFile(abs, '# A\n', 'utf-8');
+      await utimes(abs, new Date(T0), new Date(T0));
+      await (service as any).buildManifest(ws, 'proj', { seedBaseline: true });
+      // A sudo edit: new bytes and mtime, so the stamp no longer matches, and a mode this user cannot read.
+      await writeFile(abs, '# A, edited as root\n', 'utf-8');
+      await utimes(abs, new Date(T0 + 5_000), new Date(T0 + 5_000));
+      const hits = await makeUnreadable(abs, how);
+      const row = { ...dbBaselineStore.get(`proj|${syncIdFromPath(rel)}`) };
+      expect(row.disk_hash).toBe(sha256('# A\n'));
+
+      await (service as any).buildManifest(ws, 'proj', { seedBaseline: false });
+      await respond({ newFiles: [offer(rel, '# A\n')] });
+      const { svc: second, prov } = newService();
+      await (second as any).loadBaseline('proj');
+      await (second as any).buildManifest(ws, 'proj', { seedBaseline: true });
+      await respond({ newFiles: [offer(rel, '# A\n')] }, second);
+      second.shutdown();
+
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect(prov.deleteFile).not.toHaveBeenCalled();
+      expect(dbBaselineStore.get(`proj|${syncIdFromPath(rel)}`)).toEqual(row);
+      if (how === 'injected') expect(hits).toContain(abs);
+    });
+
+    it.skipIf(skip)(`PM-19 (${how}): a phone broadcast for an unreadable or write-only doc deletes and writes nothing`, async () => {
+      const a = await seed(path.join('docs', 'a.md'), '# A\n');
+      const w = await seed(path.join('docs', 'w.md'), 'LOCAL\n');
+      if (how === 'chmod') {
+        await lock(a.abs, 0o000);
+        await lock(w.abs, 0o200);
+      }
+      const hits = how === 'chmod' ? [] : failFs('readFile', (p) => p === a.abs || p === w.abs, 'EACCES');
+
+      await (service as any).handleRemoteFileUpdate('proj', offer(a.rel, a.content));
+      await (service as any).handleRemoteFileUpdate('proj', offer(w.rel, 'REMOTE\n', Date.now()));
+
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      fsMock.spies.readFile.mockImplementation(fsMock.real.readFile);
+      for (const f of [a, w]) await chmod(f.abs, 0o644);
+      expect(await readFile(a.abs, 'utf-8')).toBe('# A\n');
+      expect(await readFile(w.abs, 'utf-8')).toBe('LOCAL\n');
+      if (how === 'injected') expect(hits).toEqual(expect.arrayContaining([a.abs, w.abs]));
+    });
+
+    it.skipIf(skip)(`PM-19 (${how}, deferred): a remote write held for a dirty editor and flushed once the doc cannot be read writes nothing and is not held again`, async () => {
+      const w = await seed(path.join('docs', 'w.md'), 'LOCAL\n');
+      dirtyEditorRegistry.setDirty(w.abs, true);
+      await respond({ updatedFiles: [offer(w.rel, 'REMOTE\n', Date.now())] });
+      expect((service as any).deferredRemoteWrites.has(w.abs)).toBe(true);
+      const hits = how === 'chmod' ? [] : failFs('readFile', (p) => p === w.abs, 'EACCES');
+      if (how === 'chmod') await lock(w.abs, 0o200);
+
+      const flush = vi.spyOn(service as any, 'flushDeferredWrite');
+      dirtyEditorRegistry.setDirty(w.abs, false);
+      await flush.mock.results[0].value;
+
+      expect((service as any).deferredRemoteWrites.has(w.abs)).toBe(false);
+      fsMock.spies.readFile.mockImplementation(fsMock.real.readFile);
+      await chmod(w.abs, 0o644);
+      expect(await readFile(w.abs, 'utf-8')).toBe('LOCAL\n');
+      expect(warnings(w.rel)).toHaveLength(1);
+      if (how === 'injected') expect(hits).toContain(w.abs);
+    });
+
+    it.skipIf(skip)(`PM-26 (${how}): a deferred remote delete flushed while the doc cannot be read keeps its sync state, so a later remote copy cannot overwrite the unpushed edit`, async () => {
+      const a = await seed(path.join('docs', 'a.md'), 'X\n');
+      dirtyEditorRegistry.setDirty(a.abs, true);
+      await respond({ deletedSyncIds: [a.syncId] });
+      expect((service as any).deferredRemoteDeletes.has(a.abs)).toBe(true);
+      // The editor saved an edit that never reached the server (the save's push could not read the file either).
+      const savedAt = Math.floor((Date.now() - 10_000) / 1000) * 1000;
+      await writeFile(a.abs, 'X edited\n', 'utf-8');
+      await utimes(a.abs, new Date(savedAt), new Date(savedAt));
+      const hits = await makeUnreadable(a.abs, how);
+
+      const flush = vi.spyOn(service as any, 'flushDeferredDelete');
+      dirtyEditorRegistry.setDirty(a.abs, false);
+      await flush.mock.results[0].value;
+      expect(stateOf(a.syncId).baseline?.contentHash).toBe(sha256('X\n'));
+      expect(stateOf(a.syncId).mapped).toBe(a.abs);
+      if (how === 'injected') expect(hits).toContain(a.abs);
+
+      fsMock.spies.readFile.mockImplementation(fsMock.real.readFile);
+      await chmod(a.abs, 0o644);
+      await respond({ updatedFiles: [offer(a.rel, 'R from the phone\n', Date.now())] });
+      expect(await readFile(a.abs, 'utf-8')).toBe('X edited\n');
+    });
+  }
+
+  it('PM-26 (absent): a deferred remote delete for a doc that is already gone still clears its sync state', async () => {
+    const a = await seed(path.join('docs', 'a.md'), 'X\n');
+    dirtyEditorRegistry.setDirty(a.abs, true);
+    await respond({ deletedSyncIds: [a.syncId] });
+    await rm(a.abs);
+    const flush = vi.spyOn(service as any, 'flushDeferredDelete');
+    dirtyEditorRegistry.setDirty(a.abs, false);
+    await flush.mock.results[0].value;
+    expect(stateOf(a.syncId)).toEqual({ baseline: undefined, row: undefined, stamp: undefined, mapped: undefined });
+    expect(provider.deleteFile).not.toHaveBeenCalled();
+  });
+
+  for (const how of ['renamed', 'removed', 'unlistable'] as const) {
+    it(`PM-20 (${how}): with the workspace root ${how}, no doc is deleted or written and the root is not recreated`, async () => {
+      const docs = [];
+      for (let i = 0; i < 22; i++) docs.push(await seed(path.join('docs', `d${i}.md`), `# ${i}\n`));
+      if (how === 'renamed') await rename(ws, `${ws}-moved`);
+      if (how === 'removed') await rm(ws, { recursive: true });
+      const injected = how === 'unlistable'
+        ? { opendir: failFs('opendir', (p) => p === ws, 'EACCES'), readdir: failFs('readdir', (p) => p === ws, 'EACCES') }
+        : null;
+      expect(await (service as any).buildManifest(ws, 'proj', { seedBaseline: false })).toEqual([]);
+      fsMock.spies.writeFile.mockClear();
+      fsMock.spies.mkdir.mockClear();
+
+      // The server offers every doc back; two carry newer edits from the phone.
+      await respond({ newFiles: docs.map((d, i) => (i < 20 ? offer(d.rel, d.content) : offer(d.rel, `# ${i} phone\n`, Date.now()))) });
+
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect(fsMock.spies.writeFile.mock.calls.filter(([p]) => underWs(String(p)))).toEqual([]);
+      expect(fsMock.spies.mkdir.mock.calls.filter(([p]) => underWs(String(p)))).toEqual([]);
+      if (how !== 'unlistable') await expect(stat(ws)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(summaries()[0]['unknown-local'].count).toBe(22);
+      expect(warnings(ws)).toHaveLength(1);
+      if (injected) {
+        expect(injected.readdir).toContain(ws);
+        expect(injected.opendir).toContain(ws);
+      }
+    });
+  }
+
+  it.skipIf(process.platform === 'win32')('PM-21: a synced doc replaced by a link to a missing target is left alone, and nothing is written through the link', async () => {
+    const outside = await mkdtemp(path.join(os.tmpdir(), 'pfs-unreadable-outside-'));
+    extraDirs.push(outside);
+    const a = await seed(path.join('docs', 'a.md'), '# A\n');
+    const b = await seed(path.join('docs', 'b.md'), '# B\n');
+    for (const f of [a, b]) {
+      await rm(f.abs);
+      await symlink(path.join(outside, `${path.basename(f.abs)}-target`), f.abs);
+    }
+    await respond({ newFiles: [offer(a.rel, a.content), offer(b.rel, '# B from the phone\n', Date.now())] });
+    expect(provider.deleteFile).not.toHaveBeenCalled();
+    expect(await readdir(outside)).toEqual([]);
+    for (const f of [a, b]) expect((await lstat(f.abs)).isSymbolicLink()).toBe(true);
+    expect(summaries()).toEqual([{ 'unknown-local': { count: 2, ids: [a.syncId, b.syncId] } }]);
+  });
+
+  it('PM-22: a doc missing for a moment during a safe save (moved aside, then back) is re-checked and not deleted', async () => {
+    const a = await seed(path.join('docs', 'a.md'), '# A\n');
+    await rename(a.abs, `${a.abs}~`);
+    waits.mockImplementation(async () => {
+      await rename(`${a.abs}~`, a.abs);
+    });
+    await respond({ newFiles: [offer(a.rel, a.content)] });
+    expect(provider.deleteFile).not.toHaveBeenCalled();
+    expect(waits).toHaveBeenCalledTimes(1);
+    expect(summaries()).toEqual([{ 'in-sync': { count: 1, ids: [a.syncId] } }]);
+    expect(await readFile(a.abs, 'utf-8')).toBe('# A\n');
+  });
+
+  it('PM-22 (broadcast): a live update at the agreed version for a doc missing for a moment waits, re-checks and is not deleted', async () => {
+    const a = await seed(path.join('docs', 'a.md'), '# A\n');
+    await rename(a.abs, `${a.abs}~`);
+    waits.mockImplementation(async () => {
+      await rename(`${a.abs}~`, a.abs);
+    });
+    await (service as any).handleRemoteFileUpdate('proj', offer(a.rel, a.content));
+    expect(waits).toHaveBeenCalledTimes(1);
+    expect(provider.deleteFile).not.toHaveBeenCalled();
+    expect(stateOf(a.syncId).baseline?.contentHash).toBe(sha256('# A\n'));
+    expect(stateOf(a.syncId).mapped).toBe(a.abs);
+  });
+
+  it('PM-23: removing a folder of 300 synced docs sends 300 deletes after one shared re-check wait', async () => {
+    const docs = [];
+    for (let i = 0; i < 300; i++) docs.push(await seed(path.join('big', `d${i}.md`), `# ${i}\n`));
+    await rm(path.join(ws, 'big'), { recursive: true });
+    await respond({ newFiles: docs.map((d) => offer(d.rel, d.content)) });
+    expect(provider.deleteFile).toHaveBeenCalledTimes(300);
+    expect(new Set(provider.deleteFile.mock.calls.map(([, id]) => id))).toEqual(new Set(docs.map((d) => d.syncId)));
+    expect(waits).toHaveBeenCalledTimes(1);
+    expect(summaries()[0]['deleted-locally'].count).toBe(300);
+  });
+
+  // chokidar 4.0.3 on Linux reports every file of a watched folder as unlinked when the folder loses
+  // its read or search bit, while the files are still there (seen with a real watcher on a temp tree).
+  for (const [label, mode, skip] of [['chmod 000', 0o000, noChmod], ['chmod 600', 0o600, noChmod], ['chmod 300', 0o300, noChmod], ['injected', null, false]] as const) {
+    it.skipIf(skip)(`PM-24 (${label}): the watcher's unlinks for docs still on disk in a folder that just became unreadable send no delete`, async () => {
+      const { docs, files } = await syncedFolder();
+      const before = files.map((f) => stateOf(f.syncId));
+      const hits = mode === null ? failFs('stat', (p) => p.startsWith(docs + path.sep), 'EACCES') : [];
+      if (mode !== null) await lock(docs, mode);
+
+      for (const f of files) await service.handleFileDeletedByPath(f.abs, ws, 'proj');
+
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect(files.map((f) => stateOf(f.syncId))).toEqual(before);
+      // 300 can still enter the folder and read the docs: they are present, nothing to warn about.
+      for (const f of files) expect(warnings(f.rel)).toHaveLength(mode === 0o300 ? 0 : 1);
+      if (mode === null) expect(hits).toEqual(files.map((f) => f.abs));
+      expect((service as any).localDeleteChecks.size).toBe(0);
+
+      // Readable again, then really removed: the next unlink sends the delete and clears the state.
+      await chmod(docs, 0o755);
+      fsMock.spies.stat.mockImplementation(fsMock.real.stat);
+      for (const f of files) expect(await readFile(f.abs, 'utf-8')).toBe(f.content);
+      await rm(docs, { recursive: true });
+      for (const f of files) await service.handleFileDeletedByPath(f.abs, ws, 'proj');
+      expect(provider.deleteFile.mock.calls).toEqual(files.map((f) => ['proj', f.syncId]));
+      for (const f of files) expect(stateOf(f.syncId)).toEqual({ baseline: undefined, row: undefined, stamp: undefined, mapped: undefined });
+    });
+  }
+
+  it('PM-24 (root renamed): the watcher\'s unlinks after the workspace folder is renamed send no delete, with one warning', async () => {
+    const docs = [];
+    for (let i = 0; i < 3; i++) docs.push(await seed(path.join('docs', `d${i}.md`), `# ${i}\n`));
+    const before = docs.map((d) => stateOf(d.syncId));
+    await rename(ws, `${ws}-moved`);
+
+    for (const d of docs) await service.handleFileDeletedByPath(d.abs, ws, 'proj');
+
+    expect(provider.deleteFile).not.toHaveBeenCalled();
+    expect(docs.map((d) => stateOf(d.syncId))).toEqual(before);
+    expect(warnings(ws)).toHaveLength(1);
+  });
+
+  it('PM-25: an unlink then an add for the same doc (a non-atomic save) sends no delete after the push', async () => {
+    const a = await seed(path.join('docs', 'a.md'), '# A\n');
+    // The re-check saw the doc gone (between the unlink and the add) but answers only after the save is pushed.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let reached!: () => void;
+    const reachedCheck = new Promise<void>((resolve) => { reached = resolve; });
+    const held: string[] = [];
+    const previous = fsMock.spies.lstat.getMockImplementation()!;
+    fsMock.spies.lstat.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+      if (String(p) !== a.abs) return previous(p, ...rest);
+      held.push(String(p));
+      reached();
+      await gate;
+      throw nodeError('ENOENT', 'lstat', String(p));
+    });
+
+    await rm(a.abs);
+    const deleted = service.handleFileDeletedByPath(a.abs, ws, 'proj');
+    await Promise.race([reachedCheck, Promise.resolve(deleted)]);
+    await writeFile(a.abs, '# A saved\n', 'utf-8');
+    await service.handleFileSaved(a.abs, ws, 'proj');
+    release();
+    await deleted;
+
+    expect(provider.pushFileContent).toHaveBeenCalledTimes(1);
+    const pushedAt = provider.pushFileContent.mock.invocationCallOrder[0];
+    expect(provider.deleteFile.mock.invocationCallOrder.filter((order) => order > pushedAt)).toEqual([]);
+    expect(stateOf(a.syncId).baseline?.contentHash).toBe(sha256('# A saved\n'));
+    expect(stateOf(a.syncId).mapped).toBe(a.abs);
+    // The re-check really was in flight across the save.
+    expect(held).toEqual([a.abs]);
+    expect((service as any).localDeleteChecks.size).toBe(0);
+  });
+
+  it('PM-30: planRemoteWrite decides unknown before any delete or write, and keeps the guards in order', async () => {
+    const { planRemoteWrite } = await import('../projectFileSyncLocalState');
+    const offered = { contentHash: sha256('R'), lastModifiedAt: 2_000 };
+    const at = (hash: string, mtimeMs: number) => ({ kind: 'present' as const, hash, mtimeMs });
+    const facts = (local: any, baselineHash: string | undefined, extra: { inWiki?: boolean; movedAway?: boolean } = {}) =>
+      ({ local, offered, baselineHash, inWiki: extra.inWiki ?? false, movedAway: extra.movedAway ?? false });
+    const table: Array<[string, ReturnType<typeof facts>, string]> = [
+      ['unknown, baseline at the offer', facts({ kind: 'unknown' }, sha256('R')), 'leave-unknown'],
+      ['unknown, moved away', facts({ kind: 'unknown' }, sha256('R'), { movedAway: true }), 'leave-unknown'],
+      ['unknown, in the wiki', facts({ kind: 'unknown' }, undefined, { inWiki: true }), 'leave-unknown'],
+      ['present, same content', facts(at(sha256('R'), 1_000), sha256('B')), 'in-sync'],
+      ['present, local newer', facts(at(sha256('L'), 3_000), sha256('L')), 'keep-local-newer'],
+      ['present, older, diverged from the baseline', facts(at(sha256('L'), 1_000), sha256('B')), 'keep-local-diverged'],
+      ['present, older, at the baseline', facts(at(sha256('L'), 1_000), sha256('L')), 'write'],
+      ['present, older, never synced', facts(at(sha256('L'), 1_000), undefined), 'write'],
+      ['absent, moved away in the wiki', facts({ kind: 'absent' }, sha256('R'), { inWiki: true, movedAway: true }), 'delete-moved-away'],
+      ['absent, synced at the offer', facts({ kind: 'absent' }, sha256('R')), 'delete-deleted-locally'],
+      ['absent, synced at the offer, in the wiki', facts({ kind: 'absent' }, sha256('R'), { inWiki: true }), 'write'],
+      ['absent, edited elsewhere since', facts({ kind: 'absent' }, sha256('B')), 'write'],
+      ['absent, never synced', facts({ kind: 'absent' }, undefined), 'write'],
+    ];
+    expect(table.map(([name, f]) => [name, planRemoteWrite(f)])).toEqual(table.map(([name, , plan]) => [name, plan]));
   });
 });
