@@ -1,7 +1,7 @@
 import { execFile } from 'child_process';
 import log from 'electron-log/main';
 import { existsSync, readdirSync, rmSync, statSync } from 'fs';
-import { isAbsolute, join, posix, relative, resolve, sep } from 'path';
+import { isAbsolute, join, relative, resolve, sep } from 'path';
 import type { SimpleGit } from 'simple-git';
 import { createGit } from './gitClient';
 import {
@@ -211,30 +211,41 @@ async function readStagedPaths(git: SimpleGit, repoHasCommits: boolean): Promise
   return raw.split('\0').filter((entry) => entry.length > 0);
 }
 
-// On a case-insensitive checkout, adding both spellings against HEAD lets
-// Git reuse the old index entry. Only inspect directories when two selected
-// filenames could alias. The directory listing gives their actual spelling,
-// including on filesystems where the two names are independent files.
-function selectedCaseRenameSources(workspacePath: string, paths: string[]): Set<string> {
+// Resolve both selected spellings from directory entries: on a case-insensitive
+// volume existsSync() would accept either spelling, including in parent folders.
+function selectedCaseRenames(workspacePath: string, paths: string[]): Map<string, string> {
   const groups = new Map<string, Set<string>>();
   for (const file of paths) {
-    const key = posix.join(posix.dirname(file), posix.basename(file).toLowerCase());
+    const key = file.toLowerCase();
     const group = groups.get(key) ?? new Set<string>();
     group.add(file);
     groups.set(key, group);
   }
-  const sources = new Set<string>();
+
+  const entries = new Map<string, Set<string>>();
+  function hasExactSpelling(file: string): boolean {
+    let directory = workspacePath;
+    for (const component of file.split('/')) {
+      let names = entries.get(directory);
+      if (!names) {
+        names = new Set(readdirSync(directory));
+        entries.set(directory, names);
+      }
+      if (!names.has(component)) return false;
+      directory = join(directory, component);
+    }
+    return true;
+  }
+
+  const renames = new Map<string, string>();
   for (const group of groups.values()) {
     if (group.size !== 2) continue;
     const [a, b] = group;
-    const directory = join(workspacePath, posix.dirname(a));
-    if (!existsSync(directory)) continue;
-    const names = new Set(readdirSync(directory));
-    const hasA = names.has(posix.basename(a));
-    const hasB = names.has(posix.basename(b));
-    if (hasA !== hasB) sources.add(hasA ? b : a);
+    const hasA = hasExactSpelling(a);
+    const hasB = hasExactSpelling(b);
+    if (hasA !== hasB) renames.set(hasA ? b : a, hasA ? a : b);
   }
-  return sources;
+  return renames;
 }
 
 /**
@@ -537,11 +548,22 @@ export async function executeGitCommit(
         // magic in a proposal. Keep it before the command: it is a global Git
         // option, not an `add` option.
         if (wholeFileRelative.length > 0) {
-          const sources = selectedCaseRenameSources(workspacePath, wholeFileRelative);
-          if (sources.size > 0) {
-            await stagingGit.raw(['--literal-pathspecs', 'rm', '--cached', '--', ...sources]);
+          const renames = selectedCaseRenames(workspacePath, wholeFileRelative);
+          const remaining = new Set(wholeFileRelative);
+          if (renames.size > 0) {
+            const destinations = [...renames.values()];
+            const tracked = new Set((await git.raw(['--literal-pathspecs', 'ls-files', '-z', '--', ...destinations])).split('\0'));
+            await stagingGit.raw(['--literal-pathspecs', 'rm', '--cached', '--', ...renames.keys()]);
+            for (const source of renames.keys()) remaining.delete(source);
+            // The private index lost the old spelling. Read the latest worktree
+            // content, honoring tracked status only for exact real-index destinations.
+            const trackedDestinations = destinations.filter(file => tracked.has(file));
+            if (trackedDestinations.length) {
+              await stagingGit.raw(['update-index', '--add', '--', ...trackedDestinations]);
+              for (const file of trackedDestinations) remaining.delete(file);
+            }
           }
-          await stagingGit.raw(['--literal-pathspecs', 'add', '--all', '--', ...wholeFileRelative.filter(f => !sources.has(f))]);
+          if (remaining.size) await stagingGit.raw(['--literal-pathspecs', 'add', '--all', '--', ...remaining]);
         }
 
         // Partially-staged files go in as patches against the private index,
