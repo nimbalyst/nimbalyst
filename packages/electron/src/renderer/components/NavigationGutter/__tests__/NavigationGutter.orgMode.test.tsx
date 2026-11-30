@@ -26,7 +26,7 @@ const extensionButtons = vi.hoisted(() => ({ current: [] as Array<{ id: string; 
 vi.mock('../../../hooks/useProjectOrg', () => ({
   useProjectOrg: () => ({ org: projectOrg.current, loading: false }),
 }));
-vi.mock('posthog-js/react', () => ({ usePostHog: () => ({ capture: vi.fn() }) }));
+vi.mock('../../../analytics/track', () => ({ track: vi.fn(), setTraits: vi.fn(), analyticsClient: { capture: vi.fn(), people: { set: vi.fn() } } }));
 vi.mock('@nimbalyst/runtime/ui/icons/MaterialSymbol', () => ({
   MaterialSymbol: ({ icon }: { icon: string }) => <span data-icon={icon} />,
 }));

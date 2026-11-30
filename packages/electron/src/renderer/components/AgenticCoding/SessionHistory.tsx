@@ -1,3 +1,4 @@
+import { track } from '../../analytics/track';
 import { useSessionSelectionFallback } from '../../hooks/useSessionSelectionFallback';
 import { createCommittedRankBuilder, createSessionOrder, getLiveSessionOrderTimestamp } from './sessionHistoryOrder';
 import {selectedMachineAtom} from '../../store/atoms/remoteMachines';
@@ -87,7 +88,6 @@ import { HelpTooltip } from '../../help';
 import { AlphaBadge } from '../common/AlphaBadge';
 import { defaultAgentModelAtom } from '../../store/atoms/appSettings';
 import { runWorkspaceGuardedRequest, useResetOnWorkspaceChange } from './useResetOnWorkspaceChange';
-import { usePostHog } from 'posthog-js/react';
 import { projectAppearanceAtom } from '../../store/atoms/projectAppearance';
 import { WorkspaceSummaryHeader, generateWorkspaceAccentColor } from '../WorkspaceSummaryHeader';
 import { errorNotificationService } from '../../services/ErrorNotificationService';
@@ -482,7 +482,6 @@ const SessionHistoryComponent: React.FC = () => {
   // View mode persisted via agentMode atoms
   const viewMode = useAtomValue(viewModeAtom);
   const setViewMode = useSetAtom(setViewModeAtom);
-  const posthog = usePostHog();
 
   // FTS index build dialog state
   const [showIndexDialog, setShowIndexDialog] = useState(false);
@@ -546,7 +545,7 @@ const SessionHistoryComponent: React.FC = () => {
     if (!tagFilter.tags.includes(tag)) {
       const next = [...tagFilter.tags, tag];
       setTagFilter({ tags: next });
-      posthog?.capture('session_list_filter_applied', {
+      track('session_list_filter_applied', {
         filterType: 'tag',
         activeTagCount: next.length,
       });
@@ -2960,7 +2959,7 @@ const SessionHistoryComponent: React.FC = () => {
               data-testid="session-kanban-button"
               onClick={() => {
                 const newMode = viewMode === 'kanban' ? 'list' : 'kanban';
-                posthog?.capture('session_view_mode_switched', {
+                track('session_view_mode_switched', {
                   fromMode: viewMode,
                   toMode: newMode,
                 });
@@ -3035,7 +3034,7 @@ const SessionHistoryComponent: React.FC = () => {
               if (searchTrackDebounceRef.current) clearTimeout(searchTrackDebounceRef.current);
               if (value.trim()) {
                 searchTrackDebounceRef.current = setTimeout(() => {
-                  posthog?.capture('session_list_filter_applied', {
+                  track('session_list_filter_applied', {
                     filterType: 'search',
                     activeTagCount: tagFilter.tags.length,
                   });

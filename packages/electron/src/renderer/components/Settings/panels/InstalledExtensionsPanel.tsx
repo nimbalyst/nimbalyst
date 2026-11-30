@@ -1,5 +1,5 @@
+import { track } from '../../../analytics/track';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { usePostHog } from 'posthog-js/react';
 import { MaterialSymbol, createExtensionStorage } from '@nimbalyst/runtime';
 import type { ExtensionManifest, SettingsPanelProps } from '@nimbalyst/runtime';
 import { getExtensionLoader } from '@nimbalyst/runtime';
@@ -62,7 +62,6 @@ export const InstalledExtensionsPanel: React.FC<InstalledExtensionsPanelProps> =
   scope,
   workspacePath,
 }) => {
-  const posthog = usePostHog();
   const { theme } = useTheme();
   const [extensions, setExtensions] = useState<ExtensionWithState[]>([]);
   const [loading, setLoading] = useState(true);
@@ -202,7 +201,7 @@ export const InstalledExtensionsPanel: React.FC<InstalledExtensionsPanelProps> =
       }
 
       // Track analytics
-      posthog?.capture('extension_toggled', {
+      track('extension_toggled', {
         action: enabled ? 'enabled' : 'disabled',
       });
 
@@ -216,7 +215,7 @@ export const InstalledExtensionsPanel: React.FC<InstalledExtensionsPanelProps> =
     } finally {
       setProcessingId(null);
     }
-  }, [posthog]);
+  }, []);
 
   const handleClaudePluginToggle = useCallback(async (extensionId: string, enabled: boolean) => {
     setProcessingId(extensionId);
@@ -227,7 +226,7 @@ export const InstalledExtensionsPanel: React.FC<InstalledExtensionsPanelProps> =
       await window.electronAPI.extensions.setClaudePluginEnabled(extensionId, enabled);
 
       // Track analytics
-      posthog?.capture('extension_claude_plugin_toggled', {
+      track('extension_claude_plugin_toggled', {
         extensionId,
         action: enabled ? 'enabled' : 'disabled',
       });
@@ -242,7 +241,7 @@ export const InstalledExtensionsPanel: React.FC<InstalledExtensionsPanelProps> =
     } finally {
       setProcessingId(null);
     }
-  }, [posthog]);
+  }, []);
 
   const handleAgentWorkflowsToggle = useCallback(async (extensionId: string, enabled: boolean) => {
     setProcessingId(extensionId);
@@ -274,7 +273,7 @@ export const InstalledExtensionsPanel: React.FC<InstalledExtensionsPanelProps> =
         ext.registryEntry.version,
       );
       if (result.success) {
-        posthog?.capture('extension_marketplace_updated', {
+        track('extension_marketplace_updated', {
           extensionId: ext.id,
           fromVersion: ext.availableUpdate.currentVersion,
           toVersion: ext.registryEntry.version,
@@ -288,7 +287,7 @@ export const InstalledExtensionsPanel: React.FC<InstalledExtensionsPanelProps> =
     } finally {
       setProcessingId(null);
     }
-  }, [posthog]);
+  }, []);
 
   const handleUninstall = useCallback(async (extensionId: string) => {
     const approved = await requestConfirmation({
@@ -303,7 +302,7 @@ export const InstalledExtensionsPanel: React.FC<InstalledExtensionsPanelProps> =
     try {
       const result = await window.electronAPI.invoke('extension-marketplace:uninstall', extensionId);
       if (result.success) {
-        posthog?.capture('extension_marketplace_uninstalled', { extensionId });
+        track('extension_marketplace_uninstalled', { extensionId });
         if (selectedId === extensionId) {
           setSelectedId(null);
         }
@@ -316,7 +315,7 @@ export const InstalledExtensionsPanel: React.FC<InstalledExtensionsPanelProps> =
     } finally {
       setProcessingId(null);
     }
-  }, [posthog, selectedId]);
+  }, [selectedId]);
 
   const handleReveal = useCallback((path: string) => {
     window.electronAPI.invoke('show-in-finder', path);

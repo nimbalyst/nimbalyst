@@ -6,6 +6,7 @@ import * as path from 'path';
 import { getReleaseChannel, store } from '../utils/store';
 import { safeHandle, safeOn } from '../utils/ipcRegistry';
 import { AnalyticsService } from './analytics/AnalyticsService';
+import { boundedAnalyticsShutdown } from './analytics/boundedAnalyticsShutdown';
 import { hasActiveStreamingSessions } from '../ipc/SessionStateHandlers';
 import { getSessionStateManager } from '@nimbalyst/runtime/ai/server/SessionStateManager';
 import { getDatabase } from '../database/initialize';
@@ -407,6 +408,10 @@ export class AutoUpdaterService {
           log.error('Failed to stop extension command terminals before quit-and-install:', stopErr);
         }
 
+        // Keep telemetry failures out of the updater's relaunch fallback. This
+        // also bounds initialization failures and a shutdown that never settles.
+        const analyticsShutdown = await boundedAnalyticsShutdown(() => AnalyticsService.getInstance().destroy());
+        if (analyticsShutdown !== 'complete') log.warn('Analytics shutdown before install:', analyticsShutdown);
         await this.closeDatabaseBeforeQuit();
         AutoUpdaterService.isUpdating = true;
         app.removeAllListeners('before-quit');

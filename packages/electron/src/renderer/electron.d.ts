@@ -867,12 +867,15 @@ interface ElectronAPI {
 
   // analytics
   analytics: {
+    rendererLoaded: () => void;
+    track: (name: string, props?: Record<string, unknown>) => void;
+    setTraits: (set: Record<string, unknown>, setOnce?: Record<string, unknown>) => void;
+
     allowedToSendAnalytics: () => Promise<boolean>;
     getDistinctId: () => Promise<string>;
     getReleaseAttribution: () => Promise<{ release_channel: string; build_type: string }>;
     optIn: () => Promise<void>;
     optOut: () => Promise<void>;
-    setSessionId: (sessionId: string) => Promise<void>;
   };
 
   // Feature usage tracking (local UX decisions)

@@ -1,3 +1,4 @@
+import { track } from '../../analytics/track';
 /**
  * WalkthroughProvider Component
  *
@@ -16,7 +17,6 @@ import React, {
   type ReactNode,
 } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
-import { usePostHog } from 'posthog-js/react';
 import type {
   WalkthroughState,
   WalkthroughContextValue,
@@ -63,7 +63,6 @@ export function WalkthroughProvider({
   currentMode,
   autoTrigger = true,
 }: WalkthroughProviderProps) {
-  const posthog = usePostHog();
 
   // Jotai atoms for state
   const [state, setState] = useAtom(walkthroughStateAtom);
@@ -123,14 +122,14 @@ export function WalkthroughProvider({
       recordWalkthroughShown(walkthroughId, walkthrough.version, mode);
 
       // Track in PostHog
-      posthog?.capture('walkthrough_started', {
+      track('walkthrough_started', {
         walkthrough_id: walkthroughId,
         walkthrough_name: walkthrough.name,
         total_steps: walkthrough.steps.length,
         mode,
       });
     },
-    [posthog, setActiveWalkthroughId, setCurrentStepIndex]
+    [setActiveWalkthroughId, setCurrentStepIndex]
   );
 
   // Dismiss current walkthrough
@@ -138,7 +137,7 @@ export function WalkthroughProvider({
     if (!activeWalkthrough) return;
 
     // Track in PostHog
-    posthog?.capture('walkthrough_dismissed', {
+    track('walkthrough_dismissed', {
       walkthrough_id: activeWalkthrough.id,
       walkthrough_name: activeWalkthrough.name,
       step_dismissed_at: currentStepIndex,
@@ -160,14 +159,14 @@ export function WalkthroughProvider({
 
     setActiveWalkthroughId(null);
     setCurrentStepIndex(0);
-  }, [activeWalkthrough, currentStepIndex, posthog, setState, setActiveWalkthroughId, setCurrentStepIndex]);
+  }, [activeWalkthrough, currentStepIndex, setState, setActiveWalkthroughId, setCurrentStepIndex]);
 
   // Complete current walkthrough
   const completeWalkthrough = useCallback(() => {
     if (!activeWalkthrough) return;
 
     // Track in PostHog
-    posthog?.capture('walkthrough_completed', {
+    track('walkthrough_completed', {
       walkthrough_id: activeWalkthrough.id,
       walkthrough_name: activeWalkthrough.name,
       steps_viewed: currentStepIndex + 1,
@@ -188,7 +187,7 @@ export function WalkthroughProvider({
 
     setActiveWalkthroughId(null);
     setCurrentStepIndex(0);
-  }, [activeWalkthrough, currentStepIndex, posthog, setState, setActiveWalkthroughId, setCurrentStepIndex]);
+  }, [activeWalkthrough, currentStepIndex, setState, setActiveWalkthroughId, setCurrentStepIndex]);
 
   // Go to next step
   const nextStep = useCallback(() => {
@@ -201,13 +200,13 @@ export function WalkthroughProvider({
       setCurrentStepIndex(nextIndex);
 
       // Track step view in PostHog
-      posthog?.capture('walkthrough_step_viewed', {
+      track('walkthrough_step_viewed', {
         walkthrough_id: activeWalkthrough.id,
         step_id: activeWalkthrough.steps[nextIndex].id,
         step_index: nextIndex,
       });
     }
-  }, [activeWalkthrough, currentStepIndex, completeWalkthrough, posthog, setCurrentStepIndex]);
+  }, [activeWalkthrough, currentStepIndex, completeWalkthrough, setCurrentStepIndex]);
 
   // Go to previous step
   const previousStep = useCallback(() => {

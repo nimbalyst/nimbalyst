@@ -45,7 +45,7 @@ const SCANNED_EXT = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.swift', '.k
  * (`sendEvent('foo', ...)`), the second object-literal captures
  * (`capture({ event: 'foo' })`), which is how session start is emitted.
  */
-const CALL_SITE = /(?:sendEvent|sendTeamAnalyticsEvent|trackTeamAnalyticsEvent|captureImmediate|capture|validateSessionLaunchEvent)\(\s*["']([a-z$][a-z0-9_$]*)["']/g;
+const CALL_SITE = /(?:track|sendEvent|sendTeamAnalyticsEvent|trackTeamAnalyticsEvent|captureImmediate|capture|validateSessionLaunchEvent)\(\s*["']([a-z$][a-z0-9_$]*)["']/g;
 // Only inspect analytics payloads: `event: 'change'` can also be a watcher type
 // annotation or an unrelated internal message, neither of which reaches PostHog.
 const EVENT_KEY = /\b(?:capture(?:Immediate)?\(\s*|invoke\(\s*["']analytics:track["']\s*,\s*)\{[^{}]*?\bevent:\s*["']([a-z$][a-z0-9_$]*)["']/g;
@@ -262,9 +262,13 @@ function main() {
   }
 
   const lists = readLists();
+  const initSource = readFileSync(join(repoRoot, INIT_CONFIG_FILE), 'utf8');
+  // No browser SDK means no SDK-default captures. Retain the config guard if
+  // someone reintroduces it, alongside the event-name classification gate.
+  const hasBrowserSdk = /from\s+['"]posthog-js(?:\/react)?['"]|posthog\.init\s*\(/.test(initSource);
   const errors = [
     ...findClassificationErrors(found, lists),
-    ...checkInitConfigDisables(readFileSync(join(repoRoot, INIT_CONFIG_FILE), 'utf8'), lists.sdkDisabled),
+    ...(hasBrowserSdk ? checkInitConfigDisables(initSource, lists.sdkDisabled) : []),
   ];
 
   if (errors.length) {

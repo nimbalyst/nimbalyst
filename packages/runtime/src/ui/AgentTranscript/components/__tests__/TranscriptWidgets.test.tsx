@@ -39,10 +39,8 @@ vi.mock('../../utils/unwrapShellCommand', () => ({
   unwrapShellCommand: (cmd: string) => cmd,
 }));
 
-// Mock posthog-js/react
-vi.mock('posthog-js/react', () => ({
-  usePostHog: () => ({ capture: vi.fn() }),
-}));
+// Mock the host-injected analytics adapter
+vi.mock('../../../../analytics/analyticsHost', () => ({ track: vi.fn() }));
 
 // ============================================================================
 // Type Helpers (mirrors internal types from widgets for test clarity)

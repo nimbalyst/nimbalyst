@@ -1,71 +1,47 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('posthog-js', () => ({ default: { capture: vi.fn() } }));
 
 import { captureTeamAnalyticsEvent } from '../teamAnalytics';
-import { resetAnalyticsConsentForTests, setAnalyticsConsent } from '../analyticsConsent';
 
-describe('captureTeamAnalyticsEvent consent gate', () => {
-  afterEach(() => resetAnalyticsConsentForTests());
-
-  it('sends nothing while analytics are disabled', () => {
+describe('renderer analytics forwarding', () => {
+  it('forwards validated payloads to the main consent gate', () => {
     const client = { capture: vi.fn() };
-    setAnalyticsConsent(false);
-
-    const sent = captureTeamAnalyticsEvent(client, 'team_organization_created', {
-      surface: 'desktop',
-      entryPoint: 'organization_manager',
-      projectAttached: true,
-      encryptionMode: 'server_managed',
-    });
-
-    expect(sent).toBe(false);
+    expect(captureTeamAnalyticsEvent(client, 'collab_home_opened', {
+      surface: 'desktop', entryPoint: 'navigation', hasDocuments: true,
+    })).toBe(true);
+    expect(client.capture).toHaveBeenCalledOnce();
+  });
+  it('rejects private properties before forwarding', () => {
+    const client = { capture: vi.fn() };
+    expect(captureTeamAnalyticsEvent(client, 'collab_home_opened', {
+      surface: 'desktop', entryPoint: 'navigation', hasDocuments: true, workspace_path: '/private/path',
+    } as any)).toBe(false);
     expect(client.capture).not.toHaveBeenCalled();
   });
+});
 
-  it('sends nothing before consent has been resolved', () => {
-    const client = { capture: vi.fn() };
+import { track, setTraits } from '../../analytics/track';
 
-    // No setAnalyticsConsent call: the gate fails closed.
-    const sent = captureTeamAnalyticsEvent(client, 'collab_home_opened', {
-      surface: 'desktop',
-      entryPoint: 'navigation',
-      hasDocuments: true,
-    });
-
-    expect(sent).toBe(false);
-    expect(client.capture).not.toHaveBeenCalled();
+describe('best-effort renderer analytics bridge', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it('returns immediately when the bridge is missing', () => {
+    vi.stubGlobal('window', { electronAPI: {} });
+    expect(() => track('tracker_item_created')).not.toThrow();
+    expect(() => setTraits({ developer_mode: true })).not.toThrow();
   });
-
-  it('sends once analytics are enabled', () => {
-    const client = { capture: vi.fn() };
-    setAnalyticsConsent(true);
-
-    const sent = captureTeamAnalyticsEvent(client, 'collab_home_opened', {
-      surface: 'desktop',
-      entryPoint: 'navigation',
-      hasDocuments: true,
-    });
-
-    expect(sent).toBe(true);
-    expect(client.capture).toHaveBeenCalledWith('collab_home_opened', expect.objectContaining({
-      entryPoint: 'navigation',
-    }));
+  it('contains synchronous bridge failures', () => {
+    const fail = () => { throw new Error('window closing'); };
+    vi.stubGlobal('window', { electronAPI: { analytics: { track: fail, setTraits: fail } } });
+    expect(() => track('tracker_item_created')).not.toThrow();
+    expect(() => setTraits({ developer_mode: true })).not.toThrow();
   });
-
-  it('stops sending as soon as the user turns analytics off mid-session', () => {
-    const client = { capture: vi.fn() };
-    setAnalyticsConsent(true);
-    captureTeamAnalyticsEvent(client, 'collab_home_opened', {
-      surface: 'desktop', entryPoint: 'navigation', hasDocuments: true,
-    });
-    expect(client.capture).toHaveBeenCalledTimes(1);
-
-    setAnalyticsConsent(false);
-    captureTeamAnalyticsEvent(client, 'collab_home_opened', {
-      surface: 'desktop', entryPoint: 'navigation', hasDocuments: true,
-    });
-    expect(client.capture).toHaveBeenCalledTimes(1);
+  it('never exposes or waits for a promise from the bridge', async () => {
+    const rejected = vi.fn(() => Promise.reject(new Error('bridge unavailable')));
+    vi.stubGlobal('window', { electronAPI: { analytics: { track: rejected, setTraits: rejected } } });
+    expect(track('tracker_item_created')).toBeUndefined();
+    expect(setTraits({ developer_mode: true })).toBeUndefined();
+    await Promise.resolve();
+    expect(rejected).toHaveBeenCalledTimes(2);
   });
 });

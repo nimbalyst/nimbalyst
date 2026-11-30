@@ -1,3 +1,4 @@
+import { track } from '../../../analytics/track';
 /**
  * Project Permissions Panel
  *
@@ -10,7 +11,6 @@
 
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import { useAtom } from 'jotai';
-import { usePostHog } from 'posthog-js/react';
 import {
   workspacePermissionsAtomFamily,
   loadWorkspacePermissions,
@@ -31,7 +31,6 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
   workspacePath,
   workspaceName,
 }) => {
-  const posthog = usePostHog();
 
   // Get the atom for this workspace
   const permissionsAtom = useMemo(
@@ -70,21 +69,21 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
   // Track screen open
   useEffect(() => {
     if (!loading && permissions.permissionMode !== undefined) {
-      posthog?.capture('agent_permissions_opened', {
+      track('agent_permissions_opened', {
         isTrusted: permissions.permissionMode !== null,
         permissionMode: permissions.permissionMode,
         allowedPatternsCount: permissions.allowedPatterns.length,
         additionalDirectoriesCount: permissions.additionalDirectories.length,
       });
     }
-  }, [permissions, loading, posthog]);
+  }, [permissions, loading]);
 
   const handleTrustWorkspace = async () => {
     try {
       await window.electronAPI.invoke('permissions:trustWorkspace', workspacePath);
       await loadPermissions();
       setSuccess('Workspace trusted for agent operations');
-      posthog?.capture('permission_setting_changed', { action: 'trust_workspace' });
+      track('permission_setting_changed', { action: 'trust_workspace' });
       setTimeout(() => setSuccess(null), 3000);
     } catch (err) {
       console.error('Failed to trust workspace:', err);
@@ -97,7 +96,7 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
       await window.electronAPI.invoke('permissions:revokeWorkspaceTrust', workspacePath);
       await loadPermissions();
       setSuccess('Workspace trust revoked');
-      posthog?.capture('permission_setting_changed', { action: 'revoke_trust' });
+      track('permission_setting_changed', { action: 'revoke_trust' });
       setTimeout(() => setSuccess(null), 3000);
     } catch (err) {
       console.error('Failed to revoke workspace trust:', err);
@@ -109,7 +108,7 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
     try {
       await window.electronAPI.invoke('permissions:setPermissionMode', workspacePath, mode);
       await loadPermissions();
-      posthog?.capture('permission_setting_changed', { action: 'change_mode', mode });
+      track('permission_setting_changed', { action: 'change_mode', mode });
     } catch (err) {
       console.error('Failed to set permission mode:', err);
       setError(err instanceof Error ? err.message : 'Failed to set permission mode');
@@ -120,7 +119,7 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
     try {
       await window.electronAPI.invoke('permissions:setAllowAllUsesClassifier', workspacePath, enabled);
       await loadPermissions();
-      posthog?.capture('permission_setting_changed', { action: 'toggle_allow_all_classifier', enabled });
+      track('permission_setting_changed', { action: 'toggle_allow_all_classifier', enabled });
     } catch (err) {
       console.error('Failed to set agent verification option:', err);
       setError(err instanceof Error ? err.message : 'Failed to update classifier option');
@@ -132,7 +131,7 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
       await window.electronAPI.invoke('permissions:removePattern', workspacePath, pattern);
       await loadPermissions();
       setSuccess(`Pattern removed`);
-      posthog?.capture('permission_setting_changed', { action: 'remove_pattern' });
+      track('permission_setting_changed', { action: 'remove_pattern' });
       setTimeout(() => setSuccess(null), 3000);
     } catch (err) {
       console.error('Failed to remove pattern:', err);
@@ -145,7 +144,7 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
       await window.electronAPI.invoke('permissions:resetToDefaults', workspacePath);
       await loadPermissions();
       setSuccess('Permissions reset to defaults');
-      posthog?.capture('permission_setting_changed', { action: 'reset_to_defaults' });
+      track('permission_setting_changed', { action: 'reset_to_defaults' });
       setTimeout(() => setSuccess(null), 3000);
     } catch (err) {
       console.error('Failed to reset permissions:', err);
@@ -167,7 +166,7 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
         await window.electronAPI.invoke('permissions:addAdditionalDirectory', workspacePath, dirPath, false);
         await loadPermissions();
         setSuccess('Directory added');
-        posthog?.capture('permission_setting_changed', { action: 'add_directory' });
+        track('permission_setting_changed', { action: 'add_directory' });
         setTimeout(() => setSuccess(null), 3000);
       }
     } catch (err) {
@@ -183,7 +182,7 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
       await window.electronAPI.invoke('permissions:removeAdditionalDirectory', workspacePath, dirPath);
       await loadPermissions();
       setSuccess('Directory removed');
-      posthog?.capture('permission_setting_changed', { action: 'remove_directory' });
+      track('permission_setting_changed', { action: 'remove_directory' });
       setTimeout(() => setSuccess(null), 3000);
     } catch (err) {
       console.error('Failed to remove directory:', err);
@@ -206,7 +205,7 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
       setNewUrlDescription('');
       setIsAddingUrl(false);
       setSuccess('URL pattern added');
-      posthog?.capture('permission_setting_changed', { action: 'add_url_pattern' });
+      track('permission_setting_changed', { action: 'add_url_pattern' });
       setTimeout(() => setSuccess(null), 3000);
     } catch (err) {
       console.error('Failed to add URL pattern:', err);
@@ -219,7 +218,7 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
       await window.electronAPI.invoke('permissions:removeAllowedUrlPattern', workspacePath, pattern);
       await loadPermissions();
       setSuccess('URL pattern removed');
-      posthog?.capture('permission_setting_changed', { action: 'remove_url_pattern' });
+      track('permission_setting_changed', { action: 'remove_url_pattern' });
       setTimeout(() => setSuccess(null), 3000);
     } catch (err) {
       console.error('Failed to remove URL pattern:', err);
@@ -232,7 +231,7 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
       await window.electronAPI.invoke('permissions:allowAllUrls', workspacePath);
       await loadPermissions();
       setSuccess('All domains are now allowed');
-      posthog?.capture('permission_setting_changed', { action: 'allow_all_domains' });
+      track('permission_setting_changed', { action: 'allow_all_domains' });
       setTimeout(() => setSuccess(null), 3000);
     } catch (err) {
       console.error('Failed to allow all domains:', err);
@@ -245,7 +244,7 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
       await window.electronAPI.invoke('permissions:revokeAllUrlsPermission', workspacePath);
       await loadPermissions();
       setSuccess('All domains permission revoked');
-      posthog?.capture('permission_setting_changed', { action: 'revoke_all_domains' });
+      track('permission_setting_changed', { action: 'revoke_all_domains' });
       setTimeout(() => setSuccess(null), 3000);
     } catch (err) {
       console.error('Failed to revoke all domains permission:', err);

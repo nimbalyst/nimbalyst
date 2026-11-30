@@ -1,3 +1,4 @@
+import { track } from '../../analytics/track';
 import { changeProviderCredential } from '../providerCredentials';
 import { SAVED_CREDENTIAL } from '../../../shared/providerCredentials';
 /**
@@ -18,7 +19,6 @@ import { SAVED_CREDENTIAL } from '../../../shared/providerCredentials';
  */
 
 import { atom, type Atom } from 'jotai';
-import posthog from 'posthog-js';
 import { copyToClipboard } from '@nimbalyst/runtime/utils/clipboard';
 import { store } from '@nimbalyst/runtime/store';
 import { type EffortLevel, type ThinkingMode, DEFAULT_EFFORT_LEVEL, DEFAULT_THINKING_MODE, parseEffortLevel, parseThinkingMode } from '@nimbalyst/runtime/ai/server/effortLevels';
@@ -187,7 +187,7 @@ export const setVoiceModeSettingsAtom = atom(
 
     // Track when voice mode is enabled/disabled
     if (updates.enabled !== undefined && updates.enabled !== current.enabled) {
-      posthog.capture(updates.enabled ? 'voice_mode_enabled' : 'voice_mode_disabled');
+      track(updates.enabled ? 'voice_mode_enabled' : 'voice_mode_disabled');
     }
 
     set(voiceModeSettingsAtom, newSettings);

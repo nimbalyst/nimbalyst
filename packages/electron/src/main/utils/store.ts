@@ -181,6 +181,7 @@ interface AppStoreSchema {
   prReviewDefaultGhAccount?: string;
   // Analytics
   analyticsEnabled?: boolean;
+  analyticsProvider?: 'posthog' | 'both' | 'usercurrent';
   // User onboarding
   userRole?: string; // The user's selected role (or 'skipped' if permanently dismissed)
   userEmail?: string; // Optional email provided during onboarding
@@ -2190,6 +2191,15 @@ export function setDefaultThinkingMode(mode: ThinkingMode): void {
 }
 
 // Analytics Settings
+export type AnalyticsProvider = 'posthog' | 'both' | 'usercurrent';
+export function getAnalyticsProvider(): AnalyticsProvider {
+  return getAppStore().get('analyticsProvider') ?? (process.env.NODE_ENV === 'development' ? 'both' : 'posthog');
+}
+export function setAnalyticsProvider(provider: AnalyticsProvider): void {
+  if (!['posthog', 'both', 'usercurrent'].includes(provider)) throw new Error('Invalid analytics provider');
+  getAppStore().set('analyticsProvider', provider);
+}
+
 export function isAnalyticsEnabled(): boolean {
   try {
     const enabled = getAppStore().get('analyticsEnabled', true); // Default to enabled

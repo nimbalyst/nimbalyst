@@ -1,3 +1,4 @@
+import { track } from '../../analytics/track';
 /**
  * Quick Track — one global, keyboard-driven surface for creating a tracker item
  * of any type from anywhere in the app.
@@ -16,7 +17,6 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
-import { usePostHog } from 'posthog-js/react';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import {
   globalRegistry,
@@ -57,7 +57,6 @@ export const TrackerQuickCreatePopup: React.FC<TrackerQuickCreatePopupProps> = (
   const [draft, setDraft] = useAtom(draftAtom);
   const setWindowMode = useSetAtom(setWindowModeAtom);
   const setTrackerLayout = useSetAtom(setTrackerModeLayoutAtom);
-  const posthog = usePostHog();
 
   const [open, setOpen] = useLaunchPopupToggle(requestVersion, { enabled: Boolean(workspacePath) });
   const [error, setError] = useState<string | null>(null);
@@ -118,11 +117,11 @@ export const TrackerQuickCreatePopup: React.FC<TrackerQuickCreatePopupProps> = (
     }
     if (matches.length === 0 || reportedShownRef.current) return;
     reportedShownRef.current = true;
-    posthog?.capture('tracker_quick_create_duplicates_shown', {
+    track('tracker_quick_create_duplicates_shown', {
       matchCount: matches.length,
       semanticAvailable,
     });
-  }, [open, matches.length, semanticAvailable, posthog]);
+  }, [open, matches.length, semanticAvailable]);
 
   useEffect(() => {
     if (open) setCreatedIds([]);
@@ -201,12 +200,12 @@ export const TrackerQuickCreatePopup: React.FC<TrackerQuickCreatePopupProps> = (
   const onCreated = useCallback((itemId: string, closeAfter: boolean) => {
     if (workspaceRef.current !== workspacePath) return;
     setCreatedIds((current) => current.includes(itemId) ? current : [...current, itemId]);
-    posthog?.capture('tracker_quick_create_item_created', { trackerType: selectedType, sharing: model?.sharing ?? 'personal', duplicatesShown: matches.length, closedAfterCreate: closeAfter });
+    track('tracker_quick_create_item_created', { trackerType: selectedType, sharing: model?.sharing ?? 'personal', duplicatesShown: matches.length, closedAfterCreate: closeAfter });
     // Closing leaves the user where they were; quick create is a capture
     // surface, not a navigation. The created strip still offers "open".
     if (closeAfter) setOpen(false);
     else pendingTitleFocus.current = true;
-  }, [workspacePath, selectedType, model?.sharing, matches.length, posthog, setOpen]);
+  }, [workspacePath, selectedType, model?.sharing, matches.length, setOpen]);
   useEffect(() => {
     if (draft.submitting || !pendingTitleFocus.current) return;
     pendingTitleFocus.current = false;
@@ -226,12 +225,12 @@ export const TrackerQuickCreatePopup: React.FC<TrackerQuickCreatePopupProps> = (
 
   const handleOpenDuplicate = useCallback(
     (itemId: string) => {
-      posthog?.capture('tracker_quick_create_duplicate_opened', { matchCount: matches.length });
+      track('tracker_quick_create_duplicate_opened', { matchCount: matches.length });
       setDraft(createEmptyTrackerQuickCreateDraft());
       setOpen(false);
       openItem(itemId);
     },
-    [posthog, matches.length, setDraft, setOpen, openItem],
+    [matches.length, setDraft, setOpen, openItem],
   );
 
   const handleTitleKeyDown = useCallback(

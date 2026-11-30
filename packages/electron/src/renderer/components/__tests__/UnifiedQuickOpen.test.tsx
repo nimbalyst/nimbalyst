@@ -39,9 +39,7 @@ vi.mock('@nimbalyst/runtime/ui/icons/ProviderIcons', async (importOriginal) => (
   ProviderIcon: () => null,
 }));
 
-vi.mock('posthog-js/react', () => ({
-  usePostHog: () => undefined,
-}));
+vi.mock('../../analytics/track', () => ({ track: vi.fn(), setTraits: vi.fn(), analyticsClient: { capture: vi.fn(), people: { set: vi.fn() } } }));
 
 import { UnifiedQuickOpen } from '../UnifiedQuickOpen';
 import { NavigationDialogKeyboardHandler } from '../NavigationDialogKeyboardHandler';

@@ -1,6 +1,6 @@
+import { track, setTraits } from '../../../analytics/track';
 import React, { useState, useEffect } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
-import { usePostHog } from 'posthog-js/react';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { SettingsToggle } from '../SettingsToggle';
 import { HelpTooltip } from '../../../help';
@@ -84,6 +84,14 @@ type ShellCommandStatus =
   | { state: 'other-nimbalyst' | 'foreign'; linkPath: string; target: string | null };
 
 /** Install or remove the `nimbalyst` terminal command (`nimbalyst .` opens a folder). */
+function AnalyticsProviderRow() {
+  const [provider, setProvider] = useState('');
+  useEffect(() => { void window.electronAPI.invoke('analytics:get-provider').then(setProvider); }, []);
+  return <DropdownRow name="Analytics provider" description="Local developer override. Restart Nimbalyst to apply." value={provider}
+    options={[{ value: 'posthog', label: 'PostHog' }, { value: 'both', label: 'Both' }, { value: 'usercurrent', label: 'UserCurrent' }]}
+    onChange={(value) => { void window.electronAPI.invoke('analytics:set-provider', value).then(() => setProvider(value)); }} />;
+}
+
 function ShellCommandRow() {
   const [status, setStatus] = useState<ShellCommandStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -138,7 +146,6 @@ function ShellCommandRow() {
 }
 
 export function AdvancedPanel() {
-  const posthog = usePostHog();
   // App-level advanced settings from Jotai atoms
   const [settings] = useAtom(advancedSettingsAtom);
   const [, updateSettings] = useAtom(setAdvancedSettingsAtom);
@@ -174,16 +181,14 @@ export function AdvancedPanel() {
     updateDeveloperSettings({ developerMode: enabled });
 
     // Track mode change in PostHog
-    if (posthog) {
-      posthog.capture('developer_mode_changed', {
-        developer_mode: enabled,
-        source: 'settings',
-        is_initial: false,
-      });
+    track('developer_mode_changed', {
+      developer_mode: enabled,
+      source: 'settings',
+      is_initial: false,
+    });
 
-      // Update person property
-      posthog.people.set({ developer_mode: enabled });
-    }
+    // Update person property
+    setTraits({ developer_mode: enabled });
   };
 
   const {
@@ -339,6 +344,8 @@ export function AdvancedPanel() {
             See which features are available based on your current mode settings.
           </p>
 
+          {developerMode && <AnalyticsProviderRow />}
+
           {/* Developer Features */}
           <div className="mt-4 p-3 bg-nim-secondary rounded-md border border-nim">
             {/* "All Developer Features" master toggle */}
@@ -433,7 +440,7 @@ export function AdvancedPanel() {
             onChange={(e) => {
               const newChannel = e.target.value as ReleaseChannel;
               updateSettings({ releaseChannel: newChannel });
-              posthog?.capture('release_channel_changed', {
+              track('release_channel_changed', {
                 channel: newChannel,
               });
             }}

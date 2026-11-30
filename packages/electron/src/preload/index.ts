@@ -1716,12 +1716,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // analytics
   analytics: {
+    rendererLoaded: () => ipcRenderer.send('analytics:renderer-loaded'),
+    track: (name: string, props?: Record<string, unknown>) => ipcRenderer.send('analytics:track', name, props),
+    setTraits: (set: Record<string, unknown>, setOnce?: Record<string, unknown>) => ipcRenderer.send('analytics:set-traits', set, setOnce),
+
     allowedToSendAnalytics: () => ipcRenderer.invoke('analytics:allowed'),
     getDistinctId: () => ipcRenderer.invoke('analytics:get-distinct-id'),
     getReleaseAttribution: () => ipcRenderer.invoke('analytics:get-release-attribution'),
     optIn: () => ipcRenderer.invoke('analytics:opt-in'),
     optOut: () => ipcRenderer.invoke('analytics:opt-out'),
-    setSessionId: (sessionId: string) => ipcRenderer.invoke('analytics:set-session-id', sessionId),
   },
 
   // Feature usage tracking (local UX decisions -- tips, walkthroughs, onboarding)

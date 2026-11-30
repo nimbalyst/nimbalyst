@@ -37,6 +37,9 @@ engineStrict: true
 # Release cooldown: never resolve a version published less than 72 hours ago.
 minimumReleaseAge: 4320
 minimumReleaseAgeExclude:
+  # 2026-11-29: our own UserCurrent SDKs, published today (NIM-7819). Remove once they clear the cooldown (2026-12-02).
+  - '@usercurrent/sdk-electron@0.1.1'
+  - '@usercurrent/sdk-web@1.0.2'
   # 2026-11-20: claude-agent-sdk 0.3.329 (background-agent interrupt status fix, idle-session memory release).
   # Remove once it clears the cooldown (2026-11-22).
   - '@anthropic-ai/claude-agent-sdk@0.3.329'

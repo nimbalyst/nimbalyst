@@ -466,9 +466,8 @@ export class SettingsControlService {
   ): Promise<SettingsToolResult<boolean, boolean>> {
     rateLimit(sessionId);
     const before = storeIsAnalyticsEnabled();
-    // Shared applier: persists the setting, opts the posthog-node client
-    // in/out, and tells every renderer window so their posthog-js clients
-    // follow. Writing the store directly would leave the renderer capturing.
+    // Shared applier persists consent and updates both analytics sinks.
+    // Renderer events use this same main-process gate over IPC.
     await applyAnalyticsEnabled(args.enabled);
     this.audit('analytics_set_enabled', sessionId, { before, after: args.enabled });
     return { ok: true, before, after: args.enabled };
