@@ -464,6 +464,20 @@ describe('queuedPromptDispatcher', () => {
       expect(system.sent).toEqual(['first']);
     });
 
+    // NIM-7822: a wakeup that fired while the session was busy used to cost a
+    // turn of its own, splitting the reports queued behind it.
+    it('delivers a scheduled wakeup together with the reports queued behind it', async () => {
+      const wakeup = { id: 'w', prompt: 'Continue the effort', attachments: null, documentContext: { promptOrigin: 'wakeup_resume', promptProvenance: { actor: 'system', origin: 'automation' } } as any };
+      const { sent, contexts, remaining } = await drain([wakeup, agentPrompt('r1', 'R1 fixed'), agentPrompt('r2', 'R2 fixed')]);
+      expect(sent).toHaveLength(1);
+      expect(labelLines(sent[0])).toEqual(['[14:06 · your scheduled wakeup]', '[14:06 · session: Child session (child-1)]', '[14:06 · session: Child session (child-1)]']);
+      expect(contexts[0]).toMatchObject({ promptOrigin: 'wakeup_resume' });
+      expect(remaining).toEqual([]);
+
+      const alone = await drain([wakeup]);
+      expect(alone.sent).toEqual(['Continue the effort']);
+    });
+
     it('delivers every merged row\'s attachments in order', async () => {
       const img1 = { id: 'img1', filename: 'one.png', type: 'image' };
       const pdf = { id: 'pdf', filename: 'spec.pdf', type: 'pdf' };

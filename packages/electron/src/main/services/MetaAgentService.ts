@@ -33,6 +33,7 @@ import { AIService } from './ai/AIService';
 import { setMetaAgentToolFns } from '../mcp/metaAgentServer';
 import { computeNotificationSignature } from './metaAgentNotificationSignature';
 import { deletePendingChildUpdates } from './ai/pendingChildUpdates';
+import { unreadReportGuidance } from './ai/reportFolding';
 import { inheritedOwnership, isParentNotificationSuppressed } from './extensionSessions/sessionOwnership';
 import { childReportingMetadata, resolveChildReporting, type ChildReporting } from './childReporting';
 import { startExtensionSessionService } from './extensionSessions/extensionSessionsService';
@@ -977,12 +978,24 @@ export class MetaAgentService {
     // Queue before interrupting: the drive that follows the interrupt has to
     // find this row, and an interrupt that lands first would just idle the
     // session with nothing waiting for it.
-    const queued = await this.aiService.queuePromptForSession(
-      sessionId,
-      normalizedPrompt,
-      undefined,
-      { promptProvenance },
-    );
+    //
+    // A report or status joins the sender's own still-pending report row when
+    // there is one, so a backlog from one sender stays one row and the sender
+    // learns it is unread (NIM-7822). Never for an interrupt: that caller wants
+    // this message to drive the queue now.
+    const isReport = messageKind === 'report' || messageKind === 'status';
+    const folded = isReport && !interrupt
+      ? await this.aiService.foldReportIntoPending(sessionId, originSessionId, normalizedPrompt)
+      : null;
+    const queued = folded
+      ? { id: folded.id, prompt: normalizedPrompt }
+      : await this.aiService.queuePromptForSession(
+        sessionId,
+        normalizedPrompt,
+        undefined,
+        { promptProvenance },
+      );
+    const unreadGuidance = folded ? unreadReportGuidance(folded.parts) : null;
     const status = (statusRow?.status || 'idle') as SessionStatusValue;
     const workspaceForDrive = session.worktreePath || session.workspacePath || workspaceId;
     // Batch informational arrivals without depending on a mounted transcript.
@@ -1034,6 +1047,8 @@ export class MetaAgentService {
       statusBeforeQueue: status,
       processingTriggered,
       interrupted,
+      ...(folded ? { foldedIntoPendingReport: true, unreadReportsFromYou: folded.parts } : {}),
+      ...(unreadGuidance ? { guidance: unreadGuidance } : {}),
       ...(heldForNextTurn ? { heldForNextTurn } : {}),
       ...(deferredDrive ? {
         deferredDriveScheduled: deferredDrive.scheduled,

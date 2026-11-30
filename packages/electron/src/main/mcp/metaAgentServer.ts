@@ -375,7 +375,7 @@ export const META_AGENT_TOOL_DEFS: Array<{
   {
     name: "send_prompt",
     description:
-      "Queue a follow-up prompt for a session. An instruction to an idle session starts processing immediately; a report or status is batched and delivered within a few minutes, subject to session admission checks. Sustained report traffic uses a longer batching delay, never a delivery hold. Do not message the session that started you unless it asked for reports.",
+      "Queue a follow-up prompt for a session. An instruction to an idle session starts processing immediately; a report or status is batched and delivered within a few minutes, subject to session admission checks. Sustained report traffic uses a longer batching delay, never a delivery hold. A busy session reads reports only between its turns; a report sent while your previous one is still unread is added to that queued message, and the result says how many it holds. Do not message the session that started you unless it asked for reports.",
     inputSchema: {
       type: "object",
       properties: {

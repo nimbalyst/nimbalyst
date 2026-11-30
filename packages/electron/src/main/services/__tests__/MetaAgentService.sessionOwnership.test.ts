@@ -102,7 +102,7 @@ const OWNED_CALLER = {
 
 function service() {
   const svc = MetaAgentService.getInstance();
-  const aiService = { queuePromptForSession: vi.fn(), triggerQueuedPromptProcessingForSession: vi.fn(), requestDeferredReportDrive: vi.fn().mockReturnValue({ scheduled: true, coalesced: false, delayMs: 180_000 }) };
+  const aiService = { queuePromptForSession: vi.fn(), foldReportIntoPending: vi.fn().mockResolvedValue(null), triggerQueuedPromptProcessingForSession: vi.fn(), requestDeferredReportDrive: vi.fn().mockReturnValue({ scheduled: true, coalesced: false, delayMs: 180_000 }) };
   (svc as any).aiService = aiService;
   return { svc, aiService };
 }
@@ -195,7 +195,7 @@ describe('MetaAgentService session ownership', () => {
       const { metadata, prompt } = await childPrompt({ reporting: 'messages' });
       expect(metadata.notifyParent).toBeUndefined();
       expect(prompt.slice(prompt.indexOf('The session that started you'))).toMatchInlineSnapshot(`
-        "The session that started you (caller) asked for reports: send each material change once with send_prompt messageKind=report, unless your brief says otherwise. Your final response is delivered to it automatically.
+        "The session that started you (caller) asked for reports: send each material change once with send_prompt messageKind=report, unless your brief says otherwise. A material change is a blocker, a contract or interface change another session depends on, or a decision you need. Progress, commits, test passes and acknowledgements are not; they go in your final response, which is delivered to it automatically. It reads reports only between its turns, so a silence is not a reason to resend.
 
         </addendum>
         "
