@@ -2,6 +2,10 @@ import React from 'react';
 
 interface UpdateReadyToastProps {
   version: string;
+  /** An earlier attempt to install an update from this version did not take (#2059). */
+  previousInstallFailed?: boolean;
+  /** Relaunch will open the installer window instead of installing unseen. */
+  installerWillBeVisible?: boolean;
   waitingForSessions?: boolean;
   onRelaunch: () => void;
   onForceRestart: () => void;
@@ -11,6 +15,8 @@ interface UpdateReadyToastProps {
 
 export function UpdateReadyToast({
   version,
+  previousInstallFailed,
+  installerWillBeVisible,
   waitingForSessions,
   onRelaunch,
   onForceRestart,
@@ -91,7 +97,11 @@ export function UpdateReadyToast({
         Nimbalyst update is ready
       </div>
       <div className="update-toast-subtitle text-xs text-[var(--nim-text-muted)] leading-normal mb-4">
-        The app needs to be restarted to apply the update
+        {previousInstallFailed
+          ? installerWillBeVisible
+            ? 'The last attempt to install this update did not finish. Relaunch opens the installer so you can see what stops it.'
+            : 'The last attempt to install this update did not finish. Relaunch to try again.'
+          : 'The app needs to be restarted to apply the update'}
       </div>
 
       {/* Action buttons */}

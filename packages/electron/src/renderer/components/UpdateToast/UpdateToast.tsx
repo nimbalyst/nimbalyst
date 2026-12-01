@@ -179,6 +179,8 @@ export function UpdateToast(): React.ReactElement | null {
           {(state === 'ready' || state === 'waiting-for-sessions') && updateInfo && (
             <UpdateReadyToast
               version={updateInfo.version}
+              previousInstallFailed={updateInfo.previousInstallFailed}
+              installerWillBeVisible={updateInfo.installerWillBeVisible}
               waitingForSessions={state === 'waiting-for-sessions'}
               onRelaunch={handleRelaunch}
               onForceRestart={handleForceRestart}

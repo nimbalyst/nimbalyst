@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Commit proposals on Windows can commit staged case-only renames when both spellings are selected (#2031).
 - Reports and status updates can now start a turn in an idle session after a batching delay, without opening its tab (#2024).
 - A scheduled wakeup that fires while its session is busy now replaces any earlier wakeup still waiting in the queue, and is delivered together with the messages queued behind it. Repeat reports from one session to a busy session now collect in a single queued message.
+- On Windows, when installing an update leaves the old version in place, the next Relaunch opens the installer window so its prompts and errors are visible, instead of repeating the same hidden install on every launch (#2059).
 
 ### Removed
 <!-- Removed features go here -->
