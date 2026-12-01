@@ -56,6 +56,9 @@ export abstract class BaseAgentProvider extends BaseAIProvider {
     'mcp__nimbalyst-situational__voice_agent_speak',
     'TaskCreate', 'TaskGet', 'TaskUpdate', 'TaskList',
     'TodoRead', 'TodoWrite',
+    // Without ToolSearch, Claude Code loads every MCP tool schema eagerly
+    // instead of deferring them.
+    'ToolSearch',
   ];
 
   // Abort management
