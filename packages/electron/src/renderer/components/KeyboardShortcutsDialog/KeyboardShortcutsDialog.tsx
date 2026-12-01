@@ -8,7 +8,7 @@ import {
 } from '../../extensions/commands/ExtensionCommandRegistry';
 import { getExtensionLoader } from '@nimbalyst/runtime';
 import { CANVAS_SHORTCUT_TABLE } from '@nimbalyst/runtime/canvas/canvasKeymap';
-import { developerModeAtom } from '../../store/atoms/appSettings';
+import { chatSendKeyAtom, developerModeAtom } from '../../store/atoms/appSettings';
 import { dictationEnabledAtom } from '../../store/atoms/dictation';
 
 interface KeyboardShortcutsDialogProps {
@@ -107,6 +107,7 @@ export function KeyboardShortcutsDialog({ isOpen, onClose }: KeyboardShortcutsDi
   const [extensionGroups, setExtensionGroups] = useState<ShortcutGroup[]>([]);
   const developerMode = useAtomValue(developerModeAtom);
   const dictationEnabled = useAtomValue(dictationEnabledAtom);
+  const chatSendKey = useAtomValue(chatSendKeyAtom);
 
   // Handle Escape key to close dialog
   useEffect(() => {
@@ -168,6 +169,10 @@ export function KeyboardShortcutsDialog({ isOpen, onClose }: KeyboardShortcutsDi
         { label: 'View Local History', shortcut: KeyboardShortcuts.edit.viewHistory }, // shared/KeyboardShortcuts.ts:34 - Cmd+Y
         { label: 'Approve Current Action', shortcut: KeyboardShortcuts.edit.approve }, // shared/KeyboardShortcuts.ts:35 - Cmd+Enter
         { label: 'Reject Current Action', shortcut: KeyboardShortcuts.edit.reject }, // shared/KeyboardShortcuts.ts:36 - Cmd+Shift+Backspace
+        // Follows Settings > Advanced > Send AI Messages With (chatSendKey.ts).
+        { label: 'Send AI Message', shortcut: chatSendKey === 'mod-enter' ? 'Cmd+Enter' : 'Enter' },
+        { label: 'New Line in AI Message', shortcut: chatSendKey === 'mod-enter' ? 'Enter' : 'Shift+Enter' },
+        { label: 'Queue AI Message (while running)', shortcut: 'Cmd+Shift+Enter' }, // AIInput.tsx
         { label: 'Toggle Plan Mode (Claude Code)', shortcut: 'Shift+Tab' }, // AIInput.tsx - toggle between Plan/Agent mode
         { label: 'Fill in suggested next prompt (empty input)', shortcut: 'Tab' }, // AIInput.tsx - promptSuggestionKeys.ts
         { label: 'Choose AI Model (AI input focused)', shortcut: 'Cmd+Shift+M' }, // AIInput.tsx

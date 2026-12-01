@@ -2795,11 +2795,10 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         enableSlashCommands={enableSlashCommands}
         onNavigateHistory={enableHistoryNavigation ? handleNavigateHistory : undefined}
         placeholder={
+          // Undefined lets AIInput build the default, which names the configured send key.
           mode === 'chat'
             ? "Ask a question. @ for files, @@ for sessions, / for commands"
-            : enableSlashCommands
-              ? "Type your message... (Enter to send, Shift+Enter for new line, @ for files, @@ for sessions, / for commands)"
-              : "Type your message... (Enter to send, Shift+Enter for new line, @ for files, @@ for sessions, / for commands)"
+            : undefined
         }
         mode={aiMode as AIMode}
         onModeChange={handleAIModeChange}

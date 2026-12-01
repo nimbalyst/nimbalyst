@@ -5,6 +5,7 @@ import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { SettingsToggle } from '../SettingsToggle';
 import { HelpTooltip } from '../../../help';
 import { requestConfirmation } from '../../../dialogs/requestConfirmation';
+import type { ChatSendKey } from '../../UnifiedAI/chatSendKey';
 import {
   advancedSettingsAtom,
   setAdvancedSettingsAtom,
@@ -205,6 +206,7 @@ export function AdvancedPanel() {
     historyMaxAgeDays,
     historyMaxSnapshots,
     preferredTerminalShell,
+    chatSendKey,
   } = settings;
   const [showFeaturesMenu, setShowFeaturesMenu] = useState(false);
 
@@ -483,6 +485,17 @@ export function AdvancedPanel() {
           onChange={(checked) => updateSettings({ spellcheckEnabled: checked })}
           name="Spellcheck"
           description="Enable the system spellchecker in editors and text inputs."
+        />
+
+        <DropdownRow
+          value={chatSendKey}
+          onChange={(val) => updateSettings({ chatSendKey: val as ChatSendKey })}
+          name="Send AI Messages With"
+          description="Key that sends a message from the AI chat input. The other key inserts a new line."
+          options={[
+            { value: 'enter', label: 'Enter (Shift+Enter for new line)' },
+            { value: 'mod-enter', label: `${navigator.platform.startsWith('Mac') ? 'Cmd' : 'Ctrl'}+Enter (Enter for new line)` },
+          ]}
         />
 
         <SettingsToggle

@@ -73,6 +73,7 @@ import {
   registerSettingsChangeListener,
 } from './store/atoms/settingAtomFamily';
 import { registerGutterCustomizationListener } from './store/listeners/gutterCustomizationListeners';
+import { registerChatSendKeyListener } from './store/listeners/chatSendKeyListeners';
 import { registerDeveloperModeListener } from './store/listeners/developerModeListeners';
 import { waitForMaterialSymbols } from './utils/materialSymbolsReady';
 
@@ -184,6 +185,7 @@ await Promise.allSettled([
   }),
   initAdvancedSettings().then((settings) => {
     store.set(advancedSettingsAtom, settings);
+    registerChatSendKeyListener();
   }),
   initGutterCustomization().then((state) => {
     store.set(gutterCustomizationAtom, state);
