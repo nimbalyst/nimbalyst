@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- The desktop no longer tries to store a prompt queued from the phone for a session it does not have, which failed with a FOREIGN KEY error on every sync. When sync still lists a deleted session as hosted by that desktop, the desktop sends the delete again so the phone removes the session and its queued prompt (#2064).
 - Local wiki documents in Tracker can open Windows drive-letter and network-share paths without prepending the project folder (#2053).
 - Commit proposals on Windows can commit staged case-only renames when both spellings are selected (#2031).
 - Reports and status updates can now start a turn in an idle session after a batching delay, without opening its tab (#2024).
