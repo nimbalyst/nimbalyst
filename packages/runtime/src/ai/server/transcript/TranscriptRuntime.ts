@@ -23,7 +23,7 @@
  * See plan: `nimbalyst-local/plans/canonical-transcript-deprecation.md`.
  */
 
-import { TranscriptTransformer, type IRawMessageStore, type ISessionMetadataStore, type OnCanonicalEventWritten } from './TranscriptTransformer';
+import { TranscriptTransformer, type IRawMessageStore, type ISessionMetadataStore, type OnCanonicalEventWritten, type OnSessionRebuilt } from './TranscriptTransformer';
 import { TranscriptProjector, type TranscriptViewMessage } from './TranscriptProjector';
 import { InMemoryTranscriptEventStore } from './InMemoryTranscriptEventStore';
 import type {
@@ -271,6 +271,11 @@ export class TranscriptRuntime {
 
   setOnEventWritten(cb: OnCanonicalEventWritten): void {
     this.transformer.setOnEventWritten(cb);
+  }
+
+  /** Fired instead of the per-event callback when a pass rebuilt a session in bulk (#2063). */
+  setOnSessionRebuilt(cb: OnSessionRebuilt): void {
+    this.transformer.setOnSessionRebuilt(cb);
   }
 
   // ---------------------------------------------------------------------------

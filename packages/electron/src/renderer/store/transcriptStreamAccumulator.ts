@@ -165,6 +165,26 @@ export class TranscriptStreamAccumulator {
     this.scheduleFlush(event.sessionId, state);
   }
 
+  /**
+   * Main rebuilt the session in `generation` without streaming it (#2063) and
+   * the caller is reloading it. Events of that generation arriving before the
+   * reload lands are held behind the old snapshot; they must not request a
+   * second reload.
+   *
+   * The events held so far are dropped: the pass may have updated any of them
+   * without sending the update, and a live event overrides the snapshot's
+   * copy. The reload is read after the pass, so it has them all.
+   */
+  expectSnapshot(sessionId: string, generation: number): void {
+    if (this.opts.isSessionTracked && !this.opts.isSessionTracked(sessionId)) return;
+    const state = this.ensureSession(sessionId);
+    state.snapshotRequestedFor = generation;
+    state.eventsById.clear();
+    state.currentMessages = [];
+    state.messageIndexById.clear();
+    state.needsRebuild = true;
+  }
+
   /** Release per-session memory when a session is unloaded. */
   unload(sessionId: string): void {
     this.sessions.delete(sessionId);
