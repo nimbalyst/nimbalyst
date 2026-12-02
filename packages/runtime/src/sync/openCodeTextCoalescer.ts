@@ -21,7 +21,11 @@
  *  - A text delta is held, not sent.
  *  - The finishing snapshot sends the part's full text and drops what was held.
  *  - A part that never finishes (an interrupted reply) is sent from its held
- *    deltas when the turn ends, so partial text still reaches the phone.
+ *    deltas when the turn ends, so partial text still reaches the phone. Stop
+ *    cancels the provider without logging a turn-end event, so the host also
+ *    flushes when the session stops, and remembers which sessions hold text
+ *    (`OpenCodeHeldTextRecord`) so a quit or crash is recovered from the
+ *    stored rows on the next start.
  *  - Every row for a part carries the id `opencode-part:<partID>`, so a resend
  *    lands on the stored row instead of adding a second copy of the text.
  *  - Rows logged before `since` pass through untouched. Their deltas may
@@ -46,7 +50,34 @@ interface PendingPart {
   texts: string[];
   /** The start snapshot was seen, so `texts` holds the part from its first delta. */
   fromStart: boolean;
+  /** When the first row of the part was logged. */
+  since: number;
   last: AgentMessage;
+}
+
+/**
+ * Durable note of the sessions whose text is being held, kept by the host.
+ * Held deltas live only in memory; a quit or crash before the part completes
+ * would otherwise leave its text on this machine for good, because the index
+ * has usually moved past those rows by the time anything reconciles.
+ */
+export interface OpenCodeHeldTextRecord {
+  /** Text is held for the session, in rows logged after `since`. Keeps the earliest. */
+  mark(sessionId: string, since: number): void;
+  clear(sessionId: string): void;
+  pending(): ReadonlyMap<string, number>;
+  /** The session's stored rows logged after `since`, oldest first. */
+  loadSince(sessionId: string, since: number): Promise<AgentMessage[]>;
+}
+
+let heldTextRecord: OpenCodeHeldTextRecord | undefined;
+
+export function setOpenCodeHeldTextRecord(record: OpenCodeHeldTextRecord | undefined): void {
+  heldTextRecord = record;
+}
+
+export function getOpenCodeHeldTextRecord(): OpenCodeHeldTextRecord | undefined {
+  return heldTextRecord;
 }
 
 let coalesceSince = Number.POSITIVE_INFINITY;
@@ -63,7 +94,7 @@ export function getOpenCodeTextCoalescingSince(): number {
   return coalesceSince;
 }
 
-function createdAtMs(message: AgentMessage): number {
+export function createdAtMs(message: AgentMessage): number {
   return message.createdAt instanceof Date ? message.createdAt.getTime() : Number(message.createdAt) || 0;
 }
 
@@ -107,6 +138,15 @@ export interface OpenCodeTextCoalescer {
   accept(message: AgentMessage): AgentMessage[];
   /** Unfinished parts whose whole text is held, as rows; clears them. */
   flush(sessionId?: string): AgentMessage[];
+  /** When the earliest part still held for the session began, if any is held. */
+  heldSince(sessionId: string): number | undefined;
+  /** Whether a held part is missing its head, so `flush` cannot send it whole. */
+  heldWithoutStart(sessionId: string): boolean;
+}
+
+/** The synthetic row id of a text part; `:1`, `:2`, ... for its continuation rows. */
+export function isOpenCodeTextPartRow(message: AgentMessage): boolean {
+  return (message as Row).providerMessageId?.startsWith('opencode-part:') === true;
 }
 
 export function createOpenCodeTextCoalescer(options: {
@@ -127,25 +167,35 @@ export function createOpenCodeTextCoalescer(options: {
     const rows: AgentMessage[] = [];
     for (const [id, parts] of pending) {
       if (sessionId !== undefined && id !== sessionId) continue;
+      const sent = finished.get(id) ?? new Set<string>();
       for (const [partID, part] of parts) {
         const text = part.texts.join('');
         // Without the start snapshot the head of the part may not be here; a
         // row built from the tail would replace the full text already sent.
         if (text && (part.fromStart || !options.requireStart)) rows.push(...textRows(partID, part, text, part.last));
+        // A flush can come before the stream has drained (Stop). A delta that
+        // arrives after it must not begin the part again from its tail.
+        sent.add(partID);
       }
+      finished.set(id, sent);
       pending.delete(id);
     }
-    if (sessionId === undefined) finished.clear();
-    else finished.delete(sessionId);
     return rows;
+  }
+
+  /** A turn boundary: nothing more arrives for the parts seen so far. */
+  function endTurn(message: AgentMessage): AgentMessage[] {
+    const rows = flush(message.sessionId);
+    finished.delete(message.sessionId);
+    return [...rows, message];
   }
 
   function accept(message: AgentMessage): AgentMessage[] {
     if (!message.source.startsWith('opencode') || createdAtMs(message) < since()) return [message];
     // The next prompt ends whatever the previous turn left unfinished.
-    if (message.direction !== 'output') return [...flush(message.sessionId), message];
+    if (message.direction !== 'output') return endTurn(message);
     const eventType = eventTypeOf(message);
-    if (TURN_END_EVENTS.has(eventType)) return [...flush(message.sessionId), message];
+    if (TURN_END_EVENTS.has(eventType)) return endTurn(message);
     if (eventType !== 'message.part.delta' && eventType !== 'message.part.updated') return [message];
 
     let properties: Record<string, unknown> | undefined;
@@ -161,7 +211,7 @@ export function createOpenCodeTextCoalescer(options: {
       const { partID, messageID, field, delta } = properties;
       if (field !== 'text' || typeof delta !== 'string' || !delta || typeof partID !== 'string' || typeof messageID !== 'string') return [message];
       if (finished.get(message.sessionId)?.has(partID)) return [];
-      const part = parts.get(partID) ?? { messageID, sessionID: properties.sessionID, texts: [], fromStart: false, last: message };
+      const part = parts.get(partID) ?? { messageID, sessionID: properties.sessionID, texts: [], fromStart: false, since: createdAtMs(message), last: message };
       part.texts.push(delta);
       part.last = message;
       parts.set(partID, part);
@@ -177,7 +227,7 @@ export function createOpenCodeTextCoalescer(options: {
       const held = parts.get(part.id);
       if (held) held.fromStart ||= part.text === '';
       else if (part.text === '') {
-        parts.set(part.id, { messageID: part.messageID, sessionID: part.sessionID ?? properties.sessionID, texts: [], fromStart: true, last: message });
+        parts.set(part.id, { messageID: part.messageID, sessionID: part.sessionID ?? properties.sessionID, texts: [], fromStart: true, since: createdAtMs(message), last: message });
         pending.set(message.sessionId, parts);
       }
       return [message];
@@ -191,7 +241,21 @@ export function createOpenCodeTextCoalescer(options: {
       : [];
   }
 
-  return { accept, flush };
+  function heldSince(sessionId: string): number | undefined {
+    const parts = pending.get(sessionId);
+    return parts?.size ? Math.min(...[...parts.values()].map(part => part.since)) : undefined;
+  }
+
+  function heldWithoutStart(sessionId: string): boolean {
+    return [...(pending.get(sessionId)?.values() ?? [])].some(part => part.texts.length > 0 && !part.fromStart);
+  }
+
+  return { accept, flush, heldSince, heldWithoutStart };
+}
+
+/** A row that ends a turn for the coalescer: the next prompt, or the provider's idle or error event. */
+export function isOpenCodeTurnBoundary(message: AgentMessage): boolean {
+  return message.source.startsWith('opencode') && (message.direction !== 'output' || TURN_END_EVENTS.has(eventTypeOf(message)));
 }
 
 /**

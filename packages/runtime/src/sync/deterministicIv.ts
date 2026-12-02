@@ -9,21 +9,27 @@
  * so the same plaintext in the same scope under the same seed always produces
  * the same ciphertext, on any launch.
  *
- * The IV is the first 12 bytes of HMAC-SHA256(ivKey, scope || 0x00 || plaintext).
- * `ivKey` is derived from the sync seed with its own salt, so it is independent
- * of the AES key and never leaves the device. Consequences:
+ * The IV is the first 12 bytes of
+ * HMAC-SHA256(ivKey, uint32be(byteLength(scope)) || scope || plaintext).
+ * The length prefix makes the input injective: no two different scope and
+ * plaintext pairs produce the same bytes, whatever either contains. `ivKey` is
+ * derived from the sync seed with its own salt, so it is independent of the
+ * AES key and never leaves the device. Consequences:
  *
  *  - An IV repeats only for the same scope and plaintext, which is the case
  *    where reusing an AES-GCM nonce is harmless: the output is identical.
  *  - Different content gets an IV that is unpredictable without the seed, with
  *    the same collision odds as a random 96-bit IV.
  *  - The server learns that a resend is unchanged. It could already tell,
- *    because the resend arrives under the same message or session id.
+ *    because the resend arrives under the same message or session id. It also
+ *    learns when a field returns to a value it held before in the same scope
+ *    (a title renamed back), which a random IV hid.
  *  - A changed seed changes the IV key, so a republish under a new key still
  *    produces new bytes and still replaces the stored copy (#1545).
  *
  * A key with no registered seed (tests, hosts that import a raw key) has no IV
- * key; callers fall back to a random IV.
+ * key, and a key whose IV key fails to derive has none for that call; callers
+ * fall back to a random IV.
  *
  * HMAC is computed from two SHA-256 digests rather than `crypto.subtle.sign`:
  * the Electron main process must not start new kinds of WebCrypto key jobs
@@ -45,12 +51,20 @@ export function registerIvKeySource(aesKey: CryptoKey, derive: IvKeySource): voi
   sources.set(aesKey, { derive });
 }
 
-function ivKeyFor(aesKey: CryptoKey): Promise<Uint8Array> | undefined {
+async function ivKeyFor(aesKey: CryptoKey): Promise<Uint8Array | undefined> {
   const source = sources.get(aesKey);
   if (!source) return undefined;
   // Derived once per key, on first use: PBKDF2 costs tens of milliseconds.
-  source.key ??= source.derive();
-  return source.key;
+  const pending = (source.key ??= source.derive());
+  try {
+    return await pending;
+  } catch {
+    // A failed derivation is not remembered. Caching the rejection made every
+    // later encryption under this key throw; this call uses a random IV and
+    // the next one derives again.
+    if (source.key === pending) source.key = undefined;
+    return undefined;
+  }
 }
 
 async function sha256(...parts: Uint8Array[]): Promise<Uint8Array> {
@@ -81,13 +95,16 @@ export async function encryptDeterministic(
   content: string,
   key: CryptoKey,
 ): Promise<{ encrypted: string; iv: string } | undefined> {
-  const pending = ivKeyFor(key);
-  if (!pending) return undefined;
-  const ivKey = await pending;
+  const ivKey = await ivKeyFor(key);
+  if (!ivKey) return undefined;
   const encoder = new TextEncoder();
   const data = encoder.encode(content);
-  // The zero byte keeps ('ab', 'c') and ('a', 'bc') apart.
-  const mac = await hmacSha256(ivKey, encoder.encode(`${scope}\0`), data);
+  const scopeBytes = encoder.encode(scope);
+  // The scope's length keeps ('ab', 'c') and ('a', 'bc') apart for any bytes;
+  // a separator byte did not when the scope itself contained it.
+  const scopeLength = new Uint8Array(4);
+  new DataView(scopeLength.buffer).setUint32(0, scopeBytes.length);
+  const mac = await hmacSha256(ivKey, scopeLength, scopeBytes, data);
   const iv = mac.slice(0, IV_BYTES);
   return {
     encrypted: uint8ArrayToBase64(await aesGcmEncrypt(key, iv, data)),

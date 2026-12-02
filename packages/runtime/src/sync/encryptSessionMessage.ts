@@ -14,17 +14,26 @@ import { encryptDeterministic } from './deterministicIv';
  * without metadata comes back as null.
  */
 function canonicalMetadata(metadata: unknown): unknown {
+  // Only the column itself is decoded. A string value inside the metadata is
+  // the provider's string, even when it reads as JSON ("123", "true", "{...}").
   if (typeof metadata === 'string') {
-    try { return canonicalMetadata(JSON.parse(metadata)); } catch { return metadata; }
+    try {
+      const column: unknown = JSON.parse(metadata);
+      if (column !== null && typeof column === 'object') return sortedKeys(column);
+    } catch { /* Not a serialized column; send it as it is. */ }
+    return metadata;
   }
-  if (metadata === null || metadata === undefined) return undefined;
-  if (Array.isArray(metadata)) return metadata.map(item => canonicalMetadata(item) ?? null);
-  if (typeof metadata !== 'object') return metadata;
-  const source = metadata as Record<string, unknown>;
+  return metadata === null || metadata === undefined ? undefined : sortedKeys(metadata);
+}
+
+function sortedKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(item => (item === undefined ? null : sortedKeys(item)));
+  if (value === null || typeof value !== 'object') return value;
+  const source = value as Record<string, unknown>;
   const sorted: Record<string, unknown> = {};
+  // A nested null is a value the provider wrote; only undefined is absent.
   for (const key of Object.keys(source).sort()) {
-    // A nested null is a value the provider wrote, not an absent column.
-    sorted[key] = source[key] === null ? null : canonicalMetadata(source[key]);
+    if (source[key] !== undefined) sorted[key] = sortedKeys(source[key]);
   }
   return sorted;
 }

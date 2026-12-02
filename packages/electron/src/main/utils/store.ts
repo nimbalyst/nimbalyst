@@ -121,6 +121,8 @@ interface AppStoreSchema {
   mobileSettingsVersion?: number;
   /** When OpenCode text began syncing as one row per part; see services/sync/openCodeTextCoalescing.ts. */
   openCodeTextCoalescingSince?: number;
+  /** Sessions with OpenCode text still unsent, and the row time it starts after. */
+  openCodeHeldText?: Record<string, number>;
   /** Withheld transcripts still owed to personal sync; see services/sync/transcriptBackfill.ts. */
   transcriptBackfill?: { projects?: string[]; sessions?: string[] };
   theme: AppTheme;

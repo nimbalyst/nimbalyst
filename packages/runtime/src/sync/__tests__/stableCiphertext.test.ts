@@ -5,6 +5,7 @@ import type { AgentMessage } from '../../ai/server/types';
 import { decrypt } from '../collabV3Crypto';
 import { encryptSessionMessage } from '../encryptSessionMessage';
 import { deriveEncryptionKey } from '../encryptionKey';
+import { encryptDeterministic, registerIvKeySource } from '../deterministicIv';
 import { clearStableCiphertextCache, encryptStable } from '../stableCiphertext';
 
 const newKey = () => crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
@@ -38,8 +39,39 @@ describe('encryptStable', () => {
     // from the seed with its own salt -- never a plain hash the server could
     // test guesses against.
     const ivKey = pbkdf2Sync('seed', 'nimbalyst:member-1|stable-iv-v1', 100000, 32, 'sha256');
-    const expectedIv = createHmac('sha256', ivKey).update('field:title:s1\0Fix sync').digest().subarray(0, 12);
+    // The scope is length-prefixed (4 bytes, big endian), so no scope and
+    // content pair can be mistaken for another.
+    const scope = Buffer.from('field:title:s1');
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(scope.length);
+    const expectedIv = createHmac('sha256', ivKey).update(Buffer.concat([length, scope, Buffer.from('Fix sync')])).digest().subarray(0, 12);
     expect(afterRestart.iv).toBe(expectedIv.toString('base64'));
+  });
+
+  it('never gives two different scope and content pairs the same IV input', async () => {
+    // With a bare separator byte, a scope ending in "\0A" with content "B" fed
+    // the digest the same bytes as that scope's prefix with content "A\0B":
+    // one nonce for two plaintexts under one key.
+    const key = await deriveEncryptionKey('seed', 'nimbalyst:member-1');
+    const one = await encryptDeterministic('field:title:s', 'A\u0000B', key);
+    const other = await encryptDeterministic('field:title:s\u0000A', 'B', key);
+    expect(one!.iv).not.toBe(other!.iv);
+  });
+
+  it('falls back to a random IV when the IV key cannot be derived, and derives it again next time', async () => {
+    const key = await newKey();
+    let attempts = 0;
+    registerIvKeySource(key, async () => {
+      if (++attempts === 1) throw new Error('derivation failed');
+      return new Uint8Array(32).fill(7);
+    });
+    // The failed derivation must not be remembered: that made every later
+    // encryption under this key throw, with no fallback.
+    expect(await encryptDeterministic('field:title:s1', 'Fix sync', key)).toBeUndefined();
+    const sealed = await encryptStable('title:s2', 'Fix sync', key);
+    expect(await decrypt(sealed.encrypted, sealed.iv, key)).toBe('Fix sync');
+    expect(await encryptDeterministic('field:title:s1', 'Fix sync', key)).toEqual(await encryptDeterministic('field:title:s1', 'Fix sync', key));
+    expect(attempts).toBe(2);
   });
 });
 
@@ -67,6 +99,14 @@ describe('encryptSessionMessage', () => {
     expect(JSON.parse(await decrypt(first.encryptedContent, first.iv, key))).toEqual({
       content: live.content, metadata: { eventType: 'item/completed', transport: 'app-server' }, hidden: false,
     });
+
+    // Only the metadata column itself is decoded. A string value inside it that
+    // happens to look like JSON is the provider's string and stays one.
+    const stringy = { call: '123', flag: 'true', nothing: 'null', blob: '{"a":1}', list: ['7', null] };
+    const sent = await encryptSessionMessage({ ...live, metadata: stringy }, key);
+    expect(JSON.parse(await decrypt(sent.encryptedContent, sent.iv, key)).metadata).toEqual(stringy);
+    const reloaded = await encryptSessionMessage({ ...live, metadata: JSON.stringify(stringy) } as unknown as AgentMessage, key);
+    expect(reloaded.encryptedContent).toBe(sent.encryptedContent);
 
     // A row with no metadata is stored as NULL and read back as null.
     const bare = await encryptSessionMessage({ ...live, metadata: undefined }, key);
