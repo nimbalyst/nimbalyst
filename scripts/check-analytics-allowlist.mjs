@@ -253,6 +253,21 @@ export function checkInitConfigDisables(configSrc, sdkDisabled) {
   return errors;
 }
 
+/**
+ * True when the renderer entry loads the PostHog browser SDK. No browser SDK
+ * means no SDK-default captures, so there is nothing for
+ * checkInitConfigDisables to guard; the guard comes back if someone
+ * reintroduces the SDK.
+ */
+export function rendererHasBrowserSdk(initSource) {
+  return /from\s+['"]posthog-js(?:\/react)?['"]|posthog\.init\s*\(/.test(initSource);
+}
+
+/** checkInitConfigDisables, applied only when the renderer loads the browser SDK. */
+export function checkRendererSdkCaptures(initSource, sdkDisabled) {
+  return rendererHasBrowserSdk(initSource) ? checkInitConfigDisables(initSource, sdkDisabled) : [];
+}
+
 function main() {
   const found = collectEventNames();
 
@@ -263,12 +278,9 @@ function main() {
 
   const lists = readLists();
   const initSource = readFileSync(join(repoRoot, INIT_CONFIG_FILE), 'utf8');
-  // No browser SDK means no SDK-default captures. Retain the config guard if
-  // someone reintroduces it, alongside the event-name classification gate.
-  const hasBrowserSdk = /from\s+['"]posthog-js(?:\/react)?['"]|posthog\.init\s*\(/.test(initSource);
   const errors = [
     ...findClassificationErrors(found, lists),
-    ...(hasBrowserSdk ? checkInitConfigDisables(initSource, lists.sdkDisabled) : []),
+    ...checkRendererSdkCaptures(initSource, lists.sdkDisabled),
   ];
 
   if (errors.length) {
