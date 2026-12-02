@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 <!-- Changes to existing functionality go here -->
+- Phone sync keeps a session's transcript on the sync server for 7 days after its last activity, down from 14. A session idle for longer than that no longer loads on a phone that has not already opened it. Transcripts a phone has already loaded stay on that phone, and the desktop keeps everything.
 - Phone sync stores less on the sync server. A transcript message, session title or session details sent again unchanged (after a restart or a catch-up pass) now arrives as the same encrypted bytes, which the server skips instead of storing again. Context usage is stored when a turn ends, not after every step of it; the phone still gets each step live. An OpenCode reply reaches the phone as each block of text completes instead of a few characters at a time.
 
 ### Fixed
