@@ -92,13 +92,45 @@ export interface ModelDownloadProgress {
  */
 export const DEFAULT_LOCAL_MODEL = defaultLocalModel().repo;
 const DEFAULT_DTYPE: string = defaultLocalModel().dtype;
-const DEFAULT_BATCH_SIZE = 16;
+/**
+ * Kept small because a batch is padded to its longest input and attention
+ * memory grows with batch * length^2 (#2070).
+ */
+const DEFAULT_BATCH_SIZE = 8;
+
+/**
+ * Upper bound on tokens per input, applied on top of the model's own limit.
+ * Long-context models such as bge-m3 declare 8192; at that length one batch of
+ * 16 needed a ~24 GB float32 attention tensor and the utility process reached
+ * ~41 GB (#2070). Text past the cap no longer shapes the vector; the full text
+ * is still stored and searchable by keyword.
+ */
+export const MAX_INPUT_TOKENS = 512;
 
 // transformers.js types are not available at build time (optional dep).
-type FeatureExtractionPipeline = (
+type FeatureExtractionPipeline = ((
   texts: string | string[],
   opts?: { pooling?: 'mean' | 'cls' | 'none'; normalize?: boolean }
-) => Promise<{ data: Float32Array | number[]; dims: number[] }>;
+) => Promise<{ data: Float32Array | number[]; dims: number[] }>) & {
+  tokenizer?: { model_max_length?: number };
+};
+
+/**
+ * Lower the tokenizer's `model_max_length`. In transformers.js 3.8.1 the
+ * feature-extraction pipeline always tokenizes with truncation and caps at this
+ * instance field; a `max_length` passed to the pipeline call is ignored, so
+ * this field is the only place a cap takes effect.
+ */
+function capInputTokens(pipe: FeatureExtractionPipeline, model: string): void {
+  const tokenizer = pipe.tokenizer;
+  if (!tokenizer) {
+    throw new Error(`LocalEmbedder: pipeline for ${model} has no tokenizer to cap input length`);
+  }
+  tokenizer.model_max_length = Math.min(
+    tokenizer.model_max_length ?? MAX_INPUT_TOKENS,
+    MAX_INPUT_TOKENS
+  );
+}
 
 interface TransformersModule {
   pipeline: (task: string, model: string, opts?: Record<string, unknown>) => Promise<unknown>;
@@ -218,6 +250,7 @@ export class LocalEmbedder implements Embedder {
       dtype,
       ...(config.onProgress ? { progress_callback: config.onProgress } : {}),
     })) as FeatureExtractionPipeline;
+    capInputTokens(pipe, model);
 
     let dims = config.dims;
     if (!dims) {
