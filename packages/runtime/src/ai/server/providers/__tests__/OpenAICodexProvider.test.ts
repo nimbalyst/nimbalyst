@@ -5,6 +5,7 @@ import path from 'path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { OpenAICodexProvider } from '../OpenAICodexProvider';
 import { OpenAICodexACPProvider } from '../OpenAICodexACPProvider';
+import { parseCodexModelListPage } from '../../protocols/codexAppServer/modelCatalog';
 import { configureMcpServers } from '../../services/mcpServerConfig';
 import * as codexBinaryPath from '../codex/codexBinaryPath';
 import * as codexSdkLoader from '../codex/codexSdkLoader';
@@ -236,7 +237,7 @@ describe('OpenAICodexProvider', () => {
   });
 
   it('returns fallback models when SDK model discovery is unavailable', async () => {
-    expect(OpenAICodexProvider.DEFAULT_MODEL).toBe('openai-codex:gpt-6.1-sol');
+    expect(OpenAICodexProvider.DEFAULT_MODEL).toBe('openai-codex:gpt-6.2-sol');
 
     const models = await OpenAICodexProvider.getModels(undefined, {
       loadSdkModule: async () => {
@@ -259,6 +260,8 @@ describe('OpenAICodexProvider', () => {
 
   it('leads the Codex roster with the GPT-6 models and keeps them out of the ACP roster', async () => {
     const expectedCodexModelIds = [
+      'gpt-6.2-sol',
+      'gpt-6.2-astra',
       'gpt-6.1-sol',
       'gpt-6.1-terra',
       'gpt-6-sol',
@@ -290,10 +293,64 @@ describe('OpenAICodexProvider', () => {
     );
   });
 
+  // #1891: a model the bundled codex supports must be selectable before the
+  // built-in list is updated.
+  it('adds models from the codex model/list catalog that the built-in list does not know', async () => {
+    const listCatalogModels = vi.fn(async () => [
+      { id: 'gpt-6.2-nova', displayName: 'GPT-6.2 Nova', hidden: false, isDefault: false },
+      { id: 'gpt-6.1-sol', displayName: 'GPT-6.1-Sol', hidden: false, isDefault: true },
+      { id: 'gpt-6-internal', displayName: 'Internal', hidden: true, isDefault: false },
+    ]);
+
+    const models = await OpenAICodexProvider.getModels(undefined, { listCatalogModels });
+    const ids = models.map((model) => model.id);
+
+    expect(listCatalogModels).toHaveBeenCalledTimes(1);
+    expect(models[0]).toEqual({
+      id: 'openai-codex:gpt-6.2-nova',
+      name: 'GPT-6.2 Nova',
+      provider: 'openai-codex',
+    });
+    expect(ids).not.toContain('openai-codex:gpt-6-internal');
+    expect(ids.filter((id) => id === 'openai-codex:gpt-6.1-sol')).toHaveLength(1);
+    // Built-in models the catalog omits stay selectable.
+    expect(ids).toContain('openai-codex:gpt-5.4-mini');
+  });
+
+  it('falls back to the built-in Codex model list when model/list fails', async () => {
+    const models = await OpenAICodexProvider.getModels(undefined, {
+      listCatalogModels: async () => {
+        throw new Error('codex app-server failed to start');
+      },
+    });
+
+    expect(models[0].id).toBe('openai-codex:gpt-6.2-sol');
+    expect(models.map((model) => model.id)).toContain('openai-codex:gpt-5.4-mini');
+  });
+
+  it('parses model/list pages, preferring the runnable model id and skipping malformed entries', () => {
+    expect(parseCodexModelListPage({
+      data: [
+        { id: 'catalog-key', model: 'gpt-6.2-nova', displayName: 'Nova', hidden: false, isDefault: true },
+        { id: 'gpt-6-luna', hidden: true },
+        { displayName: 'no id' },
+        null,
+      ],
+      nextCursor: 'page-2',
+    })).toEqual({
+      models: [
+        { id: 'gpt-6.2-nova', displayName: 'Nova', hidden: false, isDefault: true },
+        { id: 'gpt-6-luna', displayName: undefined, hidden: true, isDefault: false },
+      ],
+      nextCursor: 'page-2',
+    });
+    expect(parseCodexModelListPage(undefined)).toEqual({ models: [], nextCursor: null });
+  });
+
   it('normalizes legacy codex default aliases to the GPT-6.1 Sol default', () => {
-    expect(OpenAICodexProvider.normalizeModelSelection('openai-codex:openai-codex-cli')).toBe('openai-codex:gpt-6.1-sol');
-    expect(OpenAICodexProvider.normalizeModelSelection('openai-codex:default')).toBe('openai-codex:gpt-6.1-sol');
-    expect(OpenAICodexProvider.normalizeModelSelection('cli')).toBe('openai-codex:gpt-6.1-sol');
+    expect(OpenAICodexProvider.normalizeModelSelection('openai-codex:openai-codex-cli')).toBe('openai-codex:gpt-6.2-sol');
+    expect(OpenAICodexProvider.normalizeModelSelection('openai-codex:default')).toBe('openai-codex:gpt-6.2-sol');
+    expect(OpenAICodexProvider.normalizeModelSelection('cli')).toBe('openai-codex:gpt-6.2-sol');
   });
 
   it.each([
@@ -363,7 +420,7 @@ describe('OpenAICodexProvider', () => {
         provider: 'openai-codex',
       }),
     ]));
-    expect(models).toHaveLength(11);
+    expect(models).toHaveLength(13);
   });
 
   it('preserves CLI auth when initialized without an API key', async () => {
@@ -1115,27 +1172,16 @@ describe('OpenAICodexProvider', () => {
     expect(mcpServers.Customer_io_2).toEqual({
       url: 'https://mcp.customer.io/alternate',
     });
+    // In the app, Nimbalyst points OAuth servers at its own gateway before
+    // they get here. A config arriving unconverted is handed to Codex as plain
+    // Streamable HTTP; no OAuth helper is launched and no client secret is
+    // emitted into the Codex config or a command line.
     expect(mcpServers.slack_oauth).toEqual({
-      command: 'npx',
-      args: [
-        '-y',
-        'mcp-remote',
-        'https://mcp.slack.com/mcp',
-        '3118',
-        '--transport',
-        'http-only',
-        '--resource',
-        'https://slack.com',
-        '--auth-timeout',
-        '60',
-        '--header',
-        'X-Tenant:workspace-1',
-        '--static-oauth-client-metadata',
-        '{"scope":"channels:history chat:write"}',
-        '--static-oauth-client-info',
-        '{"client_id":"slack-client-id","client_secret":"slack-client-secret"}',
-      ],
+      url: 'https://mcp.slack.com/mcp',
+      http_headers: { 'X-Tenant': 'workspace-1' },
     });
+    expect(JSON.stringify(mcpServers)).not.toContain('slack-client-secret');
+    expect(JSON.stringify(mcpServers)).not.toContain('mcp-remote');
   });
 
   it('emits tool_call chunks from streamed MCP tool events', async () => {
@@ -1752,7 +1798,7 @@ describe('OpenAICodexProvider', () => {
     expect(errorChunk?.error).toContain('permission mode');
   });
 
-  it('maps default codex cli aliases to gpt-6.1-sol when starting a thread', async () => {
+  it('maps default codex cli aliases to gpt-6.2-sol when starting a thread', async () => {
     const startThread = vi.fn((config: { model: string }) => ({
       id: 'thread-legacy',
       runStreamed: async () => ({
@@ -1792,7 +1838,7 @@ describe('OpenAICodexProvider', () => {
 
     expect(startThread).toHaveBeenCalledTimes(1);
     const startArgs = (startThread.mock.calls as unknown as [Record<string, unknown>][])[0][0];
-    expect(startArgs.model).toBe('gpt-6.1-sol');
+    expect(startArgs.model).toBe('gpt-6.2-sol');
   });
 
   it('maps removed codex aliases to supported model ids', async () => {

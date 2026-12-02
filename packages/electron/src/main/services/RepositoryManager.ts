@@ -179,6 +179,18 @@ class RepositoryManager {
           }
         }
       });
+      // A pass that rebuilt a session in bulk sends none of its events
+      // (#2063: the first new row after a cache eviction replayed the whole
+      // session to every window). Windows holding the session reload it.
+      migrationService.setOnSessionRebuilt((sessionId, transcriptGeneration) => {
+        for (const win of windows.values()) {
+          try {
+            win.webContents.send('transcript:session-reparsed', { sessionId, transcriptGeneration });
+          } catch {
+            // Window may be destroyed
+          }
+        }
+      });
 
       this.initialized = true;
       logger.main.info('[RepositoryManager] All repositories initialized successfully');

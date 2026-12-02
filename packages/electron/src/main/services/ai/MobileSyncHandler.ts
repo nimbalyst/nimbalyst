@@ -197,6 +197,7 @@ export class MobileSyncHandler {
                     return getQueuedPromptsStore().create(input);
                   },
                   publishQueueState: (id) => this.ctx.publishQueueStateToSync(id),
+                  publishSessionDeleted: async (id) => syncProvider.pushChange(id, { type: 'session_deleted' }),
                   getSession: async (id) => {
                     // Repository directly: we only need metadata, not a full session load.
                     const { AISessionsRepository } = await import('@nimbalyst/runtime/storage/repositories/AISessionsRepository');
@@ -230,6 +231,8 @@ export class MobileSyncHandler {
                 },
                 sessionId,
                 entry.queuedPrompts,
+                // `host` is unset for an unstamped entry, which may be another desktop's.
+                { hostStampedHere: !!host && host === getLocalHostDeviceId() },
               );
             }
           });

@@ -1,3 +1,5 @@
+import { setAnalyticsHost } from '@nimbalyst/runtime/analytics/analyticsHost';
+import { track, reportRendererLoaded } from './analytics/track';
 // console.log('[RENDERER] index.tsx executing at', new Date().toISOString());
 
 // Check if this is the hidden capture window (used for flash-free offscreen screenshots).
@@ -22,19 +24,11 @@ import App from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import './index.css';
 import './styles/components.css';
-import posthog from "posthog-js";
-import {PostHogProvider} from "posthog-js/react";
 import { initMonacoEditor } from './utils/monacoConfig';
 import { store } from '@nimbalyst/runtime/store';
 import { initAgentFilePlacement } from './store/atoms/agentFilePlacement';
 import { registerLocalAssetUrlConverter } from '@nimbalyst/runtime';
 import { nimAssetUrl } from './utils/assetUrl';
-import {
-  isAnalyticsConsentGranted,
-  onAnalyticsConsentChange,
-  setAnalyticsConsent,
-} from './utils/analyticsConsent';
-import { initAnalyticsListeners } from './store/listeners/analyticsListeners';
 import { initializeTheme } from './hooks/useTheme';
 import { offscreenEditorRenderer } from './services/OffscreenEditorRenderer';
 import {
@@ -79,6 +73,7 @@ import {
   registerSettingsChangeListener,
 } from './store/atoms/settingAtomFamily';
 import { registerGutterCustomizationListener } from './store/listeners/gutterCustomizationListeners';
+import { registerChatSendKeyListener } from './store/listeners/chatSendKeyListeners';
 import { registerDeveloperModeListener } from './store/listeners/developerModeListeners';
 import { waitForMaterialSymbols } from './utils/materialSymbolsReady';
 
@@ -190,6 +185,7 @@ await Promise.allSettled([
   }),
   initAdvancedSettings().then((settings) => {
     store.set(advancedSettingsAtom, settings);
+    registerChatSendKeyListener();
   }),
   initGutterCustomization().then((state) => {
     store.set(gutterCustomizationAtom, state);
@@ -237,16 +233,12 @@ initVoiceModeListeners();
 const rootElement = document.getElementById('root') as HTMLElement;
 // console.log('[RENDERER] Root element:', rootElement, 'at', new Date().toISOString());
 
+setAnalyticsHost(track);
+reportRendererLoaded();
 const root = ReactDOM.createRoot(rootElement);
 // console.log('[RENDERER] React root created at', new Date().toISOString());
 
-const analyticsId = await window.electronAPI.analytics?.getDistinctId() ?? '';
-const analyticsAllowed = await window.electronAPI.analytics?.allowedToSendAnalytics() ?? false;
-const nimbalystVersion = await window.electronAPI.getAppVersion?.() ?? '';
-const releaseAttribution = await window.electronAPI.analytics?.getReleaseAttribution?.().catch(() => null) ?? null;
-const isDevInstallation = process.env.NODE_ENV?.toLowerCase() === 'development';
 const isDevMode = process.env.IS_DEV_MODE === 'true';
-const isOfficialBuild = process.env.OFFICIAL_BUILD === 'true';
 
 // Add dev mode indicator to body for styling (only for npm run dev, not packaged builds or Playwright)
 if (isDevMode && !(window as any).PLAYWRIGHT) {
@@ -255,101 +247,12 @@ if (isDevMode && !(window as any).PLAYWRIGHT) {
   document.body.style.setProperty('--dev-mode-label', `'${devLabel}'`);
 }
 
-const posthogClient = posthog.init(
-  'phc_s3lQIILexwlGHvxrMBqti355xUgkRocjMXW4LjV0ATw',
-  {
-    bootstrap: {
-      distinctID: analyticsId,
-    },
-    autocapture: false,
-    capture_heatmaps: false,
-    disable_session_recording: true,
-    capture_exceptions: false,
-    // posthog-js defaults these ON (`history_change` / `if_capture_pageview`),
-    // and not setting `defaults` leaves them on. In an Electron shell there is
-    // no meaningful page to view or leave -- a "pageview" is a window opening --
-    // so they produced 241,643 events in 30 days that nothing consumed.
-    capture_pageview: false,
-    capture_pageleave: false,
-    // The renderer reads no feature flags, but posthog-js calls /flags on every
-    // window load by default, and PostHog bills each call that evaluates an
-    // active flag. Any flag created for the main process would make every
-    // window open billable.
-    advanced_disable_flags: true,
-    session_idle_timeout_seconds: 30 * 60, // 30 minutes
-    loaded: (posthog) => {
-      console.log(`[RENDERER] PostHog loaded (analytics ID: ${posthog.get_distinct_id()}, session: ${posthog.get_session_id()}, official build: ${isOfficialBuild})`);
-
-      // Release attribution as super-properties, so every renderer capture
-      // carries it without touching call sites. Resolved from the main service
-      // rather than re-derived from env vars here, so both processes report the
-      // same values.
-      posthog.register({ nimbalyst_version: nimbalystVersion, ...(releaseAttribution ?? {}) });
-
-      // `is_dev_user` is NOT set with a standalone `people.set_once()` here.
-      // posthog-js turns that into a `$set` capture, and this callback runs on
-      // every renderer window load -- 669,977 events in 30 days for a flag that
-      // never changes after the first one. It rides along on outgoing events in
-      // `before_send` below instead, which costs nothing.
-    },
-    // Single choke point for every renderer capture. Consulting the consent
-    // gate here (rather than relying only on opt_out_capturing) means no
-    // existing or future `posthog.capture(...)` call site can leak an event
-    // while the user has analytics turned off.
-    // E2E launches are covered here too: main reports consent as denied under
-    // the test environment (see analyticsSuppression.ts).
-    before_send: (event) => {
-      if (!isAnalyticsConsentGranted()) return null;
-      // Mark users as dev users if they've ever used a non-official build.
-      // Attached to an event that was going to be sent anyway rather than
-      // captured on its own, mirroring AnalyticsService.sendEvent in main.
-      if (!isOfficialBuild && event) {
-        event.properties = {
-          ...event.properties,
-          $set_once: { is_dev_user: true, ...event.properties?.$set_once },
-        };
-      }
-      return event;
-    },
-    debug: isDevInstallation
-  }
-)
-
-// Resolve the user's setting before anything can capture, then keep posthog-js
-// itself in sync so it also stops its own background requests -- not just the
-// events we hand it.
-setAnalyticsConsent(analyticsAllowed);
-if (analyticsAllowed) {
-  // `captureEventName: false` matters: opt_in_capturing() captures an `$opt_in`
-  // event by default, and this runs on every launch in every window. Applying
-  // an already-granted setting is not a user action and must not emit.
-  posthog.opt_in_capturing({ captureEventName: false });
-} else {
-  posthog.opt_out_capturing();
-}
-
-onAnalyticsConsentChange((enabled) => {
-  // This path is an explicit toggle, so the default `$opt_in` event is wanted
-  // here -- it mirrors the `analytics_opt_out` the main service records, and
-  // fires once per user action rather than once per launch.
-  if (enabled) posthog.opt_in_capturing(); else posthog.opt_out_capturing();
-});
-
-// Settings live in one window but the renderer client is per-window, so main
-// broadcasts the change to every window rather than only the one that toggled.
-initAnalyticsListeners();
-
 // With no project open the Project Manager is the only window, so it shows deep
 // links main could not route. Project windows start the same listener through
 // `initDeepLinkListeners`.
 if (new URLSearchParams(window.location.search).get('mode') === 'workspace-manager') {
   initDeepLinkNoticeListeners();
 }
-
-// syncs the session ID from posthog-js to the electron-side analytics service
-posthog.onSessionId(async (sessionId: string, windowId, changeReason) => {
-  window.electronAPI.analytics?.setSessionId(sessionId);
-})
 
 // IPC listeners (including ai:promptClaimed) live in store/listeners/* and
 // are initialized inside App.tsx once React mounts.
@@ -358,9 +261,7 @@ root.render(
   <React.StrictMode>
     <ErrorBoundary>
       <JotaiProvider store={store}>
-        <PostHogProvider client={posthogClient}>
           <App />
-        </PostHogProvider>
       </JotaiProvider>
     </ErrorBoundary>
   </React.StrictMode>

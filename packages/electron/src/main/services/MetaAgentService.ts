@@ -33,6 +33,7 @@ import { AIService } from './ai/AIService';
 import { setMetaAgentToolFns } from '../mcp/metaAgentServer';
 import { computeNotificationSignature } from './metaAgentNotificationSignature';
 import { deletePendingChildUpdates } from './ai/pendingChildUpdates';
+import { unreadReportGuidance } from './ai/reportFolding';
 import { inheritedOwnership, isParentNotificationSuppressed } from './extensionSessions/sessionOwnership';
 import { childReportingMetadata, resolveChildReporting, type ChildReporting } from './childReporting';
 import { startExtensionSessionService } from './extensionSessions/extensionSessionsService';
@@ -977,16 +978,27 @@ export class MetaAgentService {
     // Queue before interrupting: the drive that follows the interrupt has to
     // find this row, and an interrupt that lands first would just idle the
     // session with nothing waiting for it.
-    const queued = await this.aiService.queuePromptForSession(
-      sessionId,
-      normalizedPrompt,
-      undefined,
-      { promptProvenance },
-    );
+    //
+    // A report or status joins the sender's own still-pending report row when
+    // there is one, so a backlog from one sender stays one row and the sender
+    // learns it is unread (NIM-7822). Never for an interrupt: that caller wants
+    // this message to drive the queue now.
+    const isReport = messageKind === 'report' || messageKind === 'status';
+    const folded = isReport && !interrupt
+      ? await this.aiService.foldReportIntoPending(sessionId, originSessionId, normalizedPrompt)
+      : null;
+    const queued = folded
+      ? { id: folded.id, prompt: normalizedPrompt }
+      : await this.aiService.queuePromptForSession(
+        sessionId,
+        normalizedPrompt,
+        undefined,
+        { promptProvenance },
+      );
+    const unreadGuidance = folded ? unreadReportGuidance(folded.parts) : null;
     const status = (statusRow?.status || 'idle') as SessionStatusValue;
     const workspaceForDrive = session.worktreePath || session.workspacePath || workspaceId;
-    // A report never wakes an idle recipient: it waits for that session's next
-    // turn, where drain-time coalescing folds it in with whatever else arrived.
+    // Batch informational arrivals without depending on a mounted transcript.
     const idle = status === 'idle' || status === 'interrupted' || status === 'error';
     const heldForNextTurn = idle && !interrupt && (messageKind === 'report' || messageKind === 'status');
     const idleEnoughToDrive = idle && !heldForNextTurn;
@@ -1000,6 +1012,9 @@ export class MetaAgentService {
     let interruptMethod: string | null = null;
     let interruptDeferred: string | null = null;
     let driveOutcome: string | null = null;
+    const deferredDrive = heldForNextTurn
+      ? this.aiService.requestDeferredReportDrive(sessionId, workspaceForDrive)
+      : null;
 
     if (shouldInterrupt) {
       const result = await this.aiService.interruptCurrentTurn(sessionId);
@@ -1032,7 +1047,16 @@ export class MetaAgentService {
       statusBeforeQueue: status,
       processingTriggered,
       interrupted,
+      ...(folded ? { foldedIntoPendingReport: true, unreadReportsFromYou: folded.parts } : {}),
+      ...(unreadGuidance ? { guidance: unreadGuidance } : {}),
       ...(heldForNextTurn ? { heldForNextTurn } : {}),
+      ...(deferredDrive ? {
+        deferredDriveScheduled: deferredDrive.scheduled,
+        ...(deferredDrive.scheduled
+          ? { deferredDriveCoalesced: deferredDrive.coalesced,
+            ...(!deferredDrive.coalesced ? { deferredDriveDelayMs: deferredDrive.delayMs } : {}) }
+          : { deferredDriveHeldReason: deferredDrive.reason }),
+      } : {}),
       ...(interruptMethod ? { interruptMethod } : {}),
       ...(interruptSkippedReason ? { interruptSkippedReason } : {}),
       ...(interruptDeferred ? { interruptDeferred } : {}),

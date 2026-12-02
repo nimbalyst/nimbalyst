@@ -69,13 +69,13 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - GitHub Copilot CLI (ACP)
 - Grok Build (ACP)
 - Cursor Agent
-- Gemini via Google Antigravity (Connect-RPC over the user's Antigravity login; reports no usage numbers, so context and cost display as unavailable rather than guessed)
+- Gemini via Google Antigravity (Connect-RPC over the user's Antigravity login; reports no usage numbers, so context and cost display as unavailable rather than guessed; Settings > Gemini signs in, switches, and signs out the Google account through the language server's own login RPCs, and picks up account changes made in the Antigravity IDE)
 - OpenCode, with slash commands, Compact, agent roles, and a model picker populated from the user's connected accounts
 
 **Cross-provider behavior**
 
 - Extension-contributed agent providers — an extension can register its own agent lane alongside the built-ins
-- Per-provider file-change fidelity (`providerFileTracking.ts`) — each lane declares how well it can report the files it changed (`structured` / `tool-args` / `none`), and the filesystem watcher is switched off only for lanes that report authoritatively. Lanes with no delete or move tool (Grok Build, Gemini) deliberately keep the watcher on so `rm` inside a shell command still shows up in the files-edited sidebar
+- Per-provider file-change fidelity (`providerFileTracking.ts`) — each lane declares how well it can report the files it changed (`structured` / `tool-args` / `none`), and the filesystem watcher is switched off only for lanes that report authoritatively. Lanes with no delete or move tool (Grok Build, Gemini) deliberately keep the watcher on so `rm` inside a shell command still shows up in the files-edited sidebar. Claude Code Bash commands are bracketed by its pre/post tool hooks, so a file a command changes is linked to the session even when the command never names it (python heredocs, codegen); when two sessions' commands overlap the file is left unlinked and the sidebar lists it as withheld
 - Per-project AI provider overrides (Project settings) on top of application-level provider config
 
 ## AI Sessions
@@ -85,7 +85,7 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Session search with full-text index (Cmd+L)
 - Session pinning
 - Session branching / forking
-- Session tags and phase tracking
+- Session tags and phase tracking, with opt-in phase toggles in the session list that hide sessions by phase (all phases shown by default; applies to top-level sessions, children follow their parent)
 - Session HTML export and clipboard copy
 - Shareable session links (E2E encrypted, 1/7/30 day expiry)
 - Live import of external Claude Code and Codex CLI sessions — opt in with **Follow external agent sessions** under **Settings → Agent Features** (OFF by default); follow sessions in open workspaces and their worktrees into the session list and open transcripts, including later title updates while preserving names set in Nimbalyst
@@ -99,7 +99,8 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 
 ## Workstreams
 
-- Nested session trees within a workspace or worktree, with collapsible orchestrators and subtree activity, unread, and uncommitted-file rollups
+- Nested session trees within a workspace or worktree, with collapsible orchestrators, Collapse all / Expand all controls in the session list header, and subtree activity, unread, and uncommitted-file rollups
+- Workstream containers: a named group with a folder icon that holds peer sessions with no parent or manager among them; created from the create menu or "Move to workstream..." (one or several selected sessions), filled by moving or dragging sessions in or by starting a session while it is selected
 - Workstream editor tabs (multi-file editing per session)
 - Workstream session tabs (switch between child sessions)
 - Agent-to-agent session spawning (`/launch-new-session`, `spawn_session`, and `create_session`) places workers beneath their caller and shares the tree's files, tabs, and overview; isolated sessions and workers launched into another worktree remain separate roots managed by their caller; each spawn chooses how the worker reports back (`reporting`: none by default, final response only, or mid-run messages)
@@ -120,6 +121,7 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Suggested next prompt for Claude Code sessions (on by default, toggle under Agent Features): shown in the empty input after a turn you started, Tab fills it in; skipped for turns started by agents or automations
 - Model-aware reasoning effort selector, including Ultra for supported Codex models
 - Model selector (per-session or per-workstream)
+- Codex model list includes models reported by the bundled codex binary's catalog (`model/list`), so a model it supports appears before Nimbalyst's built-in list is updated
 - Context window usage display with pace tracking
 - Optional context-usage bar under each session-list row (session list menu, **Show context usage**, off by default; providers that report a context window only)
 - Files-edited sidebar with per-session scope
@@ -144,6 +146,7 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Image attachment support
 - A named file or page context indicator above the chat input, with a separate short preview of selected text, consistent across Files, Agent and Wiki modes (shared, Local and Personal pages). Selection chips show selected text, mockup annotations and extension-provided items from node-like editors such as Excalidraw; each selection chip has an × to drop it from the prompt while keeping the document context, and node-like editors can report multiple selections at once
 - Queued prompts display; messages queued while the agent works (typed by the user or sent by other sessions) are delivered together in one turn, each labeled with its author, with slash commands and differing document context kept as separate turns
+- Reports and status updates sent to an idle session can start a background turn after a batching delay while its project is open
 - Slash command typeahead
 - Action prompts dropdown in composer (reusable prompt presets defined in `nimbalyst-local/ai-actions.md`; pick to insert verbatim into the draft, with undo support)
 
@@ -159,6 +162,7 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 ## Git Worktrees
 
 - Create isolated worktrees for AI coding sessions (Cmd+Alt+W)
+- Per-project default base branch for new worktrees (Project Settings > Worktrees): the remote default branch, the main checkout's current branch, or a specific branch; used by the new-worktree dialog and by agent, mobile and loop worktrees
 - Multiple sessions per worktree
 - Merge worktree into base branch
 - Rebase onto base branch
@@ -189,8 +193,10 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Git operations panel with a Changes list where users select files and commit directly or ask AI to write the message
 - AI-assisted commit message generation
 - Interactive git commit proposal widget with individual-hunk selection to commit only the intended lines of a shared file
-- Commit proposals can target another registered worktree of the session's repository; the widget names its branch and path, and these commits always need approval on desktop, even with auto-commit on
+- Commit proposals accept folder paths (with optional excludes), expanded to the changed files under them for review; files under a folder that only another session edited start unchecked in manual review, and voice and mobile approvals defer those proposals to desktop review; auto-commit commits the whole expansion
+- Commit proposals can target another registered worktree of the session's repository; the widget names its branch and path, and auto-commit applies to them; voice and mobile approvals defer to desktop
 - Commit history view with ahead/behind tracking and links to the AI sessions that produced commits
+- Branch switcher in the Git panel: searchable local and remote-only branches, new branch from a branch or commit, confirmation when uncommitted changes or a running agent session are in the checkout, and "Open session" for branches checked out in another worktree; the Log follows the checked-out branch unless pinned
 - Per-repository status, branches, file lists, and commit controls for multi-folder projects; Commit with AI proposes separate commits per repository; the title-bar branch, Git panel and new-worktree dialog follow the file open in the editor
 - Auto-commit mode (toggle)
 - Merge/rebase conflict dialogs
@@ -438,6 +444,9 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Nested settings panel contribution plus first-class application/project settings routes with project context
 - Tracker importer contribution (`trackerImporters`) — external-source importers backed by a backend module
 - Extension-driven AI sessions (`ai-sessions` permission): a backend module can create sessions with a system-prompt directive (agent providers only), queue prompts, read status, results, and token usage, and receive settle events for the sessions it owns and their descendants; panels can embed a session transcript with its composer and set a gutter badge, including from the backend while the panel is closed
+- Command terminals for backend modules (`terminals` permission): a module runs a command in a terminal tab it owns, follows the output, reads the log as plain text, sets a status dot on the tab, and stops the whole process group; the host stops the terminals when the module stops or the app quits
+- Developer-mode extensions (`requiresDeveloperMode`): panels, gutter button and agent tools exist only while developer mode is on
+- Gutter badge colors for panel buttons: default, warning, success, error
 - Extension hot reload
 - Extension developer kit with scaffolding
 - Extension marketplace (alpha)
@@ -469,6 +478,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Media Viewer — `.mp4` playback in a tab
 - Project Graph — navigable whole-project graph of plans, trackers, sessions, commits, and files, with a horizontally scrollable **Timeline mode** (time ranges down to the last 24 hours with an hourly ruler; phase-colored lifecycle bars per item; collapse items into per-tag activity lanes), plus **Atlas**, **Pulse**, and **Evidence Trails** for exploring a project across broader source coverage, with saved views and linked source exploration
 - SQLite Browser
+- Run Manager (Alpha) -- developer mode only; a Runs bottom panel for a project's long-running processes (dev server, worker, watcher). Run targets are named commands in the committed `.nimbalyst/run.json`; each runs in a pinned terminal tab that is its log. The panel shows status (stopped, starting, running, crashed, or external when another process holds the port), port/URL link and uptime, with start, stop, restart and logs; the gutter button shows the aggregate status color. Agent tools `run_list`, `run_start`, `run_stop`, `run_restart`, `run_logs` and the permission-gated `run_configure`. Nothing starts automatically; Nimbalyst stops runs when it quits, restarts or updates, and when the extension or developer mode is turned off
 - RTL Support -- automatic or forced right-to-left text direction for transcripts, prompts, and Markdown, with per-block detection and a toggle shortcut
 
 ## MCP Servers (Internal)
@@ -522,8 +532,10 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Release channel selection (stable / beta / alpha)
 - Document history retention
 - Auto-save interval
+- AI chat send key: Enter (Shift+Enter for new line) or Cmd/Ctrl+Enter (Enter for new line)
 - System spellchecker toggle; Windows/Linux language selection follows the OS locale with an override available through settings tools, while macOS uses the system spellchecker languages
-- MCP server configuration and OAuth authorization, including explicit client registration details for servers without dynamic registration; project-level Claude server disabling also applies to external Claude Code
+- MCP server configuration and OAuth authorization, including explicit client registration details (client ID, redirect URI) for servers without dynamic registration; project-level Claude server disabling also applies to external Claude Code
+- Remote MCP OAuth handled by Nimbalyst itself: Authorize signs in from the main process, credentials are stored encrypted in Nimbalyst's own storage (imported once from `~/.mcp-auth`), and agent CLIs reach those servers through a loopback gateway or a bundled stdio bridge on Electron's Node, so no system Node, `npx` or third-party helper is needed; stored `npx mcp-remote <url>` entries using only supported options are routed the same way without rewriting the config. See `docs/MCP_OAUTH.md`
 - Database controls for backup retention, pruning old tool output, migration status, and recovery of preserved database copies
 
 ## Theming
@@ -565,7 +577,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Auto-updater with toast notification
 - Deferred restart (waits for active AI sessions)
 - Linux `.deb` package for Debian and Ubuntu, which starts on Ubuntu 24.04 and later where the AppImage is blocked by AppArmor's user-namespace restriction
-- SQLite for new installs and migration from existing PGLite databases, retaining original data and recovery copies; databases up to 1 GiB are migrated automatically at startup and larger ones migrate only from Database settings; backup and recovery controls in Database settings
+- SQLite for new installs and migration from existing PGLite databases, retaining original data and recovery copies; databases up to 3 GiB are migrated automatically at startup and larger ones are offered a one-time migration prompt at launch and can migrate from Database settings, which every install still on PGLite can see; backup and recovery controls in Database settings
 
 ## Onboarding & Help
 

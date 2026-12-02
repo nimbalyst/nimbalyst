@@ -1,4 +1,4 @@
-import posthog from 'posthog-js';
+import { analyticsClient } from '../analytics/track';
 import type { OnboardingData } from '../components/UnifiedOnboarding/UnifiedOnboarding';
 
 export interface OnboardingAnalyticsClient {
@@ -95,7 +95,7 @@ export function buildOnboardingCompletedProperties(
  */
 export function captureOnboardingCompletion(
   data: OnboardingData,
-  client: OnboardingAnalyticsClient = posthog,
+  client: OnboardingAnalyticsClient = analyticsClient,
 ): void {
   try {
     client.people.set(buildOnboardingPersonProperties(data));

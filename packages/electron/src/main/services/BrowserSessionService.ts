@@ -49,9 +49,9 @@ export interface BrowserSessionInitOptions {
   partition?: string;
   /**
    * Agent-owned headless session. When true the view is never attached to a
-   * visible window; offscreen rendering keeps the page painting so navigation,
-   * `capturePage()`, and DOM interaction still work. Used by AI tools that
-   * drive a browser without the user opening an editor tab.
+   * visible window; hosting it in a hidden off-screen window keeps layout,
+   * navigation, CDP screenshots, and DOM interaction working. Used by AI tools
+   * that drive a browser without the user opening an editor tab.
    */
   headless?: boolean;
   /**
@@ -69,11 +69,8 @@ const DEFAULT_HEADLESS_VIEWPORT = { width: 1280, height: 800 };
  * How long a headless (agent-owned) session may sit unused before we reap it.
  *
  * Agents routinely forget to call `browser.close_session`, and a leaked headless
- * session keeps the shared host window alive for the rest of the app run. That
- * window has to be *shown* to paint and macOS always drags it onto a real
- * display, so `setOpacity(0)` is the only thing standing between the user and a
- * frameless window they cannot close. Reaping idle sessions means we are not
- * relying on that single defence for days at a time.
+ * session keeps its WebContentsView and the shared host window alive for the
+ * rest of the app run. Reaping idle sessions prevents unbounded memory growth.
  */
 const HEADLESS_IDLE_TTL_MS = 5 * 60 * 1000;
 
@@ -115,6 +112,13 @@ interface SessionEntry {
   state: BrowserNavigationState;
   /** Agent-owned session parked in the shared off-screen host window. */
   headless: boolean;
+  /**
+   * Set while an editor-backed view is moved into the shared off-screen host
+   * window because its placeholder lies entirely outside `hostWindow` (e.g. an
+   * editor that HiddenTabManager mounted for an AI tool). `hostWindow` stays the
+   * owner so the view returns there once the placeholder is on screen again.
+   */
+  parkedIn: BrowserWindow | null;
   /** `Date.now()` of the last operation on this session; drives idle reaping. */
   lastUsedAt: number;
 }
@@ -183,6 +187,17 @@ export function clampBounds(
 }
 
 /**
+ * True when `bounds` lies entirely above or left of the window's content area,
+ * which is where hidden placeholders are parked (HiddenTabManager uses
+ * -9999px). `clampBounds` would shift such a rect to the top-left corner and
+ * paint the page over the window. A rect past the right or bottom edge needs
+ * no special case: `clampBounds` already gives it zero size.
+ */
+export function liesAboveOrLeftOfWindow(bounds: BrowserSessionBounds): boolean {
+  return bounds.x + bounds.width <= 0 || bounds.y + bounds.height <= 0;
+}
+
+/**
  * Pure-function URL allow-list. Centralized so the renderer-facing API and the
  * service implementation agree on what counts as a safe URL to navigate to.
  *
@@ -229,8 +244,8 @@ export function resolveBrowserPartitionName(partition?: string): string {
  */
 type CdpParams = Record<string, unknown>;
 
-/** Bound on one batch of CDP input, so a native dialog cannot hang the agent. */
-const CDP_INPUT_TIMEOUT_MS = 10_000;
+/** Bound on one input batch or screenshot attempt. */
+const BROWSER_COMMAND_TIMEOUT_MS = 10_000;
 
 /** `Input.dispatchKeyEvent` params that type `text`; `\n` (or `\r\n`) becomes Enter. */
 export function keyEventsForText(text: string): CdpParams[] {
@@ -271,20 +286,24 @@ export function clickEvents(x: number, y: number): CdpParams[] {
   ];
 }
 
-/** Sends events in order; rejects if the page does not answer in time. */
-async function sendCdpInput(dbg: Electron.Debugger, method: string, events: CdpParams[]): Promise<void> {
+async function withBrowserTimeout<T>(operation: Promise<T>, message: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error(`${method} timed out after ${CDP_INPUT_TIMEOUT_MS / 1000}s (is a page dialog open?)`)),
-      CDP_INPUT_TIMEOUT_MS,
-    );
+    timer = setTimeout(() => reject(new Error(message)), BROWSER_COMMAND_TIMEOUT_MS);
   });
   try {
-    await Promise.race([Promise.all(events.map((e) => dbg.sendCommand(method, e))), timeout]);
+    return await Promise.race([operation, timeout]);
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Sends events in order; rejects if the page does not answer in time. */
+async function sendCdpInput(dbg: Electron.Debugger, method: string, events: CdpParams[]): Promise<void> {
+  await withBrowserTimeout(
+    Promise.all(events.map(e => dbg.sendCommand(method, e))),
+    `${method} timed out after ${BROWSER_COMMAND_TIMEOUT_MS / 1000}s (is a page dialog open?)`,
+  );
 }
 
 export class BrowserSessionService extends EventEmitter {
@@ -301,12 +320,13 @@ export class BrowserSessionService extends EventEmitter {
   private windowCloseListeners = new Map<number, Set<string>>();
 
   /**
-   * Shared host window for headless (agent-owned) sessions. Created lazily on
-   * the first headless session and *shown* so Chromium actually composits the
-   * child views (a hidden/`show:false` window suspends painting, which fails
-   * capturePage()), but held at opacity 0 so the user never sees it. Torn down
-   * when the last headless session goes away, or when the idle reaper collects
-   * the last leaked session.
+   * Shared host window for headless (agent-owned) sessions and for parked
+   * editor-backed views whose placeholder is off screen. Created lazily with
+   * `show: false` and never shown (`showInactive()` is never called) so AppKit
+   * can never render it over the main window on macOS (#1597). Headless and
+   * parked screenshots use CDP `Page.captureScreenshot`. Torn down when the
+   * last headless or parked session goes away, or when the idle reaper
+   * collects the last leaked headless session.
    */
   private headlessHostWindow: BrowserWindow | null = null;
 
@@ -402,6 +422,7 @@ export class BrowserSessionService extends EventEmitter {
       bounds: null,
       requestedBounds: null,
       headless,
+      parkedIn: null,
       lastUsedAt: Date.now(),
       state: {
         sessionId: opts.sessionId,
@@ -417,11 +438,9 @@ export class BrowserSessionService extends EventEmitter {
     this.wireWebContentsEvents(entry);
 
     if (headless) {
-      // A WebContentsView only paints while attached to a rendering window;
-      // capturePage() returns an empty buffer otherwise (WebContentsView
-      // ignores the `offscreen` webPreference). Park headless views in a shared
-      // off-screen host window so navigation, screenshots, and input all work
-      // without the user ever seeing the surface.
+      // Host headless views in a shared hidden BrowserWindow so layout,
+      // navigation, CDP screenshots, and input all work with a real viewport
+      // without ever ordering a window onto the user's display.
       const vp = opts.viewport ?? DEFAULT_HEADLESS_VIEWPORT;
       const host = this.getOrCreateHeadlessHostWindow(vp);
       this.attachToWindow(opts.sessionId, host, { x: 0, y: 0, width: vp.width, height: vp.height });
@@ -448,15 +467,18 @@ export class BrowserSessionService extends EventEmitter {
     const entry = this.sessions.get(sessionId);
     if (!entry) return;
 
+    const wasParked = entry.parkedIn !== null;
+    this.releaseParking(entry);
     if (entry.hostWindow && !entry.hostWindow.isDestroyed()) {
-      try {
-        entry.hostWindow.contentView.removeChildView(entry.view);
-      } catch (err) {
-        // removeChildView throws if the view is not a child; ignore -- we are
-        // tearing down regardless.
-        logger.main.debug(
-          `[BrowserSessionService] removeChildView during destroy threw for ${sessionId}: ${(err as Error)?.message}`,
-        );
+      if (!wasParked) {
+        try {
+          entry.hostWindow.contentView.removeChildView(entry.view);
+        } catch (err) {
+          // Throws if the view is not a child; we are tearing down regardless.
+          logger.main.debug(
+            `[BrowserSessionService] removeChildView during destroy threw for ${sessionId}: ${(err as Error)?.message}`,
+          );
+        }
       }
       this.removeWindowCloseListener(entry.hostWindow.id, sessionId);
     }
@@ -503,15 +525,20 @@ export class BrowserSessionService extends EventEmitter {
     // If we're already attached to a different window, detach first so we
     // never end up parented in two trees simultaneously.
     if (entry.hostWindow && entry.hostWindow !== hostWindow && !entry.hostWindow.isDestroyed()) {
-      try {
-        entry.hostWindow.contentView.removeChildView(entry.view);
-      } catch {
-        // ignore -- detach is best-effort
+      if (!entry.parkedIn) {
+        try {
+          entry.hostWindow.contentView.removeChildView(entry.view);
+        } catch {
+          // ignore -- detach is best-effort
+        }
       }
       this.removeWindowCloseListener(entry.hostWindow.id, sessionId);
     }
 
-    hostWindow.contentView.addChildView(entry.view);
+    // A parked view stays off screen until setBounds sees an on-screen rect.
+    if (!entry.parkedIn) {
+      hostWindow.contentView.addChildView(entry.view);
+    }
     entry.hostWindow = hostWindow;
     this.installWindowCloseListener(hostWindow, sessionId);
 
@@ -521,19 +548,24 @@ export class BrowserSessionService extends EventEmitter {
   public detachFromWindow(sessionId: string): void {
     const entry = this.sessions.get(sessionId);
     if (!entry || !entry.hostWindow) return;
+    const wasParked = entry.parkedIn !== null;
+    this.releaseParking(entry);
     if (!entry.hostWindow.isDestroyed()) {
-      try {
-        entry.hostWindow.contentView.removeChildView(entry.view);
-      } catch (err) {
-        logger.main.debug(
-          `[BrowserSessionService] detach removeChildView threw for ${sessionId}: ${(err as Error)?.message}`,
-        );
+      if (!wasParked) {
+        try {
+          entry.hostWindow.contentView.removeChildView(entry.view);
+        } catch (err) {
+          logger.main.debug(
+            `[BrowserSessionService] detach removeChildView threw for ${sessionId}: ${(err as Error)?.message}`,
+          );
+        }
       }
       this.removeWindowCloseListener(entry.hostWindow.id, sessionId);
     }
     entry.hostWindow = null;
     entry.bounds = null;
     entry.requestedBounds = null;
+    if (wasParked) this.maybeTeardownHeadlessHost();
   }
 
   /** `bounds` are the renderer's CSS pixels; see the coordinate note up top. */
@@ -543,10 +575,68 @@ export class BrowserSessionService extends EventEmitter {
 
     entry.requestedBounds = bounds;
     const scaled = scaleBoundsForZoom(bounds, entry.hostWindow.webContents.getZoomFactor());
+    if (!entry.headless && liesAboveOrLeftOfWindow(scaled)) {
+      this.parkOffscreen(entry, scaled);
+      return;
+    }
     const [containerWidth, containerHeight] = entry.hostWindow.getContentSize();
     const clamped = clampBounds(scaled, { width: containerWidth, height: containerHeight });
     entry.bounds = clamped;
     entry.view.setBounds(clamped);
+    if (entry.parkedIn) {
+      this.releaseParking(entry);
+      entry.hostWindow.contentView.addChildView(entry.view);
+      this.maybeTeardownHeadlessHost();
+    }
+  }
+
+  /**
+   * Moves an editor-backed view whose placeholder is entirely off screen into
+   * the shared hidden host window. Leaving it in its owner would paint the
+   * page over the owner's top-left corner (see `liesAboveOrLeftOfWindow`), while
+   * detaching it would leave it without a viewport for layout and AI screenshot
+   * capture when HiddenTabManager mounts an editor off screen.
+   */
+  private parkOffscreen(entry: SessionEntry, scaled: BrowserSessionBounds): void {
+    const owner = entry.hostWindow;
+    if (!owner) return;
+    const size = {
+      width: Math.max(1, Math.floor(scaled.width)),
+      height: Math.max(1, Math.floor(scaled.height)),
+    };
+    const host = this.getOrCreateHeadlessHostWindow(size);
+    if (entry.parkedIn !== host) {
+      if (entry.parkedIn) {
+        this.releaseParking(entry);
+      } else {
+        try {
+          owner.contentView.removeChildView(entry.view);
+        } catch (err) {
+          logger.main.debug(
+            `[BrowserSessionService] park removeChildView threw for ${entry.sessionId}: ${(err as Error)?.message}`,
+          );
+        }
+      }
+      host.contentView.addChildView(entry.view);
+      entry.parkedIn = host;
+    }
+    entry.bounds = { x: 0, y: 0, ...size };
+    entry.view.setBounds(entry.bounds);
+  }
+
+  /** Takes a parked view out of the off-screen host; the caller decides where it goes next. */
+  private releaseParking(entry: SessionEntry): void {
+    const host = entry.parkedIn;
+    if (!host) return;
+    entry.parkedIn = null;
+    if (host.isDestroyed()) return;
+    try {
+      host.contentView.removeChildView(entry.view);
+    } catch (err) {
+      logger.main.debug(
+        `[BrowserSessionService] unpark removeChildView threw for ${entry.sessionId}: ${(err as Error)?.message}`,
+      );
+    }
   }
 
   /**
@@ -606,10 +696,30 @@ export class BrowserSessionService extends EventEmitter {
 
   public async captureScreenshot(sessionId: string): Promise<Buffer> {
     const entry = this.requireEntry(sessionId);
-    // Both attached and headless views render into a window (headless ones into
-    // the shared off-screen host window), so capturePage() grabs live pixels.
-    const nativeImage = await entry.view.webContents.capturePage();
-    return nativeImage.toPNG();
+    const wc = entry.view.webContents;
+    if (!entry.headless && entry.parkedIn == null) return (await wc.capturePage()).toPNG();
+
+    // Hidden views may have no native display surface. Try CDP without enabling input focus.
+    try {
+      const dbg = this.attachDebugger(entry);
+      const shot = await withBrowserTimeout(
+        dbg.sendCommand('Page.captureScreenshot', { format: 'png' }),
+        'Page.captureScreenshot timed out',
+      );
+      const png = Buffer.from(shot?.data ?? '', 'base64');
+      if (png.length === 0) throw new Error('CDP returned no pixels');
+      return png;
+    } catch (cdpError) {
+      logger.main.warn(`[BrowserSessionService] CDP screenshot failed for ${sessionId}, trying capturePage(): ${cdpError}`);
+      try {
+        const image = await withBrowserTimeout(wc.capturePage(), 'capturePage timed out');
+        const png = image.toPNG();
+        if (image.isEmpty() || png.length === 0) throw new Error('capturePage returned no pixels');
+        return png;
+      } catch (nativeError) {
+        throw new Error(`Screenshot failed for ${sessionId}: ${cdpError}; fallback: ${nativeError}`);
+      }
+    }
   }
 
   // ============ INTERACTION (agentic control) ============
@@ -763,15 +873,20 @@ export class BrowserSessionService extends EventEmitter {
 
   // ============ INTERNAL ============
 
+  private attachDebugger(entry: SessionEntry): Electron.Debugger {
+    const dbg = entry.view.webContents.debugger;
+    if (!dbg.isAttached()) dbg.attach('1.3');
+    return dbg;
+  }
+
   /**
    * Attach the debugger once per session and enable focus emulation (idempotent,
    * survives navigation). Returns null when CDP is unavailable -- e.g. DevTools
    * already claimed the debugger -- so callers fall back to `sendInputEvent`.
    */
   private async cdpInput(entry: SessionEntry): Promise<Electron.Debugger | null> {
-    const dbg = entry.view.webContents.debugger;
     try {
-      if (!dbg.isAttached()) dbg.attach('1.3');
+      const dbg = this.attachDebugger(entry);
       await sendCdpInput(dbg, 'Emulation.setFocusEmulationEnabled', [{ enabled: true }]);
       return dbg;
     } catch (err) {
@@ -802,40 +917,26 @@ export class BrowserSessionService extends EventEmitter {
     const win = new BrowserWindow({
       width: viewport.width,
       height: viewport.height,
-      // Requested off-display. macOS does NOT honour this: AppKit constrains the
-      // frame back onto a real screen the moment the window is ordered in, even
-      // when it is frameless. Measured on a two-display Mac: a window asking for
-      // (-32000, -32000) lands at (-1352, 304) -- i.e. squarely on the second
-      // monitor. The request is kept because it is honoured on Windows/Linux;
-      // `setOpacity(0)` below is what actually hides it on macOS.
+      // Requested off-display for Windows/Linux. On macOS, AppKit constrains
+      // any ordered-in window back onto a real display, so this window is kept
+      // permanently hidden (`show: false`, never calling `showInactive()`),
+      // eliminating the intermittent macOS overlay bug (#1597).
       x: -32000,
       y: -32000,
       show: false,
+      opacity: 0,
       focusable: false,
       skipTaskbar: true,
       frame: false,
     });
-    // The window must be *shown* for its child views to composite -- a window
-    // that is never shown fails capturePage() outright with "Current display
-    // surface not available for capture". showInactive() forces compositing
-    // without stealing focus from the user's real window.
-    win.showInactive();
-    win.setContentSize(viewport.width, viewport.height);
-    // Since macOS insists on placing it on a display, make it invisible there.
-    // Opacity 0 does not suppress compositing: child views keep painting and
-    // capturePage() still returns full-fidelity pixels.
+    // Defense in depth: never call `showInactive()` or `setAlwaysOnTop()`.
+    // Because the window is never ordered onto a display, AppKit can never
+    // paint it over the main window and never adds it to the Cmd+` window
+    // cycle. Headless and parked views capture screenshots via CDP
+    // `Page.captureScreenshot` instead of `capturePage()`.
     win.setOpacity(0);
-    // Belt and braces -- a frameless, non-focusable window has no close button
-    // and no Cmd+W, so it must never be able to swallow the user's clicks.
     win.setIgnoreMouseEvents(true);
-    // A shown, non-focusable window at the normal level stops AppKit's Cmd+`
-    // cycle dead: forward cycling never leaves the current window while this
-    // host exists. Windows above the normal level are not in that cycle.
-    // `excludedFromShownWindowsMenu` does not help. Harmless otherwise, since
-    // the window is invisible and click-through.
-    if (process.platform === 'darwin') {
-      win.setAlwaysOnTop(true, 'floating');
-    }
+    win.setContentSize(viewport.width, viewport.height);
 
     win.once('closed', () => {
       if (this.headlessHostWindow === win) this.headlessHostWindow = null;
@@ -843,16 +944,18 @@ export class BrowserSessionService extends EventEmitter {
 
     this.headlessHostWindow = win;
     logger.main.info(
-      `[BrowserSessionService] Created headless host window at ${JSON.stringify(win.getBounds())} (opacity 0)`,
+      `[BrowserSessionService] Created headless host window at ${JSON.stringify(win.getBounds())} (hidden, opacity 0)`,
     );
     return win;
   }
 
-  /** Destroy the headless host window once no headless sessions remain. */
+  /** Destroy the headless host window once no headless or parked sessions remain. */
   private maybeTeardownHeadlessHost(): void {
     if (!this.headlessHostWindow) return;
-    const stillHeadless = [...this.sessions.values()].some((e) => e.headless);
-    if (stillHeadless) return;
+    const stillInUse = [...this.sessions.values()].some(
+      (e) => e.headless || (e.parkedIn !== null && !e.parkedIn.isDestroyed()),
+    );
+    if (stillInUse) return;
     this.stopHeadlessReaper();
     if (!this.headlessHostWindow.isDestroyed()) {
       this.headlessHostWindow.destroy();

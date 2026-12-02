@@ -26,6 +26,7 @@ import { canvasWorkingSetRegistry } from '@nimbalyst/runtime/canvas/canvasPresen
 import { store } from '@nimbalyst/runtime/store';
 import {
   sessionProcessingAtom,
+  sessionProcessingStateAtom,
   pruneClosedSessionDataAtom,
   sessionDataReleaseListenersAtom,
   reloadSessionDataAtom,
@@ -90,6 +91,12 @@ const transcriptAccumulator = new TranscriptStreamAccumulator({
   // Keep events while a load is in flight: its snapshot may predate them.
   isSessionTracked: (sessionId) =>
     isSessionDataResident(store.get(sessionStoreAtom(sessionId))) || isSessionLoadInFlight(sessionId),
+  // A rebuild held behind the on-screen transcript (#919) is released by a
+  // reload; some writers never send one.
+  requestSnapshot: (sessionId) => {
+    const workspacePath = store.get(sessionStoreAtom(sessionId))?.workspacePath;
+    if (workspacePath) void store.set(reloadSessionDataAtom, { sessionId, workspacePath });
+  },
   // requestAnimationFrame caps flushes at the display refresh rate (~60 Hz)
   // and gives the JS thread a chance to do other work between frames.
   // Falls back to setTimeout in non-DOM environments (Vitest, headless).
@@ -243,6 +250,8 @@ export function initSessionStateListeners(): () => void {
   // reconcile function is defined below). Fired on terminal session events so a
   // stuck spinner clears within ~1s instead of waiting for the slow interval.
   let scheduleProcessingReconcile: (() => void) | undefined;
+  let processingReconcileDisposed = false;
+  let processingReconcileRequestId = 0;
 
   // Wire reconciliation against multi-project rail state so subscriptions
   // include every warm project, not just the visible one.
@@ -693,15 +702,23 @@ export function initSessionStateListeners(): () => void {
    * Handle transcript reparse completion without mutating unread/activity
    * state. A canonical reparse changes transcript structure, not session
    * activity.
+   *
+   * Main also sends this, with no workspace path, when it rebuilt a session
+   * in bulk and so streamed none of its events (#2063). The session can be
+   * held here without being in the session list (a meta-agent child), so fall
+   * back to the workspace it was loaded with.
    */
-  const handleTranscriptSessionReparsed = (data: { sessionId: string; workspacePath?: string }) => {
-    const { sessionId, workspacePath: eventWorkspacePath } = data;
+  const handleTranscriptSessionReparsed = (data: { sessionId: string; workspacePath?: string; transcriptGeneration?: number }) => {
+    const { sessionId, workspacePath: eventWorkspacePath, transcriptGeneration } = data;
     if (!sessionId) return;
 
     const registry = store.get(sessionRegistryAtom);
     const sessionMeta = registry.get(sessionId);
-    const workspacePath = eventWorkspacePath || sessionMeta?.workspaceId || null;
+    const workspacePath = eventWorkspacePath || sessionMeta?.workspaceId ||
+      store.get(sessionStoreAtom(sessionId))?.workspacePath || null;
     if (!workspacePath) return;
+
+    if (typeof transcriptGeneration === 'number') transcriptAccumulator.expectSnapshot(sessionId, transcriptGeneration);
 
     store.set(reloadSessionDataAtom, { sessionId, workspacePath });
   };
@@ -1058,12 +1075,22 @@ export function initSessionStateListeners(): () => void {
     const api = window.electronAPI.sessionState;
     if (!api.getRunningSessionIds) return;
     try {
-      const result = await api.getRunningSessionIds();
-      if (!result?.success) return;
-      const running = new Set(result.sessionIds);
-      for (const sessionId of running) {
-        store.set(sessionProcessingAtom(sessionId), true);
+      const requestId = ++processingReconcileRequestId;
+      const candidates = new Set(sessionProcessingStateAtom.getParams());
+      for (const parentId of store.get(sessionRegistryAtom).keys()) {
+        candidates.add(parentId);
+        const children = store.get(sessionChildrenAtom(parentId));
+        if (Array.isArray(children)) {
+          for (const childId of children) candidates.add(childId);
+        }
       }
+      const before = new Map([...candidates].map(sessionId => {
+        const stateAtom = sessionProcessingStateAtom(sessionId);
+        return [sessionId, { stateAtom, state: store.get(stateAtom) }] as const;
+      }));
+      const result = await api.getRunningSessionIds();
+      if (!result?.success || processingReconcileDisposed || requestId !== processingReconcileRequestId) return;
+      const running = new Set(result.sessionIds);
       // Heal strays across the SAME superset the meta-agent header aggregates
       // over (sessionOrChildProcessingAtom = self OR any child). The header reads
       // children from sessionChildrenAtom too, and a meta-agent child can sit in
@@ -1072,19 +1099,26 @@ export function initSessionStateListeners(): () => void {
       // sessions:list). Iterating the registry alone left such a child's stuck
       // processing atom unhealed, pinning the header until the user clicked the
       // child. Union the registry keys with every parent's loaded children.
-      const candidates = new Set<string>(store.get(sessionRegistryAtom).keys());
-      for (const parentId of store.get(sessionRegistryAtom).keys()) {
-        const children = store.get(sessionChildrenAtom(parentId));
-        if (Array.isArray(children)) {
-          for (const childId of children) candidates.add(childId);
-        }
-      }
+      for (const sessionId of running) candidates.add(sessionId);
+      const instantiated = new Set(sessionProcessingStateAtom.getParams());
       let healed = 0;
       for (const sessionId of candidates) {
-        if (!running.has(sessionId) && store.get(sessionProcessingAtom(sessionId))) {
-          store.set(sessionProcessingAtom(sessionId), false);
-          healed++;
+        const captured = before.get(sessionId);
+        if (captured) {
+          // Check membership before calling the creating atomFamily API. A
+          // removed/recreated session must not be resurrected by this response.
+          if (!instantiated.has(sessionId)) continue;
+          const currentAtom = sessionProcessingStateAtom(sessionId);
+          if (currentAtom !== captured.stateAtom || store.get(currentAtom) !== captured.state) continue;
+        } else if (instantiated.has(sessionId)) {
+          // A newer write wins, but merely mounting/reading a session during
+          // the await must not delay restoring its live Cancel control.
+          if (store.get(sessionProcessingStateAtom(sessionId)).hasLocalWrite) continue;
         }
+        const processing = running.has(sessionId);
+        if (store.get(sessionProcessingAtom(sessionId)) === processing) continue;
+        store.set(sessionProcessingAtom(sessionId), processing);
+        if (!processing) healed++;
       }
       if (healed > 0) {
         console.debug(
@@ -1176,6 +1210,7 @@ export function initSessionStateListeners(): () => void {
 
   // Return cleanup function
   return () => {
+    processingReconcileDisposed = true;
     // Clear all pending throttle timers
     for (const timer of reloadThrottleTimers.values()) {
       clearTimeout(timer);

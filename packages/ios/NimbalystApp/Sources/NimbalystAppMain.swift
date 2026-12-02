@@ -110,6 +110,7 @@ struct NimbalystAppMain: App {
             case .active:
                 appState.setAppInForeground(true)
             case .background:
+                AnalyticsManager.shared.flush()
                 appState.setAppInForeground(false)
             case .inactive:
                 break

@@ -1,3 +1,4 @@
+import { track } from '../../analytics/track';
 import { useSessionSelectionFallback } from '../../hooks/useSessionSelectionFallback';
 import { createCommittedRankBuilder, createSessionOrder, getLiveSessionOrderTimestamp } from './sessionHistoryOrder';
 import {selectedMachineAtom} from '../../store/atoms/remoteMachines';
@@ -12,8 +13,8 @@ import { Virtuoso, VirtuosoHandle } from 'react-virtuoso';
 import { CollapsibleGroup } from './CollapsibleGroup';
 import { WorktreeBaseBranchPicker } from './WorktreeBaseBranchPicker';
 import { SessionListItem } from './SessionListItem';
-import { SessionTreeRow, useVisibleSessionTreeRows, type VisibleSessionTreeRow } from './SessionTree.tsx';
-import { visibleSessionTreeIds, sessionTreeRootId } from './sessionTreeModel';
+import { SessionTreeRow, readTreeExpanded, sessionTreeSearchExpandAtom, useVisibleSessionTreeRows, type VisibleSessionTreeRow } from './SessionTree.tsx';
+import { bulkTreeExpand, searchExpandEntries, searchExpandKey, titleSearchMatcher, titleSearchReveal, visibleSessionTreeIds, sessionTreeRootId, rendersAsSessionTree, treeParentIds } from './sessionTreeModel';
 import { resolveSessionArchiveSelection, sessionArchiveSubtreeIds } from './sessionArchiveSelection';
 import { WorkstreamGroup } from './WorkstreamGroup';
 import { BlitzGroup } from './BlitzGroup';
@@ -46,8 +47,8 @@ import {
 import { alphaFeatureEnabledAtom, worktreesFeatureAvailableAtom } from '../../store/atoms/appSettings';
 import { activeWorkspacePathAtom } from '../../store/atoms/openProjects';
 import { useGitRepoProbe } from '../../hooks/useGitRepoProbe';
-import { workstreamStateAtom } from '../../store/atoms/workstreamState';
-import { sessionProcessingAtom, sessionUnreadAtom, sessionHasPendingInteractivePromptAtom, activeSessionIdAtom as globalActiveSessionIdAtom, sessionPinnedUpdateAtom } from '../../store/atoms/sessions';
+import { setTreeExpandedForAtom } from '../../store/atoms/workstreamState';
+import { activeSessionIdAtom as globalActiveSessionIdAtom, sessionPinnedUpdateAtom, createWorkstreamAtom } from '../../store/atoms/sessions';
 import { collapsedGroupsAtom, compactRowsAtom, setCompactRowsAtom, showContextUsageAtom, setShowContextUsageAtom, sortOrderAtom, setCollapsedGroupsAtom, setSortOrderAtom } from '../../store/atoms/agentMode';
 import {
   recentlyRenamedSessionAtom,
@@ -69,11 +70,13 @@ import { blitzCreatedAtom, blitzDisplayNameUpdateAtom } from '../../store/atoms/
 import { superLoopListAtom, upsertSuperLoopAtom, removeSuperLoopAtom } from '../../store/atoms/superLoop';
 import { useSuperLoopDialog } from '../../hooks/useSuperLoop';
 import { workspaceSessionTurnActivityAtom } from '../../store/atoms/sessionActivity';
-import { sessionKanbanTagsAtom } from '../../store/atoms/sessionKanban';
+import { SESSION_PHASE_COLUMNS, sessionKanbanTagsAtom, type SessionPhase } from '../../store/atoms/sessionKanban';
 import {
   isWorkstreamParentSession,
+  matchesSessionListPhases,
   matchesSessionListTag,
   SESSION_LIST_VIRTUAL_TAGS,
+  sessionListHiddenPhasesAtom,
   sessionListTagFilterAtom,
   VIRTUAL_TAG_WORKSTREAMS,
   VIRTUAL_TAG_WORKTREE,
@@ -85,7 +88,6 @@ import { HelpTooltip } from '../../help';
 import { AlphaBadge } from '../common/AlphaBadge';
 import { defaultAgentModelAtom } from '../../store/atoms/appSettings';
 import { runWorkspaceGuardedRequest, useResetOnWorkspaceChange } from './useResetOnWorkspaceChange';
-import { usePostHog } from 'posthog-js/react';
 import { projectAppearanceAtom } from '../../store/atoms/projectAppearance';
 import { WorkspaceSummaryHeader, generateWorkspaceAccentColor } from '../WorkspaceSummaryHeader';
 import { errorNotificationService } from '../../services/ErrorNotificationService';
@@ -307,8 +309,13 @@ const SessionHistoryComponent: React.FC = () => {
     void dispatchBranchSession(sessionId);
   }, [dispatchBranchSession]);
   const onNewSession: (() => void) | undefined = useCallback(() => {
-    void dispatchCreateNewSession({ launchSource: 'session_history' });
+    void dispatchCreateNewSession({ launchSource: 'session_history', intoSelectedWorkstream: true });
   }, [dispatchCreateNewSession]);
+  const dispatchCreateWorkstream = useSetAtom(createWorkstreamAtom);
+  const onNewWorkstream = useCallback(() => {
+    if (!workspacePath) return;
+    void dispatchCreateWorkstream({ workspacePath, select: true, rename: true });
+  }, [dispatchCreateWorkstream, workspacePath]);
   const onNewWorktreeSession: ((options?: { baseBranch?: string; name?: string }) => void | Promise<void>) | undefined = isWorktreesFeatureAvailable
     ? async (options?: { baseBranch?: string; name?: string }) => {
         await dispatchCreateNewWorktreeSession(options);
@@ -441,6 +448,8 @@ const SessionHistoryComponent: React.FC = () => {
   const showArchived = showArchivedAtom;
   const setShowArchived = setShowArchivedAtom;
   const [selectedSessionIds, setSelectedSessionIds] = useState<Set<string>>(new Set());
+  // One array per selection change, so memoized rows only repaint when it changes.
+  const selectedSessionIdList = useMemo(() => [...selectedSessionIds], [selectedSessionIds]);
   const [selectedGroupIds, setSelectedGroupIds] = useState<Set<string>>(new Set()); // Format: "blitz:id", "worktree:id", "workstream:id", "superloop:id"
   const lastSelectedIdRef = useRef<string | null>(null); // For shift+click range selection
   // Tracks the last searchQuery|tagFilter|mode combination the title-filter effect ran for, so
@@ -473,7 +482,6 @@ const SessionHistoryComponent: React.FC = () => {
   // View mode persisted via agentMode atoms
   const viewMode = useAtomValue(viewModeAtom);
   const setViewMode = useSetAtom(setViewModeAtom);
-  const posthog = usePostHog();
 
   // FTS index build dialog state
   const [showIndexDialog, setShowIndexDialog] = useState(false);
@@ -537,7 +545,7 @@ const SessionHistoryComponent: React.FC = () => {
     if (!tagFilter.tags.includes(tag)) {
       const next = [...tagFilter.tags, tag];
       setTagFilter({ tags: next });
-      posthog?.capture('session_list_filter_applied', {
+      track('session_list_filter_applied', {
         filterType: 'tag',
         activeTagCount: next.length,
       });
@@ -549,6 +557,14 @@ const SessionHistoryComponent: React.FC = () => {
 
   const removeTagFilter = (tag: string) => {
     setTagFilter({ tags: tagFilter.tags.filter(t => t !== tag) });
+  };
+
+  // Phase visibility toggles (session-only)
+  const hiddenPhases = useAtomValue(sessionListHiddenPhasesAtom);
+  const setHiddenPhases = useSetAtom(sessionListHiddenPhasesAtom);
+
+  const togglePhaseFilter = (phase: SessionPhase) => {
+    setHiddenPhases(prev => prev.includes(phase) ? prev.filter(p => p !== phase) : [...prev, phase]);
   };
 
   // Archive worktree dialog hook
@@ -792,6 +808,19 @@ const SessionHistoryComponent: React.FC = () => {
     };
   }, [workspacePath, updateSessionStore]);
 
+  // Title search also matches sessions nested under a root: the root stays in the list
+  // and the ancestors of each nested match open for as long as the query is active.
+  const titleReveal = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return query ? titleSearchReveal(sessionRegistry, titleSearchMatcher(query, showArchived)) : null;
+  }, [searchQuery, sessionRegistry, showArchived]);
+  const expandKey = searchExpandKey(searchQuery, titleReveal && !contentSearchTriggered ? titleReveal.expandIds : null);
+  const setSearchExpand = useSetAtom(sessionTreeSearchExpandAtom);
+  useEffect(() => {
+    setSearchExpand(searchExpandEntries(expandKey));
+  }, [expandKey, setSearchExpand]);
+  useEffect(() => () => setSearchExpand(new Map()), [setSearchExpand]);
+
   // Session list refresh is now handled by centralized listener in sessionListListeners.ts
   // Components just read from sessionListAtom which updates automatically
 
@@ -808,7 +837,7 @@ const SessionHistoryComponent: React.FC = () => {
   // a content search is active, this effect leaves `sessions` (already populated by
   // executeSearch) alone instead of clobbering it.
   useEffect(() => {
-    const filterKey = `${searchQuery}|${tagFilter.tags.join(',')}|${mode}`;
+    const filterKey = `${searchQuery}|${tagFilter.tags.join(',')}|${hiddenPhases.join(',')}|${mode}`;
     const userFilterInputsChanged = prevSessionFilterKeyRef.current !== filterKey;
     prevSessionFilterKeyRef.current = filterKey;
 
@@ -827,16 +856,20 @@ const SessionHistoryComponent: React.FC = () => {
     const hasTagFilter = activeTags.length > 0;
     const titleQuery = searchQuery.trim().toLowerCase();
     const hasTitleQuery = titleQuery.length > 0;
+    const hasPhaseFilter = hiddenPhases.length > 0;
 
-    if (!hasTitleQuery && !hasTagFilter) {
+    if (!hasTitleQuery && !hasTagFilter && !hasPhaseFilter) {
       // No filters - show all sessions (filtered by mode)
       setSessions([...sessionsToFilter].sort(compareSessionOrder));
       return;
     }
 
-    // Filter sessions by title (case-insensitive) AND tags (OR within tags).
+    // Filter sessions by title (case-insensitive) AND tags (OR within tags) AND phase.
     const filtered = sessionsToFilter.filter(session => {
-      if (hasTitleQuery && !(session.title ?? '').toLowerCase().includes(titleQuery)) {
+      if (hasPhaseFilter && !matchesSessionListPhases(session, hiddenPhases, sessionRegistry)) {
+        return false;
+      }
+      if (hasTitleQuery && !(session.title ?? '').toLowerCase().includes(titleQuery) && !titleReveal?.rootIds.has(session.id)) {
         return false;
       }
       if (hasTagFilter) {
@@ -846,7 +879,7 @@ const SessionHistoryComponent: React.FC = () => {
       return true;
     });
     setSessions(filtered.sort(compareSessionOrder));
-  }, [searchQuery, tagFilter.tags, allSessions, mode, compareSessionOrder, sessionRegistry, contentSearchTriggered]);
+  }, [searchQuery, tagFilter.tags, hiddenPhases, allSessions, mode, compareSessionOrder, sessionRegistry, contentSearchTriggered, titleReveal]);
 
   useEffect(() => {
     const commitOrderMap = (nextMap: Map<string, number>) => {
@@ -1938,6 +1971,7 @@ const SessionHistoryComponent: React.FC = () => {
   // which re-rendered this, which republished: "Maximum update depth exceeded".
   const createHandlersRef = useRef({
     onNewSession,
+    onNewWorkstream,
     onNewBlitz,
     onNewTerminal,
     openWorktreeBaseBranchPicker,
@@ -1946,6 +1980,7 @@ const SessionHistoryComponent: React.FC = () => {
   });
   createHandlersRef.current = {
     onNewSession,
+    onNewWorkstream,
     onNewBlitz,
     onNewTerminal,
     openWorktreeBaseBranchPicker,
@@ -1958,7 +1993,13 @@ const SessionHistoryComponent: React.FC = () => {
   const hasTerminalOption = Boolean(onNewTerminal);
 
   useEffect(() => {
-    const items: TitleBarCreateMenuItem[] = [];
+    const items: TitleBarCreateMenuItem[] = [{
+      id: 'workstream',
+      label: 'New Workstream',
+      icon: 'create_new_folder',
+      testId: 'new-workstream-button',
+      onSelect: () => createHandlersRef.current.onNewWorkstream(),
+    }];
     if (hasWorktreeOption) {
       items.push({
         id: 'worktree',
@@ -2129,8 +2170,8 @@ const SessionHistoryComponent: React.FC = () => {
       if (session.sessionType === 'blitz') continue;
 
       if (!session.worktreeId) {
-        // Check if this is a workstream (has children)
-        const isWorkstream = (session.childCount ?? 0) > 0;
+        // A tree row: it has children, or it is a workstream container (even empty).
+        const isWorkstream = rendersAsSessionTree(session);
         if (isWorkstream) {
           // Create workstream item with cached children (or empty array if not loaded yet)
           const cachedChildren = (sessionTreeIndex.membersByRoot.get(session.id) ?? []).filter(child => showArchived || !child.isArchived);
@@ -2370,6 +2411,28 @@ const SessionHistoryComponent: React.FC = () => {
   }, [groupKeys, groupedItems, collapsedGroups, sessionRegistry]);
   const workstreamTreeRows = useVisibleSessionTreeRows(workstreamTrees, activeSessionId, workspacePath);
 
+  // Every parent with children in the list, expanded or not, for Collapse all / Expand all.
+  const allTreeParentIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const groupKey of groupKeys) {
+      for (const item of groupedItems[groupKey]) {
+        if (item.type === 'workstream') {
+          const root = sessionRegistry.get(item.session.id) ?? item.session;
+          ids.push(...treeParentIds([root, ...item.sessions]));
+        } else if (item.type === 'worktree') {
+          ids.push(...treeParentIds(item.sessions));
+        }
+      }
+    }
+    return ids;
+  }, [groupKeys, groupedItems, sessionRegistry]);
+  const setTreeExpandedFor = useSetAtom(setTreeExpandedForAtom);
+  const setAllTreesExpanded = useCallback((expanded: boolean) => {
+    const next = bulkTreeExpand(allTreeParentIds, store.get(sessionTreeSearchExpandAtom), expanded);
+    setTreeExpandedFor({ ids: next.persistIds, expanded });
+    setSearchExpand(next.overrides);
+  }, [setTreeExpandedFor, setSearchExpand, allTreeParentIds]);
+
   const flatVirtuosoItems = useMemo(() => {
     const flat: FlatVirtuosoItem[] = [];
     for (const groupKey of groupKeys) {
@@ -2397,7 +2460,7 @@ const SessionHistoryComponent: React.FC = () => {
   visualOrderRef.current = () => {
     const ids: string[] = [];
     const treeOrder = (rows: SessionItem[]) => visibleSessionTreeIds(rows.map(row => ({...row, updatedAt: Math.max(row.updatedAt, workspaceTurnActivity.get(row.id) ?? 0)})), node =>
-      store.get(workstreamStateAtom(node.session.id)).treeExpanded ?? node.ids.some(id => id === activeSessionId || store.get(sessionProcessingAtom(id)) || store.get(sessionUnreadAtom(id)) || store.get(sessionHasPendingInteractivePromptAtom(id)))
+      readTreeExpanded(store.get, { id: node.session.id, ids: node.ids }, activeSessionId)
     );
     for (const entry of flatVirtuosoItems) {
       if (entry.kind === 'tree-row') {
@@ -2792,6 +2855,9 @@ const SessionHistoryComponent: React.FC = () => {
   // Check if we have an active search query
   const hasSearchQuery = searchQuery.trim().length > 0;
   const hasTagFilter = tagFilter.tags.length > 0;
+  // Only counts when there are sessions for the toggles to hide, so a workspace
+  // with no sessions still gets the plain empty state.
+  const hasPhaseFilter = hiddenPhases.length > 0 && allSessions.length > 0;
 
   // Pre-render the "new session / worktree / terminal / blitz" dropdown so that
   // both the empty-state early-return AND the main return can mount it. Before
@@ -2805,6 +2871,7 @@ const SessionHistoryComponent: React.FC = () => {
     <WorktreeBaseBranchPicker
       isOpen={worktreeBaseBranchPickerOpen}
       repoPath={worktreeSourceRepoPath}
+      workspacePath={workspacePath}
       onCreate={async ({ baseBranch, name }) => {
         // Await the parent's create handler so the picker can keep its
         // submitting state until creation actually resolves (and surface
@@ -2816,7 +2883,7 @@ const SessionHistoryComponent: React.FC = () => {
     />
   );
 
-  if (sessions.length === 0 && !hasSearchQuery && !hasTagFilter) {
+  if (sessions.length === 0 && !hasSearchQuery && !hasTagFilter && !hasPhaseFilter) {
     // No sessions at all - show simple empty state without search.
     // When a search or tag filter is active we fall through to the main render so
     // the search input and tag chips stay mounted -- otherwise the user can't
@@ -2892,7 +2959,7 @@ const SessionHistoryComponent: React.FC = () => {
               data-testid="session-kanban-button"
               onClick={() => {
                 const newMode = viewMode === 'kanban' ? 'list' : 'kanban';
-                posthog?.capture('session_view_mode_switched', {
+                track('session_view_mode_switched', {
                   fromMode: viewMode,
                   toMode: newMode,
                 });
@@ -2967,7 +3034,7 @@ const SessionHistoryComponent: React.FC = () => {
               if (searchTrackDebounceRef.current) clearTimeout(searchTrackDebounceRef.current);
               if (value.trim()) {
                 searchTrackDebounceRef.current = setTimeout(() => {
-                  posthog?.capture('session_list_filter_applied', {
+                  track('session_list_filter_applied', {
                     filterType: 'search',
                     activeTagCount: tagFilter.tags.length,
                   });
@@ -3175,8 +3242,28 @@ const SessionHistoryComponent: React.FC = () => {
             <path d="M6 8h4" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/>
           </svg>
         </button>
+        {allTreeParentIds.length > 0 && (
+          <>
+        <button
+          className="session-history-collapse-all flex items-center justify-center px-1 py-1 text-xs rounded border border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] text-[var(--nim-text-faint)] cursor-pointer transition-all duration-150 outline-none hover:bg-[var(--nim-bg-tertiary)] hover:border-[var(--nim-primary)] hover:text-[var(--nim-text)]"
+          onClick={() => setAllTreesExpanded(false)}
+          title="Collapse all"
+          aria-label="Collapse all"
+        >
+          <MaterialSymbol icon="unfold_less" size={14} />
+        </button>
+        <button
+          className="session-history-expand-all flex items-center justify-center px-1 py-1 text-xs rounded border border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] text-[var(--nim-text-faint)] cursor-pointer transition-all duration-150 outline-none hover:bg-[var(--nim-bg-tertiary)] hover:border-[var(--nim-primary)] hover:text-[var(--nim-text)]"
+          onClick={() => setAllTreesExpanded(true)}
+          title="Expand all"
+          aria-label="Expand all"
+        >
+          <MaterialSymbol icon="unfold_more" size={14} />
+        </button>
+          </>
+        )}
         {(() => {
-          const hasFilter = searchQuery.trim().length > 0 || tagFilter.tags.length > 0;
+          const hasFilter = searchQuery.trim().length > 0 || tagFilter.tags.length > 0 || hasPhaseFilter;
           const visibleCount = sessions.length;
           const totalLabel = `${iosMatchCount} non-archived session${iosMatchCount === 1 ? '' : 's'} in this workspace (matches the iOS project list count)`;
           const title = hasFilter
@@ -3260,6 +3347,31 @@ const SessionHistoryComponent: React.FC = () => {
           )}
         </div>
       </div>
+      <div
+        className="session-history-phase-filters flex flex-wrap items-center px-3 py-1.5 border-b border-[var(--nim-border)] gap-1 shrink-0"
+        data-testid="session-list-phase-filters"
+      >
+        {SESSION_PHASE_COLUMNS.map(col => {
+          const visible = !hiddenPhases.includes(col.value);
+          return (
+            <button
+              key={col.value}
+              type="button"
+              className={`session-history-phase-filter flex items-center gap-1 px-1.5 py-0.5 text-[11px] rounded border cursor-pointer transition-colors duration-150 outline-none ${visible ? 'border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] text-[var(--nim-text)] hover:bg-[var(--nim-bg-tertiary)]' : 'border-dashed border-[var(--nim-border)] bg-transparent text-[var(--nim-text-faint)] hover:text-[var(--nim-text-muted)]'}`}
+              onClick={() => togglePhaseFilter(col.value)}
+              aria-pressed={visible}
+              title={visible ? `Hide ${col.label.toLowerCase()} sessions` : `Show ${col.label.toLowerCase()} sessions`}
+              data-testid={`session-list-phase-filter-${col.value}`}
+            >
+              <span
+                className="session-history-phase-filter-dot w-1.5 h-1.5 rounded-full shrink-0 border"
+                style={{ borderColor: col.color, backgroundColor: visible ? col.color : 'transparent' }}
+              />
+              {col.label}
+            </button>
+          );
+        })}
+      </div>
       {(selectedSessionIds.size > 0 || selectedGroupIds.size > 0) && (
         <div className="session-history-bulk-actions flex items-center justify-between px-3 py-2 bg-[var(--nim-bg-selected)] border-b border-[var(--nim-border)] gap-2">
           <span className="session-history-bulk-count text-xs font-medium text-[var(--nim-text)]">{selectedSessionIds.size + selectedGroupIds.size} selected</span>
@@ -3298,21 +3410,22 @@ const SessionHistoryComponent: React.FC = () => {
       {/* No scroll-smooth here: Virtuoso corrects scrollTop as rows are measured, and an
           animated correction reads back mid-flight, which makes the list jump. */}
       <div className="session-history-list nim-scrollbar flex-1 overflow-y-auto overflow-x-hidden py-2" ref={scrollContainerCallbackRef}>
-        {groupKeys.length === 0 && (hasSearchQuery || hasTagFilter) ? (
-          // No results for the active search/tag filter - offer a clear affordance
+        {groupKeys.length === 0 && (hasSearchQuery || hasTagFilter || hasPhaseFilter) ? (
+          // No results for the active search/tag/phase filter - offer a clear affordance
           <div className="session-history-empty flex flex-col items-center justify-center px-4 py-8 text-center text-[var(--nim-text-faint)] text-[13px]">
             <p className="my-1">No matching sessions found</p>
             <p className="session-history-empty-hint my-1 text-xs text-[var(--nim-text-faint)]">
-              {hasSearchQuery && hasTagFilter ? 'Adjust your search or ' : hasSearchQuery ? 'Try a different search term or ' : 'Remove the active tag filter or '}
+              {hasSearchQuery && hasTagFilter ? 'Adjust your search or ' : hasSearchQuery ? 'Try a different search term or ' : hasTagFilter ? 'Remove the active tag filter or ' : 'Every session is in a hidden phase -- '}
               <button
                 className="session-history-clear-search-link bg-transparent border-none text-[var(--nim-primary)] cursor-pointer underline p-0 text-inherit font-inherit hover:opacity-80"
                 onClick={() => {
                   setSearchQuery('');
                   if (hasTagFilter) setTagFilter({ tags: [] });
+                  if (!hasSearchQuery && !hasTagFilter) setHiddenPhases([]);
                 }}
                 type="button"
               >
-                {hasSearchQuery && hasTagFilter ? 'clear search and tags' : hasSearchQuery ? 'clear search' : 'clear tag filter'}
+                {hasSearchQuery && hasTagFilter ? 'clear search and tags' : hasSearchQuery ? 'clear search' : hasTagFilter ? 'clear tag filter' : 'show all phases'}
               </button>
             </p>
           </div>
@@ -3341,6 +3454,7 @@ const SessionHistoryComponent: React.FC = () => {
                       onSessionPinToggle={handleSessionPinToggle}
                       onSessionRename={onSessionRename}
                       onSessionBranch={onSessionBranch}
+                      selectedSessionIds={selectedSessionIds}
                     />
                   );
                 }
@@ -3535,6 +3649,7 @@ const SessionHistoryComponent: React.FC = () => {
                     isPinned={session.isPinned}
                     isSelected={selectedSessionIds.has(session.id)}
                     selectedCount={selectedSessionIds.has(session.id) ? selectedSessionIds.size : 1}
+                    selectedSessionIds={selectedSessionIds.has(session.id) ? selectedSessionIdList : undefined}
                     sortBy={sortBy}
                     onClick={(e) => handleSessionClick(session.id, e)}
                     onDelete={() => handleDeleteSession(session.id)}

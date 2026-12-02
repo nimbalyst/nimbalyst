@@ -33,16 +33,17 @@ interface UsageSectionProps {
   windowDurationMs: number;
 }
 
-function calculateTimeElapsedPercent(resetsAt: string | null, windowDurationMs: number): number {
-  if (!resetsAt) return 0;
+function calculateTimeElapsedPercent(resetsAt: string | null, windowDurationMs: number): number | null {
+  if (!resetsAt || !Number.isFinite(windowDurationMs) || windowDurationMs <= 0) return null;
 
   const resetTime = new Date(resetsAt).getTime();
+  if (!Number.isFinite(resetTime)) return null;
   const now = Date.now();
   const windowStartTime = resetTime - windowDurationMs;
   const elapsedMs = now - windowStartTime;
 
   const percent = (elapsedMs / windowDurationMs) * 100;
-  return Math.max(0, Math.min(100, percent));
+  return Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : null;
 }
 
 const UsageSection: React.FC<UsageSectionProps> = ({
@@ -62,10 +63,10 @@ const UsageSection: React.FC<UsageSectionProps> = ({
 
   const colors = colorClasses[color] || colorClasses.muted;
   const timeElapsedPercent = calculateTimeElapsedPercent(resetsAt, windowDurationMs);
-  const isOverPacing = utilization > timeElapsedPercent;
+  const isOverPacing = timeElapsedPercent !== null && utilization > timeElapsedPercent;
 
   return (
-    <div className="mb-4 last:mb-0">
+    <div className="gemini-usage-section mb-4 last:mb-0">
       <div className="flex justify-between items-baseline mb-1">
         <div>
           <div className="text-[13px] font-semibold text-nim">{title}</div>
@@ -80,12 +81,15 @@ const UsageSection: React.FC<UsageSectionProps> = ({
           className={`h-full rounded-full transition-all duration-300 ${colors.bar}`}
           style={{ width: `${Math.min(utilization, 100)}%` }}
         />
-        <div
+        {timeElapsedPercent !== null && <div
           className={`absolute top-0 h-full w-0.5 transition-all duration-300 ${isOverPacing ? 'bg-red-400' : 'bg-nim-text-muted'}`}
           style={{ left: `${timeElapsedPercent}%` }}
           title={`${Math.round(timeElapsedPercent)}% of window elapsed`}
-        />
+        />}
       </div>
+      {/* No elapsed percentage or limit ratio here: these rows are the two most-constrained
+          per-model quotas, and Gemini does not report how long each quota window is, so the
+          5-hour and 7-day durations above are assumptions too weak to print as numbers. */}
       <div className="flex items-center gap-1 text-[11px] text-nim-muted">
         <MaterialSymbol icon="schedule" size={12} className="opacity-70" />
         <span>Resets in {formatResetTime(resetsAt)}</span>
@@ -104,6 +108,7 @@ export const GeminiUsagePopover: React.FC<GeminiUsagePopoverProps> = ({
   const weeklyColor = useAtomValue(geminiUsageWeeklyColorAtom);
   const toggleGutterItemHidden = useSetAtom(toggleGutterItemHiddenAtom);
   const [isRefreshing, setIsRefreshing] = React.useState(false);
+  const [authBusy, setAuthBusy] = React.useState(false);
 
   const menu = useFloatingMenu({
     placement: 'right-end',
@@ -127,6 +132,18 @@ export const GeminiUsagePopover: React.FC<GeminiUsagePopoverProps> = ({
     }
   };
 
+  const handleQuickAccountAction = async () => {
+    setAuthBusy(true);
+    try {
+      const channel = usage?.account?.email ? 'gemini-auth:switch-account' : 'gemini-auth:login';
+      await window.electronAPI.invoke(channel);
+    } catch {
+      /* best effort */
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
   if (!usage) {
     return null;
   }
@@ -144,7 +161,7 @@ export const GeminiUsagePopover: React.FC<GeminiUsagePopoverProps> = ({
         ref={menu.refs.setFloating}
         style={menu.floatingStyles}
         {...menu.getFloatingProps()}
-        className="w-60 bg-nim-secondary border border-nim rounded-lg shadow-lg z-50 overflow-y-auto"
+        className="w-72 max-h-[80vh] bg-nim-secondary border border-nim rounded-lg shadow-lg z-50 overflow-y-auto"
         data-testid="gemini-usage-popover"
       >
         {/* Header */}
@@ -175,11 +192,57 @@ export const GeminiUsagePopover: React.FC<GeminiUsagePopoverProps> = ({
           </div>
         </div>
 
+        {/* Account bar with quick switch / sign-in */}
+        <div
+          className="px-4 py-2 border-b border-nim bg-nim-tertiary/30 flex items-center justify-between gap-2"
+          data-testid="gemini-usage-account-bar"
+        >
+          <div className="min-w-0 flex-1">
+            {usage.account?.email ? (
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-[11px] font-medium text-nim truncate" title={usage.account.email}>
+                  {usage.account.email}
+                </span>
+                {usage.account.planName && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-nim-tertiary text-nim-muted shrink-0">
+                    {usage.account.planName}
+                  </span>
+                )}
+              </div>
+            ) : (
+              <span className="text-[11px] text-nim-muted">
+                {usage.signedOut ? 'Not signed in' : 'Google account'}
+              </span>
+            )}
+          </div>
+          <button
+            onClick={handleQuickAccountAction}
+            disabled={authBusy}
+            className="text-[11px] font-medium text-[var(--nim-primary)] hover:underline shrink-0 disabled:opacity-50"
+            data-testid="gemini-popover-account-action"
+          >
+            {authBusy ? 'Opening…' : usage.account?.email ? 'Switch' : 'Sign in'}
+          </button>
+        </div>
+
         {/* Content */}
         <div className="px-4 py-3">
           {usage.notStarted ? (
             <div className="text-[13px] text-nim-muted">
               {usage.error || 'Gemini usage will appear after your first request.'}
+            </div>
+          ) : usage.signedOut ? (
+            <div className="flex flex-col gap-2.5" data-testid="gemini-usage-signed-out">
+              <div className="text-[12px] text-nim-muted">
+                Sign in with your Google account to view Gemini usage limits.
+              </div>
+              <button
+                onClick={handleQuickAccountAction}
+                disabled={authBusy}
+                className="nim-btn-primary w-full text-xs py-1.5"
+              >
+                {authBusy ? 'Opening browser…' : 'Sign in with Google'}
+              </button>
             </div>
           ) : usage.error ? (
             <div className="text-[13px] text-nim-error">{usage.error}</div>

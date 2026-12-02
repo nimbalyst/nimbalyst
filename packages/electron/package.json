@@ -1,6 +1,6 @@
 {
   "name": "@nimbalyst/electron",
-  "version": "0.83.0",
+  "version": "0.84.5",
   "private": true,
   "license": "MIT",
   "author": "Nimbalyst Team",
@@ -52,14 +52,14 @@
     "marketing:screenshots:grep": "playwright test --config=marketing/playwright.marketing.config.ts --grep"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.321",
+    "@anthropic-ai/claude-agent-sdk": "0.3.329",
     "@anthropic-ai/sdk": "^0.115.0",
     "@electric-sql/pglite": "0.3.14",
     "@electron-toolkit/utils": "^4.0.0",
     "@excalidraw/excalidraw": "0.18.1",
     "@floating-ui/react": "^0.27.19",
     "@huggingface/transformers": "^3.8.1",
-    "@modelcontextprotocol/sdk": "^1.32.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@monaco-editor/react": "^4.7.0",
     "@nimbalyst/collab-adapters": "workspace:*",
     "@nimbalyst/collab-protocol": "workspace:*",
@@ -72,7 +72,7 @@
     "@nimbalyst/runtime": "workspace:*",
     "@nimbalyst/tracker-engine": "workspace:*",
     "@nimbalyst/tracker-schema": "workspace:*",
-    "@openai/codex-sdk": "^0.167.0",
+    "@openai/codex-sdk": "^0.171.0",
     "@revolist/react-datagrid": "4.21.4",
     "@revolist/revogrid": "4.21.4",
     "@types/glob": "^8.1.0",
@@ -81,6 +81,7 @@
     "@types/node-fetch": "^2.6.13",
     "@types/uuid": "^10.0.0",
     "@types/ws": "^8.18.1",
+    "@usercurrent/sdk-electron": "0.1.1",
     "@vscode/ripgrep": "^1.17.1",
     "abort-controller": "^3.0.0",
     "adm-zip": "^0.6.1",
@@ -109,7 +110,6 @@
     "json-schema-to-ts": "^3.1.1",
     "libheif-js": "1.19.8",
     "marked": "^16.4.0",
-    "mcp-remote": "^0.1.38",
     "mermaid": "11.17.2",
     "minimatch": "^10.2.5",
     "monaco-editor": "^0.55.1",
@@ -122,7 +122,6 @@
     "pathe": "^2.0.3",
     "pdfjs-dist": "^4.10.38",
     "pkce-challenge": "^5.0.0",
-    "posthog-js": "1.380.0",
     "posthog-node": "^5.10.0",
     "prismjs": "^1.30.0",
     "qrcode": "^1.5.4",
@@ -160,11 +159,11 @@
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.2.0",
-    "@vitest/ui": "4.1.11",
+    "@vitest/ui": "4.1.12",
     "autoprefixer": "^10.4.20",
     "bufferutil": "^4.1.0",
     "dotenv": "^16.6.1",
-    "electron": "43.7.0",
+    "electron": "45.4.1",
     "electron-builder": "^26.0.12",
     "electron-vite": "^4.0.0",
     "esbuild": "^0.25.12",
@@ -181,12 +180,12 @@
     "utf-8-validate": "^5.0.10",
     "vite": "^7.1.12",
     "vite-plugin-static-copy": "^3.1.4",
-    "vitest": "4.1.11"
+    "vitest": "4.1.12"
   },
   "build": {
     "appId": "com.nimbalyst.electron",
     "productName": "Nimbalyst",
-    "electronVersion": "43.7.0",
+    "electronVersion": "45.4.1",
     "nodeGypRebuild": false,
     "buildDependenciesFromSource": false,
     "npmRebuild": true,
@@ -277,10 +276,6 @@
         "to": "node-pty"
       },
       {
-        "from": "../../node_modules/@img",
-        "to": "app.asar.unpacked/node_modules/@img"
-      },
-      {
         "from": "../../node_modules/@vscode/ripgrep",
         "to": "app.asar.unpacked/node_modules/@vscode/ripgrep"
       },
@@ -335,7 +330,22 @@
       },
       {
         "from": "../../node_modules/@huggingface/transformers",
-        "to": "node_modules/@huggingface/transformers"
+        "to": "node_modules/@huggingface/transformers",
+        "filter": [
+          "**/*",
+          "!node_modules/**"
+        ]
+      },
+      {
+        "from": "../../node_modules",
+        "to": "node_modules",
+        "filter": [
+          "sharp/**/*",
+          "detect-libc/**/*",
+          "semver/**/*",
+          "@img/colour/**/*",
+          "@img/sharp-*-${arch}/**/*"
+        ]
       },
       {
         "from": "../../node_modules/onnxruntime-node",
@@ -385,6 +395,10 @@
       {
         "from": "resources/codex-pre-edit-hook.mjs",
         "to": "codex-pre-edit-hook.mjs"
+      },
+      {
+        "from": "resources/mcp-gateway-stdio.mjs",
+        "to": "mcp-gateway-stdio.mjs"
       },
       {
         "from": "resources/codex-shell-hook.cjs",
@@ -444,6 +458,7 @@
     "mac": {
       "category": "public.app-category.productivity",
       "icon": "icon.icns",
+      "minimumSystemVersion": "13.0",
       "hardenedRuntime": true,
       "gatekeeperAssess": false,
       "artifactName": "${productName}-macOS-${arch}.${ext}",

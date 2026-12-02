@@ -7,9 +7,7 @@ import { globalRegistry, type TrackerDataModel } from '../../models';
 import { useTrackerRows } from '../useTrackerRows';
 import { setTrackerHostWriter } from '../../trackerHostWriter';
 
-vi.mock('posthog-js/react', () => ({
-  usePostHog: () => ({ capture: vi.fn() }),
-}));
+vi.mock('../../../../analytics/analyticsHost', () => ({ track: vi.fn() }));
 
 const customType = 'cellWriteSpec';
 

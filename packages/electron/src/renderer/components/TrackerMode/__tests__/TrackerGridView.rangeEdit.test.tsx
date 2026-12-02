@@ -108,7 +108,7 @@ vi.mock('@nimbalyst/runtime/plugins/TrackerPlugin/components/useTrackerRows', as
   };
 });
 
-vi.mock('posthog-js/react', () => ({ usePostHog: () => null }));
+vi.mock('../../../analytics/track', () => ({ track: vi.fn(), setTraits: vi.fn(), analyticsClient: { capture: vi.fn(), people: { set: vi.fn() } } }));
 
 import { TrackerGridView } from '../TrackerGridView';
 import { commitOnNavigationKeys } from '@nimbalyst/collab-client/trackers-ui';

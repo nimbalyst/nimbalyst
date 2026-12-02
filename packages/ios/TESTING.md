@@ -180,3 +180,11 @@ If `testTranscriptBundleExists` fails:
    cd NimbalystApp
    xcodegen generate
    ```
+
+## Analytics provider routing
+
+Release defaults to `posthog`; Debug defaults to `both`. The local UserDefaults key `analytics_provider` accepts `posthog`, `both`, or `usercurrent`; removing it restores the build default. Set this in the app's UserDefaults domain using a debugger, or pass `-analytics_provider usercurrent` as an Xcode launch argument for a one-launch override. `AnalyticsManager.shared.setProviderOverride(.usercurrent)` persists an override and applies it immediately; passing `nil` clears it. There is no reachable developer area in Settings (the standalone `DebugMenu` has no callers), so this override has no Settings UI.
+
+`UserCurrentSink.productionKey` and `.developmentKey` are intentionally empty until public ingest keys are provisioned. Empty keys make that sink a no-op. The endpoint is `https://edge.usercurrent.com`. The Swift dependency is the public package `https://github.com/UserCurrent/usercurrent-ios`, pinned to exactly `0.1.0` in `NimbalystNative/Package.swift`.
+
+`swift test --filter 'Analytics(Routing)?Tests'` exercises routing with spy sinks and UserCurrent forwarding with injected async closures; it does not send SDK requests. The suite covers consent, identity ordering, email stripping, standalone trait buffering, and PostHog passthrough. UserCurrent buffers standalone `$set`/`$set_once` traits until the next ordinary event, clears them after attaching, and drops them on denial or identity change. On unpair, both the keychain analytics ID and `analytics_mobile_id` are removed; captures resume on the next initialization under a fresh mobile ID shared by both providers. PostHog-only launches do not construct UserCurrent unless its scoped queue contains a prior identity, events, or pending withdrawals (an unreadable queue is conservatively handed to the SDK). A denial on pristine SDK state has no queued work and sends no request. Background entry queues a flush behind earlier consent and capture operations.

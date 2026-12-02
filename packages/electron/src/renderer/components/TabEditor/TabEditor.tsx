@@ -1,3 +1,4 @@
+import { track } from '../../analytics/track';
  /**
  * TabEditor - Fully encapsulated editor component for a single file
  *
@@ -12,7 +13,6 @@
  */
 
 import React, { useCallback, useEffect, useRef, useState, useMemo } from 'react';
-import { usePostHog } from 'posthog-js/react';
 import type { ConfigTheme } from '@nimbalyst/runtime';
 import { DocumentPathProvider, MarkdownEditor, MonacoEditor, MonacoCodeEditor } from '@nimbalyst/runtime';
 import { useTheme } from '../../hooks/useTheme';
@@ -185,7 +185,6 @@ export const TabEditor: React.FC<TabEditorProps> = ({
   // Debug: log every render to verify isDirty changes don't cause re-renders
   // console.log('[TabEditor] render', fileName);
 
-  const posthog = usePostHog();
 
   // Acquire a DocumentModel for this file (shared across all editors of the same file).
   // The model owns the autosave timer, file-watcher coordination, and diff state.
@@ -358,7 +357,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
         editorCategory = 'monaco';
       }
 
-      posthog?.capture('editor_type_opened', {
+      track('editor_type_opened', {
         editorCategory,
         fileExtension,
         hasMermaid,
@@ -367,7 +366,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
     }, 500);
 
     return () => clearTimeout(timer);
-  }, [isActive, isEditorReady, filePath, registryVersion, posthog, initialContent]);
+  }, [isActive, isEditorReady, filePath, registryVersion, initialContent]);
 
   // Track current file path to abort operations when switching files
   const currentFilePathRef = useRef(filePath);
@@ -2913,6 +2912,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
 
       ...(workspaceId && !filePath.startsWith('virtual://') ? {
         fs: createProjectFileSystemHost({
+          workspacePath: workspaceId,
           onAfterWrite: refreshCurrentFileAfterProjectWrite,
         }) satisfies EditorHostFileSystem,
       } : {}),

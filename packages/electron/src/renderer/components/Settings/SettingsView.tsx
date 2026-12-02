@@ -1,9 +1,9 @@
+import { track } from '../../analytics/track';
 import { ProjectAppearancePanel } from './panels/ProjectAppearancePanel';
 import { SAVED_CREDENTIAL } from '../../../shared/providerCredentials';
 import { ProviderCredentialsPanel } from '../GlobalSettings/panels/ProviderCredentialsPanel';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
-import { usePostHog } from 'posthog-js/react';
 import { MaterialSymbol } from '@nimbalyst/runtime';
 import { getExtensionLoader } from '@nimbalyst/runtime';
 import { store } from '@nimbalyst/runtime/store';
@@ -69,6 +69,7 @@ import {
 } from '../../store/atoms/appSettings';
 import { shouldShowDirectChatProviderSettings } from '../../utils/chatProviderVisibility';
 import { teamsConfiguredAtom } from '../../store/atoms/settingsDomains';
+import { dbActiveBackendAtom } from '../../store/atoms/dbMigration';
 import { omitModelsField } from '@nimbalyst/runtime/ai/server/utils/modelConfigUtils';
 import {
   AccountDevicesSettingsPanel,
@@ -78,6 +79,8 @@ import {
 } from './panels/AccountSettingsPanel';
 import { ProjectSharingPanel, type ProjectSettingsTarget } from './panels/ProjectSharingPanel';
 import { ProjectAIProvidersPanel } from './panels/ProjectAIProvidersPanel';
+import { ProjectWorktreesPanel } from './panels/ProjectWorktreesPanel';
+import { fetchProviderModels } from './providerModelFetch';
 
 /**
  * Providers whose model catalog comes from their own CLI rather than from a
@@ -275,9 +278,9 @@ export function SettingsView({
   marketplaceInstallRequest = null,
   onMarketplaceInstallRequestHandled,
 }: SettingsViewProps) {
-  const posthog = usePostHog();
   const developerMode = useAtomValue(developerModeAtom);
   const teamsConfigured = useAtomValue(teamsConfiguredAtom);
+  const pgliteActive = useAtomValue(dbActiveBackendAtom) === 'pglite';
 
   const normalizedInitialScope: SettingsScope = initialScope === 'user'
     ? 'application'
@@ -419,6 +422,7 @@ export function SettingsView({
       developerMode,
       showDirectChatProviders,
       teamsConfigured,
+      pgliteActive,
     }, extensionSettingsRoutes).map((route) => route.id);
     // Extension-contributed agent providers (e.g. antigravity-gemini-agent) are
     // valid selectable categories too; don't bounce the user off them.
@@ -439,6 +443,7 @@ export function SettingsView({
     extensionSettingsRoutes,
     showDirectChatProviders,
     teamsConfigured,
+    pgliteActive,
   ]);
 
   useEffect(() => {
@@ -538,7 +543,7 @@ export function SettingsView({
         }
       }
 
-      posthog?.capture('ai_provider_configured', {
+      track('ai_provider_configured', {
         provider,
         modelCount: CLI_CATALOG_PROVIDERS.has(provider) ? 0 : models.length,
         action: enabled ? 'enabled' : 'disabled'
@@ -577,20 +582,13 @@ export function SettingsView({
     debouncedSave();
   };
 
-  const fetchModels = async (provider: string) => {
-    setLoading(prev => ({ ...prev, [provider]: true }));
-
-    try {
-      const response = await window.electronAPI.aiGetAllModels();
-      if (response.success && response.grouped) {
-        setAvailableModels(response.grouped);
-      }
-    } catch (error) {
-      console.error(`Failed to fetch models for ${provider}:`, error);
-    } finally {
-      setLoading(prev => ({ ...prev, [provider]: false }));
-    }
-  };
+  const fetchModels = (provider: string, options: { background?: boolean } = {}) =>
+    fetchProviderModels<Model>(provider, {
+      background: options.background,
+      setLoading,
+      setAvailableModels,
+      getAllModels: () => window.electronAPI.aiGetAllModels(),
+    });
 
   // Perform the actual save
   // NOTE: Most settings are now auto-saved via Jotai atom setters.
@@ -618,7 +616,7 @@ export function SettingsView({
       Promise.all(
         Object.entries(providers)
           .filter(([_, config]) => config.enabled)
-          .map(([provider, _]) => fetchModels(provider))
+          .map(([provider, _]) => fetchModels(provider, { background: true }))
       ).catch(error => {
         console.error('Failed to refresh models in background:', error);
       });
@@ -712,7 +710,7 @@ export function SettingsView({
 
           if (enabled) {
             const modelName = modelId.includes(':') ? modelId.split(':')[1] : modelId;
-            posthog?.capture('ai_model_selected', {
+            track('ai_model_selected', {
               provider: selectedCategory,
               modelName
             });
@@ -1057,6 +1055,10 @@ export function SettingsView({
         return workspacePath
           ? <ProjectAIProvidersPanel workspacePath={workspacePath} workspaceName={workspaceName ?? 'this project'} />
           : <p className="text-sm text-[var(--nim-text-muted)]">Open a local project to configure provider overrides.</p>;
+      case 'project-worktrees':
+        return workspacePath
+          ? <ProjectWorktreesPanel key={workspacePath} workspacePath={workspacePath} workspaceName={workspaceName ?? 'this project'} />
+          : <p className="text-sm text-[var(--nim-text-muted)]">Open a local project to configure worktrees.</p>;
       case 'project-extensions':
         return <InstalledExtensionsPanel scope="project" workspacePath={workspacePath ?? undefined} />;
       case 'project-github':

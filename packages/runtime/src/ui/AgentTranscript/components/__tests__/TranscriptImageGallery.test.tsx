@@ -7,9 +7,7 @@ import { collectTranscriptImages } from '../../utils/transcriptImages';
 import { MessageSegment } from '../MessageSegment';
 import { EditorScreenshotWidget } from '../CustomToolWidgets/EditorScreenshotWidget';
 
-vi.mock('posthog-js/react', () => ({
-  usePostHog: () => ({ capture: vi.fn() }),
-}));
+vi.mock('../../../../analytics/analyticsHost', () => ({ track: vi.fn() }));
 
 const PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
 

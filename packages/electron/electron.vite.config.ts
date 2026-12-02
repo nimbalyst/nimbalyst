@@ -707,8 +707,6 @@ const config = {
         'path',
         'pathe',
         'pdfjs-dist',
-        'posthog-js',
-        'posthog-js/react',
         'prismjs/components/prism-bash',
         'prismjs/components/prism-csharp',
         'prismjs/components/prism-css',

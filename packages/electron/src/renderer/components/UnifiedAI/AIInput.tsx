@@ -1,6 +1,10 @@
 import React, { useRef, useEffect, KeyboardEvent, useState, useCallback, useMemo, forwardRef, useImperativeHandle } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { shouldAcceptPromptSuggestion } from './promptSuggestionKeys';
+import { chatSendKeyHint, isSendKeyEvent } from './chatSendKey';
+import { chatSendKeyAtom } from '../../store/atoms/appSettings';
+
+const isMac = typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac');
 import { GenericTypeahead, TypeaheadOption } from '../Typeahead/GenericTypeahead';
 import { extractTriggerMatch, getSlashTypeaheadScope, insertAtTrigger, type SlashTypeaheadScope, TriggerMatch } from '../Typeahead/typeaheadUtils';
 import { buildSlashCommandOptions, fetchSlashCommandEntries, type SlashCommandEntry } from '../Typeahead/slashCommandAutocomplete';
@@ -180,7 +184,7 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
     disabled,
     isLoading,
     promptSuggestion,
-    placeholder = "Type your message... (Enter to send, Shift+Enter for new line, @ for files, @@ for sessions, / for commands)",
+    placeholder: placeholderProp,
     workspacePath,
     remoteSession = false,
     remoteFiles,
@@ -255,6 +259,10 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
     dictationLiveRef.current.value = value;
     dictationLiveRef.current.onChange = onChange;
     dictationLiveRef.current.attachments = attachments;
+
+    const chatSendKey = useAtomValue(chatSendKeyAtom);
+    const placeholder = placeholderProp
+      ?? `Type your message... (${chatSendKeyHint(chatSendKey, isMac)}, @ for files, @@ for sessions, / for commands)`;
 
     // Voice mode state - derived from centralized atom
     const voiceActiveSessionId = useAtomValue(voiceActiveSessionIdAtom);
@@ -1046,8 +1054,8 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
           return;
         }
 
-        // Enter saves to memory
-        if (e.key === 'Enter' && !e.shiftKey) {
+        // The send key saves to memory
+        if (isSendKeyEvent(e, chatSendKey)) {
           e.preventDefault();
           const content = getMemoryContent(value);
           if (content.trim()) {
@@ -1147,11 +1155,12 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
         return;
       }
 
-      // Handle Enter to send (Shift+Enter for new line, but not when typeahead is open)
+      // Handle the send key (Enter, or Cmd/Ctrl+Enter per settings), but not when typeahead is open.
+      // Any other Enter falls through so the textarea inserts a new line.
       // Allow sending when typeahead has no matching options (dropdown not visible)
       // Skip if IME composition is in progress (e.g., Japanese kanji conversion)
       // Skip if attachments are still being processed (e.g., image compression)
-      if (e.key === 'Enter' && !e.shiftKey && !isTypeaheadVisible && !e.nativeEvent.isComposing) {
+      if (isSendKeyEvent(e, chatSendKey) && !isTypeaheadVisible && !e.nativeEvent.isComposing) {
         e.preventDefault();
         if (value.trim() && !disabled && processingAttachments.length === 0) {
           endDictationForSubmit();
@@ -1664,7 +1673,7 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
               className="ai-chat-send-button w-9 h-9 flex items-center justify-center bg-[var(--nim-primary)] border-none rounded-md text-white cursor-pointer transition-all duration-200 shrink-0 hover:enabled:bg-[var(--nim-primary-hover)] hover:enabled:scale-105 disabled:opacity-40 disabled:cursor-not-allowed"
               onClick={handleSend}
               disabled={disabled || !value.trim() || processingAttachments.length > 0}
-              title={processingAttachments.length > 0 ? "Processing attachments..." : "Send message (Enter)"}
+              title={processingAttachments.length > 0 ? "Processing attachments..." : `Send message (${chatSendKey === 'mod-enter' ? (isMac ? 'Cmd+Enter' : 'Ctrl+Enter') : 'Enter'})`}
               aria-label="Send message"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">

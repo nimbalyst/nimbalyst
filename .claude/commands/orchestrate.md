@@ -58,6 +58,8 @@ Completion is delivered automatically; do not send a duplicate final prompt.
 
 Use `send_prompt` for actionable changes, blockers, decisions, or a request for work. Keep messages readable and concise; link detailed evidence. Do not send repeated status requests, FYIs to closed workers, or acknowledgement-only replies. An explicit follow-up to an idle worker starts another provider turn, even when it says “no further work.”
 
+Queued messages reach a session only between its turns. After dispatching, end the turn; never sleep, poll, or loop waiting for workers, and do not schedule wakeup heartbeats while workers run. Completion notifications and queued reports start the next turn. If a decision inside the current turn depends on a report, call `consume_session_inbox` once. Spawn workers with `reporting: "final"` unless a worker must hand a contract to another session mid-run.
+
 Automatic child updates report provider state, not accepted completion. Read every message in a delivered batch before acting; later reports can supersede earlier ones. Confirm current source before applying a stale handoff. Prefer completion notifications over polling; inspect status/result when making a dependency decision or resolving an actual stall.
 
 On an ownership collision, stop affected edits. Before reassignment, get the old writer's terminal handoff and establish that its turn has settled, inspect current files, and record the new owner and revision. A sent stop message is not proof that editing has stopped. Use `interrupt: true` only when the old task is obsolete; interruption drives the existing FIFO queue and does not give the new prompt priority.

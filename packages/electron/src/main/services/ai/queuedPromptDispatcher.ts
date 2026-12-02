@@ -1,4 +1,5 @@
 import type { DocumentContext } from '@nimbalyst/runtime/ai/server/types';
+import { releaseUndeliveredClaim } from './releaseUndeliveredClaim';
 import { mergeClaimedRun, selectCoalescibleRun } from './coalesceQueuedPrompts';
 
 /**
@@ -61,6 +62,7 @@ export class SessionProcessingGuard extends Set<string> {
 export interface ClaimedQueuedPrompt {
   id: string;
   prompt: string;
+  createdAt?: number;
   attachments?: unknown[] | null;
   documentContext?: DocumentContext | null;
 }
@@ -68,11 +70,13 @@ export interface ClaimedQueuedPrompt {
 export interface QueuedPromptStoreLike {
   listPending(sessionId: string): Promise<ClaimedQueuedPrompt[]>;
   claim(promptId: string): Promise<ClaimedQueuedPrompt | null>;
+  releaseClaim?(promptId: string): Promise<void>;
   complete(promptId: string): Promise<void>;
   fail(promptId: string, errorMessage: string): Promise<void>;
 }
 
 interface DispatchClaimedQueuedPromptOptions {
+  signal?: AbortSignal;
   claimed: ClaimedQueuedPrompt;
   /**
    * Every row this turn delivers. Defaults to `[claimed.id]`; a coalesced run
@@ -165,6 +169,13 @@ export async function dispatchClaimedQueuedPrompt(
         senderFrame: targetWindow.webContents.mainFrame,
       } as Electron.IpcMainInvokeEvent;
 
+      if (options.signal?.aborted) {
+        for (const id of settleIds) {
+          await releaseUndeliveredClaim(queueStore, id).catch(error =>
+            logError(`[AIService] Failed to release cancelled claim ${id}:`, error));
+        }
+        return;
+      }
       await sendMessageHandler(mockEvent, claimed.prompt, docContext, sessionId, workspacePath);
       for (const promptId of settleIds) {
         await queueStore.complete(promptId);
@@ -195,7 +206,7 @@ export async function dispatchClaimedQueuedPrompt(
         return;
       }
       try {
-        await continueQueuedPromptChain(
+        if (!options.signal?.aborted) await continueQueuedPromptChain(
           sessionId,
           workspacePath,
           targetWindow,
@@ -215,7 +226,7 @@ export async function dispatchClaimedQueuedPrompt(
           logError(`[AIService] ${source} finally: chain-settled hook failed:`, settledErr);
         }
       }
-      if (onAfterSettled) {
+      if (onAfterSettled && !options.signal?.aborted) {
         try {
           await onAfterSettled();
         } catch (afterErr) {
@@ -227,6 +238,7 @@ export async function dispatchClaimedQueuedPrompt(
 }
 
 interface TryClaimAndDispatchNextQueuedPromptOptions {
+  signal?: AbortSignal;
   continueQueuedPromptChain: DispatchClaimedQueuedPromptOptions['continueQueuedPromptChain'];
   logError: DispatchClaimedQueuedPromptOptions['logError'];
   logInfo: (message: string) => void;
@@ -242,6 +254,8 @@ interface TryClaimAndDispatchNextQueuedPromptOptions {
   resolveLiveWindow?: (workspacePath: string) => Electron.BrowserWindow | null;
   targetWindow: Electron.BrowserWindow | null;
   workspacePath: string;
+  /** Session title for an agent row's origin label; undefined falls back to a short id. */
+  resolveSessionTitle?: (id: string) => Promise<string | undefined>;
   /** True when a draining turn holds the guard but its live query can take this prompt. */
   canBypassChainGuard?: () => boolean;
   isLeadTurnPending?: DispatchClaimedQueuedPromptOptions['isLeadTurnPending'];
@@ -267,6 +281,7 @@ export async function tryClaimAndDispatchNextQueuedPrompt(
     targetWindow,
     workspacePath,
     canBypassChainGuard,
+    resolveSessionTitle,
     isLeadTurnPending,
   } = options;
 
@@ -300,6 +315,7 @@ export async function tryClaimAndDispatchNextQueuedPrompt(
     const nextPrompt = run[0];
     logInfo(`[AIService] ${source}: processing prompt ${nextPrompt.id} for session ${sessionId}`);
 
+    if (options.signal?.aborted) return false;
     const claimedHead = await queueStore.claim(nextPrompt.id);
     if (!claimedHead) {
       logInfo(`[AIService] ${source}: prompt ${nextPrompt.id} already claimed`);
@@ -311,18 +327,31 @@ export async function tryClaimAndDispatchNextQueuedPrompt(
     // the row behind it forward would deliver the run out of order.
     const claimedRun = [claimedHead];
     for (const queued of run.slice(1)) {
+      if (options.signal?.aborted) break;
       const claimedNext = await queueStore.claim(queued.id);
       if (!claimedNext) break;
       claimedRun.push(claimedNext);
     }
 
-    const claimed = mergeClaimedRun(claimedRun);
+    const originIds = [...new Set(claimedRun.flatMap((row) => {
+      const provenance = row.documentContext?.promptProvenance;
+      return provenance?.actor === 'agent' && provenance.originSessionId ? [provenance.originSessionId] : [];
+    }))];
+    const titles = new Map(await Promise.all(originIds.map(async (id) => {
+      try { return [id, await resolveSessionTitle?.(id)] as const; }
+      catch (error) { logError(`[AIService] ${source}: session title lookup failed for ${id}`, error); return [id, undefined] as const; }
+    })));
+    const claimed = mergeClaimedRun(claimedRun, (id) => titles.get(id));
     const claimedIds = claimedRun.map((row) => row.id);
 
     if (claimedRun.length > 1) {
       logInfo(`[AIService] ${source}: coalesced ${claimedRun.length} queued prompts into one turn for session ${sessionId}`);
     }
 
+    if (options.signal?.aborted) {
+      for (const id of claimedIds) await releaseUndeliveredClaim(queueStore, id);
+      return false;
+    }
     if (!sendMessageHandler) {
       for (const promptId of claimedIds) {
         await queueStore.fail(promptId, 'sendMessageHandler not initialized');
@@ -332,6 +361,7 @@ export async function tryClaimAndDispatchNextQueuedPrompt(
     }
 
     await dispatchClaimedQueuedPrompt({
+      signal: options.signal,
       claimed,
       claimedIds,
       continueQueuedPromptChain,

@@ -1,6 +1,6 @@
+import { track } from '../../analytics/track';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useAtomValue } from 'jotai';
-import { usePostHog } from 'posthog-js/react';
 import { permissionsChangedVersionAtom } from '../../store/atoms/permissions';
 import { requestConfirmation } from '../../dialogs/requestConfirmation';
 import {
@@ -38,7 +38,6 @@ export const ProjectTrustToast: React.FC<ProjectTrustToastProps> = ({
   forceShow = false,
   onDismiss,
 }) => {
-  const posthog = usePostHog();
   const [isVisible, setIsVisible] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isChangingMode, setIsChangingMode] = useState(false);
@@ -209,7 +208,7 @@ export const ProjectTrustToast: React.FC<ProjectTrustToastProps> = ({
         selectedChoice
       );
 
-      posthog?.capture('trust_dialog_saved', {
+      track('trust_dialog_saved', {
         permissionMode: settings.permissionMode,
         isChangingMode,
         allowAllUsesClassifier: settings.allowAllUsesClassifier,
@@ -224,16 +223,7 @@ export const ProjectTrustToast: React.FC<ProjectTrustToastProps> = ({
     } finally {
       setIsSubmitting(false);
     }
-  }, [
-    workspacePath,
-    isSubmitting,
-    selectedChoice,
-    onDismiss,
-    posthog,
-    isChangingMode,
-    suppressPermissionChangeEvents,
-    releasePermissionChangeSuppression,
-  ]);
+  }, [workspacePath, isSubmitting, selectedChoice, onDismiss, isChangingMode, suppressPermissionChangeEvents, releasePermissionChangeSuppression]);
 
   const handleDontTrust = useCallback(async () => {
     if (!workspacePath || isSubmitting) return;
@@ -259,7 +249,7 @@ export const ProjectTrustToast: React.FC<ProjectTrustToastProps> = ({
         'permissions:revokeWorkspaceTrust',
         workspacePath
       );
-      posthog?.capture('permission_setting_changed', {
+      track('permission_setting_changed', {
         action: 'revoke_trust',
         source: 'trust_toast',
       });
@@ -269,15 +259,7 @@ export const ProjectTrustToast: React.FC<ProjectTrustToastProps> = ({
     } finally {
       setIsSubmitting(false);
     }
-  }, [
-    workspacePath,
-    isSubmitting,
-    projectName,
-    suppressPermissionChangeEvents,
-    onDismiss,
-    posthog,
-    releasePermissionChangeSuppression,
-  ]);
+  }, [workspacePath, isSubmitting, projectName, suppressPermissionChangeEvents, onDismiss, releasePermissionChangeSuppression]);
 
   const handleOpenSettings = useCallback(() => {
     setIsVisible(false);

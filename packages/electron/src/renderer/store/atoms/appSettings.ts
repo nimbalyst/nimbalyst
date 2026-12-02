@@ -1,3 +1,4 @@
+import { track } from '../../analytics/track';
 import { changeProviderCredential } from '../providerCredentials';
 import { SAVED_CREDENTIAL } from '../../../shared/providerCredentials';
 /**
@@ -18,7 +19,6 @@ import { SAVED_CREDENTIAL } from '../../../shared/providerCredentials';
  */
 
 import { atom, type Atom } from 'jotai';
-import posthog from 'posthog-js';
 import { copyToClipboard } from '@nimbalyst/runtime/utils/clipboard';
 import { store } from '@nimbalyst/runtime/store';
 import { type EffortLevel, type ThinkingMode, DEFAULT_EFFORT_LEVEL, DEFAULT_THINKING_MODE, parseEffortLevel, parseThinkingMode } from '@nimbalyst/runtime/ai/server/effortLevels';
@@ -27,6 +27,7 @@ import { BetaFeatureTag } from '../../../shared/betaFeatures';
 import { DeveloperFeatureTag, DEVELOPER_FEATURES, getDefaultDeveloperFeatures, enableAllDeveloperFeatures, disableAllDeveloperFeatures, areAllDeveloperFeaturesEnabled } from '../../../shared/developerFeatures';
 import { normalizeCodexProviderConfig, stripTransientProviderFields } from '@nimbalyst/runtime/ai/server/utils/modelConfigUtils';
 import { onSettingChanged } from './settingAtomFamily';
+import { type ChatSendKey, DEFAULT_CHAT_SEND_KEY, normalizeChatSendKey } from '../../components/UnifiedAI/chatSendKey';
 import {
   type GutterCustomizationState,
   type GutterSection,
@@ -187,7 +188,7 @@ export const setVoiceModeSettingsAtom = atom(
 
     // Track when voice mode is enabled/disabled
     if (updates.enabled !== undefined && updates.enabled !== current.enabled) {
-      posthog.capture(updates.enabled ? 'voice_mode_enabled' : 'voice_mode_disabled');
+      track(updates.enabled ? 'voice_mode_enabled' : 'voice_mode_disabled');
     }
 
     set(voiceModeSettingsAtom, newSettings);
@@ -462,6 +463,8 @@ export interface AdvancedSettings {
   historyMaxSnapshots: number; // Max snapshots per file (default: 250)
   // Preferred terminal shell on Windows. 'auto' follows the detection priority.
   preferredTerminalShell: PreferredTerminalShell;
+  // Key that sends an AI chat message: Enter, or Cmd/Ctrl+Enter.
+  chatSendKey: ChatSendKey;
 }
 
 /**
@@ -487,6 +490,7 @@ const defaultAdvancedSettings: AdvancedSettings = {
   historyMaxAgeDays: 30,
   historyMaxSnapshots: 250,
   preferredTerminalShell: 'auto',
+  chatSendKey: DEFAULT_CHAT_SEND_KEY,
 };
 
 /**
@@ -576,6 +580,9 @@ function scheduleAdvancedPersist(
           break;
         case 'showDirectChatProviders':
           await window.electronAPI.invoke('app-settings:set', 'showDirectChatProviders', settingsToPersist.showDirectChatProviders);
+          break;
+        case 'chatSendKey':
+          await window.electronAPI.invoke('app-settings:set', 'chatSendKey', settingsToPersist.chatSendKey);
           break;
         // walkthroughsViewedCount and walkthroughsTotalCount are read-only from main process
       }
@@ -694,6 +701,13 @@ export const spellcheckEnabledAtom = atom(
 );
 
 /**
+ * Key that sends an AI chat message.
+ */
+export const chatSendKeyAtom = atom(
+  (get) => get(advancedSettingsAtom).chatSendKey
+);
+
+/**
  * Custom PATH directories.
  */
 export const customPathDirsAtom = atom(
@@ -744,7 +758,7 @@ export async function initAdvancedSettings(): Promise<AdvancedSettings> {
   }
 
   try {
-    const [channel, analyticsEnabled, extensionDevToolsEnabled, walkthroughState, maxHeapSizeMB, alphaFeatures, betaFeatures, enableAllBetaFeatures, customPathDirs, spellcheckEnabled, showDirectChatProviders, historyMaxAgeDays, historyMaxSnapshots, preferredTerminalShell] =
+    const [channel, analyticsEnabled, extensionDevToolsEnabled, walkthroughState, maxHeapSizeMB, alphaFeatures, betaFeatures, enableAllBetaFeatures, customPathDirs, spellcheckEnabled, showDirectChatProviders, historyMaxAgeDays, historyMaxSnapshots, preferredTerminalShell, chatSendKey] =
       await Promise.all([
         window.electronAPI.invoke('release-channel:get'),
         window.electronAPI.invoke('analytics:is-enabled'),
@@ -760,6 +774,7 @@ export async function initAdvancedSettings(): Promise<AdvancedSettings> {
         window.electronAPI.invoke('app-settings:get', 'historyMaxAgeDays'),
         window.electronAPI.invoke('app-settings:get', 'historyMaxSnapshots'),
         window.electronAPI.invoke('app-settings:get', 'preferredTerminalShell'),
+        window.electronAPI.invoke('app-settings:get', 'chatSendKey'),
       ]);
 
     // Calculate viewed count (completed + dismissed)
@@ -784,6 +799,7 @@ export async function initAdvancedSettings(): Promise<AdvancedSettings> {
       historyMaxAgeDays: historyMaxAgeDays ?? 30,
       historyMaxSnapshots: historyMaxSnapshots ?? 250,
       preferredTerminalShell: preferredTerminalShell ?? 'auto',
+      chatSendKey: normalizeChatSendKey(chatSendKey),
     };
   } catch (error) {
     console.error('[appSettings] Failed to load advanced settings:', error);
