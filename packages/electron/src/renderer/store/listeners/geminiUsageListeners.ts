@@ -8,7 +8,12 @@
  */
 
 import { store } from '../index';
-import { geminiUsageAtom, GeminiUsageData } from '../atoms/geminiUsageAtoms';
+import {
+  geminiAuthVersionAtom,
+  geminiLoginErrorAtom,
+  geminiUsageAtom,
+  GeminiUsageData,
+} from '../atoms/geminiUsageAtoms';
 
 export function initGeminiUsageListeners(): () => void {
   const cleanups: Array<() => void> = [];
@@ -19,6 +24,21 @@ export function initGeminiUsageListeners(): () => void {
 
   cleanups.push(
     window.electronAPI.on('gemini-usage:update', handleUsageUpdate)
+  );
+
+  const bumpAuthVersion = () => store.set(geminiAuthVersionAtom, (v) => v + 1);
+  cleanups.push(window.electronAPI.on('gemini-auth:updated', bumpAuthVersion));
+  cleanups.push(
+    window.electronAPI.on(
+      'gemini-auth:login-completed',
+      (payload: { success?: boolean; error?: string | null } | null) => {
+        store.set(
+          geminiLoginErrorAtom,
+          payload && payload.success === false && payload.error ? payload.error : null,
+        );
+        bumpAuthVersion();
+      },
+    ),
   );
 
   // Fetch initial usage data on startup

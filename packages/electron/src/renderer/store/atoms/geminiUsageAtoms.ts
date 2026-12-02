@@ -50,6 +50,17 @@ export interface GeminiUsageData {
 
 export const geminiUsageAtom = atom<GeminiUsageData | null>(null);
 
+/**
+ * Counter bumped on `gemini-auth:updated` and `gemini-auth:login-completed`.
+ * Updated by store/listeners/geminiUsageListeners.ts. The Gemini settings
+ * panel re-fetches `gemini-auth:status` when it changes (counter-atom pattern
+ * in docs/IPC_LISTENERS.md).
+ */
+export const geminiAuthVersionAtom = atom(0);
+
+/** Error from the most recent Google sign-in attempt, or null when it succeeded. */
+export const geminiLoginErrorAtom = atom<string | null>(null);
+
 // Rail visibility of the usage indicator is governed by the NavigationGutter
 // customization set (the single source of truth). Read it with
 // `useAtomValue(hiddenGutterItemsAtom)` and toggle it with

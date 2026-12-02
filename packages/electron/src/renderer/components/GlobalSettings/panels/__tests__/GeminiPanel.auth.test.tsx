@@ -2,7 +2,10 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { Provider, createStore } from 'jotai';
+import { act } from 'react';
 import { GeminiPanel } from '../GeminiPanel';
+import { geminiAuthVersionAtom, geminiLoginErrorAtom } from '../../../../store/atoms/geminiUsageAtoms';
 
 vi.mock('../../SettingsToggle', () => ({
   SettingsToggle: ({ name }: { name: string }) => <div>{name}</div>,
@@ -61,10 +64,8 @@ describe('GeminiPanel Google auth section', () => {
 
     render(<GeminiPanel config={{ id: 'antigravity-gemini-agent', name: 'Gemini', enabled: true } as never} onToggle={() => {}} />);
 
-    await waitFor(() => {
-      expect(screen.getByText('Signed in with Google')).toBeTruthy();
-    });
-    expect(screen.getByText('user@example.com • Pro')).toBeTruthy();
+    await screen.findByText('Signed in with Google');
+    screen.getByText('user@example.com • Pro');
 
     fireEvent.click(screen.getByTestId('gemini-switch-account'));
     await waitFor(() => {
@@ -91,10 +92,8 @@ describe('GeminiPanel Google auth section', () => {
 
     render(<GeminiPanel config={{ id: 'antigravity-gemini-agent', name: 'Gemini', enabled: true } as never} onToggle={() => {}} />);
 
-    await waitFor(() => {
-      expect(screen.getByTestId('gemini-login-google')).toBeTruthy();
-    });
-    expect(screen.getByTestId('gemini-auth-in-progress')).toBeTruthy();
+    await screen.findByTestId('gemini-login-google');
+    screen.getByTestId('gemini-auth-in-progress');
 
     fireEvent.click(screen.getByText('Open browser'));
     await waitFor(() => {
@@ -103,5 +102,41 @@ describe('GeminiPanel Google auth section', () => {
         'https://accounts.google.com/o/oauth2/v2/auth',
       );
     });
+  });
+
+  it('re-fetches status and shows the sign-in error when the central auth listener reports a change', async () => {
+    invokeMock.mockImplementation(async (channel: string) => {
+      if (channel === 'gemini-auth:status') {
+        return {
+          installed: true,
+          isLoggedIn: false,
+          email: null,
+          name: null,
+          planName: null,
+          tier: null,
+          loginInProgress: false,
+          loginAuthUrl: null,
+        };
+      }
+      return { success: true };
+    });
+    const store = createStore();
+
+    render(
+      <Provider store={store}>
+        <GeminiPanel config={{ id: 'antigravity-gemini-agent', name: 'Gemini', enabled: true } as never} onToggle={() => {}} />
+      </Provider>,
+    );
+    await screen.findByTestId('gemini-login-google');
+    const statusCalls = () => invokeMock.mock.calls.filter(([c]) => c === 'gemini-auth:status').length;
+    const before = statusCalls();
+
+    act(() => {
+      store.set(geminiLoginErrorAtom, 'Google sign-in did not complete');
+      store.set(geminiAuthVersionAtom, (v) => v + 1);
+    });
+
+    await waitFor(() => expect(statusCalls()).toBe(before + 1));
+    await screen.findByText('Google sign-in did not complete');
   });
 });

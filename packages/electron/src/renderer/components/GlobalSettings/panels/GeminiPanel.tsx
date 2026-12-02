@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { useAtomValue } from 'jotai';
+import { geminiAuthVersionAtom, geminiLoginErrorAtom } from '../../../store/atoms/geminiUsageAtoms';
 import { ProviderConfig } from '../../Settings/SettingsView';
 import { SettingsToggle } from '../SettingsToggle';
 import { AlphaBadge, SETTINGS_ALPHA_TOOLTIP } from '../../common/AlphaBadge';
@@ -70,27 +72,16 @@ function GeminiGoogleAuthSection() {
     }
   }, []);
 
+  // Re-check whenever the central listener reports an auth change
+  // (geminiUsageListeners.ts). This panel must not subscribe to IPC itself.
+  const authVersion = useAtomValue(geminiAuthVersionAtom);
+  const loginError = useAtomValue(geminiLoginErrorAtom);
   useEffect(() => {
     void checkStatus();
-    const offUpdated = window.electronAPI.on?.('gemini-auth:updated', () => {
-      void checkStatus();
-    });
-    const offDone = window.electronAPI.on?.(
-      'gemini-auth:login-completed',
-      (payload: { success?: boolean; error?: string | null } | null) => {
-        if (payload && payload.success === false && payload.error) {
-          setAuthError(payload.error);
-        } else {
-          setAuthError(null);
-        }
-        void checkStatus();
-      },
-    );
-    return () => {
-      offUpdated?.();
-      offDone?.();
-    };
-  }, [checkStatus]);
+  }, [checkStatus, authVersion]);
+  useEffect(() => {
+    if (loginError) setAuthError(loginError);
+  }, [loginError, authVersion]);
 
   const handleGoogleLogin = async () => {
     setAuthBusy('login');
