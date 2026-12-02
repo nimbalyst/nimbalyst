@@ -434,7 +434,7 @@ export async function getSessionMessagesForSyncBatch(
     `SELECT id, session_id, created_at, source, direction, content, metadata, hidden
      FROM ai_agent_messages
      WHERE session_id IN (${placeholders}) AND created_at > $1
-     ORDER BY created_at ASC`,
+     ORDER BY created_at ASC, id ASC`,
     [sinceDate, ...sessionIds]
   );
 

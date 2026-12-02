@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 <!-- Changes to existing functionality go here -->
+- Phone sync stores less on the sync server. A transcript message, session title or session details sent again unchanged (after a restart or a catch-up pass) now arrives as the same encrypted bytes, which the server skips instead of storing again. Context usage is stored when a turn ends, not after every step of it; the phone still gets each step live. An OpenCode reply reaches the phone as each block of text completes instead of a few characters at a time.
 
 ### Fixed
 <!-- Bug fixes go here -->

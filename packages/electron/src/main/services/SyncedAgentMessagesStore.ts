@@ -10,6 +10,7 @@ import type { AgentMessagesStore } from '@nimbalyst/runtime/storage/repositories
 import type { CreateAgentMessageInput, AgentMessage } from '@nimbalyst/runtime';
 import { getMessageSyncHandler, triggerIncrementalSync } from './SyncManager';
 import { logger } from '../utils/logger';
+import { beginOpenCodeTextCoalescing } from './sync/openCodeTextCoalescing';
 
 // Debounce index sync to avoid spamming on rapid message creation
 let indexSyncTimeout: NodeJS.Timeout | null = null;
@@ -31,6 +32,7 @@ function scheduleIndexSync() {
 export function createSyncedAgentMessagesStore(
   baseStore: AgentMessagesStore
 ): AgentMessagesStore {
+  beginOpenCodeTextCoalescing();
   return {
     async create(message: CreateAgentMessageInput): Promise<void> {
       // message.createdAt MUST be set by the caller (AIProvider)

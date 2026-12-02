@@ -2,6 +2,7 @@ import { warnIfUnpublished } from './pushOutcome';
 import { isSessionConnectionRefused } from './sessionConnectionAdmission';
 export { isSessionConnectionRefused };
 import { createSessionWriteOutbox, type SessionWriteOutboxOptions } from './sessionWriteOutbox';
+import { createOpenCodeTextCoalescer } from './openCodeTextCoalescer';
 /**
  * SyncedSessionStore - Decorator that adds sync capabilities to any SessionStore.
  *
@@ -335,6 +336,8 @@ export function createMessageSyncHandler(syncProvider: SyncProvider, options: Me
   const outbox = options.outbox && syncProvider.sendSessionMessages
     ? createSessionWriteOutbox(syncProvider, options.outbox)
     : null;
+  // One row per finished OpenCode text part instead of one per streamed delta.
+  const textCoalescer = createOpenCodeTextCoalescer();
 
   // Rate-limit the "Failed to connect session" log line. Without this, a
   // single hung CollabV3 connection (e.g. JWT/personal-member mismatch) produces one
@@ -354,6 +357,66 @@ export function createMessageSyncHandler(syncProvider: SyncProvider, options: Me
         error,
       );
     }
+  }
+
+  /** Publish one row and, once it is out, the session timestamp that covers it. */
+  async function publishRow(message: AgentMessage, sessionUpdatedAt?: number): Promise<PushChangeOutcome> {
+    // Later rows queue behind earlier unsent ones so the room keeps transcript order.
+    if (outbox?.hasPending(message.sessionId)) {
+      return outbox.enqueue(message, sessionUpdatedAt, 'queued behind earlier unsent messages');
+    }
+
+    // Auto-connect session if not already connected
+    if (!syncProvider.isConnected(message.sessionId)) {
+      // console.log(`[MessageSyncHandler] Session ${message.sessionId} not connected, auto-connecting...`);
+      try {
+        await syncProvider.connect(message.sessionId);
+        // console.log(`[MessageSyncHandler] Successfully connected session ${message.sessionId}`);
+      } catch (error) {
+        if (outbox && isSessionConnectionRefused(error)) {
+          return outbox.enqueue(message, sessionUpdatedAt, (error as Error).message);
+        }
+        logConnectFailure(message.sessionId, error);
+        return {
+          published: false,
+          reason: error instanceof Error ? error.message : String(error),
+          retryable: true,
+        };
+      }
+    }
+
+    // console.log(`[MessageSyncHandler] Pushing message_added for session ${message.sessionId}`);
+    // Awaited, so the returned promise covers the WHOLE publication --
+    // encryption and hand-off to the transport included, not just the decision
+    // to publish. A caller that has to know the row is on the wire before it
+    // disconnects (the headless node flushes before shutdown) otherwise sees a
+    // resolved promise while the send is still pending, and the transcript is
+    // stranded on a machine nobody can open. Desktop call sites ignore the
+    // return value and are unaffected.
+    const outcome = await syncProvider.pushChange(message.sessionId, {
+      type: 'message_added',
+      message,
+    });
+    if (outbox && isRetryableUnpublished(outcome)) {
+      return outbox.enqueue(message, sessionUpdatedAt, outcome!.reason ?? 'not published');
+    }
+    warnIfUnpublished(message => console.warn(message), message.sessionId, '[MessageSyncHandler] Failed to publish message', outcome);
+
+    // Also update the session index with the same timestamp used in local DB
+    // This ensures updated_at matches exactly for sync comparisons. Skipped
+    // while the row is unsent: a timestamp ahead of it hides the gap from the
+    // startup reconcile, so the row would never reach the phone (#1391).
+    if (sessionUpdatedAt !== undefined && !isRetryableUnpublished(outcome)) {
+      const metadataOutcome = await syncProvider.pushChange(message.sessionId, {
+        type: 'metadata_updated',
+        metadata: { updatedAt: sessionUpdatedAt },
+      });
+      warnIfUnpublished(message => console.warn(message), message.sessionId, '[MessageSyncHandler] Failed to publish timestamp', metadataOutcome);
+    }
+
+    // A provider that reports nothing is assumed to have published: that is
+    // what every caller assumed before outcomes existed.
+    return outcome ?? { published: true };
   }
 
   return {
@@ -376,6 +439,10 @@ export function createMessageSyncHandler(syncProvider: SyncProvider, options: Me
       message: AgentMessage,
       sessionUpdatedAt?: number,
     ): Promise<PushChangeOutcome> {
+      // Before any await: callers fire these without waiting, and the coalescer
+      // has to see a part's deltas and its finishing snapshot in logged order.
+      const rows = textCoalescer.accept(message);
+
       // Provider-latched auth mismatch (JWT sub != configured personalMemberId) means
       // the server will reject every connection until the user re-auths or
       // settings change. Skip the connect attempt entirely; the latch
@@ -393,62 +460,11 @@ export function createMessageSyncHandler(syncProvider: SyncProvider, options: Me
         return { published: false, reason: 'session is not in a project enabled for sync', retryable: false };
       }
 
-      // Later rows queue behind earlier unsent ones so the room keeps transcript order.
-      if (outbox?.hasPending(message.sessionId)) {
-        return outbox.enqueue(message, sessionUpdatedAt, 'queued behind earlier unsent messages');
-      }
-
-      // Auto-connect session if not already connected
-      if (!syncProvider.isConnected(message.sessionId)) {
-        // console.log(`[MessageSyncHandler] Session ${message.sessionId} not connected, auto-connecting...`);
-        try {
-          await syncProvider.connect(message.sessionId);
-          // console.log(`[MessageSyncHandler] Successfully connected session ${message.sessionId}`);
-        } catch (error) {
-          if (outbox && isSessionConnectionRefused(error)) {
-            return outbox.enqueue(message, sessionUpdatedAt, (error as Error).message);
-          }
-          logConnectFailure(message.sessionId, error);
-          return {
-            published: false,
-            reason: error instanceof Error ? error.message : String(error),
-            retryable: true,
-          };
-        }
-      }
-
-      // console.log(`[MessageSyncHandler] Pushing message_added for session ${message.sessionId}`);
-      // Awaited, so the returned promise covers the WHOLE publication --
-      // encryption and hand-off to the transport included, not just the decision
-      // to publish. A caller that has to know the row is on the wire before it
-      // disconnects (the headless node flushes before shutdown) otherwise sees a
-      // resolved promise while the send is still pending, and the transcript is
-      // stranded on a machine nobody can open. Desktop call sites ignore the
-      // return value and are unaffected.
-      const outcome = await syncProvider.pushChange(message.sessionId, {
-        type: 'message_added',
-        message,
-      });
-      if (outbox && isRetryableUnpublished(outcome)) {
-        return outbox.enqueue(message, sessionUpdatedAt, outcome!.reason ?? 'not published');
-      }
-      warnIfUnpublished(message => console.warn(message), message.sessionId, '[MessageSyncHandler] Failed to publish message', outcome);
-
-      // Also update the session index with the same timestamp used in local DB
-      // This ensures updated_at matches exactly for sync comparisons. Skipped
-      // while the row is unsent: a timestamp ahead of it hides the gap from the
-      // startup reconcile, so the row would never reach the phone (#1391).
-      if (sessionUpdatedAt !== undefined && !isRetryableUnpublished(outcome)) {
-        const metadataOutcome = await syncProvider.pushChange(message.sessionId, {
-          type: 'metadata_updated',
-          metadata: { updatedAt: sessionUpdatedAt },
-        });
-        warnIfUnpublished(message => console.warn(message), message.sessionId, '[MessageSyncHandler] Failed to publish timestamp', metadataOutcome);
-      }
-
-      // A provider that reports nothing is assumed to have published: that is
-      // what every caller assumed before outcomes existed.
-      return outcome ?? { published: true };
+      // Held, not lost: its text goes out with the row that completes the part.
+      // Not retryable, or a caller that retains unsent rows would send it twice.
+      let outcome: PushChangeOutcome = { published: false, reason: 'held until its text part completes', retryable: false };
+      for (const row of rows) outcome = await publishRow(row, sessionUpdatedAt);
+      return outcome;
     },
 
     /** Stop the outbox's timers and drop anything still queued. */
