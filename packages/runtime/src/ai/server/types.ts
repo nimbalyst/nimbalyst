@@ -24,6 +24,7 @@ export type { ToolResult } from './protocols/ProtocolInterface';
 export type { TranscriptViewMessage } from './transcript/TranscriptProjector';
 
 export interface DocumentContext {
+  agentToolScope?: 'read' | 'write' | 'full';
   filePath?: string;
   fileType?: string;
   content?: string;  // Optional: omitted when documentTransition is 'none' (content unchanged)

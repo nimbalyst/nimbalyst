@@ -248,6 +248,7 @@ import {
   GrokBuildProvider,
   CursorAgentProvider,
   GeminiAntigravityProvider,
+  GeminiCodingAgentProvider,
   configureOpenCodeModelCatalog,
 } from '@nimbalyst/runtime/ai/server';
 import { configureMcpServers } from '@nimbalyst/runtime/ai/server';
@@ -2204,6 +2205,11 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     // runtime package, which cannot import from main, so the executor is
     // injected rather than imported.
     GeminiAntigravityProvider.setToolExecutor(executeGeminiTool);
+    GeminiCodingAgentProvider.configureCli(
+      workspace => loadEnabledMcpServersFor(MCP_PROVIDER_IDS.GEMINI, 'Gemini', workspace),
+      () => getShellEnvironment(),
+      () => getEnhancedPath(),
+    );
     // The Antigravity language server enforces a supported-build floor against
     // --override_ide_version and rejects anything below it. Reading the value
     // from settings means a user hit by a vendor-side bump can raise it without

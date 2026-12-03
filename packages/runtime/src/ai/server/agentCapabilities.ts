@@ -198,7 +198,14 @@ export const BUILTIN_AGENT_CAPABILITIES: Readonly<Record<AIProviderType, AgentCa
  * decided in the renderer). Unknown ids — extension-contributed agents, which
  * declare from their manifest via the extension bridge — fail closed.
  */
-export function agentCapabilitiesForProviderType(providerType?: string | null): AgentCapabilities {
+export function isAntigravityCliModel(model?: string | null): boolean {
+  return /^(?:antigravity-gemini-agent:)?agy\//.test(model ?? '');
+}
+
+export function agentCapabilitiesForProviderType(providerType?: string | null, model?: string | null): AgentCapabilities {
+  if (providerType === 'antigravity-gemini-agent' && isAntigravityCliModel(model)) {
+    return { ...BUILTIN_AGENT_CAPABILITIES[providerType], contextReporting: 'context-window' };
+  }
   if (!providerType) {
     return NO_AGENT_CAPABILITIES;
   }

@@ -42,6 +42,17 @@ describe('GeminiPanel Google auth section', () => {
     vi.restoreAllMocks();
   });
 
+  it('shows CLI sign-in instructions without polling the desktop account for a CLI-only install', async () => {
+    const executablePath = '/opt/homebrew/bin/agy';
+    vi.mocked(window.electronAPI.aiGetHeadlessAgentAvailability).mockResolvedValueOnce({
+      'antigravity-gemini-agent': { installed: true, signedIn: true, defaultEnabled: true, effectiveEnabled: true, executablePath },
+    });
+    render(<GeminiPanel config={{ id: 'antigravity-gemini-agent', name: 'Gemini', enabled: true } as never} onToggle={() => {}} />);
+    await screen.findByText(executablePath);
+    screen.getByText('agy acp --login');
+    expect(invokeMock).not.toHaveBeenCalledWith('gemini-auth:status');
+  });
+
   it('renders signed-in account with Switch account, Refresh, and Sign out actions', async () => {
     invokeMock.mockImplementation(async (channel: string) => {
       if (channel === 'gemini-auth:status') {
@@ -93,7 +104,7 @@ describe('GeminiPanel Google auth section', () => {
     render(<GeminiPanel config={{ id: 'antigravity-gemini-agent', name: 'Gemini', enabled: true } as never} onToggle={() => {}} />);
 
     await screen.findByTestId('gemini-login-google');
-    screen.getByTestId('gemini-auth-in-progress');
+    await screen.findByTestId('gemini-auth-in-progress');
 
     fireEvent.click(screen.getByText('Open browser'));
     await waitFor(() => {

@@ -74,6 +74,21 @@ describe('GeminiAntigravityRawParser', () => {
     expect(out[0].type).toBe('assistant_message');
   });
 
+  it('restores a permission widget and its decision while preserving quoted assistant JSON', async () => {
+    const context = { hasToolCall: () => false, findByProviderToolCallId: async () => null } as unknown as ParseContext;
+    const content = JSON.stringify({ type: 'nimbalyst_tool_use', id: 'approval', name: 'ToolPermission', input: { toolName: 'Bash' } });
+    const result = JSON.stringify({ type: 'nimbalyst_tool_result', tool_use_id: 'approval', result: 'denied' });
+    expect(await parser.parseMessage(raw({ content }), context)).toMatchObject([
+      { type: 'tool_call_started', providerToolCallId: 'approval', toolName: 'ToolPermission' },
+    ]);
+    expect(await parser.parseMessage(raw({ content: result }), context)).toMatchObject([
+      { type: 'tool_call_completed', providerToolCallId: 'approval', result: 'denied' },
+    ]);
+    expect(await parser.parseMessage(raw({ content, metadata: { role: 'assistant' } }), context)).toMatchObject([
+      { type: 'assistant_message', text: content },
+    ]);
+  });
+
   it('expands a tool row into a started/completed pair with the file it targeted', async () => {
     const out = await parser.parseMessage(
       raw({

@@ -303,8 +303,7 @@ export function GeminiPanel({ config, onToggle }: GeminiPanelProps) {
           <AlphaBadge size="sm" tooltip={SETTINGS_ALPHA_TOOLTIP} />
         </h3>
         <p className="provider-panel-description text-sm leading-relaxed text-[var(--nim-text-muted)]">
-          Google&apos;s Gemini models, run through the language server that ships inside
-          Antigravity. Uses the account you are already signed into there.
+          Models labeled Antigravity CLI use Google&apos;s coding agent. Sign in from a terminal with <code>agy acp --login</code>. Desktop models use the Google account configured below.
         </p>
       </div>
 
@@ -338,8 +337,7 @@ export function GeminiPanel({ config, onToggle }: GeminiPanelProps) {
               <span className="text-[13px] text-[var(--nim-text)]">Not found</span>
             </div>
             <p className="text-[13px] text-[var(--nim-text-muted)] mb-3 leading-relaxed">
-              Install Antigravity and sign in once. Nimbalyst does not install it for you,
-              and it does not need to stay open — only the language server inside it is used.
+              Install Antigravity CLI for native coding sessions or the Antigravity desktop app for language-server models.
             </p>
             <button
               className="inline-flex items-center justify-center py-2 px-4 rounded-md text-sm font-medium cursor-pointer transition-all bg-[var(--nim-surface)] text-[var(--nim-text)] border border-[var(--nim-border)] hover:bg-[var(--nim-surface-hover)]"
@@ -379,12 +377,12 @@ export function GeminiPanel({ config, onToggle }: GeminiPanelProps) {
 
       {config.enabled && (
         <>
-          <GeminiGoogleAuthSection />
+          {installPath && !/(^|[\\/])agy(?:\.exe)?$/i.test(installPath) && <GeminiGoogleAuthSection />}
 
           <div className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)]">
             <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">File tracking</h4>
             <p className="text-[13px] text-[var(--nim-text-muted)] leading-relaxed">
-              Nimbalyst performs this agent&apos;s writes itself, so every edit records the
+              For desktop models, Nimbalyst performs writes itself, so every edit records the
               file&apos;s exact contents from before it changed and diff review is precise.
               Deletes and renames go through shell commands instead; Nimbalyst watches the
               project folder to catch those, so one can occasionally be attributed to the
@@ -395,9 +393,7 @@ export function GeminiPanel({ config, onToggle }: GeminiPanelProps) {
           <div className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
             <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">Context usage</h4>
             <p className="text-[13px] text-[var(--nim-text-muted)] leading-relaxed">
-              Antigravity reports no token counts, so Nimbalyst shows no context meter for
-              Gemini rather than a made-up one. Remaining quota is shown in the usage
-              indicator instead.
+              Native CLI sessions report token usage when Google supplies it. Desktop models show account quota in the usage indicator.
             </p>
           </div>
         </>

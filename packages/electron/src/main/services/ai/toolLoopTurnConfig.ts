@@ -63,7 +63,7 @@ export function resolveToolLoopTurnConfig(session: ToolLoopSession, effectiveWor
   // nothing and their sendMessage call shape is unchanged. Gated on the
   // meta-agent server being up plus a session + workspace, mirroring
   // McpConfigService parity.
-  const isToolLoopSession = usesHostSuppliedToolLoop(session.provider);
+  const isToolLoopSession = usesHostSuppliedToolLoop(session.provider, session.model);
   // Only a meta-agent session may receive spawn tools. A standard
   // child session (created agentRole='standard' by MetaAgentService) must
   // NOT get spawn tools, otherwise it can spawn grandchildren and trigger

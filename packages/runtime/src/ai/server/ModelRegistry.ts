@@ -206,8 +206,8 @@ export class ModelRegistry {
         const { CursorAgentProvider } = await import('./providers/CursorAgentProvider');
         return CursorAgentProvider.getModels();
       case 'antigravity-gemini-agent':
-        const { GeminiAntigravityProvider } = await import('./providers/GeminiAntigravityProvider');
-        return GeminiAntigravityProvider.getModels();
+        const { GeminiCodingAgentProvider } = await import('./providers/GeminiCodingAgentProvider');
+        return GeminiCodingAgentProvider.getModels();
       default:
         return assertExhaustiveProvider(provider);
     }
@@ -317,7 +317,7 @@ export class ModelRegistry {
         const { CursorAgentProvider: CAP } = await import('./providers/CursorAgentProvider');
         return CAP.getDefaultModel();
       case 'antigravity-gemini-agent':
-        const { GeminiAntigravityProvider: GAP } = await import('./providers/GeminiAntigravityProvider');
+        const { GeminiCodingAgentProvider: GAP } = await import('./providers/GeminiCodingAgentProvider');
         return GAP.getDefaultModel();
       default:
         assertExhaustiveProvider(provider);

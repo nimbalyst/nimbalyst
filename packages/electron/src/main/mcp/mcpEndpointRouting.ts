@@ -121,6 +121,24 @@ export function applyCoreAlwaysLoadMeta<T extends NamedToolSchema>(
   );
 }
 
+/**
+ * An absent tools parameter preserves the full surface. An empty selection exposes no tools.
+ */
+export function parseToolAllowlist(raw: unknown): ReadonlySet<string> | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string") return new Set();
+  const names = raw.split(",").map((s) => s.trim()).filter(Boolean);
+  return new Set(names);
+}
+
+/** Keep only allowlisted tools; no allowlist keeps everything. */
+export function filterToolsByAllowlist<T extends NamedToolSchema>(
+  tools: T[],
+  allowlist: ReadonlySet<string> | undefined,
+): T[] {
+  return allowlist ? tools.filter((tool) => allowlist.has(tool.name)) : tools;
+}
+
 interface ExtensionScopedTool {
   extensionId: string;
 }

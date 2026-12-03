@@ -28,6 +28,7 @@
  * the row id is.
  */
 
+import { parseNimbalystToolResult, parseNimbalystToolUse } from './interactivePromptRows';
 import type { RawMessage } from '../TranscriptTransformer';
 import type {
   IRawMessageParser,
@@ -41,10 +42,21 @@ const FILE_PATH_KEYS = ['path', 'file_path'] as const;
 export class GeminiAntigravityRawParser implements IRawMessageParser {
   async parseMessage(
     msg: RawMessage,
-    _context: ParseContext,
+    context: ParseContext,
   ): Promise<CanonicalEventDescriptor[]> {
     if (msg.hidden) return [];
-    return msg.direction === 'input' ? this.parseInput(msg) : this.parseOutput(msg);
+    if (msg.direction === 'input') return this.parseInput(msg);
+    if (!msg.metadata?.role && msg.content.includes('nimbalyst_tool_')) {
+      let record: Record<string, unknown> | null = null;
+      try {
+        record = JSON.parse(msg.content);
+      } catch {
+        // An untagged historical text row can mention a tool record.
+      }
+      if (record?.type === 'nimbalyst_tool_use') return parseNimbalystToolUse(record, msg, context);
+      if (record?.type === 'nimbalyst_tool_result') return parseNimbalystToolResult(record);
+    }
+    return this.parseOutput(msg);
   }
 
   private parseInput(msg: RawMessage): CanonicalEventDescriptor[] {
