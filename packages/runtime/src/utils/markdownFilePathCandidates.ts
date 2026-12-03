@@ -35,3 +35,7 @@ export function getEmbedFilePathCandidates(
   }
   return [...new Set(candidates.filter((candidate): candidate is string => candidate !== null))];
 }
+
+export function isAudioFileLink(path: string): boolean {
+  return /\.(wav|mp3|flac|m4a|aac|ogg)$/i.test(path);
+}

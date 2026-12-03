@@ -48,7 +48,7 @@ import { workspaceLocalKeyStore } from '../services/tracker/workspaceLocalKeySto
 import { database } from '../database/PGLiteDatabaseWorker';
 import { findWorkspaceFiles, listContentSearchRoots, searchFileContent } from '../file/QuickOpenFileScanner';
 import { quickOpenFileNameCache } from '../file/QuickOpenFileNameCache';
-import { containsLinkPath, resolveMarkdownLinkTarget } from '../file/markdownLinkTarget';
+import { containsLinkPath, resolveFileLinkCandidates, resolveMarkdownLinkTarget } from '../file/markdownLinkTarget';
 import { hasCustomEditor } from '../extensions/RegisteredFileTypes';
 import { createWorktreeStore } from '../services/WorktreeStore';
 
@@ -903,7 +903,7 @@ export function registerWorkspaceHandlers() {
         }
     });
 
-    safeHandle('markdown:file-link', async (event, href: string, documentPath: string, action: 'open' | 'resolve') => {
+    safeHandle('markdown:file-link', async (event, href: string, documentPath: string, action: 'open' | 'resolve' | 'open-transcript-audio') => {
         const win = BrowserWindow.fromWebContents(event.sender);
         const id = win && getWindowId(win);
         const state = id != null ? windowStates.get(id) : undefined;
@@ -918,11 +918,19 @@ export function registerWorkspaceHandlers() {
                 .sort((a, b) => b.length - a.length)[0];
         }
         if (!owner) throw new Error('Cannot identify project for ' + documentPath);
-        const target = await resolveMarkdownLinkTarget(href, documentPath, owner);
-        if (action === 'open') {
+        const fromTranscript = action === 'open-transcript-audio';
+        if (fromTranscript && !path.isAbsolute(href)) throw new Error('Expected an absolute file path');
+        const target = fromTranscript
+            ? await resolveFileLinkCandidates([href], owner, href)
+            : await resolveMarkdownLinkTarget(href, documentPath, owner);
+        if (action === 'open' || fromTranscript) {
             if (target.isAudio && !hasCustomEditor(target.path)) {
                 const reason = await systemShell.openPath(target.path);
                 if (reason) throw new Error(target.path + ': ' + reason);
+                if (fromTranscript) return true;
+            } else if (fromTranscript) {
+                if (!target.isAudio) throw new Error('Not an audio file: ' + target.path);
+                return false;
             } else {
                 openInProject(win, target.path, owner);
             }

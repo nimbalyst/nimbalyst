@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, normalize } from 'node:path';
 
 const mocks = vi.hoisted(() => {
   const send = vi.fn();
@@ -135,6 +135,24 @@ describe('workspace handlers in a project-rail window', () => {
       await open();
       expect(mocks.openPath).toHaveBeenCalledTimes(1);
       expect(mocks.send).toHaveBeenCalledWith('open-document', { path: target, workspacePath: projectA });
+    },
+  );
+
+  it.each(['wav', 'MP3', 'flac', 'm4a', 'aac', 'ogg'])(
+    'routes the exact transcript .%s path to the player and defers registered editors to the session',
+    async extension => {
+      const file = join(projectA, 'piece #1 (50%).' + extension);
+      writeFileSync(file, 'fixture');
+      const open = () => mocks.handlers.get('markdown:file-link')!(
+        { sender: {} }, file, projectA, 'open-transcript-audio',
+      );
+      expect(await open()).toBe(true);
+      expect(mocks.openPath).toHaveBeenCalledExactlyOnceWith(expect.any(String));
+      expect(normalize(mocks.openPath.mock.calls[0][0])).toBe(file);
+      registerFileExtension(extension);
+      expect(await open()).toBe(false);
+      expect(mocks.openPath).toHaveBeenCalledTimes(1);
+      expect(mocks.send).not.toHaveBeenCalled();
     },
   );
 

@@ -1,8 +1,6 @@
 import { realpath, stat } from 'node:fs/promises';
-import { dirname, extname, isAbsolute, relative, sep } from 'node:path';
-import { getEmbedFilePathCandidates } from '@nimbalyst/runtime/utils/markdownFilePathCandidates';
-
-const audioExtensions = new Set(['.wav', '.mp3', '.flac', '.m4a', '.aac', '.ogg']);
+import { dirname, isAbsolute, relative, sep } from 'node:path';
+import { getEmbedFilePathCandidates, isAudioFileLink } from '@nimbalyst/runtime/utils/markdownFilePathCandidates';
 
 export function containsLinkPath(root: string, target: string): boolean {
   const rel = relative(root, target);
@@ -11,6 +9,10 @@ export function containsLinkPath(root: string, target: string): boolean {
 
 export async function resolveMarkdownLinkTarget(href: string, documentPath: string, root: string) {
   const candidates = getEmbedFilePathCandidates(href, dirname(documentPath), root);
+  return resolveFileLinkCandidates(candidates, root, href);
+}
+
+export async function resolveFileLinkCandidates(candidates: string[], root: string, href: string) {
   const realRoot = await realpath(root);
   for (const candidate of candidates) {
     if (!containsLinkPath(root, candidate)) continue;
@@ -18,7 +20,7 @@ export async function resolveMarkdownLinkTarget(href: string, documentPath: stri
       const canonical = await realpath(candidate);
       if (!containsLinkPath(realRoot, canonical)) throw new Error('File is outside the project: ' + candidate);
       if ((await stat(canonical)).isFile()) {
-        const isAudio = [candidate, canonical].every(p => audioExtensions.has(extname(p).toLowerCase()));
+        const isAudio = [candidate, canonical].every(isAudioFileLink);
         return { path: candidate, isAudio };
       }
     } catch (error) {
