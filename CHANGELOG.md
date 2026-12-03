@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- An extension editor that calls its own backend while that backend is still starting (for example a Jupyter notebook open when the window loads) now waits up to 30 seconds for it instead of failing with "Backend tool not available to this extension" (#2074).
 - The desktop no longer tries to store a prompt queued from the phone for a session it does not have, which failed with a FOREIGN KEY error on every sync. When sync still lists a deleted session as hosted by that desktop, the desktop sends the delete again so the phone removes the session and its queued prompt (#2064).
 - Local wiki documents in Tracker can open Windows drive-letter and network-share paths without prepending the project folder (#2053).
 - Commit proposals on Windows can commit staged case-only renames when both spellings are selected (#2031).

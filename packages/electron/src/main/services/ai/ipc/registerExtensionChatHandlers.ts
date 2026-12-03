@@ -1,5 +1,6 @@
 import { getProviderCredentials } from '../../credentials/providerCredentials';
-import { findOwnedBackendTool } from '../../../mcp/backendToolRegistry';
+import { waitForOwnedBackendTool } from '../../../mcp/backendToolRegistry';
+import { getPrivilegedExtensionHost } from '../../../extensions/PrivilegedExtensionHost';
 import { resolveBackendWorkspacePath } from '../../../mcp/mcpWorkspaceResolver';
 import { handleBackendTool } from '../../../mcp/tools/backendToolHandler';
 import { safeHandle } from '../../../utils/ipcRegistry';
@@ -20,6 +21,12 @@ import { BrowserWindow } from 'electron';
  * The three helpers below the registrar were private methods on AIService that
  * only these handlers used.
  */
+/**
+ * How long a backend tool call waits for the caller's module to finish
+ * starting (including a pending first-use consent prompt) before failing.
+ */
+const BACKEND_MODULE_START_WAIT_MS = 30_000;
+
 export function registerExtensionChatHandlers(ctx: AIServiceContext): void {
   // Extension SDK: Send a prompt and wait for the full response
   safeHandle('extensions:ai-send-prompt', async (
@@ -151,8 +158,15 @@ export function registerExtensionChatHandlers(ctx: AIServiceContext): void {
     const resolved = await resolveBackendWorkspacePath(workspacePath);
 
     // Enforce caller ownership of the tool. Fail closed: an unknown tool and a
-    // cross-extension call both reject without dispatching.
-    const entry = findOwnedBackendTool(resolved, toolName, callerExtensionId);
+    // cross-extension call both reject without dispatching. An editor that
+    // mounts while its module is still starting waits for it (#2074).
+    const entry = await waitForOwnedBackendTool(
+      resolved,
+      toolName,
+      callerExtensionId,
+      getPrivilegedExtensionHost(),
+      BACKEND_MODULE_START_WAIT_MS
+    );
     if (!entry) {
       throw new Error(`Backend tool not available to this extension: ${toolName}`);
     }
