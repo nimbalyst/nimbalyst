@@ -205,3 +205,51 @@ extension FleetActivityTests {
         XCTAssertFalse(registered.contains { $0.1 == .update })
     }
 }
+
+extension FleetActivityTests {
+    func testOnlyTheNewestOfSeveralLiveCardsSurvives() {
+        // The server holds one update token per phone, so every card but one is
+        // an orphan nothing can update or end.
+        XCTAssertEqual(FleetActivityDuplicates.surplus([]), [])
+        XCTAssertEqual(FleetActivityDuplicates.surplus([(id: "only", updatedAt: 5)]), [])
+        XCTAssertEqual(
+            Set(FleetActivityDuplicates.surplus([
+                (id: "first", updatedAt: 100), (id: "newest", updatedAt: 300), (id: "retry", updatedAt: 200),
+            ])),
+            ["first", "retry"]
+        )
+        // Two cards from the same snapshot: either may go, but exactly one stays
+        // and the choice does not depend on the order iOS lists them in.
+        let tied = [(id: "b", updatedAt: 7), (id: "a", updatedAt: 7)]
+        XCTAssertEqual(FleetActivityDuplicates.surplus(tied), FleetActivityDuplicates.surplus(tied.reversed()))
+        XCTAssertEqual(FleetActivityDuplicates.surplus(tied).count, 1)
+    }
+
+    @MainActor
+    func testDiagnosticsNameAnEnabledPhoneThatHoldsNoStartToken() {
+        let suite = "FleetActivityTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let observer = TestFleetObserver()
+        observer.areActivitiesEnabled = true
+        let controller = FleetActivityController(observer: observer, defaults: defaults)
+        controller.start()
+        // Enabled everywhere and still unable to show a card: the state that
+        // was invisible on a real phone until its preferences were copied off.
+        XCTAssertEqual(
+            controller.diagnosticsSummary,
+            "app setting on, iOS allowed, start token no, update token no, live cards 0"
+        )
+        observer.pushToken?("start-token")
+        observer.liveActivityIds = ["card"]
+        observer.updateToken?("card", "secret-update-token")
+        let summary = controller.diagnosticsSummary
+        XCTAssertEqual(summary, "app setting on, iOS allowed, start token yes, update token yes, live cards 1")
+        XCTAssertFalse(summary.contains("secret"), "The report is pasted into public issues")
+
+        let report = DiagnosticsReport.render(DiagnosticsReport.Facts(
+            appVersion: "1.3.1 (5)", osVersion: "iOS 27.2.1", device: "iPhone", sqliteVersion: "3",
+            migrations: [], connected: true, signedIn: true, sessionCount: 0, errors: [], liveActivity: summary))
+        XCTAssertTrue(report.contains("Live Activity: \(summary)"))
+    }
+}
