@@ -7,6 +7,7 @@
 
 import React, { useRef, useEffect, useState, useCallback } from 'react';
 import { useAtomValue } from 'jotai';
+import { toGhosttyThemeColor } from './terminalTheme';
 import { Terminal, FitAddon, OSC8LinkProvider, UrlRegexProvider, type ITheme, type ILinkProvider, type ILink } from 'ghostty-web';
 import { themeIdAtom } from '@nimbalyst/runtime/store';
 import { TerminalContextMenu } from './TerminalContextMenu';
@@ -85,7 +86,7 @@ function getTerminalTheme(): ITheme {
   const getCSSVar = (name: string, fallback: string): string => {
     if (typeof document === 'undefined') return fallback;
     const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-    return value || fallback;
+    return toGhosttyThemeColor(value || fallback);
   };
 
   return {
