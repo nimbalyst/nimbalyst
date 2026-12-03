@@ -8,7 +8,7 @@
  * - ai:tokenUsageUpdated → updates sessionStoreAtom tokenUsage
  * - ai:error → sessionErrorAtom, streamCompletionSignalAtom
  * - ai:streamResponse (isComplete) → streamCompletionSignalAtom
- * - ai:promptAdditions → sessionPromptAdditionsAtom (dev mode)
+ * - ai:promptAdditions → sessionPromptAdditionsAtom
  * - ai:queuedPromptsReceived → triggers queue refresh
  *
  * Note: These events were previously subscribed to directly in SessionTranscript.tsx,
@@ -21,7 +21,7 @@
  */
 
 import { store } from '@nimbalyst/runtime/store';
-import { updateSessionStoreAtom, sessionStoreAtom, sessionPromptAdditionsAtom } from '../atoms/sessions';
+import { updateSessionStoreAtom, sessionPromptAdditionsAtom } from '../atoms/sessions';
 import {
   sessionErrorAtom,
   sessionQueuedPromptsAtom,
@@ -106,7 +106,7 @@ export function initSessionTranscriptListeners(): () => void {
   // =========================================================================
 
   // =========================================================================
-  // Prompt Additions (Dev Mode)
+  // Prompt Additions
   // =========================================================================
   cleanups.push(
     window.electronAPI.on('ai:promptAdditions', (data: {
@@ -119,24 +119,11 @@ export function initSessionTranscriptListeners(): () => void {
       const { sessionId, systemPromptAddition, userMessageAddition, attachments, timestamp } = data;
       if (!sessionId) return;
 
-      // Get current messages to find last user message index
-      // Using the atoms approach avoids stale closure issues
-      const sessionData = store.get(sessionStoreAtom(sessionId));
-      const messages = sessionData?.messages || [];
-      let lastUserIdx = -1;
-      for (let i = messages.length - 1; i >= 0; i--) {
-        if (messages[i].type === 'user_message') {
-          lastUserIdx = i;
-          break;
-        }
-      }
-
       store.set(sessionPromptAdditionsAtom(sessionId), {
         systemPromptAddition,
         userMessageAddition,
         attachments,
         timestamp,
-        messageIndex: lastUserIdx,
       });
     })
   );

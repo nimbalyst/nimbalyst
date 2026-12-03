@@ -15,6 +15,8 @@ import { claimExternalSessionForLocalExecution } from '../externalSessions/Exter
  */
 
 import os from 'os';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { getSessionClaudeInstructions } from '@nimbalyst/runtime/ai/claudeInstructions';
 import { existsSync, mkdirSync } from 'fs';
 import { McpConfigService, getMcpConfigService } from '@nimbalyst/runtime/ai/server';
 import { ClaudeCodeDeps } from '@nimbalyst/runtime/ai/server/providers/claudeCode/dependencyInjection';
@@ -140,25 +142,18 @@ function prepareAttachmentsAllowDir(workspacePath: string): string[] | undefined
 }
 
 /**
- * Wire the pure effort resolver to the real session store and app settings.
- * `AISessionsRepository` and the settings store are imported lazily here to match
- * how the neighbouring worktree lookup in this file already loads them.
+ * Combine the saved session effort with the app default.
  */
 async function resolveClaudeCliEffortLevel(
   input: EnsureClaudeCliSessionInput,
+  sessionEffort: unknown,
 ): Promise<string | undefined> {
   const { resolveEffortLevel } = await import('@nimbalyst/runtime/ai/server/effortLevels');
   const { getDefaultEffortLevel } = await import('../../utils/store');
   return resolveClaudeCliEffort(
     { explicit: input.effortLevel, sessionId: input.sessionId },
     {
-      getSessionEffortLevel: async (sessionId) => {
-        const { AISessionsRepository } = await import(
-          '@nimbalyst/runtime/storage/repositories/AISessionsRepository'
-        );
-        const session = await AISessionsRepository.get(sessionId);
-        return (session?.metadata as { effortLevel?: string } | undefined)?.effortLevel;
-      },
+      getSessionEffortLevel: async () => sessionEffort,
       getDefaultEffortLevel,
       resolveEffortLevel,
       logWarn: (message, err) => console.warn(message, err),
@@ -313,14 +308,9 @@ export async function ensureClaudeCliSession(
       // (MessageStreamingHandler `effectiveWorkspacePath`) and the queued CLI
       // path (AIService.dispatchQueuedPromptToClaudeCliSession). Falls back to
       // `input.cwd` for non-worktree sessions / stale records / lookup errors.
+      const session = await AISessionsRepository.get(input.sessionId);
       const resolvedCwd = await resolveClaudeCliWorktreeCwd(input.sessionId, input.cwd, {
-        getSessionWorktreeId: async (sessionId) => {
-          const { AISessionsRepository } = await import(
-            '@nimbalyst/runtime/storage/repositories/AISessionsRepository'
-          );
-          const session = await AISessionsRepository.get(sessionId);
-          return session?.worktreeId ?? null;
-        },
+        getSessionWorktreeId: async () => session?.worktreeId,
         getWorktreePath: async (worktreeId) => {
           const { createWorktreeStore } = await import('../WorktreeStore');
           const { getDatabase } = await import('../../database/initialize');
@@ -334,9 +324,8 @@ export async function ensureClaudeCliSession(
       // #844: the Agent SDK path forwards the selected effort as
       // CLAUDE_CODE_EFFORT_LEVEL; the CLI path never did, so the selector had no
       // effect here. Resolve the same way the SDK path does (session selection,
-      // then app default). Best-effort: a lookup failure just leaves the CLI on
-      // its own default rather than blocking the launch.
-      const effortLevel = await resolveClaudeCliEffortLevel(input);
+      // then app default).
+      const effortLevel = await resolveClaudeCliEffortLevel(input, session?.metadata?.effortLevel);
 
       firstIdleReportSignal?.throwIfAborted();
       await launcher.launch({
@@ -345,6 +334,7 @@ export async function ensureClaudeCliSession(
         cwd: resolvedCwd,
         model: input.model,
         resumeSessionId: input.resumeSessionId,
+        instructions: getSessionClaudeInstructions(session?.metadata, 'claude-code-cli'),
         effortLevel,
         cols: input.cols,
         rows: input.rows,

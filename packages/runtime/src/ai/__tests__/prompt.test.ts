@@ -2,6 +2,26 @@ import { describe, expect, it } from 'vitest';
 import { appendSessionDirective, buildClaudeCodeSystemPrompt, buildMetaAgentSystemPrompt, buildDevAgentSystemPrompt } from '../prompt';
 
 describe('buildClaudeCodeSystemPrompt', () => {
+  it('retains session context and caller instructions with editor guidance disabled', () => {
+    const prompt = buildClaudeCodeSystemPrompt({
+      hasSessionNaming: true,
+      worktreePath: '/tmp/feature',
+      gitContext: 'Current branch: feature',
+      isVoiceMode: true,
+      voiceModeCodingAgentPrompt: { prepend: 'Speak in French.', append: 'Use plain words.' },
+      sessionDirective: 'Focus on the selected tests.',
+    }, { enabled: false });
+
+    expect(prompt).toContain('/tmp/feature');
+    expect(prompt).toContain('Current branch: feature');
+    expect(prompt).toContain('Speak in French.');
+    expect(prompt).toContain('## Voice Mode');
+    expect(prompt).toContain('Use plain words.');
+    expect(prompt).toContain('Focus on the selected tests.');
+    expect(prompt).not.toContain('## Session Metadata');
+    expect(prompt).not.toContain('## Interactive User Input');
+  });
+
   it('includes interactive input guidance for codex-style tool references', () => {
     const prompt = buildClaudeCodeSystemPrompt({
       toolReferenceStyle: 'codex',

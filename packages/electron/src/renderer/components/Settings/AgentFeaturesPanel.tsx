@@ -58,7 +58,7 @@ export function AgentFeaturesPanel() {
 
   const [aiDebugSettings] = useAtom(aiDebugSettingsAtom);
   const [, updateAIDebugSettings] = useAtom(setAIDebugSettingsAtom);
-  const { showToolCalls, chatShowToolCalls, aiDebugLogging, showPromptAdditions } = aiDebugSettings;
+  const { showToolCalls, chatShowToolCalls, aiDebugLogging } = aiDebugSettings;
   const [workflowSettingsLoading, setWorkflowSettingsLoading] = useState(false);
   const [preferredAgentLanguage, setPreferredAgentLanguage] = useState<string>('');
   const [apiUpstreamUrl, setApiUpstreamUrl] = useState<string>('');
@@ -539,12 +539,6 @@ export function AgentFeaturesPanel() {
             description="Capture detailed logs of all AI editing operations including LLM requests/responses."
           />
 
-          <SettingsToggle
-            checked={showPromptAdditions}
-            onChange={(checked) => updateAIDebugSettings({ showPromptAdditions: checked })}
-            name="Show Prompt Additions"
-            description="Display system prompt additions and context that Nimbalyst appends to Claude Code requests."
-          />
         </div>
       )}
     </div>

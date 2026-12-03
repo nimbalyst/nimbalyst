@@ -582,9 +582,8 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   const resetHistory = useSetAtom(resetSessionHistoryAtom);
 
   // Show prompt additions setting (dev mode only)
-  const showPromptAdditionsSetting = useAtomValue(showPromptAdditionsAtom);
+  const showPromptAdditions = useAtomValue(showPromptAdditionsAtom);
   const isDevelopment = import.meta.env.DEV;
-  const showPromptAdditions = isDevelopment && showPromptAdditionsSetting;
 
   // App start time for restart indicator (dev mode only)
   const [appStartTime, setAppStartTime] = useState<number | null>(null);

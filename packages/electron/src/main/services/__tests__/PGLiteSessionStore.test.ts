@@ -609,3 +609,33 @@ describe('external session list provenance', () => {
     expect(sessions[1].externalLastActivityAt).toBeUndefined();
   });
 });
+
+describe('Claude instruction preferences at session creation', () => {
+  it.each(['claude-code', 'claude-code-cli', 'openai-codex'])('snapshots both Claude choices for a new %s draft and preserves them on retry', async (provider) => {
+    let saved: Record<string, unknown> | undefined;
+    const db = {
+      async query(sql: string, values?: unknown[]) {
+        if (sql.includes('SELECT metadata, workspace_id')) {
+          return { rows: saved ? [{ metadata: JSON.stringify(saved), workspace_id: '/project' }] : [] };
+        }
+        if (sql.includes('INSERT INTO ai_sessions')) saved = values?.[16] as Record<string, unknown>;
+        return { rows: [] };
+      },
+    };
+    const preference = { enabled: true, customText: 'Use plain text.' };
+    const store = createPGLiteSessionStore(db as any, undefined, () => ({
+      'claude-code': { ...preference }, 'claude-code-cli': { enabled: false, customText: 'Unsent draft' },
+    }));
+    const payload = { id: 'session', workspaceId: '/project', provider, metadata: { phase: 'planning' } };
+    await store.create(payload);
+    preference.customText = 'Use charts.';
+    await store.create(payload);
+    expect(saved).toEqual({
+      phase: 'planning',
+      claudeInstructionPreferences: {
+        'claude-code': { enabled: true, customText: 'Use plain text.' },
+        'claude-code-cli': { enabled: false },
+      },
+    });
+  });
+});

@@ -220,7 +220,7 @@ if (typeof document !== 'undefined') {
 /**
  * Inline component for displaying prompt additions (system prompt, user message, and attachments)
  * Shows as collapsible sections after user messages when the developer option is enabled
- * Persists across messages so users can reference additions from previous prompts
+ * Shows the latest prompt additions reported by the provider in this session.
  */
 const PromptAdditionsInline: React.FC<{
   systemPromptAddition: string | null;
@@ -283,20 +283,11 @@ const PromptAdditionsInline: React.FC<{
 
   return (
     <div
-      className="ml-6 mt-2 rounded-md border border-[var(--nim-border)] bg-[var(--nim-bg-tertiary)] text-xs"
+      className="prompt-additions-inline ml-6 mt-2 rounded-md border border-[var(--nim-border)] bg-[var(--nim-bg-tertiary)] text-xs"
       style={{ maxHeight: '400px', overflowY: 'auto' }}
     >
       <div className="flex items-center gap-2 px-3 py-2 border-b border-[var(--nim-border)]">
-        <span
-          className="px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase"
-          style={{
-            backgroundColor: 'var(--nim-warning)',
-            color: 'var(--nim-bg)',
-          }}
-        >
-          Dev
-        </span>
-        <span className="text-[var(--nim-text-muted)]">Prompt Additions</span>
+        <span className="text-[var(--nim-text-muted)]">Latest prompt additions</span>
         <span className="ml-auto text-[11px] text-[var(--nim-text-faint)]">
           {formatTimestamp(timestamp)}
         </span>
@@ -403,7 +394,6 @@ interface RichTranscriptViewProps {
     userMessageAddition: string | null;
     attachments?: Array<{ type: string; filename: string; mimeType?: string; filepath?: string }>;
     timestamp: number;
-    messageIndex: number; // Index of user message this belongs to (for stable positioning)
   } | null;
   /** Optional: Current teammates/agents from session metadata, used to show status on spawn cards */
   currentTeammates?: Array<{ agentId: string; status: 'running' | 'completed' | 'errored' | 'idle' }>;
@@ -862,24 +852,6 @@ export const RichTranscriptView = React.forwardRef<
     return 'Thinking...';
   }, [isProcessing, isWaitingForResponse, runningTeammates, sessionStatus, waitingForNoun, backgroundTasks]);
 
-  // Compute effective target index for prompt additions display
-  // Use the stored messageIndex if valid, otherwise find the last user message
-  const promptAdditionsTargetIndex = useMemo(() => {
-    if (!promptAdditions) return -1;
-    const storedIndex = promptAdditions.messageIndex;
-    // Check if stored index is valid and points to a user message
-    if (storedIndex >= 0 && storedIndex < messages.length && messages[storedIndex]?.type === 'user_message') {
-      return storedIndex;
-    }
-    // Fallback: find the last user message
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].type === 'user_message') {
-        return i;
-      }
-    }
-    return -1;
-  }, [messages, promptAdditions]);
-
   // Compute restart line position: find the first visible message after appStartTime
   // The red restart indicator line renders before this message, or at the bottom if all messages precede the restart
   // Only shown for sessions that existed before the restart (have pre-restart messages)
@@ -1333,6 +1305,7 @@ export const RichTranscriptView = React.forwardRef<
                     }}
                   >
                     {renderedMessages}
+                    {promptAdditions && <PromptAdditionsInline key="prompt-additions" {...promptAdditions} />}
                     {/* Restart indicator at bottom when all messages precede the restart (dev mode only) */}
                     {restartAtBottom && (
                       <div key="restart-bottom" className="flex items-center gap-3 my-2 px-3">

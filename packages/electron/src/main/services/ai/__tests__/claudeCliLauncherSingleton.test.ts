@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { mkdtempSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -41,6 +42,7 @@ describe('claudeCliLauncherSingleton', () => {
 
   async function loadHarness(opts?: {
     claudeInstalled?: boolean;
+    metadata?: Record<string, unknown>;
     /** When set, the mocked session resolves to this worktree (id + on-disk path). */
     worktree?: { id: string; path: string } | null;
   }) {
@@ -103,7 +105,7 @@ describe('claudeCliLauncherSingleton', () => {
     // worktreeId iff `worktree` is set; the store maps it to the on-disk path.
     vi.doMock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
       AISessionsRepository: {
-        get: vi.fn(async () => ({ worktreeId: worktree?.id ?? null })),
+        get: vi.fn(async () => ({ worktreeId: worktree?.id ?? null, metadata: opts?.metadata })),
       },
     }));
     vi.doMock('../../WorktreeStore', () => ({
@@ -146,6 +148,13 @@ describe('claudeCliLauncherSingleton', () => {
       { success: true },
     ]);
   }, 20000);
+
+  it('uses the instruction preference saved on the session when resuming', async () => {
+    const preference = { enabled: false, customText: 'My preference' };
+    const h = await loadHarness({ metadata: { claudeInstructionPreferences: { 'claude-code-cli': preference } } });
+    await h.ensureClaudeCliSession({ sessionId: 'session-1', workspacePath: '/work', resumeSessionId: 'prior' });
+    expect(h.launch).toHaveBeenCalledWith(expect.objectContaining({ instructions: preference, resumeSessionId: 'prior' }));
+  });
 
   it('ends session state when the launched CLI terminal exits', async () => {
     const h = await loadHarness();

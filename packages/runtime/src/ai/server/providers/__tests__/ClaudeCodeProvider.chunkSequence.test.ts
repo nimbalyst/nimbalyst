@@ -49,6 +49,9 @@ import { ClaudeCodeTranscriptAdapter } from '../claudeCode/ClaudeCodeTranscriptA
 import type { StreamChunk } from '../../types';
 import { AISessionsRepository } from '../../../../storage/repositories/AISessionsRepository';
 
+beforeEach(() => AISessionsRepository.setStore({ get: async () => ({ metadata: {} }) } as never));
+afterEach(() => AISessionsRepository.clearStore());
+
 /** A scripted stand-in for the SDK's Query handle. */
 function scriptQuery(script: Array<Record<string, unknown> | (() => never)>): AsyncIterable<unknown> {
   return {
@@ -1222,6 +1225,60 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
     // whatever a user's or enterprise's settings file says. The SDK default is
     // already 'never'; pinning it keeps an inherited setting from changing that.
     expect((options.settings as Record<string, unknown>).askUserQuestionTimeout).toBe('never');
+  });
+
+  it.each([
+    [{ enabled: true, customText: 'Use short paragraphs.' }, 'Use short paragraphs.'],
+    [{ enabled: false, customText: 'Saved text while disabled.' }, ''],
+  ] as const)('uses the saved Claude Agent instructions in the SDK query (%j)', async (preference, expected) => {
+    let metadata: Record<string, unknown> = { claudeInstructionPreferences: { 'claude-code': preference } };
+    AISessionsRepository.setStore({ get: async () => ({ metadata }) } as never);
+    try {
+      const { provider } = await makeProvider();
+      const core = { nimbalyst: { type: 'http', url: 'http://localhost/mcp' } };
+      const snapshot = (provider as unknown as { getMcpServersSnapshot: ReturnType<typeof vi.fn> }).getMcpServersSnapshot;
+      snapshot.mockResolvedValue(core);
+      queryMock.mockImplementation(() =>
+        scriptQuery([INIT_CHUNK, { type: 'result', subtype: 'success', is_error: false, num_turns: 1 }]),
+      );
+      await runTurn(provider, 'hello');
+      metadata = {};
+      await runTurn(provider, 'continue');
+      expect(queryMock).toHaveBeenCalledTimes(2);
+      for (const [{ options }] of queryMock.mock.calls) {
+        expect(options.systemPrompt).toMatchObject({ type: 'preset', preset: 'claude_code' });
+        expect(options.systemPrompt.append ?? '').toBe(expected);
+        expect(options.mcpServers).toEqual(core);
+      }
+    } finally {
+      AISessionsRepository.clearStore();
+    }
+  });
+
+  it('holds the SDK request when saved instructions cannot be read and retries on the next turn', async () => {
+    const metadata = { claudeInstructionPreferences: { 'claude-code': { enabled: false } } };
+    let unavailable = true;
+    AISessionsRepository.setStore({ get: async () => {
+      if (unavailable) throw new Error('Session storage unavailable');
+      return { metadata };
+    } } as never);
+    try {
+      const { provider } = await makeProvider();
+      queryMock.mockImplementation(() =>
+        scriptQuery([INIT_CHUNK, { type: 'result', subtype: 'success', is_error: false, num_turns: 1 }]),
+      );
+      const failed = await runTurn(provider, 'hello');
+      expect(queryMock).not.toHaveBeenCalled();
+      expect(failed).toContainEqual(expect.objectContaining({
+        type: 'error', error: expect.stringContaining('saved instructions'),
+      }));
+      unavailable = false;
+      await runTurn(provider, 'retry');
+      expect(queryMock).toHaveBeenCalledTimes(1);
+      expect(queryMock.mock.calls[0][0].options.systemPrompt.append ?? '').toBe('');
+    } finally {
+      AISessionsRepository.clearStore();
+    }
   });
 
   // The appended system prompt heads the prompt-cache prefix on every resumed

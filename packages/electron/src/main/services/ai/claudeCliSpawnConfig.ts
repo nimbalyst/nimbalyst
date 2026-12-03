@@ -163,6 +163,8 @@ export interface ClaudeCliSpawnInput {
    * replacement is gone.
    */
   mcpToolsUnavailable?: boolean;
+  /** Custom instructions file; null disables the append, undefined selects the built-in text. */
+  instructionsFile?: string | null;
   /** Extra CLI args appended verbatim (escape hatch for flags we pass through). */
   extraArgs?: string[];
   /** Platform (process.platform); injectable for cross-platform tests. */
@@ -261,6 +263,10 @@ const CLAUDE_CLI_MCP_LOCKDOWN_APPEND = [
   'are not available in this session. Ask questions in plain text.',
 ].join(' ');
 
+export function getDefaultClaudeCliInstructions(mcpToolsUnavailable = false): string {
+  return mcpToolsUnavailable ? CLAUDE_CLI_MCP_LOCKDOWN_APPEND : CLAUDE_CLI_SYSTEM_PROMPT_APPEND;
+}
+
 export function buildClaudeCliSpawnConfig(input: ClaudeCliSpawnInput): ClaudeCliSpawnConfig {
   const executable = input.claudeExecutable || 'claude';
 
@@ -356,15 +362,18 @@ export function buildClaudeCliSpawnConfig(input: ClaudeCliSpawnInput): ClaudeCli
   // Force the model off the built-in TUI AskUserQuestion and onto our MCP tool —
   // but only while that MCP tool exists. Under an enterprise MCP lockdown
   // (NIM-2372) we pass no servers at all, so denying the built-in would leave the
-  // model with no way to ask a question. `--append-system-prompt` stays either
-  // way: it's value-bearing and terminates the `--add-dir` variadic above.
+  // model with no way to ask a question.
   if (!input.mcpToolsUnavailable) {
     args.push('--disallowedTools', ...CLAUDE_CLI_DISALLOWED_TOOLS);
   }
-  args.push(
-    '--append-system-prompt',
-    input.mcpToolsUnavailable ? CLAUDE_CLI_MCP_LOCKDOWN_APPEND : CLAUDE_CLI_SYSTEM_PROMPT_APPEND,
-  );
+  if (input.instructionsFile === undefined) {
+    args.push('--append-system-prompt', getDefaultClaudeCliInstructions(input.mcpToolsUnavailable));
+  } else if (input.instructionsFile !== null) {
+    args.push('--append-system-prompt-file', input.instructionsFile);
+  } else if (input.extraArgs?.length && !input.extraArgs[0].startsWith('-')) {
+    // Stop the preceding variadic from consuming a positional prompt.
+    args.push('--');
+  }
   if (input.extraArgs?.length) {
     args.push(...input.extraArgs);
   }

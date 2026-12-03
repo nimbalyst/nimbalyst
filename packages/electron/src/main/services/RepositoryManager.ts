@@ -13,6 +13,7 @@ import type { AgentMessagesStore } from '@nimbalyst/runtime/storage/repositories
 import { AISessionsRepository, SessionFilesRepository, AgentMessagesRepository, TranscriptMigrationRepository } from '@nimbalyst/runtime';
 import { TranscriptMigrationService } from '@nimbalyst/runtime/ai/server/transcript/TranscriptMigrationService';
 import { createRawMessageStoreAdapter } from './TranscriptMigrationAdapters';
+import { readClaudeInstructionPreferences } from './ai/claudeInstructionSettings';
 import { createPGLiteSessionStore } from './PGLiteSessionStore';
 import { createPGLiteSessionFileStore } from './PGLiteSessionFileStore';
 import { createPGLiteAgentMessagesStore } from './PGLiteAgentMessagesStore';
@@ -86,7 +87,8 @@ class RepositoryManager {
           if (!database.isInitialized()) {
             await database.initialize();
           }
-        }
+        },
+        readClaudeInstructionPreferences,
       );
 
       // Wrap with sync if configured (returns base store if sync not enabled)
