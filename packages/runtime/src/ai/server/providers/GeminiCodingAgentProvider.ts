@@ -3,6 +3,7 @@
  * continue through the language server and can reopen their original chats.
  */
 import type { GrokAskUserQuestionHandler } from '../protocols/GrokACPProtocol';
+import { geminiMcpResult, geminiMcpToolName } from "../transcript/geminiMcpTool";
 import { presentAgyQuestion } from './geminiAntigravity/agyQuestion';
 import type { spawn } from 'node:child_process';
 import { agentCapabilitiesForProviderType, isAntigravityCliModel } from '../agentCapabilities';
@@ -360,14 +361,15 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
           await flushText();
           const target = toolProxy && event.toolCall.name === AGY_PROXY_CALL
             ? resolveProxyTarget(event.toolCall.arguments) : undefined;
-          const call = target ? { ...event.toolCall, ...target } : event.toolCall;
+          const call = target ? { ...event.toolCall, ...target } : { ...event.toolCall, name: geminiMcpToolName(event.toolCall.name) };
           // The elicitation handler persists the answerable card and its result.
           if (this.presentQuestion && (call.name === 'Run ask_question' || call.name === 'ask_question')) continue;
-          // The MCP waiter owns the question card and its response ID on both
-          // agy's direct and proxied paths. Keep transport errors visible.
-          const isMcpQuestion = call.name === `mcp__${MCP_CORE}__AskUserQuestion`
-            || call.name === `Run mcp_${MCP_CORE}_AskUserQuestion`;
-          if (isMcpQuestion && (call.result === undefined ||
+          // These handlers publish a pending card under their own response ID.
+          // Keep transport failures visible if the handler was never reached.
+          const isHostPrompt = call.name === `mcp__${MCP_CORE}__AskUserQuestion`
+            || call.name === `mcp__${MCP_CORE}__PromptForUserInput`
+            || call.name === `mcp__${MCP_CORE}__developer_git_commit_proposal`;
+          if (isHostPrompt && (call.result === undefined ||
               (typeof call.result === 'object' && call.result?.success === true))) continue;
           if (call.result !== undefined) {
             const result = typeof call.result === 'object' && call.result.success === false ? { ...call.result, isError: true } : call.result;
@@ -375,7 +377,8 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
               metadata: { role: 'tool', toolUseId: call.id },
             });
           }
-          yield { type: 'tool_call', toolCall: call };
+          const normalized = geminiMcpResult(call.name, call.result);
+          yield { type: 'tool_call', toolCall: normalized !== undefined ? { ...call, result: normalized } : call };
         } else if (event.type === 'complete') {
           await flushText();
           yield { type: 'complete', isComplete: true, usage: event.usage, contextFillTokens: event.contextFillTokens, contextWindow: event.contextWindow };

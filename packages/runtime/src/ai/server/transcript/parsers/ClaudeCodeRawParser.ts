@@ -11,6 +11,7 @@
  * the transformer via ParseContext.
  */
 
+import { parseGitCommitProposalResponse, parseQuestionResponse } from './interactivePromptRows';
 import type { RawMessage } from '../TranscriptTransformer';
 import { parseMcpToolName } from '../utils';
 import type {
@@ -19,7 +20,7 @@ import type {
   CanonicalEventDescriptor,
 } from './IRawMessageParser';
 import { stagedAttachmentRegistry } from '../../attachments/stagedAttachmentRegistry';
-import { isBackgroundedToolAck, isInteractiveWidgetTool, stripMcpPrefix } from '../../interactivePromptTools';
+import { isBackgroundedToolAck, isInteractiveWidgetTool } from '../../interactivePromptTools';
 
 const ATTACHMENT_DENY_MESSAGE = 'File is in a directory that is denied by your permission settings.';
 
@@ -398,13 +399,13 @@ export class ClaudeCodeRawParser implements IRawMessageParser {
         const nimbalystDescriptors = await this.parseNimbalystToolUse(msg, parsed, context);
         descriptors.push(...nimbalystDescriptors);
       } else if (parsed.type === 'git_commit_proposal_response' && parsed.proposalId) {
-        const responseDescriptors = await this.parseGitCommitProposalResponse(parsed, context);
+        const responseDescriptors = await parseGitCommitProposalResponse(parsed, context);
         descriptors.push(...responseDescriptors);
       } else if (
         (parsed.type === 'ask_user_question_response' && typeof parsed.questionId === 'string')
         || (parsed.type === 'request_user_input_response' && typeof parsed.promptId === 'string')
       ) {
-        descriptors.push(...await this.parseQuestionResponse(parsed, context));
+        descriptors.push(...await parseQuestionResponse(parsed, context));
       } else if (parsed.type === 'nimbalyst_tool_result') {
         const results = await this.parseToolResult({
           tool_use_id: parsed.tool_use_id || parsed.id,
@@ -673,96 +674,6 @@ export class ClaudeCodeRawParser implements IRawMessageParser {
       arguments: args,
       providerToolCallId: parsed.id ?? null,
       createdAt: msg.createdAt,
-    }];
-  }
-
-  // Persisted by SessionHandlers when the user resolves the commit proposal
-  // widget. Without this branch the canonical tool_call event for
-  // developer_git_commit_proposal never receives a completion descriptor, so
-  // the widget keeps rendering "pending" after a successful commit. A later
-  // error response (e.g. duplicate click after the file is already committed)
-  // must not clobber the prior "committed" outcome.
-  private async parseGitCommitProposalResponse(
-    parsed: any,
-    context: ParseContext,
-  ): Promise<CanonicalEventDescriptor[]> {
-    const proposalId: string = parsed.proposalId;
-    const isCommitted = parsed.action === 'committed';
-
-    if (!isCommitted) {
-      const existing = await context.findByProviderToolCallId(proposalId);
-      const existingResult = (existing?.payload as any)?.result;
-      if (typeof existingResult === 'string') {
-        try {
-          const parsedExisting = JSON.parse(existingResult);
-          if (parsedExisting && parsedExisting.action === 'committed') {
-            return [];
-          }
-        } catch {
-          // existing result not JSON -- fall through and overwrite
-        }
-      }
-    }
-
-    const resultPayload = {
-      action: parsed.action,
-      ...(parsed.commitHash ? { commitHash: parsed.commitHash } : {}),
-      ...(parsed.commitDate ? { commitDate: parsed.commitDate } : {}),
-      ...(parsed.commitMessage ? { commitMessage: parsed.commitMessage } : {}),
-      ...(parsed.filesCommitted ? { filesCommitted: parsed.filesCommitted } : {}),
-      ...(parsed.error ? { error: parsed.error } : {}),
-    };
-
-    return [{
-      type: 'tool_call_completed',
-      providerToolCallId: proposalId,
-      status: isCommitted ? 'completed' : 'error',
-      result: JSON.stringify(resultPayload),
-      isError: !isCommitted,
-    }];
-  }
-
-  // Persisted when the user answers an AskUserQuestion / PromptForUserInput
-  // card, keyed by that card's own id. Normally the waiting MCP call also
-  // writes a tool_result, but when no live waiter took the answer (stale card,
-  // interrupted turn, app restart) the response row is the only record and the
-  // answered card would reopen on every reload. Complete only the card the row
-  // names, only if it is the matching question tool, and only while it has no
-  // result yet: a real tool_result always wins, whichever arrives first.
-  private async parseQuestionResponse(
-    parsed: any,
-    context: ParseContext,
-  ): Promise<CanonicalEventDescriptor[]> {
-    const isForm = parsed.type === 'request_user_input_response';
-    const cardId: string = isForm ? parsed.promptId : parsed.questionId;
-    const existing = await context.findByProviderToolCallId(cardId);
-    const payload = existing?.payload as Record<string, any> | undefined;
-    if (!payload) return [];
-
-    const bareName = typeof payload.toolName === 'string' ? stripMcpPrefix(payload.toolName) : '';
-    const matchesTool = isForm
-      ? bareName === 'PromptForUserInput' || bareName === 'RequestUserInput'
-      : bareName === 'AskUserQuestion';
-    if (!matchesTool) return [];
-    // A backgrounded (#1341) acknowledgement is not a result: the projector
-    // blanks it and the card stays answerable, so the answer still closes it.
-    const hasResult = payload.result !== undefined && payload.result !== null && payload.result !== '';
-    if (hasResult && !isBackgroundedToolAck(payload.result)) return [];
-
-    const cancelled = parsed.cancelled === true;
-    const answers = parsed.answers && typeof parsed.answers === 'object' ? parsed.answers : {};
-    return [{
-      type: 'tool_call_completed',
-      providerToolCallId: cardId,
-      status: cancelled ? 'error' : 'completed',
-      result: JSON.stringify({
-        answers: cancelled ? {} : answers,
-        cancelled,
-        ...(typeof parsed.reason === 'string' ? { reason: parsed.reason } : {}),
-        ...(typeof parsed.respondedBy === 'string' ? { respondedBy: parsed.respondedBy } : {}),
-        ...(typeof parsed.respondedAt === 'number' ? { respondedAt: parsed.respondedAt } : {}),
-      }),
-      isError: cancelled,
     }];
   }
 

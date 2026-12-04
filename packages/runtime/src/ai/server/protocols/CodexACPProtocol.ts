@@ -1118,6 +1118,7 @@ export class CodexACPProtocol implements AgentProtocol {
         if (entry.content.type === 'image') {
           return {
             type: 'image',
+            ...(this.platform === 'antigravity-gemini-acp' && { data: entry.content.data }),
             mimeType: entry.content.mimeType,
             uri: entry.content.uri,
           };

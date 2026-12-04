@@ -89,6 +89,46 @@ describe('GeminiAntigravityRawParser', () => {
     ]);
   });
 
+  it.each([
+    ['mcp__nimbalyst__update_session_meta', { before: { tags: [] }, after: { tags: ['test'] }, summary: 'Added test' }],
+    ['Run mcp_nimbalyst-trackers_tracker_list', { structured: { items: [] }, summary: 'No items' }],
+    ['mcp__nimbalyst-host__list_spawned_sessions', { sessions: [{ id: 'child' }] }],
+  ] as const)('projects the MCP payload from a saved Gemini ACP result for %s', async (name, payload) => {
+    const text = JSON.stringify(payload);
+    const result = { success: true, status: 'completed', output: text, result: [text] };
+    const events = await parser.parseMessage(raw({
+      metadata: { role: 'tool' }, content: JSON.stringify({ name, args: {}, result }),
+    }), CONTEXT);
+    expect(events[0]).toMatchObject({ toolName: name.startsWith('Run ') ? 'mcp__nimbalyst-trackers__tracker_list' : name });
+    expect(events[1]).toMatchObject({ result: text, isError: false });
+  });
+
+  it('retains screenshot image blocks and explicit ACP errors', async () => {
+    const image = { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' };
+    const name = 'mcp__nimbalyst__capture_editor_screenshot';
+    const parse = (result: unknown) => parser.parseMessage(raw({
+      metadata: { role: 'tool' }, content: JSON.stringify({ name, result }),
+    }), CONTEXT);
+    expect((await parse({ success: true, status: 'completed', result: [image] }))[1]).toMatchObject({
+      isError: false, result: JSON.stringify({ content: [image] }),
+    });
+    expect((await parse({ success: false, error: 'Window closed' }))[1]).toMatchObject({
+      isError: true, result: 'Window closed',
+    });
+  });
+
+  it('matches a host-owned commit proposal and its outcome by the generated proposal ID', async () => {
+    const context = { hasToolCall: () => false, findByProviderToolCallId: async () => null } as unknown as ParseContext;
+    const proposal = { type: 'git_commit_proposal', proposalId: 'host-id', filesToStage: ['guide.md'], autoApproved: false };
+    expect(await parser.parseMessage(raw({ source: 'mcp', content: JSON.stringify(proposal) }), context)).toMatchObject([
+      { type: 'tool_call_started', toolName: 'developer_git_commit_proposal', providerToolCallId: 'host-id', arguments: { filesToStage: ['guide.md'] } },
+    ]);
+    const response = { type: 'git_commit_proposal_response', proposalId: 'host-id', action: 'committed', commitHash: 'abc' };
+    expect(await parser.parseMessage(raw({ source: 'nimbalyst', content: JSON.stringify(response) }), context)).toMatchObject([
+      { type: 'tool_call_completed', providerToolCallId: 'host-id', status: 'completed', result: JSON.stringify({ action: 'committed', commitHash: 'abc' }) },
+    ]);
+  });
+
   it('expands a tool row into a started/completed pair with the file it targeted', async () => {
     const out = await parser.parseMessage(
       raw({

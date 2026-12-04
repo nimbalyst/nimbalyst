@@ -1,3 +1,4 @@
+import { geminiMcpResult, geminiMcpCall } from '../../../ai/server/transcript/geminiMcpTool';
 import type { JSX } from 'react';
 import React, { useCallback, useMemo } from 'react';
 import type { TranscriptViewMessage } from '../../../ai/server/types';
@@ -24,6 +25,7 @@ export type TranscriptTeammateStatus = { agentId: string; status: 'running' | 'c
 
 /** Values shared by every tool card. The parent memoizes this object once. */
 export interface TranscriptToolShared {
+  provider?: string;
   sessionId: string;
   workspacePath?: string;
   readFile?: (filePath: string) => Promise<{ success: boolean; content?: string; error?: string }>;
@@ -585,7 +587,16 @@ export const TranscriptToolCard = React.memo(function TranscriptToolCard({
   useTranscriptToolWidgetRegistryVersion();
 
   const { sessionId, workspacePath, readFile, onOpenFile, onOpenSession, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, onToggleTool } = shared;
-  const tool = toolMsg.toolCall;
+  // Already-projected Gemini sessions can still contain the original ACP envelope.
+  const widgetMsg = useMemo(() => {
+    const call = toolMsg.toolCall;
+    if (shared.provider !== 'antigravity-gemini-agent' || !call?.toolName) return toolMsg;
+    const { name, args } = geminiMcpCall(call.toolName, call.arguments);
+    const result = geminiMcpResult(name, call.result);
+    if (result === undefined && name === call.toolName) return toolMsg;
+    return { ...toolMsg, toolCall: { ...call, toolName: name, arguments: args, result: result ?? call.result } };
+  }, [toolMsg, shared.provider]);
+  const tool = widgetMsg.toolCall;
   const toolId = getToolExpandId(toolMsg, toolIndex);
   const onToggle = useCallback(() => onToggleTool(toolId), [onToggleTool, toolId]);
 
@@ -637,7 +648,7 @@ export const TranscriptToolCard = React.memo(function TranscriptToolCard({
       >
         <ToolWidgetErrorBoundary toolName={tool.toolName}>
           <CustomWidget
-            message={toolMsg}
+            message={widgetMsg}
             isExpanded={isExpanded}
             onToggle={onToggle}
             workspacePath={workspacePath}

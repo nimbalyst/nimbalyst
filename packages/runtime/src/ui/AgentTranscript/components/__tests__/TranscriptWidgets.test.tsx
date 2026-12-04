@@ -2204,6 +2204,37 @@ describe('ToolCallChanges', () => {
 // UpdateSessionMetaWidget Tests
 // ============================================================================
 
+describe('saved Gemini tool widgets', () => {
+  async function renderCard(name: string, text: string, args: Record<string, unknown> = {}) {
+    const { TranscriptToolCard } = await import('../TranscriptToolCard');
+    const message = makeToolMessage(name, args, { success: true, status: 'completed', output: text, result: [text] });
+    return render(<Wrapper><TranscriptToolCard toolMsg={message} toolIndex={0} depth={0}
+      isExpanded={false} superseded={false} shared={{ sessionId: 'gemini', provider: 'antigravity-gemini-agent', onToggleTool: () => {} }} /></Wrapper>);
+  }
+
+  it('renders the tag and phase from an already-projected Gemini ACP card', async () => {
+    const text = JSON.stringify({ summary: 'Updated', before: { name: null, tags: [], phase: null },
+      after: { name: 'Test question', tags: ['interactive-ui'], phase: 'planning' } });
+    await renderCard('Run mcp_nimbalyst_call_tool', text, { name: 'update_session_meta', arguments_json: '{}' });
+    expect(screen.getByText('#interactive-ui')).toBeDefined();
+    expect(screen.getByText(/^planning$/i)).toBeDefined();
+    expect(screen.queryByText(/"success":true/)).toBeNull();
+  });
+
+  it('links the session returned by a host list call', async () => {
+    const id = 'fedcba98-7654-4321-9876-fedcba987654';
+    const { container } = await renderCard('mcp__nimbalyst-host__list_spawned_sessions', JSON.stringify({ sessions: [{ id }] }));
+    expect(container.querySelector(`[data-session-id="${id}"]`)).toBeTruthy();
+  });
+
+  it('renders a tracker item from the list result', async () => {
+    await renderCard('Run mcp_nimbalyst-trackers_tracker_list', JSON.stringify({ summary: 'Listed items',
+      structured: { action: 'listed', filters: {}, count: 1, items: [{ id: 'issue-1', type: 'bug', title: 'Metadata card' }] },
+    }));
+    expect(screen.getByText('Metadata card')).toBeDefined();
+  });
+});
+
 describe('UpdateSessionMetaWidget', () => {
   let UpdateSessionMetaWidget: React.FC<CustomToolWidgetProps>;
 

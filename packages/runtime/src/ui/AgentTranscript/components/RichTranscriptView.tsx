@@ -1107,6 +1107,7 @@ export const RichTranscriptView = React.forwardRef<
   const toolShared = useMemo<TranscriptToolShared>(
     () => ({
       sessionId,
+      provider,
       workspacePath,
       readFile,
       onOpenFile,
@@ -1116,7 +1117,7 @@ export const RichTranscriptView = React.forwardRef<
       loadToolCallDiffs,
       onToggleTool: toggleToolExpand,
     }),
-    [sessionId, workspacePath, readFile, onOpenFile, onOpenSession, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, toggleToolExpand]
+    [sessionId, provider, workspacePath, readFile, onOpenFile, onOpenSession, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, toggleToolExpand]
   );
 
   // Neighbour-derived row state in one pass. Unchanged infos keep their

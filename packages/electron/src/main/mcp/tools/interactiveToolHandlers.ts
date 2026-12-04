@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import Store from '../../utils/privateSettingsStore';
 export { handleAskUserQuestion } from './askUserQuestionHandler';
 import { BrowserWindow, ipcMain } from "electron";
@@ -20,7 +21,6 @@ import {
   persistInteractivePromptToolResult,
 } from "./interactivePromptTranscript";
 import { applyInteractivePromptSettleTurnState } from "./interactivePromptSettleState";
-import { markToolResultPersisted } from "../../services/ai/claudeCliToolResultSeen";
 import {
   resolveClaudeCliToolPermission,
   normalizeToolPermissionAnswer,
@@ -1397,7 +1397,9 @@ export async function handleRequestUserInput(
     };
   }
 
-  const promptId =
+  const provider = sessionId ? (await AISessionsRepository.get(sessionId))?.provider : undefined;
+  const isGemini = provider === "antigravity-gemini-agent";
+  const promptId = isGemini ? `rui-${sessionId}-${randomUUID()}` :
     await resolveToolUseIdFromMcpRequest(request, sessionId, "PromptForUserInput") ||
     `rui-${sessionId || "unknown"}-${Date.now()}`;
   const { waiterPromptIds: promptIdAliases } = resolveRequestUserInputPromptTargets(promptId);
@@ -1424,15 +1426,9 @@ export async function handleRequestUserInput(
     void setSessionPendingPrompt(sessionId, true, "decision");
   }
 
-  // NIM-806: do NOT persist a synthetic nimbalyst_tool_use here (same reasoning
-  // as handleAskUserQuestion). The proxy observation bridge already persists the
-  // CLI's assistant turn containing this PromptForUserInput tool_use block (full
-  // name mcp__nimbalyst__PromptForUserInput, which CustomToolWidgets maps to
-  // RequestUserInputWidget), keyed by the same promptId. A second synthetic row
-  // landed ~before the proxy turn's text → widget rendered above its motivating
-  // text + a duplicate card. Settle still writes the synthetic tool_result.
-  // `isCliSession` is still needed by the settle path.
-  const isCliSession = sessionId ? await isClaudeCliSession(sessionId) : false;
+  // Claude's observation bridge already publishes the pending tool_use.
+  // Gemini publishes below, after installing its answer listener.
+  const isCliSession = provider === "claude-code-cli";
 
   // Notify renderer so the widget can pick up the prompt data immediately
   // (used for voice forwarding -- the widget itself reads from the tool call).
@@ -1478,7 +1474,7 @@ export async function handleRequestUserInput(
   // stale-prompt reconcile knows this session is genuinely blocked.
   if (sessionId) noteLiveInteractivePrompt(sessionId);
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     let settled = false;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
     let detachCall: (() => void) | null = null;
@@ -1553,31 +1549,13 @@ export async function handleRequestUserInput(
       // the input mode again on remount. The SDK's later real tool_result is
       // an idempotent re-update on the same row, so duplicates are harmless.
       if (sessionId && terminalize) {
-        // Mark before the write so the CLI proxy's continuation-body scrape skips
-        // this same tool_use_id (NIM-806 Defect B).
-        markToolResultPersisted(sessionId, promptId);
-        try {
-          await AgentMessagesRepository.create({
-            sessionId,
-            source: "claude-code",
-            direction: "output",
-            createdAt: new Date(respondedAt),
-            content: JSON.stringify({
-              type: "nimbalyst_tool_result",
-              tool_use_id: promptId,
-              result: JSON.stringify({
-                cancelled,
-                answers: cancelled ? {} : answers,
-                ...(reason === 'superseded' ? { reason } : {}),
-                respondedBy,
-                respondedAt,
-              }),
-              is_error: cancelled,
-            }),
-          });
-        } catch (err) {
-          console.warn("[MCP Server] Failed to persist synthetic PromptForUserInput tool_result:", err);
-        }
+        await persistInteractivePromptToolResult({
+          sessionId, toolUseId: promptId, isError: cancelled,
+          ...(isGemini && { source: provider }),
+          createdAt: new Date(respondedAt),
+          result: { cancelled, answers: cancelled ? {} : answers,
+            ...(reason === 'superseded' ? { reason } : {}), respondedBy, respondedAt },
+        });
       }
 
       if (cancelled) {
@@ -1675,6 +1653,18 @@ export async function handleRequestUserInput(
       toolName: 'PromptForUserInput',
       onAbort: () => { void settle({ cancelled: true }, 'client-abort', 'client-abandoned'); },
     });
+
+    if (settled) return;
+    if (isGemini && sessionId) {
+      void persistInteractivePromptToolUse({
+        sessionId, source: provider, toolUseId: promptId,
+        toolName: "PromptForUserInput", input: args,
+      }).catch(error => {
+        if (settled) return;
+        reject(error);
+        void settle({ cancelled: true }, "publish-error", "client-abandoned");
+      });
+    }
 
     // Database polling fallback for resilience to IPC drops.
     if (sessionId) {
