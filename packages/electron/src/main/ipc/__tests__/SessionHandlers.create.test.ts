@@ -5,11 +5,36 @@ vi.mock('electron', () => ({ app: { getPath: () => '/tmp', on: vi.fn(), getName:
 vi.mock('../../utils/ipcRegistry', () => ({ safeHandle: (k: string, f: Function) => h.handlers.set(k, f), safeOn: vi.fn(), removeHandler: vi.fn() }));
 vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({ AISessionsRepository: { create: h.create, get: h.get, updateMetadata: h.updateMetadata } }));
 
-// SessionHandlers pulls in most of main; import and register once for the file.
-beforeAll(async () => {
-  const { registerSessionHandlers } = await import('../SessionHandlers');
-  await registerSessionHandlers();
-}, 60_000);
+// Nothing asserted below depends on these modules; only analytics is called (after
+// the row is written). Loaded for real, they put about 1,600 modules behind the
+// import (26 s on a quiet machine), and under the full suite's load the import
+// outran its hook timeout.
+// Main-process services; the first two reach WindowManager and most of main.
+vi.mock('../sessionPromptResponseHandler', () => ({ registerSessionPromptResponseHandler: vi.fn() }));
+vi.mock('../../services/ai/remoteSessions', () => ({ remoteSessions: {} }));
+vi.mock('../../services/PGLiteSessionStore', () => ({ providerSessionAliases: vi.fn(), resolveProviderSessionId: vi.fn() }));
+vi.mock('../../services/analytics/AnalyticsService', () => ({ AnalyticsService: { getInstance: () => ({ nextSessionOrdinal: () => 1, sendEvent: vi.fn() }) } }));
+vi.mock('../../database/PGLiteDatabaseWorker', () => ({ database: { query: vi.fn() } }));
+vi.mock('../../utils/gitUncommittedFiles', () => ({ getCachedUncommittedFiles: vi.fn() }));
+// The provider barrel loads every provider; the real SessionManager is light and stays.
+vi.mock('@nimbalyst/runtime/ai/server', async () => ({ SessionManager: (await import('@nimbalyst/runtime/ai/server/SessionManager')).SessionManager, ProviderFactory: {} }));
+vi.mock('@nimbalyst/runtime/ai/server/transcript', () => ({ TranscriptProjector: {} }));
+// SessionHandlers takes its repositories from the `@nimbalyst/runtime` barrel, which
+// also re-exports the editor and transcript UI. The barrel itself may not be mocked,
+// so its heaviest UI sub-modules are; no main-process file imports them directly.
+vi.mock('@nimbalyst/runtime/editor', () => ({}));
+vi.mock('@nimbalyst/runtime/editors', () => ({}));
+vi.mock('@nimbalyst/runtime/ui/AgentTranscript', () => ({}));
+vi.mock('@nimbalyst/runtime/extensions', () => ({}));
+vi.mock('@nimbalyst/runtime/plugins/TrackerPlugin', () => ({}));
+vi.mock('@nimbalyst/runtime/plugins/TrackerLinkPlugin', () => ({}));
+vi.mock('@nimbalyst/runtime/plugins/FrontmatterPlugin', () => ({}));
+vi.mock('@nimbalyst/runtime/plugins/DocumentLinkPlugin', () => ({}));
+
+import { registerSessionHandlers } from '../SessionHandlers';
+
+// The import runs at collection, outside any timeout; registration takes milliseconds.
+beforeAll(() => registerSessionHandlers());
 
 it('creates a workstream container row and never lets the renderer type any other session', async () => {
   const create = (session: Record<string, unknown>) =>
