@@ -17,6 +17,8 @@ import {
   MCP_HOST,
   MCP_TRACKERS,
   MCP_SITUATIONAL,
+  MCP_PROXY_ENDPOINT_PATH,
+  FIRST_PARTY_TOOL_TO_SERVER,
   extensionServerConfigKey,
   extensionServerEndpointPath,
 } from './mcpTopology';
@@ -129,9 +131,12 @@ export class McpConfigService {
        * workspace MCP servers are untouched.
        */
       toolAllowlist?: Record<string, readonly string[]>;
+      /** Serve the selected first-party tools via compact discovery and invocation. */
+      toolProxy?: Record<string, readonly string[]>;
     }
   ): Promise<Record<string, any>> {
-    const { sessionId, workspacePath, profile = 'standard', toolAllowlist } = options;
+    const { sessionId, workspacePath, profile = 'standard' } = options;
+    const toolAllowlist = options.toolProxy ?? options.toolAllowlist;
     const config: any = {};
     const isMetaAgent = profile === 'meta-agent';
 
@@ -272,6 +277,23 @@ export class McpConfigService {
             ...(authHeaders ? { headers: { ...authHeaders } } : {}),
           };
         }
+      }
+      // Collapse only the internal endpoints enabled above. User/workspace
+      // servers are merged independently below, as for the direct allowlist.
+      if (options.toolProxy) {
+        const names = Object.entries(options.toolProxy).flatMap(([key, tools]) =>
+          config[key] ? tools.filter(name => FIRST_PARTY_TOOL_TO_SERVER.get(name) === key) : []
+        );
+        for (const key of Object.keys(config)) delete config[key];
+        config[MCP_CORE] = {
+          type: transport,
+          transport,
+          url: endpointUrl(MCP_PROXY_ENDPOINT_PATH) + '&tools=' + encodeURIComponent(names.join(',')) +
+            (excludeSettings ? '&hostExcludeSettings=1' : ''),
+          tool_timeout_sec: INTERACTIVE_TOOL_TIMEOUT_SEC,
+          timeout: INTERACTIVE_TOOL_TIMEOUT_SEC * 1000,
+          ...(authHeaders ? { headers: { ...authHeaders } } : {}),
+        };
       }
     }
 

@@ -11,8 +11,8 @@ import { listAgyModels, resolveAgyBinaryPath } from './geminiAntigravity/agyMode
 import { BaseAgentProvider } from './BaseAgentProvider';
 import { CodexACPProtocol, type ACPAvailableCommand, type ACPToolPermissionRequest } from '../protocols/CodexACPProtocol';
 import { parseLeadingSlashInvocation, workflowPromptForMessage } from './explicitWorkflowInvocation';
-import { getMcpConfigService, isInternalMcpServerEnabled, areTrackerToolsEnabled, resolveTrackersWorkspacePath } from '../services/mcpServerConfig';
-import { MCP_CORE, MCP_HOST, MCP_TRACKERS, MCP_SITUATIONAL } from '../services/mcpTopology';
+import { getMcpConfigService, isInternalToolProxy, isInternalMcpServerEnabled, areTrackerToolsEnabled, resolveTrackersWorkspacePath } from '../services/mcpServerConfig';
+import { MCP_CORE, MCP_HOST, MCP_TRACKERS, MCP_SITUATIONAL, FIRST_PARTY_TOOL_TO_SERVER, MCP_PROXY_TOOL_NAMES, parseMcpProxyCall } from '../services/mcpTopology';
 import type { MCPServerConfig } from '../../../types/MCPServerConfig';
 import { generateToolPattern } from '../permissions/toolPermissionHelpers';
 import { handleToolPermissionFallback } from './claudeCode/toolAuthorization';
@@ -63,6 +63,18 @@ export const AGY_MCP_TOOL_ALLOWLIST: Record<string, readonly string[]> = {
   [MCP_SITUATIONAL]: ['searchPages', 'readCollabDoc'],
 };
 
+// agy emits "Run mcp_<server>_<tool>" in ACP tool and approval events.
+const AGY_PROXY_CALL = `Run mcp_${MCP_CORE}_${MCP_PROXY_TOOL_NAMES.CALL}`;
+
+function resolveProxyTarget(input: unknown) {
+  const call = parseMcpProxyCall(input);
+  const server = call && FIRST_PARTY_TOOL_TO_SERVER.get(call.name);
+  if (call && server && AGY_MCP_TOOL_ALLOWLIST[server]?.includes(call.name)) {
+    return { name: `mcp__${server}__${call.name}`, arguments: call.args };
+  }
+  return undefined;
+}
+
 /**
  * How long a turn that invokes a host workflow waits for agy's command
  * catalog before deciding the command is not agy-native. agy publishes the
@@ -108,11 +120,11 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
    * the workspace's own skills.
    */
   private static readonly cachedSlashCommands = new Map<string, ACPAvailableCommand[]>();
-  private activeTurn?: { id: string; sessionId: string; permissionsPath: string; signal: AbortSignal };
+  private activeTurn?: { id: string; sessionId: string; permissionsPath: string; toolProxy: boolean; signal: AbortSignal };
   /** ACP session of this provider's most recent native turn; its catalog is what `getSlashCommands` reports. */
   private currentAcpSessionId?: string;
   /** Workspace each ACP session's catalog is cached under (the one agy ran in). */
-  private readonly acpSessionWorkspaces = new Map<string, string[]>();
+  private readonly connectedSessions = new Map<string, { workspace: string; toolProxy: boolean }>();
   private readonly presentQuestion = GeminiCodingAgentProvider.presentQuestion;
   private readonly protocol: CodexACPProtocol;
 
@@ -134,6 +146,9 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
           presentAgyQuestion(request, sessionId, signal, present),
       }),
       onPermissionRequest: request => this.handleProtocolPermissionRequest(request),
+      onSessionConnected: (id, options) => this.connectedSessions.set(id, {
+        workspace: options.workspacePath, toolProxy: isInternalToolProxy(options.mcpServers?.[MCP_CORE]),
+      }),
       onAvailableCommands: (acpSessionId, commands) => this.rememberCatalog(acpSessionId, commands),
     });
   }
@@ -154,15 +169,15 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
   }
 
   private rememberCatalog(acpSessionId: string, commands: ACPAvailableCommand[]): void {
-    for (const workspace of this.acpSessionWorkspaces.get(acpSessionId) ?? []) {
-      const cache = GeminiCodingAgentProvider.cachedSlashCommands;
-      cache.delete(workspace);
-      cache.set(workspace, commands.map(command => ({ ...command })));
-      while (cache.size > MAX_CACHED_CATALOG_WORKSPACES) {
-        const oldest = cache.keys().next().value;
-        if (oldest === undefined) break;
-        cache.delete(oldest);
-      }
+    const workspace = this.connectedSessions.get(acpSessionId)?.workspace;
+    if (!workspace) return;
+    const cache = GeminiCodingAgentProvider.cachedSlashCommands;
+    cache.delete(workspace);
+    cache.set(workspace, commands.map(command => ({ ...command })));
+    while (cache.size > MAX_CACHED_CATALOG_WORKSPACES) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
     }
   }
 
@@ -285,7 +300,7 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
         claudeSettingsEnvLoader: null,
       }).getMcpServersConfig({
         sessionId, workspacePath: documentContext?.mcpConfigWorkspacePath || workspacePath,
-        internalTransport: 'http', toolAllowlist: AGY_MCP_TOOL_ALLOWLIST,
+        internalTransport: 'http', toolProxy: AGY_MCP_TOOL_ALLOWLIST,
       });
       if (controller.signal.aborted) return;
       const prior = this.sessions.getSessionId(sessionId);
@@ -299,7 +314,10 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
       // so its carried-over history rides with the system instructions
       // (appended at session/new) instead of in front of the command.
       const historyOutOfBand = !!earlier && !!parseLeadingSlashInvocation(message);
-      const sessionPrompt = historyOutOfBand ? `${prompt}\n\n${earlier}` : prompt;
+      const instructions = isInternalToolProxy(mcpServers[MCP_CORE])
+        ? prompt + '\nFor Nimbalyst tools named in these instructions, search by bare name using tool_search, then use call_tool with the returned name and arguments_json.'
+        : prompt;
+      const sessionPrompt = historyOutOfBand ? `${instructions}\n\n${earlier}` : instructions;
       const key = model.slice(4);
       // agy 1.5.24 advertises `_meta.antigravity.systemPrompt.append`; the
       // protocol uses it at session/new and session/load when offered, so
@@ -315,9 +333,8 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
       const session = prior ? await this.protocol.resumeSession(prior, options) : await this.protocol.createSession(options);
       this.sessions.captureSessionId(sessionId, session.id);
       this.currentAcpSessionId = session.id;
-      // Only the workspace agy actually ran in: a worktree can carry skills its
-      // parent project does not, so its catalog must not stand in for the parent's.
-      this.acpSessionWorkspaces.set(session.id, [workspacePath]);
+      // An already-connected ACP session keeps the MCP config it accepted.
+      const toolProxy = this.connectedSessions.get(session.id)?.toolProxy === true;
       const known = this.protocol.getAvailableCommands(session.id);
       if (known.length) this.rememberCatalog(session.id, known);
       if (controller.signal.aborted) return;
@@ -331,7 +348,7 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
         const name = documentContext!.workflowInvocation!.name;
         if (!native?.some(command => command.name === name)) turnText = workflowPrompt;
       }
-      this.activeTurn = { id: session.id, sessionId, permissionsPath, signal: controller.signal };
+      this.activeTurn = { id: session.id, sessionId, permissionsPath, toolProxy, signal: controller.signal };
       const content = earlier && !historyOutOfBand ? `${earlier}\n\n${turnText}` : turnText;
       const input = { content, systemPrompt: sessionPrompt, attachments, sessionId, abortSignal: controller.signal };
       for await (const event of this.protocol.sendMessage(session, input)) {
@@ -341,7 +358,9 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
           yield { type: 'text', content: event.content };
         } else if (event.type === 'tool_call' && event.toolCall) {
           await flushText();
-          const call = event.toolCall;
+          const target = toolProxy && event.toolCall.name === AGY_PROXY_CALL
+            ? resolveProxyTarget(event.toolCall.arguments) : undefined;
+          const call = target ? { ...event.toolCall, ...target } : event.toolCall;
           // The elicitation handler persists the answerable card and its result.
           if (this.presentQuestion && (call.name === 'Run ask_question' || call.name === 'ask_question')) continue;
           if (call.result !== undefined) {
@@ -375,7 +394,7 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
   destroy(): void {
     this.abort();
     this.currentAcpSessionId = undefined;
-    this.acpSessionWorkspaces.clear();
+    this.connectedSessions.clear();
     this.protocol.destroy();
     super.destroy();
   }
@@ -391,6 +410,10 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
     if (trust.mode === 'bypass-all') {
       return { decision: 'allow', scope: 'once' };
     }
+    // Discovery returns schemas that direct MCP clients already get via tools/list.
+    if (ctx.toolProxy && request.toolName === `Run mcp_${MCP_CORE}_${MCP_PROXY_TOOL_NAMES.SEARCH}`) {
+      return { decision: 'allow', scope: 'once' };
+    }
     if (trust.mode === 'allow-all' && AGY_FILE_TOOLS.has(request.toolName)) {
       return { decision: 'allow', scope: 'once' };
     }
@@ -401,8 +424,14 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
         : {}
     ) as Record<string, unknown>;
 
+    const proxyCall = ctx.toolProxy && request.toolName === AGY_PROXY_CALL;
+    const target = proxyCall ? resolveProxyTarget(input) : undefined;
+    if (proxyCall && !target) return { decision: 'deny', scope: 'once' };
+    const toolName = target?.name ?? request.toolName;
+    const toolInput = target?.arguments ?? input;
+
     if (permissionsPath) {
-      const pattern = generateToolPattern(request.toolName, input);
+      const pattern = generateToolPattern(toolName, toolInput);
       if (
         BaseAgentProvider.permissionPatternChecker
         && await BaseAgentProvider.permissionPatternChecker(permissionsPath, pattern)
@@ -425,8 +454,8 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
         logError: (msg, error) => console.error(msg, error),
       },
       {
-        toolName: request.toolName,
-        input,
+        toolName,
+        input: toolInput,
         options: { signal: ctx.signal, toolUseID: request.requestId },
         sessionId: ctx.sessionId,
         workspacePath: permissionsPath,

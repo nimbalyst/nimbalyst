@@ -14,6 +14,7 @@
 
 import {
   MCP_FIRST_PARTY_TOPOLOGY,
+  MCP_PROXY_ENDPOINT_PATH,
   MCP_EXTENSION_ENDPOINT_PREFIX,
   FIRST_PARTY_TOOL_TO_SERVER,
   MCP_CORE,
@@ -24,6 +25,7 @@ import {
 export type McpEndpointSelection =
   /** Legacy `/mcp`: the full first-party + all-extensions surface (migration). */
   | { kind: "legacy" }
+  | { kind: "proxy" }
   /** A first-party server endpoint (`/mcp/core`, `/mcp/trackers`, …). */
   | { kind: "firstParty"; configKey: string }
   /** A per-extension server endpoint (`/mcp/ext/<shortName>`). */
@@ -55,6 +57,7 @@ export function resolveMcpEndpoint(
   if (!isMcpEndpoint(pathname)) return null;
   const p = pathname as string;
 
+  if (p === MCP_PROXY_ENDPOINT_PATH) return { kind: "proxy" };
   if (p === "/mcp") return { kind: "legacy" };
 
   if (p.startsWith(MCP_EXTENSION_ENDPOINT_PREFIX)) {

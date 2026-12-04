@@ -137,6 +137,8 @@ export interface CodexACPProtocolDeps {
    * agy publishes it shortly after session/new and session/load return -- so
    * it is recorded per session regardless of whether a turn is active.
    */
+  /** Called after session/new or session/load accepts this configuration. */
+  onSessionConnected?: (sessionId: string, options: SessionOptions) => void;
   onAvailableCommands?: (sessionId: string, commands: ACPAvailableCommand[]) => void;
 }
 
@@ -288,6 +290,7 @@ export class CodexACPProtocol implements AgentProtocol {
   private readonly onPermissionRequest?: CodexACPProtocolDeps['onPermissionRequest'];
   private readonly onBeforeFileWrite?: OnBeforeFileWrite;
   private readonly onTurnFilesEdited?: OnTurnFilesEdited;
+  private readonly onSessionConnected?: CodexACPProtocolDeps['onSessionConnected'];
   private readonly onAvailableCommands?: CodexACPProtocolDeps['onAvailableCommands'];
 
   private childProcess: ChildProcessWithoutNullStreams | null = null;
@@ -329,6 +332,7 @@ export class CodexACPProtocol implements AgentProtocol {
     this.onPermissionRequest = deps?.onPermissionRequest;
     this.onBeforeFileWrite = deps?.onBeforeFileWrite;
     this.onTurnFilesEdited = deps?.onTurnFilesEdited;
+    this.onSessionConnected = deps?.onSessionConnected;
     this.onAvailableCommands = deps?.onAvailableCommands;
   }
 
@@ -439,6 +443,7 @@ export class CodexACPProtocol implements AgentProtocol {
       configOptions: result.configOptions ?? null,
     };
     this.sessionConfigs.set(result.sessionId, configState);
+    this.onSessionConnected?.(result.sessionId, options);
     if (meta) this.appendedSystemPromptSessions.add(result.sessionId);
 
     if (options.permissionMode) {
@@ -492,6 +497,7 @@ export class CodexACPProtocol implements AgentProtocol {
           models: loadResult?.models ?? null,
           configOptions: loadResult?.configOptions ?? null,
         });
+        this.onSessionConnected?.(sessionId, options);
         resumed = true;
       } catch (error) {
         if (this.platform === 'antigravity-gemini-acp') {
@@ -1198,6 +1204,10 @@ export class CodexACPProtocol implements AgentProtocol {
     }
 
     const cleaned = title.trim().replace(/^Tool:\s*/i, '');
+
+    // agy supplies the MCP identity in the title. The optional activity kind
+    // describes its effect and must not reclassify an MCP call as a file tool.
+    if (this.platform === 'antigravity-gemini-acp' && cleaned.startsWith('Run mcp_')) return cleaned;
 
     const match = /^([A-Za-z0-9_-]+)[./]([A-Za-z0-9_-]+)/.exec(cleaned);
     if (match) {

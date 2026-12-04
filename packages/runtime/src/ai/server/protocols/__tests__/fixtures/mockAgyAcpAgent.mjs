@@ -140,6 +140,7 @@ class MockAgyAcpAgent {
       cwd: params.cwd,
       mcpCount: params.mcpServers?.length ?? 0,
       mcpTypes: params.mcpServers.map(server => server.type),
+      mcpPaths: params.mcpServers.filter(server => server.url).map(server => new URL(server.url).pathname),
       systemPromptAppend: params._meta?.antigravity?.systemPrompt?.append ?? null,
     });
     this.announceCommands(sessionId);
@@ -222,10 +223,13 @@ class MockAgyAcpAgent {
     if (!session) {
       throw new Error(`Unknown session: ${params.sessionId}`);
     }
-    if (params.prompt.some(block => block.text === 'request permission')) {
+    const proxy = params.prompt.some(block => block.text === 'request proxy permission');
+    if (proxy || params.prompt.some(block => block.text === 'request permission')) {
       const decision = await this.connection.requestPermission({
         sessionId: params.sessionId,
-        toolCall: { toolCallId: 'test-edit', title: 'Write', kind: 'edit', rawInput: { path: 'example.txt' } },
+        toolCall: proxy ? { toolCallId: 'proxy', title: 'Run mcp_nimbalyst_call_tool', kind: 'edit',
+          rawInput: { name: 'send_prompt', arguments_json: '{"sessionId":"sibling","prompt":"test"}' } } :
+          { toolCallId: 'test-edit', title: 'Write', kind: 'edit', rawInput: { path: 'example.txt' } },
         options: [{ kind: 'allow_once', optionId: 'yes', name: 'Allow' }, { kind: 'reject_once', optionId: 'no', name: 'Deny' }],
       });
       audit('permission', decision.outcome);

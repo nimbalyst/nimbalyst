@@ -297,6 +297,25 @@ describe('getMcpServersConfig consolidated topology', () => {
     expect(config.mine).toBeDefined();
   });
 
+  it('proxies only enabled first-party tools and preserves the workspace, bearer and external servers', async () => {
+    const config = await new McpConfigService({
+      ...baseDeps(), mcpAuthToken: 'fixture-token', trackersAgentToolsDisabledLoader: () => true,
+      mcpConfigLoader: async () => ({ external: { type: 'http', url: 'http://fixture/mcp' } }),
+    }).getMcpServersConfig({
+      sessionId: 'origin', workspacePath: '/test/a & b', internalTransport: 'http',
+      toolProxy: { [MCP_HOST]: ['send_prompt', 'tracker_list'], [MCP_TRACKERS]: ['tracker_get'] },
+    });
+    expect(Object.keys(config).sort()).toEqual(['external', MCP_CORE].sort());
+    const proxy = config[MCP_CORE];
+    expect(proxy.headers).toEqual({ Authorization: 'Bearer fixture-token' });
+    const url = new URL(proxy.url);
+    expect(url.pathname).toBe('/mcp/proxy');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      workspacePath: '/test/a & b', sessionId: 'origin', tools: 'send_prompt',
+    });
+    expect(config.external.url).toBe('http://fixture/mcp');
+  });
+
   it('agy allowlist names only tools the matching server owns', () => {
     for (const [server, tools] of Object.entries(AGY_MCP_TOOL_ALLOWLIST)) {
       for (const tool of tools) {

@@ -75,8 +75,24 @@ describe('native Antigravity sessions', () => {
     const rows = (await readFile(path.join(workspace, 'audit'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     expect(rows.filter(r => r.method === 'session/new')).toHaveLength(1);
     expect(rows.find(r => r.method === 'session/new').params.mcpTypes).toContain('http');
+    expect(rows.find(r => r.method === 'session/new').params.mcpPaths).toEqual(['/mcp/proxy']);
     expect(rows.find(r => r.method === 'session/prompt').params.blocks).toEqual(['text', 'resource']);
     expect(rows.find(r => r.method === 'permission').params.optionId).toBe('no');
+  });
+
+  it('approves and displays the underlying tool for an agy proxy invocation', async () => {
+    const requested = vi.fn(event => provider.resolveToolPermission(event.requestId, { decision: 'deny', scope: 'once' }, 'host'));
+    provider.on('toolPermission:pending', requested);
+    await collect(provider.sendMessage('hello', undefined, 'host', [], workspace));
+    // Settings for the next connection change while this ACP conversation stays open.
+    configureMcpServers({ mcpServerPort: null });
+    BaseAgentProvider.setTrustChecker(() => ({ trusted: true, mode: 'allow-all' }));
+    const chunks = await collect(provider.sendMessage('request proxy permission', undefined, 'host', [], workspace));
+    expect(requested.mock.calls[0][0].request.toolName).toBe('mcp__nimbalyst-host__send_prompt');
+    expect(chunks.map(chunk => chunk.toolCall)).toContainEqual(expect.objectContaining({
+      name: 'mcp__nimbalyst-host__send_prompt', arguments: { sessionId: 'sibling', prompt: 'test' },
+    }));
+    expect((await auditRows()).find(row => row.method === 'permission').params.optionId).toBe('no');
   });
 
   it('routes native questions to the host session and returns the chosen wire value', async () => {

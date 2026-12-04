@@ -70,7 +70,7 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Grok Build (ACP)
 - Cursor Agent
 - Gemini via Google Antigravity (Connect-RPC over the user's Antigravity login; reports no usage numbers, so context and cost display as unavailable rather than guessed; Settings > Gemini signs in, switches, and signs out the Google account through the language server's own login RPCs, and picks up account changes made in the Antigravity IDE)
-- Native Gemini coding sessions via Antigravity CLI, with streamed text and tools, per-action approvals, Nimbalyst MCP tools, image and document attachments, and conversation resume.
+- Native Gemini coding sessions via Antigravity CLI, with streamed text and tools, per-action approvals, on-demand discovery and invocation of Nimbalyst MCP tools including sibling-session messaging, image and document attachments, and conversation resume.
 - Gemini command and skill autocomplete for explicit workspace and extension workflows on both Gemini transports; native Antigravity CLI commands are discovered from the running session.
 - OpenCode, with slash commands, Compact, agent roles, and a model picker populated from the user's connected accounts
 

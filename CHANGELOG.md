@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Gemini CLI sessions can discover and call Nimbalyst tools such as `send_prompt` even when the CLI limits how many tool definitions it loads.
 - Recursive file masks in Quick Open and the Git Changes filter now match files directly in the named folder as well as its subfolders.
 - Gemini sessions offer command and skill autocomplete and resolve workspace and extension workflows on both Gemini backends.
 - Gemini CLI models appear once in the model picker and use the separate effort dropdown, while saved sessions keep their selected effort.

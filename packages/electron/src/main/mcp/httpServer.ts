@@ -2,6 +2,8 @@ import { handleConsumeSessionInbox } from './tools/consumeSessionInbox';
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { FIRST_PARTY_TOOL_TO_SERVER, MCP_CORE, MCP_PROXY_TOOL_NAMES, parseMcpProxyCall } from "@nimbalyst/runtime/ai/server";
+import { proxyToolSchemas, searchProxyCatalog, validateProxyArguments } from "./mcpToolProxy";
 import { connectMcpTransport } from "./connectMcpTransport";
 import {
   CallToolRequestSchema,
@@ -406,7 +408,7 @@ const META_AGENT_TOOL_NAMES = new Set(META_AGENT_TOOL_DEFS.map((t) => t.name));
 
 // ---- MCP Server Factory ----
 
-function createSharedMcpServer(
+export function createSharedMcpServer(
   workspacePath: string | undefined,
   sessionId: string | undefined,
   endpoint: McpEndpointSelection = { kind: "legacy" },
@@ -427,7 +429,7 @@ function createSharedMcpServer(
       ? endpoint.configKey
       : endpoint.kind === "extension"
         ? `nimbalyst-${endpoint.extensionShortName}`
-        : "nimbalyst-fallback";
+        : endpoint.kind === "proxy" ? MCP_CORE : "nimbalyst-fallback";
 
   const server = new Server(
     { name: serverName, version: "1.0.0" },
@@ -438,8 +440,42 @@ function createSharedMcpServer(
     console.error(`[MCP:${serverName}] Server error:`, error);
   };
 
+  async function listBuiltInTools() {
+    // update_session_meta carries a dynamic description (workspace tag list);
+    // built async per session. Folded into the eager core (`nimbalyst`).
+    const sessionMetaSchemas = await buildSessionMetaToolSchemas(sessionId ?? "");
+
+    return [
+      ...getEditorToolSchemas(sessionId),
+      ...CANVAS_WORKING_SET_TOOL_SCHEMAS.map((tool) => ({ ...tool })),
+      ...getCollabIndexToolSchemas(),
+      ...getCollabReadToolSchemas(),
+      ...getRequestFeedbackToolSchemas(),
+      ...displayToolSchemas,
+      ...voiceToolSchemas,
+      ...getInteractiveToolSchemas(sessionId),
+      ...trackerToolSchemas,
+      ...feedbackToolSchemas,
+      // Host surface (settings + session-context + meta-agent) on `/mcp/host`;
+      // update_session_meta on the eager core. The topology reverse index routes
+      // each schema to its endpoint via selectFirstPartyToolsForEndpoint.
+      ...settingsToolSchemas,
+      ...SESSION_CONTEXT_TOOL_SCHEMAS,
+      ...META_AGENT_TOOL_DEFS,
+      ...sessionMetaSchemas,
+    ];
+  }
+
+  async function proxyCatalog() {
+    return (await listBuiltInTools()).filter(tool =>
+      toolAllowlist?.has(tool.name) && FIRST_PARTY_TOOL_TO_SERVER.has(tool.name) &&
+      !(excludeHostSettings && SETTINGS_TOOL_NAMES.has(tool.name))
+    );
+  }
+
   // Register tool list handler
   server.setRequestHandler(ListToolsRequestSchema, async () => {
+    if (endpoint.kind === "proxy") return { tools: proxyToolSchemas };
     let allTools: Array<{ name: string; description: string; inputSchema: any }>;
 
     if (endpoint.kind === "extension") {
@@ -475,30 +511,7 @@ function createSharedMcpServer(
       };
     }
 
-    // update_session_meta carries a dynamic description (workspace tag list);
-    // built async per session. Folded into the eager core (`nimbalyst`).
-    const sessionMetaSchemas = await buildSessionMetaToolSchemas(sessionId ?? "");
-
-    const builtInTools: Array<{ name: string; description: string; inputSchema: any }> = [
-      ...getEditorToolSchemas(sessionId),
-      ...CANVAS_WORKING_SET_TOOL_SCHEMAS.map((tool) => ({ ...tool })),
-      ...getCollabIndexToolSchemas(),
-      ...getCollabReadToolSchemas(),
-      ...getRequestFeedbackToolSchemas(),
-      ...displayToolSchemas,
-      ...voiceToolSchemas,
-      ...getInteractiveToolSchemas(sessionId),
-      ...trackerToolSchemas,
-      ...feedbackToolSchemas,
-      // Host surface (settings + session-context + meta-agent) on `/mcp/host`;
-      // update_session_meta on the eager core. The topology reverse index routes
-      // each schema to its endpoint via selectFirstPartyToolsForEndpoint.
-      ...settingsToolSchemas,
-      ...SESSION_CONTEXT_TOOL_SCHEMAS,
-      ...META_AGENT_TOOL_DEFS,
-      ...sessionMetaSchemas,
-    ];
-
+    const builtInTools = await listBuiltInTools();
     if (endpoint.kind === "firstParty") {
       // First-party endpoint: only the topology subset for this server.
       allTools = selectFirstPartyToolsForEndpoint(
@@ -534,6 +547,25 @@ function createSharedMcpServer(
   // watchdog never aborts a question the user is still looking at, and the
   // abort signal so a cancelled call tears its waiter down (#1341).
   server.setRequestHandler(CallToolRequestSchema, withTrackerSchemaWorkspace(workspacePath, async (request: any, extra: any) => {
+    if (endpoint.kind === "proxy") {
+      const { name: operation, arguments: input } = request.params;
+      const fail = (text: string) => ({ content: [{ type: "text", text }], isError: true });
+      if (operation === MCP_PROXY_TOOL_NAMES.SEARCH) {
+        if (typeof input?.query !== "string") return fail("Expected a search query.");
+        const matches = searchProxyCatalog(await proxyCatalog(), input.query);
+        return { content: [{ type: "text", text: JSON.stringify(matches) }] };
+      }
+      if (operation !== MCP_PROXY_TOOL_NAMES.CALL) return fail("Unknown proxy operation.");
+      const call = parseMcpProxyCall(input);
+      if (!call) return fail("Expected a tool name and arguments_json encoding a JSON object.");
+      const tool = (await proxyCatalog()).find(candidate => candidate.name === call.name);
+      if (!tool) return fail("Tool unavailable in this session.");
+      const validation = validateProxyArguments(tool.inputSchema, call.args);
+      if (!validation.valid) return fail(validation.errorMessage);
+      // Keep MCP request metadata, progress notifications, abort signal and
+      // the connection's session/workspace when invoking the usual handler.
+      request = { ...request, params: { ...request.params, name: call.name, arguments: call.args } };
+    }
     const { name, arguments: args } = request.params;
     logger.mcp.debug(`[MCP Server] Tool called: ${name}`);
 

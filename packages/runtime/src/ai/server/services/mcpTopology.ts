@@ -67,6 +67,34 @@ export const MCP_SERVER_CONFIG_PREFIX = 'nimbalyst-';
 export const MCP_EXTENSION_ENDPOINT_PREFIX = '/mcp/ext/';
 
 /**
+ * Endpoint path for the compact search/call proxy server used by harnesses
+ * (such as `agy acp`) that enforce a small eager MCP schema budget with no
+ * native `tool_search` fallback.
+ */
+export const MCP_PROXY_ENDPOINT_PATH = '/mcp/proxy';
+
+/** Tool names exposed on `MCP_PROXY_ENDPOINT_PATH`. */
+export const MCP_PROXY_TOOL_NAMES = {
+  SEARCH: 'tool_search',
+  CALL: 'call_tool',
+} as const;
+
+/** agy passes tool arguments through a string field to keep the eager schema closed and small. */
+export function parseMcpProxyCall(input: unknown): { name: string; args: Record<string, unknown> } | undefined {
+  if (!input || typeof input !== 'object' || !('name' in input) || typeof input.name !== 'string' ||
+      !('arguments_json' in input) || typeof input.arguments_json !== 'string') return;
+  try {
+    const args: unknown = JSON.parse(input.arguments_json);
+    if (args && typeof args === 'object' && !Array.isArray(args)) {
+      return { name: input.name, args: args as Record<string, unknown> };
+    }
+  } catch {
+    // An incomplete ACP preview or malformed invocation has no target arguments.
+  }
+  return undefined;
+}
+
+/**
  * Config-keys retired by this refactor. Their tools redistribute into the
  * servers above; no aliases are kept (project is pre-public).
  */
