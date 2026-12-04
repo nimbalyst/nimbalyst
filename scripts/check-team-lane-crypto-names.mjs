@@ -17,8 +17,8 @@
  * merge architecturally impossible -- ruling out the correct design. The names
  * were not a cosmetic debt; they changed a conclusion.
  *
- * Scope note: this checks IDENTIFIERS, not prose. Comments and string literals
- * are stripped before matching, so "the server encrypts at rest with the team
+ * Scope note: this checks IDENTIFIERS, not prose. Only TypeScript identifiers
+ * are matched, so "the server encrypts at rest with the team
  * DEK" is fine -- that sentence is true and worth keeping. What is banned is a
  * *name* that asserts client-side crypto.
  *
@@ -26,6 +26,7 @@
  * to write down why an encryption-sounding identifier is correct. See
  * docs/IDENTITY_AUTH_AND_ROOMS.md section 6 for the lane table.
  */
+import ts from 'typescript';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -40,10 +41,10 @@ const repoRoot = path.resolve(scriptDir, '..');
  */
 export const TEAM_LANE_FILES = [
   'packages/collab-protocol/src/teamTracker.ts',
-  'packages/runtime/src/sync/trackerProtocol.ts',
-  'packages/runtime/src/sync/trackerEnvelopeCodec.ts',
-  'packages/runtime/src/sync/TrackerSyncEngine.ts',
-  'packages/runtime/src/sync/trackerPersistence.ts',
+  'packages/tracker-engine/src/trackerProtocol.ts',
+  'packages/tracker-engine/src/trackerEnvelopeCodec.ts',
+  'packages/tracker-engine/src/TrackerSyncEngine.ts',
+  'packages/tracker-engine/src/trackerPersistence.ts',
   'packages/runtime/src/sync/DocumentSync.ts',
 ];
 
@@ -79,60 +80,19 @@ export const ALLOWED_NAMES = new Map([
   ],
 ]);
 
-/** Identifier shapes that assert crypto. */
-const BANNED_IDENTIFIER = /\b(?:[A-Za-z_$][A-Za-z0-9_$]*)?(?:[Ee]ncrypt|[Dd]ecrypt)[A-Za-z0-9_$]*\b/g;
-
-/**
- * Remove comments and string/template literals so prose describing the (real)
- * server-side encryption does not trip the identifier check.
- */
-export function stripCommentsAndStrings(source) {
-  let out = '';
-  let i = 0;
-  const n = source.length;
-  while (i < n) {
-    const c = source[i];
-    const next = source[i + 1];
-    if (c === '/' && next === '/') {
-      while (i < n && source[i] !== '\n') i += 1;
-      continue;
-    }
-    if (c === '/' && next === '*') {
-      i += 2;
-      while (i < n && !(source[i] === '*' && source[i + 1] === '/')) i += 1;
-      i += 2;
-      continue;
-    }
-    if (c === '"' || c === "'" || c === '`') {
-      const quote = c;
-      i += 1;
-      while (i < n && source[i] !== quote) {
-        if (source[i] === '\\') i += 1;
-        i += 1;
-      }
-      i += 1;
-      out += ' ';
-      continue;
-    }
-    out += c;
-    i += 1;
-  }
-  return out;
-}
-
 export function findBannedNames(files = TEAM_LANE_FILES, root = repoRoot) {
   const violations = [];
-  for (const rel of files) {
-    const source = readFileSync(path.join(root, rel), 'utf8');
-    const code = stripCommentsAndStrings(source);
-    const lines = code.split('\n');
-    lines.forEach((line, index) => {
-      for (const match of line.matchAll(BANNED_IDENTIFIER)) {
-        const name = match[0];
-        if (ALLOWED_NAMES.has(name)) continue;
-        violations.push({ file: rel, line: index + 1, name });
+  for (const file of files) {
+    const source = readFileSync(path.join(root, file), 'utf8');
+    const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+    function visit(node) {
+      if (ts.isIdentifier(node) && /encrypt|decrypt/i.test(node.text) && !ALLOWED_NAMES.has(node.text)) {
+        const { line } = ast.getLineAndCharacterOfPosition(node.getStart(ast));
+        violations.push({ file, line: line + 1, name: node.text });
       }
-    });
+      ts.forEachChild(node, visit);
+    }
+    visit(ast);
   }
   return violations;
 }

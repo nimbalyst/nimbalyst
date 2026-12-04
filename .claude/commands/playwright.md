@@ -234,7 +234,7 @@ pnpm exec playwright test e2e/editor/my-test.spec.ts --headed
 pnpm exec playwright test e2e/editor/my-test.spec.ts:55
 ```
 
-NEVER use parallel execution. NEVER use unnecessarily long timeouts when running tests.
+Use the shortest timeout that covers the operation.
 
 ### 12. NEVER Skip or Disable Tests Without Asking
 
