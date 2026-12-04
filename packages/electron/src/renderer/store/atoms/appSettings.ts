@@ -21,7 +21,7 @@ import { SAVED_CREDENTIAL } from '../../../shared/providerCredentials';
 import { atom, type Atom } from 'jotai';
 import { copyToClipboard } from '@nimbalyst/runtime/utils/clipboard';
 import { store } from '@nimbalyst/runtime/store';
-import { type EffortLevel, type ThinkingMode, DEFAULT_EFFORT_LEVEL, DEFAULT_THINKING_MODE, parseEffortLevel, parseThinkingMode } from '@nimbalyst/runtime/ai/server/effortLevels';
+import { type EffortDefaults, type EffortLevel, type ThinkingMode, DEFAULT_EFFORT_LEVEL, DEFAULT_THINKING_MODE, collectModelEffortDefaults, parseEffortLevel, parseThinkingMode } from '@nimbalyst/runtime/ai/server/effortLevels';
 import { AlphaFeatureTag, getDefaultAlphaFeatures } from '../../../shared/alphaFeatures';
 import { BetaFeatureTag } from '../../../shared/betaFeatures';
 import { DeveloperFeatureTag, DEVELOPER_FEATURES, getDefaultDeveloperFeatures, enableAllDeveloperFeatures, disableAllDeveloperFeatures, areAllDeveloperFeaturesEnabled } from '../../../shared/developerFeatures';
@@ -1084,8 +1084,10 @@ export async function initAIDebugSettings(): Promise<AIDebugSettings> {
 export interface AgentModeSettings {
   /** The last model selected by the user in agent mode, used as default for new sessions */
   defaultModel: string;
-  /** The effort level for Opus 4.6 adaptive reasoning (low/medium/high/max) */
+  /** The effort last chosen for any model; the fallback for models never used */
   defaultEffortLevel: EffortLevel;
+  /** The effort last chosen per model id (provider-qualified) */
+  lastEffortByModel: Record<string, EffortLevel>;
   /** The last extended-thinking mode the user picked, used as default for new sessions */
   defaultThinkingMode: ThinkingMode;
 }
@@ -1096,6 +1098,7 @@ export interface AgentModeSettings {
 const defaultAgentModeSettings: AgentModeSettings = {
   defaultModel: 'claude-code:opus-1m',
   defaultEffortLevel: DEFAULT_EFFORT_LEVEL,
+  lastEffortByModel: {},
   defaultThinkingMode: DEFAULT_THINKING_MODE,
 };
 
@@ -1141,6 +1144,20 @@ export const defaultAgentModelAtom = atom((get) => get(agentModeSettingsAtom).de
 export const defaultEffortLevelAtom = atom((get) => get(agentModeSettingsAtom).defaultEffortLevel);
 
 /**
+ * Every source a session with no explicit effort draws from: pinned per-model
+ * defaults from each provider's settings, the per-model last-used efforts, and
+ * the global last-used effort. Resolve with `resolveDefaultEffortForModel`.
+ */
+export const effortDefaultsAtom = atom<EffortDefaults>((get) => {
+  const { defaultEffortLevel, lastEffortByModel } = get(agentModeSettingsAtom);
+  return {
+    pinned: collectModelEffortDefaults(get(aiProviderSettingsAtom).providers),
+    lastByModel: lastEffortByModel,
+    globalLast: defaultEffortLevel,
+  };
+});
+
+/**
  * Default extended-thinking mode for new agent sessions.
  */
 export const defaultThinkingModeAtom = atom((get) => get(agentModeSettingsAtom).defaultThinkingMode);
@@ -1162,6 +1179,27 @@ export const setAgentModeSettingsAtom = atom(
 );
 
 /**
+ * Record the user choosing an effort for a model in a selector: it becomes the
+ * effort last used with that model. Written straight through (not debounced)
+ * because main merges one entry at a time, so windows never clobber each
+ * other's entries. Callers still set `defaultEffortLevel` as before.
+ */
+export const recordEffortChoiceAtom = atom(
+  null,
+  (get, set, { level, model }: { level: EffortLevel; model: string | null | undefined }) => {
+    if (!model) return;
+    const current = get(agentModeSettingsAtom);
+    if (current.lastEffortByModel[model] === level) return;
+    set(agentModeSettingsAtom, { ...current, lastEffortByModel: { ...current.lastEffortByModel, [model]: level } });
+    if (typeof window !== 'undefined' && window.electronAPI) {
+      void window.electronAPI.invoke('settings:record-effort-choice', level, model).catch((error: unknown) => {
+        console.error('[appSettings] Failed to record effort choice:', error);
+      });
+    }
+  }
+);
+
+/**
  * Initialize agent mode settings from IPC.
  * Call this once at app startup.
  */
@@ -1175,9 +1213,11 @@ export async function initAgentModeSettings(): Promise<AgentModeSettings> {
     const defaultModel = await window.electronAPI.invoke('settings:get-default-ai-model');
     const defaultEffortLevel = await window.electronAPI.invoke('settings:get-default-effort-level');
     const defaultThinkingMode = await window.electronAPI.invoke('settings:get-default-thinking-mode');
+    const lastEffortByModel = await window.electronAPI.invoke('settings:get-last-effort-by-model');
     const result = {
       defaultModel: defaultModel ?? defaultAgentModeSettings.defaultModel,
       defaultEffortLevel: parseEffortLevel(defaultEffortLevel),
+      lastEffortByModel: (lastEffortByModel && typeof lastEffortByModel === 'object' ? lastEffortByModel : {}) as Record<string, EffortLevel>,
       defaultThinkingMode: parseThinkingMode(defaultThinkingMode),
     };
     return result;
@@ -1204,6 +1244,8 @@ export interface ProviderConfig {
   models?: string[];
   /** Model IDs hidden from the session picker (denylist; wins over `models`). */
   hiddenModels?: string[];
+  /** Pinned default effort per model id (provider-qualified). Absent = use the model's last-used effort. */
+  modelEffortDefaults?: Record<string, EffortLevel>;
   testStatus?: 'idle' | 'testing' | 'success' | 'error';
   testMessage?: string;
   installed?: boolean;

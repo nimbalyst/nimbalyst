@@ -32,6 +32,12 @@ export const ProviderConfigSchema = z.object({
   baseUrl: z.string().optional(),
   models: z.array(z.string()).optional(),
   hiddenModels: z.array(z.string()).optional(),
+  /**
+   * Pinned default effort per model id; a model with no entry uses its
+   * last-used effort. Values stay plain strings so one unknown level can't fail
+   * the whole provider config's parse; `collectModelEffortDefaults` drops them.
+   */
+  modelEffortDefaults: z.record(z.string(), z.string()).optional(),
   testStatus: ProviderTestStatusSchema,
   testMessage: z.string().optional(),
   installed: z.boolean().optional(),

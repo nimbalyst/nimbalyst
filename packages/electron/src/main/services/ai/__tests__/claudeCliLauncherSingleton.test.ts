@@ -29,7 +29,7 @@ vi.mock('../../AgentWorkflowService', () => ({
 vi.mock('../../PermissionService', () => ({
   getPermissionService: () => ({ getPermissionMode: () => 'default' }),
 }));
-vi.mock('../../../utils/store', () => ({ getDefaultEffortLevel: () => undefined }));
+vi.mock('../../../utils/store', () => ({ getDefaultEffortLevel: () => undefined, getDefaultEffortLevelForModel: () => undefined }));
 vi.mock('../../attachments/attachmentStagingRoot', () => ({
   resolveAttachmentStagingAllowDirectories: () => [],
 }));

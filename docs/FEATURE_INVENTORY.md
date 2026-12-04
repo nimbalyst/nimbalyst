@@ -122,6 +122,7 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Plan mode toggle (Shift+Tab)
 - Suggested next prompt for Claude Code sessions (on by default, toggle under Agent Features): shown in the empty input after a turn you started, Tab fills it in; skipped for turns started by agents or automations
 - Model-aware reasoning effort selector, including Ultra for supported Codex models
+- Per-model default effort: the Claude Agent, Claude Code CLI, OpenAI Codex, and Gemini settings pages list each model with an optional default effort, applied to new sessions and when switching a session to that model; models without one start at the effort last chosen for that model
 - Model selector (per-session or per-workstream)
 - Codex model list includes models reported by the bundled codex binary's catalog (`model/list`), so a model it supports appears before Nimbalyst's built-in list is updated
 - Context window usage display with pace tracking

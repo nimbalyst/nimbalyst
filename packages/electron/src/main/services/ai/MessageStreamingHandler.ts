@@ -112,7 +112,7 @@ import {
   markCommunityPopupShown,
   wasCommunityPopupShownThisLaunch,
   incrementCompletedSessionsWithTools,
-  getDefaultEffortLevel,
+  getDefaultEffortLevelForModel,
   getDefaultThinkingMode,
   getAppSetting,
 } from '../../utils/store';
@@ -709,7 +709,7 @@ export class MessageStreamingHandler {
       if (isProviderClaudeCode) {
       }
 
-      const reinitEffortLevel = resolveSessionEffortLevel((session.metadata as any)?.effortLevel, session.model || session.providerConfig?.model, getDefaultEffortLevel());
+      const reinitEffortLevel = resolveSessionEffortLevel((session.metadata as any)?.effortLevel, session.model || session.providerConfig?.model, getDefaultEffortLevelForModel(session.model || session.providerConfig?.model, session.provider));
       const reinitConfig: any = {
         apiKey,
         maxTokens: (session.providerConfig as any)?.maxTokens,
@@ -1407,7 +1407,7 @@ export class MessageStreamingHandler {
       } else {
         // Refresh credentials every turn for all providers so key changes in settings apply immediately.
         const freshApiKey = this.svc.getApiKeyForProvider(session.provider, effectiveWorkspacePath);
-        const turnEffortLevel = resolveSessionEffortLevel((session.metadata as any)?.effortLevel, session.model || session.providerConfig?.model, getDefaultEffortLevel());
+        const turnEffortLevel = resolveSessionEffortLevel((session.metadata as any)?.effortLevel, session.model || session.providerConfig?.model, getDefaultEffortLevelForModel(session.model || session.providerConfig?.model, session.provider));
         const turnConfig: any = {
           apiKey: freshApiKey,
           maxTokens: (session.providerConfig as any)?.maxTokens,

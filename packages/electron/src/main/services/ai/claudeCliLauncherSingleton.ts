@@ -143,14 +143,16 @@ function prepareAttachmentsAllowDir(workspacePath: string): string[] | undefined
 }
 
 /**
- * Combine the saved session effort with the app default.
+ * Combine the saved session effort with the default for the session's model.
  */
 async function resolveClaudeCliEffortLevel(
   input: EnsureClaudeCliSessionInput,
   sessionEffort: unknown,
+  sessionModel: string | null | undefined,
 ): Promise<string | undefined> {
   const { resolveEffortLevel } = await import('@nimbalyst/runtime/ai/server/effortLevels');
-  const { getDefaultEffortLevel } = await import('../../utils/store');
+  const { getDefaultEffortLevelForModel } = await import('../../utils/store');
+  const getDefaultEffortLevel = () => getDefaultEffortLevelForModel(sessionModel ?? input.model, 'claude-code-cli');
   return resolveClaudeCliEffort(
     { explicit: input.effortLevel, sessionId: input.sessionId },
     {
@@ -337,7 +339,7 @@ export async function ensureClaudeCliSession(
       // CLAUDE_CODE_EFFORT_LEVEL; the CLI path never did, so the selector had no
       // effect here. Resolve the same way the SDK path does (session selection,
       // then app default). Best-effort: a failed lookup leaves the app default.
-      const effortLevel = await resolveClaudeCliEffortLevel(input, session?.metadata?.effortLevel);
+      const effortLevel = await resolveClaudeCliEffortLevel(input, session?.metadata?.effortLevel, session?.model);
 
       firstIdleReportSignal?.throwIfAborted();
       await launcher.launch({

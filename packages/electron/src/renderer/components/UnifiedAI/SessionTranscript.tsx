@@ -17,7 +17,7 @@ import { RemoteSessionTranscript } from './RemoteSessionTranscript';
  */
 
 import React, { useCallback, useRef, useImperativeHandle, forwardRef, useEffect, useState, useMemo } from 'react';
-import { effortDefaultsAfterChange, resolveSessionEffortLevel, sessionEffortChange } from '@nimbalyst/runtime/ai/server/effortLevels';
+import { effortDefaultsAfterChange, getPinnedEffortForModel, resolveDefaultEffortForModel, resolveSessionEffortLevel, sessionEffortChange } from '@nimbalyst/runtime/ai/server/effortLevels';
 import { useModelEffortLevelsVersion } from '../../hooks/useModelEffortLevelsVersion';
 import { useAtom, useSetAtom, useAtomValue } from 'jotai';
 import { store, registerInteractiveWidgetHost, unregisterInteractiveWidgetHost } from '@nimbalyst/runtime/store';
@@ -133,7 +133,7 @@ import {
   type ComposerDisabledReason,
   type SendBlockedReason,
 } from '../../../shared/analytics/sendOutcomes';
-import { setAgentModeSettingsAtom, showPromptAdditionsAtom, hasExternalEditorAtom, externalEditorNameAtom, openInExternalEditorAtom, defaultAgentModelAtom, defaultEffortLevelAtom, defaultThinkingModeAtom, chatShowToolCallsAtom, developerModeAtom } from '../../store/atoms/appSettings';
+import { setAgentModeSettingsAtom, showPromptAdditionsAtom, hasExternalEditorAtom, externalEditorNameAtom, openInExternalEditorAtom, defaultAgentModelAtom, effortDefaultsAtom, recordEffortChoiceAtom, defaultThinkingModeAtom, chatShowToolCallsAtom, developerModeAtom } from '../../store/atoms/appSettings';
 import { persistSessionMetadataUpdate, supportsEffortLevel, supportsThinkingToggle, parseEffortLevel, resolveThinkingMode, type EffortLevel, type ThinkingMode } from '../../utils/modelUtils';
 import { buildPlanImplementationPrompt, resolvePlanFilePath } from '../../utils/pathUtils';
 import { resolveTranscriptClickPath } from '../../utils/resolveTranscriptClickPath';
@@ -446,7 +446,8 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   const sessionChildren = useAtomValue(sessionChildrenAtom(sessionId));
   const sessionParentId = useAtomValue(sessionParentIdAtom(sessionId));
   const defaultModel = useAtomValue(defaultAgentModelAtom);
-  const defaultEffortLevel = useAtomValue(defaultEffortLevelAtom);
+  const effortDefaults = useAtomValue(effortDefaultsAtom);
+  const recordEffortChoice = useSetAtom(recordEffortChoiceAtom);
   const defaultThinkingMode = useAtomValue(defaultThinkingModeAtom);
 
   const sessionData = useMemo(() => {
@@ -511,8 +512,11 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     // The same rule the main process applies to the turn, so the selector
     // shows what runs: a Gemini CLI session saved with a combined id
     // (`agy/gemini-4-neon-low`) runs at that suffix until the user picks one.
-    return resolveSessionEffortLevel(rawEffortLevel, currentModel, defaultEffortLevel) ?? parseEffortLevel(rawEffortLevel);
-  }, [rawEffortLevel, defaultEffortLevel, currentModel]);
+    // With no explicit effort, the model's own default applies: its pin from
+    // settings, else the effort last used with it, else the last used anywhere.
+    const modelDefault = resolveDefaultEffortForModel(currentModel, effortDefaults);
+    return resolveSessionEffortLevel(rawEffortLevel, currentModel, modelDefault) ?? parseEffortLevel(rawEffortLevel);
+  }, [rawEffortLevel, effortDefaults, currentModel]);
   // Extended-thinking is a power-user control: only surface the selector in
   // developer mode. When hidden, thinkingMode is never set, so the default
   // (adaptive/enabled) applies.
@@ -1631,8 +1635,20 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       console.error('[SessionTranscript] Failed to update model:', error);
       setCurrentModel(previousModel);
       setAgentModeSettings({ defaultModel: previousModel });
+      return;
     }
-  }, [currentModel, sessionId, setCurrentModel, setAgentModeSettings, provider, cliSessionCommitted]);
+    // A model with a pinned default effort brings it along, even when the
+    // session already had an effort; a model without one keeps the current
+    // effort.
+    const pinned = getPinnedEffortForModel(modelId, effortDefaults.pinned);
+    if (pinned && pinned !== effortLevel) {
+      try {
+        await updateSessionMetadataField(sessionId, 'effortLevel', pinned, null, updateSessionStore);
+      } catch (error) {
+        console.error('[SessionTranscript] Failed to apply pinned effort for model:', error);
+      }
+    }
+  }, [currentModel, sessionId, setCurrentModel, setAgentModeSettings, provider, cliSessionCommitted, effortDefaults, effortLevel, updateSessionStore]);
 
   const handleEffortLevelChange = useCallback(async (level: EffortLevel) => {
     const previousLevel = effortLevel;
@@ -1657,11 +1673,12 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       await updateSessionMetadataField(sessionId, 'effortLevel', level, null, updateSessionStore);
     }
     setAgentModeSettings(effortDefaultsAfterChange(level, defaultModel));
+    recordEffortChoice({ level, model: update.model ?? currentModel });
     track('ai_effort_level_changed', {
       effort_level: level,
       previous_level: previousLevel,
     });
-  }, [sessionId, updateSessionStore, setAgentModeSettings, effortLevel, currentModel, setCurrentModel, defaultModel]);
+  }, [sessionId, updateSessionStore, setAgentModeSettings, recordEffortChoice, effortLevel, currentModel, setCurrentModel, defaultModel]);
 
   const handleThinkingModeChange = useCallback(async (mode: ThinkingMode) => {
     const previousMode = thinkingMode;

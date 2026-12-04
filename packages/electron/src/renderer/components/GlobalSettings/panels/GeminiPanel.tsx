@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { geminiAuthVersionAtom, geminiLoginErrorAtom } from '../../../store/atoms/geminiUsageAtoms';
-import { ProviderConfig } from '../../Settings/SettingsView';
+import { ProviderConfig, Model } from '../../Settings/SettingsView';
+import { AvailableModelsSection, type ModelEffortDefaultsProps } from './AvailableModelsSection';
 import { SettingsToggle } from '../SettingsToggle';
 import { AlphaBadge, SETTINGS_ALPHA_TOOLTIP } from '../../common/AlphaBadge';
 
@@ -32,6 +33,13 @@ type InstallStatus = 'checking' | 'installed' | 'not-installed';
 interface GeminiPanelProps {
   config: ProviderConfig;
   onToggle: (enabled: boolean) => void;
+  /** The provider's models, for the visibility and default-effort list. */
+  availableModels?: Model[];
+  loading?: boolean;
+  onModelVisibilityToggle?: (modelId: string, visible: boolean) => void;
+  onSetAllVisible?: (visible: boolean) => void;
+  /** Per-model default effort; absent in project scope. */
+  effort?: ModelEffortDefaultsProps;
 }
 
 const ANTIGRAVITY_URL = 'https://antigravity.google';
@@ -275,7 +283,15 @@ function GeminiGoogleAuthSection() {
   );
 }
 
-export function GeminiPanel({ config, onToggle }: GeminiPanelProps) {
+export function GeminiPanel({
+  config,
+  onToggle,
+  availableModels,
+  loading = false,
+  onModelVisibilityToggle,
+  onSetAllVisible,
+  effort,
+}: GeminiPanelProps) {
   const [status, setStatus] = useState<InstallStatus>('checking');
   const [installPath, setInstallPath] = useState<string | null>(null);
 
@@ -378,6 +394,17 @@ export function GeminiPanel({ config, onToggle }: GeminiPanelProps) {
       {config.enabled && (
         <>
           {installPath && !/(^|[\\/])agy(?:\.exe)?$/i.test(installPath) && <GeminiGoogleAuthSection />}
+
+          {availableModels && onModelVisibilityToggle && onSetAllVisible && (
+            <AvailableModelsSection
+              models={availableModels}
+              hiddenModels={config.hiddenModels || []}
+              loading={loading}
+              onVisibilityToggle={onModelVisibilityToggle}
+              onSetAllVisible={onSetAllVisible}
+              effort={effort}
+            />
+          )}
 
           <div className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)]">
             <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">File tracking</h4>

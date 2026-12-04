@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useModelEffortLevelsVersion } from '../../hooks/useModelEffortLevelsVersion';
 import { agyEffortFamilyModelId } from '@nimbalyst/runtime/ai/server/agentCapabilities';
-import { effortDefaultsAfterChange, resolveSessionEffortLevel } from '@nimbalyst/runtime/ai/server/effortLevels';
+import { DEFAULT_EFFORT_LEVEL, effortDefaultsAfterChange, getPinnedEffortForModel, resolveDefaultEffortForModel, resolveSessionEffortLevel } from '@nimbalyst/runtime/ai/server/effortLevels';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import type { ChatAttachment } from '@nimbalyst/runtime/ai/server/types';
 import { ModelIdentifier } from '@nimbalyst/runtime/ai/server/types';
@@ -13,7 +13,8 @@ import { createNewSessionActionAtom } from '../../store/actions/sessionHistoryAc
 import { sessionLaunchPopupRequestAtom } from '../../store/atoms/appCommands';
 import {
   defaultAgentModelAtom,
-  defaultEffortLevelAtom,
+  effortDefaultsAtom,
+  recordEffortChoiceAtom,
   defaultThinkingModeAtom,
   developerModeAtom,
   setAgentModeSettingsAtom,
@@ -107,7 +108,8 @@ export const SessionLaunchPopup: React.FC<SessionLaunchPopupProps> = ({ workspac
   const draftAtom = useMemo(() => sessionLaunchDraftAtom(workspaceKey), [workspaceKey]);
   const [draft, setDraft] = useAtom(draftAtom);
   const defaultModel = useAtomValue(defaultAgentModelAtom);
-  const defaultEffortLevel = useAtomValue(defaultEffortLevelAtom);
+  const effortDefaults = useAtomValue(effortDefaultsAtom);
+  const recordEffortChoice = useSetAtom(recordEffortChoiceAtom);
   const defaultThinkingMode = useAtomValue(defaultThinkingModeAtom);
   const developerMode = useAtomValue(developerModeAtom);
   const sessionRegistry = useAtomValue(sessionRegistryAtom);
@@ -127,7 +129,10 @@ export const SessionLaunchPopup: React.FC<SessionLaunchPopupProps> = ({ workspac
   const provider = parsedModel?.provider ?? 'claude-code';
   // A saved default like `agy/gemini-4-neon-low` runs at its suffix unless the
   // user picks an effort here (which moves the draft to the family id).
-  const effortLevel = resolveSessionEffortLevel(draft.effortLevel, selectedModel, defaultEffortLevel) ?? defaultEffortLevel;
+  // Until the user picks one, the effort is the selected model's default: its
+  // pin from settings, else the effort last used with it, else the last used.
+  const modelDefaultEffort = resolveDefaultEffortForModel(selectedModel, effortDefaults) ?? effortDefaults.globalLast ?? DEFAULT_EFFORT_LEVEL;
+  const effortLevel = resolveSessionEffortLevel(draft.effortLevel, selectedModel, modelDefaultEffort) ?? modelDefaultEffort;
   const thinkingMode = resolveThinkingMode(draft.thinkingMode, defaultThinkingMode);
 
   const ensurePendingSessionId = useCallback(() => {
@@ -173,9 +178,12 @@ export const SessionLaunchPopup: React.FC<SessionLaunchPopupProps> = ({ workspac
   }, [setDraft]);
 
   const handleModelChange = useCallback((model: string) => {
-    setDraft((current) => ({ ...current, model }));
+    // A model with a pinned default effort brings it along, replacing an
+    // effort picked for the previous model; without a pin the draft keeps it.
+    const pinned = getPinnedEffortForModel(model, effortDefaults.pinned);
+    setDraft((current) => ({ ...current, model, ...(pinned ? { effortLevel: pinned } : {}) }));
     setAgentModeSettings({ defaultModel: model });
-  }, [setDraft, setAgentModeSettings]);
+  }, [setDraft, setAgentModeSettings, effortDefaults.pinned]);
 
   const handleEffortLevelChange = useCallback((nextEffort: EffortLevel) => {
     setDraft((current) => {
@@ -185,7 +193,8 @@ export const SessionLaunchPopup: React.FC<SessionLaunchPopupProps> = ({ workspac
     // The saved default model, not the draft's: a draft pointing at another
     // model must not replace the user's default.
     setAgentModeSettings(effortDefaultsAfterChange(nextEffort, defaultModel));
-  }, [setDraft, setAgentModeSettings, defaultModel]);
+    recordEffortChoice({ level: nextEffort, model: agyEffortFamilyModelId(selectedModel) ?? selectedModel });
+  }, [setDraft, setAgentModeSettings, recordEffortChoice, defaultModel, selectedModel]);
 
   const handleThinkingModeChange = useCallback((nextThinkingMode: ThinkingMode) => {
     setDraft((current) => ({ ...current, thinkingMode: nextThinkingMode }));

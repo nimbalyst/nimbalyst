@@ -51,7 +51,7 @@ import { findWindowByWorkspace, createWindow, isAppQuitting } from '../../window
 import {AnalyticsService} from "../analytics/AnalyticsService.ts";
 import {
   getAIProviderOverrides,
-  getDefaultEffortLevel,
+  getDefaultEffortLevelForModel,
   getDefaultThinkingMode,
 } from '../../utils/store';
 import { getAIProviderOverridesWithWorktreeFallback } from '../../utils/aiSettingsMerge';
@@ -903,7 +903,7 @@ export class AIService {
     const effectiveWorkspacePath = session.workspacePath || workspacePath;
     const apiKey = this.getApiKeyForProvider('claude-code', effectiveWorkspacePath);
 
-    const effortLevel = resolveSessionEffortLevel((session.metadata as any)?.effortLevel, session.model || session.providerConfig?.model, getDefaultEffortLevel());
+    const effortLevel = resolveSessionEffortLevel((session.metadata as any)?.effortLevel, session.model || session.providerConfig?.model, getDefaultEffortLevelForModel(session.model || session.providerConfig?.model, session.provider));
     const config: ProviderConfig = {
       maxTokens: (session.providerConfig as any)?.maxTokens,
       temperature: (session.providerConfig as any)?.temperature,

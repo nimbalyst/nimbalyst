@@ -195,6 +195,7 @@ vi.mock("../wikiSkillAvailability", () => ({ isWikiSkillAvailable: () => false }
 
 vi.mock("../../../utils/store", () => ({
   getDefaultEffortLevel: vi.fn(() => undefined),
+  getDefaultEffortLevelForModel: vi.fn(() => undefined),
   getDefaultThinkingMode: vi.fn(() => undefined),
   getAppSetting: vi.fn(() => undefined),
   shouldShowCommunityPopup: vi.fn(() => false),

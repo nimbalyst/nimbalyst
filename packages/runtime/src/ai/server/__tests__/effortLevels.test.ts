@@ -11,6 +11,8 @@ import {
   resolveThinkingMode,
   sessionEffortChange,
   effortDefaultsAfterChange,
+  resolveDefaultEffortForModel,
+  collectModelEffortDefaults,
   getModelEffortLevelsVersion,
   getRegisteredEffortLevels,
   registerModelEffortLevels,
@@ -221,5 +223,50 @@ describe('levels a model catalog reports', () => {
     expect(getRegisteredEffortLevels('antigravity-gemini-agent:agy/gemini-pro-orchestrator')).toEqual([]);
     expect(getRegisteredEffortLevels('antigravity-gemini-agent:agy/unknown')).toEqual([]);
     resetModelEffortLevelsForTests();
+  });
+});
+
+describe('resolveDefaultEffortForModel', () => {
+  const defaults = {
+    pinned: { 'claude-code:sonnet': 'high', 'claude-code:opus': 'medium' } as const,
+    lastByModel: { 'claude-code:opus': 'max', 'claude-code:haiku': 'low' } as const,
+    globalLast: 'xhigh' as const,
+  };
+
+  it('uses the pinned default for the model over its last-used effort', () => {
+    expect(resolveDefaultEffortForModel('claude-code:opus', defaults)).toBe('medium');
+    expect(resolveDefaultEffortForModel('claude-code:sonnet', defaults)).toBe('high');
+  });
+
+  it('falls back to the effort last used with that model, then the global last-used', () => {
+    expect(resolveDefaultEffortForModel('claude-code:haiku', defaults)).toBe('low');
+    expect(resolveDefaultEffortForModel('openai-codex:gpt-6-astra', defaults)).toBe('xhigh');
+    expect(resolveDefaultEffortForModel(undefined, defaults)).toBe('xhigh');
+    expect(resolveDefaultEffortForModel('claude-code:fable', {})).toBeUndefined();
+  });
+
+  it('keys pins per provider, so the CLI and SDK copies of a model are independent', () => {
+    expect(resolveDefaultEffortForModel('claude-code-cli:sonnet', defaults)).toBe('xhigh');
+  });
+
+  it('finds the family pin for a legacy combined Gemini CLI id', () => {
+    const gemini = { pinned: { 'antigravity-gemini-agent:agy/gemini-4-carbon': 'medium' } as const, globalLast: 'high' as const };
+    expect(resolveDefaultEffortForModel('antigravity-gemini-agent:agy/gemini-4-carbon-low', gemini)).toBe('medium');
+  });
+
+  it('ignores stored values that are not effort levels', () => {
+    const corrupt = { pinned: { 'claude-code:opus': 'turbo' } as unknown as Record<string, 'low'>, globalLast: 'high' as const };
+    expect(resolveDefaultEffortForModel('claude-code:opus', corrupt)).toBe('high');
+  });
+});
+
+describe('collectModelEffortDefaults', () => {
+  it('merges every provider\'s pins into one map and drops invalid entries', () => {
+    expect(collectModelEffortDefaults({
+      'claude-code': { enabled: true, modelEffortDefaults: { 'claude-code:sonnet': 'high' } },
+      'openai-codex': { enabled: true, modelEffortDefaults: { 'openai-codex:gpt-6.2-sol': 'ultra', 'openai-codex:x': 'bogus' } },
+      lmstudio: { enabled: false },
+      broken: null,
+    })).toEqual({ 'claude-code:sonnet': 'high', 'openai-codex:gpt-6.2-sol': 'ultra' });
   });
 });

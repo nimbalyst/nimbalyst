@@ -57,6 +57,7 @@ vi.mock("../../PermissionService", () => ({
 }));
 vi.mock("../../../utils/store", () => ({
   getDefaultEffortLevel: () => undefined,
+  getDefaultEffortLevelForModel: () => undefined,
 }));
 vi.mock("../../attachments/attachmentStagingRoot", () => ({
   resolveAttachmentStagingAllowDirectories: () => [],

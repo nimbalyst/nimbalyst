@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- The Claude Agent, Claude Code CLI, OpenAI Codex, and Gemini settings pages let you set a default effort per model, and a model without one starts at the effort you last chose for that model.
 
 ### Changed
 <!-- Changes to existing functionality go here -->

@@ -278,6 +278,81 @@ export function effortDefaultsAfterChange(
   return { defaultEffortLevel: level, ...(familyModel ? { defaultModel: familyModel } : {}) };
 }
 
+// ---------------------------------------------------------------------------
+// Per-model defaults
+// ---------------------------------------------------------------------------
+
+/** Effort per model id. Ids are provider-qualified (`claude-code:sonnet`). */
+export type ModelEffortMap = Readonly<Record<string, EffortLevel>>;
+
+/**
+ * Where a session with no explicit effort gets one from. `pinned` is what the
+ * user set per model in each provider's settings; `lastByModel` is the effort
+ * last chosen in a selector for each model; `globalLast` is the effort last
+ * chosen for any model (the old single app-wide default).
+ */
+export interface EffortDefaults {
+  pinned?: ModelEffortMap;
+  lastByModel?: ModelEffortMap;
+  globalLast?: EffortLevel;
+}
+
+function lookupModelEffort(map: ModelEffortMap | undefined, modelId: string): EffortLevel | undefined {
+  if (!map) return undefined;
+  const value = map[modelId] ?? (() => {
+    // A legacy combined Gemini CLI id shares its family's entry.
+    const family = agyEffortFamilyModelId(modelId);
+    return family ? map[family] : undefined;
+  })();
+  return typeof value === 'string' && VALID_EFFORT_LEVELS.has(value) ? value : undefined;
+}
+
+/**
+ * The default effort for a model: its pinned default, else the effort last
+ * used with it, else the effort last used with any model. Undefined only when
+ * none exists, so callers leave the CLI on its own built-in default.
+ */
+export function resolveDefaultEffortForModel(
+  modelId: string | null | undefined,
+  defaults: EffortDefaults
+): EffortLevel | undefined {
+  if (modelId) {
+    const pinned = lookupModelEffort(defaults.pinned, modelId);
+    if (pinned) return pinned;
+    const last = lookupModelEffort(defaults.lastByModel, modelId);
+    if (last) return last;
+  }
+  return defaults.globalLast;
+}
+
+/** The pinned default effort for one model, or undefined when it has none. */
+export function getPinnedEffortForModel(
+  modelId: string | null | undefined,
+  pinned: ModelEffortMap | undefined
+): EffortLevel | undefined {
+  return modelId ? lookupModelEffort(pinned, modelId) : undefined;
+}
+
+/**
+ * Merge every provider's `modelEffortDefaults` into one map. Model ids are
+ * provider-qualified, so entries from different providers never collide.
+ * Values that are not effort levels are dropped.
+ */
+export function collectModelEffortDefaults(providerSettings: unknown): Record<string, EffortLevel> {
+  const merged: Record<string, EffortLevel> = {};
+  if (!providerSettings || typeof providerSettings !== 'object') return merged;
+  for (const config of Object.values(providerSettings as Record<string, unknown>)) {
+    const pins = (config as { modelEffortDefaults?: unknown } | null)?.modelEffortDefaults;
+    if (!pins || typeof pins !== 'object') continue;
+    for (const [modelId, level] of Object.entries(pins as Record<string, unknown>)) {
+      if (typeof level === 'string' && VALID_EFFORT_LEVELS.has(level)) {
+        merged[modelId] = level as EffortLevel;
+      }
+    }
+  }
+  return merged;
+}
+
 /**
  * Validate and return a valid ThinkingMode, or the default if invalid.
  */
