@@ -64,7 +64,7 @@ export function registerSettingsHandlers(ctx: AIServiceContext): void {
     const showToolCalls = ctx.getSettingsStore().get('showToolCalls', false) as boolean;
     const chatShowToolCalls = ctx.getSettingsStore().get('chatShowToolCalls', true) as boolean;
     const aiDebugLogging = ctx.getSettingsStore().get('aiDebugLogging', false) as boolean;
-    const showPromptAdditions = ctx.getSettingsStore().get('showPromptAdditions', false) as boolean;
+    const showPromptAdditions = ctx.getSettingsStore().get('showPromptAdditionsInChat', false) as boolean;
     const showUsageIndicator = ctx.getSettingsStore().get('showUsageIndicator', true) as boolean;
     const showCodexUsageIndicator = ctx.getSettingsStore().get('showCodexUsageIndicator', true) as boolean;
     const showGeminiUsageIndicator = ctx.getSettingsStore().get('showGeminiUsageIndicator', true) as boolean;

@@ -207,7 +207,10 @@ export const SETTINGS_REGISTRY = {
   ),
   'ai.showPromptAdditions': setting(
     z.boolean(),
-    { store: 'ai-settings', path: 'showPromptAdditions' },
+    // Not `showPromptAdditions`: that path belongs to a retired developer toggle
+    // that stopped rendering anything, and its stale `true` values must not turn
+    // on the chat inspector.
+    { store: 'ai-settings', path: 'showPromptAdditionsInChat' },
     false,
   ),
   'ai.customClaudeCodePath': setting(
