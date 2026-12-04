@@ -34,6 +34,7 @@ import {
   sessionMentionOptionsAtom,
   searchSessionMentionAtom,
   sessionRegistryAtom,
+  sessionWorktreePathAtom,
 } from '../../store';
 import { useAIInputUndo } from '../../hooks/useAIInputUndo';
 import { errorNotificationService } from '../../services/ErrorNotificationService';
@@ -450,6 +451,9 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
 
     // Session registry for drag-and-drop session mention insertion
     const sessionRegistry = useAtomValue(sessionRegistryAtom);
+    // A worktree session's agent runs in the worktree; its native command
+    // catalog is cached there, not under the parent project.
+    const sessionWorktreePath = useAtomValue(sessionWorktreePathAtom(sessionId ?? ''));
 
     // Pending voice command atom
     const setPendingVoiceCommand = useSetAtom(pendingVoiceCommandAtom);
@@ -635,13 +639,15 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
           workspacePath,
           sessionId,
           provider: currentProvider ?? provider ?? null,
+          model: currentModel ?? null,
+          catalogWorkspacePath: sessionWorktreePath,
         });
         setAllSlashCommands(commands);
       } catch (error) {
         console.error('[AIInput] Failed to load slash commands:', error);
         setAllSlashCommands([]);
       }
-    }, [workspacePath, sessionId, enableSlashCommands, currentProvider, provider, remoteSession, remoteCommands]);
+    }, [workspacePath, sessionId, enableSlashCommands, currentProvider, provider, currentModel, sessionWorktreePath, remoteSession, remoteCommands]);
 
     // Fetch on mount and when workspace/session changes
     useEffect(() => {

@@ -80,6 +80,20 @@ describe('GeminiAntigravityProvider.sendMessage', () => {
     expect(executor).not.toHaveBeenCalled();
   });
 
+  it('sends an expanded host workflow to the model and records what the user typed', async () => {
+    getModelResponse.mockResolvedValue('done');
+    const log = vi.spyOn(provider as never as { logAgentMessageBestEffort: (...args: unknown[]) => Promise<void> }, 'logAgentMessageBestEffort');
+
+    await collect(provider.sendMessage('/review src', {
+      workflowInvocation: { name: 'review', prompt: 'EXPANDED review body: src' },
+    }, 's-workflow', [{ role: 'user', content: '/review src', timestamp: 1 }]));
+
+    const sent = String(getModelResponse.mock.calls[0][0]);
+    expect(sent).toContain('EXPANDED review body: src');
+    expect(sent).not.toContain('/review src');
+    expect(log.mock.calls.find(call => call[1] === 'input')?.[2]).toBe('/review src');
+  });
+
   it('yields a tool_call with its result before text+complete when the model requests a tool', async () => {
     getModelResponse
       .mockResolvedValueOnce('{"tool_call":{"name":"echo","arguments":{"x":1}}}')

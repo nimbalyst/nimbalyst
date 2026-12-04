@@ -34,6 +34,7 @@ import {
   ndJsonStream,
 } from '@agentclientprotocol/sdk';
 import type {
+  AvailableCommand,
   CancelNotification,
   McpServer,
   PermissionOption,
@@ -127,6 +128,20 @@ export interface CodexACPProtocolDeps {
   ) => Promise<{ decision: 'allow' | 'deny'; scope: ToolPermissionScope }>;
   onBeforeFileWrite?: OnBeforeFileWrite;
   onTurnFilesEdited?: OnTurnFilesEdited;
+  /**
+   * Called whenever the agent publishes a session's command catalog
+   * (`available_commands_update`). Agents send it outside a prompt turn --
+   * agy publishes it shortly after session/new and session/load return -- so
+   * it is recorded per session regardless of whether a turn is active.
+   */
+  onAvailableCommands?: (sessionId: string, commands: ACPAvailableCommand[]) => void;
+}
+
+/** A command the agent says it services when sent as a leading `/name` prompt. */
+export interface ACPAvailableCommand {
+  name: string;
+  description?: string;
+  hint?: string;
 }
 
 interface SessionConfigState {
@@ -269,6 +284,7 @@ export class CodexACPProtocol implements AgentProtocol {
   private readonly onPermissionRequest?: CodexACPProtocolDeps['onPermissionRequest'];
   private readonly onBeforeFileWrite?: OnBeforeFileWrite;
   private readonly onTurnFilesEdited?: OnTurnFilesEdited;
+  private readonly onAvailableCommands?: CodexACPProtocolDeps['onAvailableCommands'];
 
   private childProcess: ChildProcessWithoutNullStreams | null = null;
   private connection: ACPClientConnection | null = null;
@@ -277,6 +293,17 @@ export class CodexACPProtocol implements AgentProtocol {
   private readonly sessionTools = new Map<string, Map<string, SessionToolState>>();
   private readonly sessionConfigs = new Map<string, SessionConfigState>();
   private readonly knownSessionIds = new Set<string>();
+  /** Per ACP session: the latest catalog from `available_commands_update`. */
+  private readonly sessionCommands = new Map<string, ACPAvailableCommand[]>();
+  private readonly commandWaiters = new Map<string, Set<() => void>>();
+  /**
+   * Sessions whose system prompt was delivered at session/new or session/load
+   * through the agent's advertised append field; their turns carry no inline
+   * instructions block.
+   */
+  private readonly appendedSystemPromptSessions = new Set<string>();
+  /** Set from the initialize response: `_meta.antigravity.systemPrompt.append`. */
+  private supportsSystemPromptAppend = false;
   private processExitError: Error | null = null;
 
   constructor(apiKey: string, deps?: CodexACPProtocolDeps) {
@@ -297,6 +324,66 @@ export class CodexACPProtocol implements AgentProtocol {
     this.onPermissionRequest = deps?.onPermissionRequest;
     this.onBeforeFileWrite = deps?.onBeforeFileWrite;
     this.onTurnFilesEdited = deps?.onTurnFilesEdited;
+    this.onAvailableCommands = deps?.onAvailableCommands;
+  }
+
+  /** Whether the agent has published a command catalog (possibly empty) for an ACP session. */
+  hasAvailableCommands(sessionId: string): boolean {
+    return this.sessionCommands.has(sessionId);
+  }
+
+  /** The agent's latest command catalog for an ACP session; empty when none has arrived. */
+  getAvailableCommands(sessionId: string): ACPAvailableCommand[] {
+    return [...(this.sessionCommands.get(sessionId) ?? [])];
+  }
+
+  /**
+   * Resolve with the session's catalog once the agent has published one, or
+   * `undefined` after `timeoutMs`. The catalog follows the session/new or
+   * session/load response by tens of milliseconds, so a caller deciding
+   * whether a `/name` is agent-native on the first turn waits here briefly
+   * instead of guessing.
+   */
+  async waitForAvailableCommands(sessionId: string, timeoutMs: number): Promise<ACPAvailableCommand[] | undefined> {
+    if (this.sessionCommands.has(sessionId)) return this.getAvailableCommands(sessionId);
+    await new Promise<void>((resolve) => {
+      const waiters = this.commandWaiters.get(sessionId) ?? new Set<() => void>();
+      this.commandWaiters.set(sessionId, waiters);
+      const done = () => {
+        clearTimeout(timer);
+        waiters.delete(done);
+        if (waiters.size === 0 && this.commandWaiters.get(sessionId) === waiters) this.commandWaiters.delete(sessionId);
+        resolve();
+      };
+      const timer = setTimeout(done, timeoutMs);
+      waiters.add(done);
+    });
+    return this.sessionCommands.has(sessionId) ? this.getAvailableCommands(sessionId) : undefined;
+  }
+
+  /**
+   * `_meta` for session/new and session/load. Only an agent that advertised
+   * `_meta.antigravity.systemPrompt.append` in its initialize response gets
+   * it (agy 1.5.24 validates `append` as a string); other ACP agents keep the
+   * inline instructions block.
+   */
+  private systemPromptMeta(options: SessionOptions): { _meta: Record<string, unknown> } | undefined {
+    if (!this.supportsSystemPromptAppend || !options.systemPrompt) return undefined;
+    return { _meta: { antigravity: { systemPrompt: { append: options.systemPrompt } } } };
+  }
+
+  private forgetSessionCommands(sessionId: string): void {
+    this.sessionCommands.delete(sessionId);
+    this.appendedSystemPromptSessions.delete(sessionId);
+    for (const wake of [...(this.commandWaiters.get(sessionId) ?? [])]) wake();
+  }
+
+  private forgetAllSessionCommands(): void {
+    this.sessionCommands.clear();
+    this.appendedSystemPromptSessions.clear();
+    for (const waiters of [...this.commandWaiters.values()]) {
+      for (const wake of [...waiters]) wake();
+    }
   }
 
   private static defaultCodexPermissionMode(permissionMode: string): string {
@@ -328,10 +415,12 @@ export class CodexACPProtocol implements AgentProtocol {
     const connection = await this.getConnection();
     const convertedMcpServers = this.convertMcpServers(options.mcpServers);
     let result;
+    const meta = this.systemPromptMeta(options);
     try {
       result = await connection.newSession({
         cwd: options.workspacePath,
         mcpServers: convertedMcpServers,
+        ...meta,
       });
     } catch (error) {
       const detail = this.formatError(error);
@@ -345,6 +434,7 @@ export class CodexACPProtocol implements AgentProtocol {
       configOptions: result.configOptions ?? null,
     };
     this.sessionConfigs.set(result.sessionId, configState);
+    if (meta) this.appendedSystemPromptSessions.add(result.sessionId);
 
     if (options.permissionMode) {
       await this.setSessionModeIfNeeded(connection, result.sessionId, options.permissionMode);
@@ -382,12 +472,16 @@ export class CodexACPProtocol implements AgentProtocol {
     if (!this.knownSessionIds.has(sessionId)) {
       let resumed = false;
       const convertedMcpServers = this.convertMcpServers(options.mcpServers);
+      const meta = this.systemPromptMeta(options);
       try {
         const loadResult = await connection.loadSession({
           sessionId,
           cwd: options.workspacePath,
           mcpServers: convertedMcpServers,
+          ...meta,
         });
+        if (meta) this.appendedSystemPromptSessions.add(sessionId);
+        else this.appendedSystemPromptSessions.delete(sessionId);
         this.sessionConfigs.set(sessionId, {
           deliveredMcpServerCount: convertedMcpServers.length,
           models: loadResult?.models ?? null,
@@ -480,7 +574,14 @@ export class CodexACPProtocol implements AgentProtocol {
 
     const promptTask = (async () => {
       try {
-        const promptBlocks = await this.buildPromptBlocks(message);
+        // Instructions already appended to this session's system prompt must
+        // not be repeated inline: a resource block ahead of the text is
+        // flattened by agy into the turn, so a `/command` no longer leads it.
+        const promptBlocks = await this.buildPromptBlocks(
+          this.appendedSystemPromptSessions.has(session.id)
+            ? { ...message, systemPrompt: undefined } as ProtocolMessage
+            : message,
+        );
         if (abortSignal?.aborted) return;
         const response = await connection.prompt({
           sessionId: session.id,
@@ -538,6 +639,7 @@ export class CodexACPProtocol implements AgentProtocol {
     this.sessionTools.delete(session.id);
     this.sessionConfigs.delete(session.id);
     this.knownSessionIds.delete(session.id);
+    this.forgetSessionCommands(session.id);
   }
 
   destroy(): void {
@@ -548,6 +650,8 @@ export class CodexACPProtocol implements AgentProtocol {
     this.sessionTools.clear();
     this.sessionConfigs.clear();
     this.knownSessionIds.clear();
+    this.forgetAllSessionCommands();
+    this.supportsSystemPromptAppend = false;
 
     this.childProcess?.kill();
     this.childProcess = null;
@@ -616,6 +720,8 @@ export class CodexACPProtocol implements AgentProtocol {
       this.knownSessionIds.clear();
       this.sessionTools.clear();
       this.sessionConfigs.clear();
+      this.forgetAllSessionCommands();
+      this.supportsSystemPromptAppend = false;
       const stderr = stderrTail.toString('utf-8').trim();
       const exitReason =
         code !== null
@@ -651,7 +757,7 @@ export class CodexACPProtocol implements AgentProtocol {
     );
 
     try {
-      await connection.initialize({
+      const initialized = await connection.initialize({
         protocolVersion: PROTOCOL_VERSION,
         clientInfo: {
           name: 'nimbalyst',
@@ -662,6 +768,8 @@ export class CodexACPProtocol implements AgentProtocol {
         },
       });
       if (this.childProcess !== child) throw new Error('ACP process closed during initialization');
+      const antigravityMeta = (initialized.agentCapabilities?._meta as { antigravity?: { systemPrompt?: { append?: unknown } } } | null | undefined)?.antigravity;
+      this.supportsSystemPromptAppend = antigravityMeta?.systemPrompt?.append === true;
       this.connection = connection;
     } catch (error) {
       if (this.childProcess === child) this.destroy();
@@ -679,6 +787,10 @@ export class CodexACPProtocol implements AgentProtocol {
       if (cfg && Array.isArray(params.update.configOptions)) {
         cfg.configOptions = params.update.configOptions;
       }
+    }
+
+    if (params.update.sessionUpdate === 'available_commands_update') {
+      this.recordAvailableCommands(params.sessionId, params.update.availableCommands);
     }
 
     const turn = this.activeTurns.get(params.sessionId);
@@ -705,6 +817,28 @@ export class CodexACPProtocol implements AgentProtocol {
     const mapped = this.mapSessionUpdate(params.sessionId, params.update);
     for (const event of mapped) {
       turn.queue.push(event);
+    }
+  }
+
+  private recordAvailableCommands(sessionId: string, commands: AvailableCommand[] | null | undefined): void {
+    const catalog: ACPAvailableCommand[] = [];
+    for (const command of commands ?? []) {
+      if (!command || typeof command.name !== 'string' || !command.name.trim()) continue;
+      const hint = command.input && typeof command.input === 'object' && 'hint' in command.input && typeof command.input.hint === 'string'
+        ? command.input.hint
+        : undefined;
+      catalog.push({
+        name: command.name.trim(),
+        ...(command.description ? { description: command.description } : {}),
+        ...(hint ? { hint } : {}),
+      });
+    }
+    this.sessionCommands.set(sessionId, catalog);
+    for (const wake of [...(this.commandWaiters.get(sessionId) ?? [])]) wake();
+    try {
+      this.onAvailableCommands?.(sessionId, catalog.map(command => ({ ...command })));
+    } catch (error) {
+      console.warn(`[${this.logPrefix}] onAvailableCommands failed:`, error);
     }
   }
 

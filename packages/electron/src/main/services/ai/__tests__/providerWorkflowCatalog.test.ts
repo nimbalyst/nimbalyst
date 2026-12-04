@@ -66,6 +66,37 @@ describe('resolveProviderWorkflowCatalog', () => {
     expect(claude.skills).toEqual(['review']);
   });
 
+  it('reads the Gemini cache only for a native agy model, with agy\'s descriptions', () => {
+    const cachedCatalog = vi.fn(() => ({ commands: ['goal'], skills: [], descriptions: { goal: 'Run until done.' } }));
+
+    const desktop = resolveProviderWorkflowCatalog('antigravity-gemini-agent', { cachedCatalog, model: 'antigravity-gemini-agent:gemini-3-pro' });
+    expect(desktop.commands).toEqual([]);
+    expect(cachedCatalog).not.toHaveBeenCalled();
+
+    const native = resolveProviderWorkflowCatalog('antigravity-gemini-agent', { cachedCatalog, model: 'antigravity-gemini-agent:agy/default' });
+    expect(native.commands).toEqual(['goal']);
+    expect(native.commandDescriptions).toEqual({ goal: 'Run until done.' });
+    expect(native.capabilities.slashCommands).toBe(true);
+  });
+
+  it('uses the workspace cache for a live Gemini CLI instance whose catalog has not arrived, never over a published one', () => {
+    const capabilities: AgentCapabilities = { slashCommands: true, skills: false, compaction: 'unsupported', contextReporting: 'context-window' };
+    const cachedCatalog = vi.fn(() => ({ commands: ['goal', 'cwd-skill'], skills: [], descriptions: { goal: 'Run until done.' } }));
+
+    // A freshly initialized provider (no ACP session yet) defers to the cache.
+    const pending = { ...fakeProvider(capabilities), isSlashCommandCatalogPending: () => true } as unknown as AIProvider;
+    const cold = resolveProviderWorkflowCatalog('antigravity-gemini-agent', { instance: pending, cachedCatalog });
+    expect(cold.commands).toEqual(['goal', 'cwd-skill']);
+    expect(cold.commandDescriptions).toEqual({ goal: 'Run until done.' });
+
+    // Once agy has published -- even an empty list -- the instance is the answer.
+    cachedCatalog.mockClear();
+    const published = { ...fakeProvider(capabilities, { commands: [] }), isSlashCommandCatalogPending: () => false } as unknown as AIProvider;
+    const live = resolveProviderWorkflowCatalog('antigravity-gemini-agent', { instance: published, cachedCatalog });
+    expect(live.commands).toEqual([]);
+    expect(cachedCatalog).not.toHaveBeenCalled();
+  });
+
   it('fails closed for an unknown provider id', () => {
     const catalog = resolveProviderWorkflowCatalog('some-extension-agent');
 

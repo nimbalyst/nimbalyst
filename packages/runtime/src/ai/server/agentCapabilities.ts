@@ -184,6 +184,9 @@ export const BUILTIN_AGENT_CAPABILITIES: Readonly<Record<AIProviderType, AgentCa
   // reports a remaining *fraction* per model, which is a rate-limit signal
   // rather than a context measurement, so it belongs in the usage chip and not
   // here. There is likewise no command catalog and no compaction call.
+  // Native `agy/*` models run over `agy acp` instead and are narrowed in
+  // `agentCapabilitiesForProviderType`. Workspace and extension workflows are
+  // expanded by the host for both transports, so they need no flag here.
   'antigravity-gemini-agent': {
     slashCommands: false,
     skills: false,
@@ -204,7 +207,12 @@ export function isAntigravityCliModel(model?: string | null): boolean {
 
 export function agentCapabilitiesForProviderType(providerType?: string | null, model?: string | null): AgentCapabilities {
   if (providerType === 'antigravity-gemini-agent' && isAntigravityCliModel(model)) {
-    return { ...BUILTIN_AGENT_CAPABILITIES[providerType], contextReporting: 'context-window' };
+    // `agy acp` publishes its commands (builtins such as /goal and the skills
+    // it discovered) through ACP `available_commands_update` and services
+    // them as a leading `/name` prompt; skills arrive in that same list, so
+    // `skills` stays false. `/compact` is in the list but its ACP behavior has
+    // not been verified, so compaction stays unsupported.
+    return { ...BUILTIN_AGENT_CAPABILITIES[providerType], slashCommands: true, contextReporting: 'context-window' };
   }
   if (!providerType) {
     return NO_AGENT_CAPABILITIES;

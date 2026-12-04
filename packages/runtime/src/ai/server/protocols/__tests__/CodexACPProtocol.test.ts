@@ -247,6 +247,78 @@ describe('CodexACPProtocol', () => {
       fs.rmSync(workspacePath, { recursive: true, force: true });
     }
   }, 15000);
+
+  function agyProtocol(auditPath: string, env: Record<string, string> = {}, onAvailableCommands?: (sessionId: string, names: string[]) => void) {
+    return new CodexACPProtocol('', {
+      platform: 'antigravity-gemini-acp',
+      apiKeyEnvVar: null,
+      command: process.execPath,
+      args: [agyFixturePath()],
+      env: { AGY_ACP_TEST_AUDIT_PATH: auditPath, ...env },
+      onAvailableCommands: onAvailableCommands
+        ? (sessionId, commands) => onAvailableCommands(sessionId, commands.map(c => c.name))
+        : undefined,
+    });
+  }
+
+  it('keeps each session\'s command catalog, including updates sent outside a turn', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-acp-commands-'));
+    const a = path.join(root, 'alpha');
+    const b = path.join(root, 'beta');
+    fs.mkdirSync(a);
+    fs.mkdirSync(b);
+    const announced: Array<[string, string[]]> = [];
+    const protocol = agyProtocol(path.join(root, 'audit'), {}, (id, names) => announced.push([id, names]));
+    try {
+      const first = await protocol.createSession({ workspacePath: a });
+      const second = await protocol.createSession({ workspacePath: b });
+      // No prompt has been sent: the catalog arrives after session/new returns.
+      expect((await protocol.waitForAvailableCommands(first.id, 2000))?.map(c => c.name)).toEqual(['goal', 'compact', 'cwd-alpha']);
+      expect((await protocol.waitForAvailableCommands(second.id, 2000))?.map(c => c.name)).toEqual(['goal', 'compact', 'cwd-beta']);
+      expect(protocol.getAvailableCommands(first.id)[0]).toMatchObject({ name: 'goal', description: expect.stringContaining('goal') });
+      expect(announced.map(([id]) => id).sort()).toEqual([first.id, second.id].sort());
+      protocol.cleanupSession(first);
+      expect(protocol.getAvailableCommands(first.id)).toEqual([]);
+      expect(protocol.getAvailableCommands(second.id).map(c => c.name)).toContain('cwd-beta');
+    } finally {
+      protocol.destroy();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 15000);
+
+  it('sends system instructions through the advertised append field so the prompt text stays first', async () => {
+    const workspacePath = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-acp-append-'));
+    const auditPath = path.join(workspacePath, 'audit');
+    const protocol = agyProtocol(auditPath);
+    try {
+      const session = await protocol.createSession({ workspacePath, systemPrompt: 'SYSTEM RULES' });
+      for await (const _event of protocol.sendMessage(session, { content: '/goal ship it', systemPrompt: 'SYSTEM RULES' } as never)) { /* drain */ }
+      const rows = auditRows(auditPath);
+      expect(rows.find(r => r.method === 'session/new')?.params.systemPromptAppend).toBe('SYSTEM RULES');
+      const prompt = rows.find(r => r.method === 'session/prompt')!.params as unknown as { blocks: string[]; prompt: string };
+      expect(prompt.blocks).toEqual(['text']);
+      expect(prompt.prompt).toBe('/goal ship it');
+    } finally {
+      protocol.destroy();
+      fs.rmSync(workspacePath, { recursive: true, force: true });
+    }
+  }, 15000);
+
+  it('keeps the inline instructions block for an agent that does not advertise the append field', async () => {
+    const workspacePath = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-acp-noappend-'));
+    const auditPath = path.join(workspacePath, 'audit');
+    const protocol = agyProtocol(auditPath, { AGY_ACP_TEST_NO_SYSTEM_PROMPT_APPEND: '1' });
+    try {
+      const session = await protocol.createSession({ workspacePath, systemPrompt: 'SYSTEM RULES' });
+      for await (const _event of protocol.sendMessage(session, { content: 'hello', systemPrompt: 'SYSTEM RULES' } as never)) { /* drain */ }
+      const rows = auditRows(auditPath);
+      expect(rows.find(r => r.method === 'session/new')?.params.systemPromptAppend).toBeNull();
+      expect((rows.find(r => r.method === 'session/prompt')!.params as unknown as { blocks: string[] }).blocks).toEqual(['resource', 'text']);
+    } finally {
+      protocol.destroy();
+      fs.rmSync(workspacePath, { recursive: true, force: true });
+    }
+  }, 15000);
 });
 
 describe('appendBoundedTail', () => {

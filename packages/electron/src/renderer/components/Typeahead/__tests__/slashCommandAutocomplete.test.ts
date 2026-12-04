@@ -66,6 +66,10 @@ describe('supportsWorkspaceSlashCommands', () => {
     expect(supportsWorkspaceSlashCommands('claude-code-cli')).toBe(true);
   });
 
+  it('enables slash autocomplete for Gemini sessions on either transport', () => {
+    expect(supportsWorkspaceSlashCommands('antigravity-gemini-agent')).toBe(true);
+  });
+
   it('keeps chat-only providers disabled', () => {
     expect(supportsWorkspaceSlashCommands('openai')).toBe(false);
   });

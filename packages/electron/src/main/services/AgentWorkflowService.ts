@@ -20,6 +20,11 @@ import { usesCodexStyleAgentWorkflows } from '../../shared/agentWorkflowProvider
 import { createTtlCache } from '../utils/asyncCache';
 import { logger } from '../utils/logger';
 import { resolveClaudeConfigDir } from '@nimbalyst/runtime/ai/server/providers/claudeCode/claudeConfigDir';
+import {
+  expandWorkflowInvocation,
+  parseLeadingSlashInvocation,
+  type ExplicitWorkflowInvocation,
+} from '@nimbalyst/runtime/ai/server/providers/explicitWorkflowInvocation';
 
 export type AgentWorkflowKind = 'command' | 'skill';
 export type AgentWorkflowInvocation = 'explicit' | 'implicit' | 'both';
@@ -127,7 +132,9 @@ const CLAUDE_BUILTIN_COMMAND_DESCRIPTIONS: Record<string, string> = {
  * repository's template says.
  */
 function builtinCommandDescriptions(provider: string): Record<string, string> {
-  if (provider === 'opencode') return {};
+  // agy reports its own description for every command it lists; Claude's copy
+  // for a same-named command (e.g. /compact) would describe a different agent.
+  if (provider === 'opencode' || provider === 'antigravity-gemini-agent') return {};
   return usesCodexStyleAgentWorkflows(provider)
     ? CODEX_BUILTIN_COMMAND_DESCRIPTIONS
     : CLAUDE_BUILTIN_COMMAND_DESCRIPTIONS;
@@ -589,10 +596,16 @@ export class AgentWorkflowService {
     // frontmatter description, body, argument hint, allowed tools, and the real
     // source/kind. Native entries now only fill in names no file backs: genuine
     // builtins like /compact, and plugin skills we cannot see on disk.
-    const providerEntries = [
-      ...this.buildDescriptorEntries(snapshot.descriptors, provider),
-      ...this.buildProviderNativeEntries(provider, options.nativeCommands ?? [], options.nativeSkills ?? []),
-    ];
+    //
+    // Gemini is the exception. agy's catalog is what it services as a leading
+    // `/name`, and the send path leaves such a name for agy instead of
+    // expanding a same-named file, so the picker shows agy's entry: the one
+    // that will actually run.
+    const descriptorEntries = this.buildDescriptorEntries(snapshot.descriptors, provider);
+    const nativeEntries = this.buildProviderNativeEntries(provider, options.nativeCommands ?? [], options.nativeSkills ?? []);
+    const providerEntries = provider === 'antigravity-gemini-agent'
+      ? [...nativeEntries, ...descriptorEntries]
+      : [...descriptorEntries, ...nativeEntries];
 
     const seenNames = new Set<string>();
     return providerEntries.filter(entry => {
@@ -607,6 +620,32 @@ export class AgentWorkflowService {
       seenNames.add(entry.name);
       return true;
     });
+  }
+
+  /**
+   * Resolve a leading `/name args` to the workspace or extension workflow it
+   * names and expand it for a provider that cannot load these workflows
+   * itself (Gemini). Returns null for anything else: ordinary text, a name no
+   * workflow file backs, or a provider-native command, which the agent
+   * services itself. Nothing is exported or written for the agent to find.
+   */
+  async resolveExplicitInvocation(message: string, provider: string): Promise<ExplicitWorkflowInvocation | null> {
+    const typed = parseLeadingSlashInvocation(message);
+    if (!typed) return null;
+    const entries = await this.listEntries({ provider });
+    const entry = entries.find(candidate =>
+      candidate.name === typed.name && candidate.sourceType !== 'provider-native' && candidate.content);
+    if (!entry?.content) return null;
+    return {
+      name: typed.name,
+      prompt: expandWorkflowInvocation({
+        name: typed.name,
+        kind: entry.kind,
+        body: entry.content,
+        args: typed.args,
+        filePath: entry.filePath,
+      }),
+    };
   }
 
   async getEntryByName(name: string, options: AgentWorkflowQueryOptions = {}): Promise<AgentWorkflowEntry | null> {

@@ -81,6 +81,17 @@ export interface DocumentContext {
 
   /** Durable reciprocal links for work dispatched from a team conversation. */
   agentWakeOrigin?: AgentWakePromptOrigin;
+
+  /**
+   * A workspace or extension workflow the host resolved for this turn's
+   * leading `/name` (Gemini only). The provider sends `prompt` to the model
+   * unless the agent itself services `/name`, and always records the typed
+   * message in the transcript. See `providers/explicitWorkflowInvocation.ts`.
+   */
+  workflowInvocation?: {
+    name: string;
+    prompt: string;
+  };
 }
 
 export type PromptActor = 'human' | 'agent' | 'system';

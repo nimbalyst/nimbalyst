@@ -7,7 +7,8 @@ import { agentCapabilitiesForProviderType, isAntigravityCliModel } from '../agen
 import { GeminiAntigravityProvider } from './GeminiAntigravityProvider';
 import { listAgyModels, resolveAgyBinaryPath } from './geminiAntigravity/agyModels';
 import { BaseAgentProvider } from './BaseAgentProvider';
-import { CodexACPProtocol, type ACPToolPermissionRequest } from '../protocols/CodexACPProtocol';
+import { CodexACPProtocol, type ACPAvailableCommand, type ACPToolPermissionRequest } from '../protocols/CodexACPProtocol';
+import { parseLeadingSlashInvocation, workflowPromptForMessage } from './explicitWorkflowInvocation';
 import { getMcpConfigService, isInternalMcpServerEnabled, areTrackerToolsEnabled, resolveTrackersWorkspacePath } from '../services/mcpServerConfig';
 import { MCP_CORE, MCP_HOST, MCP_TRACKERS, MCP_SITUATIONAL } from '../services/mcpTopology';
 import type { MCPServerConfig } from '../../../types/MCPServerConfig';
@@ -60,6 +61,18 @@ export const AGY_MCP_TOOL_ALLOWLIST: Record<string, readonly string[]> = {
   [MCP_SITUATIONAL]: ['searchPages', 'readCollabDoc'],
 };
 
+/**
+ * How long a turn that invokes a host workflow waits for agy's command
+ * catalog before deciding the command is not agy-native. agy publishes the
+ * catalog 20-90 ms after session/new or session/load returns (measured on
+ * agy 1.5.24); the wait only happens on a `/name` turn whose session has not
+ * reported one yet.
+ */
+const NATIVE_CATALOG_WAIT_MS = 2000;
+
+/** Workspaces whose agy catalog is remembered for the picker before a session starts. */
+const MAX_CACHED_CATALOG_WORKSPACES = 32;
+
 const AGY_FILE_TOOLS = new Set(['Edit', 'Write', 'ApplyPatch', 'Read', 'Glob', 'Grep', 'LS', 'NotebookEdit']);
 
 /**
@@ -80,7 +93,19 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
   private static loadMcp?: (workspacePath?: string) => Promise<Record<string, MCPServerConfig>>;
   private static loadEnv?: () => Record<string, string> | null;
   private static loadPath?: () => string;
+  /**
+   * agy's command catalog per workspace, from the most recent session there.
+   * The `/` picker runs before a session has a live provider; this lets it
+   * list agy's commands for a workspace a previous session has already seen.
+   * Keyed by workspace, never shared across projects: agy's catalog includes
+   * the workspace's own skills.
+   */
+  private static readonly cachedSlashCommands = new Map<string, ACPAvailableCommand[]>();
   private activeTurn?: { id: string; sessionId: string; permissionsPath: string; signal: AbortSignal };
+  /** ACP session of this provider's most recent native turn; its catalog is what `getSlashCommands` reports. */
+  private currentAcpSessionId?: string;
+  /** Workspace each ACP session's catalog is cached under (the one agy ran in). */
+  private readonly acpSessionWorkspaces = new Map<string, string[]>();
   private readonly protocol: CodexACPProtocol;
 
   constructor(spawnProcess?: typeof spawn) {
@@ -96,7 +121,65 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
       mapPermissionMode: mode => mode === 'planning' ? 'plan' : mapAgyPermissionMode(mode),
       applyModel: true,
       onPermissionRequest: request => this.handleProtocolPermissionRequest(request),
+      onAvailableCommands: (acpSessionId, commands) => this.rememberCatalog(acpSessionId, commands),
     });
+  }
+
+  /** agy's commands for a workspace, as last reported by any session there. */
+  static getCachedSlashCommands(workspacePath?: string): string[] {
+    return this.getCachedSlashCommandDetails(workspacePath).map(command => command.name);
+  }
+
+  static getCachedSlashCommandDetails(workspacePath?: string): ACPAvailableCommand[] {
+    if (!workspacePath) return [];
+    return (this.cachedSlashCommands.get(workspacePath) ?? []).map(command => ({ ...command }));
+  }
+
+  /** Test-only: clear the cross-session catalog cache. */
+  static resetCachedSlashCommandsForTests(): void {
+    this.cachedSlashCommands.clear();
+  }
+
+  private rememberCatalog(acpSessionId: string, commands: ACPAvailableCommand[]): void {
+    for (const workspace of this.acpSessionWorkspaces.get(acpSessionId) ?? []) {
+      const cache = GeminiCodingAgentProvider.cachedSlashCommands;
+      cache.delete(workspace);
+      cache.set(workspace, commands.map(command => ({ ...command })));
+      while (cache.size > MAX_CACHED_CATALOG_WORKSPACES) {
+        const oldest = cache.keys().next().value;
+        if (oldest === undefined) break;
+        cache.delete(oldest);
+      }
+    }
+  }
+
+  /** Native commands for the current session; empty for a desktop language-server model. */
+  getSlashCommands(): string[] {
+    return this.getSlashCommandDetails().map(command => command.name);
+  }
+
+  getSlashCommandDescriptions(): Record<string, string> {
+    const descriptions: Record<string, string> = {};
+    for (const command of this.getSlashCommandDetails()) {
+      if (command.description) descriptions[command.name] = command.description;
+    }
+    return descriptions;
+  }
+
+  /**
+   * A native model whose ACP session has not published a catalog yet: the
+   * provider was initialized (the host creates one eagerly when a session
+   * opens) but agy has said nothing, so an empty list here means "unknown",
+   * not "none". A published empty catalog is authoritative.
+   */
+  isSlashCommandCatalogPending(): boolean {
+    if (!isAntigravityCliModel(this.config?.model)) return false;
+    return !this.currentAcpSessionId || !this.protocol.hasAvailableCommands(this.currentAcpSessionId);
+  }
+
+  private getSlashCommandDetails(): ACPAvailableCommand[] {
+    if (!isAntigravityCliModel(this.config?.model) || !this.currentAcpSessionId) return [];
+    return this.protocol.getAvailableCommands(this.currentAcpSessionId);
   }
 
   static configureCli(loadMcp: NonNullable<typeof this.loadMcp>, loadEnv: NonNullable<typeof this.loadEnv>, loadPath: () => string) {
@@ -193,22 +276,48 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
       });
       if (controller.signal.aborted) return;
       const prior = this.sessions.getSessionId(sessionId);
-      const key = model.slice(4);
-      const options = {
-        workspacePath, mcpServers, model: key === 'default' ? undefined : key,
-        permissionMode: documentContext?.mode === 'planning' ? 'planning' : trust.mode ?? 'ask',
-      };
-      const session = prior ? await this.protocol.resumeSession(prior, options) : await this.protocol.createSession(options);
-      this.sessions.captureSessionId(sessionId, session.id);
-      if (controller.signal.aborted) return;
-      this.activeTurn = { id: session.id, sessionId, permissionsPath, signal: controller.signal };
       // A chat switching from the desktop model has a transcript but no ACP thread.
       const history = prior ? [] : (messages ?? []).filter(m => (m.role === 'user' || m.role === 'assistant') && m.content);
       if (history.at(-1)?.role === 'user' && history.at(-1)?.content.trim() === message.trim()) history.pop();
-      const content = history.length
-        ? 'Earlier conversation before switching to Antigravity CLI:\n' + JSON.stringify(history.map(({ role, content }) => ({ role, content }))) + '\n\n' + messageWithContext
-        : messageWithContext;
-      const input = { content, systemPrompt: prompt, attachments, sessionId, abortSignal: controller.signal };
+      const earlier = history.length
+        ? 'Earlier conversation before switching to Antigravity CLI:\n' + JSON.stringify(history.map(({ role, content }) => ({ role, content })))
+        : '';
+      // A leading `/name` must stay first in the turn for agy to service it,
+      // so its carried-over history rides with the system instructions
+      // (appended at session/new) instead of in front of the command.
+      const historyOutOfBand = !!earlier && !!parseLeadingSlashInvocation(message);
+      const sessionPrompt = historyOutOfBand ? `${prompt}\n\n${earlier}` : prompt;
+      const key = model.slice(4);
+      // agy 1.5.24 advertises `_meta.antigravity.systemPrompt.append`; the
+      // protocol uses it at session/new and session/load when offered, so
+      // the turn's text (and any `/command` in it) reaches agy first.
+      const options = {
+        workspacePath, mcpServers, model: key === 'default' ? undefined : key,
+        permissionMode: documentContext?.mode === 'planning' ? 'planning' : trust.mode ?? 'ask',
+        systemPrompt: sessionPrompt,
+      };
+      const session = prior ? await this.protocol.resumeSession(prior, options) : await this.protocol.createSession(options);
+      this.sessions.captureSessionId(sessionId, session.id);
+      this.currentAcpSessionId = session.id;
+      // Only the workspace agy actually ran in: a worktree can carry skills its
+      // parent project does not, so its catalog must not stand in for the parent's.
+      this.acpSessionWorkspaces.set(session.id, [workspacePath]);
+      const known = this.protocol.getAvailableCommands(session.id);
+      if (known.length) this.rememberCatalog(session.id, known);
+      if (controller.signal.aborted) return;
+      // A host workflow is sent expanded unless agy services the same `/name`
+      // itself: a native command keeps its slash and reaches agy verbatim.
+      let turnText = messageWithContext;
+      const workflowPrompt = workflowPromptForMessage(message, documentContext?.workflowInvocation);
+      if (workflowPrompt) {
+        const native = await this.protocol.waitForAvailableCommands(session.id, NATIVE_CATALOG_WAIT_MS);
+        if (controller.signal.aborted) return;
+        const name = documentContext!.workflowInvocation!.name;
+        if (!native?.some(command => command.name === name)) turnText = workflowPrompt;
+      }
+      this.activeTurn = { id: session.id, sessionId, permissionsPath, signal: controller.signal };
+      const content = earlier && !historyOutOfBand ? `${earlier}\n\n${turnText}` : turnText;
+      const input = { content, systemPrompt: sessionPrompt, attachments, sessionId, abortSignal: controller.signal };
       for await (const event of this.protocol.sendMessage(session, input)) {
         if (controller.signal.aborted) break;
         if (event.type === 'text' && event.content) {
@@ -246,6 +355,8 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
 
   destroy(): void {
     this.abort();
+    this.currentAcpSessionId = undefined;
+    this.acpSessionWorkspaces.clear();
     this.protocol.destroy();
     super.destroy();
   }

@@ -1573,6 +1573,21 @@ export class MessageStreamingHandler {
         }
       }
 
+      // Gemini loads no workspace or extension workflows itself. An explicit
+      // leading `/name` that one of them backs is expanded here and carried on
+      // the context; the provider sends the expansion to the model (unless agy
+      // services `/name` natively) and keeps the typed text in the transcript.
+      if (session.provider === 'antigravity-gemini-agent' && effectiveWorkspacePath) {
+        try {
+          const invocation = await setup.stage('gemini-workflow', () =>
+            getAgentWorkflowService(effectiveWorkspacePath).resolveExplicitInvocation(messageToSend, session.provider));
+          if (invocation) contextWithSession.workflowInvocation = invocation;
+        } catch (workflowError) {
+          if (workflowError instanceof TurnSetupCancelledError) throw workflowError;
+          logger.main.error('[AIService] Failed to resolve Gemini workflow invocation:', workflowError);
+        }
+      }
+
       const { isToolLoopSession, toolLoopTools, toolLoopSystemPrompt } = resolveToolLoopTurnConfig(session, effectiveWorkspacePath);
 
       setup.finish();

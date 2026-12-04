@@ -72,8 +72,82 @@ describe('native Antigravity sessions', () => {
     const rows = (await readFile(path.join(workspace, 'audit'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     expect(rows.filter(r => r.method === 'session/new')).toHaveLength(1);
     expect(rows.find(r => r.method === 'session/new').params.mcpTypes).toContain('http');
-    expect(rows.find(r => r.method === 'session/prompt').params.blocks).toEqual(['resource', 'text', 'resource']);
+    expect(rows.find(r => r.method === 'session/prompt').params.blocks).toEqual(['text', 'resource']);
     expect(rows.find(r => r.method === 'permission').params.optionId).toBe('no');
+  });
+
+  function auditRows() {
+    return readFile(path.join(workspace, 'audit'), 'utf8').then(text => text.trim().split('\n').map(line => JSON.parse(line)));
+  }
+
+  it('sends instructions out of band so a native command reaches agy first, and learns its catalog outside a turn', async () => {
+    await collect(provider.sendMessage('/goal ship it', undefined, 'host', [], workspace));
+    const rows = await auditRows();
+    expect(rows.find(r => r.method === 'session/new').params.systemPromptAppend).toEqual(expect.stringContaining('update_session_meta'));
+    const prompt = rows.find(r => r.method === 'session/prompt').params;
+    expect(prompt.blocks).toEqual(['text']);
+    expect(prompt.prompt).toBe('/goal ship it');
+    const expected = ['goal', 'compact', `cwd-${path.basename(workspace)}`];
+    await vi.waitFor(() => expect(provider.getSlashCommands()).toEqual(expected));
+    expect(GeminiCodingAgentProvider.getCachedSlashCommands(workspace)).toEqual(expected);
+    expect(GeminiCodingAgentProvider.getCachedSlashCommands(path.join(workspace, 'other'))).toEqual([]);
+    expect(provider.getAgentCapabilities().slashCommands).toBe(true);
+  });
+
+  it('marks its catalog pending until agy publishes one, and treats a published empty catalog as authoritative', async () => {
+    // Initialized, no ACP session yet: the picker must fall back to the workspace cache.
+    expect(provider.isSlashCommandCatalogPending()).toBe(true);
+    expect(provider.getSlashCommands()).toEqual([]);
+
+    vi.stubEnv('AGY_ACP_TEST_EMPTY_COMMANDS', '1');
+    try {
+      await collect(provider.sendMessage('hello', undefined, 'host', [], workspace));
+      await vi.waitFor(() => expect(provider.isSlashCommandCatalogPending()).toBe(false));
+      expect(provider.getSlashCommands()).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('caches a worktree session\'s catalog under the worktree only, never its parent project', async () => {
+    const parent = path.join(workspace, 'parent-project');
+    await collect(provider.sendMessage('hello', { worktreeProjectPath: parent, worktreePath: workspace }, 'host', [], workspace));
+    await vi.waitFor(() => expect(GeminiCodingAgentProvider.getCachedSlashCommands(workspace)).toContain(`cwd-${path.basename(workspace)}`));
+    expect(GeminiCodingAgentProvider.getCachedSlashCommands(parent)).toEqual([]);
+  });
+
+  it('sends an expanded host workflow to agy and records what the user typed', async () => {
+    const log = vi.spyOn(provider as never as { logAgentMessageBestEffort: (...args: unknown[]) => Promise<void> }, 'logAgentMessageBestEffort');
+    await collect(provider.sendMessage('/review the parser', {
+      workflowInvocation: { name: 'review', prompt: 'EXPANDED review body: the parser' },
+    }, 'host', [], workspace));
+    const prompt = (await auditRows()).find(r => r.method === 'session/prompt').params;
+    expect(prompt.texts).toEqual(['EXPANDED review body: the parser']);
+    expect(log.mock.calls.find(call => call[1] === 'input')?.[2]).toBe('/review the parser');
+  });
+
+  it('lets an agy-native command win over a host workflow with the same name on the first turn', async () => {
+    await collect(provider.sendMessage('/goal finish', {
+      workflowInvocation: { name: 'goal', prompt: 'HOST goal body' },
+    }, 'host', [], workspace));
+    expect((await auditRows()).find(r => r.method === 'session/prompt').params.texts).toEqual(['/goal finish']);
+  });
+
+  it('keeps a native command first when a desktop chat switches to agy, carrying its history out of band', async () => {
+    const history = [
+      { role: 'assistant' as const, content: 'saved context', timestamp: 1 },
+      { role: 'user' as const, content: '/goal finish', timestamp: 2 },
+    ];
+    await collect(provider.sendMessage('/goal finish', undefined, 'host', history, workspace));
+    const rows = await auditRows();
+    expect(rows.find(r => r.method === 'session/prompt').params.texts).toEqual(['/goal finish']);
+    expect(rows.find(r => r.method === 'session/new').params.systemPromptAppend).toContain('saved context');
+  });
+
+  it('reports no native commands for a desktop language-server model', async () => {
+    await provider.initialize({ model: 'antigravity-gemini-agent:gemini-3-pro' });
+    expect(provider.getAgentCapabilities().slashCommands).toBe(false);
+    expect(provider.getSlashCommands()).toEqual([]);
   });
 
   it('carries earlier desktop messages into a new native conversation once', async () => {

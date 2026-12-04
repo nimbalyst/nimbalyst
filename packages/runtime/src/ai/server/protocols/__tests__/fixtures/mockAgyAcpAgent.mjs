@@ -7,6 +7,7 @@
 
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import {
   AgentSideConnection,
@@ -88,9 +89,37 @@ class MockAgyAcpAgent {
       agentCapabilities: {
         loadSession: true,
         promptCapabilities: { image: true, audio: false, embeddedContext: true },
+        // agy 1.5.24 advertises out-of-band system prompt delivery here and
+        // reads it from `_meta.antigravity.systemPrompt.append` on
+        // session/new and session/load.
+        ...(process.env.AGY_ACP_TEST_NO_SYSTEM_PROMPT_APPEND ? {} : {
+          _meta: { antigravity: { tier: true, systemPrompt: { append: true } } },
+        }),
       },
       agentInfo: { name: 'Mock Antigravity ACP Server', version: '1.5.14' },
     };
+  }
+
+  /**
+   * agy publishes its command catalog as a notification shortly AFTER the
+   * session/new or session/load response (measured at 20-90 ms), never inside
+   * a prompt turn, and may repeat it.
+   */
+  announceCommands(sessionId) {
+    const session = this.sessions.get(sessionId);
+    setTimeout(() => {
+      void this.connection.sessionUpdate({
+        sessionId,
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: process.env.AGY_ACP_TEST_EMPTY_COMMANDS ? [] : [
+            { name: 'goal', description: 'Run until the specified goal is completely finished.' },
+            { name: 'compact', description: 'Compact the conversation now.' },
+            { name: `cwd-${path.basename(session?.cwd ?? 'none')}`, description: 'Per-workspace skill.' },
+          ],
+        },
+      });
+    }, 20);
   }
 
   async authenticate() {
@@ -106,7 +135,13 @@ class MockAgyAcpAgent {
       mode: 'default',
     };
     this.sessions.set(sessionId, session);
-    audit('session/new', { cwd: params.cwd, mcpCount: params.mcpServers?.length ?? 0, mcpTypes: params.mcpServers.map(server => server.type) });
+    audit('session/new', {
+      cwd: params.cwd,
+      mcpCount: params.mcpServers?.length ?? 0,
+      mcpTypes: params.mcpServers.map(server => server.type),
+      systemPromptAppend: params._meta?.antigravity?.systemPrompt?.append ?? null,
+    });
+    this.announceCommands(sessionId);
     return {
       sessionId,
       models: {
@@ -134,7 +169,11 @@ class MockAgyAcpAgent {
     if (!session) {
       throw new Error(`Unknown session: ${params.sessionId}`);
     }
-    audit('session/load', { sessionId: params.sessionId });
+    audit('session/load', {
+      sessionId: params.sessionId,
+      systemPromptAppend: params._meta?.antigravity?.systemPrompt?.append ?? null,
+    });
+    this.announceCommands(params.sessionId);
     return {
       configOptions: buildConfigOptions(session),
     };
@@ -200,6 +239,7 @@ class MockAgyAcpAgent {
       thoughtLevel: session.thoughtLevel,
       mode: session.mode,
       prompt: promptText,
+      texts: params.prompt.filter((b) => b.type === 'text').map((b) => b.text),
     });
 
     if (promptText.includes('TRIGGER_AUTH_ERROR')) {

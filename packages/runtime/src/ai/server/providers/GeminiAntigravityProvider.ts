@@ -48,6 +48,7 @@ import {
   bareGeminiModelKey,
   discoverGeminiModels,
 } from './geminiAntigravity/geminiAntigravityModels';
+import { workflowPromptForMessage } from './explicitWorkflowInvocation';
 import type { ProviderSessionData } from './ProviderSessionManager';
 import type {
   AgentToolDefinition,
@@ -189,6 +190,10 @@ export class GeminiAntigravityProvider extends BaseAgentProvider {
     const turnSystemPrompt = appendSessionDirective(systemPrompt ?? '', await this.getSessionDirective(sessionId));
 
     const state = this.resolveSession(sessionId, workspacePath, documentContext);
+    // A workspace or extension workflow invoked as `/name args`: the model
+    // gets the expanded instructions, the transcript keeps what was typed.
+    // This transport has no native commands, so nothing outranks it.
+    const modelMessage = workflowPromptForMessage(message, documentContext?.workflowInvocation) ?? message;
     const abortController = new AbortController();
     state.abortController = abortController;
     this.abortController = abortController;
@@ -226,7 +231,7 @@ export class GeminiAntigravityProvider extends BaseAgentProvider {
 
     try {
       for await (const step of state.toolLoop.run(
-        message,
+        modelMessage,
         turnSystemPrompt,
         (tools ?? []) as Array<{ type: 'function'; function: { name: string } }>,
         (name, args) => this.executeTool(state, name, args),

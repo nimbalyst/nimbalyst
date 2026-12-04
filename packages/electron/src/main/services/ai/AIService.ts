@@ -24,6 +24,7 @@ import {
   OpenCodeProvider,
 } from '@nimbalyst/runtime/ai/server';
 import { CLAUDE_CODE_SAFE_FALLBACK_MODEL } from '@nimbalyst/runtime/ai/modelConstants';
+import { GeminiCodingAgentProvider } from '@nimbalyst/runtime/ai/server/providers/GeminiCodingAgentProvider';
 import { reconcileClaudeCodeModels } from './claudeCodeModelReconcile';
 import { getSessionStateManager } from '@nimbalyst/runtime/ai/server/SessionStateManager';
 import { parseContextUsageMessage } from '@nimbalyst/runtime/ai/server/utils/contextUsage';
@@ -123,7 +124,7 @@ const execFileAsync = promisify(execFile);
  * fall through to an empty one.
  */
 const CROSS_SESSION_WORKFLOW_CATALOGS: Partial<
-  Record<AIProviderType, () => { commands: string[]; skills: string[] }>
+  Record<AIProviderType, (workspacePath?: string) => { commands: string[]; skills: string[]; descriptions?: Record<string, string> }>
 > = {
   'claude-code': () => ({
     commands: ClaudeCodeProvider.getCachedSdkSlashCommands(),
@@ -133,6 +134,17 @@ const CROSS_SESSION_WORKFLOW_CATALOGS: Partial<
     commands: OpenCodeProvider.getCachedSdkSlashCommands(),
     skills: [],
   }),
+  // agy's catalog includes the workspace's own skills, so it is cached and
+  // read per workspace. Only consulted for `agy/*` models (see
+  // resolveProviderWorkflowCatalog), never for the language-server models.
+  'antigravity-gemini-agent': (workspacePath) => {
+    const details = GeminiCodingAgentProvider.getCachedSlashCommandDetails(workspacePath);
+    return {
+      commands: details.map(command => command.name),
+      skills: [],
+      descriptions: Object.fromEntries(details.filter(command => command.description).map(command => [command.name, command.description!])),
+    };
+  },
 };
 
 
@@ -1175,12 +1187,14 @@ export class AIService {
   private getProviderWorkflowCatalog(request: {
     sessionId?: string;
     provider?: string | null;
+    model?: string | null;
+    workspacePath?: string;
   }): ProviderWorkflowCatalog {
     // Absent an explicit provider, probe the agent providers for a live
     // instance on this session; the first one that exists tells us the type.
     const providerCandidates = request.provider
       ? [request.provider]
-      : ['claude-code', 'openai-codex', 'openai-codex-acp', 'opencode', 'grok-build', 'cursor-agent'];
+      : ['claude-code', 'openai-codex', 'openai-codex-acp', 'opencode', 'grok-build', 'cursor-agent', 'antigravity-gemini-agent'];
 
     let instance: AIProvider | undefined;
     let resolvedType: string | null = request.provider ?? null;
@@ -1196,9 +1210,11 @@ export class AIService {
     // Callers that name no provider are asking about the default one.
     const effectiveType = resolvedType ?? 'claude-code';
 
+    const cached = CROSS_SESSION_WORKFLOW_CATALOGS[effectiveType as AIProviderType];
     return resolveProviderWorkflowCatalog(effectiveType, {
       instance,
-      cachedCatalog: CROSS_SESSION_WORKFLOW_CATALOGS[effectiveType as AIProviderType],
+      cachedCatalog: cached ? () => cached(request.workspacePath) : undefined,
+      model: request.model,
     });
   }
 
