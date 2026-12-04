@@ -136,13 +136,22 @@ export interface ClaudeCodePromptOptions {
   documentDiff?: string;
 }
 
-type AgentInstructionDefaults = Pick<ClaudeCodePromptOptions,
-  'hasSessionNaming' | 'hasOutOfBandNaming' | 'trackersEnabled' | 'preferredAgentLanguage'
->;
+const ADDENDUM_HEADER = `The following is an addendum to the above. Anything in the addendum supersedes the above.
+<addendum>
 
-/** Built-in additions for an ordinary Claude Agent chat, using the same renderer as the SDK. */
-export function buildClaudeAgentDefaultInstructions(options: AgentInstructionDefaults): string {
-  return buildClaudeCodeSystemPrompt(options);
+`;
+const ADDENDUM_FOOTER = `
+</addendum>
+`;
+
+/**
+ * The general guidance a user can view, edit or turn off. Excludes the addendum
+ * wrapper and every session-specific section (worktree, repository, session
+ * naming, voice, directive), which buildClaudeCodeSystemPrompt always adds.
+ */
+export function buildClaudeAgentDefaultInstructions(options: ClaudeCodePromptOptions): string {
+  const { before, after } = buildGeneralGuidance(options);
+  return before + after;
 }
 
 /**
@@ -162,12 +171,9 @@ export function buildClaudeCodeSystemPrompt(options: ClaudeCodePromptOptions, pr
     sessionDirective,
     isVoiceMode = false,
     voiceModeCodingAgentPrompt,
-    planTrackingEnabled = false,
-    trackersEnabled = true,
   } = options;
-  // Keep the position and bytes of each section in the default prompt stable.
-  // These session-specific inputs still apply when the user edits or disables
-  // the general editor instructions.
+  // Session-specific sections. They still apply when the user edits or turns
+  // off the general guidance (buildGeneralGuidance).
   let worktree = '';
   if (worktreePath) {
     worktree = `
@@ -218,13 +224,35 @@ The user is interacting via voice mode. A voice assistant (GPT-4 Realtime) handl
   if (directive) {
     voiceAndDirective += `\n${directive}\n`;
   }
+  const effectiveToolReferenceStyle = sessionNamingInstructionStyle ?? toolReferenceStyle;
+  // Session naming also sets tags and phase, and its variant depends on whether
+  // a caller already titled the session, so it is never part of the editable text.
+  // Fall back to the runtime config when the caller didn't pass an explicit
+  // language so we don't have to thread it through every provider.
+  const naming = hasSessionNaming
+    ? buildSessionNamingSection(effectiveToolReferenceStyle, hasOutOfBandNaming, preferredAgentLanguage ?? getPreferredAgentLanguage())
+    : '';
+
   const override = preference?.enabled === false ? '' : preference?.customText;
   if (override !== undefined) {
     // Preserve edited text verbatim, including leading or trailing whitespace.
-    const context = (worktree + repository + voiceAndDirective).trim();
-    return [override, context].filter(Boolean).join('\n\n');
+    const context = worktree + repository + naming + voiceAndDirective;
+    const body = override ? override + context : context.trimStart();
+    return body ? ADDENDUM_HEADER + body + ADDENDUM_FOOTER : '';
   }
 
+  // Same bytes and section order as before the guidance became editable.
+  const { before, after } = buildGeneralGuidance(options);
+  return ADDENDUM_HEADER + before + worktree + after + repository + naming + voiceAndDirective + ADDENDUM_FOOTER;
+}
+
+function buildGeneralGuidance(options: ClaudeCodePromptOptions): { before: string; after: string } {
+  const {
+    sessionNamingInstructionStyle,
+    toolReferenceStyle = 'claude',
+    planTrackingEnabled = false,
+    trackersEnabled = true,
+  } = options;
   const effectiveToolReferenceStyle = sessionNamingInstructionStyle ?? toolReferenceStyle;
   // These are all core tools on the `nimbalyst` server, always-loaded so their
   // schemas are in context when the prompt below tells the model to use them.
@@ -234,10 +262,7 @@ The user is interacting via voice mode. A voice assistant (GPT-4 Realtime) handl
   const promptForUserInputTool = formatMcpToolReference(MCP_CORE, 'PromptForUserInput', effectiveToolReferenceStyle);
   const gitCommitProposalTool = formatMcpToolReference(MCP_CORE, 'developer_git_commit_proposal', effectiveToolReferenceStyle);
 
-  let prompt = `The following is an addendum to the above. Anything in the addendum supersedes the above.
-<addendum>
-
-You are an AI assistant integrated into the Nimbalyst editor, an AI-native workspace and code editor.
+  let prompt = `You are an AI assistant integrated into the Nimbalyst editor, an AI-native workspace and code editor.
 When asked about your identity, be truthful about which AI model you are - do not claim to be a different model than you actually are.
 
 ## Interactive User Input
@@ -327,29 +352,14 @@ planStatus:
 Update the \`updated\` timestamp and \`progress\` field (0-100) whenever modifying a plan. Use kebab-case for file names (e.g., \`dark-mode-implementation.md\`).`;
   }
 
-  prompt += worktree;
-
-  // Always add git commit tool guidance
-  prompt += `
+  // The git commit section follows the worktree section in the full prompt.
+  const after = `
 
 ## Git Commits
 
 When asked to commit your work, use the ${gitCommitProposalTool} tool instead of command-line git commit — it stages and commits atomically, preventing conflicts between parallel sessions in the same repository. Other git operations from the command line are fine. When the commit is intended to resolve an issue or tracker item, include the canonical closing reference (e.g. \`Fixes #123\`, \`Closes ABC-123\`) on its own line in the proposed message, or a neutral reference line if the closing syntax is unclear.`;
 
-  prompt += repository;
-
-  // Add session naming if available. Fall back to the runtime config when
-  // the caller didn't pass an explicit language so we don't have to thread it
-  // through every provider's buildSystemPrompt path.
-  if (hasSessionNaming) {
-    const effectiveLanguage = preferredAgentLanguage ?? getPreferredAgentLanguage();
-    prompt += buildSessionNamingSection(effectiveToolReferenceStyle, hasOutOfBandNaming, effectiveLanguage);
-  }
-
-  prompt += voiceAndDirective;
-  return prompt + `
-</addendum>
-`;
+  return { before: prompt, after };
 }
 
 export type MetaAgentWorkflowPreset = 'default' | 'implement-review-test' | 'research';

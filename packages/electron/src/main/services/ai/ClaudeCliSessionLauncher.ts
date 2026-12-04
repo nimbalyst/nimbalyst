@@ -28,7 +28,7 @@ import { promises as fs, existsSync } from 'fs';
 import { randomUUID } from 'crypto';
 import os from 'os';
 import path from 'path';
-import { buildClaudeCliSpawnConfig, getDefaultClaudeCliInstructions } from './claudeCliSpawnConfig';
+import { buildClaudeCliSpawnConfig, withClaudeCliSessionNaming } from './claudeCliSpawnConfig';
 import {
   buildPermissionHookSettingsJson,
   buildElectronNodeHookCommand,
@@ -355,10 +355,9 @@ export class ClaudeCliSessionLauncher {
       } else if (input.instructions?.customText !== undefined) {
         // User text can be multiline, long, or contain cmd.exe metacharacters.
         // Only the generated filename ever reaches the process argument list.
-        instructionsFile = await this.writeLaunchFile(sessionId, 'instructions.txt', input.instructions.customText);
-      } else if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(claudeExecutable)) {
-        // Preserve the displayed default's paragraph breaks through cmd.exe too.
-        instructionsFile = await this.writeLaunchFile(sessionId, 'instructions.txt', getDefaultClaudeCliInstructions(mcpToolsUnavailable));
+        instructionsFile = await this.writeLaunchFile(
+          sessionId, 'instructions.txt', withClaudeCliSessionNaming(input.instructions.customText, mcpToolsUnavailable),
+        );
       }
 
       // 3. Build the spawn config (resolves exec, sets enhanced PATH, strips API key).

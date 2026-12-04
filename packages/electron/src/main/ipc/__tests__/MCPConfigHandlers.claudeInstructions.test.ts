@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { configureMcpServers } from '@nimbalyst/runtime/ai/server/services/mcpServerConfig';
 import { buildClaudeCodeSystemPrompt } from '@nimbalyst/runtime/ai/prompt';
-import { buildClaudeCliSpawnConfig } from '../../services/ai/claudeCliSpawnConfig';
+import { buildClaudeCliSpawnConfig, withClaudeCliSessionNaming } from '../../services/ai/claudeCliSpawnConfig';
 import { registerMCPConfigHandlers } from '../MCPConfigHandlers';
 
 const { handlers, settings } = vi.hoisted(() => ({
@@ -33,9 +33,13 @@ it('serves the same defaults as each provider and reads back a saved override th
   const read = handlers.get('mcp-config:get-claude-instructions')!;
   const write = handlers.get('mcp-config:set-claude-instructions')!;
   const agent = read({}, 'claude-code', '/project');
-  expect(agent.defaultText).toBe(buildClaudeCodeSystemPrompt({ hasSessionNaming: true, trackersEnabled: false }));
+  // Saving the shown default unchanged must send exactly what each provider sends by default.
+  const sdkOptions = { hasSessionNaming: true, trackersEnabled: false };
+  expect(buildClaudeCodeSystemPrompt(sdkOptions, { enabled: true, customText: agent.defaultText }))
+    .toBe(buildClaudeCodeSystemPrompt(sdkOptions));
   const cli = buildClaudeCliSpawnConfig({ cwd: '/project', baseEnv: {} });
-  expect(read({}, 'claude-code-cli', '/project').defaultText).toBe(cli.args[cli.args.indexOf('--append-system-prompt') + 1]);
+  expect(withClaudeCliSessionNaming(read({}, 'claude-code-cli', '/project').defaultText))
+    .toBe(cli.args[cli.args.indexOf('--append-system-prompt') + 1]);
   const replacement = { enabled: true, customText: 'Use paragraphs.' };
   write({}, 'claude-code', replacement, agent.preference, '/project');
   expect(read({}, 'claude-code', '/project')).toEqual({ defaultText: agent.defaultText, preference: replacement });

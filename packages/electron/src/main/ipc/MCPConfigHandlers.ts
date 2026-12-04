@@ -12,7 +12,7 @@ import {
 } from '../services/MCPRemoteOAuth';
 import { buildClaudeAgentDefaultInstructions } from '@nimbalyst/runtime/ai/prompt';
 import { isClaudeInstructionProvider, type ClaudeInstructionProvider, type ClaudeInstructionPreview } from '@nimbalyst/runtime/ai/claudeInstructions';
-import { isInternalMcpServerEnabled, areTrackerToolsEnabled } from '@nimbalyst/runtime/ai/server/services/mcpServerConfig';
+import { areTrackerToolsEnabled } from '@nimbalyst/runtime/ai/server/services/mcpServerConfig';
 import { readClaudeInstructionPreferences, writeClaudeInstructionPreference } from '../services/ai/claudeInstructionSettings';
 import { getDefaultClaudeCliInstructions } from '../services/ai/claudeCliSpawnConfig';
 import { getToolBudgetSnapshot } from '../mcp/toolBudgetService';
@@ -38,10 +38,7 @@ function previewClaudeInstructions(provider: ClaudeInstructionProvider, workspac
   if (!isClaudeInstructionProvider(provider)) throw new Error('Unknown Claude agent.');
   const defaultText = provider === 'claude-code-cli'
     ? getDefaultClaudeCliInstructions(hasEnterpriseManagedMcpConfig())
-    : buildClaudeAgentDefaultInstructions({
-        hasSessionNaming: isInternalMcpServerEnabled(),
-        trackersEnabled: areTrackerToolsEnabled(workspacePath),
-      });
+    : buildClaudeAgentDefaultInstructions({ trackersEnabled: areTrackerToolsEnabled(workspacePath) });
   return { defaultText, preference: readClaudeInstructionPreferences()[provider] ?? { enabled: true } };
 }
 

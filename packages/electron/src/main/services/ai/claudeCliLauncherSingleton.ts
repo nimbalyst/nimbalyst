@@ -16,7 +16,8 @@ import { claimExternalSessionForLocalExecution } from '../externalSessions/Exter
 
 import os from 'os';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
-import { getSessionClaudeInstructions } from '@nimbalyst/runtime/ai/claudeInstructions';
+import { getSessionClaudeInstructions, type ClaudeInstructionPreference } from '@nimbalyst/runtime/ai/claudeInstructions';
+import { readClaudeInstructionPreferences } from './claudeInstructionSettings';
 import { existsSync, mkdirSync } from 'fs';
 import { McpConfigService, getMcpConfigService } from '@nimbalyst/runtime/ai/server';
 import { ClaudeCodeDeps } from '@nimbalyst/runtime/ai/server/providers/claudeCode/dependencyInjection';
@@ -308,7 +309,18 @@ export async function ensureClaudeCliSession(
       // (MessageStreamingHandler `effectiveWorkspacePath`) and the queued CLI
       // path (AIService.dispatchQueuedPromptToClaudeCliSession). Falls back to
       // `input.cwd` for non-worktree sessions / stale records / lookup errors.
-      const session = await AISessionsRepository.get(input.sessionId);
+      // One read serves the worktree, effort and instructions. A failed read is
+      // best-effort like before: the requested cwd, the default effort, and the
+      // user's current instruction settings (the closest thing to the snapshot).
+      let session: Awaited<ReturnType<typeof AISessionsRepository.get>> | null = null;
+      let instructions: ClaudeInstructionPreference;
+      try {
+        session = await AISessionsRepository.get(input.sessionId);
+        instructions = getSessionClaudeInstructions(session?.metadata, 'claude-code-cli');
+      } catch (err) {
+        console.warn('[ClaudeCliLauncher] session lookup failed; using the requested cwd and current instruction settings', err);
+        instructions = readClaudeInstructionPreferences()['claude-code-cli'] ?? { enabled: true };
+      }
       const resolvedCwd = await resolveClaudeCliWorktreeCwd(input.sessionId, input.cwd, {
         getSessionWorktreeId: async () => session?.worktreeId,
         getWorktreePath: async (worktreeId) => {
@@ -324,7 +336,7 @@ export async function ensureClaudeCliSession(
       // #844: the Agent SDK path forwards the selected effort as
       // CLAUDE_CODE_EFFORT_LEVEL; the CLI path never did, so the selector had no
       // effect here. Resolve the same way the SDK path does (session selection,
-      // then app default).
+      // then app default). Best-effort: a failed lookup leaves the app default.
       const effortLevel = await resolveClaudeCliEffortLevel(input, session?.metadata?.effortLevel);
 
       firstIdleReportSignal?.throwIfAborted();
@@ -334,7 +346,7 @@ export async function ensureClaudeCliSession(
         cwd: resolvedCwd,
         model: input.model,
         resumeSessionId: input.resumeSessionId,
-        instructions: getSessionClaudeInstructions(session?.metadata, 'claude-code-cli'),
+        instructions,
         effortLevel,
         cols: input.cols,
         rows: input.rows,

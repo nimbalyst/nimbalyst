@@ -1228,7 +1228,10 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
   });
 
   it.each([
-    [{ enabled: true, customText: 'Use short paragraphs.' }, 'Use short paragraphs.'],
+    [
+      { enabled: true, customText: 'Use short paragraphs.' },
+      'The following is an addendum to the above. Anything in the addendum supersedes the above.\n<addendum>\n\nUse short paragraphs.\n</addendum>\n',
+    ],
     [{ enabled: false, customText: 'Saved text while disabled.' }, ''],
   ] as const)('uses the saved Claude Agent instructions in the SDK query (%j)', async (preference, expected) => {
     let metadata: Record<string, unknown> = { claudeInstructionPreferences: { 'claude-code': preference } };

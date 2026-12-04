@@ -97,14 +97,14 @@ export function ClaudeInstructionsPanel({ workspacePath, open, trackersEnabled }
         )}
       </div>
       <p className="text-[var(--nim-text-muted)]">
-        Applies to new regular sessions across projects. Core tools stay available when instructions are off.
+        Applies to new regular sessions across projects. Core tools and session naming (name, tags and phase) stay on when instructions are off.
       </p>
       {preview && (
         <>
           {provider === 'claude-code' && (
             <>
               <p className="text-[var(--nim-text-muted)]">
-                The default adapts to the workspace and session. Custom instructions use your saved wording across projects. A session can also include its worktree, voice instructions, or a session directive.
+                The default adapts to the workspace and session. Custom instructions use your saved wording across projects. Each session also gets its naming instructions and, when they apply, its worktree, repository, voice instructions, or a session directive.
               </p>
               <label className="flex items-center gap-2">
                 <input type="checkbox" checked={showPromptAdditions} onChange={event => updateDebugSettings({ showPromptAdditions: event.target.checked })} />

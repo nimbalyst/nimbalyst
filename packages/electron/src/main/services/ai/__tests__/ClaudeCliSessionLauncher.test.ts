@@ -144,7 +144,10 @@ describe('ClaudeCliSessionLauncher', () => {
     const [, { spawnConfig: { args }, onExit }] = createClaudeCliTerminal.mock.calls[0];
     expect(args).toContain('--append-system-prompt-file');
     const promptFile = args[args.indexOf('--append-system-prompt-file') + 1];
-    expect(writes.find(w => w.file === promptFile)?.data).toBe(customText);
+    // Session naming (name, tags, phase) is appended outside the editable text.
+    const written = writes.find(w => w.file === promptFile)?.data ?? '';
+    expect(written.startsWith(`${customText}\n\n`)).toBe(true);
+    expect(written).toContain('mcp__nimbalyst__update_session_meta');
     expect(args).not.toContain('--append-system-prompt');
     expect(args).not.toContain(customText);
     expect(args[args.indexOf('--resume') + 1]).toBe('previous-cli-id');
@@ -152,14 +155,50 @@ describe('ClaudeCliSessionLauncher', () => {
     expect(removeFile).toHaveBeenCalledWith(promptFile);
   });
 
-  it.each([false, true])('turns off the append independently of MCP lockdown (%s)', async (lockdown) => {
-    const { launcher, createClaudeCliTerminal } = makeHarness({ hasEnterpriseMcpLockdown: () => lockdown });
+  it.each([false, true])('turns off the guidance but keeps session naming unless MCP is locked down (%s)', async (lockdown) => {
+    const { launcher, writes, createClaudeCliTerminal } = makeHarness({ hasEnterpriseMcpLockdown: () => lockdown });
     await launcher.launch({ ...baseInput, instructions: { enabled: false, customText: 'Saved text' } });
     const args = createClaudeCliTerminal.mock.calls[0][1].spawnConfig.args;
-    expect(args.some(arg => arg.startsWith('--append-system-prompt'))).toBe(false);
+    expect(args).not.toContain('--append-system-prompt-file');
+    expect(writes.some(w => w.file.endsWith('.instructions.txt'))).toBe(false);
+    const append = args.includes('--append-system-prompt') ? args[args.indexOf('--append-system-prompt') + 1] : undefined;
+    if (lockdown) {
+      expect(append).toBeUndefined();
+    } else {
+      expect(append).toContain('mcp__nimbalyst__update_session_meta');
+      expect(append).not.toContain('AskUserQuestion');
+    }
     expect(args.includes('--mcp-config')).toBe(!lockdown);
     expect(args.includes('--disallowedTools')).toBe(!lockdown);
     expect(args).toContain('--permission-mode');
+  });
+
+  it('passes the default instructions inline on Windows without writing a file', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      const createClaudeCliTerminal = vi.fn<CreateClaudeCliTerminal>(async (..._args: CreateClaudeCliTerminalArgs): Promise<void> => {});
+      const writeFile = vi.fn(async (_file: string, _data: string) => undefined);
+      const launcher = new ClaudeCliSessionLauncher({
+        getMcpServersConfig: vi.fn(async () => ({})),
+        resolveClaudeExecutable: () => 'C:\\npm\\claude.cmd',
+        getEnhancedPath: () => 'C:\\npm',
+        terminalManager: { createClaudeCliTerminal },
+        baseEnv: {},
+        tempDir: '/tmp/claude-cli-test',
+        mkdir: vi.fn(async () => undefined),
+        writeFile,
+        pathExists: () => false,
+        homedir: () => 'C:\\Users\\me',
+        hasEnterpriseMcpLockdown: () => false,
+      });
+      await launcher.launch(baseInput);
+      const args = createClaudeCliTerminal.mock.calls[0][1].spawnConfig.args;
+      expect(args).not.toContain('--append-system-prompt-file');
+      expect(writeFile.mock.calls.some(([file]) => String(file).endsWith('.instructions.txt'))).toBe(false);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
   });
 
   it('pre-allows the injected MCP servers by name (--allowedTools mcp__<server>) — NIM-806 BUG 2', async () => {
