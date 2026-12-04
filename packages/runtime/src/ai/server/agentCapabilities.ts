@@ -205,6 +205,32 @@ export function isAntigravityCliModel(model?: string | null): boolean {
   return /^(?:antigravity-gemini-agent:)?agy\//.test(model ?? '');
 }
 
+/** Effort suffixes `agy models` appends to a family id (`gemini-4-neon-xhigh`). */
+export const AGY_EFFORT_SUFFIX = /^(.+)-(low|medium|high|xhigh)$/;
+
+/**
+ * The effort a saved combined agy id carries (`agy/gemini-4-neon-high` ->
+ * `high`), for sessions saved before the picker collapsed effort families.
+ * Only `agy/*` ids; desktop language-server keys are a different catalog.
+ * Pure, so the renderer can use it as well as the main process.
+ */
+export function agyInlineEffortLevel(modelId?: string | null): 'low' | 'medium' | 'high' | 'xhigh' | undefined {
+  const match = /^(?:antigravity-gemini-agent:)?agy\/(gemini-[\w.-]+)$/.exec(modelId ?? '');
+  const suffix = match ? AGY_EFFORT_SUFFIX.exec(match[1]) : null;
+  return suffix ? suffix[2] as 'low' | 'medium' | 'high' | 'xhigh' : undefined;
+}
+
+/**
+ * The family id for a saved combined agy id (`...agy/gemini-4-neon-low` ->
+ * `...agy/gemini-4-neon`), or undefined when the id carries no effort. An
+ * explicit effort change saves this as the session's model so the chosen
+ * effort, not the old suffix, applies from then on.
+ */
+export function agyEffortFamilyModelId(modelId?: string | null): string | undefined {
+  const level = agyInlineEffortLevel(modelId);
+  return level ? modelId!.slice(0, -(level.length + 1)) : undefined;
+}
+
 export function agentCapabilitiesForProviderType(providerType?: string | null, model?: string | null): AgentCapabilities {
   if (providerType === 'antigravity-gemini-agent' && isAntigravityCliModel(model)) {
     // `agy acp` publishes its commands (builtins such as /goal and the skills

@@ -385,6 +385,12 @@ export interface AIModel {
    * capabilities this model shares (from Claude settings `modelPicker`).
    */
   behavesAs?: string;
+  /**
+   * Effort levels the provider's catalog reports for this model, in ascending
+   * order (Gemini CLI families). Absent when the catalog reports none; the
+   * effort selector then follows `effortLevels.ts`' static rules.
+   */
+  effortLevels?: EffortLevel[];
 }
 
 export interface AIModelCost {

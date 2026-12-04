@@ -9,7 +9,8 @@ import { BaseAgentProvider } from '../../BaseAgentProvider';
 import { GeminiCodingAgentProvider } from '../../GeminiCodingAgentProvider';
 import { configureMcpServers } from '../../../services/mcpServerConfig';
 import type { StreamChunk } from '../../../types';
-import { parseAgyModels } from '../agyModels';
+import { agyInlineEffortLevel, parseAgyModels } from '../agyModels';
+import { agyEffortFamilyModelId } from '../../../agentCapabilities';
 
 const fixture = fileURLToPath(new URL('../../../protocols/__tests__/fixtures/mockAgyAcpAgent.mjs', import.meta.url));
 
@@ -185,8 +186,65 @@ describe('native Antigravity sessions', () => {
     expect(await readFile(path.join(workspace, 'audit'), 'utf8')).not.toContain('"session/prompt"');
   });
 
-  it('preserves CLI model variants across tab, space, and ANSI output', () => {
+  it('collapses each effort family into one model with its levels, across tab, space, and ANSI output', () => {
     const models = parseAgyModels('Fetching models\n\x1b[32mgemini-a-high\x1b[0m  Gemini A (High)\ngemini-a-low\tGemini A (Low)\nclaude-a\tClaude');
-    expect(models.map(m => m.id)).toEqual(['antigravity-gemini-agent:agy/gemini-a-high', 'antigravity-gemini-agent:agy/gemini-a-low']);
+    expect(models).toEqual([{
+      id: 'antigravity-gemini-agent:agy/gemini-a', name: 'Gemini A (Antigravity CLI)', provider: 'antigravity-gemini-agent', effortLevels: ['low', 'high'],
+    }]);
+  });
+
+  it('lists the live agy catalog as one row per family and keeps ids that carry no effort', () => {
+    const output = [
+      'gemini-4-neon-high  Gemini 4 Neon (High)', 'gemini-4-neon-xhigh  Gemini 4 Neon (XHigh)',
+      'gemini-4-neon-medium  Gemini 4 Neon (Medium)', 'gemini-4-neon-low  Gemini 4 Neon (Low)',
+      'gemini-4-carbon-medium  Gemini 4 Carbon (Medium)', 'gemini-4-carbon-high  Gemini 4 Carbon (High)', 'gemini-4-carbon-low  Gemini 4 Carbon (Low)',
+      'gemini-4-hydrogen-high  Gemini 4 Hydrogen (High)', 'gemini-4-hydrogen-xhigh  Gemini 4 Hydrogen (XHigh)',
+      'gemini-4-hydrogen-medium  Gemini 4 Hydrogen (Medium)', 'gemini-4-hydrogen-low  Gemini 4 Hydrogen (Low)',
+      'gemini-pro-orchestrator-neon  Orchestrator (Neon)', 'gemini-pro-orchestrator  Orchestrator (Carbon)', 'gemini-pro-orchestrator-argon  Orchestrator (Argon)',
+      'claude-opus-5-5-low  Claude Opus 5.5 (Low)',
+      // A single effort-suffixed id is not a family: it stays as listed.
+      'gemini-solo-high  Gemini Solo (High)',
+    ].join('\n');
+    expect(parseAgyModels(output).map(m => [m.id.replace('antigravity-gemini-agent:agy/', ''), m.name, m.effortLevels])).toEqual([
+      ['gemini-4-neon', 'Gemini 4 Neon (Antigravity CLI)', ['low', 'medium', 'high', 'xhigh']],
+      ['gemini-4-carbon', 'Gemini 4 Carbon (Antigravity CLI)', ['low', 'medium', 'high']],
+      ['gemini-4-hydrogen', 'Gemini 4 Hydrogen (Antigravity CLI)', ['low', 'medium', 'high', 'xhigh']],
+      ['gemini-pro-orchestrator-neon', 'Orchestrator (Neon) (Antigravity CLI)', undefined],
+      ['gemini-pro-orchestrator', 'Orchestrator (Carbon) (Antigravity CLI)', undefined],
+      ['gemini-pro-orchestrator-argon', 'Orchestrator (Argon) (Antigravity CLI)', undefined],
+      ['gemini-solo-high', 'Gemini Solo (High) (Antigravity CLI)', undefined],
+    ]);
+  });
+
+  it('reads the effort out of a saved combined agy id and nothing else', () => {
+    expect(agyInlineEffortLevel('antigravity-gemini-agent:agy/gemini-4-neon-xhigh')).toBe('xhigh');
+    expect(agyInlineEffortLevel('agy/gemini-4-carbon-low')).toBe('low');
+    expect(agyInlineEffortLevel('antigravity-gemini-agent:agy/gemini-4-neon')).toBeUndefined();
+    expect(agyInlineEffortLevel('antigravity-gemini-agent:agy/gemini-pro-orchestrator-argon')).toBeUndefined();
+    expect(agyInlineEffortLevel('antigravity-gemini-agent:gemini-3.7-flash-high')).toBeUndefined();
+    expect(agyInlineEffortLevel('openai-codex:gpt-5.4-high')).toBeUndefined();
+  });
+
+  it('maps a saved combined agy id to the family id an explicit effort change saves', () => {
+    expect(agyEffortFamilyModelId('antigravity-gemini-agent:agy/gemini-4-neon-low')).toBe('antigravity-gemini-agent:agy/gemini-4-neon');
+    expect(agyEffortFamilyModelId('antigravity-gemini-agent:agy/gemini-4-neon')).toBeUndefined();
+    expect(agyEffortFamilyModelId('antigravity-gemini-agent:agy/gemini-pro-orchestrator-argon')).toBeUndefined();
+    expect(agyEffortFamilyModelId('antigravity-gemini-agent:gemini-3.7-flash-high')).toBeUndefined();
+  });
+
+  it('sends the separate effort selection to agy and applies a change on the next turn', async () => {
+    await provider.initialize({ model: 'antigravity-gemini-agent:agy/gemini-4-argon', effortLevel: 'low' });
+    await collect(provider.sendMessage('first', undefined, 'host', [], workspace));
+    await provider.initialize({ model: 'antigravity-gemini-agent:agy/gemini-4-argon', effortLevel: 'medium' });
+    await collect(provider.sendMessage('second', undefined, 'host', [], workspace));
+    const prompts = (await auditRows()).filter(r => r.method === 'session/prompt').map(r => [r.params.model, r.params.thoughtLevel]);
+    expect(prompts).toEqual([['gemini-4-argon', 'low'], ['gemini-4-argon', 'medium']]);
+  });
+
+  it('applies the effort the host resolved over the suffix of a legacy combined model id', async () => {
+    await provider.initialize({ model: 'antigravity-gemini-agent:agy/gemini-4-argon-high', effortLevel: 'low' });
+    await collect(provider.sendMessage('legacy', undefined, 'host', [], workspace));
+    const prompt = (await auditRows()).find(r => r.method === 'session/prompt').params;
+    expect([prompt.model, prompt.thoughtLevel]).toEqual(['gemini-4-argon', 'low']);
   });
 });

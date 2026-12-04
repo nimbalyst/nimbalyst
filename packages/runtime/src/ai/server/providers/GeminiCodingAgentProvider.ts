@@ -295,6 +295,9 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
         workspacePath, mcpServers, model: key === 'default' ? undefined : key,
         permissionMode: documentContext?.mode === 'planning' ? 'planning' : trust.mode ?? 'ask',
         systemPrompt: sessionPrompt,
+        // The separate effort selector; applied as agy's `thought_level` and
+        // clamped by the protocol to the levels the session offers.
+        ...(this.config?.effortLevel ? { raw: { effortLevel: this.config.effortLevel } } : {}),
       };
       const session = prior ? await this.protocol.resumeSession(prior, options) : await this.protocol.createSession(options);
       this.sessions.captureSessionId(sessionId, session.id);

@@ -1,4 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useModelEffortLevelsVersion } from '../../hooks/useModelEffortLevelsVersion';
+import { agyEffortFamilyModelId } from '@nimbalyst/runtime/ai/server/agentCapabilities';
+import { effortDefaultsAfterChange, resolveSessionEffortLevel } from '@nimbalyst/runtime/ai/server/effortLevels';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import type { ChatAttachment } from '@nimbalyst/runtime/ai/server/types';
 import { ModelIdentifier } from '@nimbalyst/runtime/ai/server/types';
@@ -118,9 +121,13 @@ export const SessionLaunchPopup: React.FC<SessionLaunchPopupProps> = ({ workspac
   setDraftRef.current = setDraft;
 
   const selectedModel = draft.model ?? defaultModel;
+  // Gemini CLI effort levels arrive with the model catalog; re-render then.
+  useModelEffortLevelsVersion();
   const parsedModel = selectedModel ? ModelIdentifier.tryParse(selectedModel) : null;
   const provider = parsedModel?.provider ?? 'claude-code';
-  const effortLevel = draft.effortLevel ?? defaultEffortLevel;
+  // A saved default like `agy/gemini-4-neon-low` runs at its suffix unless the
+  // user picks an effort here (which moves the draft to the family id).
+  const effortLevel = resolveSessionEffortLevel(draft.effortLevel, selectedModel, defaultEffortLevel) ?? defaultEffortLevel;
   const thinkingMode = resolveThinkingMode(draft.thinkingMode, defaultThinkingMode);
 
   const ensurePendingSessionId = useCallback(() => {
@@ -171,9 +178,14 @@ export const SessionLaunchPopup: React.FC<SessionLaunchPopupProps> = ({ workspac
   }, [setDraft, setAgentModeSettings]);
 
   const handleEffortLevelChange = useCallback((nextEffort: EffortLevel) => {
-    setDraft((current) => ({ ...current, effortLevel: nextEffort }));
-    setAgentModeSettings({ defaultEffortLevel: nextEffort });
-  }, [setDraft, setAgentModeSettings]);
+    setDraft((current) => {
+      const familyModel = agyEffortFamilyModelId(current.model ?? defaultModel);
+      return { ...current, effortLevel: nextEffort, ...(familyModel ? { model: familyModel } : {}) };
+    });
+    // The saved default model, not the draft's: a draft pointing at another
+    // model must not replace the user's default.
+    setAgentModeSettings(effortDefaultsAfterChange(nextEffort, defaultModel));
+  }, [setDraft, setAgentModeSettings, defaultModel]);
 
   const handleThinkingModeChange = useCallback((nextThinkingMode: ThinkingMode) => {
     setDraft((current) => ({ ...current, thinkingMode: nextThinkingMode }));

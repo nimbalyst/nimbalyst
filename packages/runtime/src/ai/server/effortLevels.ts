@@ -8,6 +8,8 @@
  * has a ceiling — see `resolveEffortCeiling`. Only Codex reaches `ultra`.
  */
 
+import { agyEffortFamilyModelId, agyInlineEffortLevel } from './agentCapabilities';
+
 export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
 export type ThinkingMode = 'enabled' | 'disabled';
 
@@ -65,6 +67,76 @@ function stripProviderPrefix(modelId: string): string {
   return (separator === -1 ? modelId : modelId.slice(separator + 1)).trim().toLowerCase();
 }
 
+// ---------------------------------------------------------------------------
+// Levels reported by a model catalog
+// ---------------------------------------------------------------------------
+
+/**
+ * Effort levels a provider's own catalog reports per model id (Gemini CLI:
+ * `agy models` lists `gemini-4-carbon-{low,medium,high}`, collapsed into one
+ * `gemini-4-carbon` row carrying those levels). Registered per process from
+ * the fetched catalog, like custom Claude models; a model never registered has
+ * no reported levels and keeps the static rules below.
+ */
+const registeredEffortLevels = new Map<string, EffortLevel[]>();
+const registryListeners = new Set<() => void>();
+let registryVersion = 0;
+
+/** Record catalog-reported levels. Upserts: other workspaces' rows stay. */
+export function registerModelEffortLevels(models: readonly { id: string; effortLevels?: readonly string[] }[]): void {
+  let changed = false;
+  for (const model of models) {
+    const levels = EFFORT_LEVELS
+      .map((entry) => entry.key)
+      .filter((key) => model.effortLevels?.includes(key));
+    const previous = registeredEffortLevels.get(model.id);
+    if (levels.length === 0) {
+      if (previous) {
+        registeredEffortLevels.delete(model.id);
+        changed = true;
+      }
+      continue;
+    }
+    if (previous?.join() !== levels.join()) {
+      registeredEffortLevels.set(model.id, levels);
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  registryVersion += 1;
+  for (const listener of [...registryListeners]) listener();
+}
+
+/**
+ * The catalog-reported levels for a model id, or [] when none were reported.
+ * A legacy combined id (`<family>-<level>`, saved before families were
+ * collapsed) resolves to its family's levels when the family offers that level.
+ */
+export function getRegisteredEffortLevels(modelId?: string): EffortLevel[] {
+  if (!modelId) return [];
+  const exact = registeredEffortLevels.get(modelId);
+  if (exact) return [...exact];
+  const suffix = /^(.+)-(low|medium|high|xhigh|max|ultra)$/.exec(modelId);
+  const family = suffix ? registeredEffortLevels.get(suffix[1]) : undefined;
+  return family && family.includes(suffix![2] as EffortLevel) ? [...family] : [];
+}
+
+/** Notified when registered levels change, so a mounted selector can re-render. */
+export function subscribeModelEffortLevels(listener: () => void): () => void {
+  registryListeners.add(listener);
+  return () => registryListeners.delete(listener);
+}
+
+export function getModelEffortLevelsVersion(): number {
+  return registryVersion;
+}
+
+/** Test-only: forget every registered model. */
+export function resetModelEffortLevelsForTests(): void {
+  registeredEffortLevels.clear();
+  registryVersion += 1;
+}
+
 /** Highest effort a Codex model accepts. Takes a bare or provider-prefixed id. */
 export function resolveCodexEffortCeiling(modelId?: string): EffortLevel {
   if (!modelId) {
@@ -81,6 +153,10 @@ export function resolveEffortCeiling(modelId?: string): EffortLevel {
   if (!modelId) {
     return DEFAULT_EFFORT_CEILING;
   }
+  const reported = getRegisteredEffortLevels(modelId);
+  if (reported.length > 0) {
+    return reported[reported.length - 1];
+  }
   const raw = stripProviderPrefix(modelId);
   if (modelId.toLowerCase().startsWith('openai-codex') || raw in CODEX_EFFORT_CEILINGS) {
     return resolveCodexEffortCeiling(modelId);
@@ -90,12 +166,22 @@ export function resolveEffortCeiling(modelId?: string): EffortLevel {
 
 /** Clamp a requested effort level down to what the model actually accepts. */
 export function clampEffortLevel(level: EffortLevel, modelId?: string): EffortLevel {
+  const reported = getRegisteredEffortLevels(modelId);
+  if (reported.length > 0) {
+    // Highest reported level at or below the request; else the lowest offered.
+    const atOrBelow = reported.filter((key) => EFFORT_RANK[key] <= EFFORT_RANK[level]);
+    return atOrBelow.length > 0 ? atOrBelow[atOrBelow.length - 1] : reported[0];
+  }
   const ceiling = resolveEffortCeiling(modelId);
   return EFFORT_RANK[level] > EFFORT_RANK[ceiling] ? ceiling : level;
 }
 
 /** The effort levels to offer for a model, for the composer's effort selector. */
 export function getAvailableEffortLevels(modelId?: string): { key: EffortLevel; label: string }[] {
+  const reported = getRegisteredEffortLevels(modelId);
+  if (reported.length > 0) {
+    return EFFORT_LEVELS.filter((entry) => reported.includes(entry.key));
+  }
   const ceiling = resolveEffortCeiling(modelId);
   return EFFORT_LEVELS.filter((entry) => EFFORT_RANK[entry.key] <= EFFORT_RANK[ceiling]);
 }
@@ -139,6 +225,57 @@ export function resolveEffortLevel(
     return parseEffortLevel(sessionEffortLevel);
   }
   return appDefaultEffortLevel;
+}
+
+/**
+ * `resolveEffortLevel` for a session whose model id may carry its effort.
+ *
+ * Gemini CLI sessions saved before effort families were collapsed have ids
+ * such as `agy/gemini-4-neon-low`, and that suffix was the user's choice. The
+ * same sessions usually also hold an effort in metadata that nobody chose --
+ * the launch popup writes the app default whether or not the selector is
+ * shown -- so the suffix wins over metadata. Choosing an effort on such a
+ * session rewrites its model to the family id (`agyEffortFamilyModelId`);
+ * from then on the model carries no suffix and metadata is the choice.
+ */
+export function resolveSessionEffortLevel(
+  sessionEffortLevel: unknown,
+  model: string | null | undefined,
+  appDefaultEffortLevel: EffortLevel | undefined
+): EffortLevel | undefined {
+  return agyInlineEffortLevel(model) ?? resolveEffortLevel(sessionEffortLevel, appDefaultEffortLevel);
+}
+
+/**
+ * The session update for a user choosing `level` in the effort selector.
+ *
+ * For a legacy combined Gemini CLI id the model moves to its family id in the
+ * same update as the effort, so the session is never stored with one changed
+ * and not the other: the old suffix applies until the update lands, and the
+ * chosen effort applies after it. Send it as one `sessions:update-metadata`
+ * payload; `metadata` is shallow-merged into the stored metadata.
+ */
+export function sessionEffortChange(
+  model: string | null | undefined,
+  level: EffortLevel
+): { model?: string; metadata: { effortLevel: EffortLevel } } {
+  const familyModel = agyEffortFamilyModelId(model);
+  return { ...(familyModel ? { model: familyModel } : {}), metadata: { effortLevel: level } };
+}
+
+/**
+ * App-default settings to save when the user chooses `level` in an effort
+ * selector. The level becomes the default effort; a default model that is a
+ * legacy combined Gemini CLI id moves to its own family id, because its suffix
+ * would otherwise beat the new default effort in the next session. Any other
+ * default model is left as it is.
+ */
+export function effortDefaultsAfterChange(
+  level: EffortLevel,
+  defaultModel: string | null | undefined
+): { defaultEffortLevel: EffortLevel; defaultModel?: string } {
+  const familyModel = agyEffortFamilyModelId(defaultModel);
+  return { defaultEffortLevel: level, ...(familyModel ? { defaultModel: familyModel } : {}) };
 }
 
 /**

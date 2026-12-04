@@ -17,6 +17,8 @@ import { RemoteSessionTranscript } from './RemoteSessionTranscript';
  */
 
 import React, { useCallback, useRef, useImperativeHandle, forwardRef, useEffect, useState, useMemo } from 'react';
+import { effortDefaultsAfterChange, resolveSessionEffortLevel, sessionEffortChange } from '@nimbalyst/runtime/ai/server/effortLevels';
+import { useModelEffortLevelsVersion } from '../../hooks/useModelEffortLevelsVersion';
 import { useAtom, useSetAtom, useAtomValue } from 'jotai';
 import { store, registerInteractiveWidgetHost, unregisterInteractiveWidgetHost } from '@nimbalyst/runtime/store';
 import type { SessionData, ChatAttachment, TranscriptViewMessage } from '@nimbalyst/runtime/ai/server/types';
@@ -132,7 +134,7 @@ import {
   type SendBlockedReason,
 } from '../../../shared/analytics/sendOutcomes';
 import { setAgentModeSettingsAtom, showPromptAdditionsAtom, hasExternalEditorAtom, externalEditorNameAtom, openInExternalEditorAtom, defaultAgentModelAtom, defaultEffortLevelAtom, defaultThinkingModeAtom, chatShowToolCallsAtom, developerModeAtom } from '../../store/atoms/appSettings';
-import { supportsEffortLevel, supportsThinkingToggle, parseEffortLevel, resolveThinkingMode, type EffortLevel, type ThinkingMode } from '../../utils/modelUtils';
+import { persistSessionMetadataUpdate, supportsEffortLevel, supportsThinkingToggle, parseEffortLevel, resolveThinkingMode, type EffortLevel, type ThinkingMode } from '../../utils/modelUtils';
 import { buildPlanImplementationPrompt, resolvePlanFilePath } from '../../utils/pathUtils';
 import { resolveTranscriptClickPath } from '../../utils/resolveTranscriptClickPath';
 import { openAgentEditedPage } from '../../utils/agentEditedPage';
@@ -501,10 +503,16 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   ]);
 
   // Effort level: read from session metadata, fall back to global default
-  const showEffortLevel = useMemo(() => supportsEffortLevel(currentModel), [currentModel]);
+  // Gemini CLI families report their levels with the model catalog, which can
+  // load after this transcript mounts; the version makes the memo recompute.
+  const effortCatalogVersion = useModelEffortLevelsVersion();
+  const showEffortLevel = useMemo(() => supportsEffortLevel(currentModel), [currentModel, effortCatalogVersion]);
   const effortLevel = useMemo(() => {
-    return rawEffortLevel != null ? parseEffortLevel(rawEffortLevel) : defaultEffortLevel;
-  }, [rawEffortLevel, defaultEffortLevel]);
+    // The same rule the main process applies to the turn, so the selector
+    // shows what runs: a Gemini CLI session saved with a combined id
+    // (`agy/gemini-4-neon-low`) runs at that suffix until the user picks one.
+    return resolveSessionEffortLevel(rawEffortLevel, currentModel, defaultEffortLevel) ?? parseEffortLevel(rawEffortLevel);
+  }, [rawEffortLevel, defaultEffortLevel, currentModel]);
   // Extended-thinking is a power-user control: only surface the selector in
   // developer mode. When hidden, thinkingMode is never set, so the default
   // (adaptive/enabled) applies.
@@ -1628,13 +1636,32 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
 
   const handleEffortLevelChange = useCallback(async (level: EffortLevel) => {
     const previousLevel = effortLevel;
-    await updateSessionMetadataField(sessionId, 'effortLevel', level, null, updateSessionStore);
-    setAgentModeSettings({ defaultEffortLevel: level });
+    const update = sessionEffortChange(currentModel, level);
+    if (update.model) {
+      // A Gemini CLI session saved with a combined id runs at the id's suffix.
+      // The family id and the chosen effort are written in one update, and the
+      // renderer follows only once it lands; a failure leaves the suffix in force.
+      if (!await persistSessionMetadataUpdate(window.electronAPI.invoke, sessionId, update)) {
+        console.error('[SessionTranscript] Failed to apply effort to legacy Gemini model', { sessionId, model: update.model });
+        return;
+      }
+      setCurrentModel(update.model);
+      const stored = store.get(sessionStoreAtom(sessionId));
+      if (stored) {
+        updateSessionStore({
+          sessionId,
+          updates: { metadata: { ...(stored.metadata as Record<string, unknown> || {}), ...update.metadata } },
+        });
+      }
+    } else {
+      await updateSessionMetadataField(sessionId, 'effortLevel', level, null, updateSessionStore);
+    }
+    setAgentModeSettings(effortDefaultsAfterChange(level, defaultModel));
     track('ai_effort_level_changed', {
       effort_level: level,
       previous_level: previousLevel,
     });
-  }, [sessionId, updateSessionStore, setAgentModeSettings, effortLevel]);
+  }, [sessionId, updateSessionStore, setAgentModeSettings, effortLevel, currentModel, setCurrentModel, defaultModel]);
 
   const handleThinkingModeChange = useCallback(async (mode: ThinkingMode) => {
     const previousMode = thinkingMode;

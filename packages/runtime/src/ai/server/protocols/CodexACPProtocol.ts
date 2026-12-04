@@ -1505,7 +1505,10 @@ export class CodexACPProtocol implements AgentProtocol {
           }
         }
 
-        const effectiveEffort = inlineEffort ?? requestedEffort;
+        // An effort the host requested (the session's selection) wins over the
+        // suffix of a legacy combined id; the suffix applies only when no
+        // effort was requested.
+        const effectiveEffort = requestedEffort ?? inlineEffort;
         const thoughtConfig = findConfig('thought_level');
         if (effectiveEffort && thoughtConfig && thoughtConfig.type === 'select') {
           const allowedEfforts = this.readSelectOptionValues(thoughtConfig);

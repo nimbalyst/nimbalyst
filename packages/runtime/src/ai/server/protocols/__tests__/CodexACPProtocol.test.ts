@@ -248,6 +248,24 @@ describe('CodexACPProtocol', () => {
     }
   }, 15000);
 
+  it('applies an explicit effort over the suffix of a legacy combined model id', async () => {
+    const workspacePath = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-acp-effort-'));
+    const auditPath = path.join(workspacePath, 'audit');
+    const protocol = new CodexACPProtocol('', {
+      platform: 'antigravity-gemini-acp', apiKeyEnvVar: null, command: process.execPath, args: [agyFixturePath()],
+      env: { AGY_ACP_TEST_AUDIT_PATH: auditPath }, applyModel: true,
+    });
+    try {
+      const session = await protocol.createSession({ workspacePath, model: 'gemini-4-argon-high', raw: { effortLevel: 'low' } });
+      expect(session.appliedModel).toBe('gemini-4-argon-low');
+      const legacyOnly = await protocol.createSession({ workspacePath, model: 'gemini-4-argon-medium' });
+      expect(legacyOnly.appliedModel).toBe('gemini-4-argon-medium');
+    } finally {
+      protocol.destroy();
+      fs.rmSync(workspacePath, { recursive: true, force: true });
+    }
+  }, 15000);
+
   function agyProtocol(auditPath: string, env: Record<string, string> = {}, onAvailableCommands?: (sessionId: string, names: string[]) => void) {
     return new CodexACPProtocol('', {
       platform: 'antigravity-gemini-acp',

@@ -53,7 +53,7 @@ vi.mock("@nimbalyst/runtime/ai/server/utils/errorDetection", () => ({
 }));
 
 vi.mock("@nimbalyst/runtime/ai/server/effortLevels", () => ({
-  resolveEffortLevel: vi.fn(() => undefined),
+  resolveSessionEffortLevel: vi.fn(() => undefined),
   resolveThinkingMode: vi.fn(() => undefined),
 }));
 

@@ -23,6 +23,7 @@ import {
   type ClaudeCodeVariant,
 } from '@nimbalyst/runtime/ai/modelConstants';
 import { CLAUDE_CODE_VARIANTS, ModelIdentifier, isClaudeCodeFamily } from '@nimbalyst/runtime/ai/server/types';
+import { getRegisteredEffortLevels } from '@nimbalyst/runtime/ai/server/effortLevels';
 import {
   behavesAsVariantForModelId,
   claudeCustomModelNameFromId,
@@ -282,10 +283,12 @@ export function getModelShortName(provider: string, modelId: string): string {
 /**
  * Check if a model supports effort level configuration.
  * Supported: Claude Code Fable, Opus, Sonnet, and Haiku 5.5 variants, including retained
- * pinned versions, plus OpenAI Codex models.
+ * pinned versions, plus OpenAI Codex models, plus any model whose catalog row
+ * reported its own levels (Gemini CLI families, registered from `ai:getModels`).
  */
 export function supportsEffortLevel(modelId?: string): boolean {
   if (!modelId) return false;
+  if (getRegisteredEffortLevels(modelId).length > 0) return true;
   const variant = extractClaudeCodeVariant(modelId) ?? behavesAsVariantForModelId(modelId);
   if (
     variant === 'fable' ||
@@ -306,6 +309,25 @@ export function supportsEffortLevel(modelId?: string): boolean {
   if (parsed?.provider === 'openai-codex' || parsed?.provider === 'openai-codex-acp') return true;
   if (modelId.startsWith('openai-codex:') || modelId.startsWith('openai-codex-acp:')) return true;
   return false;
+}
+
+/**
+ * Persist a session update through `sessions:update-metadata` and say whether
+ * it was written. The handler catches its own errors and resolves
+ * `{ success: false }` rather than throwing, so a caught exception alone does
+ * not mean the write landed. `invoke` is `window.electronAPI.invoke`.
+ */
+export async function persistSessionMetadataUpdate(
+  invoke: (channel: string, ...args: unknown[]) => Promise<unknown>,
+  sessionId: string,
+  update: Record<string, unknown>,
+): Promise<boolean> {
+  try {
+    const result = await invoke('sessions:update-metadata', sessionId, update) as { success?: boolean } | undefined;
+    return result?.success === true;
+  } catch {
+    return false;
+  }
 }
 
 /** Whether this agent model allows users to turn adaptive thinking off. */
