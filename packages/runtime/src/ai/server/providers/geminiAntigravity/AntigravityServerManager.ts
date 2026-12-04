@@ -23,6 +23,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
 import { randomUUID } from 'crypto';
+import { isDesktopFlashSelection, resolveDesktopFlashSelection } from './geminiAntigravityModels';
 import { acquireSpawnLock, releaseSpawnLock } from './spawnLock';
 
 const SERVICE = 'exa.language_server_pb.LanguageServerService';
@@ -50,6 +51,8 @@ export interface AntigravityModelInfo {
   /** Human label, e.g. "Gemini 3.5 Flash (High)". */
   displayName: string;
   apiProvider?: string;
+  tieredFlash?: boolean;
+  disabled?: boolean;
   /**
    * The model's context window, from the server's `ModelDetails.maxTokens`.
    *
@@ -416,9 +419,10 @@ export class AntigravityServerManager {
   async getAvailableModels(ep?: AntigravityEndpoint): Promise<Map<string, AntigravityModelInfo>> {
     const endpoint = ep ?? (await this.ensureRunning());
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const data = await this.rpc<{ response?: { models?: Record<string, any> } }>(
+    const data = await this.rpc<{ response?: { models?: Record<string, any>; tieredModelIds?: { flash?: string[] } } }>(
       'GetAvailableModels', {}, endpoint, 30_000);
     const models = data.response?.models ?? {};
+    const flashSlots = new Set(data.response?.tieredModelIds?.flash ?? []);
     const out = new Map<string, AntigravityModelInfo>();
     for (const [key, v] of Object.entries(models)) {
       out.set(key, {
@@ -426,6 +430,8 @@ export class AntigravityServerManager {
         enum: v.model,
         displayName: v.displayName ?? v.label ?? '',
         apiProvider: v.apiProvider,
+        tieredFlash: flashSlots.has(key),
+        disabled: v.disabled === true,
         contextWindowTokens: v.maxTokens,
         maxOutputTokens: v.maxOutputTokens,
       });
@@ -453,6 +459,15 @@ export class AntigravityServerManager {
         this.enumCache.set(keyOrDisplayName, info.enum);
         return info.enum;
       }
+    }
+    if (isDesktopFlashSelection(keyOrDisplayName)) {
+      const userStatus = await this.getUserStatus(endpoint).catch(() => null);
+      const replacement = resolveDesktopFlashSelection(keyOrDisplayName, catalog, userStatus);
+      if (replacement) {
+        this.enumCache.set(keyOrDisplayName, replacement);
+        return replacement;
+      }
+      throw new Error('No compatible Gemini Flash model is available through Antigravity Desktop. Refresh the model picker and select an available model.');
     }
     throw new Error(
       `Antigravity model ${keyOrDisplayName} not found; available keys: ` +

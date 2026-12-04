@@ -1,13 +1,13 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   DEFAULT_GEMINI_MODEL_KEY,
-  SEED_GEMINI_MODELS,
+  discoverGeminiModels,
   isOfferedFlashModel,
   selectGeminiModels,
 } from '../geminiAntigravityModels';
-import type { AntigravityModelInfo } from '../AntigravityServerManager';
+import { AntigravityServerManager, type AntigravityModelInfo } from '../AntigravityServerManager';
 
 function model(overrides: Partial<AntigravityModelInfo>): AntigravityModelInfo {
   return {
@@ -104,16 +104,10 @@ describe('isOfferedFlashModel', () => {
   });
 });
 
-describe('seed catalog', () => {
-  it('defaults to a key the seed actually offers', () => {
-    // A default absent from the catalog is the #1519 failure mode, so the two
-    // must not drift apart.
-    expect(SEED_GEMINI_MODELS.map((m) => m.key)).toContain(DEFAULT_GEMINI_MODEL_KEY);
-  });
-
-  it('seeds only models the picker would accept from live discovery', () => {
-    for (const { displayName } of SEED_GEMINI_MODELS) {
-      expect(isOfferedFlashModel(displayName)).toBe(true);
-    }
-  });
+it('offers a version-independent desktop default when no server is running', async () => {
+  const server = new AntigravityServerManager();
+  vi.spyOn(server, 'findRunningEndpoint').mockResolvedValue(null);
+  const start = vi.spyOn(server, 'ensureRunning');
+  expect(await discoverGeminiModels(server)).toEqual([{ key: DEFAULT_GEMINI_MODEL_KEY, displayName: 'Gemini Flash (Desktop default)' }]);
+  expect(start).not.toHaveBeenCalled();
 });

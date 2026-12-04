@@ -526,7 +526,7 @@ export class GeminiAntigravityProvider extends BaseAgentProvider {
 
   /**
    * The model catalog, discovered from the language server when it is already
-   * running and falling back to a short seed list otherwise. See
+   * running and offering a version-independent default otherwise. See
    * `geminiAntigravityModels.ts` for why discovery never spawns the server.
    */
   static async getModels(): Promise<AIModel[]> {
