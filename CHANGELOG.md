@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- If a program that had mouse tracking on (such as the Claude Code CLI) was still running when a terminal tab's process ended, the restored tab could type mouse codes like `32;101;14M` into the new shell on every drag. Restored history now ends with mouse reporting, focus reporting and bracketed paste turned off and the cursor visible.
 - Gemini desktop chats can continue when Google retires their saved Flash tier, and the model picker shows the Flash model available on the installed Antigravity server.
 - On iPhone, when more than one session fleet Live Activity card is on the Lock Screen, the app ends all but the newest the next time it connects, instead of leaving the extra cards to go stale. Copy Diagnostics in the iOS app now reports the Live Activity state (app setting, iOS permission, whether start and update tokens are held, number of live cards), without token values.
 - A theme that sets a terminal color to pure black (`#000000`), such as a light theme's text color, now draws that color in the terminal instead of the terminal's default light gray (#2078).
