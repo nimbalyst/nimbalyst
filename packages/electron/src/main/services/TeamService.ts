@@ -53,14 +53,8 @@ import {
   getPersonalUserId,
   getSyncAccount,
 } from './StytchAuthService';
-import {
-  asTeamJwt,
-  asTeamMemberId,
-  asPersonalMemberId,
-  type PersonalJwt,
-  type TeamJwt,
-  type TeamMemberId,
-} from '@nimbalyst/runtime';
+import type { PersonalJwt, TeamJwt, TeamMemberId } from '@nimbalyst/runtime';
+import { asTeamJwt, asTeamMemberId, asPersonalMemberId } from '@nimbalyst/runtime/auth/jwtScopes';
 import type {
   ConversationDirectoryEntry,
   ConversationDirectoryMembersResult,

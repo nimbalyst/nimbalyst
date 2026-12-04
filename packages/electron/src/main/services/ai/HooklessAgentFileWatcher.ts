@@ -42,7 +42,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { extractFilePathsFromCommand as extractCommandPathCandidates } from './extractFilePathsFromCommand';
 import { type SessionData } from '@nimbalyst/runtime/ai/server/types';
-import { SessionFilesRepository } from '@nimbalyst/runtime';
+import { SessionFilesRepository } from '@nimbalyst/runtime/storage/repositories/SessionFilesRepository';
 import { logger } from '../../utils/logger';
 import { historyManager } from '../../HistoryManager';
 import { FileSnapshotCache } from '../../file/FileSnapshotCache';

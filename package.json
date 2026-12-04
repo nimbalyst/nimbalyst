@@ -44,6 +44,7 @@
     "check:bundle-graph": "node scripts/check-main-bundle-graph.mjs",
     "check:collab-client-boundaries": "node scripts/check-collab-client-boundaries.mjs",
     "check:runtime-host-boundary": "node scripts/check-runtime-host-boundary.mjs",
+    "check:main-runtime-barrel": "node scripts/check-main-runtime-barrel.mjs",
     "check:identity-scopes": "node scripts/check-identity-scopes.mjs",
     "extension-sdk:check-public": "bash scripts/extension-sdk-public-checks.sh",
     "analyze": "node scripts/bundle-size.js",

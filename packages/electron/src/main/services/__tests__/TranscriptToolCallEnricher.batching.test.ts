@@ -24,7 +24,7 @@ vi.mock('@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository',
   TranscriptMigrationRepository: { hasService: () => false, getService: () => ({}) },
 }));
 
-vi.mock('@nimbalyst/runtime', () => ({
+vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
   AISessionsRepository: {
     get: vi.fn().mockResolvedValue({ provider: 'openai-codex', workspaceId: '/repo' }),
   },

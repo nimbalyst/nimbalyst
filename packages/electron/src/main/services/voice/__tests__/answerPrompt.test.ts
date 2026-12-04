@@ -9,7 +9,7 @@ vi.mock('../../../window/WindowManager', () => ({
 }));
 
 const list = vi.fn();
-vi.mock('@nimbalyst/runtime', () => ({
+vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
   AISessionsRepository: { list: (...a: any[]) => list(...a) },
 }));
 

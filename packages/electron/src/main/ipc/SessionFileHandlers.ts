@@ -1,7 +1,9 @@
 import { getShellTrackingCoverage } from '../services/ai/codexShellTrackingHost';
 /** IPC handlers for session-file link operations. */
 
-import { AISessionsRepository, SessionFilesRepository, type FileLinkType, type FileLink } from '@nimbalyst/runtime';
+import type { FileLinkType, FileLink } from '@nimbalyst/runtime';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { SessionFilesRepository } from '@nimbalyst/runtime/storage/repositories/SessionFilesRepository';
 import { promises as fs } from 'fs';
 import path from 'node:path';
 import { createPatch } from 'diff';

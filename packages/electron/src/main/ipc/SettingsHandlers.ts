@@ -67,7 +67,7 @@ import { transcriptBackfill } from '../services/sync/transcriptBackfill';
 import * as StytchAuth from '../services/StytchAuthService';
 import { getRestartSignalPath } from '../utils/appPaths';
 import { TrayManager } from '../tray/TrayManager';
-import { STYTCH_CONFIG } from '@nimbalyst/runtime';
+import { STYTCH_CONFIG } from '@nimbalyst/runtime/config/stytch';
 import { type EffortLevel, parseEffortLevel, parseThinkingMode } from '@nimbalyst/runtime/ai/server/effortLevels';
 import { repositoryManager } from '../services/RepositoryManager';
 import {

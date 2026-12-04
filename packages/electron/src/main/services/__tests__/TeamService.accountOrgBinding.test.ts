@@ -102,10 +102,13 @@ vi.mock('../StytchAuthService', async (importOriginal) => {
     getPersonalUserId: vi.fn(() => 'personal-member'),
   };
 });
-vi.mock('@nimbalyst/runtime', () => ({
+vi.mock('@nimbalyst/runtime/config/stytch', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@nimbalyst/runtime/config/stytch')>()),
   STYTCH_CONFIG: {
     live: { projectId: 'test', publicToken: 'test', apiBase: 'https://test.invalid' },
   },
+}));
+vi.mock('@nimbalyst/runtime/auth/jwtScopes', () => ({
   asPersonalJwt: (jwt: string) => jwt,
   asPersonalMemberId: (id: string) => id,
   asTeamJwt: (jwt: string) => jwt,

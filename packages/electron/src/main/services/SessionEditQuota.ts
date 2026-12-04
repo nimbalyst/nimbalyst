@@ -1,4 +1,4 @@
-import { SessionFilesRepository } from '@nimbalyst/runtime';
+import { SessionFilesRepository } from '@nimbalyst/runtime/storage/repositories/SessionFilesRepository';
 import { logger } from '../utils/logger';
 
 /**

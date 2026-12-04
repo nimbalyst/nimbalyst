@@ -1,10 +1,8 @@
 import { app, BrowserWindow } from "electron";
 import { isAbsolute } from "path";
 import { existsSync } from "fs";
-import {
-  AISessionsRepository,
-  SessionFilesRepository,
-} from "@nimbalyst/runtime";
+import { AISessionsRepository } from "@nimbalyst/runtime/storage/repositories/AISessionsRepository";
+import { SessionFilesRepository } from "@nimbalyst/runtime/storage/repositories/SessionFilesRepository";
 import { findWindowForFilePath, findWindowIdForWorkspacePath, workspaceToWindowMap, documentStateBySession } from "../mcpWorkspaceResolver";
 import { compressImageIfNeeded } from "../mcpImageCompression";
 import { requestFromRenderer } from "../rendererRequest";

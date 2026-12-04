@@ -10,7 +10,10 @@ import type {
 } from '@nimbalyst/runtime';
 import type { WorkspaceRepository } from '../types/workspace';
 import type { AgentMessagesStore } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
-import { AISessionsRepository, SessionFilesRepository, AgentMessagesRepository, TranscriptMigrationRepository } from '@nimbalyst/runtime';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { SessionFilesRepository } from '@nimbalyst/runtime/storage/repositories/SessionFilesRepository';
+import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
+import { TranscriptMigrationRepository } from '@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository';
 import { TranscriptMigrationService } from '@nimbalyst/runtime/ai/server/transcript/TranscriptMigrationService';
 import { createRawMessageStoreAdapter } from './TranscriptMigrationAdapters';
 import { readClaudeInstructionPreferences } from './ai/claudeInstructionSettings';

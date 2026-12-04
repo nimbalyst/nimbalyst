@@ -31,7 +31,9 @@ vi.mock("../claudeCliRevealTerminal", () => ({
   broadcastClaudeCliRevealTerminal: vi.fn(),
 }));
 vi.mock("../../ClaudeSettingsManager", () => ({ ClaudeSettingsManager: {} }));
-vi.mock("@nimbalyst/runtime", () => ({ AgentMessagesRepository: {} }));
+vi.mock("@nimbalyst/runtime/storage/repositories/AgentMessagesRepository", () => ({
+  AgentMessagesRepository: {},
+}));
 
 // Test singleton coordination without initializing the host's file, auth,
 // extension, or auto-naming services through their runtime barrel imports.

@@ -52,12 +52,8 @@ import { workspaceLocalKeyStore } from './tracker/workspaceLocalKeyStore';
 import { extractFrontmatter, extractCommonFields } from '../utils/frontmatterReader';
 import { frontmatterHashChanged } from './documentMetadataChange';
 import { resolveWorkspaceFileForOpen } from './workspaceFileForOpen';
-import {
-  PLAN_INVALID_STATUS_SIGNAL_KIND,
-  VIRTUAL_DOCS,
-  isVirtualPath,
-  normalizePlanStatusForProjection,
-} from '@nimbalyst/runtime';
+import { PLAN_INVALID_STATUS_SIGNAL_KIND, normalizePlanStatusForProjection } from '@nimbalyst/runtime/plugins/TrackerPlugin/models/planStatusIntegrity';
+import { VIRTUAL_DOCS, isVirtualPath } from '@nimbalyst/runtime/constants/virtualDocs';
 import {
   updateTrackerInFrontmatter,
   updateInlineTrackerItem,

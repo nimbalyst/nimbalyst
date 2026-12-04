@@ -28,7 +28,7 @@
 
 import { ClaudeCliProxyObservation } from './claudeCliObservation/claudeCliProxyObservation';
 import { buildAssistantRawContent } from './claudeCliObservation/claudeCliTranscriptBridge';
-import { AgentMessagesRepository } from '@nimbalyst/runtime';
+import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
 import { broadcastMessageLogged as notifyMessageLogged } from './claudeCliUserPromptLog';
 import { logClaudeCliToolResults, loadSeenToolResultIds } from './claudeCliToolResultLog';
 import { getSeenToolResultIds, clearSeenToolResultIds } from './claudeCliToolResultSeen';
@@ -64,7 +64,7 @@ import { composeNotificationTitle } from '../../../shared/notificationTitle';
 import { SoundNotificationService } from '../SoundNotificationService';
 import { isDesktopTrulyAway } from '../SyncManager';
 import { requestMobilePush } from './mobilePushRequest';
-import { AISessionsRepository } from '@nimbalyst/runtime';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { getClaudeCodeApiUpstreamUrl } from '../../utils/store';
 import { ClaudeSettingsManager } from '../ClaudeSettingsManager';
 import { resolveClaudeCliProxyUpstream } from './claudeCliObservation/proxyUpstream';

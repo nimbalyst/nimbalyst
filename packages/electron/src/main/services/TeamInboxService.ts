@@ -7,7 +7,8 @@ import {
   type TeamInboxOrgDescriptor,
   type TeamInboxSnapshot,
 } from '@nimbalyst/runtime/sync';
-import { asTeamMemberId, type TeamJwt } from '@nimbalyst/runtime';
+import type { TeamJwt } from '@nimbalyst/runtime';
+import { asTeamMemberId } from '@nimbalyst/runtime/auth/jwtScopes';
 
 import { getCollabSyncHttpUrl } from '../utils/collabSyncUrl';
 import { logger } from '../utils/logger';

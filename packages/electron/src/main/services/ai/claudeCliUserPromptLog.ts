@@ -19,7 +19,7 @@
  */
 
 import { BrowserWindow } from 'electron';
-import { AgentMessagesRepository } from '@nimbalyst/runtime';
+import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
 import type { ChatAttachment, PromptProvenance } from '@nimbalyst/runtime/ai/server/types';
 
 export interface LogClaudeCliUserPromptInput {

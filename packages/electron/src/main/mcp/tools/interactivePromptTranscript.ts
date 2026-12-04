@@ -32,7 +32,8 @@
  * gating keeps the change strictly additive for the heavily-used paths.
  */
 
-import { AgentMessagesRepository, AISessionsRepository } from "@nimbalyst/runtime";
+import { AgentMessagesRepository } from "@nimbalyst/runtime/storage/repositories/AgentMessagesRepository";
+import { AISessionsRepository } from "@nimbalyst/runtime/storage/repositories/AISessionsRepository";
 import { markToolResultPersisted } from "../../services/ai/claudeCliToolResultSeen";
 
 /** JSON content for a synthetic `nimbalyst_tool_use` row (see contract above). */

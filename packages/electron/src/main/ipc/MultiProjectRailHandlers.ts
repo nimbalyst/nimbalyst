@@ -59,12 +59,7 @@ import {
   MAX_ATTACHED_FOLDERS,
 } from '../utils/store';
 import { navigationHistoryService } from '../services/NavigationHistoryService';
-import {
-  setFileSystemService,
-  clearFileSystemService,
-  setFileSystemServiceFor,
-  clearFileSystemServiceFor,
-} from '@nimbalyst/runtime';
+import { setFileSystemService, clearFileSystemService, setFileSystemServiceFor, clearFileSystemServiceFor } from '@nimbalyst/runtime/core/FileSystemService';
 import { logger } from '../utils/logger';
 import { notifyWorkspaceUsageChanged, pruneUnusedGitWatchers, releaseWhenWorkspaceUnused } from '../file/GitWatcherLifecycle';
 

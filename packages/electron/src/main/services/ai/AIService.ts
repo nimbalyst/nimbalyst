@@ -54,7 +54,7 @@ import {
   getDefaultThinkingMode,
 } from '../../utils/store';
 import { getAIProviderOverridesWithWorktreeFallback } from '../../utils/aiSettingsMerge';
-import { DocumentContextService } from '@nimbalyst/runtime';
+import { DocumentContextService } from '@nimbalyst/runtime/ai/services/DocumentContextService';
 import { getSyncProvider } from '../SyncManager';
 import { publishContextUsage } from './publishContextUsage';
 import { normalizeCodexProviderConfig, stripTransientProviderFields } from '@nimbalyst/runtime/ai/server/utils/modelConfigUtils';
