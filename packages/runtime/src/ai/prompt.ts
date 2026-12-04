@@ -1,5 +1,5 @@
 import type { ClaudeInstructionPreference } from './claudeInstructions';
-import type { DocumentContext } from './types';
+import type { DocumentContext } from './server/types';
 import { getPreferredAgentLanguage } from './server/preferredAgentLanguageConfig';
 import { MCP_CORE } from './server/services/mcpTopology';
 
