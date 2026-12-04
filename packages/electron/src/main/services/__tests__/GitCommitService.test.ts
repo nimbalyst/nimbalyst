@@ -9,7 +9,7 @@ import {
   createGitCommitProposalResponse,
   executeGitCommit,
 } from '../GitCommitService';
-import { assertGitSandbox, gitSandboxEnv } from '../testSupport/gitTestSandbox';
+import { assertGitSandbox, gitSandboxEnv, writeLocalGitConfig } from '../testSupport/gitTestSandbox';
 import { gitOperationLock } from '../GitOperationLock';
 
 const execFileAsync = promisify(execFile);
@@ -54,12 +54,15 @@ async function gitBytes(args: string[], cwd: string): Promise<Buffer> {
 /** `git init` + a sandbox assertion, so no test can commit outside tmpRoot. */
 async function initScratchRepo(cwd: string): Promise<void> {
   await git(['init', '-q'], cwd);
-  await git(['config', 'user.email', 'test@example.com'], cwd);
-  await git(['config', 'user.name', 'Test User'], cwd);
-  await git(['config', 'commit.gpgsign', 'false'], cwd);
-  // executeGitCommit inherits process.env, so a developer's global core.hooksPath
-  // would replace the hooks these tests write into .git/hooks.
-  await git(['config', 'core.hooksPath', path.join(cwd, '.git', 'hooks')], cwd);
+  // One file write instead of four `git config` spawns.
+  writeLocalGitConfig(cwd, [
+    ['user.email', 'test@example.com'],
+    ['user.name', 'Test User'],
+    ['commit.gpgsign', 'false'],
+    // executeGitCommit inherits process.env, so a developer's global core.hooksPath
+    // would replace the hooks these tests write into .git/hooks.
+    ['core.hooksPath', path.join(cwd, '.git', 'hooks')],
+  ]);
   assertGitSandbox(cwd, testTempRoot);
 }
 

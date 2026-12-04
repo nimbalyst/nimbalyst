@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
+import { describe, expect, it, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
 import { createGit } from '../gitClient';
 import { execFileSync } from 'child_process';
 import * as path from 'path';
@@ -8,7 +8,13 @@ import * as os from 'os';
 import { GitWorktreeService, WorkspaceHasNoCommitsError } from '../GitWorktreeService';
 import { gitOperationLock } from '../GitOperationLock';
 import * as operationLog from '../GitOperationLogService';
-import { assertGitSandbox, FIXTURE_IDENTITY_ARGS, gitSandboxEnv } from '../testSupport/gitTestSandbox';
+import {
+  assertGitSandbox,
+  FIXTURE_IDENTITY_ARGS,
+  gitSandboxEnv,
+  snapshotGitFixture,
+  type GitFixtureSnapshot,
+} from '../testSupport/gitTestSandbox';
 
 // createWorktree/deleteWorktree record each command in the persisted git
 // activity log, which is bookkeeping these tests do not exercise.
@@ -113,9 +119,11 @@ describe('GitWorktreeService.validateWorkspaceHasCommits', () => {
  */
 describe('GitWorktreeService.getChangedFiles untracked-directory expansion', () => {
   let tmpDir: string;
+  let fixture: GitFixtureSnapshot;
   const service = new GitWorktreeService();
 
-  beforeEach(async () => {
+  // Built once; each test starts from a restored copy at the same path.
+  beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbalyst-gws-changed-'));
     const git = createGit(tmpDir, {}, gitSandboxEnv(undefined, { pinConfigPaths: false }));
     await git.init();
@@ -150,14 +158,16 @@ describe('GitWorktreeService.getChangedFiles untracked-directory expansion', () 
     await embeddedGit.addConfig('user.name', 'Test', false, 'local');
     await embeddedGit.addConfig('commit.gpgsign', 'false', false, 'local');
     fs.writeFileSync(path.join(embedded, 'inner.ts'), 'export {};\n');
+    fixture = snapshotGitFixture(tmpDir);
   });
 
-  afterEach(() => {
-    try {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    } catch {
-      // ignore Windows file-lock noise during teardown
-    }
+  beforeEach(() => {
+    fixture.restore();
+    assertGitSandbox(tmpDir);
+  });
+
+  afterAll(() => {
+    fixture?.dispose();
   });
 
   it('reports untracked files individually and keeps gitignored ones out', async () => {
@@ -339,6 +349,7 @@ describe('GitWorktreeService.getWorktreeStatus isMerged', () => {
   let tmpDir: string;
   let repo: string;
   let featPath: string;
+  let fixture: GitFixtureSnapshot;
   const service = new GitWorktreeService();
 
   function git(cwd: string, args: string[]): string {
@@ -350,7 +361,8 @@ describe('GitWorktreeService.getWorktreeStatus isMerged', () => {
     git(cwd, [...FIXTURE_IDENTITY_ARGS, 'commit', '--allow-empty', '-q', '-m', message]);
   }
 
-  beforeEach(() => {
+  // Built once; each test starts from a restored copy at the same path.
+  beforeAll(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbalyst-gws-merged-'));
     repo = path.join(tmpDir, 'repo');
     fs.mkdirSync(repo);
@@ -362,14 +374,15 @@ describe('GitWorktreeService.getWorktreeStatus isMerged', () => {
     featPath = path.join(tmpDir, 'feat');
     git(repo, ['worktree', 'add', '-q', '-b', 'worktree/feat', featPath, 'main']);
     commit(featPath, 'unmerged work');
+    fixture = snapshotGitFixture(tmpDir);
   });
 
-  afterEach(() => {
-    try {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    } catch {
-      // ignore Windows file-lock noise during teardown
-    }
+  beforeEach(() => {
+    fixture.restore();
+  });
+
+  afterAll(() => {
+    fixture?.dispose();
   });
 
   it('does not report a branch merged because a longer-named sibling or its own remote-tracking ref is', async () => {
@@ -422,6 +435,7 @@ describe('GitWorktreeService.getWorktreeStatus isMerged', () => {
 describe('GitWorktreeService.createWorktree base branch', () => {
   let tmpDir: string;
   let repo: string;
+  let fixture: GitFixtureSnapshot;
   const service = new GitWorktreeService();
 
   function git(cwd: string, args: string[]): string {
@@ -436,7 +450,9 @@ describe('GitWorktreeService.createWorktree base branch', () => {
     }
   }
 
-  beforeEach(() => {
+  // Built once; each test starts from a restored copy at the same path, so the
+  // clone's absolute origin URL still points at this fixture's remote.
+  beforeAll(() => {
     tmpDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'nimbalyst-gws-base-')));
     const remote = path.join(tmpDir, 'remote.git');
     const seed = path.join(tmpDir, 'seed');
@@ -453,14 +469,16 @@ describe('GitWorktreeService.createWorktree base branch', () => {
     assertGitSandbox(repo, tmpDir);
     git(repo, ['checkout', '-q', '-b', 'feature/x']);
     git(repo, [...FIXTURE_IDENTITY_ARGS, 'commit', '--allow-empty', '-q', '-m', 'feature work']);
+    fixture = snapshotGitFixture(tmpDir);
   });
 
-  afterEach(() => {
-    try {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    } catch {
-      // ignore Windows file-lock noise during teardown
-    }
+  beforeEach(() => {
+    fixture.restore();
+    assertGitSandbox(repo, tmpDir);
+  });
+
+  afterAll(() => {
+    fixture?.dispose();
   });
 
   it('bases an unspecified worktree on origin/HEAD without setting an upstream', async () => {
