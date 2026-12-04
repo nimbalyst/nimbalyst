@@ -75,11 +75,17 @@ describe('buildWikiContext', () => {
     execFileSync('git', ['commit', '-q', '-m', 'one'], { cwd: root });
     for (let i = 0; i < 20; i++) writeFileSync(path.join(root, 'src', `f${i}.ts`), `${i} changed\n`);
 
+    // Wall time under the full suite's 11 workers measured 4.7s for work that
+    // takes 0.4s alone, so the budget is this process's CPU time (about 0.13s
+    // alone, 0.2s with every core busy). The wall bound is the hook host's 10s
+    // timeout and only catches a run-away scan or spawn loop.
     const started = Date.now();
+    const cpuBefore = process.cpuUsage();
     const text = (await buildWikiContext(root))!;
-    const elapsed = Date.now() - started;
+    const cpu = process.cpuUsage(cpuBefore);
     expect(text).toMatch(/cover files changed in the working tree: Area 000/);
-    expect(elapsed).toBeLessThan(3000);
+    expect((cpu.user + cpu.system) / 1000).toBeLessThan(1500);
+    expect(Date.now() - started).toBeLessThan(10_000);
     // Past its deadline the hook says nothing rather than run on.
     expect(await buildWikiContext(root, CONTEXT_MAX_CHARS, { deadline: Date.now() })).toBeNull();
   });
