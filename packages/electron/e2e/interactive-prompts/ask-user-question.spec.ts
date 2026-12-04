@@ -11,6 +11,8 @@
  * - Cleans up in afterAll
  */
 
+import { Client } from '@modelcontextprotocol/sdk/client';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { test, expect } from '@playwright/test';
 import type { ElectronApplication, Page } from '@playwright/test';
 import {
@@ -22,6 +24,8 @@ import {
 import {
   createTestSession,
   insertUserPrompt,
+  selectAskUserQuestionOption,
+  submitAskUserQuestion,
   insertPendingAskUserQuestion,
   insertAskUserQuestionResult,
   cleanupTestSessions,
@@ -50,6 +54,7 @@ test.describe('AskUserQuestion Widget', () => {
 
     app = await launchElectronApp({
       workspace: workspacePath,
+      env: { NIMBALYST_CDP_PORT: '0' },
       permissionMode: 'allow-all'
     });
     page = await app.firstWindow();
@@ -68,6 +73,44 @@ test.describe('AskUserQuestion Widget', () => {
       await app.close();
     }
     await fs.rm(workspacePath, { recursive: true, force: true }).catch(() => undefined);
+  });
+
+  test('answers a pending Gemini proxy call from the open transcript', async () => {
+    const title = 'Gemini proxy question';
+    const sessionId = await createTestSession(page, workspacePath, { title, provider: 'antigravity-gemini-agent', model: 'antigravity-gemini-agent:agy/default' });
+    await page.locator(PLAYWRIGHT_TEST_SELECTORS.sessionListItem).filter({ hasText: title }).click();
+    const { port, token } = await page.evaluate(async () => {
+      const api = (window as any).electronAPI;
+      return {
+        port: (await api.invoke('mcp:get-server-port')).port,
+        token: (await api.invoke('mcp:get-auth-token')).token,
+      };
+    });
+    const url = new URL('/mcp/proxy', `http://127.0.0.1:${port}`);
+    url.search = new URLSearchParams({ workspacePath, sessionId, tools: 'AskUserQuestion' }).toString();
+    const client = new Client({ name: 'gemini-question-test', version: '1' });
+    await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
+    try {
+      const question = 'Which color do you prefer?';
+      const response = client.callTool({ name: 'call_tool', arguments: {
+        name: 'AskUserQuestion',
+        arguments_json: JSON.stringify({ questions: [{ question, header: 'Color', options: [
+          { label: 'Blue', description: 'Choose blue' }, { label: 'Green', description: 'Choose green' },
+        ] }] }),
+      } });
+      // Capture transport rejection even if the widget assertion fails first.
+      void response.catch(() => {});
+      const widget = page.locator(INTERACTIVE_PROMPT_SELECTORS.askUserQuestionWidget);
+      await expect(widget).toContainText(question);
+      await selectAskUserQuestionOption(page, 'Green');
+      await submitAskUserQuestion(page);
+      const result = await response;
+      expect(result.isError).toBeFalsy();
+      expect(result.content).toEqual([expect.objectContaining({ text: expect.stringContaining('"Which color do you prefer?":"Green"') })]);
+      await expect(widget).toHaveAttribute('data-state', 'completed');
+    } finally {
+      await client.close();
+    }
   });
 
   test('renders pending question with options and validates submit button state', async () => {

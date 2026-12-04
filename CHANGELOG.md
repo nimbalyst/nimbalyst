@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Recursive file masks in Quick Open and the Git Changes filter now match files directly in the named folder as well as its subfolders.
 - Gemini sessions offer command and skill autocomplete and resolve workspace and extension workflows on both Gemini backends.
 - Gemini CLI models appear once in the model picker and use the separate effort dropdown, while saved sessions keep their selected effort.
-- Gemini CLI sessions show multiple-choice questions in the chat widget and send your selection back to the same session.
+- Gemini CLI sessions show both built-in and Nimbalyst multiple-choice questions in the open chat while Gemini waits for your answer.
 
 ### Removed
 <!-- Removed features go here -->

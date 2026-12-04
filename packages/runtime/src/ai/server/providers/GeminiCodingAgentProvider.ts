@@ -363,6 +363,12 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
           const call = target ? { ...event.toolCall, ...target } : event.toolCall;
           // The elicitation handler persists the answerable card and its result.
           if (this.presentQuestion && (call.name === 'Run ask_question' || call.name === 'ask_question')) continue;
+          // The MCP waiter owns the question card and its response ID on both
+          // agy's direct and proxied paths. Keep transport errors visible.
+          const isMcpQuestion = call.name === `mcp__${MCP_CORE}__AskUserQuestion`
+            || call.name === `Run mcp_${MCP_CORE}_AskUserQuestion`;
+          if (isMcpQuestion && (call.result === undefined ||
+              (typeof call.result === 'object' && call.result?.success === true))) continue;
           if (call.result !== undefined) {
             const result = typeof call.result === 'object' && call.result.success === false ? { ...call.result, isError: true } : call.result;
             await this.logAgentMessageBestEffort(sessionId, 'output', JSON.stringify({ name: call.name, args: call.arguments, result }), {
