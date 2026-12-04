@@ -2,6 +2,8 @@
  * Native coding sessions use agy/<model> IDs. Previously saved model IDs
  * continue through the language server and can reopen their original chats.
  */
+import type { GrokAskUserQuestionHandler } from '../protocols/GrokACPProtocol';
+import { presentAgyQuestion } from './geminiAntigravity/agyQuestion';
 import type { spawn } from 'node:child_process';
 import { agentCapabilitiesForProviderType, isAntigravityCliModel } from '../agentCapabilities';
 import { GeminiAntigravityProvider } from './GeminiAntigravityProvider';
@@ -90,6 +92,11 @@ export function mapAgyPermissionMode(permissionMode: string): string {
 }
 
 export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
+  private static presentQuestion?: GrokAskUserQuestionHandler;
+  static setAskUserQuestionHandler(handler?: GrokAskUserQuestionHandler): void {
+    this.presentQuestion = handler;
+  }
+
   private static loadMcp?: (workspacePath?: string) => Promise<Record<string, MCPServerConfig>>;
   private static loadEnv?: () => Record<string, string> | null;
   private static loadPath?: () => string;
@@ -106,10 +113,12 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
   private currentAcpSessionId?: string;
   /** Workspace each ACP session's catalog is cached under (the one agy ran in). */
   private readonly acpSessionWorkspaces = new Map<string, string[]>();
+  private readonly presentQuestion = GeminiCodingAgentProvider.presentQuestion;
   private readonly protocol: CodexACPProtocol;
 
   constructor(spawnProcess?: typeof spawn) {
     super();
+    const present = this.presentQuestion;
     this.protocol = new CodexACPProtocol('', {
       spawnProcess,
       platform: 'antigravity-gemini-acp',
@@ -120,6 +129,10 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
       envLoader: () => GeminiCodingAgentProvider.childEnvironment(),
       mapPermissionMode: mode => mode === 'planning' ? 'plan' : mapAgyPermissionMode(mode),
       applyModel: true,
+      ...(present && {
+        onElicitation: (request, sessionId, signal) =>
+          presentAgyQuestion(request, sessionId, signal, present),
+      }),
       onPermissionRequest: request => this.handleProtocolPermissionRequest(request),
       onAvailableCommands: (acpSessionId, commands) => this.rememberCatalog(acpSessionId, commands),
     });
@@ -329,6 +342,8 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
         } else if (event.type === 'tool_call' && event.toolCall) {
           await flushText();
           const call = event.toolCall;
+          // The elicitation handler persists the answerable card and its result.
+          if (this.presentQuestion && (call.name === 'Run ask_question' || call.name === 'ask_question')) continue;
           if (call.result !== undefined) {
             const result = typeof call.result === 'object' && call.result.success === false ? { ...call.result, isError: true } : call.result;
             await this.logAgentMessageBestEffort(sessionId, 'output', JSON.stringify({ name: call.name, args: call.arguments, result }), {
@@ -350,6 +365,7 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
         yield { type: 'error', isAuthError: auth, error: auth ? 'Run agy acp --login to sign in to Antigravity CLI.' : detail };
       }
     } finally {
+      controller.abort(); // Settle an open form if the ACP process exits mid-question.
       await flushText();
       this.activeTurn = undefined;
       if (this.abortController === controller) this.abortController = null;

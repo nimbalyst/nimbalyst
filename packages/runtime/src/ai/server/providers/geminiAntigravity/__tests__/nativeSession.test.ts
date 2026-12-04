@@ -25,16 +25,18 @@ describe('native Antigravity sessions', () => {
   let provider: GeminiCodingAgentProvider;
   let launches: string[][];
 
+  let spawnFixture: typeof spawn;
+
   beforeEach(async () => {
     workspace = await mkdtemp(path.join(os.tmpdir(), 'gemini-native-'));
     launches = [];
-    const spawnFixture = (command: string, args: string[], options: SpawnOptionsWithoutStdio) => {
+    spawnFixture = ((command: string, args: string[], options: SpawnOptionsWithoutStdio) => {
       launches.push([path.basename(command), ...args]);
       return spawn(process.execPath, [fixture], {
         ...options, env: { ...options.env, AGY_ACP_TEST_AUDIT_PATH: path.join(workspace, 'audit') },
       });
-    };
-    provider = new GeminiCodingAgentProvider(spawnFixture as typeof spawn);
+    }) as typeof spawn;
+    provider = new GeminiCodingAgentProvider(spawnFixture);
     BaseAgentProvider.setTrustChecker(() => ({ trusted: true, mode: 'ask' }));
     configureMcpServers({ mcpServerPort: 12345 });
     await provider.initialize({ model: 'antigravity-gemini-agent:agy/gemini-4-argon-medium' });
@@ -75,6 +77,26 @@ describe('native Antigravity sessions', () => {
     expect(rows.find(r => r.method === 'session/new').params.mcpTypes).toContain('http');
     expect(rows.find(r => r.method === 'session/prompt').params.blocks).toEqual(['text', 'resource']);
     expect(rows.find(r => r.method === 'permission').params.optionId).toBe('no');
+  });
+
+  it('routes native questions to the host session and returns the chosen wire value', async () => {
+    const present = vi.fn(async () => ({ outcome: 'accepted' as const, answers: { 'Which color?': 'Green' }, partial_answers: false }));
+    GeminiCodingAgentProvider.setAskUserQuestionHandler(present);
+    provider.destroy();
+    provider = new GeminiCodingAgentProvider(spawnFixture);
+    await provider.initialize({ model: 'antigravity-gemini-agent:agy/default' });
+    try {
+      const chunks = await collect(provider.sendMessage('native question', undefined, 'host', [], workspace));
+      expect(present).toHaveBeenCalledWith(expect.objectContaining({
+        nimbalystSessionId: 'host', toolCallId: 'question-1',
+        questions: [{ question: 'Which color?', options: [{ label: 'Blue' }, { label: 'Green' }], multiSelect: false }],
+      }));
+      expect((await auditRows()).find(row => row.method === 'elicitation/answer').params).toEqual({ action: 'accept', content: { q1: '2' } });
+      expect(chunks.some(chunk => chunk.toolCall)).toBe(false);
+      expect(chunks.at(-1)?.type).toBe('complete');
+    } finally {
+      GeminiCodingAgentProvider.setAskUserQuestionHandler(undefined);
+    }
   });
 
   function auditRows() {

@@ -83,7 +83,8 @@ class MockAgyAcpAgent {
     this.sessions = new Map();
   }
 
-  async initialize() {
+  async initialize(params) {
+    this.formSupport = !!params.clientCapabilities?.elicitation?.form;
     return {
       protocolVersion: PROTOCOL_VERSION,
       agentCapabilities: {
@@ -242,6 +243,21 @@ class MockAgyAcpAgent {
       texts: params.prompt.filter((b) => b.type === 'text').map((b) => b.text),
     });
 
+    if (promptText === 'native question') {
+      if (!this.formSupport) throw new Error('Client has no form support');
+      const tool = { toolCallId: 'question-1', title: 'Run ask_question', kind: 'other' };
+      await this.connection.sessionUpdate({ sessionId: params.sessionId, update: { sessionUpdate: 'tool_call', ...tool } });
+      const answer = await this.connection.unstable_createElicitation({
+        sessionId: params.sessionId, toolCallId: tool.toolCallId, mode: 'form', message: 'The agent has a question.',
+        requestedSchema: { type: 'object', properties: {
+          q1: { type: 'string', title: 'Which color?', oneOf: [{ const: '1', title: 'Blue' }, { const: '2', title: 'Green' }] },
+          q1_other: { type: 'string', title: 'Other' },
+        } },
+      });
+      audit('elicitation/answer', answer);
+      await this.connection.sessionUpdate({ sessionId: params.sessionId, update: { sessionUpdate: 'tool_call_update', ...tool, status: 'completed' } });
+      return { stopReason: 'end_turn' };
+    }
     if (promptText.includes('TRIGGER_AUTH_ERROR')) {
       throw new Error('User is not authenticated. Please log in.');
     }

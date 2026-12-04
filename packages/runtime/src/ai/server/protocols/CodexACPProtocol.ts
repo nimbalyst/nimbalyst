@@ -36,6 +36,8 @@ import {
 import type {
   AvailableCommand,
   CancelNotification,
+  CreateElicitationRequest,
+  CreateElicitationResponse,
   McpServer,
   PermissionOption,
   PromptResponse,
@@ -123,6 +125,7 @@ export interface CodexACPProtocolDeps {
    * Defaults to `false` to preserve legacy Codex ACP behavior.
    */
   applyModel?: boolean;
+  onElicitation?: (request: CreateElicitationRequest, hostSessionId: string, signal?: AbortSignal) => Promise<CreateElicitationResponse>;
   onPermissionRequest?: (
     request: ACPToolPermissionRequest
   ) => Promise<{ decision: 'allow' | 'deny'; scope: ToolPermissionScope }>;
@@ -281,6 +284,7 @@ export class CodexACPProtocol implements AgentProtocol {
   private readonly envLoader?: () => Record<string, string>;
   private readonly mapPermissionMode: (permissionMode: string) => string;
   private readonly applyModel: boolean;
+  private readonly onElicitation?: CodexACPProtocolDeps['onElicitation'];
   private readonly onPermissionRequest?: CodexACPProtocolDeps['onPermissionRequest'];
   private readonly onBeforeFileWrite?: OnBeforeFileWrite;
   private readonly onTurnFilesEdited?: OnTurnFilesEdited;
@@ -321,6 +325,7 @@ export class CodexACPProtocol implements AgentProtocol {
     this.envLoader = deps?.envLoader;
     this.mapPermissionMode = deps?.mapPermissionMode ?? CodexACPProtocol.defaultCodexPermissionMode;
     this.applyModel = deps?.applyModel ?? false;
+    this.onElicitation = deps?.onElicitation;
     this.onPermissionRequest = deps?.onPermissionRequest;
     this.onBeforeFileWrite = deps?.onBeforeFileWrite;
     this.onTurnFilesEdited = deps?.onTurnFilesEdited;
@@ -739,9 +744,17 @@ export class CodexACPProtocol implements AgentProtocol {
       Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
     );
 
+    const onElicitation = this.onElicitation;
     const clientFileSystem = this.platform === 'codex-acp';
     const connection = new ClientSideConnection(
       () => ({
+        ...(onElicitation && {
+          unstable_createElicitation: async (request: CreateElicitationRequest): Promise<CreateElicitationResponse> => {
+            const turn = 'sessionId' in request && this.activeTurns.get(request.sessionId);
+            if (!turn || !turn.nimbalystSessionId || turn.abortSignal?.aborted) return { action: 'cancel' };
+            return onElicitation(request, turn.nimbalystSessionId, turn.abortSignal);
+          },
+        }),
         requestPermission: (params: RequestPermissionRequest) =>
           this.handlePermissionRequest(params),
         sessionUpdate: (params: SessionNotification) => {
@@ -764,6 +777,7 @@ export class CodexACPProtocol implements AgentProtocol {
           version: '1.0.0',
         },
         clientCapabilities: {
+          ...(onElicitation && { elicitation: { form: {} } }),
           ...(clientFileSystem ? { fs: { readTextFile: true, writeTextFile: true } } : {}),
         },
       });

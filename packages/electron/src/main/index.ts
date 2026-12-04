@@ -2524,6 +2524,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     // returns `cancelled` and Grok answers itself, which is the bug that
     // started this workstream.
     GrokBuildProvider.setAskUserQuestionHandler(createGrokAskUserQuestionHandler());
+    GeminiCodingAgentProvider.setAskUserQuestionHandler(createGrokAskUserQuestionHandler(undefined, 'antigravity-gemini-agent'));
 
     // Cursor's one-shot headless transport still gates the whole turn; Grok's
     // ACP transport uses the same trust check plus per-tool permission events.
