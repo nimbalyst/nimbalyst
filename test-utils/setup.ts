@@ -4,6 +4,24 @@ import * as path from 'path';
 // Load environment variables from .env file
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
+// Test fixtures commit to scratch repos with the plain `git` binary, which
+// inherits this env. A developer's global `commit.gpgsign=true` otherwise makes
+// every fixture commit need gpg, and gpg cannot reach ~/.gnupg from a sandboxed
+// agent shell, so those tests fail with "gpg failed to sign the data". Appended
+// after any entries already in the env so existing overrides keep their slots.
+{
+  const base = Number(process.env.GIT_CONFIG_COUNT ?? 0) || 0;
+  const overrides: Array<[string, string]> = [
+    ['commit.gpgsign', 'false'],
+    ['tag.gpgsign', 'false'],
+  ];
+  overrides.forEach(([key, value], i) => {
+    process.env[`GIT_CONFIG_KEY_${base + i}`] = key;
+    process.env[`GIT_CONFIG_VALUE_${base + i}`] = value;
+  });
+  process.env.GIT_CONFIG_COUNT = String(base + overrides.length);
+}
+
 // Make vitest globals available globally
 (global as any).describe = describe;
 (global as any).it = it;
