@@ -15,6 +15,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { PGlite } from '@electric-sql/pglite';
+import { copyPGliteTemplate } from '../../testSupport/pgliteTemplate';
 import { SQLiteDatabase } from '../../../database/sqlite/SQLiteDatabase';
 import { TrackerPGLiteStore } from '../TrackerPGLiteStore';
 import type { TrackerItemPayload } from '@nimbalyst/runtime/sync';
@@ -44,6 +45,9 @@ const backends: Record<string, Backend> = {
   },
   pglite: {
     async open(dir) {
+      // First launch copies an initialized dataDir instead of running initdb;
+      // relaunches reopen what is on disk.
+      if (!fs.existsSync(path.join(dir, 'PG_VERSION'))) await copyPGliteTemplate(dir);
       const pg = new PGlite({ dataDir: dir });
       await pg.waitReady;
       // Same DDL as the PGLite worker (worker.js).

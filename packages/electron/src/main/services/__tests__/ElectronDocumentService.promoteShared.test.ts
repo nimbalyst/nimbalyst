@@ -71,6 +71,7 @@ import { ElectronDocumentService, getCanonicalTrackerItemIdFromRow } from '../El
 import { applyHeadlessBodyMarkdown, readHeadlessBodyMarkdown } from '../MainBodyDocService';
 import { isTrackerSyncActive, syncTrackerItem, unsyncTrackerItem } from '../TrackerSyncManager';
 import { drainPendingTrackerItems } from '../tracker/trackerItemBackfill';
+import { openPGliteWithSchema } from '../testSupport/pgliteTemplate';
 
 const SCHEMA = `
   CREATE TABLE tracker_items (
@@ -177,8 +178,8 @@ beforeEach(async () => {
   vi.clearAllMocks();
   mockGlobalRegistryGet.mockReturnValue({ sharing: 'team', draftByDefault: true });
   mockFindLinkedDocumentForLocalPath.mockResolvedValue(null);
-  pglite = new PGlite();
-  await pglite.exec(SCHEMA);
+  // Same state as `new PGlite()` + exec(SCHEMA), built once per worker.
+  pglite = await openPGliteWithSchema(SCHEMA);
   dbRef.current = pglite;
   tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'promote-shared-test-'));
   service = new ElectronDocumentService(tempDir);

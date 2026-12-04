@@ -1,4 +1,5 @@
-import { PGlite } from '@electric-sql/pglite';
+import type { PGlite } from '@electric-sql/pglite';
+import { openPGliteWithSchema } from '../../testSupport/pgliteTemplate';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -290,8 +291,8 @@ describe('TrackerPGLiteStore system metadata projection (PGLite)', () => {
   let store: TrackerPGLiteStore;
 
   beforeEach(async () => {
-    db = new PGlite();
-    await db.exec(`
+    // Same state as `new PGlite()` + exec(schema), built once per worker.
+    db = await openPGliteWithSchema(`
       CREATE TABLE tracker_items (
         id TEXT PRIMARY KEY,
         issue_number INTEGER,
