@@ -10,6 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+
+### Changed
+<!-- Changes to existing functionality go here -->
+
+### Fixed
+<!-- Bug fixes go here -->
+
+### Removed
+<!-- Removed features go here -->
+
+## [0.84.6] - 2026-12-03
+
+
+### Added
+<!-- New features go here -->
 - Settings > Extensions > Tools & Token Cost lets you view, edit, turn off, or restore the instructions Nimbalyst adds to new Claude Agent and Claude Code CLI sessions.
 - Gemini sessions can use Google’s Antigravity CLI coding agent, approve its tool requests, and reopen the same conversation after a restart.
 - On macOS, Cmd+K clears the terminal while it has focus, like the terminal's Clear menu item. Everywhere else Cmd+K still switches to Agent mode.
