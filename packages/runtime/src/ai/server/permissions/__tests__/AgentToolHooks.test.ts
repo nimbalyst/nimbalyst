@@ -31,6 +31,15 @@ function createMockOptions(overrides?: Partial<AgentToolHooksOptions>): AgentToo
 }
 
 describe('AgentToolHooks', () => {
+  it('supplies only a missing background Bash deadline without granting permission', async () => {
+    const hook = new AgentToolHooks(createMockOptions()).createPreToolUseHook();
+    const input = { command: 'bash job.sh', run_in_background: true };
+    const options = { signal: new AbortController().signal };
+    const result = await hook({ tool_name: 'Bash', tool_input: input }, 'bg', options);
+    expect(result).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...input, timeout: 7_200_000 } } });
+    expect(await hook({ tool_name: 'Bash', tool_input: { ...input, timeout: 12_000 } }, 'short', options)).toEqual({});
+    expect(await hook({ tool_name: 'Bash', tool_input: { command: input.command } }, 'fg', options)).toEqual({});
+  });
   beforeEach(() => {
     vi.clearAllMocks();
   });
