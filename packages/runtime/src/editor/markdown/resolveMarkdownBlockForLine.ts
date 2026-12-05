@@ -36,10 +36,6 @@ export interface ResolveMarkdownBlockParams {
   searchWindow?: number;
 }
 
-function rangeText(exportedLines: string[], range: MarkdownBlockLineRange): string {
-  return exportedLines.slice(range.startLine - 1, range.endLine).join('\n');
-}
-
 /** Index of the range containing `line`, else the nearest one. */
 function nearestRangeIndex(ranges: MarkdownBlockLineRange[], line: number): number {
   if (line <= ranges[0].startLine) return 0;
@@ -54,41 +50,88 @@ function nearestRangeIndex(ranges: MarkdownBlockLineRange[], line: number): numb
   return ranges.length - 1;
 }
 
+export interface MarkdownLineTarget {
+  /** Top-level block to reveal. */
+  nodeKey: string;
+  /** The block's range in the serialized document. */
+  range: MarkdownBlockLineRange;
+  /**
+   * The serialized-document line the target corresponds to, always inside
+   * `range`. Lets a caller descend to the row or list item on that line.
+   */
+  line: number;
+}
+
 /**
- * Returns the node key to reveal, or null when the document has no blocks.
- * A line past the end of the document resolves to the last block rather than
- * failing -- the link is stale, but its intent was "near the end".
+ * Line in `range` whose text contains `needle`, nearest `preferred`, or null.
  */
-export function resolveMarkdownBlockForLine({
+function matchingLineInRange(
+  exportedLines: string[],
+  range: MarkdownBlockLineRange,
+  needle: string,
+  preferred: number,
+): number | null {
+  let best: number | null = null;
+  for (let line = range.startLine; line <= range.endLine; line++) {
+    if (!(exportedLines[line - 1] ?? '').includes(needle)) continue;
+    if (best === null || Math.abs(line - preferred) < Math.abs(best - preferred)) {
+      best = line;
+    }
+  }
+  return best;
+}
+
+function clampToRange(line: number, range: MarkdownBlockLineRange): number {
+  return Math.min(Math.max(line, range.startLine), range.endLine);
+}
+
+/**
+ * Resolve a file line to a top-level block and the serialized line inside it.
+ * Returns null when the document has no blocks. A line past the end of the
+ * document resolves to the last block rather than failing -- the link is
+ * stale, but its intent was "near the end".
+ */
+export function resolveMarkdownLineTarget({
   ranges,
   exportedLines,
   targetLine,
   sourceLineText,
   searchWindow = DEFAULT_SEARCH_WINDOW,
-}: ResolveMarkdownBlockParams): string | null {
+}: ResolveMarkdownBlockParams): MarkdownLineTarget | null {
   if (ranges.length === 0) return null;
 
   const mappedIndex = nearestRangeIndex(ranges, targetLine);
   const mapped = ranges[mappedIndex];
+  const fallback = { nodeKey: mapped.nodeKey, range: mapped, line: clampToRange(targetLine, mapped) };
 
   const needle = sourceLineText?.trim() ?? '';
   if (needle.replace(/\s/g, '').length < MIN_MATCH_CHARS) {
-    return mapped.nodeKey;
+    return fallback;
   }
 
-  if (rangeText(exportedLines, mapped).includes(needle)) {
-    return mapped.nodeKey;
+  const inMapped = matchingLineInRange(exportedLines, mapped, needle, targetLine);
+  if (inMapped !== null) {
+    return { nodeKey: mapped.nodeKey, range: mapped, line: inMapped };
   }
 
   // Walk outward so the closest correction wins over an equally good one further away.
   for (let distance = 1; distance <= searchWindow; distance++) {
     for (const index of [mappedIndex - distance, mappedIndex + distance]) {
       if (index < 0 || index >= ranges.length) continue;
-      if (rangeText(exportedLines, ranges[index]).includes(needle)) {
-        return ranges[index].nodeKey;
+      const range = ranges[index];
+      const line = matchingLineInRange(exportedLines, range, needle, targetLine);
+      if (line !== null) {
+        return { nodeKey: range.nodeKey, range, line };
       }
     }
   }
 
-  return mapped.nodeKey;
+  return fallback;
+}
+
+/**
+ * Returns the node key to reveal, or null when the document has no blocks.
+ */
+export function resolveMarkdownBlockForLine(params: ResolveMarkdownBlockParams): string | null {
+  return resolveMarkdownLineTarget(params)?.nodeKey ?? null;
 }
