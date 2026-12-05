@@ -45,3 +45,20 @@ it('lists a root commit, then only the files a later commit changed, even after 
   expect((await listCommittedFiles(repo, root, env())).sort()).toEqual(['.gitignore', 'a.ts', 'b.ts']);
   expect((await listCommittedFiles(repo, second, env())).sort()).toEqual(['a.ts', 'c.ts']);
 });
+
+it('counts a rename as one file, matching git show --stat', async () => {
+  await fs.mkdir(testTempRoot, { recursive: true });
+  repo = await fs.realpath(await fs.mkdtemp(path.join(testTempRoot, 'nim-committed-files-')));
+  await git(['init', '-q']);
+  writeLocalGitConfig(repo, [['user.email', 'test@example.com'], ['user.name', 'Test User'], ['commit.gpgsign', 'false']]);
+  assertGitSandbox(repo, testTempRoot);
+  await commit({ 'old.ts': 'export const value = 1;\n'.repeat(20), 'b.ts': '1' }, 'root');
+  await git(['mv', 'old.ts', 'new.ts']);
+  const renamed = await commit({ 'b.ts': '2' }, 'rename');
+
+  const stat = await git(['show', '--stat', '--format=', renamed]);
+  const statCount = Number(/(\d+) files? changed/.exec(stat)?.[1]);
+  const files = await listCommittedFiles(repo, renamed, env());
+  expect(statCount).toBe(2);
+  expect(files.sort()).toEqual(['b.ts', 'new.ts']);
+});

@@ -304,3 +304,16 @@ it('#1986: auto-commit reports the files git committed', async () => {
   expect(mocks.committedFiles).toHaveBeenCalledWith('/worktree', 'def5678', expect.anything());
   expect(result).toContain('Auto-committed 1 file(s): shared.txt');
 });
+
+it('#1986: says the committed list is unavailable instead of reporting the proposed count', async () => {
+  mocks.auto = false;
+  mocks.committedFiles.mockRejectedValue(new Error('bad object abc1234'));
+  const pending = handleGitCommitProposal({ filesToStage: ['shared.txt'], commitMessage: 'test', reasoning: 'r' }, 'session', '/parent', {});
+  await vi.waitFor(() => expect(proposalRow()).toBeDefined());
+  await answerWidget({ action: 'committed', commitHash: 'abc1234', filesCommitted: ['/worktree/a.ts', '/worktree/a.ts', '/worktree/x.log'] });
+  const result = await pending;
+  expect(result.isError).toBe(false);
+  expect(text(result)).toContain('User confirmed and committed; the list of committed files is unavailable (git could not list them: bad object abc1234).');
+  expect(text(result)).toContain('Commit hash: abc1234');
+  expect(text(result)).not.toMatch(/\d+ file\(s\)/);
+});
