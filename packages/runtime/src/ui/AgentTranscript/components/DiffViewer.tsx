@@ -101,17 +101,10 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({ edit, filePath: contextF
     <DiffLine key={key} type={type} marker={marker} content={content} />
   );
 
-  // Handle single edit with old_string/new_string (Claude Code Edit tool format)
-  if (!replacements.length && (edit.old_string || edit.new_string)) {
-    const oldTextRaw = edit.old_string || edit.oldText || '';
-    const newTextRaw = edit.new_string || edit.newText || '';
-
-    // TODO: Re-evaluate context stripping - for now show full context from LLM
-    // Strip common prefix and suffix to show only what changed
-    // const { oldText, newText } = stripCommonContext(oldTextRaw, newTextRaw);
-    const oldText = oldTextRaw;
-    const newText = newTextRaw;
-
+  // Single edits use snake case in Claude tool calls and camel case in ACP diffs.
+  const oldText = edit.old_string || edit.oldText || '';
+  const newText = edit.new_string || edit.newText || '';
+  if (!replacements.length && (oldText || newText)) {
     const oldLines = oldText.split('\n');
     const newLines = newText.split('\n');
 
