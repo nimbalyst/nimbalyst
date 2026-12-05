@@ -425,6 +425,36 @@ export async function handleToolPermission(
  *
  * Fire-and-forget: a linking failure must not fail the commit that succeeded.
  */
+/**
+ * #1986: the commit result names the files git committed, read from each
+ * commit by hash. The proposal or widget list can repeat a file or include
+ * ignored and unchanged files, so its length is not the committed count.
+ * Falls back to that count only when git cannot be read.
+ */
+async function describeCommittedFiles(
+  commits: ReadonlyArray<{ repoPath: string; commitHash?: string; success?: boolean }>,
+  fallbackCount: number,
+): Promise<string> {
+  try {
+    const { listCommittedFiles } = await import("../../services/gitCommittedFiles");
+    const landed = commits.filter(commit => commit.commitHash && commit.success !== false);
+    if (landed.length === 0) return `${fallbackCount} file(s)`;
+    const lists = await Promise.all(landed.map(async commit => {
+      const files = await listCommittedFiles(commit.repoPath, commit.commitHash!, getGitSubprocessEnv());
+      // Several repos: repo-relative paths alone would be ambiguous.
+      return landed.length > 1 ? files.map(file => `${commit.repoPath.replace(/[\\/]+$/, "")}/${file}`) : files;
+    }));
+    const files = lists.flat();
+    if (files.length === 0) return "0 file(s)";
+    const MAX_LISTED = 50;
+    const more = files.length > MAX_LISTED ? `, and ${files.length - MAX_LISTED} more` : "";
+    return `${files.length} file(s): ${files.slice(0, MAX_LISTED).join(", ")}${more}`;
+  } catch (error) {
+    console.warn("[MCP Server] Could not list the files in the commit; reporting the proposed count:", error);
+    return `${fallbackCount} file(s)`;
+  }
+}
+
 async function linkCommitToTrackerItems(
   commitHash: string,
   commitMessage: string,
@@ -875,11 +905,15 @@ async function runGitCommitProposal(
         workspacePath,
       );
 
+      const committedSummary = await describeCommittedFiles(
+        response.repoResults ?? [{ repoPath: target.repoPath, commitHash: response.commitHash }],
+        filePaths.length,
+      );
       return {
         content: [
           {
             type: "text" as const,
-            text: `Auto-committed ${filePaths.length} file(s).\nCommit hash: ${
+            text: `Auto-committed ${committedSummary}.\nCommit hash: ${
               response.commitHash
             }${
               response.commitDate
@@ -943,6 +977,7 @@ async function runGitCommitProposal(
       error?: string;
       filesCommitted?: string[];
       commitMessage?: string;
+      repoResults?: Array<{ repoPath: string; success: boolean; commitHash?: string }>;
       /** Closed because the user sent a new message instead of answering (NIM-7642). */
       superseded?: boolean;
     };
@@ -1024,14 +1059,18 @@ async function runGitCommitProposal(
           );
         }
 
-        const filesCount =
+        const fallbackCount =
           result.filesCommitted?.length ||
           proposalArgs.filesToStage!.map(getFilePath).length;
-        resolve({
+        const commitHash = result.commitHash;
+        void describeCommittedFiles(
+          result.repoResults ?? [{ repoPath: target.repoPath, commitHash }],
+          fallbackCount,
+        ).then(committedSummary => resolve({
           content: [
             {
               type: "text",
-              text: `User confirmed and committed ${filesCount} file(s).\nCommit hash: ${
+              text: `User confirmed and committed ${committedSummary}.\nCommit hash: ${
                 result.commitHash
               }${
                 result.commitDate
@@ -1043,7 +1082,7 @@ async function runGitCommitProposal(
             },
           ],
           isError: false,
-        });
+        }));
       } else if (result.action === "committed" && !result.commitHash) {
         resolve({
           content: [

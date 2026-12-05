@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   outcome: vi.fn(async (_opts: any): Promise<any> => ({ kind: 'not-committed' })),
   cancel: vi.fn(async (_s: string, _p: string) => true),
   processNewMessages: vi.fn(async (_s: string, _p: string) => {}),
+  committedFiles: vi.fn(async (_repo: string, _hash: string, _env?: any): Promise<string[]> => []),
 }));
 vi.mock('electron', () => ({ BrowserWindow: { fromId: () => ({ isDestroyed: () => false, webContents: { send: mocks.send } }) }, ipcMain: { on: mocks.ipcOn, removeListener: vi.fn() } }));
 vi.mock('../../utils/privateSettingsStore', () => ({ default: class { get() { return mocks.auto; } } }));
@@ -35,6 +36,7 @@ vi.mock('@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository',
 vi.mock('../../database/PGLiteDatabaseWorker', () => ({ database: { query: async () => ({ rows: [] }) } }));
 vi.mock('../mcpWorkspaceResolver', () => ({ findWindowIdForWorkspacePath: async () => 1 }));
 vi.mock('../tools/codexToolCallResolver', () => ({ resolveToolUseIdFromMcpRequest: async () => 'tool-1' }));
+vi.mock('../../services/gitCommittedFiles', () => ({ listCommittedFiles: mocks.committedFiles }));
 vi.mock('../../services/gitEnv', () => ({ getGitSubprocessEnv: () => ({}) }));
 vi.mock('../../services/ai/pendingPromptPersistence', () => ({ setSessionPendingPrompt: async () => {} }));
 vi.mock('../tools/askUserQuestionHandler', () => ({}));
@@ -279,4 +281,26 @@ it('#1955: a flagged file under an expanded directory is stored for the manual w
   });
   await answerWidget({ action: 'committed', commitHash: 'abc', filesCommitted: ['/worktree/design/a.txt'] });
   expect(text(await pending)).toContain('excludePaths matched nothing: design/x.');
+});
+
+it('#1986: reports the files git committed, not the proposed or session-edited list', async () => {
+  mocks.auto = false;
+  mocks.committedFiles.mockResolvedValue(['src/a.ts', 'src/b.ts', 'src/c.ts']);
+  const pending = handleGitCommitProposal({ filesToStage: ['shared.txt'], commitMessage: 'test', reasoning: 'r' }, 'session', '/parent', {});
+  await vi.waitFor(() => expect(proposalRow()).toBeDefined());
+  const edited = ['/worktree/src/a.ts', '/worktree/src/a.ts', '/worktree/src/b.ts', '/worktree/src/c.ts', '/worktree/x.log', '/worktree/x.log'];
+  await answerWidget({ action: 'committed', commitHash: 'abc1234', filesCommitted: edited });
+  const result = text(await pending);
+  expect(mocks.committedFiles).toHaveBeenCalledWith('/worktree', 'abc1234', expect.anything());
+  expect(result).toContain('committed 3 file(s)');
+  expect(result).toContain('src/a.ts, src/b.ts, src/c.ts');
+});
+
+it('#1986: auto-commit reports the files git committed', async () => {
+  mocks.commit.mockResolvedValueOnce({ success: true, commitHash: 'def5678' });
+  mocks.target.mockResolvedValue({ workspacePath: '/worktree', repoPath: '/worktree', files: ['/worktree/shared.txt', '/worktree/shared.txt'] });
+  mocks.committedFiles.mockResolvedValue(['shared.txt']);
+  const result = text(await handleGitCommitProposal({ filesToStage: ['shared.txt', 'shared.txt'], commitMessage: 'test', reasoning: 'r' }, 'session', '/parent', {}));
+  expect(mocks.committedFiles).toHaveBeenCalledWith('/worktree', 'def5678', expect.anything());
+  expect(result).toContain('Auto-committed 1 file(s): shared.txt');
 });
