@@ -1,4 +1,5 @@
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
+import type { CallToolRequest, CallToolResult, ListToolsResult } from "@modelcontextprotocol/sdk/types.js";
 import type { JsonSchemaType } from "@modelcontextprotocol/sdk/validation";
 import { MCP_PROXY_TOOL_NAMES } from "@nimbalyst/runtime/ai/server";
 
@@ -37,4 +38,17 @@ export function validateProxyArguments(schema: JsonSchemaType, args: Record<stri
     validators.set(schema, validate);
   }
   return validate(args);
+}
+
+// The development server installs its handlers only during its listening lifetime.
+// Keeping the binding here avoids initializing development services for ordinary MCP clients.
+export interface ExtensionDevToolHandlers {
+  list(): Promise<ListToolsResult>;
+  call(request: CallToolRequest): Promise<CallToolResult>;
+}
+
+export let activeExtensionDevTools: ((workspacePath: string | undefined) => ExtensionDevToolHandlers) | undefined;
+
+export function setActiveExtensionDevTools(factory: typeof activeExtensionDevTools): void {
+  activeExtensionDevTools = factory;
 }

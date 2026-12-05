@@ -131,12 +131,13 @@ export class McpConfigService {
        * workspace MCP servers are untouched.
        */
       toolAllowlist?: Record<string, readonly string[]>;
-      /** Serve the selected first-party tools via compact discovery and invocation. */
-      toolProxy?: Record<string, readonly string[]>;
+      /** Compact discovery over the enabled internal servers, optionally restricted to named tools. */
+      toolProxy?: true | Record<string, readonly string[]>;
     }
   ): Promise<Record<string, any>> {
     const { sessionId, workspacePath, profile = 'standard' } = options;
-    const toolAllowlist = options.toolProxy ?? options.toolAllowlist;
+    const toolAllowlist = typeof options.toolProxy === 'object' ? options.toolProxy : options.toolAllowlist;
+    let proxyUrl: URL | undefined;
     const config: any = {};
     const isMetaAgent = profile === 'meta-agent';
 
@@ -278,22 +279,9 @@ export class McpConfigService {
           };
         }
       }
-      // Collapse only the internal endpoints enabled above. User/workspace
-      // servers are merged independently below, as for the direct allowlist.
       if (options.toolProxy) {
-        const names = Object.entries(options.toolProxy).flatMap(([key, tools]) =>
-          config[key] ? tools.filter(name => FIRST_PARTY_TOOL_TO_SERVER.get(name) === key) : []
-        );
-        for (const key of Object.keys(config)) delete config[key];
-        config[MCP_CORE] = {
-          type: transport,
-          transport,
-          url: endpointUrl(MCP_PROXY_ENDPOINT_PATH) + '&tools=' + encodeURIComponent(names.join(',')) +
-            (excludeSettings ? '&hostExcludeSettings=1' : ''),
-          tool_timeout_sec: INTERACTIVE_TOOL_TIMEOUT_SEC,
-          timeout: INTERACTIVE_TOOL_TIMEOUT_SEC * 1000,
-          ...(authHeaders ? { headers: { ...authHeaders } } : {}),
-        };
+        proxyUrl = new URL(endpointUrl(MCP_PROXY_ENDPOINT_PATH));
+        if (excludeSettings) proxyUrl.searchParams.set('hostExcludeSettings', '1');
       }
     }
 
@@ -315,8 +303,9 @@ export class McpConfigService {
       };
     }
 
-    // Super Loop progress MCP server disabled - was leaking into non-super-loop sessions
-    // TODO: Re-enable with proper gating so it only appears in super loop sessions
+    // Remember internal registrations by identity so a workspace override stays
+    // direct and the original server is omitted from compact discovery.
+    const internalRegistrations = proxyUrl ? new Map(Object.entries(config)) : undefined;
 
     // Load user and workspace MCP servers using the injected loader (if available)
     // This merges user-level (global) servers with workspace-level servers
@@ -330,16 +319,38 @@ export class McpConfigService {
           config[serverName] = processedConfig;
         }
       } catch (error) {
-        if (toolAllowlist || getHostEnvironment().agentConfiguration === 'explicit-only') throw error;
+        if (options.toolProxy || toolAllowlist || getHostEnvironment().agentConfiguration === 'explicit-only') throw error;
         console.error('[MCP-CONFIG] Failed to load MCP servers from config loader:', error);
         // Fall back to workspace-only loading
         await this.loadWorkspaceMcpServers(workspacePath, config);
       }
-    } else if (!toolAllowlist) {
+    } else if (!toolAllowlist && !options.toolProxy) {
       // Fallback: Load from workspace .mcp.json only (legacy behavior)
       await this.loadWorkspaceMcpServers(workspacePath, config);
     }
 
+    if (proxyUrl && internalRegistrations) {
+      const enabledServers = [...internalRegistrations].filter(([key, server]) => config[key] === server);
+      for (const [key] of enabledServers) {
+        if (!toolAllowlist) proxyUrl.searchParams.append('server', key);
+        delete config[key];
+      }
+      if (toolAllowlist) {
+        const names = enabledServers.flatMap(([key]) =>
+          (toolAllowlist[key] ?? []).filter(name => FIRST_PARTY_TOOL_TO_SERVER.get(name) === key));
+        proxyUrl.searchParams.set('tools', names.join(','));
+      }
+      const transport = options.internalTransport ?? 'sse';
+      let proxyKey = MCP_CORE;
+      for (let suffix = 1; Object.hasOwn(config, proxyKey); suffix++) {
+        proxyKey = suffix === 1 ? 'nimbalyst-compact' : `nimbalyst-compact-${suffix}`;
+      }
+      config[proxyKey] = {
+        type: transport, transport, url: proxyUrl.toString(),
+        tool_timeout_sec: INTERACTIVE_TOOL_TIMEOUT_SEC, timeout: INTERACTIVE_TOOL_TIMEOUT_SEC * 1000,
+        ...(authHeaders ? { headers: { ...authHeaders } } : {}),
+      };
+    }
     return config;
   }
 

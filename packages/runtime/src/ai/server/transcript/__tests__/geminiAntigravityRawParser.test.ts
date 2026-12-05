@@ -103,6 +103,19 @@ describe('GeminiAntigravityRawParser', () => {
     expect(events[1]).toMatchObject({ result: text, isError: false });
   });
 
+  it('restores the selected extension identity and arguments from a saved proxy call', async () => {
+    const name = 'mcp__nimbalyst-developer__developer_git_log';
+    const args = { limit: 4 };
+    const events = await parser.parseMessage(raw({
+      metadata: { role: 'tool' }, content: JSON.stringify({
+        name: 'Run mcp_nimbalyst_call_tool', args: { name, arguments_json: JSON.stringify(args) },
+        result: { success: true, status: 'completed', output: 'history' },
+      }),
+    }), CONTEXT);
+    expect(events[0]).toMatchObject({ toolName: name, arguments: args });
+    expect(events[1]).toMatchObject({ isError: false, result: 'history' });
+  });
+
   it('retains screenshot image blocks and explicit ACP errors', async () => {
     const image = { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' };
     const name = 'mcp__nimbalyst__capture_editor_screenshot';

@@ -134,6 +134,13 @@ export function parseToolAllowlist(raw: unknown): ReadonlySet<string> | undefine
   return new Set(names);
 }
 
+/** Repeated server= entries preserve exact server keys, including punctuation. */
+export function parseProxyServers(raw: unknown): ReadonlySet<string> | undefined {
+  if (raw === undefined) return undefined;
+  const keys = Array.isArray(raw) ? raw : [raw];
+  return new Set(keys.filter((key): key is string => typeof key === "string" && key.length > 0));
+}
+
 /** Keep only allowlisted tools; no allowlist keeps everything. */
 export function filterToolsByAllowlist<T extends NamedToolSchema>(
   tools: T[],

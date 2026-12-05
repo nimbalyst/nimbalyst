@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BaseAgentProvider } from '../../BaseAgentProvider';
 import { GeminiCodingAgentProvider } from '../../GeminiCodingAgentProvider';
+import { McpConfigService } from '../../../services/McpConfigService';
 import { configureMcpServers } from '../../../services/mcpServerConfig';
 import type { StreamChunk } from '../../../types';
 import { agyInlineEffortLevel, parseAgyModels } from '../agyModels';
@@ -76,23 +77,56 @@ describe('native Antigravity sessions', () => {
     expect(rows.filter(r => r.method === 'session/new')).toHaveLength(1);
     expect(rows.find(r => r.method === 'session/new').params.mcpTypes).toContain('http');
     expect(rows.find(r => r.method === 'session/new').params.mcpPaths).toEqual(['/mcp/proxy']);
+    expect(rows.find(r => r.method === 'session/new').params.proxyServers.sort()).toEqual([
+      'nimbalyst', 'nimbalyst-host', 'nimbalyst-situational', 'nimbalyst-trackers',
+    ]);
     expect(rows.find(r => r.method === 'session/prompt').params.blocks).toEqual(['text', 'resource']);
     expect(rows.find(r => r.method === 'permission').params.optionId).toBe('no');
   });
 
-  it('approves and displays the underlying tool for an agy proxy invocation', async () => {
-    const requested = vi.fn(event => provider.resolveToolPermission(event.requestId, { decision: 'deny', scope: 'once' }, 'host'));
+  it.each([
+    ['send_prompt', 'mcp__nimbalyst-host__send_prompt', 'deny'],
+    ['tracker_ready', 'mcp__nimbalyst-trackers__tracker_ready', 'allow'],
+    ['mcp__nimbalyst-developer__developer_git_log', 'mcp__nimbalyst-developer__developer_git_log', 'deny'],
+    ['mcp__nimbalyst-extension-dev__get_environment_info', 'mcp__nimbalyst-extension-dev__get_environment_info', 'allow'],
+  ] as const)('uses the identity of %s for permission and display', async (name, expectedName, decision) => {
+    const requested = vi.fn(event => provider.resolveToolPermission(event.requestId, { decision, scope: 'once' }, 'host'));
     provider.on('toolPermission:pending', requested);
     await collect(provider.sendMessage('hello', undefined, 'host', [], workspace));
     // Settings for the next connection change while this ACP conversation stays open.
     configureMcpServers({ mcpServerPort: null });
     BaseAgentProvider.setTrustChecker(() => ({ trusted: true, mode: 'allow-all' }));
-    const chunks = await collect(provider.sendMessage('request proxy permission', undefined, 'host', [], workspace));
-    expect(requested.mock.calls[0][0].request.toolName).toBe('mcp__nimbalyst-host__send_prompt');
+    const chunks = await collect(provider.sendMessage(`request proxy permission for ${name}`, undefined, 'host', [], workspace));
+    expect(requested.mock.calls[0]?.[0].request.toolName).toBe(expectedName);
     expect(chunks.map(chunk => chunk.toolCall)).toContainEqual(expect.objectContaining({
-      name: 'mcp__nimbalyst-host__send_prompt', arguments: { sessionId: 'sibling', prompt: 'test' },
+      name: expectedName, arguments: { sessionId: 'sibling', prompt: 'test' },
     }));
+    expect((await auditRows()).find(row => row.method === 'permission').params.optionId).toBe(decision === 'allow' ? 'yes' : 'no');
+  });
+
+  it('uses the managed proxy alias for instructions and approvals alongside a user core override', async () => {
+    const alias = 'nimbalyst-compact-2';
+    vi.spyOn(McpConfigService.prototype, 'getMcpServersConfig').mockResolvedValue({
+      nimbalyst: { type: 'http', url: 'http://example.invalid/custom' },
+      [alias]: { type: 'http', url: 'http://127.0.0.1:12345/mcp/proxy?server=nimbalyst-host' },
+    });
+    const requested = vi.fn(event => provider.resolveToolPermission(event.requestId, { decision: 'deny', scope: 'once' }, 'host'));
+    provider.on('toolPermission:pending', requested);
+    const chunks = await collect(provider.sendMessage('request proxy permission for send_prompt', undefined, 'host', [], workspace));
+    const rows = await auditRows();
+    expect(rows.find(row => row.method === 'session/new').params.systemPromptAppend).toContain(alias);
+    expect(requested.mock.calls[0]?.[0].request.toolName).toBe('mcp__nimbalyst-host__send_prompt');
+    expect(chunks.map(chunk => chunk.toolCall?.name)).toContain('mcp__nimbalyst-host__send_prompt');
+    expect(rows.find(row => row.method === 'permission').params.optionId).toBe('no');
+  });
+
+  it('denies a bare developer-server tool name before presenting an approval', async () => {
+    const requested = vi.fn(event => provider.resolveToolPermission(event.requestId, { decision: 'allow', scope: 'once' }, 'host'));
+    provider.on('toolPermission:pending', requested);
+    const chunks = await collect(provider.sendMessage('request proxy permission for get_environment_info', undefined, 'host', [], workspace));
+    expect(requested).not.toHaveBeenCalled();
     expect((await auditRows()).find(row => row.method === 'permission').params.optionId).toBe('no');
+    expect(chunks.at(-1)?.type).toBe('complete');
   });
 
   it('routes native questions to the host session and returns the chosen wire value', async () => {

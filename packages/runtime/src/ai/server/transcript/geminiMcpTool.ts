@@ -1,18 +1,37 @@
-import { FIRST_PARTY_TOOL_TO_SERVER, MCP_CORE, MCP_PROXY_TOOL_NAMES, parseMcpProxyCall } from '../services/mcpTopology';
+import { FIRST_PARTY_TOOL_TO_SERVER, isExtensionServerConfigKey, MCP_CORE, MCP_EXTENSION_DEV, MCP_PROXY_TOOL_NAMES, parseMcpProxyCall } from '../services/mcpTopology';
 
 const directNames = new Map<string, string>(Array.from(FIRST_PARTY_TOOL_TO_SERVER, ([tool, server]) =>
   [`Run mcp_${server}_${tool}`, `mcp__${server}__${tool}`] as const));
 
 export function geminiMcpToolName(name: string): string {
+  // Keep a custom server's direct call distinct from old unnormalized proxy rows.
+  if (name === GEMINI_PROXY_CALL) return `mcp__${MCP_CORE}__${MCP_PROXY_TOOL_NAMES.CALL}`;
   return directNames.get(name) ?? name;
+}
+
+// ACP uses this title for both permission requests and tool events.
+const GEMINI_PROXY_CALL = `Run mcp_${MCP_CORE}_${MCP_PROXY_TOOL_NAMES.CALL}`;
+
+/** The proxy returns qualified extension tool names so approvals and replay retain the owner. */
+export function geminiMcpProxyTarget(input: unknown) {
+  const call = parseMcpProxyCall(input);
+  if (!call) return;
+  const server = FIRST_PARTY_TOOL_TO_SERVER.get(call.name);
+  if (server && server !== MCP_EXTENSION_DEV) {
+    return { name: `mcp__${server}__${call.name}`, arguments: call.args };
+  }
+  const qualified = /^mcp__(nimbalyst-[a-zA-Z0-9_-]+?)__[a-zA-Z0-9_-]+$/.exec(call.name);
+  if (qualified && (qualified[1] === MCP_EXTENSION_DEV || isExtensionServerConfigKey(qualified[1]))) {
+    return { name: call.name, arguments: call.args };
+  }
+  return undefined;
 }
 
 /** Stored rows from before proxy target resolution still name the dispatcher. */
 export function geminiMcpCall(name: string, args: Record<string, unknown>) {
-  if (name === `Run mcp_${MCP_CORE}_${MCP_PROXY_TOOL_NAMES.CALL}`) {
-    const call = parseMcpProxyCall(args);
-    const server = call && FIRST_PARTY_TOOL_TO_SERVER.get(call.name);
-    if (call && server) return { name: `mcp__${server}__${call.name}`, args: call.args };
+  if (name === GEMINI_PROXY_CALL) {
+    const target = geminiMcpProxyTarget(args);
+    if (target) return { name: target.name, args: target.arguments };
   }
   return { name: geminiMcpToolName(name), args };
 }

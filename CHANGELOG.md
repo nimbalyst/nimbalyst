@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
-- Gemini CLI sessions can launch sibling and worker sessions with an explicit model.
+- Gemini CLI sessions can launch sibling and worker sessions with an explicit model and discover the host, tracker, Pages, and extension tools enabled for their workspace.
 
 ### Removed
 <!-- Removed features go here -->

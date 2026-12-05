@@ -134,6 +134,7 @@ class MockAgyAcpAgent {
       model: 'gemini-4-neon',
       thoughtLevel: 'high',
       mode: 'default',
+      proxyKey: params.mcpServers.find(server => server.url && new URL(server.url).pathname === '/mcp/proxy')?.name,
     };
     this.sessions.set(sessionId, session);
     audit('session/new', {
@@ -141,6 +142,7 @@ class MockAgyAcpAgent {
       mcpCount: params.mcpServers?.length ?? 0,
       mcpTypes: params.mcpServers.map(server => server.type),
       mcpPaths: params.mcpServers.filter(server => server.url).map(server => new URL(server.url).pathname),
+      proxyServers: params.mcpServers.filter(server => server.url).flatMap(server => new URL(server.url).searchParams.getAll('server')),
       systemPromptAppend: params._meta?.antigravity?.systemPrompt?.append ?? null,
     });
     this.announceCommands(sessionId);
@@ -223,12 +225,14 @@ class MockAgyAcpAgent {
     if (!session) {
       throw new Error(`Unknown session: ${params.sessionId}`);
     }
-    const proxy = params.prompt.some(block => block.text === 'request proxy permission');
+    const proxyPrefix = 'request proxy permission for ';
+    const proxyPrompt = params.prompt.find(block => block.text?.startsWith(proxyPrefix));
+    const proxy = proxyPrompt?.text.slice(proxyPrefix.length);
     if (proxy || params.prompt.some(block => block.text === 'request permission')) {
       const decision = await this.connection.requestPermission({
         sessionId: params.sessionId,
-        toolCall: proxy ? { toolCallId: 'proxy', title: 'Run mcp_nimbalyst_call_tool', kind: 'edit',
-          rawInput: { name: 'send_prompt', arguments_json: '{"sessionId":"sibling","prompt":"test"}' } } :
+        toolCall: proxy ? { toolCallId: 'proxy', title: `Run mcp_${session.proxyKey}_call_tool`, kind: 'edit',
+          rawInput: { name: proxy, arguments_json: '{"sessionId":"sibling","prompt":"test"}' } } :
           { toolCallId: 'test-edit', title: 'Write', kind: 'edit', rawInput: { path: 'example.txt' } },
         options: [{ kind: 'allow_once', optionId: 'yes', name: 'Allow' }, { kind: 'reject_once', optionId: 'no', name: 'Deny' }],
       });

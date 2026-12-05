@@ -19,10 +19,10 @@ import type { ExtensionAITool, ExtensionAIToolAccess, AIToolContext, ExtensionCo
 const extensionToolsMap = new Map<string, string[]>();
 
 // Store tool handlers by namespaced name (for executing tools from MCP calls)
-const toolHandlers = new Map<string, {
+const toolHandlers = new Map<string, Array<{
   tool: ExtensionAITool;
   extension: LoadedExtension;
-}>();
+}>>();
 
 /**
  * MCP tool definition format (serializable, no handler)
@@ -177,9 +177,15 @@ export function setOffscreenMountCallback(callback: (filePath: string, workspace
 export async function executeExtensionTool(
   toolName: string,
   args: Record<string, unknown>,
-  context: { workspacePath?: string; activeFilePath?: string }
+  context: { workspacePath?: string; activeFilePath?: string; expectedExtensionId?: string }
 ): Promise<ExtensionToolResult> {
-  const handler = toolHandlers.get(toolName);
+  const handlers = toolHandlers.get(toolName);
+  const handler = context.expectedExtensionId
+    ? handlers?.find(entry => entry.extension.manifest.id === context.expectedExtensionId)
+    : handlers?.at(-1);
+  if (context.expectedExtensionId && !handler) {
+    return { success: false, toolName, error: "Extension tool is no longer registered for the requested extension" };
+  }
   if (!handler) {
     // List available tools to help diagnose the issue
     const availableTools = Array.from(toolHandlers.keys());
@@ -476,7 +482,8 @@ export function registerExtensionTools(extension: LoadedExtension): void {
       registeredTools.push(toolDef.name);
 
       // Store handler for MCP execution
-      toolHandlers.set(toolDef.name, { tool, extension });
+      const others = toolHandlers.get(toolDef.name)?.filter(entry => entry.extension.manifest.id !== manifest.id) ?? [];
+      toolHandlers.set(toolDef.name, [...others, { tool, extension }]);
 
       // console.info(
       //   `[ExtensionAIToolsBridge] Registered tool: ${toolDef.name} from ${manifest.name}`
@@ -504,8 +511,18 @@ export function unregisterExtensionTools(extensionId: string): void {
   if (!tools) return;
 
   for (const toolName of tools) {
-    toolRegistry.unregister(toolName);
-    toolHandlers.delete(toolName);
+    const handlers = toolHandlers.get(toolName) ?? [];
+    const remaining = handlers.filter(entry => entry.extension.manifest.id !== extensionId);
+    const active = remaining.at(-1);
+    if (active) {
+      toolHandlers.set(toolName, remaining);
+      if (active !== handlers.at(-1)) {
+        toolRegistry.register(convertExtensionTool(active.extension.manifest.id, active.tool, active.extension));
+      }
+    } else {
+      toolRegistry.unregister(toolName);
+      toolHandlers.delete(toolName);
+    }
     // console.info(`[ExtensionAIToolsBridge] Unregistered tool: ${toolName}`);
   }
 

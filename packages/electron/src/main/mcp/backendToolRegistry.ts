@@ -201,9 +201,11 @@ export function isBackendToolVisibleTo(
  */
 export function findBackendTool(
   workspacePath: string | undefined,
-  toolName: string
+  toolName: string,
+  extensionId?: string
 ): BackendToolDefinition | undefined {
-  return findIn(getBackendTools(workspacePath), toolName);
+  const tools = getBackendTools(workspacePath);
+  return findIn(extensionId ? tools.filter(tool => tool.extensionId === extensionId) : tools, toolName);
 }
 
 function findIn(tools: BackendToolDefinition[], toolName: string): BackendToolDefinition | undefined {

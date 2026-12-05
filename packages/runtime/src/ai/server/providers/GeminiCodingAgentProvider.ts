@@ -3,7 +3,7 @@
  * continue through the language server and can reopen their original chats.
  */
 import type { GrokAskUserQuestionHandler } from '../protocols/GrokACPProtocol';
-import { geminiMcpResult, geminiMcpToolName } from "../transcript/geminiMcpTool";
+import { geminiMcpProxyTarget, geminiMcpResult, geminiMcpToolName } from "../transcript/geminiMcpTool";
 import { presentAgyQuestion } from './geminiAntigravity/agyQuestion';
 import type { spawn } from 'node:child_process';
 import { agentCapabilitiesForProviderType, isAntigravityCliModel } from '../agentCapabilities';
@@ -13,7 +13,7 @@ import { BaseAgentProvider } from './BaseAgentProvider';
 import { CodexACPProtocol, type ACPAvailableCommand, type ACPToolPermissionRequest } from '../protocols/CodexACPProtocol';
 import { parseLeadingSlashInvocation, workflowPromptForMessage } from './explicitWorkflowInvocation';
 import { getMcpConfigService, isInternalToolProxy, isInternalMcpServerEnabled, areTrackerToolsEnabled, resolveTrackersWorkspacePath } from '../services/mcpServerConfig';
-import { MCP_CORE, MCP_HOST, MCP_TRACKERS, MCP_SITUATIONAL, FIRST_PARTY_TOOL_TO_SERVER, MCP_PROXY_TOOL_NAMES, parseMcpProxyCall } from '../services/mcpTopology';
+import { MCP_CORE, MCP_PROXY_TOOL_NAMES } from '../services/mcpTopology';
 import type { MCPServerConfig } from '../../../types/MCPServerConfig';
 import { generateToolPattern } from '../permissions/toolPermissionHelpers';
 import { handleToolPermissionFallback } from './claudeCode/toolAuthorization';
@@ -22,60 +22,8 @@ import { buildUserMessageAddition } from './documentContextUtils';
 import { buildClaudeCodeSystemPrompt } from '../../prompt';
 import type { AIModel, AgentToolDefinition, ChatAttachment, DocumentContext, Message, StreamChunk } from '../types';
 
-export const AGY_MCP_TOOL_ALLOWLIST: Record<string, readonly string[]> = {
-  [MCP_CORE]: [
-    'PromptForUserInput',
-    'developer_git_commit_proposal',
-    'display_to_user',
-    'update_session_meta',
-    'AskUserQuestion',
-    'capture_editor_screenshot',
-    'get_session_edited_files',
-  ],
-  [MCP_HOST]: [
-    'create_session',
-    'spawn_session',
-    'send_prompt',
-    'update_session_board',
-    'list_spawned_sessions',
-    'get_session_status',
-    'get_session_result',
-    'get_session_summary',
-    'get_workstream_overview',
-    'list_recent_sessions',
-    'schedule_wakeup',
-    'notify_user',
-    'respond_to_prompt',
-    'list_queued_prompts',
-    'consume_session_inbox',
-    'get_workstream_edited_files',
-    'list_worktrees',
-  ],
-  [MCP_TRACKERS]: [
-    'tracker_list',
-    'tracker_get',
-    'tracker_create',
-    'tracker_update',
-    'tracker_add_comment',
-    'tracker_link_session',
-    'tracker_list_types',
-    'work_radar',
-    'tracker_get_by_urn',
-    'tracker_link_file',
-  ],
-  [MCP_SITUATIONAL]: ['searchPages', 'readCollabDoc'],
-};
-
-// agy emits "Run mcp_<server>_<tool>" in ACP tool and approval events.
-const AGY_PROXY_CALL = `Run mcp_${MCP_CORE}_${MCP_PROXY_TOOL_NAMES.CALL}`;
-
-function resolveProxyTarget(input: unknown) {
-  const call = parseMcpProxyCall(input);
-  const server = call && FIRST_PARTY_TOOL_TO_SERVER.get(call.name);
-  if (call && server && AGY_MCP_TOOL_ALLOWLIST[server]?.includes(call.name)) {
-    return { name: `mcp__${server}__${call.name}`, arguments: call.args };
-  }
-  return undefined;
+function internalProxyKey(servers?: Record<string, MCPServerConfig>): string | undefined {
+  return Object.entries(servers ?? {}).find(([, config]) => isInternalToolProxy(config))?.[0];
 }
 
 /**
@@ -123,11 +71,11 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
    * the workspace's own skills.
    */
   private static readonly cachedSlashCommands = new Map<string, ACPAvailableCommand[]>();
-  private activeTurn?: { id: string; sessionId: string; permissionsPath: string; toolProxy: boolean; signal: AbortSignal };
+  private activeTurn?: { id: string; sessionId: string; permissionsPath: string; proxyKey?: string; signal: AbortSignal };
   /** ACP session of this provider's most recent native turn; its catalog is what `getSlashCommands` reports. */
   private currentAcpSessionId?: string;
   /** Workspace each ACP session's catalog is cached under (the one agy ran in). */
-  private readonly connectedSessions = new Map<string, { workspace: string; toolProxy: boolean }>();
+  private readonly connectedSessions = new Map<string, { workspace: string; proxyKey?: string }>();
   private readonly presentQuestion = GeminiCodingAgentProvider.presentQuestion;
   private readonly protocol: CodexACPProtocol;
 
@@ -150,7 +98,7 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
       }),
       onPermissionRequest: request => this.handleProtocolPermissionRequest(request),
       onSessionConnected: (id, options) => this.connectedSessions.set(id, {
-        workspace: options.workspacePath, toolProxy: isInternalToolProxy(options.mcpServers?.[MCP_CORE]),
+        workspace: options.workspacePath, proxyKey: internalProxyKey(options.mcpServers),
       }),
       onAvailableCommands: (acpSessionId, commands) => this.rememberCatalog(acpSessionId, commands),
     });
@@ -303,7 +251,7 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
         claudeSettingsEnvLoader: null,
       }).getMcpServersConfig({
         sessionId, workspacePath: documentContext?.mcpConfigWorkspacePath || workspacePath,
-        internalTransport: 'http', toolProxy: AGY_MCP_TOOL_ALLOWLIST,
+        internalTransport: 'http', toolProxy: true,
       });
       if (controller.signal.aborted) return;
       const prior = this.sessions.getSessionId(sessionId);
@@ -317,8 +265,9 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
       // so its carried-over history rides with the system instructions
       // (appended at session/new) instead of in front of the command.
       const historyOutOfBand = !!earlier && !!parseLeadingSlashInvocation(message);
-      const instructions = isInternalToolProxy(mcpServers[MCP_CORE])
-        ? prompt + '\nFor Nimbalyst tools named in these instructions, search by bare name using tool_search, then use call_tool with the returned name and arguments_json.'
+      const proxyKey = internalProxyKey(mcpServers);
+      const instructions = proxyKey
+        ? prompt + `\nFor Nimbalyst tools named in these instructions, use the ${proxyKey} server's tool_search to discover the tool, then pass its returned name and arguments_json to its call_tool.`
         : prompt;
       const sessionPrompt = historyOutOfBand ? `${instructions}\n\n${earlier}` : instructions;
       const key = model.slice(4);
@@ -337,7 +286,7 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
       this.sessions.captureSessionId(sessionId, session.id);
       this.currentAcpSessionId = session.id;
       // An already-connected ACP session keeps the MCP config it accepted.
-      const toolProxy = this.connectedSessions.get(session.id)?.toolProxy === true;
+      const connectedProxyKey = this.connectedSessions.get(session.id)?.proxyKey;
       const known = this.protocol.getAvailableCommands(session.id);
       if (known.length) this.rememberCatalog(session.id, known);
       if (controller.signal.aborted) return;
@@ -351,7 +300,7 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
         const name = documentContext!.workflowInvocation!.name;
         if (!native?.some(command => command.name === name)) turnText = workflowPrompt;
       }
-      this.activeTurn = { id: session.id, sessionId, permissionsPath, toolProxy, signal: controller.signal };
+      this.activeTurn = { id: session.id, sessionId, permissionsPath, proxyKey: connectedProxyKey, signal: controller.signal };
       const content = earlier && !historyOutOfBand ? `${earlier}\n\n${turnText}` : turnText;
       const input = { content, systemPrompt: sessionPrompt, attachments, sessionId, abortSignal: controller.signal };
       for await (const event of this.protocol.sendMessage(session, input)) {
@@ -361,8 +310,8 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
           yield { type: 'text', content: event.content };
         } else if (event.type === 'tool_call' && event.toolCall) {
           await flushText();
-          const target = toolProxy && event.toolCall.name === AGY_PROXY_CALL
-            ? resolveProxyTarget(event.toolCall.arguments) : undefined;
+          const target = connectedProxyKey && event.toolCall.name === `Run mcp_${connectedProxyKey}_${MCP_PROXY_TOOL_NAMES.CALL}`
+            ? geminiMcpProxyTarget(event.toolCall.arguments) : undefined;
           const call = target ? { ...event.toolCall, ...target } : { ...event.toolCall, name: geminiMcpToolName(event.toolCall.name) };
           // The elicitation handler persists the answerable card and its result.
           if (this.presentQuestion && (call.name === 'Run ask_question' || call.name === 'ask_question')) continue;
@@ -422,7 +371,7 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
       return { decision: 'allow', scope: 'once' };
     }
     // Discovery returns schemas that direct MCP clients already get via tools/list.
-    if (ctx.toolProxy && request.toolName === `Run mcp_${MCP_CORE}_${MCP_PROXY_TOOL_NAMES.SEARCH}`) {
+    if (ctx.proxyKey && request.toolName === `Run mcp_${ctx.proxyKey}_${MCP_PROXY_TOOL_NAMES.SEARCH}`) {
       return { decision: 'allow', scope: 'once' };
     }
     if (trust.mode === 'allow-all' && AGY_FILE_TOOLS.has(request.toolName)) {
@@ -435,8 +384,8 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
         : {}
     ) as Record<string, unknown>;
 
-    const proxyCall = ctx.toolProxy && request.toolName === AGY_PROXY_CALL;
-    const target = proxyCall ? resolveProxyTarget(input) : undefined;
+    const proxyCall = ctx.proxyKey && request.toolName === `Run mcp_${ctx.proxyKey}_${MCP_PROXY_TOOL_NAMES.CALL}`;
+    const target = proxyCall ? geminiMcpProxyTarget(input) : undefined;
     if (proxyCall && !target) return { decision: 'deny', scope: 'once' };
     const toolName = target?.name ?? request.toolName;
     const toolInput = target?.arguments ?? input;

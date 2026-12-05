@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
 import { McpConfigService, McpConfigServiceDeps } from '../McpConfigService';
-import { AGY_MCP_TOOL_ALLOWLIST } from '../../providers/GeminiCodingAgentProvider';
 import {
   MCP_FIRST_PARTY_TOPOLOGY,
   MCP_CORE,
@@ -316,21 +315,46 @@ describe('getMcpServersConfig consolidated topology', () => {
     expect(config.external.url).toBe('http://fixture/mcp');
   });
 
-  it('includes worker and sibling launch tools in the Gemini CLI proxy catalog', async () => {
-    const config = await new McpConfigService(baseDeps()).getMcpServersConfig({
-      sessionId: 'origin', workspacePath: '/test/workspace', internalTransport: 'http',
-      toolProxy: AGY_MCP_TOOL_ALLOWLIST,
+  it.each([true, false])('gives Gemini the same internal servers as direct discovery, feature gates enabled=%s', async enabled => {
+    const service = new McpConfigService({
+      ...baseDeps(),
+      trackersAgentToolsDisabledLoader: () => !enabled,
+      settingsAgentToolsDisabledLoader: () => !enabled,
+      extensionDevServerPort: enabled ? 4567 : null,
+      extensionMcpServerNamesLoader: () => enabled ? ['slides'] : [],
+      mcpConfigLoader: async () => ({ external: { type: 'http', url: 'http://external/mcp' } }),
     });
-    const tools = new URL(config[MCP_CORE].url).searchParams.get('tools')?.split(',');
-    expect(tools).toEqual(expect.arrayContaining(['create_session', 'spawn_session']));
+    const options = { sessionId: 'origin', workspacePath: '/test/workspace' };
+    const direct = await service.getMcpServersConfig(options);
+    const compact = await service.getMcpServersConfig({ ...options, internalTransport: 'http', toolProxy: true });
+    const url = new URL(compact[MCP_CORE].url);
+    expect(url.searchParams.getAll('server').sort()).toEqual(Object.keys(direct).filter(key => key !== 'external').sort());
+    expect(url.searchParams.has('tools')).toBe(false);
+    expect(url.searchParams.has('hostExcludeSettings')).toBe(!enabled);
+    expect(Object.keys(compact).sort()).toEqual([MCP_CORE, 'external'].sort());
+    expect(compact.external).toEqual(direct.external);
   });
 
-  it('agy allowlist names only tools the matching server owns', () => {
-    for (const [server, tools] of Object.entries(AGY_MCP_TOOL_ALLOWLIST)) {
-      for (const tool of tools) {
-        expect(FIRST_PARTY_TOOL_TO_SERVER.get(tool), `${server}/${tool}`).toBe(server);
-      }
-    }
+  it('keeps a workspace override of an internal endpoint out of the proxy', async () => {
+    const service = new McpConfigService({
+      ...baseDeps(), mcpConfigLoader: async () => ({ [MCP_HOST]: { type: 'http', url: 'http://override/mcp' } }),
+    });
+    const config = await service.getMcpServersConfig({ sessionId: 'origin', workspacePath: '/w', toolProxy: true });
+    expect(new URL(config[MCP_CORE].url).searchParams.getAll('server')).not.toContain(MCP_HOST);
+    expect(config[MCP_HOST].url).toBe('http://override/mcp');
+  });
+
+  it('retains custom core and compact names and compacts the remaining internal servers', async () => {
+    const custom = { type: 'http' as const, url: 'http://external/mcp' };
+    const service = new McpConfigService({
+      ...baseDeps(), mcpConfigLoader: async () => ({ [MCP_CORE]: custom, 'nimbalyst-compact': custom }),
+    });
+    const config = await service.getMcpServersConfig({ workspacePath: '/w', toolProxy: true });
+    expect(Object.keys(config).sort()).toEqual([MCP_CORE, 'nimbalyst-compact', 'nimbalyst-compact-2']);
+    const servers = new URL(config['nimbalyst-compact-2'].url).searchParams.getAll('server');
+    expect(servers).not.toContain(MCP_CORE);
+    expect(servers).toContain(MCP_HOST);
+    expect(config[MCP_CORE].url).toBe(custom.url);
   });
 
   it('leaves URLs without tools= when no allowlist is given', async () => {
