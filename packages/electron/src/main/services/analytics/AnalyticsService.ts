@@ -89,7 +89,7 @@ export class AnalyticsService {
     if (provider !== 'usercurrent') this.postHogSink = new PostHogSink(this.getDistinctId());
     if (provider !== 'posthog') {
       try {
-        this.userCurrentSink = new UserCurrentSink(this.getDistinctId(), this.allowedToSendAnalytics(), !this.isOfficialBuild);
+        this.userCurrentSink = new UserCurrentSink(this.getDistinctId(), this.allowedToSendAnalytics());
       } catch (error) {
         this.log.warn('[Analytics] UserCurrent initialization failed; continuing without that sink', { error });
       }

@@ -9,6 +9,14 @@ final class AnalyticsRoutingTests: XCTestCase {
         func capture(_ event: String, properties: [String: Any]) { events.append((event, properties)) }
     }
 
+    func testBuildDefaultRoutesToBothProviders() {
+        XCTAssertEqual(AnalyticsProvider.buildDefault, .both)
+    }
+
+    func testBuildUsesSharedProductionEnvironment() {
+        XCTAssertEqual(UserCurrentSink.publicKey, "uc_pub_production_t-jBGYkhcQe2GA62FKjGWUfv")
+    }
+
     func testBothRoutesExactlyOnce() {
         let p = Sink(), u = Sink()
         AnalyticsRouter(provider: .both, posthog: p, usercurrent: u).capture("event")

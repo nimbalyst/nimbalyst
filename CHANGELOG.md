@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 <!-- Changes to existing functionality go here -->
+- Development and release builds send enabled usage analytics to the same UserCurrent Production environment alongside PostHog.
 
 ### Fixed
 <!-- Bug fixes go here -->

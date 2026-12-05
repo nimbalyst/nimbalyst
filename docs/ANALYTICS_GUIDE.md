@@ -11,9 +11,9 @@ Desktop events pass through one Electron main-process router, `AnalyticsService`
 
 ### Provider selection
 
-`analyticsProvider` is `posthog`, `both`, or `usercurrent`. Development builds default to `both`; other builds ship with `posthog`. Advanced settings in Developer Mode exposes a local override stored in the main electron-store. Restart to apply it. Fleet defaults change with a release, not remote configuration.
+`analyticsProvider` is `posthog`, `both`, or `usercurrent`. Development and release builds default to `both`. Advanced settings in Developer Mode exposes a local override stored in the main electron-store. Restart to apply it. Fleet defaults change with a release, not remote configuration.
 
-Public UserCurrent production and development keys live in `main/services/analytics/userCurrentConstants.ts`. Empty keys disable that sink with one startup log. Provision those keys before measuring parity. Both providers use the existing `nimbalyst_<ulid>` install ID. The router translates `$set` and `$set_once` to UserCurrent traits, sending only values that changed since the last trait update this process, strips `email` from UserCurrent traits and event properties, and maps the main session ID to the SDK session field.
+Every build sends UserCurrent events to the Nimbalyst Production environment. Both providers use the existing `nimbalyst_<ulid>` install ID. The router translates `$set` and `$set_once` to UserCurrent traits, sending only values that changed since the last trait update this process, strips `email` from UserCurrent traits and event properties, and maps the main session ID to the SDK session field.
 
 PostHog's server-side allow-list and sampling remain unchanged, including in `both` mode. UserCurrent receives every emitted event without that allow-list or sampling. Only the volume caps for `app_foregrounded` (30 minutes) and tracker `field_changed` (10 minutes per item) are PostHog-only. Database-error signature throttling, file-save incident deduplication and once-per-day `daily_active` remain shared.
 

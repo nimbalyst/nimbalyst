@@ -1,6 +1,6 @@
 # PostHog Events Reference
 
-Desktop delivery uses the main-process `AnalyticsService` router. The `analyticsProvider` developer override selects `posthog`, `both`, or `usercurrent` after restart; the shipped default remains `posthog`, while development defaults to `both`. Renderer events use `renderer/analytics/track.ts` over `analytics:track`, and traits use `analytics:set-traits`. Main stamps version, release channel, build type, dev-user flag and a shared session ID. UserCurrent uses the existing anonymous install ID and never receives the `email` trait.
+Desktop delivery uses the main-process `AnalyticsService` router. The `analyticsProvider` developer override selects `posthog`, `both`, or `usercurrent` after restart. All builds default to `both`. Renderer events use `renderer/analytics/track.ts` over `analytics:track`, and traits use `analytics:set-traits`. Main stamps version, release channel, build type, dev-user flag and a shared session ID. UserCurrent uses the existing anonymous install ID and never receives the `email` trait.
 
 The ingestion classifications below describe PostHog only. UserCurrent receives all client events at 100%; its path bypasses only the volume caps on tracker `field_changed` and `app_foregrounded`. Database-error, file-save-failure and daily-active guards still apply to both providers. Consent and test-environment suppression are enforced centrally in main.
 

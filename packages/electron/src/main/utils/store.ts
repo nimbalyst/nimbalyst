@@ -2248,7 +2248,7 @@ export function setDefaultThinkingMode(mode: ThinkingMode): void {
 // Analytics Settings
 export type AnalyticsProvider = 'posthog' | 'both' | 'usercurrent';
 export function getAnalyticsProvider(): AnalyticsProvider {
-  return getAppStore().get('analyticsProvider') ?? (process.env.NODE_ENV === 'development' ? 'both' : 'posthog');
+  return getAppStore().get('analyticsProvider') ?? 'both';
 }
 export function setAnalyticsProvider(provider: AnalyticsProvider): void {
   if (!['posthog', 'both', 'usercurrent'].includes(provider)) throw new Error('Invalid analytics provider');

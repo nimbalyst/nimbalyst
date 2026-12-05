@@ -2,13 +2,13 @@ import { join } from 'node:path';
 import { app } from 'electron';
 import { createMainClient } from '@usercurrent/sdk-electron';
 import { logger } from '../../utils/logger';
-import { USER_CURRENT_ENDPOINT, USER_CURRENT_KEYS } from './userCurrentConstants';
+import { USER_CURRENT_ENDPOINT, USER_CURRENT_PUBLIC_KEY } from './userCurrentConstants';
 import type { AnalyticsSink, AnalyticsProperties } from './AnalyticsSink';
 
 export class UserCurrentSink implements AnalyticsSink {
   private client?: ReturnType<typeof createMainClient>;
-  constructor(anonymousId: string, usageConsent: boolean, development: boolean) {
-    const key = USER_CURRENT_KEYS[development ? 'development' : 'production'];
+  constructor(anonymousId: string, usageConsent: boolean) {
+    const key = USER_CURRENT_PUBLIC_KEY;
     if (!key) {
       logger.analytics.warn('[Analytics] UserCurrent public key is empty; sink disabled');
       return;

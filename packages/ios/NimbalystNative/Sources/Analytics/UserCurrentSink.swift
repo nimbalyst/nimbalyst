@@ -5,8 +5,7 @@ import UserCurrent
 /// The task chain preserves invocation order across actor suspension points.
 @MainActor
 final class UserCurrentSink: AnalyticsSink {
-    static let productionKey = "uc_pub_production_mW-YxfEhdfItGtxStR8FkCna" // Nimbalyst project, production environment.
-    static let developmentKey = "uc_pub_dev_MzfRRJIbzW0wsUV9qNItRibY" // Nimbalyst project, dev environment.
+    static let publicKey = "uc_pub_production_t-jBGYkhcQe2GA62FKjGWUfv"
     private var pending: [String: EventProperty] = [:]
     private var pendingOnce: [String: EventProperty] = [:]
     private var identity: String?
@@ -17,13 +16,6 @@ final class UserCurrentSink: AnalyticsSink {
     private let flushClient: @MainActor () async throws -> Void
 
     private static let endpoint = URL(string: "https://edge.usercurrent.com")!
-    private static var publicKey: String {
-        #if DEBUG
-        developmentKey
-        #else
-        productionKey
-        #endif
-    }
 
     /// Read-only probe matching the pinned SDK's endpoint/key-scoped queue path.
     /// Keep this in sync when changing SDK versions; no client or timer is created.
