@@ -2220,73 +2220,203 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
     expect((service as any).heldDeletes.size).toBe(0);
   });
 
-  /**
-   * Two offers of the same version A of a doc removed here, whose first looks overlap: the first lstat of the
-   * response's look waits until the second offer has its hold, so the second offer's look finishes first and
-   * the response's hold registers over it. Resolves once both holds are in and both waits are held.
-   */
-  async function overlappingFirstLooks(a: { rel: string; abs: string; content: string }, via: 'live update' | 'second response') {
+  /** The first lstat of `abs` waits until `open()`; every other call, and later ones, pass through. */
+  function gateFirstLstat(abs: string): { reached: Promise<void>; open: () => void } {
     let seen = 0;
-    let openGate!: () => void;
-    const gate = new Promise<void>((resolve) => { openGate = resolve; });
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
     let reach!: () => void;
     const reached = new Promise<void>((resolve) => { reach = resolve; });
     const previous = fsMock.spies.lstat.getMockImplementation()!;
     fsMock.spies.lstat.mockImplementation(async (q: unknown, ...rest: unknown[]) => {
-      if (String(q) === a.abs && ++seen === 1) { reach(); await gate; }
+      if (String(q) === abs && ++seen === 1) { reach(); await gate; }
       return previous(q, ...rest);
     });
-    const firstWait = holdNextWait(); // the second offer's wait: its look finished first
-    const secondWait = holdNextWait(); // the response's shared wait
+    return { reached, open };
+  }
+
+  /** A newer copy of `a` cannot be written here: a read-only folder, or a full disk. */
+  async function makeUnwritable(a: { abs: string }, how: 'chmod' | 'injected'): Promise<void> {
+    if (how === 'chmod') {
+      await lock(path.dirname(a.abs), 0o555);
+      return;
+    }
+    const before = fsMock.spies.writeFile.getMockImplementation()!;
+    fsMock.spies.writeFile.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+      if (String(p) === a.abs) throw nodeError('ENOSPC', 'write', a.abs);
+      return before(p, ...rest);
+    });
+  }
+
+  /**
+   * Two offers of the same version A of a doc removed here, whose first looks overlap: the first lstat of the
+   * response's look waits until the second offer's look is done and holds. The response's look started first and
+   * ends after a newer message about the doc, so it registers no hold (R3-V1) and only the second offer's hold
+   * is left. Resolves once the response is done and the second offer's wait is held.
+   */
+  async function overlappingFirstLooks(a: { rel: string; abs: string; content: string; syncId: string }, via: 'live update' | 'second response') {
+    const gate = gateFirstLstat(a.abs);
+    const wait = holdNextWait(); // the second offer's wait
     const fromResponse = respond({ newFiles: [offer(a.rel, a.content)] });
-    await reached;
+    await gate.reached;
     const second = via === 'live update'
       ? (service as any).handleRemoteFileUpdate('proj', offer(a.rel, a.content))
       : respond({ newFiles: [offer(a.rel, a.content)] }); // a second response: a reconnect, or the wiki marker's resync
-    await firstWait.holding;
-    openGate();
-    await secondWait.holding;
-    expect((service as any).heldDeletes.size).toBe(1); // the second look's hold replaced the first's in the map
-    return { firstWait, secondWait, fromResponse, second };
+    await wait.holding;
+    gate.open();
+    await fromResponse;
+    expect(summaries()).toEqual([{ superseded: { count: 1, ids: [a.syncId] } }]); // the older look holds nothing
+    expect((service as any).heldDeletes.size).toBe(1); // the second look's hold is the only one
+    return { wait, second };
   }
 
   for (const via of ['live update', 'second response'] as const)
   for (const [how, skip] of HOWS) {
-    it.skipIf(skip)(`B2 (R2-C1, ${via}, ${how}): a hold replaced during overlapping first looks is superseded by a newer phone edit that cannot be written here`, async () => {
+    it.skipIf(skip)(`B2 (R2-C1, ${via}, ${how}): a newer phone edit that cannot be written here, inside the hold left by overlapping first looks, supersedes it`, async () => {
       const a = await syncedThenRemoved();
-      const { firstWait, secondWait, fromResponse, second } = await overlappingFirstLooks(a, via);
-      // Inside both holds the phone saves B. A read-only folder (or a full disk) leaves it unwritable here.
-      if (how === 'chmod') await lock(path.join(ws, 'docs'), 0o555);
-      else {
-        const before = fsMock.spies.writeFile.getMockImplementation()!;
-        fsMock.spies.writeFile.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
-          if (String(p) === a.abs) throw nodeError('ENOSPC', 'write', a.abs);
-          return before(p, ...rest);
-        });
-      }
+      const { wait, second } = await overlappingFirstLooks(a, via);
+      await makeUnwritable(a, how);
       expect(await (service as any).writeRemoteFileToDisk('proj', ws, phoneB(a.rel))).toBe('failed');
-      firstWait.release();
-      secondWait.release();
+      wait.release();
       await second;
-      await fromResponse;
       expect(provider.deleteFile).not.toHaveBeenCalled();
       expect((service as any).heldDeletes.size).toBe(0);
     });
   }
 
   for (const via of ['live update', 'second response'] as const)
-  for (const order of ['first hold first', 'second hold first'] as const)
-  it(`B2 (R2-C1 control, ${via}, ${order}): overlapping first looks of the same version send exactly one delete when nothing newer comes`, async () => {
+  it(`B2 (R2-C1 control, ${via}): overlapping first looks of the same version send exactly one delete when nothing newer comes`, async () => {
     const a = await syncedThenRemoved();
-    const { firstWait, secondWait, fromResponse, second } = await overlappingFirstLooks(a, via);
-    const [one, two] = order === 'first hold first' ? [firstWait, secondWait] : [secondWait, firstWait];
-    one.release();
-    two.release();
+    const { wait, second } = await overlappingFirstLooks(a, via);
+    wait.release();
     await second;
-    await fromResponse;
     expect(provider.deleteFile.mock.calls).toEqual([['proj', a.syncId]]);
     await expect(stat(a.abs)).rejects.toMatchObject({ code: 'ENOENT' });
     expect((service as any).heldDeletes.size).toBe(0);
+  });
+
+  // R3-V1: a newer message that arrives while an older offer's first look is still running, before its hold
+  // exists, has nothing to supersede. The look ends after the message and must not hold or send a delete.
+  for (const via of ['response', 'live update'] as const)
+  for (const [how, skip] of HOWS) {
+    it.skipIf(skip)(`B2 (R3-V1, A via ${via}, ${how}): a newer phone edit that cannot be written here and arrives during the first look of an older offer is not deleted`, async () => {
+      const a = await syncedThenRemoved();
+      const gate = gateFirstLstat(a.abs);
+      const aWait = holdNextWait();
+      const fromA = via === 'response'
+        ? respond({ newFiles: [offer(a.rel, a.content)] })
+        : (service as any).handleRemoteFileUpdate('proj', offer(a.rel, a.content));
+      await gate.reached; // A's first look has started, nothing is held, and the look is stuck in its read
+      await makeUnwritable(a, how);
+      // The phone's B: its whole look (start, read, failed write) runs inside A's look.
+      expect(await (service as any).writeRemoteFileToDisk('proj', ws, phoneB(a.rel))).toBe('failed');
+      gate.open(); // A's look ends: absent, baseline A equals the offered A
+      // A build that still holds here waits for `aWait`; release it so the test ends and its assertions fail.
+      let holding = false;
+      await Promise.race([fromA, aWait.holding.then(() => { holding = true; })]);
+      if (holding) { aWait.release(); await fromA; }
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect(waits).not.toHaveBeenCalled(); // A held nothing
+      expect((service as any).heldDeletes.size).toBe(0);
+    });
+  }
+
+  for (const via of ['remote delete', 'response deleted ids'] as const)
+  it(`B2 (R3-V1, ${via}): the server's delete of a doc that arrives during the first look of an older offer leaves nothing held and sends no delete`, async () => {
+    const a = await syncedThenRemoved();
+    const gate = gateFirstLstat(a.abs);
+    const fromA = respond({ newFiles: [offer(a.rel, a.content)] });
+    await gate.reached;
+    if (via === 'remote delete') await (service as any).handleRemoteFileDelete('proj', a.syncId);
+    else await respond({ deletedSyncIds: [a.syncId] });
+    gate.open();
+    await fromA;
+    expect(waits).not.toHaveBeenCalled(); // A held nothing
+    expect(provider.deleteFile).not.toHaveBeenCalled();
+    expect((service as any).heldDeletes.size).toBe(0);
+  });
+
+  it('B2 (R3-V1 control): the same first look with nothing newer in between holds and sends exactly one delete', async () => {
+    const a = await syncedThenRemoved();
+    const gate = gateFirstLstat(a.abs);
+    const fromA = respond({ newFiles: [offer(a.rel, a.content)] });
+    await gate.reached;
+    gate.open();
+    await fromA;
+    expect(waits).toHaveBeenCalledTimes(1);
+    expect(provider.deleteFile.mock.calls).toEqual([['proj', a.syncId]]);
+    expect((service as any).heldDeletes.size).toBe(0);
+  });
+
+  it('B2 (R3-V1, exit): the notes of what arrived for a doc go when its project disconnects, or the service shuts down', async () => {
+    const a = await syncedThenRemoved();
+    await respond({ newFiles: [offer(a.rel, a.content)] }); // one look: a note for the doc
+    (service as any).supersedeHeldDelete('other', a.syncId);
+    const notes = (service as any).lastMessageAbout as Map<string, number>;
+    expect(notes.size).toBe(2);
+    (provider as any).disconnect = vi.fn();
+    service.disconnectProject('proj');
+    expect([...notes.keys()].map((k) => k.split('\0')[0])).toEqual(['other']);
+    service.shutdown();
+    expect(notes.size).toBe(0);
+  });
+
+  // R2-N1 and R3-V2: two projects with a doc at the same relative path have the same syncId. A message
+  // about one project's doc is not a newer message about the other's.
+  describe('two projects with a doc at the same relative path', () => {
+    let ws2: string;
+    beforeEach(async () => {
+      ws2 = await mkdtemp(path.join(os.tmpdir(), 'pfs-unreadable-2-'));
+      extraDirs.push(ws2);
+      (service as any)._fileMapCache.set('p2', { fileMap: new Map(), workspacePath: ws2 });
+      (service as any).projectStates.set('p2', new Map());
+    });
+    const respondFor = (projectId: string, extra: Record<string, unknown>) => (service as any).handleSyncResponse(projectId, {
+      updatedFiles: [], newFiles: [], deletedSyncIds: [], needFromClient: [], yjsUpdates: [], ...extra,
+    });
+    /** README.md synced in both projects, then removed in `proj` only. */
+    async function bothSynced() {
+      const one = await seed('README.md', 'project one\n');
+      const abs2 = path.join(ws2, 'README.md');
+      await writeFile(abs2, 'project two\n', 'utf-8');
+      await (service as any).setBaseline('p2', one.syncId, sha256('project two\n'), T0);
+      await rm(one.abs);
+      return { one, abs2 };
+    }
+
+    it('B2 (R2-N1): project two\'s offer during project one\'s hold does not supersede it', async () => {
+      const { one, abs2 } = await bothSynced();
+      const hold = holdNextWait();
+      const pending = respond({ newFiles: [offer(one.rel, one.content)] });
+      await hold.holding;
+      await respondFor('p2', { updatedFiles: [offer('README.md', 'project two, edited on the phone\n', Date.now())] });
+      hold.release();
+      await pending;
+      expect(await readFile(abs2, 'utf-8')).toBe('project two, edited on the phone\n');
+      expect(provider.deleteFile.mock.calls).toEqual([['proj', one.syncId]]);
+      expect((service as any).heldDeletes.size).toBe(0);
+    });
+
+    it('B2 (R3-V2): project two\'s look, started during project one\'s first look, does not stop project one\'s delete, nor does one\'s hold replace two\'s', async () => {
+      const { one, abs2 } = await bothSynced();
+      await rm(abs2); // removed in both
+      const gate = gateFirstLstat(one.abs);
+      const twoWait = holdNextWait(); // project two's look finishes first and holds first
+      const oneWait = holdNextWait();
+      const fromOne = respond({ newFiles: [offer(one.rel, 'project one\n')] });
+      await gate.reached;
+      const fromTwo = respondFor('p2', { newFiles: [offer('README.md', 'project two\n')] });
+      await twoWait.holding;
+      gate.open();
+      await oneWait.holding;
+      expect((service as any).heldDeletes.size).toBe(2);
+      oneWait.release();
+      twoWait.release();
+      await fromOne;
+      await fromTwo;
+      expect(provider.deleteFile.mock.calls.map(([p]) => p).sort()).toEqual(['p2', 'proj']);
+      expect((service as any).heldDeletes.size).toBe(0);
+    });
   });
 
   it('B2 (exit): a live update\'s hold that nothing superseded is released once its re-check has sent the delete', async () => {

@@ -52,6 +52,7 @@ type RemoteWriteOutcome =
  * holds by then, and the later message decides for itself.
  */
 interface HeldDelete {
+  projectId: string;
   file: ProjectSyncFileUpdate;
   superseded: boolean;
 }
@@ -86,8 +87,15 @@ export class ProjectFileSyncService {
   private unknownLocalWarnings = new UnknownLocalCopyWarnings();
   /** Watcher unlinks whose path is being checked again, by path; a save of the path supersedes the check. */
   private localDeleteChecks = new Map<string, { superseded: boolean }>();
-  /** Deletes waiting for their re-check, by syncId. */
+  /** Deletes waiting for their re-check, by project and syncId (two projects can hold a doc at the same relative path). */
   private heldDeletes = new Map<string, HeldDelete>();
+  /**
+   * When a doc last had a message that supersedes what is held for it, as a number from `messageSeq`, by
+   * project and syncId. A first look notes it at its start; a look that finds it changed before it would hold a
+   * delete has been overtaken, and holds nothing. Cleared with the project.
+   */
+  private lastMessageAbout = new Map<string, number>();
+  private messageSeq = 0;
   /** The pause before a delete's re-check; a field so tests can stand in for the clock. */
   private waitBeforeLocalDelete = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, LOCAL_DELETE_RECHECK_MS));
   private wikiRules = new ProjectSyncWikiRules({
@@ -445,6 +453,9 @@ export class ProjectFileSyncService {
     this.provider?.disconnect(encryptedProjectId);
     this.projectStates.delete(encryptedProjectId);
     this.diskStamps.delete(encryptedProjectId);
+    for (const key of this.lastMessageAbout.keys()) {
+      if (key.startsWith(`${encryptedProjectId}\0`)) this.lastMessageAbout.delete(key);
+    }
   }
 
   /**
@@ -454,6 +465,7 @@ export class ProjectFileSyncService {
     this.provider?.disconnectAll();
     this.projectStates.clear();
     this.diskStamps.clear();
+    this.lastMessageAbout.clear();
     for (const timer of this.writeSuppressionTimers.values()) {
       clearTimeout(timer);
     }
@@ -512,7 +524,7 @@ export class ProjectFileSyncService {
 
     // Delete files that were deleted on server
     for (const syncId of response.deletedSyncIds) {
-      this.supersedeHeldDelete(syncId);
+      this.supersedeHeldDelete(projectId, syncId);
       const filePath = cache.fileMap.get(syncId);
       if (filePath) {
         // Don't delete a file open with unsaved edits; defer until the editor is
@@ -589,7 +601,7 @@ export class ProjectFileSyncService {
   private async handleRemoteFileDelete(_projectId: string, syncId: string): Promise<void> {
     const cache = this.fileMapFor(_projectId);
     if (!cache) return;
-    this.supersedeHeldDelete(syncId);
+    this.supersedeHeldDelete(_projectId, syncId);
 
     const filePath = cache.fileMap.get(syncId);
     if (filePath) {
@@ -682,9 +694,11 @@ export class ProjectFileSyncService {
     if (!isProjectSyncPath(filePath, workspacePath)) return 'not-sync-path';
 
     // A re-check acts only for the version it held; a first look is a newer
-    // message about the doc than any delete still held for it.
+    // message about the doc than any delete still held for it, and than any
+    // first look of the doc that began before it.
     const held = typeof deletes === 'object' && !Array.isArray(deletes) ? deletes : null;
-    if (!held) this.supersedeHeldDelete(file.syncId);
+    if (!held) this.supersedeHeldDelete(projectId, file.syncId);
+    const lookBegan = this.lastMessageAbout.get(this.docKey(projectId, file.syncId));
 
     // Never overwrite an editor's unsaved buffer. Hold the remote write until the
     // editor saves or closes, then retry it through the normal guard below. A
@@ -762,12 +776,18 @@ export class ProjectFileSyncService {
         // delete instead; a version edited elsewhere since has another hash and
         // is still written. Inside the wiki the move rules decide, and restore
         // unless the moved copy provably holds the content.
+        //
+        // A first look that a newer message about the doc overtook (it came
+        // after this look began, so it had no hold to supersede) must not hold
+        // or send anything: `fileDelete` carries no version and would remove
+        // the newer one. No await between this check and the hold.
+        if (!held && this.lastMessageAbout.get(this.docKey(projectId, file.syncId)) !== lookBegan) return 'superseded';
         if (Array.isArray(deletes)) {
-          deletes.push(this.holdDelete(file));
+          deletes.push(this.holdDelete(projectId, file));
           return 'recheck';
         }
         if (deletes === 'wait') {
-          const mine = this.holdDelete(file);
+          const mine = this.holdDelete(projectId, file);
           try {
             await this.waitBeforeLocalDelete();
             return await this.writeRemoteFileToDisk(projectId, workspacePath, file, mine);
@@ -818,23 +838,31 @@ export class ProjectFileSyncService {
     }
   }
 
-  private holdDelete(file: ProjectSyncFileUpdate): HeldDelete {
-    // Two first looks of the same doc can overlap: both pass the supersede at their start before either one
-    // registers. The one that registers second replaces the first's entry, which nothing could supersede
-    // after that. Only the last hold of a doc may act.
-    this.supersedeHeldDelete(file.syncId);
-    const held = { file, superseded: false };
-    this.heldDeletes.set(file.syncId, held);
+  private holdDelete(projectId: string, file: ProjectSyncFileUpdate): HeldDelete {
+    // Only the last hold of a doc may act. A first look that began before another message about the doc
+    // never gets here (the check in writeRemoteFileToDisk), so no live hold is left to replace; this stays
+    // as the second guard for the map entry.
+    this.supersedeHeldDelete(projectId, file.syncId);
+    const held = { projectId, file, superseded: false };
+    this.heldDeletes.set(this.docKey(projectId, file.syncId), held);
     return held;
   }
 
-  private supersedeHeldDelete(syncId: string): void {
-    const held = this.heldDeletes.get(syncId);
+  /** A message about the doc arrived: the delete held for it is replaced, and first looks already running are overtaken. */
+  private supersedeHeldDelete(projectId: string, syncId: string): void {
+    const key = this.docKey(projectId, syncId);
+    this.lastMessageAbout.set(key, ++this.messageSeq);
+    const held = this.heldDeletes.get(key);
     if (held) held.superseded = true;
   }
 
   private releaseHeldDelete(held: HeldDelete): void {
-    if (this.heldDeletes.get(held.file.syncId) === held) this.heldDeletes.delete(held.file.syncId);
+    const key = this.docKey(held.projectId, held.file.syncId);
+    if (this.heldDeletes.get(key) === held) this.heldDeletes.delete(key);
+  }
+
+  private docKey(projectId: string, syncId: string): string {
+    return `${projectId}\0${syncId}`;
   }
 
   /**
