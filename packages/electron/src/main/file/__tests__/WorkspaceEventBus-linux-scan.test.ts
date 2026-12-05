@@ -24,6 +24,14 @@ vi.mock('chokidar', async (importOriginal) => {
     },
   };
 });
+const nested = vi.hoisted(() => ({ list: undefined as undefined | ((root: string) => Promise<string[]>) }));
+vi.mock('../../utils/gitUtils', async (importOriginal) => {
+  const actual: any = await importOriginal();
+  return {
+    ...actual,
+    listIgnoredNestedRepositories: (root: string) => nested.list ? nested.list(root) : actual.listIgnoredNestedRepositories(root),
+  };
+});
 vi.mock('../../utils/logger', () => ({
   logger: {
     main: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -65,6 +73,7 @@ describe.skipIf(process.platform !== 'linux')('WorkspaceEventBus on Linux: watch
     resetBus();
     vi.useRealTimers();
     recorded.handles.length = 0;
+    nested.list = undefined;
     await new Promise((resolve) => setTimeout(resolve, 50));
   });
 
@@ -126,5 +135,41 @@ describe.skipIf(process.platform !== 'linux')('WorkspaceEventBus on Linux: watch
     expect(capacityDelays).toEqual([60_000, 300_000]);
     const limitWarnings = vi.mocked(logger.main.warn).mock.calls.filter(([message]) => String(message).includes('watch limit'));
     expect(limitWarnings).toHaveLength(1);
+  });
+  it('covers an ignored clone with its own depth budget by the time it publishes watching', async () => {
+    const workspace = fs.mkdtempSync(path.join(process.env.TMPDIR ?? '/var/tmp', 'bus-linux-clone-'));
+    try {
+      fs.mkdirSync(path.join(workspace, '.git'));
+      fs.writeFileSync(path.join(workspace, '.gitignore'), '/clone/\n');
+      const clone = path.join(workspace, 'clone');
+      fs.mkdirSync(path.join(clone, '.git'), { recursive: true });
+      // Ten levels below the clone: past the root scan's depth budget, within the clone's own.
+      let deep = path.join(clone, 'src');
+      for (let level = 0; level < 9; level++) deep = path.join(deep, `l${level}`);
+      fs.mkdirSync(deep, { recursive: true });
+      // git takes a while to list ignored clones; the root scan is quick.
+      nested.list = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return [clone];
+      };
+      const watchedUnder = () => Object.keys(recorded.handles.at(-1).getWatched()).filter((dir) => dir.startsWith(clone + '/')).length;
+      const added: string[] = [];
+      let dirsAtWatching: number | undefined;
+      await subscribe(workspace, 'clone-scan', {
+        ...noEvents,
+        onAdd: (filePath: string) => added.push(filePath),
+        onHealthChanged: (health) => {
+          if (health.state === 'watching' && dirsAtWatching === undefined) dirsAtWatching = watchedUnder();
+        },
+      });
+      await vi.waitFor(() => expect(dirsAtWatching).toBeDefined(), { timeout: 10_000, interval: 20 });
+      expect(dirsAtWatching).toBe(watchedUnder());
+      const created = path.join(deep, 'generated.ts');
+      fs.writeFileSync(created, 'x');
+      await vi.waitFor(() => expect(added).toContain(created), { timeout: 5_000, interval: 20 });
+    } finally {
+      resetBus();
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
   });
 });
