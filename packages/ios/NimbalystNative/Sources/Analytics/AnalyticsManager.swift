@@ -40,15 +40,7 @@ public final class AnalyticsManager: Sendable {
     })
     public static let providerOverrideKey = "analytics_provider"
     public var provider: AnalyticsProvider {
-        defaults.string(forKey: Self.providerOverrideKey).flatMap(AnalyticsProvider.init(rawValue:)) ?? .buildDefault
-    }
-
-    public func setProviderOverride(_ provider: AnalyticsProvider?) {
-        if let provider { defaults.set(provider.rawValue, forKey: Self.providerOverrideKey) }
-        else { defaults.removeObject(forKey: Self.providerOverrideKey) }
-        guard initialized else { return }
-        router.provider = self.provider
-        configureProviders()
+        .buildDefault
     }
 
     private func configureProviders() {

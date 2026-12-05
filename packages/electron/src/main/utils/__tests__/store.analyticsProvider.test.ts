@@ -1,16 +1,13 @@
 // @vitest-environment node
 import { expect, it, vi } from 'vitest';
-import { getAnalyticsProvider, setAnalyticsProvider } from '../store';
+import { getAnalyticsProvider } from '../store';
 
-vi.mock('electron-store', () => ({ default: class extends Map { constructor() { super(); } } }));
+const legacy = vi.hoisted(() => ({ provider: 'both' }));
+vi.mock('electron-store', () => ({ default: class {
+  get() { return legacy.provider; }
+} }));
 
-it('routes release analytics to both providers unless the user selected one', () => {
-  vi.stubEnv('NODE_ENV', 'production');
-  try {
-    expect(getAnalyticsProvider()).toBe('both');
-    setAnalyticsProvider('posthog');
-    expect(getAnalyticsProvider()).toBe('posthog');
-  } finally {
-    vi.unstubAllEnvs();
-  }
+it.each(['both', 'posthog', 'usercurrent'])('uses only UserCurrent with a saved %s override', (provider) => {
+  legacy.provider = provider;
+  expect(getAnalyticsProvider()).toBe('usercurrent');
 });

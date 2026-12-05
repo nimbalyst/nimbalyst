@@ -85,14 +85,6 @@ type ShellCommandStatus =
   | { state: 'other-nimbalyst' | 'foreign'; linkPath: string; target: string | null };
 
 /** Install or remove the `nimbalyst` terminal command (`nimbalyst .` opens a folder). */
-function AnalyticsProviderRow() {
-  const [provider, setProvider] = useState('');
-  useEffect(() => { void window.electronAPI.invoke('analytics:get-provider').then(setProvider); }, []);
-  return <DropdownRow name="Analytics provider" description="Local developer override. Restart Nimbalyst to apply." value={provider}
-    options={[{ value: 'posthog', label: 'PostHog' }, { value: 'both', label: 'Both' }, { value: 'usercurrent', label: 'UserCurrent' }]}
-    onChange={(value) => { void window.electronAPI.invoke('analytics:set-provider', value).then(() => setProvider(value)); }} />;
-}
-
 function ShellCommandRow() {
   const [status, setStatus] = useState<ShellCommandStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -346,7 +338,6 @@ export function AdvancedPanel() {
             See which features are available based on your current mode settings.
           </p>
 
-          {developerMode && <AnalyticsProviderRow />}
 
           {/* Developer Features */}
           <div className="mt-4 p-3 bg-nim-secondary rounded-md border border-nim">

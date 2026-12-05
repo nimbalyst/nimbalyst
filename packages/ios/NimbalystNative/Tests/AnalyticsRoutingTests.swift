@@ -9,8 +9,8 @@ final class AnalyticsRoutingTests: XCTestCase {
         func capture(_ event: String, properties: [String: Any]) { events.append((event, properties)) }
     }
 
-    func testBuildDefaultRoutesToBothProviders() {
-        XCTAssertEqual(AnalyticsProvider.buildDefault, .both)
+    func testBuildDefaultRoutesOnlyToUserCurrent() {
+        XCTAssertEqual(AnalyticsProvider.buildDefault, .usercurrent)
     }
 
     func testBuildUsesSharedProductionEnvironment() {
@@ -182,14 +182,14 @@ final class AnalyticsRoutingTests: XCTestCase {
         XCTAssertTrue(fresh.hasPrefix("nimbalyst_mobile_"))
         XCTAssertNotEqual(fresh, original)
         XCTAssertNotEqual(fresh, "desktop")
-        XCTAssertEqual(posthog.ids.last, fresh)
-        XCTAssertEqual(posthog.aliases, ["desktop"])
-        XCTAssertEqual(posthog.resets, 1)
+        XCTAssertTrue(posthog.ids.isEmpty)
+        XCTAssertTrue(posthog.aliases.isEmpty)
+        XCTAssertEqual(posthog.resets, 0)
         await sink.waitForPendingOperations()
         XCTAssertEqual(grants, [original, "desktop", fresh])
     }
 
-    func testPostHogOnlyLaunchDoesNotConstructUserCurrentWithoutStoredState() throws {
+    func testLegacyPostHogPreferenceUsesUserCurrent() throws {
         let name = "AnalyticsStartupTests-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
@@ -206,14 +206,15 @@ final class AnalyticsRoutingTests: XCTestCase {
         manager.optOut()
         manager.optIn()
         manager.flush()
-        XCTAssertEqual(constructions, 0)
+        XCTAssertEqual(constructions, 1)
     }
 
-    func testPostHogOnlyLaunchPurgesPriorUserCurrentStateWithoutGranting() async throws {
+    func testLegacyPostHogPreferenceHonorsAnalyticsOptOut() async throws {
         let name = "AnalyticsPurgeTests-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         defaults.set("posthog", forKey: AnalyticsManager.providerOverrideKey)
+        defaults.set(false, forKey: "analytics_enabled")
         var choices: [Bool] = []
         var captures = 0
         let sink = UserCurrentSink(send: { _, _, _, _, _ in captures += 1 },

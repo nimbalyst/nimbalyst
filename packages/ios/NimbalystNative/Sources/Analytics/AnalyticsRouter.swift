@@ -3,7 +3,7 @@ import Foundation
 public enum AnalyticsProvider: String, CaseIterable, Sendable {
     case posthog, both, usercurrent
 
-    public static let buildDefault: Self = .both
+    public static let buildDefault: Self = .usercurrent
 }
 
 @MainActor

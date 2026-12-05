@@ -4,23 +4,10 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
-import com.posthog.PostHog
-import com.posthog.android.PostHogAndroidConfig
-import com.posthog.android.PostHogAndroid
 import java.util.UUID
 
-/**
- * Mobile analytics service using PostHog, matching the iOS AnalyticsManager.swift implementation.
- *
- * Privacy approach:
- * - Anonymous distinctId (or shared with desktop via QR pairing)
- * - Minimal event data (no session content, project names, or file paths)
- * - Opt-out support
- * - Email only set if user authenticates via Stytch
- */
+/** Stores the local analytics preference and pairing identity. Android has no active analytics transport. */
 object AnalyticsManager {
-    private const val POSTHOG_KEY = "phc_s3lQIILexwlGHvxrMBqti355xUgkRocjMXW4LjV0ATw"
-    private const val POSTHOG_HOST = "https://us.i.posthog.com"
     private const val PREFS_NAME = "nimbalyst_analytics"
     private const val KEY_ANALYTICS_ID = "analytics_id"
     private const val KEY_ANALYTICS_ENABLED = "analytics_enabled"
@@ -32,7 +19,7 @@ object AnalyticsManager {
         private set
 
     /**
-     * Initialize PostHog with privacy settings.
+     * Load the local analytics identity and preference.
      * Called from NimbalystApplication.onCreate().
      */
     fun initialize(context: Context) {
@@ -62,77 +49,22 @@ object AnalyticsManager {
         // Load opt-out preference
         isEnabled = preferences.getBoolean(KEY_ANALYTICS_ENABLED, true)
 
-        // Configure PostHog
-        val config = PostHogAndroidConfig(apiKey = POSTHOG_KEY, host = POSTHOG_HOST).apply {
-            captureScreenViews = false
-            captureApplicationLifecycleEvents = false
-            // The app reads no feature flags; preloading bills a /flags request per launch.
-            preloadFeatureFlags = false
-        }
-        PostHogAndroid.setup(appContext, config)
-
-        // Set the distinct ID
-        PostHog.identify(distinctId)
-
-        // Mark dev users in debug builds
-        if (isDebugBuild()) {
-            PostHog.capture(
-                "\$set",
-                properties = mapOf("\$set_once" to mapOf("is_dev_user" to true))
-            )
-        }
-
-        if (!isEnabled) {
-            PostHog.optOut()
-        }
-
         initialized = true
     }
 
-    /**
-     * Called after QR pairing to adopt desktop's analytics ID.
-     * Uses alias() to merge mobile identity with desktop identity,
-     * then identify() to switch future events to the desktop's distinct_id.
-     */
     fun setDistinctIdFromPairing(analyticsId: String?) {
-        if (analyticsId.isNullOrBlank()) return
-
-        if (initialized) {
-            PostHog.alias(analyticsId)
-        }
-
-        preferences.edit().putString(KEY_ANALYTICS_ID, analyticsId).apply()
-
-        if (initialized) {
-            PostHog.identify(analyticsId)
+        if (!analyticsId.isNullOrBlank() && ::preferences.isInitialized) {
+            preferences.edit().putString(KEY_ANALYTICS_ID, analyticsId).apply()
         }
     }
 
-    /**
-     * Called after Stytch login to set email on PostHog profile.
-     */
-    fun setEmail(email: String) {
-        if (email.isBlank() || !initialized) return
-        PostHog.capture(
-            "\$set",
-            properties = mapOf("\$set" to mapOf("email" to email))
-        )
-    }
+    @Suppress("UNUSED_PARAMETER")
+    fun setEmail(email: String) = Unit
 
-    /**
-     * Capture an analytics event.
-     */
-    fun capture(event: String, properties: Map<String, Any>? = null) {
-        if (!initialized || !isEnabled) return
-        PostHog.capture(event, properties = properties)
-    }
+    @Suppress("UNUSED_PARAMETER")
+    fun capture(event: String, properties: Map<String, Any>? = null) = Unit
 
-    /**
-     * Opt out of analytics tracking.
-     */
     fun optOut() {
-        capture("mobile_analytics_opt_out")
-        PostHog.optOut()
         isEnabled = false
         if (::preferences.isInitialized) {
             preferences.edit().putBoolean(KEY_ANALYTICS_ENABLED, false).apply()
@@ -143,7 +75,6 @@ object AnalyticsManager {
      * Opt back in to analytics tracking.
      */
     fun optIn() {
-        PostHog.optIn()
         isEnabled = true
         if (::preferences.isInitialized) {
             preferences.edit().putBoolean(KEY_ANALYTICS_ENABLED, true).apply()
@@ -154,19 +85,9 @@ object AnalyticsManager {
      * Reset analytics state (called on unpair).
      */
     fun reset() {
-        PostHog.reset()
         if (::preferences.isInitialized) {
             preferences.edit().remove(KEY_ANALYTICS_ID).apply()
         }
         initialized = false
-    }
-
-    private fun isDebugBuild(): Boolean {
-        return try {
-            val buildConfig = Class.forName("com.nimbalyst.app.BuildConfig")
-            buildConfig.getField("DEBUG").getBoolean(null)
-        } catch (_: Exception) {
-            false
-        }
     }
 }

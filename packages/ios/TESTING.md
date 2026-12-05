@@ -183,7 +183,7 @@ If `testTranscriptBundleExists` fails:
 
 ## Analytics provider routing
 
-Release and Debug both default to `both`. The local UserDefaults key `analytics_provider` accepts `posthog`, `both`, or `usercurrent`; removing it restores the build default. Set this in the app's UserDefaults domain using a debugger, or pass `-analytics_provider usercurrent` as an Xcode launch argument for a one-launch override. `AnalyticsManager.shared.setProviderOverride(.usercurrent)` persists an override and applies it immediately; passing `nil` clears it. There is no reachable developer area in Settings (the standalone `DebugMenu` has no callers), so this override has no Settings UI.
+Release and Debug send enabled analytics exclusively to UserCurrent Production. Legacy provider preferences are ignored.
 
 Debug and Release use the same public ingest key for the Nimbalyst Production environment. The endpoint is `https://edge.usercurrent.com`. The Swift dependency is the public package `https://github.com/UserCurrent/usercurrent-ios`, pinned to exactly `0.1.0` in `NimbalystNative/Package.swift`.
 

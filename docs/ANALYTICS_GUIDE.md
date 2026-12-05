@@ -11,9 +11,9 @@ Desktop events pass through one Electron main-process router, `AnalyticsService`
 
 ### Provider selection
 
-`analyticsProvider` is `posthog`, `both`, or `usercurrent`. Development and release builds default to `both`. Advanced settings in Developer Mode exposes a local override stored in the main electron-store. Restart to apply it. Fleet defaults change with a release, not remote configuration.
+Development and release builds send enabled analytics exclusively to UserCurrent Production.
 
-Every build sends UserCurrent events to the Nimbalyst Production environment. Both providers use the existing `nimbalyst_<ulid>` install ID. The router translates `$set` and `$set_once` to UserCurrent traits, sending only values that changed since the last trait update this process, strips `email` from UserCurrent traits and event properties, and maps the main session ID to the SDK session field.
+Every build sends UserCurrent events to the Nimbalyst Production environment. UserCurrent uses the existing `nimbalyst_<ulid>` install ID. The router translates `$set` and `$set_once` to UserCurrent traits, sending only values that changed since the last trait update this process, strips `email` from UserCurrent traits and event properties, and maps the main session ID to the SDK session field.
 
 PostHog's server-side allow-list and sampling remain unchanged, including in `both` mode. UserCurrent receives every emitted event without that allow-list or sampling. Only the volume caps for `app_foregrounded` (30 minutes) and tracker `field_changed` (10 minutes per item) are PostHog-only. Database-error signature throttling, file-save incident deduplication and once-per-day `daily_active` remain shared.
 
@@ -168,7 +168,7 @@ When opting out, the service:
 2. Calls the opt-out functions on both the main and renderer services' posthog clients.
 3. Updates settings to disable analytics
 
-**Retention Ping**: Even after opt-out, a single `nimbalyst_session_start` event is sent on each application start via the `sessionTracker` PostHog instance (which is force-opted-in). This allows counting unique installations without tracking individual behavior. The `sessionTracker` client must never be modified to send normal events because it ignores the user's tracking preferences.
+The retired PostHog session tracker is disabled, including its opt-out retention ping.
 
 ### Checking Analytics Status
 

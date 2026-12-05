@@ -1,4 +1,4 @@
-import { getAnalyticsProvider, setAnalyticsProvider, type AnalyticsProvider } from '../utils/store';
+import { getAnalyticsProvider } from '../utils/store';
 import {AnalyticsService} from "../services/analytics/AnalyticsService.ts";
 import { FeatureUsageService, FEATURES } from '../services/FeatureUsageService';
 import {safeHandle, safeOn} from "../utils/ipcRegistry";
@@ -24,7 +24,6 @@ export function registerAnalyticsHandlers() {
     analytics.setTraits(set, setOnce);
   });
   safeHandle('analytics:get-provider', () => getAnalyticsProvider());
-  safeHandle('analytics:set-provider', (_event, provider: AnalyticsProvider) => setAnalyticsProvider(provider));
 
   safeHandle("analytics:allowed", (): boolean => {
     return analytics.allowedToSendAnalytics();
