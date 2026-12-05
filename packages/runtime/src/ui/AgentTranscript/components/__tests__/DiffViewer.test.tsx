@@ -5,6 +5,17 @@ import { describe, expect, it } from 'vitest';
 import { DiffViewer } from '../DiffViewer';
 
 describe('DiffViewer', () => {
+  it('shows only changed lines for separated edits in Gemini file snapshots', () => {
+    const edit = {
+      type: 'diff',
+      oldText: 'header\nfirst\nunchanged middle\nsecond\nfooter\n',
+      newText: 'header\nFIRST\nunchanged middle\nSECOND\nfooter\n',
+    };
+    const { container } = render(<DiffViewer edit={edit} />);
+    const lines = Array.from(container.querySelectorAll('.diff-line'), line => line.textContent);
+    expect(lines).toEqual(['-first', '+FIRST', '-second', '+SECOND']);
+  });
+
   it.each([
     { oldText: null, newText: 'created line' },
     { oldText: 'original line', newText: 'updated line' },
