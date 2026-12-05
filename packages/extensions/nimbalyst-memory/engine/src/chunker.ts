@@ -180,6 +180,58 @@ function foldSmallPieces(pieces: string[]): string[] {
 }
 
 /**
+ * Fold chunks under MIN_PIECE_TOKENS into a neighbour from the same section
+ * (consecutive chunks with the same heading breadcrumb), renumbering ids and
+ * ordinals. `dominant[i]` is the id of the longest input chunk that went into
+ * output chunk `i`, so a caller can reuse that chunk's stored vector instead
+ * of embedding the merged text. A section with one chunk is never touched, so
+ * a short standalone document stays as it is.
+ */
+export function foldSmallChunks(chunks: Chunk[]): { chunks: Chunk[]; dominant: string[] } {
+  const groups: Chunk[][] = [];
+  for (const c of chunks) {
+    const last = groups[groups.length - 1];
+    if (last && last[0].headingPath.join('\u0000') === c.headingPath.join('\u0000')) last.push(c);
+    else groups.push([c]);
+  }
+  const merged: Chunk[][] = [];
+  for (const group of groups) {
+    if (group.length < 2) {
+      merged.push(group);
+      continue;
+    }
+    const out: Chunk[][] = [];
+    let carry: Chunk[] = [];
+    for (const c of group) {
+      const parts = [...carry, c];
+      carry = [];
+      if (estimateTokens(parts.map((p) => p.text).join('\n\n')) < MIN_PIECE_TOKENS) carry = parts;
+      else out.push(parts);
+    }
+    if (carry.length) {
+      if (out.length) out[out.length - 1].push(...carry);
+      else out.push(carry);
+    }
+    merged.push(...out);
+  }
+  const dominant: string[] = [];
+  const result = merged.map((parts, ordinal) => {
+    const longest = parts.reduce((a, b) => (b.text.length > a.text.length ? b : a));
+    dominant.push(longest.id);
+    const text = parts.map((p) => p.text).join('\n\n');
+    const first = parts[0];
+    return {
+      ...first,
+      id: `${first.sourcePath}#${ordinal}`,
+      ordinal,
+      text,
+      contentHash: sha256(text),
+    };
+  });
+  return { chunks: result, dominant };
+}
+
+/**
  * Chunk a markdown document. Returns chunks in document order with stable
  * per-file ordinals. `sourcePath`/`sourceClass` are attached verbatim.
  */

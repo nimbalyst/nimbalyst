@@ -19,7 +19,7 @@ import type {
   VirtualRecord,
 } from '../types.js';
 import { PAGE_VECTOR_BYTES } from '../types.js';
-import { chunkMarkdown } from '../chunker.js';
+import { chunkMarkdown, foldSmallChunks } from '../chunker.js';
 import { sha256 } from '../hash.js';
 import { termFrequencies } from '../retrieval/bm25.js';
 import type { SqliteStore } from '../store/sqliteStore.js';
@@ -64,11 +64,6 @@ function sameChunk(next: Chunk, prev: StoredChunk): boolean {
   const a = next as unknown as Record<string, unknown>;
   const b = prev as unknown as Record<string, unknown>;
   return Object.keys(a).every((k) => JSON.stringify(a[k] ?? null) === JSON.stringify(b[k] ?? null));
-}
-
-/** True when two chunk lists have the same ids and content. */
-function sameChunkList(a: Chunk[], b: Chunk[]): boolean {
-  return a.length === b.length && a.every((c, i) => c.id === b[i].id && c.contentHash === b[i].contentHash);
 }
 
 /**
@@ -368,11 +363,20 @@ export class Indexer {
     let chunks = chunkMarkdown(sourcePath, sourceClass, raw, this.config.chunk, ref);
     // #1977 moved chunk boundaries. Re-chunking a source whose content has NOT
     // changed would re-embed it, so the next backfill would silently pay to
-    // re-embed the whole catalog. If the stored rows are exactly what the old
-    // boundaries give for this content, under the current embedder, keep them;
-    // only their keyword terms are rewritten (no embedding). New boundaries
-    // apply when the content changes, which re-embeds that source anyway.
-    if (existing.size > 0) {
+    // re-embed the whole catalog. Keeping the old rows as-is is not an option
+    // either: their tiny tail rows (`static vis`) are what outranked real
+    // content, and a completed session never changes again.
+    //
+    // So an unchanged source stored under the old boundaries is rewritten as
+    // the old boundaries with tiny rows folded into their section neighbour.
+    // Each folded row reuses the stored vector of its longest part; the tail
+    // it absorbed (under MIN_PIECE_TOKENS) stays searchable through the
+    // keyword terms, which are computed from the full merged text. No
+    // embedding call is made. Later passes recognise the folded rows as
+    // stored. Current boundaries apply when the content changes, which
+    // re-embeds that source anyway.
+    const inherited = new Map<string, number[] | null>();
+    if (existing.size > 0 && !storedAsIs(chunks, existing, info)) {
       const legacy = chunkMarkdown(
         sourcePath,
         sourceClass,
@@ -380,7 +384,15 @@ export class Indexer {
         { ...this.config.chunk, legacyBoundaries: true },
         ref
       );
-      if (!sameChunkList(legacy, chunks) && storedAsIs(legacy, existing, info)) chunks = legacy;
+      const folded = foldSmallChunks(legacy);
+      if (storedAsIs(folded.chunks, existing, info)) {
+        chunks = folded.chunks;
+      } else if (storedAsIs(legacy, existing, info)) {
+        chunks = folded.chunks;
+        folded.chunks.forEach((c, i) => {
+          inherited.set(c.id, existing.get(folded.dominant[i])?.denseEmbedding ?? null);
+        });
+      }
     }
     // A2: the page-level vector rides the same dirty-check and prune path as
     // the chunks, so it stays consistent with them for free.
@@ -397,10 +409,12 @@ export class Indexer {
         prev.model === info.model &&
         prev.dims === info.dims &&
         (info.dims === 0 || prev.denseEmbedding);
-      if (!reusable) pending.push({ idx, input: embedInput(c.headingPath, c.text) });
+      const inheritedVector = inherited.get(c.id);
+      const inherits = !reusable && c.granularity !== 'page' && (info.dims === 0 || !!inheritedVector?.length);
+      if (!reusable && !inherits) pending.push({ idx, input: embedInput(c.headingPath, c.text) });
       return {
         ...c,
-        denseEmbedding: reusable ? prev!.denseEmbedding : null,
+        denseEmbedding: reusable ? prev!.denseEmbedding : inherits ? inheritedVector ?? null : null,
         // Page rows stay out of BM25 entirely: giving one terms would both
         // double-count the document's vocabulary in the IDF statistics and let
         // the same source surface twice in the keyword arm.

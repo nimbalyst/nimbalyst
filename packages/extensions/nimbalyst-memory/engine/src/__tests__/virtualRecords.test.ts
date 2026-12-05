@@ -8,6 +8,7 @@ import type { EngineConfig, VirtualRecord } from '../types.js';
 import { FakeEmbedder } from './fakeEmbedder.js';
 import { SqliteStore } from '../store/sqliteStore.js';
 import { chunkMarkdown } from '../chunker.js';
+import { termFrequencies } from '../retrieval/bm25.js';
 
 const roots: string[] = [];
 function tmpRoot(): string {
@@ -117,17 +118,20 @@ describe('MemoryEngine virtual records', () => {
 
   // #1977 changed chunk boundaries. Re-chunking an UNCHANGED source would
   // re-embed it, which with a paid embedder bills the user for every session
-  // in the catalog on the next backfill. Unchanged sources keep the boundaries
-  // they were stored with; only their keyword terms are refreshed.
-  it('keeps stored pre-#1977 boundaries for an unchanged record and embeds nothing', async () => {
+  // in the catalog on the next backfill. But keeping the old rows as-is leaves
+  // completed sessions' tail fragments (`static vis`) searchable forever, and
+  // those fragments are what outranked real content. The upgrade folds each
+  // tiny row into its section neighbour, reusing stored vectors.
+  it('upgrades unchanged old-boundary records so tail fragments stop surfacing, without embedding', async () => {
     const root = tmpRoot();
     const text = `${'word '.repeat(399)}static vis`;
     const record = rec('record:legacy', 'Session', text);
+    const short = rec('record:short', 'Note', 'vis tiny reminder');
     const raw = `# Session\n\n${text}`;
 
     // Simulate an index written by the old chunker (a 10-char tail chunk).
     const first = makeEngine(root);
-    await first.ingestRecords([record]);
+    await first.ingestRecords([record, short]);
     await first.close();
     const embedder = new FakeEmbedder();
     const legacy = chunkMarkdown('record:legacy', 'trackers', raw, { legacyBoundaries: true }, {
@@ -143,7 +147,7 @@ describe('MemoryEngine virtual records', () => {
       store.upsertChunks(legacy.map((c, i) => ({
         ...c,
         denseEmbedding: vectors[i],
-        sparseTerms: { stale: 1 },
+        sparseTerms: termFrequencies(`Session\n${c.text}`),
         embedderId: embedder.info.id,
         model: embedder.info.model,
         dims: embedder.info.dims,
@@ -154,14 +158,31 @@ describe('MemoryEngine virtual records', () => {
     const engine = makeEngine(root);
     const embeds = vi.spyOn(FakeEmbedder.prototype, 'embed');
     try {
-      expect(await engine.ingestRecords([record])).toEqual({ ingested: 0 });
+      // The host's next backfill re-sends both unchanged records.
+      expect(await engine.ingestRecords([record, short])).toEqual({ ingested: 0 });
       expect(embeds).not.toHaveBeenCalled();
-      // Terms were refreshed in place, so keyword search sees the record.
-      expect((await engine.search('static', 3)).some((h) => h.refId === 'record:legacy')).toBe(true);
+
+      // The query that matched the tail exactly no longer returns a fragment,
+      // but the record is still found by those words.
+      const hits = await engine.search('static vis', 5);
+      const legacyHits = hits.filter((h) => h.refId === 'record:legacy');
+      expect(legacyHits.length).toBeGreaterThan(0);
+      for (const h of legacyHits) expect(h.text.length).toBeGreaterThanOrEqual(200);
+      expect(legacyHits.some((h) => h.text.includes('static vis'))).toBe(true);
+      // A short standalone record is left alone and stays searchable.
+      expect(hits.some((h) => h.refId === 'record:short' && h.text.includes('vis tiny reminder'))).toBe(true);
+
+      // The upgraded rows are recognised on later passes: nothing is rewritten.
+      embeds.mockClear();
+      const writes = vi.spyOn(SqliteStore.prototype, 'upsertChunks');
+      try {
+        expect(await engine.ingestRecords([record, short])).toEqual({ ingested: 0 });
+        expect(writes).not.toHaveBeenCalled();
+        expect(embeds).not.toHaveBeenCalled();
+      } finally { writes.mockRestore(); }
 
       // Once the content changes the record is re-embedded anyway, so it moves
-      // to the new boundaries and the tail disappears.
-      embeds.mockClear();
+      // to the current boundaries.
       expect((await engine.ingestRecords([rec('record:legacy', 'Session', `${text} more`)])).ingested).toBeGreaterThan(0);
       const after = new SqliteStore(path.join(root, 'index.db'));
       try {
