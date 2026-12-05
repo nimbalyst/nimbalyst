@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Spreadsheets open large CSV files, preserve columns in TSV files with quoted commas, and recognize text headers such as `3D model`.
+- Spreadsheet numeric filters exclude text such as `12 apples`, and case-insensitive replacement edits the matched characters after a dotted capital I.
 
 ### Removed
 <!-- Removed features go here -->
