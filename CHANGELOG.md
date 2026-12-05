@@ -13,10 +13,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 <!-- Changes to existing functionality go here -->
-- Development and release builds send enabled usage analytics to the same UserCurrent Production environment alongside PostHog.
 
 ### Fixed
 <!-- Bug fixes go here -->
+
+### Removed
+<!-- Removed features go here -->
+
+## [0.85.0] - 2026-12-05
+
+
+### Added
+<!-- New features go here -->
+
+### Changed
+<!-- Changes to existing functionality go here -->
+- Desktop, iOS, and web console builds send enabled usage analytics exclusively to UserCurrent Production. Android analytics delivery is disabled.
+
+### Fixed
+<!-- Bug fixes go here -->
+- Gemini ApplyPatch cards show the added and removed lines in the transcript.
+- Markdown images can reference a parent folder, such as `../images/photo.png`.
+- Line links into Markdown tables and lists scroll to the referenced row or item.
+- The desktop tracker's Collection filter shows milestone titles in its menu and filter chips.
+- Commit confirmations count the files in the resulting commit, including when a proposal contains duplicate or unchanged paths.
+- Memory search matches non-ASCII words and bare numbers, and folds tiny text fragments into nearby chunks when indexing new or existing content.
 - Spreadsheets open large CSV files, preserve columns in TSV files with quoted commas, and recognize text headers such as `3D model`.
 - Spreadsheet numeric filters exclude text such as `12 apples`, and case-insensitive replacement edits the matched characters after a dotted capital I.
 
