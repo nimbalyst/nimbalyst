@@ -398,6 +398,7 @@ describe('WorkspaceEventBus gitignore bypass', () => {
 
       // Fire event BEFORE bypass is registered — should be dropped
       fireWatchEvent('change', 'temp/bundle.js');
+      await drainWorkspaceEvents(WORKSPACE);
       expect(listener.onChange).not.toHaveBeenCalled();
 
       // Now register bypass — should replay the dropped event
