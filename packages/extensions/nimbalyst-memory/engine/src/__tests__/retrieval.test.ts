@@ -36,6 +36,19 @@ describe('tokenize', () => {
     expect(idx.search('상태').map((h) => h.id)).toEqual(['ko']);
   });
 
+  it('builds CJK bigrams from whole code points, including supplementary Han', () => {
+    // U+20BB7 is one character stored as a UTF-16 surrogate pair.
+    const terms = tokenize('𠮷野家に行く');
+    const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    expect(terms.filter((t) => loneSurrogate.test(t))).toEqual([]);
+    expect(terms).toEqual(expect.arrayContaining(['𠮷野', '野家', '家に']));
+    const idx = new Bm25Index([
+      { id: 'ja', tf: termFrequencies('𠮷野家に行く') },
+      { id: 'other', tf: termFrequencies('野菜を買う') },
+    ]);
+    expect(idx.search('𠮷野').map((h) => h.id)).toEqual(['ja']);
+  });
+
   it('matches a number written at the end of a sentence', () => {
     const idx = new Bm25Index([
       { id: 'booking', tf: termFrequencies('Rezerwacja 12345678. Lot VJ310.') },

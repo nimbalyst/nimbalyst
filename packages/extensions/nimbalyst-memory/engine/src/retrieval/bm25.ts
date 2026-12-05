@@ -34,9 +34,12 @@ export function tokenize(text: string): string[] {
     // CJK text has no spaces between words and Korean attaches particles
     // (`상태를` for `상태`), so whole-token matching alone misses most queries.
     // Character bigrams over each CJK run are the standard BM25 fallback.
+    // Iterate code points, not UTF-16 units: supplementary Han (U+20000 and
+    // up) is a surrogate pair, and slicing units would emit lone surrogates.
     for (const run of t.match(CJK_RUN_RE) ?? []) {
-      if (run.length < 2 || (run.length === 2 && run === t)) continue;
-      for (let i = 0; i + 2 <= run.length; i++) out.push(run.slice(i, i + 2));
+      const chars = Array.from(run);
+      if (chars.length < 2 || (chars.length === 2 && run === t)) continue;
+      for (let i = 0; i + 2 <= chars.length; i++) out.push(chars[i] + chars[i + 1]);
     }
   }
   return out;

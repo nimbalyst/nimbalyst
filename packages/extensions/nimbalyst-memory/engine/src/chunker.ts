@@ -28,6 +28,13 @@ export function estimateTokens(text: string): number {
 export interface ChunkOptions {
   minTokens?: number;
   maxTokens?: number;
+  /**
+   * Reproduce the boundaries the chunker produced before #1977 (fill-to-max
+   * splits, no folding of small pieces). The indexer uses this ONLY to
+   * recognise a source stored with those boundaries whose content has not
+   * changed, so it can keep them instead of paying to re-embed it.
+   */
+  legacyBoundaries?: boolean;
 }
 
 interface Section {
@@ -117,11 +124,11 @@ function toBlocks(lines: string[]): string[] {
  * roughly EQUAL size. Filling each piece to the maximum left a remainder of a
  * few characters whenever a block was just over the limit (#1977).
  */
-function splitOversized(block: string, maxTokens: number): string[] {
+function splitOversized(block: string, maxTokens: number, legacy = false): string[] {
   const maxChars = maxTokens * CHARS_PER_TOKEN;
   if (block.length <= maxChars) return [block];
   const pieces = Math.ceil(block.length / maxChars);
-  const targetChars = Math.ceil(block.length / pieces);
+  const targetChars = legacy ? maxChars : Math.ceil(block.length / pieces);
   const words = block.split(/(\s+)/);
   // Raw (untrimmed) pieces so a remainder can be re-joined with the
   // whitespace that originally separated it.
@@ -137,7 +144,7 @@ function splitOversized(block: string, maxTokens: number): string[] {
   if (buf.trim()) {
     // Rounding to whole words can still strand the last word or two; glue a
     // short remainder back onto the previous piece rather than emit `vis`.
-    if (raw.length && estimateTokens(buf.trim()) < MIN_PIECE_TOKENS) {
+    if (!legacy && raw.length && estimateTokens(buf.trim()) < MIN_PIECE_TOKENS) {
       raw[raw.length - 1] += buf;
     } else {
       raw.push(buf);
@@ -187,13 +194,14 @@ export function chunkMarkdown(
   const refId = ref?.refId ?? sourcePath;
   const minTokens = opts.minTokens ?? DEFAULT_MIN_TOKENS;
   const maxTokens = opts.maxTokens ?? DEFAULT_MAX_TOKENS;
+  const legacy = opts.legacyBoundaries === true;
   const body = stripFrontmatter(raw);
   const sections = toSections(body);
 
   const texts: { headingPath: string[]; text: string }[] = [];
   for (const section of sections) {
     const rawBlocks = toBlocks(section.lines);
-    const blocks = rawBlocks.flatMap((b) => splitOversized(b, maxTokens));
+    const blocks = rawBlocks.flatMap((b) => splitOversized(b, maxTokens, legacy));
     const pieces: string[] = [];
     let buf: string[] = [];
     let bufTokens = 0;
@@ -213,7 +221,7 @@ export function chunkMarkdown(
       if (bufTokens >= minTokens) flush();
     }
     flush();
-    for (const text of foldSmallPieces(pieces)) {
+    for (const text of legacy ? pieces : foldSmallPieces(pieces)) {
       texts.push({ headingPath: section.headingPath, text });
     }
   }

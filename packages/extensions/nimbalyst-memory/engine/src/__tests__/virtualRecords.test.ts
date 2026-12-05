@@ -7,6 +7,7 @@ import { MemoryEngine } from '../engine.js';
 import type { EngineConfig, VirtualRecord } from '../types.js';
 import { FakeEmbedder } from './fakeEmbedder.js';
 import { SqliteStore } from '../store/sqliteStore.js';
+import { chunkMarkdown } from '../chunker.js';
 
 const roots: string[] = [];
 function tmpRoot(): string {
@@ -112,6 +113,62 @@ describe('MemoryEngine virtual records', () => {
       expect(hits[0]?.refId).toBe('record:pl');
       expect(hits[0]?.signals?.sparse).toBe(true);
     } finally { await engine.close(); }
+  });
+
+  // #1977 changed chunk boundaries. Re-chunking an UNCHANGED source would
+  // re-embed it, which with a paid embedder bills the user for every session
+  // in the catalog on the next backfill. Unchanged sources keep the boundaries
+  // they were stored with; only their keyword terms are refreshed.
+  it('keeps stored pre-#1977 boundaries for an unchanged record and embeds nothing', async () => {
+    const root = tmpRoot();
+    const text = `${'word '.repeat(399)}static vis`;
+    const record = rec('record:legacy', 'Session', text);
+    const raw = `# Session\n\n${text}`;
+
+    // Simulate an index written by the old chunker (a 10-char tail chunk).
+    const first = makeEngine(root);
+    await first.ingestRecords([record]);
+    await first.close();
+    const embedder = new FakeEmbedder();
+    const legacy = chunkMarkdown('record:legacy', 'trackers', raw, { legacyBoundaries: true }, {
+      refType: 'tracker',
+      refId: 'record:legacy',
+    });
+    expect(legacy.map((c) => c.text)).toContain('static vis');
+    const vectors = await embedder.embed(legacy.map((c) => c.text));
+    const store = new SqliteStore(path.join(root, 'index.db'));
+    try {
+      // The page row (whole-record text) is identical under both chunkers.
+      store.pruneSource('record:legacy', ['record:legacy#page']);
+      store.upsertChunks(legacy.map((c, i) => ({
+        ...c,
+        denseEmbedding: vectors[i],
+        sparseTerms: { stale: 1 },
+        embedderId: embedder.info.id,
+        model: embedder.info.model,
+        dims: embedder.info.dims,
+        updatedAt: 1,
+      })));
+    } finally { store.close(); }
+
+    const engine = makeEngine(root);
+    const embeds = vi.spyOn(FakeEmbedder.prototype, 'embed');
+    try {
+      expect(await engine.ingestRecords([record])).toEqual({ ingested: 0 });
+      expect(embeds).not.toHaveBeenCalled();
+      // Terms were refreshed in place, so keyword search sees the record.
+      expect((await engine.search('static', 3)).some((h) => h.refId === 'record:legacy')).toBe(true);
+
+      // Once the content changes the record is re-embedded anyway, so it moves
+      // to the new boundaries and the tail disappears.
+      embeds.mockClear();
+      expect((await engine.ingestRecords([rec('record:legacy', 'Session', `${text} more`)])).ingested).toBeGreaterThan(0);
+      const after = new SqliteStore(path.join(root, 'index.db'));
+      try {
+        const rows = after.chunksForSource('record:legacy').filter((c) => c.granularity !== 'page');
+        for (const c of rows) expect(c.text.length).toBeGreaterThanOrEqual(200);
+      } finally { after.close(); }
+    } finally { embeds.mockRestore(); await engine.close(); }
   });
 
   it('ingests records and finds them by hybrid search, carrying refType/refId', async () => {

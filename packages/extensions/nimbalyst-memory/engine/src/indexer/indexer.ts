@@ -66,6 +66,35 @@ function sameChunk(next: Chunk, prev: StoredChunk): boolean {
   return Object.keys(a).every((k) => JSON.stringify(a[k] ?? null) === JSON.stringify(b[k] ?? null));
 }
 
+/** True when two chunk lists have the same ids and content. */
+function sameChunkList(a: Chunk[], b: Chunk[]): boolean {
+  return a.length === b.length && a.every((c, i) => c.id === b[i].id && c.contentHash === b[i].contentHash);
+}
+
+/**
+ * True when `chunks` is exactly the stored chunk set for the source (ignoring
+ * the page row), each with a reusable vector from the current embedder.
+ */
+function storedAsIs(
+  chunks: Chunk[],
+  existing: Map<string, StoredChunk>,
+  info: { id: string; model: string; dims: number }
+): boolean {
+  const storedChunks = Array.from(existing.values()).filter((c) => c.granularity !== 'page');
+  if (storedChunks.length !== chunks.length) return false;
+  return chunks.every((c) => {
+    const prev = existing.get(c.id);
+    return (
+      !!prev &&
+      prev.contentHash === c.contentHash &&
+      prev.embedderId === info.id &&
+      prev.model === info.model &&
+      prev.dims === info.dims &&
+      (info.dims === 0 || !!prev.denseEmbedding?.length)
+    );
+  });
+}
+
 /** True when two term-frequency maps hold the same terms and counts. */
 function sameTerms(a: Record<string, number>, b: Record<string, number> | undefined): boolean {
   if (!b) return false;
@@ -334,13 +363,29 @@ export class Indexer {
     raw: string,
     ref?: { refType?: string; refId?: string }
   ): PreparedSource {
-    const chunks = chunkMarkdown(sourcePath, sourceClass, raw, this.config.chunk, ref);
+    const existing = new Map(this.store.chunksForSource(sourcePath).map((c) => [c.id, c]));
+    const info = this.embedder.info;
+    let chunks = chunkMarkdown(sourcePath, sourceClass, raw, this.config.chunk, ref);
+    // #1977 moved chunk boundaries. Re-chunking a source whose content has NOT
+    // changed would re-embed it, so the next backfill would silently pay to
+    // re-embed the whole catalog. If the stored rows are exactly what the old
+    // boundaries give for this content, under the current embedder, keep them;
+    // only their keyword terms are rewritten (no embedding). New boundaries
+    // apply when the content changes, which re-embeds that source anyway.
+    if (existing.size > 0) {
+      const legacy = chunkMarkdown(
+        sourcePath,
+        sourceClass,
+        raw,
+        { ...this.config.chunk, legacyBoundaries: true },
+        ref
+      );
+      if (!sameChunkList(legacy, chunks) && storedAsIs(legacy, existing, info)) chunks = legacy;
+    }
     // A2: the page-level vector rides the same dirty-check and prune path as
     // the chunks, so it stays consistent with them for free.
     const page = pageRowFor(sourcePath, sourceClass, raw, chunks.length, ref);
     const rows = page ? [...chunks, page] : chunks;
-    const existing = new Map(this.store.chunksForSource(sourcePath).map((c) => [c.id, c]));
-    const info = this.embedder.info;
 
     const pending: { idx: number; input: string }[] = [];
     const stored: StoredChunk[] = rows.map((c, idx) => {
