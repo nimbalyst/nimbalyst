@@ -66,6 +66,14 @@ function sameChunk(next: Chunk, prev: StoredChunk): boolean {
   return Object.keys(a).every((k) => JSON.stringify(a[k] ?? null) === JSON.stringify(b[k] ?? null));
 }
 
+/** True when two term-frequency maps hold the same terms and counts. */
+function sameTerms(a: Record<string, number>, b: Record<string, number> | undefined): boolean {
+  if (!b) return false;
+  const ak = Object.keys(a);
+  if (ak.length !== Object.keys(b).length) return false;
+  return ak.every((k) => Object.prototype.hasOwnProperty.call(b, k) && b[k] === a[k]);
+}
+
 /** Embed input includes the heading breadcrumb for extra context. */
 function embedInput(headingPath: string[], text: string): string {
   const crumb = headingPath.join(' > ');
@@ -361,7 +369,10 @@ export class Indexer {
     const unchanged =
       pending.length === 0 &&
       existing.size === rows.length &&
-      rows.every((c) => sameChunk(c, existing.get(c.id)!));
+      rows.every((c) => sameChunk(c, existing.get(c.id)!)) &&
+      // A tokenizer change alters terms without altering text (#1977); compare
+      // them too so a stored record picks up the new terms on the next pass.
+      stored.every((c) => sameTerms(c.sparseTerms, existing.get(c.id)!.sparseTerms));
     return { sourcePath, stored, pending, unchanged };
   }
 

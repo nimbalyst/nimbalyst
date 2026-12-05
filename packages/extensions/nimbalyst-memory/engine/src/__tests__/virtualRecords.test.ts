@@ -85,6 +85,35 @@ describe('MemoryEngine virtual records', () => {
     } finally { await engine.close(); }
   });
 
+  // #1977: records indexed before the Unicode tokenizer carry ASCII-fragment
+  // terms (`zam`, `wiona`). A host re-sends unchanged records every pass, and
+  // an unchanged record is not rewritten, so the dirty check must also compare
+  // sparse terms or old indexes never pick up the new tokenizer.
+  it('rewrites an unchanged record whose stored sparse terms are stale', async () => {
+    const root = tmpRoot();
+    const record = rec('record:pl', 'Bagaż', 'Walizka zamówiona');
+    const first = makeEngine(root);
+    await first.ingestRecords([record]);
+    await first.close();
+
+    const store = new SqliteStore(path.join(root, 'index.db'));
+    try {
+      const legacy = store.chunksForSource('record:pl').map((c) => ({
+        ...c,
+        sparseTerms: { baga: 1, walizka: 1, zam: 1, wiona: 1 },
+      }));
+      store.upsertChunks(legacy);
+    } finally { store.close(); }
+
+    const engine = makeEngine(root);
+    try {
+      expect(await engine.ingestRecords([record])).toEqual({ ingested: 0 });
+      const hits = await engine.search('zamówiona');
+      expect(hits[0]?.refId).toBe('record:pl');
+      expect(hits[0]?.signals?.sparse).toBe(true);
+    } finally { await engine.close(); }
+  });
+
   it('ingests records and finds them by hybrid search, carrying refType/refId', async () => {
     const engine = makeEngine(tmpRoot());
     await engine.ingestRecords([

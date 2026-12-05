@@ -5,7 +5,7 @@
  */
 import type { SearchHit, StoredChunk } from '../types.js';
 import { cosineSimilarity } from './cosine.js';
-import { Bm25Index } from './bm25.js';
+import { Bm25Index, tokenize } from './bm25.js';
 import { assertRankSensitive, DEFAULT_K, reciprocalRankFusion } from './rrf.js';
 
 const DENSE_CANDIDATES = 50;
@@ -76,6 +76,16 @@ export const DEFAULT_FUSION: FusionConfig = {
   sparseCandidates: SPARSE_CANDIDATES,
   pageCandidates: PAGE_CANDIDATES,
 };
+
+/**
+ * True when the query is only numbers (`12345678`, `4321`, `12.05.2026`).
+ * An embedding of a bare number carries no topic, so the dense arm ranks
+ * noise; see `search` for why that buried the exact keyword hit (#1977).
+ */
+export function isNumericQuery(queryText: string): boolean {
+  const terms = tokenize(queryText);
+  return terms.length > 0 && terms.every((t) => /^[\p{N}_./-]+$/u.test(t));
+}
 
 function citation(c: { sourcePath: string; headingPath: string[] }): string {
   const heading = c.headingPath[c.headingPath.length - 1];
@@ -194,9 +204,22 @@ export class Retriever {
     // reciprocal, not a similarity: it is not comparable across queries, so a
     // caller that needs a threshold ("close enough to warn about a duplicate")
     // cannot get one from `score`. `similarity` carries the raw numbers.
+    // A digit-only query is an exact lookup. At the shipped weights a hit found
+    // only by BM25 scores sparseWeight/(k+1) = 0.5/9, below dense ranks 1..9,
+    // so the one chunk holding the number lost to nine unrelated neighbours
+    // of a meaningless vector (#1977). When BM25 finds the number, the dense
+    // arm sits out; when it finds nothing, dense still answers.
+    const sparseFound = this.bm25.search(queryText);
+    const skipDense =
+      isNumericQuery(queryText) &&
+      sparseFound.some((x) => {
+        const c = this.byId.get(x.id);
+        return c ? inScope(c) : false;
+      });
+
     const denseScores = new Map<string, number>();
     const denseRanked =
-      queryVector && queryVector.length
+      !skipDense && queryVector && queryVector.length
         ? this.chunks
             .filter((c) => inScope(c) && c.denseEmbedding && c.denseEmbedding.length)
             .map((c) => ({ id: c.id, s: cosineSimilarity(queryVector, c.denseEmbedding!) }))
@@ -209,8 +232,7 @@ export class Retriever {
         : [];
 
     const sparseScores = new Map<string, number>();
-    const sparseRanked = this.bm25
-      .search(queryText)
+    const sparseRanked = sparseFound
       .filter((x) => {
         const c = this.byId.get(x.id);
         return c ? inScope(c) : false;
@@ -226,7 +248,7 @@ export class Retriever {
     const sparseSet = new Set(sparseRanked);
 
     const pageRanked =
-      this.fusion.pageWeight > 0 && queryVector && queryVector.length
+      this.fusion.pageWeight > 0 && !skipDense && queryVector && queryVector.length
         ? this.pageRanked(queryVector, inScope)
         : [];
 

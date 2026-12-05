@@ -13,6 +13,12 @@ import type { Chunk } from './types.js';
 const CHARS_PER_TOKEN = 4;
 const DEFAULT_MIN_TOKENS = 200;
 const DEFAULT_MAX_TOKENS = 500;
+/**
+ * A piece of a section shorter than this is folded into its neighbour instead
+ * of becoming its own chunk. Tiny fragments (`static vis`) embed close to the
+ * document title and outranked real content on short queries (#1977).
+ */
+const MIN_PIECE_TOKENS = 50;
 
 /** Rough token estimate (no tokenizer dependency): ~4 chars per token. */
 export function estimateTokens(text: string): number {
@@ -106,21 +112,63 @@ function toBlocks(lines: string[]): string[] {
   return blocks;
 }
 
-/** Hard-split an oversized single block on word boundaries. */
+/**
+ * Hard-split an oversized single block on word boundaries into pieces of
+ * roughly EQUAL size. Filling each piece to the maximum left a remainder of a
+ * few characters whenever a block was just over the limit (#1977).
+ */
 function splitOversized(block: string, maxTokens: number): string[] {
   const maxChars = maxTokens * CHARS_PER_TOKEN;
   if (block.length <= maxChars) return [block];
+  const pieces = Math.ceil(block.length / maxChars);
+  const targetChars = Math.ceil(block.length / pieces);
   const words = block.split(/(\s+)/);
-  const out: string[] = [];
+  // Raw (untrimmed) pieces so a remainder can be re-joined with the
+  // whitespace that originally separated it.
+  const raw: string[] = [];
   let buf = '';
   for (const w of words) {
-    if (buf.length + w.length > maxChars && buf.trim()) {
-      out.push(buf.trim());
+    if (buf.length + w.length > targetChars && buf.trim()) {
+      raw.push(buf);
       buf = '';
     }
     buf += w;
   }
-  if (buf.trim()) out.push(buf.trim());
+  if (buf.trim()) {
+    // Rounding to whole words can still strand the last word or two; glue a
+    // short remainder back onto the previous piece rather than emit `vis`.
+    if (raw.length && estimateTokens(buf.trim()) < MIN_PIECE_TOKENS) {
+      raw[raw.length - 1] += buf;
+    } else {
+      raw.push(buf);
+    }
+  }
+  return raw.map((r) => r.trim()).filter(Boolean);
+}
+
+/**
+ * Fold any piece under MIN_PIECE_TOKENS into its previous piece (or the next
+ * one when it leads the section). Only pieces of ONE section are folded, so a
+ * chunk never crosses a heading; a section that is short as a whole stays one
+ * short chunk. A folded chunk can exceed maxTokens by under MIN_PIECE_TOKENS.
+ */
+function foldSmallPieces(pieces: string[]): string[] {
+  if (pieces.length < 2) return pieces;
+  const out: string[] = [];
+  let carry = '';
+  for (const piece of pieces) {
+    const text = carry ? `${carry}\n\n${piece}` : piece;
+    carry = '';
+    if (estimateTokens(text) < MIN_PIECE_TOKENS) {
+      carry = text;
+    } else {
+      out.push(text);
+    }
+  }
+  if (carry) {
+    if (out.length) out[out.length - 1] = `${out[out.length - 1]}\n\n${carry}`;
+    else out.push(carry);
+  }
   return out;
 }
 
@@ -146,11 +194,12 @@ export function chunkMarkdown(
   for (const section of sections) {
     const rawBlocks = toBlocks(section.lines);
     const blocks = rawBlocks.flatMap((b) => splitOversized(b, maxTokens));
+    const pieces: string[] = [];
     let buf: string[] = [];
     let bufTokens = 0;
     const flush = () => {
       const text = buf.join('\n\n').trim();
-      if (text) texts.push({ headingPath: section.headingPath, text });
+      if (text) pieces.push(text);
       buf = [];
       bufTokens = 0;
     };
@@ -164,6 +213,9 @@ export function chunkMarkdown(
       if (bufTokens >= minTokens) flush();
     }
     flush();
+    for (const text of foldSmallPieces(pieces)) {
+      texts.push({ headingPath: section.headingPath, text });
+    }
   }
 
   return texts.map((c, ordinal) => ({
