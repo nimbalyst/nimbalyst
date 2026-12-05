@@ -10,6 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+
+### Changed
+<!-- Changes to existing functionality go here -->
+
+### Fixed
+<!-- Bug fixes go here -->
+
+### Removed
+<!-- Removed features go here -->
+
+## [0.84.7] - 2026-12-05
+
+
+### Added
+<!-- New features go here -->
 - The Claude Agent, Claude Code CLI, OpenAI Codex, and Gemini settings pages let you set a default effort per model, and a model without one starts at the effort you last chose for that model.
 
 ### Changed
@@ -17,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Meta-agent sessions can use ToolSearch, so their MCP tools load on demand instead of with every request.
 - Gemini CLI sessions render session metadata, tracker results, cross-session links, and screenshots in their chat widgets. Input forms and commit proposals appear while Gemini waits for a response.
 - Gemini CLI sessions can discover and call Nimbalyst tools such as `send_prompt` even when the CLI limits how many tool definitions it loads.
 - Recursive file masks in Quick Open and the Git Changes filter now match files directly in the named folder as well as its subfolders.
