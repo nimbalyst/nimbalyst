@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Gemini sessions offer command and skill autocomplete and resolve workspace and extension workflows on both Gemini backends.
 - Gemini CLI models appear once in the model picker and use the separate effort dropdown, while saved sessions keep their selected effort.
 - Gemini CLI sessions show both built-in and Nimbalyst multiple-choice questions in the open chat while Gemini waits for your answer.
+- On iPhone, a session fleet Live Activity card started while the app is in the background now reports its update token to the sync server over HTTP, so the server can update and end that card instead of starting another one. Before, the token was sent only over the sync socket, which is closed in the background, and the server started up to three cards on a locked phone.
 
 ### Removed
 <!-- Removed features go here -->

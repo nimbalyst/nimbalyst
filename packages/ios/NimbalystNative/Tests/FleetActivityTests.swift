@@ -252,4 +252,66 @@ extension FleetActivityTests {
             migrations: [], connected: true, signedIn: true, sessionCount: 0, errors: [], liveActivity: summary))
         XCTAssertTrue(report.contains("Live Activity: \(summary)"))
     }
+
+    // MARK: - Background token upload (NIM-7836)
+
+    /// ActivityKit wakes the app in the background to hand over a new card's
+    /// update token, when the index socket is closed. Without an HTTP path the
+    /// token never reached the server, which kept re-sending the start and
+    /// stacked three cards on the Lock Screen.
+    @MainActor
+    func testUploadsAnUpdateTokenOverHTTPAndRefreshesAnExpiredJWTOnce() async throws {
+        var jwt = "expired"
+        var refreshes = 0
+        var requests: [URLRequest] = []
+        let uploader = LiveActivityTokenUploader(
+            serverUrl: { "wss://sync.example/" },
+            jwt: { jwt },
+            refresh: { refreshes += 1; jwt = "fresh"; return true },
+            perform: { request in
+                requests.append(request)
+                let status = request.value(forHTTPHeaderField: "Authorization") == "Bearer fresh" ? 200 : 401
+                return (Data(), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+            }
+        )
+
+        let delivered = await uploader.register(token: "tok", kind: .update, deviceId: "phone")
+
+        XCTAssertTrue(delivered)
+        XCTAssertEqual(refreshes, 1)
+        XCTAssertEqual(requests.count, 2)
+        let last = try XCTUnwrap(requests.last)
+        XCTAssertEqual(last.url?.absoluteString, "https://sync.example/api/live-activity/token")
+        XCTAssertEqual(last.httpMethod, "POST")
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(last.httpBody)) as? [String: Any])
+        XCTAssertEqual(body["op"] as? String, "register")
+        XCTAssertEqual(body["type"] as? String, "registerLiveActivityToken")
+        XCTAssertEqual(body["kind"] as? String, "update")
+        XCTAssertEqual(body["token"] as? String, "tok")
+        XCTAssertEqual(body["deviceId"] as? String, "phone")
+    }
+
+    @MainActor
+    func testUnregisterOverHTTPDoesNotRefreshForever() async throws {
+        var refreshes = 0
+        var requests: [URLRequest] = []
+        let uploader = LiveActivityTokenUploader(
+            serverUrl: { "wss://sync.example" },
+            jwt: { "jwt" },
+            refresh: { refreshes += 1; return true },
+            perform: { request in
+                requests.append(request)
+                return (Data(), HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!)
+            }
+        )
+
+        let delivered = await uploader.unregister(kind: .update, token: "old", deviceId: "phone")
+
+        XCTAssertFalse(delivered)
+        XCTAssertEqual(refreshes, 1)
+        XCTAssertEqual(requests.count, 2)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(requests.last?.httpBody)) as? [String: Any])
+        XCTAssertEqual(body["op"] as? String, "unregister")
+        XCTAssertEqual(body["token"] as? String, "old")
+    }
 }
