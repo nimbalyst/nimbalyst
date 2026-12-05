@@ -33,6 +33,8 @@ export const AGY_MCP_TOOL_ALLOWLIST: Record<string, readonly string[]> = {
     'get_session_edited_files',
   ],
   [MCP_HOST]: [
+    'create_session',
+    'spawn_session',
     'send_prompt',
     'update_session_board',
     'list_spawned_sessions',

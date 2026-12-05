@@ -316,6 +316,15 @@ describe('getMcpServersConfig consolidated topology', () => {
     expect(config.external.url).toBe('http://fixture/mcp');
   });
 
+  it('includes worker and sibling launch tools in the Gemini CLI proxy catalog', async () => {
+    const config = await new McpConfigService(baseDeps()).getMcpServersConfig({
+      sessionId: 'origin', workspacePath: '/test/workspace', internalTransport: 'http',
+      toolProxy: AGY_MCP_TOOL_ALLOWLIST,
+    });
+    const tools = new URL(config[MCP_CORE].url).searchParams.get('tools')?.split(',');
+    expect(tools).toEqual(expect.arrayContaining(['create_session', 'spawn_session']));
+  });
+
   it('agy allowlist names only tools the matching server owns', () => {
     for (const [server, tools] of Object.entries(AGY_MCP_TOOL_ALLOWLIST)) {
       for (const tool of tools) {

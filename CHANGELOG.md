@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Gemini CLI sessions can launch sibling and worker sessions with an explicit model.
 
 ### Removed
 <!-- Removed features go here -->
