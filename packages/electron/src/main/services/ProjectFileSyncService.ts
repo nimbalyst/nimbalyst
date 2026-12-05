@@ -819,6 +819,10 @@ export class ProjectFileSyncService {
   }
 
   private holdDelete(file: ProjectSyncFileUpdate): HeldDelete {
+    // Two first looks of the same doc can overlap: both pass the supersede at their start before either one
+    // registers. The one that registers second replaces the first's entry, which nothing could supersede
+    // after that. Only the last hold of a doc may act.
+    this.supersedeHeldDelete(file.syncId);
     const held = { file, superseded: false };
     this.heldDeletes.set(file.syncId, held);
     return held;

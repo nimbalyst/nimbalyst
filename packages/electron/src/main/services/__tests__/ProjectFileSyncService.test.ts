@@ -2220,6 +2220,75 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
     expect((service as any).heldDeletes.size).toBe(0);
   });
 
+  /**
+   * Two offers of the same version A of a doc removed here, whose first looks overlap: the first lstat of the
+   * response's look waits until the second offer has its hold, so the second offer's look finishes first and
+   * the response's hold registers over it. Resolves once both holds are in and both waits are held.
+   */
+  async function overlappingFirstLooks(a: { rel: string; abs: string; content: string }, via: 'live update' | 'second response') {
+    let seen = 0;
+    let openGate!: () => void;
+    const gate = new Promise<void>((resolve) => { openGate = resolve; });
+    let reach!: () => void;
+    const reached = new Promise<void>((resolve) => { reach = resolve; });
+    const previous = fsMock.spies.lstat.getMockImplementation()!;
+    fsMock.spies.lstat.mockImplementation(async (q: unknown, ...rest: unknown[]) => {
+      if (String(q) === a.abs && ++seen === 1) { reach(); await gate; }
+      return previous(q, ...rest);
+    });
+    const firstWait = holdNextWait(); // the second offer's wait: its look finished first
+    const secondWait = holdNextWait(); // the response's shared wait
+    const fromResponse = respond({ newFiles: [offer(a.rel, a.content)] });
+    await reached;
+    const second = via === 'live update'
+      ? (service as any).handleRemoteFileUpdate('proj', offer(a.rel, a.content))
+      : respond({ newFiles: [offer(a.rel, a.content)] }); // a second response: a reconnect, or the wiki marker's resync
+    await firstWait.holding;
+    openGate();
+    await secondWait.holding;
+    expect((service as any).heldDeletes.size).toBe(1); // the second look's hold replaced the first's in the map
+    return { firstWait, secondWait, fromResponse, second };
+  }
+
+  for (const via of ['live update', 'second response'] as const)
+  for (const [how, skip] of HOWS) {
+    it.skipIf(skip)(`B2 (R2-C1, ${via}, ${how}): a hold replaced during overlapping first looks is superseded by a newer phone edit that cannot be written here`, async () => {
+      const a = await syncedThenRemoved();
+      const { firstWait, secondWait, fromResponse, second } = await overlappingFirstLooks(a, via);
+      // Inside both holds the phone saves B. A read-only folder (or a full disk) leaves it unwritable here.
+      if (how === 'chmod') await lock(path.join(ws, 'docs'), 0o555);
+      else {
+        const before = fsMock.spies.writeFile.getMockImplementation()!;
+        fsMock.spies.writeFile.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+          if (String(p) === a.abs) throw nodeError('ENOSPC', 'write', a.abs);
+          return before(p, ...rest);
+        });
+      }
+      expect(await (service as any).writeRemoteFileToDisk('proj', ws, phoneB(a.rel))).toBe('failed');
+      firstWait.release();
+      secondWait.release();
+      await second;
+      await fromResponse;
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect((service as any).heldDeletes.size).toBe(0);
+    });
+  }
+
+  for (const via of ['live update', 'second response'] as const)
+  for (const order of ['first hold first', 'second hold first'] as const)
+  it(`B2 (R2-C1 control, ${via}, ${order}): overlapping first looks of the same version send exactly one delete when nothing newer comes`, async () => {
+    const a = await syncedThenRemoved();
+    const { firstWait, secondWait, fromResponse, second } = await overlappingFirstLooks(a, via);
+    const [one, two] = order === 'first hold first' ? [firstWait, secondWait] : [secondWait, firstWait];
+    one.release();
+    two.release();
+    await second;
+    await fromResponse;
+    expect(provider.deleteFile.mock.calls).toEqual([['proj', a.syncId]]);
+    await expect(stat(a.abs)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((service as any).heldDeletes.size).toBe(0);
+  });
+
   it('B2 (exit): a live update\'s hold that nothing superseded is released once its re-check has sent the delete', async () => {
     const a = await syncedThenRemoved();
     await (service as any).handleRemoteFileUpdate('proj', offer(a.rel, a.content));
