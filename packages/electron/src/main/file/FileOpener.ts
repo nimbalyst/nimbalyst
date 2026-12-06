@@ -17,6 +17,7 @@ import { readFileSync, existsSync } from 'fs';
 import { basename, extname } from 'path';
 import * as path from 'path';
 import { isStreamedVideo, shouldExcludeFile } from '../utils/fileFilters';
+import { addNimAssetFile } from '../protocols/nimAssetProtocol';
 import {
   windowStates,
   getWindowId,
@@ -176,6 +177,10 @@ export async function openFile(options: OpenFileOptions): Promise<OpenFileResult
       createdNewWindow = true;
     }
   }
+
+  // Allow explicitly opened images/videos to load via `nim-asset://` even when
+  // opened from outside the active workspace (e.g. via a transcript `file://` link).
+  addNimAssetFile(filePath);
 
   // Read file content
   let content: string;
