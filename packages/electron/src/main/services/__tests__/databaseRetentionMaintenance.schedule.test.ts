@@ -57,7 +57,7 @@ describe('scheduleDailyMaintenance across launches', () => {
   });
 
   it('a failed run is retried on the next launch', async () => {
-    const fn = vi.fn(async () => { throw new Error('worker busy'); });
+    const fn = vi.fn(async (): Promise<void> => { throw new Error('worker busy'); });
     await launch(fn, T0, clock).catch(() => {});
     fn.mockImplementation(async () => {});
     await launch(fn, T0 + HOUR, clock);
