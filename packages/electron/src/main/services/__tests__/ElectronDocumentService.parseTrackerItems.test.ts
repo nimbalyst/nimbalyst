@@ -237,6 +237,32 @@ describe('updateTrackerItemsCache — query frequency', () => {
     expect(mockQuery).not.toHaveBeenCalled();
   });
 
+  it('a cold scan asks once which files own rows instead of once per file', async () => {
+    // A cold open treats every file as changed; 3,665 per-file lookups ran on
+    // one launch while only 14 files owned inline rows (NIM-7868).
+    const docs = [];
+    for (let i = 0; i < 30; i++) {
+      await fs.writeFile(path.join(tempDir, `note-${i}.md`), `Prose ${i}, no markers.\n`, 'utf-8');
+      docs.push({ id: `note-${i}`, name: `note-${i}.md`, path: `note-${i}.md`, type: 'file', lastModified: new Date() });
+    }
+    await fs.writeFile(path.join(tempDir, 'owner.md'), 'Marker was removed from this file.\n', 'utf-8');
+    docs.push({ id: 'owner', name: 'owner.md', path: 'owner.md', type: 'file', lastModified: new Date() });
+    mockQuery.mockImplementation(async (sql: string, params: unknown[]) => {
+      if (/DISTINCT document_path/.test(sql)) return { rows: [{ document_path: 'owner.md' }] };
+      if (/document_path = \$2/.test(sql) && params[1] === 'owner.md') {
+        return { rows: [{ id: 'bug-1', type: 'bug', line_number: 1, title: 't', data: '{}', updated: null }] };
+      }
+      return { rows: [] };
+    });
+
+    await (service as any).updateMetadataCache([], docs);
+
+    const perFileLookups = mockQuery.mock.calls.filter(([sql]) => /document_path = \$2/.test(sql as string));
+    expect(perFileLookups.map(([, params]) => (params as unknown[])[1])).toEqual(['owner.md']);
+    // The owner's orphaned row is still reconciled.
+    expect(mockQuery.mock.calls.some(([sql]) => /DELETE FROM tracker_items/.test(sql as string))).toBe(true);
+  });
+
   it('never caches a file that owns rows, so orphans are still reconciled', async () => {
     mockQuery.mockResolvedValue({
       rows: [{ id: 'bug-1', type: 'bug', line_number: 1, title: 't', data: '{}', updated: null }],
