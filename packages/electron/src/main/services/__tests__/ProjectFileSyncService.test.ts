@@ -479,6 +479,68 @@ describe('ProjectFileSyncService push acks over a live provider', () => {
  * not captured once at startup -- otherwise a reconnect re-announces stale state
  * and the server pushes its older copy down (the NIM-853 trigger).
  */
+/**
+ * syncProject sweeps disk, then the provider asks for a manifest as soon as the
+ * socket opens. Walking again right away cost 7 extra walks on a 7-project
+ * launch, HomeScanner's second one 15.4s (NIM-7868). The sweep's manifest is
+ * handed to that first request unless something on disk moved since.
+ */
+describe('ProjectFileSyncService.syncProject manifest handoff', () => {
+  let tmpDir: string;
+  let service: ProjectFileSyncService;
+  let walks: MockInstance;
+  let builder: ((opts: { fullRehash: boolean }) => Promise<Array<{ syncId: string; contentHash: string }>>) | undefined;
+  let beforeFirstRequest: () => Promise<void>;
+  let firstRequest: Array<{ syncId: string; contentHash: string }> | undefined;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'pfs-handoff-'));
+    await writeFile(path.join(tmpDir, 'doc.md'), 'v1', 'utf-8');
+    service = new ProjectFileSyncService();
+    beforeFirstRequest = async () => {};
+    firstRequest = undefined;
+    (service as any).provider = {
+      pushFileContent: vi.fn(ackContent),
+      connect: vi.fn(async (_id: string, getManifest: typeof builder) => {
+        builder = getManifest;
+        await beforeFirstRequest();
+        firstRequest = await getManifest!({ fullRehash: false });
+      }),
+    };
+    walks = vi.spyOn(service as any, 'scanSyncFiles');
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('the first sync request reuses the startup sweep instead of walking again', async () => {
+    await service.syncProject(tmpDir, 'proj-enc');
+
+    expect(walks).toHaveBeenCalledTimes(1);
+    expect(firstRequest?.map((f) => f.contentHash)).toEqual([sha256('v1')]);
+  });
+
+  it('a save between the sweep and the first request makes it walk current disk', async () => {
+    beforeFirstRequest = async () => {
+      await writeFile(path.join(tmpDir, 'doc.md'), 'v2-after-sweep', 'utf-8');
+      await service.handleFileSaved(path.join(tmpDir, 'doc.md'), tmpDir, 'proj-enc');
+    };
+    await service.syncProject(tmpDir, 'proj-enc');
+
+    expect(walks).toHaveBeenCalledTimes(2);
+    expect(firstRequest?.map((f) => f.contentHash)).toEqual([sha256('v2-after-sweep')]);
+  });
+
+  it('reconnects and explicit resyncs still walk disk', async () => {
+    await service.syncProject(tmpDir, 'proj-enc');
+    await builder!({ fullRehash: false });
+    await builder!({ fullRehash: true });
+
+    expect(walks).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe('ProjectFileSyncService.buildManifest', () => {
   let tmpDir: string;
   let service: ProjectFileSyncService;

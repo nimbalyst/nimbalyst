@@ -84,6 +84,13 @@ const LOCAL_DELETE_RECHECK_MS = 250;
  */
 const UNKNOWN_LOCAL_RETRY_MS = [2_000, 10_000, 30_000, 60_000];
 
+/**
+ * How long the startup sweep's manifest may stand in for the first sync
+ * request's. The socket normally opens within seconds of the sweep; past this
+ * the request walks disk again even if no save or delete was seen.
+ */
+const STARTUP_MANIFEST_REUSE_MS = 60_000;
+
 export class ProjectFileSyncService {
   private provider: ProjectSyncProvider | null = null;
   private projectStates = new Map<string, Map<string, SyncedFileState>>(); // projectId -> (syncId -> state)
@@ -101,6 +108,8 @@ export class ProjectFileSyncService {
   private deferredRemoteDeletes = new Map<string, { projectId: string; workspacePath: string; syncId: string; filePath: string }>();
   private cleanUnsubscribe: (() => void) | null = null;
   private oversizedWarnings = new OversizedFileWarnings();
+  /** Per project, a count of local saves and deletes seen; see syncProject. */
+  private localDiskEvents = new Map<string, number>();
   private unknownLocalWarnings = new UnknownLocalCopyWarnings();
   /** Watcher unlinks whose path is being checked again, by path; a save of the path, or a later unlink of it, supersedes the check. */
   private localDeleteChecks = new Map<string, DocHold>();
@@ -224,20 +233,40 @@ export class ProjectFileSyncService {
       // Initial sweep: scan current disk (hashing only files whose size or mtime
       // moved), refresh the file-map, and seed a baseline only for files with no
       // persisted one. buildManifest logs its rehashed/cached counts.
-      await timeStartupPhase(
+      const eventsBeforeSweep = this.localDiskEvents.get(encryptedProjectId) ?? 0;
+      let startupManifest: ProjectSyncManifestFile[] | null = await timeStartupPhase(
         `ProjectFileSync.buildManifest(${projectName})`,
         () => this.buildManifest(workspacePath, encryptedProjectId, { seedBaseline: true }),
       );
+      const sweptAt = Date.now();
 
       // Connect with a manifest *builder* (not a static array): every reconnect
       // re-announces current disk state so the server never compares against a
       // stale startup snapshot (NIM-853, Layer 1). seedBaseline:false on
       // reconnect preserves an existing baseline that may reflect local edits.
+      //
+      // The first request follows the sweep within seconds, so it takes the
+      // sweep's manifest instead of walking again (that second walk cost
+      // HomeScanner 15.4s at startup, NIM-7868), unless a local save or
+      // delete arrived since the sweep began, the sweep is over a minute old,
+      // or a full rehash was asked for. Every later request walks disk.
       await timeStartupPhase(
         `ProjectFileSync.connect(${projectName})`,
         () => this.provider!.connect(
           encryptedProjectId,
-          ({ fullRehash }) => this.buildManifest(workspacePath, encryptedProjectId, { seedBaseline: false, fullRehash }),
+          async ({ fullRehash }) => {
+            const handoff = startupManifest;
+            startupManifest = null;
+            if (
+              handoff
+              && !fullRehash
+              && (this.localDiskEvents.get(encryptedProjectId) ?? 0) === eventsBeforeSweep
+              && Date.now() - sweptAt <= STARTUP_MANIFEST_REUSE_MS
+            ) {
+              return handoff;
+            }
+            return this.buildManifest(workspacePath, encryptedProjectId, { seedBaseline: false, fullRehash });
+          },
         ),
       );
     } catch (err) {
@@ -364,6 +393,7 @@ export class ProjectFileSyncService {
    * Handle a local file save event (from file watcher). Pushes the file to the server.
    */
   async handleFileSaved(filePath: string, workspacePath: string, encryptedProjectId: string): Promise<void> {
+    this.noteLocalDiskEvent(encryptedProjectId);
     if (!this.provider) return;
 
     // The path was written after the unlink being checked: that delete must
@@ -500,7 +530,12 @@ export class ProjectFileSyncService {
    * message during the hold supersedes it, and a later unlink of the path
    * replaces an earlier check, so only the last one can send.
    */
+  private noteLocalDiskEvent(projectId: string): void {
+    this.localDiskEvents.set(projectId, (this.localDiskEvents.get(projectId) ?? 0) + 1);
+  }
+
   async handleFileDeletedByPath(filePath: string, workspacePath: string, encryptedProjectId: string): Promise<void> {
+    this.noteLocalDiskEvent(encryptedProjectId);
     const relativePath = path.relative(workspacePath, filePath);
     const syncId = this.syncIdFromPath(relativePath);
     const previous = this.localDeleteChecks.get(filePath);
