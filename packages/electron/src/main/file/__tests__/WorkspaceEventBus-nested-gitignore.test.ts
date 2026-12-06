@@ -26,7 +26,10 @@ import { assertGitSandbox, FIXTURE_IDENTITY_ARGS, gitSandboxEnv } from '../../se
 // Hoisted mocks — must run before vi.mock() factories
 // ---------------------------------------------------------------------------
 
-const { ignoredPredicates } = vi.hoisted(() => ({ ignoredPredicates: [] as Array<(filePath: string) => boolean> }));
+const { ignoredPredicates, addedWatchPaths } = vi.hoisted(() => ({
+  ignoredPredicates: [] as Array<(filePath: string) => boolean>,
+  addedWatchPaths: [] as string[],
+}));
 
 const { mockFsWatch, mockWatcherCallbacks, originalPlatform } = vi.hoisted(() => {
   // Force fs.watch recursive path (macOS/Windows) even on Linux CI,
@@ -70,6 +73,11 @@ vi.mock('../WorkspaceNativeWatcher', async (importOriginal) => {
     createWorkspaceNativeWatcher: (...args: Parameters<typeof actual.createWorkspaceNativeWatcher>) => {
       ignoredPredicates.push(args[3]);
       return actual.createWorkspaceNativeWatcher(...args);
+    },
+    // Paths the bus asks chokidar to (re)visit on Linux.
+    addNativeWatchPath: (...args: Parameters<typeof actual.addNativeWatchPath>) => {
+      addedWatchPaths.push(args[1]);
+      return actual.addNativeWatchPath(...args);
     },
   };
 });
@@ -197,6 +205,8 @@ describe('WorkspaceEventBus nested-repo .gitignore (issue #207)', () => {
   beforeEach(() => {
     mockWatcherCallbacks.length = 0;
     mockFsWatch.mockClear();
+    ignoredPredicates.length = 0;
+    addedWatchPaths.length = 0;
     resetBus();
     layout = buildIssue207Layout();
   });
@@ -320,6 +330,24 @@ describe('WorkspaceEventBus nested-repo .gitignore (issue #207)', () => {
     // Git views refresh as after a .gitignore edit the bus saw.
     expect(gitViews).toHaveBeenCalledExactlyOnceWith(layout.workspace);
     setGitignoreChangeHandler(null);
+  });
+
+  it('N1: watches a folder again once the rules an overflow dropped stop ignoring it', async () => {
+    ignoreGeneratedAtRoot();
+    const episode = episodeListener();
+    await subscribe(layout.workspace, 'sub-1', episode.listener);
+    // chokidar's walk asks about generated/ and prunes it.
+    const ignored = ignoredPredicates[ignoredPredicates.length - 1];
+    expect(ignored(path.join(layout.workspace, 'generated'))).toBe(true);
+    addedWatchPaths.length = 0;
+
+    await overflowDropping(episode, () => {
+      fs.writeFileSync(path.join(layout.workspace, '.gitignore'), 'dist/\n');
+      fireWatchEvent('change', '.gitignore');
+    });
+
+    // chokidar never revisits a pruned folder on its own.
+    expect(addedWatchPaths).toEqual([path.join(layout.workspace, 'generated')]);
   });
 
   it('N1: honours a .gitignore change that a later overflow of the same episode dropped', async () => {
@@ -548,5 +576,58 @@ describe('WorkspaceEventBus .git/info/exclude and core.excludesFile', () => {
     expect(delivered).toEqual(['clone/src/y.txt']);
     expect(ignored('clone/cache')).toBe(true);
     expect(ignored('clone/src')).toBe(false);
+  });
+
+  it.each([
+    ['.git/info/exclude', (workspace: string) => fs.writeFileSync(path.join(workspace, '.git', 'info', 'exclude'), '/nimbalyst-local/\n/scratch/\n')],
+    ['.gitignore', (workspace: string) => fs.writeFileSync(path.join(workspace, '.gitignore'), 'nimbalyst-local/\nscratch/\n')],
+  ])('keeps walking nimbalyst-local/ when %s ignores it, so plans created later are seen on Linux', async (_source, ignoreIt) => {
+    const workspace = initRepo('repo');
+    fs.writeFileSync(path.join(workspace, '.gitignore'), 'node_modules/\n');
+    ignoreIt(workspace);
+
+    const { delivered, ignored } = await deliveredChanges(workspace, 'nimbalyst-local/plans/new.md', 'nimbalyst-local/plans/data.bin', 'scratch/a.md');
+
+    expect(ignored('nimbalyst-local')).toBe(false);
+    expect(ignored('nimbalyst-local/plans')).toBe(false);
+    expect(ignored('nimbalyst-local/plans/new.md')).toBe(false);
+    expect(ignored('nimbalyst-local/attachments')).toBe(true);
+    // Other ignored folders are still pruned, and non-Markdown is still filtered.
+    expect(ignored('scratch')).toBe(true);
+    expect(delivered).toEqual(['nimbalyst-local/plans/new.md', 'scratch/a.md']);
+  });
+
+  it("a nested checkout's own .gitignore negation wins over the global excludes file", async () => {
+    const workspace = initRepo('repo');
+    fs.mkdirSync(path.join(sandbox, 'xdg', 'git'), { recursive: true });
+    fs.writeFileSync(path.join(sandbox, 'xdg', 'git', 'ignore'), '*.log\n');
+    const clone = path.join(workspace, 'clone');
+    fs.mkdirSync(clone);
+    git(clone, 'init', '--initial-branch=main');
+    fs.writeFileSync(path.join(clone, '.gitignore'), '!keep.log\n');
+
+    const { delivered } = await deliveredChanges(workspace, 'x.log', 'clone/x.log', 'clone/keep.log');
+
+    expect(delivered).toEqual(['clone/keep.log']);
+  });
+
+  it("a nested checkout uses its own core.excludesFile, not the workspace's", async () => {
+    const workspace = initRepo('repo');
+    const workspaceExcludes = path.join(sandbox, 'workspace-ignore');
+    fs.writeFileSync(workspaceExcludes, '/build-cache/\n');
+    git(workspace, 'config', 'core.excludesFile', workspaceExcludes);
+    const clone = path.join(workspace, 'clone');
+    fs.mkdirSync(clone);
+    git(clone, 'init', '--initial-branch=main');
+    const cloneExcludes = path.join(sandbox, 'clone-ignore');
+    fs.writeFileSync(cloneExcludes, '/cache/\n');
+    git(clone, 'config', 'core.excludesFile', cloneExcludes);
+
+    const { ignored } = await deliveredChanges(workspace, 'clone/src/y.txt');
+
+    // The clone's excludes file is resolved with git in the background.
+    await vi.waitFor(() => expect(ignored('clone/cache')).toBe(true));
+    expect(ignored('clone/build-cache')).toBe(false);
+    expect(ignored('build-cache')).toBe(true);
   });
 });

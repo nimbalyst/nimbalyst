@@ -13,7 +13,8 @@ const execFileAsync = promisify(execFile);
  * The excludes file git reads for every repository: `core.excludesFile` as git
  * resolves it in `checkoutPath`, so a repository's own config applies too, or
  * git's default `$XDG_CONFIG_HOME/git/ignore` (`~/.config/git/ignore`) when it
- * is unset. Null when git is unavailable or fails; no excludes file applies.
+ * is unset. Null when it is set to an empty value (git then reads no excludes
+ * file), or when git is unavailable or fails; no excludes file applies.
  */
 export async function resolveGlobalExcludesFile(checkoutPath: string): Promise<string | null> {
   if (!isGitAvailable()) return null;
@@ -26,7 +27,8 @@ export async function resolveGlobalExcludesFile(checkoutPath: string): Promise<s
       maxBuffer: 1024 * 1024,
     });
     const configured = stdout.replace(/\r?\n$/, '');
-    return configured ? resolve(checkoutPath, configured) : defaultGlobalExcludesFile();
+    // Set but empty disables the global excludes file; only an unset key falls back.
+    return configured ? resolve(checkoutPath, configured) : null;
   } catch (error) {
     // `git config --get` exits 1 when the key is unset; git then reads its default.
     return (error as { code?: unknown }).code === 1 ? defaultGlobalExcludesFile() : null;
