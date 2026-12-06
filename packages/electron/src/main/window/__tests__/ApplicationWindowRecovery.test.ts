@@ -420,6 +420,48 @@ describe('application window recovery (#1609)', () => {
                 expect(project.focus).not.toHaveBeenCalled();
             });
 
+            it('cancels the 30 ms refocus from a cross-Space foreground when another window gains focus', async () => {
+                const { hideIsland, project, resolveProbe } = stalledCmdTab();
+                await vi.advanceTimersByTimeAsync(130);
+                resolveProbe()('hidden');
+                await vi.advanceTimersByTimeAsync(5);
+                expect(hideIsland).toHaveBeenCalledWith(950);
+                project.focus.mockClear();
+                const other = windowStub();
+                allWindows.focused = other;
+                app.emit('browser-window-focus', {}, other);
+                await vi.advanceTimersByTimeAsync(60);
+                expect(project.focus).not.toHaveBeenCalled();
+                expect(vi.mocked(app.focus)).not.toHaveBeenCalled();
+            });
+
+            it('cancels the 30 ms Dock refocus when another window gains focus', async () => {
+                const hideIsland = vi.fn(() => true);
+                recoveryWith(hideIsland);
+                const project = visibleProject();
+                project.isMinimized.mockReturnValue(true);
+                app.emit('activate');
+                expect(hideIsland).toHaveBeenCalledWith(950);
+                project.focus.mockClear();
+                const other = windowStub();
+                allWindows.focused = other;
+                app.emit('browser-window-focus', {}, other);
+                await vi.advanceTimersByTimeAsync(60);
+                expect(project.focus).not.toHaveBeenCalled();
+                expect(vi.mocked(app.focus)).not.toHaveBeenCalled();
+            });
+
+            it('still runs the Dock refocus when only the target itself gains focus', async () => {
+                recoveryWith(vi.fn(() => true));
+                const project = visibleProject();
+                project.isMinimized.mockReturnValue(true);
+                app.emit('activate');
+                allWindows.focused = project;
+                app.emit('browser-window-focus', {}, project);
+                await vi.advanceTimersByTimeAsync(60);
+                expect(vi.mocked(app.focus)).toHaveBeenCalledOnce();
+            });
+
             it('still foregrounds when nothing changed during the probe', async () => {
                 const { hideIsland, project, resolveProbe } = stalledCmdTab();
                 await vi.advanceTimersByTimeAsync(130);

@@ -31,6 +31,8 @@ let appActive = true;
 let focusGeneration = 0;
 // The window an in-flight probe would foreground; its own focus events are not "the user moved on".
 let probeTarget: BrowserWindow | null = null;
+// Same for a scheduled 30 ms refocus: the target's own focus event must not cancel it.
+let refocusTarget: BrowserWindow | null = null;
 
 function probeWindowHidden(win: BrowserWindow, timeoutMs = 180): Promise<boolean> {
     return new Promise((resolve) => {
@@ -88,6 +90,23 @@ function probeStillCurrent(generation: number, target: BrowserWindow): boolean {
     );
 }
 
+/**
+ * Runs `run` after the island has had time to hide, unless the user moved on in
+ * the meantime (another window gained focus, the app resigned, a new activation).
+ */
+function scheduleRefocus(target: BrowserWindow, run: () => void): void {
+    if (refocusTimer) clearTimeout(refocusTimer);
+    const generation = focusGeneration;
+    refocusTarget = target;
+    refocusTimer = setTimeout(() => {
+        refocusTimer = null;
+        refocusTarget = null;
+        if (!probeStillCurrent(generation, target)) return;
+        run();
+    }, 30);
+    refocusTimer.unref?.();
+}
+
 function focusTargetAcrossSpaces(target: BrowserWindow): void {
     if (process.platform !== 'darwin' || !target || target.isDestroyed()) return;
     if (dependencies?.isTrayPanelVisible?.()) {
@@ -110,12 +129,7 @@ function focusTargetAcrossSpaces(target: BrowserWindow): void {
         }
     };
     if (hidIsland) {
-        if (refocusTimer) clearTimeout(refocusTimer);
-        refocusTimer = setTimeout(() => {
-            refocusTimer = null;
-            focusNow();
-        }, 30);
-        refocusTimer.unref?.();
+        scheduleRefocus(target, focusNow);
     } else {
         focusNow();
     }
@@ -154,10 +168,7 @@ export function restoreApplicationWindow(): void {
                 target.show();
                 target.focus();
                 if (hidIsland) {
-                    if (refocusTimer) clearTimeout(refocusTimer);
-                    refocusTimer = setTimeout(() => {
-                        refocusTimer = null;
-                        if (!appActive || target.isDestroyed()) return;
+                    scheduleRefocus(target, () => {
                         target.show();
                         target.focus();
                         try {
@@ -165,8 +176,7 @@ export function restoreApplicationWindow(): void {
                         } catch {
                             // Ignore.
                         }
-                    }, 30);
-                    refocusTimer.unref?.();
+                    });
                 }
             } else {
                 // Same as before the island/Space handling: no island hide, no extra refocus.
@@ -307,7 +317,7 @@ export function initializeApplicationWindowRecovery(deps: RecoveryDependencies):
         cmdTabTimer.unref?.();
     };
     const onBrowserWindowFocus = (_event: unknown, win?: BrowserWindow) => {
-        if (win && win === probeTarget) return;
+        if (win && (win === probeTarget || win === refocusTarget)) return;
         focusGeneration++;
     };
     const onResignActive = () => {
@@ -320,6 +330,7 @@ export function initializeApplicationWindowRecovery(deps: RecoveryDependencies):
         if (refocusTimer) {
             clearTimeout(refocusTimer);
             refocusTimer = null;
+            refocusTarget = null;
         }
     };
     app.on('activate', onActivate);
@@ -341,6 +352,7 @@ export function initializeApplicationWindowRecovery(deps: RecoveryDependencies):
         cmdTabTimer = null;
         if (refocusTimer) clearTimeout(refocusTimer);
         refocusTimer = null;
+        refocusTarget = null;
         lastRestoreAt = 0;
         focusGeneration = 0;
         probeTarget = null;
