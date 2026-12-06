@@ -2446,6 +2446,156 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
     expect((service as any).heldDeletes.size).toBe(0);
   });
 
+  // Watcher deletes go through the same per-doc supersession and held re-check as the sync-response path.
+  for (const [how, skip] of HOWS) {
+    it.skipIf(skip)(`W-1 (probe, ${how}): a newer phone edit that cannot be written here and arrives while an unlink is probed is not deleted`, async () => {
+      const a = await syncedThenRemoved();
+      const gate = gateFirstLstat(a.abs);
+      const deleted = service.handleFileDeletedByPath(a.abs, ws, 'proj');
+      await gate.reached;
+      await makeUnwritable(a, how);
+      expect(await (service as any).writeRemoteFileToDisk('proj', ws, phoneB(a.rel))).toBe('failed');
+      gate.open();
+      await deleted;
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect((service as any).heldDeletes.size).toBe(0);
+      expect((service as any).localDeleteChecks.size).toBe(0);
+    });
+
+    it.skipIf(skip)(`W-1 (wait, ${how}): a newer phone edit that cannot be written here and arrives during the unlink's re-check wait is not deleted`, async () => {
+      const a = await syncedThenRemoved();
+      const hold = holdNextWait();
+      const deleted = service.handleFileDeletedByPath(a.abs, ws, 'proj');
+      // A build without a wait sends the delete at once; then `holding` never comes.
+      let holding = false;
+      await Promise.race([deleted, hold.holding.then(() => { holding = true; })]);
+      expect(holding).toBe(true);
+      await makeUnwritable(a, how);
+      expect(await (service as any).writeRemoteFileToDisk('proj', ws, phoneB(a.rel))).toBe('failed');
+      hold.release();
+      await deleted;
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect((service as any).heldDeletes.size).toBe(0);
+    });
+  }
+
+  it('W-1 (wait): a doc that is back when the unlink\'s re-check wait ends sends no delete; with nothing in between, one wait and one delete', async () => {
+    const a = await syncedThenRemoved();
+    waits.mockImplementationOnce(async () => { await writeFile(a.abs, a.content, 'utf-8'); }); // a safe save lands in the wait
+    await service.handleFileDeletedByPath(a.abs, ws, 'proj');
+    expect(waits).toHaveBeenCalledTimes(1);
+    expect(provider.deleteFile).not.toHaveBeenCalled();
+    expect(stateOf(a.syncId).baseline?.contentHash).toBe(sha256(a.content));
+
+    await rm(a.abs);
+    await service.handleFileDeletedByPath(a.abs, ws, 'proj');
+    expect(waits).toHaveBeenCalledTimes(2);
+    expect(provider.deleteFile.mock.calls).toEqual([['proj', a.syncId]]);
+    expect((service as any).heldDeletes.size).toBe(0);
+  });
+
+  it('W-2: of two overlapping unlink checks of a doc, the older one sends no delete after a later save is pushed', async () => {
+    const a = await syncedThenRemoved();
+    const probe = holdProbe(a.abs, 1); // the older check saw the doc gone, and answers late
+    const older = service.handleFileDeletedByPath(a.abs, ws, 'proj');
+    await probe.reached;
+    await service.handleFileDeletedByPath(a.abs, ws, 'proj'); // a second unlink: confirmed, one delete
+    expect(provider.deleteFile.mock.calls).toEqual([['proj', a.syncId]]);
+    await writeFile(a.abs, 'A again\n', 'utf-8');
+    await service.handleFileSaved(a.abs, ws, 'proj');
+    probe.release();
+    await older;
+    expect(provider.pushFileContent).toHaveBeenCalledTimes(1);
+    const pushedAt = provider.pushFileContent.mock.invocationCallOrder[0];
+    expect(provider.deleteFile.mock.invocationCallOrder.filter((order) => order > pushedAt)).toEqual([]);
+    expect(stateOf(a.syncId).baseline?.contentHash).toBe(sha256('A again\n'));
+    expect(stateOf(a.syncId).mapped).toBe(a.abs);
+    expect((service as any).localDeleteChecks.size).toBe(0);
+  });
+
+  // U: an unknown local copy (a lock, a denied read) that clears with no file event is looked at again on a
+  // bounded backoff, and the retry runs the whole guard again. The clock is faked; the fs is real.
+  describe('retry of an unknown local copy', () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    /** a.md synced at A, then locked (EBUSY on read) while the phone offers a newer B. */
+    async function lockedWhileOffered() {
+      const a = await seed(path.join('docs', 'a.md'), 'A\n');
+      const hits = failFs('readFile', (p) => p === a.abs, 'EBUSY');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const b = offer(a.rel, 'B from the phone\n', Date.now() + 60_000);
+      expect(await (service as any).writeRemoteFileToDisk('proj', ws, b)).toBe('unknown-local');
+      expect(hits).toEqual([a.abs]);
+      return { a, b, unlock: () => fsMock.spies.readFile.mockImplementation(fsMock.real.readFile) };
+    }
+
+    it('U-1: a remote update dropped on EBUSY is written once the lock clears, with no file event and no reconnect', async () => {
+      const { a, unlock } = await lockedWhileOffered();
+      expect(vi.getTimerCount()).toBe(1);
+      unlock();
+      const looks = vi.spyOn(service as any, 'writeRemoteFileToDisk');
+      await vi.advanceTimersToNextTimerAsync();
+      expect(looks).toHaveBeenCalledTimes(1);
+      expect(await looks.mock.results[0].value).toBe('written');
+      expect(await readFile(a.abs, 'utf-8')).toBe('B from the phone\n');
+      expect(stateOf(a.syncId).baseline?.contentHash).toBe(sha256('B from the phone\n'));
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+    });
+
+    it('U-1 (bounded): a lock that never clears is retried a few times, then left alone, never written or deleted', async () => {
+      const { a } = await lockedWhileOffered();
+      const looks = vi.spyOn(service as any, 'writeRemoteFileToDisk');
+      while (vi.getTimerCount() > 0 && looks.mock.calls.length < 20) {
+        await vi.advanceTimersToNextTimerAsync();
+        await looks.mock.results[looks.mock.results.length - 1].value;
+      }
+      expect(looks.mock.calls.length).toBeGreaterThanOrEqual(3);
+      expect(looks.mock.calls.length).toBeLessThanOrEqual(6);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      fsMock.spies.readFile.mockImplementation(fsMock.real.readFile);
+      expect(await readFile(a.abs, 'utf-8')).toBe('A\n');
+    });
+
+    for (const by of ['a remote delete', 'a newer offer', 'disconnect', 'shutdown'] as const) {
+      it(`U-1 (cancel, ${by}): the pending retry is dropped by ${by}`, async () => {
+        const { a, unlock } = await lockedWhileOffered();
+        expect(vi.getTimerCount()).toBe(1);
+        unlock();
+        if (by === 'a remote delete') await (service as any).handleRemoteFileDelete('proj', a.syncId);
+        else if (by === 'a newer offer') expect(await (service as any).writeRemoteFileToDisk('proj', ws, offer(a.rel, 'C\n', Date.now() + 120_000))).toBe('written');
+        else if (by === 'disconnect') { (provider as any).disconnect = vi.fn(); service.disconnectProject('proj'); }
+        else service.shutdown();
+        const looks = vi.spyOn(service as any, 'writeRemoteFileToDisk');
+        await vi.runAllTimersAsync();
+        expect(looks).not.toHaveBeenCalled();
+        expect(await readFile(a.abs, 'utf-8')).toBe(by === 'a newer offer' ? 'C\n' : 'A\n');
+      });
+    }
+
+    it('U-2: a deferred remote delete that met EBUSY when the editor became clean is resolved once the lock clears', async () => {
+      const a = await seed(path.join('docs', 'a.md'), 'A\n');
+      await writeFile(a.abs, 'A edited here\n', 'utf-8'); // a saved local edit: local wins over the delete, and is re-pushed
+      dirtyEditorRegistry.setDirty(a.abs, true);
+      await (service as any).handleRemoteFileDelete('proj', a.syncId);
+      expect((service as any).deferredRemoteDeletes.has(a.abs)).toBe(true);
+      const hits = failFs('readFile', (p) => p === a.abs, 'EBUSY');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const flush = vi.spyOn(service as any, 'flushDeferredDelete');
+      dirtyEditorRegistry.setDirty(a.abs, false);
+      await flush.mock.results[0].value;
+      expect(hits).toEqual([a.abs]);
+      expect(provider.pushFileContent).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(1);
+      fsMock.spies.readFile.mockImplementation(fsMock.real.readFile);
+      await vi.advanceTimersToNextTimerAsync();
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(provider.pushFileContent).toHaveBeenCalledTimes(1));
+      expect(provider.pushFileContent.mock.calls[0][2]).toBe('A edited here\n');
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+    });
+  });
+
   it('PM-30: planRemoteWrite decides unknown before any delete or write, and keeps the guards in order', async () => {
     const { planRemoteWrite } = await import('../projectFileSyncLocalState');
     const offered = { contentHash: sha256('R'), lastModifiedAt: 2_000 };
