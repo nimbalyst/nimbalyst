@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, normalize } from 'node:path';
 
 const mocks = vi.hoisted(() => {
   const send = vi.fn();
@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => {
     windowStates: new Map<number, Record<string, any>>(),
     fakeWindow,
     send,
+    openPath: vi.fn(async (_path: string) => ''),
     openFile: vi.fn(async ({ filePath }: { filePath: string }) => ({ filePath, content: '' })),
     addWorkspaceRecentFile: vi.fn(),
     getWorkspaceRecentFiles: vi.fn(() => [] as string[]),
@@ -56,7 +57,7 @@ vi.mock('../../services/DocSyncService', () => ({ getSyncId: mocks.getSyncId, re
 vi.mock('../../services/analytics/AnalyticsService', () => ({
   AnalyticsService: { getInstance: () => ({ sendEvent: vi.fn() }) },
 }));
-vi.mock('../../utils/systemShell', () => ({ systemShell: {} }));
+vi.mock('../../utils/systemShell', () => ({ systemShell: { openPath: mocks.openPath } }));
 vi.mock('../../utils/windowsClipboard', () => ({}));
 vi.mock('@nimbalyst/runtime/utils/fuzzyMatch', () => ({ fuzzyMatchPath: vi.fn() }));
 vi.mock('../../file/FileWatcher', () => ({ startFileWatcher: vi.fn(), stopFileWatcher: vi.fn() }));
@@ -69,6 +70,7 @@ vi.mock('../../file/QuickOpenFileScanner', () => ({}));
 vi.mock('../../file/QuickOpenFileNameCache', () => ({ quickOpenFileNameCache: {} }));
 
 import { registerWorkspaceHandlers } from '../WorkspaceHandlers';
+import { clearRegisteredExtensions, registerFileExtension } from '../../extensions/RegisteredFileTypes';
 
 describe('workspace handlers in a project-rail window', () => {
   let projectA: string;
@@ -85,6 +87,7 @@ describe('workspace handlers in a project-rail window', () => {
       activeWorkspacePath: projectB,
     });
     mocks.handlers.clear();
+    mocks.openPath.mockClear();
     for (const fn of [mocks.send, mocks.openFile, mocks.addWorkspaceRecentFile, mocks.getWorkspaceRecentFiles, mocks.getSyncId]) {
       fn.mockClear();
     }
@@ -92,6 +95,7 @@ describe('workspace handlers in a project-rail window', () => {
   });
 
   afterEach(() => {
+    clearRegisteredExtensions();
     mocks.windowStates.clear();
     rmSync(projectA, { recursive: true, force: true });
     rmSync(projectB, { recursive: true, force: true });
@@ -100,6 +104,67 @@ describe('workspace handlers in a project-rail window', () => {
   it('records a recent file under the rail project that contains it', async () => {
     await mocks.handlers.get('add-to-workspace-recent-files')!({ sender: {} }, join(projectB, 'a.md'));
     expect(mocks.addWorkspaceRecentFile).toHaveBeenCalledWith(projectB, join(projectB, 'a.md'));
+  });
+
+  it('resolves a WAV for the menu without opening it, then reports a failed system open', async () => {
+    const target = join(projectA, 'recording.wav');
+    writeFileSync(target, 'fixture');
+    const link = mocks.handlers.get('markdown:file-link')!;
+    const args = [{ sender: {} }, 'recording.wav', join(projectA, 'notes.md')];
+    const resolved = await link(...args, 'resolve');
+    expect(mocks.openPath).not.toHaveBeenCalled();
+    mocks.openPath.mockResolvedValueOnce('No associated application');
+    await expect(link(...args, 'open')).rejects.toThrow('No associated application');
+    expect(mocks.openPath).toHaveBeenCalledWith(resolved);
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it.each(['wav', 'MP3', 'flac', 'm4a', 'aac', 'ogg'])(
+    'opens .%s in the system player unless a custom editor handles the format',
+    async extension => {
+      const name = 'recording.' + extension;
+      writeFileSync(join(projectA, name), 'fixture');
+      const open = () => mocks.handlers.get('markdown:file-link')!(
+        { sender: {} }, name, join(projectA, 'README.md'), 'open',
+      );
+      const target = await open();
+      expect(mocks.openPath).toHaveBeenCalledExactlyOnceWith(target);
+      expect(mocks.send).not.toHaveBeenCalled();
+
+      registerFileExtension(extension);
+      await open();
+      expect(mocks.openPath).toHaveBeenCalledTimes(1);
+      expect(mocks.send).toHaveBeenCalledWith('open-document', { path: target, workspacePath: projectA });
+    },
+  );
+
+  it.each(['wav', 'MP3', 'flac', 'm4a', 'aac', 'ogg'])(
+    'routes the exact transcript .%s path to the player and defers registered editors to the session',
+    async extension => {
+      const file = join(projectA, 'piece #1 (50%).' + extension);
+      writeFileSync(file, 'fixture');
+      const open = () => mocks.handlers.get('markdown:file-link')!(
+        { sender: {} }, file, projectA, 'open-transcript-audio',
+      );
+      expect(await open()).toBe(true);
+      expect(mocks.openPath).toHaveBeenCalledExactlyOnceWith(expect.any(String));
+      expect(normalize(mocks.openPath.mock.calls[0][0])).toBe(file);
+      registerFileExtension(extension);
+      expect(await open()).toBe(false);
+      expect(mocks.openPath).toHaveBeenCalledTimes(1);
+      expect(mocks.send).not.toHaveBeenCalled();
+    },
+  );
+
+  it('opens a linked Markdown document in the project that owns its source', async () => {
+    writeFileSync(join(projectA, 'other.md'), '# Other');
+    const opened = await mocks.handlers.get('markdown:file-link')!(
+      { sender: {} }, 'other.md', join(projectA, 'notes.md'), 'open',
+    );
+    expect(mocks.send.mock.calls).toEqual([
+      ['workspace:activate-project', { workspacePath: projectA }],
+      ['open-document', { path: opened, workspacePath: projectA }],
+    ]);
   });
 
   it('lists recent files for the project on screen when the renderer names none', async () => {

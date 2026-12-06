@@ -136,6 +136,8 @@ import {
 import { setAgentModeSettingsAtom, showPromptAdditionsAtom, hasExternalEditorAtom, externalEditorNameAtom, openInExternalEditorAtom, defaultAgentModelAtom, effortDefaultsAtom, recordEffortChoiceAtom, defaultThinkingModeAtom, chatShowToolCallsAtom, developerModeAtom } from '../../store/atoms/appSettings';
 import { persistSessionMetadataUpdate, supportsEffortLevel, supportsThinkingToggle, parseEffortLevel, resolveThinkingMode, type EffortLevel, type ThinkingMode } from '../../utils/modelUtils';
 import { buildPlanImplementationPrompt, resolvePlanFilePath } from '../../utils/pathUtils';
+import { isAudioFileLink } from '@nimbalyst/runtime/utils/markdownFilePathCandidates';
+import { errorNotificationService } from '../../services/ErrorNotificationService';
 import { resolveTranscriptClickPath } from '../../utils/resolveTranscriptClickPath';
 import { openAgentEditedPage } from '../../utils/agentEditedPage';
 import { saveSessionArchived } from '../../utils/saveSessionArchived';
@@ -1461,7 +1463,14 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
 
   const handleFileClick = useCallback((filePath: string, location?: TranscriptFileLocation) => {
     const baseDir = sessionWorktreePath ?? workspacePath;
-    onFileClick?.(resolveTranscriptClickPath(filePath, baseDir), location);
+    const target = resolveTranscriptClickPath(filePath, baseDir);
+    if (isAudioFileLink(target)) {
+      void window.electronAPI.invoke('markdown:file-link', target, baseDir || target, 'open-transcript-audio')
+        .then(handled => { if (!handled) onFileClick?.(target, location); })
+        .catch((error: unknown) => errorNotificationService.showError('Could not open file', String(error)));
+      return;
+    }
+    onFileClick?.(target, location);
   }, [onFileClick, sessionWorktreePath, workspacePath]);
 
   const setRequestOpenSession = useSetAtom(requestOpenSessionAtom);
