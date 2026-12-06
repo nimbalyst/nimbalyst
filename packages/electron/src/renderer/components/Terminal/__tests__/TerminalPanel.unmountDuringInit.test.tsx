@@ -46,6 +46,7 @@ vi.mock('ghostty-web', () => {
       return { dispose: () => {} };
     }
     registerLinkProvider() {}
+    attachCustomKeyEventHandler() {}
     scrollToBottom() {}
     focus() {}
     blur() {}

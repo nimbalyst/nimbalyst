@@ -10,6 +10,7 @@ import {
   toggleGutterItemHiddenAtom,
 } from '../../../store/atoms/appSettings';
 import { openAICodexAuthVersionAtom } from '../../../store/atoms/openAICodexAuth';
+import { AvailableModelsSection, type ModelEffortDefaultsProps } from './AvailableModelsSection';
 
 interface OpenAICodexPanelProps {
   config: ProviderConfig;
@@ -22,6 +23,11 @@ interface OpenAICodexPanelProps {
   onSelectAllModels: (selectAll: boolean) => void;
   onTestConnection: () => Promise<void>;
   onConfigChange: (updates: Partial<ProviderConfig>) => void;
+  /** Hidden-set (denylist) handlers. `visible` = not hidden. */
+  onModelVisibilityToggle: (modelId: string, visible: boolean) => void;
+  onSetAllVisible: (visible: boolean) => void;
+  /** Per-model default effort; absent in project scope. */
+  effort?: ModelEffortDefaultsProps;
 }
 
 type AuthMethod = 'chatgpt' | 'api-key';
@@ -39,6 +45,11 @@ interface CodexAuthStatus {
 export function OpenAICodexPanel({
   config,
   onToggle,
+  availableModels,
+  loading,
+  onModelVisibilityToggle,
+  onSetAllVisible,
+  effort,
 }: OpenAICodexPanelProps) {
   // Usage indicator visibility (rail gutter is the single source of truth --
   // see NavigationGutter's "Show Codex Usage" / "Customize Gutter…" restore
@@ -174,6 +185,17 @@ export function OpenAICodexPanel({
       />
 
       {config.enabled && process.platform === 'win32' && <CodexWindowsSandboxSection />}
+
+      {config.enabled && (
+        <AvailableModelsSection
+          models={availableModels}
+          hiddenModels={config.hiddenModels || []}
+          loading={loading}
+          onVisibilityToggle={onModelVisibilityToggle}
+          onSetAllVisible={onSetAllVisible}
+          effort={effort}
+        />
+      )}
 
       {acpEnabled && (
         <div className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)]">

@@ -206,24 +206,26 @@ describe('TranscriptStreamAccumulator', () => {
     expect(raw.filter((row) => row.sessionId === 'A')).toHaveLength(4);
   });
 
-  it('keeps a complete transcript on screen while an evicted session is rebuilt page by page (#919)', async () => {
+  it('keeps a complete transcript on screen when an evicted session is rebuilt (#919, #2063)', async () => {
     // Under multi-session load main evicts a busy session from its transcript
-    // cache; the next write rebuilds it from raw row 0 in a new generation and
-    // streams the events a page at a time. Frames render between pages.
+    // cache; the next write rebuilds it from raw row 0 in a new generation.
+    // Main announces that rebuild instead of streaming its events, and the
+    // window reloads the session. Frames render between raw pages.
     const items = Array.from({ length: 1100 }, (_, i) => i % 2 === 0
       ? { type: 'agentMessage', id: `message-${i}`, text: `Reply ${i}` }
       : { type: 'commandExecution', id: `tool-${i}`, command: `step ${i}`, status: 'completed', aggregatedOutput: 'ok' });
+    const outputRow = (id: number, item: Record<string, unknown>): RawMessage => ({
+      id,
+      sessionId: 'A',
+      source: 'openai-codex',
+      direction: 'output',
+      content: JSON.stringify({ method: 'item/completed', params: { threadId: 'thread-A', turnId: 'turn-A', item } }),
+      metadata: { transport: 'app-server' },
+      createdAt: new Date(id),
+    });
     const raw: RawMessage[] = [
       { id: 1, sessionId: 'A', source: 'openai-codex', direction: 'input', content: JSON.stringify({ prompt: 'Long request' }), createdAt: new Date(0) },
-      ...items.map((item, i): RawMessage => ({
-        id: i + 2,
-        sessionId: 'A',
-        source: 'openai-codex',
-        direction: 'output',
-        content: JSON.stringify({ method: 'item/completed', params: { threadId: 'thread-A', turnId: 'turn-A', item } }),
-        metadata: { transport: 'app-server' },
-        createdAt: new Date(i + 1),
-      })),
+      ...items.map((item, i) => outputRow(i + 2, item)),
       { id: 5000, sessionId: 'B', source: 'openai-codex', direction: 'input', content: JSON.stringify({ prompt: 'Other session' }), createdAt: new Date(0) },
     ];
     const atomMessages = new Map<string, TranscriptViewMessage[]>();
@@ -250,23 +252,53 @@ describe('TranscriptStreamAccumulator', () => {
       readDbMessages: (sessionId) => atomMessages.get(sessionId) ?? [],
       schedule: (callback) => scheduled.push(callback),
     });
+    const reloads: Array<Promise<void>> = [];
+    const loadA = async () => { atomMessages.set('A', await runtime.getViewMessages('A', 'openai-codex')); };
     runtime.setOnEventWritten((event) => accumulator.apply(event));
-    await runtime.getCanonicalEvents('A', 'openai-codex');
-    frame();
+    runtime.setOnSessionRebuilt((sessionId) => { if (sessionId === 'A') reloads.push(loadA()); });
+    await loadA();
     const complete = atomMessages.get('A')!.length;
     expect(complete).toBe(1101);
     await runtime.getCanonicalEvents('B', 'openai-codex');
     frame();
-    emitted.length = 0;
 
     // The agent's next logged row: incremental processing from the reset watermark.
+    raw.push(outputRow(1200, { type: 'agentMessage', id: 'tail', text: 'Newest' }));
     await runtime.processNewMessages('A', 'openai-codex');
     frame();
+    expect(reloads).toHaveLength(1);
+    await Promise.all(reloads);
+    // The turn then streams on, in the generation the reload brought.
+    raw.push(outputRow(1201, { type: 'commandExecution', id: 'tool-tail', command: 'last step', status: 'completed', aggregatedOutput: 'ok' }));
+    await runtime.processNewMessages('A', 'openai-codex');
+    frame();
+
     const rebuilt = await runtime.getCanonicalEvents('A', 'openai-codex');
-    expect(Math.min(...emitted), 'a frame showed a partly rebuilt transcript').toBe(complete);
+    expect(reloads).toHaveLength(1);
+    expect(emitted, 'a frame showed a partly rebuilt transcript').toEqual([complete + 2]);
     expect(atomMessages.get('A')!.map((m) => m.id)).toEqual(
       TranscriptProjector.project(rebuilt).messages.map((m) => m.id),
     );
+  });
+  it('drops live events a bulk pass may have changed without sending (#2063)', () => {
+    // A bulk pass in the generation already on screen sends none of its
+    // events, so the copy held here of an event it updated is out of date.
+    const h = createHarness([{ ...makeDbMessage(1, 'user_message', 'go'), transcriptGeneration: 1 }]);
+    h.acc.apply({ ...makeAssistantEvent(2, 'First half'), transcriptGeneration: 1 });
+    h.tickFrame();
+    expect(h.dbMessages.map((m) => m.text)).toEqual(['go', 'First half']);
+
+    // Main announces the bulk pass; the reload it triggers lands.
+    h.acc.expectSnapshot(SESSION_ID, 1);
+    h.dbMessages = [
+      { ...makeDbMessage(1, 'user_message', 'go'), transcriptGeneration: 1 },
+      { ...makeDbMessage(2, 'assistant_message', 'First half, second half'), transcriptGeneration: 1 },
+      { ...makeDbMessage(3, 'user_message', 'next'), transcriptGeneration: 1 },
+    ];
+    h.acc.apply({ ...makeAssistantEvent(4, 'Live again'), transcriptGeneration: 1 });
+    h.tickFrame();
+
+    expect(h.dbMessages.map((m) => m.text)).toEqual(['go', 'First half, second half', 'next', 'Live again']);
   });
   it('switches to a newer generation once its snapshot lands, even before the live rebuild catches up', () => {
     const old = [0, 1, 2, 3, 4, 5].map((i) => ({

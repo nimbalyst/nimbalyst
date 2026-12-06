@@ -5,12 +5,15 @@
  * in a temp git repository with fixed commit dates.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { initLocalWiki, openLocalWiki, type OpenedWiki } from '../open.js';
 import { titleKey, wikiDoctor } from '../doctor.js';
+import { fixtureGit, useSandboxedProcessGitEnv } from '../../../testSupport/gitTestSandbox.js';
+
+// The code under test spawns git with process.env; keep a hook's GIT_DIR out of it.
+useSandboxedProcessGitEnv();
 
 const dirs: string[] = [];
 const wikis: OpenedWiki[] = [];
@@ -20,8 +23,7 @@ afterEach(() => {
 });
 
 function git(cwd: string, args: string[], date?: string): string {
-  const env = date ? { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } : process.env;
-  return execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  return fixtureGit(cwd, args, date ? { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } : {});
 }
 
 function write(root: string, rel: string, text: string): void {

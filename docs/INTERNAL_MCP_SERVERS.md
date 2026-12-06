@@ -21,6 +21,8 @@ Three orthogonal axes (see `mcpTopology.ts`): **server boundary** = the unit of 
 | `nimbalyst-<ext>` (one per extension) | `/mcp/ext/<id>` | deferred | Each active extension contributes its own server (`nimbalyst-excalidraw`, `nimbalyst-slides`, …) so the extension long-tail leaves the eager path. Surfaced by ToolSearch on intent — creation flows work with no file open. |
 | `nimbalyst-extension-dev` | `/mcp/extension-dev` | profile-gated, **own port** | Developer-mode tooling (database_query, extension_build/install/reload/uninstall, restart_nimbalyst, get_main_process_logs, get_renderer_debug_logs, renderer_eval, …). Still a standalone HTTP server (`extensionDevServer.ts`). |
 
+Native Gemini CLI sessions connect to `/mcp/proxy` over Streamable HTTP. The CLI receives two small schemas, `tool_search` and `call_tool`. A search returns matching tools and their input schemas from the session’s configured first-party allowlist. A call takes a tool name and a JSON object encoded in `arguments_json`. The proxy checks the same allowlist, validates the arguments, and runs the usual handler in the originating session and workspace. User-configured MCP servers connect separately.
+
 Settings writes route through `SettingsControlService` (allow-list, deny-list for API keys / Stytch creds / share keys, 30-writes/60s rate limit, audit logging). Kill-switch: set `settingsAgentToolsDisabled` in Settings to drop the settings tools from `nimbalyst-host`.
 
 > The legacy monolithic `nimbalyst-mcp` server and the standalone `settings` /

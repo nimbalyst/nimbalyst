@@ -17,6 +17,8 @@ import {
   MCP_HOST,
   MCP_TRACKERS,
   MCP_SITUATIONAL,
+  MCP_PROXY_ENDPOINT_PATH,
+  FIRST_PARTY_TOOL_TO_SERVER,
   extensionServerConfigKey,
   extensionServerEndpointPath,
 } from './mcpTopology';
@@ -116,9 +118,26 @@ export class McpConfigService {
    * @returns Merged MCP server configuration object
    */
   async getMcpServersConfig(
-    options: { sessionId?: string; workspacePath?: string; profile?: 'standard' | 'meta-agent' }
+    options: {
+      sessionId?: string;
+      workspacePath?: string;
+      profile?: 'standard' | 'meta-agent';
+      internalTransport?: 'http' | 'sse';
+      /**
+       * Per-server tool allowlist (key = config key, e.g. `nimbalyst-host`).
+       * When set, only the listed Nimbalyst servers are passed, each with
+       * `&tools=a,b,c` so the server lists/serves just those tools. Servers
+       * not listed (other first-party ones, extensions) are omitted. User and
+       * workspace MCP servers are untouched.
+       */
+      toolAllowlist?: Record<string, readonly string[]>;
+      /** Compact discovery over the enabled internal servers, optionally restricted to named tools. */
+      toolProxy?: true | Record<string, readonly string[]>;
+    }
   ): Promise<Record<string, any>> {
     const { sessionId, workspacePath, profile = 'standard' } = options;
+    const toolAllowlist = typeof options.toolProxy === 'object' ? options.toolProxy : options.toolAllowlist;
+    let proxyUrl: URL | undefined;
     const config: any = {};
     const isMetaAgent = profile === 'meta-agent';
 
@@ -138,11 +157,19 @@ export class McpConfigService {
     // exposed via MCP — they're chat-provider IPC only.
     if (this.deps.mcpServerPort !== null && workspacePath) {
       const port = this.deps.mcpServerPort;
+      const transport = options.internalTransport ?? 'sse';
       const wsParam = `workspacePath=${encodeURIComponent(workspacePath)}`;
       const sessParam = sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : '';
       const query = `?${wsParam}${sessParam}`;
-      const endpointUrl = (endpointPath: string) =>
-        `http://127.0.0.1:${port}${endpointPath}${query}`;
+      const endpointUrl = (endpointPath: string, key?: string) => {
+        const tools = key ? toolAllowlist?.[key] : undefined;
+        return (
+          `http://127.0.0.1:${port}${endpointPath}${query}` +
+          (tools ? `&tools=${encodeURIComponent(tools.join(','))}` : '')
+        );
+      };
+      // With an allowlist, only servers named in it are passed.
+      const allowed = (key: string) => !toolAllowlist || key in toolAllowlist;
 
       // nimbalyst (core) — universal agent↔host glue. Eagerness is per-TOOL,
       // not server-level: /mcp/core ListTools marks CORE_ALWAYS_LOAD_TOOLS with
@@ -157,14 +184,16 @@ export class McpConfigService {
       // its 300s non-stdio idle default. The keepalive in
       // interactivePromptKeepalive.ts is the primary defence; this is the belt
       // for clients that don't honour progress notifications.
-      config[MCP_CORE] = {
-        type: 'sse',
-        transport: 'sse',
-        url: endpointUrl('/mcp/core'),
-        tool_timeout_sec: INTERACTIVE_TOOL_TIMEOUT_SEC,
-        timeout: INTERACTIVE_TOOL_TIMEOUT_SEC * 1000,
-        ...(authHeaders ? { headers: { ...authHeaders } } : {}),
-      };
+      if (allowed(MCP_CORE)) {
+        config[MCP_CORE] = {
+          type: transport,
+          transport,
+          url: endpointUrl('/mcp/core', MCP_CORE),
+          tool_timeout_sec: INTERACTIVE_TOOL_TIMEOUT_SEC,
+          timeout: INTERACTIVE_TOOL_TIMEOUT_SEC * 1000,
+          ...(authHeaders ? { headers: { ...authHeaders } } : {}),
+        };
+      }
 
       // nimbalyst-trackers (deferred) — tracker CRUD on `/mcp/trackers`. Per-
       // project opt-out: when the workspace's `trackers.enabled` is off the
@@ -180,11 +209,11 @@ export class McpConfigService {
           return false;
         }
       })();
-      if (!trackersKilled) {
+      if (!trackersKilled && allowed(MCP_TRACKERS)) {
         config[MCP_TRACKERS] = {
-          type: 'sse',
-          transport: 'sse',
-          url: endpointUrl('/mcp/trackers'),
+          type: transport,
+          transport,
+          url: endpointUrl('/mcp/trackers', MCP_TRACKERS),
           ...(authHeaders ? { headers: { ...authHeaders } } : {}),
         };
       }
@@ -205,14 +234,16 @@ export class McpConfigService {
         }
       })();
       const excludeSettings = isMetaAgent || settingsKilled;
-      config[MCP_HOST] = {
-        type: 'sse',
-        transport: 'sse',
-        url:
-          endpointUrl('/mcp/host') +
-          (excludeSettings ? '&hostExcludeSettings=1' : ''),
-        ...(authHeaders ? { headers: { ...authHeaders } } : {}),
-      };
+      if (allowed(MCP_HOST)) {
+        config[MCP_HOST] = {
+          type: transport,
+          transport,
+          url:
+            endpointUrl('/mcp/host', MCP_HOST) +
+            (excludeSettings ? '&hostExcludeSettings=1' : ''),
+          ...(authHeaders ? { headers: { ...authHeaders } } : {}),
+        };
+      }
 
       // nimbalyst-situational (deferred) — voice + collab-doc + feedback tools on
       // `/mcp/situational` (MCP consolidation Phase 6). Deferred, so it never
@@ -220,14 +251,17 @@ export class McpConfigService {
       // calls for them (voice mode, an open collab doc, filing feedback) and
       // ToolSearch surfaces them on intent. Replaces the situational slice of the
       // retired legacy monolith.
-      config[MCP_SITUATIONAL] = {
-        type: 'sse',
-        transport: 'sse',
-        url: endpointUrl('/mcp/situational'),
-        ...(authHeaders ? { headers: { ...authHeaders } } : {}),
-      };
+      if (allowed(MCP_SITUATIONAL)) {
+        config[MCP_SITUATIONAL] = {
+          type: transport,
+          transport,
+          url: endpointUrl('/mcp/situational', MCP_SITUATIONAL),
+          ...(authHeaders ? { headers: { ...authHeaders } } : {}),
+        };
+      }
 
-      if (this.deps.extensionMcpServerNamesLoader) {
+      // Extension servers have no allowlist key, so an allowlist drops them.
+      if (!toolAllowlist && this.deps.extensionMcpServerNamesLoader) {
         let extensionShortNames: string[] = [];
         try {
           extensionShortNames =
@@ -245,6 +279,10 @@ export class McpConfigService {
           };
         }
       }
+      if (options.toolProxy) {
+        proxyUrl = new URL(endpointUrl(MCP_PROXY_ENDPOINT_PATH));
+        if (excludeSettings) proxyUrl.searchParams.set('hostExcludeSettings', '1');
+      }
     }
 
     // MCP consolidation Phase 5: the standalone session-naming, session-context,
@@ -255,7 +293,7 @@ export class McpConfigService {
     // connects to the unified endpoints now.
 
     // Include extension dev MCP server if it's started (provides build, install, reload tools)
-    if (!isMetaAgent && this.deps.extensionDevServerPort !== null) {
+    if (!isMetaAgent && !toolAllowlist && this.deps.extensionDevServerPort !== null) {
       const params = workspacePath ? `?workspacePath=${encodeURIComponent(workspacePath)}` : '';
       config['nimbalyst-extension-dev'] = {
         type: 'sse',
@@ -265,8 +303,9 @@ export class McpConfigService {
       };
     }
 
-    // Super Loop progress MCP server disabled - was leaking into non-super-loop sessions
-    // TODO: Re-enable with proper gating so it only appears in super loop sessions
+    // Remember internal registrations by identity so a workspace override stays
+    // direct and the original server is omitted from compact discovery.
+    const internalRegistrations = proxyUrl ? new Map(Object.entries(config)) : undefined;
 
     // Load user and workspace MCP servers using the injected loader (if available)
     // This merges user-level (global) servers with workspace-level servers
@@ -280,16 +319,38 @@ export class McpConfigService {
           config[serverName] = processedConfig;
         }
       } catch (error) {
-        if (getHostEnvironment().agentConfiguration === 'explicit-only') throw error;
+        if (options.toolProxy || toolAllowlist || getHostEnvironment().agentConfiguration === 'explicit-only') throw error;
         console.error('[MCP-CONFIG] Failed to load MCP servers from config loader:', error);
         // Fall back to workspace-only loading
         await this.loadWorkspaceMcpServers(workspacePath, config);
       }
-    } else {
+    } else if (!toolAllowlist && !options.toolProxy) {
       // Fallback: Load from workspace .mcp.json only (legacy behavior)
       await this.loadWorkspaceMcpServers(workspacePath, config);
     }
 
+    if (proxyUrl && internalRegistrations) {
+      const enabledServers = [...internalRegistrations].filter(([key, server]) => config[key] === server);
+      for (const [key] of enabledServers) {
+        if (!toolAllowlist) proxyUrl.searchParams.append('server', key);
+        delete config[key];
+      }
+      if (toolAllowlist) {
+        const names = enabledServers.flatMap(([key]) =>
+          (toolAllowlist[key] ?? []).filter(name => FIRST_PARTY_TOOL_TO_SERVER.get(name) === key));
+        proxyUrl.searchParams.set('tools', names.join(','));
+      }
+      const transport = options.internalTransport ?? 'sse';
+      let proxyKey = MCP_CORE;
+      for (let suffix = 1; Object.hasOwn(config, proxyKey); suffix++) {
+        proxyKey = suffix === 1 ? 'nimbalyst-compact' : `nimbalyst-compact-${suffix}`;
+      }
+      config[proxyKey] = {
+        type: transport, transport, url: proxyUrl.toString(),
+        tool_timeout_sec: INTERACTIVE_TOOL_TIMEOUT_SEC, timeout: INTERACTIVE_TOOL_TIMEOUT_SEC * 1000,
+        ...(authHeaders ? { headers: { ...authHeaders } } : {}),
+      };
+    }
     return config;
   }
 

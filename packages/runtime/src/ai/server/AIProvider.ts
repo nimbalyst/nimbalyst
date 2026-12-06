@@ -112,15 +112,26 @@ export function isToolPermissionProvider(
 export interface SlashCommandCatalogProvider {
   getSlashCommands?(): string[];
   getSkills?(): string[];
+  /** The provider's own description per command name, when it reports one. */
+  getSlashCommandDescriptions?(): Record<string, string>;
+  /**
+   * True while the provider's catalog is learned from a live agent session
+   * that has not reported one yet (Gemini before agy publishes
+   * `available_commands_update`). The host may then show its per-workspace
+   * cache instead. A reported catalog, including an empty one, is never
+   * pending.
+   */
+  isSlashCommandCatalogPending?(): boolean;
 }
 
 export function readProviderWorkflowCatalog(
   provider: AIProvider | null | undefined
-): { commands: string[]; skills: string[] } {
+): { commands: string[]; skills: string[]; descriptions: Record<string, string> } {
   const catalog = provider as (SlashCommandCatalogProvider | null | undefined);
   return {
     commands: catalog?.getSlashCommands?.() ?? [],
     skills: catalog?.getSkills?.() ?? [],
+    descriptions: catalog?.getSlashCommandDescriptions?.() ?? {},
   };
 }
 

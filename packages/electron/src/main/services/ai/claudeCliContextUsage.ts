@@ -18,12 +18,8 @@
  */
 
 import { BrowserWindow } from 'electron';
-import {
-  AISessionsRepository,
-  CLAUDE_CODE_NATIVE_1M_VARIANTS,
-  claudeCodeFamilyKeyword,
-  normalizeClaudeCodeVariant,
-} from '@nimbalyst/runtime';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { CLAUDE_CODE_NATIVE_1M_VARIANTS, claudeCodeFamilyKeyword, normalizeClaudeCodeVariant } from '@nimbalyst/runtime/ai/modelConstants';
 import { SessionManager } from '@nimbalyst/runtime/ai/server';
 import type { SessionData } from '@nimbalyst/runtime/ai/server/types';
 import type { AssembledUsage } from './claudeCliObservation/claudeApiMessageAssembler';

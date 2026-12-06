@@ -22,7 +22,7 @@ const shown = vi.hoisted(() => ({
   panels: [] as { terminalId: string; workspacePath: string }[],
 }));
 
-vi.mock('posthog-js/react', () => ({ usePostHog: () => null }));
+vi.mock('../../../analytics/track', () => ({ track: vi.fn(), setTraits: vi.fn(), analyticsClient: { capture: vi.fn(), people: { set: vi.fn() } } }));
 vi.mock('@nimbalyst/runtime/ui/icons/MaterialSymbol', () => ({ MaterialSymbol: () => null }));
 vi.mock('../../Terminal/TerminalPanel', () => ({
   TerminalPanel: (props: { terminalId: string; workspacePath: string }) => {

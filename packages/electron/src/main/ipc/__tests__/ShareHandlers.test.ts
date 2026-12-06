@@ -26,7 +26,7 @@ vi.mock('../../services/analytics/AnalyticsService', () => ({
   AnalyticsService: { getInstance: () => ({ sendEvent: vi.fn() }) },
 }));
 
-vi.mock('@nimbalyst/runtime', () => ({
+vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
   AISessionsRepository: { get: vi.fn(async () => null) },
 }));
 

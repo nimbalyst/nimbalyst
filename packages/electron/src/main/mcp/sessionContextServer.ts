@@ -11,10 +11,8 @@
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { database } from '../database/PGLiteDatabaseWorker';
 import { findSessionTreeRoot, readSessionSubtree } from '../services/sessionHierarchy';
-import {
-  AISessionsRepository,
-  SessionFilesRepository,
-} from "@nimbalyst/runtime";
+import { AISessionsRepository } from "@nimbalyst/runtime/storage/repositories/AISessionsRepository";
+import { SessionFilesRepository } from "@nimbalyst/runtime/storage/repositories/SessionFilesRepository";
 import type { SessionMeta } from "@nimbalyst/runtime";
 import {
   appendPendingPromptSection,

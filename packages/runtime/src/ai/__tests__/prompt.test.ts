@@ -1,7 +1,49 @@
 import { describe, expect, it } from 'vitest';
-import { appendSessionDirective, buildClaudeCodeSystemPrompt, buildMetaAgentSystemPrompt, buildDevAgentSystemPrompt } from '../prompt';
+import { appendSessionDirective, buildClaudeAgentDefaultInstructions, buildClaudeCodeSystemPrompt,buildMetaAgentSystemPrompt, buildDevAgentSystemPrompt } from '../prompt';
 
 describe('buildClaudeCodeSystemPrompt', () => {
+  it('retains session context and caller instructions with editor guidance disabled', () => {
+    const prompt = buildClaudeCodeSystemPrompt({
+      hasSessionNaming: true,
+      worktreePath: '/tmp/feature',
+      gitContext: 'Current branch: feature',
+      isVoiceMode: true,
+      voiceModeCodingAgentPrompt: { prepend: 'Speak in French.', append: 'Use plain words.' },
+      sessionDirective: 'Focus on the selected tests.',
+    }, { enabled: false });
+
+    expect(prompt).toContain('/tmp/feature');
+    expect(prompt).toContain('Current branch: feature');
+    expect(prompt).toContain('Speak in French.');
+    expect(prompt).toContain('## Voice Mode');
+    expect(prompt).toContain('Use plain words.');
+    expect(prompt).toContain('Focus on the selected tests.');
+    // Naming, tags and phase are session machinery, not editable guidance.
+    expect(prompt).toContain('## Session Metadata');
+    expect(prompt).not.toContain('## Interactive User Input');
+    expect(prompt.indexOf('/tmp/feature')).toBeLessThan(prompt.indexOf('</addendum>'));
+  });
+
+  it('keeps a parent-assigned title when the user saved custom instructions', () => {
+    const custom = buildClaudeAgentDefaultInstructions({ hasSessionNaming: true });
+    const prompt = buildClaudeCodeSystemPrompt(
+      { hasSessionNaming: true, hasOutOfBandNaming: true },
+      { enabled: true, customText: custom },
+    );
+
+    expect(prompt).toContain('do NOT set `name`');
+    expect(prompt).not.toContain('Provide `name`');
+  });
+
+  it('edits only the inner guidance, so saving the default unchanged sends the default prompt', () => {
+    const options = { hasSessionNaming: true, gitContext: 'Current branch: main', sessionDirective: 'Stay focused.' };
+    const editable = buildClaudeAgentDefaultInstructions(options);
+
+    expect(editable).not.toContain('addendum');
+    expect(editable).not.toContain('## Session Metadata');
+    expect(buildClaudeCodeSystemPrompt(options, { enabled: true, customText: editable })).toBe(buildClaudeCodeSystemPrompt(options));
+  });
+
   it('includes interactive input guidance for codex-style tool references', () => {
     const prompt = buildClaudeCodeSystemPrompt({
       toolReferenceStyle: 'codex',

@@ -12,6 +12,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { PGlite } from '@electric-sql/pglite';
+import { copyPGliteTemplate } from '../../../services/testSupport/pgliteTemplate';
 import { MigrationOrchestrator, type LivePgliteReader } from '../MigrationOrchestrator';
 import type { PGLiteHandle } from '../PGLiteToSQLiteMigrator';
 
@@ -65,7 +66,8 @@ describe('MigrationOrchestrator', () => {
   });
 
   async function buildFixturePglite(): Promise<void> {
-    fs.mkdirSync(pgliteDir, { recursive: true });
+    // A copy of an initialized dataDir: this file tests the cutover, not initdb.
+    await copyPGliteTemplate(pgliteDir);
     const db = new PGlite({ dataDir: pgliteDir });
     await (db as unknown as { waitReady: Promise<void> }).waitReady;
     await db.exec(`

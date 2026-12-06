@@ -26,13 +26,15 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // (persistInteractivePromptToolResult), which imports the runtime repository.
 // ---------------------------------------------------------------------------
 const createdRows: Array<{ content: string }> = [];
-vi.mock('@nimbalyst/runtime', () => ({
+vi.mock('@nimbalyst/runtime/storage/repositories/AgentMessagesRepository', () => ({
   AgentMessagesRepository: {
     create: vi.fn(async (row: { content: string }) => {
       createdRows.push(row);
       return undefined;
     }),
   },
+}));
+vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
   AISessionsRepository: {
     get: vi.fn(async () => ({ provider: 'claude-code-cli' })),
   },

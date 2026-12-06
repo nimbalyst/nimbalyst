@@ -10,14 +10,7 @@ The Nimbalyst desktop app, built with Electron.
 - **Auth callbacks in dev**: no URL-handler setup is required, including for `pnpm run dev:user2`. Every sign-in flow uses a nonce-protected one-shot listener on `127.0.0.1` owned by the instance that started it.
 - **Other deep links in dev (macOS)**: `pnpm run dev:url-handler` (from the repo root) points non-auth `nimbalyst://` links at this checkout. The applet in `scripts/install-dev-url-handler.sh` is not part of authentication. The dev app deliberately does *not* claim the scheme itself because all development copies share Electron's `com.github.Electron` bundle id. See `src/main/utils/protocolRegistration.ts`.
 
-### Testing
-
-From the repository root:
-- Run one spec: `pnpm exec playwright test e2e/monaco/file-watcher-updates.spec.ts`
-- Run a directory: `pnpm exec playwright test e2e/monaco/`
-- Run all: `pnpm exec playwright test`
-
-**Always use `pnpm exec playwright test` directly.** Never use parallel execution — it corrupts PGLite. See [/docs/E2E_TESTING.md](/docs/E2E_TESTING.md).
+For Electron E2E setup see [E2E_TESTING.md](../../docs/E2E_TESTING.md).
 
 ## Architecture
 
@@ -77,12 +70,6 @@ For full patterns, see [/docs/EDITOR_STATE.md](/docs/EDITOR_STATE.md) and [/docs
 
 Read them with `get_main_process_logs` and `get_renderer_debug_logs`. See [/docs/DEBUGGING_LOGS.md](/docs/DEBUGGING_LOGS.md).
 
-## Window State Persistence
-
-- **Global session state** restores all windows on restart (bounds, focus order, dev tools state).
-- **Per-project state** restores window configuration, open file, AI panel width and collapsed state, draft inputs.
-- **Session continuity** — chat sessions persist across restarts.
-
 ## Theme Support
 
 Themes: Light, Dark (#2d2d2d / #1a1a1a / #3a3a3a), Crystal Dark (Tailwind gray scale), Auto.
@@ -93,19 +80,6 @@ Themes: Light, Dark (#2d2d2d / #1a1a1a / #3a3a3a), Crystal Dark (Tailwind gray s
 - Apply themes by setting both the `data-theme` attribute and the CSS class on the root element.
 
 Comprehensive: [THEMING.md](./THEMING.md).
-
-## File Operations
-
-- **Drag-and-drop**: move files/folders in the Project Sidebar; hold Option/Alt to copy.
-- **Context menus**: rename, delete, open in new window.
-- **File watching**: auto-update on disk changes.
-
-## AI Providers
-
-Provider implementations live in `packages/runtime` — see `/packages/runtime/CLAUDE.md`. Electron-only pieces:
-
-- **Renderer panels**: `src/renderer/components/AIModels/panels/ClaudePanel.tsx`, `ClaudeCodePanel.tsx`
-- **Claude Code installer**: `src/renderer/components/AIModels/services/CLIInstaller.ts` (manages local installation of `@anthropic-ai/claude-agent-sdk`)
 
 ## macOS Code Signing & Notarization
 

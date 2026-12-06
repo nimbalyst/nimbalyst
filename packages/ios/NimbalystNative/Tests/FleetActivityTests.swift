@@ -205,3 +205,113 @@ extension FleetActivityTests {
         XCTAssertFalse(registered.contains { $0.1 == .update })
     }
 }
+
+extension FleetActivityTests {
+    func testOnlyTheNewestOfSeveralLiveCardsSurvives() {
+        // The server holds one update token per phone, so every card but one is
+        // an orphan nothing can update or end.
+        XCTAssertEqual(FleetActivityDuplicates.surplus([]), [])
+        XCTAssertEqual(FleetActivityDuplicates.surplus([(id: "only", updatedAt: 5)]), [])
+        XCTAssertEqual(
+            Set(FleetActivityDuplicates.surplus([
+                (id: "first", updatedAt: 100), (id: "newest", updatedAt: 300), (id: "retry", updatedAt: 200),
+            ])),
+            ["first", "retry"]
+        )
+        // Two cards from the same snapshot: either may go, but exactly one stays
+        // and the choice does not depend on the order iOS lists them in.
+        let tied = [(id: "b", updatedAt: 7), (id: "a", updatedAt: 7)]
+        XCTAssertEqual(FleetActivityDuplicates.surplus(tied), FleetActivityDuplicates.surplus(tied.reversed()))
+        XCTAssertEqual(FleetActivityDuplicates.surplus(tied).count, 1)
+    }
+
+    @MainActor
+    func testDiagnosticsNameAnEnabledPhoneThatHoldsNoStartToken() {
+        let suite = "FleetActivityTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let observer = TestFleetObserver()
+        observer.areActivitiesEnabled = true
+        let controller = FleetActivityController(observer: observer, defaults: defaults)
+        controller.start()
+        // Enabled everywhere and still unable to show a card: the state that
+        // was invisible on a real phone until its preferences were copied off.
+        XCTAssertEqual(
+            controller.diagnosticsSummary,
+            "app setting on, iOS allowed, start token no, update token no, live cards 0"
+        )
+        observer.pushToken?("start-token")
+        observer.liveActivityIds = ["card"]
+        observer.updateToken?("card", "secret-update-token")
+        let summary = controller.diagnosticsSummary
+        XCTAssertEqual(summary, "app setting on, iOS allowed, start token yes, update token yes, live cards 1")
+        XCTAssertFalse(summary.contains("secret"), "The report is pasted into public issues")
+
+        let report = DiagnosticsReport.render(DiagnosticsReport.Facts(
+            appVersion: "1.3.1 (5)", osVersion: "iOS 27.2.1", device: "iPhone", sqliteVersion: "3",
+            migrations: [], connected: true, signedIn: true, sessionCount: 0, errors: [], liveActivity: summary))
+        XCTAssertTrue(report.contains("Live Activity: \(summary)"))
+    }
+
+    // MARK: - Background token upload (NIM-7836)
+
+    /// ActivityKit wakes the app in the background to hand over a new card's
+    /// update token, when the index socket is closed. Without an HTTP path the
+    /// token never reached the server, which kept re-sending the start and
+    /// stacked three cards on the Lock Screen.
+    @MainActor
+    func testUploadsAnUpdateTokenOverHTTPAndRefreshesAnExpiredJWTOnce() async throws {
+        var jwt = "expired"
+        var refreshes = 0
+        var requests: [URLRequest] = []
+        let uploader = LiveActivityTokenUploader(
+            serverUrl: { "wss://sync.example/" },
+            jwt: { jwt },
+            refresh: { refreshes += 1; jwt = "fresh"; return true },
+            perform: { request in
+                requests.append(request)
+                let status = request.value(forHTTPHeaderField: "Authorization") == "Bearer fresh" ? 200 : 401
+                return (Data(), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+            }
+        )
+
+        let delivered = await uploader.register(token: "tok", kind: .update, deviceId: "phone")
+
+        XCTAssertTrue(delivered)
+        XCTAssertEqual(refreshes, 1)
+        XCTAssertEqual(requests.count, 2)
+        let last = try XCTUnwrap(requests.last)
+        XCTAssertEqual(last.url?.absoluteString, "https://sync.example/api/live-activity/token")
+        XCTAssertEqual(last.httpMethod, "POST")
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(last.httpBody)) as? [String: Any])
+        XCTAssertEqual(body["op"] as? String, "register")
+        XCTAssertEqual(body["type"] as? String, "registerLiveActivityToken")
+        XCTAssertEqual(body["kind"] as? String, "update")
+        XCTAssertEqual(body["token"] as? String, "tok")
+        XCTAssertEqual(body["deviceId"] as? String, "phone")
+    }
+
+    @MainActor
+    func testUnregisterOverHTTPDoesNotRefreshForever() async throws {
+        var refreshes = 0
+        var requests: [URLRequest] = []
+        let uploader = LiveActivityTokenUploader(
+            serverUrl: { "wss://sync.example" },
+            jwt: { "jwt" },
+            refresh: { refreshes += 1; return true },
+            perform: { request in
+                requests.append(request)
+                return (Data(), HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!)
+            }
+        )
+
+        let delivered = await uploader.unregister(kind: .update, token: "old", deviceId: "phone")
+
+        XCTAssertFalse(delivered)
+        XCTAssertEqual(refreshes, 1)
+        XCTAssertEqual(requests.count, 2)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(requests.last?.httpBody)) as? [String: Any])
+        XCTAssertEqual(body["op"] as? String, "unregister")
+        XCTAssertEqual(body["token"] as? String, "old")
+    }
+}

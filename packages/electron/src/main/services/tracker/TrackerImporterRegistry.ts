@@ -14,14 +14,8 @@
 
 import { getDatabase } from '../../database/initialize';
 import { getPrivilegedExtensionHost } from '../../extensions/PrivilegedExtensionHost';
-import {
-  TRACKER_IMPORTER_RPC_METHODS,
-  type ImporterBinding,
-  type ImporterListFilter,
-  type ImporterListPage,
-  type TrackerImporterContribution,
-  type TrackerSnapshot,
-} from '@nimbalyst/extension-sdk';
+import type { ImporterBinding, ImporterListFilter, ImporterListPage, TrackerImporterContribution, TrackerSnapshot } from '@nimbalyst/extension-sdk';
+import { TRACKER_IMPORTER_RPC_METHODS } from '@nimbalyst/extension-sdk/electronMain';
 import {
   discoverImporters,
   findImporter,

@@ -69,7 +69,9 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - GitHub Copilot CLI (ACP)
 - Grok Build (ACP)
 - Cursor Agent
-- Gemini via Google Antigravity (Connect-RPC over the user's Antigravity login; reports no usage numbers, so context and cost display as unavailable rather than guessed)
+- Gemini via Google Antigravity (Connect-RPC over the user's Antigravity login; reports no usage numbers, so context and cost display as unavailable rather than guessed; Settings > Gemini signs in, switches, and signs out the Google account through the language server's own login RPCs, and picks up account changes made in the Antigravity IDE)
+- Native Gemini coding sessions via Antigravity CLI, with streamed text and tools, per-action approvals, on-demand discovery and invocation of enabled Nimbalyst, extension, and developer tools, sibling-session spawning and messaging, inline metadata and tracker results, interactive forms and commit proposals, image and document attachments, and conversation resume.
+- Gemini command and skill autocomplete for explicit workspace and extension workflows on both Gemini transports; native Antigravity CLI commands are discovered from the running session.
 - OpenCode, with slash commands, Compact, agent roles, and a model picker populated from the user's connected accounts
 
 **Cross-provider behavior**
@@ -120,6 +122,7 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Plan mode toggle (Shift+Tab)
 - Suggested next prompt for Claude Code sessions (on by default, toggle under Agent Features): shown in the empty input after a turn you started, Tab fills it in; skipped for turns started by agents or automations
 - Model-aware reasoning effort selector, including Ultra for supported Codex models
+- Per-model default effort: the Claude Agent, Claude Code CLI, OpenAI Codex, and Gemini settings pages list each model with an optional default effort, applied to new sessions and when switching a session to that model; models without one start at the effort last chosen for that model
 - Model selector (per-session or per-workstream)
 - Codex model list includes models reported by the bundled codex binary's catalog (`model/list`), so a model it supports appears before Nimbalyst's built-in list is updated
 - Context window usage display with pace tracking
@@ -146,6 +149,7 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Image attachment support
 - A named file or page context indicator above the chat input, with a separate short preview of selected text, consistent across Files, Agent and Wiki modes (shared, Local and Personal pages). Selection chips show selected text, mockup annotations and extension-provided items from node-like editors such as Excalidraw; each selection chip has an × to drop it from the prompt while keeping the document context, and node-like editors can report multiple selections at once
 - Queued prompts display; messages queued while the agent works (typed by the user or sent by other sessions) are delivered together in one turn, each labeled with its author, with slash commands and differing document context kept as separate turns
+- Reports and status updates sent to an idle session can start a background turn after a batching delay while its project is open
 - Slash command typeahead
 - Action prompts dropdown in composer (reusable prompt presets defined in `nimbalyst-local/ai-actions.md`; pick to insert verbatim into the draft, with undo support)
 
@@ -526,11 +530,13 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Account: signed-in accounts, sync-account selection, active zero-knowledge mobile-sync profile, paired devices, and account-attributed shared links
 - Project: sharing/organization attachment, project access, AI provider overrides, agent permissions, tracker config, GitHub, and extensions
 - Tools & Token Cost panel: per-tool-group estimated context-token cost and load policy (eager / on-demand / conditional) across built-in, extension, and user MCP servers; trackers toggle inline; reachable from the AI panel's token meter ("Manage tools")
+- Claude instructions in Tools & Token Cost: inspect the built-in text, save a replacement per agent, disable it, or restore defaults for new Claude Agent and Claude Code CLI sessions. Core tools and session naming stay on.
 - Claude Code: custom executable path, environment variables, effort slider, plan mode, auto-commit, extended context
 - Multi-account support (add/remove/reconnect accounts, per-project binding, explicit share/team account defaults)
 - Release channel selection (stable / beta / alpha)
 - Document history retention
 - Auto-save interval
+- AI chat send key: Enter (Shift+Enter for new line) or Cmd/Ctrl+Enter (Enter for new line)
 - System spellchecker toggle; Windows/Linux language selection follows the OS locale with an override available through settings tools, while macOS uses the system spellchecker languages
 - MCP server configuration and OAuth authorization, including explicit client registration details (client ID, redirect URI) for servers without dynamic registration; project-level Claude server disabling also applies to external Claude Code
 - Remote MCP OAuth handled by Nimbalyst itself: Authorize signs in from the main process, credentials are stored encrypted in Nimbalyst's own storage (imported once from `~/.mcp-auth`), and agent CLIs reach those servers through a loopback gateway or a bundled stdio bridge on Electron's Node, so no system Node, `npx` or third-party helper is needed; stored `npx mcp-remote <url>` entries using only supported options are routed the same way without rewriting the config. See `docs/MCP_OAUTH.md`
@@ -599,7 +605,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 
 ## Analytics
 
-- PostHog integration (opt-in, anonymous)
+- Desktop, iOS, and web console analytics use the shared UserCurrent Production project. Android has no active analytics transport.
 - AI usage report with historical graph and activity heatmap
 - Claude model-specific weekly usage percentages and reset times, including Fable
 - Weekly usage history in the Claude and Codex usage popovers: a chart of utilization across a selected week against an even-pace line, and each past week's final percentage (weekly and per-model limits, recorded locally while the app runs, kept indefinitely; weeks without a reading near their reset show as a lower bound)

@@ -24,6 +24,7 @@ export type { ToolResult } from './protocols/ProtocolInterface';
 export type { TranscriptViewMessage } from './transcript/TranscriptProjector';
 
 export interface DocumentContext {
+  agentToolScope?: 'read' | 'write' | 'full';
   filePath?: string;
   fileType?: string;
   content?: string;  // Optional: omitted when documentTransition is 'none' (content unchanged)
@@ -80,6 +81,17 @@ export interface DocumentContext {
 
   /** Durable reciprocal links for work dispatched from a team conversation. */
   agentWakeOrigin?: AgentWakePromptOrigin;
+
+  /**
+   * A workspace or extension workflow the host resolved for this turn's
+   * leading `/name` (Gemini only). The provider sends `prompt` to the model
+   * unless the agent itself services `/name`, and always records the typed
+   * message in the transcript. See `providers/explicitWorkflowInvocation.ts`.
+   */
+  workflowInvocation?: {
+    name: string;
+    prompt: string;
+  };
 }
 
 export type PromptActor = 'human' | 'agent' | 'system';
@@ -373,6 +385,12 @@ export interface AIModel {
    * capabilities this model shares (from Claude settings `modelPicker`).
    */
   behavesAs?: string;
+  /**
+   * Effort levels the provider's catalog reports for this model, in ascending
+   * order (Gemini CLI families). Absent when the catalog reports none; the
+   * effort selector then follows `effortLevels.ts`' static rules.
+   */
+  effortLevels?: EffortLevel[];
 }
 
 export interface AIModelCost {

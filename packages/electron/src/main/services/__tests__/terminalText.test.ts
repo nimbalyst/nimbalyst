@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { readTerminalOutput, renderTerminalText } from '../terminalText';
+import { readTerminalOutput, renderTerminalText, seedScrollbackForNewProcess } from '../terminalText';
 
 describe('renderTerminalText', () => {
   it('strips color, OSC titles and cursor sequences', () => {
@@ -88,5 +88,34 @@ describe('readTerminalOutput', () => {
     const result = readTerminalOutput({ buffer: 'a'.repeat(50) + 'END\n', base: 0 }, { maxChars: 10 });
     expect(result.truncated).toBe(true);
     expect(result.text).toBe('a'.repeat(7) + 'END');
+  });
+});
+
+describe('seedScrollbackForNewProcess', () => {
+  /** Last h/l setting of each DEC private mode, as a terminal replaying `raw` would end up. */
+  const finalModes = (raw: string) => {
+    const modes = new Map<string, string>();
+    for (const m of raw.matchAll(/\x1b\[\?([\d;]+)([hl])/g)) {
+      for (const mode of m[1].split(';')) modes.set(mode, m[2]);
+    }
+    return modes;
+  };
+
+  it('turns off mouse and focus reporting left on by a process that died mid-run', () => {
+    // A TUI enabled mouse tracking and was killed before it could reset it.
+    const stored = 'prompt % claude\r\n\x1b[?1004h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?25l TUI frame';
+    const modes = finalModes(seedScrollbackForNewProcess(stored, 1024));
+    for (const mode of ['1000', '1002', '1003', '1004', '1006']) {
+      expect(modes.get(mode)).toBe('l');
+    }
+    expect(modes.get('25')).toBe('h');
+  });
+
+  it('keeps the newest history at the size cap and does not grow on repeated restarts', () => {
+    const once = seedScrollbackForNewProcess('x'.repeat(5000), 1000);
+    expect(once.length).toBe(1000);
+    expect(once.startsWith('x')).toBe(true);
+    expect(seedScrollbackForNewProcess(once, 1000)).toBe(once);
+    expect(seedScrollbackForNewProcess('', 1000)).toBe('');
   });
 });

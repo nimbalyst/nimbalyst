@@ -137,3 +137,28 @@ describe('resolveFileDelimiter', () => {
     expect(resolveFileDelimiter('', '/x.csv')).toBe(',');
   });
 });
+
+describe('CSV import', () => {
+  it('uses separators outside quoted fields in the first logical record', () => {
+    const tsv = '"Customer, ""region"",\ncountry"\tRevenue\nEast\t100';
+    const { data, delimiter } = parseCSV(tsv);
+    expect(delimiter).toBe('\t');
+    expect(data.rows.map(row => row.map(cell => cell.raw))).toEqual([
+      ['Customer, "region",\ncountry', 'Revenue'], ['East', '100'],
+    ]);
+    expect(resolveFileDelimiter(tsv, '/x.csv')).toBe('\t');
+    expect(resolveFileDelimiter('"one, field"', '/x.tsv')).toBe('\t');
+  });
+
+  it('loads 150,000 rows and finds the widest row', () => {
+    const { data } = parseCSV('1\n'.repeat(149_999) + '2,3');
+    expect(data.rows).toHaveLength(150_000);
+    expect(data.columnCount).toBe(2);
+    expect(data.rows[149_999][1].raw).toBe('3');
+  });
+
+  it('recognizes a digit-prefixed text header', () => {
+    expect(parseCSV('3D model,Price\nChair,42').data.headers).toEqual(['3D model', 'Price']);
+    expect(parseCSV('.5,Price\nChair,42').data.headerRowCount).toBe(0);
+  });
+});

@@ -1,12 +1,18 @@
 // @vitest-environment node
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { createGit } from '../gitClient';
 import { resolveWorktreeBase, splitRemoteRef } from '../worktreeBaseBranch';
-import { assertGitSandbox, FIXTURE_IDENTITY_ARGS, gitSandboxEnv } from '../testSupport/gitTestSandbox';
+import {
+  assertGitSandbox,
+  FIXTURE_IDENTITY_ARGS,
+  gitSandboxEnv,
+  snapshotGitFixture,
+  type GitFixtureSnapshot,
+} from '../testSupport/gitTestSandbox';
 
 /**
  * Real repos under os.tmpdir(): a bare "remote", a clone of it (which sets
@@ -15,6 +21,7 @@ import { assertGitSandbox, FIXTURE_IDENTITY_ARGS, gitSandboxEnv } from '../testS
 describe('resolveWorktreeBase', () => {
   let tmpDir: string;
   let remote: string;
+  let fixture: GitFixtureSnapshot;
 
   function git(cwd: string, args: string[]): string {
     return execFileSync('git', args, { cwd, encoding: 'utf8', env: gitSandboxEnv(tmpDir) });
@@ -42,7 +49,9 @@ describe('resolveWorktreeBase', () => {
 
   const reader = (dir: string) => createGit(dir, {}, gitSandboxEnv(tmpDir, { pinConfigPaths: false }));
 
-  beforeEach(() => {
+  // Built once; each test starts from a restored copy at the same path, so
+  // clones made in a test get the same absolute remote URL as before.
+  beforeAll(() => {
     tmpDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'nimbalyst-wt-base-')));
     remote = path.join(tmpDir, 'remote.git');
     fs.mkdirSync(remote);
@@ -50,14 +59,15 @@ describe('resolveWorktreeBase', () => {
     const seed = localRepo('seed', 'main');
     git(seed, ['push', '-q', remote, 'main']);
     git(seed, ['push', '-q', remote, 'main:develop']);
+    fixture = snapshotGitFixture(tmpDir);
   });
 
-  afterEach(() => {
-    try {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    } catch {
-      // ignore Windows file-lock noise during teardown
-    }
+  beforeEach(() => {
+    fixture.restore();
+  });
+
+  afterAll(() => {
+    fixture?.dispose();
   });
 
   it('uses origin/HEAD when the clone has it, whatever the checkout is on', async () => {

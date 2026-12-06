@@ -180,3 +180,11 @@ If `testTranscriptBundleExists` fails:
    cd NimbalystApp
    xcodegen generate
    ```
+
+## Analytics provider routing
+
+Release and Debug send enabled analytics exclusively to UserCurrent Production. Legacy provider preferences are ignored.
+
+Debug and Release use the same public ingest key for the Nimbalyst Production environment. The endpoint is `https://edge.usercurrent.com`. The Swift dependency is the public package `https://github.com/UserCurrent/usercurrent-ios`, pinned to exactly `0.1.0` in `NimbalystNative/Package.swift`.
+
+`swift test --filter 'Analytics(Routing)?Tests'` exercises routing with spy sinks and UserCurrent forwarding with injected async closures; it does not send SDK requests. The suite covers consent, identity ordering, email stripping, standalone trait buffering, and PostHog passthrough. UserCurrent buffers standalone `$set`/`$set_once` traits until the next ordinary event, clears them after attaching, and drops them on denial or identity change. On unpair, both the keychain analytics ID and `analytics_mobile_id` are removed; captures resume on the next initialization under a fresh mobile ID shared by both providers. PostHog-only launches do not construct UserCurrent unless its scoped queue contains a prior identity, events, or pending withdrawals (an unreadable queue is conservatively handed to the SDK). A denial on pristine SDK state has no queued work and sends no request. Background entry queues a flush behind earlier consent and capture operations.

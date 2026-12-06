@@ -1,6 +1,6 @@
+import { track } from '../analytics/track';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { usePostHog } from 'posthog-js/react';
 import type { FeatureUsageRecord } from '../../shared/featureUsage';
 import { worktreesFeatureAvailableAtom } from '../store/atoms/appSettings';
 import { walkthroughStateAtom } from '../walkthroughs/atoms';
@@ -24,7 +24,6 @@ export function FilesEmptyTipDisplay({
   workspacePath,
   onInsertPrompt,
 }: FilesEmptyTipDisplayProps) {
-  const posthog = usePostHog();
   const walkthroughState = useAtomValue(walkthroughStateAtom);
   const setWalkthroughState = useSetAtom(walkthroughStateAtom);
   const isWorktreesAvailable = useAtomValue(worktreesFeatureAvailableAtom);
@@ -92,12 +91,12 @@ export function FilesEmptyTipDisplay({
     if (recordedTipIdsRef.current.has(tip.id)) return;
     recordedTipIdsRef.current.add(tip.id);
     void recordTipShown(tip.id, tip.version);
-    posthog?.capture('tip_shown', {
+    track('tip_shown', {
       tip_id: tip.id,
       tip_name: tip.name,
       surface: 'files_empty',
     });
-  }, [posthog]);
+  }, []);
 
   useEffect(() => {
     const currentIsEligible = eligibleTips.some((tip) => tip.id === activeTipId);
@@ -128,7 +127,7 @@ export function FilesEmptyTipDisplay({
     const nextTip = getNextTip(eligibleTips, activeTipId);
     if (!nextTip) return;
 
-    posthog?.capture('tip_navigated', {
+    track('tip_navigated', {
       from_tip_id: activeTipId,
       to_tip_id: nextTip.id,
       direction: 'next',
@@ -137,13 +136,13 @@ export function FilesEmptyTipDisplay({
     });
     setActiveTipId(nextTip.id);
     recordShown(nextTip);
-  }, [activeTipId, eligibleTips, posthog, recordShown]);
+  }, [activeTipId, eligibleTips, recordShown]);
 
   const handleAction = useCallback(async () => {
     const action = activeTip?.content.action;
     if (!activeTip || !action) return;
 
-    posthog?.capture('tip_action_clicked', {
+    track('tip_action_clicked', {
       tip_id: activeTip.id,
       tip_name: activeTip.name,
       action_label: action.label,
@@ -156,12 +155,12 @@ export function FilesEmptyTipDisplay({
     await markTipCompleted(activeTip.id, activeTip.version);
     setWalkthroughState(await getWalkthroughState());
     setActiveTipId(null);
-  }, [activeTip, onInsertPrompt, posthog, setWalkthroughState]);
+  }, [activeTip, onInsertPrompt, setWalkthroughState]);
 
   const handleSecondaryAction = useCallback(() => {
     const action = activeTip?.content.secondaryAction;
     if (!activeTip || !action) return;
-    posthog?.capture('tip_action_clicked', {
+    track('tip_action_clicked', {
       tip_id: activeTip.id,
       tip_name: activeTip.name,
       action_label: action.label,
@@ -169,7 +168,7 @@ export function FilesEmptyTipDisplay({
       surface: 'files_empty',
     });
     action.onClick?.();
-  }, [activeTip, posthog]);
+  }, [activeTip]);
 
   const handleShowTip = useCallback((tip: TipDefinition) => {
     setActiveTipId(tip.id);
@@ -193,7 +192,7 @@ export function FilesEmptyTipDisplay({
         type="button"
         className="files-empty-tip-all text-[13px] text-nim-faint bg-transparent border-none cursor-pointer font-[inherit] transition-colors duration-150 hover:text-nim-muted hover:underline"
         onClick={() => {
-          posthog?.capture('tip_all_tips_opened', {
+          track('tip_all_tips_opened', {
             from_tip_id: activeTip.id,
             surface: 'files_empty',
           });

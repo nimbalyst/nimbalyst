@@ -258,10 +258,9 @@ export function registerWindowHandlers() {
         // Emit app_foregrounded for DAU tracking when a window gains focus,
         // throttled to once per 30 minutes to keep event volume low
         const now = Date.now();
-        if (now - lastForegroundedEventAt >= FOREGROUND_THROTTLE_MS) {
-            lastForegroundedEventAt = now;
-            AnalyticsService.getInstance().sendEvent('app_foregrounded');
-        }
+        const posthog = now - lastForegroundedEventAt >= FOREGROUND_THROTTLE_MS;
+        if (posthog) lastForegroundedEventAt = now;
+        AnalyticsService.getInstance().sendEvent('app_foregrounded', undefined, { posthog });
     });
 
     // Catch the day rolling over under an app that is focused but idle. Gated on

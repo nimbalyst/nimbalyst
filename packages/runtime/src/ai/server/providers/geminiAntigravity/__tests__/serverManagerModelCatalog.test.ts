@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
+import { discoverGeminiModels, DEFAULT_GEMINI_MODEL_KEY } from '../geminiAntigravityModels';
 import { AntigravityServerManager } from '../AntigravityServerManager';
 
 // The server's `ModelDetails.maxTokens` is the CONTEXT WINDOW, while
@@ -46,5 +47,49 @@ describe('AntigravityServerManager.getAvailableModels -- token fields', () => {
 
     expect(info?.contextWindowTokens).toBeUndefined();
     expect(info?.maxOutputTokens).toBeUndefined();
+  });
+});
+
+describe('desktop Flash catalog changes', () => {
+  const ep = { httpsPort: 1, csrf: 'test', owned: false };
+  const key = 'gemini-3.8-flash-tiered';
+  const google = 'API_PROVIDER_GOOGLE_GEMINI';
+  function setup(tieredFlash: string[], disabled = false) {
+    const manager = new AntigravityServerManager();
+    vi.spyOn(manager, 'findRunningEndpoint').mockResolvedValue(ep);
+    vi.spyOn(manager as unknown as { rpc: (method: string) => Promise<unknown> }, 'rpc').mockImplementation(async method => {
+      if (method === 'GetUserStatus') return { userStatus: { cascadeModelConfigData: { clientModelConfigs: [
+        { modelOrAlias: { model: 'CLAUDE' }, disabled: true },
+        ...(disabled ? [{ modelOrAlias: { model: 'FLASH' }, disabled: true }] : []),
+      ] } } };
+      return { response: { models: {
+        [key]: { model: 'FLASH', apiProvider: google },
+        'gemini-4-hydrogen-sonar': { model: 'SONAR', apiProvider: google },
+        'tab_flash_lite_preview': { model: 'TAB', apiProvider: google },
+      }, tieredModelIds: { flash: tieredFlash } } };
+    });
+    return manager;
+  }
+  it('discovers the advertised tiered slot and resolves the saved 3.7 Low selection and cold default', async () => {
+    const manager = setup([key]);
+    expect(await discoverGeminiModels(manager)).toContainEqual({ key, displayName: 'Gemini 3.8 Flash' });
+    expect(await manager.resolveModelEnum('gemini-3.7-flash-low', ep)).toBe('FLASH');
+    expect(await manager.resolveModelEnum(DEFAULT_GEMINI_MODEL_KEY, ep)).toBe('FLASH');
+    await expect(manager.resolveModelEnum('gemini-4-hydrogen-low', ep)).rejects.toThrow();
+  });
+  it('honors an exact saved tier on servers that still provide it', async () => {
+    const manager = setup([key]);
+    const catalog = await manager.getAvailableModels(ep);
+    catalog.set('gemini-3.7-flash-low', { key: 'gemini-3.7-flash-low', enum: 'LOW', displayName: 'Gemini 3.7 Flash (Low)', apiProvider: google });
+    vi.spyOn(manager, 'getAvailableModels').mockResolvedValue(catalog);
+    expect(await manager.resolveModelEnum('gemini-3.7-flash-low', ep)).toBe('LOW');
+    await expect(manager.resolveModelEnum('gemini-3.10-flash-low', ep)).rejects.toThrow();
+  });
+
+  it('does not substitute an internal slot unless offered for Flash and enabled', async () => {
+    for (const manager of [setup([]), setup([key], true)]) {
+      expect(await discoverGeminiModels(manager)).toEqual([]);
+      await expect(manager.resolveModelEnum('gemini-3.7-flash-low', ep)).rejects.toThrow();
+    }
   });
 });

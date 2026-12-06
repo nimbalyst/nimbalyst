@@ -13,16 +13,19 @@ export async function handleExtensionTool(
   originalName: string,
   args: any,
   sessionId: string | undefined,
-  workspacePath: string | undefined
+  workspacePath: string | undefined,
+  expectedExtensionId?: string
 ): Promise<McpToolResult> {
   // Check if this is an extension tool - use session-specific state
   const currentDocState = sessionId
     ? documentStateBySession.get(sessionId)
     : undefined;
-  const extensionTools = await getAvailableExtensionTools(
+  const allTools = await getAvailableExtensionTools(
     workspacePath,
     currentDocState?.filePath
   );
+
+  const extensionTools = expectedExtensionId ? allTools.filter(tool => tool.extensionId === expectedExtensionId) : allTools;
 
   // Tool names may have been sanitized (dots replaced with underscores) for
   // providers that don't accept dots. Try the incoming name first, then
@@ -88,6 +91,7 @@ export async function handleExtensionTool(
       context: {
         workspacePath,
         activeFilePath,
+        ...(expectedExtensionId ? { expectedExtensionId } : {}),
       },
     },
     { timeoutMs: TOOL_TIMEOUT_MS, resultChannelPrefix: "mcp-extension-result" }

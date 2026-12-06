@@ -146,6 +146,7 @@ const CANCELLED: GrokAskUserQuestionResponse = {
 export async function presentGrokAskUserQuestion(
   request: GrokAskUserQuestionRequest,
   runtime: GrokAskUserQuestionRuntime,
+  source = 'grok-build',
 ): Promise<GrokAskUserQuestionResponse> {
   const sessionId = request.nimbalystSessionId;
 
@@ -169,7 +170,7 @@ export async function presentGrokAskUserQuestion(
     toolUseId: questionId,
     toolName: 'AskUserQuestion',
     input: { questions },
-    source: 'grok-build',
+    source,
   });
   runtime.setPendingPrompt(sessionId, true);
 
@@ -261,7 +262,7 @@ export async function presentGrokAskUserQuestion(
         respondedAt: Date.now(),
       },
       isError: cancelled,
-      source: 'grok-build',
+      source,
     });
 
     if (cancelled) return CANCELLED;

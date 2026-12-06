@@ -274,6 +274,97 @@ describe('getMcpServersConfig consolidated topology', () => {
     expect(config[MCP_HOST].url).toContain('hostExcludeSettings=1');
   });
 
+  it('toolAllowlist appends tools= to listed servers and drops the rest', async () => {
+    const service = new McpConfigService({
+      ...baseDeps(),
+      extensionMcpServerNamesLoader: () => ['excalidraw'],
+      extensionDevServerPort: 4567,
+      mcpConfigLoader: async () => ({ mine: { type: 'sse', url: 'http://x/mcp' } }),
+    });
+    const config = await service.getMcpServersConfig({
+      sessionId: 'session123',
+      workspacePath: '/test/workspace',
+      toolAllowlist: { [MCP_CORE]: ['AskUserQuestion'], [MCP_HOST]: ['spawn_session', 'send_prompt'] },
+    });
+
+    expect(config[MCP_CORE].url).toContain('&tools=AskUserQuestion');
+    expect(new URL(config[MCP_HOST].url).searchParams.get('tools')).toBe('spawn_session,send_prompt');
+    expect(config[MCP_TRACKERS]).toBeUndefined();
+    expect(config[MCP_SITUATIONAL]).toBeUndefined();
+    expect(config['nimbalyst-excalidraw']).toBeUndefined();
+    expect(config['nimbalyst-extension-dev']).toBeUndefined();
+    expect(config.mine).toBeDefined();
+  });
+
+  it('proxies only enabled first-party tools and preserves the workspace, bearer and external servers', async () => {
+    const config = await new McpConfigService({
+      ...baseDeps(), mcpAuthToken: 'fixture-token', trackersAgentToolsDisabledLoader: () => true,
+      mcpConfigLoader: async () => ({ external: { type: 'http', url: 'http://fixture/mcp' } }),
+    }).getMcpServersConfig({
+      sessionId: 'origin', workspacePath: '/test/a & b', internalTransport: 'http',
+      toolProxy: { [MCP_HOST]: ['send_prompt', 'tracker_list'], [MCP_TRACKERS]: ['tracker_get'] },
+    });
+    expect(Object.keys(config).sort()).toEqual(['external', MCP_CORE].sort());
+    const proxy = config[MCP_CORE];
+    expect(proxy.headers).toEqual({ Authorization: 'Bearer fixture-token' });
+    const url = new URL(proxy.url);
+    expect(url.pathname).toBe('/mcp/proxy');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      workspacePath: '/test/a & b', sessionId: 'origin', tools: 'send_prompt',
+    });
+    expect(config.external.url).toBe('http://fixture/mcp');
+  });
+
+  it.each([true, false])('gives Gemini the same internal servers as direct discovery, feature gates enabled=%s', async enabled => {
+    const service = new McpConfigService({
+      ...baseDeps(),
+      trackersAgentToolsDisabledLoader: () => !enabled,
+      settingsAgentToolsDisabledLoader: () => !enabled,
+      extensionDevServerPort: enabled ? 4567 : null,
+      extensionMcpServerNamesLoader: () => enabled ? ['slides'] : [],
+      mcpConfigLoader: async () => ({ external: { type: 'http', url: 'http://external/mcp' } }),
+    });
+    const options = { sessionId: 'origin', workspacePath: '/test/workspace' };
+    const direct = await service.getMcpServersConfig(options);
+    const compact = await service.getMcpServersConfig({ ...options, internalTransport: 'http', toolProxy: true });
+    const url = new URL(compact[MCP_CORE].url);
+    expect(url.searchParams.getAll('server').sort()).toEqual(Object.keys(direct).filter(key => key !== 'external').sort());
+    expect(url.searchParams.has('tools')).toBe(false);
+    expect(url.searchParams.has('hostExcludeSettings')).toBe(!enabled);
+    expect(Object.keys(compact).sort()).toEqual([MCP_CORE, 'external'].sort());
+    expect(compact.external).toEqual(direct.external);
+  });
+
+  it('keeps a workspace override of an internal endpoint out of the proxy', async () => {
+    const service = new McpConfigService({
+      ...baseDeps(), mcpConfigLoader: async () => ({ [MCP_HOST]: { type: 'http', url: 'http://override/mcp' } }),
+    });
+    const config = await service.getMcpServersConfig({ sessionId: 'origin', workspacePath: '/w', toolProxy: true });
+    expect(new URL(config[MCP_CORE].url).searchParams.getAll('server')).not.toContain(MCP_HOST);
+    expect(config[MCP_HOST].url).toBe('http://override/mcp');
+  });
+
+  it('retains custom core and compact names and compacts the remaining internal servers', async () => {
+    const custom = { type: 'http' as const, url: 'http://external/mcp' };
+    const service = new McpConfigService({
+      ...baseDeps(), mcpConfigLoader: async () => ({ [MCP_CORE]: custom, 'nimbalyst-compact': custom }),
+    });
+    const config = await service.getMcpServersConfig({ workspacePath: '/w', toolProxy: true });
+    expect(Object.keys(config).sort()).toEqual([MCP_CORE, 'nimbalyst-compact', 'nimbalyst-compact-2']);
+    const servers = new URL(config['nimbalyst-compact-2'].url).searchParams.getAll('server');
+    expect(servers).not.toContain(MCP_CORE);
+    expect(servers).toContain(MCP_HOST);
+    expect(config[MCP_CORE].url).toBe(custom.url);
+  });
+
+  it('leaves URLs without tools= when no allowlist is given', async () => {
+    const config = await new McpConfigService(baseDeps()).getMcpServersConfig({
+      sessionId: 'session123',
+      workspacePath: '/test/workspace',
+    });
+    expect(config[MCP_HOST].url).not.toContain('tools=');
+  });
+
   it('retires the ad-hoc per-feature servers (settings / session-context / meta-agent / session-naming)', async () => {
     const config = await new McpConfigService(baseDeps()).getMcpServersConfig({
       sessionId: 'session123',

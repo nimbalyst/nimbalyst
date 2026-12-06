@@ -18,6 +18,20 @@ protocol FleetActivityObserving: AnyObject {
     func endAll() async
 }
 
+/// Which cards to end when iOS is showing more than one.
+///
+/// The server keeps one update token per phone. A start it could not confirm is
+/// retried, and each retry that lands is another card; every card but the one
+/// whose token the server holds can be neither updated nor ended and sits on the
+/// Lock Screen going stale. The card with the newest snapshot stays.
+enum FleetActivityDuplicates {
+    static func surplus(_ cards: [(id: String, updatedAt: Int)]) -> [String] {
+        // Ties break on id so the answer does not depend on listing order.
+        let newestFirst = cards.sorted { ($0.updatedAt, $0.id) > ($1.updatedAt, $1.id) }
+        return newestFirst.dropFirst().map(\.id)
+    }
+}
+
 @MainActor
 final class FleetActivityObserver: FleetActivityObserving {
     #if os(iOS)
@@ -52,6 +66,7 @@ final class FleetActivityObserver: FleetActivityObserving {
             for await activity in Activity<FleetActivityAttributes>.activityUpdates {
                 guard !Task.isCancelled else { return }
                 self?.observe(activity)
+                self?.endSurplus()
             }
         })
     }
@@ -63,7 +78,8 @@ final class FleetActivityObserver: FleetActivityObserving {
         let activities = Activity<FleetActivityAttributes>.activities
         let currentIds = Set(activities.map(\.id))
         for id in Array(activityTasks.keys) where !currentIds.contains(id) { retire(id) }
-        for activity in activities {
+        let surplus = endSurplus()
+        for activity in activities where !surplus.contains(activity.id) {
             if activity.activityState == .ended || activity.activityState == .dismissed {
                 retire(activity.id)
             } else {
@@ -92,6 +108,27 @@ final class FleetActivityObserver: FleetActivityObserving {
             }
         }
         activityTasks[activity.id] = [tokenTask, stateTask]
+    }
+
+    /// Ends every live card but the newest and reports them ended, so the
+    /// controller drops a token that belonged to one of them.
+    @discardableResult
+    private func endSurplus() -> Set<String> {
+        let live = Activity<FleetActivityAttributes>.activities
+            .filter { $0.activityState != .ended && $0.activityState != .dismissed }
+        let surplus = Set(FleetActivityDuplicates.surplus(
+            live.map { (id: $0.id, updatedAt: $0.content.state.updatedAt) }
+        ))
+        guard !surplus.isEmpty else { return surplus }
+        for id in surplus { retire(id) }
+        // Looked up again by id inside the task: an `Activity` cannot be sent
+        // across the task boundary.
+        Task { @MainActor in
+            for activity in Activity<FleetActivityAttributes>.activities where surplus.contains(activity.id) {
+                await activity.end(nil, dismissalPolicy: .immediate)
+            }
+        }
+        return surplus
     }
 
     private func retire(_ id: String) {

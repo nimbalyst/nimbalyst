@@ -7,7 +7,7 @@ const atoms = vi.hoisted(() => ({
   items: Symbol('items'),
   createSession: Symbol('createSession'),
   defaultModel: Symbol('defaultModel'),
-  defaultEffort: Symbol('defaultEffort'),
+  effortDefaults: Symbol('effortDefaults'),
 }));
 const state = vi.hoisted(() => ({
   values: new Map<symbol, unknown>(),
@@ -38,7 +38,7 @@ vi.mock('../../components/Settings/panels/trackerConfigUpgrade', () => ({ isTeam
 vi.mock('../../components/CollabMode/useSetPageType', () => ({
   buildSetPageTypeDependencies: () => ({ createItem: state.createItem, setItemPlacement: state.setItemPlacement }),
 }));
-vi.mock('../../store/atoms/appSettings', () => ({ defaultAgentModelAtom: atoms.defaultModel, defaultEffortLevelAtom: atoms.defaultEffort }));
+vi.mock('../../store/atoms/appSettings', () => ({ defaultAgentModelAtom: atoms.defaultModel, effortDefaultsAtom: atoms.effortDefaults }));
 vi.mock('../../services/ErrorNotificationService', () => ({ errorNotificationService: { showWarning: state.warn } }));
 vi.mock('../../services/localWikiTrackerRecords', () => ({
   isLocalWikiType: (typeId: string) => Boolean(state.types.get(typeId)?.storage),
@@ -64,7 +64,7 @@ beforeEach(() => {
     [atoms.scope, { orgId: 'o1' }],
     [atoms.items, new Map([['it_1', { primaryType: 'decision' }]])],
     [atoms.defaultModel, 'claude-code:sonnet'],
-    [atoms.defaultEffort, 'high'],
+    [atoms.effortDefaults, { globalLast: 'high' }],
   ]);
   state.localIds = new Map([['/ws/wiki/Plans.md', 'loc_page']]);
   state.createLocal.mockResolvedValue({ success: true, item: { id: 'loc_1' } });
@@ -100,6 +100,12 @@ describe('start session button host', () => {
   it('refuses a model that is not available, and hidden characters', async () => {
     expect(await resolveSessionFromButton({ ...request, model: 'claude-code:nope' })).toEqual({ ok: false, error: expect.stringContaining('not available') });
     expect(await resolveSessionFromButton({ ...request, prompt: 'Hi\u{E0064}' })).toEqual({ ok: false, error: expect.stringContaining('hidden') });
+  });
+
+  it('runs a button with no effort at its model\'s pinned default, not the last effort used anywhere', async () => {
+    state.values.set(atoms.effortDefaults, { pinned: { 'claude-code:opus': 'medium' }, lastByModel: { 'claude-code:opus': 'max' }, globalLast: 'high' });
+    const resolved = await resolveSessionFromButton({ ...request, model: 'claude-code:opus' });
+    expect(resolved).toEqual({ ok: true, launch: expect.objectContaining({ model: 'claude-code:opus', effort: 'medium', effortClamped: false }) });
   });
 
   it('starts exactly the reviewed launch: its model and effort, the page as context, the page cited', async () => {

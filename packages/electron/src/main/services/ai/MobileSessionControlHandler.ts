@@ -12,7 +12,8 @@ import {
   isExitPlanModeProvider,
   isToolPermissionProvider,
 } from '@nimbalyst/runtime/ai/server';
-import { AISessionsRepository, type PermissionScope } from '@nimbalyst/runtime';
+import type { PermissionScope } from '@nimbalyst/runtime';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { ipcMain, BrowserWindow } from 'electron';
 import { logger } from '../../utils/logger';
 import { TrayManager } from '../../tray/TrayManager';

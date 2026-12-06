@@ -1,5 +1,5 @@
+import { track } from '../../../analytics/track';
 import React, { useState, useEffect, useCallback } from 'react';
-import { usePostHog } from 'posthog-js/react';
 import { ErrorBoundary } from '../../ErrorBoundary';
 import { useTheme } from '../../../hooks/useTheme';
 import { requestConfirmation } from '../../../dialogs/requestConfirmation';
@@ -202,7 +202,6 @@ function extractMarketplaceSourceName(plugin: MarketplacePlugin): string {
 }
 
 function ClaudeCodePluginsPanelInner({ scope = 'user', workspacePath }: ClaudeCodePluginsPanelProps) {
-  const posthog = usePostHog();
   const { theme } = useTheme();
   const isDark = theme === 'dark' || theme === 'crystal-dark';
 
@@ -264,7 +263,7 @@ function ClaudeCodePluginsPanelInner({ scope = 'user', workspacePath }: ClaudeCo
         setInstallMessage(`${plugin.name} installed successfully`);
 
         // Track analytics
-        posthog?.capture('claude_plugin_installed', {
+        track('claude_plugin_installed', {
           pluginName: plugin.name,
           category: plugin.category,
           source: plugin.source,

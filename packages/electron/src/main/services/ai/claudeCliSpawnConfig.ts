@@ -163,6 +163,8 @@ export interface ClaudeCliSpawnInput {
    * replacement is gone.
    */
   mcpToolsUnavailable?: boolean;
+  /** Custom instructions file (naming nudge included); null turns the guidance off, undefined selects the built-in text. */
+  instructionsFile?: string | null;
   /** Extra CLI args appended verbatim (escape hatch for flags we pass through). */
   extraArgs?: string[];
   /** Platform (process.platform); injectable for cross-platform tests. */
@@ -245,11 +247,6 @@ const CLAUDE_CLI_SESSION_NAMING_NUDGE = [
   'later only when the phase changes.',
 ].join(' ');
 
-const CLAUDE_CLI_SYSTEM_PROMPT_APPEND = [
-  CLAUDE_CLI_INTERACTIVE_TOOLS_NUDGE,
-  CLAUDE_CLI_SESSION_NAMING_NUDGE,
-].join('\n\n');
-
 /**
  * Replacement append for the enterprise MCP lockdown (NIM-2372). Nimbalyst
  * passes no MCP servers on those machines, so both nudges above would point the
@@ -260,6 +257,21 @@ const CLAUDE_CLI_MCP_LOCKDOWN_APPEND = [
   "This machine has an enterprise Claude Code MCP policy, so Nimbalyst's own tools",
   'are not available in this session. Ask questions in plain text.',
 ].join(' ');
+
+/**
+ * The guidance a user can view, edit or turn off. The session-naming nudge is
+ * not part of it: it also sets tags and phase, so withClaudeCliSessionNaming
+ * always adds it while Nimbalyst's MCP tools exist.
+ */
+export function getDefaultClaudeCliInstructions(mcpToolsUnavailable = false): string {
+  return mcpToolsUnavailable ? CLAUDE_CLI_MCP_LOCKDOWN_APPEND : CLAUDE_CLI_INTERACTIVE_TOOLS_NUDGE;
+}
+
+/** Full append text for the given guidance (empty when turned off). */
+export function withClaudeCliSessionNaming(guidance: string, mcpToolsUnavailable = false): string {
+  if (mcpToolsUnavailable) return guidance;
+  return guidance ? `${guidance}\n\n${CLAUDE_CLI_SESSION_NAMING_NUDGE}` : CLAUDE_CLI_SESSION_NAMING_NUDGE;
+}
 
 export function buildClaudeCliSpawnConfig(input: ClaudeCliSpawnInput): ClaudeCliSpawnConfig {
   const executable = input.claudeExecutable || 'claude';
@@ -356,15 +368,25 @@ export function buildClaudeCliSpawnConfig(input: ClaudeCliSpawnInput): ClaudeCli
   // Force the model off the built-in TUI AskUserQuestion and onto our MCP tool —
   // but only while that MCP tool exists. Under an enterprise MCP lockdown
   // (NIM-2372) we pass no servers at all, so denying the built-in would leave the
-  // model with no way to ask a question. `--append-system-prompt` stays either
-  // way: it's value-bearing and terminates the `--add-dir` variadic above.
+  // model with no way to ask a question.
   if (!input.mcpToolsUnavailable) {
     args.push('--disallowedTools', ...CLAUDE_CLI_DISALLOWED_TOOLS);
   }
-  args.push(
-    '--append-system-prompt',
-    input.mcpToolsUnavailable ? CLAUDE_CLI_MCP_LOCKDOWN_APPEND : CLAUDE_CLI_SYSTEM_PROMPT_APPEND,
-  );
+  // Only custom text goes through a file (written with the naming nudge already
+  // appended). The built-in text stays inline, as it was before instructions
+  // became editable, so default launches never depend on the file flag.
+  if (typeof input.instructionsFile === 'string') {
+    args.push('--append-system-prompt-file', input.instructionsFile);
+  } else {
+    const guidance = input.instructionsFile === null ? '' : getDefaultClaudeCliInstructions(input.mcpToolsUnavailable);
+    const append = withClaudeCliSessionNaming(guidance, input.mcpToolsUnavailable);
+    if (append) {
+      args.push('--append-system-prompt', append);
+    } else if (input.extraArgs?.length && !input.extraArgs[0].startsWith('-')) {
+      // Stop the preceding variadic from consuming a positional prompt.
+      args.push('--');
+    }
+  }
   if (input.extraArgs?.length) {
     args.push(...input.extraArgs);
   }

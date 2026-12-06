@@ -8,7 +8,8 @@
  * indirection avoids a services → launcher import cycle.
  */
 
-import { AISessionsRepository, AgentMessagesRepository } from '@nimbalyst/runtime';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
 import { maybeAutoNameClaudeCliSession } from './claudeCliSessionAutoName';
 
 type ApplyTitleFn = (sessionId: string, title: string) => Promise<void>;

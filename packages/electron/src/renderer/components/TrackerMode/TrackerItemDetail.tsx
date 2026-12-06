@@ -39,6 +39,7 @@ import { UserAvatar } from '@nimbalyst/runtime/plugins/TrackerPlugin/components/
 import { trackerItemByIdAtom, trackerDataLoadedAtom } from '@nimbalyst/runtime/plugins/TrackerPlugin/trackerDataAtoms';
 import { refreshSessionListAtom, sessionRegistryAtom, type SessionMeta } from '../../store/atoms/sessions';
 import { resolveLinkedSessions } from '../../utils/resolveLinkedSessions';
+import { resolveTranscriptClickPath } from '../../utils/resolveTranscriptClickPath';
 import { prRemoteAtom, navigateToPullRequest } from '../../store/atoms/pullRequests';
 import { getRecordPrReferences } from '@nimbalyst/runtime/plugins/TrackerPlugin/prReferences';
 import { buildTrackerDeepLink } from '../../store/atoms/collabDocuments';
@@ -425,8 +426,7 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
   const fileBackedDocumentPath = useMemo(() => {
     const documentPath = item?.system.documentPath;
     if (!documentPath) return null;
-    if (documentPath.startsWith('/') || !workspacePath) return documentPath;
-    return `${workspacePath.replace(/\/$/, '')}/${documentPath}`;
+    return resolveTranscriptClickPath(documentPath, workspacePath);
   }, [item?.system.documentPath, workspacePath]);
   const [fileBackedDocument, setFileBackedDocument] = useState<{
     path: string;

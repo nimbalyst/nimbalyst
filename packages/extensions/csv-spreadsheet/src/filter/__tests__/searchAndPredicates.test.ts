@@ -105,3 +105,17 @@ describe('replacementForMatch', () => {
     expect(replacementForMatch([{ A: 'FOO' }], match, 'baz', { caseSensitive: true })).toBeNull();
   });
 });
+
+it('replaces only the original matching characters after a dotted I', () => {
+  const rows = [{ A: 'İXYx' }];
+  const mapping = createRowIndexMapping({ rowCount: 1 });
+  const { matches, replacements } = replaceAll(rows, 1, 'X', '!', { mapping });
+  expect(matches.map(match => [match.start, match.end])).toEqual([[1, 2], [3, 4]]);
+  expect(replacements[0].value).toBe('İ!Y!');
+  expect(replaceAll([{ A: 'İ\u0301Z' }], 1, '\u0301', '!', { mapping }).replacements[0].value).toBe('İ!Z');
+  expect(replacementForMatch(rows, matches[0], '!')?.value).toBe('İ!Yx');
+});
+
+it('excludes text with a numeric prefix from a numeric filter', () => {
+  expect(matchesColumnFilter('12 apples', { kind: 'number', operator: 'equals', value: 12 })).toBe(false);
+});

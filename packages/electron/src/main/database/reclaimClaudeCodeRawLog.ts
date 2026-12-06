@@ -19,7 +19,7 @@
  *   - VACUUM is a separate, explicit final step (it exclusively locks the DB).
  */
 import type { AppDatabase } from './PGLiteDatabaseWorker';
-import { slimClaudeCodeChunkForStorage } from '@nimbalyst/runtime';
+import { slimClaudeCodeChunkForStorage } from '@nimbalyst/runtime/ai/server/providers/claudeCode/toolChunkUtils';
 import { logger } from '../utils/logger';
 
 export interface ReclaimProgress {

@@ -18,6 +18,7 @@
  */
 
 import { McpConfigService, McpConfigServiceDeps } from './McpConfigService';
+import { MCP_PROXY_ENDPOINT_PATH } from './mcpTopology';
 import type { DocumentContext } from '../types';
 
 /**
@@ -63,6 +64,14 @@ export function configureMcpServers(partial: Partial<SharedMcpServerConfig>): vo
  */
 export function isInternalMcpServerEnabled(): boolean {
   return shared.mcpServerPort !== null;
+}
+
+/** A custom server can override the core config key. Only translate calls to our own proxy. */
+export function isInternalToolProxy(server: unknown): boolean {
+  const port = shared.mcpServerPort;
+  return port !== null && typeof server === 'object' && server !== null &&
+    'type' in server && server.type === 'http' && 'url' in server && typeof server.url === 'string' &&
+    server.url.startsWith(`http://127.0.0.1:${port}${MCP_PROXY_ENDPOINT_PATH}?`);
 }
 
 /**

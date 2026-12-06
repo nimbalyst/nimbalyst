@@ -1,27 +1,22 @@
-/**
- * Comma-separated file mask matching, shared by Quick Open (renderer and main)
- * and the git extension's Changes filter so the syntax means the same thing
- * everywhere:
- *
- *   "*.ts,*.tsx"        — any .ts or .tsx file
- *   "src/** /*.test.ts" — recursive pattern
- *   "Ch0*.md"           — case-insensitive filename match
- *
- * Glob semantics: `*` matches any run of non-slash characters, `**` matches
- * anything (across slashes), `?` matches a single non-slash character. The
- * pattern is matched against both the basename and the full path so users can
- * write either `*.ts` or `src/*.ts` and get what they expect.
- */
-
+// Quick Open and the Changes filter share this comma-separated mask syntax.
+// A whole **/ component also matches zero directories. Relative masks match
+// the entire supplied path or its basename.
 function globToRegex(glob: string): RegExp {
-  // Escape regex special chars except * and ?
-  const escaped = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-  // Convert glob wildcards: ** -> match any path, * -> match any non-slash, ? -> single non-slash
-  const pattern = escaped
-    .replace(/\*\*/g, '__DOUBLESTAR__')
-    .replace(/\*/g, '[^/]*')
-    .replace(/__DOUBLESTAR__/g, '.*')
-    .replace(/\?/g, '[^/]');
+  const normalized = glob.replace(/(^|\/)(?:\*\*\/){2,}/g, '$1**/');
+  const pattern = normalized.replace(/\*\*\/|\*\*|\*|\?|[.+^${}()|[\]\\]/g, (token, offset: number) => {
+    switch (token) {
+      case '**/':
+        return offset === 0 || normalized[offset - 1] === '/' ? '(?:.*/)?' : '.*/';
+      case '**':
+        return '.*';
+      case '*':
+        return '[^/]*';
+      case '?':
+        return '[^/]';
+      default:
+        return '\\' + token;
+    }
+  });
   return new RegExp(`^${pattern}$`, 'i');
 }
 

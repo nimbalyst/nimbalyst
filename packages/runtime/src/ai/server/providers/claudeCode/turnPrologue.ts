@@ -186,8 +186,8 @@ export interface TurnQueryHost {
   getWorkflowPreset(sessionId?: string): Promise<MetaAgentWorkflowPreset>;
   /** Resolves and freezes the git snapshot; must be awaited before buildSystemPrompt (#1177). */
   ensureGitContext(workspacePath?: string): Promise<void>;
-  /** Resolves and freezes `metadata.sessionDirective`; must be awaited before buildSystemPrompt. */
-  ensureSessionDirective(sessionId?: string): Promise<void>;
+  /** Freezes the caller directive and the saved app instructions before buildSystemPrompt. */
+  ensureSessionPromptInputs(sessionId: string | undefined, isMetaAgent: boolean): Promise<void>;
   buildSystemPrompt(
     documentContext: DocumentContext | undefined,
     enableAgentTeams: boolean,
@@ -314,7 +314,7 @@ export async function buildTurnQuery(
   // workspacePath is the CLI's cwd (see buildSdkOptions), so it is also the
   // repo the suppressed CLI block would have described.
   await host.ensureGitContext(workspacePath);
-  await host.ensureSessionDirective(sessionId);
+  await host.ensureSessionPromptInputs(sessionId, isMetaAgent);
   const systemPrompt = host.buildSystemPrompt(documentContext, enableAgentTeams, isMetaAgent, workflowPreset);
 
   // Note: Attachments (images/documents) are NOT added to the message text.
@@ -324,8 +324,8 @@ export async function buildTurnQuery(
   // Emit prompt additions for debugging UI
   // Only emit for user-initiated messages, not hidden/auto-triggered commands like /context
   // This prevents auto-commands from overwriting the user's prompt additions data
-  const hasAttachments = attachments && attachments.length > 0;
-  if (!state.hideMessages && sessionId && (systemPrompt || userMessageAddition || hasAttachments)) {
+  // An empty visible turn clears the last inspector contents when guidance is disabled.
+  if (!state.hideMessages && sessionId) {
     // Build attachment summaries (don't include full base64 data, just metadata)
     const attachmentSummaries = attachments?.map(att => ({
       type: att.type,

@@ -6,9 +6,7 @@ import type { TrackerRecord } from '../../../../core/TrackerRecord';
 import { globalRegistry, type TrackerDataModel } from '../../models';
 import { useTrackerRows } from '../useTrackerRows';
 
-vi.mock('posthog-js/react', () => ({
-  usePostHog: () => ({ capture: vi.fn() }),
-}));
+vi.mock('../../../../analytics/analyticsHost', () => ({ track: vi.fn() }));
 
 const customType = 'statusBulkRoleSpec';
 

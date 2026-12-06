@@ -29,7 +29,7 @@ export function childReportingDirective(reporting: ChildReporting, callerSession
     case 'final':
       return `Your final response is delivered to the session that started you (${callerSessionId}) as your report. Do not send it status or acknowledgement messages.`;
     case 'messages':
-      return `The session that started you (${callerSessionId}) asked for reports: send each material change once with send_prompt messageKind=report, unless your brief says otherwise. Your final response is delivered to it automatically.`;
+      return `The session that started you (${callerSessionId}) asked for reports: send each material change once with send_prompt messageKind=report, unless your brief says otherwise. A material change is a blocker, a contract or interface change another session depends on, or a decision you need. Progress, commits, test passes and acknowledgements are not; they go in your final response, which is delivered to it automatically. It reads reports only between its turns, so a silence is not a reason to resend.`;
     default:
       return '';
   }

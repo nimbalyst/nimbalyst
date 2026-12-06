@@ -1,3 +1,4 @@
+import { track } from '../../../analytics/analyticsHost';
 /**
  * TrackerTable - Standalone table component for displaying tracker items
  * Shows bugs, tasks, plans, and ideas across all documents in workspace
@@ -31,7 +32,6 @@ import {
   type TrackerRelationshipLabelResolver,
 } from '../models';
 import { resolveDisplayIssueKey } from '../models/localIssueKey';
-import {usePostHog} from "posthog-js/react";
 import {
   resolveColumnsForType,
   getDefaultColumnConfig,
@@ -844,7 +844,6 @@ export function TrackerTable({
     setShowFilterMenu(false);
     onClearFilters?.();
   }, [onClearFilters, setSearchTerm]);
-  const posthog = usePostHog();
 
   // Close filter menu on outside click
   useEffect(() => {
@@ -979,7 +978,7 @@ export function TrackerTable({
   const handleColumnClick = (column: SortColumn) => {
     const newDirection = currentSortBy === column && currentSortDirection === 'desc' ? 'asc' : 'desc';
     if (currentSortBy !== column) {
-      posthog.capture('tracker_table_sort', { column });
+      track('tracker_table_sort', { column });
     }
     setCurrentSortBy(column);
     setCurrentSortDirection(newDirection);

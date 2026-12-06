@@ -23,11 +23,12 @@
  * node-pty / electron / a live MCP server.
  */
 
+import type { ClaudeInstructionPreference } from '@nimbalyst/runtime/ai/claudeInstructions';
 import { promises as fs, existsSync } from 'fs';
 import { randomUUID } from 'crypto';
 import os from 'os';
 import path from 'path';
-import { buildClaudeCliSpawnConfig } from './claudeCliSpawnConfig';
+import { buildClaudeCliSpawnConfig, withClaudeCliSessionNaming } from './claudeCliSpawnConfig';
 import {
   buildPermissionHookSettingsJson,
   buildElectronNodeHookCommand,
@@ -134,6 +135,8 @@ export interface ClaudeCliSessionLauncherDeps {
 }
 
 export interface LaunchClaudeCliSessionInput {
+  /** Instruction preference captured when the Nimbalyst session was created. */
+  instructions?: ClaudeInstructionPreference;
   /** Nimbalyst session id — must be allocated before this call. */
   sessionId: string;
   workspacePath: string;
@@ -273,7 +276,7 @@ export class ClaudeCliSessionLauncher {
         // Written to a file, never passed inline: on Windows `claude` is the npm
         // shim `claude.cmd`, which node-pty runs through cmd.exe, and the `|` in
         // the hook matcher split the command line there (#1905).
-        settingsPath = await this.writeSettingsFile(sessionId, buildPermissionHookSettingsJson({ command }));
+        settingsPath = await this.writeLaunchFile(sessionId, 'settings.json', buildPermissionHookSettingsJson({ command }));
         permissionHookEnv.NIMBALYST_PERMISSION_URL = permissionUrl;
         if (token) permissionHookEnv.NIMBALYST_PERMISSION_TOKEN = token;
       } catch (err) {
@@ -282,12 +285,11 @@ export class ClaudeCliSessionLauncher {
         settingsPath = undefined;
       }
     }
-    const removeSettingsFile = () => {
-      if (!settingsPath) return;
-      const removeFile = this.deps.removeFile ?? ((f: string) => fs.rm(f, { force: true }));
-      removeFile(settingsPath).catch((err) => {
-        console.warn('[ClaudeCliSessionLauncher] failed to remove settings file:', err);
-      });
+    let instructionsFile: string | null | undefined;
+    const removeLaunchFiles = () => {
+      for (const file of [settingsPath, instructionsFile]) {
+        if (file) void this.removeLaunchFile(file);
+      }
     };
 
     let observation: Awaited<
@@ -348,6 +350,16 @@ export class ClaudeCliSessionLauncher {
         }
       }
 
+      if (input.instructions?.enabled === false) {
+        instructionsFile = null;
+      } else if (input.instructions?.customText !== undefined) {
+        // User text can be multiline, long, or contain cmd.exe metacharacters.
+        // Only the generated filename ever reaches the process argument list.
+        instructionsFile = await this.writeLaunchFile(
+          sessionId, 'instructions.txt', withClaudeCliSessionNaming(input.instructions.customText, mcpToolsUnavailable),
+        );
+      }
+
       // 3. Build the spawn config (resolves exec, sets enhanced PATH, strips API key).
       const spawnConfig = buildClaudeCliSpawnConfig({
         claudeExecutable,
@@ -366,6 +378,7 @@ export class ClaudeCliSessionLauncher {
         additionalDirectories: input.additionalDirectories,
         pluginDirs,
         mcpToolsUnavailable,
+        instructionsFile,
       });
 
       // 4. Spawn the genuine interactive CLI in the terminal strip. Tear the proxy
@@ -378,17 +391,17 @@ export class ClaudeCliSessionLauncher {
         cols: input.cols,
         rows: input.rows,
         onTurnState: input.onTurnState,
-        onExit: observation || settingsPath || input.onExit
+        onExit: observation || settingsPath || instructionsFile || input.onExit
           ? (exitCode) => {
               observation?.stop();
-              removeSettingsFile();
+              removeLaunchFiles();
               input.onExit?.(exitCode);
             }
           : undefined,
       });
     } catch (err) {
       observation?.stop();
-      removeSettingsFile();
+      removeLaunchFiles();
       throw err;
     }
 
@@ -412,7 +425,7 @@ export class ClaudeCliSessionLauncher {
   }
 
   /**
-   * Remove `*.settings.json` files older than a day from the temp folder: those
+   * Remove settings and custom instruction files older than a day from the temp folder: those
    * a crash left behind (a clean exit deletes its own). Best-effort. The
    * `*.mcp.json` files there are overwritten per session, so they are left alone.
    */
@@ -429,7 +442,7 @@ export class ClaudeCliSessionLauncher {
       return; // Folder not created yet.
     }
     for (const name of names) {
-      if (!name.endsWith('.settings.json')) continue;
+      if (!name.endsWith('.settings.json') && !name.endsWith('.instructions.txt')) continue;
       const file = path.join(dir, name);
       try {
         if ((await statFile(file)).mtimeMs < cutoff) await removeFile(file);
@@ -440,19 +453,35 @@ export class ClaudeCliSessionLauncher {
   }
 
   /**
-   * Write the `--settings` JSON to its own file per launch. The random suffix
+   * Write settings or custom instructions to a private file per launch. The random suffix
    * keeps a relaunch of the same session from sharing a file that the previous
    * PTY's exit cleanup is about to delete.
    */
-  private async writeSettingsFile(sessionId: string, settingsJson: string): Promise<string> {
+  private async writeLaunchFile(sessionId: string, suffix: 'settings.json' | 'instructions.txt', contents: string): Promise<string> {
     const dir = this.deps.tempDir ?? path.join(os.tmpdir(), 'nimbalyst-claude-cli');
     const mkdir = this.deps.mkdir ?? ((d: string, o: { recursive: true }) => fs.mkdir(d, o));
-    const writeFile = this.deps.writeFile ?? ((f: string, d: string) => fs.writeFile(f, d, 'utf8'));
+    const writeFile = this.deps.writeFile ?? ((f: string, d: string) => fs.writeFile(f, d, { encoding: 'utf8', mode: 0o600, flag: 'wx' }));
 
     await mkdir(dir, { recursive: true });
     const safeId = sessionId.replace(/[^A-Za-z0-9_-]/g, '_');
-    const filePath = path.join(dir, `${safeId}.${randomUUID().slice(0, 8)}.settings.json`);
-    await writeFile(filePath, settingsJson);
-    return filePath;
+    const filePath = path.join(dir, `${safeId}.${randomUUID()}.${suffix}`);
+    try {
+      await writeFile(filePath, contents);
+      return filePath;
+    } catch (err) {
+      // A failed write can leave a partial file. Exclusive-create collisions
+      // belong to another launch and must never be removed.
+      if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') await this.removeLaunchFile(filePath);
+      throw err;
+    }
+  }
+
+  private async removeLaunchFile(file: string): Promise<void> {
+    const remove = this.deps.removeFile ?? ((f: string) => fs.rm(f, { force: true }));
+    try {
+      await remove(file);
+    } catch (err) {
+      console.warn('[ClaudeCliSessionLauncher] failed to remove launch file:', err);
+    }
   }
 }

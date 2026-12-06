@@ -1,5 +1,6 @@
 import { decrypt } from './collabV3Crypto';
 import type { ClientMetadata } from './collabV3WireTypes';
+import { indexPatchSignature } from './indexPublication';
 import type { CachedSessionIndex } from './sessionIndexMetadata';
 import { encryptStable } from './stableCiphertext';
 import type { SyncedSessionMetadata } from './types';
@@ -81,6 +82,30 @@ export function buildClientMetadataFromCacheEntry(entry: Pick<
     // "syncs normally" and older phones never see an unknown key.
     transcriptSyncDisabled: entry.transcriptSyncDisabled || undefined,
   };
+}
+
+/**
+ * Signature of what an `indexClientMetadataPatch` for this entry has to say,
+ * computed from plaintext before encryption. The publication gate sends a
+ * patch only when this differs from what the server is believed to hold. See
+ * `indexPublication.ts`.
+ *
+ * Context usage is left out while the session is executing. During a turn the
+ * value changes on every assistant step and reaches the phone as a relayed
+ * frame with no stored write (liveSessionContext.ts); the turn-end index
+ * update stores the last one. Counting it here made the next per-message
+ * `{ updatedAt }` push look like a changed row, so each step was stored after
+ * all: one billed index write per step for a display-only number. A patch sent
+ * for any other reason still carries the current value.
+ */
+export function indexPatchSignatureForEntry(entry: CachedSessionIndex): string {
+  return indexPatchSignature({
+    isExecuting: entry.isExecuting,
+    lastReadAt: entry.lastReadAt,
+    clientMetadata: buildClientMetadataFromCacheEntry(
+      entry.isExecuting ? { ...entry, currentContext: undefined } : entry,
+    ) as Record<string, unknown> | undefined,
+  });
 }
 
 /**

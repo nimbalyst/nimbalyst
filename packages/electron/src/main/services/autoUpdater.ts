@@ -6,6 +6,7 @@ import * as path from 'path';
 import { getReleaseChannel, store } from '../utils/store';
 import { safeHandle, safeOn } from '../utils/ipcRegistry';
 import { AnalyticsService } from './analytics/AnalyticsService';
+import { boundedAnalyticsShutdown } from './analytics/boundedAnalyticsShutdown';
 import { hasActiveStreamingSessions } from '../ipc/SessionStateHandlers';
 import { getSessionStateManager } from '@nimbalyst/runtime/ai/server/SessionStateManager';
 import { getDatabase } from '../database/initialize';
@@ -21,6 +22,16 @@ import {
 } from './autoUpdaterUtils';
 import { installAtomFeedFilter } from './electronUpdaterPatch';
 import { createWindowsSignatureVerifier } from './windowsSignatureVerifier';
+import {
+  chooseInstallMode,
+  describeInstallFailure,
+  recordInstallHandoff,
+  resolvePreviousInstall,
+  type InstallAttemptStorage,
+  type InstallMode,
+  type InstallTrigger,
+  type UpdateInstallAttempt,
+} from './updateInstallAttempt';
 import type { NsisUpdater } from 'electron-updater';
 
 // Install the atom-feed filter before any AutoUpdaterService is constructed
@@ -46,6 +57,12 @@ const GITHUB_UPDATE_PROVIDER = {
 // the original call-site name (`getDurationCategory`) in scope.
 const getDurationCategory = categorizeDownloadDuration;
 
+const installAttemptStorage: InstallAttemptStorage = {
+  read: () => store.get('updateInstallAttempt'),
+  write: (attempt) => store.set('updateInstallAttempt', attempt),
+  clear: () => store.delete('updateInstallAttempt'),
+};
+
 export class AutoUpdaterService {
   private updateCheckInterval: NodeJS.Timeout | null = null;
   private isCheckingForUpdate = false;
@@ -61,6 +78,12 @@ export class AutoUpdaterService {
   // every hour. Transitions are pure and live in autoUpdaterUtils so they can be
   // tested without an Electron app global.
   private updateAnalytics: UpdateAnalyticsState = EMPTY_UPDATE_ANALYTICS_STATE;
+  // Version of the installer electron-updater currently holds. Set by
+  // `update-downloaded`; a hand-off is only recorded when this is set.
+  private downloadedVersion: string | null = null;
+  // An earlier hand-off from this installed version that did not replace the
+  // app (#2059). Null when the last hand-off took or there was none.
+  private failedInstallAttempt: UpdateInstallAttempt | null = null;
 
   constructor() {
     // Configure electron-updater logger
@@ -82,6 +105,8 @@ export class AutoUpdaterService {
     // Configure feed URL based on release channel
     this.configureFeedURL();
 
+    this.checkPreviousInstall();
+
     // Set up event handlers
     this.setupEventHandlers();
 
@@ -101,7 +126,61 @@ export class AutoUpdaterService {
     autoUpdater.setFeedURL(GITHUB_UPDATE_PROVIDER);
   }
 
+  /**
+   * Did the last hand-off to the installer replace the app? The installer runs
+   * after this process is gone, so the only evidence is the version of the
+   * next launch. Wrapped so a settings read failure cannot block startup.
+   */
+  private checkPreviousInstall() {
+    try {
+      const outcome = resolvePreviousInstall(installAttemptStorage, app.getVersion());
+      if (outcome.status === 'applied') {
+        log.info(
+          `Update install confirmed: now ${app.getVersion()} (was ${outcome.attempt.fromVersion}, ` +
+          `target ${outcome.attempt.targetVersion}, ${outcome.attempt.attempts} hand-off(s))`
+        );
+      } else if (outcome.status === 'not-applied') {
+        this.failedInstallAttempt = outcome.attempt;
+        log.warn(
+          `Update install did not apply: still ${app.getVersion()} after ${outcome.attempt.attempts} hand-off(s) ` +
+          `to the ${outcome.attempt.targetVersion} installer (last: ${outcome.attempt.lastMode}, ` +
+          `on ${outcome.attempt.lastTrigger}, ${new Date(outcome.attempt.lastAttemptAt).toISOString()}); ` +
+          `app at ${process.execPath}`
+        );
+      }
+    } catch (err) {
+      log.warn('Failed to check the previous update install:', err);
+    }
+  }
+
+  /** Record a hand-off to the installer so the next launch can tell whether it took. */
+  private recordHandoff(mode: InstallMode, trigger: InstallTrigger) {
+    if (!this.downloadedVersion) return;
+    try {
+      const attempt = recordInstallHandoff(installAttemptStorage, {
+        targetVersion: this.downloadedVersion,
+        fromVersion: app.getVersion(),
+        mode,
+        trigger,
+        now: Date.now(),
+      });
+      log.info(
+        `Handing off to the ${attempt.targetVersion} installer (${mode}, on ${trigger}, hand-off ${attempt.attempts})`
+      );
+    } catch (err) {
+      log.warn('Failed to record the update install hand-off:', err);
+    }
+  }
+
   private setupEventHandlers() {
+    // electron-updater installs a downloaded update when the app quits
+    // normally (autoInstallOnAppQuit). That hand-off is silent on every
+    // platform, so record it here; quit-and-install records its own.
+    app.on('quit', (_event, exitCode) => {
+      if (exitCode !== 0 || AutoUpdaterService.isUpdating || !autoUpdater.autoInstallOnAppQuit) return;
+      this.recordHandoff('silent', 'quit');
+    });
+
     autoUpdater.on('checking-for-update', () => {
       log.info('Checking for update...');
       this.isCheckingForUpdate = true;
@@ -241,6 +320,7 @@ export class AutoUpdaterService {
 
     autoUpdater.on('update-downloaded', (info) => {
       log.info('Update downloaded:', info);
+      this.downloadedVersion = info.version;
 
       // Track download completed with duration. Deduped per version: once a
       // download is pending, electron-updater re-emits this event from cache on
@@ -263,7 +343,10 @@ export class AutoUpdaterService {
 
       // Send ready notification to frontmost window via toast system
       this.sendToFrontmostWindow('update-toast:show-ready', {
-        version: info.version
+        version: info.version,
+        // #2059: an earlier hand-off from this installed version did not take.
+        previousInstallFailed: this.failedInstallAttempt != null,
+        installerWillBeVisible: chooseInstallMode(process.platform, this.failedInstallAttempt) === 'interactive'
       });
 
       this.sendToAllWindows('update-downloaded', info);
@@ -407,11 +490,21 @@ export class AutoUpdaterService {
           log.error('Failed to stop extension command terminals before quit-and-install:', stopErr);
         }
 
+        // Keep telemetry failures out of the updater's relaunch fallback. This
+        // also bounds initialization failures and a shutdown that never settles.
+        const analyticsShutdown = await boundedAnalyticsShutdown(() => AnalyticsService.getInstance().destroy());
+        if (analyticsShutdown !== 'complete') log.warn('Analytics shutdown before install:', analyticsShutdown);
         await this.closeDatabaseBeforeQuit();
         AutoUpdaterService.isUpdating = true;
         app.removeAllListeners('before-quit');
         app.removeAllListeners('window-all-closed');
-        autoUpdater.quitAndInstall(true, true);
+
+        // Silent unless a hand-off from this installed version already failed.
+        // A silent NSIS run auto-cancels its own retry and error prompts, so a
+        // repeat would fail the same unseen way on every launch (#2059).
+        const installMode = chooseInstallMode(process.platform, this.failedInstallAttempt);
+        this.recordHandoff(installMode, 'relaunch');
+        autoUpdater.quitAndInstall(installMode === 'silent', true);
       } catch (error) {
         log.error('Failed to quit and install:', error);
         AutoUpdaterService.isUpdating = true;
@@ -591,7 +684,27 @@ export class AutoUpdaterService {
     });
   }
 
+  /**
+   * Report a hand-off that did not replace the app. Sent from here rather
+   * than the constructor because analytics is not initialized at module load.
+   */
+  private reportFailedInstall() {
+    if (!this.failedInstallAttempt) return;
+    const plan = planUpdateErrorEmit(this.updateAnalytics, 'install', 'not_applied');
+    this.updateAnalytics = plan.next;
+    if (!plan.emit) return;
+    AnalyticsService.getInstance().sendEvent('update_error', {
+      stage: 'install',
+      error_type: 'not_applied',
+      release_channel: getReleaseChannel(),
+      platform: process.platform,
+      ...describeInstallFailure(this.failedInstallAttempt, Date.now())
+    });
+  }
+
   public startAutoUpdateCheck(intervalMinutes = 60) {
+    this.reportFailedInstall();
+
     // Initial check after 30 seconds
     setTimeout(() => {
       this.checkForUpdates();

@@ -53,6 +53,7 @@ import {
 import { detectCliPickerInChunk } from './ai/claudeCliInteractiveCommands';
 import { broadcastClaudeCliRevealTerminal } from './ai/claudeCliRevealTerminal';
 import type { TerminalOutputState } from './terminalText';
+import { seedScrollbackForNewProcess } from './terminalText';
 import {
   getTerminalInstance,
   updateTerminalInstance,
@@ -823,10 +824,8 @@ export class TerminalSessionManager {
     const cols = options.cols || 80;
     const rows = options.rows || 30;
     const historyFile = await this.ensureHistoryFile(terminalId, storedMetadata?.historyFile);
-    let scrollbackBuffer = storedMetadata?.scrollback || '';
-    if (scrollbackBuffer.length > MAX_SCROLLBACK_SIZE) {
-      scrollbackBuffer = scrollbackBuffer.slice(-MAX_SCROLLBACK_SIZE);
-    }
+    // Ends any input modes (mouse tracking) the dead process left on.
+    const scrollbackBuffer = seedScrollbackForNewProcess(storedMetadata?.scrollback || '', MAX_SCROLLBACK_SIZE);
 
     const bootstrapConfig = await this.prepareShellBootstrap(terminalId, shell, historyFile);
     const spawnArgs = bootstrapConfig?.args || shell.args;

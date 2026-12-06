@@ -48,7 +48,8 @@ vi.mock('../../file/WorkspaceWatcher.ts', () => ({
   stopProjectFileSync: mocks.stopProjectFileSync,
 }));
 
-vi.mock('@nimbalyst/runtime', () => ({
+vi.mock('@nimbalyst/runtime/core/FileSystemService', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@nimbalyst/runtime/core/FileSystemService')>()),
   setFileSystemService: mocks.setFileSystemService,
   clearFileSystemService: mocks.clearFileSystemService,
   setFileSystemServiceFor: mocks.setFileSystemServiceFor,

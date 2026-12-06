@@ -17,7 +17,8 @@ vi.mock('../../history/fileGitFacts', () => ({
   UNKNOWN_GIT_FACTS: { isTracked: null, isUncommitted: null },
 }));
 
-vi.mock('@nimbalyst/runtime', () => ({
+vi.mock('@nimbalyst/runtime/storage/repositories/SessionFilesRepository', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@nimbalyst/runtime/storage/repositories/SessionFilesRepository')>()),
   SessionFilesRepository: { addFileLink },
 }));
 

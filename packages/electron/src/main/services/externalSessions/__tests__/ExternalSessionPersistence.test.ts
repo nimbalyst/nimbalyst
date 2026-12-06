@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtempSync, readFileSync, rmSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import * as path from 'path';
 import { PGlite } from '@electric-sql/pglite';
@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SQLiteDatabase } from '../../../database/sqlite/SQLiteDatabase';
 import { runTransactionStatements } from '../../../database/transactionStatements';
 import { createPGLiteSessionStore } from '../../PGLiteSessionStore';
+import { copyPGliteTemplate } from '../../testSupport/pgliteTemplate';
 import { ExternalSessionPersistence, externalIdentityForSession } from '../ExternalSessionPersistence';
 import type { ExternalCursor } from '../types';
 
@@ -25,7 +26,11 @@ describe.each(['pglite', 'sqlite'] as const)('ExternalSessionPersistence (%s)', 
       await sqlite.initialize();
       db = sqlite;
     } else {
-      const pg = new PGlite(path.join(dir, 'pg'));
+      // First open copies an initialized dataDir instead of running initdb;
+      // later opens in the same test reopen what is on disk.
+      const pgDir = path.join(dir, 'pg');
+      if (!existsSync(pgDir)) await copyPGliteTemplate(pgDir);
+      const pg = new PGlite(pgDir);
       await pg.waitReady;
       await pg.exec(`
         CREATE TABLE IF NOT EXISTS ai_sessions (id TEXT PRIMARY KEY, provider TEXT NOT NULL, provider_session_id TEXT, workspace_id TEXT NOT NULL, updated_at TIMESTAMPTZ DEFAULT NOW());

@@ -106,7 +106,6 @@ interface AgentTranscriptPanelProps {
     userMessageAddition: string | null;
     attachments?: Array<{ type: string; filename: string; mimeType?: string; filepath?: string }>;
     timestamp: number;
-    messageIndex: number; // Index of user message this belongs to (for stable positioning)
   } | null;
   /** Optional: App start time (epoch ms) for rendering restart indicator line (dev mode only) */
   appStartTime?: number;

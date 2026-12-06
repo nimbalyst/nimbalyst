@@ -2,6 +2,12 @@
 
 This document explains how Nimbalyst customizes the system prompt and tool definitions that Claude Code agents see during AI sessions. It covers the full pipeline from prompt assembly to MCP tool injection.
 
+## Inspect or change the default instructions
+
+Open **Settings → Extensions → Tools & Token Cost**, then select **View instructions** beside **Core**. Choose **Claude Agent** or **Claude Code CLI** to see its built-in text for a new regular session. **Edit** saves a replacement across projects. **Turn off** skips that guidance and retains your saved text. **Restore default** resumes using Nimbalyst's current built-in instructions. Each new session captures these choices when it is created, including empty chats that may switch providers before the first message.
+
+Core tool availability and the provider's own instructions are configured separately. The editable text excludes session-specific sections, which are always added: session naming (name, tags and phase) for both agents, and for Claude Agent the worktree, repository snapshot, voice instructions, or a directive supplied when the session was created. To see what the provider reports for the latest turn, enable **Show actual prompt additions in chat** and expand **System Prompt Addition** in the transcript. The CLI uses its own interactive process and does not report per-turn additions to this viewer.
+
 ## Architecture Overview
 
 Nimbalyst customizes agent behavior through three complementary mechanisms:

@@ -16,6 +16,7 @@ import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { getProviderIcon } from '@nimbalyst/runtime/ui/icons/ProviderIcons';
 import { isAgentProvider, shouldBlockStartedSessionProviderSwitch, type AIModel } from '@nimbalyst/runtime/ai/server/types';
 import { registerClaudeCustomModelsFromCatalog } from '@nimbalyst/runtime/ai/claudeCustomModels';
+import { registerModelEffortLevels } from '@nimbalyst/runtime/ai/server/effortLevels';
 import { getClaudeCodeModelLabel } from '../../utils/modelUtils';
 import { advancedSettingsAtom, aiProviderSettingsAtom } from '../../store/atoms/appSettings';
 import { setWindowModeAtom } from '../../store/atoms/windowMode';
@@ -119,6 +120,8 @@ export function ModelSelector({
         setModels(response.grouped);
         // Labels and effort/thinking support for custom Claude gateway models.
         registerClaudeCustomModelsFromCatalog(Object.values(response.grouped).flat() as AIModel[]);
+        // Levels a provider's catalog reports per model (Gemini CLI families).
+        registerModelEffortLevels(Object.values(response.grouped).flat() as AIModel[]);
         const meta = response as {
           providerLabels?: Record<string, string>;
           providerIcons?: Record<string, string>;

@@ -32,6 +32,11 @@ export interface MobileQueuedPromptIngestDeps {
   createPrompt(input: CreateQueuedPromptInput): Promise<unknown>;
   /** Mirror the session's still-pending rows back onto the sync index. */
   publishQueueState(sessionId: string): Promise<void>;
+  /**
+   * Send this session's delete to the sync index. Only used for a session the
+   * index says this desktop hosts and that has no row here.
+   */
+  publishSessionDeleted(sessionId: string): Promise<{ published: boolean; reason?: string } | void>;
   getSession(sessionId: string): Promise<{ provider?: string; workspacePath?: string } | null>;
   trackQueued(provider: string | undefined): void;
   /** Tell an already-open window so its queue list updates now. */
@@ -42,6 +47,27 @@ export interface MobileQueuedPromptIngestDeps {
   logError(message: string, error?: unknown): void;
 }
 
+export interface MobileQueuedPromptIngestOptions {
+  /**
+   * The index entry names this desktop as the session's host. Entries with no
+   * host stamp are false here: most desktop sessions carry none, and one this
+   * desktop does not have may live on another computer.
+   */
+  hostStampedHere?: boolean;
+}
+
+// One log line per session per run. The index keeps a queued prompt until
+// someone clears it, and every index fetch dispatches it again.
+const reportedMissingSessions = new Set<string>();
+const MAX_REPORTED_MISSING_SESSIONS = 1000;
+
+function isFirstMissingReport(sessionId: string): boolean {
+  if (reportedMissingSessions.has(sessionId)) return false;
+  if (reportedMissingSessions.size >= MAX_REPORTED_MISSING_SESSIONS) reportedMissingSessions.clear();
+  reportedMissingSessions.add(sessionId);
+  return true;
+}
+
 /**
  * Returns how many prompts were newly inserted. Never throws — a failure here
  * must not take down the sync listener.
@@ -50,27 +76,59 @@ export async function ingestMobileQueuedPrompts(
   deps: MobileQueuedPromptIngestDeps,
   sessionId: string,
   prompts: IncomingQueuedPrompt[],
+  options: MobileQueuedPromptIngestOptions = {},
 ): Promise<number> {
-  return ingestionQueue.run(sessionId, () => ingestQueuedPrompts(deps, sessionId, prompts));
+  return ingestionQueue.run(sessionId, () => ingestQueuedPrompts(deps, sessionId, prompts, options));
+}
+
+/**
+ * A prompt arrived for a session with no row here (#2064).
+ * `queued_prompts.session_id` references `ai_sessions`, so the insert can only
+ * fail, and the prompt stays on the index entry and is dispatched again on
+ * every index fetch.
+ *
+ * When the entry names this desktop as host, the session was deleted here and
+ * the index still has it (the delete did not reach the server, or the row came
+ * back). Sending the delete again removes the session and its queued prompt
+ * from the phone. An entry with no host stamp is left alone: the index carries
+ * every device's sessions, and clearing the queue here could drop a prompt
+ * another desktop is about to run.
+ */
+async function releaseMissingSession(
+  deps: MobileQueuedPromptIngestDeps,
+  sessionId: string,
+  promptIds: string[],
+  hostStampedHere: boolean,
+): Promise<void> {
+  const firstReport = isFirstMissingReport(sessionId);
+  if (!hostStampedHere) {
+    if (firstReport) {
+      deps.logInfo(
+        `[AIService] Ignoring queuedPrompts for a session this desktop does not have: ${JSON.stringify({ sessionId, promptIds })}`,
+      );
+    }
+    return;
+  }
+  const outcome = await deps.publishSessionDeleted(sessionId);
+  if (!firstReport) return;
+  const sent = !outcome || outcome.published;
+  deps.logWarn(
+    `[AIService] queuedPrompts arrived for a session this desktop hosts but no longer has; ${
+      sent ? 'sent its delete to sync' : `its delete is waiting (${outcome.reason ?? 'not published'})`
+    }: ${JSON.stringify({ sessionId, promptIds })}`,
+  );
 }
 
 async function ingestQueuedPrompts(
   deps: MobileQueuedPromptIngestDeps,
   sessionId: string,
   prompts: IncomingQueuedPrompt[],
+  options: MobileQueuedPromptIngestOptions,
 ): Promise<number> {
   if (prompts.length === 0) return 0;
 
-  deps.logInfo(
-    `[AIService] Received queuedPrompts from mobile via onIndexChange: ${JSON.stringify({
-      sessionId,
-      count: prompts.length,
-      promptIds: prompts.map((p) => p.id),
-    })}`,
-  );
-
   try {
-    let newPromptsCount = 0;
+    const fresh = new Map<string, IncomingQueuedPrompt>();
     let hasConsumedReplay = false;
     for (const prompt of prompts) {
       // Rows are status-transitioned, never deleted, so this also stops a late
@@ -82,7 +140,31 @@ async function ingestQueuedPrompts(
       }
       // Unknown desktop prompts belong to their originating desktop.
       if (prompt.id.startsWith('local-')) continue;
+      fresh.set(prompt.id, prompt);
+    }
 
+    if (fresh.size === 0) {
+      // Dedupe prevents execution, but must also repair the queue the phone sees.
+      if (hasConsumedReplay) await deps.publishQueueState(sessionId);
+      return 0;
+    }
+
+    // Before any insert: a prompt for a session with no row here cannot be stored.
+    const session = await deps.getSession(sessionId);
+    if (!session) {
+      await releaseMissingSession(deps, sessionId, [...fresh.keys()], options.hostStampedHere === true);
+      return 0;
+    }
+
+    deps.logInfo(
+      `[AIService] Received queuedPrompts from mobile via onIndexChange: ${JSON.stringify({
+        sessionId,
+        count: fresh.size,
+        promptIds: [...fresh.keys()],
+      })}`,
+    );
+
+    for (const prompt of fresh.values()) {
       await deps.createPrompt({
         id: prompt.id,
         sessionId,
@@ -96,14 +178,8 @@ async function ingestQueuedPrompts(
           },
         },
       });
-      newPromptsCount++;
     }
-
-    if (newPromptsCount === 0) {
-      // Dedupe prevents execution, but must also repair the queue the phone sees.
-      if (hasConsumedReplay) await deps.publishQueueState(sessionId);
-      return 0;
-    }
+    const newPromptsCount = fresh.size;
 
     deps.logInfo(`[AIService] Inserted ${newPromptsCount} new prompts into queued_prompts table`);
 
@@ -111,12 +187,6 @@ async function ingestQueuedPrompts(
     // a snapshot taken here but sent after that would re-assert a prompt the
     // desktop already started running.
     await deps.publishQueueState(sessionId);
-
-    const session = await deps.getSession(sessionId);
-    if (!session) {
-      deps.logWarn(`[AIService] Session not found for queuedPrompts: ${sessionId}`);
-      return newPromptsCount;
-    }
 
     // Mobile doesn't currently support attachments or documentContext.
     for (let i = 0; i < newPromptsCount; i++) {

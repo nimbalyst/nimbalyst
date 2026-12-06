@@ -13,7 +13,8 @@
 import { describe, it, expect } from 'vitest';
 import { TranscriptRuntime } from '../TranscriptRuntime';
 import { InMemoryTranscriptEventStore } from '../InMemoryTranscriptEventStore';
-import { RAW_MESSAGE_PAGE_SIZE, type IRawMessageStore, type RawMessage } from '../TranscriptTransformer';
+import { LIVE_EVENT_NOTIFY_LIMIT, RAW_MESSAGE_PAGE_SIZE, type IRawMessageStore, type RawMessage } from '../TranscriptTransformer';
+import type { TranscriptEvent } from '../types';
 
 function makeRawStore(messages: RawMessage[]): IRawMessageStore {
   // Hold the live array so tests that push after construction see new rows.
@@ -406,25 +407,27 @@ describe('TranscriptRuntime', () => {
           return limit === undefined ? rows : rows.slice(0, limit);
         },
       }, { cacheCap });
-      const generationsWritten = new Map<number, number>();
-      runtime.setOnEventWritten((e) => {
-        if (e.sessionId === 'A') generationsWritten.set(e.transcriptGeneration!, (generationsWritten.get(e.transcriptGeneration!) ?? 0) + 1);
-      });
-      const appendToA = () => raw.push(codexRow(1200, 'A', { type: 'agentMessage', id: 'tail', text: 'Newest' }, new Date(5000)));
+      // A's events sent to the UI one by one, and the generation of each
+      // rebuild announced in their place (#2063).
+      const streamed: TranscriptEvent[] = [];
+      const rebuiltGenerations: number[] = [];
+      runtime.setOnEventWritten((e) => { if (e.sessionId === 'A') streamed.push(e); });
+      runtime.setOnSessionRebuilt((sessionId, generation) => { if (sessionId === 'A') rebuiltGenerations.push(generation!); });
+      let nextRowId = 1200;
+      const appendToA = (text = 'Newest') => raw.push(codexRow(nextRowId, 'A', { type: 'agentMessage', id: `tail-${nextRowId++}`, text }, new Date(5000)));
       const cached = async (sessionIds: string[]) => {
         const out: string[] = [];
         for (const sid of sessionIds) if (!(await runtime.needsTransformation(sid))) out.push(sid);
         return out;
       };
-      return { runtime, hooks, generationsWritten, appendToA, cached };
+      return { runtime, hooks, streamed, rebuiltGenerations, appendToA, cached };
     }
 
     it('keeps the rebuild in one generation when another session is touched mid-rebuild', async () => {
-      const { runtime, hooks, generationsWritten, appendToA } = setup(1, ['B', 'C']);
+      const { runtime, hooks, rebuiltGenerations, appendToA } = setup(1, ['B', 'C']);
       const complete = (await runtime.getViewMessages('A', 'openai-codex')).length;
       expect(complete).toBe(1101);
       await runtime.getCanonicalEvents('B', 'openai-codex'); // evicts A
-      generationsWritten.clear();
       hooks.midRebuild = () => runtime.getCanonicalEvents('C', 'openai-codex');
       appendToA();
 
@@ -434,8 +437,61 @@ describe('TranscriptRuntime', () => {
       expect(after).toHaveLength(complete + 1);
       expect(after[0]).toMatchObject({ type: 'user_message', text: 'Long request' });
       expect(after.at(-1)?.text).toBe('Newest');
-      expect([...generationsWritten.keys()]).toHaveLength(1);
-      expect(new Set(after.map((m) => m.transcriptGeneration))).toEqual(new Set(generationsWritten.keys()));
+      expect(rebuiltGenerations).toHaveLength(1);
+      expect(new Set(after.map((m) => m.transcriptGeneration))).toEqual(new Set(rebuiltGenerations));
+    });
+
+    // GitHub #2063: the rebuild sent each of the session's events to every
+    // window again, 1,102 sends per window for the one new row here.
+    it('announces the rebuild of an evicted session once instead of streaming its history', async () => {
+      const { runtime, streamed, rebuiltGenerations, appendToA } = setup(1, ['B']);
+      await runtime.getViewMessages('A', 'openai-codex');
+      // A first read hands its caller the result; nobody else needs the events.
+      expect(streamed).toHaveLength(0);
+      expect(rebuiltGenerations).toHaveLength(0);
+      await runtime.getCanonicalEvents('B', 'openai-codex'); // evicts A
+      appendToA();
+
+      await runtime.processNewMessages('A', 'openai-codex');
+
+      const rebuilt = await runtime.getViewMessages('A', 'openai-codex');
+      expect(rebuilt).toHaveLength(1102);
+      expect(streamed).toHaveLength(0);
+      expect(rebuiltGenerations).toEqual([rebuilt[0].transcriptGeneration]);
+
+      // The turn goes on streaming event by event afterwards.
+      appendToA('After the rebuild');
+      await runtime.processNewMessages('A', 'openai-codex');
+      expect(streamed).toHaveLength(1);
+      expect(streamed[0].searchableText).toContain('After the rebuild');
+      expect(rebuiltGenerations).toHaveLength(1);
+    });
+
+    it('streams every event of a pass at the limit', async () => {
+      const raw: RawMessage[] = [];
+      const runtime = new TranscriptRuntime(makeRawStore(raw));
+      const streamed: TranscriptEvent[] = [];
+      let rebuilds = 0;
+      runtime.setOnEventWritten((e) => streamed.push(e));
+      runtime.setOnSessionRebuilt(() => { rebuilds++; });
+      const append = (count: number) => {
+        for (let i = 0; i < count; i++) {
+          const id = raw.length + 1;
+          raw.push(codexRow(id, 'S', { type: 'commandExecution', id: `tool-${id}`, command: `step ${id}`, status: 'completed', aggregatedOutput: 'ok' }));
+        }
+      };
+
+      append(LIVE_EVENT_NOTIFY_LIMIT);
+      await runtime.processNewMessages('S', 'openai-codex');
+      expect(new Set(streamed.map((e) => e.id)).size).toBe(LIVE_EVENT_NOTIFY_LIMIT);
+      expect(rebuilds).toBe(0);
+
+      // Rows appended to a cached session in bulk are announced the same way.
+      streamed.length = 0;
+      append(LIVE_EVENT_NOTIFY_LIMIT + 1);
+      await runtime.processNewMessages('S', 'openai-codex');
+      expect(streamed).toHaveLength(0);
+      expect(rebuilds).toBe(1);
     });
 
     it('evicts down to the cap once the rebuild finishes', async () => {
@@ -465,17 +521,16 @@ describe('TranscriptRuntime', () => {
     });
 
     it('waits for a running rebuild before a forced reparse evicts the session', async () => {
-      const { runtime, hooks, generationsWritten, appendToA } = setup(1, ['B']);
+      const { runtime, hooks, rebuiltGenerations, appendToA } = setup(1, ['B']);
       await runtime.getViewMessages('A', 'openai-codex');
       await runtime.getCanonicalEvents('B', 'openai-codex'); // evicts A
-      generationsWritten.clear();
       let reparse: Promise<boolean> | null = null;
       hooks.midRebuild = () => { reparse = runtime.forceReparseSession('A', 'openai-codex'); };
       appendToA();
 
       await runtime.processNewMessages('A', 'openai-codex');
-      expect([...generationsWritten.keys()]).toHaveLength(1);
-      const [rebuildGeneration] = generationsWritten.keys();
+      expect(rebuiltGenerations).toHaveLength(1);
+      const [rebuildGeneration] = rebuiltGenerations;
       expect(await reparse).toBe(true);
       expect(await runtime.needsTransformation('A')).toBe(true);
 

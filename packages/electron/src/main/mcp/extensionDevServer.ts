@@ -18,6 +18,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
+  type ListToolsResult,
   ErrorCode,
   McpError,
 } from "@modelcontextprotocol/sdk/types.js";
@@ -32,6 +33,7 @@ import { database } from "../database/initialize";
 import { findWindowByWorkspace } from "../window/WindowManager";
 import { reuseOpenWorkspaceWindow } from "../window/reuseOpenWorkspaceWindow";
 import { getRestartSignalPath, getPackageRoot } from "../utils/appPaths";
+import { setActiveExtensionDevTools, type ExtensionDevToolHandlers } from "./mcpToolProxy";
 import { requireMcpAuth } from "./mcpAuth";
 import { selectFocusedRestartSessions } from "./restartContinuationSelection";
 import { tailFile, grepTailFile } from "./logTail";
@@ -701,6 +703,7 @@ export function cleanupExtensionDevServer() {
 }
 
 export function shutdownExtensionDevServer(): Promise<void> {
+  setActiveExtensionDevTools(undefined);
   return new Promise((resolve) => {
     if (!httpServerInstance) {
       resolve();
@@ -799,6 +802,10 @@ export async function startExtensionDevServer(
   }
 
   httpServerInstance = httpServer;
+  setActiveExtensionDevTools(createExtensionDevToolHandlers);
+  httpServer.once("close", () => {
+    if (httpServerInstance === httpServer) setActiveExtensionDevTools(undefined);
+  });
   return { httpServer, port };
 }
 
@@ -822,8 +829,14 @@ function createExtensionDevMcpServer(
     console.error("[MCP:nimbalyst-extension-dev] Server error:", error);
   };
 
-  // Register tool definitions
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
+  const tools = createExtensionDevToolHandlers(workspacePath);
+  server.setRequestHandler(ListToolsRequestSchema, tools.list);
+  server.setRequestHandler(CallToolRequestSchema, tools.call);
+  return server;
+}
+
+function createExtensionDevToolHandlers(workspacePath: string | undefined): ExtensionDevToolHandlers {
+  const list = async (): Promise<ListToolsResult> => {
     return {
       tools: [
         {
@@ -1139,14 +1152,13 @@ function createExtensionDevMcpServer(
                   required: ["extensionId", "toolName"],
                 },
               },
-            ]
+            ] satisfies ListToolsResult["tools"]
           : []),
       ],
     };
-  });
+  };
 
-  // Handle tool calls
-  server.setRequestHandler(CallToolRequestSchema, async (request: any) => {
+  const call: ExtensionDevToolHandlers["call"] = async (request: any) => {
     const { name, arguments: args } = request.params;
 
     // Strip MCP server prefix if present
@@ -2718,9 +2730,9 @@ ${script}
       console.error(`[MCP:nimbalyst-extension-dev] Tool args:`, JSON.stringify(args).slice(0, 500));
       throw error;
     }
-  });
+  };
 
-  return server;
+  return { list, call };
 }
 
 function getMcpSessionIdHeader(req: IncomingMessage): string | undefined {

@@ -19,6 +19,7 @@ import { deserialize } from 'node:v8';
 import * as os from 'os';
 import * as path from 'path';
 import { SQLiteDatabase } from '../SQLiteDatabase';
+import { openPGliteFromTemplate } from '../../../services/testSupport/pgliteTemplate';
 import {
   PGLiteToSQLiteMigrator,
   __TEST_HOOKS,
@@ -71,8 +72,8 @@ describe('PGLiteToSQLiteMigrator', () => {
     fs.mkdirSync(pgliteDir, { recursive: true });
     fs.mkdirSync(sqliteDir, { recursive: true });
 
-    pglite = new PGlite({ dataDir: pgliteDir });
-    await (pglite as unknown as { waitReady: Promise<void> }).waitReady;
+    // A copy of an initialized dataDir: this file tests the copy, not initdb.
+    pglite = await openPGliteFromTemplate(pgliteDir);
 
     sqlite = new SQLiteDatabase({
       dbDir: sqliteDir,

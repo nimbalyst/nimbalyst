@@ -1,16 +1,16 @@
 /**
- * Static singleton repository for TranscriptMigrationService access.
+ * Static singleton repository for TranscriptRuntime access.
  * Follows the same pattern as TranscriptEventRepository: the Electron main
  * process calls setService() at startup, and SessionManager accesses
  * the service via the static methods.
  */
 
-import type { TranscriptMigrationService } from '../../ai/server/transcript/TranscriptMigrationService';
+import type { TranscriptRuntime } from '../../ai/server/transcript/TranscriptRuntime';
 
-let serviceInstance: TranscriptMigrationService | null = null;
+let serviceInstance: TranscriptRuntime | null = null;
 
 export const TranscriptMigrationRepository = {
-  setService(service: TranscriptMigrationService): void {
+  setService(service: TranscriptRuntime): void {
     serviceInstance = service;
   },
 
@@ -18,7 +18,7 @@ export const TranscriptMigrationRepository = {
     serviceInstance = null;
   },
 
-  getService(): TranscriptMigrationService {
+  getService(): TranscriptRuntime {
     if (!serviceInstance) {
       throw new Error('Transcript migration service has not been provided to the runtime');
     }

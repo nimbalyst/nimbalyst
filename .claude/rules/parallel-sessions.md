@@ -4,7 +4,7 @@ Several sessions run against this checkout at once. A whole-file `Write` silentl
 
 Before launching parallel work, list the files each slice touches and confirm the sets are disjoint. Source files alone are not a disjointness check; the usual collisions are `CHANGELOG.md`, `docs/FEATURE_INVENTORY.md`, `CLAUDE.md` and `.claude/rules/*`, `package.json` and the lockfile, barrel `index.ts` files, shared type modules, and registries such as `KeyboardShortcutsDialog.tsx`. If two slices need one of these, they are one slice, or one slice owns the file for the batch.
 
-Never edit `CHANGELOG.md` before a commit is requested, even when working alone. The entry is written as part of preparing the commit; see [/commit](../commands/commit.md). An entry written early describes code not yet in the tree and puts every concurrent session into the same file.
+Never edit `CHANGELOG.md` outside of preparing a commit, even when working alone. The entry is written as part of preparing the commit; see [/commit](../commands/commit.md). An entry written early describes code not yet in the tree and puts every concurrent session into the same file.
 
 Orchestrator duties:
 

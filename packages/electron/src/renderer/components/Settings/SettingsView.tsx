@@ -1,9 +1,9 @@
+import { track } from '../../analytics/track';
 import { ProjectAppearancePanel } from './panels/ProjectAppearancePanel';
 import { SAVED_CREDENTIAL } from '../../../shared/providerCredentials';
 import { ProviderCredentialsPanel } from '../GlobalSettings/panels/ProviderCredentialsPanel';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
-import { usePostHog } from 'posthog-js/react';
 import { MaterialSymbol } from '@nimbalyst/runtime';
 import { getExtensionLoader } from '@nimbalyst/runtime';
 import { store } from '@nimbalyst/runtime/store';
@@ -82,6 +82,8 @@ import { ProjectSharingPanel, type ProjectSettingsTarget } from './panels/Projec
 import { ProjectAIProvidersPanel } from './panels/ProjectAIProvidersPanel';
 import { ProjectWorktreesPanel } from './panels/ProjectWorktreesPanel';
 import { fetchProviderModels } from './providerModelFetch';
+import type { ModelEffortDefaultsProps } from '../GlobalSettings/panels/AvailableModelsSection';
+import type { EffortLevel } from '@nimbalyst/runtime/ai/server/effortLevels';
 
 /**
  * Providers whose model catalog comes from their own CLI rather than from a
@@ -279,7 +281,6 @@ export function SettingsView({
   marketplaceInstallRequest = null,
   onMarketplaceInstallRequestHandled,
 }: SettingsViewProps) {
-  const posthog = usePostHog();
   const developerMode = useAtomValue(developerModeAtom);
   const teamsConfigured = useAtomValue(teamsConfiguredAtom);
   const pgliteActive = useAtomValue(dbActiveBackendAtom) === 'pglite';
@@ -545,7 +546,7 @@ export function SettingsView({
         }
       }
 
-      posthog?.capture('ai_provider_configured', {
+      track('ai_provider_configured', {
         provider,
         modelCount: CLI_CATALOG_PROVIDERS.has(provider) ? 0 : models.length,
         action: enabled ? 'enabled' : 'disabled'
@@ -712,7 +713,7 @@ export function SettingsView({
 
           if (enabled) {
             const modelName = modelId.includes(':') ? modelId.split(':')[1] : modelId;
-            posthog?.capture('ai_model_selected', {
+            track('ai_model_selected', {
               provider: selectedCategory,
               modelName
             });
@@ -844,6 +845,27 @@ export function SettingsView({
       },
     });
 
+    // Per-model default effort, stored on the provider's own settings entry
+    // next to `hiddenModels`. Global only: project overrides don't carry it,
+    // and the main process resolves pins from global settings.
+    const makeEffortProps = (providerId: string): ModelEffortDefaultsProps | undefined => {
+      if (scope === 'project') return undefined;
+      return {
+        effortDefaults: (providers[providerId]?.modelEffortDefaults ?? {}) as Record<string, EffortLevel>,
+        onEffortDefaultChange: (modelId: string, level: EffortLevel | null) => {
+          setProviders(prev => {
+            const { [modelId]: _removed, ...rest } = prev[providerId]?.modelEffortDefaults ?? {};
+            const next = level ? { ...rest, [modelId]: level } : rest;
+            return {
+              ...prev,
+              [providerId]: { ...prev[providerId], modelEffortDefaults: next },
+            };
+          });
+          debouncedSave();
+        },
+      };
+    };
+
     // Helper to wrap provider panels with override wrapper when in project scope
     const wrapWithOverride = (providerId: string, providerName: string, panel: React.ReactNode) => {
       if (scope === 'project' && workspacePath) {
@@ -900,12 +922,14 @@ export function SettingsView({
           <ClaudeCodePanel
             {...commonProps}
             {...makeVisibilityHandlers('claude-code')}
+            effort={makeEffortProps('claude-code')}
             cli={{
               config: providers['claude-code-cli'] || { enabled: false, testStatus: 'idle' },
               availableModels: availableModels['claude-code-cli'] || [],
               loading: loading['claude-code-cli'] || false,
               onToggle: (enabled: boolean) => handleProviderToggle('claude-code-cli', enabled),
               ...makeVisibilityHandlers('claude-code-cli'),
+              effort: makeEffortProps('claude-code-cli'),
             }}
             scope={scope === 'project' ? 'project' : 'user'}
             workspacePath={scope === 'project' ? workspacePath ?? undefined : undefined}
@@ -914,7 +938,15 @@ export function SettingsView({
       case 'openai':
         return wrapWithOverride('openai', 'OpenAI', <OpenAIPanel {...commonProps} />);
       case 'openai-codex':
-        return wrapWithOverride('openai-codex', 'OpenAI Codex', <OpenAICodexPanel {...commonProps} />);
+        return wrapWithOverride(
+          'openai-codex',
+          'OpenAI Codex',
+          <OpenAICodexPanel
+            {...commonProps}
+            {...makeVisibilityHandlers('openai-codex')}
+            effort={makeEffortProps('openai-codex')}
+          />,
+        );
       case 'opencode':
         return wrapWithOverride(
           'opencode',
@@ -943,7 +975,14 @@ export function SettingsView({
         return wrapWithOverride(
           'antigravity-gemini-agent',
           'Gemini',
-          <GeminiPanel config={commonProps.config} onToggle={commonProps.onToggle} />,
+          <GeminiPanel
+            config={commonProps.config}
+            onToggle={commonProps.onToggle}
+            availableModels={commonProps.availableModels}
+            loading={commonProps.loading}
+            {...makeVisibilityHandlers('antigravity-gemini-agent')}
+            effort={makeEffortProps('antigravity-gemini-agent')}
+          />,
         );
       case 'lmstudio':
         return wrapWithOverride('lmstudio', 'LM Studio', <LMStudioPanel {...commonProps} />);

@@ -1,5 +1,6 @@
+import { ALL_MCP_PROVIDER_IDS, MCP_PROVIDER_IDS } from '@nimbalyst/runtime/types/MCPServerConfig';
+import { track } from '../../../analytics/track';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { usePostHog } from 'posthog-js/react';
 import { useAtomValue } from 'jotai';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { ErrorBoundary } from '../../ErrorBoundary';
@@ -37,22 +38,19 @@ interface MCPServerConfig {
   enabledForProviders?: string[];
 }
 
-const MCP_PROVIDER_IDS = {
-  CLAUDE_AGENT: 'claude-agent',
-  CODEX: 'codex',
-} as const;
-
-const ALL_MCP_PROVIDER_IDS = [MCP_PROVIDER_IDS.CLAUDE_AGENT, MCP_PROVIDER_IDS.CODEX] as const;
+const settingsProviders = [MCP_PROVIDER_IDS.CLAUDE_AGENT, MCP_PROVIDER_IDS.CODEX, MCP_PROVIDER_IDS.GEMINI] as const;
 
 const PROVIDER_LABELS: Record<string, string> = {
   'claude-agent': 'Claude',
   'codex': 'Codex',
+  'gemini': 'Gemini',
 };
 
 /** Maps MCP provider IDs to app settings provider IDs */
 const MCP_TO_APP_PROVIDER: Record<string, string> = {
   'claude-agent': 'claude-code',
   'codex': 'openai-codex',
+  'gemini': 'antigravity-gemini-agent',
 };
 
 function getEffectiveProviders(config: MCPServerConfig): string[] {
@@ -644,14 +642,13 @@ interface MCPServersPanelProps {
 }
 
 function MCPServersPanelInner({ scope = 'user', workspacePath }: MCPServersPanelProps = {}) {
-  const posthog = usePostHog();
   const { theme } = useTheme();
   const isDark = theme === 'dark' || theme === 'crystal-dark';
   const appEnabledProviders = useAtomValue(enabledProvidersAtom);
 
   // Only show MCP provider columns for providers that are enabled in app settings
   const visibleMcpProviders = useMemo(() =>
-    ALL_MCP_PROVIDER_IDS.filter((mcpId) => {
+    settingsProviders.filter((mcpId) => {
       const appId = MCP_TO_APP_PROVIDER[mcpId];
       return appId ? appEnabledProviders.includes(appId) : true;
     }),
@@ -1095,7 +1092,7 @@ function MCPServersPanelInner({ scope = 'user', workspacePath }: MCPServersPanel
     result: MCPOAuthTriggerResult,
     retryAfterCacheClear = false
   ) => {
-    posthog?.capture('mcp_oauth_authorize', buildMCPOAuthAnalyticsProperties(result, {
+    track('mcp_oauth_authorize', buildMCPOAuthAnalyticsProperties(result, {
       templateId: selectedTemplate?.id || null,
       retryAfterCacheClear,
     }));
@@ -1383,7 +1380,7 @@ function MCPServersPanelInner({ scope = 'user', workspacePath }: MCPServersPanel
 
       // Track successful MCP server configuration
       const isNewServer = !selectedServer || selectedServer.name !== formName.trim();
-      posthog?.capture('mcp_server_added', {
+      track('mcp_server_added', {
         templateId: selectedTemplate?.id || null,
         scope,
         isCustom: !selectedTemplate,
@@ -1482,7 +1479,7 @@ function MCPServersPanelInner({ scope = 'user', workspacePath }: MCPServersPanel
 
       if (config.mcpServers[serverName]) {
         const serverConfig = config.mcpServers[serverName];
-        if (providers.length === ALL_MCP_PROVIDER_IDS.length) {
+        if (ALL_MCP_PROVIDER_IDS.every(id => providers.includes(id))) {
           // All enabled: remove both fields for clean JSON
           delete serverConfig.enabledForProviders;
           delete serverConfig.disabled;
@@ -1636,7 +1633,7 @@ function MCPServersPanelInner({ scope = 'user', workspacePath }: MCPServersPanel
         setTestMessage('Connection successful');
         setTestHelpUrl(null);
         // Track successful test
-        posthog?.capture('mcp_server_test_result', {
+        track('mcp_server_test_result', {
           templateId: selectedTemplate?.id || null,
           success: true,
           durationMs
@@ -1653,7 +1650,7 @@ function MCPServersPanelInner({ scope = 'user', workspacePath }: MCPServersPanel
         }
         setTestHelpUrl(result.helpUrl || null);
         // Track failed test
-        posthog?.capture('mcp_server_test_result', {
+        track('mcp_server_test_result', {
           templateId: selectedTemplate?.id || null,
           success: false,
           errorType: categorizeTestError(result.error),
@@ -1666,7 +1663,7 @@ function MCPServersPanelInner({ scope = 'user', workspacePath }: MCPServersPanel
       setTestMessage(errorMsg);
       setTestHelpUrl(null);
       // Track test exception
-      posthog?.capture('mcp_server_test_result', {
+      track('mcp_server_test_result', {
         templateId: selectedTemplate?.id || null,
         success: false,
         errorType: 'exception'
@@ -2631,7 +2628,9 @@ function MCPServersPanelInner({ scope = 'user', workspacePath }: MCPServersPanel
                                 onChange={(e) => {
                                   handleProviderToggle(
                                     server.name,
-                                    e.target.checked ? [...visibleMcpProviders] : [],
+                                    e.target.checked
+                                      ? [...new Set([...effectiveProviders, ...visibleMcpProviders])]
+                                      : effectiveProviders.filter(id => !visibleMcpProviders.some(visible => visible === id)),
                                   );
                                 }}
                                 className="w-3.5 h-3.5 accent-[var(--nim-primary)] cursor-pointer"

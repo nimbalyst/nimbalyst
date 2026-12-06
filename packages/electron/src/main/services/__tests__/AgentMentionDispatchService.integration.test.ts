@@ -177,6 +177,8 @@ function memoryQueue(): QueuedPromptsStore {
       if (row) { row.status = 'failed'; row.errorMessage = errorMessage; }
     },
     async delete(id) { rows.delete(id); },
+    async supersedePendingWakeups() { return []; },
+    async appendToPendingReport() { return null; },
     async rollbackExecuting() { return 0; },
     async rollbackAllExecuting() { return 0; },
     async sweepExecutingOnBoot() { return { completed: 0, failed: 0, rolledBack: 0 }; },

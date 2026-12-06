@@ -1,3 +1,4 @@
+import { track } from '../analytics/track';
 import { useEffect, useRef } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import type { ContentMode } from '../types/WindowModeTypes';
@@ -19,7 +20,6 @@ import { prRemoteAtom } from '../store/atoms/pullRequests';
 import { developerModeAtom } from '../store/atoms/appSettings';
 import { sessionLaunchPopupRequestAtom, trackerQuickCreateRequestAtom } from '../store/atoms/appCommands';
 import { titleBarCreateMenusAtom, type TitleBarCreateMenuItem } from '../store/atoms/titleBarCreate';
-import posthog from 'posthog-js';
 
 interface KeyboardShortcutsOptions {
   // Mode state
@@ -340,20 +340,20 @@ export function useKeyboardShortcuts({
         if (isFullscreenPanelActive) {
           // Exit the fullscreen panel and surface the agent kanban view.
           exitFullscreenPanel();
-          posthog.capture('session_view_mode_switched', { fromMode: currentViewMode, toMode: 'kanban' });
+          track('session_view_mode_switched', { fromMode: currentViewMode, toMode: 'kanban' });
           setViewMode('kanban');
           setActiveMode('agent');
         } else if (activeMode === 'agent') {
           // Toggle kanban on/off
           const newMode = currentViewMode === 'kanban' ? 'list' : 'kanban';
-          posthog.capture('session_view_mode_switched', {
+          track('session_view_mode_switched', {
             fromMode: currentViewMode,
             toMode: newMode,
           });
           setViewMode(newMode);
         } else {
           // Switch to agent mode and set kanban view
-          posthog.capture('session_view_mode_switched', {
+          track('session_view_mode_switched', {
             fromMode: currentViewMode,
             toMode: 'kanban',
           });

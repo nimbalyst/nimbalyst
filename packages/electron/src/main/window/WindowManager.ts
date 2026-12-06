@@ -16,11 +16,7 @@ import { isWorktreePath, resolveProjectPath, resolveProjectPathCandidates } from
 import { getPreloadPath } from '../utils/appPaths';
 import { createUnresponsiveHandler } from './unresponsiveHandler';
 import { recoverAfterProjectWindowClosed } from './ApplicationWindowRecovery';
-import {
-  setFileSystemService,
-  clearFileSystemServiceFor,
-  setFileSystemServiceFor,
-} from '@nimbalyst/runtime';
+import { setFileSystemService, clearFileSystemServiceFor, setFileSystemServiceFor } from '@nimbalyst/runtime/core/FileSystemService';
 import { navigationHistoryService } from '../services/NavigationHistoryService';
 import { revealReadyWindow } from './revealReadyWindow';
 import { registerStartupWindow } from './StartupActivation';

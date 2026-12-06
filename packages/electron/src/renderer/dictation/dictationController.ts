@@ -1,3 +1,4 @@
+import { track } from '../analytics/track';
 /**
  * Dictation controller: one per window.
  *
@@ -9,7 +10,6 @@
  * Never submits anything. Separate from Voice Mode.
  */
 
-import posthog from 'posthog-js';
 import { store } from '@nimbalyst/runtime/store';
 import {
   DICTATION_IPC,
@@ -548,7 +548,7 @@ export function getDictationController(): DictationController {
       notify: (title, message) => {
         errorNotificationService.showWarning(title, message, { allowDuplicate: true });
       },
-      capture: (event, properties) => posthog.capture(event, properties),
+      capture: (event, properties) => track(event, properties),
       contextStrings: () =>
         gatherDictationContextStrings(store.get(activeFilePathAtom), store.get(rawFileTreeAtom) as any),
       newId: () => crypto.randomUUID(),

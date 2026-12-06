@@ -2,6 +2,8 @@ import { handleConsumeSessionInbox } from './tools/consumeSessionInbox';
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { FIRST_PARTY_TOOL_TO_SERVER, MCP_CORE, MCP_EXTENSION_DEV, MCP_PROXY_TOOL_NAMES, extensionServerConfigKey, isExtensionServerConfigKey, parseMcpProxyCall } from "@nimbalyst/runtime/ai/server";
+import { activeExtensionDevTools, proxyToolSchemas, searchProxyCatalog, validateProxyArguments } from "./mcpToolProxy";
 import { connectMcpTransport } from "./connectMcpTransport";
 import {
   CallToolRequestSchema,
@@ -135,6 +137,10 @@ import {
   selectFirstPartyToolsForEndpoint,
   selectExtensionToolsForEndpoint,
   applyCoreAlwaysLoadMeta,
+  parseToolAllowlist,
+  parseProxyServers,
+  extensionShortNameFromId,
+  filterToolsByAllowlist,
 } from "./mcpEndpointRouting";
 
 // Re-export functions that don't need transport state
@@ -404,7 +410,7 @@ const META_AGENT_TOOL_NAMES = new Set(META_AGENT_TOOL_DEFS.map((t) => t.name));
 
 // ---- MCP Server Factory ----
 
-function createSharedMcpServer(
+export function createSharedMcpServer(
   workspacePath: string | undefined,
   sessionId: string | undefined,
   endpoint: McpEndpointSelection = { kind: "legacy" },
@@ -412,7 +418,11 @@ function createSharedMcpServer(
   // (set for the meta-agent profile and when the settings kill-switch is on)
   // while still serving session-context + meta-agent. Session-context and
   // meta-agent are unaffected.
-  excludeHostSettings: boolean = false
+  excludeHostSettings: boolean = false,
+  // `tools=a,b,c` query: ListTools serves only these and CallTool rejects the
+  // rest. Used by providers whose harness has a tool-schema budget (agy).
+  toolAllowlist?: ReadonlySet<string>,
+  proxyServers?: ReadonlySet<string>
 ): Server {
   // Name the server after the endpoint it serves so multi-endpoint logs are
   // distinguishable. The SDK namespaces tools by the client's config-key, not
@@ -422,7 +432,7 @@ function createSharedMcpServer(
       ? endpoint.configKey
       : endpoint.kind === "extension"
         ? `nimbalyst-${endpoint.extensionShortName}`
-        : "nimbalyst-fallback";
+        : endpoint.kind === "proxy" ? MCP_CORE : "nimbalyst-fallback";
 
   const server = new Server(
     { name: serverName, version: "1.0.0" },
@@ -433,46 +443,12 @@ function createSharedMcpServer(
     console.error(`[MCP:${serverName}] Server error:`, error);
   };
 
-  // Register tool list handler
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
-    let allTools: Array<{ name: string; description: string; inputSchema: any }>;
-
-    if (endpoint.kind === "extension") {
-      // Per-extension endpoint: only this extension's tools, no first-party.
-      // Return before building the first-party `builtInTools` array — in
-      // particular `buildSessionMetaToolSchemas` does an async tag lookup that
-      // would otherwise run (and be discarded) on every extension endpoint.
-      const currentFilePath = sessionId
-        ? documentStateBySession.get(sessionId)?.filePath
-        : undefined;
-      const extensionTools = await getAvailableExtensionTools(
-        workspacePath,
-        currentFilePath
-      );
-      // Backend-module-registered tools (executed by the module, not the
-      // renderer) live in a parallel registry; merge them in for this endpoint.
-      // This server serves one Nimbalyst session, so owned-sessions tools are
-      // filtered for that session here (the registry itself is per workspace).
-      const backendTools = await filterBackendToolsForSession(
-        await getAvailableBackendTools(workspacePath, currentFilePath),
-        sessionId
-      );
-      allTools = [
-        ...selectExtensionToolsForEndpoint(extensionTools, endpoint.extensionShortName),
-        ...selectExtensionToolsForEndpoint(backendTools, endpoint.extensionShortName),
-      ].map((tool) => ({
-        name: sanitizeToolName(tool.name),
-        description: tool.description,
-        inputSchema: tool.inputSchema,
-      }));
-      return { tools: dedupeAndWarn(allTools, serverName) };
-    }
-
+  async function listBuiltInTools() {
     // update_session_meta carries a dynamic description (workspace tag list);
     // built async per session. Folded into the eager core (`nimbalyst`).
     const sessionMetaSchemas = await buildSessionMetaToolSchemas(sessionId ?? "");
 
-    const builtInTools: Array<{ name: string; description: string; inputSchema: any }> = [
+    return [
       ...getEditorToolSchemas(sessionId),
       ...CANVAS_WORKING_SET_TOOL_SCHEMAS.map((tool) => ({ ...tool })),
       ...getCollabIndexToolSchemas(),
@@ -491,7 +467,83 @@ function createSharedMcpServer(
       ...META_AGENT_TOOL_DEFS,
       ...sessionMetaSchemas,
     ];
+  }
 
+  async function listExtensionTools() {
+    const filePath = sessionId ? documentStateBySession.get(sessionId)?.filePath : undefined;
+    const [renderer, backend] = await Promise.all([
+      getAvailableExtensionTools(workspacePath, filePath),
+      getAvailableBackendTools(workspacePath, filePath).then(tools => filterBackendToolsForSession(tools, sessionId)),
+    ]);
+    return [...renderer, ...backend];
+  }
+
+  const extensionServers = new Set(Array.from(proxyServers ?? []).filter(isExtensionServerConfigKey));
+
+  async function proxyCatalog() {
+    type Target = {
+      name: string;
+      description: string;
+      inputSchema: object;
+      route?: { kind: "renderer" | "backend"; extensionId: string; name: string } | { kind: "dev"; name: string };
+    };
+    const targets: Target[] = (await listBuiltInTools()).filter(tool => {
+      const owner = FIRST_PARTY_TOOL_TO_SERVER.get(tool.name);
+      if (!owner || owner === MCP_EXTENSION_DEV || (excludeHostSettings && SETTINGS_TOOL_NAMES.has(tool.name))) return false;
+      // Older clients select individual tools. An unscoped proxy exposes none.
+      return proxyServers ? proxyServers.has(owner) : toolAllowlist?.has(tool.name);
+    });
+    if (extensionServers.size) {
+      for (const tool of await listExtensionTools()) {
+        const owner = extensionServerConfigKey(extensionShortNameFromId(tool.extensionId));
+        if (!extensionServers.has(owner)) continue;
+        targets.push({
+          name: `mcp__${owner}__${sanitizeToolName(tool.name)}`,
+          description: tool.description,
+          inputSchema: tool.inputSchema,
+          route: { kind: "moduleId" in tool ? "backend" : "renderer", extensionId: tool.extensionId, name: tool.name },
+        });
+      }
+    }
+    if (proxyServers?.has(MCP_EXTENSION_DEV) && activeExtensionDevTools) {
+      for (const tool of (await activeExtensionDevTools(workspacePath).list()).tools) {
+        targets.push({
+          name: `mcp__${MCP_EXTENSION_DEV}__${tool.name}`,
+          description: tool.description ?? "",
+          inputSchema: tool.inputSchema,
+          route: { kind: "dev", name: tool.name },
+        });
+      }
+    }
+    // A pair of extensions with the same short name, or dotted and underscored
+    // tools within one extension, can collapse to the same agent-facing name.
+    const counts = new Map<string, number>();
+    for (const target of targets) counts.set(target.name, (counts.get(target.name) ?? 0) + 1);
+    return targets.filter(tool => counts.get(tool.name) === 1 && (!toolAllowlist || toolAllowlist.has(tool.name)));
+  }
+
+  // Register tool list handler
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    if (endpoint.kind === "proxy") return { tools: proxyToolSchemas };
+    let allTools: Array<{ name: string; description: string; inputSchema: any }>;
+
+    if (endpoint.kind === "extension") {
+      // Per-extension endpoint: only this extension's tools, no first-party.
+      // Return before building the first-party `builtInTools` array — in
+      // particular `buildSessionMetaToolSchemas` does an async tag lookup that
+      // would otherwise run (and be discarded) on every extension endpoint.
+      const extensionTools = await listExtensionTools();
+      allTools = selectExtensionToolsForEndpoint(extensionTools, endpoint.extensionShortName).map(tool => ({
+        name: sanitizeToolName(tool.name),
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+      }));
+      return {
+        tools: filterToolsByAllowlist(dedupeAndWarn(allTools, serverName), toolAllowlist),
+      };
+    }
+
+    const builtInTools = await listBuiltInTools();
     if (endpoint.kind === "firstParty") {
       // First-party endpoint: only the topology subset for this server.
       allTools = selectFirstPartyToolsForEndpoint(
@@ -513,7 +565,9 @@ function createSharedMcpServer(
       allTools = [];
     }
 
-    return { tools: dedupeAndWarn(allTools, serverName) };
+    return {
+      tools: filterToolsByAllowlist(dedupeAndWarn(allTools, serverName), toolAllowlist),
+    };
   });
 
   // Register tool execution handler. Tracker schema lookups are process-global
@@ -525,11 +579,53 @@ function createSharedMcpServer(
   // watchdog never aborts a question the user is still looking at, and the
   // abort signal so a cancelled call tears its waiter down (#1341).
   server.setRequestHandler(CallToolRequestSchema, withTrackerSchemaWorkspace(workspacePath, async (request: any, extra: any) => {
+    if (endpoint.kind === "proxy") {
+      const { name: operation, arguments: input } = request.params;
+      const fail = (text: string) => ({ content: [{ type: "text", text }], isError: true });
+      if (operation === MCP_PROXY_TOOL_NAMES.SEARCH) {
+        if (typeof input?.query !== "string") return fail("Expected a search query.");
+        const matches = searchProxyCatalog(await proxyCatalog(), input.query);
+        const schemas = matches.map(({ route: _route, ...schema }) => schema);
+        return { content: [{ type: "text", text: JSON.stringify(schemas) }] };
+      }
+      if (operation !== MCP_PROXY_TOOL_NAMES.CALL) return fail("Unknown proxy operation.");
+      const call = parseMcpProxyCall(input);
+      if (!call) return fail("Expected a tool name and arguments_json encoding a JSON object.");
+      const tool = (await proxyCatalog()).find(candidate => candidate.name === call.name);
+      if (!tool) return fail("Tool unavailable in this session.");
+      const validation = validateProxyArguments(tool.inputSchema, call.args);
+      if (!validation.valid) return fail(validation.errorMessage);
+      const route = tool.route;
+      if (route?.kind === "dev") {
+        const dev = activeExtensionDevTools?.(workspacePath);
+        if (!dev) return fail("Tool unavailable in this session.");
+        return dev.call({ ...request, params: { ...request.params, name: route.name, arguments: call.args } });
+      }
+      if (route?.kind === "renderer") {
+        return handleExtensionTool(route.name, call.name, call.args, sessionId, workspacePath, route.extensionId);
+      }
+      if (route?.kind === "backend") {
+        const workspace = workspacePath && await resolveBackendWorkspacePath(workspacePath);
+        return handleBackendTool(route.name, call.name, call.args, workspace, {
+          sessionId: sessionId ?? null, caller: "agent", extensionId: route.extensionId,
+        });
+      }
+      // Keep MCP request metadata, progress notifications, abort signal and
+      // the connection's session/workspace when invoking the usual handler.
+      request = { ...request, params: { ...request.params, name: call.name, arguments: call.args } };
+    }
     const { name, arguments: args } = request.params;
     logger.mcp.debug(`[MCP Server] Tool called: ${name}`);
 
     // Strip MCP server prefix if present
     const toolName = name.replace(/^mcp__nimbalyst__/, "");
+
+    if (toolAllowlist && !toolAllowlist.has(toolName)) {
+      return {
+        content: [{ type: "text", text: `Tool not available in this session: ${toolName}` }],
+        isError: true,
+      };
+    }
 
     try {
       switch (toolName) {
@@ -1002,7 +1098,9 @@ async function tryCreateServer(port: number): Promise<any> {
             workspacePath,
             sessionId,
             mcpEndpoint ?? { kind: "legacy" },
-            parsedUrl.query.hostExcludeSettings === "1"
+            parsedUrl.query.hostExcludeSettings === "1",
+            parseToolAllowlist(parsedUrl.query.tools),
+            parseProxyServers(parsedUrl.query.server)
           );
 
           // Create SSE transport. The message path must match this endpoint so
@@ -1151,7 +1249,9 @@ async function tryCreateServer(port: number): Promise<any> {
               workspacePath,
               nimbalystSessionId,
               mcpEndpoint ?? { kind: "legacy" },
-              parsedUrl.query.hostExcludeSettings === "1"
+              parsedUrl.query.hostExcludeSettings === "1",
+              parseToolAllowlist(parsedUrl.query.tools),
+              parseProxyServers(parsedUrl.query.server)
             );
             if (workspacePath) {
               if (!serversByWorkspace.has(workspacePath)) {

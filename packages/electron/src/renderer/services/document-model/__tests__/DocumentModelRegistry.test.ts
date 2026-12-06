@@ -56,6 +56,34 @@ describe('DocumentModelRegistry', () => {
     h2.detach();
   });
 
+  it('preserves virtual:// URI scheme without collapsing // to /', () => {
+    const uri = 'virtual://com.nimbalyst.browser/tab-1?url=https%3A%2F%2Fexample.com';
+    const { model, handle } = DocumentModelRegistry.getOrCreate(uri);
+    expect(model.filePath).toBe(uri);
+    expect(DocumentModelRegistry.has(uri)).toBe(true);
+    expect(DocumentModelRegistry.get(uri)).toBe(model);
+    handle.detach();
+  });
+
+  it('keeps a trailing slash in a virtual tab query as part of its identity', () => {
+    const uri = 'virtual://reader/page?next=';
+    const withSlash = DocumentModelRegistry.getOrCreate(uri + '/');
+    const withoutSlash = DocumentModelRegistry.getOrCreate(uri);
+    expect(withSlash.model.filePath).toBe(uri + '/');
+    expect(withSlash.model).not.toBe(withoutSlash.model);
+    withSlash.handle.detach();
+    withoutSlash.handle.detach();
+  });
+
+  it('reuses the same model for a doubled slash after a Windows drive letter', () => {
+    const doubled = DocumentModelRegistry.getOrCreate('C://work/note.md');
+    const canonical = DocumentModelRegistry.getOrCreate('C:/work/note.md');
+    expect(doubled.model.filePath).toBe('C:/work/note.md');
+    expect(doubled.model).toBe(canonical.model);
+    doubled.handle.detach();
+    canonical.handle.detach();
+  });
+
   it('disposes model when ref count reaches zero via release', () => {
     const { model, handle } = DocumentModelRegistry.getOrCreate('/test/a.md');
     expect(DocumentModelRegistry.has('/test/a.md')).toBe(true);

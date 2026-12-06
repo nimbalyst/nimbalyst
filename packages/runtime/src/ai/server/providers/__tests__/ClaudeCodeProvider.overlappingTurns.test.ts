@@ -8,7 +8,7 @@
  * another subprocess beside it.
  */
 
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('electron', async () => ({
   app: { ...(await import('../../../../../../electron/test-stubs/privateUserData')).testApp, isPackaged: false },
@@ -30,6 +30,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
 
 import os from 'os';
 import { ClaudeCodeProvider } from '../ClaudeCodeProvider';
+import { AISessionsRepository } from '../../../../storage/repositories/AISessionsRepository';
 
 const INIT_CHUNK = {
   type: 'system',
@@ -128,6 +129,7 @@ describe('overlapping ClaudeCodeProvider turns', () => {
   const started: LiveQuery[] = [];
 
   beforeEach(() => {
+    AISessionsRepository.setStore({ get: async () => ({ metadata: {} }) } as never);
     started.length = 0;
     queryMock.mockReset();
     queryMock.mockImplementation(({ options }: { options: { abortController: AbortController } }) => {
@@ -136,6 +138,7 @@ describe('overlapping ClaudeCodeProvider turns', () => {
       return query;
     });
   });
+  afterEach(() => AISessionsRepository.clearStore());
 
   it('keeps the newer turn stoppable after the older turn tears down', async () => {
     const provider = await makeProvider();

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { it, expect, vi } from 'vitest';
+import { afterAll, it, expect, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,6 +9,16 @@ import { prepareShellCheckoutBaseline } from '../ShellCheckoutBaseline';
 import { SHELL_BASELINE_CAPTURE_MS } from '../ShellContentBaseline';
 import { contentFingerprint } from '../../../file/knownFileWrites';
 import { ShellTrackingCoverage } from '../ShellTrackingCoverage';
+import { assertGitSandbox, FIXTURE_AUTHOR, gitSandboxEnv, sandboxProcessGitEnv } from '../../testSupport/gitTestSandbox';
+
+// prepareShellCheckoutBaseline spawns git with process.env; keep a hook's GIT_DIR out of it.
+afterAll(sandboxProcessGitEnv());
+
+/** Fixture git in the sandbox env, asserting the toplevel before anything that mutates an existing repo. */
+function fixtureGit(cwd: string, ...args: string[]): string {
+  if (args[0] !== 'init' && args[0] !== 'rev-parse') assertGitSandbox(cwd);
+  return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: gitSandboxEnv() });
+}
 
 type GitExec = (command: string, args: readonly string[], options: ExecFileOptionsWithStringEncoding,
   callback: (error: Error | null, stdout: string, stderr: string) => void) => ReturnType<typeof execFile>;
@@ -67,7 +77,7 @@ it('shares one decreasing deadline across inventory, content and common-director
 
 it.each(['inventory', 'content'])('reports a timed-out %s git call and abstains from identical rebuild links', async site => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'nim-baseline-timeout-')));
-  const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+  const git = (...args: string[]) => fixtureGit(root, ...args);
   const file = path.join(root, 'generated.d.ts');
   const persist = vi.fn(async (_e: ShellFileEvidence) => 'persisted' as const);
   const coverage = new ShellTrackingCoverage({ load: async () => undefined, save: async () => {}, notify: () => {} });
@@ -83,7 +93,7 @@ it.each(['inventory', 'content'])('reports a timed-out %s git call and abstains 
   const realExec = vi.mocked(execFile).getMockImplementation()!;
   let generation: string | undefined;
   try {
-    git('init', '-q'); git('config', 'user.email', 'fixture@example.invalid'); git('config', 'user.name', 'Fixture');
+    git('init', '-q'); git('config', 'user.email', FIXTURE_AUTHOR.email); git('config', 'user.name', FIXTURE_AUTHOR.name);
     expect(await fs.realpath(git('rev-parse', '--show-toplevel').trim())).toBe(root);
     await fs.writeFile(file, 'baseline\n'); git('add', '.'); git('commit', '-qm', 'baseline');
     vi.mocked(execFile).mockImplementation(((command, args, options, callback) => {
@@ -128,7 +138,7 @@ it.each(['inventory', 'content'])('reports a timed-out %s git call and abstains 
 it('excludes checkout copies but retains edits committed by the creating tool and subsequent shell edits', async () => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'nim-checkout-regression-'));
   const root = await fs.realpath(temp), nested = path.join(root, 'scratch', 'checkout');
-  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+  const git = (cwd: string, ...args: string[]) => fixtureGit(cwd, ...args);
   const links: ShellFileEvidence[] = [];
   let emit!: (file: string) => void;
   let now = Date.now();
@@ -148,8 +158,8 @@ it('excludes checkout copies but retains edits committed by the creating tool an
   let generation: string | undefined;
   try {
     git(root, 'init', '-q');
-    git(root, 'config', 'user.email', 'fixture@example.invalid');
-    git(root, 'config', 'user.name', 'Fixture');
+    git(root, 'config', 'user.email', FIXTURE_AUTHOR.email);
+    git(root, 'config', 'user.name', FIXTURE_AUTHOR.name);
     expect(await fs.realpath(git(root, 'rev-parse', '--show-toplevel').trim())).toBe(root);
     await fs.mkdir(path.join(root, '.claude'));
     await fs.writeFile(path.join(root, '.claude', 'unchanged.md'), 'checkout\n');
@@ -187,7 +197,7 @@ it('excludes checkout copies but retains edits committed by the creating tool an
 it.each(['alone', 'external session', 'overlapping shell'])('ignores cold-cache identical rebuilds with %s while retaining real change evidence', async mode => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'nim-rebuild-regression-'));
   const root = await fs.realpath(temp);
-  const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+  const git = (...args: string[]) => fixtureGit(root, ...args);
   const links: ShellFileEvidence[] = [];
   let emit!: (file: string) => void;
   let now = Date.now();
@@ -207,7 +217,7 @@ it.each(['alone', 'external session', 'overlapping shell'])('ignores cold-cache 
   let generation: string | undefined;
   let other: string | undefined;
   try {
-    git('init', '-q'); git('config', 'user.email', 'fixture@example.invalid'); git('config', 'user.name', 'Fixture');
+    git('init', '-q'); git('config', 'user.email', FIXTURE_AUTHOR.email); git('config', 'user.name', FIXTURE_AUTHOR.name);
     expect(await fs.realpath(git('rev-parse', '--show-toplevel').trim())).toBe(root);
     for (const file of ['generated.d.ts', 'dirty.ts', 'revert.ts', 'committed.ts', 'deleted.ts']) await fs.writeFile(path.join(root, file), 'baseline\n');
     git('add', '.'); git('commit', '-qm', 'baseline');
@@ -268,11 +278,11 @@ it.each(['alone', 'external session', 'overlapping shell'])('ignores cold-cache 
 // have an exact one (the pinned revision's blob); dirty files only a fingerprint.
 it('supplies pre-command content only for files that were tracked and clean at capture', async () => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'nim-checkout-content-')));
-  const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+  const git = (...args: string[]) => fixtureGit(root, ...args);
   try {
     git('init', '-q');
-    git('config', 'user.email', 'fixture@example.invalid');
-    git('config', 'user.name', 'Fixture');
+    git('config', 'user.email', FIXTURE_AUTHOR.email);
+    git('config', 'user.name', FIXTURE_AUTHOR.name);
     expect(await fs.realpath(git('rev-parse', '--show-toplevel').trim())).toBe(root);
     await fs.writeFile(path.join(root, 'clean.ts'), 'committed\n');
     await fs.writeFile(path.join(root, 'dirty.ts'), 'committed\n');

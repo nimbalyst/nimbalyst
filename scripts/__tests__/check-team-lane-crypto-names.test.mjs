@@ -8,7 +8,6 @@ import {
   ALLOWED_NAMES,
   checkTeamLaneCryptoNames,
   findBannedNames,
-  stripCommentsAndStrings,
 } from '../check-team-lane-crypto-names.mjs';
 
 function fixture(source) {
@@ -45,7 +44,16 @@ test('comments and string literals describing real server-side crypto are ignore
     'const n = 1;',
   ].join('\n'));
   assert.deepEqual(findBannedNames(['lane.ts'], dir), []);
-  assert.equal(stripCommentsAndStrings('/* encrypts */ const a = 1;').trim(), 'const a = 1;');
+});
+
+test('checks interpolated identifiers and retains source line numbers', () => {
+  const dir = fixture([
+    '/* first line',
+    '   second line */',
+    "const quote = /'/;",
+    'const label = `value ${DECRYPT_DATA}`;',
+  ].join('\n'));
+  assert.deepEqual(findBannedNames(['lane.ts'], dir), [{ file: 'lane.ts', line: 4, name: 'DECRYPT_DATA' }]);
 });
 
 test('every allowlist entry carries a reason', () => {

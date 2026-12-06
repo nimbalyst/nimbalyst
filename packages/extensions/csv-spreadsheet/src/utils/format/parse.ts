@@ -50,8 +50,9 @@ export function parseNumber(value: string | number | null): number | null {
   const cleaned = text.replace(/[$€£¥,\s%]/g, '').trim();
   if (cleaned === '') return null;
 
-  const num = parseFloat(cleaned);
-  if (isNaN(num)) return null;
+  if (!/^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?$/i.test(cleaned)) return null;
+  const num = Number(cleaned);
+  if (!Number.isFinite(num)) return null;
   return negative ? -num : num;
 }
 

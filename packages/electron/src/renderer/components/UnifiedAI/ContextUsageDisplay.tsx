@@ -18,6 +18,7 @@ const CATEGORY_COLORS = [
 
 interface ContextUsageDisplayProps {
   provider?: string | null;
+  model?: string | null;
   inputTokens: number;       // Cumulative uncached input tokens (for tooltip breakdown)
   outputTokens: number;      // Cumulative output tokens (for tooltip breakdown)
   // Cumulative prompt-cache reads/writes, disjoint from inputTokens. 0 when the
@@ -51,6 +52,7 @@ interface FormattedCategory extends TokenUsageCategory {
  */
 export function ContextUsageDisplay({
   provider,
+  model,
   inputTokens,
   outputTokens,
   cacheReadInputTokens = 0,
@@ -60,7 +62,7 @@ export function ContextUsageDisplay({
   categories,
   currentContext
 }: ContextUsageDisplayProps) {
-  const contextReporting = agentCapabilitiesForProviderType(provider).contextReporting;
+  const contextReporting = agentCapabilitiesForProviderType(provider, model).contextReporting;
   // For context window display, prefer currentContext (from /context command)
   // Fall back to legacy fields for backward compatibility
   const displayTokens = contextReporting === 'context-window'

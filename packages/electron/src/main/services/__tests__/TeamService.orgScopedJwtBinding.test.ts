@@ -72,7 +72,7 @@ vi.mock('../StytchAuthService', () => ({
   getSyncAccount: vi.fn(() => ({ personalOrgId: SYNC_ACCOUNT, email: 'sync@test.com' })),
 }));
 
-vi.mock('@nimbalyst/runtime', () => ({
+vi.mock('@nimbalyst/runtime/auth/jwtScopes', () => ({
   asPersonalJwt: (jwt: string) => jwt,
   asPersonalMemberId: (id: string) => id,
   asTeamJwt: (jwt: string) => jwt,

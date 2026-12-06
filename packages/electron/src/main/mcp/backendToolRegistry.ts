@@ -201,9 +201,11 @@ export function isBackendToolVisibleTo(
  */
 export function findBackendTool(
   workspacePath: string | undefined,
-  toolName: string
+  toolName: string,
+  extensionId?: string
 ): BackendToolDefinition | undefined {
-  return findIn(getBackendTools(workspacePath), toolName);
+  const tools = getBackendTools(workspacePath);
+  return findIn(extensionId ? tools.filter(tool => tool.extensionId === extensionId) : tools, toolName);
 }
 
 function findIn(tools: BackendToolDefinition[], toolName: string): BackendToolDefinition | undefined {
@@ -232,6 +234,71 @@ export function findOwnedBackendTool(
   const entry = findIn(getAllBackendTools(workspacePath), toolName);
   if (!entry || entry.extensionId !== callerExtensionId) return undefined;
   return entry;
+}
+
+/** The slice of `PrivilegedExtensionHost` that `waitForOwnedBackendTool` reads. */
+export interface BackendModuleStateSource {
+  list(): Array<{
+    extensionId: string;
+    moduleId: string;
+    workspacePath: string;
+    state: { status: string };
+  }>;
+  onStateChanged(
+    listener: (handle: { extensionId: string; workspacePath: string; state: { status: string } }) => void
+  ): () => void;
+}
+
+/** States after which a module will not register tools without a new start. */
+const SETTLED_MODULE_STATUSES = new Set(['running', 'awaiting-trust', 'denied', 'crashed', 'stopped']);
+
+/**
+ * `findOwnedBackendTool`, but tolerant of a module that is still starting.
+ *
+ * Backend modules start one workspace at a time when windows open, so an
+ * editor that mounts right away can call its own backend before the module has
+ * registered tools for that project (#2074). While the caller has no tools in
+ * this workspace and none of its modules there has settled, wait for a state
+ * change (tools register before the module reports `running`) up to
+ * `timeoutMs`. A caller that already has tools here, or whose modules have all
+ * settled, gets the immediate answer.
+ */
+export async function waitForOwnedBackendTool(
+  workspacePath: string,
+  toolName: string,
+  callerExtensionId: string,
+  host: BackendModuleStateSource,
+  timeoutMs: number
+): Promise<BackendToolDefinition | undefined> {
+  const lookup = () => findOwnedBackendTool(workspacePath, toolName, callerExtensionId);
+  const shouldWait = () => {
+    if (getAllBackendTools(workspacePath).some((t) => t.extensionId === callerExtensionId)) {
+      return false;
+    }
+    const handles = host
+      .list()
+      .filter((h) => h.extensionId === callerExtensionId && h.workspacePath === workspacePath);
+    // No handle yet means the workspace's start queue has not reached it.
+    return handles.length === 0 || handles.some((h) => !SETTLED_MODULE_STATUSES.has(h.state.status));
+  };
+
+  const found = lookup();
+  if (found || !shouldWait()) return found;
+
+  return new Promise((resolve) => {
+    let unsubscribe: () => void = () => {};
+    const finish = (result: BackendToolDefinition | undefined) => {
+      clearTimeout(timer);
+      unsubscribe();
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish(lookup()), timeoutMs);
+    unsubscribe = host.onStateChanged((handle) => {
+      if (handle.extensionId !== callerExtensionId || handle.workspacePath !== workspacePath) return;
+      const entry = lookup();
+      if (entry || !shouldWait()) finish(entry);
+    });
+  });
 }
 
 /** Test-only: clear the whole registry. */

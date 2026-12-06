@@ -1,4 +1,4 @@
-import { TranscriptMigrationRepository } from '@nimbalyst/runtime';
+import { TranscriptMigrationRepository } from '@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository';
 import type { TranscriptViewMessage } from '@nimbalyst/runtime/ai/server/types';
 
 /**

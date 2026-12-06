@@ -270,7 +270,7 @@ export const sessionLastReadAtom = atomFamily((_sessionId: string) =>
 );
 
 /**
- * Prompt additions data for debugging (dev mode).
+ * Latest prompt additions reported by the provider.
  * Shows what was added to the prompt: system additions, user message additions,
  * and attachments.
  * Persists across navigation so the widget remains visible.
@@ -280,7 +280,6 @@ export interface PromptAdditionsData {
   userMessageAddition: string | null;
   attachments?: Array<{ type: string; filename: string; mimeType?: string; filepath?: string }>;
   timestamp: number;
-  messageIndex: number; // Index of user message this belongs to
 }
 
 export const sessionPromptAdditionsAtom = atomFamily((_sessionId: string) =>

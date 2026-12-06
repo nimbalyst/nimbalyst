@@ -4,14 +4,45 @@
  * which is exactly where pure dense retrieval is weak.
  */
 
-const TOKEN_RE = /[a-z0-9][a-z0-9_./-]*/gi;
+/**
+ * A token starts with a letter or digit in ANY script and continues through
+ * letters, digits, combining marks and the identifier joiners `_ . / -`.
+ * Before #1977 this was ASCII-only, so non-ASCII letters acted as separators
+ * (`zamówiona` -> `zam` + `wiona`) and Hangul runs produced no token at all.
+ */
+const TOKEN_RE = /[\p{L}\p{N}][\p{L}\p{N}\p{M}_./-]*/gu;
+/** Identifier joiners left dangling at the end of a token by sentence punctuation. */
+const TRAILING_JOINERS_RE = /[_./-]+$/u;
+/** Scripts written without reliable word boundaries (or with attached particles). */
+const CJK_RUN_RE = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]+/gu;
+const CJK_CHAR_RE = /^[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]$/u;
 const K1 = 1.5;
 const B = 0.75;
 
 export function tokenize(text: string): string[] {
-  const matches = text.toLowerCase().match(TOKEN_RE);
+  // NFKC folds decomposed accents and full-width forms onto the composed form
+  // a query is typed in, so `é` written as e + U+0301 still matches `é`.
+  const matches = text.normalize('NFKC').toLowerCase().match(TOKEN_RE);
   if (!matches) return [];
-  return matches.filter((t) => t.length >= 2 || /[0-9]/.test(t));
+  const out: string[] = [];
+  for (const raw of matches) {
+    // `12345678.` at the end of a sentence must match the query `12345678`;
+    // inner joiners (`foo.ts`, `src/main`) are untouched.
+    const t = raw.replace(TRAILING_JOINERS_RE, '');
+    if (!t) continue;
+    if (t.length >= 2 || /\p{N}/u.test(t) || CJK_CHAR_RE.test(t)) out.push(t);
+    // CJK text has no spaces between words and Korean attaches particles
+    // (`상태를` for `상태`), so whole-token matching alone misses most queries.
+    // Character bigrams over each CJK run are the standard BM25 fallback.
+    // Iterate code points, not UTF-16 units: supplementary Han (U+20000 and
+    // up) is a surrogate pair, and slicing units would emit lone surrogates.
+    for (const run of t.match(CJK_RUN_RE) ?? []) {
+      const chars = Array.from(run);
+      if (chars.length < 2 || (chars.length === 2 && run === t)) continue;
+      for (let i = 0; i + 2 <= chars.length; i++) out.push(chars[i] + chars[i + 1]);
+    }
+  }
+  return out;
 }
 
 /**

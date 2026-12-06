@@ -10,6 +10,11 @@ import {
   revokeMcpRemoteOAuth,
   triggerMcpRemoteOAuth,
 } from '../services/MCPRemoteOAuth';
+import { buildClaudeAgentDefaultInstructions } from '@nimbalyst/runtime/ai/prompt';
+import { isClaudeInstructionProvider, type ClaudeInstructionProvider, type ClaudeInstructionPreview } from '@nimbalyst/runtime/ai/claudeInstructions';
+import { areTrackerToolsEnabled } from '@nimbalyst/runtime/ai/server/services/mcpServerConfig';
+import { readClaudeInstructionPreferences, writeClaudeInstructionPreference } from '../services/ai/claudeInstructionSettings';
+import { getDefaultClaudeCliInstructions } from '../services/ai/claudeCliSpawnConfig';
 import { getToolBudgetSnapshot } from '../mcp/toolBudgetService';
 import { hasEnterpriseManagedMcpConfig } from '@nimbalyst/runtime/ai/server/providers/claudeCode/enterpriseMcpConfig';
 import { getWindowIdForWindow, resolveActiveWorkspacePathForWindowId } from '../window/windowState';
@@ -27,6 +32,14 @@ function senderWorkspacePath(event: { sender: WebContents }): string | undefined
   return resolveActiveWorkspacePathForWindowId(
     getWindowIdForWindow(BrowserWindow.fromWebContents(event.sender))
   );
+}
+
+function previewClaudeInstructions(provider: ClaudeInstructionProvider, workspacePath?: string): ClaudeInstructionPreview {
+  if (!isClaudeInstructionProvider(provider)) throw new Error('Unknown Claude agent.');
+  const defaultText = provider === 'claude-code-cli'
+    ? getDefaultClaudeCliInstructions(hasEnterpriseManagedMcpConfig())
+    : buildClaudeAgentDefaultInstructions({ trackersEnabled: areTrackerToolsEnabled(workspacePath) });
+  return { defaultText, preference: readClaudeInstructionPreferences()[provider] ?? { enabled: true } };
 }
 
 export function registerMCPConfigHandlers() {
@@ -97,6 +110,13 @@ export function registerMCPConfigHandlers() {
       const message = error instanceof Error ? error.message : 'Unknown error';
       return { valid: false, error: message };
     }
+  });
+
+  safeHandle('mcp-config:get-claude-instructions', (event, provider, workspacePath?: string) =>
+    previewClaudeInstructions(provider, workspacePath ?? senderWorkspacePath(event)));
+  safeHandle('mcp-config:set-claude-instructions', (event, provider, next, expected, workspacePath?: string) => {
+    writeClaudeInstructionPreference(provider, next, expected);
+    return previewClaudeInstructions(provider, workspacePath ?? senderWorkspacePath(event));
   });
 
   safeHandle('mcp-config:get-tool-budget', async (_event, workspacePath?: string) => {

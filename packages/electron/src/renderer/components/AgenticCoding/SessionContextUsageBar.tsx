@@ -32,6 +32,7 @@ export const SessionContextUsageBar = memo(function SessionContextUsageBar({ ses
   const enabled = useAtomValue(showContextUsageAtom);
   // Primitives, so a registry refresh that rebuilds entries does not re-render unchanged bars.
   const provider = useAtomValue(useMemo(() => atom(get => get(sessionRegistryAtom).get(sessionId)?.provider), [sessionId]));
+  const model = useAtomValue(useMemo(() => atom(get => get(sessionRegistryAtom).get(sessionId)?.model), [sessionId]));
   const storedTokens = useAtomValue(useMemo(() => atom(get => get(sessionRegistryAtom).get(sessionId)?.contextUsage?.tokens), [sessionId]));
   const storedWindow = useAtomValue(useMemo(() => atom(get => get(sessionRegistryAtom).get(sessionId)?.contextUsage?.contextWindow), [sessionId]));
   // A loaded session's in-memory usage is newer than the list snapshot and
@@ -39,7 +40,7 @@ export const SessionContextUsageBar = memo(function SessionContextUsageBar({ ses
   const liveTokenUsage = useAtomValue(sessionTokenUsageAtom(sessionId));
 
   if (!enabled) return null;
-  if (agentCapabilitiesForProviderType(provider).contextReporting !== 'context-window') return null;
+  if (agentCapabilitiesForProviderType(provider, model).contextReporting !== 'context-window') return null;
   const usage = liveTokenUsage
     ? readSessionContextUsage(liveTokenUsage)
     : storedTokens && storedWindow ? { tokens: storedTokens, contextWindow: storedWindow } : undefined;

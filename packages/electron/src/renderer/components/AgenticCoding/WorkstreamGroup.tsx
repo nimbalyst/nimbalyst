@@ -1,3 +1,4 @@
+import { track } from '../../analytics/track';
 import { SessionTree } from './SessionTree.tsx';
 import { sessionRegistryAtom } from '../../store/atoms/sessions';
 import React, { useState, useCallback, useEffect, useRef, memo, useMemo } from 'react';
@@ -243,13 +244,7 @@ export const WorkstreamGroup: React.FC<WorkstreamGroupProps> = ({
       if (success) {
         await refreshSessionList();
         if (window.electronAPI) {
-          await window.electronAPI.invoke('analytics:track', {
-            event: 'session_reparented',
-            properties: {
-              had_previous_parent: parentId !== null,
-              workspace_path: projectPath,
-            },
-          });
+          track('session_reparented', { had_previous_parent: parentId !== null });
         }
       }
     } catch (error) {

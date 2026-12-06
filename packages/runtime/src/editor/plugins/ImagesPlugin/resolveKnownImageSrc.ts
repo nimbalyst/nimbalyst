@@ -16,6 +16,7 @@
  * here: they need the document path off the mounted DOM node, so they stay in
  * `ImageComponent`.
  */
+import { normalize } from 'pathe';
 import { localAssetUrl } from '../../../utils/localAssetUrl';
 
 export interface ImageSrcResolutionCallbacks {
@@ -69,4 +70,22 @@ export async function resolveKnownImageSrc(
   }
 
   return null;
+}
+
+function safeDecodePath(src: string): string {
+  try {
+    return decodeURIComponent(src);
+  } catch {
+    // a literal `%` in a file name that is not an escape
+    return src;
+  }
+}
+
+export function resolveDocumentImageSrc(documentPath: string, src: string): string {
+  const doc = documentPath.replace(/\\/g, '/');
+  const dir = doc.substring(0, doc.lastIndexOf('/'));
+  // Resolve dot segments within a drive or UNC share, including at its root.
+  const volume = dir.match(/^(?:[A-Za-z]:|\/\/[^/]+\/[^/]+)(?=\/|$)/)?.[0] ?? '';
+  const path = dir.slice(volume.length) + '/' + safeDecodePath(src);
+  return localAssetUrl(volume + normalize(path));
 }

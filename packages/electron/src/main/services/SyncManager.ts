@@ -7,7 +7,7 @@ import { getProviderCredentials, subscribeProviderCredentialChanges } from './cr
 /** Manages optional personal sync, provider lifecycle, and session-store wrapping. */
 
 import type { SessionStore } from '@nimbalyst/runtime';
-import { asPersonalMemberId } from '@nimbalyst/runtime';
+import { asPersonalMemberId } from '@nimbalyst/runtime/auth/jwtScopes';
 import type { PersonalJwt, PersonalMemberId } from '@nimbalyst/runtime/auth/jwtScopes';
 import type { DeviceInfo } from '@nimbalyst/runtime/sync';
 import * as syncModule from '@nimbalyst/runtime/sync';

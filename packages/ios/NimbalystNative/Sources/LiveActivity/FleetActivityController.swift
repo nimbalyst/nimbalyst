@@ -50,6 +50,19 @@ public final class FleetActivityController: ObservableObject {
     public var areActivitiesEnabled: Bool { observer.areActivitiesEnabled }
     public var shouldRegister: Bool { isEnabled && areActivitiesEnabled }
 
+    /// For the diagnostics report. Says whether tokens are held, never what
+    /// they are: the report is meant to be pasted into a public issue. "start
+    /// token no" with everything else on is a phone that cannot be sent a card.
+    public var diagnosticsSummary: String {
+        [
+            "app setting \(isEnabled ? "on" : "off")",
+            "iOS \(areActivitiesEnabled ? "allowed" : "off in Settings")",
+            "start token \(pushToStartToken == nil ? "no" : "yes")",
+            "update token \(updateToken == nil ? "no" : "yes")",
+            "live cards \(observer.liveActivityIds.count)",
+        ].joined(separator: ", ")
+    }
+
     /// Reconcile even when already observing: callbacks may have been suspended
     /// while an activity ended, or permission may have changed in iOS Settings.
     public func start() {

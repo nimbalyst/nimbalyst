@@ -36,14 +36,18 @@ export interface CoalescibleQueuedPrompt {
  */
 export const MAX_COALESCED_PROMPTS = 20;
 
-type Author = { kind: 'user' } | { kind: 'agent'; originSessionId?: string };
+type Author = { kind: 'user' } | { kind: 'agent'; originSessionId?: string } | { kind: 'wakeup' };
 
 /**
- * Who wrote a row. Rows without a known human or agent author (no provenance,
- * or a `system` actor) return null: they cannot be labeled honestly, so they
- * keep a turn of their own.
+ * Who wrote a row. A scheduled wakeup is the session's own earlier request to
+ * be resumed, so it is labeled as such and shares a turn with the reports
+ * queued behind it instead of costing a turn of its own (NIM-7822). Other rows
+ * without a known human or agent author (no provenance, or a `system` actor)
+ * return null: they cannot be labeled honestly, so they keep a turn of their
+ * own.
  */
 function authorOf(prompt: CoalescibleQueuedPrompt): Author | null {
+  if (prompt.documentContext?.promptOrigin === 'wakeup_resume') return { kind: 'wakeup' };
   const provenance = prompt.documentContext?.promptProvenance;
   if (provenance?.actor === 'human') return { kind: 'user' };
   if (provenance?.actor === 'agent') return { kind: 'agent', originSessionId: provenance.originSessionId };
@@ -53,6 +57,7 @@ function authorOf(prompt: CoalescibleQueuedPrompt): Author | null {
 function authorLabel(author: Author | null, resolveSessionTitle?: (id: string) => string | undefined): string {
   if (!author) return 'system';
   if (author.kind === 'user') return 'user';
+  if (author.kind === 'wakeup') return 'your scheduled wakeup';
   if (!author.originSessionId) return 'agent';
   // The short id stays beside the title so two sessions with the same name
   // remain distinguishable.
@@ -160,7 +165,7 @@ function escapeLabelLines(text: string): string {
 
 export interface CoalescedMessage {
   prompt: string;
-  /** `user`, `session: <title> (<short id>)` or `session: <short id>`, `agent`, or `system`. */
+  /** `user`, `session: <title> (<short id>)` or `session: <short id>`, `agent`, `your scheduled wakeup`, or `system`. */
   author: string;
   createdAt?: number;
 }

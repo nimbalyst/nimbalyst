@@ -103,6 +103,13 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
       workspacePath?: string;
       sessionId?: string;
       provider?: string | null;
+      model?: string | null;
+      /**
+       * Where the session's agent actually runs (a worktree session's worktree).
+       * A per-workspace native catalog is read from here; workflows still come
+       * from `workspacePath`.
+       */
+      catalogWorkspacePath?: string | null;
     }
   ) => {
     try {
@@ -115,7 +122,10 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
       const nativeCatalog = ctx.getProviderWorkflowCatalog({
         sessionId: request.sessionId,
         provider: resolvedProvider,
+        model: request.model,
+        workspacePath: request.catalogWorkspacePath || request.workspacePath,
       });
+      const descriptions = nativeCatalog.commandDescriptions ?? {};
 
       // NIM-845: for a genuine claude-code-cli session, hide extension-plugin
       // (namespaced) commands when the resolved `claude` is too old to accept
@@ -126,7 +136,8 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
 
       const workflows = await getAgentWorkflowService(request.workspacePath).listEntries({
         provider: resolvedProvider,
-        nativeCommands: nativeCatalog.commands,
+        nativeCommands: nativeCatalog.commands.map(name =>
+          descriptions[name] ? { name, description: descriptions[name] } : name),
         nativeSkills: nativeCatalog.skills,
         excludePluginCommands,
       });

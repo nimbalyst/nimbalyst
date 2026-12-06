@@ -11,7 +11,7 @@
 import * as path from 'path';
 import { existsSync } from 'fs';
 import { BrowserWindow } from 'electron';
-import { SessionFilesRepository } from '@nimbalyst/runtime';
+import { SessionFilesRepository } from '@nimbalyst/runtime/storage/repositories/SessionFilesRepository';
 import type { FileLinkType, EditedFileMetadata, ReadFileMetadata, ReferencedFileMetadata } from '@nimbalyst/runtime/ai/server/types';
 import { logger } from '../utils/logger';
 import { startFileWatcher } from '../file/FileWatcher';

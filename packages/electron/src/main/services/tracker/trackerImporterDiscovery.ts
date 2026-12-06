@@ -14,7 +14,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { logger } from '../../utils/logger';
-import { validateBackendModules } from '@nimbalyst/extension-sdk';
+import { validateBackendModules } from '@nimbalyst/extension-sdk/electronMain';
 import type {
   BackendModuleContribution,
   TrackerImporterContribution,

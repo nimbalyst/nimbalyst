@@ -63,20 +63,11 @@ import ContentEditable from '../../ui/ContentEditable';
 import ImageResizer from '../../ui/ImageResizer';
 import {$isImageNode} from './ImageNode';
 import {getImagePluginCallbacks} from './index';
-import {resolveKnownImageSrc} from './resolveKnownImageSrc';
+import {resolveDocumentImageSrc, resolveKnownImageSrc} from './resolveKnownImageSrc';
 import {localAssetUrl} from '../../../utils/localAssetUrl';
 import {copyImageToClipboard} from '../../../utils/clipboard';
 
 const imageCache = new Map<string, Promise<boolean> | boolean>();
-
-function safeDecodePath(src: string): string {
-  try {
-    return decodeURIComponent(src);
-  } catch {
-    // a literal `%` in a file name that is not an escape
-    return src;
-  }
-}
 
 export const RIGHT_CLICK_IMAGE_COMMAND: LexicalCommand<MouseEvent> =
   createCommand('RIGHT_CLICK_IMAGE_COMMAND');
@@ -414,16 +405,7 @@ export default function ImageComponent({
       const documentPath = getDocumentPathFromDOM(containerRef.current);
       if (!cancelled) {
         if (documentPath) {
-          // Handle both POSIX and Windows separators -- on Windows the
-          // document path is "C:\\foo\\bar.md" with backslashes.
-          const lastSep = Math.max(
-            documentPath.lastIndexOf('/'),
-            documentPath.lastIndexOf('\\'),
-          );
-          const documentDir = lastSep >= 0 ? documentPath.substring(0, lastSep) : '';
-          // Markdown percent-encodes spaces in relative paths (`Q3%20Plan/.assets/x.png`).
-          const absolutePath = documentDir + '/' + safeDecodePath(src);
-          setResolvedSrc(localAssetUrl(absolutePath));
+          setResolvedSrc(resolveDocumentImageSrc(documentPath, src));
         } else {
           setResolvedSrc(src);
         }

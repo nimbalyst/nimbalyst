@@ -46,6 +46,42 @@ describe('ExtensionAIToolsBridge access modes', () => {
     setEnsureEditorCallback(async () => {}, () => {});
   });
 
+  it('executes a qualified renderer tool only for the requested extension', async () => {
+    let calls = 0;
+    registerExtensionTools(makeExtension([{
+      name: 'check_owner', description: 'Count calls', scope: 'global', access: { kind: 'filesystem' },
+      handler: async () => { calls++; return { success: true }; },
+    }]));
+    const run = (expectedExtensionId: string) =>
+      executeExtensionTool('fixture.check_owner', {}, { workspacePath: '/workspace', expectedExtensionId });
+    expect((await run('com.test.other')).success).toBe(false);
+    expect(calls).toBe(0);
+    expect((await run('com.test.fixture')).success).toBe(true);
+    expect(calls).toBe(1);
+  });
+
+  it('keeps identically named tools callable by owner through extension unload', async () => {
+    const visits: string[] = [];
+    for (const id of ['com.test.fixture', 'com.test.other']) {
+      const extension = makeExtension([{
+        name: 'shared.check', description: 'Record owner', scope: 'global', access: { kind: 'filesystem' },
+        handler: async () => { visits.push(id); return { success: true }; },
+      }]);
+      extension.manifest.id = id;
+      registerExtensionTools(extension);
+    }
+    try {
+      for (const expectedExtensionId of ['com.test.fixture', 'com.test.other']) {
+        await executeExtensionTool('shared.check', {}, { expectedExtensionId });
+      }
+      unregisterExtensionTools('com.test.other');
+      await executeExtensionTool('shared.check', {}, {});
+      expect(visits).toEqual(['com.test.fixture', 'com.test.other', 'com.test.fixture']);
+    } finally {
+      unregisterExtensionTools('com.test.other');
+    }
+  });
+
   it('does not mount or flush editors for filesystem tools with a filePath', async () => {
     let ensureCalls = 0;
     let releaseCalls = 0;

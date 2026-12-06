@@ -1,5 +1,15 @@
 # PostHog Events Reference
 
+Desktop delivery uses the main-process `AnalyticsService` router. Desktop builds send enabled analytics exclusively to UserCurrent Production. Renderer events use `renderer/analytics/track.ts` over `analytics:track`, and traits use `analytics:set-traits`. Main stamps version, release channel, build type, dev-user flag and a shared session ID. UserCurrent uses the existing anonymous install ID and never receives the `email` trait.
+
+The ingestion classifications below describe PostHog only. UserCurrent receives all client events at 100%; its path bypasses only the volume caps on tracker `field_changed` and `app_foregrounded`. Database-error, file-save-failure and daily-active guards still apply to both providers. Consent and test-environment suppression are enforced centrally in main.
+
+### Desktop provider compatibility
+
+PostHog keeps its separate session-start client, server-side allow-list, sampling, and volume caps. The caller's event properties override main super-properties. Explicit opt-in emits `$opt_in` to PostHog; applying the startup consent setting stays silent. Session IDs are UUIDv7, and each renderer load (including reloads) reports `analytics:renderer-loaded` so `nimbalyst_session_start` fires once for that load. A subsequent 30-minute idle rotation emits another start. Launch attribution still increments only once per process.
+
+Remaining differences from the browser SDK: all windows share main's session instead of browser-managed storage/session state, and idle time is measured between routed events (including main events), rather than browser activity. A new main process starts a fresh session. Session-start is not emitted for a headless startup before the first renderer loads. Renderer-origin PostHog events get `$os` from Node's platform mapping and `$os_version` from the OS release, which can differ from Chromium's browser-derived version; `$lib` is `posthog-node`. Browser URL, screen, device and browser-version properties are not fabricated. There is one `$opt_in` per explicit main toggle, rather than a broadcast capture per open browser client.
+
 This document catalogs all PostHog analytics events tracked in Nimbalyst. **This document MUST be updated whenever PostHog events are added, modified, or removed.**
 
 ## Version Tracking
@@ -432,7 +442,7 @@ The `known_error` event uses an `errorId` property to identify specific error co
 | `update_download_started` | `autoUpdater.ts` | User initiates update download | `release_channel` (stable/alpha)<br/>`new_version` | (pending release) |  |
 | `update_download_completed` | `autoUpdater.ts` | Update download finishes successfully | `release_channel` (stable/alpha)<br/>`new_version`<br/>`duration_category` (fast/medium/slow) | (pending release) |  |
 | `update_install_initiated` | `autoUpdater.ts` | User clicks relaunch to install update | `new_version` | (pending release) |  |
-| `update_error` | `autoUpdater.ts` | Error during update check, download, or install. Background-check path is deduped to once per distinct (`stage`, `error_type`) per app run; the key resets on a successful `update-available` or `update-not-available` so a transient error that recurs after the network heals is still captured. The download-failure branch in the manual toast flow is not deduped. | `stage` (check/download/install)<br/>`error_type` (network/permission/disk_space/signature/unknown)<br/>`release_channel` (stable/alpha) | (pending release) | (pending release): Added (`stage`, `error_type`) dedup on the background path because hourly auto-checks were re-firing the same network/check error every poll. |
+| `update_error` | `autoUpdater.ts` | Error during update check, download, or install. Background-check path is deduped to once per distinct (`stage`, `error_type`) per app run; the key resets on a successful `update-available` or `update-not-available` so a transient error that recurs after the network heals is still captured. The download-failure branch in the manual toast flow is not deduped. | `stage` (check/download/install)<br/>`error_type` (network/permission/disk_space/signature/unknown/not_applied)<br/>`release_channel` (stable/alpha)<br/>With `stage` install and `error_type` not_applied only: `platform`, `install_mode` (silent/interactive), `install_trigger` (relaunch/quit), `attempts` (1/2/3+), `since_attempt` (under_5m/under_1h/over_1h) | (pending release) | (pending release): Added (`stage`, `error_type`) dedup on the background path because hourly auto-checks were re-firing the same network/check error every poll.<br/>(pending release): Added `stage` install with `error_type` not_applied, sent at most once per launch when the app starts on the same version it handed to the installer (#2059). `since_attempt` under_5m can be a user reopening the app while the installer is still running. |
 
 ### Special System Events
 
@@ -524,11 +534,11 @@ These properties are attached to every event automatically.
 
 | Property | Type | Set By | Description |
 | --- | --- | --- | --- |
-| `nimbalyst_version` | `string` | `AnalyticsService.ts` (main), `index.tsx` (renderer via `register()`) | App version (e.g., `0.53.1`). Available on all events from both processes. |
+| `nimbalyst_version` | `string` | `AnalyticsService.ts` (main router, including renderer events) | App version (e.g., `0.53.1`). Available on all events from both processes. |
 
 ## Person Properties
 
-Person properties are attached to user profiles in PostHog via `posthog.people.set()`. These persist across sessions and allow segmentation and filtering.
+Person properties are attached to user profiles in PostHog via renderer `setTraits()` or main `$set`/`$set_once` event properties. These persist across sessions and allow segmentation and filtering.
 
 | Property | Type | Set By | Description |
 | --- | --- | --- | --- |
@@ -612,7 +622,7 @@ If an event you expected is missing, check the transformation before you debug t
 
 #### The gate only sees the seams it knows about
 
-`check-analytics-allowlist.mjs` finds event names by scanning for quoted literals at known emission seams. Four live events slipped past it and were dropped at ingestion for days while the gate reported OK, because their names never appear at one of those seams:
+`check-analytics-allowlist.mjs` finds event names by scanning for quoted literals at known emission seams. The `track(` renderer seam is included. Four live events previously slipped past it and were dropped at ingestion for days while the gate reported OK, because their names never appear at one of those seams:
 
 - `create_ai_session` — passed to a `validateSessionLaunchEvent(...)` wrapper
 - `ai_message_submit_attempted`, `composer_state_reported`, `ai_send_blocked` — declared as *keys* of `SEND_WALL_EVENT_SCHEMAS` in `sendOutcomes.ts`, with the emitter taking the name as a generic parameter
@@ -628,7 +638,7 @@ That blanked the saved **Users by Version over Time** insight, which counted `$p
 Two things came out of this:
 
 - The report now reads `daily_active`, which is a better basis anyway: unsampled, one per install per local day, emitted only when a human is present, and carrying `nimbalyst_version` on 100% of events. Its history starts 2026-09-09 and coverage ramps as installs update, so a companion insight on the sampled `nimbalyst_session_start` (×8) carries version *share* across the break.
-- `SDK_DISABLED_AT_CLIENT` in the mirror names these captures explicitly, and `checkInitConfigDisables` in the gate asserts the renderer still sets each one to `false`. Re-enabling one is now a deliberate edit in two places.
+- `SDK_DISABLED_AT_CLIENT` in the mirror names these captures explicitly, and `checkInitConfigDisables` validates those options if a browser SDK is present. Desktop now removes the browser SDK entirely, so these automatic captures cannot run. Re-enabling one is now a deliberate edit in two places.
 
 **Before switching off an SDK-default capture, search the PostHog project for saved insights built on it.** A name with no call site in this repo can still be load-bearing for a dashboard.
 
@@ -652,7 +662,7 @@ The per-window duplication has been fixed regardless: dedup now lives in `Analyt
 When adding new events:
 
 1. **Add the event name to the server-side allow-list** — see the section above. Without this the event is silently dropped and you will collect nothing.
-2. **Choose the right context**: Main process (AnalyticsService) or renderer (usePostHog)
+2. **Choose the right context**: Main process (`AnalyticsService.sendEvent`) or renderer (`track` from `renderer/analytics/track`)
 3. **Follow naming conventions**: Use `snake_case`, `noun_verb` pattern
 4. **Use categorical properties**: Bucket values instead of exact numbers
 5. **Budget the volume**: a single user should not emit more than a few hundred events in a day across *all* events. If your event can fire on autosave, a poll, a render, or a websocket callback, throttle it through `AnalyticsEmissionThrottle` (`packages/electron/src/shared/analytics/analyticsThrottle.ts`) before shipping it.

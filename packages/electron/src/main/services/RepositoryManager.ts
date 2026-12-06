@@ -10,9 +10,13 @@ import type {
 } from '@nimbalyst/runtime';
 import type { WorkspaceRepository } from '../types/workspace';
 import type { AgentMessagesStore } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
-import { AISessionsRepository, SessionFilesRepository, AgentMessagesRepository, TranscriptMigrationRepository } from '@nimbalyst/runtime';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { SessionFilesRepository } from '@nimbalyst/runtime/storage/repositories/SessionFilesRepository';
+import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
+import { TranscriptMigrationRepository } from '@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository';
 import { TranscriptMigrationService } from '@nimbalyst/runtime/ai/server/transcript/TranscriptMigrationService';
 import { createRawMessageStoreAdapter } from './TranscriptMigrationAdapters';
+import { readClaudeInstructionPreferences } from './ai/claudeInstructionSettings';
 import { createPGLiteSessionStore } from './PGLiteSessionStore';
 import { createPGLiteSessionFileStore } from './PGLiteSessionFileStore';
 import { createPGLiteAgentMessagesStore } from './PGLiteAgentMessagesStore';
@@ -86,7 +90,8 @@ class RepositoryManager {
           if (!database.isInitialized()) {
             await database.initialize();
           }
-        }
+        },
+        readClaudeInstructionPreferences,
       );
 
       // Wrap with sync if configured (returns base store if sync not enabled)
@@ -174,6 +179,18 @@ class RepositoryManager {
         for (const win of windows.values()) {
           try {
             win.webContents.send('transcript:event', event);
+          } catch {
+            // Window may be destroyed
+          }
+        }
+      });
+      // A pass that rebuilt a session in bulk sends none of its events
+      // (#2063: the first new row after a cache eviction replayed the whole
+      // session to every window). Windows holding the session reload it.
+      migrationService.setOnSessionRebuilt((sessionId, transcriptGeneration) => {
+        for (const win of windows.values()) {
+          try {
+            win.webContents.send('transcript:session-reparsed', { sessionId, transcriptGeneration });
           } catch {
             // Window may be destroyed
           }

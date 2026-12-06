@@ -65,6 +65,9 @@ interface Harness {
   interruptCurrentTurn: ReturnType<typeof vi.fn>;
   driveQueuedPrompts: ReturnType<typeof vi.fn>;
   triggerQueuedPromptProcessingForSession: ReturnType<typeof vi.fn>;
+  requestDeferredReportDrive: ReturnType<typeof vi.fn>;
+  queuePromptForSession: ReturnType<typeof vi.fn>;
+  foldReportIntoPending: ReturnType<typeof vi.fn>;
 }
 
 function setup(row: { status: string; provider?: string }): Harness {
@@ -82,14 +85,19 @@ function setup(row: { status: string; provider?: string }): Harness {
   const interruptCurrentTurn = vi.fn().mockResolvedValue({ success: true, method: 'interrupt' });
   const driveQueuedPrompts = vi.fn().mockResolvedValue({ kind: 'dispatched' });
   const triggerQueuedPromptProcessingForSession = vi.fn().mockResolvedValue(true);
+  const requestDeferredReportDrive = vi.fn().mockReturnValue({ scheduled: true, coalesced: false, delayMs: 180_000 });
+  const queuePromptForSession = vi.fn().mockResolvedValue({ id: 'queued-1', prompt: 'do the thing' });
+  const foldReportIntoPending = vi.fn().mockResolvedValue(null);
   service.aiService = {
-    queuePromptForSession: vi.fn().mockResolvedValue({ id: 'queued-1', prompt: 'do the thing' }),
+    queuePromptForSession,
+    foldReportIntoPending,
     interruptCurrentTurn,
     driveQueuedPrompts,
     triggerQueuedPromptProcessingForSession,
+    requestDeferredReportDrive,
   };
 
-  return { service, interruptCurrentTurn, driveQueuedPrompts, triggerQueuedPromptProcessingForSession };
+  return { service, interruptCurrentTurn, driveQueuedPrompts, triggerQueuedPromptProcessingForSession, requestDeferredReportDrive, queuePromptForSession, foldReportIntoPending };
 }
 
 async function send(h: Harness, interrupt?: boolean) {
@@ -101,6 +109,38 @@ describe('send_prompt interrupt', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.mocked(AISessionsRepository.get).mockReset();
+  });
+
+  it.each(['idle', 'interrupted', 'error'].flatMap((status) => ['report', 'status'].map((kind) => [status, kind])))('schedules %s %s for bounded background delivery', async (status, kind) => {
+    const h = setup({ status });
+    const result = JSON.parse(await h.service.sendPromptToSession('origin', TARGET, WORKSPACE, 'findings', false, kind));
+    expect(h.requestDeferredReportDrive).toHaveBeenCalledExactlyOnceWith(TARGET, WORKSPACE);
+    expect(h.triggerQueuedPromptProcessingForSession).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ processingTriggered: false, heldForNextTurn: true, deferredDriveScheduled: true, deferredDriveDelayMs: 180_000 });
+  });
+
+  it('reports disposal as the only reason a deferred drive is not scheduled', async () => {
+    const h = setup({ status: 'idle' });
+    h.requestDeferredReportDrive.mockReturnValue({ scheduled: false, reason: 'disposed' });
+    const result = JSON.parse(await h.service.sendPromptToSession('origin', TARGET, WORKSPACE, 'findings', false, 'report'));
+    expect(result).toMatchObject({ deferredDriveScheduled: false, deferredDriveHeldReason: 'disposed' });
+    expect(result.deferredDriveDelayMs).toBeUndefined();
+  });
+
+  it('reports the slower batching delay without withholding delivery', async () => {
+    const h = setup({ status: 'idle' });
+    h.requestDeferredReportDrive.mockReturnValue({ scheduled: true, coalesced: false, delayMs: 600_000 });
+    const result = JSON.parse(await h.service.sendPromptToSession('origin', TARGET, WORKSPACE, 'more findings', false, 'report'));
+    expect(result).toMatchObject({ deferredDriveScheduled: true, deferredDriveDelayMs: 600_000 });
+    expect(result.deferredDriveHeldReason).toBeUndefined();
+  });
+
+  it('reports joining an existing batch without claiming a fresh delay', async () => {
+    const h = setup({ status: 'idle' });
+    h.requestDeferredReportDrive.mockReturnValue({ scheduled: true, coalesced: true });
+    const result = JSON.parse(await h.service.sendPromptToSession('origin', TARGET, WORKSPACE, 'more findings', false, 'report'));
+    expect(result).toMatchObject({ deferredDriveScheduled: true, deferredDriveCoalesced: true });
+    expect(result.deferredDriveDelayMs).toBeUndefined();
   });
 
   it('interrupts a running session and drives the queue', async () => {
@@ -164,5 +204,37 @@ describe('send_prompt interrupt', () => {
     expect(h.triggerQueuedPromptProcessingForSession).toHaveBeenCalledWith(TARGET, WORKSPACE, 'meta-agent');
     expect(result.interrupted).toBe(false);
     expect(result.processingTriggered).toBe(true);
+  });
+
+  // NIM-7822: a worker reporting every checkpoint to a coordinator mid-turn
+  // queued 116 rows; repeat reports from one sender now collect in one row.
+  describe('repeat reports to a busy recipient', () => {
+    it('folds a report into the sender\'s pending row instead of queuing another', async () => {
+      const h = setup({ status: 'running' });
+      h.foldReportIntoPending.mockResolvedValue({ id: 'pending-1', prompt: 'R1 ... R2', parts: 2 });
+      const result = JSON.parse(await h.service.sendPromptToSession('worker', TARGET, WORKSPACE, 'R2 fixed', false, 'report'));
+      expect(h.foldReportIntoPending).toHaveBeenCalledExactlyOnceWith(TARGET, 'worker', 'R2 fixed');
+      expect(h.queuePromptForSession).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ queuedPromptId: 'pending-1', prompt: 'R2 fixed', foldedIntoPendingReport: true, unreadReportsFromYou: 2 });
+      expect(result.guidance).toBeUndefined();
+    });
+
+    it('tells the sender to stop once three of its reports are unread', async () => {
+      const h = setup({ status: 'running' });
+      h.foldReportIntoPending.mockResolvedValue({ id: 'pending-1', prompt: '...', parts: 3 });
+      const result = JSON.parse(await h.service.sendPromptToSession('worker', TARGET, WORKSPACE, 'tests pass', false, 'status'));
+      expect(result.guidance).toMatch(/has not read your last 3 reports/);
+    });
+
+    it('queues a new row when nothing is pending, and never folds instructions or interrupts', async () => {
+      const h = setup({ status: 'running' });
+      await h.service.sendPromptToSession('worker', TARGET, WORKSPACE, 'first report', false, 'report');
+      expect(h.queuePromptForSession).toHaveBeenCalledTimes(1);
+
+      await h.service.sendPromptToSession('worker', TARGET, WORKSPACE, 'do X', false, 'instruction');
+      await h.service.sendPromptToSession('worker', TARGET, WORKSPACE, 'urgent', true, 'report');
+      expect(h.foldReportIntoPending).toHaveBeenCalledTimes(1);
+      expect(h.queuePromptForSession).toHaveBeenCalledTimes(3);
+    });
   });
 });
