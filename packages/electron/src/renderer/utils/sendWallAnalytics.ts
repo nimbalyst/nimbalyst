@@ -1,10 +1,9 @@
-import posthog from 'posthog-js';
+import { analyticsClient } from '../analytics/track';
 import {
   validateSendWallEvent,
   type SendWallEventName,
   type SendWallProperties,
 } from '../../shared/analytics/sendOutcomes';
-import { isAnalyticsConsentGranted } from './analyticsConsent';
 import type { RendererAnalyticsClient } from './teamAnalytics';
 
 /**
@@ -18,9 +17,6 @@ export function captureSendWallEvent<E extends SendWallEventName>(
   properties: SendWallProperties<E>,
 ): boolean {
   if (!client) return false;
-  // posthog-js `before_send` is the app-wide backstop; checking here as well
-  // avoids building a payload the user never consented to us collecting.
-  if (!isAnalyticsConsentGranted()) return false;
   try {
     const payload = validateSendWallEvent(event, properties);
     client.capture(payload.event, payload.properties);
@@ -35,5 +31,5 @@ export function trackSendWallEvent<E extends SendWallEventName>(
   event: E,
   properties: SendWallProperties<E>,
 ): boolean {
-  return captureSendWallEvent(posthog, event, properties);
+  return captureSendWallEvent(analyticsClient, event, properties);
 }

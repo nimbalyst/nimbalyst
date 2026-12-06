@@ -150,6 +150,9 @@ const extensionSdkElectronMainEntry = resolve(extensionSdkSrcDir, 'electronMain.
  */
 const extensionSdkSourceSubpaths = [
   { find: /^@nimbalyst\/extension-sdk\/git-operation-log$/, replacement: resolve(extensionSdkSrcDir, 'gitOperationLog.ts') },
+  // Main-process code imports the narrow entry by name so unit tests, which
+  // resolve the bare specifier to the full SDK barrel, skip its React side.
+  { find: /^@nimbalyst\/extension-sdk\/electronMain$/, replacement: extensionSdkElectronMainEntry },
 ];
 
 // Plugin to resolve workspace package subpaths correctly in production
@@ -707,8 +710,6 @@ const config = {
         'path',
         'pathe',
         'pdfjs-dist',
-        'posthog-js',
-        'posthog-js/react',
         'prismjs/components/prism-bash',
         'prismjs/components/prism-csharp',
         'prismjs/components/prism-css',

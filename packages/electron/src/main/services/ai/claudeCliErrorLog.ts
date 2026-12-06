@@ -15,7 +15,7 @@
  * or a BrowserWindow.
  */
 
-import { AgentMessagesRepository } from '@nimbalyst/runtime';
+import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
 import { broadcastMessageLogged } from './claudeCliUserPromptLog';
 import type { ClaudeCliFailure } from './claudeCliErrorClassifier';
 

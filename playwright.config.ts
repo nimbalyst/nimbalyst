@@ -18,7 +18,9 @@ process.env.PLAYWRIGHT_HTML_OPEN = 'never';
 
 export default defineConfig({
   testDir: electronE2EDir,
+  globalSetup: './scripts/require-single-playwright-worker.ts',
   fullyParallel: false,
+  workers: 1,
   timeout: 120_000,
   expect: {
     timeout: 10_000,

@@ -8,4 +8,11 @@
  */
 import type { TrackerRecord } from '../../../runtime/src/core/TrackerRecord';
 import type { TrackerFilterField } from './trackerFilterFields';
-export declare function buildHeaderFilterFields(filterFields: TrackerFilterField[], items: TrackerRecord[], getViewFilterValue: (item: TrackerRecord, fieldId: string) => unknown): TrackerFilterField[];
+/**
+ * `resolveItemLabel` returns the live title of any tracker item by id, across
+ * all items rather than only the view's rows: a Tasks view links milestones that
+ * are not among its rows, and items often store a relationship as `{ itemId }`
+ * with no title (#1950). The option value stays the id so filters and saved
+ * views survive a rename; only the label follows the live title.
+ */
+export declare function buildHeaderFilterFields(filterFields: TrackerFilterField[], items: TrackerRecord[], getViewFilterValue: (item: TrackerRecord, fieldId: string) => unknown, resolveItemLabel?: (itemId: string) => string | undefined): TrackerFilterField[];

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { assertGitSandbox, gitSandboxEnv, FIXTURE_AUTHOR } from '../testSupport/gitTestSandbox';
+import { assertGitSandbox, gitSandboxEnv, FIXTURE_AUTHOR, writeLocalGitConfig } from '../testSupport/gitTestSandbox';
 
 const state = vi.hoisted(() => ({
   session: null as any,
@@ -48,7 +48,7 @@ beforeEach(() => {
   mkdirSync(repo);
   git(['init', '-q']);
   assertGitSandbox(repo, scratch);
-  for (const [k, v] of [['user.name', FIXTURE_AUTHOR.name], ['user.email', FIXTURE_AUTHOR.email], ['commit.gpgsign', 'false'], ['core.hooksPath', join(repo, '.git', 'hooks')]]) git(['config', k, v]);
+  writeLocalGitConfig(repo, [['user.name', FIXTURE_AUTHOR.name], ['user.email', FIXTURE_AUTHOR.email], ['commit.gpgsign', 'false'], ['core.hooksPath', join(repo, '.git', 'hooks')]]);
   state.session = { id: 'me', workspacePath: repo };
   state.edits = [];
   state.titles = {};

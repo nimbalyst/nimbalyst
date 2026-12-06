@@ -229,6 +229,7 @@ import { claudeUsageService } from './services/ClaudeUsageService';
 import { registerCodexUsageHandlers } from './ipc/CodexUsageHandlers';
 import { codexUsageService } from './services/CodexUsageService';
 import { registerGeminiUsageHandlers } from './ipc/GeminiUsageHandlers';
+import { registerGeminiAuthHandlers } from './ipc/GeminiAuthHandlers';
 import { geminiUsageService } from './services/GeminiUsageService';
 import { codexAuthService } from './services/CodexAuthService';
 import { registerExtensionHandlers, getClaudePluginPaths, initializeExtensionFileTypes } from './ipc/ExtensionHandlers';
@@ -247,6 +248,7 @@ import {
   GrokBuildProvider,
   CursorAgentProvider,
   GeminiAntigravityProvider,
+  GeminiCodingAgentProvider,
   configureOpenCodeModelCatalog,
 } from '@nimbalyst/runtime/ai/server';
 import { configureMcpServers } from '@nimbalyst/runtime/ai/server';
@@ -1511,6 +1513,7 @@ BrowserWindow.prototype.focus = function(this: BrowserWindow) {
 // App ready handler. Electron emits ready even after an early app.quit(), so a
 // second instance must skip this explicitly (#1188).
 app.whenReady().then(ownerOnly('app initialisation', async () => {
+    analytics.init();
     workspaceBackendLifecycle.observeModuleStarts();
     checkpoint('app-ready');
 
@@ -1766,6 +1769,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     registerCodexUsageHandlers();
     codexUsageService.initialize();
     registerGeminiUsageHandlers();
+    registerGeminiAuthHandlers();
     geminiUsageService.initialize();
     registerPermissionHandlers();
     registerGitStatusHandlers();
@@ -2201,6 +2205,11 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     // runtime package, which cannot import from main, so the executor is
     // injected rather than imported.
     GeminiAntigravityProvider.setToolExecutor(executeGeminiTool);
+    GeminiCodingAgentProvider.configureCli(
+      workspace => loadEnabledMcpServersFor(MCP_PROVIDER_IDS.GEMINI, 'Gemini', workspace),
+      () => getShellEnvironment(),
+      () => getEnhancedPath(),
+    );
     // The Antigravity language server enforces a supported-build floor against
     // --override_ide_version and rejects anything below it. Reading the value
     // from settings means a user hit by a vendor-side bump can raise it without
@@ -2515,6 +2524,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     // returns `cancelled` and Grok answers itself, which is the bug that
     // started this workstream.
     GrokBuildProvider.setAskUserQuestionHandler(createGrokAskUserQuestionHandler());
+    GeminiCodingAgentProvider.setAskUserQuestionHandler(createGrokAskUserQuestionHandler(undefined, 'antigravity-gemini-agent'));
 
     // Cursor's one-shot headless transport still gates the whole turn; Grok's
     // ACP transport uses the same trust check plus per-tool permission events.
@@ -2865,13 +2875,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
                 if (!aiSvcRef) {
                     return { triggered: false };
                 }
-                await aiSvcRef.queuePromptForSession(sessionId, prompt, undefined, {
-                  promptOrigin: 'wakeup_resume',
-                  promptProvenance: {
-                    actor: 'system',
-                    origin: 'automation',
-                  },
-                });
+                await aiSvcRef.queueWakeupPrompt(sessionId, prompt);
                 const outcome = await aiSvcRef.driveQueuedPrompts(sessionId, workspacePath, 'wakeup');
                 // A deferred outcome still counts as triggered: the queue driver
                 // owns the retry from here. Reporting false would send the row
@@ -3318,7 +3322,10 @@ const shutdownForRestart = createRestartShutdown({
         console.error('[QUIT] Error stopping extension command terminals for restart:', error);
     }),
     restartAborted: resumeBackendTerminalsAfterAbortedQuit,
-    flushPendingBackups: flushPendingCollabBackups,
+    flushPendingBackups: async () => {
+        await flushPendingCollabBackups();
+        await analytics.destroy();
+    },
     quit: () => {
         console.log('[QUIT] Session state saved for restart');
         app.quit();
@@ -3326,7 +3333,12 @@ const shutdownForRestart = createRestartShutdown({
 });
 // A second instance never booted the app, so it has nothing of its own to
 // clean up: this cleanup would back up and close the primary's database (#1188).
+let analyticsShutdownPending = false;
 app.on('before-quit', ownerOnly('quit cleanup', async (event) => {
+    if (analyticsShutdownPending) {
+        event.preventDefault();
+        return;
+    }
     if (migrationQuitDraining || migrationNeedsQuitDrain()) {
         event.preventDefault();
         if (!migrationQuitDraining) {
@@ -3449,8 +3461,9 @@ app.on('before-quit', ownerOnly('quit cleanup', async (event) => {
     let debugLog: string | null = null;
     let canWriteLogs = false;
 
-    // stop analytics
-    await analytics.destroy();
+    // Electron does not await before-quit listeners; repeated quits must also wait.
+    analyticsShutdownPending = true;
+    try { await analytics.destroy(); } finally { analyticsShutdownPending = false; }
 
     // Shutdown tray
     try {

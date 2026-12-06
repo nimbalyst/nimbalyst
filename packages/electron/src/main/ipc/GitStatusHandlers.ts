@@ -1,7 +1,7 @@
 import type { ShellCoverageSummary } from '@nimbalyst/runtime/ai/shellTrackingCoverage';
 import { getShellTrackingCoverage } from '../services/ai/codexShellTrackingHost';
 import { resolve, relative, isAbsolute } from 'path';
-import { SessionFilesRepository } from '@nimbalyst/runtime';
+import { SessionFilesRepository } from '@nimbalyst/runtime/storage/repositories/SessionFilesRepository';
 import { GitStatusService } from '../services/GitStatusService';
 import { groupFilesByRoot, listRepoScanPaths, listWorkspaceRepos, resolveRepoForFile } from '../services/workspaceRepos';
 import { safeHandle } from '../utils/ipcRegistry';

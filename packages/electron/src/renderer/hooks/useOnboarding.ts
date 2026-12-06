@@ -1,6 +1,6 @@
+import { track } from '../analytics/track';
 import { useEffect, useCallback, useRef } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { usePostHog } from 'posthog-js/react';
 import { dialogRef, dialogReadyAtom } from '../contexts/DialogContext';
 import { DIALOG_IDS } from '../dialogs';
 import type { OnboardingData, UnifiedOnboardingData, WindowsClaudeCodeWarningData, RosettaWarningData, MigrationConsentData } from '../dialogs';
@@ -41,7 +41,6 @@ export function useOnboarding({
   isInitializing,
   setActiveMode,
 }: UseOnboardingOptions): UseOnboardingReturn {
-  const posthog = usePostHog();
   const dialogReady = useAtomValue(dialogReadyAtom);
   const updateDeveloperSettings = useSetAtom(setDeveloperFeatureSettingsAtom);
 
@@ -88,9 +87,7 @@ export function useOnboarding({
     });
 
     // Track skip event
-    if (posthog) {
-      posthog.capture('unified_onboarding_skipped');
-    }
+    track('unified_onboarding_skipped');
 
     onboardingOpenRef.current = false;
 
@@ -98,7 +95,7 @@ export function useOnboarding({
     checkWindowsWarning();
     checkRosettaWarning();
     checkMigrationConsent();
-  }, [posthog]);
+  }, []);
 
   // Check if we should show the Windows Claude Code warning
   const checkWindowsWarning = useCallback(async () => {
@@ -128,15 +125,15 @@ export function useOnboarding({
         windowsWarningOpenRef.current = true;
         dialogRef.current.open<WindowsClaudeCodeWarningData>(DIALOG_IDS.WINDOWS_CLAUDE_CODE_WARNING, {
           onClose: () => {
-            posthog?.capture('windows_claude_code_warning_closed');
+            track('windows_claude_code_warning_closed');
             windowsWarningOpenRef.current = false;
           },
           onDismiss: () => {
-            posthog?.capture('windows_claude_code_warning_dismissed_forever');
+            track('windows_claude_code_warning_dismissed_forever');
             windowsWarningOpenRef.current = false;
           },
           onOpenSettings: () => {
-            posthog?.capture('windows_claude_code_warning_shown');
+            track('windows_claude_code_warning_shown');
             windowsWarningOpenRef.current = false;
             setActiveMode('settings');
           },
@@ -145,7 +142,7 @@ export function useOnboarding({
     } catch (error) {
       console.error('[useOnboarding] Error checking Windows Claude Code warning:', error);
     }
-  }, [workspaceMode, posthog, setActiveMode]);
+  }, [workspaceMode, setActiveMode]);
 
   // Check if we should show the Rosetta warning (x64 build on Apple Silicon)
   const checkRosettaWarning = useCallback(async () => {
@@ -165,13 +162,13 @@ export function useOnboarding({
       if (dialogRef.current) {
         dialogRef.current.open<RosettaWarningData>(DIALOG_IDS.ROSETTA_WARNING, {
           onClose: () => {
-            posthog?.capture('rosetta_warning_closed');
+            track('rosetta_warning_closed');
           },
           onDismiss: () => {
-            posthog?.capture('rosetta_warning_dismissed_forever');
+            track('rosetta_warning_dismissed_forever');
           },
           onDownload: () => {
-            posthog?.capture('rosetta_warning_download_clicked');
+            track('rosetta_warning_download_clicked');
             window.electronAPI.openExternal('https://nimbalyst.com');
           },
         });
@@ -179,7 +176,7 @@ export function useOnboarding({
     } catch (error) {
       console.error('[useOnboarding] Error checking Rosetta warning:', error);
     }
-  }, [workspaceMode, posthog]);
+  }, [workspaceMode]);
 
   // Offer to migrate a database above the automatic SQLite ceiling. Main
   // answers `show: true` to one window per launch, and only when boot decided
@@ -192,10 +189,10 @@ export function useOnboarding({
         | { show: true; sourceBytesBucket: string }
         | { show: false };
       if (!claim.show || !dialogRef.current) return;
-      posthog?.capture('migration_consent_prompt_shown', { source_bytes_bucket: claim.sourceBytesBucket });
+      track('migration_consent_prompt_shown', { source_bytes_bucket: claim.sourceBytesBucket });
       dialogRef.current.open<MigrationConsentData>(DIALOG_IDS.MIGRATION_CONSENT, {
         onAnswer: (accepted) => {
-          posthog?.capture('migration_consent_prompt_answered', {
+          track('migration_consent_prompt_answered', {
             answer: accepted ? 'accepted' : 'dismissed',
             source_bytes_bucket: claim.sourceBytesBucket,
           });
@@ -204,7 +201,7 @@ export function useOnboarding({
     } catch (error) {
       console.error('[useOnboarding] Error checking migration consent prompt:', error);
     }
-  }, [workspaceMode, posthog]);
+  }, [workspaceMode]);
 
   // Check for unified onboarding on first launch
   // Wait for: initialization complete, dialog system ready, workspace mode
@@ -315,20 +312,20 @@ export function useOnboarding({
     windowsWarningOpenRef.current = true;
     dialogRef.current.open<WindowsClaudeCodeWarningData>(DIALOG_IDS.WINDOWS_CLAUDE_CODE_WARNING, {
       onClose: () => {
-        posthog?.capture('windows_claude_code_warning_closed');
+        track('windows_claude_code_warning_closed');
         windowsWarningOpenRef.current = false;
       },
       onDismiss: () => {
-        posthog?.capture('windows_claude_code_warning_dismissed_forever');
+        track('windows_claude_code_warning_dismissed_forever');
         windowsWarningOpenRef.current = false;
       },
       onOpenSettings: () => {
-        posthog?.capture('windows_claude_code_warning_shown');
+        track('windows_claude_code_warning_shown');
         windowsWarningOpenRef.current = false;
         setActiveMode('settings');
       },
     });
-  }, [windowsWarningVersion, posthog, setActiveMode]);
+  }, [windowsWarningVersion, setActiveMode]);
 
   // Check and show commands toast
   const checkAndShowCommandsToast = useCallback(async (): Promise<boolean> => {

@@ -1,10 +1,11 @@
+import { track, setTraits } from '../../../analytics/track';
 import React, { useState, useEffect } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
-import { usePostHog } from 'posthog-js/react';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { SettingsToggle } from '../SettingsToggle';
 import { HelpTooltip } from '../../../help';
 import { requestConfirmation } from '../../../dialogs/requestConfirmation';
+import type { ChatSendKey } from '../../UnifiedAI/chatSendKey';
 import {
   advancedSettingsAtom,
   setAdvancedSettingsAtom,
@@ -138,7 +139,6 @@ function ShellCommandRow() {
 }
 
 export function AdvancedPanel() {
-  const posthog = usePostHog();
   // App-level advanced settings from Jotai atoms
   const [settings] = useAtom(advancedSettingsAtom);
   const [, updateSettings] = useAtom(setAdvancedSettingsAtom);
@@ -174,16 +174,14 @@ export function AdvancedPanel() {
     updateDeveloperSettings({ developerMode: enabled });
 
     // Track mode change in PostHog
-    if (posthog) {
-      posthog.capture('developer_mode_changed', {
-        developer_mode: enabled,
-        source: 'settings',
-        is_initial: false,
-      });
+    track('developer_mode_changed', {
+      developer_mode: enabled,
+      source: 'settings',
+      is_initial: false,
+    });
 
-      // Update person property
-      posthog.people.set({ developer_mode: enabled });
-    }
+    // Update person property
+    setTraits({ developer_mode: enabled });
   };
 
   const {
@@ -200,6 +198,7 @@ export function AdvancedPanel() {
     historyMaxAgeDays,
     historyMaxSnapshots,
     preferredTerminalShell,
+    chatSendKey,
   } = settings;
   const [showFeaturesMenu, setShowFeaturesMenu] = useState(false);
 
@@ -339,6 +338,7 @@ export function AdvancedPanel() {
             See which features are available based on your current mode settings.
           </p>
 
+
           {/* Developer Features */}
           <div className="mt-4 p-3 bg-nim-secondary rounded-md border border-nim">
             {/* "All Developer Features" master toggle */}
@@ -433,7 +433,7 @@ export function AdvancedPanel() {
             onChange={(e) => {
               const newChannel = e.target.value as ReleaseChannel;
               updateSettings({ releaseChannel: newChannel });
-              posthog?.capture('release_channel_changed', {
+              track('release_channel_changed', {
                 channel: newChannel,
               });
             }}
@@ -476,6 +476,17 @@ export function AdvancedPanel() {
           onChange={(checked) => updateSettings({ spellcheckEnabled: checked })}
           name="Spellcheck"
           description="Enable the system spellchecker in editors and text inputs."
+        />
+
+        <DropdownRow
+          value={chatSendKey}
+          onChange={(val) => updateSettings({ chatSendKey: val as ChatSendKey })}
+          name="Send AI Messages With"
+          description="Key that sends a message from the AI chat input. The other key inserts a new line."
+          options={[
+            { value: 'enter', label: 'Enter (Shift+Enter for new line)' },
+            { value: 'mod-enter', label: `${navigator.platform.startsWith('Mac') ? 'Cmd' : 'Ctrl'}+Enter (Enter for new line)` },
+          ]}
         />
 
         <SettingsToggle

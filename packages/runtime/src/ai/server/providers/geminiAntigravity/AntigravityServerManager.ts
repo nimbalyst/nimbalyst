@@ -23,6 +23,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
 import { randomUUID } from 'crypto';
+import { isDesktopFlashSelection, resolveDesktopFlashSelection } from './geminiAntigravityModels';
 import { acquireSpawnLock, releaseSpawnLock } from './spawnLock';
 
 const SERVICE = 'exa.language_server_pb.LanguageServerService';
@@ -50,6 +51,8 @@ export interface AntigravityModelInfo {
   /** Human label, e.g. "Gemini 3.5 Flash (High)". */
   displayName: string;
   apiProvider?: string;
+  tieredFlash?: boolean;
+  disabled?: boolean;
   /**
    * The model's context window, from the server's `ModelDetails.maxTokens`.
    *
@@ -74,6 +77,18 @@ export interface AntigravityModelInfo {
 export interface AntigravityServerConfig {
   overrideIdeVersion?: string;
   spawnPortCandidates?: readonly number[];
+}
+
+export interface AntigravityAuthStatusResponse {
+  authResult?: {
+    hasValidAuth?: boolean;
+    uiMessage?: string;
+  };
+}
+
+export interface AntigravityLoginSessionResponse {
+  active?: boolean;
+  authUrl?: string;
 }
 
 export class AntigravityVersionGateError extends Error {
@@ -218,6 +233,11 @@ export class AntigravityServerManager {
    */
   clearEndpoint(): void {
     this.endpoint = null;
+    this.enumCache.clear();
+  }
+
+  /** Clear the cached model key -> enum mapping without dropping the active endpoint. */
+  clearEnumCache(): void {
     this.enumCache.clear();
   }
 
@@ -399,9 +419,10 @@ export class AntigravityServerManager {
   async getAvailableModels(ep?: AntigravityEndpoint): Promise<Map<string, AntigravityModelInfo>> {
     const endpoint = ep ?? (await this.ensureRunning());
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const data = await this.rpc<{ response?: { models?: Record<string, any> } }>(
+    const data = await this.rpc<{ response?: { models?: Record<string, any>; tieredModelIds?: { flash?: string[] } } }>(
       'GetAvailableModels', {}, endpoint, 30_000);
     const models = data.response?.models ?? {};
+    const flashSlots = new Set(data.response?.tieredModelIds?.flash ?? []);
     const out = new Map<string, AntigravityModelInfo>();
     for (const [key, v] of Object.entries(models)) {
       out.set(key, {
@@ -409,6 +430,8 @@ export class AntigravityServerManager {
         enum: v.model,
         displayName: v.displayName ?? v.label ?? '',
         apiProvider: v.apiProvider,
+        tieredFlash: flashSlots.has(key),
+        disabled: v.disabled === true,
         contextWindowTokens: v.maxTokens,
         maxOutputTokens: v.maxOutputTokens,
       });
@@ -437,6 +460,15 @@ export class AntigravityServerManager {
         return info.enum;
       }
     }
+    if (isDesktopFlashSelection(keyOrDisplayName)) {
+      const userStatus = await this.getUserStatus(endpoint).catch(() => null);
+      const replacement = resolveDesktopFlashSelection(keyOrDisplayName, catalog, userStatus);
+      if (replacement) {
+        this.enumCache.set(keyOrDisplayName, replacement);
+        return replacement;
+      }
+      throw new Error('No compatible Gemini Flash model is available through Antigravity Desktop. Refresh the model picker and select an available model.');
+    }
     throw new Error(
       `Antigravity model ${keyOrDisplayName} not found; available keys: ` +
       `${[...catalog.keys()].join(', ')}`);
@@ -449,6 +481,40 @@ export class AntigravityServerManager {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const data = await this.rpc<{ userStatus?: any }>('GetUserStatus', {}, endpoint, 15_000);
     return data.userStatus ?? {};
+  }
+
+  /** Query Google OAuth authentication state from the language server. */
+  async getAuthStatus(ep?: AntigravityEndpoint): Promise<AntigravityAuthStatusResponse> {
+    const endpoint = ep ?? (await this.ensureRunning());
+    return await this.rpc<AntigravityAuthStatusResponse>('GetAuthStatus', {}, endpoint, 15_000);
+  }
+
+  /**
+   * Initiate the Antigravity language server's native Google OAuth login flow.
+   * The server opens the system browser with PKCE + loopback callback and resolves
+   * once login completes or is cancelled.
+   */
+  async startGoogleLogin(ep?: AntigravityEndpoint): Promise<AntigravityAuthStatusResponse> {
+    const endpoint = ep ?? (await this.ensureRunning());
+    return await this.rpc<AntigravityAuthStatusResponse>('Login', {}, endpoint, 5 * 60_000);
+  }
+
+  /** Inspect an in-flight Google login session (including its browser authUrl). */
+  async getLoginSession(ep?: AntigravityEndpoint): Promise<AntigravityLoginSessionResponse> {
+    const endpoint = ep ?? (await this.ensureRunning());
+    return await this.rpc<AntigravityLoginSessionResponse>('GetLoginSession', {}, endpoint, 10_000);
+  }
+
+  /** Cancel an in-flight Google login session on the language server. */
+  async cancelGoogleLogin(ep?: AntigravityEndpoint): Promise<void> {
+    const endpoint = ep ?? (await this.ensureRunning());
+    await this.rpc('CancelLogin', {}, endpoint, 10_000);
+  }
+
+  /** Sign out of the active Google account in the Antigravity language server. */
+  async googleLogout(ep?: AntigravityEndpoint): Promise<void> {
+    const endpoint = ep ?? (await this.ensureRunning());
+    await this.rpc('AuthLogout', {}, endpoint, 15_000);
   }
 
   // ---- mode A: discover a running hub ------------------------------------
@@ -538,7 +604,18 @@ export class AntigravityServerManager {
     // Prefer the most recently written daemon metadata file first.
     candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
+    // Skip our own owned standalone language_server so discovery never treats it
+    // as an external IDE hub (which could otherwise trigger stop() on ourselves).
+    const ownedPid = this.child && this.child.exitCode === null ? this.child.pid : undefined;
+    const ownedPort = this.endpoint?.owned ? this.endpoint.httpsPort : undefined;
+
     for (const candidate of candidates) {
+      if (ownedPid !== undefined && candidate.pid === ownedPid) {
+        continue;
+      }
+      if (ownedPort !== undefined && candidate.httpsPort === ownedPort) {
+        continue;
+      }
       if (candidate.pid !== undefined && !this.isPidAlive(candidate.pid)) {
         continue;
       }

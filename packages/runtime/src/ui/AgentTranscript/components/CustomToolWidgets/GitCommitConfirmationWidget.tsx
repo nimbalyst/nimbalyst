@@ -16,7 +16,6 @@
 
 import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { useAtomValue } from 'jotai';
-import { usePostHog } from 'posthog-js/react';
 import { MaterialSymbol } from '../../../icons/MaterialSymbol';
 import type { CustomToolWidgetProps } from './index';
 import { buildCodexToolLookupId } from '../../../../ai/server/toolLookupIds';
@@ -375,7 +374,6 @@ export const GitCommitConfirmationWidget: React.FC<CustomToolWidgetProps> = ({
   workspacePath,
   sessionId,
 }) => {
-  const posthog = usePostHog();
 
   // Get host from atom (set by SessionTranscript or SessionDetailScreen)
   const host = useAtomValue(interactiveWidgetHostAtom(sessionId));

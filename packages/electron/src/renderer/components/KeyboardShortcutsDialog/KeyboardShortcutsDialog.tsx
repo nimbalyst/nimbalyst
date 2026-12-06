@@ -8,7 +8,7 @@ import {
 } from '../../extensions/commands/ExtensionCommandRegistry';
 import { getExtensionLoader } from '@nimbalyst/runtime';
 import { CANVAS_SHORTCUT_TABLE } from '@nimbalyst/runtime/canvas/canvasKeymap';
-import { developerModeAtom } from '../../store/atoms/appSettings';
+import { chatSendKeyAtom, developerModeAtom } from '../../store/atoms/appSettings';
 import { dictationEnabledAtom } from '../../store/atoms/dictation';
 
 interface KeyboardShortcutsDialogProps {
@@ -107,6 +107,7 @@ export function KeyboardShortcutsDialog({ isOpen, onClose }: KeyboardShortcutsDi
   const [extensionGroups, setExtensionGroups] = useState<ShortcutGroup[]>([]);
   const developerMode = useAtomValue(developerModeAtom);
   const dictationEnabled = useAtomValue(dictationEnabledAtom);
+  const chatSendKey = useAtomValue(chatSendKeyAtom);
 
   // Handle Escape key to close dialog
   useEffect(() => {
@@ -168,6 +169,10 @@ export function KeyboardShortcutsDialog({ isOpen, onClose }: KeyboardShortcutsDi
         { label: 'View Local History', shortcut: KeyboardShortcuts.edit.viewHistory }, // shared/KeyboardShortcuts.ts:34 - Cmd+Y
         { label: 'Approve Current Action', shortcut: KeyboardShortcuts.edit.approve }, // shared/KeyboardShortcuts.ts:35 - Cmd+Enter
         { label: 'Reject Current Action', shortcut: KeyboardShortcuts.edit.reject }, // shared/KeyboardShortcuts.ts:36 - Cmd+Shift+Backspace
+        // Follows Settings > Advanced > Send AI Messages With (chatSendKey.ts).
+        { label: 'Send AI Message', shortcut: chatSendKey === 'mod-enter' ? 'Cmd+Enter' : 'Enter' },
+        { label: 'New Line in AI Message', shortcut: chatSendKey === 'mod-enter' ? 'Enter' : 'Shift+Enter' },
+        { label: 'Queue AI Message (while running)', shortcut: 'Cmd+Shift+Enter' }, // AIInput.tsx
         { label: 'Toggle Plan Mode (Claude Code)', shortcut: 'Shift+Tab' }, // AIInput.tsx - toggle between Plan/Agent mode
         { label: 'Fill in suggested next prompt (empty input)', shortcut: 'Tab' }, // AIInput.tsx - promptSuggestionKeys.ts
         { label: 'Choose AI Model (AI input focused)', shortcut: 'Cmd+Shift+M' }, // AIInput.tsx
@@ -188,6 +193,7 @@ export function KeyboardShortcutsDialog({ isOpen, onClose }: KeyboardShortcutsDi
         { label: 'Toggle Bottom Panel', shortcut: KeyboardShortcuts.view.toggleBottomPanel }, // shared/KeyboardShortcuts.ts:47 - Cmd+J
         { label: 'Toggle Terminal Panel', shortcut: KeyboardShortcuts.view.toggleTerminalPanel }, // shared/KeyboardShortcuts.ts:48 - Ctrl+`
         { label: 'Toggle Claude CLI Terminal Drawer', shortcut: KeyboardShortcuts.view.toggleCliTerminalDrawer }, // Ctrl+Shift+` — active claude-code-cli session only
+        { label: 'Clear Terminal (while the terminal has focus, macOS)', shortcut: 'Cmd+K' }, // Terminal/terminalKeys.ts; Agent Mode everywhere else
         { label: 'Tracker Mode', shortcut: KeyboardShortcuts.view.trackerMode }, // shared/KeyboardShortcuts.ts:49 - Cmd+T
         { label: 'Wiki', shortcut: KeyboardShortcuts.view.collabMode }, // shared/KeyboardShortcuts.ts:50 - Cmd+D
         { label: 'Organization', shortcut: KeyboardShortcuts.view.orgMode }, // Cmd+Alt+M — only when the project belongs to an organization

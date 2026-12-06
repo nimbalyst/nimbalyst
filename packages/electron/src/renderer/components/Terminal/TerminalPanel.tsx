@@ -7,6 +7,8 @@
 
 import React, { useRef, useEffect, useState, useCallback } from 'react';
 import { useAtomValue } from 'jotai';
+import { toGhosttyThemeColor } from './terminalTheme';
+import { isMacPlatform, isTerminalClearChord } from './terminalKeys';
 import { Terminal, FitAddon, OSC8LinkProvider, UrlRegexProvider, type ITheme, type ILinkProvider, type ILink } from 'ghostty-web';
 import { themeIdAtom } from '@nimbalyst/runtime/store';
 import { TerminalContextMenu } from './TerminalContextMenu';
@@ -85,7 +87,7 @@ function getTerminalTheme(): ITheme {
   const getCSSVar = (name: string, fallback: string): string => {
     if (typeof document === 'undefined') return fallback;
     const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-    return value || fallback;
+    return toGhosttyThemeColor(value || fallback);
   };
 
   return {
@@ -208,6 +210,9 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
     // Clear the persisted scrollback
     window.electronAPI.terminal.clearScrollback(sessionId);
   }, [sessionId]);
+  // The key handler is attached once per terminal; read the latest clear.
+  const handleClearTerminalRef = useRef(handleClearTerminal);
+  handleClearTerminalRef.current = handleClearTerminal;
 
   // Re-run trigger for the full init effect (NIM-817). Bumped by Retry when
   // initialization never completed — initBackend alone can't recover a failed
@@ -455,6 +460,13 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
 
         if (terminalRef.current && !disposed) {
           terminal.open(terminalRef.current);
+          // Cmd+K clears, like the context menu's Clear. Returning true keeps
+          // the key from the shell and prevents the menu's Agent mode accelerator.
+          terminal.attachCustomKeyEventHandler((event) => {
+            if (event.type !== 'keydown' || !isTerminalClearChord(event)) return false;
+            handleClearTerminalRef.current();
+            return true;
+          });
           await new Promise((resolve) => setTimeout(resolve, 0));
           // #1818: the panel may have been removed during this wait. Do not
           // start a terminal backend for a panel nobody is looking at.
@@ -953,6 +965,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
           visibility: isInitialized ? 'visible' : 'hidden',
         }}
         data-testid="terminal-container"
+        data-claims-shortcuts={isMacPlatform ? 'mod+k' : undefined}
         data-ready={isInitialized}
         onContextMenu={handleContextMenu}
       />

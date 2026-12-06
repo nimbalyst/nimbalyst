@@ -43,7 +43,7 @@ import type {
   BackendToolCallContext,
   ExtensionPermissionId,
 } from '@nimbalyst/extension-sdk';
-import { effectiveModulePermissions } from '@nimbalyst/extension-sdk';
+import { effectiveModulePermissions } from '@nimbalyst/extension-sdk/electronMain';
 import { logger } from '../utils/logger';
 import {
   canModuleStart,

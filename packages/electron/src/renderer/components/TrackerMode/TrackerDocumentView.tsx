@@ -35,6 +35,7 @@ import {
   DOCUMENT_RIGHT_PANEL_MIN_WIDTH,
 } from '../../store/atoms/trackers';
 import { useResizeDragShield } from '../../hooks/useResizeDragShield';
+import { resolveTranscriptClickPath } from '../../utils/resolveTranscriptClickPath';
 import { DocumentHeaderSuppressionProvider } from '../TabEditor/DocumentHeaderSuppressionContext';
 import { UnifiedEditorHeaderBar } from '../TabEditor/UnifiedEditorHeaderBar';
 import { TrackerDetailPanelResizable } from './TrackerDetailPanelResizable';
@@ -126,13 +127,11 @@ export const TrackerDocumentView: React.FC<TrackerDocumentViewProps> = ({
     [item?.primaryType],
   );
 
-  // Backing file path is workspace-relative (see ElectronDocumentService), so
-  // the dirty lookup has to rebuild the absolute path the editor keys on.
+  // Frontmatter paths can be workspace-relative; local wiki paths are absolute.
+  // Match the path passed to the editor, including Windows drive and UNC paths.
   const documentPath = item?.system.documentPath ?? null;
   const absoluteDocumentPath = documentPath
-    ? (documentPath.startsWith('/') || !workspacePath
-        ? documentPath
-        : `${workspacePath.replace(/\/$/, '')}/${documentPath}`)
+    ? resolveTranscriptClickPath(documentPath, workspacePath)
     : null;
   // DB-only items have no backing file; the empty key is a stable no-op entry.
   const fileDirty = useAtomValue(editorDirtyAtom(makeEditorKey(absoluteDocumentPath ?? '')));

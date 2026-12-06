@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
 
-import { resolveKnownImageSrc } from '../resolveKnownImageSrc';
+import { resolveDocumentImageSrc, resolveKnownImageSrc } from '../resolveKnownImageSrc';
 
 const COLLAB_SRC = 'collab-asset://doc/doc-1/asset/asset-1';
 
@@ -56,5 +56,17 @@ describe('resolveKnownImageSrc', () => {
 
   it('returns null for a document-relative path so the caller resolves it against the DOM', async () => {
     expect(await resolveKnownImageSrc('images/a.png', {})).toBeNull();
+  });
+});
+
+describe('document-relative Markdown images', () => {
+  it.each([
+    ['/workspace/docs/page.md', '../red%20fox.png', '/workspace/red fox.png'],
+    ['C:\\workspace\\docs\\page.md', '../red.png', 'C:/workspace/red.png'],
+    ['//server/share/docs/page.md', '../../red.png', '//server/share/red.png'],
+    ['C:/page.md', '../red.png', 'C:/red.png'],
+    ['/workspace/page.md', './assets/50%.png', '/workspace/assets/50%.png'],
+  ])('resolves %s with %s before invoking the asset converter', (doc, src, expected) => {
+    expect(resolveDocumentImageSrc(doc, src)).toBe('file://' + expected);
   });
 });

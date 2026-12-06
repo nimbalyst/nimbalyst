@@ -475,7 +475,7 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
     >
       <InteractiveWidgetHeader
         icon={<QuestionMarkIcon />}
-        title="Questions from Claude"
+        title="Questions"
         trailing={
           !host ? (
             <span data-testid="ask-user-question-pending" className="text-xs text-nim-muted">Waiting...</span>

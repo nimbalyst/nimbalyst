@@ -7,7 +7,7 @@
  */
 
 import { ipcMain, BrowserWindow } from 'electron';
-import { AgentMessagesRepository } from '@nimbalyst/runtime';
+import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
 import { getSessionStateManager } from '@nimbalyst/runtime/ai/server/SessionStateManager';
 import type {
   GrokAskUserQuestionRequest,
@@ -64,10 +64,11 @@ function defaultRuntime(): GrokAskUserQuestionRuntime {
 /** Installed on `GrokBuildProvider` at startup (see main/index.ts). */
 export function createGrokAskUserQuestionHandler(
   runtime?: GrokAskUserQuestionRuntime,
+  source = 'grok-build',
 ): (request: GrokAskUserQuestionRequest) => Promise<GrokAskUserQuestionResponse> {
   const resolved = runtime ?? defaultRuntime();
-  return (request) => presentGrokAskUserQuestion(request, resolved).catch((error) => {
-    console.error('[Grok] AskUserQuestion prompt failed:', error);
+  return (request) => presentGrokAskUserQuestion(request, resolved, source).catch((error) => {
+    console.error(`[${source}] AskUserQuestion prompt failed:`, error);
     return GROK_QUESTION_CANCELLED;
   });
 }

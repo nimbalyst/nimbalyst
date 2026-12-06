@@ -26,7 +26,8 @@ import {
   type AIProvider,
   type AIProviderType,
 } from '@nimbalyst/runtime/ai/server';
-import { AISessionsRepository, AgentMessagesRepository } from '@nimbalyst/runtime';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
 import { TrayManager } from '../../tray/TrayManager';
 import { logger } from '../../utils/logger';
 

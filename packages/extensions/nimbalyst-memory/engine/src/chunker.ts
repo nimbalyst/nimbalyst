@@ -13,6 +13,12 @@ import type { Chunk } from './types.js';
 const CHARS_PER_TOKEN = 4;
 const DEFAULT_MIN_TOKENS = 200;
 const DEFAULT_MAX_TOKENS = 500;
+/**
+ * A piece of a section shorter than this is folded into its neighbour instead
+ * of becoming its own chunk. Tiny fragments (`static vis`) embed close to the
+ * document title and outranked real content on short queries (#1977).
+ */
+const MIN_PIECE_TOKENS = 50;
 
 /** Rough token estimate (no tokenizer dependency): ~4 chars per token. */
 export function estimateTokens(text: string): number {
@@ -22,6 +28,13 @@ export function estimateTokens(text: string): number {
 export interface ChunkOptions {
   minTokens?: number;
   maxTokens?: number;
+  /**
+   * Reproduce the boundaries the chunker produced before #1977 (fill-to-max
+   * splits, no folding of small pieces). The indexer uses this ONLY to
+   * recognise a source stored with those boundaries whose content has not
+   * changed, so it can keep them instead of paying to re-embed it.
+   */
+  legacyBoundaries?: boolean;
 }
 
 interface Section {
@@ -106,22 +119,116 @@ function toBlocks(lines: string[]): string[] {
   return blocks;
 }
 
-/** Hard-split an oversized single block on word boundaries. */
-function splitOversized(block: string, maxTokens: number): string[] {
+/**
+ * Hard-split an oversized single block on word boundaries into pieces of
+ * roughly EQUAL size. Filling each piece to the maximum left a remainder of a
+ * few characters whenever a block was just over the limit (#1977).
+ */
+function splitOversized(block: string, maxTokens: number, legacy = false): string[] {
   const maxChars = maxTokens * CHARS_PER_TOKEN;
   if (block.length <= maxChars) return [block];
+  const pieces = Math.ceil(block.length / maxChars);
+  const targetChars = legacy ? maxChars : Math.ceil(block.length / pieces);
   const words = block.split(/(\s+)/);
-  const out: string[] = [];
+  // Raw (untrimmed) pieces so a remainder can be re-joined with the
+  // whitespace that originally separated it.
+  const raw: string[] = [];
   let buf = '';
   for (const w of words) {
-    if (buf.length + w.length > maxChars && buf.trim()) {
-      out.push(buf.trim());
+    if (buf.length + w.length > targetChars && buf.trim()) {
+      raw.push(buf);
       buf = '';
     }
     buf += w;
   }
-  if (buf.trim()) out.push(buf.trim());
+  if (buf.trim()) {
+    // Rounding to whole words can still strand the last word or two; glue a
+    // short remainder back onto the previous piece rather than emit `vis`.
+    if (!legacy && raw.length && estimateTokens(buf.trim()) < MIN_PIECE_TOKENS) {
+      raw[raw.length - 1] += buf;
+    } else {
+      raw.push(buf);
+    }
+  }
+  return raw.map((r) => r.trim()).filter(Boolean);
+}
+
+/**
+ * Fold any piece under MIN_PIECE_TOKENS into its previous piece (or the next
+ * one when it leads the section). Only pieces of ONE section are folded, so a
+ * chunk never crosses a heading; a section that is short as a whole stays one
+ * short chunk. A folded chunk can exceed maxTokens by under MIN_PIECE_TOKENS.
+ */
+function foldSmallPieces(pieces: string[]): string[] {
+  if (pieces.length < 2) return pieces;
+  const out: string[] = [];
+  let carry = '';
+  for (const piece of pieces) {
+    const text = carry ? `${carry}\n\n${piece}` : piece;
+    carry = '';
+    if (estimateTokens(text) < MIN_PIECE_TOKENS) {
+      carry = text;
+    } else {
+      out.push(text);
+    }
+  }
+  if (carry) {
+    if (out.length) out[out.length - 1] = `${out[out.length - 1]}\n\n${carry}`;
+    else out.push(carry);
+  }
   return out;
+}
+
+/**
+ * Fold chunks under MIN_PIECE_TOKENS into a neighbour from the same section
+ * (consecutive chunks with the same heading breadcrumb), renumbering ids and
+ * ordinals. `dominant[i]` is the id of the longest input chunk that went into
+ * output chunk `i`, so a caller can reuse that chunk's stored vector instead
+ * of embedding the merged text. A section with one chunk is never touched, so
+ * a short standalone document stays as it is.
+ */
+export function foldSmallChunks(chunks: Chunk[]): { chunks: Chunk[]; dominant: string[] } {
+  const groups: Chunk[][] = [];
+  for (const c of chunks) {
+    const last = groups[groups.length - 1];
+    if (last && last[0].headingPath.join('\u0000') === c.headingPath.join('\u0000')) last.push(c);
+    else groups.push([c]);
+  }
+  const merged: Chunk[][] = [];
+  for (const group of groups) {
+    if (group.length < 2) {
+      merged.push(group);
+      continue;
+    }
+    const out: Chunk[][] = [];
+    let carry: Chunk[] = [];
+    for (const c of group) {
+      const parts = [...carry, c];
+      carry = [];
+      if (estimateTokens(parts.map((p) => p.text).join('\n\n')) < MIN_PIECE_TOKENS) carry = parts;
+      else out.push(parts);
+    }
+    if (carry.length) {
+      if (out.length) out[out.length - 1].push(...carry);
+      else out.push(carry);
+    }
+    merged.push(...out);
+  }
+  const dominant: string[] = [];
+  const result = merged.map((parts, ordinal) => {
+    const longest = parts.reduce((a, b) => (b.text.length > a.text.length ? b : a));
+    dominant.push(longest.id);
+    const text = parts.map((p) => p.text).join('\n\n');
+    const first = parts[0];
+    return {
+      ...first,
+      id: `${first.sourcePath}#${ordinal}`,
+      ordinal,
+      text,
+      contentHash: sha256(text),
+    };
+  });
+  return { chunks: result, dominant };
 }
 
 /**
@@ -139,18 +246,20 @@ export function chunkMarkdown(
   const refId = ref?.refId ?? sourcePath;
   const minTokens = opts.minTokens ?? DEFAULT_MIN_TOKENS;
   const maxTokens = opts.maxTokens ?? DEFAULT_MAX_TOKENS;
+  const legacy = opts.legacyBoundaries === true;
   const body = stripFrontmatter(raw);
   const sections = toSections(body);
 
   const texts: { headingPath: string[]; text: string }[] = [];
   for (const section of sections) {
     const rawBlocks = toBlocks(section.lines);
-    const blocks = rawBlocks.flatMap((b) => splitOversized(b, maxTokens));
+    const blocks = rawBlocks.flatMap((b) => splitOversized(b, maxTokens, legacy));
+    const pieces: string[] = [];
     let buf: string[] = [];
     let bufTokens = 0;
     const flush = () => {
       const text = buf.join('\n\n').trim();
-      if (text) texts.push({ headingPath: section.headingPath, text });
+      if (text) pieces.push(text);
       buf = [];
       bufTokens = 0;
     };
@@ -164,6 +273,9 @@ export function chunkMarkdown(
       if (bufTokens >= minTokens) flush();
     }
     flush();
+    for (const text of legacy ? pieces : foldSmallPieces(pieces)) {
+      texts.push({ headingPath: section.headingPath, text });
+    }
   }
 
   return texts.map((c, ordinal) => ({

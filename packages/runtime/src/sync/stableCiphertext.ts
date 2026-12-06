@@ -13,9 +13,17 @@
  * server learns that a field is unchanged, which it could already infer from
  * an update arriving with no visible effect. Scopes are per session and field,
  * so two sessions with the same title still produce different ciphertext.
+ *
+ * The cache alone forgot everything on restart and past its size cap, so the
+ * first republish of each session after a launch paid a full row rewrite for
+ * an unchanged title and metadata blob. A key derived from the sync seed now
+ * encrypts deterministically instead (deterministicIv.ts): the same bytes on
+ * every launch, with nothing to persist. The cache remains as a shortcut, and
+ * as the only mechanism for a key that has no seed registered.
  */
 
 import { encrypt } from './collabV3Crypto';
+import { encryptDeterministic } from './deterministicIv';
 
 const MAX_ENTRIES = 4096;
 
@@ -41,7 +49,7 @@ export async function encryptStable(scope: string, content: string, key: CryptoK
     cache.set(scope, hit);
     return hit.sealed;
   }
-  const sealed = await encrypt(content, key);
+  const sealed = await encryptDeterministic(`field:${scope}`, content, key) ?? await encrypt(content, key);
   cache.delete(scope);
   cache.set(scope, { content, sealed });
   if (cache.size > MAX_ENTRIES) cache.delete(cache.keys().next().value!);

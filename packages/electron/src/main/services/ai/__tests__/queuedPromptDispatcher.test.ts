@@ -75,6 +75,38 @@ describe('queuedPromptDispatcher', () => {
     expect(processingSet.has('session')).toBe(false);
   });
 
+  it.each(['claim', 'handoff'])('does not deliver a report archived during %s', async phase => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const row = { id: 'report', prompt: 'child finished' };
+    const startSession = vi.fn(async () => {});
+    const send = vi.fn(async () => ({ content: 'unexpected' }));
+    const queueStore = {
+      listPending: async () => [row],
+      claim: async () => {
+        if (phase === 'claim') controller.abort();
+        return row;
+      },
+      releaseClaim: vi.fn(async () => {}),
+      fail: vi.fn(async () => {}), complete: vi.fn(async () => {}),
+    };
+    const continueChain = vi.fn(async () => {});
+    await tryClaimAndDispatchNextQueuedPrompt({
+      signal: controller.signal, queueStore, startSession, sendMessageHandler: send,
+      continueQueuedPromptChain: continueChain, logError: vi.fn(), logInfo: vi.fn(), onPromptClaimed: vi.fn(),
+      processingSet: new SessionProcessingGuard(), sessionId: 'parent', workspacePath: '/ws', source: 'held-report',
+      targetWindow: { isDestroyed: () => false, webContents: { mainFrame: {} } } as unknown as Electron.BrowserWindow,
+    });
+    controller.abort();
+    await vi.runAllTimersAsync();
+    expect(startSession).toHaveBeenCalledTimes(phase === 'claim' ? 0 : 1);
+    expect(send).not.toHaveBeenCalled();
+    expect(continueChain).not.toHaveBeenCalled();
+    expect(queueStore.releaseClaim).toHaveBeenCalledExactlyOnceWith('report');
+    expect(queueStore.fail).not.toHaveBeenCalled();
+    expect(queueStore.complete).not.toHaveBeenCalled();
+  });
+
   it('starts the session before dispatching a claimed queued prompt', async () => {
     vi.useFakeTimers();
 
@@ -430,6 +462,20 @@ describe('queuedPromptDispatcher', () => {
         agentPrompt('s', 'automation', { promptProvenance: { actor: 'system', origin: 'automation' } }),
       ]);
       expect(system.sent).toEqual(['first']);
+    });
+
+    // NIM-7822: a wakeup that fired while the session was busy used to cost a
+    // turn of its own, splitting the reports queued behind it.
+    it('delivers a scheduled wakeup together with the reports queued behind it', async () => {
+      const wakeup = { id: 'w', prompt: 'Continue the effort', attachments: null, documentContext: { promptOrigin: 'wakeup_resume', promptProvenance: { actor: 'system', origin: 'automation' } } as any };
+      const { sent, contexts, remaining } = await drain([wakeup, agentPrompt('r1', 'R1 fixed'), agentPrompt('r2', 'R2 fixed')]);
+      expect(sent).toHaveLength(1);
+      expect(labelLines(sent[0])).toEqual(['[14:06 · your scheduled wakeup]', '[14:06 · session: Child session (child-1)]', '[14:06 · session: Child session (child-1)]']);
+      expect(contexts[0]).toMatchObject({ promptOrigin: 'wakeup_resume' });
+      expect(remaining).toEqual([]);
+
+      const alone = await drain([wakeup]);
+      expect(alone.sent).toEqual(['Continue the effort']);
     });
 
     it('delivers every merged row\'s attachments in order', async () => {

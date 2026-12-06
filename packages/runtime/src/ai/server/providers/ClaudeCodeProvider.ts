@@ -57,6 +57,7 @@ import { AgentMessagesRepository } from '../../../storage/repositories/AgentMess
 import { TranscriptMigrationRepository } from '../../../storage/repositories/TranscriptMigrationRepository';
 import { TeammateManager, type TeammateToLeadMessage } from './TeammateManager';
 import path from 'path';
+import type { ClaudeInstructionPreference } from '../../claudeInstructions';
 import { buildClaudeCodeSystemPrompt, buildMetaAgentSystemPrompt, type MetaAgentWorkflowPreset } from '../../prompt';
 
 import { SessionManager } from '../SessionManager';
@@ -220,9 +221,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
   // turn 2, because adding the section later is the same cache miss.
   private gitContextFrozen = false;
   private frozenGitContext: string | undefined = undefined;
-  // `metadata.sessionDirective`, frozen by BaseAgentProvider.getSessionDirective
-  // and copied here because buildSystemPrompt is synchronous.
+  // Read together from session metadata before the synchronous prompt build.
   private frozenSessionDirective: string | undefined = undefined;
+  private frozenInstructions?: ClaudeInstructionPreference;
 
   private markMessagesAsHidden: boolean = false; // Flag to mark next messages as hidden
   private helperMethod: 'native' | 'custom' = 'native';
@@ -758,7 +759,15 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           getAgentRole: (sid) => this.getAgentRole(sid),
           getWorkflowPreset: (sid) => this.getWorkflowPreset(sid),
           ensureGitContext: (wp) => this.ensureGitContext(wp),
-          ensureSessionDirective: async (sid) => { this.frozenSessionDirective = await this.getSessionDirective(sid); },
+          ensureSessionPromptInputs: async (sid, meta) => {
+            if (meta) {
+              this.frozenSessionDirective = await this.getSessionDirective(sid);
+              return;
+            }
+            const inputs = await this.sessionDirectives.getPromptInputs(sid);
+            this.frozenSessionDirective = inputs.directive;
+            this.frozenInstructions = inputs.claudeInstructions;
+          },
           buildSystemPrompt: (dc, teams, meta, preset) => this.buildSystemPrompt(dc, teams, meta, preset),
           emit: (event, payload) => { this.emit(event, payload); },
           withPromptProvenanceMetadata: (dc) => this.withPromptProvenanceMetadata(dc),
@@ -3684,7 +3693,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       voiceModeCodingAgentPrompt,
       enableAgentTeams,
       trackersEnabled: areTrackerToolsEnabled(resolveTrackersWorkspacePath(documentContext)),
-    });
+    }, this.frozenInstructions);
 
     // console.log('[CLAUDE-CODE] Built system prompt - length:', prompt.length, 'characters');
     return prompt;

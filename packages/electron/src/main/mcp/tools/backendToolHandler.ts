@@ -42,7 +42,7 @@ export function isBackendTool(
  * it resolves only that extension's tools, panel-only ones included.
  */
 export type BackendToolCaller =
-  | { sessionId: string | null; caller: 'agent' | 'voice' }
+  | { sessionId: string | null; caller: 'agent' | 'voice'; extensionId?: string }
   | { sessionId: null; caller: 'panel'; extensionId: string };
 
 /** The calling session's owner (any extension), or null when unowned or unknown. */
@@ -93,7 +93,7 @@ export async function handleBackendTool(
   const entry =
     call.caller === 'panel'
       ? findOwnedBackendTool(workspacePath, toolName, call.extensionId)
-      : findBackendTool(workspacePath, toolName);
+      : findBackendTool(workspacePath, toolName, call.extensionId);
   if (!entry) {
     throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${originalName}`);
   }

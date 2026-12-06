@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { assertGitSandbox, gitSandboxEnv, FIXTURE_AUTHOR } from '../testSupport/gitTestSandbox';
+import { assertGitSandbox, gitSandboxEnv, FIXTURE_AUTHOR, writeLocalGitConfig } from '../testSupport/gitTestSandbox';
 
 const state = vi.hoisted(() => ({ session: null as any, worktree: null as any, attached: [] as string[] }));
 vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({ AISessionsRepository: { get: async () => state.session } }));
@@ -54,7 +54,7 @@ function realRepos() {
     mkdirSync(dir);
     git(dir, ['init', '-q']);
     assertGitSandbox(dir, scratch);
-    for (const [k, v] of [['user.name', FIXTURE_AUTHOR.name], ['user.email', FIXTURE_AUTHOR.email], ['commit.gpgsign', 'false']]) git(dir, ['config', k, v]);
+    writeLocalGitConfig(dir, [['user.name', FIXTURE_AUTHOR.name], ['user.email', FIXTURE_AUTHOR.email], ['commit.gpgsign', 'false']]);
     writeFileSync(join(dir, 'shared.txt'), 'baseline\n');
     git(dir, ['add', '--', 'shared.txt']);
     git(dir, ['commit', '-qm', 'seed']);
@@ -186,9 +186,7 @@ it('commits only the worktree version of an overlapping path and preserves the p
   const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
   git(main, ['init', '-q']);
   assertGitSandbox(main, scratch);
-  git(main, ['config', 'user.name', FIXTURE_AUTHOR.name]);
-  git(main, ['config', 'user.email', FIXTURE_AUTHOR.email]);
-  git(main, ['config', 'commit.gpgsign', 'false']);
+  writeLocalGitConfig(main, [['user.name', FIXTURE_AUTHOR.name], ['user.email', FIXTURE_AUTHOR.email], ['commit.gpgsign', 'false']]);
   writeFileSync(join(main, 'shared.txt'), 'baseline\n');
   git(main, ['add', '--', 'shared.txt']);
   git(main, ['commit', '-qm', 'seed']);

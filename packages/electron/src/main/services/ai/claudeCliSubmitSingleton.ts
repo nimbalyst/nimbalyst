@@ -15,7 +15,7 @@ import { broadcastMessageLogged, logClaudeCliUserPrompt } from './claudeCliUserP
 import { submitClaudeCliPrompt, type SubmitClaudeCliPromptInput } from './claudeCliSubmit';
 import { detectInteractiveCliCommand } from './claudeCliInteractiveCommands';
 import { broadcastClaudeCliRevealTerminal } from './claudeCliRevealTerminal';
-import { AgentMessagesRepository } from '@nimbalyst/runtime';
+import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
 import { findAttachmentDenyRule } from '@nimbalyst/runtime/ai/server';
 import { ClaudeSettingsManager } from '../ClaudeSettingsManager';
 import { getAttachmentStagingConfig } from '../../utils/store';

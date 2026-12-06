@@ -282,6 +282,47 @@ describe('CollabV3 index publication gate', () => {
     provider.disconnectAll();
   });
 
+  it('stores no index row for live context during a turn, and stores the last value when the turn ends', async () => {
+    const { provider, indexSocket, encryptionKey } = await createConnectedProvider();
+    const context = (tokens: number) => ({ tokens, contextWindow: 200_000 });
+    const storedContext = async (packet: Record<string, any>) => {
+      const row = packet.session ?? packet.patch;
+      return JSON.parse(await decrypt(row.encryptedClientMetadata, row.clientMetadataIv, encryptionKey)).currentContext;
+    };
+
+    provider.syncSessionsToIndex?.([baseSession()]);
+    await vi.waitFor(() => expect(indexPackets(indexSocket)).toHaveLength(1));
+    await provider.pushChange('session-1', { type: 'metadata_updated', metadata: { isExecuting: true, updatedAt: 1_010 } });
+    const atTurnStart = indexPackets(indexSocket).length;
+
+    // Each assistant step relays a context value (no stored write), then every
+    // message it persists pushes a timestamp. The relayed value sits in the
+    // index cache, and the timestamp push used to see it as a changed row and
+    // store it: one billed index write per step for a display-only number.
+    for (let step = 1; step <= 5; step++) {
+      await provider.publishLiveContext!('session-1', context(step * 1_000));
+      await provider.pushChange('session-1', { type: 'metadata_updated', metadata: { updatedAt: 1_010 + step * 10 } });
+    }
+    expect(indexPackets(indexSocket).slice(atTurnStart)).toEqual([]);
+
+    // A real change during the turn still goes out, carrying the current value.
+    await provider.pushChange('session-1', { type: 'metadata_updated', metadata: { draftInput: 'next', draftUpdatedAt: 1_070 } });
+    expect(indexPackets(indexSocket)).toHaveLength(atTurnStart + 1);
+    expect(await storedContext(indexPackets(indexSocket).at(-1)!)).toEqual(context(5_000));
+
+    await provider.publishLiveContext!('session-1', context(6_000));
+    await provider.pushChange('session-1', { type: 'metadata_updated', metadata: { isExecuting: false, updatedAt: 2_000 } });
+    const turnEnd = indexPackets(indexSocket).at(-1)!;
+    expect(turnEnd.type).toBe('indexUpdate');
+    expect(await storedContext(turnEnd)).toEqual(context(6_000));
+
+    // Outside a turn nothing else will store it, so the next push does.
+    await provider.publishLiveContext!('session-1', context(7_000));
+    await provider.pushChange('session-1', { type: 'metadata_updated', metadata: { updatedAt: 2_010 } });
+    expect(await storedContext(indexPackets(indexSocket).at(-1)!)).toEqual(context(7_000));
+    provider.disconnectAll();
+  });
+
   it('still publishes meaningful metadata, including an explicit clear', async () => {
     const { provider, indexSocket } = await createConnectedProvider();
 

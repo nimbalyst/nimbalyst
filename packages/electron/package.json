@@ -1,6 +1,6 @@
 {
   "name": "@nimbalyst/electron",
-  "version": "0.84.4",
+  "version": "0.85.1",
   "private": true,
   "license": "MIT",
   "author": "Nimbalyst Team",
@@ -81,6 +81,7 @@
     "@types/node-fetch": "^2.6.13",
     "@types/uuid": "^10.0.0",
     "@types/ws": "^8.18.1",
+    "@usercurrent/sdk-electron": "0.1.1",
     "@vscode/ripgrep": "^1.17.1",
     "abort-controller": "^3.0.0",
     "adm-zip": "^0.6.1",
@@ -121,7 +122,6 @@
     "pathe": "^2.0.3",
     "pdfjs-dist": "^4.10.38",
     "pkce-challenge": "^5.0.0",
-    "posthog-js": "1.380.0",
     "posthog-node": "^5.10.0",
     "prismjs": "^1.30.0",
     "qrcode": "^1.5.4",

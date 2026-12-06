@@ -21,6 +21,33 @@ function searchRows(
   return mapping.logicalRows.filter((logicalRow) => logicalRow < rowCount);
 }
 
+// Unicode lowercasing can expand one source character (İ becomes i + dot).
+// Map only cells with expansions; ordinary searches keep their direct offsets.
+function foldedSourceOffsets(value: string): number[] {
+  const offsets: number[] = [];
+  // Keep combining marks with their base: locale-sensitive casing can add
+  // or remove a dot depending on the accents that follow it.
+  for (const match of value.matchAll(/\P{M}\p{M}*|\p{M}+/gu)) {
+    const original = match[0];
+    const folded = original.toLocaleLowerCase();
+    const start = match.index!;
+    let commonSuffix = 0;
+    if (original.length !== folded.length) {
+      while (commonSuffix < Math.min(original.length, folded.length)
+        && original[original.length - 1 - commonSuffix] === folded[folded.length - 1 - commonSuffix]) {
+        commonSuffix++;
+      }
+    }
+    for (let i = 0; i < folded.length; i++) {
+      if (original.length === folded.length) offsets.push(start + i);
+      else if (i < folded.length - commonSuffix) offsets.push(start);
+      else offsets.push(start + original.length - folded.length + i);
+    }
+  }
+  offsets.push(value.length);
+  return offsets;
+}
+
 export function findMatches(
   rows: readonly SearchRow[],
   columnCount: number,
@@ -47,18 +74,24 @@ export function findMatches(
         continue;
       }
 
+      const offsets = comparableValue.length === value.length ? null : foldedSourceOffsets(value);
       let start = 0;
       while (start <= comparableValue.length - comparableQuery.length) {
         const matchStart = comparableValue.indexOf(comparableQuery, start);
         if (matchStart === -1) break;
+        const matchEnd = matchStart + comparableQuery.length;
+        const sourceStart = offsets?.[matchStart] ?? matchStart;
+        let next = matchEnd;
+        // A partial match inside an expansion consumes its original character.
+        while (offsets && next < comparableValue.length && offsets[next] === offsets[matchEnd - 1]) next++;
         matches.push({
           logicalRow,
           columnIndex,
-          start: matchStart,
-          end: matchStart + query.length,
+          start: sourceStart,
+          end: offsets?.[next] ?? next,
           value,
         });
-        start = matchStart + Math.max(1, comparableQuery.length);
+        start = next;
       }
     }
   }

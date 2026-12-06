@@ -19,7 +19,7 @@ import {
     getReleaseChannel, setReleaseChannel, ReleaseChannel,
     getRecentItems,
     getDefaultAIModel, setDefaultAIModel,
-    getDefaultEffortLevel, setDefaultEffortLevel,
+    getDefaultEffortLevel, setDefaultEffortLevel, getLastEffortByModel, recordEffortChoice,
     getDefaultThinkingMode, setDefaultThinkingMode,
     isAnalyticsEnabled,
     getSessionSyncConfig, setSessionSyncConfig, SessionSyncConfig,
@@ -67,7 +67,7 @@ import { transcriptBackfill } from '../services/sync/transcriptBackfill';
 import * as StytchAuth from '../services/StytchAuthService';
 import { getRestartSignalPath } from '../utils/appPaths';
 import { TrayManager } from '../tray/TrayManager';
-import { STYTCH_CONFIG } from '@nimbalyst/runtime';
+import { STYTCH_CONFIG } from '@nimbalyst/runtime/config/stytch';
 import { type EffortLevel, parseEffortLevel, parseThinkingMode } from '@nimbalyst/runtime/ai/server/effortLevels';
 import { repositoryManager } from '../services/RepositoryManager';
 import {
@@ -762,6 +762,16 @@ export function registerSettingsHandlers() {
 
     safeHandle('settings:set-default-effort-level', (_event, level: string) => {
         setDefaultEffortLevel(parseEffortLevel(level));
+    });
+
+    // Effort last chosen per model, so a session with no explicit effort uses
+    // the level last picked for its own model rather than for any model.
+    safeHandle('settings:get-last-effort-by-model', () => {
+        return getLastEffortByModel();
+    });
+
+    safeHandle('settings:record-effort-choice', (_event, level: string, modelId?: string | null) => {
+        recordEffortChoice(parseEffortLevel(level), typeof modelId === 'string' && modelId ? modelId : null);
     });
 
     // Default extended-thinking mode (composer "Extended" selector)

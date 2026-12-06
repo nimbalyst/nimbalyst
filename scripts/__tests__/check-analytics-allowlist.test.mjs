@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import {
   INIT_CONFIG_FILE,
   checkInitConfigDisables,
+  checkRendererSdkCaptures,
   collectEventNames,
   collectSourceEventNames,
   findClassificationErrors,
@@ -160,7 +161,16 @@ test('a re-enabled SDK capture fails the check', () => {
 test('the real init config still disables every SDK capture we dropped', () => {
   const { sdkDisabled } = readLists();
   const src = readFileSync(join(repoRoot, INIT_CONFIG_FILE), 'utf8');
-  assert.deepEqual(checkInitConfigDisables(src, sdkDisabled), []);
+  assert.deepEqual(checkRendererSdkCaptures(src, sdkDisabled), []);
+});
+
+test('the init config guard applies only when the renderer loads the browser SDK', () => {
+  const disabled = new Set(['$pageview']);
+  assert.deepEqual(checkRendererSdkCaptures("import React from 'react';", disabled), []);
+  assert.equal(
+    checkRendererSdkCaptures("import posthog from 'posthog-js';\nposthog.init(key, {});", disabled).length,
+    1,
+  );
 });
 
 test('an SDK-disabled name with no config key to check fails loudly', () => {

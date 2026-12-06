@@ -90,6 +90,45 @@ export interface ISessionMetadataStore {
 
 export type OnCanonicalEventWritten = (event: TranscriptEvent) => void;
 
+/**
+ * Most events one pass sends to the UI one by one. A pass that writes more is
+ * rebuilding a session rather than streaming a turn: the first new row after
+ * the session's cached events were evicted replays its whole raw log, and
+ * each replayed event was sent to every window (#2063: 6,502 sends per window
+ * for one new row in a 4,500-row session). Such a pass sends none of them and
+ * viewers reload the session once instead.
+ */
+export const LIVE_EVENT_NOTIFY_LIMIT = 200;
+
+/**
+ * Fired once when a pass wrote more than LIVE_EVENT_NOTIFY_LIMIT events and
+ * so sent none of them. Viewers of the session must reload it.
+ */
+export type OnSessionRebuilt = (sessionId: string, transcriptGeneration: number | undefined) => void;
+
+/**
+ * The events one pass wrote, held until the pass ends because only then is it
+ * known whether to send them. Keyed by id: an event updated later in the pass
+ * (a tool call that started and completed) is sent once, as it ended up.
+ */
+class PassEvents {
+  private held: Map<number, TranscriptEvent> | null = new Map();
+  /** Generation of the pass, for the rebuild announcement. */
+  generation: number | undefined;
+
+  add(event: TranscriptEvent): void {
+    this.generation = event.transcriptGeneration;
+    if (!this.held) return;
+    this.held.set(event.id, event);
+    if (this.held.size > LIVE_EVENT_NOTIFY_LIMIT) this.held = null;
+  }
+
+  /** The events to send one by one, or null when the pass was a bulk rebuild. */
+  take(): TranscriptEvent[] | null {
+    return this.held ? [...this.held.values()] : null;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Transformer
 // ---------------------------------------------------------------------------
@@ -124,6 +163,7 @@ export class TranscriptTransformer {
    * Used to notify the renderer in real-time during streaming.
    */
   private onEventWritten: OnCanonicalEventWritten | null = null;
+  private onSessionRebuilt: OnSessionRebuilt | null = null;
 
   /**
    * Per-session lock to prevent concurrent ensureUpToDate/processNewMessages
@@ -148,6 +188,11 @@ export class TranscriptTransformer {
   /** Set callback fired after each canonical event write (for UI notification) */
   setOnEventWritten(cb: OnCanonicalEventWritten): void {
     this.onEventWritten = cb;
+  }
+
+  /** Set callback fired in place of the per-event ones when a pass is a bulk rebuild. */
+  setOnSessionRebuilt(cb: OnSessionRebuilt): void {
+    this.onSessionRebuilt = cb;
   }
 
   // ---------------------------------------------------------------------------
@@ -318,37 +363,46 @@ export class TranscriptTransformer {
     };
 
     let lastRawMessageId = afterId;
+    const pass = new PassEvents();
 
-    for await (const page of this.rawPagesFrom(sessionId, firstPage)) {
-      for (const msg of page) {
-        try {
-          const descriptors = await parser.parseMessage(msg, context);
-          for (const desc of descriptors) {
-            stampPromptSource(desc, msg);
-            const event = await this.processDescriptorWithNotify(
-              writer,
-              sessionId,
-              desc,
-              toolEventIds,
-              subagentEventIds,
-            );
-            if (event) writtenEvents.push(event);
+    try {
+      for await (const page of this.rawPagesFrom(sessionId, firstPage)) {
+        for (const msg of page) {
+          try {
+            const descriptors = await parser.parseMessage(msg, context);
+            for (const desc of descriptors) {
+              stampPromptSource(desc, msg);
+              const event = await this.processDescriptor(
+                writer,
+                sessionId,
+                desc,
+                toolEventIds,
+                subagentEventIds,
+              );
+              if (event) {
+                writtenEvents.push(event);
+                pass.add(event);
+              }
+            }
+          } catch {
+            // Skip unparseable messages -- the raw log is preserved
           }
-        } catch {
-          // Skip unparseable messages -- the raw log is preserved
+          lastRawMessageId = msg.id;
         }
-        lastRawMessageId = msg.id;
-      }
-      this.rememberLastThinkingMessageId(sessionId, parser);
+        this.rememberLastThinkingMessageId(sessionId, parser);
 
-      // Advance the watermark per page: this page's events are already
-      // written, so a failed read of the next page must not replay them.
-      await this.metadataStore.updateTransformStatus(sessionId, {
-        transformVersion: TranscriptTransformer.CURRENT_VERSION,
-        lastRawMessageId,
-        lastTransformedAt: new Date(),
-        transformStatus: 'complete',
-      });
+        // Advance the watermark per page: this page's events are already
+        // written, so a failed read of the next page must not replay them.
+        await this.metadataStore.updateTransformStatus(sessionId, {
+          transformVersion: TranscriptTransformer.CURRENT_VERSION,
+          lastRawMessageId,
+          lastTransformedAt: new Date(),
+          transformStatus: 'complete',
+        });
+      }
+    } finally {
+      // Also after a failed page read: the earlier pages' events are written.
+      this.notifyPass(sessionId, pass, true);
     }
 
     return writtenEvents;
@@ -432,20 +486,26 @@ export class TranscriptTransformer {
             flushedDerived.push(inserted);
           }
 
-          if (this.onEventWritten) {
-            for (const ev of flushedSimple) this.onEventWritten(ev);
-            for (const ev of flushedDerived) this.onEventWritten(ev);
-          }
+          const pass = new PassEvents();
+          for (const ev of flushedSimple) pass.add(ev);
+          for (const ev of flushedDerived) pass.add(ev);
+          this.notifyPass(sessionId, pass, false);
         }
       } else {
-        result = await this.transformMessages(
-          sessionId,
-          this.rawPagesFrom(sessionId, firstPage),
-          provider,
-          false,
-          undefined,
-          (lastRawMessageId) => { watermark = lastRawMessageId; },
-        );
+        const pass = new PassEvents();
+        try {
+          result = await this.transformMessages(
+            sessionId,
+            this.rawPagesFrom(sessionId, firstPage),
+            provider,
+            false,
+            undefined,
+            (lastRawMessageId) => { watermark = lastRawMessageId; },
+            pass,
+          );
+        } finally {
+          this.notifyPass(sessionId, pass, false);
+        }
       }
 
       await this.metadataStore.updateTransformStatus(sessionId, {
@@ -488,14 +548,22 @@ export class TranscriptTransformer {
         return false;
       }
 
-      const result = await this.transformMessages(
-        sessionId,
-        this.rawPagesFrom(sessionId, firstPage),
-        provider,
-        true,
-        undefined,
-        (lastRawMessageId) => { watermark = lastRawMessageId; },
-      );
+      // These rows are new to every viewer, so a bulk pass is announced.
+      const pass = new PassEvents();
+      let result: { lastRawMessageId: number; eventsWritten: number };
+      try {
+        result = await this.transformMessages(
+          sessionId,
+          this.rawPagesFrom(sessionId, firstPage),
+          provider,
+          true,
+          undefined,
+          (lastRawMessageId) => { watermark = lastRawMessageId; },
+          pass,
+        );
+      } finally {
+        this.notifyPass(sessionId, pass, true);
+      }
 
       await this.metadataStore.updateTransformStatus(sessionId, {
         transformVersion: TranscriptTransformer.CURRENT_VERSION,
@@ -583,16 +651,16 @@ export class TranscriptTransformer {
     isResume = false,
     writeStore?: ITranscriptEventStore,
     onPageTransformed?: (lastRawMessageId: number) => void,
+    pass?: PassEvents,
   ): Promise<{ lastRawMessageId: number; eventsWritten: number }> {
     // `writeStore` lets `transformFromBeginning` stage events into an
     // in-memory store so the entire batch can be flushed in one
     // round-trip. When omitted we write straight to the real store.
+    // A staging caller passes no `pass`: staged ids are not the persisted
+    // ones, so it collects the events itself after the flush.
     const targetStore = writeStore ?? this.transcriptStore;
     const writer = new TranscriptWriter(targetStore, provider);
     const parser = this.createParser(provider);
-    // Suppress per-event notifications when staging — `transformFromBeginning`
-    // refires onEventWritten with real persisted ids after the flush.
-    const suppressNotify = writeStore != null;
 
     // When resuming from a prior batch, suppress result chunk text emission.
     // The result chunk always echoes the assistant text. If the assistant chunk
@@ -630,16 +698,11 @@ export class TranscriptTransformer {
           const descriptors = await parser.parseMessage(msg, context);
           for (const desc of descriptors) {
             stampPromptSource(desc, msg);
-            const event = suppressNotify
-              ? await this.processDescriptor(writer, sessionId, desc, toolEventIds, subagentEventIds, targetStore)
-              : await this.processDescriptorWithNotify(
-                  writer,
-                  sessionId,
-                  desc,
-                  toolEventIds,
-                  subagentEventIds,
-                );
-            if (event) eventsWritten++;
+            const event = await this.processDescriptor(writer, sessionId, desc, toolEventIds, subagentEventIds, targetStore);
+            if (event) {
+              eventsWritten++;
+              pass?.add(event);
+            }
           }
         } catch {
           // Skip unparseable messages -- the raw log is preserved
@@ -666,24 +729,25 @@ export class TranscriptTransformer {
   // ---------------------------------------------------------------------------
 
   /**
-   * Process a descriptor, write the canonical event, update tracking maps,
-   * and fire onEventWritten callback. Returns the written event (or null
-   * for updates that don't produce a new row).
+   * Tell the UI what a finished pass wrote: each event, or nothing when the
+   * pass was a bulk rebuild (see LIVE_EVENT_NOTIFY_LIMIT). `announceRebuild`
+   * is false for a first read of a session, whose caller is handed the result
+   * and whose events no other viewer lacks.
    */
-  private async processDescriptorWithNotify(
-    writer: TranscriptWriter,
-    sessionId: string,
-    desc: CanonicalEventDescriptor,
-    toolEventIds: Map<string, number>,
-    subagentEventIds: Map<string, number>,
-  ): Promise<TranscriptEvent | null> {
-    const event = await this.processDescriptor(writer, sessionId, desc, toolEventIds, subagentEventIds);
-    if (event) {
-      this.onEventWritten?.(event);
+  private notifyPass(sessionId: string, pass: PassEvents, announceRebuild: boolean): void {
+    const events = pass.take();
+    if (events) {
+      if (this.onEventWritten) for (const event of events) this.onEventWritten(event);
+    } else if (announceRebuild) {
+      this.onSessionRebuilt?.(sessionId, pass.generation);
     }
-    return event;
   }
 
+  /**
+   * Process a descriptor, write the canonical event and update tracking maps.
+   * Returns the written event (or null for updates that don't produce a new
+   * row).
+   */
   private processDescriptor(
     writer: TranscriptWriter,
     sessionId: string,

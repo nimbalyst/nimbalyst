@@ -1,3 +1,4 @@
+import { track } from '../../analytics/track';
 /**
  * Dictation (speech-to-text) state.
  *
@@ -12,7 +13,6 @@
 
 import { atom } from 'jotai';
 import { atomFamily } from 'jotai/utils';
-import posthog from 'posthog-js';
 import {
   DEFAULT_DICTATION_SETTINGS,
   DICTATION_IPC,
@@ -36,7 +36,7 @@ export const setDictationSettingsAtom = atom(
     const current = get(dictationSettingsAtom);
     const next = { ...current, ...updates };
     if (updates.enabled !== undefined && updates.enabled !== current.enabled) {
-      posthog.capture(updates.enabled ? 'dictation_enabled' : 'dictation_disabled');
+      track(updates.enabled ? 'dictation_enabled' : 'dictation_disabled');
     }
     // Optimistic; main normalizes ('' language = system default) and returns
     // the full saved settings, which replace the local copy.

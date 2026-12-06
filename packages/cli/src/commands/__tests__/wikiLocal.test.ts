@@ -6,7 +6,6 @@
  * with no file changed.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
@@ -15,6 +14,10 @@ import { main } from '../../index.js';
 import { parseArgs } from '../../cli/parse.js';
 import { isLocalWikiCall } from '../wikiLocal.js';
 import { runLocalTracker } from '../trackerLocal.js';
+import { initSandboxRepo, useSandboxedProcessGitEnv } from '../../../testSupport/gitTestSandbox.js';
+
+// `nim` spawns git with process.env; keep a hook's GIT_DIR out of it.
+useSandboxedProcessGitEnv();
 
 const dirs: string[] = [];
 function scratch(): string {
@@ -82,9 +85,8 @@ describe('nim wiki over a local folder', () => {
 
   it('inits, writes with a version check, lists, reads, moves and searches', async () => {
     const repo = scratch();
-    execFileSync('git', ['init', '-q'], { cwd: repo });
     // Guard: every git command below must act on the sandbox, not this checkout.
-    expect(execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: repo, encoding: 'utf8' }).trim()).toBe(repo);
+    initSandboxRepo(repo);
     const ws = ['--workspace', repo];
 
     const init = await nim('wiki', 'init', ...ws, '--json');

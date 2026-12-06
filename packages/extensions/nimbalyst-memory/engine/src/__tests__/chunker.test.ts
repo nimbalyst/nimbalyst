@@ -84,6 +84,24 @@ describe('chunkMarkdown', () => {
       expect(estimateTokens(c.text)).toBeLessThanOrEqual(300);
     }
   });
+
+  // #1977: session records arrive as 2000-char message slices, and greedy
+  // packing left 8-35 char tails (`static vis`) that embed near the session
+  // title and outranked real content.
+  it('never leaves a tiny tail chunk behind a section', () => {
+    const oversized = `${'word '.repeat(399)}static vis`; // one block just over 2000 chars
+    const packed = ['# Session', 'x'.repeat(1960), '', 'short closing line.'].join('\n');
+    for (const [md, tail] of [
+      [`# Session\n\n${oversized}`, 'static vis'],
+      [packed, 'short closing line.'],
+    ]) {
+      const chunks = chunkMarkdown('session:1', 'sessions', md);
+      expect(chunks.length).toBeGreaterThan(0);
+      for (const c of chunks) expect(c.text.length).toBeGreaterThanOrEqual(200);
+      // The tail is kept, intact, inside a real chunk.
+      expect(chunks.some((c) => c.text.includes(tail))).toBe(true);
+    }
+  });
 });
 
 describe('stripFrontmatter', () => {

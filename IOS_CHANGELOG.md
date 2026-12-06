@@ -20,6 +20,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 <!-- Removed features go here -->
 
+## [1.3.2] - 2026-12-05
+
+
+### Changed
+- Analytics go to UserCurrent instead of PostHog; PostHog is disabled
+- Approval prompts describe what a shell command or sub-agent will do, with the description clamped to three lines (#1792)
+- Child-session update cards are more compact and collapse their file lists (#2001)
+- Diagnostics report includes Live Activity state
+
+### Fixed
+- Duplicate session fleet Live Activity cards stacking on the Lock Screen: the app ends duplicates and reports the token of a Live Activity started in the background
+- Transcript jumping to the newest open question again each time it is shown, and losing its place at the end after a remount (#1867)
+- Long lines overflowing created-file previews (#2032)
+- Gemini sessions: questions, tool results, pending forms, and patch cards (only changed lines) now render in the transcript
+- Phone sync keeps the text of a stopped OpenCode reply and no longer re-sends unchanged messages
+
 ## [1.3.1] - 2026-11-23
 
 

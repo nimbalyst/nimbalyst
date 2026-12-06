@@ -29,6 +29,22 @@ describe('fileMask', () => {
     expect(matchesFileMask('Ch12.md', parseFileMask('Ch?.md'))).toBe(false);
   });
 
+  it('matches zero or more whole directory components for a directory globstar', () => {
+    const patterns = parseFileMask('src/**/**/file?.ts');
+    expect(matchesFileMask('src/file1.ts', patterns)).toBe(true);
+    expect(matchesFileMask('SRC/a/b/file2.ts', patterns)).toBe(true);
+    expect(matchesFileMask('/project/src/file1.ts', parseFileMask('**/src/file?.ts'))).toBe(true);
+    expect(matchesFileMask('src/afile1.ts', patterns)).toBe(false);
+    expect(matchesFileMask('srcx/file1.ts', patterns)).toBe(false);
+    expect(matchesFileMask('src/a.ts', parseFileMask('src/prefix**/a.ts'))).toBe(false);
+  });
+
+  it('preserves literal text that looks like an internal wildcard marker', () => {
+    const patterns = parseFileMask('__DOUBLESTAR__*.md');
+    expect(matchesFileMask('__DOUBLESTAR__notes.md', patterns)).toBe(true);
+    expect(matchesFileMask('other.md', patterns)).toBe(false);
+  });
+
   it('treats an empty or absent mask as no filter', () => {
     expect(parseFileMask(undefined)).toEqual([]);
     expect(parseFileMask('  ,  ')).toEqual([]);

@@ -1,6 +1,6 @@
+import { track } from '../../../analytics/track';
 import React from 'react';
 import { useAtom } from 'jotai';
-import { usePostHog } from 'posthog-js/react';
 import { SettingsToggle } from '../SettingsToggle';
 import {
   advancedSettingsAtom,
@@ -21,7 +21,6 @@ import {
  * are user-facing and discoverable.
  */
 export function BetaFeaturesPanel() {
-  const posthog = usePostHog();
   const [settings] = useAtom(advancedSettingsAtom);
   const [, updateSettings] = useAtom(setAdvancedSettingsAtom);
   const { betaFeatures, enableAllBetaFeatures } = settings;
@@ -49,7 +48,7 @@ export function BetaFeaturesPanel() {
                   enableAllBetaFeatures: enabled,
                   betaFeatures: newFeatures,
                 });
-                posthog?.capture('beta_feature_toggled', {
+                track('beta_feature_toggled', {
                   feature_tag: 'all',
                   enabled,
                 });
@@ -72,7 +71,7 @@ export function BetaFeaturesPanel() {
                   onChange={(e) => {
                     const checked = e.target.checked;
                     updateSettings({ betaFeatures: { ...betaFeatures, [feature.tag]: checked } });
-                    posthog?.capture('beta_feature_toggled', {
+                    track('beta_feature_toggled', {
                       feature_tag: feature.tag,
                       enabled: checked,
                     });

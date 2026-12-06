@@ -1,11 +1,5 @@
-import {
-  FeedbackRequestSync,
-  type FeedbackRequestNudgeReceipt,
-  type FeedbackRequestSyncEvent,
-  type FeedbackRequestSyncState,
-  type FeedbackRequestTarget,
-  type TeamJwt,
-} from '@nimbalyst/runtime';
+import type { FeedbackRequestNudgeReceipt, FeedbackRequestSyncEvent, FeedbackRequestSyncState, FeedbackRequestTarget, TeamJwt } from '@nimbalyst/runtime';
+import { FeedbackRequestSync } from '@nimbalyst/runtime/sync/FeedbackRequestSync';
 import type { TeamMemberId } from '@nimbalyst/runtime/auth/jwtScopes';
 import {
   validateFeedbackRequest,

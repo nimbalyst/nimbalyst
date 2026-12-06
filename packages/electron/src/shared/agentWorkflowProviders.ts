@@ -7,6 +7,10 @@ const WORKSPACE_SLASH_WORKFLOW_PROVIDERS = new Set([
   'openai-codex',
   'openai-codex-acp',
   'opencode',
+  // Both Gemini transports: native `agy acp` commands come from its ACP
+  // catalog, and workspace/extension workflows are expanded by the host on an
+  // explicit `/name` (see explicitWorkflowInvocation.ts).
+  'antigravity-gemini-agent',
 ]);
 
 const CODEX_STYLE_WORKFLOW_PROVIDERS = new Set([

@@ -24,10 +24,11 @@ import {
   OpenCodeProvider,
 } from '@nimbalyst/runtime/ai/server';
 import { CLAUDE_CODE_SAFE_FALLBACK_MODEL } from '@nimbalyst/runtime/ai/modelConstants';
+import { GeminiCodingAgentProvider } from '@nimbalyst/runtime/ai/server/providers/GeminiCodingAgentProvider';
 import { reconcileClaudeCodeModels } from './claudeCodeModelReconcile';
 import { getSessionStateManager } from '@nimbalyst/runtime/ai/server/SessionStateManager';
 import { parseContextUsageMessage } from '@nimbalyst/runtime/ai/server/utils/contextUsage';
-import { resolveEffortLevel, resolveThinkingMode } from '@nimbalyst/runtime/ai/server/effortLevels';
+import { resolveSessionEffortLevel, resolveThinkingMode } from '@nimbalyst/runtime/ai/server/effortLevels';
 import type { SessionStore } from '@nimbalyst/runtime';
 import {
   type DocumentContext,
@@ -50,11 +51,11 @@ import { findWindowByWorkspace, createWindow, isAppQuitting } from '../../window
 import {AnalyticsService} from "../analytics/AnalyticsService.ts";
 import {
   getAIProviderOverrides,
-  getDefaultEffortLevel,
+  getDefaultEffortLevelForModel,
   getDefaultThinkingMode,
 } from '../../utils/store';
 import { getAIProviderOverridesWithWorktreeFallback } from '../../utils/aiSettingsMerge';
-import { DocumentContextService } from '@nimbalyst/runtime';
+import { DocumentContextService } from '@nimbalyst/runtime/ai/services/DocumentContextService';
 import { getSyncProvider } from '../SyncManager';
 import { publishContextUsage } from './publishContextUsage';
 import { normalizeCodexProviderConfig, stripTransientProviderFields } from '@nimbalyst/runtime/ai/server/utils/modelConfigUtils';
@@ -81,6 +82,7 @@ import { registerModelHandlers } from './ipc/registerModelHandlers';
 import { registerProjectSettingsHandlers } from './ipc/registerProjectSettingsHandlers';
 import { registerExtensionChatHandlers } from './ipc/registerExtensionChatHandlers';
 import { SessionProcessingGuard, tryClaimAndDispatchNextQueuedPrompt } from './queuedPromptDispatcher';
+import { onSubtreeArchive } from '../sessionHierarchy';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import {
   QueueDriveService,
@@ -100,6 +102,7 @@ import { hasLiveInteractivePrompt } from '../../mcp/tools/interactivePromptLiven
 import { isCommitProposalInFlight } from '@nimbalyst/runtime/ai/server/commitProposalInFlight';
 import { deferInterruptDuringCommit, deferUserSendNowDuringCommit } from './commitInterruptDeferral';
 import { ensureClaudeCliSession } from './claudeCliLauncherSingleton';
+import { countReportParts, formatReportFollowUp } from './reportFolding';
 import {
   resolveProviderWorkflowCatalog,
   type ProviderWorkflowCatalog,
@@ -121,7 +124,7 @@ const execFileAsync = promisify(execFile);
  * fall through to an empty one.
  */
 const CROSS_SESSION_WORKFLOW_CATALOGS: Partial<
-  Record<AIProviderType, () => { commands: string[]; skills: string[] }>
+  Record<AIProviderType, (workspacePath?: string) => { commands: string[]; skills: string[]; descriptions?: Record<string, string> }>
 > = {
   'claude-code': () => ({
     commands: ClaudeCodeProvider.getCachedSdkSlashCommands(),
@@ -131,6 +134,17 @@ const CROSS_SESSION_WORKFLOW_CATALOGS: Partial<
     commands: OpenCodeProvider.getCachedSdkSlashCommands(),
     skills: [],
   }),
+  // agy's catalog includes the workspace's own skills, so it is cached and
+  // read per workspace. Only consulted for `agy/*` models (see
+  // resolveProviderWorkflowCatalog), never for the language-server models.
+  'antigravity-gemini-agent': (workspacePath) => {
+    const details = GeminiCodingAgentProvider.getCachedSlashCommandDetails(workspacePath);
+    return {
+      commands: details.map(command => command.name),
+      skills: [],
+      descriptions: Object.fromEntries(details.filter(command => command.description).map(command => [command.name, command.description!])),
+    };
+  },
 };
 
 
@@ -312,6 +326,52 @@ export class AIService {
   }
 
   /**
+   * Fold a report into the sender's newest still-pending report row for this
+   * recipient, if there is one. A busy recipient reads every queued report at
+   * its next turn anyway; one row per sender keeps a long backlog inside the
+   * per-turn coalescing cap and makes the backlog visible to the sender
+   * (NIM-7822). Returns null when there is no pending row to fold into.
+   */
+  public async foldReportIntoPending(
+    sessionId: string,
+    originSessionId: string,
+    prompt: string,
+  ): Promise<{ id: string; prompt: string; parts: number } | null> {
+    const { getQueuedPromptsStore } = await import('../RepositoryManager');
+    const folded = await getQueuedPromptsStore().appendToPendingReport(
+      sessionId,
+      originSessionId,
+      formatReportFollowUp(prompt, new Date()),
+    );
+    if (!folded) return null;
+    await this.publishQueueStateToSync(sessionId);
+    return { id: folded.id, prompt: folded.prompt, parts: countReportParts(folded.prompt) };
+  }
+
+  /**
+   * Queue a fired scheduled wakeup. Any earlier wakeup still pending for the
+   * session is superseded first: it fired while the session was busy, and the
+   * newer prompt carries the agent's latest plan. Without this a session whose
+   * turns outlast its heartbeat collects one stale "continue" row per
+   * heartbeat (NIM-7822).
+   */
+  public async queueWakeupPrompt(sessionId: string, prompt: string): Promise<{ id: string; superseded: string[] }> {
+    const { getQueuedPromptsStore } = await import('../RepositoryManager');
+    const superseded = await getQueuedPromptsStore().supersedePendingWakeups(
+      sessionId,
+      'Superseded by a later scheduled wakeup',
+    );
+    if (superseded.length > 0) {
+      logger.main.info(`[AIService] wakeup for ${sessionId} superseded ${superseded.length} pending wakeup row(s)`);
+    }
+    const queued = await this.queuePromptForSession(sessionId, prompt, undefined, {
+      promptOrigin: 'wakeup_resume',
+      promptProvenance: { actor: 'system', origin: 'automation' },
+    });
+    return { id: queued.id, superseded };
+  }
+
+  /**
    * Resolves (and, when allowed, opens) the window a queued prompt needs.
    * Shared by the mobile sync path and the queue driver so a prompt from the
    * phone behaves the same whichever trigger delivered it (#962).
@@ -364,6 +424,7 @@ export class AIService {
     if (!this.queueDriveService) {
       this.queueDriveService = new QueueDriveService({
         attempt: (input) => this.attemptQueueDrive(input),
+        onSubtreeArchive,
         onWindowAvailable: (workspacePath, listener) =>
           onWorkspaceWindowAvailable((availablePath) => {
             if (availablePath === workspacePath) listener();
@@ -395,6 +456,10 @@ export class AIService {
   /** Ask the driver to drain a session's queue. Fire-and-forget. */
   public requestQueueDrive(sessionId: string, workspacePath: string, reason: DriveReason): void {
     this.getQueueDrive().requestDrive(sessionId, workspacePath, reason);
+  }
+
+  public requestDeferredReportDrive(sessionId: string, workspacePath: string) {
+    return this.getQueueDrive().requestDeferredReportDrive(sessionId, workspacePath);
   }
 
   /**
@@ -438,6 +503,7 @@ export class AIService {
     workspacePath: string;
     reason: DriveReason;
   }): Promise<DriveOutcome> {
+    const signal = reason === 'held-report' ? this.getQueueDrive().reportSignal(sessionId) : undefined;
     const { getQueuedPromptsStore } = await import('../RepositoryManager');
     let queueStore: ReturnType<typeof getQueuedPromptsStore>;
     try {
@@ -467,7 +533,7 @@ export class AIService {
           return failed;
         },
         dispatch: ({ sessionId: id, workspacePath: path, window, reason: driveReason }) =>
-          this.tryDispatchNextQueuedPrompt(id, path, window, `queue-drive:${driveReason}`),
+          this.tryDispatchNextQueuedPrompt(id, path, window, `queue-drive:${driveReason}`, signal),
         logWarn: (message) => logger.main.warn(message),
       },
       { sessionId, workspacePath, reason },
@@ -837,7 +903,7 @@ export class AIService {
     const effectiveWorkspacePath = session.workspacePath || workspacePath;
     const apiKey = this.getApiKeyForProvider('claude-code', effectiveWorkspacePath);
 
-    const effortLevel = resolveEffortLevel((session.metadata as any)?.effortLevel, getDefaultEffortLevel());
+    const effortLevel = resolveSessionEffortLevel((session.metadata as any)?.effortLevel, session.model || session.providerConfig?.model, getDefaultEffortLevelForModel(session.model || session.providerConfig?.model, session.provider));
     const config: ProviderConfig = {
       maxTokens: (session.providerConfig as any)?.maxTokens,
       temperature: (session.providerConfig as any)?.temperature,
@@ -933,6 +999,7 @@ export class AIService {
     workspacePath: string,
     targetWindow: Electron.BrowserWindow | null,
     source: string,
+    signal?: AbortSignal,
   ): Promise<boolean> {
     // NIM-834: claude-code-cli sessions have no in-process turn driver — the SDK
     // dispatch below would call the provider's Phase 1 sendMessage stub and mark
@@ -940,15 +1007,22 @@ export class AIService {
     // scheduled wakeups for CLI sessions). Route them onto the CLI's PTY
     // queue-drain rails instead: launch the genuine CLI if needed and let the
     // PID watcher's idle flush deliver the prompt.
-    let dispatchSession: { provider?: string; model?: string | null; worktreeId?: string | null } | null = null;
+    let dispatchSession: Awaited<ReturnType<typeof AISessionsRepository.get>> | null = null;
     try {
-      const { AISessionsRepository } = await import('@nimbalyst/runtime/storage/repositories/AISessionsRepository');
       dispatchSession = await AISessionsRepository.get(sessionId);
+      if (signal && !signal.aborted && (!dispatchSession || dispatchSession.isArchived)) {
+        this.getQueueDrive().cancelHeldReport(sessionId);
+        return false;
+      }
     } catch (lookupError) {
       logger.main.warn(`[AIService] ${source}: provider lookup failed before queued dispatch:`, lookupError);
+      if (signal) throw lookupError; // Retry the background report once eligibility can be checked.
+    }
+    if (signal?.aborted) {
+      return false;
     }
     if (dispatchSession?.provider === 'claude-code-cli') {
-      return this.dispatchQueuedPromptToClaudeCliSession(sessionId, workspacePath, dispatchSession, source);
+      return this.dispatchQueuedPromptToClaudeCliSession(sessionId, workspacePath, dispatchSession, source, signal);
     }
 
     const { getQueuedPromptsStore } = await import('../RepositoryManager');
@@ -962,6 +1036,7 @@ export class AIService {
     let settledChildErrored = false;
 
     return tryClaimAndDispatchNextQueuedPrompt({
+      signal,
       continueQueuedPromptChain: (nextSessionId, nextWorkspacePath, nextTargetWindow, nextSource) =>
         this.continueQueuedPromptChain(nextSessionId, nextWorkspacePath, nextTargetWindow, nextSource),
       logError: (message, error) => logger.main.error(message, error),
@@ -1036,6 +1111,7 @@ export class AIService {
     workspacePath: string,
     session: { model?: string | null; worktreeId?: string | null },
     source: string,
+    signal?: AbortSignal,
   ): Promise<boolean> {
     let cwd: string | undefined;
     if (session.worktreeId) {
@@ -1054,10 +1130,16 @@ export class AIService {
     return dispatchQueuedPromptToClaudeCli(
       {
         isTerminalActive: (id) => terminalManager.isTerminalActive(id),
-        ensureSession: (input) => ensureClaudeCliSession(input),
+        ensureSession: (input) => {
+          signal?.throwIfAborted();
+          return ensureClaudeCliSession(input, signal);
+        },
         getLiveTurnState: (id) => terminalManager.getClaudeCliLiveTurnState(id),
         getSnapshotStatus: (id) => getSessionStateManager().getSessionState(id)?.status ?? null,
-        flushNext: (id, ws) => flushNextClaudeCliQueuedPromptForSession(id, ws),
+        flushNext: (id, ws) => {
+          signal?.throwIfAborted();
+          return flushNextClaudeCliQueuedPromptForSession(id, ws, signal);
+        },
         logInfo: (message) => logger.main.info(`[AIService] ${source}: ${message}`),
         logWarn: (message) => logger.main.warn(`[AIService] ${source}: ${message}`),
       },
@@ -1105,12 +1187,14 @@ export class AIService {
   private getProviderWorkflowCatalog(request: {
     sessionId?: string;
     provider?: string | null;
+    model?: string | null;
+    workspacePath?: string;
   }): ProviderWorkflowCatalog {
     // Absent an explicit provider, probe the agent providers for a live
     // instance on this session; the first one that exists tells us the type.
     const providerCandidates = request.provider
       ? [request.provider]
-      : ['claude-code', 'openai-codex', 'openai-codex-acp', 'opencode', 'grok-build', 'cursor-agent'];
+      : ['claude-code', 'openai-codex', 'openai-codex-acp', 'opencode', 'grok-build', 'cursor-agent', 'antigravity-gemini-agent'];
 
     let instance: AIProvider | undefined;
     let resolvedType: string | null = request.provider ?? null;
@@ -1126,9 +1210,11 @@ export class AIService {
     // Callers that name no provider are asking about the default one.
     const effectiveType = resolvedType ?? 'claude-code';
 
+    const cached = CROSS_SESSION_WORKFLOW_CATALOGS[effectiveType as AIProviderType];
     return resolveProviderWorkflowCatalog(effectiveType, {
       instance,
-      cachedCatalog: CROSS_SESSION_WORKFLOW_CATALOGS[effectiveType as AIProviderType],
+      cachedCatalog: cached ? () => cached(request.workspacePath) : undefined,
+      model: request.model,
     });
   }
 
@@ -1425,6 +1511,7 @@ export class AIService {
   }
 
   public destroy() {
+    this.queueDriveService?.dispose();
     try {
       // Clean up all providers with error handling
       ProviderFactory.destroyAll();

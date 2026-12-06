@@ -1,3 +1,4 @@
+import { track } from '../../../analytics/analyticsHost';
 /**
  * useTrackerRows -- shared row interaction model for the tracker list view
  * (`TrackerTable`) and the RevoGrid table view (`TrackerGridView`).
@@ -9,7 +10,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFloating } from '@floating-ui/react';
 import { useScrollableMenuFloating } from '../../../ui/floating/useScrollableMenuFloating';
-import { usePostHog } from 'posthog-js/react';
 import type { TrackerRecord } from '../../../core/TrackerRecord';
 import type { TrackerItemType } from '../../../core/DocumentService';
 import { globalRegistry } from '../models';
@@ -182,7 +182,6 @@ export function useTrackerRows({
   onSwitchToFilesMode,
   resolveRecordById,
 }: UseTrackerRowsOptions): UseTrackerRowsResult {
-  const posthog = usePostHog();
 
   // Inline editing state
   const [editingCell, setEditingCell] = useState<EditingCellRef | null>(null);
@@ -892,8 +891,8 @@ export function useTrackerRows({
     setSelectedIds(new Set());
     lastClickedIndexRef.current = index;
 
-    if (posthog) {
-      posthog.capture('tracker_item_clicked', {
+    {
+      track('tracker_item_clicked', {
         trackerType: item.primaryType,
         itemStatus: item.fields.status,
         isInline: item.system.lineNumber !== undefined && item.system.lineNumber !== 0,
@@ -919,7 +918,7 @@ export function useTrackerRows({
     }
 
     openItemInEditor(item);
-  }, [posthog, onItemSelect, isItemEditable, onSwitchToFilesMode, openItemInEditor]);
+  }, [onItemSelect, isItemEditable, onSwitchToFilesMode, openItemInEditor]);
 
   // Status options for the bulk Set Status submenu
   const statusOptionsForBulk = useMemo<Array<string | { value: string; label: string }>>(() => {

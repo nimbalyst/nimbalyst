@@ -46,7 +46,7 @@ import {
   stopExtensionBackendModules,
   getDefaultBackendModuleLifecycleDeps,
 } from '../extensions/backendModuleLifecycle';
-import { validateBackendModules } from '@nimbalyst/extension-sdk';
+import { validateBackendModules } from '@nimbalyst/extension-sdk/electronMain';
 import { ModelIdentifier } from '@nimbalyst/runtime/ai/server/types';
 import type { ReleaseChannel } from '../utils/store';
 import { buildExtensionFindFilesPlan } from './extensionFindFilesPlan';

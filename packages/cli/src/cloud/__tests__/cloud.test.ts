@@ -9,7 +9,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { fixtureGit, initSandboxRepo, useSandboxedProcessGitEnv } from '../../../testSupport/gitTestSandbox.js';
 import { main } from '../../index.js';
 import { boundedExpiresMs, boundedIntervalMs } from '../auth.js';
 import { assetIdFor, createTeamContentWriter, MAX_UPLOAD_BYTES } from '../teamContent.js';
@@ -31,6 +31,8 @@ let handlers: Handler[];
 let tmp: string;
 let stdout: string;
 let stderr: string;
+// Before savedEnv: afterEach restores that snapshot, so it must already be free of a hook's GIT_DIR.
+useSandboxedProcessGitEnv();
 const savedEnv = { ...process.env };
 
 function mockFetch(): void {
@@ -289,10 +291,9 @@ describe('nim login', () => {
 function gitRepo(remote?: string): string {
   const dir = path.join(tmp, 'repo');
   fs.mkdirSync(dir, { recursive: true });
-  execFileSync('git', ['init', '-q'], { cwd: dir });
   // Sandboxed under os.tmpdir: never let a git test touch the checkout it runs in.
-  expect(fs.realpathSync(execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: dir, encoding: 'utf8' }).trim())).toBe(fs.realpathSync(dir));
-  if (remote) execFileSync('git', ['remote', 'add', 'origin', remote], { cwd: dir });
+  initSandboxRepo(dir);
+  if (remote) fixtureGit(dir, ['remote', 'add', 'origin', remote]);
   return dir;
 }
 

@@ -702,15 +702,23 @@ export function initSessionStateListeners(): () => void {
    * Handle transcript reparse completion without mutating unread/activity
    * state. A canonical reparse changes transcript structure, not session
    * activity.
+   *
+   * Main also sends this, with no workspace path, when it rebuilt a session
+   * in bulk and so streamed none of its events (#2063). The session can be
+   * held here without being in the session list (a meta-agent child), so fall
+   * back to the workspace it was loaded with.
    */
-  const handleTranscriptSessionReparsed = (data: { sessionId: string; workspacePath?: string }) => {
-    const { sessionId, workspacePath: eventWorkspacePath } = data;
+  const handleTranscriptSessionReparsed = (data: { sessionId: string; workspacePath?: string; transcriptGeneration?: number }) => {
+    const { sessionId, workspacePath: eventWorkspacePath, transcriptGeneration } = data;
     if (!sessionId) return;
 
     const registry = store.get(sessionRegistryAtom);
     const sessionMeta = registry.get(sessionId);
-    const workspacePath = eventWorkspacePath || sessionMeta?.workspaceId || null;
+    const workspacePath = eventWorkspacePath || sessionMeta?.workspaceId ||
+      store.get(sessionStoreAtom(sessionId))?.workspacePath || null;
     if (!workspacePath) return;
+
+    if (typeof transcriptGeneration === 'number') transcriptAccumulator.expectSnapshot(sessionId, transcriptGeneration);
 
     store.set(reloadSessionDataAtom, { sessionId, workspacePath });
   };

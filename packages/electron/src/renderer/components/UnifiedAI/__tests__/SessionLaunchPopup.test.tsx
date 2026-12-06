@@ -3,7 +3,7 @@ import React, { forwardRef, useImperativeHandle, useRef } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Provider, createStore } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { agentModeSettingsAtom } from '../../../store/atoms/appSettings';
+import { agentModeSettingsAtom, aiProviderSettingsAtom } from '../../../store/atoms/appSettings';
 import { activeWorkspacePathAtom } from '../../../store/atoms/openProjects';
 import { sessionLaunchPopupRequestAtom } from '../../../store/atoms/appCommands';
 import { selectedWorkstreamAtom } from '../../../store/atoms/sessions';
@@ -90,6 +90,7 @@ describe('SessionLaunchPopup', () => {
     testStore.set(agentModeSettingsAtom, {
       defaultModel: 'claude-code:sonnet',
       defaultEffortLevel: 'high',
+      lastEffortByModel: {},
       defaultThinkingMode: 'enabled',
     });
     render(
@@ -176,6 +177,7 @@ describe('SessionLaunchPopup', () => {
     testStore.set(agentModeSettingsAtom, {
       defaultModel: 'claude-code:sonnet',
       defaultEffortLevel: 'high',
+      lastEffortByModel: {},
       defaultThinkingMode: 'disabled',
     });
     render(
@@ -196,6 +198,42 @@ describe('SessionLaunchPopup', () => {
     expect(createCall?.[1].session.metadata).toMatchObject({ thinkingMode: 'disabled' });
   });
 
+  it('starts a new session at its model\'s pinned default effort, over the last effort used anywhere', async () => {
+    const testStore = createStore();
+    testStore.set(activeWorkspacePathAtom, '/workspace');
+    initWorkstreamState('/workspace');
+    testStore.set(agentModeSettingsAtom, {
+      defaultModel: 'claude-code:sonnet',
+      defaultEffortLevel: 'max',
+      lastEffortByModel: { 'claude-code:sonnet': 'low' },
+      defaultThinkingMode: 'enabled',
+    });
+    const providerSettings = testStore.get(aiProviderSettingsAtom);
+    testStore.set(aiProviderSettingsAtom, {
+      ...providerSettings,
+      providers: {
+        ...providerSettings.providers,
+        'claude-code': { ...providerSettings.providers['claude-code'], modelEffortDefaults: { 'claude-code:sonnet': 'medium' } },
+      },
+    });
+    render(
+      <Provider store={testStore}>
+        <SessionLaunchPopup workspacePath="/workspace" />
+      </Provider>,
+    );
+
+    act(() => testStore.set(sessionLaunchPopupRequestAtom, 1));
+    const input = await screen.findByTestId('session-launch-popup-input');
+    fireEvent.change(input, { target: { value: 'Quick lookup' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Start Session' }));
+
+    await waitFor(() => {
+      expect(invoke.mock.calls.some(([channel]) => channel === 'sessions:create')).toBe(true);
+    });
+    const createCall = invoke.mock.calls.find(([channel]) => channel === 'sessions:create');
+    expect(createCall?.[1].session.metadata).toMatchObject({ effortLevel: 'medium' });
+  });
+
   it('moves the popup by dragging its title bar and closes from the title bar', async () => {
     const testStore = createStore();
     testStore.set(activeWorkspacePathAtom, '/workspace');
@@ -203,6 +241,7 @@ describe('SessionLaunchPopup', () => {
     testStore.set(agentModeSettingsAtom, {
       defaultModel: 'claude-code:sonnet',
       defaultEffortLevel: 'high',
+      lastEffortByModel: {},
       defaultThinkingMode: 'enabled',
     });
     render(

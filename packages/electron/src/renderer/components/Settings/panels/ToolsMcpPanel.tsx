@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useId, useState } from 'react';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { ToggleSwitch } from '../../GlobalSettings/SettingsToggle';
+import { ClaudeInstructionsPanel } from './ClaudeInstructionsPanel';
 
 /**
  * Tools & MCP settings panel — the single place that answers "which tool
@@ -84,6 +85,10 @@ export function ToolsMcpPanel({
   const [snapshot, setSnapshot] = useState<ToolBudgetSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [trackersEnabled, setTrackersEnabled] = useState(true);
+  const [savingTrackers, setSavingTrackers] = useState(false);
+  // Mount on first use and retain the draft when the disclosure is collapsed.
+  const [instructionsOpen, setInstructionsOpen] = useState<boolean | null>(null);
+  const instructionsId = useId();
 
   const loadSnapshot = useCallback(async () => {
     try {
@@ -101,14 +106,20 @@ export function ToolsMcpPanel({
     void loadSnapshot();
   }, [loadSnapshot]);
 
-  const handleTrackersToggle = useCallback((enabled: boolean) => {
-    setTrackersEnabled(enabled);
-    if (workspacePath) {
-      // Same per-workspace state the Trackers config panel writes; the session
-      // MCP config reads it fresh on the next message.
-      (window as any).electronAPI.invoke('workspace:update-state', workspacePath, {
+  const handleTrackersToggle = useCallback(async (enabled: boolean) => {
+    if (!workspacePath) return;
+    setSavingTrackers(true);
+    try {
+      await window.electronAPI.invoke('workspace:update-state', workspacePath, {
         trackersEnabled: enabled,
       });
+      // The preview reads the persisted workspace state.
+      setTrackersEnabled(enabled);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to change tracker tools.');
+    } finally {
+      setSavingTrackers(false);
     }
   }, [workspacePath]);
 
@@ -141,6 +152,17 @@ export function ToolsMcpPanel({
                 title="Required — the app's own tools; cannot be disabled"
               />
             )}
+            {group.source === 'core' && (
+              <button
+                type="button"
+                className="claude-instructions-disclosure shrink-0 text-xs text-[var(--nim-primary)] hover:underline"
+                aria-expanded={instructionsOpen === true}
+                aria-controls={instructionsId}
+                onClick={() => setInstructionsOpen(open => !open)}
+              >
+                {instructionsOpen ? 'Hide instructions' : 'View instructions'}
+              </button>
+            )}
             {isTrackers && workspacePath && (
               <span className="scope-chip text-[10px] px-1.5 py-px rounded bg-[var(--nim-bg-tertiary)] border border-[var(--nim-border)] text-[var(--nim-text-faint)]">
                 This workspace
@@ -160,7 +182,7 @@ export function ToolsMcpPanel({
           {group.lockedOn ? (
             <ToggleSwitch checked disabled onChange={() => undefined} />
           ) : isTrackers ? (
-            <ToggleSwitch checked={trackersEnabled} onChange={handleTrackersToggle} disabled={!workspacePath} />
+            <ToggleSwitch checked={trackersEnabled} onChange={handleTrackersToggle} disabled={!workspacePath || savingTrackers} />
           ) : group.source === 'extension' ? (
             <button
               className="manage-link text-xs text-[var(--nim-primary)] hover:underline whitespace-nowrap"
@@ -213,7 +235,16 @@ export function ToolsMcpPanel({
         Built-in tool groups
       </div>
       <div className="group-list border border-[var(--nim-border)] rounded-lg mb-6 bg-[var(--nim-bg-secondary)]">
-        {firstParty.map(renderRow)}
+        {firstParty.map(group => (
+          <React.Fragment key={group.configKey}>
+            {renderRow(group)}
+            {group.source === 'core' && (
+              <div id={instructionsId} hidden={!instructionsOpen}>
+                {instructionsOpen !== null && <ClaudeInstructionsPanel workspacePath={workspacePath} open={instructionsOpen} trackersEnabled={trackersEnabled} />}
+              </div>
+            )}
+          </React.Fragment>
+        ))}
       </div>
 
       {extensions.length > 0 && (
@@ -239,7 +270,7 @@ export function ToolsMcpPanel({
       )}
 
       <div className="footer-note text-[11.5px] text-[var(--nim-text-faint)]">
-        Changes apply to your next message — no restart needed.
+        Tool group changes apply to your next message.
       </div>
     </div>
   );

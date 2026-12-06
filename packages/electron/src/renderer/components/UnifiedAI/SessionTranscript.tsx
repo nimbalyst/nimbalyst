@@ -1,3 +1,4 @@
+import { track } from '../../analytics/track';
 import { RemoteSessionTranscript } from './RemoteSessionTranscript';
 /**
  * SessionTranscript - Encapsulated transcript + input for a single session
@@ -16,6 +17,8 @@ import { RemoteSessionTranscript } from './RemoteSessionTranscript';
  */
 
 import React, { useCallback, useRef, useImperativeHandle, forwardRef, useEffect, useState, useMemo } from 'react';
+import { effortDefaultsAfterChange, getPinnedEffortForModel, resolveDefaultEffortForModel, resolveSessionEffortLevel, sessionEffortChange } from '@nimbalyst/runtime/ai/server/effortLevels';
+import { useModelEffortLevelsVersion } from '../../hooks/useModelEffortLevelsVersion';
 import { useAtom, useSetAtom, useAtomValue } from 'jotai';
 import { store, registerInteractiveWidgetHost, unregisterInteractiveWidgetHost } from '@nimbalyst/runtime/store';
 import type { SessionData, ChatAttachment, TranscriptViewMessage } from '@nimbalyst/runtime/ai/server/types';
@@ -123,7 +126,6 @@ import {
   MAX_CLI_TERMINAL_HEIGHT,
 } from '../../store/atoms/terminals';
 import { scrollToTeammateAtom, scrollToMessageAtom, requestOpenSessionAtom } from '../../store/atoms/agentMode';
-import { usePostHog } from 'posthog-js/react';
 import { trackSendWallEvent } from '../../utils/sendWallAnalytics';
 import {
   bucketPromptLength,
@@ -131,8 +133,8 @@ import {
   type ComposerDisabledReason,
   type SendBlockedReason,
 } from '../../../shared/analytics/sendOutcomes';
-import { setAgentModeSettingsAtom, showPromptAdditionsAtom, hasExternalEditorAtom, externalEditorNameAtom, openInExternalEditorAtom, defaultAgentModelAtom, defaultEffortLevelAtom, defaultThinkingModeAtom, chatShowToolCallsAtom, developerModeAtom } from '../../store/atoms/appSettings';
-import { supportsEffortLevel, supportsThinkingToggle, parseEffortLevel, resolveThinkingMode, type EffortLevel, type ThinkingMode } from '../../utils/modelUtils';
+import { setAgentModeSettingsAtom, showPromptAdditionsAtom, hasExternalEditorAtom, externalEditorNameAtom, openInExternalEditorAtom, defaultAgentModelAtom, effortDefaultsAtom, recordEffortChoiceAtom, defaultThinkingModeAtom, chatShowToolCallsAtom, developerModeAtom } from '../../store/atoms/appSettings';
+import { persistSessionMetadataUpdate, supportsEffortLevel, supportsThinkingToggle, parseEffortLevel, resolveThinkingMode, type EffortLevel, type ThinkingMode } from '../../utils/modelUtils';
 import { buildPlanImplementationPrompt, resolvePlanFilePath } from '../../utils/pathUtils';
 import { resolveTranscriptClickPath } from '../../utils/resolveTranscriptClickPath';
 import { openAgentEditedPage } from '../../utils/agentEditedPage';
@@ -376,7 +378,6 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   additionalTeammates,
   waitingForNoun,
 }, ref) => {
-  const posthog = usePostHog();
   const inputRef = useRef<AIInputRef>(null);
   // Guards the await between Enter and the composer clearing against a second send.
   const submittingRef = useRef(false);
@@ -445,7 +446,8 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   const sessionChildren = useAtomValue(sessionChildrenAtom(sessionId));
   const sessionParentId = useAtomValue(sessionParentIdAtom(sessionId));
   const defaultModel = useAtomValue(defaultAgentModelAtom);
-  const defaultEffortLevel = useAtomValue(defaultEffortLevelAtom);
+  const effortDefaults = useAtomValue(effortDefaultsAtom);
+  const recordEffortChoice = useSetAtom(recordEffortChoiceAtom);
   const defaultThinkingMode = useAtomValue(defaultThinkingModeAtom);
 
   const sessionData = useMemo(() => {
@@ -502,10 +504,19 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   ]);
 
   // Effort level: read from session metadata, fall back to global default
-  const showEffortLevel = useMemo(() => supportsEffortLevel(currentModel), [currentModel]);
+  // Gemini CLI families report their levels with the model catalog, which can
+  // load after this transcript mounts; the version makes the memo recompute.
+  const effortCatalogVersion = useModelEffortLevelsVersion();
+  const showEffortLevel = useMemo(() => supportsEffortLevel(currentModel), [currentModel, effortCatalogVersion]);
   const effortLevel = useMemo(() => {
-    return rawEffortLevel != null ? parseEffortLevel(rawEffortLevel) : defaultEffortLevel;
-  }, [rawEffortLevel, defaultEffortLevel]);
+    // The same rule the main process applies to the turn, so the selector
+    // shows what runs: a Gemini CLI session saved with a combined id
+    // (`agy/gemini-4-neon-low`) runs at that suffix until the user picks one.
+    // With no explicit effort, the model's own default applies: its pin from
+    // settings, else the effort last used with it, else the last used anywhere.
+    const modelDefault = resolveDefaultEffortForModel(currentModel, effortDefaults);
+    return resolveSessionEffortLevel(rawEffortLevel, currentModel, modelDefault) ?? parseEffortLevel(rawEffortLevel);
+  }, [rawEffortLevel, effortDefaults, currentModel]);
   // Extended-thinking is a power-user control: only surface the selector in
   // developer mode. When hidden, thinkingMode is never set, so the default
   // (adaptive/enabled) applies.
@@ -583,9 +594,8 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   const resetHistory = useSetAtom(resetSessionHistoryAtom);
 
   // Show prompt additions setting (dev mode only)
-  const showPromptAdditionsSetting = useAtomValue(showPromptAdditionsAtom);
+  const showPromptAdditions = useAtomValue(showPromptAdditionsAtom);
   const isDevelopment = import.meta.env.DEV;
-  const showPromptAdditions = isDevelopment && showPromptAdditionsSetting;
 
   // App start time for restart indicator (dev mode only)
   const [appStartTime, setAppStartTime] = useState<number | null>(null);
@@ -1625,18 +1635,50 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       console.error('[SessionTranscript] Failed to update model:', error);
       setCurrentModel(previousModel);
       setAgentModeSettings({ defaultModel: previousModel });
+      return;
     }
-  }, [currentModel, sessionId, setCurrentModel, setAgentModeSettings, provider, cliSessionCommitted]);
+    // A model with a pinned default effort brings it along, even when the
+    // session already had an effort; a model without one keeps the current
+    // effort.
+    const pinned = getPinnedEffortForModel(modelId, effortDefaults.pinned);
+    if (pinned && pinned !== effortLevel) {
+      try {
+        await updateSessionMetadataField(sessionId, 'effortLevel', pinned, null, updateSessionStore);
+      } catch (error) {
+        console.error('[SessionTranscript] Failed to apply pinned effort for model:', error);
+      }
+    }
+  }, [currentModel, sessionId, setCurrentModel, setAgentModeSettings, provider, cliSessionCommitted, effortDefaults, effortLevel, updateSessionStore]);
 
   const handleEffortLevelChange = useCallback(async (level: EffortLevel) => {
     const previousLevel = effortLevel;
-    await updateSessionMetadataField(sessionId, 'effortLevel', level, null, updateSessionStore);
-    setAgentModeSettings({ defaultEffortLevel: level });
-    posthog?.capture('ai_effort_level_changed', {
+    const update = sessionEffortChange(currentModel, level);
+    if (update.model) {
+      // A Gemini CLI session saved with a combined id runs at the id's suffix.
+      // The family id and the chosen effort are written in one update, and the
+      // renderer follows only once it lands; a failure leaves the suffix in force.
+      if (!await persistSessionMetadataUpdate(window.electronAPI.invoke, sessionId, update)) {
+        console.error('[SessionTranscript] Failed to apply effort to legacy Gemini model', { sessionId, model: update.model });
+        return;
+      }
+      setCurrentModel(update.model);
+      const stored = store.get(sessionStoreAtom(sessionId));
+      if (stored) {
+        updateSessionStore({
+          sessionId,
+          updates: { metadata: { ...(stored.metadata as Record<string, unknown> || {}), ...update.metadata } },
+        });
+      }
+    } else {
+      await updateSessionMetadataField(sessionId, 'effortLevel', level, null, updateSessionStore);
+    }
+    setAgentModeSettings(effortDefaultsAfterChange(level, defaultModel));
+    recordEffortChoice({ level, model: update.model ?? currentModel });
+    track('ai_effort_level_changed', {
       effort_level: level,
       previous_level: previousLevel,
     });
-  }, [sessionId, updateSessionStore, setAgentModeSettings, effortLevel, posthog]);
+  }, [sessionId, updateSessionStore, setAgentModeSettings, recordEffortChoice, effortLevel, currentModel, setCurrentModel, defaultModel]);
 
   const handleThinkingModeChange = useCallback(async (mode: ThinkingMode) => {
     const previousMode = thinkingMode;
@@ -1644,12 +1686,12 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     // Sticky across sessions: without this the selector reset to "Extended: On"
     // at the start of every new session (GitHub #1034).
     setAgentModeSettings({ defaultThinkingMode: mode });
-    posthog?.capture('ai_thinking_mode_changed', {
+    track('ai_thinking_mode_changed', {
       thinking_mode: mode,
       previous_mode: previousMode,
       model: currentModel,
     });
-  }, [sessionId, updateSessionStore, thinkingMode, currentModel, posthog]);
+  }, [sessionId, updateSessionStore, thinkingMode, currentModel]);
 
   // OpenCode session role. Persisted per session under the metadata key PR #624
   // introduced, so a session that already carries one keeps it.
@@ -1677,14 +1719,14 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         setAiMode('agent');
 
         // Track exit plan mode response
-        posthog?.capture('exit_plan_mode_response', {
+        track('exit_plan_mode_response', {
           decision: 'approved',
         });
       }
     } catch (error) {
       console.error('[SessionTranscript] Failed to send ExitPlanMode approval:', error);
     }
-  }, [respondToPrompt, setAiMode, posthog]);
+  }, [respondToPrompt, setAiMode]);
 
   const handleExitPlanModeDeny = useCallback(async (requestId: string, confirmSessionId: string, feedback?: string) => {
     try {
@@ -1697,14 +1739,14 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       });
 
       // Track exit plan mode response
-      posthog?.capture('exit_plan_mode_response', {
+      track('exit_plan_mode_response', {
         decision: 'denied',
         has_feedback: !!feedback,
       });
     } catch (error) {
       console.error('[SessionTranscript] Failed to send ExitPlanMode denial:', error);
     }
-  }, [respondToPrompt, posthog]);
+  }, [respondToPrompt]);
 
   const openSessionWithDraft = useCallback((targetSessionId: string, draftInput: string) => {
     if (!workspacePath) {
@@ -1767,7 +1809,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       openSessionWithDraft(newSessionId, implementationPrompt);
       await stopExitPlanModeSession(requestId, confirmSessionId, { kind: 'session' });
 
-      posthog?.capture('exit_plan_mode_response', {
+      track('exit_plan_mode_response', {
         decision: 'start_new_session',
         is_worktree: !!worktreeId,
       });
@@ -1776,20 +1818,20 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     } catch (error) {
       console.error('[SessionTranscript] Failed to start new session for implementation:', error);
     }
-  }, [sessionChildren, sessionParentId, workspacePath, worktreeId, onCreateWorktreeSession, createChildSession, sessionWorktreePath, posthog, defaultModel, openSessionWithDraft, stopExitPlanModeSession]);
+  }, [sessionChildren, sessionParentId, workspacePath, worktreeId, onCreateWorktreeSession, createChildSession, sessionWorktreePath, defaultModel, openSessionWithDraft, stopExitPlanModeSession]);
 
   const handleExitPlanModeCancel = useCallback(async (requestId: string, confirmSessionId: string) => {
     try {
       await stopExitPlanModeSession(requestId, confirmSessionId);
 
       // Track cancellation
-      posthog?.capture('exit_plan_mode_response', {
+      track('exit_plan_mode_response', {
         decision: 'cancelled',
       });
     } catch (error) {
       console.error('[SessionTranscript] Failed to cancel ExitPlanMode:', error);
     }
-  }, [stopExitPlanModeSession, posthog]);
+  }, [stopExitPlanModeSession]);
 
   // Note: AskUserQuestion, ToolPermission handlers removed - now handled by inline widgets via InteractiveWidgetHost
 
@@ -1815,13 +1857,13 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       // AskUserQuestion operations
       askUserQuestionSubmit: async (questionId: string, answers: Record<string, string>) => {
         await window.electronAPI.invoke('claude-code:answer-question', { questionId, answers, sessionId });
-        posthog?.capture('ask_user_question_answered', {
+        track('ask_user_question_answered', {
           numQuestions: Object.keys(answers).length,
         });
       },
       askUserQuestionCancel: async (questionId: string) => {
         await window.electronAPI.invoke('claude-code:cancel-question', { questionId, sessionId });
-        posthog?.capture('ask_user_question_cancelled');
+        track('ask_user_question_cancelled');
       },
 
       // RequestUserInput operations - durable prompt path
@@ -1838,7 +1880,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         for (const a of Object.values(answers)) {
           fieldTypeCounts[a.type] = (fieldTypeCounts[a.type] ?? 0) + 1;
         }
-        posthog?.capture('request_user_input_answered', {
+        track('request_user_input_answered', {
           numFields: Object.keys(answers).length,
           fieldTypeCounts,
         });
@@ -1852,7 +1894,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
           response: { answers: {}, cancelled: true },
           respondedBy: 'desktop' as const,
         });
-        posthog?.capture('request_user_input_cancelled');
+        track('request_user_input_cancelled');
         refreshPendingPrompts(sessionId);
       },
 
@@ -1878,7 +1920,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
           response,
         });
 
-        posthog?.capture('tool_permission_responded', {
+        track('tool_permission_responded', {
           decision: response.decision,
           scope: response.scope,
         });
@@ -2136,7 +2178,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
             feedback
           );
 
-          posthog?.capture('super_loop_blocked_feedback_submitted', {
+          track('super_loop_blocked_feedback_submitted', {
             superLoopId,
             feedbackLength: feedback.length,
           });
@@ -2198,7 +2240,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       openPage: (uri: string) => openAgentEditedPage(uri, workspacePath || ''),
       revealCommandTerminal: (owner) => revealOwnedTerminal({ workspacePath: workspacePath || '', ...owner }),
       trackEvent: (eventName: string, properties?: Record<string, unknown>) => {
-        posthog?.capture(eventName, properties);
+        track(eventName, properties);
       },
   };
   liveHostRef.current = liveHost;
@@ -2796,11 +2838,10 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         enableSlashCommands={enableSlashCommands}
         onNavigateHistory={enableHistoryNavigation ? handleNavigateHistory : undefined}
         placeholder={
+          // Undefined lets AIInput build the default, which names the configured send key.
           mode === 'chat'
             ? "Ask a question. @ for files, @@ for sessions, / for commands"
-            : enableSlashCommands
-              ? "Type your message... (Enter to send, Shift+Enter for new line, @ for files, @@ for sessions, / for commands)"
-              : "Type your message... (Enter to send, Shift+Enter for new line, @ for files, @@ for sessions, / for commands)"
+            : undefined
         }
         mode={aiMode as AIMode}
         onModeChange={handleAIModeChange}

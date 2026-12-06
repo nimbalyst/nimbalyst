@@ -12,7 +12,11 @@ import { store } from '@nimbalyst/runtime/store';
 
 // The file-backed body editor is only reachable in content focus, and it drags
 // in the whole editor stack.
-vi.mock('../../TabEditor/TabEditor', () => ({ TabEditor: () => null }));
+vi.mock('../../TabEditor/TabEditor', () => ({
+  TabEditor: ({ filePath, initialContent }: { filePath: string; initialContent: string }) => (
+    <div data-testid="file-body-editor" data-path={filePath}>{initialContent}</div>
+  ),
+}));
 // The page body editor: a stub that hands its config to the test, so a test
 // can type into the body by driving the config's save callbacks.
 const bodyEditor = vi.hoisted(() => ({ config: null as any }));
@@ -142,6 +146,34 @@ function renderPage({ collabScope = { scopeKey: '/ws' } as unknown } = {}) {
 }
 
 describe('TrackerItemDetail metadata region', () => {
+  it.each([
+    ['E:\\project\\docs\\wiki/Product/Installer.md', 'E:\\project', 'E:\\project\\docs\\wiki/Product/Installer.md'],
+    ['E:/project/docs/wiki/Product/Installer.md', 'E:\\project', 'E:/project/docs/wiki/Product/Installer.md'],
+    ['\\\\server\\share\\wiki\\Installer.md', 'E:\\project', '\\\\server\\share\\wiki\\Installer.md'],
+    ['/project/docs/wiki/Installer.md', '/project', '/project/docs/wiki/Installer.md'],
+    ['docs/wiki/Installer.md', '/project/', '/project/docs/wiki/Installer.md'],
+    ['docs\\wiki\\Installer.md', 'E:\\project\\', 'E:\\project/docs\\wiki\\Installer.md'],
+    ['docs/wiki/Installer.md', undefined, 'docs/wiki/Installer.md'],
+  ])('loads file-backed content from %s with workspace %s', async (documentPath, workspacePath, expectedPath) => {
+    const readFileContent = vi.fn(async (path: string) => path === expectedPath
+      ? { success: true, content: 'Installer instructions' }
+      : null);
+    (window as any).electronAPI.readFileContent = readFileContent;
+    store.set(replaceAllTrackerItemsAtom, [{
+      ...ITEM,
+      source: 'frontmatter',
+      system: { ...ITEM.system, documentPath },
+    } as TrackerRecord]);
+
+    renderDetail({ workspacePath, enableContentFocus: true, contentFocus: true });
+
+    await waitFor(() => expect(readFileContent).toHaveBeenCalledWith(expectedPath));
+    const editor = await screen.findByTestId('file-body-editor');
+    expect(editor.getAttribute('data-path')).toBe(expectedPath);
+    expect(editor.textContent).toBe('Installer instructions');
+    expect(screen.queryByText('Could not load this document.')).toBeNull();
+  });
+
   it('renders the schema fields as chips, with tags kept as an open row', () => {
     renderDetail();
 

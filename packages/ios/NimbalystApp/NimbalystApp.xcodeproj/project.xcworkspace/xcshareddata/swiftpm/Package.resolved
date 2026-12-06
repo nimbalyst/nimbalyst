@@ -1,5 +1,5 @@
 {
-  "originHash" : "5e49e2bc8fe34b930832d75e41b45779ecd47e34b5ddcb941eb185347c19948b",
+  "originHash" : "4a6d9f0b6b7f3d4dbdfd4834d3903e3ce5537a58797eb2994fe17190979d83c0",
   "pins" : [
     {
       "identity" : "grdb.swift",
@@ -17,6 +17,15 @@
       "state" : {
         "revision" : "1ba3e8636d4f1ad9f18f5a4273e88d39a162466b",
         "version" : "3.41.1"
+      }
+    },
+    {
+      "identity" : "usercurrent-ios",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/UserCurrent/usercurrent-ios.git",
+      "state" : {
+        "revision" : "7a52ddcd4e025118d32440160bb1609d19c48524",
+        "version" : "0.1.0"
       }
     }
   ],

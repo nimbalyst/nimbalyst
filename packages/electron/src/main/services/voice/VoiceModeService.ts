@@ -33,7 +33,7 @@ import { handleBackendTool, isBackendTool } from '../../mcp/tools/backendToolHan
 import { safeHandle } from '../../utils/ipcRegistry';
 import Store from '../../utils/privateSettingsStore';
 import { AnalyticsService } from '../analytics/AnalyticsService';
-import { AISessionsRepository } from '@nimbalyst/runtime';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { searchSessionsForVoice } from './sessionSearch';
 import { getSessionSummaryForVoice } from './sessionSummary';
 import { getDatabase } from '../../database/initialize';

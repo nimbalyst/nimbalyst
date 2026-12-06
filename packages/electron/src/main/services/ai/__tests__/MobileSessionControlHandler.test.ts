@@ -53,10 +53,12 @@ vi.mock('@nimbalyst/runtime/ai/server', () => ({
     typeof (candidate as { resolveToolPermission?: unknown }).resolveToolPermission === 'function',
 }));
 
-vi.mock('@nimbalyst/runtime', () => ({
+vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
   AISessionsRepository: {
     get: mocks.getSession,
   },
+}));
+vi.mock('@nimbalyst/runtime/storage/repositories/AgentMessagesRepository', () => ({
   AgentMessagesRepository: {
     create: mocks.createMessage,
   },

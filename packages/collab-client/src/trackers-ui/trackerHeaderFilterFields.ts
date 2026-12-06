@@ -28,10 +28,18 @@ interface CountedOption {
   icon?: string;
 }
 
+/**
+ * `resolveItemLabel` returns the live title of any tracker item by id, across
+ * all items rather than only the view's rows: a Tasks view links milestones that
+ * are not among its rows, and items often store a relationship as `{ itemId }`
+ * with no title (#1950). The option value stays the id so filters and saved
+ * views survive a rename; only the label follows the live title.
+ */
 export function buildHeaderFilterFields(
   filterFields: TrackerFilterField[],
   items: TrackerRecord[],
   getViewFilterValue: (item: TrackerRecord, fieldId: string) => unknown,
+  resolveItemLabel?: (itemId: string) => string | undefined,
 ): TrackerFilterField[] {
   return filterFields.map(field => {
     if (!VALUE_DERIVED_TYPES.includes(field.type ?? '')) return field;
@@ -56,7 +64,12 @@ export function buildHeaderFilterFields(
         const record = value as Record<string, unknown>;
         const optionValue = record.itemId ?? record.issueKey ?? record.url
           ?? record.email ?? record.gitEmail ?? record.gitName ?? record.displayName ?? record.title;
-        const label = record.title ?? record.name ?? record.displayName
+        // Live title first, then the stored one, then the id; the same order
+        // the grouping code uses for relationship labels.
+        const liveTitle = typeof record.itemId === 'string' && record.itemId
+          ? resolveItemLabel?.(record.itemId)
+          : undefined;
+        const label = liveTitle ?? record.title ?? record.name ?? record.displayName
           ?? record.email ?? record.gitEmail ?? record.gitName ?? record.issueKey ?? optionValue;
         if (optionValue === undefined) return;
         const key = String(optionValue);

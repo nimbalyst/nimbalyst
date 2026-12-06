@@ -66,8 +66,6 @@ pnpm exec playwright test e2e/monaco/
 pnpm exec playwright test
 ```
 
-**IMPORTANT**: Always use `pnpm exec playwright test` directly for E2E tests. Never use parallel execution as it corrupts PGLite.
-
 ## Installation
 
 ```bash
@@ -137,9 +135,7 @@ background check.
 
 ### Important Constraints
 
-- **One file at a time**: Each spec file launches its own Electron instance. The PGLite database only allows one connection, so Playwright must run with `workers: 1` (configured in `playwright.config.ts`).
 - **Dev server required**: Tests expect the Vite dev server running on port 5273. Start it with `pnpm run dev` in `packages/electron/`.
-- **No parallel execution**: Never use `--workers=N` with N > 1.
 
 ## Extension Tests (CDP-based)
 

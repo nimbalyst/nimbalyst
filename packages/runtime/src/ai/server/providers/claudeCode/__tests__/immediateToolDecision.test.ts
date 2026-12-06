@@ -2,6 +2,13 @@
 import { describe, it, expect, vi } from 'vitest';
 import { resolveImmediateToolDecision, type ToolDecision } from '../immediateToolDecision';
 import { INTERNAL_MCP_TOOLS, metaAgentBlockedNativeTools } from '../toolPolicy';
+import { BUILTIN_TOOL_NAMES } from '@anthropic-ai/claude-agent-sdk';
+import { BaseAgentProvider } from '../../BaseAgentProvider';
+
+// META_AGENT_ALLOWED_TOOLS is protected; a subclass reads it the way ClaudeCodeProvider does.
+abstract class MetaAgentProfile extends BaseAgentProvider {
+  static readonly allowedTools: readonly string[] = BaseAgentProvider.META_AGENT_ALLOWED_TOOLS;
+}
 
 function createDeps(overrides?: Partial<Parameters<typeof resolveImmediateToolDecision>[0]>) {
   return {
@@ -286,5 +293,18 @@ describe('metaAgentBlockedNativeTools (NIM-7668)', () => {
     expect(blocked).not.toContain('TaskCreate');
     expect(blocked).not.toContain('ScheduleWakeup');
     expect(new Set(blocked).size).toBe(blocked.length);
+  });
+
+  // The same inputs turnPrologue passes: the meta-agent's real allow list and the
+  // SDK's real built-in names. A blocked ToolSearch makes the CLI load every MCP
+  // schema eagerly instead of deferring them.
+  it('keeps ToolSearch open and auto-allowed for the real meta-agent profile, still blocks file, shell and web tools', () => {
+    const allowedTools = MetaAgentProfile.allowedTools;
+    const blocked = metaAgentBlockedNativeTools(allowedTools, BUILTIN_TOOL_NAMES);
+    expect(blocked).not.toContain('ToolSearch');
+    // turnPrologue hands this same list to the CLI as allowedTools (allow rules),
+    // so a search never reaches canUseTool and never prompts.
+    expect(allowedTools).toContain('ToolSearch');
+    expect(blocked).toEqual(expect.arrayContaining(['Read', 'Bash', 'Write', 'Edit', 'Agent', 'WebFetch']));
   });
 });

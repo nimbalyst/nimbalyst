@@ -211,6 +211,43 @@ async function readStagedPaths(git: SimpleGit, repoHasCommits: boolean): Promise
   return raw.split('\0').filter((entry) => entry.length > 0);
 }
 
+// Resolve both selected spellings from directory entries: on a case-insensitive
+// volume existsSync() would accept either spelling, including in parent folders.
+function selectedCaseRenames(workspacePath: string, paths: string[]): Map<string, string> {
+  const groups = new Map<string, Set<string>>();
+  for (const file of paths) {
+    const key = file.toLowerCase();
+    const group = groups.get(key) ?? new Set<string>();
+    group.add(file);
+    groups.set(key, group);
+  }
+
+  const entries = new Map<string, Set<string>>();
+  function hasExactSpelling(file: string): boolean {
+    let directory = workspacePath;
+    for (const component of file.split('/')) {
+      let names = entries.get(directory);
+      if (!names) {
+        names = new Set(readdirSync(directory));
+        entries.set(directory, names);
+      }
+      if (!names.has(component)) return false;
+      directory = join(directory, component);
+    }
+    return true;
+  }
+
+  const renames = new Map<string, string>();
+  for (const group of groups.values()) {
+    if (group.size !== 2) continue;
+    const [a, b] = group;
+    const hasA = hasExactSpelling(a);
+    const hasB = hasExactSpelling(b);
+    if (hasA !== hasB) renames.set(hasA ? b : a, hasA ? a : b);
+  }
+  return renames;
+}
+
 /**
  * `git commit` moved HEAD, but the real index still holds the pre-commit blobs
  * for the paths just committed — so without this they read as staged reverts,
@@ -511,7 +548,22 @@ export async function executeGitCommit(
         // magic in a proposal. Keep it before the command: it is a global Git
         // option, not an `add` option.
         if (wholeFileRelative.length > 0) {
-          await stagingGit.raw(['--literal-pathspecs', 'add', '--all', '--', ...wholeFileRelative]);
+          const renames = selectedCaseRenames(workspacePath, wholeFileRelative);
+          const remaining = new Set(wholeFileRelative);
+          if (renames.size > 0) {
+            const destinations = [...renames.values()];
+            const tracked = new Set((await git.raw(['--literal-pathspecs', 'ls-files', '-z', '--', ...destinations])).split('\0'));
+            await stagingGit.raw(['--literal-pathspecs', 'rm', '--cached', '--', ...renames.keys()]);
+            for (const source of renames.keys()) remaining.delete(source);
+            // The private index lost the old spelling. Read the latest worktree
+            // content, honoring tracked status only for exact real-index destinations.
+            const trackedDestinations = destinations.filter(file => tracked.has(file));
+            if (trackedDestinations.length) {
+              await stagingGit.raw(['update-index', '--add', '--', ...trackedDestinations]);
+              for (const file of trackedDestinations) remaining.delete(file);
+            }
+          }
+          if (remaining.size) await stagingGit.raw(['--literal-pathspecs', 'add', '--all', '--', ...remaining]);
         }
 
         // Partially-staged files go in as patches against the private index,

@@ -16,6 +16,7 @@
  * `claudeCliQueueFlushSingleton.ts`.
  */
 
+import { releaseUndeliveredClaim } from './releaseUndeliveredClaim';
 import type { ChatAttachment } from '@nimbalyst/runtime/ai/server/types';
 import type { ClaudeCliDocumentContext } from './claudeCliPromptComposer';
 
@@ -29,6 +30,8 @@ export interface FlushQueuedPrompt {
 
 export interface FlushClaudeCliQueueDeps {
   listPending: (sessionId: string) => Promise<FlushQueuedPrompt[]>;
+  releaseClaim?: (id: string) => Promise<void>;
+  isEligible?: (sessionId: string) => Promise<boolean>;
   claim: (promptId: string) => Promise<FlushQueuedPrompt | null>;
   complete: (promptId: string) => Promise<void>;
   fail: (promptId: string, errorMessage: string) => Promise<void>;
@@ -60,9 +63,14 @@ export async function flushNextClaudeCliQueuedPrompt(
   const pending = await deps.listPending(args.sessionId);
   if (pending.length === 0) return false;
 
+  if (deps.isEligible && !await deps.isEligible(args.sessionId)) return false;
   const claimed = await deps.claim(pending[0].id);
   if (!claimed) return false;
 
+  if (deps.isEligible && !await deps.isEligible(args.sessionId).catch(() => false)) {
+    await releaseUndeliveredClaim(deps, claimed.id);
+    return false;
+  }
   deps.notifyClaimed?.(claimed.id);
 
   try {

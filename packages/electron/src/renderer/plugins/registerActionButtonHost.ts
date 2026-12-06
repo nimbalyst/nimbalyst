@@ -26,7 +26,7 @@
  */
 
 import { isCollabUri, parseCollabUri } from '@nimbalyst/collab-protocol';
-import { clampEffortLevel } from '@nimbalyst/runtime/ai/server/effortLevels';
+import { DEFAULT_EFFORT_LEVEL, clampEffortLevel, resolveDefaultEffortForModel } from '@nimbalyst/runtime/ai/server/effortLevels';
 import {
   setActionButtonHost,
   type ActionButtonResult,
@@ -51,7 +51,7 @@ import {
   getPersonalCollabDocsSession,
   getPersonalCollabHost,
 } from '../store/atoms/collabDocuments';
-import { defaultAgentModelAtom, defaultEffortLevelAtom } from '../store/atoms/appSettings';
+import { defaultAgentModelAtom, effortDefaultsAtom } from '../store/atoms/appSettings';
 import { errorNotificationService } from '../services/ErrorNotificationService';
 import { createTrackerItem, isLocalWikiType } from '../services/localWikiTrackerRecords';
 import { activeWorkspacePathAtom } from '../store/atoms/openProjects';
@@ -151,7 +151,8 @@ export async function resolveSessionFromButton(request: StartSessionRequest): Pr
     return fail(message(error));
   }
   if (!match) return fail(`Model "${model}" is not available here. Enable its provider, or change the button's model.`);
-  const requested = request.effort ?? store.get(defaultEffortLevelAtom);
+  // A button without an effort runs at its model's default (pin, else last used).
+  const requested = request.effort ?? resolveDefaultEffortForModel(model, store.get(effortDefaultsAtom)) ?? DEFAULT_EFFORT_LEVEL;
   const effort = clampEffortLevel(requested, model);
   return {
     ok: true,

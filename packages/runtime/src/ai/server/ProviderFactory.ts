@@ -14,7 +14,7 @@ import { OpenCodeProvider } from './providers/OpenCodeProvider';
 import { CopilotCLIProvider } from './providers/CopilotCLIProvider';
 import { GrokBuildProvider } from './providers/GrokBuildProvider';
 import { CursorAgentProvider } from './providers/CursorAgentProvider';
-import { GeminiAntigravityProvider } from './providers/GeminiAntigravityProvider';
+import { GeminiCodingAgentProvider } from './providers/GeminiCodingAgentProvider';
 import { ExtensionAgentProvider } from './providers/ExtensionAgentProvider';
 import { ProviderConfig, AIProviderType, assertExhaustiveProvider } from './types';
 
@@ -92,7 +92,7 @@ export class ProviderFactory {
         provider = new CursorAgentProvider();
         break;
       case 'antigravity-gemini-agent':
-        provider = new GeminiAntigravityProvider();
+        provider = new GeminiCodingAgentProvider();
         break;
       default:
         assertExhaustiveProvider(type);

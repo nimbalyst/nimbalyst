@@ -67,17 +67,11 @@ export async function runQueueDriveAttempt<W>(
     return { kind: 'nothing-pending' };
   }
 
-  if (deps.isCommitProposalInFlight?.(sessionId)) {
-    return { kind: 'deferred', reason: 'session-busy' };
-  }
-
-  if (reason !== 'send-now' && deps.isAwaitingUserInput?.(sessionId)) {
-    return { kind: 'deferred', reason: 'session-busy' };
-  }
-
-  if ((deps.isChainActive(sessionId) || deps.isSessionBusy(sessionId)) && !deps.canDispatchIntoDrain?.(sessionId)) {
-    return { kind: 'deferred', reason: 'session-busy' };
-  }
+  const isBlocked = () =>
+    deps.isCommitProposalInFlight?.(sessionId)
+    || (reason !== 'send-now' && deps.isAwaitingUserInput?.(sessionId))
+    || ((deps.isChainActive(sessionId) || deps.isSessionBusy(sessionId)) && !deps.canDispatchIntoDrain?.(sessionId));
+  if (isBlocked()) return { kind: 'deferred', reason: 'session-busy' };
 
   const resolved = await deps.resolveWindow(workspacePath, allowsAutoOpen(reason));
   if (resolved.kind === 'terminal') {
@@ -94,6 +88,8 @@ export async function runQueueDriveAttempt<W>(
     return { kind: 'deferred', reason: 'no-window' };
   }
 
+  // Window resolution can yield while a question, commit, or another turn starts.
+  if (reason === 'held-report' && isBlocked()) return { kind: 'deferred', reason: 'session-busy' };
   const dispatched = await deps.dispatch({
     sessionId,
     workspacePath,

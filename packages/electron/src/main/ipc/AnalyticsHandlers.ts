@@ -1,3 +1,4 @@
+import { getAnalyticsProvider } from '../utils/store';
 import {AnalyticsService} from "../services/analytics/AnalyticsService.ts";
 import { FeatureUsageService, FEATURES } from '../services/FeatureUsageService';
 import {safeHandle, safeOn} from "../utils/ipcRegistry";
@@ -12,6 +13,18 @@ const featureUsage = FeatureUsageService.getInstance();
 let lastToastShownVersion: string | null = null;
 
 export function registerAnalyticsHandlers() {
+  safeOn('analytics:renderer-loaded', () => analytics.rendererLoaded());
+  safeOn('analytics:track', (_event, name: string, props?: Record<string, unknown>) => {
+    if (typeof name !== 'string' || !name || (props !== undefined && (!props || typeof props !== 'object' || Array.isArray(props)))) return;
+    analytics.sendEvent(name, props, { renderer: true });
+  });
+  safeOn('analytics:set-traits', (_event, set: Record<string, unknown>, setOnce?: Record<string, unknown>) => {
+    if (!set || typeof set !== 'object' || Array.isArray(set)) return;
+    if (setOnce !== undefined && (!setOnce || typeof setOnce !== 'object' || Array.isArray(setOnce))) return;
+    analytics.setTraits(set, setOnce);
+  });
+  safeHandle('analytics:get-provider', () => getAnalyticsProvider());
+
   safeHandle("analytics:allowed", (): boolean => {
     return analytics.allowedToSendAnalytics();
   })
@@ -33,10 +46,6 @@ export function registerAnalyticsHandlers() {
 
   safeHandle("analytics:opt-out", async (): Promise<void> => {
     return await analytics.optOut();
-  });
-
-  safeHandle("analytics:set-session-id", (_event, sessionId: string): void => {
-    return analytics.setSessionId(sessionId);
   });
 
   // Track keyboard shortcut usage from renderer

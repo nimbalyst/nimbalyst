@@ -124,14 +124,21 @@ export function initUpdateListeners(): () => void {
     }));
   };
 
-  const handleUpdateReady = (data: { version: string }) => {
+  const handleUpdateReady = (data: {
+    version: string;
+    previousInstallFailed?: boolean;
+    installerWillBeVisible?: boolean;
+  }) => {
     console.log('[UpdateListeners] Update ready:', data);
+    const ready = {
+      version: data.version,
+      previousInstallFailed: data.previousInstallFailed === true,
+      installerWillBeVisible: data.installerWillBeVisible === true,
+    };
     store.set(updateStateAtom, (prev) => ({
       ...prev,
       state: 'ready' as const,
-      updateInfo: prev.updateInfo
-        ? { ...prev.updateInfo, version: data.version }
-        : { version: data.version },
+      updateInfo: prev.updateInfo ? { ...prev.updateInfo, ...ready } : ready,
     }));
   };
 

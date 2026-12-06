@@ -196,3 +196,30 @@ export function readTerminalOutput(
   }
   return { text, cursor: end, truncated, gap };
 }
+
+/**
+ * Turns off the terminal modes that make the terminal SEND input on its own
+ * (mouse tracking 9/1000-1003/1005/1006/1015/1016, focus reporting 1004,
+ * bracketed paste 2004) and shows the cursor again.
+ */
+const INPUT_MODE_RESET =
+  '\x1b[?9l\x1b[?1000l\x1b[?1001l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l' +
+  '\x1b[?1006l\x1b[?1015l\x1b[?1016l\x1b[?2004l\x1b[?25h';
+
+/**
+ * Stored scrollback to seed a NEW process's buffer with, keeping the newest
+ * history and staying within `maxSize` units.
+ *
+ * The process that wrote the history is gone, so any mode it left on must end
+ * here. Otherwise replaying the history into a fresh terminal re-enables, for
+ * example, a killed TUI's mouse tracking, and every drag types SGR mouse
+ * reports into the new shell. A program started afterwards turns its own
+ * modes back on.
+ */
+export function seedScrollbackForNewProcess(stored: string, maxSize: number): string {
+  if (!stored) return '';
+  if (stored.endsWith(INPUT_MODE_RESET) && stored.length <= maxSize) return stored;
+  const room = maxSize - INPUT_MODE_RESET.length;
+  const capped = stored.length > room ? stored.slice(-room) : stored;
+  return capped + INPUT_MODE_RESET;
+}

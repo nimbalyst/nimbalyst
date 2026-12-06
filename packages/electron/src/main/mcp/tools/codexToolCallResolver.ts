@@ -1,4 +1,4 @@
-import { AgentMessagesRepository } from "@nimbalyst/runtime";
+import { AgentMessagesRepository } from "@nimbalyst/runtime/storage/repositories/AgentMessagesRepository";
 import { getCodexToolLookupAliases } from "@nimbalyst/runtime/ai/server/toolLookupIds";
 
 interface CodexTurnMetadata {

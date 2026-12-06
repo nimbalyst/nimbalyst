@@ -22,3 +22,13 @@ test('unknown, shared, fixture, and config inputs retain full coverage', () => {
   assert.deepEqual(classifyChanges(['packages/electron/src/renderer/App.tsx']), { docsOnly: false, sandbox: false });
   for (const files of [[], ['README.md', 'pnpm-lock.yaml'], ['packages/runtime/src/x.ts'], ['packages/collab-protocol/src/x.ts'], ['packages/cloudflare-sandbox/release.json'], ['scripts/x.mjs'], ['.github/workflows/ci.yml'], ['packages/runtime/fixtures/input.md'], ['docs/POSTHOG_EVENTS.md'], ['.claude/commands/implement.md']]) assert.deepEqual(classifyChanges(files), { docsOnly: false, sandbox: true });
 });
+
+
+test('Electron E2E uses one worker and rejects a parallel invocation at startup', async () => {
+  const { default: config } = await import('../../playwright.config.ts');
+  const setup = new URL('../../' + config.globalSetup, import.meta.url);
+  const { default: checkWorkers } = await import(setup.href);
+  assert.equal(config.workers, 1);
+  assert.doesNotThrow(() => checkWorkers(config));
+  assert.throws(() => checkWorkers({ ...config, workers: 2 }), /--workers=1/);
+});

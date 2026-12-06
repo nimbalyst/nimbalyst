@@ -42,7 +42,8 @@ import {
   type TrackerPresenceParticipant,
   type LabelsMap,
 } from '@nimbalyst/tracker-engine';
-import { asTeamJwt, asTeamMemberId, type TrackerItem } from '@nimbalyst/runtime';
+import type { TrackerItem } from '@nimbalyst/runtime';
+import { asTeamJwt, asTeamMemberId } from '@nimbalyst/runtime/auth/jwtScopes';
 import { trackerItemToRecord } from '@nimbalyst/runtime/core/TrackerRecord';
 import WebSocket from 'ws';
 

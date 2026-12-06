@@ -415,3 +415,60 @@ describe('PGLiteQueuedPromptsStore.create', () => {
     }
   });
 });
+
+describe('PGLiteQueuedPromptsStore busy-recipient queue hygiene (NIM-7822)', () => {
+  async function withStore(run: (store: ReturnType<typeof createPGLiteQueuedPromptsStore>, handle: any) => Promise<void>) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nim-queued-hygiene-'));
+    const sqlite = new SQLiteDatabase({ dbDir: tmp, schemaDir: path.resolve(__dirname, '..', '..', 'database', 'sqlite', 'schemas') });
+    try {
+      await sqlite.initialize();
+      const handle = sqlite.getRawHandle()!;
+      handle.prepare("INSERT INTO ai_sessions(id, provider, title) VALUES ('coord', 'claude-code', 'C')").run();
+      handle.prepare("INSERT INTO ai_sessions(id, provider, title) VALUES ('other', 'claude-code', 'O')").run();
+      await run(createPGLiteQueuedPromptsStore(sqlite as never), handle);
+    } finally {
+      await sqlite.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+  const wakeup = { promptOrigin: 'wakeup_resume', promptProvenance: { actor: 'system', origin: 'automation' } } as never;
+  const report = (from: string, messageKind = 'report') => ({ promptProvenance: { actor: 'agent', origin: 'session-orchestration', messageKind, originSessionId: from } }) as never;
+
+  it('supersedes only pending wakeup rows of that session', async () => {
+    await withStore(async (store, handle) => {
+      await store.create({ id: 'w1', sessionId: 'coord', prompt: 'continue 1', documentContext: wakeup });
+      await store.create({ id: 'w2', sessionId: 'coord', prompt: 'continue 2', documentContext: wakeup });
+      await store.create({ id: 'r1', sessionId: 'coord', prompt: 'report', documentContext: report('worker') });
+      await store.create({ id: 'w-other', sessionId: 'other', prompt: 'continue', documentContext: wakeup });
+      await store.claim('w1');
+
+      const superseded = await store.supersedePendingWakeups('coord', 'Superseded by a later scheduled wakeup');
+
+      expect(superseded).toEqual(['w2']);
+      const rows = handle.prepare('SELECT id, status, error_message FROM queued_prompts ORDER BY id').all();
+      expect(rows).toEqual([
+        { id: 'r1', status: 'pending', error_message: null },
+        { id: 'w-other', status: 'pending', error_message: null },
+        { id: 'w1', status: 'executing', error_message: null },
+        { id: 'w2', status: 'failed', error_message: 'Superseded by a later scheduled wakeup' },
+      ]);
+    });
+  });
+
+  it('appends to the newest pending report from the same sender, never to instructions, other senders, or claimed rows', async () => {
+    await withStore(async (store) => {
+      await store.create({ id: 'a-old', sessionId: 'coord', prompt: 'A1', documentContext: report('a') });
+      await store.create({ id: 'a-instr', sessionId: 'coord', prompt: 'do X', documentContext: report('a', 'instruction') });
+      await store.create({ id: 'b', sessionId: 'coord', prompt: 'B1', documentContext: report('b', 'status') });
+
+      const appended = await store.appendToPendingReport('coord', 'a', '\n\nA2');
+      expect(appended).toMatchObject({ id: 'a-old', prompt: 'A1\n\nA2' });
+      expect(await store.appendToPendingReport('coord', 'c', 'C1')).toBeNull();
+
+      await store.claim('a-old');
+      expect(await store.appendToPendingReport('coord', 'a', 'A3')).toBeNull();
+      expect((await store.get('b'))?.prompt).toBe('B1');
+      expect((await store.get('a-instr'))?.prompt).toBe('do X');
+    });
+  });
+});

@@ -1,4 +1,5 @@
-import type { DocumentContext } from './types';
+import type { ClaudeInstructionPreference } from './claudeInstructions';
+import type { DocumentContext } from './server/types';
 import { getPreferredAgentLanguage } from './server/preferredAgentLanguageConfig';
 import { MCP_CORE } from './server/services/mcpTopology';
 
@@ -135,12 +136,30 @@ export interface ClaudeCodePromptOptions {
   documentDiff?: string;
 }
 
+const ADDENDUM_HEADER = `The following is an addendum to the above. Anything in the addendum supersedes the above.
+<addendum>
+
+`;
+const ADDENDUM_FOOTER = `
+</addendum>
+`;
+
+/**
+ * The general guidance a user can view, edit or turn off. Excludes the addendum
+ * wrapper and every session-specific section (worktree, repository, session
+ * naming, voice, directive), which buildClaudeCodeSystemPrompt always adds.
+ */
+export function buildClaudeAgentDefaultInstructions(options: ClaudeCodePromptOptions): string {
+  const { before, after } = buildGeneralGuidance(options);
+  return before + after;
+}
+
 /**
  * Unified system prompt builder for agent providers (Claude Code, Codex, etc.)
  * Builds a consistent system prompt for all session types with optional sections
  * based on context (worktree, voice mode, session naming).
  */
-export function buildClaudeCodeSystemPrompt(options: ClaudeCodePromptOptions): string {
+export function buildClaudeCodeSystemPrompt(options: ClaudeCodePromptOptions, preference?: ClaudeInstructionPreference): string {
   const {
     hasSessionNaming = false,
     hasOutOfBandNaming = false,
@@ -152,6 +171,85 @@ export function buildClaudeCodeSystemPrompt(options: ClaudeCodePromptOptions): s
     sessionDirective,
     isVoiceMode = false,
     voiceModeCodingAgentPrompt,
+  } = options;
+  // Session-specific sections. They still apply when the user edits or turns
+  // off the general guidance (buildGeneralGuidance).
+  let worktree = '';
+  if (worktreePath) {
+    worktree = `
+
+## Git Worktree Environment
+
+IMPORTANT: You are working in a git worktree at ${worktreePath} — an isolated environment for this session. Stay in this directory; do not modify files in the main checkout unless explicitly asked. Your changes land on the worktree's branch, not the main branch. Multiple sessions may share this worktree — be mindful of other sessions' changes and avoid overwriting their work.`;
+  }
+
+  let repository = '';
+  if (gitContext) {
+    repository = `
+
+## Repository
+
+Resolved when this session started. It is a snapshot and will not update during the conversation — run \`git status\` yourself for the current working tree.
+
+${gitContext}`;
+  }
+
+  let voiceAndDirective = '';
+  // Add voice mode context if applicable
+  if (isVoiceMode) {
+    // Apply custom prepend if configured
+    if (voiceModeCodingAgentPrompt?.prepend) {
+      voiceAndDirective += `\n\n${voiceModeCodingAgentPrompt.prepend}`;
+    }
+
+    voiceAndDirective += `
+
+## Voice Mode
+
+The user is interacting via voice mode. A voice assistant (GPT-4 Realtime) handles the conversation and relays requests to you.
+
+- Messages prefixed with \`[VOICE]\` are questions from the voice assistant on behalf of the user
+- For \`[VOICE]\` messages: keep your answer short and to the point - it will be spoken aloud. Lead with the answer, skip preamble and caveats, and don't pad with detail the user didn't ask for
+- You may also receive coding tasks via voice mode - handle these normally`;
+
+    // Apply custom append if configured
+    if (voiceModeCodingAgentPrompt?.append) {
+      voiceAndDirective += `\n\n${voiceModeCodingAgentPrompt.append}`;
+    }
+  }
+
+  // No reporting guidance here: this addendum reaches every session, and a
+  // spawned child's reporting duty comes only from its spawn (the directive).
+  const directive = sessionDirective?.trim();
+  if (directive) {
+    voiceAndDirective += `\n${directive}\n`;
+  }
+  const effectiveToolReferenceStyle = sessionNamingInstructionStyle ?? toolReferenceStyle;
+  // Session naming also sets tags and phase, and its variant depends on whether
+  // a caller already titled the session, so it is never part of the editable text.
+  // Fall back to the runtime config when the caller didn't pass an explicit
+  // language so we don't have to thread it through every provider.
+  const naming = hasSessionNaming
+    ? buildSessionNamingSection(effectiveToolReferenceStyle, hasOutOfBandNaming, preferredAgentLanguage ?? getPreferredAgentLanguage())
+    : '';
+
+  const override = preference?.enabled === false ? '' : preference?.customText;
+  if (override !== undefined) {
+    // Preserve edited text verbatim, including leading or trailing whitespace.
+    const context = worktree + repository + naming + voiceAndDirective;
+    const body = override ? override + context : context.trimStart();
+    return body ? ADDENDUM_HEADER + body + ADDENDUM_FOOTER : '';
+  }
+
+  // Same bytes and section order as before the guidance became editable.
+  const { before, after } = buildGeneralGuidance(options);
+  return ADDENDUM_HEADER + before + worktree + after + repository + naming + voiceAndDirective + ADDENDUM_FOOTER;
+}
+
+function buildGeneralGuidance(options: ClaudeCodePromptOptions): { before: string; after: string } {
+  const {
+    sessionNamingInstructionStyle,
+    toolReferenceStyle = 'claude',
     planTrackingEnabled = false,
     trackersEnabled = true,
   } = options;
@@ -164,10 +262,7 @@ export function buildClaudeCodeSystemPrompt(options: ClaudeCodePromptOptions): s
   const promptForUserInputTool = formatMcpToolReference(MCP_CORE, 'PromptForUserInput', effectiveToolReferenceStyle);
   const gitCommitProposalTool = formatMcpToolReference(MCP_CORE, 'developer_git_commit_proposal', effectiveToolReferenceStyle);
 
-  let prompt = `The following is an addendum to the above. Anything in the addendum supersedes the above.
-<addendum>
-
-You are an AI assistant integrated into the Nimbalyst editor, an AI-native workspace and code editor.
+  let prompt = `You are an AI assistant integrated into the Nimbalyst editor, an AI-native workspace and code editor.
 When asked about your identity, be truthful about which AI model you are - do not claim to be a different model than you actually are.
 
 ## Interactive User Input
@@ -257,75 +352,14 @@ planStatus:
 Update the \`updated\` timestamp and \`progress\` field (0-100) whenever modifying a plan. Use kebab-case for file names (e.g., \`dark-mode-implementation.md\`).`;
   }
 
-  // Add worktree warning if in worktree
-  if (worktreePath) {
-    prompt += `
-
-## Git Worktree Environment
-
-IMPORTANT: You are working in a git worktree at ${worktreePath} — an isolated environment for this session. Stay in this directory; do not modify files in the main checkout unless explicitly asked. Your changes land on the worktree's branch, not the main branch. Multiple sessions may share this worktree — be mindful of other sessions' changes and avoid overwriting their work.`;
-  }
-
-  // Always add git commit tool guidance
-  prompt += `
+  // The git commit section follows the worktree section in the full prompt.
+  const after = `
 
 ## Git Commits
 
 When asked to commit your work, use the ${gitCommitProposalTool} tool instead of command-line git commit — it stages and commits atomically, preventing conflicts between parallel sessions in the same repository. Other git operations from the command line are fine. When the commit is intended to resolve an issue or tracker item, include the canonical closing reference (e.g. \`Fixes #123\`, \`Closes ABC-123\`) on its own line in the proposed message, or a neutral reference line if the closing syntax is unclear.`;
 
-  // Frozen for the life of the session — see the gitContext doc comment. The
-  // "will not update" wording is literally true here, unlike the CLI's block
-  // which silently refreshes on every process spawn.
-  if (gitContext) {
-    prompt += `
-
-## Repository
-
-Resolved when this session started. It is a snapshot and will not update during the conversation — run \`git status\` yourself for the current working tree.
-
-${gitContext}`;
-  }
-
-  // Add session naming if available. Fall back to the runtime config when
-  // the caller didn't pass an explicit language so we don't have to thread it
-  // through every provider's buildSystemPrompt path.
-  if (hasSessionNaming) {
-    const effectiveLanguage = preferredAgentLanguage ?? getPreferredAgentLanguage();
-    prompt += buildSessionNamingSection(effectiveToolReferenceStyle, hasOutOfBandNaming, effectiveLanguage);
-  }
-
-  // Add voice mode context if applicable
-  if (isVoiceMode) {
-    // Apply custom prepend if configured
-    if (voiceModeCodingAgentPrompt?.prepend) {
-      prompt += `\n\n${voiceModeCodingAgentPrompt.prepend}`;
-    }
-
-    prompt += `
-
-## Voice Mode
-
-The user is interacting via voice mode. A voice assistant (GPT-4 Realtime) handles the conversation and relays requests to you.
-
-- Messages prefixed with \`[VOICE]\` are questions from the voice assistant on behalf of the user
-- For \`[VOICE]\` messages: keep your answer short and to the point - it will be spoken aloud. Lead with the answer, skip preamble and caveats, and don't pad with detail the user didn't ask for
-- You may also receive coding tasks via voice mode - handle these normally`;
-
-    // Apply custom append if configured
-    if (voiceModeCodingAgentPrompt?.append) {
-      prompt += `\n\n${voiceModeCodingAgentPrompt.append}`;
-    }
-  }
-
-  // No reporting guidance here: this addendum reaches every session, and a
-  // spawned child's reporting duty comes only from its spawn (the directive).
-  const directive = sessionDirective?.trim();
-  if (directive) {
-    prompt += `\n${directive}\n`;
-  }
-  return prompt + `
-</addendum>
-`;
+  return { before: prompt, after };
 }
 
 export type MetaAgentWorkflowPreset = 'default' | 'implement-review-test' | 'research';

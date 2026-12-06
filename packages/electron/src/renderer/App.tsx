@@ -9,7 +9,6 @@ import { revealWorkstreamEditorAtom } from './store/atoms/agentFileViewer';
 
 import React, { Activity, useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { usePostHog } from 'posthog-js/react';
 import { logger } from './utils/logger';
 import type { LexicalCommand } from '@nimbalyst/runtime';
 // aiChatBridge has been replaced by editorRegistry
@@ -543,7 +542,6 @@ export default function App() {
   }, []);
 
   // PostHog for analytics
-  const posthog = usePostHog();
 
   // Track user activity for sync presence awareness
   useEffect(() => {

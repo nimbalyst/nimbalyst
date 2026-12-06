@@ -7,6 +7,8 @@ import { MemoryEngine } from '../engine.js';
 import type { EngineConfig, VirtualRecord } from '../types.js';
 import { FakeEmbedder } from './fakeEmbedder.js';
 import { SqliteStore } from '../store/sqliteStore.js';
+import { chunkMarkdown } from '../chunker.js';
+import { termFrequencies } from '../retrieval/bm25.js';
 
 const roots: string[] = [];
 function tmpRoot(): string {
@@ -83,6 +85,111 @@ describe('MemoryEngine virtual records', () => {
         expect((await engine.search('violetcatalog', 100)).some(hit => hit.sourcePath === 'record:kept')).toBe(true);
       } finally { loads.mockRestore(); }
     } finally { await engine.close(); }
+  });
+
+  // #1977: records indexed before the Unicode tokenizer carry ASCII-fragment
+  // terms (`zam`, `wiona`). A host re-sends unchanged records every pass, and
+  // an unchanged record is not rewritten, so the dirty check must also compare
+  // sparse terms or old indexes never pick up the new tokenizer.
+  it('rewrites an unchanged record whose stored sparse terms are stale', async () => {
+    const root = tmpRoot();
+    const record = rec('record:pl', 'Bagaż', 'Walizka zamówiona');
+    const first = makeEngine(root);
+    await first.ingestRecords([record]);
+    await first.close();
+
+    const store = new SqliteStore(path.join(root, 'index.db'));
+    try {
+      const legacy = store.chunksForSource('record:pl').map((c) => ({
+        ...c,
+        sparseTerms: { baga: 1, walizka: 1, zam: 1, wiona: 1 },
+      }));
+      store.upsertChunks(legacy);
+    } finally { store.close(); }
+
+    const engine = makeEngine(root);
+    try {
+      expect(await engine.ingestRecords([record])).toEqual({ ingested: 0 });
+      const hits = await engine.search('zamówiona');
+      expect(hits[0]?.refId).toBe('record:pl');
+      expect(hits[0]?.signals?.sparse).toBe(true);
+    } finally { await engine.close(); }
+  });
+
+  // #1977 changed chunk boundaries. Re-chunking an UNCHANGED source would
+  // re-embed it, which with a paid embedder bills the user for every session
+  // in the catalog on the next backfill. But keeping the old rows as-is leaves
+  // completed sessions' tail fragments (`static vis`) searchable forever, and
+  // those fragments are what outranked real content. The upgrade folds each
+  // tiny row into its section neighbour, reusing stored vectors.
+  it('upgrades unchanged old-boundary records so tail fragments stop surfacing, without embedding', async () => {
+    const root = tmpRoot();
+    const text = `${'word '.repeat(399)}static vis`;
+    const record = rec('record:legacy', 'Session', text);
+    const short = rec('record:short', 'Note', 'vis tiny reminder');
+    const raw = `# Session\n\n${text}`;
+
+    // Simulate an index written by the old chunker (a 10-char tail chunk).
+    const first = makeEngine(root);
+    await first.ingestRecords([record, short]);
+    await first.close();
+    const embedder = new FakeEmbedder();
+    const legacy = chunkMarkdown('record:legacy', 'trackers', raw, { legacyBoundaries: true }, {
+      refType: 'tracker',
+      refId: 'record:legacy',
+    });
+    expect(legacy.map((c) => c.text)).toContain('static vis');
+    const vectors = await embedder.embed(legacy.map((c) => c.text));
+    const store = new SqliteStore(path.join(root, 'index.db'));
+    try {
+      // The page row (whole-record text) is identical under both chunkers.
+      store.pruneSource('record:legacy', ['record:legacy#page']);
+      store.upsertChunks(legacy.map((c, i) => ({
+        ...c,
+        denseEmbedding: vectors[i],
+        sparseTerms: termFrequencies(`Session\n${c.text}`),
+        embedderId: embedder.info.id,
+        model: embedder.info.model,
+        dims: embedder.info.dims,
+        updatedAt: 1,
+      })));
+    } finally { store.close(); }
+
+    const engine = makeEngine(root);
+    const embeds = vi.spyOn(FakeEmbedder.prototype, 'embed');
+    try {
+      // The host's next backfill re-sends both unchanged records.
+      expect(await engine.ingestRecords([record, short])).toEqual({ ingested: 0 });
+      expect(embeds).not.toHaveBeenCalled();
+
+      // The query that matched the tail exactly no longer returns a fragment,
+      // but the record is still found by those words.
+      const hits = await engine.search('static vis', 5);
+      const legacyHits = hits.filter((h) => h.refId === 'record:legacy');
+      expect(legacyHits.length).toBeGreaterThan(0);
+      for (const h of legacyHits) expect(h.text.length).toBeGreaterThanOrEqual(200);
+      expect(legacyHits.some((h) => h.text.includes('static vis'))).toBe(true);
+      // A short standalone record is left alone and stays searchable.
+      expect(hits.some((h) => h.refId === 'record:short' && h.text.includes('vis tiny reminder'))).toBe(true);
+
+      // The upgraded rows are recognised on later passes: nothing is rewritten.
+      embeds.mockClear();
+      const writes = vi.spyOn(SqliteStore.prototype, 'upsertChunks');
+      try {
+        expect(await engine.ingestRecords([record, short])).toEqual({ ingested: 0 });
+        expect(writes).not.toHaveBeenCalled();
+        expect(embeds).not.toHaveBeenCalled();
+      } finally { writes.mockRestore(); }
+
+      // Once the content changes the record is re-embedded anyway, so it moves
+      // to the current boundaries.
+      expect((await engine.ingestRecords([rec('record:legacy', 'Session', `${text} more`)])).ingested).toBeGreaterThan(0);
+      const after = new SqliteStore(path.join(root, 'index.db'));
+      try {
+        const rows = after.chunksForSource('record:legacy').filter((c) => c.granularity !== 'page');
+        for (const c of rows) expect(c.text.length).toBeGreaterThanOrEqual(200);
+      } finally { after.close(); }
+    } finally { embeds.mockRestore(); await engine.close(); }
   });
 
   it('ingests records and finds them by hybrid search, carrying refType/refId', async () => {

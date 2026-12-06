@@ -1,3 +1,4 @@
+import { track } from '../analytics/track';
 /**
  * InlineTipDisplay
  *
@@ -23,7 +24,6 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAtom, useSetAtom } from 'jotai';
-import { usePostHog } from 'posthog-js/react';
 import { TipCard } from './TipCard';
 import { tips } from './definitions';
 import { markTipCompleted, recordTipShown } from './TipService';
@@ -59,7 +59,6 @@ interface InlineTipDisplayProps {
 }
 
 export function InlineTipDisplay({ onInsertPrompt }: InlineTipDisplayProps = {}) {
-  const posthog = usePostHog();
   const [activeTipId, setActiveTipId] = useAtom(activeTipIdAtom);
   const setVisibleCount = useSetAtom(emptyTranscriptVisibleCountAtom);
   const [showAllTipsDialog, setShowAllTipsDialog] = useState(false);
@@ -92,7 +91,7 @@ export function InlineTipDisplay({ onInsertPrompt }: InlineTipDisplayProps = {})
       const next = nextTipAfter(activeTip?.id ?? null);
       if (!next) return;
       if (activeTip && extra) {
-        posthog?.capture(eventName, {
+        track(eventName, {
           from_tip_id: activeTip.id,
           to_tip_id: next.id,
           surface: 'inline_empty_transcript',
@@ -102,13 +101,13 @@ export function InlineTipDisplay({ onInsertPrompt }: InlineTipDisplayProps = {})
       setActiveTipId(next.id);
       recordTipShown(next.id, next.version);
     },
-    [activeTip, posthog, setActiveTipId]
+    [activeTip, setActiveTipId]
   );
 
   const handleAction = useCallback(() => {
     const action = activeTip?.content.action;
     if (!activeTip || !action) return;
-    posthog?.capture('tip_action_clicked', {
+    track('tip_action_clicked', {
       tip_id: activeTip.id,
       tip_name: activeTip.name,
       action_label: action.label,
@@ -120,11 +119,11 @@ export function InlineTipDisplay({ onInsertPrompt }: InlineTipDisplayProps = {})
     action.onClick?.();
     markTipCompleted(activeTip.id, activeTip.version);
     setActiveTipId(null);
-  }, [activeTip, onInsertPrompt, posthog, setActiveTipId]);
+  }, [activeTip, onInsertPrompt, setActiveTipId]);
 
   const handleSecondaryAction = useCallback(() => {
     if (!activeTip?.content.secondaryAction) return;
-    posthog?.capture('tip_action_clicked', {
+    track('tip_action_clicked', {
       tip_id: activeTip.id,
       tip_name: activeTip.name,
       action_label: activeTip.content.secondaryAction.label,
@@ -132,7 +131,7 @@ export function InlineTipDisplay({ onInsertPrompt }: InlineTipDisplayProps = {})
       surface: 'inline_empty_transcript',
     });
     activeTip.content.secondaryAction.onClick?.();
-  }, [activeTip, posthog]);
+  }, [activeTip]);
 
   const handleNext = useCallback(() => {
     if (orderedTips.length <= 1) return;
@@ -140,12 +139,12 @@ export function InlineTipDisplay({ onInsertPrompt }: InlineTipDisplayProps = {})
   }, [advance]);
 
   const handleOpenAllTips = useCallback(() => {
-    posthog?.capture('tip_all_tips_opened', {
+    track('tip_all_tips_opened', {
       from_tip_id: activeTip?.id ?? null,
       surface: 'inline_empty_transcript',
     });
     setShowAllTipsDialog(true);
-  }, [activeTip, posthog]);
+  }, [activeTip]);
 
   if (!activeTip) return null;
 

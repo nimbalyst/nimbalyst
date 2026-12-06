@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { execFile, execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -12,12 +12,20 @@ import {
   switchPreflight,
   type BranchSwitchDeps,
 } from '../gitBranchSwitch';
-import { assertGitSandbox, FIXTURE_IDENTITY_ARGS, gitSandboxEnv } from '../testSupport/gitTestSandbox';
+import {
+  assertGitSandbox,
+  FIXTURE_IDENTITY_ARGS,
+  gitSandboxEnv,
+  snapshotGitFixture,
+  type GitFixtureSnapshot,
+} from '../testSupport/gitTestSandbox';
 
 /**
  * #1959. Real repos under os.tmpdir(): a bare remote with `main`, `feature/x`
  * and `fix/y`, a clone of it (`repo`), and a second worktree of the clone that
- * has `occupied` checked out.
+ * has `occupied` checked out. Built once per file and restored from a snapshot
+ * before each test (at the same path, so remote URLs and worktree links stay
+ * valid); every test starts from an identical tree.
  */
 describe('gitBranchSwitch against real repositories', () => {
   let tmpDir: string;
@@ -27,6 +35,7 @@ describe('gitBranchSwitch against real repositories', () => {
   let deps: BranchSwitchDeps;
   let lookupCalls: string[][];
   let clock: number;
+  let fixture: GitFixtureSnapshot;
 
   function git(cwd: string, args: string[]): string {
     return execFileSync('git', args, { cwd, encoding: 'utf8', env: gitSandboxEnv(tmpDir) });
@@ -43,7 +52,7 @@ describe('gitBranchSwitch against real repositories', () => {
     return git(cwd, ['branch', '--show-current']).trim();
   }
 
-  beforeEach(() => {
+  beforeAll(() => {
     tmpDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'nimbalyst-branch-switch-')));
     remote = path.join(tmpDir, 'remote.git');
     fs.mkdirSync(remote);
@@ -70,6 +79,17 @@ describe('gitBranchSwitch against real repositories', () => {
     worktree = path.join(tmpDir, 'wt');
     git(repo, ['worktree', 'add', '-q', '-b', 'occupied', worktree, 'main']);
     assertGitSandbox(worktree, tmpDir);
+    fixture = snapshotGitFixture(tmpDir);
+  });
+
+  afterAll(() => {
+    fixture?.dispose();
+  });
+
+  beforeEach(() => {
+    fixture.restore();
+    assertGitSandbox(repo, tmpDir);
+    assertGitSandbox(worktree, tmpDir);
 
     const env = gitSandboxEnv(tmpDir);
     lookupCalls = [];
@@ -91,14 +111,6 @@ describe('gitBranchSwitch against real repositories', () => {
       },
       listRunningSessions: async () => [],
     };
-  });
-
-  afterEach(() => {
-    try {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    } catch {
-      // ignore Windows file-lock noise during teardown
-    }
   });
 
   it('reports a branch checked out in another worktree as occupied before any switch', async () => {

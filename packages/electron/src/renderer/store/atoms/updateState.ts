@@ -6,6 +6,10 @@ export interface UpdateInfo {
   version: string;
   releaseNotes?: string;
   releaseDate?: string;
+  /** An earlier attempt to install an update from this version did not take. */
+  previousInstallFailed?: boolean;
+  /** Relaunch will open the installer window instead of installing unseen. */
+  installerWillBeVisible?: boolean;
 }
 
 export interface DownloadProgress {

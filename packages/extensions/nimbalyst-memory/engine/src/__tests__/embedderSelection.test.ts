@@ -10,8 +10,31 @@
  * the model's business and are covered by the golden-set harness, not by unit
  * tests.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import os from 'node:os';
+
+// Stand-in for transformers.js: a feature-extraction pipeline is a callable
+// carrying its tokenizer. The tokenizer's `model_max_length` is the only cap
+// transformers.js 3.8.1 applies (a call-site `max_length` is ignored), so the
+// tests read it at call time, the way the real tokenizer does.
+const fakeTransformers = vi.hoisted(() => {
+  const state = {
+    modelMaxLength: 8192 as number | undefined,
+    hasTokenizer: true,
+    calls: [] as { batch: number; maxLength: number | undefined }[],
+  };
+  const pipeline = async () => {
+    const tokenizer = { model_max_length: state.modelMaxLength };
+    const pipe = async (texts: string | string[]) => {
+      const batch = Array.isArray(texts) ? texts.length : 1;
+      state.calls.push({ batch, maxLength: tokenizer.model_max_length });
+      return { data: new Float32Array(batch * 4), dims: [batch, 4] };
+    };
+    return state.hasTokenizer ? Object.assign(pipe, { tokenizer }) : pipe;
+  };
+  return { state, module: { pipeline, env: {} } };
+});
+vi.mock('@huggingface/transformers', () => fakeTransformers.module);
 import path from 'node:path';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { fallbackFor, selectEmbedder } from '../embedders/selection.js';
@@ -228,5 +251,51 @@ describe('local embedding preferences', () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'memprefs-'));
     writeLocalEmbeddingPrefs(dir, { enabled: true, modelId: 'minilm' });
     expect(readLocalEmbeddingPrefs(dir)).toEqual({ enabled: true, modelId: 'minilm' });
+  });
+});
+
+describe('LocalEmbedder input bounds (#2070)', () => {
+  const load = async (modelMaxLength: number | undefined) => {
+    const { LocalEmbedder } = await import('../embedders/localEmbedder.js');
+    fakeTransformers.state.modelMaxLength = modelMaxLength;
+    fakeTransformers.state.hasTokenizer = true;
+    fakeTransformers.state.calls = [];
+    return LocalEmbedder.load({ model: REPO, cacheDir: os.tmpdir() });
+  };
+
+  it('caps a long-context model at 512 tokens before the first forward pass', async () => {
+    // bge-m3 ships model_max_length 8192; uncapped, one long #page record pads
+    // a whole batch to thousands of tokens and attention memory goes quadratic.
+    const embedder = await load(8192);
+    await embedder.embed(['a', 'b']);
+    expect(fakeTransformers.state.calls.map((c) => c.maxLength)).toEqual([512, 512]);
+  });
+
+  it('keeps a model limit that is already below the cap', async () => {
+    const embedder = await load(256);
+    await embedder.embed(['a']);
+    expect(fakeTransformers.state.calls.map((c) => c.maxLength)).toEqual([256, 256]);
+  });
+
+  it('caps a tokenizer that declares no limit', async () => {
+    await load(undefined);
+    expect(fakeTransformers.state.calls[0].maxLength).toBe(512);
+  });
+
+  it('forwards at most 8 texts per pass and returns one vector per text', async () => {
+    const embedder = await load(8192);
+    const texts = Array.from({ length: 19 }, (_, i) => `text ${i}`);
+    const vectors = await embedder.embed(texts);
+    expect(vectors).toHaveLength(19);
+    // First call is the dimension probe.
+    expect(fakeTransformers.state.calls.slice(1).map((c) => c.batch)).toEqual([8, 8, 3]);
+  });
+
+  it('refuses to load a pipeline with no tokenizer to cap', async () => {
+    const { LocalEmbedder } = await import('../embedders/localEmbedder.js');
+    fakeTransformers.state.hasTokenizer = false;
+    await expect(LocalEmbedder.load({ model: REPO, cacheDir: os.tmpdir() })).rejects.toThrow(
+      /tokenizer/
+    );
   });
 });

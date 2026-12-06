@@ -1,6 +1,6 @@
+import { track } from '../../analytics/track';
 import React, { useCallback, useEffect, useState } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
-import { usePostHog } from 'posthog-js/react';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import {
   advancedSettingsAtom,
@@ -35,7 +35,6 @@ interface WorkflowExportSettings {
 type AttachmentStagingMode = 'temp' | 'workspace' | 'custom';
 
 export function AgentFeaturesPanel() {
-  const posthog = usePostHog();
   const [externalSessionFollowEnabled, setExternalSessionFollowEnabled] = useAtom(settingAtom('app.externalSessionFollowEnabled'));
   const [settings] = useAtom(advancedSettingsAtom);
   const [, updateSettings] = useAtom(setAdvancedSettingsAtom);
@@ -59,7 +58,7 @@ export function AgentFeaturesPanel() {
 
   const [aiDebugSettings] = useAtom(aiDebugSettingsAtom);
   const [, updateAIDebugSettings] = useAtom(setAIDebugSettingsAtom);
-  const { showToolCalls, chatShowToolCalls, aiDebugLogging, showPromptAdditions } = aiDebugSettings;
+  const { showToolCalls, chatShowToolCalls, aiDebugLogging } = aiDebugSettings;
   const [workflowSettingsLoading, setWorkflowSettingsLoading] = useState(false);
   const [preferredAgentLanguage, setPreferredAgentLanguage] = useState<string>('');
   const [apiUpstreamUrl, setApiUpstreamUrl] = useState<string>('');
@@ -88,7 +87,7 @@ export function AgentFeaturesPanel() {
     updateSettings({
       alphaFeatures: { ...alphaFeatures, [tag]: enabled },
     });
-    posthog?.capture('alpha_feature_toggled', {
+    track('alpha_feature_toggled', {
       feature_tag: tag,
       enabled,
       source: 'agent_features_panel',
@@ -254,7 +253,7 @@ export function AgentFeaturesPanel() {
           checked={autoCommitEnabled}
           onChange={(checked) => {
             setAutoCommitEnabled(checked);
-            posthog?.capture('auto_commit_toggled', { enabled: checked });
+            track('auto_commit_toggled', { enabled: checked });
           }}
           name="Auto-approve Commits"
           description="Automatically approve when Claude proposes git commits."
@@ -540,12 +539,6 @@ export function AgentFeaturesPanel() {
             description="Capture detailed logs of all AI editing operations including LLM requests/responses."
           />
 
-          <SettingsToggle
-            checked={showPromptAdditions}
-            onChange={(checked) => updateAIDebugSettings({ showPromptAdditions: checked })}
-            name="Show Prompt Additions"
-            description="Display system prompt additions and context that Nimbalyst appends to Claude Code requests."
-          />
         </div>
       )}
     </div>

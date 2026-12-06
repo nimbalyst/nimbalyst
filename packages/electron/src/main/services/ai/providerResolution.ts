@@ -24,6 +24,7 @@
  *   - MessageStreamingHandler createProvider   (routes to createExtensionAgentProvider)
  */
 
+import { isAntigravityCliModel } from '@nimbalyst/runtime/ai/server/agentCapabilities';
 import { getAgentProviderRegistry } from '../../extensions/AgentProviderRegistry';
 
 /** Composite ref for an extension-contributed agent provider. */
@@ -70,6 +71,7 @@ export function resolveExtensionAgentRef(provider: string): ExtensionAgentRef | 
  * `antigravity-gemini-agent` is built in; every other member is an extension
  * contribution, resolved through the registry.
  */
-export function usesHostSuppliedToolLoop(provider: string): boolean {
-  return provider === 'antigravity-gemini-agent' || isExtensionAgentProvider(provider);
+export function usesHostSuppliedToolLoop(provider: string, model?: string | null): boolean {
+  if (provider === 'antigravity-gemini-agent') return !isAntigravityCliModel(model);
+  return isExtensionAgentProvider(provider);
 }

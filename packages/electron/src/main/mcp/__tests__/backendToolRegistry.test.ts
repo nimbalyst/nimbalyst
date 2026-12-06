@@ -14,6 +14,8 @@ import {
   getVoiceEnabledBackendTools,
   findBackendTool,
   findOwnedBackendTool,
+  waitForOwnedBackendTool,
+  type BackendModuleStateSource,
   setBackendToolsChangeNotifier,
   _resetBackendToolRegistry,
 } from '../backendToolRegistry';
@@ -133,5 +135,61 @@ describe('backendToolRegistry', () => {
     clearBackendTools(WS, EXT, MOD);
     expect(notifier).toHaveBeenCalledTimes(2);
     expect(notifier).toHaveBeenCalledWith(WS);
+  });
+});
+
+// #2074: a notebook editor mounted before its project's Jupyter module finished
+// starting got "Backend tool not available to this extension".
+describe('waitForOwnedBackendTool', () => {
+  type Handle = ReturnType<BackendModuleStateSource['list']>[number];
+  function fakeHost(initial: Handle[]) {
+    let handles = initial;
+    const listeners = new Set<(h: Handle) => void>();
+    const host: BackendModuleStateSource = {
+      list: () => handles,
+      onStateChanged: (cb) => {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+    };
+    const emit = (h: Handle) => {
+      handles = [...handles.filter((x) => x.moduleId !== h.moduleId || x.workspacePath !== h.workspacePath), h];
+      for (const cb of listeners) cb(h);
+    };
+    return { host, emit, listenerCount: () => listeners.size };
+  }
+
+  it('resolves once a module that is still starting registers the tool', async () => {
+    const { host, emit, listenerCount } = fakeHost([
+      { extensionId: EXT, moduleId: MOD, workspacePath: WS, state: { status: 'starting' } },
+    ]);
+    const pending = waitForOwnedBackendTool(WS, 'memory.status', EXT, host, 5_000);
+    registerBackendTools(WS, EXT, MOD, [{ name: 'status' }]);
+    emit({ extensionId: EXT, moduleId: MOD, workspacePath: WS, state: { status: 'running' } as never });
+    await expect(pending).resolves.toMatchObject({ name: 'memory.status', extensionId: EXT });
+    expect(listenerCount()).toBe(0);
+  });
+
+  it('fails immediately when the caller already has tools here but not this one', async () => {
+    registerBackendTools(WS, EXT, MOD, [{ name: 'status' }]);
+    const { host } = fakeHost([
+      { extensionId: EXT, moduleId: MOD, workspacePath: WS, state: { status: 'running' } as never },
+    ]);
+    await expect(waitForOwnedBackendTool(WS, 'memory.nope', EXT, host, 5_000)).resolves.toBeUndefined();
+  });
+
+  it('stops waiting when the module settles without the tool (denied, untrusted)', async () => {
+    const { host, emit } = fakeHost([
+      { extensionId: EXT, moduleId: MOD, workspacePath: WS, state: { status: 'starting' } },
+    ]);
+    const pending = waitForOwnedBackendTool(WS, 'memory.status', EXT, host, 5_000);
+    emit({ extensionId: EXT, moduleId: MOD, workspacePath: WS, state: { status: 'awaiting-trust' } });
+    await expect(pending).resolves.toBeUndefined();
+  });
+
+  it('never resolves another extension\'s tool after waiting', async () => {
+    registerBackendTools(WS, 'com.other.memory', MOD, [{ name: 'status' }]);
+    const { host } = fakeHost([]);
+    await expect(waitForOwnedBackendTool(WS, 'memory.status', EXT, host, 20)).resolves.toBeUndefined();
   });
 });

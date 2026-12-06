@@ -12,6 +12,7 @@ const htmlReportDir = path.resolve(__dirname, '../../e2e_test_output/playwright-
 export default defineConfig({
   testDir: './e2e',
   outputDir: testResultsDir,
+  globalSetup: '../../scripts/require-single-playwright-worker.ts',
   fullyParallel: false, // Electron tests should run serially
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,

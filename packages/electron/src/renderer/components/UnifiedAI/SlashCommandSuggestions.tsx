@@ -1,5 +1,5 @@
+import { track } from '../../analytics/track';
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
-import { usePostHog } from 'posthog-js/react';
 
 interface ExtensionPluginCommand {
   extensionId: string;
@@ -51,7 +51,6 @@ export const SlashCommandSuggestions: React.FC<SlashCommandSuggestionsProps> = (
   workspacePath,
   onCommandSelect
 }) => {
-  const posthog = usePostHog();
   const [extensionCommands, setExtensionCommands] = useState<ExtensionPluginCommand[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isExpanded, setIsExpanded] = useState(false);
@@ -124,14 +123,14 @@ export const SlashCommandSuggestions: React.FC<SlashCommandSuggestionsProps> = (
     // Track the suggestion click in analytics.
     // PRIVACY NOTE: It's safe to send commandName and sourceId because this component
     // only displays commands from built-in extensions.
-    posthog?.capture('slash_command_suggestion_clicked', {
+    track('slash_command_suggestion_clicked', {
       commandName: cmd.name,
       extensionId: cmd.sourceId,
       commandType: cmd.type,
     });
 
     onCommandSelect(`/${cmd.name} `);
-  }, [onCommandSelect, posthog]);
+  }, [onCommandSelect]);
 
   const handleExpandClick = useCallback(() => {
     setIsExpanded(true);

@@ -1,3 +1,4 @@
+import { track } from '../../analytics/track';
 /**
  * SessionKanbanBoard - Kanban board view for AI sessions organized by phase.
  *
@@ -28,7 +29,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { usePostHog } from 'posthog-js/react';
 import { MaterialSymbol, ProviderIcon } from '@nimbalyst/runtime';
 import type { SessionMeta } from '@nimbalyst/runtime';
 import {
@@ -854,7 +854,6 @@ function UnphasedColumn({ sessions, onSelect, onArchive, onRename, onDropToPhase
 // ============================================================
 
 function SessionKanbanToolbar({ selectedCount, onClearSelection }: { selectedCount: number; onClearSelection: () => void }) {
-  const posthog = usePostHog();
   const filter = useAtomValue(sessionKanbanFilterAtom);
   const setFilter = useSetAtom(sessionKanbanFilterAtom);
   const totalCount = useAtomValue(sessionKanbanTotalCountAtom);
@@ -878,7 +877,7 @@ function SessionKanbanToolbar({ selectedCount, onClearSelection }: { selectedCou
     if (!filter.tags.includes(tag)) {
       const newTags = [...filter.tags, tag];
       setFilter({ ...filter, tags: newTags });
-      posthog?.capture('kanban_filter_applied', {
+      track('kanban_filter_applied', {
         filterType: 'tag',
         activeTagCount: newTags.length,
       });
@@ -886,7 +885,7 @@ function SessionKanbanToolbar({ selectedCount, onClearSelection }: { selectedCou
     setTagQuery('');
     setShowTagDropdown(false);
     setHighlightedIndex(0);
-  }, [filter, setFilter, posthog]);
+  }, [filter, setFilter]);
 
   const removeTag = useCallback((tag: string) => {
     setFilter({ ...filter, tags: filter.tags.filter(t => t !== tag) });
@@ -912,14 +911,14 @@ function SessionKanbanToolbar({ selectedCount, onClearSelection }: { selectedCou
       if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
       if (value.trim()) {
         searchDebounceRef.current = setTimeout(() => {
-          posthog?.capture('kanban_filter_applied', {
+          track('kanban_filter_applied', {
             filterType: 'search',
             activeTagCount: filter.tags.length,
           });
         }, 1000);
       }
     }
-  }, [filter, setFilter, posthog]);
+  }, [filter, setFilter]);
 
   // Keyboard navigation for tag dropdown
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
@@ -1274,7 +1273,6 @@ interface SessionKanbanBoardProps {
 }
 
 export const SessionKanbanBoard: React.FC<SessionKanbanBoardProps> = ({ onSessionSelect, onSessionOpen }) => {
-  const posthog = usePostHog();
   const grouped = useAtomValue(sessionsByPhaseAtom);
   const setPhase = useSetAtom(setSessionPhaseAtom);
   const updateSessionStore = useSetAtom(updateSessionStoreAtom);
@@ -1318,13 +1316,13 @@ export const SessionKanbanBoard: React.FC<SessionKanbanBoardProps> = ({ onSessio
       } else {
         next.add(columnKey);
       }
-      posthog?.capture('kanban_column_collapsed', {
+      track('kanban_column_collapsed', {
         action: willCollapse ? 'collapsed' : 'expanded',
         column: columnKey,
       });
       return next;
     });
-  }, [posthog]);
+  }, []);
 
   // Flat list of all visible session IDs in board order (for shift-select ranges)
   const flatSessionIds = useMemo(() => {
@@ -1383,7 +1381,7 @@ export const SessionKanbanBoard: React.FC<SessionKanbanBoardProps> = ({ onSessio
   }, [navigationGrid]);
 
   const handleSelect = useCallback((sessionId: string) => {
-    posthog?.capture('kanban_card_opened', {
+    track('kanban_card_opened', {
       cardType: getCardType(registry.get(sessionId)),
     });
     if (onSessionOpen) {
@@ -1391,33 +1389,33 @@ export const SessionKanbanBoard: React.FC<SessionKanbanBoardProps> = ({ onSessio
     } else {
       onSessionSelect?.(sessionId);
     }
-  }, [onSessionSelect, onSessionOpen, posthog, registry]);
+  }, [onSessionSelect, onSessionOpen, registry]);
 
   const handleDrop = useCallback((sessionIds: string[], phase: SessionPhase) => {
     for (const id of sessionIds) {
       setPhase({ sessionId: id, phase });
     }
-    posthog?.capture('kanban_card_phase_changed', {
+    track('kanban_card_phase_changed', {
       method: 'drag',
       toPhase: phase,
       cardCount: sessionIds.length,
       cardType: sessionIds.length === 1 ? getCardType(registry.get(sessionIds[0])) : 'mixed',
     });
     setSelectedIds(new Set());
-  }, [setPhase, posthog, registry]);
+  }, [setPhase, registry]);
 
   const handleRemovePhase = useCallback((sessionIds: string[]) => {
     for (const id of sessionIds) {
       setPhase({ sessionId: id, phase: null });
     }
-    posthog?.capture('kanban_card_phase_changed', {
+    track('kanban_card_phase_changed', {
       method: 'drag',
       toPhase: 'unphased',
       cardCount: sessionIds.length,
       cardType: sessionIds.length === 1 ? getCardType(registry.get(sessionIds[0])) : 'mixed',
     });
     setSelectedIds(new Set());
-  }, [setPhase, posthog, registry]);
+  }, [setPhase, registry]);
 
   const cleanupWorktreeSessions = useCallback((worktreeId: string) => {
     const worktreeSessions = Array.from(registry.values()).filter(s => s.worktreeId === worktreeId);
@@ -1428,7 +1426,7 @@ export const SessionKanbanBoard: React.FC<SessionKanbanBoardProps> = ({ onSessio
 
   // Archive sessions, routing worktree sessions to the worktree archive dialog
   const handleArchive = useCallback(async (sessionIds: string[]) => {
-    posthog?.capture('kanban_card_archived', {
+    track('kanban_card_archived', {
       cardCount: sessionIds.length,
       cardType: sessionIds.length === 1 ? getCardType(registry.get(sessionIds[0])) : 'mixed',
     });
@@ -1479,7 +1477,7 @@ export const SessionKanbanBoard: React.FC<SessionKanbanBoardProps> = ({ onSessio
     }
 
     setSelectedIds(new Set());
-  }, [updateSessionStore, setPhase, registry, showArchiveWorktreeDialog, workspacePath, cleanupWorktreeSessions, posthog]);
+  }, [updateSessionStore, setPhase, registry, showArchiveWorktreeDialog, workspacePath, cleanupWorktreeSessions]);
 
   // Archive wrapper for context menu: if the session is part of a multiselect, archive all selected
   const handleArchiveSingle = useCallback((sessionId: string) => {
@@ -1582,21 +1580,21 @@ export const SessionKanbanBoard: React.FC<SessionKanbanBoardProps> = ({ onSessio
     for (const id of sessionIds) {
       setPhase({ sessionId: id, phase });
     }
-    posthog?.capture('kanban_column_batch_move', {
+    track('kanban_column_batch_move', {
       toPhase: phase,
       cardCount: sessionIds.length,
     });
     setSelectedIds(new Set());
-  }, [setPhase, posthog]);
+  }, [setPhase]);
 
   // Toggle peek for a specific card
   const handlePeekToggle = useCallback((sessionId: string) => {
     const willOpen = peekCardId !== sessionId;
     setPeekCardId(prev => prev === sessionId ? null : sessionId);
-    posthog?.capture('kanban_card_peeked', {
+    track('kanban_card_peeked', {
       action: willOpen ? 'opened' : 'closed',
     });
-  }, [peekCardId, posthog]);
+  }, [peekCardId]);
 
   // Move focus (and peek if peek is open) to a new card
   const moveFocusTo = useCallback((nextId: string) => {
@@ -1723,7 +1721,7 @@ export const SessionKanbanBoard: React.FC<SessionKanbanBoardProps> = ({ onSessio
         for (const id of ids) {
           setPhase({ sessionId: id, phase: phaseKeys[nextPhaseIdx] });
         }
-        posthog?.capture('kanban_card_phase_changed', {
+        track('kanban_card_phase_changed', {
           method: 'keyboard',
           toPhase: phaseKeys[nextPhaseIdx],
           cardCount: ids.length,
@@ -1743,7 +1741,7 @@ export const SessionKanbanBoard: React.FC<SessionKanbanBoardProps> = ({ onSessio
         for (const id of ids) {
           setPhase({ sessionId: id, phase: phaseKeys[currentPhaseIdx - 1] });
         }
-        posthog?.capture('kanban_card_phase_changed', {
+        track('kanban_card_phase_changed', {
           method: 'keyboard',
           toPhase: phaseKeys[currentPhaseIdx - 1],
           cardCount: ids.length,
@@ -1754,7 +1752,7 @@ export const SessionKanbanBoard: React.FC<SessionKanbanBoardProps> = ({ onSessio
         for (const id of ids) {
           setPhase({ sessionId: id, phase: null });
         }
-        posthog?.capture('kanban_card_phase_changed', {
+        track('kanban_card_phase_changed', {
           method: 'keyboard',
           toPhase: 'unphased',
           cardCount: ids.length,
@@ -1763,7 +1761,7 @@ export const SessionKanbanBoard: React.FC<SessionKanbanBoardProps> = ({ onSessio
       }
       return;
     }
-  }, [focusedCardId, peekCardId, selectedIds, flatSessionIds, findPosition, findColumnIndex, getSessionAtPosition, navigationGrid, handleSelect, handlePeekToggle, setPhase, moveFocusTo, getActionIds, posthog, registry]);
+  }, [focusedCardId, peekCardId, selectedIds, flatSessionIds, findPosition, findColumnIndex, getSessionAtPosition, navigationGrid, handleSelect, handlePeekToggle, setPhase, moveFocusTo, getActionIds, registry]);
 
   // Clear focus/peek/selection when grouped data changes and cards are gone
   useEffect(() => {

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { mkdtempSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -28,7 +29,7 @@ vi.mock('../../AgentWorkflowService', () => ({
 vi.mock('../../PermissionService', () => ({
   getPermissionService: () => ({ getPermissionMode: () => 'default' }),
 }));
-vi.mock('../../../utils/store', () => ({ getDefaultEffortLevel: () => undefined }));
+vi.mock('../../../utils/store', () => ({ getDefaultEffortLevel: () => undefined, getDefaultEffortLevelForModel: () => undefined }));
 vi.mock('../../attachments/attachmentStagingRoot', () => ({
   resolveAttachmentStagingAllowDirectories: () => [],
 }));
@@ -41,8 +42,13 @@ describe('claudeCliLauncherSingleton', () => {
 
   async function loadHarness(opts?: {
     claudeInstalled?: boolean;
+    metadata?: Record<string, unknown>;
     /** When set, the mocked session resolves to this worktree (id + on-disk path). */
     worktree?: { id: string; path: string } | null;
+    /** The session row read rejects (database unavailable). */
+    sessionLookupFails?: boolean;
+    /** App-level instruction settings, used when the session row cannot be read. */
+    savedPreferences?: Record<string, unknown>;
   }) {
     const claudeInstalled = opts?.claudeInstalled ?? true;
     const worktree = opts?.worktree ?? null;
@@ -103,8 +109,14 @@ describe('claudeCliLauncherSingleton', () => {
     // worktreeId iff `worktree` is set; the store maps it to the on-disk path.
     vi.doMock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
       AISessionsRepository: {
-        get: vi.fn(async () => ({ worktreeId: worktree?.id ?? null })),
+        get: vi.fn(async () => {
+          if (opts?.sessionLookupFails) throw new Error('database unavailable');
+          return { worktreeId: worktree?.id ?? null, metadata: opts?.metadata };
+        }),
       },
+    }));
+    vi.doMock('../claudeInstructionSettings', () => ({
+      readClaudeInstructionPreferences: () => opts?.savedPreferences ?? {},
     }));
     vi.doMock('../../WorktreeStore', () => ({
       createWorktreeStore: () => ({
@@ -146,6 +158,23 @@ describe('claudeCliLauncherSingleton', () => {
       { success: true },
     ]);
   }, 20000);
+
+  it('uses the instruction preference saved on the session when resuming', async () => {
+    const preference = { enabled: false, customText: 'My preference' };
+    const h = await loadHarness({ metadata: { claudeInstructionPreferences: { 'claude-code-cli': preference } } });
+    await h.ensureClaudeCliSession({ sessionId: 'session-1', workspacePath: '/work', resumeSessionId: 'prior' });
+    expect(h.launch).toHaveBeenCalledWith(expect.objectContaining({ instructions: preference, resumeSessionId: 'prior' }));
+  });
+
+  it('launches in the requested cwd with the current settings when the session row cannot be read', async () => {
+    const h = await loadHarness({
+      sessionLookupFails: true,
+      savedPreferences: { 'claude-code-cli': { enabled: false } },
+    });
+    const result = await h.ensureClaudeCliSession({ sessionId: 'session-1', workspacePath: '/work', cwd: '/work/sub' });
+    expect(result).toEqual({ success: true });
+    expect(h.launch).toHaveBeenCalledWith(expect.objectContaining({ cwd: '/work/sub', instructions: { enabled: false } }));
+  });
 
   it('ends session state when the launched CLI terminal exits', async () => {
     const h = await loadHarness();

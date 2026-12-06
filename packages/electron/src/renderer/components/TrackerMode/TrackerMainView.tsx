@@ -617,8 +617,10 @@ export const TrackerMainView: React.FC<TrackerMainViewProps> = ({
   ]);
 
   const headerFilterFields = useMemo<TrackerFilterField[]>(
-    () => buildHeaderFilterFields(filterFields, filteredItems, getViewFilterValue),
-    [filterFields, filteredItems, getViewFilterValue],
+    // resolveRelationshipLabel is rebuilt whenever the tracker item map changes,
+    // so a renamed milestone relabels its filter option without a view refresh.
+    () => buildHeaderFilterFields(filterFields, filteredItems, getViewFilterValue, resolveRelationshipLabel),
+    [filterFields, filteredItems, getViewFilterValue, resolveRelationshipLabel],
   );
 
   const effectiveViewDefinition = useMemo<SavedViewDefinition>(() => ({
