@@ -193,7 +193,7 @@ describe('Local wiki round trip: desktop A, desktop B and a phone', () => {
     const oldTable = path.join(a, WIKI, 'Partners.csv');
     const newTable = path.join(a, WIKI, 'Projects', 'Partners.csv');
     await rename(oldTable, newTable);
-    desktopA.handleFileDeletedByPath(oldTable, a, 'proj');
+    await desktopA.handleFileDeletedByPath(oldTable, a, 'proj');
     await relay.settled();
     await desktopA.handleFileSaved(newTable, a, 'proj');
 
