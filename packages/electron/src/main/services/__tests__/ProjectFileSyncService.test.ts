@@ -2513,6 +2513,58 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
     expect((service as any).localDeleteChecks.size).toBe(0);
   });
 
+  // L: a disconnect or shutdown ends every operation of the project still running: a hold, an unlink check, a
+  // look. A `fileDelete` sent to a disconnected provider is queued and replayed on reconnect, where it carries
+  // no version and would remove whatever newer copy the server got meanwhile.
+  for (const end of ['disconnect', 'shutdown'] as const) {
+    const ending = () => {
+      if (end === 'disconnect') { (provider as any).disconnect = vi.fn(); service.disconnectProject('proj'); }
+      else service.shutdown();
+    };
+
+    it(`L-1 (watcher wait, ${end}): an unlink held for its re-check across a ${end} sends no delete`, async () => {
+      const a = await syncedThenRemoved();
+      const hold = holdNextWait();
+      const deleted = service.handleFileDeletedByPath(a.abs, ws, 'proj');
+      await hold.holding;
+      ending();
+      hold.release();
+      await deleted;
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect((service as any).heldDeletes.size).toBe(0);
+      expect((service as any).localDeleteChecks.size).toBe(0);
+    });
+
+    it(`L-1 (watcher probe, ${end}): an unlink whose probe spans a ${end} sends no delete`, async () => {
+      const a = await syncedThenRemoved();
+      const gate = gateFirstLstat(a.abs);
+      const deleted = service.handleFileDeletedByPath(a.abs, ws, 'proj');
+      await gate.reached;
+      ending();
+      gate.open();
+      await deleted;
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect(waits).not.toHaveBeenCalled();
+    });
+
+    for (const via of ['response', 'live update'] as const) {
+      it(`L-2 (${via}, ${end}): a delete an offer held across a ${end} is neither sent nor turned into a write`, async () => {
+        const a = await syncedThenRemoved();
+        const hold = holdNextWait();
+        const pending = via === 'response'
+          ? respond({ newFiles: [offer(a.rel, a.content)] })
+          : (service as any).handleRemoteFileUpdate('proj', offer(a.rel, a.content));
+        await hold.holding;
+        ending();
+        hold.release();
+        await pending;
+        expect(provider.deleteFile).not.toHaveBeenCalled();
+        await expect(stat(a.abs)).rejects.toMatchObject({ code: 'ENOENT' });
+        expect((service as any).heldDeletes.size).toBe(0);
+      });
+    }
+  }
+
   // U: an unknown local copy (a lock, a denied read) that clears with no file event is looked at again on a
   // bounded backoff, and the retry runs the whole guard again. The clock is faked; the fs is real.
   describe('retry of an unknown local copy', () => {
@@ -2572,6 +2624,45 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
         expect(await readFile(a.abs, 'utf-8')).toBe(by === 'a newer offer' ? 'C\n' : 'A\n');
       });
     }
+
+    it('U-3: a local save after the EBUSY drops the pending retry, so the older phone copy does not replace the save', async () => {
+      const { a, unlock } = await lockedWhileOffered();
+      unlock();
+      await writeFile(a.abs, 'C saved here\n', 'utf-8');
+      await service.handleFileSaved(a.abs, ws, 'proj');
+      expect(provider.pushFileContent).toHaveBeenCalledTimes(1);
+      expect(stateOf(a.syncId).baseline?.contentHash).toBe(sha256('C saved here\n'));
+      const looks = vi.spyOn(service as any, 'writeRemoteFileToDisk');
+      await vi.runAllTimersAsync();
+      for (const r of looks.mock.results) await r.value;
+      expect(await readFile(a.abs, 'utf-8')).toBe('C saved here\n');
+      expect(stateOf(a.syncId).baseline?.contentHash).toBe(sha256('C saved here\n'));
+    });
+
+    it('U-3 (in flight): a local save while the retry reads the doc stops the retry before it writes', async () => {
+      const { a, unlock } = await lockedWhileOffered();
+      unlock();
+      // The retry's read of the doc waits until the save is pushed; it then reads the saved C.
+      let reads = 0;
+      let open!: () => void;
+      const gate = new Promise<void>((resolve) => { open = resolve; });
+      let reach!: () => void;
+      const reached = new Promise<void>((resolve) => { reach = resolve; });
+      fsMock.spies.readFile.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+        if (String(p) === a.abs && ++reads === 1) { reach(); await gate; }
+        return fsMock.real.readFile(p, ...rest);
+      });
+      const looks = vi.spyOn(service as any, 'writeRemoteFileToDisk');
+      await vi.advanceTimersToNextTimerAsync();
+      await reached;
+      await writeFile(a.abs, 'C saved here\n', 'utf-8');
+      await service.handleFileSaved(a.abs, ws, 'proj');
+      expect(stateOf(a.syncId).baseline?.contentHash).toBe(sha256('C saved here\n'));
+      open();
+      expect(await looks.mock.results[0].value).toBe('superseded');
+      expect(await readFile(a.abs, 'utf-8')).toBe('C saved here\n');
+      expect(stateOf(a.syncId).baseline?.contentHash).toBe(sha256('C saved here\n'));
+    });
 
     it('U-2: a deferred remote delete that met EBUSY when the editor became clean is resolved once the lock clears', async () => {
       const a = await seed(path.join('docs', 'a.md'), 'A\n');

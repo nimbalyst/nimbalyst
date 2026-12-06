@@ -56,6 +56,8 @@ interface DocHold {
   projectId: string;
   syncId: string;
   superseded: boolean;
+  /** The project's lifecycle (`lifeOf`) when the operation began; a disconnect or shutdown ends it. */
+  life: string;
 }
 
 /** A delete an offer decided on, held with the offer it re-checks. */
@@ -113,6 +115,14 @@ export class ProjectFileSyncService {
    */
   private lastMessageAbout = new Map<string, number>();
   private messageSeq = 0;
+  /**
+   * Lifecycle of each project's operations. A disconnect moves the project's, a shutdown every project's, so
+   * a hold, unlink check, look or retry that began before cannot send a delete or write afterwards: a
+   * `fileDelete` sent to a disconnected provider is queued and replayed on reconnect with no version.
+   */
+  private projectLife = new Map<string, number>();
+  private serviceLife = 0;
+  private lifeSeq = 0;
   /** The pause before a delete's re-check; a field so tests can stand in for the clock. */
   private waitBeforeLocalDelete = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, LOCAL_DELETE_RECHECK_MS));
   private wikiRules = new ProjectSyncWikiRules({
@@ -360,6 +370,10 @@ export class ProjectFileSyncService {
     try {
       const relativePath = path.relative(workspacePath, filePath);
       const syncId = this.syncIdFromPath(relativePath);
+      // A local save is a newer fact about the doc than any remote offer still
+      // held, retried or being looked at: those must not write over it or
+      // delete it. The save's own push is what the server gets.
+      this.supersedeHeldDelete(encryptedProjectId, syncId);
       const stat = await fs.stat(filePath);
       if (exceedsProjectSyncLimit(stat.size, relativePath)) {
         this.oversizedWarnings.warn(filePath, stat.size);
@@ -449,14 +463,15 @@ export class ProjectFileSyncService {
     const syncId = this.syncIdFromPath(relativePath);
     const previous = this.localDeleteChecks.get(filePath);
     if (previous) previous.superseded = true;
-    const check: DocHold = { projectId: encryptedProjectId, syncId, superseded: false };
+    const check: DocHold = { projectId: encryptedProjectId, syncId, superseded: false, life: this.lifeOf(encryptedProjectId) };
     this.localDeleteChecks.set(filePath, check);
     const key = this.docKey(encryptedProjectId, syncId);
     const lookBegan = this.lastMessageAbout.get(key);
+    const ended = () => check.superseded || this.lifeOf(encryptedProjectId) !== check.life;
     let held = false;
     try {
       const local = await readLocalCopy(filePath, workspacePath);
-      if (check.superseded || this.lastMessageAbout.get(key) !== lookBegan) return;
+      if (ended() || this.lastMessageAbout.get(key) !== lookBegan) return;
       if (local.kind === 'unknown') {
         this.unknownLocalWarnings.warn(workspacePath, filePath, local);
         return;
@@ -469,10 +484,10 @@ export class ProjectFileSyncService {
       this.holdDoc(check);
       held = true;
       await this.waitBeforeLocalDelete();
-      if (check.superseded) return;
+      if (ended()) return;
       const again = await readLocalCopy(filePath, workspacePath);
-      // Checked after the last read: a save, unlink or remote message may have come during the wait or the read.
-      if (check.superseded) return;
+      // Checked after the last read: a save, unlink, remote message or disconnect may have come during the wait or the read.
+      if (ended()) return;
       if (again.kind === 'unknown') {
         this.unknownLocalWarnings.warn(workspacePath, filePath, again);
         return;
@@ -495,26 +510,47 @@ export class ProjectFileSyncService {
    * Disconnect from a project.
    */
   disconnectProject(encryptedProjectId: string): void {
+    this.endOperations(encryptedProjectId);
     this.provider?.disconnect(encryptedProjectId);
     this.projectStates.delete(encryptedProjectId);
     this.diskStamps.delete(encryptedProjectId);
     for (const key of this.lastMessageAbout.keys()) {
       if (key.startsWith(`${encryptedProjectId}\0`)) this.lastMessageAbout.delete(key);
     }
+  }
+
+  /**
+   * End every operation still running for a project (or, with null, for every project): holds and unlink
+   * checks are superseded, scheduled retries cancelled, writes and deletes deferred for a dirty editor
+   * dropped, and the lifecycle moved so looks and retries already running act on nothing. The next connect
+   * diffs against disk again and the server offers what is still needed.
+   */
+  private endOperations(projectId: string | null): void {
+    const mine = (p: string) => projectId === null || p === projectId;
+    if (projectId === null) this.serviceLife = ++this.lifeSeq;
+    else this.projectLife.set(projectId, ++this.lifeSeq);
+    for (const held of this.heldDeletes.values()) if (mine(held.projectId)) held.superseded = true;
+    for (const check of this.localDeleteChecks.values()) if (mine(check.projectId)) check.superseded = true;
     for (const key of [...this.unknownRetries.keys()]) {
-      if (key.startsWith(`${encryptedProjectId}\0`)) this.cancelUnknownRetry(key);
+      if (projectId === null || key.startsWith(`${projectId}\0`)) this.cancelUnknownRetry(key);
     }
+    for (const [p, w] of [...this.deferredRemoteWrites]) if (mine(w.projectId)) this.deferredRemoteWrites.delete(p);
+    for (const [p, d] of [...this.deferredRemoteDeletes]) if (mine(d.projectId)) this.deferredRemoteDeletes.delete(p);
+  }
+
+  private lifeOf(projectId: string): string {
+    return `${this.serviceLife}:${this.projectLife.get(projectId) ?? 0}`;
   }
 
   /**
    * Shutdown: disconnect all projects.
    */
   shutdown(): void {
+    this.endOperations(null);
     this.provider?.disconnectAll();
     this.projectStates.clear();
     this.diskStamps.clear();
     this.lastMessageAbout.clear();
-    for (const key of [...this.unknownRetries.keys()]) this.cancelUnknownRetry(key);
     for (const timer of this.writeSuppressionTimers.values()) {
       clearTimeout(timer);
     }
@@ -750,7 +786,9 @@ export class ProjectFileSyncService {
     // first look of the doc that began before it.
     const held = typeof deletes === 'object' && !Array.isArray(deletes) ? deletes : null;
     if (!held) this.supersedeHeldDelete(projectId, file.syncId);
-    const lookBegan = this.lastMessageAbout.get(this.docKey(projectId, file.syncId));
+    const key = this.docKey(projectId, file.syncId);
+    const lookBegan = this.lastMessageAbout.get(key);
+    const life = held ? held.life : this.lifeOf(projectId);
 
     // Never overwrite an editor's unsaved buffer. Hold the remote write until the
     // editor saves or closes, then retry it through the normal guard below. A
@@ -779,8 +817,8 @@ export class ProjectFileSyncService {
         inWiki: isInWiki(filePath, workspacePath),
         movedAway: local.kind === 'absent' && await this.wikiRules.isMovedAwayLocally(projectId, workspacePath, file),
       });
-      // Checked after the last read: a newer message may have arrived during the wait or the read.
-      if (held?.superseded) return 'superseded';
+      // Checked after the last read: a newer message, or a disconnect, may have arrived during the wait or the read.
+      if (held?.superseded || this.lifeOf(projectId) !== life) return 'superseded';
 
       if (plan === 'leave-unknown') {
         // Nothing deleted, written or recorded. The offer is looked at again a
@@ -788,7 +826,7 @@ export class ProjectFileSyncService {
         // runs this whole guard again. A newer message about the doc since this
         // look began decides for itself, so nothing is retried for it.
         if (local.kind === 'unknown') this.unknownLocalWarnings.warn(workspacePath, filePath, local);
-        if (this.lastMessageAbout.get(this.docKey(projectId, file.syncId)) === lookBegan) {
+        if (this.lastMessageAbout.get(key) === lookBegan) {
           this.retryUnknownLater(projectId, file.syncId, attempt, (next) => this.writeRemoteFileToDisk(projectId, workspacePath, file, 'wait', next));
         }
         return 'unknown-local';
@@ -839,13 +877,13 @@ export class ProjectFileSyncService {
         // after this look began, so it had no hold to supersede) must not hold
         // or send anything: `fileDelete` carries no version and would remove
         // the newer one. No await between this check and the hold.
-        if (!held && this.lastMessageAbout.get(this.docKey(projectId, file.syncId)) !== lookBegan) return 'superseded';
+        if (!held && this.lastMessageAbout.get(key) !== lookBegan) return 'superseded';
         if (Array.isArray(deletes)) {
-          deletes.push(this.holdDelete(projectId, file));
+          deletes.push(this.holdDelete(projectId, file, life));
           return 'recheck';
         }
         if (deletes === 'wait') {
-          const mine = this.holdDelete(projectId, file);
+          const mine = this.holdDelete(projectId, file, life);
           try {
             await this.waitBeforeLocalDelete();
             return await this.writeRemoteFileToDisk(projectId, workspacePath, file, mine, attempt);
@@ -861,6 +899,11 @@ export class ProjectFileSyncService {
       // Fast-forward: remote is strictly newer and local is unchanged since the
       // baseline (or the file is new locally). Apply the remote copy.
       await fs.mkdir(path.dirname(filePath), { recursive: true });
+
+      // Checked again right before the write, with no await in between: a
+      // local save (or a newer remote message, or a disconnect) during the
+      // read or the mkdir is newer than this offer, which must not replace it.
+      if (this.lastMessageAbout.get(key) !== lookBegan || this.lifeOf(projectId) !== life) return 'superseded';
 
       // Suppress file watcher echo for this write
       this.suppressFileWatcherEcho(filePath);
@@ -896,8 +939,8 @@ export class ProjectFileSyncService {
     }
   }
 
-  private holdDelete(projectId: string, file: ProjectSyncFileUpdate): HeldDelete {
-    const held: HeldDelete = { projectId, syncId: file.syncId, file, superseded: false };
+  private holdDelete(projectId: string, file: ProjectSyncFileUpdate, life: string): HeldDelete {
+    const held: HeldDelete = { projectId, syncId: file.syncId, file, superseded: false, life };
     this.holdDoc(held);
     return held;
   }
@@ -1133,8 +1176,12 @@ export class ProjectFileSyncService {
     }
     const key = this.docKey(projectId, syncId);
     const lookBegan = this.lastMessageAbout.get(key);
+    const life = this.lifeOf(projectId);
 
     const local = await readLocalCopy(filePath, workspacePath);
+    // A newer message about the doc (a local save, a remote offer) or a
+    // disconnect during the read decides instead of this delete.
+    if (this.lastMessageAbout.get(key) !== lookBegan || this.lifeOf(projectId) !== life) return;
     if (local.kind === 'absent') {
       // File already gone locally -- nothing to delete; just clear our state.
       await this.deleteBaseline(projectId, syncId);
@@ -1149,9 +1196,7 @@ export class ProjectFileSyncService {
       // the file can be read, the next sync also lists it and the server
       // answers with its tombstone again.
       this.unknownLocalWarnings.warn(workspacePath, filePath, local);
-      if (this.lastMessageAbout.get(key) === lookBegan) {
-        this.retryUnknownLater(projectId, syncId, attempt, (next) => this.resolveDeferredDelete(deferred, next));
-      }
+      this.retryUnknownLater(projectId, syncId, attempt, (next) => this.resolveDeferredDelete(deferred, next));
       return;
     }
     const diskHash = this.sha256(local.content);
