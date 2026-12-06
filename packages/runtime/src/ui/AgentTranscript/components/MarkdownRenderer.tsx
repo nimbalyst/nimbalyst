@@ -474,18 +474,21 @@ const WINDOWS_DRIVE_PATH_RE = /^\/?([A-Za-z]:[\\/].*)$/;
  * react-markdown's `defaultUrlTransform` treats a Windows drive letter (`D:`)
  * as a URL scheme. Since `d:` isn't an allowed protocol it blanks the href to
  * `''`, which made Windows file links render as `<a href="">` and open a blank
- * window on click (GitHub #744). It likewise blanks our `nimbalyst://` tracker
- * reference URNs, which made `[NIM-123](nimbalyst://NIM-123)` links fall through
- * to a blank `<a>` (the tracker-chip check in the `a` renderer never saw the
- * href) and open an empty window on click. Preserve Windows absolute paths and
- * internal nimbalyst links verbatim, and delegate everything else to the
- * default so `javascript:`/`data:` links stay sanitized.
+ * window on click (GitHub #744). It likewise blanks `file://` URLs (which
+ * `resolveTranscriptFileTargetFromHref` already handles) and our `nimbalyst://`
+ * tracker reference URNs, which made `[NIM-123](nimbalyst://NIM-123)` and
+ * `[notes.md](file:///path/to/notes.md)` links fall through to a blank `<a>`
+ * and open an empty window on click. Preserve Windows absolute paths, `file://`
+ * URLs, and internal nimbalyst links verbatim, and delegate everything else to
+ * the default so `javascript:`/`data:` links stay sanitized.
  */
 export function transcriptUrlTransform(url: string): string {
+  const trimmed = url.trim();
   if (
     WINDOWS_DRIVE_PATH_RE.test(url) ||
     url.startsWith('\\\\') ||
-    url.trim().startsWith(TRACKER_REFERENCE_URN_SCHEME)
+    trimmed.startsWith(TRACKER_REFERENCE_URN_SCHEME) ||
+    /^file:\/\//i.test(trimmed)
   ) {
     return url;
   }

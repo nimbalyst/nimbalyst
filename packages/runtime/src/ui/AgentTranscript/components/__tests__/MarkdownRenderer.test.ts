@@ -163,6 +163,18 @@ describe('transcriptUrlTransform', () => {
       'nimbalyst://NIM-1315'
     );
   });
+
+  it('preserves file:// URLs so local file and media links stay clickable', () => {
+    expect(transcriptUrlTransform('file:///Users/test/notes.md')).toBe(
+      'file:///Users/test/notes.md'
+    );
+    expect(transcriptUrlTransform('file:///C:/Users/test/demo.mp4')).toBe(
+      'file:///C:/Users/test/demo.mp4'
+    );
+    expect(transcriptUrlTransform('FILE:///Users/test/notes.md#L10-L20')).toBe(
+      'FILE:///Users/test/notes.md#L10-L20'
+    );
+  });
 });
 
 describe('parseTrackerReferenceHref', () => {
