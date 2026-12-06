@@ -384,6 +384,8 @@ describe('MenuBarIslandWindow', () => {
   });
 
   it('hides the island while a macOS app window is in fullscreen and restores after leaving', () => {
+    // Outside development the load shows the island synchronously; a shell's NODE_ENV must not leak in.
+    vi.stubEnv('NODE_ENV', 'test');
     const projectListeners = new Map<string, CallableFunction>();
     let fullScreen = false;
     const projectWin = {
@@ -416,6 +418,7 @@ describe('MenuBarIslandWindow', () => {
   });
 
   it('temporarily hides the island during Space switching unless the user is interacting', () => {
+    vi.stubEnv('NODE_ENV', 'test');
     setupMenuBarIslandHandlers(handlers());
     const event = { sender: win.webContents };
 
