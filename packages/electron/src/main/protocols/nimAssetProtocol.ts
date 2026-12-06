@@ -22,7 +22,7 @@
  */
 import { protocol, app, net } from "electron";
 import { realpath, stat } from "fs/promises";
-import { createReadStream } from "fs";
+import { createReadStream, realpathSync } from "fs";
 import { resolve, sep, extname } from "path";
 import { pathToFileURL } from "url";
 
@@ -108,13 +108,20 @@ export function isServableNimAssetExtension(filePath: string): boolean {
 /**
  * Allow `nim-asset://` to serve a single explicitly opened image/media file
  * even when it lives outside an active workspace root. Idempotent.
+ *
+ * The opened path admits the request; the target it resolves to now is what
+ * the request is finally authorized against. If the path is later swapped for
+ * a symlink elsewhere, its new target is not on the list.
  */
 export function addNimAssetFile(fileAbsolutePath: string): void {
   if (!fileAbsolutePath || !isServableNimAssetExtension(fileAbsolutePath)) return;
   try {
+    const real = realpathSync(normalizeNimAssetRequestedPath(fileAbsolutePath));
+    if (!isServableNimAssetExtension(real)) return;
     allowedAssetFiles.add(normalizeNimAssetKey(fileAbsolutePath));
+    allowedAssetFiles.add(normalizeNimAssetKey(real));
   } catch {
-    // Ignore unresolvable paths.
+    // A file that cannot be resolved now was not opened; authorize nothing.
   }
 }
 
@@ -445,6 +452,37 @@ export async function serveMediaWithRange(
  * Wire up the actual handler. Call once after `app.whenReady`. Adds the
  * userData/chat-attachments root automatically.
  */
+/**
+ * Decide whether a decoded `nim-asset://` path may be served. Returns the
+ * realpath to serve, `null` when forbidden, or `"not-found"` when the file
+ * does not exist. Authorization is checked against the realpath, so a symlink
+ * cannot point an allowed path outside the allowed roots.
+ */
+export async function resolveAuthorizedNimAssetPath(
+  decoded: string,
+): Promise<string | null | "not-found"> {
+  const resolved = validateNimAssetPath(decoded, allowedRoots, allowedAssetFiles);
+  if (!resolved) return null;
+
+  // realpath throws if the file does not exist.
+  let real: string;
+  try {
+    real = await realpath(resolved);
+  } catch {
+    return "not-found";
+  }
+
+  const ext = extname(real).toLowerCase();
+  if (!SERVABLE_EXTENSIONS.has(ext)) return null;
+
+  if (allowedAssetFiles.has(normalizeNimAssetKey(real))) return real;
+  for (const root of allowedRoots) {
+    const rootResolved = await realpath(root).catch(() => resolve(root));
+    if (isPathInsideNimAssetRoot(real, rootResolved)) return real;
+  }
+  return null;
+}
+
 export function registerNimAssetProtocolHandler(): void {
   // Auto-allow chat-attachments (the renderer's AttachmentPreview component
   // points at files under here).
@@ -472,40 +510,15 @@ export function registerNimAssetProtocolHandler(): void {
         return new Response("Bad request", { status: 400 });
       }
 
-      const resolved = validateNimAssetPath(decoded, allowedRoots, allowedAssetFiles);
-      if (!resolved) {
-        return new Response("Forbidden", { status: 403 });
-      }
-
-      // Defend against symlinks pointing outside the root by realpath'ing
-      // and re-checking. realpath throws if the file does not exist.
-      let real: string;
-      try {
-        real = await realpath(resolved);
-      } catch {
+      const authorized = await resolveAuthorizedNimAssetPath(decoded);
+      if (authorized === "not-found") {
         return new Response("Not found", { status: 404 });
       }
-
+      if (!authorized) {
+        return new Response("Forbidden", { status: 403 });
+      }
+      const real = authorized;
       const ext = extname(real).toLowerCase();
-      if (!SERVABLE_EXTENSIONS.has(ext)) {
-        return new Response("Forbidden", { status: 403 });
-      }
-
-      let realAllowed =
-        allowedAssetFiles.has(normalizeNimAssetKey(real)) ||
-        allowedAssetFiles.has(normalizeNimAssetKey(resolved));
-      if (!realAllowed) {
-        for (const root of allowedRoots) {
-          const rootResolved = await realpath(root).catch(() => resolve(root));
-          if (isPathInsideNimAssetRoot(real, rootResolved)) {
-            realAllowed = true;
-            break;
-          }
-        }
-      }
-      if (!realAllowed) {
-        return new Response("Forbidden", { status: 403 });
-      }
 
       if (MEDIA_EXTENSIONS.has(ext)) {
         return serveMediaWithRange(real, ext, request.headers.get("range"), request.method);

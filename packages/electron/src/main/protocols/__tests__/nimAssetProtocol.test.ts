@@ -1,9 +1,14 @@
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve, sep } from "path";
 import {
+  addNimAssetFile,
+  addNimAssetRoot,
+  clearNimAssetFiles,
+  clearNimAssetRoots,
   encodeNimAssetUrl,
+  resolveAuthorizedNimAssetPath,
   normalizeNimAssetRequestedPath,
   parseRangeHeader,
   serveMediaWithRange,
@@ -216,6 +221,46 @@ describe("nimAssetProtocol", () => {
         expect(emptyResp.headers.get("Content-Length")).toBe("0");
       } finally {
         rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe("resolveAuthorizedNimAssetPath", () => {
+    it("authorizes an opened file by its real target, so retargeting it with a symlink cannot reach outside files", async () => {
+      const base = realpathSync(mkdtempSync(join(tmpdir(), "nim-asset-auth-")));
+      try {
+        const workspace = join(base, "workspace");
+        const outside = join(base, "outside");
+        const opened = join(base, "opened");
+        for (const d of [workspace, outside, opened]) mkdirSync(d);
+        clearNimAssetFiles();
+        clearNimAssetRoots();
+        addNimAssetRoot(workspace);
+
+        // A file opened from outside the workspace is served.
+        const preview = join(opened, "preview.png");
+        writeFileSync(preview, "png");
+        addNimAssetFile(preview);
+        expect(await resolveAuthorizedNimAssetPath(preview)).toBe(preview);
+
+        // Swapped for a symlink to another outside file: the opened path no longer authorizes it.
+        const secret = join(outside, "private.png");
+        writeFileSync(secret, "secret");
+        unlinkSync(preview);
+        symlinkSync(secret, preview);
+        expect(await resolveAuthorizedNimAssetPath(preview)).toBeNull();
+
+        // An opened symlink is authorized for the target it pointed at when opened.
+        const linkTarget = join(outside, "clip.mp4");
+        writeFileSync(linkTarget, "mp4");
+        const link = join(opened, "clip.mp4");
+        symlinkSync(linkTarget, link);
+        addNimAssetFile(link);
+        expect(await resolveAuthorizedNimAssetPath(link)).toBe(linkTarget);
+      } finally {
+        clearNimAssetFiles();
+        clearNimAssetRoots();
+        rmSync(base, { recursive: true, force: true });
       }
     });
   });
