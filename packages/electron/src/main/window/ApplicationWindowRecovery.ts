@@ -26,6 +26,11 @@ let refocusTimer: ReturnType<typeof setTimeout> | null = null;
 let lastRestoreAt = 0;
 // Only macOS emits the active/resign events, so elsewhere this stays true.
 let appActive = true;
+// Bumped whenever focus or activation state changes, so an async hidden-probe
+// result that resolves after the user moved on can tell it is stale.
+let focusGeneration = 0;
+// The window an in-flight probe would foreground; its own focus events are not "the user moved on".
+let probeTarget: BrowserWindow | null = null;
 
 function probeWindowHidden(win: BrowserWindow, timeoutMs = 180): Promise<boolean> {
     return new Promise((resolve) => {
@@ -55,6 +60,32 @@ function probeWindowHidden(win: BrowserWindow, timeoutMs = 180): Promise<boolean
             done(false);
         }
     });
+}
+
+/** Known without asking the renderer: these need a Space switch to come forward. */
+function targetNeedsSpaceSwitch(win: BrowserWindow): boolean {
+    return (
+        win.isMinimized() ||
+        (typeof win.isVisible === 'function' && !win.isVisible()) ||
+        (typeof win.isFullScreen === 'function' && win.isFullScreen())
+    );
+}
+
+/** True when the focused window is absent, the target, or our own island/tray chrome. */
+function focusAllowsForeground(target: BrowserWindow): boolean {
+    const focused = typeof BrowserWindow.getFocusedWindow === 'function' ? BrowserWindow.getFocusedWindow() : null;
+    if (!focused || focused === target) return true;
+    return (dependencies?.isMenuBarIslandWindow?.(focused) ?? false) || (dependencies?.isTrayPanelWindow?.(focused) ?? false);
+}
+
+/** A probe result may act only if nothing about activation or focus changed since it started. */
+function probeStillCurrent(generation: number, target: BrowserWindow): boolean {
+    return (
+        generation === focusGeneration &&
+        appActive &&
+        !target.isDestroyed() &&
+        focusAllowsForeground(target)
+    );
 }
 
 function focusTargetAcrossSpaces(target: BrowserWindow): void {
@@ -106,6 +137,9 @@ export function restoreApplicationWindow(): void {
     if (target && !target.isDestroyed()) {
         logger.main.info('[WindowLifecycle] Restoring app window', { windowId: target.id });
         lastRestoreAt = Date.now();
+        focusGeneration++;
+        // Read before restore(), which clears the minimized state.
+        const needsSwitch = process.platform === 'darwin' && targetNeedsSpaceSwitch(target);
         if (target.isMinimized()) target.restore();
         if (process.platform === 'darwin') {
             if (dependencies.isTrayPanelVisible?.()) {
@@ -115,23 +149,37 @@ export function restoreApplicationWindow(): void {
                     // Ignore.
                 }
             }
-            const hidIsland = dependencies.temporarilyHideMenuBarIsland?.(950) ?? false;
-            target.show();
-            target.focus();
-            if (hidIsland) {
-                if (refocusTimer) clearTimeout(refocusTimer);
-                refocusTimer = setTimeout(() => {
-                    refocusTimer = null;
-                    if (!appActive || target.isDestroyed()) return;
-                    target.show();
-                    target.focus();
-                    try {
-                        app.focus({ steal: true });
-                    } catch {
-                        // Ignore.
-                    }
-                }, 30);
-                refocusTimer.unref?.();
+            if (needsSwitch) {
+                const hidIsland = dependencies.temporarilyHideMenuBarIsland?.(950) ?? false;
+                target.show();
+                target.focus();
+                if (hidIsland) {
+                    if (refocusTimer) clearTimeout(refocusTimer);
+                    refocusTimer = setTimeout(() => {
+                        refocusTimer = null;
+                        if (!appActive || target.isDestroyed()) return;
+                        target.show();
+                        target.focus();
+                        try {
+                            app.focus({ steal: true });
+                        } catch {
+                            // Ignore.
+                        }
+                    }, 30);
+                    refocusTimer.unref?.();
+                }
+            } else {
+                // Same as before the island/Space handling: no island hide, no extra refocus.
+                target.show();
+                target.focus();
+                // A window on another Space can look visible here; only the renderer knows it is hidden.
+                const generation = focusGeneration;
+                probeTarget = target;
+                void probeWindowHidden(target, 180).then((hidden) => {
+                    if (probeTarget === target) probeTarget = null;
+                    if (!hidden || !probeStillCurrent(generation, target)) return;
+                    focusTargetAcrossSpaces(target);
+                });
             }
         } else {
             target.show();
@@ -212,11 +260,13 @@ export function initializeApplicationWindowRecovery(deps: RecoveryDependencies):
     };
     const onBecomeActive = () => {
         appActive = true;
+        focusGeneration++;
         if (process.platform !== 'darwin') return;
         if (Date.now() - lastRestoreAt < 900) return;
         if (cmdTabTimer) clearTimeout(cmdTabTimer);
         cmdTabTimer = setTimeout(async () => {
             cmdTabTimer = null;
+            const generation = focusGeneration;
             if (!appActive || !dependencies || dependencies.isQuitting() || !app.isReady() || isStartupActivationPending()) return;
             if (Date.now() - lastRestoreAt < 900) return;
             if (dependencies.isMenuBarIslandInteracting?.() || dependencies.isTrayPanelVisible?.()) return;
@@ -237,7 +287,14 @@ export function initializeApplicationWindowRecovery(deps: RecoveryDependencies):
                 target.isMinimized() ||
                 (typeof target.isVisible === 'function' && !target.isVisible());
             if (!needsSwitch) {
-                needsSwitch = await probeWindowHidden(target, 180);
+                probeTarget = target;
+                try {
+                    needsSwitch = await probeWindowHidden(target, 180);
+                } finally {
+                    if (probeTarget === target) probeTarget = null;
+                }
+                // The user may have focused another window or left the app while the renderer answered.
+                if (!probeStillCurrent(generation, target)) return;
             }
             if (!needsSwitch || !appActive || target.isDestroyed()) return;
             logger.main.info('[WindowLifecycle] Foregrounding window across Spaces on activation', {
@@ -249,8 +306,13 @@ export function initializeApplicationWindowRecovery(deps: RecoveryDependencies):
         }, 120);
         cmdTabTimer.unref?.();
     };
+    const onBrowserWindowFocus = (_event: unknown, win?: BrowserWindow) => {
+        if (win && win === probeTarget) return;
+        focusGeneration++;
+    };
     const onResignActive = () => {
         appActive = false;
+        focusGeneration++;
         if (cmdTabTimer) {
             clearTimeout(cmdTabTimer);
             cmdTabTimer = null;
@@ -264,11 +326,13 @@ export function initializeApplicationWindowRecovery(deps: RecoveryDependencies):
     app.on('window-all-closed', onAllClosed);
     app.on('did-become-active', onBecomeActive);
     app.on('did-resign-active', onResignActive);
+    app.on('browser-window-focus', onBrowserWindowFocus);
     return () => {
         app.removeListener('activate', onActivate);
         app.removeListener('window-all-closed', onAllClosed);
         app.removeListener('did-become-active', onBecomeActive);
         app.removeListener('did-resign-active', onResignActive);
+        app.removeListener('browser-window-focus', onBrowserWindowFocus);
         if (pendingRecovery) clearImmediate(pendingRecovery);
         pendingRecovery = null;
         if (pendingDismissal) clearImmediate(pendingDismissal);
@@ -278,6 +342,8 @@ export function initializeApplicationWindowRecovery(deps: RecoveryDependencies):
         if (refocusTimer) clearTimeout(refocusTimer);
         refocusTimer = null;
         lastRestoreAt = 0;
+        focusGeneration = 0;
+        probeTarget = null;
         dependencies = null;
         appActive = true;
     };
