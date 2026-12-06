@@ -10,7 +10,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as os from 'os';
 import * as path from 'path';
 import { createHash } from 'crypto';
-import { mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'fs/promises';
+import { chmod, mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'fs/promises';
+
+// readFile passes through, so a test can fail one path with the EACCES Node gives where chmod cannot (root, Windows).
+const { fsMock, buildFsMock } = vi.hoisted(() => {
+  const fsMock = { real: null as any, readFile: null as any, module: null as Record<string, unknown> | null };
+  const buildFsMock = async (importOriginal: () => Promise<Record<string, any>>) => {
+    if (fsMock.module) return fsMock.module;
+    const real = await importOriginal();
+    fsMock.real = real.readFile;
+    fsMock.readFile = vi.fn(real.readFile);
+    fsMock.module = { ...real, readFile: fsMock.readFile, default: { ...real.default, readFile: fsMock.readFile } };
+    return fsMock.module;
+  };
+  return { fsMock, buildFsMock };
+});
+vi.mock('fs/promises', (importOriginal) => buildFsMock(importOriginal as () => Promise<Record<string, any>>));
+vi.mock('node:fs/promises', (importOriginal) => buildFsMock(importOriginal as () => Promise<Record<string, any>>));
 
 vi.mock('../../SyncManager', () => ({ getPersonalDocSyncConfig: () => null }));
 vi.mock('../../../database/PGLiteDatabaseWorker', () => ({ database: { query: vi.fn(async () => ({ rows: [] })) } }));
@@ -51,9 +67,33 @@ describe('project file sync inside a Local wiki', () => {
   });
 
   afterEach(async () => {
+    fsMock.readFile.mockImplementation(fsMock.real);
+    for (const p of locked.splice(0)) await chmod(p, 0o644).catch(() => undefined);
     service.shutdown();
     await rm(ws, { recursive: true, force: true });
   });
+
+  const noChmod = process.getuid?.() === 0 || process.platform === 'win32';
+  const locked: string[] = [];
+  /** chmod `mode`, or (where chmod cannot, e.g. as root) the EACCES Node gives when opening such a file. Returns the injected hits. */
+  async function cannotRead(abs: string, how: 'chmod' | 'injected', mode: number): Promise<string[]> {
+    const hits: string[] = [];
+    if (how === 'chmod') {
+      locked.push(abs);
+      await chmod(abs, mode);
+      return hits;
+    }
+    fsMock.readFile.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+      if (String(p) !== abs) return fsMock.real(p, ...rest);
+      hits.push(abs);
+      throw Object.assign(new Error(`EACCES: permission denied, open '${abs}'`), { code: 'EACCES', errno: -13, syscall: 'open', path: abs });
+    });
+    return hits;
+  }
+  const readable = async (abs: string) => {
+    fsMock.readFile.mockImplementation(fsMock.real);
+    await chmod(abs, 0o644);
+  };
 
   /** A file this desktop already synced: on disk, with a baseline and a file-map entry. */
   async function seedSynced(rel: string, content: string) {
@@ -527,4 +567,53 @@ describe('project file sync inside a Local wiki', () => {
     expect((await readdir(wiki)).filter((n) => n.endsWith('.md'))).toEqual(['Apple.md']);
     expect(deleteFile).toHaveBeenCalledWith('proj', old.syncId);
   });
+
+  for (const [how, skip] of [['chmod', noChmod], ['injected', false]] as const) {
+    it.skipIf(skip)(`PM-8 (${how}): an unreadable page whose id also lives at another path is not sent as moved away`, async () => {
+      // Copy.md carries the same id: duplicated by hand, or a cross-volume move whose delete failed on a locked file.
+      const old = await seedSynced(`${WIKI}/Old.md`, page(ID));
+      await writeFile(path.join(wiki, 'Copy.md'), page(ID), 'utf-8');
+      const hits = await cannotRead(old.abs, how, 0o000);
+
+      await (service as any).handleSyncResponse('proj', {
+        updatedFiles: [], newFiles: [remoteFile(`${WIKI}/Old.md`, page(ID))], deletedSyncIds: [], needFromClient: [], yjsUpdates: [],
+      });
+
+      expect(deleteFile).not.toHaveBeenCalled();
+      await readable(old.abs);
+      expect(await readFile(old.abs, 'utf-8')).toBe(page(ID));
+      expect(await readFile(path.join(wiki, 'Copy.md'), 'utf-8')).toBe(page(ID));
+      expect(await trashEntries()).toEqual([]);
+      if (how === 'injected') expect(hits).toContain(old.abs);
+    });
+
+    it.skipIf(skip)(`PM-9 (${how}): a write-only wiki marker is not overwritten and does not start a resync, sync after sync`, async () => {
+      const marker = path.join(wiki, '.nimbalyst-wiki.yaml');
+      const hits = await cannotRead(marker, how, 0o200);
+      const resync = (service as any).provider.resync as ReturnType<typeof vi.fn>;
+
+      for (let round = 0; round < 2; round++) {
+        await (service as any).handleSyncResponse('proj', {
+          updatedFiles: [], newFiles: [remoteFile(`${WIKI}/.nimbalyst-wiki.yaml`, 'formatVersion: 1\ntables: {}\n')], deletedSyncIds: [], needFromClient: [], yjsUpdates: [],
+        });
+      }
+
+      expect(resync).not.toHaveBeenCalled();
+      await readable(marker);
+      expect(await readFile(marker, 'utf-8')).toBe('formatVersion: 1\n');
+      if (how === 'injected') expect(hits).toContain(marker);
+    });
+
+    it.skipIf(skip)(`PM-6 (${how}, wiki): a write-only page offered with a newer phone edit is not overwritten`, async () => {
+      const p = await seedSynced(`${WIKI}/Notes.md`, page(ID, '# local\n'));
+      const hits = await cannotRead(p.abs, how, 0o200);
+      await (service as any).handleSyncResponse('proj', {
+        updatedFiles: [remoteFile(`${WIKI}/Notes.md`, page(ID, '# phone\n'))], newFiles: [], deletedSyncIds: [], needFromClient: [], yjsUpdates: [],
+      });
+      await readable(p.abs);
+      expect(await readFile(p.abs, 'utf-8')).toBe(page(ID, '# local\n'));
+      expect(deleteFile).not.toHaveBeenCalled();
+      if (how === 'injected') expect(hits).toContain(p.abs);
+    });
+  }
 });
