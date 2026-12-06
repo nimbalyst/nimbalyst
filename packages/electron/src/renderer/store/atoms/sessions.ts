@@ -1201,7 +1201,7 @@ export const loadSessionChildrenAtom = atom(
         'sessions:list-children',
         parentSessionId,
         workspacePath,
-        { includeArchived: false }
+        { includeArchived: false, includeUncommittedCounts: false }
       );
       // console.log('[loadSessionChildrenAtom] IPC result:', result);
       // The window may have switched projects while this was in flight.
@@ -1216,7 +1216,9 @@ export const loadSessionChildrenAtom = atom(
         const registry = new Map(get(sessionRegistryAtom));
         for (const child of result.children) {
           set(sessionParentIdAtom(child.id), child.parentSessionId ?? null);
-          registry.set(child.id, { ...registry.get(child.id), ...sessionListMetadata(child, workspacePath) });
+          const metadata = sessionListMetadata(child, workspacePath);
+          if (!metadata.remoteHostDeviceId) metadata.uncommittedCount = registry.get(child.id)?.uncommittedCount ?? 0;
+          registry.set(child.id, { ...registry.get(child.id), ...metadata });
         }
         set(sessionRegistryAtom, registry);
 
@@ -2079,6 +2081,28 @@ export const showArchivedSessionsAtom = atom<boolean>(false);
  *   This avoids race conditions when the atom is updated but not yet committed.
  */
 let sessionListRefreshVersion = 0;
+let countsRequestVersion = 0;
+
+export const refreshSessionCountsAtom = atom(null, async (get, set, workspacePath: string) => {
+  if (get(sessionListWorkspaceAtom) !== workspacePath) return;
+  const version = ++countsRequestVersion;
+  try {
+    const result = await window.electronAPI.invoke('sessions:get-uncommitted-counts', workspacePath);
+    if (!result?.success || !result.counts || version !== countsRequestVersion ||
+        get(sessionListWorkspaceAtom) !== workspacePath) return;
+    const current = get(sessionRegistryAtom);
+    let updated: Map<string, SessionMeta> | undefined;
+    for (const [id, session] of current) {
+      const count = result.counts[id] ?? 0;
+      if (session.remoteHostDeviceId || session.uncommittedCount === count) continue;
+      updated ??= new Map(current);
+      updated.set(id, { ...session, uncommittedCount: count });
+    }
+    if (updated) set(sessionRegistryAtom, updated);
+  } catch (error) {
+    console.error('[sessions] Failed to refresh uncommitted counts:', error);
+  }
+});
 
 export const refreshSessionListAtom = atom(
   null,
@@ -2095,6 +2119,7 @@ export const refreshSessionListAtom = atom(
       set(sessionListLoadingAtom, true);
       const result = await window.electronAPI.invoke('sessions:list', workspacePath, {
         includeArchived: showArchived,
+        includeUncommittedCounts: false,
       });
 
       if (get(sessionListWorkspaceAtom) !== workspacePath || refreshVersion !== sessionListRefreshVersion) return;
@@ -2102,8 +2127,11 @@ export const refreshSessionListAtom = atom(
       if (result.success && Array.isArray(result.sessions)) {
         // Map IPC results directly into registry (single pass, no intermediate type)
         const registry = new Map<string, SessionMeta>();
+        const previous = get(sessionRegistryAtom);
         for (const s of result.sessions) {
-          registry.set(s.id, sessionListMetadata(s, workspacePath));
+          const metadata = sessionListMetadata(s, workspacePath);
+          if (!metadata.remoteHostDeviceId) metadata.uncommittedCount = previous.get(s.id)?.uncommittedCount ?? 0;
+          registry.set(s.id, metadata);
 
           // Initialize unread state from database metadata (for cross-device sync)
           if (s.hasUnread) {
@@ -2119,6 +2147,9 @@ export const refreshSessionListAtom = atom(
 
         set(sessionRegistryAtom, registry);
         set(sessionLaunchCountsAtom, result.launchedSessionCounts ?? {});
+
+        // Navigation only needs the hierarchy. Update badges once Git finishes.
+        void set(refreshSessionCountsAtom, workspacePath);
       }
     } catch (error) {
       console.error('[sessions] Failed to refresh session list:', error);

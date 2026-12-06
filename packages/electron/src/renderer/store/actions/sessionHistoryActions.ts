@@ -176,7 +176,7 @@ export const openSessionInTabActionAtom = atom(null, async (get, set, sessionId:
   if (!workspacePath || typeof window === 'undefined' || !window.electronAPI) return;
 
   try {
-    const result = await window.electronAPI.invoke('sessions:list', workspacePath, { includeArchived: false });
+    const result = await window.electronAPI.invoke('sessions:list', workspacePath, { includeArchived: false, includeUncommittedCounts: false });
     if (!result.success) throw new Error('Failed to load session list');
 
     // Callers name only a session id (a session chip, a comment's agent link,

@@ -48,7 +48,7 @@ import { alphaFeatureEnabledAtom, worktreesFeatureAvailableAtom } from '../../st
 import { activeWorkspacePathAtom } from '../../store/atoms/openProjects';
 import { useGitRepoProbe } from '../../hooks/useGitRepoProbe';
 import { setTreeExpandedForAtom } from '../../store/atoms/workstreamState';
-import { activeSessionIdAtom as globalActiveSessionIdAtom, sessionPinnedUpdateAtom, createWorkstreamAtom } from '../../store/atoms/sessions';
+import { refreshSessionCountsAtom, activeSessionIdAtom as globalActiveSessionIdAtom, sessionPinnedUpdateAtom, createWorkstreamAtom } from '../../store/atoms/sessions';
 import { collapsedGroupsAtom, compactRowsAtom, setCompactRowsAtom, showContextUsageAtom, setShowContextUsageAtom, sortOrderAtom, setCollapsedGroupsAtom, setSortOrderAtom } from '../../store/atoms/agentMode';
 import {
   recentlyRenamedSessionAtom,
@@ -762,51 +762,13 @@ const SessionHistoryComponent: React.FC = () => {
   }, [loadAllSessions, refreshTrigger, showArchived]);
 
   // Update uncommittedCount for affected sessions when commits are detected
-  // This is more efficient than refreshing all sessions
+  // The tree and its children both render badges from the session registry.
   useEffect(() => {
     if (!workspacePath) return;
-
-    const unsubscribe = window.electronAPI?.git?.onCommitDetected?.(
-      async (data: { workspacePath: string; committedFiles: string[] }) => {
-        if (data.workspacePath !== workspacePath) return;
-
-        // Find which sessions owned the committed files and get their new counts
-        try {
-          const result = await window.electronAPI.invoke(
-            'sessions:get-uncommitted-counts',
-            workspacePath
-          );
-          if (result.success && result.counts) {
-            const counts = result.counts as Record<string, number>;
-
-            // Update session atoms with new counts (for root sessions)
-            for (const [sessionId, count] of Object.entries(counts)) {
-              updateSessionStore({ sessionId, updates: { uncommittedCount: count } });
-            }
-
-            // Also update workstream children cache
-            setWorkstreamChildrenCache(prev => {
-              const updated = new Map(prev);
-              for (const [parentId, children] of prev.entries()) {
-                const updatedChildren = children.map(child => ({
-                  ...child,
-                  uncommittedCount: counts[child.id] ?? child.uncommittedCount ?? 0,
-                }));
-                updated.set(parentId, updatedChildren);
-              }
-              return updated;
-            });
-          }
-        } catch (error) {
-          console.error('[SessionHistory] Failed to update uncommitted counts:', error);
-        }
-      }
-    );
-
-    return () => {
-      unsubscribe?.();
-    };
-  }, [workspacePath, updateSessionStore]);
+    return window.electronAPI?.git?.onCommitDetected?.((data: { workspacePath: string }) => {
+      if (data.workspacePath === workspacePath) void store.set(refreshSessionCountsAtom, workspacePath);
+    });
+  }, [workspacePath]);
 
   // Title search also matches sessions nested under a root: the root stays in the list
   // and the ancestors of each nested match open for as long as the query is active.
@@ -2629,7 +2591,7 @@ const SessionHistoryComponent: React.FC = () => {
                 'sessions:list-children',
                 session.id,
                 workspacePath,
-                { includeArchived: showArchived }
+                { includeArchived: showArchived, includeUncommittedCounts: false }
               );
               if (!result.success || !Array.isArray(result.children)) {
                 return null;
@@ -2653,7 +2615,7 @@ const SessionHistoryComponent: React.FC = () => {
                 childCount: c.childCount || 0,
                 descendantCount: c.descendantCount || 0,
                 createdBySessionId: c.createdBySessionId || null,
-                uncommittedCount: c.uncommittedCount || 0,
+                uncommittedCount: store.get(sessionRegistryAtom).get(c.id)?.uncommittedCount ?? c.uncommittedCount ?? 0,
                 // Metadata fields for TrackerPanel and kanban
                 ...(c.phase && { phase: c.phase }),
                 ...(c.tags && { tags: c.tags }),
