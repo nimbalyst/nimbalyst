@@ -18,7 +18,7 @@
       "Streams from disk instead of loading the whole file into memory",
       "Keeps your workspace context while you watch"
     ],
-    "fileTypes": [".mp4"]
+    "fileTypes": [".mp4", ".webm", ".mov", ".m4v", ".ogv"]
   },
   "permissions": {
     "filesystem": true
@@ -26,14 +26,18 @@
   "contributions": {
     "customEditors": [
       {
-        "filePatterns": ["*.mp4"],
+        "filePatterns": ["*.mp4", "*.webm", "*.mov", "*.m4v", "*.ogv"],
         "displayName": "Media Viewer",
         "component": "MediaViewerEditor",
         "supportsDiffMode": false
       }
     ],
     "fileIcons": {
-      "*.mp4": "movie"
+      "*.mp4": "movie",
+      "*.webm": "movie",
+      "*.mov": "movie",
+      "*.m4v": "movie",
+      "*.ogv": "movie"
     }
   }
 }

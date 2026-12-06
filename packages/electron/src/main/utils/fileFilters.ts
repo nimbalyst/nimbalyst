@@ -7,8 +7,8 @@
 
 import { hasCustomEditor } from '../extensions/RegisteredFileTypes';
 
-// The built-in Media Viewer streams MP4 from its asset URL.
-export const isStreamedVideo = (filePath: string): boolean => filePath.toLowerCase().endsWith('.mp4');
+// The built-in Media Viewer streams video formats from its asset URL.
+export const isStreamedVideo = (filePath: string): boolean => /\.(mp4|webm|mov|m4v|ogv)$/i.test(filePath);
 
 // File extensions to exclude from search and scanning
 // Note: Extensions with custom editors (like .pdf) are allowed even if in this list
