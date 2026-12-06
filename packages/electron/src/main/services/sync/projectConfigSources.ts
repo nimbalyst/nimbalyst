@@ -12,6 +12,7 @@ import { LOCAL_WIKI_CONFIG_FILE, localWikiFolderWithin, resolveLocalWikiLocation
 import type { SyncedWikiType } from '@nimbalyst/runtime/sync/types';
 import { resolveClaudeConfigDir } from '@nimbalyst/runtime/ai/server/providers/claudeCode/claudeConfigDir';
 import type { ProjectConfigSyncDependencies } from './projectConfigSync';
+import type { FileWatchHealth } from '../../../shared/fileWatchHealth';
 
 interface SourceWatch {
   active: boolean;
@@ -115,9 +116,21 @@ export const projectConfigSources: Pick<ProjectConfigSyncDependencies, 'discover
           } else if (root === workspacePath && (filePath === actionFile || filePath === wikiConfigFile || path.basename(filePath) === MARKER_FILE
             || (path.dirname(filePath) === typesDir && filePath.endsWith('.yaml')))) changed();
         };
+        // Each root keeps its own outage: `recovering` marks it, and the `watching`
+        // that ends it reloads, since any watched file may have changed unseen.
+        let recovering = false;
+        const healthChanged = (health: FileWatchHealth) => {
+          if (!watch.active) return;
+          if (health.state === 'recovering') recovering = true;
+          else if (health.state === 'watching' && recovering) {
+            recovering = false;
+            getAgentWorkflowService(workspacePath).clearCache();
+            changed();
+          }
+        };
         try {
           await workspaceEventBus.subscribe(root, subscriberId, {
-            onChange: handle, onAdd: handle, onUnlink: handle, receiveGitignoredStructureEvents: true,
+            onHealthChanged: healthChanged, onChange: handle, onAdd: handle, onUnlink: handle, receiveGitignoredStructureEvents: true,
           });
         } catch (error) {
           roots.delete(root);

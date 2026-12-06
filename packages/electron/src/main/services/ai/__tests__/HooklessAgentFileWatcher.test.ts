@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+// @vitest-environment node
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi, type Mock } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -29,11 +30,36 @@ vi.mock('../../WorkspaceFileEditAttributionService', () => ({
   workspaceFileEditAttributionService: { ingestWatcherEvent: vi.fn() },
 }));
 
+type Health = { state: string; generation: number; reason?: string; nextRetryAt?: number };
+const bus = vi.hoisted(() => {
+  const listeners = new Map<string, { onHealthChanged?: (health: Health) => void }>();
+  return {
+    listeners,
+    /** The root's current health, which the real bus hands a new listener inside subscribe. */
+    atSubscribe: { state: 'watching', generation: 1 } as Health,
+    publish(root: string, health: Health) {
+      for (const [key, listener] of [...listeners]) if (key.startsWith(`${root}\0`)) listener.onHealthChanged?.(health);
+    },
+  };
+});
+
 vi.mock('../../../file/WorkspaceEventBus', () => ({
   addGitignoreBypass: vi.fn(),
+  // As the real bus does: current health arrives inside subscribe, before it resolves.
+  subscribe: vi.fn(async (root: string, id: string, listener: { onHealthChanged?: (health: Health) => void }) => {
+    bus.listeners.set(`${root}\0${id}`, listener);
+    listener.onHealthChanged?.(bus.atSubscribe);
+  }),
+  // As the real bus does: the listener is removed, then hears `stopped`.
+  unsubscribe: vi.fn((root: string, id: string) => {
+    const listener = bus.listeners.get(`${root}\0${id}`);
+    bus.listeners.delete(`${root}\0${id}`);
+    listener?.onHealthChanged?.({ state: 'stopped', generation: 1 });
+  }),
 }));
 
-import { extractFilePathsFromCommand, HooklessAgentFileWatcher, setShellWindowLifecycle } from '../HooklessAgentFileWatcher';
+import { extractFilePathsFromCommand, HooklessAgentFileWatcher, setShellWindowLifecycle, setWatcherLossReporter } from '../HooklessAgentFileWatcher';
+import { logger } from '../../../utils/logger';
 import { FileSnapshotCache } from '../../../file/FileSnapshotCache';
 import { workspaceFileAttributionPolicy } from '../../WorkspaceFileAttributionPolicy';
 
@@ -101,6 +127,111 @@ describe('HooklessAgentFileWatcher attribution modes', () => {
     } finally {
       setShellWindowLifecycle(undefined);
       await fs.promises.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+// Q-1 (owner, 2026-11-28): only fuzzy sessions are marked, since their edits
+// come from this watcher alone. Shell-window sessions get ShellFileAttribution's
+// marks for the command windows an outage overlapped.
+describe('watcher loss reporting (D slice 0)', () => {
+  const overflow: Health = { state: 'recovering', generation: 1, reason: 'event_queue_overflow' };
+  const watching: Health = { state: 'watching', generation: 1 };
+  let root: string;
+  let reporter: Mock<(sessionId: string) => void>;
+  const started: Array<[HooklessAgentFileWatcher, string]> = [];
+
+  beforeEach(async () => {
+    root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'hookless-loss-')));
+    reporter = vi.fn<(sessionId: string) => void>();
+    setWatcherLossReporter(reporter);
+    bus.atSubscribe = watching;
+    vi.mocked(logger.main.error).mockClear();
+  });
+  afterEach(async () => {
+    for (const [watcher, sessionId] of started.splice(0)) await watcher.stopForSession(sessionId);
+    setWatcherLossReporter(undefined);
+    bus.listeners.clear();
+    await fs.promises.rm(root, { recursive: true, force: true });
+  });
+
+  async function start(watcher: HooklessAgentFileWatcher, sessionId: string, attributionMode: 'fuzzy' | 'shell-window') {
+    started.push([watcher, sessionId]);
+    await watcher.ensureForSession(sessionId, root, { attributionMode });
+  }
+  const outage = () => { bus.publish(root, overflow); bus.publish(root, watching); };
+
+  it('PM0-3 reports a fuzzy session that starts during an outage once, before ensureForSession stores it', async () => {
+    const watcher = new HooklessAgentFileWatcher();
+    const storedAtReport: unknown[] = [];
+    reporter.mockImplementation((sessionId: string) => { storedAtReport.push(watcher.getEntry(sessionId)); });
+    bus.atSubscribe = overflow;
+    await start(watcher, 'fuzzy-s', 'fuzzy');
+    await start(watcher, 'shell-s', 'shell-window');
+    expect(reporter.mock.calls).toEqual([['fuzzy-s']]);
+    expect(storedAtReport).toEqual([undefined]);
+    bus.publish(root, watching);
+    expect(reporter).toHaveBeenCalledTimes(1);
+  });
+
+  it('PM0-4 marks a fuzzy session once per outage and a shell-window session never', async () => {
+    const watcher = new HooklessAgentFileWatcher();
+    await start(watcher, 'fuzzy-s', 'fuzzy');
+    await start(watcher, 'shell-s', 'shell-window');
+    // An overflow, then a native failure in the same outage.
+    bus.publish(root, overflow);
+    bus.publish(root, { state: 'recovering', generation: 2, reason: 'ENOSPC', nextRetryAt: 60_000 });
+    bus.publish(root, { state: 'starting', generation: 2 });
+    bus.publish(root, { state: 'watching', generation: 2 });
+    expect(reporter.mock.calls).toEqual([['fuzzy-s']]);
+    outage();
+    expect(reporter.mock.calls).toEqual([['fuzzy-s'], ['fuzzy-s']]);
+  });
+
+  it('PM0-4 reads the mode when the outage happens, not when the watcher started', async () => {
+    const watcher = new HooklessAgentFileWatcher();
+    await start(watcher, 's1', 'fuzzy');
+    await watcher.ensureForSession('s1', root, { attributionMode: 'shell-window' });
+    outage();
+    expect(reporter).not.toHaveBeenCalled();
+    await watcher.ensureForSession('s1', root, { attributionMode: 'fuzzy' });
+    outage();
+    expect(reporter.mock.calls).toEqual([['s1']]);
+  });
+
+  it('PM0-5 one module-level reporter serves every HooklessAgentFileWatcher instance', async () => {
+    // AIService's instance and the Claude CLI launcher's own.
+    const aiService = new HooklessAgentFileWatcher();
+    const launcher = new HooklessAgentFileWatcher();
+    await start(aiService, 'a', 'fuzzy');
+    await start(launcher, 'b', 'fuzzy');
+    outage();
+    expect(reporter.mock.calls.flat().sort()).toEqual(['a', 'b']);
+  });
+
+  it('PM0-6 an unset, throwing or rejecting reporter is contained, and each next outage still reports', async () => {
+    const watcher = new HooklessAgentFileWatcher();
+    await start(watcher, 's1', 'fuzzy');
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      setWatcherLossReporter(undefined);
+      expect(outage).not.toThrow();
+      const throwing = vi.fn(() => { throw new Error('add failed'); });
+      setWatcherLossReporter(throwing);
+      expect(outage).not.toThrow();
+      expect(outage).not.toThrow();
+      const rejecting = vi.fn(async () => { throw new Error('add failed'); });
+      setWatcherLossReporter(rejecting);
+      outage();
+      outage();
+      for (let turn = 0; turn < 3; turn++) await new Promise((resolve) => setImmediate(resolve));
+      expect(throwing).toHaveBeenCalledTimes(2);
+      expect(rejecting).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(logger.main.error)).toHaveBeenCalledTimes(4);
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
     }
   });
 });

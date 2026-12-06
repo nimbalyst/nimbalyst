@@ -1,21 +1,55 @@
 // @vitest-environment node
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, writeFile, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import * as path from 'path';
 import type { SyncProvider, ProjectConfig } from '@nimbalyst/runtime/sync/types';
+import type { WorkspaceEventListener } from '../../file/WorkspaceEventBus';
+import type { FileWatchHealth } from '../../../shared/fileWatchHealth';
 const source = vi.hoisted(() => ({ filePath: undefined as string | undefined, clearCache: vi.fn(), count: 1, missingRoots: new Set<string>() }));
+/**
+ * A bus that behaves like the real one where these tests depend on it: subscribe
+ * hands the listener the root's current health before it resolves (and can be
+ * held open), unsubscribe delivers `stopped`, and a health change reaches every
+ * listener on the root.
+ */
+const fakeBus = vi.hoisted(() => {
+  const listeners = new Map<string, Map<string, WorkspaceEventListener>>();
+  const health = new Map<string, FileWatchHealth>();
+  const held = new Map<string, Promise<void>>();
+  const current = (root: string) => health.get(root) ?? { state: 'watching' as const, generation: 1 };
+  return {
+    listeners, health, held, current,
+    publish(root: string, next: FileWatchHealth) {
+      health.set(root, next);
+      for (const listener of [...(listeners.get(root)?.values() ?? [])]) listener.onHealthChanged?.(next);
+    },
+    reset() { listeners.clear(); health.clear(); held.clear(); },
+  };
+});
 vi.mock('fs', async (importOriginal) => ({ ...await importOriginal<typeof import('fs')>(), existsSync: (root: string) => !source.missingRoots.has(root) }));
 vi.mock('@nimbalyst/runtime/ai/server/providers/claudeCode/claudeConfigDir', () => ({ resolveClaudeConfigDir: () => '/user/.claude' }));
 
 vi.mock('../../file/WorkspaceEventBus', () => ({
-  subscribe: vi.fn(async () => {}), unsubscribe: vi.fn(),
+  subscribe: vi.fn(async (root: string, id: string, listener: WorkspaceEventListener) => {
+    let byId = fakeBus.listeners.get(root);
+    if (!byId) fakeBus.listeners.set(root, byId = new Map());
+    byId.set(id, listener);
+    listener.onHealthChanged?.(fakeBus.current(root));
+    await fakeBus.held.get(root);
+  }),
+  unsubscribe: vi.fn((root: string, id: string) => {
+    const listener = fakeBus.listeners.get(root)?.get(id);
+    if (!listener) return;
+    fakeBus.listeners.get(root)!.delete(id);
+    listener.onHealthChanged?.({ state: 'stopped', generation: fakeBus.current(root).generation });
+  }),
   addGitignoreBypass: vi.fn(), removeGitignoreBypass: vi.fn(),
 }));
 vi.mock('../../utils/gitUtils', () => ({ getGitRemoteIdentities: async () => undefined }));
 vi.mock('../../utils/store', () => ({ getDefaultAIModel: () => 'claude-code:opus' }));
-vi.mock('../AgentWorkflowService', () => ({ getAgentWorkflowService: () => ({
-  clearCache: source.clearCache, listEntries: async () => Array.from({ length: source.count }, (_, i) => ({ name: `review${i || ''}`, source: 'project', filePath: i ? source.filePath?.replace('/tool/', `/tool${i}/`) : source.filePath })),
+vi.mock('../AgentWorkflowService', () => ({ getAgentWorkflowService: (workspacePath: string) => ({
+  clearCache: () => source.clearCache(workspacePath), listEntries: async () => Array.from({ length: source.count }, (_, i) => ({ name: `review${i || ''}`, source: 'project', filePath: i ? source.filePath?.replace('/tool/', `/tool${i}/`) : source.filePath })),
 }) }));
 
 import * as bus from '../../file/WorkspaceEventBus';
@@ -23,7 +57,16 @@ import { projectConfigSources } from '../sync/projectConfigSources';
 import { createProjectConfigSync } from '../sync/projectConfigSync';
 
 let workspace = '';
-afterEach(async () => { if (workspace) await rm(workspace, { recursive: true, force: true }); source.filePath = undefined; source.count = 1; source.missingRoots.clear(); vi.clearAllMocks(); });
+afterEach(async () => { if (workspace) await rm(workspace, { recursive: true, force: true }); source.filePath = undefined; source.count = 1; source.missingRoots.clear(); fakeBus.reset(); vi.clearAllMocks(); vi.useRealTimers(); });
+
+// Health in the shapes RecoveringFileWatcher publishes: an overflow episode keeps the generation.
+const starting = (generation: number): FileWatchHealth => ({ state: 'starting', generation });
+const watching = (generation: number): FileWatchHealth => ({ state: 'watching', generation });
+const overflow = (generation: number): FileWatchHealth => ({ state: 'recovering', generation, reason: 'event_queue_overflow' });
+const failed = (generation: number, reason = 'ENOSPC'): FileWatchHealth => ({ state: 'recovering', generation, reason, nextRetryAt: 60_000 });
+const stopped = (generation: number): FileWatchHealth => ({ state: 'stopped', generation });
+const flushImmediate = () => new Promise<void>((resolve) => setImmediate(resolve));
+const SKILLS = '/user/.claude/skills';
 
 it('skips absent global roots and subscribes once when a later refresh finds them', async () => {
   workspace = await mkdtemp(path.join(tmpdir(), 'mobile-config-'));
@@ -140,4 +183,110 @@ it('bounds watcher roots for 180 commands, filters unrelated edits, and only inv
   await Promise.resolve();
   expect(send).toHaveBeenCalledTimes(3);
   expect(bus.unsubscribe).toHaveBeenCalledWith(root, expect.any(String));
+});
+
+describe('reload after a watcher outage (D slice 0)', () => {
+  // The first element is the root's health when the project subscribes; the rest arrive later.
+  const sequences: Array<[string, FileWatchHealth[], number]> = [
+    ['(a) a first start does not reload', [starting(1), watching(1)], 0],
+    ['(b) a failed first create reloads once', [starting(1), failed(2), starting(2), watching(2)], 1],
+    ['(c) an overflow episode reloads once', [watching(1), overflow(1), watching(1)], 1],
+    ['(d) an overflow during the first crawl reloads once', [starting(1), overflow(1), watching(1)], 1],
+    ['(e) an overflow, then a native failure in the same episode, reloads once', [watching(1), overflow(1), failed(2), starting(2), watching(2)], 1],
+    ['(f) recovering then stopped does not reload', [watching(1), overflow(1), stopped(1)], 0],
+    ['(g) two episodes reload twice', [watching(1), overflow(1), watching(1), overflow(1), watching(1)], 2],
+    ['(PM0-2) subscribing during an episode reloads when it ends', [overflow(1), watching(1)], 1],
+  ];
+  for (const root of ['workspace', SKILLS]) {
+    it.each(sequences)(`PM0-1 ${root === SKILLS ? 'global root' : 'workspace root'} %s`, async (_name, [first, ...rest], reloads) => {
+      workspace = await mkdtemp(path.join(tmpdir(), 'mobile-config-'));
+      const watchedRoot = root === SKILLS ? SKILLS : workspace;
+      fakeBus.health.set(watchedRoot, first);
+      const changed = vi.fn();
+      const dispose = await projectConfigSources.subscribeChanges!(workspace, changed);
+      for (const health of rest) fakeBus.publish(watchedRoot, health);
+      expect(source.clearCache).toHaveBeenCalledTimes(reloads);
+      if (reloads) expect(source.clearCache).toHaveBeenCalledWith(workspace);
+      expect(changed).toHaveBeenCalledTimes(reloads);
+      dispose();
+    });
+  }
+
+  it('PM0-9 reloads nothing once disposed, through a stale listener or a subscribe that resolves after dispose', async () => {
+    workspace = await mkdtemp(path.join(tmpdir(), 'mobile-config-'));
+    source.missingRoots.add(SKILLS);
+    const changed = vi.fn();
+    const dispose = await projectConfigSources.subscribeChanges!(workspace, changed);
+    const stale = fakeBus.listeners.get(workspace)!.values().next().value!;
+    stale.onHealthChanged!(overflow(1));
+
+    // A global root appears; its subscribe is still pending when the project is disabled.
+    source.missingRoots.delete(SKILLS);
+    let release!: () => void;
+    fakeBus.held.set(SKILLS, new Promise<void>((resolve) => { release = resolve; }));
+    const refreshing = projectConfigSources.refreshWatchers!(workspace);
+    const pendingRoot = fakeBus.listeners.get(SKILLS)!.values().next().value!;
+    dispose();
+    pendingRoot.onHealthChanged!(overflow(1));
+    pendingRoot.onHealthChanged!(watching(1));
+    stale.onHealthChanged!(watching(1));
+    release();
+    await refreshing;
+    expect(source.clearCache).not.toHaveBeenCalled();
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it('PM0-11 a shared global root reloads each enabled project once and no disabled one, keeping unchanged stamps', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const projects = await Promise.all(['a', 'b', 'c'].map((name) => mkdtemp(path.join(tmpdir(), `mobile-config-${name}-`))));
+    const [a, b, c] = projects;
+    try {
+      const enabled = new Set(projects);
+      const sends: Array<[string, ProjectConfig]> = [];
+      let sent: (() => void) | undefined;
+      const provider = { syncProjectConfig: vi.fn(async (project: string, config: ProjectConfig) => { sends.push([project, config]); sent?.(); }) } as unknown as SyncProvider;
+      const sync = createProjectConfigSync({ ...projectConfigSources, getProvider: () => provider,
+        getEnabledProjects: () => [...enabled], isProjectEnabled: (p) => enabled.has(p), warn: vi.fn() });
+      await sync.refresh();
+      enabled.delete(c);
+      await sync.refresh();
+      await flushImmediate();
+      expect(fakeBus.listeners.get(SKILLS)!.size).toBe(2);
+      const before = sends.length;
+      const lastSend = (project: string) => sends.filter(([p]) => p === project).at(-1)![1];
+      const previous = { a: lastSend(a), b: lastSend(b) };
+
+      fakeBus.publish(SKILLS, overflow(1));
+      fakeBus.publish(SKILLS, watching(1));
+      expect(source.clearCache.mock.calls.map(([p]) => p).sort()).toEqual([a, b].sort());
+
+      const twoSends = new Promise<void>((resolve) => { sent = () => { if (sends.length === before + 2) resolve(); }; });
+      await vi.advanceTimersByTimeAsync(500);
+      await twoSends;
+      expect(sends.slice(before).map(([p]) => p).sort()).toEqual([a, b].sort());
+      for (const [project, prior] of [[a, previous.a], [b, previous.b]] as const) {
+        expect(lastSend(project).lastCommandsUpdate).toBe(prior.lastCommandsUpdate);
+        expect(lastSend(project).lastActionsUpdate).toBe(prior.lastActionsUpdate);
+      }
+      sync.stop();
+    } finally {
+      await Promise.all(projects.map((project) => rm(project, { recursive: true, force: true })));
+    }
+  });
+
+  it('PM0-12 a global root finishing its first start does not cancel the workspace root\'s reload', async () => {
+    workspace = await mkdtemp(path.join(tmpdir(), 'mobile-config-'));
+    source.missingRoots.add(SKILLS);
+    const changed = vi.fn();
+    const dispose = await projectConfigSources.subscribeChanges!(workspace, changed);
+    fakeBus.publish(workspace, overflow(1));
+    source.missingRoots.delete(SKILLS);
+    fakeBus.health.set(SKILLS, starting(1));
+    await projectConfigSources.refreshWatchers!(workspace);
+    fakeBus.publish(SKILLS, watching(1));
+    expect(changed).not.toHaveBeenCalled();
+    fakeBus.publish(workspace, watching(1));
+    expect(changed).toHaveBeenCalledTimes(1);
+    dispose();
+  });
 });

@@ -84,6 +84,26 @@ export function isShellWindowLifecycleConfigured(): boolean {
   return !!shellWindowLifecycle;
 }
 
+/**
+ * Set from main init: records that a session's watcher lost events, so its
+ * edit list may be incomplete. Module-level, so every instance (AIService's
+ * and the Claude CLI launcher's) reports. Absent in tests and on hosts
+ * without coverage.
+ */
+export type WatcherLossReporter = (sessionId: string) => Promise<void> | void;
+let watcherLossReporter: WatcherLossReporter | undefined;
+export function setWatcherLossReporter(value: WatcherLossReporter | undefined): void {
+  watcherLossReporter = value;
+}
+function reportWatcherLoss(sessionId: string): void {
+  const failed = (error: unknown) => logger.main.error('[HooklessAgentFileWatcher] Failed to report watcher loss:', { sessionId, error });
+  try {
+    Promise.resolve(watcherLossReporter?.(sessionId)).catch(failed);
+  } catch (error) {
+    failed(error);
+  }
+}
+
 export class HooklessAgentFileWatcher {
   private readonly watchers = new Map<string, WatcherEntry>();
   private readonly stopTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -203,6 +223,15 @@ export class HooklessAgentFileWatcher {
           // sends its own post-write notification, this one just keeps the
           // sidebar snappy for already-written rows.
           notifySessionFilesUpdated(sessionId);
+        },
+        () => {
+          // Only a fuzzy session's edits come from this watcher alone. In
+          // shell-window mode ShellFileAttribution marks the command windows
+          // the outage overlapped. The mode is read now, since a later
+          // ensureForSession can change it in place; during start the entry
+          // is not stored yet.
+          if ((this.watchers.get(sessionId)?.attributionMode ?? attributionMode) !== 'fuzzy') return;
+          reportWatcherLoss(sessionId);
         },
       );
     } catch (error) {
