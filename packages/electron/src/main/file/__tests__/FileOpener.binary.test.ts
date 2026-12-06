@@ -21,13 +21,17 @@ vi.mock('../../utils/dialogPaths', () => ({}));
 
 import { openFile } from '../FileOpener';
 import { clearRegisteredExtensions, registerFileExtension } from '../../extensions/RegisteredFileTypes';
+import { clearNimAssetFiles } from '../../protocols/nimAssetProtocol';
 
 describe('opening streamed video files', () => {
   beforeEach(() => {
     read.mockClear();
     states.clear();
+    clearNimAssetFiles();
     clearRegisteredExtensions();
-    registerFileExtension('.mp4');
+    for (const ext of ['.mp4', '.webm', '.mov', '.m4v', '.ogv']) {
+      registerFileExtension(ext);
+    }
   });
 
   const open = (filePath: string) => openFile({
@@ -37,7 +41,7 @@ describe('opening streamed video files', () => {
     skipAnalytics: true,
   });
 
-  it.each(['video.mp4', 'VIDEO.MP4'])(
+  it.each(['video.mp4', 'VIDEO.MP4', 'clip.webm', 'screen.mov', 'demo.m4v', 'talk.ogv'])(
     'opens %s without reading or sending the file bytes',
     async (file) => {
       expect(await open(file)).toMatchObject({ filePath: file, content: '' });

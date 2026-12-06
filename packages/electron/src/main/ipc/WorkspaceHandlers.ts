@@ -30,6 +30,7 @@ import { startFileWatcher, stopFileWatcher } from '../file/FileWatcher';
 import { getFolderContents, listFolderFilesRecursive } from '../utils/FileTree';
 import { decodeTextFileBuffer } from '../utils/textEncoding';
 import { isStreamedVideo } from '../utils/fileFilters';
+import { addNimAssetFile } from '../protocols/nimAssetProtocol';
 import {
     getWorkspaceRecentFiles,
     addWorkspaceRecentFile,
@@ -175,6 +176,8 @@ export function registerWorkspaceHandlers() {
         try {
             const forceBinary = options?.binary || options?.encoding === 'binary';
 
+            addNimAssetFile(filePath);
+
             // Opening or reconciling a video tab only needs a live file. The player requests byte ranges separately.
             if (options?.skipVideoContent && !forceBinary && isStreamedVideo(filePath)) {
                 return { success: true, content: '', isBinary: true };
@@ -184,7 +187,7 @@ export function registerWorkspaceHandlers() {
             let isBinary = forceBinary;
             if (!forceBinary) {
                 const ext = extname(filePath).toLowerCase();
-                const binaryExtensions = ['.pdf', '.png', '.jpg', '.jpeg', '.gif', '.bmp', '.ico', '.zip', '.tar', '.gz', '.woff', '.woff2', '.ttf', '.eot', '.mp4', '.mov', '.m4v', '.webm', '.mkv', '.mp3', '.wav', '.m4a', '.aac', '.ogg', '.webp', '.avif', '.heic'];
+                const binaryExtensions = ['.pdf', '.png', '.jpg', '.jpeg', '.gif', '.bmp', '.ico', '.zip', '.tar', '.gz', '.woff', '.woff2', '.ttf', '.eot', '.mp4', '.mov', '.m4v', '.webm', '.ogv', '.mkv', '.mp3', '.wav', '.m4a', '.aac', '.ogg', '.webp', '.avif', '.heic'];
                 isBinary = binaryExtensions.includes(ext);
             }
 
