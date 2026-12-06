@@ -16,6 +16,8 @@
 
 https://github.com/user-attachments/assets/bfd89552-61f4-4db1-8301-cc2495423b89
 
+
+
 ## What you get
 
 - **Visual editing of the agent's work.** WYSIWYG editors for markdown, mockups, Mermaid, Excalidraw, CSV, data models, and code in Monaco. You and the coding agent edit the same files.
@@ -115,16 +117,9 @@ By default, fresh installs are on the **stable** release channel and only receiv
 
 ## Telemetry
 
-Nimbalyst sends **anonymous usage analytics** to PostHog so we can understand how the app is used and prioritize improvements. We never collect:
+Nimbalyst collects usage telemetry so we can understand how the app is used and find problems. Events are tied to a random per-install ID. We don't collect your email unless you give it to us, and we never collect file contents, document or chat content, or API keys.
 
-- Usernames, emails, or IP addresses (no PII)
-- File contents or file paths (categorized buckets only)
-- API keys or authentication tokens
-- Document, session, or chat content
-
-A randomly-generated anonymous ID is used to correlate events from the same install. You can opt out at any time in **Settings → Advanced → Analytics**.
-
-For the complete list of every event we send and its properties, see [POSTHOG_EVENTS.md](./docs/POSTHOG_EVENTS.md). For the privacy rules our analytics code follows, see [ANALYTICS_GUIDE.md](./docs/ANALYTICS_GUIDE.md).
+You can turn telemetry off at any time in **Settings → Advanced**.
 
 ## Building from Source
 
