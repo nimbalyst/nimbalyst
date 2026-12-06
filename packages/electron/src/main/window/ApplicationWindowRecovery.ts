@@ -9,13 +9,86 @@ interface RecoveryDependencies {
     getWorkspaceManagerWindow(): BrowserWindow | null;
     createWorkspaceManagerWindow(options?: { revealInactive?: boolean }): BrowserWindow;
     wasWorkspaceManagerManuallyClosed(): boolean;
+    isMenuBarIslandWindow?(window: BrowserWindow): boolean;
+    isMenuBarIslandVisible?(): boolean;
+    isMenuBarIslandInteracting?(): boolean;
+    temporarilyHideMenuBarIsland?(durationMs?: number): boolean;
+    isTrayPanelWindow?(window: BrowserWindow): boolean;
+    isTrayPanelVisible?(): boolean;
+    hideTrayPanelWindow?(): void;
 }
 
 let dependencies: RecoveryDependencies | null = null;
 let pendingRecovery: ReturnType<typeof setImmediate> | null = null;
 let pendingDismissal: ReturnType<typeof setImmediate> | null = null;
+let cmdTabTimer: ReturnType<typeof setTimeout> | null = null;
+let refocusTimer: ReturnType<typeof setTimeout> | null = null;
+let lastRestoreAt = 0;
 // Only macOS emits the active/resign events, so elsewhere this stays true.
 let appActive = true;
+
+function probeWindowHidden(win: BrowserWindow, timeoutMs = 180): Promise<boolean> {
+    return new Promise((resolve) => {
+        if (!win || win.isDestroyed()) return resolve(false);
+        if (win.isMinimized() || (typeof win.isVisible === 'function' && !win.isVisible())) {
+            return resolve(true);
+        }
+        if (!win.webContents || typeof win.webContents.executeJavaScript !== 'function') {
+            return resolve(false);
+        }
+        let settled = false;
+        const done = (value: boolean) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(value);
+        };
+        // Default to false on renderer jank/timeout so we never trigger spurious Space switches.
+        const timer = setTimeout(() => done(false), timeoutMs);
+        timer.unref?.();
+        try {
+            win.webContents.executeJavaScript('document.visibilityState', true).then(
+                (state) => done(state === 'hidden'),
+                () => done(false),
+            );
+        } catch {
+            done(false);
+        }
+    });
+}
+
+function focusTargetAcrossSpaces(target: BrowserWindow): void {
+    if (process.platform !== 'darwin' || !target || target.isDestroyed()) return;
+    if (dependencies?.isTrayPanelVisible?.()) {
+        try {
+            dependencies.hideTrayPanelWindow?.();
+        } catch {
+            // Ignore.
+        }
+    }
+    const hidIsland = dependencies?.temporarilyHideMenuBarIsland?.(950) ?? false;
+    const focusNow = () => {
+        if (!appActive || target.isDestroyed()) return;
+        if (target.isMinimized()) target.restore();
+        target.show();
+        target.focus();
+        try {
+            app.focus({ steal: true });
+        } catch {
+            // Ignore.
+        }
+    };
+    if (hidIsland) {
+        if (refocusTimer) clearTimeout(refocusTimer);
+        refocusTimer = setTimeout(() => {
+            refocusTimer = null;
+            focusNow();
+        }, 30);
+        refocusTimer.unref?.();
+    } else {
+        focusNow();
+    }
+}
 
 /** The project window the user last worked in, else any survivor. Hidden windows count. */
 export function getRestorableProjectWindow(): BrowserWindow | null {
@@ -32,9 +105,38 @@ export function restoreApplicationWindow(): void {
     const target = getRestorableProjectWindow() ?? dependencies.getWorkspaceManagerWindow();
     if (target && !target.isDestroyed()) {
         logger.main.info('[WindowLifecycle] Restoring app window', { windowId: target.id });
+        lastRestoreAt = Date.now();
         if (target.isMinimized()) target.restore();
-        target.show();
-        target.focus();
+        if (process.platform === 'darwin') {
+            if (dependencies.isTrayPanelVisible?.()) {
+                try {
+                    dependencies.hideTrayPanelWindow?.();
+                } catch {
+                    // Ignore.
+                }
+            }
+            const hidIsland = dependencies.temporarilyHideMenuBarIsland?.(950) ?? false;
+            target.show();
+            target.focus();
+            if (hidIsland) {
+                if (refocusTimer) clearTimeout(refocusTimer);
+                refocusTimer = setTimeout(() => {
+                    refocusTimer = null;
+                    if (!appActive || target.isDestroyed()) return;
+                    target.show();
+                    target.focus();
+                    try {
+                        app.focus({ steal: true });
+                    } catch {
+                        // Ignore.
+                    }
+                }, 30);
+                refocusTimer.unref?.();
+            }
+        } else {
+            target.show();
+            target.focus();
+        }
     } else {
         logger.main.info('[WindowLifecycle] No app window remains; opening Project Manager');
         // Creation owns ready-to-show. Do not reveal an unpainted window here.
@@ -108,8 +210,56 @@ export function initializeApplicationWindowRecovery(deps: RecoveryDependencies):
         }
         recoverAfterProjectWindowClosed();
     };
-    const onBecomeActive = () => { appActive = true; };
-    const onResignActive = () => { appActive = false; };
+    const onBecomeActive = () => {
+        appActive = true;
+        if (process.platform !== 'darwin') return;
+        if (Date.now() - lastRestoreAt < 900) return;
+        if (cmdTabTimer) clearTimeout(cmdTabTimer);
+        cmdTabTimer = setTimeout(async () => {
+            cmdTabTimer = null;
+            if (!appActive || !dependencies || dependencies.isQuitting() || !app.isReady() || isStartupActivationPending()) return;
+            if (Date.now() - lastRestoreAt < 900) return;
+            if (dependencies.isMenuBarIslandInteracting?.() || dependencies.isTrayPanelVisible?.()) return;
+            const islandVisible = dependencies.isMenuBarIslandVisible?.() ?? false;
+            if (!islandVisible) return;
+            const target = getRestorableProjectWindow() ?? dependencies.getWorkspaceManagerWindow();
+            if (!target || target.isDestroyed()) return;
+            const focused = typeof BrowserWindow.getFocusedWindow === 'function'
+                ? BrowserWindow.getFocusedWindow()
+                : null;
+            const isIsland = !!focused && (dependencies.isMenuBarIslandWindow?.(focused) ?? false);
+            const isTray = !!focused && (dependencies.isTrayPanelWindow?.(focused) ?? false);
+            if (focused && focused !== target && !isIsland && !isTray) return;
+            let needsSwitch =
+                !focused ||
+                isIsland ||
+                isTray ||
+                target.isMinimized() ||
+                (typeof target.isVisible === 'function' && !target.isVisible());
+            if (!needsSwitch) {
+                needsSwitch = await probeWindowHidden(target, 180);
+            }
+            if (!needsSwitch || !appActive || target.isDestroyed()) return;
+            logger.main.info('[WindowLifecycle] Foregrounding window across Spaces on activation', {
+                windowId: target.id,
+                hadFocus: !!focused,
+                islandVisible,
+            });
+            focusTargetAcrossSpaces(target);
+        }, 120);
+        cmdTabTimer.unref?.();
+    };
+    const onResignActive = () => {
+        appActive = false;
+        if (cmdTabTimer) {
+            clearTimeout(cmdTabTimer);
+            cmdTabTimer = null;
+        }
+        if (refocusTimer) {
+            clearTimeout(refocusTimer);
+            refocusTimer = null;
+        }
+    };
     app.on('activate', onActivate);
     app.on('window-all-closed', onAllClosed);
     app.on('did-become-active', onBecomeActive);
@@ -123,6 +273,11 @@ export function initializeApplicationWindowRecovery(deps: RecoveryDependencies):
         pendingRecovery = null;
         if (pendingDismissal) clearImmediate(pendingDismissal);
         pendingDismissal = null;
+        if (cmdTabTimer) clearTimeout(cmdTabTimer);
+        cmdTabTimer = null;
+        if (refocusTimer) clearTimeout(refocusTimer);
+        refocusTimer = null;
+        lastRestoreAt = 0;
         dependencies = null;
         appActive = true;
     };

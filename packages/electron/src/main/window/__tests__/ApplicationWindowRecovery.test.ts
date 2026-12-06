@@ -258,4 +258,58 @@ describe('application window recovery (#1609)', () => {
             expect(createManager).not.toHaveBeenCalled();
         });
     });
+
+    describe('macOS Menu Bar Island Space-switch coordination', () => {
+        let originalPlatform: PropertyDescriptor;
+
+        beforeEach(() => {
+            originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+            Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+        });
+
+        afterEach(() => {
+            Object.defineProperty(process, 'platform', originalPlatform);
+        });
+
+        it('temporarily hides the Menu Bar Island on Dock activation and Cmd+Tab when unfocused', async () => {
+            const hideIsland = vi.fn(() => true);
+            const islandInteracting = vi.fn(() => false);
+            dispose();
+            dispose = initializeApplicationWindowRecovery({
+                isQuitting: () => quitting,
+                getPreferredProjectWindow: () => preferred,
+                getWorkspaceManagerWindow: () => manager,
+                createWorkspaceManagerWindow: createManager,
+                wasWorkspaceManagerManuallyClosed: wasManuallyClosed,
+                isMenuBarIslandVisible: () => true,
+                isMenuBarIslandInteracting: islandInteracting,
+                temporarilyHideMenuBarIsland: hideIsland,
+            });
+
+            const project = windowStub();
+            windows.set(1, project as unknown as BrowserWindow);
+            preferred = project as unknown as BrowserWindow;
+
+            // Cmd+Tab activation with island visible and no focused app window
+            app.emit('did-become-active');
+            await vi.advanceTimersByTimeAsync(160);
+            expect(hideIsland).toHaveBeenCalledWith(950);
+            expect(project.focus).toHaveBeenCalled();
+
+            // Skipping when user is actively interacting with the island
+            hideIsland.mockClear();
+            project.focus.mockClear();
+            islandInteracting.mockReturnValue(true);
+            app.emit('did-become-active');
+            await vi.advanceTimersByTimeAsync(160);
+            expect(hideIsland).not.toHaveBeenCalled();
+            expect(project.focus).not.toHaveBeenCalled();
+
+            // Dock click (activate) hides island before restoring
+            islandInteracting.mockReturnValue(false);
+            app.emit('activate');
+            expect(hideIsland).toHaveBeenCalledWith(950);
+            expect(project.show).toHaveBeenCalled();
+        });
+    });
 });
