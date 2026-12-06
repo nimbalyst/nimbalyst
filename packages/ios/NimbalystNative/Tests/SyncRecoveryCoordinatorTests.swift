@@ -141,6 +141,24 @@ final class SyncRecoveryCoordinatorTests: XCTestCase {
         await Task.yield()
         XCTAssertEqual(attempts, 3, "Repeated active notifications do not reconnect")
     }
+
+    /// A Live Activity push can launch the app in the background. SwiftUI does
+    /// not report the initial `.background` phase, so the first lifecycle event
+    /// is `.active` when the user opens the app. That open must connect.
+    func testBackgroundLaunchConnectsWhenFirstOpened() async {
+        var attempts = 0
+        let coordinator = SyncRecoveryCoordinator(isForeground: false) {
+            attempts += 1
+            return true
+        }
+        defer { coordinator.cancel() }
+        coordinator.configure(identity: "account")
+        coordinator.request(reason: "credentials")
+        await Task.yield()
+        XCTAssertEqual(attempts, 0, "No socket is opened during a background launch")
+        coordinator.setForeground(true)
+        await eventually { attempts == 1 }
+    }
 }
 
 private actor RecoveryTestClock {

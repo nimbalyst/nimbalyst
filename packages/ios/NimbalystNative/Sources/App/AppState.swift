@@ -73,7 +73,7 @@ public final class AppState: ObservableObject {
     private var jwtRefreshTimer: Timer?
     private var networkObserver: SyncNetworkObserver?
     private var lastCountedRefreshFailure: Date?
-    private lazy var recovery = SyncRecoveryCoordinator { [weak self] in
+    private lazy var recovery = SyncRecoveryCoordinator(isForeground: Self.launchedInForeground) { [weak self] in
         await self?.performSyncRecovery() ?? false
     }
 
@@ -117,6 +117,16 @@ public final class AppState: ObservableObject {
     /// disconnect window has elapsed. Rescheduled on each disconnect; cancelled
     /// on reconnect, logout, or unpair.
     private var degradedBannerCheckTimer: Timer?
+
+    /// False when a push (for example a Live Activity token request) launched
+    /// the app in the background. SwiftUI does not report that initial phase.
+    private static var launchedInForeground: Bool {
+        #if canImport(UIKit)
+        return UIApplication.shared.applicationState != .background
+        #else
+        return true
+        #endif
+    }
 
     public init() {
         // Initialize analytics early so events can be captured throughout the lifecycle

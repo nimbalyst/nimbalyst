@@ -17,15 +17,22 @@ final class SyncRecoveryCoordinator {
     private var identity: String?
     private var needsRecovery = false
     private var attemptFailed = false
-    private(set) var isForeground = true
+    private(set) var isForeground: Bool
 
+    /// `isForeground` is the state at launch. A push can launch the app in the
+    /// background, and SwiftUI never reports that first `.background` phase;
+    /// starting as foreground there connects a socket that dies on suspension
+    /// and leaves the first real open with no transition to recover on.
     init(
+        isForeground: Bool = true,
         sleep: @escaping Sleep = { try await Task.sleep(for: $0) },
         retryDelay: @escaping (Int) -> Duration = { failures in
             .seconds(min(30, pow(2, Double(min(failures, 5)))) * Double.random(in: 0.8...1))
         },
         recover: @escaping @MainActor () async -> Bool
     ) {
+        self.isForeground = isForeground
+        self.needsRecovery = !isForeground
         self.sleep = sleep
         self.retryDelay = retryDelay
         self.recover = recover
