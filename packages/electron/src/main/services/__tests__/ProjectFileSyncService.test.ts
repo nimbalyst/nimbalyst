@@ -2683,6 +2683,58 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
       expect(await readFile(a.abs, 'utf-8')).toBe('B from the phone\n');
     });
 
+    /**
+     * A remote write of the phone's B that has read A (the baseline) and waits at its mkdir, and a save of the doc
+     * that starts meanwhile and waits at its first stat until the write is done. Returns both, and the write's outcome.
+     */
+    async function writeAtMkdirAcrossSave(saved: string | null) {
+      vi.useRealTimers();
+      const a = await seed(path.join('docs', 'a.md'), 'A\n');
+      const gateAt = (call: 'mkdir' | 'stat', target: string) => {
+        let seen = 0;
+        let open!: () => void;
+        const gate = new Promise<void>((resolve) => { open = resolve; });
+        let reach!: () => void;
+        const reached = new Promise<void>((resolve) => { reach = resolve; });
+        const previous = fsMock.spies[call].getMockImplementation()!;
+        fsMock.spies[call].mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+          if (String(p) === target && ++seen === 1) { reach(); await gate; }
+          return previous(p, ...rest);
+        });
+        return { reached, open };
+      };
+      const mkdirGate = gateAt('mkdir', path.dirname(a.abs));
+      const looks = vi.spyOn(service as any, 'writeRemoteFileToDisk');
+      const writing = (service as any).writeRemoteFileToDisk('proj', ws, offer(a.rel, 'B from the phone\n', Date.now() + 60_000));
+      await mkdirGate.reached;
+      if (saved !== null) await writeFile(a.abs, saved, 'utf-8');
+      const statGate = gateAt('stat', a.abs);
+      const saving = service.handleFileSaved(a.abs, ws, 'proj');
+      mkdirGate.open();
+      const outcome = await writing;
+      statGate.open();
+      await saving;
+      return { a, outcome, looks };
+    }
+
+    it('U-5: a changed save that starts while an older remote write waits at its mkdir is kept and pushed', async () => {
+      const { a, outcome } = await writeAtMkdirAcrossSave('C saved here\n');
+      expect(outcome).toBe('superseded');
+      expect(await readFile(a.abs, 'utf-8')).toBe('C saved here\n');
+      expect(provider.pushFileContent).toHaveBeenCalledTimes(1);
+      expect(provider.pushFileContent.mock.calls[0][2]).toBe('C saved here\n');
+      expect(stateOf(a.syncId).baseline?.contentHash).toBe(sha256('C saved here\n'));
+    });
+
+    it('U-5 (unchanged): an unchanged save that starts while a remote write waits at its mkdir lets the write run again after it', async () => {
+      const { a, outcome, looks } = await writeAtMkdirAcrossSave(null);
+      expect(outcome).toBe('superseded');
+      expect(provider.pushFileContent).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(looks).toHaveBeenCalledTimes(2));
+      expect(await looks.mock.results[1].value).toBe('written');
+      expect(await readFile(a.abs, 'utf-8')).toBe('B from the phone\n');
+    });
+
     it('U-3 (in flight): a local save while the retry reads the doc stops the retry before it writes', async () => {
       const { a, unlock } = await lockedWhileOffered();
       unlock();

@@ -123,6 +123,13 @@ export class ProjectFileSyncService {
   private projectLife = new Map<string, number>();
   private serviceLife = 0;
   private lifeSeq = 0;
+  /**
+   * Local saves of a doc in progress, by project and syncId, set before the save's first await. While one is
+   * in progress a remote look at the doc does not write, delete or settle anything: it stops and leaves a
+   * `redo`. A save that changed the doc then counts as a newer message (the redos are dropped); a save that
+   * proves unchanged runs them, so a retry or held delete it paused still finishes.
+   */
+  private pendingSaves = new Map<string, { count: number; redo: Array<() => Promise<unknown>> }>();
   /** The pause before a delete's re-check; a field so tests can stand in for the clock. */
   private waitBeforeLocalDelete = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, LOCAL_DELETE_RECHECK_MS));
   private wikiRules = new ProjectSyncWikiRules({
@@ -367,9 +374,14 @@ export class ProjectFileSyncService {
 
     if (!isProjectSyncPath(filePath, workspacePath)) return;
 
+    const relativePath = path.relative(workspacePath, filePath);
+    const syncId = this.syncIdFromPath(relativePath);
+    // Before any await: a remote write already past its read must not land on
+    // what this save is about to read and push.
+    const key = this.beginSave(encryptedProjectId, syncId);
+    // Any way out but the proven-unchanged one below counts as a change.
+    let changed = true;
     try {
-      const relativePath = path.relative(workspacePath, filePath);
-      const syncId = this.syncIdFromPath(relativePath);
       const stat = await fs.stat(filePath);
       if (exceedsProjectSyncLimit(stat.size, relativePath)) {
         this.oversizedWarnings.warn(filePath, stat.size);
@@ -392,15 +404,14 @@ export class ProjectFileSyncService {
       // It also supersedes nothing: a remote offer held or retried for the doc
       // was decided against this same content, and still applies.
       if (this.projectStates.get(encryptedProjectId)?.get(syncId)?.contentHash === stamp.hash) {
+        changed = false;
         await this.recordDiskStamps(encryptedProjectId, [{ syncId, stamp }]);
         return;
       }
 
       // A save that changed the doc is newer than any remote offer still held,
       // retried or being looked at: those must not write over it or delete it,
-      // and the push below is what the server gets. Superseded before the push,
-      // with no await since the check above, so the baseline cannot advance to
-      // this content while an older look could still act on it.
+      // and the push below is what the server gets.
       this.supersedeHeldDelete(encryptedProjectId, syncId);
 
       const outcome = await this.provider.pushFileContent(
@@ -418,7 +429,31 @@ export class ProjectFileSyncService {
       await this.recordDiskStamps(encryptedProjectId, [{ syncId, stamp }]);
     } catch (err) {
       logger.main.error(`[ProjectFileSync] Failed to push file save:`, err);
+    } finally {
+      this.endSave(encryptedProjectId, syncId, key, changed);
     }
+  }
+
+  private beginSave(projectId: string, syncId: string): string {
+    const key = this.docKey(projectId, syncId);
+    const save = this.pendingSaves.get(key);
+    if (save) save.count++;
+    else this.pendingSaves.set(key, { count: 1, redo: [] });
+    return key;
+  }
+
+  private endSave(projectId: string, syncId: string, key: string, changed: boolean): void {
+    // A change supersedes (and drops the redos); the push above already did unless the save failed first.
+    if (changed) this.supersedeHeldDelete(projectId, syncId);
+    const save = this.pendingSaves.get(key);
+    if (!save || --save.count > 0) return;
+    this.pendingSaves.delete(key);
+    for (const redo of save.redo) void redo();
+  }
+
+  /** A remote look stopped only because a save of the doc is in progress: it runs again when the save proves unchanged. */
+  private redoAfterSave(key: string, redo: () => Promise<unknown>): void {
+    this.pendingSaves.get(key)?.redo.push(redo);
   }
 
   /**
@@ -538,6 +573,9 @@ export class ProjectFileSyncService {
     for (const check of this.localDeleteChecks.values()) if (mine(check.projectId)) check.superseded = true;
     for (const key of [...this.unknownRetries.keys()]) {
       if (projectId === null || key.startsWith(`${projectId}\0`)) this.cancelUnknownRetry(key);
+    }
+    for (const [key, save] of this.pendingSaves) {
+      if (projectId === null || key.startsWith(`${projectId}\0`)) save.redo = [];
     }
     for (const [p, w] of [...this.deferredRemoteWrites]) if (mine(w.projectId)) this.deferredRemoteWrites.delete(p);
     for (const [p, d] of [...this.deferredRemoteDeletes]) if (mine(d.projectId)) this.deferredRemoteDeletes.delete(p);
@@ -840,6 +878,12 @@ export class ProjectFileSyncService {
       });
       // Checked after the last read: a newer message, or a disconnect, may have arrived during the wait or the read.
       if (held?.superseded || this.lifeOf(projectId) !== life) return 'superseded';
+      // A local save of the doc is in progress: it decides first, and this
+      // offer is looked at again if the save proves unchanged.
+      if (this.pendingSaves.has(key)) {
+        this.redoAfterSave(key, () => this.writeRemoteFileToDisk(projectId, workspacePath, file, 'wait', attempt, life));
+        return 'superseded';
+      }
 
       if (plan === 'leave-unknown') {
         // Nothing deleted, written or recorded. The offer is looked at again a
@@ -925,6 +969,10 @@ export class ProjectFileSyncService {
       // local save (or a newer remote message, or a disconnect) during the
       // read or the mkdir is newer than this offer, which must not replace it.
       if (this.lastMessageAbout.get(key) !== lookBegan || this.lifeOf(projectId) !== life) return 'superseded';
+      if (this.pendingSaves.has(key)) {
+        this.redoAfterSave(key, () => this.writeRemoteFileToDisk(projectId, workspacePath, file, 'wait', attempt, life));
+        return 'superseded';
+      }
 
       // Suppress file watcher echo for this write
       this.suppressFileWatcherEcho(filePath);
@@ -984,6 +1032,8 @@ export class ProjectFileSyncService {
     const held = this.heldDeletes.get(key);
     if (held) held.superseded = true;
     this.cancelUnknownRetry(key);
+    const save = this.pendingSaves.get(key);
+    if (save) save.redo = [];
   }
 
   private releaseHeldDelete(held: DocHold): void {
@@ -1203,6 +1253,10 @@ export class ProjectFileSyncService {
     // A newer message about the doc (a local save, a remote offer) or a
     // disconnect during the read decides instead of this delete.
     if (this.lastMessageAbout.get(key) !== lookBegan || this.lifeOf(projectId) !== life) return;
+    if (this.pendingSaves.has(key)) {
+      this.redoAfterSave(key, () => this.resolveDeferredDelete(deferred, attempt));
+      return;
+    }
     if (local.kind === 'absent') {
       // File already gone locally -- nothing to delete; just clear our state.
       await this.deleteBaseline(projectId, syncId);
