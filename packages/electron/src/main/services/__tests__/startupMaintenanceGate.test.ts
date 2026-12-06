@@ -15,7 +15,10 @@ import {
 } from '../databaseRetentionMaintenance';
 
 const maintenanceStore = vi.hoisted(() => ({ days: 30, cursor: 0 }));
+const appSettings = vi.hoisted(() => new Map<string, unknown>());
 vi.mock('../../utils/store', () => ({
+  getAppSetting: (key: string) => appSettings.get(key),
+  setAppSetting: (key: string, value: unknown) => { appSettings.set(key, value); },
   getDatabaseMaintenanceSettings: () => ({
     backupCopiesKept: 2,
     backupIntervalHours: 12,
@@ -30,6 +33,7 @@ vi.mock('../../utils/store', () => ({
 describe('startupMaintenanceGate', () => {
   afterEach(() => {
     __resetStartupMaintenanceGateForTests();
+    appSettings.clear();
     vi.useRealTimers();
   });
 

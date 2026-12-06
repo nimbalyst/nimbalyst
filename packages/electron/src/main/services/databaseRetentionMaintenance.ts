@@ -4,8 +4,9 @@
  * Retention passes existed for tool output, queued prompts and document
  * history, but the first two had no automatic caller and history only ran from
  * an awaited startup step, so the local database grew without bound. Each task
- * here runs once after first-usable (never inline at init; see
- * packages/electron/DATABASE.md) and then once a day while the app stays open.
+ * here runs after first-usable (never inline at init; see
+ * packages/electron/DATABASE.md) when it has not succeeded in the last day,
+ * and again each day while the app stays open.
  *
  * VACUUM is deliberately not scheduled: these passes free pages inside the
  * file, and giving them back to the filesystem stays an explicit user step.
@@ -14,8 +15,10 @@
 import { runWhenFirstUsable as defaultRunWhenFirstUsable } from './startupMaintenanceGate';
 import { logger } from '../utils/logger';
 import {
+  getAppSetting,
   getDatabaseMaintenanceSettings,
   getToolOutputRetentionCursor,
+  setAppSetting,
   setToolOutputRetentionCursor,
 } from '../utils/store';
 import type { RetentionResult } from '../database/toolOutputRetentionPass';
@@ -36,14 +39,36 @@ export const TOOL_RETENTION_ROWS_PER_RUN = 20_000;
 /** Pause between bounded retention requests so foreground queries interleave. */
 const TOOL_RETENTION_INTER_RUN_DELAY_MS = 1000;
 
+/** How often a running app checks whether a daily job has come due. */
+const DUE_CHECK_MS = 60 * 60 * 1000;
+
+/**
+ * App-setting key: `{ [label]: epochMs }` of each daily job's last successful
+ * run. Before it, every launch ran every job, so a day of restarts ran them all
+ * each time, on the shared SQLite worker while the app was starting. On a cold
+ * launch whose gate released on its ceiling, tool-output retention took 8.4s
+ * and tracker-body-cache retention 9.5s, mostly queued behind startup work
+ * (NIM-7868).
+ */
+const LAST_RUN_KEY = 'dailyMaintenanceLastRun';
+
 export interface MaintenanceSchedulerDeps {
   runWhenFirstUsable?: (label: string, fn: () => Promise<unknown> | unknown) => void;
   setInterval?: (fn: () => void, ms: number) => { unref?: () => void };
+  now?: () => number;
+}
+
+function readLastRuns(): Record<string, number> {
+  const value = getAppSetting<Record<string, number>>(LAST_RUN_KEY);
+  return value && typeof value === 'object' ? value : {};
 }
 
 /**
- * Run `fn` once after first-usable, then every day. Overlapping runs are
- * skipped, and a failure is logged without stopping later runs.
+ * Run `fn` after first-usable when it has not succeeded in the last day, then
+ * whenever a day has passed since its last success while the app stays open.
+ * The last success persists across launches; a failed run is not recorded, so
+ * the next launch retries it. Overlapping runs are skipped, and a failure is
+ * logged without stopping later runs.
  */
 export function scheduleDailyMaintenance(
   label: string,
@@ -52,12 +77,18 @@ export function scheduleDailyMaintenance(
 ): void {
   const runWhenFirstUsable = deps.runWhenFirstUsable ?? defaultRunWhenFirstUsable;
   const every = deps.setInterval ?? setInterval;
+  const now = deps.now ?? Date.now;
   let running = false;
+  const due = () => {
+    const last = readLastRuns()[label];
+    return typeof last !== 'number' || now() - last >= DAILY_MS || last > now();
+  };
   const run = async () => {
-    if (running) return;
+    if (running || !due()) return;
     running = true;
     try {
       await fn();
+      setAppSetting(LAST_RUN_KEY, { ...readLastRuns(), [label]: now() });
     } finally {
       running = false;
     }
@@ -68,7 +99,7 @@ export function scheduleDailyMaintenance(
     } finally {
       const timer = every(() => {
         run().catch((err) => logger.main.error(`[DatabaseRetention] '${label}' failed:`, err));
-      }, DAILY_MS);
+      }, DUE_CHECK_MS);
       timer.unref?.();
     }
   });
