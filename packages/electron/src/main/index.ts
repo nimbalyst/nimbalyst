@@ -41,8 +41,14 @@ import { createWorkspaceManagerWindow, getWorkspaceManagerWindow, openOrFocusWor
 import { initializeApplicationWindowRecovery } from './window/ApplicationWindowRecovery';
 import { handleSecondInstance } from './window/secondInstanceActivation';
 import { createTeamManagementWindow, setupTeamManagementHandlers } from './window/TeamManagementWindow';
-import { setupTrayPanelHandlers } from './window/TrayPanelWindow';
-import { setupMenuBarIslandHandlers } from './window/MenuBarIslandWindow';
+import { hideTrayPanelWindow, isTrayPanelVisible, isTrayPanelWindow, setupTrayPanelHandlers } from './window/TrayPanelWindow';
+import {
+    isMenuBarIslandInteracting,
+    isMenuBarIslandVisible,
+    isMenuBarIslandWindow,
+    setupMenuBarIslandHandlers,
+    temporarilyHideMenuBarIslandForSpaceSwitch,
+} from './window/MenuBarIslandWindow';
 import { applyDockIcon } from './utils/dockIcon';
 import { showSplashScreen, closeSplashScreen } from './window/SplashScreen';
 import { registerFileHandlers } from './ipc/FileHandlers';
@@ -3294,6 +3300,13 @@ if (ownsAppLifecycle()) {
         getWorkspaceManagerWindow,
         createWorkspaceManagerWindow,
         wasWorkspaceManagerManuallyClosed,
+        isMenuBarIslandWindow,
+        isMenuBarIslandVisible,
+        isMenuBarIslandInteracting,
+        temporarilyHideMenuBarIsland: temporarilyHideMenuBarIslandForSpaceSwitch,
+        isTrayPanelWindow,
+        isTrayPanelVisible,
+        hideTrayPanelWindow,
     });
 }
 

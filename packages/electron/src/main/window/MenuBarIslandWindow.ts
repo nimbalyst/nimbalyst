@@ -32,6 +32,7 @@ import {
   type IslandPlacement,
 } from './islandGeometry';
 import { markWindowTransparent } from './transparentWindows';
+import { isTrayPanelWindow } from './TrayPanelWindow';
 
 /**
  * The menu bar island: the second render style for the fleet strip.
@@ -55,6 +56,11 @@ const HIDE_VITE_ERROR_OVERLAY_CSS = 'vite-error-overlay { display: none !importa
 let islandWindow: BrowserWindow | null = null;
 let islandRendererReady = false;
 let pollTimer: NodeJS.Timeout | null = null;
+let spaceSwitchTimer: NodeJS.Timeout | null = null;
+let fullscreenLeaveTimer: NodeJS.Timeout | null = null;
+let fullscreenWatcherInstalled = false;
+let onBrowserWindowCreated: ((_event: Electron.Event, window: BrowserWindow) => void) | null = null;
+const watchedFullscreenWindows = new WeakSet<BrowserWindow>();
 let islandRect: IslandRect = { left: 0, top: 0, width: 0, height: 0 };
 let hover: HoverState = { hovered: false, outsideSince: 0 };
 let pinned = false;
@@ -257,7 +263,9 @@ function createIslandWindow(): BrowserWindow {
     // Re-assert the bounds now that the level is above the menu bar.
     const { anchor: _anchor, ...bounds } = targetPlacement();
     loadedWindow.setBounds(bounds);
-    loadedWindow.showInactive();
+    if (canShowMenuBarIsland()) {
+      loadedWindow.showInactive();
+    }
     // The renderer pulls the glyph and its first frame itself once mounted --
     // see `requestInit`. Pushing here would land before React subscribes.
   }
@@ -391,6 +399,139 @@ function handleDisplayChange(): void {
   pushState();
 }
 
+// ─── Fullscreen & Space-switch coordination (macOS) ──────────────────────────
+
+function hasFullscreenAppWindow(): boolean {
+  if (process.platform !== 'darwin') return false;
+  if (typeof BrowserWindow.getAllWindows !== 'function') return false;
+  try {
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (!w || w.isDestroyed()) continue;
+      if (w === islandWindow || isTrayPanelWindow(w)) continue;
+      if (typeof w.isFullScreen === 'function' && w.isFullScreen()) return true;
+    }
+  } catch {
+    // Ignore transient Electron teardown errors.
+  }
+  return false;
+}
+
+function canShowMenuBarIsland(): boolean {
+  if (shutDown || !islandWindow || islandWindow.isDestroyed() || !islandRendererReady) return false;
+  if (spaceSwitchTimer) return false;
+  if (hasFullscreenAppWindow()) return false;
+  return true;
+}
+
+function hideIslandForFullscreen(): void {
+  if (spaceSwitchTimer) {
+    clearTimeout(spaceSwitchTimer);
+    spaceSwitchTimer = null;
+  }
+  if (fullscreenLeaveTimer) {
+    clearTimeout(fullscreenLeaveTimer);
+    fullscreenLeaveTimer = null;
+  }
+  if (islandWindow && !islandWindow.isDestroyed() && islandWindow.isVisible()) {
+    try {
+      islandWindow.hide();
+    } catch {
+      // Ignore transient hide failure.
+    }
+  }
+}
+
+function watchWindowFullscreen(win: BrowserWindow): void {
+  if (!win || win.isDestroyed() || watchedFullscreenWindows.has(win)) return;
+  if (win === islandWindow || isTrayPanelWindow(win)) return;
+  if (typeof win.on !== 'function') return;
+  watchedFullscreenWindows.add(win);
+  win.on('enter-full-screen', hideIslandForFullscreen);
+  win.on('leave-full-screen', () => {
+    if (fullscreenLeaveTimer) clearTimeout(fullscreenLeaveTimer);
+    fullscreenLeaveTimer = setTimeout(() => {
+      fullscreenLeaveTimer = null;
+      if (canShowMenuBarIsland() && islandWindow && !islandWindow.isVisible()) {
+        try {
+          islandWindow.showInactive();
+        } catch {
+          // Ignore transient show failure.
+        }
+      }
+    }, 750);
+    fullscreenLeaveTimer.unref?.();
+  });
+}
+
+function ensureFullscreenIslandWatcher(): void {
+  if (fullscreenWatcherInstalled || process.platform !== 'darwin') return;
+  fullscreenWatcherInstalled = true;
+  if (typeof BrowserWindow.getAllWindows === 'function') {
+    try {
+      for (const w of BrowserWindow.getAllWindows()) {
+        watchWindowFullscreen(w);
+      }
+    } catch {
+      // Ignore.
+    }
+  }
+  if (typeof app.on === 'function') {
+    onBrowserWindowCreated = (_event, win) => watchWindowFullscreen(win);
+    app.on('browser-window-created', onBrowserWindowCreated);
+  }
+}
+
+export function isMenuBarIslandVisible(): boolean {
+  return !!islandWindow && !islandWindow.isDestroyed() && islandWindow.isVisible();
+}
+
+export function isMenuBarIslandInteracting(): boolean {
+  try {
+    if (hover.hovered || pinned || !!dragging || resizing || !ignoringMouse) return true;
+    if (islandWindow && !islandWindow.isDestroyed() && islandWindow.isVisible()) {
+      const pt = screen.getCursorScreenPoint();
+      if (isCursorOverIsland(pt, islandWindow.getBounds(), islandRect)) return true;
+    }
+  } catch {
+    // Ignore transient bounds/screen queries.
+  }
+  return false;
+}
+
+/**
+ * Temporarily hide the Menu Bar Island while macOS switches Spaces (e.g. via
+ * Cmd+Tab or Dock click). Because `islandWindow` is a regular NSWindow ordered
+ * on Desktop 1, leaving it visible during activation can prevent WindowServer
+ * from transitioning to a main window on another Space or bounce back to Desktop.
+ */
+export function temporarilyHideMenuBarIslandForSpaceSwitch(durationMs = 950): boolean {
+  if (!islandWindow || islandWindow.isDestroyed()) return false;
+  const wasVisible = islandWindow.isVisible();
+  if (!wasVisible && !spaceSwitchTimer) return false;
+  if (wasVisible && isMenuBarIslandInteracting()) return false;
+  if (wasVisible) {
+    try {
+      islandWindow.hide();
+    } catch {
+      return false;
+    }
+  }
+  if (spaceSwitchTimer) clearTimeout(spaceSwitchTimer);
+  spaceSwitchTimer = setTimeout(() => {
+    spaceSwitchTimer = null;
+    if (!canShowMenuBarIsland()) return;
+    if (islandWindow && !islandWindow.isVisible()) {
+      try {
+        islandWindow.showInactive();
+      } catch {
+        // Ignore transient show failure.
+      }
+    }
+  }, durationMs);
+  spaceSwitchTimer.unref?.();
+  return wasVisible;
+}
+
 // ─── Public surface ──────────────────────────────────────────────────────────
 
 /**
@@ -410,14 +551,20 @@ export function showMenuBarIsland(state: Omit<MenuBarIslandState, 'expanded' | '
 
   // A window built mid-quit keeps Electron from ever finishing the quit.
   if (shutDown) return;
+  ensureFullscreenIslandWatcher();
   latestState = state;
 
   if (!islandWindow || islandWindow.isDestroyed()) {
+    if (hasFullscreenAppWindow()) return;
     islandWindow = createIslandWindow();
     startPolling();
     return;
   }
-  if (islandRendererReady && !islandWindow.isVisible()) islandWindow.showInactive();
+  if (hasFullscreenAppWindow()) {
+    hideIslandForFullscreen();
+    return;
+  }
+  if (canShowMenuBarIsland() && !islandWindow.isVisible()) islandWindow.showInactive();
   startPolling();
   pushState();
 }
@@ -431,6 +578,19 @@ export function shutdownMenuBarIsland(): void {
 /** Tear the island down -- style switched away, or fleet status turned off. */
 export function closeMenuBarIsland(): void {
   stopPolling();
+  if (spaceSwitchTimer) {
+    clearTimeout(spaceSwitchTimer);
+    spaceSwitchTimer = null;
+  }
+  if (fullscreenLeaveTimer) {
+    clearTimeout(fullscreenLeaveTimer);
+    fullscreenLeaveTimer = null;
+  }
+  if (onBrowserWindowCreated && typeof app.removeListener === 'function') {
+    app.removeListener('browser-window-created', onBrowserWindowCreated);
+    onBrowserWindowCreated = null;
+  }
+  fullscreenWatcherInstalled = false;
   hover = { hovered: false, outsideSince: 0 };
   pinned = false;
   dragging = null;

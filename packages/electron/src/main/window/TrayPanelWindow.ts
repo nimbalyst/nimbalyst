@@ -250,6 +250,10 @@ export function isTrayPanelWindow(window: BrowserWindow): boolean {
   return !!trayPanelWindow && !trayPanelWindow.isDestroyed() && window === trayPanelWindow;
 }
 
+export function isTrayPanelVisible(): boolean {
+  return !!trayPanelWindow && !trayPanelWindow.isDestroyed() && trayPanelWindow.isVisible();
+}
+
 export function hideTrayPanelWindow(): void {
   if (trayPanelWindow && !trayPanelWindow.isDestroyed()) trayPanelWindow.hide();
 }
