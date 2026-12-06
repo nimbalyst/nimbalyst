@@ -370,10 +370,6 @@ export class ProjectFileSyncService {
     try {
       const relativePath = path.relative(workspacePath, filePath);
       const syncId = this.syncIdFromPath(relativePath);
-      // A local save is a newer fact about the doc than any remote offer still
-      // held, retried or being looked at: those must not write over it or
-      // delete it. The save's own push is what the server gets.
-      this.supersedeHeldDelete(encryptedProjectId, syncId);
       const stat = await fs.stat(filePath);
       if (exceedsProjectSyncLimit(stat.size, relativePath)) {
         this.oversizedWarnings.warn(filePath, stat.size);
@@ -393,10 +389,19 @@ export class ProjectFileSyncService {
 
       // A save that left the content at the agreed baseline (touch, format-on-
       // save with no change, a re-save) has nothing for the server.
+      // It also supersedes nothing: a remote offer held or retried for the doc
+      // was decided against this same content, and still applies.
       if (this.projectStates.get(encryptedProjectId)?.get(syncId)?.contentHash === stamp.hash) {
         await this.recordDiskStamps(encryptedProjectId, [{ syncId, stamp }]);
         return;
       }
+
+      // A save that changed the doc is newer than any remote offer still held,
+      // retried or being looked at: those must not write over it or delete it,
+      // and the push below is what the server gets. Superseded before the push,
+      // with no await since the check above, so the baseline cannot advance to
+      // this content while an older look could still act on it.
+      this.supersedeHeldDelete(encryptedProjectId, syncId);
 
       const outcome = await this.provider.pushFileContent(
         encryptedProjectId,
@@ -565,11 +570,20 @@ export class ProjectFileSyncService {
   // MARK: - Sync Response Handling
 
   private async handleSyncResponse(projectId: string, response: ProjectSyncResponse): Promise<void> {
+    // The whole response belongs to the connection it came on. A disconnect or
+    // shutdown while it is applied stops the rest of it (writes, deletes,
+    // pushes): the disconnect clears the baselines the conflict guard needs, and
+    // the next connect asks the server again.
+    const life = this.lifeOf(projectId);
+    const live = () => this.lifeOf(projectId) === life;
     // Pushes whose ack was lost and which the server says it holds are agreed
     // content; settle them before the diff below consults the baseline.
-    for (const p of response.confirmedPushes ?? []) await this.setBaseline(projectId, p.syncId, p.contentHash, p.lastModifiedAt);
+    for (const p of response.confirmedPushes ?? []) {
+      if (!live()) return;
+      await this.setBaseline(projectId, p.syncId, p.contentHash, p.lastModifiedAt);
+    }
     const cache = this.fileMapFor(projectId);
-    if (!cache) return;
+    if (!cache || !live()) return;
 
     const startedAt = Date.now();
     const updatedCount = response.updatedFiles.length;
@@ -588,7 +602,8 @@ export class ProjectFileSyncService {
     // Deletes the offers decided on, each decided again after one shared wait.
     const recheck: HeldDelete[] = [];
     for (const file of filesToWrite) {
-      record(await this.writeRemoteFileToDisk(projectId, cache.workspacePath, file, recheck), file.syncId);
+      if (!live()) break;
+      record(await this.writeRemoteFileToDisk(projectId, cache.workspacePath, file, recheck, 0, life), file.syncId);
     }
     if (recheck.length > 0) {
       try {
@@ -609,6 +624,7 @@ export class ProjectFileSyncService {
 
     // Delete files that were deleted on server
     for (const syncId of response.deletedSyncIds) {
+      if (!live()) return;
       this.supersedeHeldDelete(projectId, syncId);
       const filePath = cache.fileMap.get(syncId);
       if (filePath) {
@@ -623,7 +639,7 @@ export class ProjectFileSyncService {
     }
 
     // Push files the server needs from us
-    if (response.needFromClient.length > 0) {
+    if (response.needFromClient.length > 0 && live()) {
       const pushPhaseStart = Date.now();
       const filesToPush: Array<{
         syncId: string;
@@ -634,6 +650,7 @@ export class ProjectFileSyncService {
       }> = [];
 
       for (const syncId of response.needFromClient) {
+        if (!live()) return;
         const filePath = cache.fileMap.get(syncId);
         if (!filePath) continue;
 
@@ -658,7 +675,7 @@ export class ProjectFileSyncService {
       const readPhaseMs = Date.now() - pushPhaseStart;
       logger.main.info(`[ProjectFileSync] handleSyncResponse read ${filesToPush.length}/${response.needFromClient.length} needFromClient files in ${readPhaseMs}ms`);
 
-      if (filesToPush.length > 0) {
+      if (filesToPush.length > 0 && live()) {
         const networkStart = Date.now();
         const outcome = await this.provider!.pushFileBatch(projectId, filesToPush);
         // The server requested these because the client's copy was newer; once
@@ -768,6 +785,9 @@ export class ProjectFileSyncService {
    *   superseded it.
    * @param attempt how many scheduled retries of an unknown local copy came
    *   before this look (UNKNOWN_LOCAL_RETRY_MS).
+   * @param responseLife the project's lifecycle when the sync response this
+   *   offer came in began; a look that starts after a disconnect then acts on
+   *   nothing. Other callers use the lifecycle at the look's start.
    */
   private async writeRemoteFileToDisk(
     projectId: string,
@@ -775,6 +795,7 @@ export class ProjectFileSyncService {
     file: ProjectSyncFileUpdate,
     deletes: HeldDelete[] | 'wait' | HeldDelete = 'wait',
     attempt = 0,
+    responseLife?: string,
   ): Promise<RemoteWriteOutcome | 'recheck'> {
     const filePath = path.join(workspacePath, file.relativePath);
     // An older client may have pushed wiki trash; it is not restored into the
@@ -788,7 +809,7 @@ export class ProjectFileSyncService {
     if (!held) this.supersedeHeldDelete(projectId, file.syncId);
     const key = this.docKey(projectId, file.syncId);
     const lookBegan = this.lastMessageAbout.get(key);
-    const life = held ? held.life : this.lifeOf(projectId);
+    const life = held ? held.life : responseLife ?? this.lifeOf(projectId);
 
     // Never overwrite an editor's unsaved buffer. Hold the remote write until the
     // editor saves or closes, then retry it through the normal guard below. A

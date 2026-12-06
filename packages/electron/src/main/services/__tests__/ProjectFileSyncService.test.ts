@@ -2565,6 +2565,38 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
     }
   }
 
+  it('L-3: a disconnect while a sync response is underway stops the rest of it: no overwrite of a later unpushed edit, no push', async () => {
+    const a = await seed(path.join('docs', 'a.md'), 'A\n');
+    const b = await seed(path.join('docs', 'b.md'), 'B\n');
+    const c = await seed(path.join('docs', 'c.md'), 'C\n');
+    await writeFile(b.abs, 'B edited here, not pushed\n', 'utf-8');
+    // The response's read of a.md waits until the disconnect.
+    let reads = 0;
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    let reach!: () => void;
+    const reached = new Promise<void>((resolve) => { reach = resolve; });
+    fsMock.spies.readFile.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+      if (String(p) === a.abs && ++reads === 1) { reach(); await gate; }
+      return fsMock.real.readFile(p, ...rest);
+    });
+    const later = Date.now() + 60_000;
+    const pending = respond({
+      updatedFiles: [offer(a.rel, 'A from the phone\n', later), offer(b.rel, 'B from the phone\n', later)],
+      needFromClient: [c.syncId],
+    });
+    await reached;
+    (provider as any).disconnect = vi.fn();
+    service.disconnectProject('proj');
+    open();
+    await pending;
+    expect(await readFile(a.abs, 'utf-8')).toBe('A\n');
+    expect(await readFile(b.abs, 'utf-8')).toBe('B edited here, not pushed\n');
+    expect(provider.pushFileBatch).not.toHaveBeenCalled();
+    expect(provider.pushFileContent).not.toHaveBeenCalled();
+    expect(provider.deleteFile).not.toHaveBeenCalled();
+  });
+
   // U: an unknown local copy (a lock, a denied read) that clears with no file event is looked at again on a
   // bounded backoff, and the retry runs the whole guard again. The clock is faked; the fs is real.
   describe('retry of an unknown local copy', () => {
@@ -2637,6 +2669,18 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
       for (const r of looks.mock.results) await r.value;
       expect(await readFile(a.abs, 'utf-8')).toBe('C saved here\n');
       expect(stateOf(a.syncId).baseline?.contentHash).toBe(sha256('C saved here\n'));
+    });
+
+    it('U-4: a save that leaves the doc at its baseline keeps the pending retry, so the phone copy still lands', async () => {
+      const { a, unlock } = await lockedWhileOffered();
+      unlock();
+      await service.handleFileSaved(a.abs, ws, 'proj'); // a re-save of the unchanged A: nothing to push
+      expect(provider.pushFileContent).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(1);
+      const looks = vi.spyOn(service as any, 'writeRemoteFileToDisk');
+      await vi.advanceTimersToNextTimerAsync();
+      expect(await looks.mock.results[0].value).toBe('written');
+      expect(await readFile(a.abs, 'utf-8')).toBe('B from the phone\n');
     });
 
     it('U-3 (in flight): a local save while the retry reads the doc stops the retry before it writes', async () => {
