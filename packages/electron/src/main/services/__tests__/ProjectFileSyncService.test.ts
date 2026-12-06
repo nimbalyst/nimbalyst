@@ -2389,7 +2389,7 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
       const hold = holdNextWait();
       const pending = respond({ newFiles: [offer(one.rel, one.content)] });
       await hold.holding;
-      await respondFor('p2', { updatedFiles: [offer('README.md', 'project two, edited on the phone\n', Date.now())] });
+      await respondFor('p2', { updatedFiles: [offer('README.md', 'project two, edited on the phone\n', Date.now() + 60_000)] });
       hold.release();
       await pending;
       expect(await readFile(abs2, 'utf-8')).toBe('project two, edited on the phone\n');
