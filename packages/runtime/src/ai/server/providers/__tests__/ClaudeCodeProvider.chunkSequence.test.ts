@@ -818,7 +818,7 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
             {
               type: 'tool_result',
               tool_use_id: 'toolu_auto',
-              content: 'Command running in background with ID: b0hywzbc1.',
+              content: 'Command running in background with ID: task_1.',
               is_error: false,
             },
           ],
@@ -938,7 +938,7 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
             {
               type: 'tool_result',
               tool_use_id: 'toolu_fast',
-              content: 'Command running in background with ID: b0hywzbc1.',
+              content: 'Command running in background with ID: task_1.',
               is_error: false,
             },
           ],
@@ -995,7 +995,7 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
             {
               type: 'tool_result',
               tool_use_id: 'toolu_fast',
-              content: 'Command running in background with ID: b0hywzbc1.',
+              content: 'Command running in background with ID: task_1.',
               is_error: false,
             },
           ],
@@ -1314,6 +1314,102 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
     }
   });
 
+  it('lets Stop release a quiet shell acknowledged before task_started', async () => {
+    const { provider } = await makeProvider();
+    const live = liveQuery();
+    const wake = vi.fn();
+    provider.on('teammate:messageWhileIdle', wake);
+    queryMock.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+      live.attach(prompt);
+      return live.query;
+    });
+    live.send(INIT_CHUNK,
+      { type: 'assistant', message: { id: 'launch', content: [
+        { type: 'tool_use', id: 'toolu_shell', name: 'Bash', input: {} },
+      ] } },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_shell',
+        content: 'Command running in background with ID: shell.' }] } },
+      { type: 'system', subtype: 'task_started', task_type: 'local_bash', task_id: 'shell',
+        tool_use_id: 'toolu_shell', is_backgrounded: false },
+      { type: 'result', subtype: 'success', num_turns: 1 });
+    vi.useFakeTimers();
+    const turn = runTurn(provider, 'run the shell');
+    try {
+      await vi.waitFor(() => expect(provider.canAcceptFollowUpDuringDrain()).toBe(true));
+      await vi.advanceTimersByTimeAsync(35 * 60_000);
+      expect(live.promptStreamEnded).toBe(false);
+    } finally {
+      provider.abort();
+      vi.useRealTimers();
+      await turn;
+    }
+    expect(live.promptStreamEnded).toBe(true);
+    expect(wake).not.toHaveBeenCalled();
+  });
+
+  it('reports an unknown shell outcome if its SDK iterator ends before the command settles', async () => {
+    const { provider } = await makeProvider();
+    const wake = vi.fn();
+    provider.on('teammate:messageWhileIdle', wake);
+    queryMock.mockImplementation(() => scriptQuery([
+      INIT_CHUNK,
+      { type: 'system', subtype: 'task_started', task_type: 'local_bash', task_id: 'shell',
+        is_backgrounded: true, description: 'capture' },
+      { type: 'result', subtype: 'success', num_turns: 1 },
+    ]));
+    await runTurn(provider, 'run the shell');
+    expect(wake).toHaveBeenCalledOnce();
+    expect(wake.mock.calls[0][0].message).toContain('capture. Their outcome is unknown');
+    expect(queryMock).toHaveBeenCalledOnce();
+  });
+  it('restores the subagent silence window when the last background shell settles', async () => {
+    const { provider } = await makeProvider();
+    const live = liveQuery();
+    queryMock.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+      live.attach(prompt);
+      return live.query;
+    });
+    live.send(INIT_CHUNK,
+      { type: 'system', subtype: 'task_started', task_type: 'local_bash', task_id: 'shell', is_backgrounded: true },
+      { type: 'system', subtype: 'task_started', task_type: 'local_agent', task_id: 'agent' },
+      { type: 'result', subtype: 'success', num_turns: 1 });
+    vi.useFakeTimers();
+    const turn = runTurn(provider, 'start both tasks');
+    try {
+      await vi.waitFor(() => expect(provider.canAcceptFollowUpDuringDrain()).toBe(true));
+      await vi.advanceTimersByTimeAsync(35 * 60_000);
+      expect(live.promptStreamEnded).toBe(false);
+      live.send({ type: 'system', subtype: 'task_notification', task_id: 'shell', status: 'completed' });
+      await vi.advanceTimersByTimeAsync(5 * 60_000 + 1);
+      expect(live.promptStreamEnded).toBe(true);
+    } finally {
+      provider.abort();
+      vi.useRealTimers();
+      await turn;
+    }
+  });
+  it('reports a CLI background deadline once and omits the partial output file', async () => {
+    const { provider } = await makeProvider();
+    const wake = vi.fn();
+    provider.on('teammate:messageWhileIdle', wake);
+    queryMock.mockImplementation(() => scriptQuery([
+      INIT_CHUNK,
+      { type: 'system', subtype: 'task_started', task_type: 'local_bash', task_id: 'shell',
+        is_backgrounded: true, description: 'capture' },
+      { type: 'result', subtype: 'success', num_turns: 1 },
+      { type: 'system', subtype: 'task_notification', task_id: 'shell', status: 'stopped',
+        summary: 'Background command "capture" was stopped after reaching its background time limit',
+        output_file: '/tmp/partial.output' },
+    ]));
+
+    await runTurn(provider, 'start capture');
+    expect(wake).toHaveBeenCalledOnce();
+    const message = wake.mock.calls[0][0].message;
+    expect(message).toContain('process outcome is unknown');
+    expect(message).toContain('Do not restart it automatically');
+    expect(message).not.toContain('partial.output');
+    expect(queryMock).toHaveBeenCalledOnce();
+  });
   // NIM-7327 follow-up: a prompt sent after the answer, while a backgrounded
   // shell keeps the turn draining, used to wait for the shell (up to 30 min)
   // or kill it via Send now. It is now delivered on the same live query, and
@@ -1345,10 +1441,15 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
       { type: 'result', subtype: 'success', is_error: false, num_turns: 1 },
     );
     const first: StreamChunk[] = [];
+    vi.useFakeTimers();
     const firstTurn = runTurn(provider, 'start the shell', (chunk) => first.push(chunk));
-    await waitFor(() => first.some((chunk) => chunk.type === 'complete'));
-    await waitFor(() => provider.canAcceptFollowUpDuringDrain());
-
+    try {
+      await vi.waitFor(() => expect(provider.canAcceptFollowUpDuringDrain()).toBe(true));
+      await vi.advanceTimersByTimeAsync(35 * 60_000);
+      expect(live.promptStreamEnded).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
     const second: StreamChunk[] = [];
     const secondTurn = runTurn(provider, 'follow up', (chunk) => second.push(chunk));
     await waitFor(() => live.prompts.length === 2);

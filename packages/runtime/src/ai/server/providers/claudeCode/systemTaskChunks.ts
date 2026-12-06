@@ -189,6 +189,9 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
         // A 'stopped' that arrives after our grace timer closed the stream is
         // our own kill, not a user stop — report it as one. #1355.
         killedByTeardown: status === 'stopped' && graceExpired,
+        ...(status === 'stopped' && existing.taskType === 'local_bash'
+          && typeof chunk.summary === 'string' && chunk.summary.endsWith(' was stopped after reaching its background time limit')
+          && { backgroundDeadlineReached: true }),
         elapsedMs: Date.now() - existing.startedAt,
       };
       if (shouldRecordTerminalNotification(existing, draining)) {
