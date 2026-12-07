@@ -13,6 +13,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 <!-- Changes to existing functionality go here -->
+
+### Fixed
+<!-- Bug fixes go here -->
+
+### Removed
+<!-- Removed features go here -->
+
+## [0.85.2] - 2026-12-06
+
+
+### Added
+<!-- New features go here -->
+
+### Changed
+<!-- Changes to existing functionality go here -->
 - Launching repeats less database and disk work: project file sync walks each project's folder once at startup instead of twice, opening a project looks up inline tracker rows once instead of once per markdown file, daily database cleanup runs at most once a day instead of on every launch, and with the Memory extension enabled only trackers and sessions changed since the previous launch are re-sent to its index.
 - When a file is added or deleted in a project, the file tree now re-reads only the folder that changed instead of the whole project, and looking up sessions owned by an extension no longer scans every session in the database.
 - The remote machine picker no longer reads every session in the project on each 15-second check, and a synced session's status change (running, title, queued prompts) or an incremental session sync with no moved sessions no longer re-reads the parent and child links of every session hosted on this device.
@@ -21,6 +36,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 <!-- Bug fixes go here -->
 - The Linux AppImage and .deb start again on distributions with glibc older than 2.42, such as Ubuntu 24.04, Debian 12 and Linux Mint 22. Since 0.82.4 they stayed running at launch without ever opening a window (#1949).
+- The file watcher stays open when its event backlog overflows instead of re-crawling the workspace, and folders excluded by .git/info/exclude or core.excludesFile are no longer watched (#2022, #2046).
+- Project doc sync resyncs after a watcher outage ends, and the ignore rules are re-read when an overflow ends.
+- Doc sync no longer deletes or overwrites a synced doc that exists but cannot be read, sits behind a dangling folder link, or has a newer phone edit it could not write.
+- A remote update to a doc is held while its local save is in progress and no longer overwrites it.
+- iPhone reconnects sync on first open after a background launch.
+- nim-asset:// video streaming, Windows paths, externally opened media and video formats work (#2090).
+- Opened media is authorized by its real target, so a symlink swapped in later cannot serve files outside the workspace.
+- The macOS menu bar island no longer blocks Space switching or bounces out of fullscreen (#2091).
+- Transcript links preserve file:// URLs (#2092).
 
 ### Removed
 <!-- Removed features go here -->
