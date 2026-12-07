@@ -803,11 +803,16 @@ export class ProjectFileSyncService {
    * sync offers the doc again. It is still a newer message about the doc, and
    * supersedes what is held for it as a readable one does: `fileDelete` carries
    * no version, so a delete held from before would remove the newer copy from
-   * every device.
+   * every device. For the same reason it drops a remote write still deferred
+   * for a dirty editor, as a newer readable offer replaces it: replayed when the
+   * editor closes, that older offer could plan a delete.
    */
   private handleUnreadableRemoteFile(projectId: string, syncId: string): void {
     if (!this.fileMapFor(projectId)) return;
     this.supersedeHeldDelete(projectId, syncId);
+    for (const [p, w] of [...this.deferredRemoteWrites]) {
+      if (w.projectId === projectId && w.file.syncId === syncId) this.deferredRemoteWrites.delete(p);
+    }
   }
 
   /**

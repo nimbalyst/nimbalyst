@@ -729,6 +729,128 @@ describe('an unreadable message still supersedes a held delete (Q1)', () => {
   });
 });
 
+describe('an unreadable message drops a remote write deferred for a dirty editor (Q1, adversary r1 B1)', () => {
+  const x = 'docs/x.md';
+  const deletes = () => FakeSocket.log.filter((m) => m.type === 'fileDelete').map((m) => m.syncId);
+  const deferredWrites = () => [...(service as any).deferredRemoteWrites.keys()];
+
+  /**
+   * docs/x.md synced at v1 and open with unsaved edits. A readable offer of the version this desktop holds
+   * (the phone re-saved it unchanged, or a re-offer) is deferred for the dirty editor. The file is then
+   * removed from disk while the editor stays dirty.
+   */
+  async function staleDeferredThenGone() {
+    await connectWith({ [x]: 'x v1\n' });
+    const filePath = path.join(ws, x);
+    dirtyEditorRegistry.setDirty(filePath, true);
+    await broadcast(await entry(x, 'x v1\n', T0 + 30_000));
+    expect(deferredWrites()).toEqual([filePath]);
+    await unlink(filePath);
+    return filePath;
+  }
+
+  /** The editor closes without saving; what was deleted on the server and what is on disk after. */
+  async function closeEditor(filePath: string) {
+    dirtyEditorRegistry.setDirty(filePath, false);
+    await settle();
+    return { deletes: deletes(), onDisk: await readFile(filePath, 'utf-8').catch(() => null) };
+  }
+
+  /** The watcher's delete of x is held for its re-check while the phone's v2 (`newer`) arrives; then the editor closes. */
+  async function withHeldWatcherDelete(newer: object) {
+    const filePath = await staleDeferredThenGone();
+    const gate = gateDeleteRecheck();
+    const del = service.handleFileDeletedByPath(filePath, ws, 'proj');
+    await gate.entered;
+    await broadcast(newer);
+    gate.release();
+    await del;
+    // The held watcher delete was superseded by the newer message.
+    expect(deletes()).toEqual([]);
+    return closeEditor(filePath);
+  }
+
+  /** No watcher delete is held (the unlink was never reported, or the file went while the app was closed). */
+  async function withNoHold(newer: object) {
+    const filePath = await staleDeferredThenGone();
+    await broadcast(newer);
+    return closeEditor(filePath);
+  }
+
+  it('B1 control (adversary A6 control): with a held watcher delete, a readable v2 replaces the deferred offer and is written when the editor closes; nothing deleted', async () => {
+    expect(await withHeldWatcherDelete(await entry(x, 'x v2 from phone\n', T0 + 60_000))).toEqual({ deletes: [], onDisk: 'x v2 from phone\n' });
+  });
+
+  it('B1 (adversary A6): with a held watcher delete, an unreadable v2 (content fails) drops the stale deferred offer, so closing the editor sends no fileDelete', async () => {
+    expect(await withHeldWatcherDelete(await entry(x, 'x v2 from phone\n', T0 + 60_000, ['content']))).toEqual({ deletes: [], onDisk: null });
+  });
+
+  it('B1 (adversary A6b): with a held watcher delete, an unreadable v2 (path fails) drops the stale deferred offer, so closing the editor sends no fileDelete', async () => {
+    expect(await withHeldWatcherDelete(await entry(x, 'x v2 from phone\n', T0 + 60_000, ['path']))).toEqual({ deletes: [], onDisk: null });
+  });
+
+  it('B1 control (adversary A6d control): with no watcher delete held, a readable v2 replaces the deferred offer and is written when the editor closes; nothing deleted', async () => {
+    expect(await withNoHold(await entry(x, 'x v2 from phone\n', T0 + 60_000))).toEqual({ deletes: [], onDisk: 'x v2 from phone\n' });
+  });
+
+  it('B1 (adversary A6d): with no watcher delete held, an unreadable v2 drops the stale deferred offer, so closing the editor sends no fileDelete', async () => {
+    expect(await withNoHold(await entry(x, 'x v2 from phone\n', T0 + 60_000, ['content']))).toEqual({ deletes: [], onDisk: null });
+  });
+
+  it('B1 next attempt: after an unreadable sync response entry drops the deferred offer, closing the editor writes, deletes and pushes nothing, and the next readable offer of v2 is written', async () => {
+    const filePath = await staleDeferredThenGone();
+    const mark = marks();
+    await respond({ updatedFiles: [await entry(x, 'x v2 from phone\n', T0 + 60_000, ['content'])] });
+    expect(deferredWrites()).toEqual([]);
+    expect(await closeEditor(filePath)).toEqual({ deletes: [], onDisk: null });
+    expect(sentSince(mark.sent)).toEqual([]);
+    // The next sync offers the doc again, readable this time.
+    await respond({ newFiles: [await entry(x, 'x v2 from phone\n', T0 + 60_000)] });
+    expect(await readFile(filePath, 'utf-8')).toBe('x v2 from phone\n');
+    expect(deletes()).toEqual([]);
+  });
+
+  it('B1 guard: an unreadable message about another doc, or about x in another project, leaves x\'s deferred write, which is written when the editor closes', async () => {
+    await connectWith({ [x]: 'x v1\n', 'docs/y.md': 'y v1\n' });
+    const other = await mkdtemp(path.join(os.tmpdir(), 'decrypt-skip-q-'));
+    try {
+      await connectWith({ [x]: 'x v1 in Q\n' }, 'projQ', other);
+      const filePath = path.join(ws, x);
+      dirtyEditorRegistry.setDirty(filePath, true);
+      await broadcast(await entry(x, 'x v2 from phone\n', T0 + 60_000));
+      expect(deferredWrites()).toEqual([filePath]);
+      await broadcast(await entry('docs/y.md', 'y v2 from phone\n', T0 + 60_000, ['content']));
+      await broadcast(await entry(x, 'x v2 in Q from phone\n', T0 + 60_000, ['content']), 'projQ');
+      expect(deferredWrites()).toEqual([filePath]);
+      expect(await closeEditor(filePath)).toEqual({ deletes: [], onDisk: 'x v2 from phone\n' });
+    } finally {
+      service.disconnectProject('projQ');
+      await rm(other, { recursive: true, force: true });
+    }
+  });
+
+  it('B1 race: an unreadable v2 that arrives after the editor closed, while the stale deferred offer\'s replay is still looking, overtakes the replay (no fileDelete)', async () => {
+    const filePath = await staleDeferredThenGone();
+    // The replay's last await before it decides on the delete.
+    const wiki = (service as any).wikiRules;
+    const realMovedAway = wiki.isMovedAwayLocally.bind(wiki);
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((r) => { enter = r; });
+    const gate = new Promise<void>((r) => { release = r; });
+    wiki.isMovedAwayLocally = async (...args: unknown[]) => { enter(); await gate; return realMovedAway(...args); };
+    const from = pending.length;
+    dirtyEditorRegistry.setDirty(filePath, false);
+    await entered;
+    wiki.isMovedAwayLocally = realMovedAway;
+    await broadcast(await entry(x, 'x v2 from phone\n', T0 + 60_000, ['content']));
+    release();
+    await settle(from);
+    expect(deletes()).toEqual([]);
+    await expect(stat(filePath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+});
+
 describe('under the main process AES-GCM (node:crypto)', () => {
   it('PM-D25: an entry whose path or content fails is skipped and logged with the same error name', async () => {
     const { nodeAesGcm } = await import('../nodeAesGcm');
