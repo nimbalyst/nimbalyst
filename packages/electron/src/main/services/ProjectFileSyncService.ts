@@ -459,6 +459,10 @@ export class ProjectFileSyncService {
     // Any way out but the proven-unchanged one below counts as a change.
     let changed = true;
     try {
+      // Pushed only when the workspace is verifiably the folder sync started
+      // with both before and after the read: a stand-in at the path (paused) or
+      // a root that cannot be checked sends nothing.
+      if (!(await this.localCopies.rootVerified(workspacePath))) return;
       const stat = await fs.stat(filePath);
       if (exceedsProjectSyncLimit(stat.size, relativePath)) {
         this.oversizedWarnings.warn(filePath, stat.size);
@@ -467,7 +471,7 @@ export class ProjectFileSyncService {
       // Stat came before the read, so if the file changes in between, the stamp
       // carries the older mtime and the next manifest build rehashes it.
       const content = await fs.readFile(filePath, 'utf-8');
-      if (await this.localCopies.rootReplaced(workspacePath)) return;
+      if (!(await this.localCopies.rootVerified(workspacePath))) return;
       const title = projectSyncTitle(filePath);
       const stamp: DiskStamp = { hash: this.sha256(content), size: stat.size, mtime: Math.floor(stat.mtimeMs) };
 
@@ -788,7 +792,10 @@ export class ProjectFileSyncService {
         lastModifiedAt: number;
       }> = [];
 
-      for (const syncId of response.needFromClient) {
+      // Read and pushed only when the workspace is verifiably the folder sync
+      // started with both before and after the reads.
+      const verified = await this.localCopies.rootVerified(cache.workspacePath);
+      for (const syncId of verified ? response.needFromClient : []) {
         if (!live()) return;
         if (overtaken(syncId)) continue;
         const filePath = cache.fileMap.get(syncId);
@@ -815,7 +822,7 @@ export class ProjectFileSyncService {
       const readPhaseMs = Date.now() - pushPhaseStart;
       logger.main.info(`[ProjectFileSync] handleSyncResponse read ${filesToPush.length}/${response.needFromClient.length} needFromClient files in ${readPhaseMs}ms`);
 
-      if (filesToPush.length > 0 && !(await this.localCopies.rootReplaced(cache.workspacePath)) && live()) {
+      if (filesToPush.length > 0 && (await this.localCopies.rootVerified(cache.workspacePath)) && live()) {
         const networkStart = Date.now();
         // Asked again per doc once encrypted, right before the send.
         const outcome = await this.provider!.pushFileBatch(projectId, filesToPush, { stillValid: (syncId) => !overtaken(syncId) });
@@ -1385,6 +1392,8 @@ export class ProjectFileSyncService {
   ): Promise<void> {
     if (!this.provider) return;
     try {
+      // As for a save: the workspace is verifiably the original before and after the read.
+      if (!(await this.localCopies.rootVerified(workspacePath))) return;
       const stat = await fs.stat(filePath);
       const relativePath = path.relative(workspacePath, filePath);
       // The server refuses it, and every resync would read and send it again.
@@ -1393,7 +1402,7 @@ export class ProjectFileSyncService {
         return;
       }
       const content = await fs.readFile(filePath, 'utf-8');
-      if (await this.localCopies.rootReplaced(workspacePath)) return;
+      if (!(await this.localCopies.rootVerified(workspacePath))) return;
       // Checked after the reads, and by the provider again once the push is
       // encrypted, right before it is sent: a newer message may come meanwhile.
       if (!stillCurrent()) return;

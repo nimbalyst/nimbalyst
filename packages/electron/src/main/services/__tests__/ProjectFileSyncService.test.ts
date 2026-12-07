@@ -3935,5 +3935,183 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
         expect(provider.deleteFile).not.toHaveBeenCalled();
       });
     }
+
+    // ---- ADV-I-1 (round 1, focus I): a push reads the doc between two root checks, and pushes only when both
+    // find the folder sync started with. A root that cannot be checked is not verified: nothing is pushed, and
+    // nothing is paused, logged or deleted for it.
+
+    const STAND_IN = 'older committed copy from the re-clone\n';
+    const pushedContents = () => [
+      ...provider.pushFileContent.mock.calls.map((c) => c[2]),
+      ...provider.pushFileBatch.mock.calls.flatMap((c) => (c[1] as Array<{ content: string }>).map((f) => f.content)),
+    ];
+    const isRootIdentityCheck = (p: unknown, rest: unknown[]) => String(p) === ws && (rest[0] as { bigint?: boolean } | undefined)?.bigint === true;
+
+    // The adversary's four repros. On dc73b2144 the first root check of the call came after the read; with the
+    // check before the read it is now that one, so with the original back the read is the original's.
+    for (const after of ['the stand-in is removed', 'the stand-in is removed and the original put back'] as const) {
+      for (const via of ['save', 'needFromClient'] as const) {
+        it(`ADV-I-1 (${via}, ${after} at the first root check): the stand-in's content is not pushed`, async () => {
+          const { files } = await syncedFolder();
+          await replaceRoot();
+          await mkdir(path.join(ws, 'docs'));
+          await writeFile(files[0].abs, STAND_IN);
+          // The pause is already known: a look at the other doc found the stand-in.
+          await respond({ newFiles: [offer(files[1].rel, files[1].content)] });
+          expect(pauseLines()).toHaveLength(1);
+          const previous = fsMock.spies.stat.getMockImplementation()!;
+          let swapped = false;
+          fsMock.spies.stat.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+            if (!swapped && isRootIdentityCheck(p, rest)) {
+              swapped = true;
+              await rm(ws, { recursive: true }); // the person deletes the re-clone ...
+              if (after !== 'the stand-in is removed') await rename(`${ws}-moved`, ws); // ... and puts the original back
+            }
+            return previous(p, ...rest);
+          });
+          if (via === 'save') await service.handleFileSaved(files[0].abs, ws, 'proj');
+          else await respond({ needFromClient: [files[0].syncId] });
+          expect(swapped).toBe(true);
+          expect(pushedContents()).not.toContain(STAND_IN);
+          // The original holds the agreed content: a save of it has nothing to push, and the server's request gets it.
+          expect(pushedContents()).toEqual(via === 'needFromClient' && after !== 'the stand-in is removed' ? [files[0].content] : []);
+        });
+      }
+    }
+
+    for (const after of ['the stand-in is removed', 'the stand-in is removed and the original put back'] as const) {
+      it(`ADV-I-1 (re-push, the stand-in at the path when the re-push begins, ${after} at the first root check): the stand-in's content is not pushed`, async () => {
+        const a = await seed(path.join('docs', 'a.md'), 'A\n');
+        await writeFile(a.abs, 'L edited here\n'); // diverged from the baseline, older than the phone's B
+        await utimes(a.abs, new Date(T0), new Date(T0));
+        const original = (service as any).repushLocalFile;
+        let swapped = false;
+        vi.spyOn(service as any, 'repushLocalFile').mockImplementation(async function (this: unknown, ...args: unknown[]) {
+          await rename(ws, `${ws}-moved`); // the re-clone takes the path after the look
+          await mkdir(path.join(ws, 'docs'), { recursive: true });
+          await fsMock.real.writeFile(a.abs, STAND_IN);
+          const previous = fsMock.spies.stat.getMockImplementation()!;
+          fsMock.spies.stat.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+            if (!swapped && isRootIdentityCheck(p, rest)) {
+              swapped = true;
+              await rm(ws, { recursive: true });
+              if (after !== 'the stand-in is removed') await rename(`${ws}-moved`, ws);
+            }
+            return previous(p, ...rest);
+          });
+          return original.apply(this, args);
+        });
+        expect(await write(phoneB(a.rel))).toBe('kept-local-diverged');
+        expect(swapped).toBe(true);
+        expect(pushedContents()).not.toContain(STAND_IN);
+        // With the original back before the read, its diverged copy is what the re-push sends.
+        expect(pushedContents()).toEqual(after === 'the stand-in is removed' ? [] : ['L edited here\n']);
+      });
+    }
+
+    /** Right after `abs` is read (the stand-in's bytes), the stand-in is removed and the original put back. */
+    function originalBackAfterRead(abs: string): { swapped: () => boolean } {
+      let swapped = false;
+      const previous = fsMock.spies.readFile.getMockImplementation()!;
+      fsMock.spies.readFile.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+        const result = await previous(p, ...rest);
+        if (!swapped && String(p) === abs) {
+          swapped = true;
+          await rm(ws, { recursive: true });
+          await rename(`${ws}-moved`, ws);
+        }
+        return result;
+      });
+      return { swapped: () => swapped };
+    }
+
+    for (const via of ['save', 'needFromClient', 're-push'] as const) {
+      it(`ADV-I-1 (${via}, paused, the original put back right after the doc's read): the stand-in's content is not pushed`, async () => {
+        if (via === 're-push') {
+          const a = await seed(path.join('docs', 'a.md'), 'A\n');
+          await writeFile(a.abs, 'L edited here\n');
+          await utimes(a.abs, new Date(T0), new Date(T0));
+          const original = (service as any).repushLocalFile;
+          vi.spyOn(service as any, 'repushLocalFile').mockImplementation(async function (this: unknown, ...args: unknown[]) {
+            await rename(ws, `${ws}-moved`); // the re-clone takes the path after the look
+            await mkdir(path.join(ws, 'docs'), { recursive: true });
+            await fsMock.real.writeFile(a.abs, STAND_IN);
+            originalBackAfterRead(a.abs);
+            return original.apply(this, args);
+          });
+          expect(await write(phoneB(a.rel))).toBe('kept-local-diverged');
+        } else {
+          const { files } = await syncedFolder();
+          await replaceRoot();
+          await mkdir(path.join(ws, 'docs'));
+          await writeFile(files[0].abs, STAND_IN);
+          await respond({ newFiles: [offer(files[1].rel, files[1].content)] });
+          expect(pauseLines()).toHaveLength(1);
+          originalBackAfterRead(files[0].abs);
+          if (via === 'save') await service.handleFileSaved(files[0].abs, ws, 'proj');
+          else await respond({ needFromClient: [files[0].syncId] });
+        }
+        // Checked before the read, the stand-in stops it there; nothing is read, so nothing swaps back.
+        expect(pushedContents()).toEqual([]);
+      });
+    }
+
+    for (const via of ['save', 'needFromClient', 're-push'] as const) {
+      it(`ADV-I-1 (${via}, the stand-in takes the path during the read and the root is gone at the check after it): nothing is pushed, nothing pauses, logs or deletes, and the next attempt pushes the original`, async () => {
+        const a = await seed(path.join('docs', 'a.md'), 'A\n');
+        const local = via === 'needFromClient' ? 'A\n' : 'L edited here\n';
+        await writeFile(a.abs, local);
+        await utimes(a.abs, new Date(T0), new Date(T0));
+        expect(await (service as any).localCopies.rootReplaced(ws)).toBe(false); // remembered, not paused
+        let armed = via !== 're-push';
+        if (via === 're-push') {
+          const original = (service as any).repushLocalFile;
+          vi.spyOn(service as any, 'repushLocalFile').mockImplementation(async function (this: unknown, ...args: unknown[]) {
+            armed = true;
+            return original.apply(this, args);
+          });
+        }
+        let swappedIn = false;
+        let removed = false;
+        const previousRead = fsMock.spies.readFile.getMockImplementation()!;
+        fsMock.spies.readFile.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+          if (armed && !swappedIn && String(p) === a.abs) {
+            swappedIn = true;
+            await rename(ws, `${ws}-moved`);
+            await mkdir(path.join(ws, 'docs'), { recursive: true });
+            await fsMock.real.writeFile(a.abs, STAND_IN);
+          }
+          return previousRead(p, ...rest);
+        });
+        const previousStat = fsMock.spies.stat.getMockImplementation()!;
+        fsMock.spies.stat.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+          if (swappedIn && !removed && isRootIdentityCheck(p, rest)) {
+            removed = true;
+            await rm(ws, { recursive: true });
+          }
+          return previousStat(p, ...rest);
+        });
+        const attempt = async () => {
+          if (via === 'save') await service.handleFileSaved(a.abs, ws, 'proj');
+          else if (via === 'needFromClient') await respond({ needFromClient: [a.syncId] });
+          else expect(await write(phoneB(a.rel))).toBe('kept-local-diverged');
+        };
+        await attempt();
+        expect(removed).toBe(true);
+        expect(pushedContents()).toEqual([]);
+        expect(pauseLines()).toEqual([]);
+        // Only the re-push look's own refusal and conflict-copy lines.
+        expect(warn.mock.calls.map(([m]) => String(m)).filter((m) => !m.includes('Refusing remote overwrite') && !m.includes('kept the remote version'))).toEqual([]);
+        expect(provider.deleteFile).not.toHaveBeenCalled();
+        // The original is back: the next attempt pushes its content, with no pause line and no resume line.
+        for (const name of fsMock.names) fsMock.spies[name].mockImplementation(fsMock.real[name]);
+        await rename(`${ws}-moved`, ws);
+        (service as any).recentlyWrittenFiles.clear();
+        await attempt();
+        expect(pushedContents()).toEqual([local]);
+        expect(pauseLines()).toEqual([]);
+        expect(infos('resumes')).toEqual([]);
+      });
+    }
   });
 });

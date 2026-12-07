@@ -243,6 +243,22 @@ export class LocalCopyReader {
     return this.sawRoot(workspacePath, identity);
   }
 
+  /**
+   * Whether the workspace root is verifiably the first folder this app run saw
+   * there; the first look remembers it. A push reads the doc between two of
+   * these checks. A root that cannot be read is not verified, and is not a
+   * pause either: nothing is remembered or logged for it.
+   */
+  async rootVerified(workspacePath: string): Promise<boolean> {
+    let identity: FolderIdentity;
+    try {
+      identity = await folderIdentity(workspacePath);
+    } catch {
+      return false;
+    }
+    return !this.sawRoot(workspacePath, identity);
+  }
+
   private async check(workspacePath: string, requests: ChecksRequest[]): Promise<Checks> {
     const folders = new Map<string, FolderState>();
     await Promise.all([...new Set(requests.flatMap((r) => r.folders))].map(async (dir) => {
