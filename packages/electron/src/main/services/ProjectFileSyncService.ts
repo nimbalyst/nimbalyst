@@ -210,6 +210,11 @@ export class ProjectFileSyncService {
       this.handleRemoteFileDelete(projectId, syncId);
     });
 
+    // A message about a doc that could not be decrypted (skipped by the provider)
+    this.provider.onUnreadableFile((projectId, syncId) => {
+      this.handleUnreadableRemoteFile(projectId, syncId);
+    });
+
     logger.main.info('[ProjectFileSync] Initialized');
   }
 
@@ -790,6 +795,19 @@ export class ProjectFileSyncService {
       }
       await this.applyRemoteDelete(_projectId, syncId, filePath);
     }
+  }
+
+  /**
+   * A remote message about a doc that could not be decrypted here. The provider
+   * skipped it, so nothing is written, deleted or pushed for it, and the next
+   * sync offers the doc again. It is still a newer message about the doc, and
+   * supersedes what is held for it as a readable one does: `fileDelete` carries
+   * no version, so a delete held from before would remove the newer copy from
+   * every device.
+   */
+  private handleUnreadableRemoteFile(projectId: string, syncId: string): void {
+    if (!this.fileMapFor(projectId)) return;
+    this.supersedeHeldDelete(projectId, syncId);
   }
 
   /**
