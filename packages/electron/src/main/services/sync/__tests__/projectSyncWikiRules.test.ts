@@ -865,5 +865,55 @@ describe('project file sync inside a Local wiki', () => {
       await flushImmediate();
       expect(resync).not.toHaveBeenCalled();
     });
+
+    // #2089 notes T-1/S-N1: a follow-up owed to a settled storm must not run inside the next storm.
+    describe('T-1 a new outage drops the queued follow-up', () => {
+      async function slowResyncs() {
+        const { createProjectSyncWatch } = await import('../projectSyncWatch');
+        const finishes: Array<() => void> = [];
+        let outage = false;
+        const startedDuringOutage: boolean[] = [];
+        const resync = vi.fn(() => { startedDuringOutage.push(outage); return new Promise<void>((resolve) => finishes.push(resolve)); });
+        const watch = createProjectSyncWatch(ws, 'sub', bus(), handlers(resync));
+        const health = (next: FileWatchHealth) => { outage = next.state === 'recovering'; watch.listener.onHealthChanged!(next); };
+        // Storm 1 settles: build A starts and stays pending (a slow build). Storm 2 settles during it: a follow-up is owed.
+        for (let storm = 0; storm < 2; storm++) { health(overflow(1)); health(watching(1)); await settle(); }
+        expect(resync).toHaveBeenCalledTimes(1);
+        // Storm 3 begins.
+        health(overflow(1));
+        return { watch, resync, health, startedDuringOutage, finish: () => finishes.shift()!() };
+      }
+
+      it('T-1 a build that finishes inside the next storm runs no follow-up there; that storm resyncs once it settles', async () => {
+        const { watch, resync, health, startedDuringOutage, finish } = await slowResyncs();
+        finish();
+        await flushImmediate();
+        expect(resync).toHaveBeenCalledTimes(1);
+        health(watching(1));
+        await settle();
+        await flushImmediate();
+        expect(resync).toHaveBeenCalledTimes(2);
+        expect(startedDuringOutage).toEqual([false, false]);
+        finish();
+        await flushImmediate();
+        expect(resync).toHaveBeenCalledTimes(2);
+        watch.dispose();
+      });
+
+      it('T-1 a storm that settles while the build still runs queues the follow-up again', async () => {
+        const { watch, resync, health, startedDuringOutage, finish } = await slowResyncs();
+        health(watching(1));
+        await settle();
+        expect(resync).toHaveBeenCalledTimes(1);
+        finish();
+        await flushImmediate();
+        expect(resync).toHaveBeenCalledTimes(2);
+        expect(startedDuringOutage).toEqual([false, false]);
+        finish();
+        await flushImmediate();
+        expect(resync).toHaveBeenCalledTimes(2);
+        watch.dispose();
+      });
+    });
   });
 });

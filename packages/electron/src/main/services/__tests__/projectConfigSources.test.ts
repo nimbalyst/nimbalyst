@@ -53,8 +53,9 @@ vi.mock('../AgentWorkflowService', () => ({ getAgentWorkflowService: (workspaceP
 }) }));
 
 import * as bus from '../../file/WorkspaceEventBus';
-import { projectConfigSources } from '../sync/projectConfigSources';
+import { PROJECT_CONFIG_REPUBLISH_SETTLE_MS, projectConfigSources } from '../sync/projectConfigSources';
 import { createProjectConfigSync } from '../sync/projectConfigSync';
+import { createProjectSyncWatch } from '../sync/projectSyncWatch';
 
 let workspace = '';
 afterEach(async () => { if (workspace) await rm(workspace, { recursive: true, force: true }); source.filePath = undefined; source.count = 1; source.missingRoots.clear(); fakeBus.reset(); vi.clearAllMocks(); vi.useRealTimers(); });
@@ -200,11 +201,16 @@ describe('reload after a watcher outage (D slice 0)', () => {
   for (const root of ['workspace', SKILLS]) {
     it.each(sequences)(`PM0-1 ${root === SKILLS ? 'global root' : 'workspace root'} %s`, async (_name, [first, ...rest], reloads) => {
       workspace = await mkdtemp(path.join(tmpdir(), 'mobile-config-'));
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       const watchedRoot = root === SKILLS ? SKILLS : workspace;
       fakeBus.health.set(watchedRoot, first);
       const changed = vi.fn();
       const dispose = await projectConfigSources.subscribeChanges!(workspace, changed);
-      for (const health of rest) fakeBus.publish(watchedRoot, health);
+      for (const health of rest) {
+        fakeBus.publish(watchedRoot, health);
+        // The root stays `watching` for the whole settle period.
+        if (health.state === 'watching') vi.advanceTimersByTime(PROJECT_CONFIG_REPUBLISH_SETTLE_MS);
+      }
       expect(source.clearCache).toHaveBeenCalledTimes(reloads);
       if (reloads) expect(source.clearCache).toHaveBeenCalledWith(workspace);
       expect(changed).toHaveBeenCalledTimes(reloads);
@@ -258,6 +264,7 @@ describe('reload after a watcher outage (D slice 0)', () => {
 
       fakeBus.publish(SKILLS, overflow(1));
       fakeBus.publish(SKILLS, watching(1));
+      await vi.advanceTimersByTimeAsync(PROJECT_CONFIG_REPUBLISH_SETTLE_MS);
       expect(source.clearCache.mock.calls.map(([p]) => p).sort()).toEqual([a, b].sort());
 
       const twoSends = new Promise<void>((resolve) => { sent = () => { if (sends.length === before + 2) resolve(); }; });
@@ -276,6 +283,7 @@ describe('reload after a watcher outage (D slice 0)', () => {
 
   it('PM0-12 a global root finishing its first start does not cancel the workspace root\'s reload', async () => {
     workspace = await mkdtemp(path.join(tmpdir(), 'mobile-config-'));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     source.missingRoots.add(SKILLS);
     const changed = vi.fn();
     const dispose = await projectConfigSources.subscribeChanges!(workspace, changed);
@@ -284,9 +292,107 @@ describe('reload after a watcher outage (D slice 0)', () => {
     fakeBus.health.set(SKILLS, starting(1));
     await projectConfigSources.refreshWatchers!(workspace);
     fakeBus.publish(SKILLS, watching(1));
+    vi.advanceTimersByTime(PROJECT_CONFIG_REPUBLISH_SETTLE_MS);
     expect(changed).not.toHaveBeenCalled();
     fakeBus.publish(workspace, watching(1));
+    vi.advanceTimersByTime(PROJECT_CONFIG_REPUBLISH_SETTLE_MS);
     expect(changed).toHaveBeenCalledTimes(1);
     dispose();
+  });
+
+  // #2089 note S-N2: each republish sends about 66 KB to the phone, so a storm republishes once, as doc sync resyncs once.
+  it('S-N2 a storm of overflow episodes republishes once, after the root has stayed watching for the settle period', async () => {
+    workspace = await mkdtemp(path.join(tmpdir(), 'mobile-config-'));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const changed = vi.fn();
+    const dispose = await projectConfigSources.subscribeChanges!(workspace, changed);
+    fakeBus.publish(workspace, overflow(1));
+    fakeBus.publish(workspace, watching(1));
+    expect(changed).not.toHaveBeenCalled();
+    const almost = () => vi.advanceTimersByTime(PROJECT_CONFIG_REPUBLISH_SETTLE_MS - 1);
+    almost();
+    for (let n = 0; n < 3; n++) {
+      fakeBus.publish(workspace, overflow(1));
+      almost();
+      fakeBus.publish(workspace, watching(1));
+      almost();
+    }
+    // A native failure in the same storm: its retry's `starting` does not end the wait.
+    fakeBus.publish(workspace, failed(2));
+    fakeBus.publish(workspace, starting(2));
+    almost();
+    fakeBus.publish(workspace, watching(2));
+    almost();
+    expect(changed).not.toHaveBeenCalled();
+    // The desktop's workflow cache is still dropped as each episode ends.
+    expect(source.clearCache.mock.calls).toEqual(Array(5).fill([workspace]));
+    vi.advanceTimersByTime(1);
+    expect(changed).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(10 * PROJECT_CONFIG_REPUBLISH_SETTLE_MS);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(source.clearCache).toHaveBeenCalledTimes(5);
+
+    // A second storm after the first has settled reloads again.
+    fakeBus.publish(workspace, overflow(2));
+    fakeBus.publish(workspace, watching(2));
+    vi.advanceTimersByTime(PROJECT_CONFIG_REPUBLISH_SETTLE_MS);
+    expect(changed).toHaveBeenCalledTimes(2);
+    dispose();
+  });
+
+  it('S-N2 a project disabled during the settle wait republishes nothing and leaves no timer', async () => {
+    workspace = await mkdtemp(path.join(tmpdir(), 'mobile-config-'));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const changed = vi.fn();
+    const dispose = await projectConfigSources.subscribeChanges!(workspace, changed);
+    for (const root of [workspace, SKILLS]) {
+      fakeBus.publish(root, overflow(1));
+      fakeBus.publish(root, watching(1));
+    }
+    expect(vi.getTimerCount()).toBe(2);
+    dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(PROJECT_CONFIG_REPUBLISH_SETTLE_MS);
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  // Adopted from the adversary's measurement (60 episodes, ends 1 s apart): 60 sends of about 66 KB each before the fix.
+  it('S-N2 a 60-episode storm sends one projectConfigUpdate, as doc sync resyncs once', async () => {
+    workspace = await mkdtemp(path.join(tmpdir(), 'mobile-config-storm-'));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const sends: ProjectConfig[] = [];
+    let sent: (() => void) | undefined;
+    // Called as each publish starts, before any file is read, so the count does not depend on disk speed.
+    const publishesStarted = vi.fn(async () => {});
+    const provider = { waitForIndexReady: publishesStarted, syncProjectConfig: vi.fn(async (_p: string, config: ProjectConfig) => { sends.push(config); sent?.(); }) } as unknown as SyncProvider;
+    const sync = createProjectConfigSync({ ...projectConfigSources, getProvider: () => provider,
+      getEnabledProjects: () => [workspace], isProjectEnabled: () => true, warn: vi.fn() });
+    await sync.refresh();
+    const before = sends.length;
+    expect(before).toBe(1);
+    publishesStarted.mockClear();
+    const resync = vi.fn();
+    const docWatch = createProjectSyncWatch(workspace, 'doc', { addGitignoreBypass: vi.fn(), removeGitignoreBypass: vi.fn() },
+      { saved: vi.fn(), deleted: vi.fn(), isOwnWrite: () => false, wikiCreated: vi.fn(), resync });
+    fakeBus.listeners.get(workspace)!.set('doc', docWatch.listener as WorkspaceEventListener);
+    for (let n = 0; n < 60; n++) {
+      fakeBus.publish(workspace, overflow(1));
+      await vi.advanceTimersByTimeAsync(200);
+      fakeBus.publish(workspace, watching(1));
+      await vi.advanceTimersByTimeAsync(800);
+    }
+    // Nothing is republished during the storm.
+    expect(publishesStarted).not.toHaveBeenCalled();
+    const oneSend = new Promise<void>((resolve) => { sent = resolve; });
+    await vi.advanceTimersByTimeAsync(PROJECT_CONFIG_REPUBLISH_SETTLE_MS + 500);
+    await oneSend;
+    await vi.advanceTimersByTimeAsync(10 * PROJECT_CONFIG_REPUBLISH_SETTLE_MS);
+    for (let turn = 0; turn < 3; turn++) await flushImmediate();
+    expect(publishesStarted).toHaveBeenCalledTimes(1);
+    expect(sends.length - before).toBe(1);
+    expect(source.clearCache).toHaveBeenCalledTimes(60);
+    expect(resync).toHaveBeenCalledTimes(1);
+    docWatch.dispose();
+    sync.stop();
   });
 });

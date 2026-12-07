@@ -236,6 +236,102 @@ describe('watcher loss reporting (D slice 0)', () => {
   });
 });
 
+// Review notes on #2089: a mode switch during an outage, read with the mode the
+// session has when the outage happens (Q-1).
+describe('watcher loss marks across a mode switch (#2089 follow-ups)', () => {
+  const overflow: Health = { state: 'recovering', generation: 1, reason: 'event_queue_overflow' };
+  const failure: Health = { state: 'recovering', generation: 2, reason: 'ENOSPC', nextRetryAt: 60_000 };
+  const watching: Health = { state: 'watching', generation: 1 };
+  let root: string;
+  let reporter: Mock<(sessionId: string) => void>;
+  let lifecycle: { register: Mock<() => Promise<void>>; release: Mock<() => Promise<void>> };
+  const started: Array<[HooklessAgentFileWatcher, string]> = [];
+
+  beforeEach(async () => {
+    root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'hookless-switch-')));
+    reporter = vi.fn<(sessionId: string) => void>();
+    setWatcherLossReporter(reporter);
+    lifecycle = { register: vi.fn(async () => {}), release: vi.fn(async () => {}) };
+    setShellWindowLifecycle(lifecycle);
+    bus.atSubscribe = watching;
+  });
+  afterEach(async () => {
+    for (const [watcher, sessionId] of started.splice(0)) await watcher.stopForSession(sessionId);
+    setWatcherLossReporter(undefined);
+    setShellWindowLifecycle(undefined);
+    bus.listeners.clear();
+    await fs.promises.rm(root, { recursive: true, force: true });
+  });
+
+  async function start(sessionId: string, attributionMode: 'fuzzy' | 'shell-window') {
+    const watcher = new HooklessAgentFileWatcher();
+    started.push([watcher, sessionId]);
+    await watcher.ensureForSession(sessionId, root, { attributionMode });
+    return watcher;
+  }
+
+  it('C-N1/T-3 a shell-window session switched in place to fuzzy while the outage is open is marked once', async () => {
+    const watcher = await start('s1', 'shell-window');
+    bus.publish(root, overflow); // shell-window when the outage starts: not marked (Q-1)
+    expect(reporter).not.toHaveBeenCalled();
+    await watcher.ensureForSession('s1', root, { attributionMode: 'fuzzy' }); // same root, in place
+    expect(reporter.mock.calls).toEqual([['s1']]);
+    // The rest of the same outage adds nothing.
+    bus.publish(root, failure);
+    bus.publish(root, watching);
+    expect(reporter).toHaveBeenCalledTimes(1);
+  });
+
+  it('C-N1/T-3 a session switched to fuzzy after the outage ended is not marked for it', async () => {
+    const watcher = await start('s1', 'shell-window');
+    bus.publish(root, overflow);
+    bus.publish(root, failure);
+    bus.publish(root, watching);
+    await watcher.ensureForSession('s1', root, { attributionMode: 'fuzzy' });
+    expect(reporter).not.toHaveBeenCalled();
+    // Its next outage marks it as a fuzzy session.
+    bus.publish(root, overflow);
+    expect(reporter.mock.calls).toEqual([['s1']]);
+  });
+
+  it('C-N1/T-3 a session marked for an outage is not marked again by switching away and back inside it', async () => {
+    const watcher = await start('s1', 'fuzzy');
+    bus.publish(root, overflow);
+    expect(reporter).toHaveBeenCalledTimes(1);
+    await watcher.ensureForSession('s1', root, { attributionMode: 'shell-window' });
+    await watcher.ensureForSession('s1', root, { attributionMode: 'fuzzy' });
+    expect(reporter).toHaveBeenCalledTimes(1);
+    bus.publish(root, watching);
+    bus.publish(root, overflow);
+    expect(reporter.mock.calls).toEqual([['s1'], ['s1']]);
+  });
+
+  it('C-N1/T-3 a fuzzy switch with no open outage, or a switch to shell-window during one, marks nothing', async () => {
+    const watcher = await start('s1', 'shell-window');
+    await watcher.ensureForSession('s1', root, { attributionMode: 'fuzzy' });
+    await watcher.ensureForSession('s1', root, { attributionMode: 'shell-window' });
+    bus.publish(root, overflow);
+    await watcher.ensureForSession('s1', root, { attributionMode: 'shell-window' });
+    bus.publish(root, watching);
+    expect(reporter).not.toHaveBeenCalled();
+  });
+
+  it('T-2 a session switched fuzzy to shell-window, then stopped, is not marked for an outage during the shell release', async () => {
+    let finishRelease!: () => void;
+    const watcher = await start('s3', 'fuzzy');
+    await watcher.ensureForSession('s3', root, { attributionMode: 'shell-window' });
+    lifecycle.release.mockImplementationOnce(() => new Promise<void>((resolve) => { finishRelease = resolve; }));
+    const stop = watcher.stopForSession('s3');
+    await Promise.resolve();
+    expect(lifecycle.release).toHaveBeenCalledWith('s3');
+    bus.publish(root, overflow); // the entry is detached, the watcher still live
+    finishRelease();
+    await stop;
+    // Q-1: shell-window when the outage happened, so this path marks nothing.
+    expect(reporter).not.toHaveBeenCalled();
+  });
+});
+
 describe('extractFilePathsFromCommand', () => {
   let workspaceRoot: string;
   let nestedDir: string;
