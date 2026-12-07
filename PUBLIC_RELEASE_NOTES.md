@@ -1,58 +1,43 @@
-## November 27th, 2026 Release
-
-This release covers everything since v0.83.0.
-
 ### New Features
 
-- Switch branches from the Git panel, including remote-only branches, and create new branches.
-- Workstreams: a named folder in the session list that groups peer sessions.
-- Phase toggles in the agent session list can hide sessions by phase, such as Complete (#1639, contributed by @neemanjabu).
-- Collapse all and Expand all buttons in the agent session list close or open every parent session and workstream at once (#1969, contributed by @Yogitmeister).
-- Remote MCP servers that need OAuth are now signed in by Nimbalyst itself, so they no longer need Node.js or the `mcp-remote` helper. Existing sign-ins are imported once.
-- Claude and Codex usage popovers show how much of each window has elapsed next to its reset time, plus a "Limit ratio" line while the window is running (#1975, contributed by @Yogitmeister).
-- `nim wiki publish` copies a local wiki into a team project for review, with a Commenter role (requires the updated sync server).
-- Run Manager (alpha, developer mode): a Runs panel that starts, stops and restarts a project's dev servers from named commands in `.nimbalyst/run.json`.
-- Databases too large to migrate to SQLite automatically now get a one-time prompt at launch with the size, the disk space needed and progress.
-- New Codex sessions default to GPT-6.2 Sol, and GPT-6.2 Sol and GPT-6.2 Astra are listed in the Codex model picker. The picker also lists models reported by the bundled Codex CLI.
+- Gemini sessions can use Google's Antigravity CLI agent, with tool approvals and conversations that reopen after a restart. Gemini CLI chats also show tracker results, session metadata, links, and screenshots, and offer command and skill autocomplete.
+- Sign in with Google, switch accounts, and sign out from Settings > Gemini (#2044, contributed by @klaasvk).
+- Settings > Extensions > Tools & Token Cost lets you view, edit, turn off, or restore the instructions Nimbalyst adds to new Claude sessions.
+- Set a default effort per model for Claude Agent, Claude Code CLI, Codex, and Gemini.
+- Send chat messages with Cmd+Enter (Ctrl+Enter on Windows and Linux) via a setting in Settings > Advanced.
+- On macOS, Cmd+K clears the terminal while it has focus.
 
 ### Improvements
 
-- Session title search in the sidebar matches sessions nested under a parent and matches non-Latin titles regardless of case (#2007, #2006, contributed by @egsok).
-- A child session's update message shows as a card with its modified files collapsed (#2001, contributed by @egsok).
-- In Claude Agent sessions, the approval prompt for a shell command shows the agent's one-line description of it, and the prompt for starting a sub-agent shows its task (#1791, contributed by @Sergio-3).
-- Jump to question goes to the newest open question, and the automatic jump runs once instead of each time the pane is shown (#1867, contributed by @Knifiel).
-- Commit proposals can name a folder, which expands to its changed files for review.
-- New worktrees start from the remote's default branch instead of the main checkout's branch.
-- Existing databases up to 3 GiB (previously 1 GiB) migrate to SQLite automatically, and Settings > Database is shown to every install still on PGLite.
-- Queued messages delivered in one turn each open with the time they were queued and who sent them (#1964, contributed by @Yogitmeister).
-- The open menu bar island can be resized by dragging its edges.
-- The chat picker lists parent sessions that have their own conversation (#1737, contributed by @AnthonyLenglet).
-- `tracker_get` reports archive state and comments (#1225, contributed by @Gerauddasp).
-- A lead session that is waiting on your answer is no longer woken by the idle wake (#1557, contributed by @stephane-camhaji-sx).
-- Nimbalyst runs on Electron 45 and requires macOS 13 Ventura or later. Macs on macOS 12 can keep using 0.84.2.
+- Launching and opening a project do less repeated database and disk work.
+- Adding or deleting a file re-reads only that folder in the file tree.
+- Listing or archiving sessions in large workstreams is faster.
+- Markdown images can reference a parent folder, and line links into tables and lists scroll to the row or item.
+- Spreadsheets open large CSV files, keep TSV columns with quoted commas, and recognize headers such as `3D model`.
+- Memory search matches non-ASCII words and bare numbers.
+- Meta-agent sessions load MCP tools on demand (#2065, contributed by @Knifiel).
 
 ### Fixed
 
-- Launching Nimbalyst while it is already running no longer starts a second copy that shows a window for about five seconds and then disappears. The existing window comes back, or the Project Manager opens, even when only a hidden background window is left (#1188, #1189, #1992, contributed by @Knifiel).
-- On Windows and Linux, closing the Project Manager with no project open and no other window visible now quits the app (#1189, contributed by @Knifiel).
-- If the database worker crashes again right after a restart, Nimbalyst tries again instead of leaving database actions failing (#1994, contributed by @Knifiel). When the worker exits unexpectedly it is restarted automatically, and agent messages not yet written are held and written afterwards (#1988).
-- Deleting a session now reaches your other devices even if its transcript was not open, sync was disconnected, or the app restarted before the delete was sent (#1901, contributed by @CaptainMittens).
-- An answer to a permission prompt or question given on another device, such as your phone, reaches the waiting desktop session in sessions with more than 50 messages (#2009, contributed by @CaptainMittens).
-- The @-mention file picker lists all recent files, and a file opened in a side-rail project is recorded under the project on screen (#303, contributed by @CaptainMittens).
-- When a project has more files than the operating system can watch, the file watcher retries after 1, 5, 15, then 30 minutes instead of re-scanning as often as every second (#2014, contributed by @Knifiel).
-- While an agent reply streams, scrolling up keeps you where you scrolled instead of pulling you back to the bottom. With many sessions busy, an agent transcript no longer loses earlier messages or goes blank while the session reloads (#1758, #1962, #1963, contributed by @Knifiel).
-- Cancel is shown on a running session when you open it, and no longer hides during a newer turn or shows after completion (#1970, contributed by @Yogitmeister).
-- A signed-out team tracker item shows its body right away instead of showing "Connecting..." for about 15 seconds (#1914, contributed by @Ben-Vollrath).
-- Gemini models no longer disappear from the model picker when settings carry an outdated list of Gemini model IDs (#2016, contributed by @klaasvk).
-- The Gemini usage chip shows usage before the first Gemini request when the Antigravity IDE's language server is already running (#2018, contributed by @klaasvk).
-- Headings in `ai-actions.md` written in non-Latin scripts stay separate actions instead of being dropped as duplicates (#1565, contributed by @SAY-5).
-- An empty workstream shows as a selected workstream row (#1807, contributed by @Yogitmeister).
-- The new tracker item popup keeps its title field on screen when many items are waiting to publish (#1935, contributed by @hmmmzaDev).
-- A local HTML file an agent works with no longer appears as a box over the top-left of the window (#1923, contributed by @erwamartin).
-- Desktop personal sync encrypts with a different crypto API, avoiding a runtime bug that could abort the app with no crash report (#1979).
-- On Windows, Import earlier sessions no longer fails with "Invalid external session cursor" for session files whose ID is above 2^53 (#1989).
-- Files a Claude Code session changes through a Bash command, such as a python heredoc or `sed -i`, are listed in its edited files even when the command never names the path.
-- Automations in every open project run on schedule and start their session in the project containing the automation file.
-- Reopen Closed Tab (Cmd+Shift+T) in Wiki mode reopens Local wiki pages, item pages and type pages.
-- With auto-commit on, commit proposals into another worktree of the session's repository, and from a subfolder of a checkout, are committed automatically.
-- Deleting tracker items shows an error when a delete fails instead of failing silently.
+- The Linux AppImage and .deb start again on distributions with glibc older than 2.42, such as Ubuntu 24.04 (#1949, contributed by @sweetld).
+- The file watcher stays open when its event backlog overflows, and folders excluded by `.git/info/exclude` are no longer watched (#2022, #2046, contributed by @Knifiel).
+- Sync no longer deletes or overwrites a doc that cannot be read, or one with a newer phone edit it could not write (#2088, contributed by @Knifiel).
+- A remote update no longer overwrites a local save in progress.
+- `nim-asset://` video streaming, Windows media paths, and some video formats work again (#2090, contributed by @klaasvk).
+- The macOS menu bar island no longer blocks Space switching or bounces out of fullscreen (#2091, contributed by @klaasvk).
+- Transcript links keep `file://` URLs (#2092, contributed by @klaasvk).
+- The browser tool no longer shows a headless host window on macOS (#2038, contributed by @klaasvk).
+- A restored terminal tab no longer types mouse codes into the new shell.
+- Terminal themes that set pure black now draw it (#2078).
+- Extension editors wait up to 30 seconds for a starting backend instead of failing (#2074).
+- Reports and status updates can start a turn in an idle session (#2024, contributed by @Yogitmeister).
+- A scheduled wakeup replaces any earlier queued wakeup in a busy session.
+- With more than 16 sessions in use, a new message no longer re-sends the whole transcript to every window (#2063).
+- On Windows, a failed update install shows the installer window on the next Relaunch (#2059).
+- Windows commit proposals can commit case-only renames (#2031, contributed by @egsok).
+- Opening an MP4 tab no longer loads the whole video into memory (#2035, contributed by @egsok).
+- Moving an older session with sync enabled no longer blocks later session tree changes (#2033, contributed by @egsok).
+- Long lines in a created-file preview scroll inside the card (#1723, contributed by @egsok).
+- Local wiki documents in Tracker open Windows drive-letter and network-share paths (#2053).
+- Gemini chats continue when Google retires their saved Flash tier.
+- Recursive file masks in Quick Open and Git Changes match files directly in the named folder.
