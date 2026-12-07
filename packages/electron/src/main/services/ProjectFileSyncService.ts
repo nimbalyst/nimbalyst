@@ -133,6 +133,8 @@ export class ProjectFileSyncService {
    * project disconnects.
    */
   private unwritten = new Map<string, Map<string, number>>();
+  /** Remote versions already kept as a conflict copy in this app run, by project, syncId and content hash. */
+  private keptRemoteCopies = new Set<string>();
   /** Watcher unlinks whose path is being checked again, by path; a save of the path, or a later unlink of it, supersedes the check. */
   private localDeleteChecks = new Map<string, DocHold>();
   /** Deletes waiting for their re-check, by project and syncId (two projects can hold a doc at the same relative path). */
@@ -1055,7 +1057,7 @@ export class ProjectFileSyncService {
           logger.main.warn(
             `[ProjectFileSync] Refusing stale remote overwrite (local mtime ${local.mtimeMs} >= remote ${file.lastModifiedAt}): ${file.relativePath}; re-pushing local`,
           );
-          await keepDivergedRemoteCopy(filePath, file, localHash, baseline?.contentHash);
+          await this.keepRemoteCopyOnce(projectId, filePath, file, localHash, baseline?.contentHash);
           await this.repushUnlessOvertaken(projectId, workspacePath, file, filePath, overtakenByUnreadable);
           return 'kept-local-newer';
         }
@@ -1067,7 +1069,7 @@ export class ProjectFileSyncService {
           logger.main.warn(
             `[ProjectFileSync] Refusing remote overwrite of locally-diverged file: ${file.relativePath}; re-pushing local`,
           );
-          await keepDivergedRemoteCopy(filePath, file, localHash, baseline?.contentHash);
+          await this.keepRemoteCopyOnce(projectId, filePath, file, localHash, baseline?.contentHash);
           await this.repushUnlessOvertaken(projectId, workspacePath, file, filePath, overtakenByUnreadable);
           return 'kept-local-diverged';
         }
@@ -1185,6 +1187,15 @@ export class ProjectFileSyncService {
     if (!versions) return;
     if (contentHash !== undefined) versions.delete(contentHash);
     if (contentHash === undefined || versions.size === 0) this.unwritten.delete(key);
+  }
+
+  /** One conflict copy per remote version per app run: each resync offers the same version again. */
+  private async keepRemoteCopyOnce(
+    projectId: string, filePath: string, file: ProjectSyncFileUpdate, localHash: string, baselineHash: string | undefined,
+  ): Promise<void> {
+    const key = `${this.docKey(projectId, file.syncId)}\0${file.contentHash}`;
+    if (this.keptRemoteCopies.has(key)) return;
+    if (await keepDivergedRemoteCopy(filePath, file, localHash, baselineHash)) this.keptRemoteCopies.add(key);
   }
 
   private holdDelete(projectId: string, file: ProjectSyncFileUpdate, life: string, since: number): HeldDelete {
@@ -1374,13 +1385,18 @@ export class ProjectFileSyncService {
   ): Promise<void> {
     if (!this.provider) return;
     try {
+      const stat = await fs.stat(filePath);
+      const relativePath = path.relative(workspacePath, filePath);
+      // The server refuses it, and every resync would read and send it again.
+      if (exceedsProjectSyncLimit(stat.size, relativePath)) {
+        this.oversizedWarnings.warn(filePath, stat.size);
+        return;
+      }
       const content = await fs.readFile(filePath, 'utf-8');
       if (await this.localCopies.rootReplaced(workspacePath)) return;
-      const stat = await fs.stat(filePath);
       // Checked after the reads, and by the provider again once the push is
       // encrypted, right before it is sent: a newer message may come meanwhile.
       if (!stillCurrent()) return;
-      const relativePath = path.relative(workspacePath, filePath);
       const title = projectSyncTitle(filePath);
       const outcome = await this.provider.pushFileContent(
         projectId,

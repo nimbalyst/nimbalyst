@@ -3738,5 +3738,65 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
       await service.handleFileDeletedByPath(files[0].abs, ws, 'proj');
       expect(provider.deleteFile.mock.calls).toEqual([['proj', files[0].syncId]]);
     });
+
+    // ---- S-N3 (slice 0): the size cap on the re-push path, and one conflict copy per remote version
+
+    /** docs/big.md synced small at A, then grown here past the cap; the server refuses oversized pushes. */
+    async function oversizedDoc(body: string) {
+      const big = await seed(path.join('docs', 'big.md'), '# Big\n\nsmall once\n');
+      await writeFile(big.abs, body); // mtime now
+      expect(await (service as any).buildManifest(ws, 'proj', { seedBaseline: false })).toEqual([]);
+      provider.pushFileContent.mockImplementation(async (_p: string, syncId: string) => ({ stored: [], rejected: [{ syncId, code: 'file_too_large', message: 'too big' }], unconfirmed: [] }));
+      return big;
+    }
+    const conflictCopies = async () => (await readdir(path.join(ws, 'docs'))).filter((n) => n.includes('(conflict'));
+    const BIG_X = `# Big\n\n${'x'.repeat(1_700_000)}\n`;
+
+    for (const [kind, body] of [['x', BIG_X], ['CJK', `# Big\n\n${'漢'.repeat(600_000)}\n`]] as const) {
+      it(`FU-29${kind === 'CJK' ? ', FU-30 (a)' : ''} (${kind}): a doc grown past the cap is never re-pushed, and each remote version gets one conflict copy`, async () => {
+        const big = await oversizedDoc(body);
+        const b = offer(big.rel, '# Big\n\nedited on the phone\n', Date.now() - 60_000);
+        for (let resync = 0; resync < 3; resync++) await respond({ newFiles: [b] });
+        expect(provider.pushFileContent).not.toHaveBeenCalled();
+        const copies = await conflictCopies();
+        expect(copies).toHaveLength(1);
+        expect(await readFile(path.join(ws, 'docs', copies[0]), 'utf-8')).toBe(b.content);
+        expect(await readFile(big.abs, 'utf-8')).toBe(body);
+        expect(stateOf(big.syncId).baseline?.contentHash).toBe(sha256(big.content));
+        const c = offer(big.rel, '# Big\n\nedited again on the phone\n', Date.now() - 30_000);
+        for (let resync = 0; resync < 2; resync++) await respond({ newFiles: [c] });
+        expect(await conflictCopies()).toHaveLength(2);
+        expect(provider.pushFileContent).not.toHaveBeenCalled();
+      });
+    }
+
+    it('FU-29 (only oversized): a doc whose offer is the agreed version gets no copy and no push over three resyncs', async () => {
+      const big = await oversizedDoc(BIG_X);
+      for (let resync = 0; resync < 3; resync++) await respond({ newFiles: [offer(big.rel, big.content, Date.now() - 60_000)] });
+      expect(provider.pushFileContent).not.toHaveBeenCalled();
+      expect(await conflictCopies()).toEqual([]);
+    });
+
+    it('FU-30 (b): once the doc is back under the cap the next refused offer re-pushes it, and the baseline never moved to the unwritten B', async () => {
+      const big = await oversizedDoc(BIG_X);
+      const b = offer(big.rel, '# Big\n\nedited on the phone\n', Date.now() - 60_000);
+      await respond({ newFiles: [b] });
+      expect(stateOf(big.syncId).baseline?.contentHash).toBe(sha256(big.content));
+      provider.pushFileContent.mockImplementation(ackContent);
+      await writeFile(big.abs, '# Big\n\ntrimmed here\n');
+      await respond({ newFiles: [b] });
+      expect(provider.pushFileContent.mock.calls.map(([, id, content]) => [id, content])).toEqual([[big.syncId, '# Big\n\ntrimmed here\n']]);
+      expect(await conflictCopies()).toHaveLength(1);
+    });
+
+    it('FU-31 (a): a deferred remote delete that meets an oversized diverged copy does not re-push it', async () => {
+      const big = await oversizedDoc(BIG_X);
+      dirtyEditorRegistry.setDirty(big.abs, true);
+      await (service as any).handleRemoteFileDelete('proj', big.syncId);
+      const flush = vi.spyOn(service as any, 'flushDeferredDelete');
+      dirtyEditorRegistry.setDirty(big.abs, false);
+      await flush.mock.results[0].value;
+      expect(provider.pushFileContent).not.toHaveBeenCalled();
+    });
   });
 });
