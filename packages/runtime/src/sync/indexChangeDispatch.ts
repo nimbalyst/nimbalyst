@@ -57,7 +57,21 @@ export function createHierarchySnapshotDispatch(isAvailable: () => boolean) {
       for (const row of entries) rows.set(row.sessionId, row);
       generation++;
     },
-    update(row: Row) { rows.set(row.sessionId, row); generation++; },
+    /**
+     * Returns false when the row's hierarchy is unchanged. Most index broadcasts
+     * are status-only (executing, title, queue), and re-delivering the whole
+     * snapshot for them re-read every hosted session row and superseded any
+     * reconciliation in flight.
+     */
+    update(row: Row): boolean {
+      const previous = rows.get(row.sessionId);
+      rows.set(row.sessionId, row);
+      if (previous && previous.parentSessionId === row.parentSessionId
+        && previous.createdBySessionId === row.createdBySessionId
+        && previous.hostDeviceId === row.hostDeviceId) return false;
+      generation++;
+      return true;
+    },
     invalidate() { generation++; cancelRetry(); },
     clear() { rows.clear(); generation++; cancelRetry(); },
     notify,

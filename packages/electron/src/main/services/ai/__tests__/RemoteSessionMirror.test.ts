@@ -22,7 +22,7 @@ function fixture() {
     connect: vi.fn(async () => {}), disconnect: vi.fn(),
     pushChange: vi.fn(async (_id: string, _change: SessionChange) => ({ published: true })), sendSessionControlMessage: vi.fn(async () => {}),
   };
-  const deps = { localSessionIds: vi.fn(async () => new Set<string>()), hasLocalSession: vi.fn(async () => false), listChanged: vi.fn() };
+  const deps = { localSessionIdsAmong: vi.fn(async (_ids: string[]) => new Set<string>()), hasLocalSession: vi.fn(async () => false), listChanged: vi.fn() };
   const mirror = new RemoteSessionMirror(deps);
   mirror.setProvider(provider as unknown as SyncProvider);
   return { mirror, entry, deps, provider, offChange, offStatus,
@@ -94,7 +94,7 @@ describe('remote desktop mirrors', () => {
     expect(await f.mirror.list('/other', [])).toEqual([]);
     expect(await f.mirror.list('/repo', [])).toEqual([expect.objectContaining({ id: 'remote', remoteHostDeviceId: 'sandbox-1', workspaceId: '/repo' })]);
     f.deps.hasLocalSession.mockResolvedValue(true);
-    f.deps.localSessionIds.mockResolvedValue(new Set(['remote']));
+    f.deps.localSessionIdsAmong.mockResolvedValue(new Set(['remote']));
     expect(await f.mirror.list('/repo', [])).toEqual([]);
     expect(await f.mirror.get('remote', '/repo')).toBeNull();
     await expect(f.mirror.watch('remote', '/repo', vi.fn())).rejects.toThrow('not available');
@@ -196,8 +196,26 @@ it('omits stale unrelated desktops while retaining remote project history and ex
   ] as any);
   expect((await f.mirror.hosts('/repo')).map(d => d.deviceId)).toEqual(['other-live', 'sandbox-1']);
   f.deps.hasLocalSession.mockResolvedValue(true);
-    f.deps.localSessionIds.mockResolvedValue(new Set(['remote']));
+    f.deps.localSessionIdsAmong.mockResolvedValue(new Set(['remote']));
   expect((await f.mirror.hosts('/repo')).map(d => d.deviceId)).toEqual(['other-live']);
+});
+
+// The selector polls hosts() every 15s per window. Reading the workspace's
+// whole session list (archived included) to learn which remote ids are local
+// was the largest query cost: 322 polls in 40 minutes, 88s of IPC time.
+it('checks only this project\'s remote history ids against local sessions, and none when there are none', async () => {
+  const f = fixture();
+  f.provider.fetchIndex.mockResolvedValue({ sessions: [f.entry,
+    { ...f.entry, sessionId: 'remote-2' },
+    { ...f.entry, sessionId: 'elsewhere', projectId: '/other' },
+  ], projects: [] } as any);
+  await f.mirror.hosts('/repo');
+  expect(f.deps.localSessionIdsAmong).toHaveBeenCalledTimes(1);
+  expect([...f.deps.localSessionIdsAmong.mock.calls[0][0]].sort()).toEqual(['remote', 'remote-2']);
+
+  f.deps.localSessionIdsAmong.mockClear();
+  await f.mirror.hosts('/no-remote-history');
+  expect(f.deps.localSessionIdsAmong).not.toHaveBeenCalled();
 });
 
 it('keeps a configured sleeping sandbox but suppresses hidden history without making it locally executable', async () => {

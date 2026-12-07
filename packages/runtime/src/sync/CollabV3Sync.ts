@@ -2330,8 +2330,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
               console.error('[CollabV3] Error applying pending metadata updates:', err);
             });
 
-            hierarchySnapshots.update(decryptedEntry);
-            await hierarchySnapshots.notify();
+            if (hierarchySnapshots.update(decryptedEntry)) await hierarchySnapshots.notify();
             await dispatchIndexChange(indexChangeListeners, decryptedEntry);
             break;
           }

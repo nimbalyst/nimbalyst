@@ -41,7 +41,8 @@ export class RemoteSessionMirror {
   constructor(private readonly deps: {
     preparePrompt?(prompt: string, workspace: string): Promise<string>;
     encryptAttachments?(attachments: ChatAttachment[], workspace: string, key: CryptoKey): Promise<import("@nimbalyst/runtime/sync/types").EncryptedAttachment[]>;
-    localSessionIds(workspace: string): Promise<Set<string>>;
+    /** Which of `ids` exist as local sessions. Called with a project's remote-history ids only. */
+    localSessionIdsAmong(ids: string[]): Promise<Set<string>>;
     configuredHostIds?(): Set<string>;
     hasLocalSession(id: string): Promise<boolean>;
     listChanged(workspacePath: string, sessionId: string): void;
@@ -344,12 +345,16 @@ export class RemoteSessionMirror {
     try { await this.refresh(); } catch { /* Retain offline history. */ }
     const provider = this.provider;
     if (!provider) return [];
-    const localIds = await this.deps.localSessionIds(workspace);
+    // Only this project's remote-history ids need a local check. The selector
+    // polls this every 15s per window, and reading the whole session list for
+    // it was the largest query cost (322 polls, 88s in 40 minutes).
+    const history = [...this.entries.values()].filter(e => e.projectId === workspace);
+    const localIds = history.length > 0 ? await this.deps.localSessionIdsAmong(history.map(e => e.sessionId)) : new Set<string>();
     if (provider !== this.provider) return [];
     return projectRemoteHosts({
       devices: provider.getConnectedDevices?.() ?? [],
       localDeviceId: provider.getLocalDeviceInfo?.()?.deviceId,
-      historyHostIds: new Set([...this.entries.values()].filter(e => e.projectId === workspace && !localIds.has(e.sessionId)).map(e => e.hostDeviceId).filter((id): id is string => !!id)),
+      historyHostIds: new Set(history.filter(e => !localIds.has(e.sessionId)).map(e => e.hostDeviceId).filter((id): id is string => !!id)),
       configuredHostIds: this.deps.configuredHostIds?.() ?? new Set(),
     });
   }
