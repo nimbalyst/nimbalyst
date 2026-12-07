@@ -55,6 +55,7 @@ const h = vi.hoisted(() => {
     readFileSync: vi.fn(gitignoreText),
     readFile: vi.fn(async (filePath: string) => gitignoreText(filePath)),
     access: vi.fn(async (_filePath: string) => {}),
+    stat: vi.fn(async (_filePath: string) => ({ size: 5 })),
   };
 });
 
@@ -68,8 +69,9 @@ vi.mock('fs', async () => {
 });
 vi.mock('fs/promises', async () => {
   const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
-  return { ...actual, readFile: h.readFile, access: h.access };
+  return { ...actual, readFile: h.readFile, access: h.access, stat: h.stat };
 });
+vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => [] } }));
 vi.mock('chokidar', () => ({ default: { watch: h.chokidarWatch } }));
 vi.mock('../../utils/gitExcludes', () => ({
   resolveGlobalExcludesFile: vi.fn(async () => null),
@@ -116,6 +118,8 @@ import {
   type WorkspaceEventListener,
 } from '../WorkspaceEventBus';
 import { createInProcessWatchTransport, type WatchEntrySink, type WatchTransport } from '../watchTransport';
+import { SessionFileWatcher } from '../SessionFileWatcher';
+import type { FileSnapshotCache } from '../FileSnapshotCache';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -329,11 +333,13 @@ describe.each(transports)('watcher host protocol over the $name transport (#2049
     expect(spy.start).toHaveBeenCalledTimes(2);
   });
 
-  it('6: a replay reaches every listener as onX(path, true) without onObserved; a second owner replays nothing new; a clear keeps the other owners', async () => {
+  it('6: a replay reaches every listener as onX(path, true) without onObserved or meta; a second owner replays nothing new; a clear keeps the other owners', async () => {
     const plain = recorder();
     const structure = recorder({ receiveGitignoredStructureEvents: true });
+    const opted = recorder({ receiveEventMeta: true });
     await subscribe(ROOT, 'plain', plain.listener);
     await subscribe(ROOT, 'structure', structure.listener);
+    await subscribe(ROOT, 'opted', opted.listener);
     h.access.mockImplementation(async (filePath: string) => {
       if (filePath.endsWith('gone.log')) throw enoent();
     });
@@ -341,7 +347,7 @@ describe.each(transports)('watcher host protocol over the $name transport (#2049
     fire('rename', 'temp/y.log');
     fire('rename', 'temp/gone.log');
     await drainWorkspaceEvents(ROOT);
-    for (const { listener } of [plain, structure]) {
+    for (const { listener } of [plain, structure, opted]) {
       for (const fn of [listener.onChange, listener.onAdd, listener.onUnlink, listener.onObserved]) fn.mockClear();
     }
 
@@ -349,7 +355,7 @@ describe.each(transports)('watcher host protocol over the $name transport (#2049
     addGitignoreBypass(ROOT, `${ROOT}/temp/y.log`, 'open:a');
     addGitignoreBypass(ROOT, `${ROOT}/temp/gone.log`, 'open:a');
     await vi.waitFor(() => expect(plain.listener.onUnlink).toHaveBeenCalled());
-    for (const { listener } of [plain, structure]) {
+    for (const { listener } of [plain, structure, opted]) {
       expect(listener.onChange.mock.calls).toEqual([[`${ROOT}/temp/x.log`, true]]);
       expect(listener.onAdd.mock.calls).toEqual([[`${ROOT}/temp/y.log`, true]]);
       expect(listener.onUnlink.mock.calls).toEqual([[`${ROOT}/temp/gone.log`, true]]);
@@ -435,6 +441,70 @@ describe.each(transports)('watcher host protocol over the $name transport (#2049
     await subscribe(ROOT, 'late', late.listener);
     expect(late.states).toEqual([{ state: 'watching', generation: 1 }]);
     expect(getStats()).toMatchObject({ activeWorkspaces: 1, workspaces: [expect.objectContaining({ state: 'watching', generation: 1 })] });
+  });
+
+  it('PM2-10: only an opted-in listener gets meta, with the push time for live, coalesced and renamed events, and none for a replay', async () => {
+    vi.useFakeTimers({ toFake: ['performance', 'Date'] });
+    vi.setSystemTime(1_000);
+    const opted = recorder({ receiveEventMeta: true });
+    const plain = recorder();
+    await subscribe(ROOT, 'opted', opted.listener);
+    await subscribe(ROOT, 'plain', plain.listener);
+    fire('change', 'src/live.ts');
+    // The queue delivers 128 events at once and holds the rest; a repeat of a held event keeps its first push time.
+    for (let i = 0; i < 200; i++) fire('change', `src/burst-${i}.ts`);
+    vi.setSystemTime(2_000);
+    fire('change', 'src/burst-150.ts');
+    vi.setSystemTime(3_000);
+    h.access.mockRejectedValueOnce(enoent());
+    fire('rename', 'src/renamed.ts');
+    vi.setSystemTime(4_000);
+    await drainWorkspaceEvents(ROOT);
+
+    const metaFor = (calls: unknown[][], file: string) => calls.filter(([path]) => path === `${ROOT}/${file}`).map(call => call.slice(1));
+    expect(metaFor(opted.listener.onChange.mock.calls, 'src/live.ts')).toEqual([[undefined, { observedAt: 1_000, hostLagMs: 0 }]]);
+    expect(metaFor(opted.listener.onChange.mock.calls, 'src/burst-150.ts')).toEqual([[undefined, { observedAt: 1_000, hostLagMs: 0 }]]);
+    expect(metaFor(opted.listener.onAdd.mock.calls, 'src/renamed.ts')).toEqual([[undefined, { observedAt: 3_000, hostLagMs: 0 }]]);
+    expect(opted.listener.onChange).toHaveBeenCalledTimes(201);
+    for (const calls of [plain.listener.onChange.mock.calls, plain.listener.onAdd.mock.calls]) {
+      expect(calls.map(call => call.length)).toEqual(calls.map(() => 2));
+    }
+    expect(plain.listener.onChange).toHaveBeenCalledTimes(201);
+
+    fire('change', 'temp/x.log');
+    addGitignoreBypass(ROOT, `${ROOT}/temp/x.log`);
+    expect(opted.listener.onChange.mock.calls.at(-1)).toEqual([`${ROOT}/temp/x.log`, true]);
+    expect(opted.listener.onChange.mock.calls.at(-1)).toHaveLength(2);
+  });
+
+  it('PM-20: a real SessionFileWatcher judges an editor save by the push time, not the delivery time', async () => {
+    vi.useFakeTimers({ toFake: ['performance', 'Date', 'setTimeout', 'clearTimeout'] });
+    const T = 1_000_000;
+    vi.setSystemTime(T);
+    const saved = `${ROOT}/src/saved.ts`;
+    const later = `${ROOT}/src/later.ts`;
+    SessionFileWatcher.markEditorSave(saved);
+    SessionFileWatcher.markEditorSave(later);
+    h.readFile.mockImplementation(async (filePath: string) => filePath.endsWith('.ts') ? 'after' : h.gitignoreText(filePath));
+    const cache = { getBeforeState: vi.fn(async () => 'before'), updateSnapshot: vi.fn() } as unknown as FileSnapshotCache;
+    const onFileChanged = vi.fn();
+    const session = new SessionFileWatcher();
+    await session.start(ROOT, 'session', cache, onFileChanged);
+
+    // Pushed inside the 2 s window and delivered after it: the rename probe retries after 25 ms.
+    vi.setSystemTime(T + 1990);
+    h.access.mockRejectedValueOnce(enoent());
+    fire('rename', 'src/saved.ts');
+    await vi.advanceTimersByTimeAsync(25);
+    await drainWorkspaceEvents(ROOT);
+    // Pushed after the window: attributed, which shows the session sees events at all.
+    vi.setSystemTime(T + 2100);
+    fire('change', 'src/later.ts');
+    await vi.waitFor(() => expect(onFileChanged).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(onFileChanged.mock.calls.map(([event]) => event.filePath)).toEqual([later]);
+    await session.stop();
   });
 
   it('PM2-16: watch applies init before it starts: the first health is generationBase + 1 and the first handle watches the init paths', async () => {

@@ -5,6 +5,7 @@ import { logger } from '../utils/logger';
 import type { FileSnapshotCache } from './FileSnapshotCache';
 import type { FileWatchHealth } from '../../shared/fileWatchHealth';
 import * as workspaceEventBus from './WorkspaceEventBus';
+import type { WorkspaceEventMeta } from './WorkspaceEventBus';
 import { markKnownFileWrite } from './knownFileWrites';
 
 const BINARY_EXTENSIONS = new Set([
@@ -25,6 +26,8 @@ const MAX_SNAPSHOT_FILE_BYTES = 1_000_000;
 
 /** TTL for editor save markers (ms). Must exceed chokidar's awaitWriteFinish delay. */
 const EDITOR_SAVE_TTL_MS = 2000;
+/** The most a watcher process's own stall may widen that window (#2049). */
+const EDITOR_SAVE_LAG_CAP_MS = 10_000;
 const FILE_CHANGED_NOTIFY_DEDUPE_MS = 250;
 
 // ---------------------------------------------------------------------------
@@ -88,11 +91,17 @@ export class SessionFileWatcher {
     SessionFileWatcher.recentEditorSaves.set(path.normalize(filePath), Date.now());
   }
 
-  private isRecentEditorSave(filePath: string): boolean {
+  /**
+   * Judged by when the watcher saw the event, when the bus says so: queue and
+   * rename-probe delay must not age a save out of its window (#2049).
+   */
+  private isRecentEditorSave(filePath: string, meta?: WorkspaceEventMeta): boolean {
     const normalized = path.normalize(filePath);
     const savedAt = SessionFileWatcher.recentEditorSaves.get(normalized);
     if (savedAt === undefined) return false;
-    if (Date.now() - savedAt > EDITOR_SAVE_TTL_MS) {
+    const at = meta ? meta.observedAt : Date.now();
+    const slack = meta ? Math.min(meta.hostLagMs, EDITOR_SAVE_LAG_CAP_MS) : 0;
+    if (at - savedAt > EDITOR_SAVE_TTL_MS + slack) {
       SessionFileWatcher.recentEditorSaves.delete(normalized);
       return false;
     }
@@ -132,9 +141,10 @@ export class SessionFileWatcher {
           onWatcherLoss?.(health);
         }
       },
-      onChange: (filePath: string) => this.handleChange(filePath),
-      onAdd: (filePath: string) => this.handleAdd(filePath),
+      onChange: (filePath, _bypassed, meta) => this.handleChange(filePath, meta),
+      onAdd: (filePath, _bypassed, meta) => this.handleAdd(filePath, meta),
       onUnlink: (filePath: string) => this.handleUnlink(filePath),
+      receiveEventMeta: true,
     });
 
     // logger.main.info('[SessionFileWatcher] Started watching:', { workspacePath, sessionId });
@@ -177,10 +187,10 @@ export class SessionFileWatcher {
     }
   }
 
-  private async handleChange(filePath: string): Promise<void> {
+  private async handleChange(filePath: string, meta?: WorkspaceEventMeta): Promise<void> {
     if (!this.active || !this.cache || !this.sessionId || !this.workspacePath) return;
     if (this.isBinaryPath(filePath)) return;
-    if (this.isRecentEditorSave(filePath)) return;
+    if (this.isRecentEditorSave(filePath, meta)) return;
     if (!this.isPathInWorkspace(filePath, this.workspacePath)) return;
 
     try {
@@ -231,10 +241,10 @@ export class SessionFileWatcher {
     }
   }
 
-  private async handleAdd(filePath: string): Promise<void> {
+  private async handleAdd(filePath: string, meta?: WorkspaceEventMeta): Promise<void> {
     if (!this.active || !this.cache || !this.sessionId || !this.workspacePath) return;
     if (this.isBinaryPath(filePath)) return;
-    if (this.isRecentEditorSave(filePath)) return;
+    if (this.isRecentEditorSave(filePath, meta)) return;
     if (!this.isPathInWorkspace(filePath, this.workspacePath)) return;
 
     try {

@@ -16,13 +16,23 @@ export type WorkspaceEventType = 'change' | 'add' | 'unlink';
 
 type GitignoreChangeHandler = (workspacePath: string) => void;
 
+/** When a live event was seen, for listeners that set `receiveEventMeta`. */
+export interface WorkspaceEventMeta {
+  /** When the native watcher reported the event (the earliest report of a coalesced one). */
+  observedAt: number;
+  /** How long the watching process was held up before it could report; 0 in process. */
+  hostLagMs: number;
+}
+
 export interface WorkspaceEventListener {
   /** Raw observation time is retained across bounded native delivery and rename probes. */
   onObserved?: (event: 'change' | 'add' | 'unlink', filePath: string, observedAt: number) => void;
   onHealthChanged?: (health: FileWatchHealth) => void;
-  onChange: (filePath: string, gitignoreBypassed?: boolean) => void;
-  onAdd: (filePath: string, gitignoreBypassed?: boolean) => void;
-  onUnlink: (filePath: string, gitignoreBypassed?: boolean) => void;
+  onChange: (filePath: string, gitignoreBypassed?: boolean, meta?: WorkspaceEventMeta) => void;
+  onAdd: (filePath: string, gitignoreBypassed?: boolean, meta?: WorkspaceEventMeta) => void;
+  onUnlink: (filePath: string, gitignoreBypassed?: boolean, meta?: WorkspaceEventMeta) => void;
+  /** Opt in to a third `meta` argument on live events. Replayed events never carry it. */
+  receiveEventMeta?: boolean;
   /**
    * Opt in to receive `add` and `unlink` events for gitignored paths
    * (dispatched with `gitignoreBypassed=true`). `change` events for
