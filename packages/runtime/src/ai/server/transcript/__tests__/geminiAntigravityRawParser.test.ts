@@ -53,6 +53,68 @@ describe('GeminiAntigravityRawParser', () => {
     ]);
   });
 
+  it('preserves image attachments from input row metadata on the user message', async () => {
+    const attachments = [
+      {
+        id: 'att-1',
+        type: 'image' as const,
+        filename: 'pasted-image-2026-12-07T21-41-20.png',
+        filepath: '/tmp/pasted-image-2026-12-07T21-41-20.png',
+        mimeType: 'image/png',
+        size: 12345,
+        addedAt: 1796679680549,
+      },
+    ];
+    const out = await parser.parseMessage(
+      raw({
+        direction: 'input',
+        content: 'Look at @pasted-image-2026-12-07T21-41-20.png',
+        metadata: { role: 'user', mode: 'planning', attachments },
+      }),
+      CONTEXT,
+    );
+    expect(out).toEqual([
+      {
+        type: 'user_message',
+        text: 'Look at @pasted-image-2026-12-07T21-41-20.png',
+        mode: 'planning',
+        attachments,
+        createdAt: AT,
+      },
+    ]);
+  });
+
+  it('emits an attachment-only user message when input content is blank', async () => {
+    const attachments = [
+      {
+        id: 'att-2',
+        type: 'image' as const,
+        filename: 'screenshot.png',
+        filepath: '/tmp/screenshot.png',
+        mimeType: 'image/png',
+        size: 4096,
+        addedAt: 1796679680549,
+      },
+    ];
+    const out = await parser.parseMessage(
+      raw({
+        direction: 'input',
+        content: '   ',
+        metadata: { role: 'user', attachments },
+      }),
+      CONTEXT,
+    );
+    expect(out).toEqual([
+      {
+        type: 'user_message',
+        text: '',
+        mode: 'agent',
+        attachments,
+        createdAt: AT,
+      },
+    ]);
+  });
+
   it('reads an answer row as an assistant message', async () => {
     const out = await parser.parseMessage(
       raw({ content: 'Here is the answer.', metadata: { role: 'assistant' } }),

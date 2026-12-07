@@ -176,7 +176,7 @@ export class GeminiAntigravityProvider extends BaseAgentProvider {
     sessionId?: string,
     messages?: Message[],
     workspacePath?: string,
-    _attachments?: ChatAttachment[],
+    attachments?: ChatAttachment[],
     tools?: AgentToolDefinition[],
     systemPrompt?: string,
   ): AsyncIterableIterator<StreamChunk> {
@@ -217,6 +217,7 @@ export class GeminiAntigravityProvider extends BaseAgentProvider {
         timestamp: Date.now(),
         model: state.modelKey,
         documentContext,
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
       },
     });
 

@@ -31,6 +31,7 @@
 import { geminiMcpResult, geminiMcpCall } from "../geminiMcpTool";
 import { parseGitCommitProposalResponse, parseQuestionResponse, parseNimbalystToolResult, parseNimbalystToolUse } from './interactivePromptRows';
 import type { RawMessage } from '../TranscriptTransformer';
+import type { UserMessagePayload } from '../types';
 import type {
   IRawMessageParser,
   ParseContext,
@@ -79,11 +80,15 @@ export class GeminiAntigravityRawParser implements IRawMessageParser {
 
   private parseInput(msg: RawMessage): CanonicalEventDescriptor[] {
     const text = String(msg.content ?? '').trim();
-    if (!text) return [];
+    const attachments = Array.isArray(msg.metadata?.attachments) && msg.metadata.attachments.length > 0
+      ? (msg.metadata.attachments as UserMessagePayload['attachments'])
+      : undefined;
+    if (!text && !attachments) return [];
     return [{
       type: 'user_message',
       text,
       mode: (msg.metadata?.mode as 'agent' | 'planning' | undefined) ?? 'agent',
+      ...(attachments ? { attachments } : {}),
       createdAt: msg.createdAt,
     }];
   }
