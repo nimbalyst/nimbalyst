@@ -4,8 +4,9 @@ import { logger } from '../utils/logger';
 import { isPathInWorkspace } from '../utils/workspaceDetection';
 import { validateWorkspaceWatchPath } from './workspaceWatchSafety';
 import { supportsRecursiveWatch } from './watchPlatform';
-import { normalizeToForwardSlash, pathContainsExcludedDir, WorkspaceWatchCore, type WatchCoreLog } from './WorkspaceWatchCore';
+import { normalizeToForwardSlash, pathContainsExcludedDir } from './WorkspaceWatchCore';
 import { publishWorkspaceEvent } from './WorkspaceEventDelivery';
+import { createInProcessWatchTransport, type WatchEntrySink, type WatchTransport } from './watchTransport';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -39,24 +40,60 @@ export interface WorkspaceEventListener {
 
 let gitignoreChangeHandler: GitignoreChangeHandler | null = null;
 
+/**
+ * A watched root as the bus sees it. Every query is answered from here; the
+ * core that watches the root is reached only through the transport (#2049).
+ */
 interface BusEntry {
-  /** The native watch, git's ignore rules and the replay buffer for this root. */
-  core: WorkspaceWatchCore;
+  /** Names this entry's watch to the transport; never reused. */
+  wid: number;
   /** Callbacks to invoke for each fs event, keyed by subscriber ID */
   listeners: Map<string, WorkspaceEventListener>;
   /** Absolute (resolved) workspace path. */
   workspaceAbs: string;
-  /** Owners of each bypassed path; a path leaves the core's bypass set with its last owner. */
+  /** The last health the core reported, updated before listeners hear it. */
+  health: FileWatchHealth;
+  /** The generation of the last start whose create settled. */
+  settledGeneration: number;
+  /** Folders expanded in the tree (Linux). */
+  expandedPaths: Set<string>;
+  /** Owners of each bypassed path. Its keys are the bypass set; a path leaves it with its last owner. */
   bypassOwners: Map<string, Set<string>>;
+  /** Set once the entry is removed; the core's late reports are dropped. */
+  retired: boolean;
 }
 
-/** Resolved at call time, so tests that mock the logger see every line. */
-const coreLog: WatchCoreLog = {
-  debug: (message, ...args) => logger.main.debug(message, ...args),
-  info: (message, ...args) => logger.main.info(message, ...args),
-  warn: (message, ...args) => logger.main.warn(message, ...args),
-  error: (message, ...args) => logger.main.error(message, ...args),
-};
+let transport: WatchTransport = createInProcessWatchTransport();
+let nextWid = 0;
+
+/** Swap the transport. Only for tests; `null` restores the in-process one. */
+export function setWatchTransportForTests(next: WatchTransport | null): void {
+  transport = next ?? createInProcessWatchTransport();
+}
+
+/** Reports from the entry's core. A closure over the entry, so a removed entry hears nothing. */
+function entrySink(entry: BusEntry): WatchEntrySink {
+  return {
+    event: item => {
+      if (!entry.retired) publishWorkspaceEvent(entry.listeners, item);
+    },
+    health: health => {
+      if (entry.retired) return;
+      entry.health = health;
+      for (const subscriber of entry.listeners.values()) {
+        try { subscriber.onHealthChanged?.(health); }
+        catch (error) { logger.main.error('[WorkspaceEventBus] Health listener failed:', error); }
+      }
+    },
+    gitignoreChanged: () => {
+      if (!entry.retired) gitignoreChangeHandler?.(entry.workspaceAbs);
+    },
+    settled: generation => {
+      if (!entry.retired) entry.settledGeneration = generation;
+    },
+    logFields: () => ({ subscriberCount: entry.listeners.size }),
+  };
+}
 
 // ---------------------------------------------------------------------------
 // WorkspaceEventBus
@@ -64,7 +101,8 @@ const coreLog: WatchCoreLog = {
 
 /** Drain accepted native work before changing attribution ownership boundaries. */
 export async function drainWorkspaceEvents(workspace: string): Promise<void> {
-  await busEntries.get(path.resolve(workspace))?.core.drain();
+  const entry = busEntries.get(path.resolve(workspace));
+  if (entry) await transport.drain(entry.wid);
 }
 
 /** Global registry of shared watchers, keyed by normalized workspace path. */
@@ -92,31 +130,28 @@ export async function subscribe(
   const existing = busEntries.get(key);
   if (existing) {
     existing.listeners.set(subscriberId, listener);
-    listener.onHealthChanged?.(existing.core.health);
-    await existing.core.start();
+    listener.onHealthChanged?.(existing.health);
+    // Only a create still running is worth waiting for; any other state has a handle or a retry timer.
+    const { state, generation } = existing.health;
+    if (state === 'starting' && existing.settledGeneration !== generation) await transport.start(existing.wid);
     return;
   }
   const validationError = validateWorkspaceWatchPath(key);
   if (validationError) throw new Error(validationError);
 
   const entry: BusEntry = {
-    core: null!, listeners: new Map([[subscriberId, listener]]), workspaceAbs: key, bypassOwners: new Map(),
+    wid: ++nextWid,
+    listeners: new Map([[subscriberId, listener]]),
+    workspaceAbs: key,
+    health: { state: 'starting', generation: 0 },
+    settledGeneration: -1,
+    expandedPaths: new Set(),
+    bypassOwners: new Map(),
+    retired: false,
   };
-  entry.core = new WorkspaceWatchCore(key, {
-    log: coreLog,
-    logFields: () => ({ subscriberCount: entry.listeners.size }),
-    event: item => publishWorkspaceEvent(entry.listeners, item),
-    health: health => {
-      for (const subscriber of entry.listeners.values()) {
-        try { subscriber.onHealthChanged?.(health); }
-        catch (error) { logger.main.error('[WorkspaceEventBus] Health listener failed:', error); }
-      }
-    },
-    gitignoreChanged: () => gitignoreChangeHandler?.(entry.workspaceAbs),
-  });
   // Register before the first await: concurrent subscriptions must share setup.
   busEntries.set(key, entry);
-  await entry.core.start();
+  await transport.watch(entry.wid, key, { generationBase: 0, expandedPaths: [], bypass: [] }, entrySink(entry));
 }
 
 export function unsubscribe(workspacePath: string, subscriberId: string): void {
@@ -125,11 +160,12 @@ export function unsubscribe(workspacePath: string, subscriberId: string): void {
   const listener = entry?.listeners.get(subscriberId);
   if (!entry || !listener) return;
   entry.listeners.delete(subscriberId);
-  try { listener.onHealthChanged?.({ state: 'stopped', generation: entry.core.health.generation }); }
+  try { listener.onHealthChanged?.({ state: 'stopped', generation: entry.health.generation }); }
   catch (error) { logger.main.error('[WorkspaceEventBus] Health subscriber failed:', error); }
   if (entry.listeners.size === 0) {
+    entry.retired = true;
     busEntries.delete(key);
-    void entry.core.stop();
+    void transport.unwatch(entry.wid);
     entry.bypassOwners.clear();
   }
 }
@@ -170,8 +206,11 @@ export function getRefCount(workspacePath: string): number {
 
 /** Reset all bus state. Only for tests. */
 export function resetBus(): void {
-  for (const entry of busEntries.values()) void entry.core.stop();
+  const entries = [...busEntries.values()];
   busEntries.clear();
+  // Listeners stay on the entries, so each hears its core's `stopped` before the entry retires.
+  for (const entry of entries) void transport.unwatch(entry.wid);
+  for (const entry of entries) entry.retired = true;
 }
 
 /**
@@ -185,7 +224,8 @@ export function addWatchedPath(workspacePath: string, folderPath: string): void 
   const entry = busEntries.get(key);
   if (!entry) return;
 
-  entry.core.addPath(folderPath);
+  entry.expandedPaths.add(folderPath);
+  transport.addPath(entry.wid, folderPath);
 }
 
 /**
@@ -224,7 +264,7 @@ export function addGitignoreBypass(workspacePath: string, absolutePath: string, 
 
   // Every accepted call reaches the core: a repeated add is what makes chokidar
   // watch a file that was missing or recreated since the last one.
-  entry.core.bypassAdd(normalizedPath, absolutePath);
+  transport.bypassAdd(entry.wid, normalizedPath, absolutePath, 0);
 
   logger.main.debug('[WorkspaceEventBus] Added gitignore bypass:', {
     workspacePath: key,
@@ -246,7 +286,7 @@ export function removeGitignoreBypass(workspacePath: string, absolutePath: strin
   owners?.delete(owner);
   if (!owners?.size) {
     entry.bypassOwners.delete(normalized);
-    entry.core.bypassRemove(normalized);
+    transport.bypassRemove(entry.wid, normalized);
   }
 }
 
@@ -268,7 +308,7 @@ export function clearGitignoreBypasses(workspacePath: string): void {
   const count = entry.bypassOwners.size;
   // Session cleanup must not remove a bypass owned by an open editor.
   for (const file of [...entry.bypassOwners.keys()]) removeGitignoreBypass(key, file);
-  entry.core.replayClear();
+  transport.replayClear(entry.wid);
 
   if (count > 0) {
     logger.main.debug('[WorkspaceEventBus] Cleared all gitignore bypasses:', {
@@ -289,15 +329,18 @@ export function removeWatchedPath(workspacePath: string, folderPath: string): vo
   const entry = busEntries.get(key);
   if (!entry) return;
 
-  entry.core.removePath(folderPath);
+  entry.expandedPaths.delete(folderPath);
+  transport.removePath(entry.wid, folderPath);
 }
 
 export async function stopAll(): Promise<void> {
   const entries = [...busEntries.values()];
   busEntries.clear();
+  const stopped = Promise.all(entries.map(entry => transport.unwatch(entry.wid)));
+  for (const entry of entries) entry.retired = true;
   let timeout: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([
-    Promise.all(entries.map(entry => entry.core.stop())),
+    stopped,
     new Promise<void>(resolve => { timeout = setTimeout(resolve, 1000); }),
   ]);
   if (timeout) clearTimeout(timeout);
@@ -306,11 +349,11 @@ export async function stopAll(): Promise<void> {
 export function getStats() {
   return {
     type: supportsRecursiveWatch ? 'WorkspaceEventBus (fs.watch recursive)' : 'WorkspaceEventBus (chokidar)',
-    activeWorkspaces: [...busEntries.values()].filter(entry => entry.core.health.state === 'watching').length,
+    activeWorkspaces: [...busEntries.values()].filter(entry => entry.health.state === 'watching').length,
     registeredWorkspaces: busEntries.size,
     workspaces: [...busEntries].map(([workspacePath, entry]) => ({
       workspacePath, subscriberCount: entry.listeners.size, subscriberIds: [...entry.listeners.keys()],
-      ...entry.core.health,
+      ...entry.health,
     })),
   };
 }

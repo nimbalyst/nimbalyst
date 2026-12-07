@@ -148,6 +148,8 @@ export interface WatchCoreSinks {
   event(item: WatchCoreItem): void;
   health(health: FileWatchHealth): void;
   gitignoreChanged(): void;
+  /** A start attempt's create settled; `generation` is the attempt's. */
+  settled?(generation: number): void;
 }
 
 /** Dropped gitignored event stored in replay buffer. */
@@ -401,11 +403,16 @@ export class WorkspaceWatchCore {
   /** Rename probes still deciding between add and unlink. */
   private readonly renameWork = new Set<Promise<unknown>>();
 
-  constructor(private readonly root: string, private readonly sinks: WatchCoreSinks) {
+  constructor(
+    private readonly root: string,
+    private readonly sinks: WatchCoreSinks,
+    options: { initialGeneration?: number } = {},
+  ) {
     this.lifecycle = new RecoveringFileWatcher(
       (current, fail, ready) => this.create(current, fail, ready),
       (health, overflow) => this.healthChanged(health, overflow),
       error => this.sinks.log.error('[WorkspaceEventBus] Watcher close failed:', error),
+      { initialGeneration: options.initialGeneration, onStartSettled: generation => this.sinks.settled?.(generation) },
     );
   }
 
