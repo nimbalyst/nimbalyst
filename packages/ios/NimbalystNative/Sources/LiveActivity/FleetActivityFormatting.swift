@@ -37,13 +37,65 @@ public enum FleetActivityFormatting {
         return "\(hours / 24)d ago"
     }
 
-    /// The count strip in the card header.
-    ///
-    /// One phrase, not a row of numbers: the header answers "does anything need
-    /// me right now?" and the footer carries everything ambient. When nothing
-    /// needs you the header says so in the affirmative rather than going blank,
-    /// because a blank header on a visible card reads as a card that failed to
-    /// load.
+    public enum HeaderTone: Equatable, Sendable {
+        case urgent
+        case failed
+        case stalled
+        case running
+        case finished
+    }
+
+    public struct HeaderStat: Equatable, Sendable {
+        public let text: String
+        public let tone: HeaderTone
+
+        public init(text: String, tone: HeaderTone) {
+            self.text = text
+            self.tone = tone
+        }
+    }
+
+    /// Compact header stats: the highest-priority fleet count plus at most one
+    /// secondary count (e.g. `1 needs you · 2 running`, `1 running · 1 done`).
+    public static func headerStats(
+        needsYou: Int,
+        failed: Int,
+        stalled: Int,
+        running: Int,
+        unread: Int
+    ) -> [HeaderStat] {
+        let primary: HeaderStat
+        if needsYou > 0 {
+            primary = HeaderStat(text: "\(needsYou) need\(needsYou == 1 ? "s" : "") you", tone: .urgent)
+        } else if failed > 0 {
+            primary = HeaderStat(text: "\(failed) failed", tone: .failed)
+        } else if stalled > 0 {
+            primary = HeaderStat(text: "\(stalled) gone quiet", tone: .stalled)
+        } else if running > 0 {
+            primary = HeaderStat(text: "\(running) running", tone: .running)
+        } else if unread > 0 {
+            primary = HeaderStat(text: "\(unread) finished", tone: .finished)
+        } else {
+            return [HeaderStat(text: "All clear", tone: .finished)]
+        }
+
+        var stats = [primary]
+        switch primary.tone {
+        case .urgent, .failed, .stalled:
+            if running > 0 {
+                stats.append(HeaderStat(text: "\(running) running", tone: .running))
+            }
+        case .running:
+            if unread > 0 {
+                stats.append(HeaderStat(text: "\(unread) done", tone: .finished))
+            }
+        case .finished:
+            break
+        }
+        return stats
+    }
+
+    /// The primary phrase in the card header.
     public static func headline(
         needsYou: Int,
         failed: Int,
@@ -51,12 +103,13 @@ public enum FleetActivityFormatting {
         running: Int,
         unread: Int
     ) -> String {
-        if needsYou > 0 { return "\(needsYou) need\(needsYou == 1 ? "s" : "") you" }
-        if failed > 0 { return "\(failed) failed" }
-        if stalled > 0 { return "\(stalled) gone quiet" }
-        if running > 0 { return "\(running) running" }
-        if unread > 0 { return "\(unread) unread" }
-        return "All clear"
+        headerStats(
+            needsYou: needsYou,
+            failed: failed,
+            stalled: stalled,
+            running: running,
+            unread: unread
+        ).first?.text ?? "All clear"
     }
 
     /// What the card says in the row area when nothing is waiting.

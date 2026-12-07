@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 <!-- Changes to existing functionality go here -->
+- The iOS Live Activity now fills its rows with currently running and recently finished sessions instead of showing "Nothing waiting on you", hides the redundant footer when all active sessions fit on the card, and shows a green badge in the Dynamic Island when only recently finished sessions remain.
 
 ### Fixed
 <!-- Bug fixes go here -->

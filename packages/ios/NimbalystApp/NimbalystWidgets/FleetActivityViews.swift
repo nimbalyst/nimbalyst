@@ -67,10 +67,13 @@ struct FleetRowView: View {
         .padding(.vertical, 7)
         .padding(.horizontal, isTop ? 8 : 2)
         .background(
-            isTop
-                ? RoundedRectangle(cornerRadius: 10).fill(row.state.color.opacity(0.09))
-                : RoundedRectangle(cornerRadius: 10).fill(.clear)
+            RoundedRectangle(cornerRadius: 10).fill(rowBackground)
         )
+    }
+
+    private var rowBackground: Color {
+        guard isTop else { return .clear }
+        return row.state.isUrgent ? row.state.color.opacity(0.09) : Color.white.opacity(0.05)
     }
 
     @ViewBuilder
@@ -80,9 +83,9 @@ struct FleetRowView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(.white.opacity(0.5))
-        } else if row.state == .failed {
-            // A failure is not a duration anyone is waiting out, so it reads as
-            // "when", not "how long".
+        } else if row.state.usesRelativeTime {
+            // Failures and completions read as "when" ("2m ago"), not a
+            // duration anyone is waiting out.
             Text(row.sinceDate, style: .relative)
                 .font(.system(size: 12))
                 .monospacedDigit()
@@ -188,17 +191,30 @@ struct FleetLockScreenView: View {
                     .padding(.vertical, 2.5)
                     .background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.08)))
             } else {
-                HStack(spacing: 4.5) {
-                    Circle().fill(headlineColor).frame(width: 6, height: 6)
-                    Text(FleetActivityFormatting.headline(
-                        needsYou: state.needsYou,
-                        failed: state.failed,
-                        stalled: state.stalled,
-                        running: state.running,
-                        unread: state.unread
-                    ))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(headlineColor)
+                let stats = FleetActivityFormatting.headerStats(
+                    needsYou: state.needsYou,
+                    failed: state.failed,
+                    stalled: state.stalled,
+                    running: state.running,
+                    unread: state.unread
+                )
+                HStack(spacing: 5) {
+                    ForEach(Array(stats.enumerated()), id: \.offset) { index, stat in
+                        if index > 0 {
+                            Text("·")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.white.opacity(0.24))
+                        }
+                        HStack(spacing: 4.5) {
+                            if index == 0 {
+                                Circle().fill(toneColor(stat.tone)).frame(width: 6, height: 6)
+                            }
+                            Text(stat.text)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(toneColor(stat.tone))
+                                .lineLimit(1)
+                        }
+                    }
                 }
             }
         }
@@ -241,12 +257,14 @@ struct FleetLockScreenView: View {
         max(0, Int(Date().timeIntervalSince(state.updatedAtDate)))
     }
 
-    private var headlineColor: Color {
-        if state.needsYou > 0 { return Color(hex: 0xFBBF24) }
-        if state.failed > 0 { return Color(hex: 0xEF4444) }
-        if state.stalled > 0 { return Color(hex: 0x94A3B8) }
-        if state.running > 0 { return Color(hex: 0x60A5FA) }
-        return Color(hex: 0x4ADE80)
+    private func toneColor(_ tone: FleetActivityFormatting.HeaderTone) -> Color {
+        switch tone {
+        case .urgent: return Color(hex: 0xFBBF24)
+        case .failed: return Color(hex: 0xEF4444)
+        case .stalled: return Color(hex: 0x94A3B8)
+        case .running: return Color(hex: 0x60A5FA)
+        case .finished: return Color(hex: 0x4ADE80)
+        }
     }
 }
 

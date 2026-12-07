@@ -370,7 +370,7 @@ export interface FleetActivityRow {
   title: string;
   /** Workspace basename. The card has no room for a path. */
   project: string;
-  state: 'approval' | 'decision' | 'failed' | 'stalled';
+  state: 'approval' | 'decision' | 'failed' | 'stalled' | 'running' | 'completed';
   /** Epoch ms this session entered `state`; the phone ticks the elapsed time itself. */
   since: number;
 }
@@ -389,9 +389,9 @@ export interface FleetActivitySnapshot {
   failed: number;
   stalled: number;
   unread: number;
-  /** Ranked, at most three. Empty means nothing is waiting on the user. */
+  /** Ranked, at most three: waiting/failed/stalled first, then running, then recently finished. */
   rows: FleetActivityRow[];
-  /** Waiting sessions that did not fit in `rows`. */
+  /** Active sessions that did not fit in `rows`. */
   overflow: number;
   revision: number;
   /** Epoch ms the desktop generated this. */

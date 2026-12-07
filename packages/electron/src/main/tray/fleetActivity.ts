@@ -26,12 +26,18 @@ import {
 /**
  * What a row on the card is saying.
  *
- * A subset of `PriorityState`: `running` and `completed` never earn a row. The
- * mockup's rule is that running sessions collapse into the footer count -- they
- * are ambient, not actionable, and a row that says "still working" costs the
- * space of a row that says "waiting on you".
+ * Urgent states (`approval`, `decision`, `failed`, `stalled`) always rank
+ * ahead of ambient ones, and `running` and recently finished `completed`
+ * sessions fill any remaining slots up to `FLEET_ACTIVITY_ROW_LIMIT` so the
+ * lock screen shows what is actually happening instead of an empty placeholder.
  */
-export type FleetActivityRowState = 'approval' | 'decision' | 'failed' | 'stalled';
+export type FleetActivityRowState =
+  | 'approval'
+  | 'decision'
+  | 'failed'
+  | 'stalled'
+  | 'running'
+  | 'completed';
 
 export interface FleetActivityRow {
   sessionId: string;
@@ -61,9 +67,9 @@ export interface FleetActivityPayload {
   failed: number;
   stalled: number;
   unread: number;
-  /** Ranked, at most `FLEET_ACTIVITY_ROW_LIMIT`. Empty means nothing is waiting. */
+  /** Ranked, at most `FLEET_ACTIVITY_ROW_LIMIT`. */
   rows: FleetActivityRow[];
-  /** How many sessions are waiting but did not fit in `rows`. */
+  /** Active sessions that did not fit in `rows`. */
   overflow: number;
   /** Mirrors `FleetSnapshot.revision`; lets the phone drop an out-of-order update. */
   revision: number;
@@ -124,10 +130,12 @@ function countRecentUnread(sessions: Iterable<TraySessionInfo>, now: number): nu
  * actually waiting on you and above a stall, which is only a suspicion.
  */
 const ROW_RANK: Record<FleetActivityRowState, number> = {
-  approval: 3,
-  decision: 3,
-  failed: 2,
-  stalled: 1,
+  approval: 5,
+  decision: 5,
+  failed: 4,
+  stalled: 3,
+  running: 2,
+  completed: 1,
 };
 
 /** Within a rank, a three-second tap beats a decision that needs thinking. */
@@ -136,14 +144,22 @@ const TIEBREAK: Record<FleetActivityRowState, number> = {
   decision: 0,
   failed: 0,
   stalled: 0,
+  running: 0,
+  completed: 0,
 };
 
 function rowStateOf(session: TraySessionInfo, now: number): FleetActivityRowState | null {
   if (session.isArchived) return null;
   if (session.status === 'error') return 'failed';
   if (session.hasPendingPrompt) return session.promptKind === 'decision' ? 'decision' : 'approval';
-  if (session.status === 'running' && session.phase !== 'complete' && isStalled(session, now)) {
-    return 'stalled';
+  if (session.status === 'running' && session.phase !== 'complete') {
+    return isStalled(session, now) ? 'stalled' : 'running';
+  }
+  if (session.hasUnread) {
+    const finishedAt = session.completedAt ?? session.updatedAt ?? 0;
+    if (now - finishedAt < FLEET_ACTIVITY_UNREAD_WINDOW_MS) {
+      return 'completed';
+    }
   }
   return null;
 }
@@ -159,15 +175,18 @@ function sinceOf(session: TraySessionInfo, state: FleetActivityRowState): number
   // otherwise tell the phone it had been silent for forty minutes when the
   // desktop stalled it for fifteen.
   if (state === 'stalled') return lastSignOfLife(session) ?? 0;
+  if (state === 'running') return session.startedAt ?? session.updatedAt ?? 0;
+  if (state === 'completed') return session.completedAt ?? session.updatedAt ?? 0;
   return session.wantingSince ?? session.updatedAt ?? 0;
 }
 
 /**
  * Rank the sessions the card has room to name.
  *
- * Longest-waiting first inside a rank, because dead wall-clock is the cost being
- * minimised; prompt kind breaks an exact tie; the session id breaks that, purely
- * so a fixture means the same thing twice.
+ * Urgent states come first (longest-waiting first), followed by running
+ * sessions (longest-running first), followed by recently finished unread
+ * sessions (most recently finished first). Prompt kind breaks an exact tie;
+ * session id breaks that so a fixture means the same thing twice.
  */
 export function rankFleetActivityRows(
   sessions: Iterable<TraySessionInfo>,
@@ -190,7 +209,10 @@ export function rankFleetActivityRows(
 
   candidates.sort((a, b) => {
     if (ROW_RANK[a.state] !== ROW_RANK[b.state]) return ROW_RANK[b.state] - ROW_RANK[a.state];
-    if (a.since !== b.since) return a.since - b.since;
+    if (a.since !== b.since) {
+      // Recently finished sessions show newest first; everything else shows oldest first.
+      return a.state === 'completed' ? b.since - a.since : a.since - b.since;
+    }
     if (TIEBREAK[a.state] !== TIEBREAK[b.state]) return TIEBREAK[b.state] - TIEBREAK[a.state];
     return a.sessionId < b.sessionId ? -1 : 1;
   });

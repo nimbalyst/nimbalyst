@@ -50,6 +50,9 @@ struct FleetActivityWidget: Widget {
                         if context.state.failed > 0 {
                             FleetIslandBadge(count: context.state.failed, color: Color(hex: 0xEF4444))
                         }
+                        if context.state.unread > 0 && (context.state.needsYou == 0 || context.state.failed == 0) {
+                            FleetIslandBadge(count: context.state.unread, color: Color(hex: 0x4ADE80))
+                        }
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
@@ -60,13 +63,14 @@ struct FleetActivityWidget: Widget {
                         FleetAllClearRow(state: context.state)
                     } else {
                         VStack(spacing: 1) {
-                            ForEach(context.state.rows) { row in
+                            ForEach(Array(context.state.rows.enumerated()), id: \.element.sessionId) { index, row in
                                 FleetRowView(
                                     row: row,
                                     frozenElapsed: context.isStale
                                         ? (context.state.updatedAt - row.since) / 1000
                                         : nil,
-                                    showsProject: false
+                                    showsProject: false,
+                                    isTop: index == 0
                                 )
                             }
                         }
@@ -74,19 +78,29 @@ struct FleetActivityWidget: Widget {
                     }
                 }
             } compactLeading: {
-                // Leading is what wants you; trailing is what is still working.
+                // Leading is the highest-priority state; trailing is secondary ambient work.
                 if context.state.needsYou > 0 {
                     FleetIslandBadge(count: context.state.needsYou, color: Color(hex: 0xFBBF24))
                 } else if context.state.failed > 0 {
                     FleetIslandBadge(count: context.state.failed, color: Color(hex: 0xEF4444))
-                } else {
+                } else if context.state.running > 0 {
                     FleetIslandBadge(count: context.state.running, color: Color(hex: 0x60A5FA))
+                } else if context.state.unread > 0 {
+                    FleetIslandBadge(count: context.state.unread, color: Color(hex: 0x4ADE80))
+                } else {
+                    FleetIslandBadge(count: 0, color: Color(hex: 0x60A5FA))
                 }
             } compactTrailing: {
                 if context.state.needsYou > 0 && context.state.running > 0 {
                     FleetIslandBadge(
                         count: context.state.running,
                         color: Color(hex: 0x60A5FA),
+                        showsDot: false
+                    )
+                } else if context.state.needsYou == 0 && context.state.failed == 0 && context.state.running > 0 && context.state.unread > 0 {
+                    FleetIslandBadge(
+                        count: context.state.unread,
+                        color: Color(hex: 0x4ADE80),
                         showsDot: false
                     )
                 }
@@ -108,13 +122,15 @@ struct FleetActivityWidget: Widget {
         if state.needsYou > 0 { return state.needsYou }
         if state.failed > 0 { return state.failed }
         if state.stalled > 0 { return state.stalled }
-        return state.running
+        if state.running > 0 { return state.running }
+        return state.unread
     }
 
     private func minimalColor(_ state: FleetActivityAttributes.ContentState) -> Color {
         if state.needsYou > 0 { return Color(hex: 0xFBBF24) }
         if state.failed > 0 { return Color(hex: 0xEF4444) }
         if state.stalled > 0 { return Color(hex: 0x94A3B8) }
-        return Color(hex: 0x60A5FA)
+        if state.running > 0 { return Color(hex: 0x60A5FA) }
+        return Color(hex: 0x4ADE80)
     }
 }

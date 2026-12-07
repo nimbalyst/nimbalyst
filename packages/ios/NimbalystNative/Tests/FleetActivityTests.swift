@@ -59,13 +59,89 @@ final class FleetActivityTests: XCTestCase {
         XCTAssertTrue(FleetActivityAttributes.ContentState(running: 1).isActive)
     }
 
-    func testFooterCollapsesEverythingAmbient() {
-        let state = FleetActivityAttributes.ContentState(
-            running: 3, failed: 1, stalled: 1, unread: 2, overflow: 1
+    func testDecodesRunningAndCompletedRowStates() throws {
+        let state = try decodeState("""
+        {
+          "running": 1, "unread": 1,
+          "rows": [
+            {"sessionId":"r1","title":"Build widget","project":"stravu-editor","state":"running","since":1700000000000},
+            {"sessionId":"c1","title":"Fix reconnect","project":"nimbalyst-collab","state":"completed","since":1699999800000}
+          ]
+        }
+        """)
+
+        XCTAssertEqual(state.rows.map(\.state), [.running, .completed])
+        XCTAssertEqual(state.rows[0].reason, "running")
+        XCTAssertFalse(state.rows[0].state.isUrgent)
+        XCTAssertFalse(state.rows[0].state.usesRelativeTime)
+        XCTAssertEqual(state.rows[1].reason, "finished")
+        XCTAssertFalse(state.rows[1].state.isUrgent)
+        XCTAssertTrue(state.rows[1].state.usesRelativeTime)
+    }
+
+    func testFooterOnlyShowsOverflowBeyondVisibleRows() {
+        let noOverflow = FleetActivityAttributes.ContentState(
+            running: 1,
+            unread: 1,
+            rows: [
+                FleetActivityRow(sessionId: "r1", title: "Run", project: "p", state: .running, since: 1),
+                FleetActivityRow(sessionId: "c1", title: "Done", project: "p", state: .completed, since: 1),
+            ]
+        )
+        XCTAssertEqual(noOverflow.footerSummary, "")
+
+        let runningOverflow = FleetActivityAttributes.ContentState(
+            running: 5,
+            rows: [
+                FleetActivityRow(sessionId: "r1", title: "1", project: "p", state: .running, since: 1),
+                FleetActivityRow(sessionId: "r2", title: "2", project: "p", state: .running, since: 2),
+                FleetActivityRow(sessionId: "r3", title: "3", project: "p", state: .running, since: 3),
+            ]
+        )
+        XCTAssertEqual(runningOverflow.footerSummary, "+2 more running")
+
+        let mixedOverflow = FleetActivityAttributes.ContentState(
+            running: 2,
+            needsApproval: 2,
+            needsDecision: 1,
+            failed: 1,
+            unread: 1,
+            rows: [
+                FleetActivityRow(sessionId: "a1", title: "A", project: "p", state: .approval, since: 1),
+                FleetActivityRow(sessionId: "d1", title: "D", project: "p", state: .decision, since: 2),
+                FleetActivityRow(sessionId: "f1", title: "F", project: "p", state: .failed, since: 3),
+            ]
+        )
+        XCTAssertEqual(mixedOverflow.footerSummary, "+1 more waiting · 2 running · 1 done")
+
+        // Backwards compatibility with an older desktop that sends no ambient rows.
+        let legacyState = FleetActivityAttributes.ContentState(
+            running: 3, failed: 1, stalled: 1, unread: 2
         )
         XCTAssertEqual(
-            state.footerSummary,
-            "3 running · 1 gone quiet · 1 failed · 2 unread · 1 more waiting"
+            legacyState.footerSummary,
+            "1 failed · 1 gone quiet · 3 running · 2 done"
+        )
+    }
+
+    func testHeaderStatsShowPrimaryAndSecondaryCounts() {
+        XCTAssertEqual(
+            FleetActivityFormatting.headerStats(needsYou: 0, failed: 0, stalled: 0, running: 1, unread: 1),
+            [
+                FleetActivityFormatting.HeaderStat(text: "1 running", tone: .running),
+                FleetActivityFormatting.HeaderStat(text: "1 done", tone: .finished),
+            ]
+        )
+        XCTAssertEqual(
+            FleetActivityFormatting.headerStats(needsYou: 1, failed: 0, stalled: 0, running: 2, unread: 0),
+            [
+                FleetActivityFormatting.HeaderStat(text: "1 needs you", tone: .urgent),
+                FleetActivityFormatting.HeaderStat(text: "2 running", tone: .running),
+            ]
+        )
+        XCTAssertEqual(
+            FleetActivityFormatting.headerStats(needsYou: 0, failed: 0, stalled: 0, running: 0, unread: 2),
+            [FleetActivityFormatting.HeaderStat(text: "2 finished", tone: .finished)]
         )
     }
 
