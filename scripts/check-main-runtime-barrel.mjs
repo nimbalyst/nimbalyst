@@ -61,7 +61,7 @@ function resolveFile(base) {
   for (const ext of EXTENSIONS) {
     const candidate = base + ext;
     try {
-      if (statSync(candidate).isFile()) return candidate;
+      if (statSync(candidate).isFile()) return path.normalize(candidate);
     } catch {
       // try the next extension
     }
