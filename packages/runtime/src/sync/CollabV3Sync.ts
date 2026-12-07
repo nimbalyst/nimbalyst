@@ -1749,8 +1749,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
   async function runIndexReplicationWithPersonalState(options: { notifyListeners: boolean }): Promise<void> {
     const bootstrapped = await runIndexReplication(options);
     personalSyncWriteGate.markVerified(indexMirror.skippedRowCount());
-    hierarchySnapshots.replace(indexMirror.snapshot().sessions);
-    await hierarchySnapshots.notify();
+    if (hierarchySnapshots.replace(indexMirror.snapshot().sessions)) await hierarchySnapshots.notify();
     if (bootstrapped && options.notifyListeners) await reconcileFetchedIndex(sessionIndexCache.values(), sessionIndexCache, indexChangeListeners, indexHierarchyListeners);
     if (indexMirror.skippedRowCount() > 0) console.info('[CollabV3] Index read completed; skipped unreadable rows:', indexMirror.skippedRowCount());
     // A hint that arrived while the mirror was incomplete (or mid-drain) is
@@ -2270,8 +2269,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
                 legacyUnreadableRows = new Set(snapshot.unreadableRowKeys);
                 personalSyncWriteGate.markVerified(snapshot.skippedRowCount);
                 if (snapshot.skippedRowCount > 0) console.info('[CollabV3] Index read completed; skipped unreadable rows:', snapshot.skippedRowCount);
-                hierarchySnapshots.replace(snapshot.rows.map(row => row.cacheEntry));
-                await hierarchySnapshots.notify();
+                if (hierarchySnapshots.replace(snapshot.rows.map(row => row.cacheEntry))) await hierarchySnapshots.notify();
                 await reconcileFetchedIndex(snapshot.rows.map(row => row.decrypted), sessionIndexCache, indexChangeListeners, indexHierarchyListeners);
                 pending.resolve({
                   // The legacy response IS the complete snapshot -- that has
