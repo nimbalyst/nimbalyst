@@ -389,7 +389,7 @@ export const trackingPlan = {
 // Preserved as data because the CLI does not expose the report helpers.
 // Independently checked against the dashboard and analytics-query contracts.
 // Mirrors the live console-owned (owner: ui) insights and Nimbalyst Usage
-// dashboard (obj_s79sb7xxbc0wand4j0bfn3hk, revision 4, 2026-12-07). The
+// dashboard (obj_s79sb7xxbc0wand4j0bfn3hk, revision 5, 2026-12-07). The
 // console copy is authoritative; edit there, then update this mirror.
 // Desktop insights filter on the event property is_dev_user=false instead of
 // the not_internal segment: segment-filtered reports returned 0 because the
@@ -953,7 +953,7 @@ export const dashboards = [
         "w": 12,
         "h": 2,
         "title": "Population",
-        "text": "Desktop tiles count distinct installs on official builds (event property is_dev_user=false). The not_internal segment is not applied: its first membership snapshot postdates its Dec 7 publish, so segment-filtered reports returned 0 instead of an unavailable state. UserCurrent desktop data starts Dec 5, 2026. Website and console tiles count browser visitors by surface and are never added to desktop denominators. Counts under a few hundred are directional."
+        "text": "Desktop tiles count distinct installs on official builds (event property is_dev_user=false). The not_internal segment is not applied: its first membership snapshot postdates its Dec 7 publish, so segment-filtered reports returned 0 instead of an unavailable state. UserCurrent desktop data starts Dec 5, 2026. Website and console tiles count consenting browser visitors only, by surface, and are never added to desktop denominators. A download click is intent, not an install: there is no verified link from a website visitor to a desktop install. Console invitation events are sent only after the visitor makes an analytics choice, so invitees who never answer the consent prompt are not counted. Counts under a few hundred are directional."
       },
       {
         "id": "active_users",
@@ -1051,23 +1051,13 @@ export const dashboards = [
       {
         "id": "console_failures",
         "kind": "insight",
-        "x": 6,
+        "x": 0,
         "y": 27,
-        "w": 6,
+        "w": 12,
         "h": 3,
         "title": "Unrecovered invite landing failures",
         "insight": "console_invite_failures",
         "show": "bars"
-      },
-      {
-        "id": "web_note",
-        "kind": "text",
-        "x": 0,
-        "y": 27,
-        "w": 6,
-        "h": 3,
-        "title": "Website and console status",
-        "text": "As of Dec 7, 2026 no marketing_landing_viewed, download_click or invite_* events have been received in this project. Zeros here mean not yet received, not measured zero. Website download intent and desktop first launch have no verified join; read them separately."
       }
     ]
   },
