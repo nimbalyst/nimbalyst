@@ -32,7 +32,7 @@ const HEALTHY_RESET_MS = 60_000;
 /** Owns a replaceable native handle, independently of its subscribers (#1499). */
 export class RecoveringFileWatcher<T extends WatchHandle> {
   handle: T | null = null;
-  health: FileWatchHealth = { state: "starting", generation: 0 };
+  health: FileWatchHealth;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private pending: Promise<void> | null = null;
   private closing: Promise<void> = Promise.resolve();
@@ -62,8 +62,16 @@ export class RecoveringFileWatcher<T extends WatchHandle> {
       health: FileWatchHealth,
       overflow?: WatchOverflow
     ) => void,
-    private readonly closeFailed: (error: unknown) => void
-  ) {}
+    private readonly closeFailed: (error: unknown) => void,
+    private readonly options: {
+      /** The generation before the first start; that start publishes the next one. */
+      initialGeneration?: number;
+      /** Called once per start attempt when its create settles, before the start's awaiters resume. */
+      onStartSettled?: (generation: number) => void;
+    } = {}
+  ) {
+    this.health = { state: "starting", generation: options.initialGeneration ?? 0 };
+  }
 
   start(): Promise<void> {
     if (this.pending) return this.pending;
@@ -115,6 +123,7 @@ export class RecoveringFileWatcher<T extends WatchHandle> {
       })
       .finally(() => {
         this.pending = null;
+        this.options.onStartSettled?.(generation);
       });
     return this.pending;
   }
