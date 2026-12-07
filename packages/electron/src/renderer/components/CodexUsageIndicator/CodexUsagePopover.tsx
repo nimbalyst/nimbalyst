@@ -6,6 +6,7 @@
 
 import React, { useEffect, RefObject } from 'react';
 import { limitRatio, formatLimitRatio, LIMIT_RATIO_EXPLANATION } from '../limitRatio';
+import { usageDaySegments, UsageDayDividers, UsageDayLabels } from '../usageDaySegments';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import {
@@ -70,6 +71,7 @@ const UsageSection: React.FC<UsageSectionProps> = ({
   // so the elapsed suffix and ratio would describe a window that no longer exists.
   const windowExpired = remainingMs <= 0;
   const ratio = limitRatio(windowDurationMs !== null && remainingMs > 0 && remainingMs <= windowDurationMs ? timeElapsedPercent : null, utilization);
+  const daySegments = usageDaySegments(resetsAt, windowDurationMs, Date.now());
   const isOverPacing = timeElapsedPercent !== null && utilization > timeElapsedPercent;
 
   return (
@@ -80,11 +82,12 @@ const UsageSection: React.FC<UsageSectionProps> = ({
           {Math.round(utilization)}%
         </div>
       </div>
-      <div className="relative h-1.5 bg-nim-tertiary rounded-full overflow-hidden mb-1.5">
+      <div className={`relative h-1.5 bg-nim-tertiary rounded-full overflow-hidden ${daySegments ? 'mb-0.5' : 'mb-1.5'}`}>
         <div
           className={`h-full rounded-full transition-all duration-300 ${colors.bar}`}
           style={{ width: `${Math.min(utilization, 100)}%` }}
         />
+        {daySegments && <UsageDayDividers segments={daySegments} />}
         {timeElapsedPercent !== null && (
           <div
             className={`absolute top-0 h-full w-0.5 transition-all duration-300 ${isOverPacing ? 'bg-red-400' : 'bg-nim-text-muted'}`}
@@ -93,6 +96,7 @@ const UsageSection: React.FC<UsageSectionProps> = ({
           />
         )}
       </div>
+      {daySegments && <UsageDayLabels segments={daySegments} />}
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] leading-4 text-nim-muted">
         <span>{subtitle}</span>
         <span className="flex items-center gap-1">

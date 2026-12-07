@@ -10,6 +10,7 @@ import { claudeUsageAtom } from '../../store/atoms/claudeUsageAtoms';
 import { codexUsageAtom } from '../../store/atoms/codexUsageAtoms';
 import { geminiUsageAtom } from '../../store/atoms/geminiUsageAtoms';
 import { limitRatio, formatLimitRatio } from '../limitRatio';
+import { usageDaySegments } from '../usageDaySegments';
 
 vi.mock('@nimbalyst/runtime/ui/icons/MaterialSymbol', () => ({ MaterialSymbol: () => null }));
 vi.mock('@nimbalyst/runtime/ui/icons/ProviderIcons', () => ({ ProviderIcon: () => null }));
@@ -123,5 +124,45 @@ describe('usage popover elapsed time', () => {
     const invalid = screen.getByText('Invalid (Weekly)').closest('.claude-usage-section');
     expect(invalid?.querySelector('[title$="of window elapsed"]')).toBeNull();
     expect(invalid?.textContent).not.toMatch(/passed/);
+  });
+});
+
+describe('weekly day segments', () => {
+  it('splits a mid-day reset into seven 24-hour slices that each start on a different weekday', () => {
+    const reset = new Date(2026, 11, 12, 9, 54, 0, 0);
+    const now = new Date(2026, 11, 7, 14, 54, 0, 0).getTime();
+    const segments = usageDaySegments(reset.toISOString(), sevenDays, now)!;
+    expect(segments).toHaveLength(7);
+    expect(new Set(segments.map(s => new Date(s.startMs).getDay())).size).toBe(7);
+    expect(segments.map(s => Math.round(s.paceAtEndPercent))).toEqual([14, 29, 43, 57, 71, 86, 100]);
+    expect(segments.map(s => s.isToday)).toEqual([false, false, true, false, false, false, false]);
+    expect(segments.filter(s => s.isPast)).toHaveLength(2);
+    expect(segments[6].endMs).toBe(reset.getTime());
+  });
+
+  it('returns null for short windows, expired windows, and invalid resets', () => {
+    const future = new Date(fixedNow.getTime() + fiveHours).toISOString();
+    expect(usageDaySegments(future, fiveHours, fixedNow.getTime())).toBeNull();
+    expect(usageDaySegments(new Date(fixedNow.getTime() - 1).toISOString(), sevenDays, fixedNow.getTime())).toBeNull();
+    expect(usageDaySegments('not-a-date', sevenDays, fixedNow.getTime())).toBeNull();
+    expect(usageDaySegments(future, null, fixedNow.getTime())).toBeNull();
+  });
+
+  it('draws day dividers and labels on weekly bars only', () => {
+    const store = createStore();
+    store.set(claudeUsageAtom, {
+      fiveHour: { utilization: 20, resetsAt: new Date(fixedNow.getTime() + fiveHours * 0.5).toISOString() },
+      sevenDay: { utilization: 20, resetsAt: new Date(fixedNow.getTime() + sevenDays * 0.5).toISOString() },
+      lastUpdated: fixedNow.getTime(),
+    } as never);
+    render(<Provider store={store}><ClaudeUsagePopover {...popoverProps} /></Provider>);
+    const session = screen.getByText('Session').closest('.claude-usage-section')!;
+    const weekly = screen.getByText('Weekly').closest('.claude-usage-section')!;
+    expect(session.querySelector('.usage-day-labels')).toBeNull();
+    const labels = weekly.querySelectorAll('.usage-day-labels [title]');
+    expect(weekly.querySelectorAll('[data-testid="usage-day-divider"]')).toHaveLength(6);
+    expect(labels).toHaveLength(7);
+    expect([...labels].filter(l => l.className.includes('font-semibold'))).toHaveLength(1);
+    expect(labels[0].getAttribute('title')).toMatch(/on-pace usage by the end was \d+%/);
   });
 });
