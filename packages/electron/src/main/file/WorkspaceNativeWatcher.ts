@@ -5,9 +5,9 @@ import {
   type NativeFileEventOverflow,
 } from "./NativeFileEventQueue";
 import chokidar, { type FSWatcher } from "chokidar";
+import { supportsRecursiveWatch } from "./watchPlatform";
 
-export const supportsRecursiveWatch =
-  process.platform === "darwin" || process.platform === "win32";
+export { supportsRecursiveWatch };
 export type NativeWatchHandle = fs.FSWatcher | FSWatcher;
 
 const queues = new WeakMap<NativeWatchHandle, NativeFileEventQueue>();

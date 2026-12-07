@@ -1,7 +1,7 @@
 import { watch as watchDir, type FSWatcher } from "fs";
 import * as path from "path";
 import { logger } from "../../utils/logger";
-import { supportsRecursiveWatch } from "../../file/WorkspaceNativeWatcher";
+import { supportsRecursiveWatch } from "../../file/watchPlatform";
 import {
   ExternalIngestQueueFullError,
   type ExternalSessionRef,
