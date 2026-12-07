@@ -10,17 +10,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as os from 'os';
 import * as path from 'path';
 import { createHash } from 'crypto';
-import { chmod, mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'fs/promises';
+import { chmod, mkdtemp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'fs/promises';
 
-// readFile passes through, so a test can fail one path with the EACCES Node gives where chmod cannot (root, Windows).
+// readFile and writeFile pass through, so a test can fail one path with the EACCES Node gives where chmod cannot
+// (root, Windows), or hold one call in progress.
 const { fsMock, buildFsMock } = vi.hoisted(() => {
-  const fsMock = { real: null as any, readFile: null as any, module: null as Record<string, unknown> | null };
+  const fsMock = { real: null as any, readFile: null as any, realWriteFile: null as any, writeFile: null as any, module: null as Record<string, unknown> | null };
   const buildFsMock = async (importOriginal: () => Promise<Record<string, any>>) => {
     if (fsMock.module) return fsMock.module;
     const real = await importOriginal();
     fsMock.real = real.readFile;
     fsMock.readFile = vi.fn(real.readFile);
-    fsMock.module = { ...real, readFile: fsMock.readFile, default: { ...real.default, readFile: fsMock.readFile } };
+    fsMock.realWriteFile = real.writeFile;
+    fsMock.writeFile = vi.fn(real.writeFile);
+    const spies = { readFile: fsMock.readFile, writeFile: fsMock.writeFile };
+    fsMock.module = { ...real, ...spies, default: { ...real.default, ...spies } };
     return fsMock.module;
   };
   return { fsMock, buildFsMock };
@@ -102,9 +106,11 @@ describe('project file sync inside a Local wiki', () => {
 
   afterEach(async () => {
     fsMock.readFile.mockImplementation(fsMock.real);
+    fsMock.writeFile.mockImplementation(fsMock.realWriteFile);
     for (const p of locked.splice(0)) await chmod(p, 0o644).catch(() => undefined);
     service.shutdown();
     await rm(ws, { recursive: true, force: true });
+    await rm(`${ws}-moved`, { recursive: true, force: true });
   });
 
   const noChmod = process.getuid?.() === 0 || process.platform === 'win32';
@@ -600,6 +606,19 @@ describe('project file sync inside a Local wiki', () => {
 
     expect((await readdir(wiki)).filter((n) => n.endsWith('.md'))).toEqual(['Apple.md']);
     expect(deleteFile).toHaveBeenCalledWith('proj', old.syncId);
+  });
+
+  it('FU-6 (e): a remote delete of a page that moved, in a workspace replaced at its path, moves nothing to the wiki trash', async () => {
+    const old = await seedSynced(`${WIKI}/Zebra.md`, page(ID));
+    await (service as any).buildManifest(ws, 'proj', { seedBaseline: true }); // the first sweep remembers the folder
+    await rename(ws, `${ws}-moved`);
+    await mkdir(wiki, { recursive: true }); // a re-clone: the same pages, older or not, in a new folder
+    await writeFile(path.join(wiki, '.nimbalyst-wiki.yaml'), 'formatVersion: 1\n');
+    await writeFile(old.abs, page(ID), 'utf-8');
+    await writeFile(path.join(wiki, 'Apple.md'), page(ID), 'utf-8');
+    await (service as any).handleRemoteFileDelete('proj', old.syncId);
+    expect(await trashEntries()).toEqual([]);
+    expect((await readdir(wiki)).filter((n) => n.endsWith('.md')).sort()).toEqual(['Apple.md', 'Zebra.md']);
   });
 
   for (const [how, skip] of [['chmod', noChmod], ['injected', false]] as const) {

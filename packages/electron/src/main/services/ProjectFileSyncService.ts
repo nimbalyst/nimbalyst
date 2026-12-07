@@ -26,7 +26,7 @@ import { exceedsProjectSyncLimit, OversizedFileWarnings, projectSyncTitle, store
 import { keepDivergedRemoteCopy } from './projectFileSyncConflicts';
 import { isInWiki, isProjectSyncPath, isWikiMarkerPath, PROJECT_SYNC_CANDIDATES, ProjectSyncWikiRules, wikiMarkerFirst } from './sync/projectSyncWikiRules';
 import { parseDiskStamp, persistDiskStamps, stampMatches, type DiskStamp, type ScannedFile } from './projectFileSyncDiskCache';
-import { planRemoteWrite, readLocalCopy, UnknownLocalCopyWarnings } from './projectFileSyncLocalState';
+import { LocalCopyReader, planRemoteWrite, UnknownLocalCopyWarnings } from './projectFileSyncLocalState';
 
 interface SyncedFileState {
   syncId: string;
@@ -44,6 +44,13 @@ type RemoteWriteOutcome =
   | 'superseded'
   // A held delete whose doc is open with unsaved edits at the re-check: nothing done or deferred.
   | 'dirty-at-recheck';
+
+/** The workspace folder is not the one sync started with in this app run: no manifest is built from it. */
+class ReplacedWorkspaceError extends Error {
+  constructor(workspacePath: string) {
+    super(`Workspace ${workspacePath} was replaced at its path since sync started; no manifest is built from it`);
+  }
+}
 
 /**
  * A delete decided on a missing file, held for its re-check. A remote offer or
@@ -114,6 +121,8 @@ export class ProjectFileSyncService {
   /** Per project, a count of local saves and deletes seen; see syncProject. */
   private localDiskEvents = new Map<string, number>();
   private unknownLocalWarnings = new UnknownLocalCopyWarnings();
+  /** Reads local copies and remembers each workspace's folder for the life of the process; never reset. */
+  private localCopies = new LocalCopyReader();
   /** Watcher unlinks whose path is being checked again, by path; a save of the path, or a later unlink of it, supersedes the check. */
   private localDeleteChecks = new Map<string, DocHold>();
   /** Deletes waiting for their re-check, by project and syncId (two projects can hold a doc at the same relative path). */
@@ -253,7 +262,11 @@ export class ProjectFileSyncService {
       let startupManifest: ProjectSyncManifestFile[] | null = await timeStartupPhase(
         `ProjectFileSync.buildManifest(${projectName})`,
         () => this.buildManifest(workspacePath, encryptedProjectId, { seedBaseline: true }),
-      );
+      ).catch((err) => {
+        // Still connected, so the pause can lift when the folder is back; each request's build refuses meanwhile.
+        if (err instanceof ReplacedWorkspaceError) return null;
+        throw err;
+      });
       const sweptAt = Date.now();
 
       // Connect with a manifest *builder* (not a static array): every reconnect
@@ -278,6 +291,7 @@ export class ProjectFileSyncService {
               && !fullRehash
               && (this.localDiskEvents.get(encryptedProjectId) ?? 0) === eventsBeforeSweep
               && Date.now() - sweptAt <= STARTUP_MANIFEST_REUSE_MS
+              && !(await this.localCopies.rootReplaced(workspacePath))
             ) {
               return handoff;
             }
@@ -307,6 +321,8 @@ export class ProjectFileSyncService {
     opts: { seedBaseline: boolean; fullRehash?: boolean },
   ): Promise<ProjectSyncManifestFile[]> {
     const startedAt = Date.now();
+    // The first sweep remembers the folder; a stand-in found now, or after the walk, gives no manifest.
+    if (await this.localCopies.rootReplaced(workspacePath)) throw new ReplacedWorkspaceError(workspacePath);
     const scanned = await this.scanSyncFiles(workspacePath);
     const mdFiles = scanned.map((f) => f.filePath);
     const manifest: ProjectSyncManifestFile[] = [];
@@ -338,6 +354,7 @@ export class ProjectFileSyncService {
     // Read + sha256 on a worker thread. Only digests come back, so file
     // contents never cross the thread boundary.
     const hashedByPath = new Map((await hashProjectFiles(toHash)).map((h) => [h.filePath, h]));
+    if (await this.localCopies.rootReplaced(workspacePath)) throw new ReplacedWorkspaceError(workspacePath);
     const freshStamps: Array<{ syncId: string; stamp: DiskStamp }> = [];
 
     for (const { file, syncId, cachedHash } of entries) {
@@ -438,6 +455,7 @@ export class ProjectFileSyncService {
       // Stat came before the read, so if the file changes in between, the stamp
       // carries the older mtime and the next manifest build rehashes it.
       const content = await fs.readFile(filePath, 'utf-8');
+      if (await this.localCopies.rootReplaced(workspacePath)) return;
       const title = projectSyncTitle(filePath);
       const stamp: DiskStamp = { hash: this.sha256(content), size: stat.size, mtime: Math.floor(stat.mtimeMs) };
 
@@ -563,7 +581,7 @@ export class ProjectFileSyncService {
     const ended = () => check.superseded || this.lifeOf(encryptedProjectId) !== check.life;
     let held = false;
     try {
-      const local = await readLocalCopy(filePath, workspacePath);
+      const local = await this.localCopies.read(filePath, workspacePath);
       if (ended() || this.lastMessageAbout.get(key) !== lookBegan) return;
       if (local.kind === 'unknown') {
         this.unknownLocalWarnings.warn(workspacePath, filePath, local);
@@ -578,7 +596,7 @@ export class ProjectFileSyncService {
       held = true;
       await this.waitBeforeLocalDelete();
       if (ended()) return;
-      const again = await readLocalCopy(filePath, workspacePath);
+      const again = await this.localCopies.read(filePath, workspacePath);
       // Checked after the last read: a save, unlink, remote message or disconnect may have come during the wait or the read.
       if (ended()) return;
       if (again.kind === 'unknown') {
@@ -709,7 +727,9 @@ export class ProjectFileSyncService {
     if (recheck.length > 0) {
       try {
         await this.waitBeforeLocalDelete();
-        for (const held of recheck) record(await this.writeRemoteFileToDisk(projectId, cache.workspacePath, held.file, held), held.file.syncId);
+        // Together, so their folder and root checks are shared; each still probes its own path.
+        const again = await Promise.all(recheck.map((held) => this.writeRemoteFileToDisk(projectId, cache.workspacePath, held.file, held)));
+        recheck.forEach((held, i) => record(again[i], held.file.syncId));
       } finally {
         for (const held of recheck) this.releaseHeldDelete(held);
       }
@@ -778,7 +798,7 @@ export class ProjectFileSyncService {
       const readPhaseMs = Date.now() - pushPhaseStart;
       logger.main.info(`[ProjectFileSync] handleSyncResponse read ${filesToPush.length}/${response.needFromClient.length} needFromClient files in ${readPhaseMs}ms`);
 
-      if (filesToPush.length > 0 && live()) {
+      if (filesToPush.length > 0 && !(await this.localCopies.rootReplaced(cache.workspacePath)) && live()) {
         const networkStart = Date.now();
         // Asked again per doc once encrypted, right before the send.
         const outcome = await this.provider!.pushFileBatch(projectId, filesToPush, { stillValid: (syncId) => !overtaken(syncId) });
@@ -887,7 +907,7 @@ export class ProjectFileSyncService {
   private async applyRemoteDelete(_projectId: string, _syncId: string, filePath: string): Promise<void> {
     // Inside the Local wiki, a delete whose page id now lives elsewhere was a move: the stale copy goes to the wiki trash.
     const workspacePath = this.workspacePathFor(_projectId);
-    if (workspacePath && await this.wikiRules.applyRemoteDelete(_projectId, workspacePath, _syncId, filePath)) return;
+    if (workspacePath && !(await this.localCopies.rootReplaced(workspacePath)) && await this.wikiRules.applyRemoteDelete(_projectId, workspacePath, _syncId, filePath)) return;
     // Keep the baseline and file-map entry: the file is still on disk, so the
     // conflict guard must keep working and the next sweep must still see it.
     logger.main.debug(
@@ -970,7 +990,7 @@ export class ProjectFileSyncService {
     try {
       // Only a confirmed absence reads as "not here"; a copy that exists but
       // cannot be read is unknown and is neither deleted nor overwritten.
-      const local = await readLocalCopy(filePath, workspacePath);
+      const local = await this.localCopies.read(filePath, workspacePath);
       const localHash = local.kind === 'present' ? this.sha256(local.content) : '';
       const baseline = this.projectStates.get(projectId)?.get(file.syncId);
       const plan = planRemoteWrite({
@@ -1300,6 +1320,7 @@ export class ProjectFileSyncService {
     if (!this.provider) return;
     try {
       const content = await fs.readFile(filePath, 'utf-8');
+      if (await this.localCopies.rootReplaced(workspacePath)) return;
       const stat = await fs.stat(filePath);
       // Checked after the reads, and by the provider again once the push is
       // encrypted, right before it is sent: a newer message may come meanwhile.
@@ -1378,7 +1399,7 @@ export class ProjectFileSyncService {
     const lookBegan = this.lastMessageAbout.get(key);
     const life = this.lifeOf(projectId);
 
-    const local = await readLocalCopy(filePath, workspacePath);
+    const local = await this.localCopies.read(filePath, workspacePath);
     // A newer message about the doc (a local save, a remote offer) or a
     // disconnect during the read decides instead of this delete.
     if (this.lastMessageAbout.get(key) !== lookBegan || this.lifeOf(projectId) !== life) return;
