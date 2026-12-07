@@ -3065,6 +3065,30 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
       });
     }
 
+    it('FU-3 (during a later walk): a stand-in made while a resync walks the folder gives no manifest from that walk', async () => {
+      await seed(path.join('docs', 'a.md'), 'A\n');
+      const { svc, prov } = newService();
+      const builders: Array<(opts: { fullRehash?: boolean }) => Promise<unknown>> = [];
+      (prov as any).connect = vi.fn(async (_p: string, build: (opts: { fullRehash?: boolean }) => Promise<unknown>) => { builders.push(build); });
+      try {
+        await svc.syncProject(ws, 'proj');
+        await builders[0]({}); // takes the sweep's manifest
+        const previous = fsMock.spies.readdir.getMockImplementation()!;
+        let swapped = false;
+        fsMock.spies.readdir.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+          if (!swapped && String(p) === ws) {
+            swapped = true;
+            await replaceRoot();
+          }
+          return previous(p, ...rest);
+        });
+        await expect(builders[0]({})).rejects.toThrow(/replaced/);
+        expect(swapped).toBe(true);
+      } finally {
+        svc.shutdown();
+      }
+    });
+
     it('FU-4: the pause outlasts more offers, a disconnect and reconnect, and a shutdown and restart of the service', async () => {
       const { files } = await syncedFolder();
       await replaceRoot();
@@ -3090,6 +3114,26 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
       expect(summaries()).toEqual(Array(4).fill({ 'unknown-local': { count: 2, ids: files.map((f) => f.syncId) } }));
       expect([...writesUnder(ws), ...mkdirsUnder(ws)]).toEqual([]);
       expect(connect).toHaveBeenCalledTimes(2); // still connected, so the pause can lift when the folder is back
+    });
+
+    it('FU-4 (Q8): the pause lifts when the remembered folder is back at its path, logged once, and a later stand-in pauses it again', async () => {
+      const { files: [a, b] } = await syncedFolder();
+      const both = () => [offer(a.rel, a.content), offer(b.rel, b.content)];
+      await replaceRoot();
+      await respond({ newFiles: both() });
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect(pauseLines()).toHaveLength(1);
+      extraDirs.push(`${ws}-standin`);
+      await rename(ws, `${ws}-standin`);
+      await rename(`${ws}-moved`, ws); // the person puts the folder back
+      await rm(a.abs);
+      await respond({ newFiles: both() });
+      expect(provider.deleteFile.mock.calls).toEqual([['proj', a.syncId]]);
+      expect(infos('project sync for it resumes')).toHaveLength(1);
+      await replaceRoot();
+      await respond({ newFiles: both() });
+      expect(provider.deleteFile).toHaveBeenCalledTimes(1);
+      expect(pauseLines()).toHaveLength(2);
     });
 
     it('FU-5: a re-clone holding older copies with newer mtimes is not written over, copied or pushed, from offers or from saves', async () => {
@@ -3122,6 +3166,21 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
       expect(provider.pushFileContent).not.toHaveBeenCalled();
       expect(provider.pushFileBatch).not.toHaveBeenCalled();
       expect(stateOf(files[0].syncId).baseline?.contentHash).toBe(sha256(files[0].content));
+    });
+
+    it('FU-6 (re-push): a root replaced between a doc\'s look and its re-push pushes nothing from the stand-in', async () => {
+      const a = await seed(path.join('docs', 'a.md'), 'A\n');
+      await writeFile(a.abs, 'edited here\n'); // mtime now: the local copy is newer than the phone's B
+      const repush = (service as any).repushLocalFile.bind(service);
+      vi.spyOn(service as any, 'repushLocalFile').mockImplementation(async (...args: unknown[]) => {
+        await replaceRoot();
+        await mkdir(path.join(ws, 'docs'));
+        await writeFile(a.abs, 'stand-in copy\n');
+        return repush(...args);
+      });
+      await respond({ newFiles: [offer(a.rel, 'B from the phone\n', Date.now() - 60_000)] });
+      expect((service as any).repushLocalFile).toHaveBeenCalledTimes(1);
+      expect(provider.pushFileContent).not.toHaveBeenCalled();
     });
 
     it('FU-7: a replaced workspace pauses only its own project; another project still deletes, writes and pushes', async () => {
@@ -3467,6 +3526,17 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
       expect(provider.deleteFile).not.toHaveBeenCalled();
     });
 
+    it('FU-19 (Q6a): the person\'s own delete of the doc here still goes out while a newer unwritten B is recorded', async () => {
+      const a = await seed(path.join('docs', 'a.md'), 'A\n');
+      await makeUnwritable(a, 'injected');
+      expect(await write(phoneB(a.rel))).toBe('failed');
+      fsMock.spies.writeFile.mockImplementation(fsMock.real.writeFile);
+      expect(unwrittenOf(a.syncId)?.size).toBe(1);
+      await rm(a.abs);
+      await service.handleFileDeletedByPath(a.abs, ws, 'proj');
+      expect(provider.deleteFile.mock.calls).toEqual([['proj', a.syncId]]);
+    });
+
     const EXITS = ['B written', 'newer C written', 'server delete (response)', 'server delete (live)', 'B found in sync', 'a local save stored', 'disconnect', 'shutdown'] as const;
     for (const exit of EXITS) {
       it(`FU-21 (${exit}): the record of an unwritten B ends, and a later delete of the doc goes out exactly once`, async () => {
@@ -3540,6 +3610,17 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
       expect(await write(offer(rel, 'written in project one\n', Date.now()))).toBe('written');
       await (service as any).handleSyncResponse('p2', { updatedFiles: [], newFiles: [offer(rel, 'A\n')], deletedSyncIds: [], needFromClient: [], yjsUpdates: [] });
       expect(provider.deleteFile.mock.calls).toEqual([['proj', one.syncId]]);
+    });
+
+    it('FU-22 (disconnect): disconnecting another project keeps this project\'s record, so the older offer here still deletes nothing', async () => {
+      const a = await syncedThenRemoved();
+      await makeUnwritable(a, 'injected');
+      expect(await write(phoneB(a.rel))).toBe('failed');
+      fsMock.spies.writeFile.mockImplementation(fsMock.real.writeFile);
+      service.disconnectProject('p2');
+      expect(unwrittenOf(a.syncId)?.size).toBe(1);
+      await respond({ newFiles: [offer(a.rel, a.content)] });
+      expect(provider.deleteFile).not.toHaveBeenCalled();
     });
 
     it('FU-23 (Q6b): a newer B deferred for a dirty tab counts as unwritten, so the older A that replaced it in the queue deletes nothing when the tab is discarded', async () => {
