@@ -3,6 +3,7 @@
  * Returns false when the link belongs in the browser instead.
  */
 import { store } from '@nimbalyst/runtime/store';
+import { buildCollabUri } from '@nimbalyst/collab-protocol';
 import { trackerItemByReferenceKeyAtom } from '@nimbalyst/runtime/plugins/TrackerPlugin/trackerDataAtoms';
 import {
   setTrackerReferenceHomeScope,
@@ -20,6 +21,8 @@ import { setWindowModeAtom } from '../store/atoms/windowMode';
 import { errorNotificationService } from '../services/ErrorNotificationService';
 import { openSharedDocumentInTab } from './openSharedDocumentInTab';
 import { planConsoleLinkOpen, trackerReferenceLinkFor } from './consoleLinkPlan';
+import { revealEditorPosition } from '../components/TabEditor/editorRevealCommand';
+import { PERSONAL_PAGE_TAB_PREFIX } from '../contexts/TabsContext';
 
 const SOURCE = 'deep_link';
 
@@ -75,15 +78,23 @@ export function installTrackerReferenceLinks(): () => void {
 /** `options`: a click on a link in a page shown in Pages, which navigates like any page link there. */
 export function openConsoleLinkInWindow(href: string, options?: CollabOpenOptions): boolean {
   const workspacePath = store.get(activeWorkspacePathAtom);
+  const team = activeTeam();
   const plan = planConsoleLinkOpen(href, {
-    team: activeTeam(),
+    team,
     resolveItem: (itemRef) => store.get(trackerItemByReferenceKeyAtom(itemRef))?.id ?? null,
   });
   if (!plan || plan.action === 'browser') return false;
 
   switch (plan.action) {
-    case 'team-document':
+    case 'team-document': {
+      // Arm the heading reveal before the tab opens: the request is held as
+      // pending and replayed once the document's editor registers (#2084).
+      // A team document's tab is keyed by its collab URI.
+      if (plan.anchor && team) {
+        revealEditorPosition(buildCollabUri(team.orgId, plan.documentId), { anchor: plan.anchor });
+      }
       return openSharedDocumentInTab(plan.documentId, SOURCE, options);
+    }
     case 'item':
       // A key resolves in either store; the team host opens team and personal items alike.
       openPage({ kind: 'tracker', id: plan.itemId }, false, workspacePath, options);
@@ -93,6 +104,19 @@ export function openConsoleLinkInWindow(href: string, options?: CollabOpenOption
       return true;
     case 'personal-page': {
       if (!workspacePath) return false;
+      // A personal page opens either as its markdown file tab or as a
+      // `personal://` tab; arm the heading reveal on both keys (#2084) and
+      // let the editor that actually mounts drain the one it owns. An
+      // unclaimed request expires on its own.
+      if (plan.anchor) {
+        revealEditorPosition(`${PERSONAL_PAGE_TAB_PREFIX}${plan.pageId}`, { anchor: plan.anchor });
+        try {
+          const filePath = getPersonalCollabHost(workspacePath).source().filePathsById().get(plan.pageId);
+          if (filePath) revealEditorPosition(filePath, { anchor: plan.anchor });
+        } catch {
+          // The local source is not readable: the page still opens, at the top.
+        }
+      }
       const host = getPersonalCollabHost(workspacePath);
       void host.resolveScope().then((personalScope) => {
         store.set(setWindowModeAtom, 'collab');
