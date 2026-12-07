@@ -256,6 +256,7 @@ export function getMigrations(schemaDir: string): Migration[] {
     { version: 53, name: 'index_hygiene', sqlFile: path.join(schemaDir, '0053_index_hygiene.sql') },
     { version: 54, name: 'project_file_sync_disk_stamp', sqlFile: path.join(schemaDir, '0054_project_file_sync_disk_stamp.sql') },
     { version: 55, name: 'tracker_recovery_revision', sqlFile: path.join(schemaDir, '0055_tracker_recovery_revision.sql') },
+    { version: 56, name: 'ai_sessions_owner_extension_index', sqlFile: path.join(schemaDir, '0056_ai_sessions_owner_extension_index.sql') },
   ];
 }
 

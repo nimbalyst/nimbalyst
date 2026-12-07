@@ -2069,6 +2069,9 @@ class PGLiteWorker {
       await this.db.exec(`
         CREATE INDEX IF NOT EXISTS idx_ai_sessions_agent_role ON ai_sessions(agent_role);
         CREATE INDEX IF NOT EXISTS idx_ai_sessions_created_by_workspace ON ai_sessions(created_by_session_id, workspace_id) WHERE created_by_session_id IS NOT NULL;
+        -- Extension-owned session lookup (OWNED_SESSIONS_SQL). Mirrors SQLite
+        -- schemas/0056_ai_sessions_owner_extension_index.sql; same JSON path as the query.
+        CREATE INDEX IF NOT EXISTS idx_ai_sessions_owner_extension ON ai_sessions ((metadata->'sessionOwner'->>'extensionId'));
       `);
 
     } catch (error) {
