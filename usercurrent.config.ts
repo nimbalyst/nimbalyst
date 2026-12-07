@@ -389,7 +389,7 @@ export const trackingPlan = {
 // Preserved as data because the CLI does not expose the report helpers.
 // Independently checked against the dashboard and analytics-query contracts.
 // Mirrors the live console-owned (owner: ui) insights and Nimbalyst Usage
-// dashboard (obj_s79sb7xxbc0wand4j0bfn3hk, revision 3, 2026-12-07). The
+// dashboard (obj_s79sb7xxbc0wand4j0bfn3hk, revision 4, 2026-12-07). The
 // console copy is authoritative; edit there, then update this mirror.
 // Desktop insights filter on the event property is_dev_user=false instead of
 // the not_internal segment: segment-filtered reports returned 0 because the
@@ -806,8 +806,8 @@ export const insights = [
         }
       ],
       "breakdown": {
-        "by": "channel",
-        "touch": "first"
+        "by": "property",
+        "property": "channel"
       }
     }
   },
@@ -941,7 +941,7 @@ export const dashboards = [
     "description": "Weekly product review: feature reach, activation, cohorts, reliability, plus website and console funnels.",
     "filters": {
       "range": {
-        "preset": "30d"
+        "preset": "90d"
       }
     },
     "tiles": [
@@ -1005,7 +1005,7 @@ export const dashboards = [
         "w": 12,
         "h": 1,
         "title": "Reading cohorts",
-        "text": "W0 is the rest of the install's calendar week (UTC), not seven elapsed days; W1-W4 are the following calendar weeks. Use per-cohort cells, not the headline average: weeks in progress can show 0 and be averaged in."
+        "text": "W0 is the rest of the install's calendar week (UTC), not seven elapsed days; W1-W4 are the following calendar weeks. The dashboard range must be 90d for older cohorts to show a completed W4. Use per-cohort cells, not the headline average: weeks in progress can show 0 and be averaged in."
       },
       {
         "id": "errors",
