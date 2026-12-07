@@ -712,7 +712,7 @@ describe('an unreadable message still supersedes a held delete (Q1)', () => {
     expect(deletes()).toEqual([]);
   });
 
-  it('PM-D20: an unreadable broadcast drops a scheduled retry of an unknown local copy, as a readable one does', async () => {
+  it('PM-D20: an unreadable broadcast drops a scheduled retry of an unknown local copy and schedules no retry of its own', async () => {
     await connectWith({ [x]: 'x v1\n' });
     const filePath = path.join(ws, x);
     await chmod(filePath, 0o000);
@@ -720,6 +720,7 @@ describe('an unreadable message still supersedes a held delete (Q1)', () => {
       await respond({ updatedFiles: [await entry(x, 'x v2 from phone\n', T0 + 60_000)] });
       const retries = () => [...(service as any).unknownRetries.keys()];
       expect(retries()).toHaveLength(1);
+      // A readable message would drop the retry too, then decide for itself; this one has nothing to decide on.
       await broadcast(await entry(x, 'x v3 from phone\n', T0 + 120_000, ['content']));
       expect(retries()).toEqual([]);
     } finally {
