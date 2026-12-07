@@ -7,6 +7,7 @@
  */
 
 import React, { useState, useRef, useCallback } from 'react';
+import { UsageRingTimeMarker } from '../UsageRingTimeMarker';
 import { useAtomValue } from 'jotai';
 import {
   claudeUsageAtom,
@@ -110,6 +111,9 @@ export const ClaudeUsageIndicator: React.FC<ClaudeUsageIndicatorProps> = ({ clas
             strokeDashoffset={strokeDashoffset}
             style={{ transition: 'stroke-dashoffset 0.3s ease' }}
           />
+          {headline && <UsageRingTimeMarker resetsAt={headline.resetsAt}
+            durationMs={(headline.label === 'Session' ? 5 : 7 * 24) * 60 * 60 * 1000}
+            stale={hasLoadError} testId="claude-usage-time-marker" />}
         </svg>
         {/* Percentage text */}
         <span className="absolute inset-0 flex items-center justify-center text-[9px] font-semibold text-nim">
