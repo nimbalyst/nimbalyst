@@ -3,7 +3,7 @@
 // its `ready` counting. On Linux the bus adds expanded and bypassed paths to a
 // handle whose initial scan may still be running, and `watching` must still
 // mean the scan covered the tree (#2014).
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -35,9 +35,12 @@ vi.mock('../../utils/workspaceDetection', () => ({
     !!filePath && !!workspacePath && (filePath === workspacePath || filePath.startsWith(workspacePath + '/')),
 }));
 
-import { subscribe, addGitignoreBypass, addWatchedPath, resetBus } from '../WorkspaceEventBus';
+import { subscribe, unsubscribe, addGitignoreBypass, removeGitignoreBypass, hasGitignoreBypass, addWatchedPath, resetBus } from '../WorkspaceEventBus';
+import type { WorkspaceEventListener } from '../WorkspaceEventBus';
 import { logger } from '../../utils/logger';
 import type { FileWatchHealth } from '../../../shared/fileWatchHealth';
+import { createProjectSyncWatch } from '../../services/sync/projectSyncWatch';
+import { gitSandboxEnv } from '../../services/testSupport/gitTestSandbox';
 
 const DIRS = 400;
 // The root plus d<i> and d<i>/inner.
@@ -146,4 +149,179 @@ describe.skipIf(process.platform !== 'linux')('WorkspaceEventBus on Linux: watch
     const limitWarnings = vi.mocked(logger.main.warn).mock.calls.filter(([message]) => String(message).includes('watch limit'));
     expect(limitWarnings).toHaveLength(1);
   });
+});
+
+// chokidar never walks a folder its `ignored` callback rejects, so a bypassed
+// file inside one is watched only through the bus's explicit adds (#2049).
+describe.skipIf(process.platform !== 'linux')('WorkspaceEventBus on Linux: paths under pruned folders (#2049)', () => {
+  const originalEnv = { ...process.env };
+  let rowRoot: string;
+  let envSandbox: string;
+
+  type Recorded = [type: string, file: string, bypassed: boolean | undefined];
+  function recorder(): { events: Recorded[]; listener: WorkspaceEventListener } {
+    const events: Recorded[] = [];
+    return {
+      events,
+      listener: {
+        onAdd: (file, bypassed) => { events.push(['add', file, bypassed]); },
+        onChange: (file, bypassed) => { events.push(['change', file, bypassed]); },
+        onUnlink: (file, bypassed) => { events.push(['unlink', file, bypassed]); },
+      },
+    };
+  }
+
+  function replaceProcessEnv(next: NodeJS.ProcessEnv): void {
+    for (const key of Object.keys(process.env)) if (!(key in next)) delete process.env[key];
+    Object.assign(process.env, next);
+  }
+
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const waitOpts = { timeout: 8_000, interval: 20 };
+
+  async function subscribeWatching(id: string, listener: WorkspaceEventListener): Promise<FileWatchHealth[]> {
+    const states: FileWatchHealth[] = [];
+    await subscribe(rowRoot, id, { ...listener, onHealthChanged: (health) => { states.push(health); } });
+    await vi.waitFor(() => expect(states.at(-1)?.state).toBe('watching'), waitOpts);
+    return states;
+  }
+
+  /** chokidar has set up a watch for `file` on `handle`. */
+  async function untilWatched(handle: any, file: string): Promise<void> {
+    await vi.waitFor(() => expect(handle.getWatched()[path.dirname(file)] ?? []).toContain(path.basename(file)), waitOpts);
+    // chokidar arms the file's watcher just after it lists it.
+    await sleep(100);
+  }
+
+  beforeEach(() => {
+    envSandbox = fs.realpathSync(fs.mkdtempSync(path.join(process.env.TMPDIR ?? '/var/tmp', 'bus-linux-env-')));
+    // The bus runs git itself: keep hook GIT_* and this machine's excludes out.
+    replaceProcessEnv({ ...gitSandboxEnv(), HOME: path.join(envSandbox, 'home'), XDG_CONFIG_HOME: path.join(envSandbox, 'xdg') });
+    rowRoot = fs.realpathSync(fs.mkdtempSync(path.join(process.env.TMPDIR ?? '/var/tmp', 'bus-linux-rows-')));
+    fs.writeFileSync(path.join(rowRoot, '.gitignore'), 'tmp/\nnimbalyst-local/\n');
+    for (const dir of ['tmp', 'nimbalyst-local', 'src']) fs.mkdirSync(path.join(rowRoot, dir));
+  });
+
+  afterEach(async () => {
+    resetBus();
+    recorded.handles.length = 0;
+    replaceProcessEnv(originalEnv);
+    await sleep(50);
+    fs.rmSync(rowRoot, { recursive: true, force: true });
+    fs.rmSync(envSandbox, { recursive: true, force: true });
+  });
+
+  it('PM1-1: a dropped add under a walked ignored folder reaches every listener when a listener adds its bypass inside the fan-out', async () => {
+    const saved = vi.fn();
+    const watch = createProjectSyncWatch(rowRoot, 'project-sync', { addGitignoreBypass, removeGitignoreBypass }, {
+      saved, deleted: vi.fn(), isOwnWrite: () => false, wikiCreated: vi.fn(),
+    });
+    await subscribe(rowRoot, 'project-sync', watch.listener);
+    const session = recorder();
+    await subscribeWatching('session', session.listener);
+
+    // An agent writes a wiki page into the gitignored but walked nimbalyst-local/.
+    const page = path.join(rowRoot, 'nimbalyst-local', 'page.html');
+    fs.writeFileSync(page, '<p>agent</p>');
+    await vi.waitFor(() => expect(session.events).toContainEqual(['add', page, true]), waitOpts);
+    expect(session.events.filter(([type]) => type === 'add')).toEqual([['add', page, true]]);
+    expect(hasGitignoreBypass(rowRoot, page)).toBe(true);
+    expect(saved).toHaveBeenCalledWith(page, 'add');
+
+    unsubscribe(rowRoot, 'project-sync');
+    watch.dispose();
+  }, 20_000);
+
+  it('PM1-2: an open file inside a pruned folder reports an agent write once its bypass is added', async () => {
+    const file = path.join(rowRoot, 'tmp', 'out.log');
+    fs.writeFileSync(file, 'build output\n');
+    const editor = recorder();
+    await subscribeWatching('editor', editor.listener);
+
+    addGitignoreBypass(rowRoot, file, 'open:window:one');
+    await untilWatched(recorded.handles[0], file);
+    fs.appendFileSync(file, 'agent\n');
+    await vi.waitFor(() => expect(editor.events).toContainEqual(['change', file, true]), waitOpts);
+  }, 20_000);
+
+  it('PM1-8: paths registered before the handle exists are watched by it and by its replacement', async () => {
+    const file = path.join(rowRoot, 'tmp', 'out.log');
+    fs.writeFileSync(file, 'build output\n');
+    // Deeper than the scan's depth limit: only the expanded folder's own add watches it.
+    const deepDir = path.join(rowRoot, 'src', ...Array.from({ length: 12 }, (_, i) => `level${i}`));
+    fs.mkdirSync(deepDir, { recursive: true });
+    const deepFile = path.join(deepDir, 'deep.ts');
+    fs.writeFileSync(deepFile, 'x\n');
+    const editor = recorder();
+    const states: FileWatchHealth[] = [];
+
+    const subscribing = subscribe(rowRoot, 'editor', { ...editor.listener, onHealthChanged: (health) => { states.push(health); } });
+    // A restored expanded folder and a restored tab register while git still runs for the create.
+    addWatchedPath(rowRoot, deepDir);
+    addGitignoreBypass(rowRoot, file, 'open:window:one');
+    expect(recorded.handles).toHaveLength(0);
+    await subscribing;
+    await vi.waitFor(() => expect(states.at(-1)?.state).toBe('watching'), waitOpts);
+
+    await untilWatched(recorded.handles[0], file);
+    await untilWatched(recorded.handles[0], deepFile);
+    fs.appendFileSync(file, 'first\n');
+    fs.appendFileSync(deepFile, 'first\n');
+    await vi.waitFor(() => {
+      expect(editor.events).toContainEqual(['change', file, true]);
+      expect(editor.events).toContainEqual(['change', deepFile, undefined]);
+    }, waitOpts);
+
+    editor.events.length = 0;
+    recorded.handles[0].emit('error', Object.assign(new Error('EMFILE'), { code: 'EMFILE' }));
+    await vi.waitFor(() => expect(states.at(-1)).toMatchObject({ state: 'watching', generation: 3 }), waitOpts);
+    expect(recorded.handles).toHaveLength(2);
+    await untilWatched(recorded.handles[1], file);
+    await untilWatched(recorded.handles[1], deepFile);
+    fs.appendFileSync(file, 'second\n');
+    fs.appendFileSync(deepFile, 'second\n');
+    await vi.waitFor(() => {
+      expect(editor.events).toContainEqual(['change', file, true]);
+      expect(editor.events).toContainEqual(['change', deepFile, undefined]);
+    }, waitOpts);
+  }, 30_000);
+
+  it('PM2-3a: a bypass registered before its file exists watches the file once it is registered again', async () => {
+    const editor = recorder();
+    await subscribeWatching('editor', editor.listener);
+    const file = path.join(rowRoot, 'tmp', 'new.log');
+
+    // A bash command names the file before it exists.
+    addGitignoreBypass(rowRoot, file);
+    await sleep(300);
+    fs.writeFileSync(file, '1\n');
+    await sleep(400);
+    // The tracker records the next edit, with the same owner.
+    addGitignoreBypass(rowRoot, file);
+    await untilWatched(recorded.handles[0], file);
+    fs.appendFileSync(file, '2\n');
+    await vi.waitFor(() => expect(editor.events).toContainEqual(['change', file, true]), waitOpts);
+  }, 20_000);
+
+  it('PM2-3b: a bypassed file deleted and recreated is watched again once it is registered again', async () => {
+    const file = path.join(rowRoot, 'tmp', 'old.log');
+    fs.writeFileSync(file, 'x\n');
+    const editor = recorder();
+    await subscribeWatching('editor', editor.listener);
+    addGitignoreBypass(rowRoot, file, 'open:window:one');
+    await untilWatched(recorded.handles[0], file);
+    fs.appendFileSync(file, 'y\n');
+    await vi.waitFor(() => expect(editor.events).toContainEqual(['change', file, true]), waitOpts);
+
+    fs.unlinkSync(file);
+    await vi.waitFor(() => expect(editor.events).toContainEqual(['unlink', file, true]), waitOpts);
+    fs.writeFileSync(file, 'z\n');
+    await sleep(400);
+    editor.events.length = 0;
+    // Another owner registers it again: the user opens it in a second window.
+    addGitignoreBypass(rowRoot, file, 'open:window:two');
+    await untilWatched(recorded.handles[0], file);
+    fs.appendFileSync(file, 'w\n');
+    await vi.waitFor(() => expect(editor.events).toContainEqual(['change', file, true]), waitOpts);
+  }, 20_000);
 });
