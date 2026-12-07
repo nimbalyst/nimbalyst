@@ -60,6 +60,7 @@ import { SearchReplaceStateManager, isLexicalSearchEditor } from '@nimbalyst/run
 import { hasEditorFind, registerEditorFindHandler } from './editorFindCommand';
 import { hasEditorReveal, registerEditorRevealHandler } from './editorRevealCommand';
 import { revealMarkdownLine } from '@nimbalyst/runtime/editor/markdown/revealMarkdownLine';
+import { markdownHeadingLine, revealMarkdownHeading } from '@nimbalyst/runtime/editor/markdown/revealMarkdownHeading';
 import { useSuppressedDocumentHeaderProviderIds } from './DocumentHeaderSuppressionContext';
 import { createCollectionItem } from '../TrackerMode/createCollectionItem';
 import { loadTrackerTeamMembers } from '../TrackerMode/useTrackerTeamMembers';
@@ -531,9 +532,40 @@ export const TabEditor: React.FC<TabEditorProps> = ({
   useEffect(() => {
     if (!isEditorReady) return;
 
-    return registerEditorRevealHandler(filePath, ({ line, column }) => {
+    return registerEditorRevealHandler(filePath, ({ line, column, anchor }) => {
       const editor = editorRef.current;
       if (!editor) return;
+
+      // A `#heading` link names a heading, not a line (#2084). The anchor
+      // wins over a line when both are present; when it cannot be resolved
+      // the request falls through to the line, else the file stays at the
+      // top, which is today's degraded state for a stale link.
+      if (anchor) {
+        // The rich markdown view has slug ids on its headings.
+        if (isMarkdown && !sourceModeRef.current) {
+          if (revealMarkdownHeading({ editor, anchor })) return;
+          const headingLine = markdownHeadingLine(contentRef.current ?? '', anchor);
+          if (headingLine !== null) {
+            revealMarkdownLine({
+              editor,
+              transformers: getEditorTransformers(),
+              line: headingLine,
+              sourceText: contentRef.current,
+            });
+            return;
+          }
+        } else if (hasEditorReveal(editor)) {
+          // Monaco, and markdown in source mode: resolve the heading to its
+          // source line and reveal that.
+          const headingLine = markdownHeadingLine(contentRef.current ?? '', anchor);
+          if (headingLine !== null) {
+            editor.revealPosition(headingLine, column);
+            return;
+          }
+        }
+      }
+
+      if (line === undefined) return;
 
       // Monaco (code files, and markdown in source mode) reveals the exact line.
       if (hasEditorReveal(editor)) {
