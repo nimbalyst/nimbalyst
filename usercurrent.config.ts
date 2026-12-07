@@ -388,28 +388,61 @@ export const trackingPlan = {
 
 // Preserved as data because the CLI does not expose the report helpers.
 // Independently checked against the dashboard and analytics-query contracts.
+// Mirrors the live console-owned (owner: ui) insights and Nimbalyst Usage
+// dashboard (obj_s79sb7xxbc0wand4j0bfn3hk, revision 2, 2026-12-07). The
+// console copy is authoritative; edit there, then update this mirror.
+// Desktop insights filter on the event property is_dev_user=false instead of
+// the not_internal segment: segment-filtered reports returned 0 because the
+// segment's first membership snapshot postdates its Dec 7 publish.
+// extension_weekly_activity and extension_usage are not live.
 export const insights = [
   {
     "id": "nimbalyst_active_users",
-    "name": "DAU and WAU",
+    "name": "Active desktop installs (DAU, WAU)",
     "query": {
       "v": "analytics.1",
       "kind": "active_users",
       "active": {
-        "event": "daily_active"
+        "events": [
+          {
+            "event": "daily_active"
+          },
+          {
+            "event": "ai_message_sent"
+          },
+          {
+            "event": "editor_type_opened"
+          },
+          {
+            "event": "file_created"
+          },
+          {
+            "event": "tracker_item_mutated"
+          },
+          {
+            "event": "user_created"
+          }
+        ]
       },
       "windows": [
         "dau",
         "wau"
       ],
       "filters": {
-        "segment": "not_internal"
+        "where": [
+          {
+            "property": "is_dev_user",
+            "type": "boolean",
+            "op": "eq",
+            "value": false
+          }
+        ]
       }
     }
   },
   {
     "id": "nimbalyst_weekly_retention",
-    "name": "Weekly retention by platform",
+    "name": "New-install cohorts: meaningful work W0-W4",
     "query": {
       "v": "analytics.1",
       "kind": "retention",
@@ -417,17 +450,33 @@ export const insights = [
         "event": "user_created"
       },
       "return": {
-        "event": "daily_active"
+        "events": [
+          {
+            "event": "ai_message_sent"
+          },
+          {
+            "event": "file_created"
+          },
+          {
+            "event": "tracker_item_mutated"
+          },
+          {
+            "event": "collab_document_first_edited"
+          }
+        ]
       },
       "unit": "week",
-      "periods": 12,
+      "periods": 5,
       "mode": "on",
-      "breakdown": {
-        "by": "column",
-        "column": "platform"
-      },
       "filters": {
-        "segment": "not_internal"
+        "where": [
+          {
+            "property": "is_dev_user",
+            "type": "boolean",
+            "op": "eq",
+            "value": false
+          }
+        ]
       }
     }
   },
@@ -460,62 +509,368 @@ export const insights = [
         }
       ],
       "filters": {
-        "segment": "not_internal"
+        "where": [
+          {
+            "property": "is_dev_user",
+            "type": "boolean",
+            "op": "eq",
+            "value": false
+          }
+        ]
       }
     }
   },
   {
     "id": "nimbalyst_errors",
-    "name": "Error counts by event type",
+    "name": "Installs affected by reported failures",
     "query": {
       "v": "analytics.1",
       "kind": "trend",
-      "interval": "day",
+      "interval": "week",
       "filters": {
-        "segment": "not_internal"
+        "where": [
+          {
+            "property": "is_dev_user",
+            "type": "boolean",
+            "op": "eq",
+            "value": false
+          }
+        ]
       },
       "series": [
         {
-          "event": "uncaught_error",
-          "measure": "count",
-          "label": "uncaught_error"
-        },
-        {
-          "event": "known_error",
-          "measure": "count",
-          "label": "known_error"
-        },
-        {
-          "event": "database_error",
-          "measure": "count",
-          "label": "database_error"
-        },
-        {
-          "event": "file_save_failed",
-          "measure": "count",
-          "label": "file_save_failed"
-        },
-        {
-          "event": "ai_request_failed",
-          "measure": "count",
-          "label": "ai_request_failed"
+          "events": [
+            {
+              "event": "uncaught_error"
+            },
+            {
+              "event": "known_error"
+            },
+            {
+              "event": "database_error"
+            },
+            {
+              "event": "file_save_failed"
+            },
+            {
+              "event": "ai_request_failed"
+            },
+            {
+              "event": "update_error"
+            }
+          ],
+          "measure": "unique_users",
+          "label": "Any reported failure"
         },
         {
           "event": "update_error",
-          "measure": "count",
+          "measure": "unique_users",
           "label": "update_error"
         },
         {
-          "event": "mobile_session_load_error",
-          "measure": "count",
-          "label": "mobile_session_load_error"
+          "event": "database_error",
+          "measure": "unique_users",
+          "label": "database_error"
         },
         {
-          "event": "mobile_sync_error",
-          "measure": "count",
-          "label": "mobile_sync_error"
+          "event": "ai_request_failed",
+          "measure": "unique_users",
+          "label": "ai_request_failed"
+        },
+        {
+          "event": "known_error",
+          "measure": "unique_users",
+          "label": "known_error"
+        },
+        {
+          "event": "uncaught_error",
+          "measure": "unique_users",
+          "label": "uncaught_error"
+        },
+        {
+          "event": "file_save_failed",
+          "measure": "unique_users",
+          "label": "file_save_failed"
+        },
+        {
+          "event": "ai_message_sent",
+          "measure": "unique_users",
+          "label": "Attempted AI (denominator)"
+        },
+        {
+          "events": [
+            {
+              "event": "daily_active"
+            },
+            {
+              "event": "ai_message_sent"
+            },
+            {
+              "event": "editor_type_opened"
+            },
+            {
+              "event": "file_created"
+            },
+            {
+              "event": "tracker_item_mutated"
+            },
+            {
+              "event": "user_created"
+            },
+            {
+              "event": "uncaught_error"
+            },
+            {
+              "event": "known_error"
+            },
+            {
+              "event": "database_error"
+            },
+            {
+              "event": "file_save_failed"
+            },
+            {
+              "event": "ai_request_failed"
+            },
+            {
+              "event": "update_error"
+            }
+          ],
+          "measure": "unique_users",
+          "label": "Any observed activity (denominator)"
         }
       ]
+    }
+  },
+  {
+    "id": "desktop_feature_reach",
+    "name": "Weekly feature reach (installs)",
+    "query": {
+      "v": "analytics.1",
+      "kind": "trend",
+      "interval": "week",
+      "filters": {
+        "where": [
+          {
+            "property": "is_dev_user",
+            "type": "boolean",
+            "op": "eq",
+            "value": false
+          }
+        ]
+      },
+      "series": [
+        {
+          "event": "ai_message_sent",
+          "measure": "unique_users",
+          "label": "Sent an AI message"
+        },
+        {
+          "event": "editor_type_opened",
+          "measure": "unique_users",
+          "label": "Opened an editor"
+        },
+        {
+          "event": "tracker_item_mutated",
+          "measure": "unique_users",
+          "label": "Changed a tracker item"
+        },
+        {
+          "event": "file_created",
+          "measure": "unique_users",
+          "label": "Created a file"
+        },
+        {
+          "event": "collab_document_first_edited",
+          "measure": "unique_users",
+          "label": "First edit to a shared doc"
+        },
+        {
+          "event": "extension_marketplace_installed",
+          "measure": "unique_users",
+          "label": "Installed an extension"
+        },
+        {
+          "event": "voice_session_started",
+          "measure": "unique_users",
+          "label": "Started voice"
+        }
+      ]
+    }
+  },
+  {
+    "id": "desktop_meaningful_work",
+    "name": "Installs doing meaningful work",
+    "query": {
+      "v": "analytics.1",
+      "kind": "trend",
+      "interval": "week",
+      "filters": {
+        "where": [
+          {
+            "property": "is_dev_user",
+            "type": "boolean",
+            "op": "eq",
+            "value": false
+          }
+        ]
+      },
+      "series": [
+        {
+          "events": [
+            {
+              "event": "ai_message_sent"
+            },
+            {
+              "event": "file_created"
+            },
+            {
+              "event": "tracker_item_mutated"
+            },
+            {
+              "event": "collab_document_first_edited"
+            }
+          ],
+          "measure": "unique_users",
+          "label": "Did meaningful work"
+        },
+        {
+          "events": [
+            {
+              "event": "daily_active"
+            },
+            {
+              "event": "ai_message_sent"
+            },
+            {
+              "event": "editor_type_opened"
+            },
+            {
+              "event": "file_created"
+            },
+            {
+              "event": "tracker_item_mutated"
+            },
+            {
+              "event": "user_created"
+            }
+          ],
+          "measure": "unique_users",
+          "label": "Any observed activity"
+        }
+      ]
+    }
+  },
+  {
+    "id": "marketing_landing_to_download",
+    "name": "Website landing to download click",
+    "query": {
+      "v": "analytics.1",
+      "kind": "funnel",
+      "order": "ordered",
+      "window": {
+        "value": 1,
+        "unit": "day"
+      },
+      "steps": [
+        {
+          "event": "marketing_landing_viewed",
+          "where": [
+            {
+              "property": "surface",
+              "type": "string",
+              "op": "eq",
+              "value": "marketing_website"
+            }
+          ]
+        },
+        {
+          "event": "download_click",
+          "where": [
+            {
+              "property": "surface",
+              "type": "string",
+              "op": "eq",
+              "value": "marketing_website"
+            }
+          ]
+        }
+      ],
+      "breakdown": {
+        "by": "channel",
+        "touch": "first"
+      }
+    }
+  },
+  {
+    "id": "console_invite_to_first_open",
+    "name": "Console invite landing to first open",
+    "query": {
+      "v": "analytics.1",
+      "kind": "funnel",
+      "order": "ordered",
+      "window": {
+        "value": 1,
+        "unit": "day"
+      },
+      "steps": [
+        {
+          "event": "invite_landing_viewed",
+          "where": [
+            {
+              "property": "surface",
+              "type": "string",
+              "op": "eq",
+              "value": "web_console"
+            }
+          ]
+        },
+        {
+          "event": "invite_first_open",
+          "where": [
+            {
+              "property": "surface",
+              "type": "string",
+              "op": "eq",
+              "value": "web_console"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "console_invite_failures",
+    "name": "Unrecovered invite landing failures",
+    "query": {
+      "v": "analytics.1",
+      "kind": "trend",
+      "interval": "week",
+      "series": [
+        {
+          "event": "invite_landing_failed",
+          "measure": "unique_users",
+          "label": "Unrecovered invite landing failures",
+          "where": [
+            {
+              "property": "surface",
+              "type": "string",
+              "op": "eq",
+              "value": "web_console"
+            },
+            {
+              "property": "recovered",
+              "type": "boolean",
+              "op": "eq",
+              "value": false
+            }
+          ]
+        }
+      ],
+      "breakdown": {
+        "by": "property",
+        "property": "reason"
+      }
     }
   },
   {
@@ -574,98 +929,136 @@ export const dashboards = [
     "v": 0,
     "id": "nimbalyst_usage",
     "name": "Nimbalyst Usage",
+    "description": "Weekly product review: feature reach, activation, cohorts, reliability, plus website and console funnels.",
     "filters": {
       "range": {
-        "preset": "90d"
-      },
-      "segment": "not_internal"
+        "preset": "30d"
+      }
     },
     "tiles": [
       {
-        "id": "new_users",
-        "kind": "trend",
+        "id": "population",
+        "kind": "text",
         "x": 0,
         "y": 0,
-        "w": 6,
-        "h": 3,
-        "title": "New daily users",
-        "query": {
-          "v": "analytics.1",
-          "kind": "trend",
-          "interval": "day",
-          "series": [
-            {
-              "event": "user_created",
-              "measure": "unique_users"
-            }
-          ]
-        },
-        "show": "line"
+        "w": 12,
+        "h": 2,
+        "title": "Population",
+        "text": "Desktop tiles count distinct installs on official builds (event property is_dev_user=false). The not_internal segment is not applied: its first membership snapshot postdates its Dec 7 publish, so segment-filtered reports returned 0 instead of an unavailable state. UserCurrent desktop data starts Dec 5, 2026. Website and console tiles count browser visitors by surface and are never added to desktop denominators. Counts under a few hundred are directional."
       },
       {
         "id": "active_users",
         "kind": "insight",
-        "x": 6,
-        "y": 0,
+        "x": 0,
+        "y": 2,
         "w": 6,
-        "h": 3,
-        "title": "DAU and WAU",
+        "h": 4,
+        "title": "Active desktop installs",
         "insight": "nimbalyst_active_users"
+      },
+      {
+        "id": "meaningful_work",
+        "kind": "insight",
+        "x": 6,
+        "y": 2,
+        "w": 6,
+        "h": 4,
+        "title": "Installs doing meaningful work",
+        "insight": "desktop_meaningful_work",
+        "show": "bars"
+      },
+      {
+        "id": "feature_reach",
+        "kind": "insight",
+        "x": 0,
+        "y": 6,
+        "w": 12,
+        "h": 4,
+        "title": "Weekly feature reach (installs)",
+        "insight": "desktop_feature_reach",
+        "show": "bars"
       },
       {
         "id": "retention",
         "kind": "insight",
         "x": 0,
-        "y": 3,
+        "y": 10,
         "w": 12,
         "h": 4,
-        "title": "Weekly retention by platform",
+        "title": "New-install cohorts: meaningful work W0-W4",
         "insight": "nimbalyst_weekly_retention"
+      },
+      {
+        "id": "retention_note",
+        "kind": "text",
+        "x": 0,
+        "y": 14,
+        "w": 12,
+        "h": 1,
+        "title": "Reading cohorts",
+        "text": "Use the per-cohort cells, not the headline average: weeks still in progress can show 0 and be averaged in."
+      },
+      {
+        "id": "errors",
+        "kind": "insight",
+        "x": 0,
+        "y": 15,
+        "w": 12,
+        "h": 4,
+        "title": "Installs affected by reported failures",
+        "insight": "nimbalyst_errors",
+        "show": "bars"
       },
       {
         "id": "onboarding",
         "kind": "insight",
         "x": 0,
-        "y": 7,
+        "y": 19,
         "w": 12,
         "h": 4,
         "title": "Onboarding funnel",
         "insight": "nimbalyst_onboarding"
       },
       {
-        "id": "editors",
-        "kind": "trend",
+        "id": "marketing_funnel",
+        "kind": "insight",
         "x": 0,
-        "y": 11,
+        "y": 23,
         "w": 6,
         "h": 4,
-        "title": "Editor types",
-        "query": {
-          "v": "analytics.1",
-          "kind": "trend",
-          "interval": "week",
-          "series": [
-            {
-              "event": "editor_type_opened",
-              "measure": "count"
-            }
-          ],
-          "breakdown": {
-            "by": "property",
-            "property": "editorCategory"
-          }
-        },
+        "title": "Website landing to download click",
+        "insight": "marketing_landing_to_download"
+      },
+      {
+        "id": "console_funnel",
+        "kind": "insight",
+        "x": 6,
+        "y": 23,
+        "w": 6,
+        "h": 4,
+        "title": "Console invite landing to first open",
+        "insight": "console_invite_to_first_open"
+      },
+      {
+        "id": "console_failures",
+        "kind": "insight",
+        "x": 6,
+        "y": 27,
+        "w": 6,
+        "h": 3,
+        "title": "Unrecovered invite landing failures",
+        "insight": "console_invite_failures",
         "show": "bars"
       },
       {
-        "id": "errors",
-        "kind": "insight",
-        "x": 6,
-        "y": 11,
+        "id": "web_note",
+        "kind": "text",
+        "x": 0,
+        "y": 27,
         "w": 6,
-        "h": 4,
-        "title": "Errors by event type",
-        "insight": "nimbalyst_errors"
+        "h": 3,
+        "title": "Website and console status",
+        "text": "As of Dec 7, 2026 no marketing_landing_viewed, download_click or invite_* events have been received in this project. Zeros here mean not yet received, not measured zero. Website download intent and desktop first launch have no verified join; read them separately."
       }
     ]
   },
