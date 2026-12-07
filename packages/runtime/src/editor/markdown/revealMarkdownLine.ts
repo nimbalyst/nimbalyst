@@ -31,10 +31,10 @@ const LIST_ITEM_START = /^\s*(?:[-*+]|\d+\.)\s/;
 export const REVEALED_BLOCK_CLASS = 'nim-revealed-block';
 
 /** Matches the highlight animation duration in index.css. */
-const HIGHLIGHT_DURATION_MS = 1600;
+export const HIGHLIGHT_DURATION_MS = 1600;
 
 /** Clearance above the revealed block, so it does not sit flush against the header. */
-const SCROLL_MARGIN_TOP = '100px';
+export const SCROLL_MARGIN_TOP = '100px';
 
 export interface RevealMarkdownLineOptions {
   editor: LexicalEditor;
