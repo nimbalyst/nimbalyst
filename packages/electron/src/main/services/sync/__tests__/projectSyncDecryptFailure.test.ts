@@ -729,7 +729,7 @@ describe('an unreadable message still supersedes a held delete (Q1)', () => {
   });
 });
 
-describe('an unreadable message drops a remote write deferred for a dirty editor (Q1, adversary r1 B1)', () => {
+describe('an unreadable message drops a remote write deferred for a dirty editor at the baseline (Q1, adversary r1 B1)', () => {
   const x = 'docs/x.md';
   const deletes = () => FakeSocket.log.filter((m) => m.type === 'fileDelete').map((m) => m.syncId);
   const deferredWrites = () => [...(service as any).deferredRemoteWrites.keys()];
@@ -829,6 +829,30 @@ describe('an unreadable message drops a remote write deferred for a dirty editor
     }
   });
 
+  it('B1 guard (at the baseline): an unreadable message about another doc with the same text, or about x in another project at the same version, leaves x\'s stale deferred write', async () => {
+    // y holds x's text and Q holds x at the same version, so their baselines equal the deferred offer's hash:
+    // only the project and doc checks keep it.
+    await connectWith({ [x]: 'x v1\n', 'docs/y.md': 'x v1\n' });
+    const other = await mkdtemp(path.join(os.tmpdir(), 'decrypt-skip-q-'));
+    try {
+      await connectWith({ [x]: 'x v1\n' }, 'projQ', other);
+      const filePath = path.join(ws, x);
+      dirtyEditorRegistry.setDirty(filePath, true);
+      await broadcast(await entry(x, 'x v1\n', T0 + 30_000));
+      expect(deferredWrites()).toEqual([filePath]);
+      const mark = marks();
+      await broadcast(await entry('docs/y.md', 'y v2 from phone\n', T0 + 60_000, ['content']));
+      await broadcast(await entry(x, 'x v2 in Q from phone\n', T0 + 60_000, ['content']), 'projQ');
+      expect(deferredWrites()).toEqual([filePath]);
+      // The editor closes: the offer is the version on disk, so nothing is written or sent.
+      expect(await closeEditor(filePath)).toEqual({ deletes: [], onDisk: 'x v1\n' });
+      expect(sentSince(mark.sent)).toEqual([]);
+    } finally {
+      service.disconnectProject('projQ');
+      await rm(other, { recursive: true, force: true });
+    }
+  });
+
   it('B1 race: an unreadable v2 that arrives after the editor closed, while the stale deferred offer\'s replay is still looking, overtakes the replay (no fileDelete)', async () => {
     const filePath = await staleDeferredThenGone();
     // The replay's last await before it decides on the delete.
@@ -848,6 +872,128 @@ describe('an unreadable message drops a remote write deferred for a dirty editor
     await settle(from);
     expect(deletes()).toEqual([]);
     await expect(stat(filePath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+});
+
+describe('an unreadable message keeps a deferred remote write newer than the baseline (adversary r2 N4)', () => {
+  const x = 'docs/x.md';
+  const deletes = () => FakeSocket.log.filter((m) => m.type === 'fileDelete').map((m) => m.syncId);
+  const deferredContents = () => [...(service as any).deferredRemoteWrites.values()].map((w: any) => w.file.content);
+  /** Conflict copies next to x, and any other file the test did not create, with their text. */
+  async function extras() {
+    return (await tree(ws)).filter(([rel]) => rel !== x).map(([rel, text]) => [rel.replace(/\(conflict [^)]*\)/, '(conflict)'), text]);
+  }
+
+  /**
+   * docs/x.md synced at v1 and open here with unsaved edits. The phone's readable v2 arrives and is deferred
+   * for the dirty editor. Then `then` arrives (a message about x). Then the user saves: the editor writes its
+   * text, reports clean (the deferred write, if any, is flushed), and the watcher reports the save.
+   */
+  async function deferredThenSave(then: () => Promise<void>) {
+    await connectWith({ [x]: 'x v1\n' });
+    const filePath = path.join(ws, x);
+    dirtyEditorRegistry.setDirty(filePath, true);
+    await broadcast(await entry(x, 'x v2 from phone\n', T0 + 60_000));
+    expect(deferredContents()).toEqual(['x v2 from phone\n']);
+    await then();
+    const mark = marks();
+    const deferredBeforeSave = deferredContents();
+    await writeFile(filePath, 'x edited here\n');
+    dirtyEditorRegistry.setDirty(filePath, false);
+    await settle();
+    await service.handleFileSaved(filePath, ws, 'proj');
+    await settle();
+    return {
+      deferredBeforeSave,
+      onDisk: await readFile(filePath, 'utf-8'),
+      extras: await extras(),
+      pushed: (await pushesSince(mark.sent)).map((p) => [p.relativePath, p.content]),
+      deletes: deletes(),
+    };
+  }
+
+  /** v2 was kept: the save keeps it as a conflict copy, pushes the edit once, and deletes nothing. */
+  const v2KeptOnSave = {
+    deferredBeforeSave: ['x v2 from phone\n'],
+    onDisk: 'x edited here\n',
+    extras: [['docs/x (conflict).md', 'x v2 from phone\n']],
+    pushed: [['docs/x.md', 'x edited here\n']],
+    deletes: [],
+  };
+
+  it('R2-1 control (readable newer v3): v3 replaces the deferred v2; the save keeps v3 as a conflict copy and pushes the edit', async () => {
+    const out = await deferredThenSave(async () => {
+      await broadcast(await entry(x, 'x v3 from tablet\n', T0 + 120_000));
+    });
+    expect(out).toEqual({
+      deferredBeforeSave: ['x v3 from tablet\n'],
+      onDisk: 'x edited here\n',
+      extras: [['docs/x (conflict).md', 'x v3 from tablet\n']],
+      pushed: [['docs/x.md', 'x edited here\n']],
+      deletes: [],
+    });
+  });
+
+  it('R2-1 control delete (a remote delete of x after v2): the delete drops the deferred v2; the save re-pushes the edit', async () => {
+    const out = await deferredThenSave(async () => {
+      await deliver({ type: 'fileDeleteBroadcast', syncId: sha256(x), fromConnectionId: 'tablet' });
+    });
+    expect(out.deferredBeforeSave).toEqual([]);
+    expect(out.extras).toEqual([]);
+    expect(out.onDisk).toBe('x edited here\n');
+    expect(out.pushed.every(([rel, text]) => rel === 'docs/x.md' && text === 'x edited here\n')).toBe(true);
+    expect(out.deletes).toEqual([]);
+  });
+
+  it('R2-1 (all fields fail, as from a device with another key): the phone\'s readable v2 stays deferred and is kept as a conflict copy when the user saves over it', async () => {
+    const out = await deferredThenSave(async () => {
+      await broadcast(await entry(x, 'x v3 from a device with another key\n', T0 + 120_000, ['path', 'title', 'content']));
+    });
+    expect(out).toEqual(v2KeptOnSave);
+  });
+
+  it('R2-1b (content fails only): the phone\'s readable v2 stays deferred and is kept as a conflict copy when the user saves over it', async () => {
+    const out = await deferredThenSave(async () => {
+      await broadcast(await entry(x, 'x v3 corrupt\n', T0 + 120_000, ['content']));
+    });
+    expect(out).toEqual(v2KeptOnSave);
+  });
+
+  it('R2-2 (an unreadable older row in a sync response handled after the broadcast of v2): v2 stays deferred and is kept as a conflict copy when the user saves', async () => {
+    const out = await deferredThenSave(async () => {
+      await respond({ updatedFiles: [await entry(x, 'x v1.5 older row\n', T0 + 30_000, ['path', 'title', 'content'])] });
+    });
+    expect(out).toEqual(v2KeptOnSave);
+  });
+
+  it('R2-2 control (the same order with a readable older row): the older row replaces the deferred v2', async () => {
+    const out = await deferredThenSave(async () => {
+      await respond({ updatedFiles: [await entry(x, 'x v1.5 older row\n', T0 + 30_000)] });
+    });
+    expect(out).toEqual({
+      deferredBeforeSave: ['x v1.5 older row\n'],
+      onDisk: 'x edited here\n',
+      extras: [['docs/x (conflict).md', 'x v1.5 older row\n']],
+      pushed: [['docs/x.md', 'x edited here\n']],
+      deletes: [],
+    });
+  });
+
+  it('R2-3 (the editor closes instead): the deferred v2 is written when the editor closes, nothing goes to the server, and the next readable offer finds x in sync', async () => {
+    await connectWith({ [x]: 'x v1\n' });
+    const filePath = path.join(ws, x);
+    dirtyEditorRegistry.setDirty(filePath, true);
+    await broadcast(await entry(x, 'x v2 from phone\n', T0 + 60_000));
+    await respond({ updatedFiles: [await entry(x, 'x v1.5 older row\n', T0 + 30_000, ['content'])] });
+    expect(deferredContents()).toEqual(['x v2 from phone\n']);
+    const mark = marks();
+    dirtyEditorRegistry.setDirty(filePath, false);
+    await settle();
+    expect(await readFile(filePath, 'utf-8')).toBe('x v2 from phone\n');
+    expect(deferredContents()).toEqual([]);
+    await respond({ updatedFiles: [await entry(x, 'x v2 from phone\n', T0 + 60_000)] });
+    expect(await readFile(filePath, 'utf-8')).toBe('x v2 from phone\n');
+    expect(sentSince(mark.sent)).toEqual([]);
   });
 });
 

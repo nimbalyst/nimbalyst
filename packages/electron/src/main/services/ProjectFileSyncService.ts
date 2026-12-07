@@ -804,14 +804,18 @@ export class ProjectFileSyncService {
    * supersedes what is held for it as a readable one does: `fileDelete` carries
    * no version, so a delete held from before would remove the newer copy from
    * every device. For the same reason it drops a remote write still deferred
-   * for a dirty editor, as a newer readable offer replaces it: replayed when the
-   * editor closes, that older offer could plan a delete.
+   * for a dirty editor at the version this desktop holds (its baseline):
+   * replayed when the editor closes, that offer could plan a delete, as both
+   * delete plans need the offer to equal the baseline. A deferred write newer
+   * than the baseline cannot plan one and is kept, so it is still written when
+   * the editor closes, or kept as a conflict copy when the user saves over it.
    */
   private handleUnreadableRemoteFile(projectId: string, syncId: string): void {
     if (!this.fileMapFor(projectId)) return;
     this.supersedeHeldDelete(projectId, syncId);
+    const baselineHash = this.projectStates.get(projectId)?.get(syncId)?.contentHash;
     for (const [p, w] of [...this.deferredRemoteWrites]) {
-      if (w.projectId === projectId && w.file.syncId === syncId) this.deferredRemoteWrites.delete(p);
+      if (w.projectId === projectId && w.file.syncId === syncId && w.file.contentHash === baselineHash) this.deferredRemoteWrites.delete(p);
     }
   }
 
