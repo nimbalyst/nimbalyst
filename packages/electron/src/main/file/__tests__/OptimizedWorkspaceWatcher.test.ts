@@ -102,6 +102,34 @@ describe('OptimizedWorkspaceWatcher', () => {
     mocks.getFolderContents.mockReset().mockResolvedValue([]);
   });
 
+  /** A watcher that came back after a gap: the one event that still rebuilds a whole root. */
+  function recover(events: any): void {
+    events.onHealthChanged({ state: 'recovering', generation: 1 });
+    events.onHealthChanged({ state: 'watching', generation: 1 });
+  }
+
+  // A root rebuild walked the whole project and sent it to the window again:
+  // HomeScanner's was 389,492 items, 9.0s of walking and a 68.1MB reply, after
+  // every add or delete anywhere in it.
+  describe('folder-level tree updates', () => {
+    it('an add or delete sends the changed folders instead of rebuilding the root', async () => {
+      vi.useFakeTimers();
+      const window = fakeWindow(1);
+      await watcher.start(window, '/ws/large');
+      const events = mocks.subscribe.mock.calls[0][2] as any;
+      events.onAdd('/ws/large/a/b/new.md');
+      events.onAdd('/ws/large/a/b/other.md');
+      events.onUnlink('/ws/large/c.md');
+      await vi.advanceTimersByTimeAsync(500);
+
+      expect(mocks.getFolderContents).not.toHaveBeenCalled();
+      expect(window.webContents.send).toHaveBeenCalledWith('workspace-file-tree-folders-changed', {
+        rootPath: '/ws/large',
+        folders: ['/ws/large/a/b', '/ws/large'],
+      });
+    });
+  });
+
   describe('slow file-tree scans', () => {
     it('coalesces changes during a scan into one follow-up without overlapping scans', async () => {
       vi.useFakeTimers();
@@ -110,12 +138,12 @@ describe('OptimizedWorkspaceWatcher', () => {
       const window = fakeWindow(1);
       await watcher.start(window, '/ws/large');
       const events = mocks.subscribe.mock.calls[0][2] as any;
-      events.onAdd('/ws/large/first.md');
+      recover(events);
       await vi.advanceTimersByTimeAsync(500);
       expect(mocks.getFolderContents).toHaveBeenCalledTimes(1);
 
       for (let i = 0; i < 5; i++) {
-        events.onAdd(`/ws/large/${i}.md`);
+        recover(events);
         await vi.advanceTimersByTimeAsync(600);
       }
       expect(mocks.getFolderContents).toHaveBeenCalledTimes(1);
@@ -136,10 +164,10 @@ describe('OptimizedWorkspaceWatcher', () => {
       await watcher.start(window, '/ws/b');
       const a = mocks.subscribe.mock.calls[0][2];
       const b = mocks.subscribe.mock.calls[1][2];
-      a.onAdd('/ws/a/one.md');
+      recover(a);
       await vi.advanceTimersByTimeAsync(500);
-      a.onUnlink('/ws/a/one.md');
-      b.onAdd('/ws/b/two.md');
+      recover(a);
+      recover(b);
       await vi.advanceTimersByTimeAsync(500);
       expect(mocks.getFolderContents.mock.calls.map(call => call[0])).toEqual(['/ws/a', '/ws/b']);
       fail(new Error('filesystem read failed'));
@@ -154,9 +182,9 @@ describe('OptimizedWorkspaceWatcher', () => {
       const window = fakeWindow(1);
       await watcher.start(window, '/ws/large');
       const events = mocks.subscribe.mock.calls[0][2] as any;
-      events.onAdd('/ws/large/first.md');
+      recover(events);
       await vi.advanceTimersByTimeAsync(500);
-      events.onAdd('/ws/large/second.md');
+      recover(events);
       watcher.stopRoot(1, '/ws/large');
       expect(mocks.getFolderContents.mock.calls[0][2]?.aborted).toBe(true);
       await watcher.start(window, '/ws/large');

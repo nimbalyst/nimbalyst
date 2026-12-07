@@ -537,6 +537,59 @@ export function replaceFolderChildren(
   return [mutated ? updatedItems : items, mutated];
 }
 
+/** The folder node at `normalizedFolderPath`, searching loaded children only. */
+export function findTreeFolder(
+  items: RendererFileTreeItem[],
+  normalizedFolderPath: string,
+): RendererFileTreeItem | undefined {
+  for (const item of items) {
+    if (item.type !== 'directory') continue;
+    const itemPath = normalizeTreePath(item.path);
+    if (itemPath === normalizedFolderPath) return item;
+    if (item.children?.length && normalizedFolderPath.startsWith(`${itemPath}/`)) {
+      const found = findTreeFolder(item.children, normalizedFolderPath);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Fold a one-level listing of a folder into what the tree already holds for
+ * it. A subfolder that was there before keeps its loaded subtree (and whether
+ * that subtree was cut short); a subfolder that was not is returned in
+ * `newDirs` for the caller to read in full. Files come from the listing as is.
+ *
+ * Pure and exported for testing.
+ */
+export function mergeFolderListing(
+  previous: RendererFileTreeItem[] | undefined,
+  listing: RendererFileTreeItem[],
+): { children: RendererFileTreeItem[]; newDirs: string[] } {
+  const previousDirs = new Map<string, RendererFileTreeItem>();
+  for (const item of previous ?? []) {
+    if (item.type === 'directory') previousDirs.set(normalizeTreePath(item.path), item);
+  }
+  const newDirs: string[] = [];
+  const children = listing.map((item) => {
+    if (item.type !== 'directory') return item;
+    const before = previousDirs.get(normalizeTreePath(item.path));
+    if (!before) {
+      newDirs.push(item.path);
+      return item;
+    }
+    const kept: RendererFileTreeItem = { ...item, children: before.children ?? [] };
+    if (before.childrenTruncated) kept.childrenTruncated = true;
+    else delete kept.childrenTruncated;
+    if (before.omittedChildCount) kept.omittedChildCount = before.omittedChildCount;
+    else delete kept.omittedChildCount;
+    if (before.omittedChildCountIsMinimum) kept.omittedChildCountIsMinimum = true;
+    else delete kept.omittedChildCountIsMinimum;
+    return kept;
+  });
+  return { children, newDirs };
+}
+
 /**
  * Whether the initial file tree load has completed.
  * Distinguishes "still loading" from "workspace is genuinely empty".

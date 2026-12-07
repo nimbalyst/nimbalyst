@@ -1,5 +1,5 @@
 import { BrowserWindow } from 'electron';
-import { basename } from 'path';
+import { basename, dirname } from 'path';
 import { getFolderContents } from '../utils/FileTree';
 import { logger } from '../utils/logger';
 import { getWindowId, markRecentlyDeleted } from '../window/WindowManager';
@@ -12,6 +12,9 @@ interface TreeRefresh {
     running: boolean;
     dirty: boolean;
     controller: AbortController;
+    /** Folders whose entries were added or removed since the last notice. */
+    changedFolders: Set<string>;
+    foldersTimer?: NodeJS.Timeout;
 }
 
 /**
@@ -70,7 +73,7 @@ export class OptimizedWorkspaceWatcher {
         }
 
         const key = this.timerKey(windowId, workspacePath);
-        const refresh: TreeRefresh = { running: false, dirty: false, controller: new AbortController() };
+        const refresh: TreeRefresh = { running: false, dirty: false, controller: new AbortController(), changedFolders: new Set() };
         this.refreshes.set(key, refresh);
         const isCurrent = () => this.refreshes.get(key) === refresh && !window.isDestroyed();
 
@@ -97,6 +100,26 @@ export class OptimizedWorkspaceWatcher {
                     refresh.timer = setTimeout(runUpdate, 500);
                 }
             }
+        };
+
+        // An add or delete changes one folder's entries. Rebuilding the whole
+        // root for it re-walked and resent the entire project (HomeScanner:
+        // 389,492 items, 9.0s of walking, a 68.1MB reply, after every agent
+        // write anywhere in it; NIM-7871). Name the changed folders instead;
+        // the renderer relists each one level deep against the tree it holds.
+        const noteFolderChanged = (filePath: string) => {
+            if (!isCurrent()) return;
+            refresh.changedFolders.add(dirname(filePath));
+            if (refresh.foldersTimer) return;
+            refresh.foldersTimer = setTimeout(() => {
+                refresh.foldersTimer = undefined;
+                if (!isCurrent()) return;
+                const folders = [...refresh.changedFolders];
+                refresh.changedFolders.clear();
+                if (folders.length > 0) {
+                    window.webContents.send('workspace-file-tree-folders-changed', { rootPath: workspacePath, folders });
+                }
+            }, 500);
         };
 
         const triggerUpdate = () => {
@@ -139,10 +162,10 @@ export class OptimizedWorkspaceWatcher {
                 },
                 onAdd: (filePath: string, gitignoreBypassed?: boolean) => {
                     quickOpenFileNameCache.invalidate(workspacePath);
-                    // Always refresh file tree for new files — the tree builder has its
+                    // Always update the file tree for new files — the tree builder has its
                     // own EXCLUDED_DIRS filtering, so gitignored files in non-excluded
                     // dirs (e.g. AI-created files) will correctly appear.
-                    triggerUpdate();
+                    noteFolderChanged(filePath);
                     if (gitignoreBypassed && !filePath.toLowerCase().endsWith('.md') && !workspaceEventBus.hasGitignoreBypass(workspacePath, filePath)) return;
                     if (!window.isDestroyed()) {
                         window.webContents.send('file-changed-on-disk', { path: filePath });
@@ -150,8 +173,8 @@ export class OptimizedWorkspaceWatcher {
                 },
                 onUnlink: (filePath: string, gitignoreBypassed?: boolean) => {
                     quickOpenFileNameCache.invalidate(workspacePath);
-                    // Always refresh file tree for deleted files
-                    triggerUpdate();
+                    // Always update the file tree for deleted files
+                    noteFolderChanged(filePath);
                     if (gitignoreBypassed && !filePath.toLowerCase().endsWith('.md') && !workspaceEventBus.hasGitignoreBypass(workspacePath, filePath)) return;
                     // Track the deletion in the lifecycle-bound recentlyDeleted
                     // map so a stale autosave from any surviving editor cannot
@@ -298,6 +321,7 @@ export class OptimizedWorkspaceWatcher {
         const refresh = this.refreshes.get(key);
         if (refresh) {
             if (refresh.timer) clearTimeout(refresh.timer);
+            if (refresh.foldersTimer) clearTimeout(refresh.foldersTimer);
             refresh.controller.abort();
             this.refreshes.delete(key);
         }
@@ -322,6 +346,7 @@ export class OptimizedWorkspaceWatcher {
 
         for (const refresh of this.refreshes.values()) {
             if (refresh.timer) clearTimeout(refresh.timer);
+            if (refresh.foldersTimer) clearTimeout(refresh.foldersTimer);
             refresh.controller.abort();
         }
         this.refreshes.clear();

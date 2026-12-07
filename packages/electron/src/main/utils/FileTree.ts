@@ -133,6 +133,21 @@ export async function getFolderContents(dirPath: string, depth: number = 0, sign
 }
 
 /**
+ * One folder's entries, sorted and capped like `getFolderContents`, with every
+ * subfolder marked `childrenTruncated` instead of read. Null when the folder no
+ * longer exists, so a caller can tell a deleted folder from an empty one.
+ * The renderer relists changed folders with this after an add or delete.
+ */
+export async function getFolderListing(dirPath: string): Promise<FileTreeItem[] | null> {
+    try {
+        if (!(await stat(dirPath)).isDirectory()) return null;
+    } catch {
+        return null;
+    }
+    return (await readFolder(dirPath, MAX_DEPTH)).items;
+}
+
+/**
  * One folder's tree plus how many of its visible entries MAX_ITEMS_PER_DIR
  * hid. A child folder carries its own count as `omittedChildCount`; the
  * caller's top-level array has no node to carry it, so it is returned here.

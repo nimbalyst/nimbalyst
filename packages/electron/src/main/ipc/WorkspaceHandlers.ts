@@ -27,7 +27,7 @@ import {
 } from '../window/windowState';
 import { WORKSPACE_ACTIVATE_CHANNEL } from '../window/workspaceWindowMatch';
 import { startFileWatcher, stopFileWatcher } from '../file/FileWatcher';
-import { getFolderContents, listFolderFilesRecursive } from '../utils/FileTree';
+import { getFolderContents, getFolderListing, listFolderFilesRecursive } from '../utils/FileTree';
 import { decodeTextFileBuffer } from '../utils/textEncoding';
 import { isStreamedVideo } from '../utils/fileFilters';
 import { addNimAssetFile } from '../protocols/nimAssetProtocol';
@@ -122,6 +122,12 @@ export function registerWorkspaceHandlers() {
     // Refresh folder contents (for when user expands a folder)
     safeHandle('refresh-folder-contents', async (event, folderPath: string) => {
         return await getFolderContents(folderPath);
+    });
+
+    // One level of a folder, or null when it is gone (watcher folder updates).
+    safeHandle('get-folder-listing', async (event, folderPath: string) => {
+        if (typeof folderPath !== 'string' || !folderPath) throw new Error('get-folder-listing requires a folderPath');
+        return await getFolderListing(folderPath);
     });
 
     // Every file under a folder, uncapped per-directory, for "Share Folder to Team".
