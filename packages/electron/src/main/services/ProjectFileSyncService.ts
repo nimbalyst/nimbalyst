@@ -43,7 +43,9 @@ type RemoteWriteOutcome =
   // A delete held for its re-check that a later remote offer or delete of the doc replaced: nothing done.
   | 'superseded'
   // A held delete whose doc is open with unsaved edits at the re-check: nothing done or deferred.
-  | 'dirty-at-recheck';
+  | 'dirty-at-recheck'
+  // A delete planned while a newer version of the doc, offered here, could not be written yet: nothing done.
+  | 'newer-unwritten';
 
 /** The workspace folder is not the one sync started with in this app run: no manifest is built from it. */
 class ReplacedWorkspaceError extends Error {
@@ -123,6 +125,14 @@ export class ProjectFileSyncService {
   private unknownLocalWarnings = new UnknownLocalCopyWarnings();
   /** Reads local copies and remembers each workspace's folder for the life of the process; never reset. */
   private localCopies = new LocalCopyReader();
+  /**
+   * Versions offered here that could not be written (unknown local copy, a write that failed, or one deferred for
+   * a dirty editor), as content hash -> lastModifiedAt, by project and syncId. While one stands, a delete planned
+   * for any other version of the doc is refused: `fileDelete` carries no version and would remove it. Cleared
+   * when the doc's baseline moves or goes, the server deletes the doc, the version is found here, or the
+   * project disconnects.
+   */
+  private unwritten = new Map<string, Map<string, number>>();
   /** Watcher unlinks whose path is being checked again, by path; a save of the path, or a later unlink of it, supersedes the check. */
   private localDeleteChecks = new Map<string, DocHold>();
   /** Deletes waiting for their re-check, by project and syncId (two projects can hold a doc at the same relative path). */
@@ -630,6 +640,9 @@ export class ProjectFileSyncService {
         if (key.startsWith(`${encryptedProjectId}\0`)) map.delete(key);
       }
     }
+    for (const key of this.unwritten.keys()) {
+      if (key.startsWith(`${encryptedProjectId}\0`)) this.unwritten.delete(key);
+    }
   }
 
   /**
@@ -668,6 +681,7 @@ export class ProjectFileSyncService {
     this.diskStamps.clear();
     this.lastMessageAbout.clear();
     this.lastUnreadableAbout.clear();
+    this.unwritten.clear();
     for (const timer of this.writeSuppressionTimers.values()) {
       clearTimeout(timer);
     }
@@ -748,6 +762,7 @@ export class ProjectFileSyncService {
       if (!live()) return;
       if (overtaken(syncId)) continue;
       this.supersedeHeldDelete(projectId, syncId);
+      this.unwritten.delete(this.docKey(projectId, syncId));
       const filePath = cache.fileMap.get(syncId);
       if (filePath) {
         // Don't delete a file open with unsaved edits; defer until the editor is
@@ -828,6 +843,7 @@ export class ProjectFileSyncService {
     const cache = this.fileMapFor(_projectId);
     if (!cache) return;
     this.supersedeHeldDelete(_projectId, syncId);
+    this.unwritten.delete(this.docKey(_projectId, syncId));
 
     const filePath = cache.fileMap.get(syncId);
     if (filePath) {
@@ -983,6 +999,7 @@ export class ProjectFileSyncService {
       if (held) return 'dirty-at-recheck';
       this.deferredRemoteDeletes.delete(filePath);
       this.deferredRemoteWrites.set(filePath, { projectId, workspacePath, file, since });
+      this.noteUnwritten(projectId, file);
       logger.main.info(`[ProjectFileSync] Deferring remote write to dirty editor: ${file.relativePath}`);
       return 'deferred-dirty';
     }
@@ -1015,6 +1032,7 @@ export class ProjectFileSyncService {
         // runs this whole guard again. A newer message about the doc since this
         // look began decides for itself, so nothing is retried for it.
         if (local.kind === 'unknown') this.unknownLocalWarnings.warn(workspacePath, filePath, local);
+        this.noteUnwritten(projectId, file);
         if (this.lastMessageAbout.get(key) === lookBegan) {
           this.retryUnknownLater(projectId, file.syncId, attempt, (next) => this.writeRemoteFileToDisk(projectId, workspacePath, file, 'wait', next, undefined, since));
         }
@@ -1025,6 +1043,7 @@ export class ProjectFileSyncService {
         // Already in sync: nothing to write (avoids disk IO + watcher noise).
         if (plan === 'in-sync') {
           this.diskStampsFor(projectId).set(file.syncId, { hash: localHash, size: local.size, mtime: local.mtimeMs });
+          this.forgetUnwritten(projectId, file.syncId, file.contentHash);
           return 'in-sync';
         }
 
@@ -1067,7 +1086,14 @@ export class ProjectFileSyncService {
         // or send anything: `fileDelete` carries no version and would remove
         // the newer one. No await between this check and the hold. An offer
         // that a message this desktop could not read came after never deletes.
+        //
+        // A newer version offered here that could not be written stands for the
+        // same reason: the delete sent for this one would remove it.
         if (overtakenByUnreadable()) return 'superseded';
+        if (this.hasOtherUnwritten(projectId, file)) {
+          logger.main.info(`[ProjectFileSync] Not deleting ${file.relativePath}: a newer version offered here could not be written yet; the next sync offers it again`);
+          return 'newer-unwritten';
+        }
         if (!held && this.lastMessageAbout.get(key) !== lookBegan) return 'superseded';
         if (Array.isArray(deletes)) {
           deletes.push(this.holdDelete(projectId, file, life, since));
@@ -1130,8 +1156,35 @@ export class ProjectFileSyncService {
       return 'written';
     } catch (err) {
       logger.main.error(`[ProjectFileSync] Failed to write remote file: ${file.relativePath}`, err);
+      this.noteUnwritten(projectId, file);
       return 'failed';
     }
+  }
+
+  /** Records an offered version that was not written here, unless it is the agreed one. */
+  private noteUnwritten(projectId: string, file: ProjectSyncFileUpdate): void {
+    if (file.contentHash === this.projectStates.get(projectId)?.get(file.syncId)?.contentHash) return;
+    const key = this.docKey(projectId, file.syncId);
+    const versions = this.unwritten.get(key) ?? new Map<string, number>();
+    versions.set(file.contentHash, file.lastModifiedAt);
+    this.unwritten.set(key, versions);
+  }
+
+  /**
+   * Whether a version of the doc other than `file`'s was offered here and not written. Any other version counts,
+   * whatever its timestamp: device clocks differ.
+   */
+  private hasOtherUnwritten(projectId: string, file: ProjectSyncFileUpdate): boolean {
+    const versions = this.unwritten.get(this.docKey(projectId, file.syncId));
+    return versions !== undefined && [...versions.keys()].some((hash) => hash !== file.contentHash);
+  }
+
+  private forgetUnwritten(projectId: string, syncId: string, contentHash?: string): void {
+    const key = this.docKey(projectId, syncId);
+    const versions = this.unwritten.get(key);
+    if (!versions) return;
+    if (contentHash !== undefined) versions.delete(contentHash);
+    if (contentHash === undefined || versions.size === 0) this.unwritten.delete(key);
   }
 
   private holdDelete(projectId: string, file: ProjectSyncFileUpdate, life: string, since: number): HeldDelete {
@@ -1210,6 +1263,7 @@ export class ProjectFileSyncService {
       this.projectStates.set(projectId, state);
     }
     state.set(syncId, { syncId, contentHash, lastSyncedMtime: mtime });
+    this.forgetUnwritten(projectId, syncId);
 
     try {
       await database.query(
@@ -1299,6 +1353,7 @@ export class ProjectFileSyncService {
   private async deleteBaseline(projectId: string, syncId: string): Promise<void> {
     this.projectStates.get(projectId)?.delete(syncId);
     this.diskStamps.get(projectId)?.delete(syncId);
+    this.forgetUnwritten(projectId, syncId);
     try {
       await database.query(
         `DELETE FROM project_file_sync_baseline WHERE project_id = $1 AND sync_id = $2`,

@@ -608,6 +608,33 @@ describe('project file sync inside a Local wiki', () => {
     expect(deleteFile).toHaveBeenCalledWith('proj', old.syncId);
   });
 
+  /** Zebra.md synced at A, then renamed to Apple.md here while sync was not running (as above). */
+  async function movedHere() {
+    const old = await seedSynced(`${WIKI}/Zebra.md`, page(ID));
+    await rm(old.abs);
+    await writeFile(path.join(wiki, 'Apple.md'), page(ID), 'utf-8');
+    return { ...old, a: remoteFile(`${WIKI}/Zebra.md`, page(ID)), b: remoteFile(`${WIKI}/Zebra.md`, page(ID, '# Zebra\n\nNewer, from the phone.\n')) };
+  }
+  const offerNew = (file: ReturnType<typeof remoteFile>) => (service as any).handleSyncResponse('proj', {
+    updatedFiles: [], newFiles: [file], deletedSyncIds: [], needFromClient: [], yjsUpdates: [],
+  });
+
+  it('FU-19 (moved away): with a newer version of the old path that could not be written here, its moved-away delete is refused and nothing is written back', async () => {
+    const zebra = await movedHere();
+    fsMock.writeFile.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+      if (String(p) === zebra.abs) throw Object.assign(new Error(`ENOSPC: no space left on device, write`), { code: 'ENOSPC', errno: -28, syscall: 'write' });
+      return fsMock.realWriteFile(p, ...rest);
+    });
+    expect(await (service as any).writeRemoteFileToDisk('proj', ws, zebra.b)).toBe('failed');
+    fsMock.writeFile.mockImplementation(fsMock.realWriteFile);
+    const holds = vi.spyOn(service as any, 'holdDelete');
+    await offerNew(zebra.a);
+    expect(deleteFile).not.toHaveBeenCalled();
+    expect(holds).not.toHaveBeenCalled();
+    expect((await readdir(wiki)).filter((n) => n.endsWith('.md'))).toEqual(['Apple.md']);
+    expect(await trashEntries()).toEqual([]);
+  });
+
   it('FU-6 (e): a remote delete of a page that moved, in a workspace replaced at its path, moves nothing to the wiki trash', async () => {
     const old = await seedSynced(`${WIKI}/Zebra.md`, page(ID));
     await (service as any).buildManifest(ws, 'proj', { seedBaseline: true }); // the first sweep remembers the folder

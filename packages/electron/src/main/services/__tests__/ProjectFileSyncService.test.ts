@@ -3373,6 +3373,186 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
       expect(hits.length).toBeGreaterThan(0);
     });
 
+    // ---- R4-V1: a newer version that could not be written here is never deleted by an older offer's delete
+
+    for (const shape of ['response on an earlier file', 'B handed over before the response', 'B unreadable here'] as const) {
+      for (const [how, skip] of HOWS) {
+        it.skipIf(skip)(`FU-18 (R4-V1, ${shape}, ${how}): a newer B that cannot be written here is not deleted by the older offer's delete`, async () => {
+          const other = await seed('other.md', 'other\n');
+          const a = await syncedThenRemoved();
+          const docs = path.join(ws, 'docs');
+          const phone = phoneB(a.rel);
+          const fail = async () => {
+            if (shape === 'B unreadable here') {
+              if (how === 'chmod') await lock(docs, 0o000);
+              else for (const call of ['stat', 'lstat'] as const) failFs(call, (p) => p === a.abs, 'EACCES');
+              expect(await write(phone)).toBe('unknown-local');
+            } else {
+              await makeUnwritable(a, how);
+              expect(await write(phone)).toBe('failed');
+            }
+          };
+          const restore = async () => {
+            for (const name of fsMock.names) fsMock.spies[name].mockImplementation(fsMock.real[name]);
+            await chmod(docs, 0o755);
+          };
+          if (shape === 'response on an earlier file') {
+            const gate = gateFirst('readFile', (p) => p === other.abs);
+            const fromResponse = respond({ newFiles: [offer(other.rel, 'other v2\n', Date.now()), offer(a.rel, a.content)] });
+            await gate.reached(); // the response is reading other.md; a.md's look has not begun
+            await fail();
+            await restore();
+            gate.open();
+            await fromResponse;
+          } else {
+            await fail();
+            await restore();
+            await respond({ newFiles: [offer(a.rel, a.content)] });
+          }
+          expect(provider.deleteFile).not.toHaveBeenCalled();
+          await expect(stat(a.abs)).rejects.toMatchObject({ code: 'ENOENT' });
+          expect([...(unwrittenOf(a.syncId) ?? [])]).toEqual([[phone.contentHash, phone.lastModifiedAt]]);
+        });
+      }
+    }
+
+    for (const via of ['response', 'live update', 'deferred flush', 'unknown retry'] as const) {
+      it(`FU-19 (${via}): with a newer unwritable B recorded, the older A's delete is refused: no hold, no delete, A not written back`, async () => {
+        const a = await syncedThenRemoved();
+        const phone = phoneB(a.rel);
+        await makeUnwritable(a, 'injected');
+        expect(await write(phone)).toBe('failed');
+        fsMock.spies.writeFile.mockImplementation(fsMock.real.writeFile);
+        const holds = vi.spyOn(service as any, 'holdDelete');
+        const older = offer(a.rel, a.content);
+        if (via === 'response') {
+          await respond({ newFiles: [older] });
+          expect(summaries()).toEqual([{ 'newer-unwritten': { count: 1, ids: [a.syncId] } }]);
+        } else if (via === 'live update') {
+          await (service as any).handleRemoteFileUpdate('proj', older);
+        } else if (via === 'deferred flush') {
+          dirtyEditorRegistry.setDirty(a.abs, true);
+          expect(await write(older)).toBe('deferred-dirty');
+          const flush = vi.spyOn(service as any, 'flushDeferredWrite');
+          dirtyEditorRegistry.setDirty(a.abs, false);
+          await flush.mock.results[0].value;
+        } else {
+          vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+          try {
+            const hits = failFs('lstat', (p) => p === path.join(ws, 'docs'), 'EIO');
+            expect(await write(older)).toBe('unknown-local');
+            expect(hits.length).toBeGreaterThan(0);
+            fsMock.spies.lstat.mockImplementation(fsMock.real.lstat);
+            const looks = vi.spyOn(service as any, 'writeRemoteFileToDisk');
+            await vi.advanceTimersToNextTimerAsync();
+            expect(await looks.mock.results[0].value).toBe('newer-unwritten');
+          } finally {
+            vi.useRealTimers();
+          }
+        }
+        expect(provider.deleteFile).not.toHaveBeenCalled();
+        expect(holds).not.toHaveBeenCalled();
+        await expect(stat(a.abs)).rejects.toMatchObject({ code: 'ENOENT' });
+        expect([...(unwrittenOf(a.syncId)?.keys() ?? [])]).toEqual([phone.contentHash]);
+        expect(infos(a.rel).filter((m) => m.includes('newer version'))).toHaveLength(1);
+      });
+    }
+
+    it('FU-20 (Q6c): a recorded B is kept from deletion even when its timestamp is older than A\'s, as when the phone\'s clock is behind', async () => {
+      const a = await syncedThenRemoved();
+      await makeUnwritable(a, 'injected');
+      expect(await write(offer(a.rel, 'B from the phone\n', T0 - 60_000))).toBe('failed');
+      fsMock.spies.writeFile.mockImplementation(fsMock.real.writeFile);
+      await respond({ newFiles: [offer(a.rel, a.content, T0)] });
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+    });
+
+    const EXITS = ['B written', 'newer C written', 'server delete (response)', 'server delete (live)', 'B found in sync', 'a local save stored', 'disconnect', 'shutdown'] as const;
+    for (const exit of EXITS) {
+      it(`FU-21 (${exit}): the record of an unwritten B ends, and a later delete of the doc goes out exactly once`, async () => {
+        const a = await syncedThenRemoved();
+        await makeUnwritable(a, 'injected');
+        expect(await write(phoneB(a.rel))).toBe('failed');
+        fsMock.spies.writeFile.mockImplementation(fsMock.real.writeFile);
+        expect(unwrittenOf(a.syncId)?.size).toBe(1);
+        let agreed = offer(a.rel, a.content);
+        if (exit === 'B written' || exit === 'newer C written') {
+          agreed = exit === 'B written' ? phoneB(a.rel) : offer(a.rel, 'C from the phone\n', Date.now() + 1000);
+          expect(await write(agreed)).toBe('written');
+          await rm(a.abs);
+        } else if (exit === 'server delete (response)') {
+          await respond({ deletedSyncIds: [a.syncId] });
+        } else if (exit === 'server delete (live)') {
+          await (service as any).handleRemoteFileDelete('proj', a.syncId);
+        } else if (exit === 'B found in sync') {
+          await writeFile(a.abs, 'B from the phone\n');
+          expect(await write(phoneB(a.rel))).toBe('in-sync');
+          await rm(a.abs);
+        } else if (exit === 'a local save stored') {
+          (service as any).recentlyWrittenFiles.delete(a.abs); // the failed write's echo window (5 s) has passed
+          await writeFile(a.abs, 'saved here\n');
+          await service.handleFileSaved(a.abs, ws, 'proj');
+          agreed = offer(a.rel, 'saved here\n');
+          await rm(a.abs);
+        } else {
+          if (exit === 'disconnect') service.disconnectProject('proj');
+          else {
+            service.shutdown();
+            (service as any).provider = provider;
+          }
+          await (service as any).loadBaseline('proj');
+        }
+        expect(unwrittenOf(a.syncId)).toBeUndefined();
+        await respond({ newFiles: [agreed] });
+        expect(provider.deleteFile.mock.calls).toEqual([['proj', a.syncId]]);
+      });
+    }
+
+    it('FU-21 (failed after the bytes landed): a B written whose mtime could not be set is cleared by the next look that finds it in sync', async () => {
+      const a = await syncedThenRemoved();
+      fsMock.spies.utimes.mockImplementationOnce(async (p: unknown) => { throw nodeError('EPERM', 'utime', String(p)); });
+      expect(await write(phoneB(a.rel))).toBe('failed');
+      expect(await readFile(a.abs, 'utf-8')).toBe('B from the phone\n');
+      expect(await write(phoneB(a.rel))).toBe('in-sync');
+      expect(unwrittenOf(a.syncId)).toBeUndefined();
+      await rm(a.abs);
+      await respond({ newFiles: [offer(a.rel, a.content)] });
+      expect(provider.deleteFile.mock.calls).toEqual([['proj', a.syncId]]);
+    });
+
+    it('FU-22: the record is kept per project; another project\'s B blocks nothing here, and a write here does not clear it', async () => {
+      const ws2 = await tempDir('pfs-fu-two-');
+      (service as any)._fileMapCache.set('p2', { fileMap: new Map(), workspacePath: ws2 });
+      (service as any).projectStates.set('p2', new Map());
+      const rel = path.join('docs', 'a.md');
+      const one = await seed(rel, 'A\n');
+      await rm(one.abs);
+      const abs2 = path.join(ws2, rel);
+      await (service as any).setBaseline('p2', one.syncId, sha256('A\n'), T0); // synced in project two too, and gone there
+      const before = fsMock.spies.writeFile.getMockImplementation()!;
+      fsMock.spies.writeFile.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+        if (String(p) === abs2) throw nodeError('ENOSPC', 'write', abs2);
+        return before(p, ...rest);
+      });
+      expect(await write(phoneB(rel), 'p2', ws2)).toBe('failed');
+      await respond({ newFiles: [offer(rel, 'A\n')] });
+      expect(provider.deleteFile.mock.calls).toEqual([['proj', one.syncId]]);
+      expect(await write(offer(rel, 'written in project one\n', Date.now()))).toBe('written');
+      await (service as any).handleSyncResponse('p2', { updatedFiles: [], newFiles: [offer(rel, 'A\n')], deletedSyncIds: [], needFromClient: [], yjsUpdates: [] });
+      expect(provider.deleteFile.mock.calls).toEqual([['proj', one.syncId]]);
+    });
+
+    it('FU-23 (Q6b): a newer B deferred for a dirty tab counts as unwritten, so the older A that replaced it in the queue deletes nothing when the tab is discarded', async () => {
+      const a = await syncedThenRemoved();
+      dirtyEditorRegistry.setDirty(a.abs, true);
+      expect(await write(phoneB(a.rel))).toBe('deferred-dirty');
+      expect(await write(offer(a.rel, a.content))).toBe('deferred-dirty');
+      const flush = vi.spyOn(service as any, 'flushDeferredWrite');
+      dirtyEditorRegistry.setDirty(a.abs, false);
+      await flush.mock.results[0].value;
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+    });
+
     // ---- T-N3 and R2-N4: bounded, shared checks that weaken nothing
 
     const openFds = () => readdirSync('/proc/self/fd').length;
