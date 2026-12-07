@@ -3798,5 +3798,61 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
       await flush.mock.results[0].value;
       expect(provider.pushFileContent).not.toHaveBeenCalled();
     });
+
+    // ---- T-N5: the mutants TE, TF and TG
+
+    it('FU-33 (TE): a save inside the echo window of a remote write still supersedes a held unlink check', async () => {
+      const a = await seed(path.join('docs', 'a.md'), 'A\n');
+      expect(await write(phoneB(a.rel))).toBe('written'); // the echo window starts
+      await rm(a.abs);
+      const wait = holdNextWait();
+      const check = service.handleFileDeletedByPath(a.abs, ws, 'proj');
+      await wait.holding;
+      const held = (service as any).localDeleteChecks.get(a.abs);
+      await writeFile(a.abs, 'the person saved\n');
+      await service.handleFileSaved(a.abs, ws, 'proj');
+      expect(held.superseded).toBe(true);
+      wait.release();
+      await check;
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+    });
+
+    it('FU-33 (TF): a later unlink\'s check outlives the earlier check\'s end, so an unchanged re-save still supersedes it', async () => {
+      const a = await syncedThenRemoved();
+      const first = holdNextWait();
+      const one = service.handleFileDeletedByPath(a.abs, ws, 'proj');
+      await first.holding;
+      const second = holdNextWait();
+      const two = service.handleFileDeletedByPath(a.abs, ws, 'proj');
+      await second.holding;
+      const later = (service as any).localDeleteChecks.get(a.abs);
+      first.release();
+      await one;
+      await writeFile(a.abs, a.content); // re-saved unchanged
+      await service.handleFileSaved(a.abs, ws, 'proj');
+      expect(later.superseded).toBe(true);
+      second.release();
+      await two;
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+    });
+
+    for (const [how, skip] of HOWS) {
+      it.skipIf(skip)(`FU-33 (TG, ${how}): a later unlink that finds the path unknown still replaces an earlier held check, which then sends nothing`, async () => {
+        const a = await syncedThenRemoved();
+        const wait = holdNextWait();
+        const one = service.handleFileDeletedByPath(a.abs, ws, 'proj');
+        await wait.holding;
+        const earlier = (service as any).localDeleteChecks.get(a.abs);
+        if (how === 'chmod') await lock(path.join(ws, 'docs'), 0o000);
+        else for (const call of ['stat', 'lstat'] as const) failFs(call, (p) => p === a.abs, 'EACCES');
+        await service.handleFileDeletedByPath(a.abs, ws, 'proj');
+        await chmod(path.join(ws, 'docs'), 0o755);
+        for (const name of fsMock.names) fsMock.spies[name].mockImplementation(fsMock.real[name]);
+        expect(earlier.superseded).toBe(true);
+        wait.release();
+        await one;
+        expect(provider.deleteFile).not.toHaveBeenCalled();
+      });
+    }
   });
 });

@@ -608,6 +608,25 @@ describe('project file sync inside a Local wiki', () => {
     expect(deleteFile).toHaveBeenCalledWith('proj', old.syncId);
   });
 
+  /** The first `spy` call for `target` waits until `open()`; `reached` resolves when it does. */
+  function holdFirst(spy: ReturnType<typeof vi.fn>, real: (...args: any[]) => any, target: string) {
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    let reach!: () => void;
+    const reached = new Promise<void>((resolve) => { reach = resolve; });
+    let seen = false;
+    const previous = (spy.getMockImplementation() ?? real) as (...args: unknown[]) => unknown;
+    spy.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+      if (String(p) === target && !seen) {
+        seen = true;
+        reach();
+        await gate;
+      }
+      return previous(p, ...rest);
+    });
+    return { reached, open };
+  }
+
   /** Zebra.md synced at A, then renamed to Apple.md here while sync was not running (as above). */
   async function movedHere() {
     const old = await seedSynced(`${WIKI}/Zebra.md`, page(ID));
@@ -617,6 +636,24 @@ describe('project file sync inside a Local wiki', () => {
   }
   const offerNew = (file: ReturnType<typeof remoteFile>) => (service as any).handleSyncResponse('proj', {
     updatedFiles: [], newFiles: [file], deletedSyncIds: [], needFromClient: [], yjsUpdates: [],
+  });
+
+  it('FU-32 (A5): a newer version arriving during the moved-away look of the old path, and still being written, stops its delete', async () => {
+    const zebra = await movedHere();
+    const apple = path.join(wiki, 'Apple.md');
+    const looking = holdFirst(fsMock.readFile, fsMock.real, apple); // the move rules read the page that carries the id
+    const fromResponse = offerNew(zebra.a);
+    await looking.reached;
+    const writing = holdFirst(fsMock.writeFile, fsMock.realWriteFile, zebra.abs);
+    const fromPhone = (service as any).handleRemoteFileUpdate('proj', zebra.b);
+    await writing.reached; // B is being written, not failed: no record of an unwritten version stands
+    looking.open();
+    await fromResponse;
+    expect(deleteFile).not.toHaveBeenCalled();
+    writing.open();
+    await fromPhone;
+    expect(deleteFile).not.toHaveBeenCalled();
+    expect(await readFile(zebra.abs, 'utf-8')).toBe(zebra.b.content);
   });
 
   it('FU-19 (moved away): with a newer version of the old path that could not be written here, its moved-away delete is refused and nothing is written back', async () => {
