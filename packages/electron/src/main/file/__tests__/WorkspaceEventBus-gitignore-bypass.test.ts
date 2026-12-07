@@ -153,6 +153,7 @@ import {
   drainWorkspaceEvents,
 } from '../WorkspaceEventBus';
 import type { WorkspaceEventListener } from '../WorkspaceEventBus';
+import { logger } from '../../utils/logger';
 
 // ---------------------------------------------------------------------------
 // Test helpers
@@ -716,6 +717,22 @@ describe('WorkspaceEventBus delivery order and drains (#2049)', () => {
     expect(listener.changes).toEqual([]);
     await drainWorkspaceEvents(WORKSPACE);
     expect(listener.changes).toEqual([{ path: `${WORKSPACE}/src/new.ts`, type: 'add', bypassed: undefined }]);
+  });
+
+  it('D3: a replay goes through the guarded fan-out, so a throwing listener stops neither the others nor addGitignoreBypass', async () => {
+    vi.mocked(logger.main.error).mockClear();
+    const failure = new Error('Object has been destroyed');
+    const closedWindow = { ...createListener(), onChange: vi.fn(() => { throw failure; }) };
+    const editor = createListener();
+    await subscribe(WORKSPACE, 'closed-window', closedWindow);
+    await subscribe(WORKSPACE, 'editor', editor);
+    fireWatchEvent('change', 'temp/bundle.js');
+    await drainWorkspaceEvents(WORKSPACE);
+
+    expect(() => addGitignoreBypass(WORKSPACE, `${WORKSPACE}/temp/bundle.js`)).not.toThrow();
+    expect(editor.changes).toEqual([{ path: `${WORKSPACE}/temp/bundle.js`, type: 'change', bypassed: true }]);
+    expect(logger.main.error).toHaveBeenCalledWith('[WorkspaceEventBus] File listener failed:', failure);
+    expect(hasGitignoreBypass(WORKSPACE, `${WORKSPACE}/temp/bundle.js`)).toBe(true);
   });
 
   it('PM1-3: a drain right after a burst waits for a rename queued behind the burst', async () => {
