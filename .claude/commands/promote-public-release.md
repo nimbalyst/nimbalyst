@@ -175,9 +175,9 @@ After Phase 4 verifies the stable release, record it in the Nimbalyst project's 
    gh release view [VERSION] --json publishedAt
    ```
 
-2. Use the UserCurrent MCP connection for Nimbalyst Production. Call `list_annotations` for the release timestamp. If a Production release annotation already has the title `[VERSION] released` at that instant, reuse its ID. Otherwise call `annotate` with the following arguments, substituting the actual tag (including its leading `v`) and UTC timestamp:
+2. Confirm the UserCurrent MCP connection is scoped to Nimbalyst Production with `get_install`. Call `list_annotations` for the release timestamp. If a Production release annotation already has the title `[VERSION] released` at that instant, reuse its ID. Otherwise call `annotate` with the following arguments, substituting the actual tag (including its leading `v`) and UTC timestamp:
    ```json
-   {"title": "[VERSION] released", "kind": "release", "at": "[PUBLISHED_AT]", "environment": "production"}
+   {"title": "[VERSION] released", "kind": "release", "at": "[PUBLISHED_AT]"}
    ```
    Omit chart filters so the marker applies across Production charts.
 
