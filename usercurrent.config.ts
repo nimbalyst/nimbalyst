@@ -389,7 +389,7 @@ export const trackingPlan = {
 // Preserved as data because the CLI does not expose the report helpers.
 // Independently checked against the dashboard and analytics-query contracts.
 // Mirrors the live console-owned (owner: ui) insights and Nimbalyst Usage
-// dashboard (obj_s79sb7xxbc0wand4j0bfn3hk, revision 2, 2026-12-07). The
+// dashboard (obj_s79sb7xxbc0wand4j0bfn3hk, revision 3, 2026-12-07). The
 // console copy is authoritative; edit there, then update this mirror.
 // Desktop insights filter on the event property is_dev_user=false instead of
 // the not_internal segment: segment-filtered reports returned 0 because the
@@ -408,10 +408,13 @@ export const insights = [
             "event": "daily_active"
           },
           {
-            "event": "ai_message_sent"
+            "event": "user_created"
           },
           {
             "event": "editor_type_opened"
+          },
+          {
+            "event": "ai_message_sent"
           },
           {
             "event": "file_created"
@@ -420,7 +423,7 @@ export const insights = [
             "event": "tracker_item_mutated"
           },
           {
-            "event": "user_created"
+            "event": "collab_document_first_edited"
           }
         ]
       },
@@ -466,7 +469,7 @@ export const insights = [
         ]
       },
       "unit": "week",
-      "periods": 5,
+      "periods": 4,
       "mode": "on",
       "filters": {
         "where": [
@@ -603,10 +606,13 @@ export const insights = [
               "event": "daily_active"
             },
             {
-              "event": "ai_message_sent"
+              "event": "user_created"
             },
             {
               "event": "editor_type_opened"
+            },
+            {
+              "event": "ai_message_sent"
             },
             {
               "event": "file_created"
@@ -615,7 +621,7 @@ export const insights = [
               "event": "tracker_item_mutated"
             },
             {
-              "event": "user_created"
+              "event": "collab_document_first_edited"
             },
             {
               "event": "uncaught_error"
@@ -740,10 +746,13 @@ export const insights = [
               "event": "daily_active"
             },
             {
-              "event": "ai_message_sent"
+              "event": "user_created"
             },
             {
               "event": "editor_type_opened"
+            },
+            {
+              "event": "ai_message_sent"
             },
             {
               "event": "file_created"
@@ -752,7 +761,7 @@ export const insights = [
               "event": "tracker_item_mutated"
             },
             {
-              "event": "user_created"
+              "event": "collab_document_first_edited"
             }
           ],
           "measure": "unique_users",
@@ -996,7 +1005,7 @@ export const dashboards = [
         "w": 12,
         "h": 1,
         "title": "Reading cohorts",
-        "text": "Use the per-cohort cells, not the headline average: weeks still in progress can show 0 and be averaged in."
+        "text": "W0 is the rest of the install's calendar week (UTC), not seven elapsed days; W1-W4 are the following calendar weeks. Use per-cohort cells, not the headline average: weeks in progress can show 0 and be averaged in."
       },
       {
         "id": "errors",
