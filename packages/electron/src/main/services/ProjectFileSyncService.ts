@@ -991,6 +991,11 @@ export class ProjectFileSyncService {
     // first look of the doc that began before it.
     const held = typeof deletes === 'object' && !Array.isArray(deletes) ? deletes : null;
     if (!held) this.supersedeHeldDelete(projectId, file.syncId);
+    // The offered version counts as not written here from its first look until
+    // it is written or found here (or the server deletes the doc, or the
+    // project disconnects): a newer message may overtake this look, and a
+    // delete planned for an older offer must not remove this version.
+    if (!held) this.noteUnwritten(projectId, file);
     const key = this.docKey(projectId, file.syncId);
     const lookBegan = this.lastMessageAbout.get(key);
     const life = held ? held.life : responseLife ?? this.lifeOf(projectId);
@@ -1008,7 +1013,6 @@ export class ProjectFileSyncService {
       if (held) return 'dirty-at-recheck';
       this.deferredRemoteDeletes.delete(filePath);
       this.deferredRemoteWrites.set(filePath, { projectId, workspacePath, file, since });
-      this.noteUnwritten(projectId, file);
       logger.main.info(`[ProjectFileSync] Deferring remote write to dirty editor: ${file.relativePath}`);
       return 'deferred-dirty';
     }
@@ -1095,10 +1099,10 @@ export class ProjectFileSyncService {
         // or send anything: `fileDelete` carries no version and would remove
         // the newer one. No await between this check and the hold. An offer
         // that a message this desktop could not read came after never deletes.
-        //
-        // A newer version offered here that could not be written stands for the
-        // same reason: the delete sent for this one would remove it.
         if (overtakenByUnreadable()) return 'superseded';
+        // A newer version offered here that is not written stands for the same
+        // reason, also one whose look this look overtook: the delete sent for
+        // this one would remove it.
         if (this.hasOtherUnwritten(projectId, file)) {
           logger.main.info(`[ProjectFileSync] Not deleting ${file.relativePath}: a newer version offered here could not be written yet; the next sync offers it again`);
           return 'newer-unwritten';

@@ -4113,5 +4113,158 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
         expect(infos('resumes')).toEqual([]);
       });
     }
+
+    // ---- ADV-V1 (round 1, focus V): a newer version is recorded from its first look, so an older offer's look
+    // that overtakes it (and so leaves it unwritten) plans no delete that would remove it.
+
+    /** The first mkdir of `dir` waits until `open()`; `reached` resolves when it does. */
+    function gateMkdir(dir: string) {
+      let open!: () => void;
+      const gate = new Promise<void>((resolve) => { open = resolve; });
+      let reach!: () => void;
+      const reached = new Promise<void>((resolve) => { reach = resolve; });
+      let seen = false;
+      const previous = fsMock.spies.mkdir.getMockImplementation()!;
+      fsMock.spies.mkdir.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+        if (!seen && String(p) === dir) { seen = true; reach(); await gate; }
+        return previous(p, ...rest);
+      });
+      return { reached, open };
+    }
+
+    it('ADV-V1 (a, B handed over first, no gate): a newer B whose look is still running when the older A\'s look begins is not deleted by A\'s delete', async () => {
+      const a = await syncedThenRemoved();
+      const phone = phoneB(a.rel);
+      const looks = vi.spyOn(service as any, 'writeRemoteFileToDisk');
+      // The provider hands B over (fileContentBroadcast), then the response that was built before B (projectSyncResponse).
+      const fromPhone = (service as any).handleRemoteFileUpdate('proj', phone);
+      const fromResponse = respond({ newFiles: [offer(a.rel, a.content)] });
+      await Promise.all([fromPhone, fromResponse]);
+      const outcomes = await Promise.all(looks.mock.results.map((r) => r.value));
+      measure(`ADV-V1 (a): outcomes ${JSON.stringify(outcomes)}, deletes ${JSON.stringify(provider.deleteFile.mock.calls)}, record ${JSON.stringify([...(unwrittenOf(a.syncId) ?? [])])}`);
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+    });
+
+    it('ADV-V1 (b, response on an earlier file): a newer B still being looked at when the response reaches the older A is not deleted by A\'s delete', async () => {
+      const other = await seed('other.md', 'other\n');
+      const a = await syncedThenRemoved();
+      const phone = phoneB(a.rel);
+      const looks = vi.spyOn(service as any, 'writeRemoteFileToDisk');
+      const onOther = gateFirst('readFile', (p) => p === other.abs);
+      const fromResponse = respond({ newFiles: [offer(other.rel, 'other v2\n', Date.now()), offer(a.rel, a.content)] });
+      await onOther.reached(); // the response is on other.md; a.md's look has not begun
+      const bWrite = gateMkdir(path.dirname(a.abs));
+      const fromPhone = (service as any).handleRemoteFileUpdate('proj', phone);
+      await bWrite.reached; // B has read, planned 'write', and is making the folder
+      onOther.open(); // the response moves on to A
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      bWrite.open();
+      await Promise.all([fromPhone, fromResponse]);
+      const outcomes = await Promise.all(looks.mock.results.map((r) => r.value));
+      measure(`ADV-V1 (b): outcomes ${JSON.stringify(outcomes)}, deletes ${JSON.stringify(provider.deleteFile.mock.calls)}`);
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+    });
+
+    it('ADV-V1 (deferred flush): the older A, deferred for a dirty tab and flushed while B\'s look runs, deletes nothing', async () => {
+      const a = await syncedThenRemoved(); // the tab still shows the doc that was removed on disk
+      const phone = phoneB(a.rel);
+      const bWrite = gateMkdir(path.dirname(a.abs));
+      const fromPhone = (service as any).handleRemoteFileUpdate('proj', phone);
+      await bWrite.reached; // B has read, planned 'write', and is making the folder
+      dirtyEditorRegistry.setDirty(a.abs, true);
+      expect(await write(offer(a.rel, a.content))).toBe('deferred-dirty'); // the response's older A
+      const flush = vi.spyOn(service as any, 'flushDeferredWrite');
+      dirtyEditorRegistry.setDirty(a.abs, false); // the tab is discarded: A's look begins while B's still runs
+      expect(await flush.mock.results[0].value).toBeUndefined();
+      bWrite.open();
+      expect(await fromPhone).toBeUndefined();
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect([...(unwrittenOf(a.syncId)?.keys() ?? [])]).toEqual([phone.contentHash]);
+      expect(infos(a.rel).filter((m) => m.includes('newer version'))).toHaveLength(1);
+    });
+
+    it('ADV-V2 (control): B written before A\'s look begins; A finds B and deletes nothing', async () => {
+      const a = await syncedThenRemoved();
+      await (service as any).handleRemoteFileUpdate('proj', phoneB(a.rel));
+      await respond({ newFiles: [offer(a.rel, a.content)] });
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect(await readFile(a.abs, 'utf-8')).toBe('B from the phone\n');
+    });
+
+    it('ADV-V4: the record of a deferred B does not hold the person\'s own delete, and a discard after it writes nothing back', async () => {
+      const a = await seed(path.join('docs', 'a.md'), 'A\n');
+      dirtyEditorRegistry.setDirty(a.abs, true);
+      expect(await write(phoneB(a.rel))).toBe('deferred-dirty');
+      expect(unwrittenOf(a.syncId)?.size).toBe(1);
+      await rm(a.abs);
+      await service.handleFileDeletedByPath(a.abs, ws, 'proj');
+      expect(provider.deleteFile.mock.calls).toEqual([['proj', a.syncId]]);
+      expect(unwrittenOf(a.syncId)).toBeUndefined();
+    });
+
+    /** ADV-V1 (a) again: B's look is overtaken by the older A's, so B stays recorded and A deletes nothing. */
+    async function overtakenB() {
+      const a = await syncedThenRemoved();
+      const phone = phoneB(a.rel);
+      await Promise.all([(service as any).handleRemoteFileUpdate('proj', phone), respond({ newFiles: [offer(a.rel, a.content)] })]);
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect([...(unwrittenOf(a.syncId)?.keys() ?? [])]).toEqual([phone.contentHash]);
+      return a;
+    }
+
+    const OVERTAKEN_EXITS = ['B written', 'B found in sync', 'a local save stored', 'server delete (response)', 'server delete (live)', 'disconnect', 'the person\'s own delete'] as const;
+    for (const exit of OVERTAKEN_EXITS) {
+      it(`ADV-V1 (exit: ${exit}): the record of an overtaken B ends, and a later delete of the doc goes out exactly once`, async () => {
+        const a = await overtakenB();
+        let agreed = offer(a.rel, a.content);
+        if (exit === 'B written') {
+          agreed = phoneB(a.rel);
+          expect(await write(agreed)).toBe('written');
+          await rm(a.abs);
+        } else if (exit === 'B found in sync') {
+          await writeFile(a.abs, 'B from the phone\n');
+          expect(await write(phoneB(a.rel))).toBe('in-sync'); // the baseline stays at A
+          await rm(a.abs);
+        } else if (exit === 'a local save stored') {
+          await writeFile(a.abs, 'saved here\n');
+          await service.handleFileSaved(a.abs, ws, 'proj');
+          agreed = offer(a.rel, 'saved here\n');
+          await rm(a.abs);
+        } else if (exit === 'server delete (response)') {
+          await respond({ deletedSyncIds: [a.syncId] });
+        } else if (exit === 'server delete (live)') {
+          await (service as any).handleRemoteFileDelete('proj', a.syncId);
+        } else if (exit === 'disconnect') {
+          service.disconnectProject('proj');
+          await (service as any).loadBaseline('proj');
+        } else {
+          await service.handleFileDeletedByPath(a.abs, ws, 'proj'); // Q6a: never held by the record
+          expect(provider.deleteFile.mock.calls).toEqual([['proj', a.syncId]]);
+          expect(unwrittenOf(a.syncId)).toBeUndefined();
+          return;
+        }
+        expect(unwrittenOf(a.syncId)).toBeUndefined();
+        await respond({ newFiles: [agreed] });
+        expect(provider.deleteFile.mock.calls).toEqual([['proj', a.syncId]]);
+      });
+    }
+
+    it('ADV-V1 (ordinary looks): a version written, found in sync, or refused with its re-push stored is not left recorded, so each later delete goes out', async () => {
+      const written = await seed(path.join('docs', 'written.md'), 'W\n');
+      const inSync = await seed(path.join('docs', 'in-sync.md'), 'S\n');
+      const kept = await seed(path.join('docs', 'kept.md'), 'K\n');
+      const fresh = offer(path.join('docs', 'new.md'), 'new from the phone\n', Date.now());
+      await writeFile(inSync.abs, 'S2\n');
+      await writeFile(kept.abs, 'K edited here\n');
+      await utimes(kept.abs, new Date(T0), new Date(T0));
+      const offers = [offer(written.rel, 'W2\n', Date.now()), offer(inSync.rel, 'S2\n', Date.now()), offer(kept.rel, 'K2 from the phone\n', Date.now()), fresh];
+      expect(await Promise.all(offers.map((o) => write(o)))).toEqual(['written', 'in-sync', 'kept-local-diverged', 'written']);
+      for (const o of offers) expect(unwrittenOf(o.syncId)).toBeUndefined();
+      // Each doc removed here with no per-file unlink, then offered back at its baseline (an in-sync look keeps S).
+      const agreedNow = [offer(written.rel, 'W2\n'), offer(inSync.rel, 'S\n'), offer(kept.rel, 'K edited here\n'), fresh];
+      await rm(path.join(ws, 'docs'), { recursive: true });
+      await respond({ newFiles: agreedNow });
+      expect(provider.deleteFile.mock.calls.map(([, id]) => id).sort()).toEqual(agreedNow.map((o) => o.syncId).sort());
+    });
   });
 });
