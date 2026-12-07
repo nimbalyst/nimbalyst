@@ -6,7 +6,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { SQLiteDatabase } from '../../database/sqlite/SQLiteDatabase';
 import { createPGLiteSessionStore } from '../PGLiteSessionStore';
-import { readSessionSubtree, findSessionTreeRoot, type HierarchyDatabase } from '../sessionHierarchy';
+import { readSessionSubtree, findSessionTreeRoot, SESSION_SUBTREE_SQL, SESSION_DESCENDANTS_CTE, type HierarchyDatabase } from '../sessionHierarchy';
 import { migrateSessionTrees } from '../sessionTreeMigration';
 import { healArchivedWorkstreamChildren } from '../healArchivedWorkstreamChildren';
 import { assertChildSpawnCapacity, reserveChildSpawnCapacity, getSpawnedSessionRows } from '../metaAgentSessionQueries';
@@ -277,5 +277,20 @@ it.each(['pglite', 'sqlite'] as const)('%s never stores a workstream container a
     await store.create({ id: 'plain', provider: 'claude-code', workspaceId: '/p', createdBySessionId: 'spawner' });
     await store.updateMetadata('plain', { parentSessionId: 'ws' });
     expect(await manager('plain')).toBeNull();
+  } finally { await close(); }
+});
+
+// Each recursion step filters on parent and workspace. With a constant
+// workspace filter SQLite drove the step from idx_ai_sessions_workspace and
+// walked every session in the project per level: 93ms for a 51-session
+// workstream on an 11,000-session database, versus 1ms by parent.
+it('walks session subtrees by parent, not by scanning the workspace, on SQLite', async () => {
+  const { db, close } = await openBackend('sqlite');
+  try {
+    for (const [sql, params] of [[SESSION_SUBTREE_SQL, ['root', '/p']], [`${SESSION_DESCENDANTS_CTE} SELECT id FROM session_subtree`, ['root']]] as const) {
+      const { rows } = await db.query<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, [...params]);
+      const step = rows.map(row => row.detail).join(' | ').split('RECURSIVE STEP')[1];
+      expect(step).toMatch(/^ \| SCAN p \| SEARCH c USING INDEX idx_ai_sessions_parent \(parent_session_id=\?\)/);
+    }
   } finally { await close(); }
 });

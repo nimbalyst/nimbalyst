@@ -49,6 +49,10 @@ export class ExternalSessionWatcher {
   private roots = new Set<string>();
   private changed = new Set<string>();
   private routes = new Map<string, ExternalScope>();
+  // Routes change only when a project or worktree does. An active transcript
+  // keeps event ticks at 100ms, and re-reading routes on each one listed every
+  // open project's worktrees about twice a second.
+  private scopes?: { at: number; value: ExternalScope[] };
   private discoveryIndex = 0;
   // Keep at most one source-bounded page (100 entries for production sources).
   // Never ask the source to advance while an earlier page still has a tail.
@@ -102,6 +106,7 @@ export class ExternalSessionWatcher {
     this.failing.clear();
     this.pendingDiscovery = undefined;
     this.routes.clear();
+    this.scopes = undefined;
     this.roots.clear();
   }
 
@@ -226,7 +231,14 @@ export class ExternalSessionWatcher {
   }
   private async scan(generation: number): Promise<void> {
     const eligible = () => this.enabled && this.generation === generation;
-    const scopes = await this.deps.getRoutes();
+    const now = Date.now();
+    if (!this.scopes || now - this.scopes.at >= (this.deps.intervalMs ?? 5000))
+      this.scopes = { at: now, value: await this.deps.getRoutes() };
+    // A closed workspace drops out at once; only new projects and worktrees
+    // wait for the next refresh.
+    const scopes = this.scopes.value.filter(
+      (scope) => this.deps.scopeIsCurrent?.(scope) ?? true
+    );
     if (!eligible()) return;
     const routes = new Map<string, ExternalScope>();
     const ambiguous = new Set<string>();

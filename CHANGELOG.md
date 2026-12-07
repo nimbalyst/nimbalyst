@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Launching repeats less database and disk work: project file sync walks each project's folder once at startup instead of twice, opening a project looks up inline tracker rows once instead of once per markdown file, daily database cleanup runs at most once a day instead of on every launch, and with the Memory extension enabled only trackers and sessions changed since the previous launch are re-sent to its index.
 - When a file is added or deleted in a project, the file tree now re-reads only the folder that changed instead of the whole project, and looking up sessions owned by an extension no longer scans every session in the database.
 - The remote machine picker no longer reads every session in the project on each 15-second check, and a synced session's status change (running, title, queued prompts) or an incremental session sync with no moved sessions no longer re-reads the parent and child links of every session hosted on this device.
+- Listing a workstream's child sessions or archiving a session no longer walks every session in the project at each level of the tree (93ms to under 1ms for a 51-session workstream in an 11,000-session database), and importing Claude Code or Codex sessions started outside Nimbalyst reads the project's worktree list at most every 5 seconds instead of on every transcript change.
 
 ### Fixed
 <!-- Bug fixes go here -->
