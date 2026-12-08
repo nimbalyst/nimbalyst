@@ -226,7 +226,7 @@ struct FleetLockScreenView: View {
         let summary = state.footerSummary
         if !summary.isEmpty {
             HStack(spacing: 6) {
-                Circle().fill(Color(hex: 0x60A5FA)).frame(width: 6, height: 6)
+                Circle().fill(footerDotColor).frame(width: 6, height: 6)
                 Text(summary)
                     .font(.system(size: 11.5))
                     .foregroundStyle(.white.opacity(0.42))
@@ -257,13 +257,25 @@ struct FleetLockScreenView: View {
         max(0, Int(Date().timeIntervalSince(state.updatedAtDate)))
     }
 
+    private var footerDotColor: Color {
+        let shownWaiting = state.rows.filter { $0.state == .approval || $0.state == .decision }.count
+        let shownFailed = state.rows.filter { $0.state == .failed }.count
+        let shownStalled = state.rows.filter { $0.state == .stalled }.count
+        let shownRunning = state.rows.filter { $0.state == .running }.count
+        if state.needsYou > shownWaiting { return FleetActivityPalette.approval }
+        if state.failed > shownFailed { return FleetActivityPalette.failed }
+        if state.stalled > shownStalled { return FleetActivityPalette.stalled }
+        if state.running > shownRunning { return FleetActivityPalette.running }
+        return FleetActivityPalette.completed
+    }
+
     private func toneColor(_ tone: FleetActivityFormatting.HeaderTone) -> Color {
         switch tone {
-        case .urgent: return Color(hex: 0xFBBF24)
-        case .failed: return Color(hex: 0xEF4444)
-        case .stalled: return Color(hex: 0x94A3B8)
-        case .running: return Color(hex: 0x60A5FA)
-        case .finished: return Color(hex: 0x4ADE80)
+        case .urgent: return FleetActivityPalette.approval
+        case .failed: return FleetActivityPalette.failed
+        case .stalled: return FleetActivityPalette.stalled
+        case .running: return FleetActivityPalette.running
+        case .finished: return FleetActivityPalette.completed
         }
     }
 }

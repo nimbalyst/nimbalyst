@@ -247,18 +247,31 @@ import ActivityKit
 extension FleetActivityAttributes: ActivityAttributes {}
 #endif
 
+/// Semantic status palette shared with the desktop menu bar strip
+/// (`packages/electron/src/shared/fleetStripColors.ts`):
+/// green = running, amber = waiting on you, blue = finished / unread.
+public enum FleetActivityPalette {
+    public static let approval = Color(hex: 0xFBBF24)
+    public static let decision = Color(hex: 0xF0ABFC)
+    public static let failed = Color(hex: 0xEF4444)
+    public static let stalled = Color(hex: 0x94A3B8)
+    public static let running = Color(hex: 0x4ADE80)
+    public static let completed = Color(hex: 0x60A5FA)
+    public static let unknown = Color(hex: 0xB3B3B3)
+}
+
 public extension FleetActivityRow.State {
-    /// Palette shared with the desktop strip (`stripMarkup.ts`), so a colour
+    /// Palette shared with the desktop strip (`fleetStripColors.ts`), so a colour
     /// means the same thing in the menu bar and on the lock screen.
     var color: Color {
         switch self {
-        case .approval: return Color(hex: 0xFBBF24)
-        case .decision: return Color(hex: 0xF0ABFC)
-        case .failed: return Color(hex: 0xEF4444)
-        case .stalled: return Color(hex: 0x94A3B8)
-        case .running: return Color(hex: 0x60A5FA)
-        case .completed: return Color(hex: 0x4ADE80)
-        case .unknown: return Color(hex: 0xB3B3B3)
+        case .approval: return FleetActivityPalette.approval
+        case .decision: return FleetActivityPalette.decision
+        case .failed: return FleetActivityPalette.failed
+        case .stalled: return FleetActivityPalette.stalled
+        case .running: return FleetActivityPalette.running
+        case .completed: return FleetActivityPalette.completed
+        case .unknown: return FleetActivityPalette.unknown
         }
     }
 }

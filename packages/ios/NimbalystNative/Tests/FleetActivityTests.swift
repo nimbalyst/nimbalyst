@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import NimbalystNative
 
@@ -77,6 +78,16 @@ final class FleetActivityTests: XCTestCase {
         XCTAssertEqual(state.rows[1].reason, "finished")
         XCTAssertFalse(state.rows[1].state.isUrgent)
         XCTAssertTrue(state.rows[1].state.usesRelativeTime)
+    }
+
+    func testRowColorsMatchDesktopFleetPalette() {
+        // Desktop semantics (fleetStripColors.ts): green = running, amber = waiting, blue = finished/unread.
+        XCTAssertEqual(FleetActivityRow.State.running.color, FleetActivityPalette.running)
+        XCTAssertEqual(FleetActivityRow.State.completed.color, FleetActivityPalette.completed)
+        XCTAssertEqual(FleetActivityRow.State.approval.color, FleetActivityPalette.approval)
+        XCTAssertEqual(FleetActivityPalette.running, Color(hex: 0x4ADE80))
+        XCTAssertEqual(FleetActivityPalette.completed, Color(hex: 0x60A5FA))
+        XCTAssertEqual(FleetActivityPalette.approval, Color(hex: 0xFBBF24))
     }
 
     func testFooterOnlyShowsOverflowBeyondVisibleRows() {

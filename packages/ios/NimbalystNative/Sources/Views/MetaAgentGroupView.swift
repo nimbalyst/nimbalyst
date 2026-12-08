@@ -298,6 +298,7 @@ struct MetaAgentHeader: View {
         case .processing:
             ProgressView()
                 .controlSize(.small)
+                .tint(NimbalystColors.success)
         case .pendingPrompt:
             Image(systemName: "clock.fill")
                 .font(.caption)

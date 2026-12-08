@@ -300,6 +300,7 @@ struct AggregatedStatusIndicator: View {
         case .processing:
             ProgressView()
                 .controlSize(.small)
+                .tint(NimbalystColors.success)
         case .pendingPrompt:
             Image(systemName: "clock.fill")
                 .font(.caption)
@@ -354,6 +355,7 @@ struct SessionRow: View {
                     } else if session.isExecuting {
                         ProgressView()
                             .controlSize(.small)
+                            .tint(NimbalystColors.success)
                     }
                 }
 

@@ -36,7 +36,7 @@ struct SessionStatusIndicator: View {
             } else if session.isExecuting {
                 ProgressView()
                     .controlSize(.small)
-                    .tint(NimbalystColors.primary)
+                    .tint(NimbalystColors.success)
                     .accessibilityLabel("Executing")
             }
 
