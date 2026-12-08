@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { access, chmod, mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
@@ -650,15 +650,16 @@ describe('watch', () => {
       expect([...watched.keys()]).toEqual([root]);
       await mkdir(typesDir);
       await writeFile(path.join(typesDir, 'partner.yaml'), 'type: partner\nstorage: table\n');
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      // Wait for the notification instead of a fixed sleep: the poll and debounce timers
+      // slip past a short sleep when the full suite loads the machine.
+      await vi.waitFor(() => expect(changes).toHaveLength(1));
       expect([...watched.keys()].sort()).toEqual([root, typesDir].sort());
       expect(wiki!.typeDefs().map((def) => def.typeId)).toEqual(['partner']);
       expect(changes).toEqual([{ changedIds: [], removedIds: [], tableTypes: [], typesChanged: true }]);
 
       await writeFile(path.join(typesDir, 'partner.yaml'), 'type: partner\nstorage: pages\n');
       watched.get(typesDir)!();
-      await new Promise((resolve) => setTimeout(resolve, 40));
-      expect(changes).toHaveLength(2);
+      await vi.waitFor(() => expect(changes).toHaveLength(2));
       expect(wiki!.typeDefs()[0].storage).toBe('pages');
     } finally {
       stop();
@@ -673,7 +674,7 @@ describe('watch', () => {
     const changes: unknown[] = [];
     const stop = wiki!.watch((change) => changes.push(change));
     await put('A.md', '---\nid: A\n---\nedited right after the watch began\n');
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await vi.waitFor(() => expect(changes).toHaveLength(1));
     expect(changes).toEqual([{ changedIds: ['A'], removedIds: [], tableTypes: [] }]);
     stop();
   });
