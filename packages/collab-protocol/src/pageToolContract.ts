@@ -550,7 +550,7 @@ export const PAGE_TOOL_CONTRACT: readonly PageToolContract[] = [
             owner: { type: ['string', 'null'], description: "The owner's email." },
             status: { type: ['string', 'null'], enum: ['draft', 'current', 'outdated', null] },
             summary: { type: ['string', 'null'], description: 'One line: what the page is for.' },
-            tags: { type: ['array', 'null'], items: { type: 'string' } },
+            tags: { anyOf: [{ type: 'array', items: { type: 'string' } }, { type: 'null' }] },
           },
         },
       },

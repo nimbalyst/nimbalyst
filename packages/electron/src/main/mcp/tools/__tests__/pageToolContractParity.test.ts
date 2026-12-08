@@ -50,6 +50,14 @@ function shape(schema: unknown): unknown {
 const sorted = (values: Iterable<string>) => [...values].sort();
 
 describe('Pages tool contract matches the desktop tools', () => {
+  it('keeps tag items on the array branch for OpenCode Gemini (#2105)', () => {
+    const fields = desktopTools.get('setPageFields')!.inputSchema.properties!.fields;
+    expect(fields.properties).toMatchObject({
+      tags: { anyOf: [{ type: 'array', items: { type: 'string' } }, { type: 'null' }] },
+    });
+    expect(fields.properties).not.toHaveProperty('tags.items');
+  });
+
   it.each(PAGE_TOOL_CONTRACT.filter((tool) => tool.availability === 'shared').map((tool) => [tool.name, tool] as const))(
     '%s',
     (name, tool) => {
