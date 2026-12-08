@@ -24,6 +24,7 @@ import {
   type MessageKindBackfillState,
 } from '../messageKindBackfill';
 import { scheduleDatabaseRetention } from '../databaseRetentionMaintenance';
+import { CLEAN_DIFF, mirrorDiff, openMigratedDb } from '../../database/sqlite/__tests__/messageFtsOracle';
 
 function makeDb(): SqliteDatabase {
   const db = new Database(':memory:');
@@ -178,5 +179,33 @@ describe('message-kind backfill', () => {
 
     expect(order).toEqual(['backfill', 'retention']);
     expect(kindOf(db, id).message_kind).toBe('tool');
+  });
+
+  it('relabels rows against the real message FTS mirror and leaves the index exact (#2110)', async () => {
+    const db = openMigratedDb();
+    const add = (content: unknown, text: string | null) =>
+      Number(
+        db
+          .prepare(
+            `INSERT INTO ai_agent_messages (session_id, source, direction, content, searchable_text, message_kind)
+             VALUES ('s', 'openai-codex', 'output', ?, ?, 'meta')`,
+          )
+          .run(JSON.stringify(content), text).lastInsertRowid,
+      );
+    const unindexedTool = add(command, null);
+    const indexedTool = add(command, 'alpha shared');
+    const emptyTool = add(turnDone, '');
+    const errored = add(failure, null);
+    add(delta, 'beta shared');
+
+    const result = await runMessageKindBackfill(adapter(db), { state: memoryState(), sleep: async () => {} });
+
+    expect(result.relabeled).toEqual({ tool: 2, system: 2 });
+    expect(kindOf(db, unindexedTool).message_kind).toBe('tool');
+    expect(kindOf(db, indexedTool).message_kind).toBe('tool');
+    expect(kindOf(db, emptyTool).message_kind).toBe('system');
+    expect(kindOf(db, errored)).toEqual({ message_kind: 'system', searchable_text: 'stream disconnected' });
+    expect(mirrorDiff(db)).toEqual(CLEAN_DIFF);
+    db.close();
   });
 });

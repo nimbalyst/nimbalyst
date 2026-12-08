@@ -37,6 +37,14 @@
 
 import { historyQuarantineCount } from './historyMigrationRecovery';
 import { copyMigrationTable } from './migrationTableCopy';
+import {
+  assertMessageFtsCoverage,
+  clearMessageFtsIndex,
+  dropMessageFtsTriggers,
+  prepareMessageFtsReseedChunk,
+  readCanonicalMessageFtsTriggers,
+  restoreMessageFtsTriggers,
+} from './messageFtsMirror';
 import type { Database as BetterSqliteDb } from 'better-sqlite3';
 import type { SQLiteDatabase } from './SQLiteDatabase';
 
@@ -314,16 +322,14 @@ export class PGLiteToSQLiteMigrator {
       elapsedMs: performance.now() - t0,
     });
 
-    // Drop the FTS5 mirror triggers on ai_agent_messages before bulk insert.
+    // Drop every FTS5 mirror trigger on ai_agent_messages before bulk insert.
     // They fire per-row and on a 1M+ row log are the dominant copy cost. We
-    // seed the FTS table explicitly after the copy and then recreate the
-    // triggers so live app writes index correctly. All three triggers
-    // (AI/AD/AU) come from schemas/0004_fts_on_searchable_text.sql — Phase 2
-    // of canonical-transcript-deprecation — and reference `searchable_text`,
-    // not the historical `content` column.
-    sqliteHandle.exec('DROP TRIGGER IF EXISTS ai_agent_messages_ai');
-    sqliteHandle.exec('DROP TRIGGER IF EXISTS ai_agent_messages_ad');
-    sqliteHandle.exec('DROP TRIGGER IF EXISTS ai_agent_messages_au');
+    // reseed the FTS table explicitly after the copy and then re-install the
+    // exact triggers the schema migrations (0057) put in this target. Dropping
+    // only the three 0004 names and re-creating a hard-coded copy left 0008's
+    // split pair firing during the copy and five triggers afterwards (#2110).
+    const schemaFtsTriggers = readCanonicalMessageFtsTriggers(sqliteHandle);
+    dropMessageFtsTriggers(sqliteHandle);
 
     const manifestPerTable: DryRunManifest['perTable'] = [];
     for (let i = 0; i < pgliteCounts.length; i++) {
@@ -377,6 +383,8 @@ export class PGLiteToSQLiteMigrator {
     // the entire main process (better-sqlite3 is sync). Chunking by PK range
     // with setImmediate yields between batches keeps the UI responsive and
     // lets us emit progress.
+    // Cleared first so the reseed never lands on top of existing entries.
+    clearMessageFtsIndex(sqliteHandle);
     const ftsTotal = pgliteCounts.find((t) => t.name === 'ai_agent_messages')?.rows ?? 0;
     if (ftsTotal > 0) {
       log('info', '[migrator] rebuilding ai_agent_messages_fts (chunked)');
@@ -385,15 +393,11 @@ export class PGLiteToSQLiteMigrator {
         .prepare(`SELECT MIN(id) AS lo, MAX(id) AS hi FROM ai_agent_messages`)
         .get() as { lo: number | null; hi: number | null };
       if (idRange.lo !== null && idRange.hi !== null) {
-        // Phase 2 of canonical-transcript-deprecation: FTS now indexes
-        // `searchable_text`, not raw `content`. Rows whose extractor
-        // backfill is still pending (NULL) are skipped here and picked up
-        // by the AFTER UPDATE trigger when AgentMessagesBackfill runs.
-        const insertChunk = sqliteHandle.prepare(
-          `INSERT INTO ai_agent_messages_fts(rowid, searchable_text)
-             SELECT id, searchable_text FROM ai_agent_messages
-             WHERE id > ? AND id <= ? AND searchable_text IS NOT NULL`,
-        );
+        // FTS indexes `searchable_text`, not raw `content`. Rows whose
+        // extractor backfill is still pending (NULL) are skipped here and
+        // picked up by the AFTER UPDATE trigger when AgentMessagesBackfill
+        // runs.
+        const insertChunk = prepareMessageFtsReseedChunk(sqliteHandle);
         let cursor = idRange.lo - 1;
         let ftsCopied = 0;
         while (cursor < idRange.hi) {
@@ -419,34 +423,10 @@ export class PGLiteToSQLiteMigrator {
         }
       }
     }
-    // Recreate all three FTS triggers matching schemas/0004_fts_on_searchable_text.sql.
-    // They index `searchable_text` (NOT the legacy `content` column) and skip
-    // rows whose searchable_text is NULL so tool noise stays out of the index.
-    sqliteHandle.exec(`
-      CREATE TRIGGER IF NOT EXISTS ai_agent_messages_ai AFTER INSERT ON ai_agent_messages
-      WHEN new.searchable_text IS NOT NULL
-      BEGIN
-        INSERT INTO ai_agent_messages_fts(rowid, searchable_text)
-          VALUES (new.id, new.searchable_text);
-      END;
-    `);
-    sqliteHandle.exec(`
-      CREATE TRIGGER IF NOT EXISTS ai_agent_messages_ad AFTER DELETE ON ai_agent_messages
-      WHEN old.searchable_text IS NOT NULL
-      BEGIN
-        INSERT INTO ai_agent_messages_fts(ai_agent_messages_fts, rowid, searchable_text)
-          VALUES('delete', old.id, old.searchable_text);
-      END;
-    `);
-    sqliteHandle.exec(`
-      CREATE TRIGGER IF NOT EXISTS ai_agent_messages_au AFTER UPDATE ON ai_agent_messages
-      BEGIN
-        INSERT INTO ai_agent_messages_fts(ai_agent_messages_fts, rowid, searchable_text)
-          VALUES('delete', old.id, old.searchable_text);
-        INSERT INTO ai_agent_messages_fts(rowid, searchable_text)
-          SELECT new.id, new.searchable_text WHERE new.searchable_text IS NOT NULL;
-      END;
-    `);
+    // Re-install the schema's triggers and prove the sparse index covers every
+    // searchable row. integrity_check below cannot detect missing entries.
+    restoreMessageFtsTriggers(sqliteHandle, schemaFtsTriggers);
+    assertMessageFtsCoverage(sqliteHandle);
 
     // Verify counts. Emit per-table progress so the UI shows which table is
     // being counted (SELECT COUNT(*) can be slow on large tables). The dry-run
@@ -731,6 +711,12 @@ export class PGLiteToSQLiteMigrator {
       totalAdded += Math.max(0, added);
       log('info', `[catchUp] ${name}: +${added} rows`);
     }
+
+    // Catch-up writes go through the live triggers. The target may be a
+    // dry-run file created before #2110; migration 57 repaired it when it was
+    // opened, and this proves the final state before cutover.
+    readCanonicalMessageFtsTriggers(sqliteHandle);
+    assertMessageFtsCoverage(sqliteHandle);
 
     sqliteHandle.pragma('foreign_keys = ON');
     const fkViolations = sqliteHandle.prepare('PRAGMA foreign_key_check').all() as unknown[];

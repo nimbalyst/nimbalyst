@@ -14,6 +14,7 @@ import {
   createInitDedupWork,
   estimateReclaimableBytes,
 } from '../toolOutputRetentionPass';
+import { CLEAN_DIFF, mirrorDiff, openMigratedDb } from '../sqlite/__tests__/messageFtsOracle';
 
 const NOW = Date.parse('2026-08-19T12:00:00.000Z');
 const OLD = '2026-01-01T00:00:00.000Z';
@@ -366,6 +367,35 @@ describe('tool output retention pass', () => {
     insert(db, { createdAt: RECENT });
 
     expect(estimateReclaimableBytes(db, 30, NOW).candidateRows).toBe(10);
+  });
+});
+
+describe('tool output retention pass with the real message FTS mirror (#2110)', () => {
+  it('tombstones rows with and without searchable text and leaves the index exact', () => {
+    const db = openMigratedDb();
+    db.exec(`UPDATE ai_sessions SET status = 'idle' WHERE id = 's'`);
+    const add = (text: string | null, kind: string, content: string) =>
+      Number(
+        db
+          .prepare(
+            `INSERT INTO ai_agent_messages (session_id, created_at, source, direction, content, searchable_text, message_kind)
+             VALUES ('s', ?, 'claude-code', 'output', ?, ?, ?)`,
+          )
+          .run(OLD, content, text, kind).lastInsertRowid,
+      );
+    const unindexed = add(null, 'tool', toolResult(BIG));
+    const indexed = add('alpha shared', 'tool', toolResult(BIG));
+    const emptyText = add('', 'tool', toolResult(BIG));
+    add('beta shared', 'assistant', 'assistant prose');
+
+    const result = runPass(db);
+
+    expect(result.rewritten).toBe(3);
+    for (const id of [unindexed, indexed, emptyText]) {
+      expect(contentOf(db, id)).toContain('Output discarded to reclaim disk');
+    }
+    expect(mirrorDiff(db)).toEqual(CLEAN_DIFF);
+    db.close();
   });
 });
 
