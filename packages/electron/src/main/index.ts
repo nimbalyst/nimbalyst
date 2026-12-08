@@ -89,6 +89,7 @@ import { registerProjectSelectionHandlers } from './ipc/ProjectSelectionHandlers
 import { registerProjectAppearanceHandlers } from './ipc/ProjectAppearanceHandlers';
 import { registerMultiProjectRailHandlers } from './ipc/MultiProjectRailHandlers';
 import { registerUsageAnalyticsHandlers } from './ipc/UsageAnalyticsHandlers';
+import { registerYearInReviewHandlers } from './ipc/YearInReviewHandlers';
 import { registerWorktreeHandlers } from './ipc/WorktreeHandlers';
 import { registerPullRequestHandlers, stopPullRequestPollScheduler } from './ipc/PullRequestHandlers';
 import { registerGithubIssueHandlers } from './ipc/GithubIssueHandlers';
@@ -1759,6 +1760,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     registerSlashCommandHandlers();
     registerActionPromptHandlers();
     await registerUsageAnalyticsHandlers();
+    registerYearInReviewHandlers();
     registerAttachmentHandlers();
     registerProjectSelectionHandlers();
     registerMultiProjectRailHandlers();

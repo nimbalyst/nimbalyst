@@ -56,6 +56,7 @@ import { errorNotificationService } from './services/ErrorNotificationService';
 // NOTE: Project-window UnifiedOnboarding is managed by DialogProvider.
 import { WorkspaceManagerOnboarding } from './components/WorkspaceManager/WorkspaceManagerOnboarding';
 import { AIUsageReport } from './components/AIUsageReport';
+import { YearInReview } from './components/YearInReview';
 import { DatabaseBrowser } from './components/DatabaseBrowser/DatabaseBrowser';
 import { DeveloperDashboard } from './components/DeveloperDashboard/DeveloperDashboard';
 import {
@@ -607,6 +608,15 @@ export default function App() {
       }
     }, []);
     return <AIUsageReport onClose={() => window.close()} />;
+  }
+
+  if (windowMode === 'year-in-review') {
+    React.useEffect(() => {
+      if (window.electronAPI) {
+        window.electronAPI.setTitle('Year in Review - Nimbalyst');
+      }
+    }, []);
+    return <YearInReview onClose={() => window.close()} />;
   }
 
   if (windowMode === 'database-browser') {

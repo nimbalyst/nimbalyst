@@ -607,6 +607,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 
 - Desktop, iOS, and web console analytics use the shared UserCurrent Production project. Android has no active analytics transport.
 - AI usage report with historical graph and activity heatmap
+- Year in Review report (Window -> Year in Review) with cross-agent activity grid (colored by dominant agent or classic green/blue), monthly profanity/politeness trend, model scoreboard, tool breakdown, achievements, and animated GIF / Markdown export
 - Claude model-specific weekly usage percentages and reset times, including Fable
 - Weekly usage history in the Claude and Codex usage popovers: a chart of utilization across a selected week against an even-pace line, and each past week's final percentage (weekly and per-model limits, recorded locally while the app runs, kept indefinitely; weeks without a reading near their reset show as a lower bound)
 - Per-project usage breakdown

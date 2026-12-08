@@ -42,6 +42,7 @@ import {
 import { buildMessagesMenu } from './messagesMenu';
 import { resolveCreateAction, type CreateActionMode } from '../../shared/createActions';
 import { createAIUsageReportWindow } from '../window/AIUsageReportWindow';
+import { createYearInReviewWindow } from '../window/YearInReviewWindow';
 import { createDatabaseBrowserWindow } from '../window/DatabaseBrowserWindow';
 import { createDeveloperDashboardWindow } from '../window/DeveloperDashboardWindow';
 import { runDiffErgonomicsHarness } from '../file/DiffErgonomicsFixture';
@@ -1196,6 +1197,16 @@ export async function createApplicationMenu() {
                             action: 'ai_usage_report',
                         });
                         createAIUsageReportWindow();
+                    }
+                },
+                {
+                    label: 'Year in Review',
+                    click: async () => {
+                        AnalyticsService.getInstance().sendEvent('menu_action_used', {
+                            menu: 'window',
+                            action: 'year_in_review',
+                        });
+                        createYearInReviewWindow();
                     }
                 },
                 // {
