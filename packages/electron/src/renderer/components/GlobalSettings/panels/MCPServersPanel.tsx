@@ -120,6 +120,7 @@ const TEMPLATE_ICON_CONFIG: Record<string, IconConfig> = {
   context7: { type: 'simple-icons', slug: 'upstash' },
   sentry: { type: 'simple-icons', slug: 'sentry' },
   corridor: { type: 'material-symbol', icon: 'vpn_key' },
+  floo: { type: 'material-symbol', icon: 'cloud_upload' },
 
   // Generic tools using Material Symbols
   filesystem: { type: 'material-symbol', icon: 'folder' },
@@ -200,6 +201,7 @@ const TEMPLATE_CATEGORIES: Record<string, TemplateCategory> = {
   serena: 'development',
   sentry: 'development',
   corridor: 'development',
+  floo: 'development',
   figma: 'development',
   linear: 'productivity',
   asana: 'productivity',
@@ -253,6 +255,11 @@ const ENV_VAR_HELP: Record<string, { label: string; help: string; link?: string 
     label: 'Corridor API Key',
     help: 'Get from Corridor dashboard',
     link: 'https://app.corridor.dev'
+  },
+  FLOO_KEY: {
+    label: 'Floo API Key',
+    help: 'Get from Floo settings, or sign in with OAuth instead',
+    link: 'https://getfloo.com/docs/guides/mcp'
   },
   AWS_ACCESS_KEY_ID: {
     label: 'AWS Access Key ID',
@@ -468,6 +475,23 @@ const MCP_SERVER_TEMPLATES: MCPServerTemplate[] = [
       },
       env: {
         CORRIDOR_API_KEY: ''
+      }
+    }
+  },
+  {
+    id: 'floo',
+    name: 'Floo',
+    description: 'Build and run production web apps with your agent: hosting, Postgres, auth, scheduled jobs and storage',
+    docsUrl: 'https://getfloo.com/docs/guides/mcp',
+    authType: 'api-key',
+    config: {
+      type: 'http',
+      url: 'https://api.getfloo.com/mcp',
+      headers: {
+        Authorization: 'Bearer ${FLOO_KEY}'
+      },
+      env: {
+        FLOO_KEY: ''
       }
     }
   },
