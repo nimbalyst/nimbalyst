@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -19,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.nimbalyst.app.R
+import com.nimbalyst.app.sync.ModelCatalog
 import com.nimbalyst.app.ui.theme.NimbalystColors
 import com.nimbalyst.app.ui.theme.NimbalystShapes
 
@@ -57,12 +59,19 @@ fun PhaseBadge(phase: String, modifier: Modifier = Modifier) {
     CapsuleBadge(label, phaseColor(phase), modifier, horizontalPadding = 5, verticalPadding = 1)
 }
 
-/** Provider + short model label ("Opus 4.7"). Renders nothing for an unknown provider. */
+/**
+ * Provider + short model label ("Opus 4.7") from the synced catalog. Renders nothing
+ * only when the session has neither a provider nor a model.
+ */
 @Composable
 fun ProviderBadge(provider: String?, model: String?, modifier: Modifier = Modifier) {
-    val label = ModelLabel.shortLabel(provider, model) ?: return
-    CapsuleBadge(label, providerColor(provider), modifier)
+    val catalog = LocalModelCatalog.current
+    val label = ModelLabel.shortLabel(provider, model, catalog) ?: return
+    CapsuleBadge(label, providerColor(provider, catalog), modifier)
 }
+
+/** The desktop-synced model catalog, provided at the app root from `SyncManager.modelCatalog`. */
+val LocalModelCatalog = staticCompositionLocalOf { ModelCatalog.EMPTY }
 
 /** Tabular figures, the Compose equivalent of SwiftUI's .monospacedDigit(). */
 private const val TabularNumbers = "tnum"

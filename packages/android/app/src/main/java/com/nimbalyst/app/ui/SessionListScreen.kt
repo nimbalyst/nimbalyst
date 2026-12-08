@@ -62,13 +62,16 @@ import com.nimbalyst.app.ui.navigation.WorkspaceNavigation
 import com.nimbalyst.app.ui.sessionlist.CreateKind
 import com.nimbalyst.app.ui.sessionlist.CreateMenu
 import com.nimbalyst.app.ui.sessionlist.LastUsedModel
+import com.nimbalyst.app.ui.sessionlist.NewSessionModels
+import com.nimbalyst.app.ui.sessionlist.providerForModel
 import com.nimbalyst.app.ui.sessionlist.ModelPickerDialog
 import com.nimbalyst.app.ui.sessionlist.MoveToWorkstreamDialog
 import com.nimbalyst.app.ui.sessionlist.RowAction
 import com.nimbalyst.app.ui.sessionlist.RowActionsMenu
 import com.nimbalyst.app.ui.sessionlist.SessionListActions
 import com.nimbalyst.app.ui.sessionlist.actionTargets
-import com.nimbalyst.app.ui.sessionlist.resolveModel
+import com.nimbalyst.app.ui.components.LocalModelCatalog
+import com.nimbalyst.app.ui.components.ModelLabel
 import com.nimbalyst.app.R
 import com.nimbalyst.app.ui.sessionlist.GroupHeader
 import com.nimbalyst.app.ui.sessionlist.GroupKind
@@ -166,15 +169,19 @@ fun SessionListScreen(
     var showCreateMenu by remember { mutableStateOf(false) }
     // A create waiting on the model dialog: the kind and, for "Add Session", its workstream.
     var pendingCreate by remember { mutableStateOf<Pair<CreateKind, SessionListGrouping.Group?>?>(null) }
+    // "New Session with Model…": tapping a model creates the session in it.
+    var pickingNewSessionModel by remember { mutableStateOf(false) }
     var menuTarget by remember { mutableStateOf<String?>(null) }
     var moveTarget by remember { mutableStateOf<SessionEntity?>(null) }
 
-    val lastUsedModel = remember { LastUsedModel(context) }
-    var selectedModelId by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(availableModels, desktopDefaultModel) {
-        if (selectedModelId == null || availableModels.none { it.id == selectedModelId }) {
-            selectedModelId = resolveModel(availableModels, lastUsedModel.get(), desktopDefaultModel)
-        }
+    val newSessionModels = remember { NewSessionModels(LastUsedModel(context)) }
+    val lastUsedModelId by newSessionModels.lastUsed.collectAsState()
+    val modelCatalog = LocalModelCatalog.current
+    val currentModelId = remember(availableModels, desktopDefaultModel, lastUsedModelId) {
+        newSessionModels.currentModel(availableModels, desktopDefaultModel)
+    }
+    val currentModelLabel = currentModelId?.let { id ->
+        ModelLabel.shortLabel(providerForModel(id, availableModels), id, modelCatalog)
     }
     val failureFallback = stringResource(R.string.session_create_failed_fallback)
     val actions = remember(projectId, hostDeviceId, navigation) {
@@ -298,8 +305,13 @@ fun SessionListScreen(
                     CreateMenu(
                         expanded = showCreateMenu,
                         metaAgentEnabled = metaAgentEnabled,
+                        currentModelLabel = currentModelLabel,
+                        offersModelChoice = newSessionModels.offersModelChoice(availableModels),
                         onDismiss = { showCreateMenu = false },
-                        onCreate = { kind -> requestCreate(kind) },
+                        onCreate = { kind ->
+                            if (kind == CreateKind.SESSION) create(kind, currentModelId, null) else requestCreate(kind)
+                        },
+                        onCreateWithModel = { pickingNewSessionModel = true },
                         onCreateWorktree = actions::createWorktree,
                     )
                 }
@@ -396,14 +408,25 @@ fun SessionListScreen(
                 }
             ),
             models = availableModels,
-            initialModelId = selectedModelId,
+            initialModelId = currentModelId,
             onCreate = { id ->
                 pendingCreate = null
-                selectedModelId = id
-                lastUsedModel.set(id)
-                create(kind, id, workstream)
+                create(kind, newSessionModels.pick(id), workstream)
             },
             onDismiss = { pendingCreate = null }
+        )
+    }
+    if (pickingNewSessionModel) {
+        ModelPickerDialog(
+            title = stringResource(R.string.session_list_new_session_with_model),
+            models = availableModels,
+            initialModelId = currentModelId,
+            createOnTap = true,
+            onCreate = { id ->
+                pickingNewSessionModel = false
+                create(CreateKind.SESSION, newSessionModels.pick(id), null)
+            },
+            onDismiss = { pickingNewSessionModel = false }
         )
     }
     moveTarget?.let { session ->

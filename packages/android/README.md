@@ -16,7 +16,7 @@ Native Android companion app for Nimbalyst. It follows the iOS app's architectur
 
 ## Not implemented yet
 
-Much of this is tracked in the Android/iOS parity plan. Notable gaps compared with iOS: the files and document views, an adaptive tablet layout, a model picker, and multiple accounts.
+Much of this is tracked in the Android/iOS parity plan. Notable gaps compared with iOS: the files and document views, an adaptive tablet layout, and multiple accounts.
 
 ## Structure
 

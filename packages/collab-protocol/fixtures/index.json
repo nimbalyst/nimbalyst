@@ -58,6 +58,7 @@
       "tsSource": "packages/runtime/src/sync/types.ts",
       "direction": "desktopToIos",
       "swiftType": "SyncedSettings",
+      "notes": "Decrypted plaintext of encryptedSettings. availableModels[].shortName, providers and modelLabels are optional; old phones ignore them. modelLabels holds only ids absent from availableModels.",
       "swiftSource": "packages/ios/NimbalystNative/Sources/Sync/SyncProtocol.swift"
     },
     {

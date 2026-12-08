@@ -7,6 +7,7 @@
     <string name="session_list_projects">Projects</string>
     <string name="session_list_create">Create</string>
     <string name="session_list_new_session">New Session</string>
+    <string name="session_list_new_session_with_model">New Session with Model…</string>
     <string name="session_list_tab_sessions">Sessions</string>
     <string name="session_list_tab_files">Files</string>
     <string name="session_list_search_placeholder">Search sessions</string>

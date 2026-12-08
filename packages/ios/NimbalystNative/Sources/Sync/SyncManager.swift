@@ -846,7 +846,7 @@ public final class SyncManager: ObservableObject {
     // MARK: - Settings Sync
 
     func handleSettingsSyncBroadcast(_ data: Data) {
-        switch SettingsSyncApplier.decode(data, crypto: crypto) {
+        switch SettingsSyncApplier.receive(data, crypto: crypto, versions: settingsVersions) {
         case .failure(let failure):
             logger.error("Settings sync rejected: \(failure.label)")
             if failure == .undecryptable {
@@ -855,18 +855,6 @@ public final class SyncManager: ObservableObject {
             }
         case .success(let accepted):
             let payload = accepted.payload
-            // #NIM-5921: the desktop's counter restarts at zero on every desktop
-            // launch, so a rejoin used to replay an old payload -- including the
-            // OpenAI credential -- over newer state.
-            guard SettingsSyncApplier.isFresh(
-                version: payload.version,
-                timestamp: payload.timestamp,
-                lastApplied: settingsVersions.lastApplied(deviceId: payload.deviceId)
-            ) else {
-                logger.info("Settings sync rejected: \(SettingsSyncApplier.Failure.stale.label) (v\(payload.version) @\(payload.timestamp))")
-                return
-            }
-            settingsVersions.record(deviceId: payload.deviceId, version: payload.version, timestamp: payload.timestamp)
             logger.info("Applying settings v\(payload.version) from device \(payload.deviceId)")
             SettingsSyncApplier.apply(accepted.settings)
             if let models = accepted.settings.availableModels {

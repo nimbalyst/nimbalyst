@@ -475,6 +475,12 @@ public struct SyncedSettings: Codable {
     /// language to this so it never starts up in a different language than the
     /// desktop is configured for. Nil/empty means no preference -> English.
     public let preferredAgentLanguage: String?
+    /// Provider labels, picker grouping and badge accent, owned by the desktop
+    /// so a new provider or relabel needs no app release. Absent from older desktops.
+    public var providers: [SyncedProviderInfo]? = nil
+    /// Model id ("provider:model") to short label, for models a session may use
+    /// that are not in `availableModels` (hidden or pinned older versions).
+    public var modelLabels: [String: String]? = nil
     public let version: Int
 }
 
@@ -488,10 +494,53 @@ public struct SyncedVoiceModeSettings: Codable {
 }
 
 /// An AI model available on the desktop, synced to mobile for the model picker.
-public struct SyncedAvailableModel: Codable, Identifiable, Equatable {
+public struct SyncedAvailableModel: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
     public let provider: String
+    /// Badge label such as "Opus 5.5". Absent from older desktops.
+    public var shortName: String? = nil
+
+    public init(id: String, name: String, provider: String, shortName: String? = nil) {
+        self.id = id
+        self.name = name
+        self.provider = provider
+        self.shortName = shortName
+    }
+}
+
+/// A provider as the desktop labels and groups it.
+public struct SyncedProviderInfo: Codable, Identifiable, Equatable, Sendable {
+    public let id: String
+    public let label: String
+    public let kind: Kind
+    public var accent: Accent? = nil
+
+    public init(id: String, label: String, kind: Kind, accent: Accent? = nil) {
+        self.id = id
+        self.label = label
+        self.kind = kind
+        self.accent = accent
+    }
+
+    /// Open string set: a value a newer desktop adds still decodes and
+    /// round-trips; the app treats anything but `agent` as chat.
+    public struct Kind: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let agent = Kind(rawValue: "agent")
+        public static let chat = Kind(rawValue: "chat")
+    }
+
+    /// Semantic colour token. The app owns the palette; unknown tokens render neutral.
+    public struct Accent: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let primary = Accent(rawValue: "primary")
+        public static let green = Accent(rawValue: "green")
+        public static let purple = Accent(rawValue: "purple")
+        public static let neutral = Accent(rawValue: "neutral")
+    }
 }
 
 // MARK: - Client -> Server Messages

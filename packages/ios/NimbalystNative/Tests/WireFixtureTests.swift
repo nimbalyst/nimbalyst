@@ -245,6 +245,24 @@ final class WireFixtureTests: XCTestCase {
         }
     }
 
+    /// The decrypted settings blob carries the desktop's model catalog: badge
+    /// labels, provider labels and grouping, and labels for models not offered.
+    func testSettingsPayloadCarriesModelCatalog() throws {
+        let fixture = try Data(contentsOf: Self.fixturesDirectory.appendingPathComponent("settingsPayload.desktop.json"))
+        let settings = try JSONDecoder().decode(SyncedSettings.self, from: fixture)
+        XCTAssertEqual(settings.availableModels?.first?.shortName, "Opus 5.5")
+        XCTAssertEqual(settings.providers, [
+            SyncedProviderInfo(id: "claude-code", label: "Claude Agent", kind: .agent, accent: .primary),
+            SyncedProviderInfo(id: "openai", label: "OpenAI", kind: .chat, accent: .green),
+        ])
+        XCTAssertEqual(settings.modelLabels, ["claude-code:opus-4-6": "Opus 4.6"])
+
+        let catalog = ModelCatalog(models: settings.availableModels ?? [], providers: settings.providers ?? [],
+                                   modelLabels: settings.modelLabels ?? [:])
+        XCTAssertEqual(ModelLabel.shortLabel(provider: "claude-code", model: "claude-code:opus", catalog: catalog), "Opus 5.5")
+        XCTAssertEqual(ModelLabel.shortLabel(provider: "claude-code", model: "claude-code:opus-4-6-1m", catalog: catalog), "Opus 4.6")
+    }
+
     /// Contract C1: the wiki folder in the decrypted project config lands on
     /// `Project.localWikiFolder` and survives a save through the migrated table.
     func testProjectConfigLocalWikiFolderReachesTheProjectRow() throws {

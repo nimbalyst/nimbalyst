@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
  * The phone acts on a create response by opening the session id it names. If
@@ -52,12 +52,21 @@ vi.mock('../../GitWorktreeService', () => ({
 }));
 vi.mock('../../WorktreeStore', () => ({ createWorktreeStore: () => mocks.worktreeStore }));
 vi.mock('../../RepositoryManager', () => ({ getQueuedPromptsStore: () => ({ create: mocks.queuePrompt }) }));
+const extensionEntries = vi.hoisted(() => {
+  const base = [
+    { status: 'active', contributionId: 'acme-agent', contribution: { models: [{ id: 'm1', name: 'Model One' }] } },
+    { status: 'denied', contributionId: 'denied-agent', contribution: { models: [{ id: 'd1', name: 'Denied' }] } },
+  ];
+  return { base, current: base as unknown[] };
+});
+vi.mock('../../../extensions/AgentProviderRegistry', () => ({ getAgentProviderRegistry: () => ({ list: () => extensionEntries.current }) }));
 vi.mock('../../../database/initialize', () => ({ getDatabase: () => ({}) }));
 vi.mock('../../../file/GitRefWatcher', () => ({ gitRefWatcher: { start: async () => {} } }));
 
 import {
   registerMobileCreateSessionHandler,
   registerMobileCreateWorktreeHandler,
+  resolveMobileCreateModel,
   type MobileCreateRequestContext,
 } from '../mobileCreateRequestHandlers';
 
@@ -437,5 +446,52 @@ describe('mobile create-worktree request handling', () => {
     const [response] = provider.sendCreateWorktreeResponse.mock.calls[0];
     expect(response.success).toBe(false);
     expect(response.error).toContain('index retention');
+  });
+});
+
+describe('mobile create-session provider resolution', () => {
+  it('derives the provider from the desktop default when the phone sends no model', () => {
+    expect(resolveMobileCreateModel({}, 'openai-codex:gpt-6')).toEqual({ provider: 'openai-codex', model: 'openai-codex:gpt-6' });
+  });
+
+  it('derives the provider from the model prefix when the phone sends a model but no provider', () => {
+    expect(resolveMobileCreateModel({ model: 'copilot-cli:gpt-5.5' }, 'claude-code:opus')).toEqual({ provider: 'copilot-cli', model: 'copilot-cli:gpt-5.5' });
+  });
+
+  it('takes an unprefixed extension model from its catalog entry, not the provider the phone sent', () => {
+    expect(resolveMobileCreateModel({ model: 'm1', provider: 'm1' }, 'claude-code:opus')).toEqual({ provider: 'acme-agent', model: 'm1' });
+  });
+
+  it('takes an unprefixed extension model from its catalog entry when the phone sends no provider', () => {
+    expect(resolveMobileCreateModel({ model: 'm1' }, 'claude-code:opus')).toEqual({ provider: 'acme-agent', model: 'm1' });
+  });
+
+  it('ignores an unknown provider string and resolves from the model prefix', () => {
+    expect(resolveMobileCreateModel({ model: 'openai-codex:gpt-6', provider: 'not-a-provider' }, 'claude-code:opus')).toEqual({ provider: 'openai-codex', model: 'openai-codex:gpt-6' });
+    expect(resolveMobileCreateModel({ model: 'd1', provider: 'denied-agent' }, 'claude-code:opus').provider).toBe('claude-code');
+  });
+
+  describe('when two extensions offer the same unprefixed model id', () => {
+    beforeEach(() => {
+      extensionEntries.current = [...extensionEntries.base,
+        { status: 'active', contributionId: 'beta-agent', contribution: { models: [{ id: 'm1', name: 'Beta One' }] } }];
+    });
+    afterEach(() => { extensionEntries.current = extensionEntries.base; });
+
+    it('keeps the known provider the phone sent when that pair is offered', () => {
+      expect(resolveMobileCreateModel({ model: 'm1', provider: 'beta-agent' }, 'claude-code:opus')).toEqual({ provider: 'beta-agent', model: 'm1' });
+      expect(resolveMobileCreateModel({ model: 'm1', provider: 'acme-agent' }, 'claude-code:opus')).toEqual({ provider: 'acme-agent', model: 'm1' });
+    });
+
+    it('does not pick either extension when the phone sent an unknown provider', () => {
+      // Ambiguous id, unknown phone provider, no prefix: falls through to the
+      // existing fallback rather than whichever extension was listed first.
+      expect(resolveMobileCreateModel({ model: 'm1', provider: 'm1' }, 'claude-code:opus')).toEqual({ provider: 'claude-code', model: 'm1' });
+    });
+  });
+
+  it('keeps an explicit provider and model, and falls back to claude-code with no default', () => {
+    expect(resolveMobileCreateModel({ provider: 'claude-code-cli', model: 'claude-code-cli:opus' }, 'openai:gpt-5')).toEqual({ provider: 'claude-code-cli', model: 'claude-code-cli:opus' });
+    expect(resolveMobileCreateModel({}, undefined)).toEqual({ provider: 'claude-code', model: 'claude-code:opus-1m' });
   });
 });

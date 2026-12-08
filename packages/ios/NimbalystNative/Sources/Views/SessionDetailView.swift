@@ -261,7 +261,7 @@ public struct SessionDetailView: View {
                     #if canImport(UIKit)
                     SessionTitleButton(
                         title: displaySession.titleDecrypted ?? "Session",
-                        subtitle: SessionStatusIndicator.subtitle(for: displaySession),
+                        subtitle: SessionStatusIndicator.subtitle(for: displaySession, catalog: appState.modelCatalog),
                         prompts: promptList,
                         onOpen: refreshPromptList,
                         onScrollToTop: { transcriptController.scrollToTop() },

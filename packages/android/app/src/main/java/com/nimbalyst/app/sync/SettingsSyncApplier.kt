@@ -8,8 +8,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Desktop settings the phone keeps: the model list, the default model, and
- * feature gates. All three are persisted, like iOS `ModelPreferences`, so the
+ * Desktop settings the phone keeps: the model catalog (models, providers,
+ * labels), the default model, and feature gates. All of them are persisted, like iOS `ModelPreferences`, so the
  * model picker and Meta Agent UI are populated on launch before the desktop
  * re-sends its settings.
  */
@@ -18,10 +18,15 @@ internal class SettingsSyncApplier(context: Context) {
 
     private val gson = Gson()
     private val _availableModels = MutableStateFlow(loadModels())
+    private val _modelCatalog = MutableStateFlow(
+        ModelCatalog(_availableModels.value, loadProviders(), loadModelLabels())
+    )
     private val _defaultModel = MutableStateFlow(prefs.getString(KEY_DEFAULT_MODEL, null))
     private val _metaAgentEnabled = MutableStateFlow(prefs.getBoolean(KEY_META_AGENT_ENABLED, false))
 
     val availableModels: StateFlow<List<SyncedAvailableModel>> = _availableModels.asStateFlow()
+    /** Models, providers and labels from the last fresh desktop broadcast; one catalog, last desktop wins. */
+    val modelCatalog: StateFlow<ModelCatalog> = _modelCatalog.asStateFlow()
     val defaultModel: StateFlow<String?> = _defaultModel.asStateFlow()
     val metaAgentEnabled: StateFlow<Boolean> = _metaAgentEnabled.asStateFlow()
 
@@ -60,6 +65,14 @@ internal class SettingsSyncApplier(context: Context) {
             _availableModels.value = models
             edit.putString(KEY_AVAILABLE_MODELS, gson.toJson(models))
         }
+        settings.providers?.let { edit.putString(KEY_PROVIDERS, gson.toJson(it)) }
+        settings.modelLabels?.let { edit.putString(KEY_MODEL_LABELS, gson.toJson(it)) }
+        val catalog = _modelCatalog.value
+        _modelCatalog.value = ModelCatalog(
+            availableModels = settings.availableModels ?: catalog.availableModels,
+            providers = settings.providers ?: catalog.providers,
+            modelLabels = settings.modelLabels ?: catalog.modelLabels,
+        )
         settings.defaultModel?.let { model ->
             _defaultModel.value = model
             edit.putString(KEY_DEFAULT_MODEL, model)
@@ -76,10 +89,26 @@ internal class SettingsSyncApplier(context: Context) {
         }.getOrNull().orEmpty()
     }
 
+    private fun loadProviders(): List<SyncedProviderInfo> {
+        val json = prefs.getString(KEY_PROVIDERS, null) ?: return emptyList()
+        return runCatching {
+            gson.fromJson<List<SyncedProviderInfo>>(json, object : TypeToken<List<SyncedProviderInfo>>() {}.type)
+        }.getOrNull().orEmpty()
+    }
+
+    private fun loadModelLabels(): Map<String, String> {
+        val json = prefs.getString(KEY_MODEL_LABELS, null) ?: return emptyMap()
+        return runCatching {
+            gson.fromJson<Map<String, String>>(json, object : TypeToken<Map<String, String>>() {}.type)
+        }.getOrNull().orEmpty()
+    }
+
     private companion object {
         const val PREFS_NAME = "nimbalyst_sync_settings"
         const val KEY_META_AGENT_ENABLED = "metaAgentEnabled"
         const val KEY_AVAILABLE_MODELS = "availableModels"
+        const val KEY_PROVIDERS = "providers"
+        const val KEY_MODEL_LABELS = "modelLabels"
         const val KEY_DEFAULT_MODEL = "defaultModel"
         const val KEY_WATERMARK_PREFIX = "appliedSettings:"
     }

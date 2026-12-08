@@ -295,9 +295,20 @@ class SyncManagerApiTest {
         settings(metaAgent = true, timestamp = 300, version = 1_789_232_410_001)
         assertEquals("claude-code:opus", manager.desktopDefaultModel.value)
 
+        // Providers and labels follow the same freshness guard: a stale broadcast cannot replace them.
+        val catalog = """"providers":[{"id":"claude-code","label":"Claude Agent","kind":"agent","accent":"primary"}],"modelLabels":{"claude-code:opus-4-6":"Opus 4.6"},"""
+        settings(metaAgent = true, timestamp = 300, version = 1_789_232_410_002, extra = catalog)
+        val staleCatalog = """"providers":[{"id":"old","label":"Old","kind":"chat"}],"modelLabels":{"old:x":"X"},"""
+        settings(metaAgent = true, timestamp = 250, version = 1_789_232_410_009, extra = staleCatalog)
+        assertEquals(listOf("Claude Agent"), manager.modelCatalog.value.providers.map { it.label })
+        assertEquals(mapOf("claude-code:opus-4-6" to "Opus 4.6"), manager.modelCatalog.value.modelLabels)
+        assertEquals("models kept beside the new catalog fields", listOf("claude-code:opus"), manager.modelCatalog.value.availableModels.map { it.id })
+
         val restarted = SettingsSyncApplier(context)
         assertEquals("models survive a restart", listOf("claude-code:opus"), restarted.availableModels.value.map { it.id })
         assertEquals("claude-code:opus", restarted.defaultModel.value)
+        assertEquals("catalog survives a restart", "Opus 4.6", restarted.modelCatalog.value.modelLabels["claude-code:opus-4-6"])
+        assertEquals("primary", restarted.modelCatalog.value.provider("claude-code")?.accent)
         assertFalse(restarted.isFresh("mac", timestamp = 100, version = 3))
         assertTrue(restarted.isFresh("mac", timestamp = 301, version = 1))
         assertTrue("watermarks are per desktop", restarted.isFresh("other-mac", timestamp = 1, version = 1))

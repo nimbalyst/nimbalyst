@@ -289,7 +289,9 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Mobile session creation with project picker
 - Cancel running sessions from mobile
 - Answer interactive prompts from mobile
-- AI model picker (synced from desktop)
+- AI model picker (synced from desktop), offering the same providers and models as the desktop picker, on iOS and Android
+- Session agent, model and version labels come from the paired desktop rather than a list built into the app, on iOS and Android
+- New Session starts in the current model; New Session with Model asks for the model first and makes it the current model, on iOS and Android
 - Archive/unarchive sessions
 - Context usage display
 - Queued prompt management

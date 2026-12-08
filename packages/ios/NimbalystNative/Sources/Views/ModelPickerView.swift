@@ -1,42 +1,37 @@
 import SwiftUI
 
 /// Model picker sheet that displays available AI models grouped by provider type,
-/// matching the Electron ModelSelector.tsx visual structure.
+/// matching the Electron ModelSelector.tsx visual structure. Grouping and
+/// provider headings come from the desktop's synced providers.
 struct ModelPickerView: View {
-    let models: [SyncedAvailableModel]
-    @Binding var selectedModelId: String?
-    let onDismiss: () -> Void
+    let catalog: ModelCatalog
+    /// Shows a checkmark; the picker does not change it.
+    let selectedModelId: String?
+    let onSelect: (String) -> Void
+    let onCancel: () -> Void
 
-    /// Models grouped into "Agents" (claude-code, openai-codex) vs "Chat" (claude, openai, lmstudio).
-    private var agentModelsByProvider: [(provider: String, models: [SyncedAvailableModel])] {
-        let agents = models.filter { $0.provider == "claude-code" || $0.provider == "openai-codex" }
-        let grouped = Dictionary(grouping: agents, by: \.provider)
-        return grouped.sorted { $0.key < $1.key }.map { (provider: $0.key, models: $0.value) }
-    }
-
-    private var chatModelsByProvider: [(provider: String, models: [SyncedAvailableModel])] {
-        let chat = models.filter { $0.provider != "claude-code" && $0.provider != "openai-codex" }
-        let grouped = Dictionary(grouping: chat, by: \.provider)
-        return grouped.sorted { $0.key < $1.key }.map { (provider: $0.key, models: $0.value) }
+    private var groups: (agents: [ModelCatalog.ProviderGroup], chat: [ModelCatalog.ProviderGroup]) {
+        catalog.pickerGroups()
     }
 
     var body: some View {
         NavigationStack {
             List {
-                if !agentModelsByProvider.isEmpty {
+                let groups = self.groups
+                if !groups.agents.isEmpty {
                     Section {
-                        ForEach(agentModelsByProvider, id: \.provider) { group in
-                            providerSection(provider: group.provider, models: group.models)
+                        ForEach(groups.agents, id: \.providerId) { group in
+                            providerSection(group)
                         }
                     } header: {
                         Text("Agents")
                     }
                 }
 
-                if !chatModelsByProvider.isEmpty {
+                if !groups.chat.isEmpty {
                     Section {
-                        ForEach(chatModelsByProvider, id: \.provider) { group in
-                            providerSection(provider: group.provider, models: group.models)
+                        ForEach(groups.chat, id: \.providerId) { group in
+                            providerSection(group)
                         }
                     } header: {
                         Text("Chat")
@@ -52,26 +47,24 @@ struct ModelPickerView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { onDismiss() }
+                    Button("Cancel") { onCancel() }
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func providerSection(provider: String, models: [SyncedAvailableModel]) -> some View {
-        ForEach(models) { model in
+    private func providerSection(_ group: ModelCatalog.ProviderGroup) -> some View {
+        ForEach(group.models) { model in
             Button {
-                selectedModelId = model.id
-                ModelPreferences.saveLastUsedModel(model.id)
-                onDismiss()
+                onSelect(model.id)
             } label: {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(model.name)
                             .font(.body)
                             .foregroundStyle(.primary)
-                        Text(providerLabel(provider))
+                        Text(group.label)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -84,17 +77,6 @@ struct ModelPickerView: View {
                     }
                 }
             }
-        }
-    }
-
-    private func providerLabel(_ provider: String) -> String {
-        switch provider {
-        case "claude-code": return "Claude Agent (Claude Code)"
-        case "openai-codex": return "OpenAI Codex"
-        case "claude": return "Claude Chat"
-        case "openai": return "OpenAI"
-        case "lmstudio": return "LM Studio"
-        default: return provider
         }
     }
 }

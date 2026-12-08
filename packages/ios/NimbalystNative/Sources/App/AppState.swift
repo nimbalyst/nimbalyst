@@ -35,6 +35,15 @@ public final class AppState: ObservableObject {
     @Published public var indexLoadState: IndexLoadState = .loading
     @Published public var availableModels: [SyncedAvailableModel] = ModelPreferences.loadAvailableModels()
     @Published public var desktopDefaultModel: String? = ModelPreferences.loadDefaultModel()
+    /// Provider labels, grouping and accents from the desktop's last settings broadcast.
+    @Published public var syncedProviders: [SyncedProviderInfo] = ModelPreferences.loadProviders()
+    /// Short labels for model ids the desktop does not offer in `availableModels`.
+    @Published public var modelLabels: [String: String] = ModelPreferences.loadModelLabels()
+
+    /// Everything `ModelLabel` and the model picker read, as one value.
+    public var modelCatalog: ModelCatalog {
+        ModelCatalog(models: availableModels, providers: syncedProviders, modelLabels: modelLabels)
+    }
 
     /// When true, the encryption key doesn't match the desktop's key.
     /// The user needs to re-pair their device from the desktop QR code.
@@ -744,6 +753,12 @@ public final class AppState: ObservableObject {
                 if let models = settings.availableModels {
                     self?.availableModels = models
                 }
+                if let providers = settings.providers {
+                    self?.syncedProviders = providers
+                }
+                if let labels = settings.modelLabels {
+                    self?.modelLabels = labels
+                }
                 if let defaultModel = settings.defaultModel {
                     self?.desktopDefaultModel = defaultModel
                 }
@@ -811,6 +826,8 @@ public final class AppState: ObservableObject {
         let state = AppState(databaseManager: db)
         state.isConnected = true
         state.screenshotMode = true
+        // Demo sessions are claude-code; without a synced provider the badge renders neutral.
+        state.syncedProviders = [SyncedProviderInfo(id: "claude-code", label: "Claude Agent", kind: .agent, accent: .primary)]
         #if canImport(UIKit)
         state.applyConsolePagesFixture()
         #endif

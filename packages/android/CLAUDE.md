@@ -37,7 +37,7 @@ Voice agent features are intentionally out of scope for Android.
 ### Styling
 
 - The app is dark only, like iOS. Colors come from `ui/theme/NimbalystColors.kt`, which mirrors iOS `NimbalystColors.swift` and the runtime's `darkThemeColors`; keep them in sync. `MaterialTheme.colorScheme` is mapped onto the same palette, so prefer it over hard-coded hex values.
-- Reuse `ui/components` (`PhaseBadge`, `ProviderBadge`, `ContextUsageBadge`, `ContextUsageBar`, `ConnectionIndicator`, `NimbalystPrimaryButton`) instead of restyling per screen. `ModelLabel` mirrors iOS `ModelLabel.swift`; update both when model tables change.
+- Reuse `ui/components` (`PhaseBadge`, `ProviderBadge`, `ContextUsageBadge`, `ContextUsageBar`, `ConnectionIndicator`, `NimbalystPrimaryButton`) instead of restyling per screen. `ModelLabel` mirrors iOS `ModelLabel.swift`: labels come from the desktop-synced `ModelCatalog`, with a generic fallback and no per-model tables.
 - User-facing copy goes in `res/values/strings.xml`. Refer to "the desktop app", never "your Mac".
 
 ### Deep links

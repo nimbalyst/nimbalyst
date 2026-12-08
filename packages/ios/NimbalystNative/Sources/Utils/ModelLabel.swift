@@ -1,220 +1,143 @@
 import Foundation
 
-/// Short-form display labels for AI model identifiers, mirroring the tables in
-/// `packages/runtime/src/ai/modelConstants.ts` and the short-name logic in
-/// `packages/electron/src/renderer/utils/modelUtils.ts`.
+/// Short badge labels for a session's `(provider, model)`.
 ///
-/// Returns `nil` when the model can't be recognized — the caller should hide
-/// the badge rather than invent a wrong label.
+/// The desktop owns labels and syncs them (`SyncedAvailableModel.shortName`,
+/// `SyncedSettings.modelLabels`, `SyncedSettings.providers`), so a provider's
+/// new model or version labels correctly with no app release. There are no
+/// per-model tables here: when the synced data does not know a model, a
+/// generic prettifier derives a label from the id.
 public enum ModelLabel {
 
-    /// Short badge label for a session's `(provider, model)` pair.
-    /// Examples: "Opus 4.7", "Sonnet 4.6", "GPT-5.4", "Codex · 5.4".
-    public static func shortLabel(provider: String?, model: String?) -> String? {
-        let prov = provider?.lowercased() ?? ""
-        let id = model?.lowercased()
+    /// Lookup order:
+    /// 1. Synced `shortName` of the matching available model, else
+    ///    `modelLabels[id]`; exact id first, then with a trailing context-window
+    ///    suffix (`-1m`, `-200k`) stripped. The model may be stored with or
+    ///    without its `provider:` prefix.
+    /// 2. Generic fallback from the id.
+    /// 3. Synced provider label, then the raw provider id.
+    ///
+    /// Returns nil only when there is neither a provider nor a model.
+    public static func shortLabel(provider: String?, model: String?, catalog: ModelCatalog) -> String? {
+        let rawModel = model?.trimmingCharacters(in: .whitespaces) ?? ""
+        let providerId = nonEmpty(provider) ?? prefix(of: rawModel)
 
-        switch prov {
-        case "claude-code":
-            return claudeCodeLabel(id, providerFallback: "Claude Agent")
-        case "claude-code-cli":
-            return claudeCodeLabel(id, providerFallback: "Claude Code CLI")
-        case "claude":
-            return claudeApiLabel(id)
-        case "openai":
-            return openAILabel(id)
-        case "openai-codex":
-            return codexLabel(id)
-        case "lmstudio", "lm-studio":
-            return "Local"
-        default:
-            return nil
+        if !rawModel.isEmpty {
+            if let synced = syncedLabel(providerId: providerId, model: rawModel, catalog: catalog) {
+                return synced
+            }
+            if let generic = genericLabel(rawModel) {
+                return generic
+            }
         }
+        guard let providerId else { return nil }
+        return catalog.providerLabel(providerId)
     }
 
-    // MARK: - Claude Code
+    // MARK: - Synced lookup
 
-    /// Mirrors `CLAUDE_CODE_VARIANT_VERSIONS` in `modelConstants.ts`.
-    private static let claudeCodeVariantVersions: [String: String] = [
-        "fable": "5.2",
-        "fable-5-2": "5.2",
-        "fable-5-1": "5.1",
-        "fable-5": "5",
-        "opus": "5.5",
-        "opus-5-5": "5.5",
-        "opus-5": "5",
-        "sonnet": "5.5",
-        "sonnet-5": "5",
-        "haiku": "5.5",
-        "opus-4-8": "4.8",
-        "opus-4-7": "4.7",
-        "opus-4-6": "4.6",
-        "sonnet-4-6": "4.6",
-        "haiku-4-5": "4.5",
-    ]
-
-    private static func claudeCodeLabel(_ modelId: String?, providerFallback: String = "Claude Agent") -> String? {
-        // No model field: we still know the provider, so show the provider
-        // label rather than hiding the badge. Mirrors the Codex fallback.
-        guard let raw = modelId, !raw.isEmpty else { return providerFallback }
-
-        // Strip "claude-code:" / "claude-code-cli:" (or similar) prefix.
-        let bare = (raw.split(separator: ":", maxSplits: 1).last.map(String.init) ?? raw)
-            .replacingOccurrences(of: "-(?:1m|200k)$", with: "", options: .regularExpression)
-
-        // Family from substring — handles both canonical variants ("opus",
-        // "sonnet-1m") and raw SDK IDs ("claude-opus-4-7").
-        let family: String
-        if bare.contains("fable") { family = "Fable" }
-        else if bare.contains("opus") { family = "Opus" }
-        else if bare.contains("sonnet") { family = "Sonnet" }
-        else if bare.contains("haiku") { family = "Haiku" }
-        else { return providerFallback }
-
-        // Prefer an explicit version embedded in the ID (raw SDK IDs like
-        // "claude-opus-4-7" or pinned variants like "opus-4-6").
-        if let version = extractVersion(from: bare) {
-            return "\(family) \(version)"
+    /// All exact forms first; only when none matches, the same forms of the id
+    /// with a trailing context-window suffix stripped.
+    private static func syncedLabel(providerId: String?, model: String, catalog: ModelCatalog) -> String? {
+        let exact = lookupForms(providerId: providerId, model: model, catalog: catalog)
+        let stripped = lookupForms(providerId: providerId, model: stripContextSuffix(model), catalog: catalog)
+            .filter { !exact.contains($0) }
+        for id in exact + stripped {
+            if let name = nonEmpty(catalog.models.first(where: { $0.id == id })?.shortName) {
+                return name
+            }
+            if let name = nonEmpty(catalog.modelLabels[id]) {
+                return name
+            }
         }
-
-        // Canonical variant ("opus", "opus-1m", "sonnet-1m"): look up the
-        // current canonical version from the shared table.
-        let variantKey = canonicalVariantKey(bare)
-        if let version = claudeCodeVariantVersions[variantKey] {
-            return "\(family) \(version)"
-        }
-
-        return family
+        return nil
     }
 
-    /// Reduce a bare variant string like "opus-1m" or "sonnet" to the key we
-    /// use in `claudeCodeVariantVersions`. Keeps pinned variants ("opus-4-6")
-    /// intact, but strips context-window suffixes ("-1m").
-    private static func canonicalVariantKey(_ variant: String) -> String {
-        let key = variant
-            .replacingOccurrences(of: "^claude-", with: "", options: .regularExpression)
-            .replacingOccurrences(of: "-(?:1m|200k|[0-9]{8})$", with: "", options: .regularExpression)
-        // Keep explicit major-only versions (claude-opus-5) pinned too.
-        if claudeCodeVariantVersions[key] != nil { return key }
-        return key.split(separator: "-").first.map(String.init) ?? key
-    }
-
-    /// Pulls a version token like "4.7" / "4.6" / "4.5" out of an ID shaped
-    /// like `claude-opus-4-7`, `claude-sonnet-4-5-20250929`, or `opus-4-6`.
-    /// Returns nil if no such token is present.
-    private static func extractVersion(from id: String) -> String? {
-        // Match the first "-N-M" pair in the string.
-        guard let regex = try? NSRegularExpression(pattern: "-(\\d)-(\\d)(?![\\d])", options: []) else {
-            return nil
+    /// The ids a session model may be stored under: as stored, plus the bare
+    /// id when prefixed, the prefixed id when bare, or, with no provider, the
+    /// one catalog id whose tail matches.
+    private static func lookupForms(providerId: String?, model: String, catalog: ModelCatalog) -> [String] {
+        if model.contains(":") {
+            return [model, bare(model)]
         }
-        let ns = id as NSString
-        guard let match = regex.firstMatch(in: id, options: [], range: NSRange(location: 0, length: ns.length)) else {
-            return nil
+        if let providerId {
+            return ["\(providerId):\(model)", model]
         }
-        let major = ns.substring(with: match.range(at: 1))
-        let minor = ns.substring(with: match.range(at: 2))
-        return "\(major).\(minor)"
-    }
-
-    // MARK: - Claude API
-
-    /// Mirrors `CLAUDE_MODELS[*].shortName` in `modelConstants.ts`.
-    private static let claudeApiShortNames: [String: String] = [
-        "claude-fable-5-2": "Fable 5.2",
-        "claude-fable-5-1": "Fable 5.1",
-        "claude-fable-5": "Fable 5",
-        "claude-sonnet-5-5": "Sonnet 5.5",
-        "claude-sonnet-5": "Sonnet 5",
-        "claude-haiku-5-5": "Haiku 5.5",
-        "claude-opus-5": "Opus 5",
-        "claude-opus-4-8": "Opus 4.8",
-        "claude-opus-4-7": "Opus 4.7",
-        "claude-opus-4-6": "Opus 4.6",
-        "claude-sonnet-4-6": "Sonnet 4.6",
-        "claude-opus-4-5-20251101": "Opus 4.5",
-        "claude-opus-4-1-20250805": "Opus 4.1",
-        "claude-opus-4-20250514": "Opus 4",
-        "claude-sonnet-4-5-20250929": "Sonnet 4.5",
-        "claude-sonnet-4-20250514": "Sonnet 4",
-        "claude-3-7-sonnet-20250219": "Sonnet 3.7",
-    ]
-
-    private static func claudeApiLabel(_ modelId: String?) -> String? {
-        guard let raw = modelId, !raw.isEmpty else { return "Claude" }
-        let bare = raw.split(separator: ":", maxSplits: 1).last.map(String.init) ?? raw
-        if let exact = claudeApiShortNames[bare] { return exact }
-        // Fallback: derive from family + embedded version if present.
-        let family: String?
-        if bare.contains("fable") { family = "Fable" }
-        else if bare.contains("opus") { family = "Opus" }
-        else if bare.contains("sonnet") { family = "Sonnet" }
-        else if bare.contains("haiku") { family = "Haiku" }
-        else { family = nil }
-        if let family = family {
-            if let version = extractVersion(from: bare) { return "\(family) \(version)" }
-            return family
+        if let match = uniqueCatalogId(bareId: model, catalog: catalog) {
+            return [match, model]
         }
-        // Unknown model string: fall back to provider label.
-        return "Claude"
+        return [model]
     }
 
-    // MARK: - OpenAI / Codex
-
-    /// Mirrors `OPENAI_MODELS[*].shortName` — adjusted to standalone labels
-    /// (e.g. "GPT-5.4" rather than just "5.4") so the badge reads cleanly
-    /// without relying on a neighboring provider word.
-    private static let openAIShortNames: [String: String] = [
-        "gpt-6.2-sol": "GPT-6.2 Sol",
-        "gpt-6.2-astra": "GPT-6.2 Astra",
-        "gpt-6.1-sol": "GPT-6.1 Sol",
-        "gpt-6-sol": "GPT-6 Sol",
-        "gpt-6-luna": "GPT-6 Luna",
-        "gpt-5.6-sol": "GPT-5.6 Sol",
-        "gpt-5.6-terra": "GPT-5.6 Terra",
-        "gpt-5.6-luna": "GPT-5.6 Luna",
-        "gpt-5.5": "GPT-5.5",
-        "gpt-5.4": "GPT-5.4",
-        "gpt-5.3-chat-latest": "GPT-5.3",
-        "gpt-5.2": "GPT-5.2",
-        "gpt-5.1": "GPT-5.1",
-        "gpt-5": "GPT-5",
-        "gpt-5-mini": "GPT-5 Mini",
-        "gpt-5-nano": "GPT-5 Nano",
-        "gpt-4.1": "GPT-4.1",
-        "gpt-4.1-mini": "GPT-4.1 Mini",
-    ]
-
-    private static func openAILabel(_ modelId: String?) -> String? {
-        guard let raw = modelId, !raw.isEmpty else { return "OpenAI" }
-        let bare = raw.split(separator: ":", maxSplits: 1).last.map(String.init) ?? raw
-        if let name = openAIShortNames[bare] { return name }
-        // Generic GPT fallback: "gpt-5-turbo" -> "GPT-5 Turbo"
-        if bare.hasPrefix("gpt-") { return prettifyGPT(bare) }
-        // Unknown model: fall back to provider label rather than guess.
-        return "OpenAI"
+    /// The one catalog id (available model or `modelLabels` key) whose
+    /// id-without-prefix equals `bareId`, or nil when none or several match.
+    private static func uniqueCatalogId(bareId: String, catalog: ModelCatalog) -> String? {
+        let all = Set(catalog.models.map(\.id) + catalog.modelLabels.keys)
+        let matches = all.filter { $0.contains(":") && bare($0) == bareId }
+        return matches.count == 1 ? matches.first : nil
     }
 
-    /// Codex wraps an OpenAI model ID; label it as "Codex <model>" when the
-    /// underlying model is recognizable, otherwise fall back to plain
-    /// "Codex" rather than appending a mystery string.
-    private static func codexLabel(_ modelId: String?) -> String? {
-        guard let raw = modelId, !raw.isEmpty else { return "Codex" }
-        let bare = raw.split(separator: ":", maxSplits: 1).last.map(String.init) ?? raw
-        if let name = openAIShortNames[bare] { return "Codex \(name)" }
-        if bare.hasPrefix("gpt-") { return "Codex \(prettifyGPT(bare))" }
-        return "Codex"
-    }
+    // MARK: - Generic fallback
 
-    private static func prettifyGPT(_ id: String) -> String {
-        // "gpt-5-mini" -> "GPT-5 Mini"
-        let trimmed = id.replacingOccurrences(of: "gpt-", with: "", options: [.anchored, .caseInsensitive])
-        let tokens = trimmed.split(separator: "-").map { token -> String in
-            let s = String(token)
-            // Leave version tokens like "5" or "5.4" alone.
-            if Double(s) != nil { return s }
-            return s.prefix(1).uppercased() + s.dropFirst()
+    /// Derives a label from the id alone: "claude-code:opus-5-10" -> "Opus 5.10",
+    /// "gpt-5.6-sol" -> "GPT-5.6 Sol", "claude-sonnet-4-5-20250929" -> "Sonnet 4.5".
+    /// Aliases such as "opus" carry no version and stay "Opus" until the desktop
+    /// syncs a label.
+    static func genericLabel(_ model: String) -> String? {
+        var id = stripContextSuffix(bare(model).lowercased())
+        id = id.replacingOccurrences(of: "-[0-9]{8}$", with: "", options: .regularExpression)
+        id = id.replacingOccurrences(of: "^claude-", with: "", options: .regularExpression)
+        guard !id.isEmpty else { return nil }
+
+        if id.hasPrefix("gpt-") {
+            let words = prettyTokens(String(id.dropFirst(4)))
+            guard let version = words.first else { return "GPT" }
+            return (["GPT-\(version)"] + words.dropFirst()).joined(separator: " ")
         }
-        let tail = tokens.joined(separator: " ")
-        return tail.isEmpty ? "GPT" : "GPT-\(tail)"
+        let words = prettyTokens(id)
+        return words.isEmpty ? nil : words.joined(separator: " ")
+    }
+
+    /// Splits on "-", joins adjacent integer tokens into one dotted version
+    /// ("5", "10" -> "5.10"), and capitalizes words.
+    private static func prettyTokens(_ id: String) -> [String] {
+        var out: [String] = []
+        var previousWasBareInteger = false
+        for token in id.split(separator: "-").map(String.init) where !token.isEmpty {
+            let isInteger = token.allSatisfy(\.isNumber)
+            if isInteger, previousWasBareInteger, let last = out.popLast() {
+                out.append("\(last).\(token)")
+                previousWasBareInteger = false
+                continue
+            }
+            if isInteger || token.first?.isNumber == true {
+                out.append(token)
+            } else {
+                out.append(token.prefix(1).uppercased() + token.dropFirst())
+            }
+            previousWasBareInteger = isInteger
+        }
+        return out
+    }
+
+    // MARK: - Helpers
+
+    private static func stripContextSuffix(_ id: String) -> String {
+        id.replacingOccurrences(of: "-(?:1m|200k)$", with: "", options: [.regularExpression, .caseInsensitive])
+    }
+
+    private static func bare(_ model: String) -> String {
+        guard let colon = model.firstIndex(of: ":") else { return model }
+        return String(model[model.index(after: colon)...])
+    }
+
+    private static func prefix(of model: String) -> String? {
+        guard let colon = model.firstIndex(of: ":") else { return nil }
+        return nonEmpty(String(model[..<colon]))
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let value, !value.isEmpty else { return nil }
+        return value
     }
 }

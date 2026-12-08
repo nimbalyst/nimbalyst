@@ -5,6 +5,8 @@ import { getDefaultAIModel } from '../../utils/store';
 import { createWindow, findWindowByWorkspace } from '../../window/WindowManager';
 import { getLocalHostDeviceId, isTargetedAtAnotherDevice, stampSessionHost } from './sessionHostAttribution';
 import type { SessionManager } from '@nimbalyst/runtime/ai/server';
+import { resolveProviderFromModel } from '@nimbalyst/runtime/ai/modelLabels';
+import { isKnownProviderId, offeredModelProviders } from '../sync/mobileOfferedModels';
 import type { IndexPublishOutcome, SessionIndexData, SyncProvider } from '@nimbalyst/runtime/sync';
 
 /**
@@ -138,6 +140,36 @@ async function sendResponse(
   }
 }
 
+/**
+ * Provider and model for a phone create request. The model is the phone's
+ * choice, else the desktop default. The provider, in order: the phone's
+ * provider if it is known and offers exactly that model id; the single
+ * provider offering that id (extension models can have unprefixed ids like
+ * "m1", and two extensions may share one); the phone's provider if known; the
+ * model id's prefix if known; then the claude-code fallback. A provider string
+ * that is not a known provider id is never used.
+ */
+export function resolveMobileCreateModel(
+  request: { provider?: string | null; model?: string | null },
+  desktopDefaultModel: string | null | undefined,
+): { provider: string; model: string } {
+  const model = request.model || desktopDefaultModel || 'claude-code:opus-1m';
+  const phoneProvider = isKnownProviderId(request.provider) ? request.provider : undefined;
+  // With no model from the phone, its known provider choice still wins over
+  // the default model's provider, as before.
+  if (!request.model && phoneProvider) return { provider: phoneProvider, model };
+  const offered = offeredModelProviders(model);
+  if (phoneProvider && offered.includes(phoneProvider)) return { provider: phoneProvider, model };
+  // Exactly one offerer is unambiguous; several means the id alone names no
+  // provider, so never pick one arbitrarily and fall through instead.
+  if (offered.length === 1) return { provider: offered[0], model };
+  if (phoneProvider) return { provider: phoneProvider, model };
+  const colon = model.indexOf(':');
+  const prefix = colon > 0 ? model.slice(0, colon) : undefined;
+  if (isKnownProviderId(prefix)) return { provider: prefix, model };
+  return { provider: resolveProviderFromModel(model), model };
+}
+
 export function registerMobileCreateSessionHandler(
   syncProvider: SyncProvider,
   ctx: MobileCreateRequestContext,
@@ -232,8 +264,8 @@ export function registerMobileCreateSessionHandler(
 
       // Create the session using the SessionManager
       // Use mobile's provider/model selection if provided, otherwise fall back to desktop defaults
-      const resolvedProvider = (request.provider || 'claude-code') as import('@nimbalyst/runtime/ai/server/types').AIProviderType;
-      const resolvedModel = request.model || getDefaultAIModel() || 'claude-code:opus-1m';
+      const { provider: providerId, model: resolvedModel } = resolveMobileCreateModel(request, getDefaultAIModel());
+      const resolvedProvider = providerId as import('@nimbalyst/runtime/ai/server/types').AIProviderType;
       const resolvedSessionType = (request.sessionType || 'session') as import('@nimbalyst/runtime/ai/server/types').SessionType;
       const resolvedAgentRole = (request.agentRole || 'standard') as import('@nimbalyst/runtime/ai/server/types').AgentRole;
       const { AISessionsRepository } = await import('@nimbalyst/runtime/storage/repositories/AISessionsRepository');

@@ -51,6 +51,7 @@ export type {
   SessionControlMessage,
   SyncedSettings,
   SyncedAvailableModel,
+  SyncedProviderInfo,
   SyncedTrackerPersonalStateChange,
   EncryptedTrackerPersonalStatePayload,
   SessionIndexData,

@@ -159,11 +159,19 @@ public struct SessionListView: View {
             selection = nil
         }
         .toolbar { toolbarContent }
+        .environment(\.modelCatalog, appState.modelCatalog)
         .sheet(isPresented: $showModelPicker) {
+            // "New Session with Model…": a pick creates the session in that model
+            // and makes it current; Cancel creates nothing.
             ModelPickerView(
-                models: appState.availableModels,
-                selectedModelId: $selectedModelId,
-                onDismiss: { showModelPicker = false }
+                catalog: appState.modelCatalog,
+                selectedModelId: selectedModelId,
+                onSelect: { modelId in
+                    showModelPicker = false
+                    selectedModelId = modelChoice.pick(modelId)
+                    createAndNavigateToSession()
+                },
+                onCancel: { showModelPicker = false }
             )
             .presentationDetents([.medium, .large])
         }
@@ -202,6 +210,9 @@ public struct SessionListView: View {
             model.setFocus(sessionId: newValue)
         }
         .onChange(of: appState.availableModels) { _, _ in
+            resolveDefaultModel()
+        }
+        .onChange(of: appState.desktopDefaultModel) { _, _ in
             resolveDefaultModel()
         }
         .onChange(of: project.id) { _, _ in
@@ -473,7 +484,24 @@ public struct SessionListView: View {
             Button {
                 createAndNavigateToSession()
             } label: {
-                Label("New Session", systemImage: "bubble.left")
+                Label {
+                    Text("New Session")
+                    if let label = currentModelShortLabel {
+                        Text(label)
+                    }
+                } icon: {
+                    Image(systemName: "bubble.left")
+                }
+            }
+            .accessibilityIdentifier("session-create-new")
+
+            if NewSessionModelChoice.offersModelPicker(available: appState.availableModels) {
+                Button {
+                    showModelPicker = true
+                } label: {
+                    Label("New Session with Model…", systemImage: "cpu")
+                }
+                .accessibilityIdentifier("session-create-with-model")
             }
 
             Button {
@@ -510,16 +538,6 @@ public struct SessionListView: View {
                 }
             }
             #endif
-
-            if !appState.availableModels.isEmpty {
-                Divider()
-
-                Button {
-                    showModelPicker = true
-                } label: {
-                    Label("Model: \(selectedModelDisplayName)", systemImage: "cpu")
-                }
-            }
         } label: {
             if isCreatingSession {
                 ProgressView()
@@ -680,23 +698,31 @@ public struct SessionListView: View {
 
     // MARK: - Model Selector
 
-    private var selectedModelDisplayName: String {
-        guard let modelId = selectedModelId else { return "Default" }
-        if let model = appState.availableModels.first(where: { $0.id == modelId }) {
-            return model.name
-        }
-        // Fallback: strip provider prefix
-        let parts = modelId.split(separator: ":", maxSplits: 1)
-        return parts.count > 1 ? String(parts[1]) : modelId
+    private var modelChoice: NewSessionModelChoice { NewSessionModelChoice() }
+
+    /// Subtitle under "New Session": the model a plain create sends.
+    private var currentModelShortLabel: String? {
+        guard let modelId = selectedModelId else { return nil }
+        return ModelLabel.shortLabel(
+            provider: selectedProvider,
+            model: modelId,
+            catalog: appState.modelCatalog
+        )
     }
 
+    /// The provider sent with `selectedModelId`: the synced catalog entry's,
+    /// so an unprefixed extension model id still names its provider.
+    private var selectedProvider: String? {
+        NewSessionModelChoice.provider(for: selectedModelId, available: appState.availableModels)
+    }
+
+    /// Re-resolved whenever the synced catalog changes, so a model the desktop
+    /// stopped offering is never sent; nil when nothing is offered.
     private func resolveDefaultModel() {
-        if selectedModelId == nil {
-            selectedModelId = ModelPreferences.resolveModel(
-                available: appState.availableModels,
-                desktopDefault: appState.desktopDefaultModel
-            )
-        }
+        selectedModelId = modelChoice.currentModel(
+            available: appState.availableModels,
+            desktopDefault: appState.desktopDefaultModel
+        )
     }
 
     // MARK: - Expand/Collapse Persistence
@@ -780,7 +806,7 @@ public struct SessionListView: View {
             let requestId = try sync.createSession(
                 projectId: project.id,
                 initialPrompt: nil,
-                provider: ModelPreferences.providerFromModelId(selectedModelId),
+                provider: selectedProvider,
                 model: selectedModelId,
                 targetDeviceId: hostDeviceId
             )
@@ -803,7 +829,7 @@ public struct SessionListView: View {
                 projectId: project.id,
                 initialPrompt: nil,
                 sessionType: "workstream",
-                provider: ModelPreferences.providerFromModelId(selectedModelId),
+                provider: selectedProvider,
                 model: selectedModelId,
                 targetDeviceId: hostDeviceId
             )
@@ -823,7 +849,7 @@ public struct SessionListView: View {
             let requestId = try sync.createSession(
                 projectId: project.id,
                 initialPrompt: nil,
-                provider: ModelPreferences.providerFromModelId(selectedModelId),
+                provider: selectedProvider,
                 model: selectedModelId,
                 agentRole: "meta-agent",
                 targetDeviceId: hostDeviceId
@@ -846,7 +872,7 @@ public struct SessionListView: View {
                 projectId: project.id,
                 initialPrompt: nil,
                 parentSessionId: parentId,
-                provider: ModelPreferences.providerFromModelId(selectedModelId),
+                provider: selectedProvider,
                 model: selectedModelId,
                 targetDeviceId: hostDeviceId
             )

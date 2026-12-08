@@ -1,6 +1,7 @@
 package com.nimbalyst.app.ui.components
 
 import androidx.compose.ui.graphics.Color
+import com.nimbalyst.app.sync.ModelCatalog
 import com.nimbalyst.app.ui.theme.NimbalystColors
 
 /** Context-window pressure. Thresholds match iOS ContextUsageBadge/ContextUsageBar. */
@@ -32,13 +33,28 @@ internal fun phaseColor(phase: String): Color = when (phase) {
     else -> NimbalystColors.textFaint
 }
 
-/** Provider accent, matching iOS ProviderBadge. */
-internal fun providerColor(provider: String?): Color = when (provider?.lowercase()) {
-    "claude-code", "claude" -> NimbalystColors.primary
-    "openai" -> IosSystemColors.green
-    "lm-studio" -> IosSystemColors.purple
-    else -> IosSystemColors.gray
+/**
+ * Provider accent from the synced provider's semantic token ("primary" | "green" |
+ * "purple" | "neutral"). A provider the desktop has not described, or a token this
+ * build does not know, is neutral. Matches iOS ProviderBadge.
+ */
+internal fun providerColor(provider: String?, catalog: ModelCatalog): Color = when (providerAccent(provider, catalog)) {
+    ProviderAccent.PRIMARY -> NimbalystColors.primary
+    ProviderAccent.GREEN -> IosSystemColors.green
+    ProviderAccent.PURPLE -> IosSystemColors.purple
+    ProviderAccent.NEUTRAL -> IosSystemColors.gray
 }
+
+internal enum class ProviderAccent { PRIMARY, GREEN, PURPLE, NEUTRAL }
+
+/** Which accent token a provider resolves to; unknown provider or token is neutral. */
+internal fun providerAccent(provider: String?, catalog: ModelCatalog): ProviderAccent =
+    when (catalog.provider(provider)?.accent?.lowercase()) {
+        "primary" -> ProviderAccent.PRIMARY
+        "green" -> ProviderAccent.GREEN
+        "purple" -> ProviderAccent.PURPLE
+        else -> ProviderAccent.NEUTRAL
+    }
 
 /** iOS dark-mode system colors that the iOS badges use directly (.green, .orange, .gray, .purple). */
 internal object IosSystemColors {
