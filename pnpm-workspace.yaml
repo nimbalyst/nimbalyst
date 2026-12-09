@@ -105,6 +105,12 @@ overrides:
   # Electron 45 and throws during the native rebuild. 4.36.0 is the first release
   # that maps Electron 45 to ABI 150. Remove when @electron/rebuild pulls it in.
   '@electron/rebuild>node-abi': 4.36.0
+  # GHSA-37g9-w4hg-h9qr: a peer can exhaust memory by flooding pings while not
+  # reading the automatic pongs. 8.23.0 and 6.2.7 (published 2026-11-12) are
+  # the first fixed releases; exact pins keep newer, un-aged releases out.
+  # Remove once every consumer's own range resolves a fixed version.
+  ws@^8.0.0: 8.23.0
+  ws@^6.0.0: 6.2.7
 
 patchedDependencies:
   '@lexical/yjs@0.53.0': patches/@lexical__yjs@0.53.0.patch
