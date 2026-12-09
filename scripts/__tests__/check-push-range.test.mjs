@@ -24,11 +24,13 @@ function expectRefusal(fn, pattern) {
 
 test('evaluateCommits applies the policy per commit against the first parent', () => {
   const many = Array.from({ length: LARGE_COMMIT_FILE_LIMIT + 1 }, (_, i) => `f${i}.ts`);
+  const changed = (paths, status = 'M') => paths.map((path) => ({ status, path }));
   const commits = [
-    { sha: 'a'.repeat(40), parents: ['1'], paths: ['src/ok.ts'] },
-    { sha: 'b'.repeat(40), parents: ['1'], paths: ['nimbalyst-local/x.md', 'src/ok.ts'] },
-    { sha: 'c'.repeat(40), parents: ['1', '2'], paths: many },
-    { sha: 'd'.repeat(40), parents: ['1', '2', '3'], paths: ['x'] },
+    { sha: 'a'.repeat(40), parents: ['1'], entries: changed(['src/ok.ts']) },
+    { sha: 'b'.repeat(40), parents: ['1'], entries: changed(['nimbalyst-local/x.md', 'src/ok.ts']) },
+    { sha: 'c'.repeat(40), parents: ['1', '2'], entries: changed(many) },
+    { sha: 'd'.repeat(40), parents: ['1', '2', '3'], entries: changed(['x']) },
+    { sha: 'e'.repeat(40), parents: ['1'], entries: changed(['.claude/agent-mistakes.md'], 'D') },
   ];
   const problems = evaluateCommits(commits, {});
   assert.deepEqual(problems.map(({ sha, kind }) => [sha[0], kind]), [['b', 'forbidden'], ['c', 'size'], ['d', 'parents']]);
@@ -64,6 +66,18 @@ test('CLI refuses a range whose commits leak local files or exceed the limit, in
   git(['config', SIZE_LIMIT_CONFIG_KEY, 'true']);
   expectRefusal(() => runCheck(repo, `${base}..HEAD`), new RegExp(`${merge.slice(0, 9)} size: ${half * 2} files changed`));
   assert.match(runCheck(repo, `${base}..HEAD`, { NIMBALYST_LARGE_COMMIT: '1' }), /OK: 4 outgoing commit/);
+});
+
+test('CLI allows a commit that removes an already-tracked forbidden file, as the commit-time check does', (t) => {
+  const { repo, git } = makeScratchRepo(t, 'nim-push-range-untrack-');
+  const base = commitFiles(repo, git, 'published leak', ['.claude/agent-mistakes.md', 'src/app.ts'], { force: true });
+  git(['rm', '-q', '--cached', '--', '.claude/agent-mistakes.md']);
+  git(['commit', '-q', '-m', 'stop tracking the mistake log']);
+  assert.match(runCheck(repo, `${base}..HEAD`), /OK: 1 outgoing commit/);
+
+  // Re-adding it in a later outgoing commit is still refused.
+  const readd = commitFiles(repo, git, 'track it again', ['.claude/agent-mistakes.md'], { force: true });
+  expectRefusal(() => runCheck(repo, `${base}..HEAD`), new RegExp(`${readd.slice(0, 9)} forbidden: \\.claude/agent-mistakes\\.md`));
 });
 
 test('the pre-push hook runs the range check on merge-base..HEAD', () => {
