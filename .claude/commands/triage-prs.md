@@ -10,7 +10,7 @@ for every PR that hasn't been looked at yet:
 1. **Priority** — how important is this to merge, relative to everything else
    in the queue? (`low` / `medium` / `high` / `critical`)
 2. **Is it worth a deep review right now**, or is it blocked (CI failing,
-   conflicts, needs contributor changes) / clearly out of scope / too stale to
+   conflicts, needs maintainer landing fixes) / clearly out of scope / too stale to
    bother with yet?
 
 For the ones worth a deep review, let me pick a subset and spawn isolated
@@ -202,8 +202,8 @@ don't get spawned for review by mistake.
 - #398 "Refactor IPC listener registration" — L, CI failing (lint), conflicts
     @regular-contrib. Why: touches ipc-listeners.md's central-registration
     pattern — high value if it lands clean.
-    BLOCKED: CI failing + merge conflicts. Recommend: comment asking for a
-    rebase + fix before review.
+    BLOCKED: CI failing + merge conflicts. Recommend: deep-review first, then
+    handle the rebase and fixes through `/land-contribution` if it is worth landing.
 
 ## medium (N)
 ...
