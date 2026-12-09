@@ -90,6 +90,99 @@ describe('desktop Flash catalog changes', () => {
     for (const manager of [setup([]), setup([key], true)]) {
       expect(await discoverGeminiModels(manager)).toEqual([]);
       await expect(manager.resolveModelEnum('gemini-3.7-flash-low', ep)).rejects.toThrow();
+      await expect(manager.resolveModelEnum(DEFAULT_GEMINI_MODEL_KEY, ep)).rejects.toThrow(
+        /No compatible Gemini model is available/,
+      );
     }
+  });
+
+  it('discovers entitled top-tier non-Flash models and resolves cold default when no Flash model is entitled (#2068)', async () => {
+    const manager = new AntigravityServerManager();
+    vi.spyOn(manager, 'findRunningEndpoint').mockResolvedValue(ep);
+    vi.spyOn(manager as unknown as { rpc: (method: string) => Promise<unknown> }, 'rpc').mockImplementation(async method => {
+      if (method === 'GetUserStatus') {
+        return {
+          userStatus: {
+            cascadeModelConfigData: {
+              clientModelConfigs: [
+                { modelOrAlias: { model: 'H_LOW' }, label: 'Gemini 4 Hydrogen (Low)' },
+                { modelOrAlias: { model: 'H_MED' }, label: 'Gemini 4 Hydrogen (Medium)' },
+                { modelOrAlias: { model: 'H_HIGH' }, label: 'Gemini 4 Hydrogen (High)' },
+                { modelOrAlias: { model: 'H_XHIGH' }, label: 'Gemini 4 Hydrogen (XHigh)' },
+                { modelOrAlias: { model: 'CARBON' }, label: 'Gemini 4 Carbon' },
+                { modelOrAlias: { model: 'NEON' }, label: 'Gemini 4 Neon' },
+                { modelOrAlias: { model: 'FLASH' }, disabled: true },
+              ],
+            },
+          },
+        };
+      }
+      return {
+        response: {
+          models: {
+            [key]: { model: 'FLASH', apiProvider: google },
+            'gemini-4-hydrogen-low': { model: 'H_LOW', displayName: 'Gemini 4 Hydrogen (Low)', apiProvider: google },
+            'gemini-4-hydrogen-medium': { model: 'H_MED', displayName: 'Gemini 4 Hydrogen (Medium)', apiProvider: google },
+            'gemini-4-hydrogen-high': { model: 'H_HIGH', displayName: 'Gemini 4 Hydrogen (High)', apiProvider: google },
+            'gemini-4-hydrogen-xhigh': { model: 'H_XHIGH', displayName: 'Gemini 4 Hydrogen (XHigh)', apiProvider: google },
+            'gemini-4-carbon': { model: 'CARBON', apiProvider: google },
+            'gemini-4-neon': { model: 'NEON', displayName: 'Gemini 4 Neon', apiProvider: google },
+            'gemini-4-hydrogen-sonar': { model: 'SONAR', apiProvider: google },
+          },
+          tieredModelIds: { flash: [key] },
+        },
+      };
+    });
+
+    expect(await discoverGeminiModels(manager)).toEqual([
+      { key: 'gemini-4-carbon', displayName: 'Gemini 4 Carbon' },
+      { key: 'gemini-4-hydrogen-high', displayName: 'Gemini 4 Hydrogen (High)' },
+      { key: 'gemini-4-hydrogen-low', displayName: 'Gemini 4 Hydrogen (Low)' },
+      { key: 'gemini-4-hydrogen-medium', displayName: 'Gemini 4 Hydrogen (Medium)' },
+      { key: 'gemini-4-hydrogen-xhigh', displayName: 'Gemini 4 Hydrogen (XHigh)' },
+      { key: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+    ]);
+    // Cold-start default falls back to an entitled non-Flash model rather than failing.
+    expect(await manager.resolveModelEnum(DEFAULT_GEMINI_MODEL_KEY, ep)).toBe('H_MED');
+    // Explicit top-tier models resolve directly.
+    expect(await manager.resolveModelEnum('gemini-4-hydrogen-xhigh', ep)).toBe('H_XHIGH');
+    expect(await manager.resolveModelEnum('gemini-4-carbon', ep)).toBe('CARBON');
+    // A saved Flash tier still does not silently jump to a non-Flash model family.
+    await expect(manager.resolveModelEnum('gemini-3.7-flash-low', ep)).rejects.toThrow(
+      /No compatible Gemini Flash model is available/,
+    );
+  });
+
+  it('prefers Flash for the cold default when both tiered Flash and top-tier models are entitled', async () => {
+    const manager = new AntigravityServerManager();
+    vi.spyOn(manager, 'findRunningEndpoint').mockResolvedValue(ep);
+    vi.spyOn(manager as unknown as { rpc: (method: string) => Promise<unknown> }, 'rpc').mockImplementation(async method => {
+      if (method === 'GetUserStatus') {
+        return {
+          userStatus: {
+            cascadeModelConfigData: {
+              clientModelConfigs: [
+                { modelOrAlias: { model: 'H_MED' }, label: 'Gemini 4 Hydrogen (Medium)' },
+              ],
+            },
+          },
+        };
+      }
+      return {
+        response: {
+          models: {
+            [key]: { model: 'FLASH', apiProvider: google },
+            'gemini-4-hydrogen-medium': { model: 'H_MED', displayName: 'Gemini 4 Hydrogen (Medium)', apiProvider: google },
+          },
+          tieredModelIds: { flash: [key] },
+        },
+      };
+    });
+
+    expect(await discoverGeminiModels(manager)).toEqual([
+      { key, displayName: 'Gemini 3.8 Flash' },
+      { key: 'gemini-4-hydrogen-medium', displayName: 'Gemini 4 Hydrogen (Medium)' },
+    ]);
+    expect(await manager.resolveModelEnum(DEFAULT_GEMINI_MODEL_KEY, ep)).toBe('FLASH');
   });
 });
