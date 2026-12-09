@@ -1927,7 +1927,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
    * itself or a stuck-running session strands its queue forever (NIM-2434).
    */
   async interruptCurrentTurn(): Promise<InterruptTurnResult> {
-    if (!this.leadQuery) {
+    const query = this.leadQuery;
+    const controller = this.abortController;
+    if (!query) {
       console.log('[CLAUDE-CODE] interruptCurrentTurn: no active lead query, falling back to abort');
       const outcome = await super.interruptCurrentTurn();
       return { ...outcome, hadActiveTurn: false };
@@ -1936,17 +1938,21 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     console.log('[CLAUDE-CODE] interruptCurrentTurn: interrupting active lead query');
     this.wasInterrupted = true;
 
-    // Resolve the interrupt promise so the Promise.race in the streaming loop
-    // settles immediately without waiting for the SDK subprocess.
+    try {
+      await query.interrupt();
+    } catch (err) {
+      console.warn('[CLAUDE-CODE] interruptCurrentTurn: interrupt() failed (transport may be closed):', err);
+      // An attempted interrupt is not an acknowledgement. The original
+      // iterator can still finish normally or be stopped by the existing abort.
+      return { method: 'interrupt' };
+    }
+
+    // Terminal settlement or another turn may have replaced this owner while
+    // the SDK was acknowledging. Do not release a successor's waiter or tasks.
+    if (this.leadQuery !== query || this.abortController !== controller) return { method: 'interrupt' };
     if (this.interruptResolve) {
       this.interruptResolve();
       this.interruptResolve = null;
-    }
-
-    try {
-      await this.leadQuery.interrupt();
-    } catch (err) {
-      console.warn('[CLAUDE-CODE] interruptCurrentTurn: interrupt() failed (transport may be closed):', err);
     }
 
     // Background sub-agent tasks stream their task_notification on the query we

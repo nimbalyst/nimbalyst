@@ -140,6 +140,147 @@ describe('overlapping ClaudeCodeProvider turns', () => {
   });
   afterEach(() => AISessionsRepository.clearStore());
 
+  async function waitForInterruptWaiter(provider: ClaudeCodeProvider) {
+    const internals = provider as unknown as { interruptResolve: (() => void) | null };
+    await waitForQueries(1);
+    await vi.waitFor(() => expect(typeof internals.interruptResolve).toBe('function'));
+  }
+
+  it('keeps the original reply active until the SDK acknowledges the interrupt', async () => {
+    const provider = await makeProvider();
+    let acknowledge!: () => void;
+    const ack = new Promise<void>(resolve => { acknowledge = resolve; });
+    const interrupt = vi.fn(() => ack);
+    queryMock.mockImplementationOnce(({ options }: { options: { abortController: AbortController } }) => ({
+      ...liveQuery(options.abortController), interrupt,
+    }));
+    let settled = false;
+    const running = drain(provider, 'ordinary message').then(() => { settled = true; });
+    let cut: ReturnType<typeof provider.interruptCurrentTurn> | undefined;
+    try {
+      await waitForInterruptWaiter(provider);
+      cut = provider.interruptCurrentTurn();
+      await vi.waitFor(() => expect(interrupt).toHaveBeenCalledOnce());
+      await new Promise(resolve => setTimeout(resolve, 30));
+      expect(settled).toBe(false);
+      expect(provider.isLeadBusy()).toBe(true);
+      acknowledge();
+      expect(await cut).toEqual({ method: 'interrupt' });
+      await running;
+      expect(settled).toBe(true);
+    } finally { acknowledge(); provider.abort(); await running; await cut; }
+  });
+
+  it('a rejected interrupt leaves the original response available for normal terminal settlement', async () => {
+    const provider = await makeProvider();
+    let rejectAck!: (cause: Error) => void;
+    let resolveAck!: () => void;
+    let terminal!: () => void;
+    const ack = new Promise<void>((resolve, reject) => { resolveAck = resolve; rejectAck = reject; });
+    const terminalFrame = new Promise<void>(resolve => { terminal = resolve; });
+    const interrupt = vi.fn(() => ack);
+    queryMock.mockImplementationOnce(() => ({
+      async *[Symbol.asyncIterator]() {
+        yield INIT_CHUNK;
+        await terminalFrame;
+        yield ASSISTANT_CHUNK;
+        yield RESULT_CHUNK;
+      },
+      interrupt, streamInput: async () => {}, close: vi.fn(),
+    }));
+    let settled = false;
+    const running = drain(provider, 'ordinary message').then(() => { settled = true; });
+    let cut: ReturnType<typeof provider.interruptCurrentTurn> | undefined;
+    try {
+      await waitForInterruptWaiter(provider);
+      cut = provider.interruptCurrentTurn();
+      await vi.waitFor(() => expect(interrupt).toHaveBeenCalledOnce());
+      rejectAck(new Error('fixture acknowledgement lost'));
+      expect(await cut).toEqual({ method: 'interrupt' });
+      await new Promise(resolve => setTimeout(resolve, 30));
+      expect(settled).toBe(false);
+      expect(provider.isLeadBusy()).toBe(true);
+      terminal();
+      await running;
+      expect(settled).toBe(true);
+    } finally { terminal(); resolveAck(); provider.abort(); await running; await cut; }
+  });
+
+  it.each(['terminal frame', 'SDK iterator end'] as const)('allows %s before ACK without affecting the next reply', async ending => {
+    const provider = await makeProvider();
+    let acknowledge!: () => void;
+    let terminal!: () => void;
+    const ack = new Promise<void>(resolve => { acknowledge = resolve; });
+    const finish = new Promise<void>(resolve => { terminal = resolve; });
+    const interrupt = vi.fn(() => ack);
+    queryMock.mockImplementationOnce(() => ({
+      async *[Symbol.asyncIterator]() {
+        yield INIT_CHUNK;
+        await finish;
+        if (ending === 'terminal frame') {
+          yield ASSISTANT_CHUNK;
+          yield RESULT_CHUNK;
+        }
+      },
+      interrupt, streamInput: async () => {}, close: vi.fn(),
+    }));
+    let settled = false;
+    const first = drain(provider, 'first').then(() => { settled = true; });
+    let second: Promise<void> | undefined;
+    let secondSettled = false;
+    let cut: ReturnType<typeof provider.interruptCurrentTurn> | undefined;
+    try {
+      await waitForInterruptWaiter(provider);
+      cut = provider.interruptCurrentTurn();
+      await vi.waitFor(() => expect(interrupt).toHaveBeenCalledOnce());
+      await new Promise(resolve => setTimeout(resolve, 30));
+      expect(settled).toBe(false);
+      terminal();
+      await first;
+      expect(settled).toBe(true);
+      second = drain(provider, 'second').then(() => { secondSettled = true; });
+      await waitForQueries(2);
+      const internals = provider as unknown as { leadQuery: unknown; abortController: AbortController | null; interruptResolve: (() => void) | null };
+      await vi.waitFor(() => expect(typeof internals.interruptResolve).toBe('function'));
+      const next = started[0];
+      expect(internals.leadQuery).toBe(next);
+      const nextWaiter = internals.interruptResolve;
+      acknowledge();
+      expect(await cut).toEqual({ method: 'interrupt' });
+      expect(internals.leadQuery).toBe(next);
+      expect(internals.abortController).toBe(next.controller);
+      expect(internals.interruptResolve).toBe(nextWaiter);
+      expect(next.controller.signal.aborted).toBe(false);
+      expect(secondSettled).toBe(false);
+    } finally { terminal(); acknowledge(); provider.abort(); await first; await second; await cut; }
+  });
+
+  it('hard Stop stays responsive when an SDK interrupt acknowledgement is pending', async () => {
+    const provider = await makeProvider();
+    let acknowledge!: () => void;
+    const ack = new Promise<void>(resolve => { acknowledge = resolve; });
+    const interrupt = vi.fn(() => ack);
+    let controller!: AbortController;
+    queryMock.mockImplementationOnce(({ options }: { options: { abortController: AbortController } }) => {
+      controller = options.abortController;
+      return { ...liveQuery(controller), interrupt };
+    });
+    const running = drain(provider, 'ordinary message');
+    let cut: ReturnType<typeof provider.interruptCurrentTurn> | undefined;
+    let cutSettled = false;
+    try {
+      await waitForInterruptWaiter(provider);
+      cut = provider.interruptCurrentTurn().then(result => { cutSettled = true; return result; });
+      await vi.waitFor(() => expect(interrupt).toHaveBeenCalledOnce());
+      provider.abort();
+      await running;
+      expect(controller.signal.aborted).toBe(true);
+      expect(cutSettled).toBe(false);
+      acknowledge();
+      await cut;
+    } finally { acknowledge(); provider.abort(); await running; await cut; }
+  });
+
   it('keeps the newer turn stoppable after the older turn tears down', async () => {
     const provider = await makeProvider();
     const internals = provider as unknown as { leadQuery: unknown; abortController: AbortController | null };
