@@ -165,7 +165,10 @@ export async function handleAskUserQuestion(
   // is still needed by the settle path (CLI defers turn-state to the PID watcher).
   const isCliSession = await isClaudeCliSession(sessionId);
   const isCodex = provider === "openai-codex";
-  if (isCodex && !questionTurn?.active) {
+  // An already-ended CLI turn has no answerable prompt to wait on.
+  // Active CLI turns still use the observed transcript and normal answer path.
+  if ((isCodex && !questionTurn?.active) ||
+      (isCliSession && sessionId && !getSessionStateManager().isSessionActive(sessionId))) {
     return {
       content: [
         {
