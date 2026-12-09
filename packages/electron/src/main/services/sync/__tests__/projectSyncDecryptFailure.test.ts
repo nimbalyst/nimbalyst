@@ -16,6 +16,22 @@ import { inspect } from 'util';
 import { createHash } from 'crypto';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, unlink, utimes, writeFile } from 'fs/promises';
 
+// readFile passes through, so a test can fail or hold one path's read (the EACCES Node gives where chmod cannot: root, Windows).
+const { fsMock, buildFsMock } = vi.hoisted(() => {
+  const fsMock = { real: null as any, readFile: null as any, module: null as Record<string, unknown> | null };
+  const buildFsMock = async (importOriginal: () => Promise<Record<string, any>>) => {
+    if (fsMock.module) return fsMock.module;
+    const real = await importOriginal();
+    fsMock.real = real.readFile;
+    fsMock.readFile = vi.fn(real.readFile);
+    fsMock.module = { ...real, readFile: fsMock.readFile, default: { ...real.default, readFile: fsMock.readFile } };
+    return fsMock.module;
+  };
+  return { fsMock, buildFsMock };
+});
+vi.mock('fs/promises', (importOriginal) => buildFsMock(importOriginal as () => Promise<Record<string, any>>));
+vi.mock('node:fs/promises', (importOriginal) => buildFsMock(importOriginal as () => Promise<Record<string, any>>));
+
 const syncConfig = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
 vi.mock('../../SyncManager', () => ({ getPersonalDocSyncConfig: () => syncConfig.current }));
 vi.mock('../../StytchAuthService', async (importOriginal) => ({
@@ -55,6 +71,12 @@ type Field = 'path' | 'title' | 'content';
 type Line = { level: 'debug' | 'info' | 'warn' | 'error'; text: string };
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
+/** The syncId the service derives for a `/`-separated workspace path: the hash of the native relative path. */
+const idOf = (rel: string) => sha256(path.join(...rel.split('/')));
+/** The syncId another platform's desktop derives for the same path (the other separator). */
+const foreignIdOf = (rel: string) => sha256(path.sep === '/' ? rel.split('/').join('\\') : rel);
+/** A native relative path as `/`-separated, for comparisons only. */
+const posixRel = (rel: string) => rel.split(path.sep).join('/');
 const T0 = Math.floor((Date.now() - 600_000) / 1000) * 1000;
 const SERVER_WRITES = ['fileContentPush', 'fileContentBatchPush', 'fileDelete'];
 
@@ -81,7 +103,7 @@ async function entry(rel: string, content: string, lastModifiedAt: number, bad: 
   const k = (f: Field) => (bad.includes(f) ? wrongKey : key);
   const [p, t, c] = await Promise.all([enc(rel, k('path')), enc(opts.title ?? path.basename(rel, '.md'), k('title')), enc(content, k('content'))]);
   return {
-    syncId: opts.syncId ?? sha256(rel), encryptedPath: p.encrypted, pathIv: p.iv, encryptedTitle: t.encrypted, titleIv: t.iv,
+    syncId: opts.syncId ?? idOf(rel), encryptedPath: p.encrypted, pathIv: p.iv, encryptedTitle: t.encrypted, titleIv: t.iv,
     encryptedContent: c.encrypted, contentIv: c.iv, contentHash: sha256(content), lastModifiedAt, hasYjs: false,
   };
 }
@@ -109,7 +131,7 @@ async function pushesSince(mark: number) {
   const out: Array<{ syncId: string; relativePath: string; content: string }> = [];
   for (const m of FakeSocket.log.slice(mark)) {
     const files = m.type === 'fileContentPush' ? [m] : m.type === 'fileContentBatchPush' ? m.files : [];
-    for (const f of files) out.push({ syncId: f.syncId, relativePath: await dec(f.encryptedPath, f.pathIv), content: await dec(f.encryptedContent, f.contentIv) });
+    for (const f of files) out.push({ syncId: f.syncId, relativePath: posixRel(await dec(f.encryptedPath, f.pathIv)), content: await dec(f.encryptedContent, f.contentIv) });
   }
   return out;
 }
@@ -144,7 +166,7 @@ async function tree(root: string) {
     for (const d of await readdir(dir, { withFileTypes: true })) {
       const p = path.join(dir, d.name);
       if (d.isDirectory()) await walk(p);
-      else out.push([path.relative(root, p), await readFile(p, 'utf-8'), (await stat(p)).mtimeMs]);
+      else out.push([posixRel(path.relative(root, p)), await readFile(p, 'utf-8'), (await stat(p)).mtimeMs]);
     }
   };
   await walk(root);
@@ -180,6 +202,40 @@ async function expectUntouched(before: Awaited<ReturnType<typeof serviceState>>,
   expect(naming).toEqual([]);
 }
 
+/**
+ * Make `abs` unreadable: chmod 000 where that denies reads (not as root, not on Windows), or the EACCES Node
+ * gives on opening such a file, injected for that one path. Returns the undo.
+ */
+async function cannotRead(abs: string, how: 'chmod' | 'injected'): Promise<() => Promise<void>> {
+  if (how === 'chmod') {
+    await chmod(abs, 0o000);
+    return () => chmod(abs, 0o644);
+  }
+  fsMock.readFile.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+    if (String(p) !== abs) return fsMock.real(p, ...rest);
+    throw Object.assign(new Error(`EACCES: permission denied, open '${abs}'`), { code: 'EACCES', errno: -13, syscall: 'open', path: abs });
+  });
+  return async () => { fsMock.readFile.mockImplementation(fsMock.real); };
+}
+
+/** Hold the next read of `abs` until the test releases it; other reads pass through. */
+function holdNextRead(abs: string) {
+  let enter!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>((r) => { enter = r; });
+  const gate = new Promise<void>((r) => { release = r; });
+  let held = false;
+  fsMock.readFile.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+    if (!held && String(p) === abs) {
+      held = true;
+      enter();
+      await gate;
+    }
+    return fsMock.real(p, ...rest);
+  });
+  return { entered, release };
+}
+
 /** Replace the pause before a delete's re-check with a gate the test opens. */
 function gateDeleteRecheck() {
   let enter!: () => void;
@@ -212,7 +268,7 @@ beforeEach(async () => {
   service = new ProjectFileSyncService();
   // Collect the promises of the service work the provider's callbacks start (the wiring itself does not return them).
   pending = [];
-  for (const name of ['handleSyncResponse', 'handleRemoteFileUpdate', 'handleRemoteFileDelete', 'flushDeferredWrite']) {
+  for (const name of ['handleSyncResponse', 'handleRemoteFileUpdate', 'handleRemoteFileDelete', 'flushDeferredWrite', 'flushDeferredDelete']) {
     const real = (service as any)[name].bind(service);
     (service as any)[name] = (...args: unknown[]) => {
       const p = real(...args);
@@ -228,6 +284,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.useRealTimers();
+  fsMock.readFile.mockImplementation(fsMock.real);
   await settle();
   service.shutdown();
   dirtyEditorRegistry.clear();
@@ -241,7 +298,7 @@ afterEach(async () => {
 describe('a sync response entry that fails to decrypt', () => {
   it('PM-D1: content that fails leaves a synced doc, its baseline and the server alone, and the readable re-offer of that version is written', async () => {
     await connectWith({ 'docs/a.md': 'v1 local\n' });
-    const id = sha256('docs/a.md');
+    const id = idOf('docs/a.md');
     const before = await serviceState();
     const mark = marks();
 
@@ -257,7 +314,7 @@ describe('a sync response entry that fails to decrypt', () => {
 
   it('PM-D3: a path that fails writes nothing for a doc new here: no unknown.md, no file at its path, no file-map entry or baseline', async () => {
     await connectWith({ 'docs/a.md': 'v1 local\n' });
-    const id = sha256('notes/b.md');
+    const id = idOf('notes/b.md');
     const before = await serviceState();
     const mark = marks();
 
@@ -271,7 +328,7 @@ describe('a sync response entry that fails to decrypt', () => {
 
   it('PM-D5: two newer docs whose paths fail push nothing of any kind, and make no unknown or conflict copy', async () => {
     await connectWith({ 'docs/c.md': 'c v1\n', 'docs/d.md': 'd v1\n' });
-    const ids = [sha256('docs/c.md'), sha256('docs/d.md')];
+    const ids = [idOf('docs/c.md'), idOf('docs/d.md')];
     const before = await serviceState();
     const mark = marks();
 
@@ -286,7 +343,7 @@ describe('a sync response entry that fails to decrypt', () => {
 
   it('PM-D6: with a real synced unknown.md at the root, a doc whose path fails neither overwrites it nor pushes it under the doc\'s id', async () => {
     await connectWith({ 'unknown.md': 'a real note named unknown\n', 'docs/d.md': 'd v1\n' });
-    const id = sha256('docs/d.md');
+    const id = idOf('docs/d.md');
     const before = await serviceState();
     const mark = marks();
 
@@ -299,7 +356,7 @@ describe('a sync response entry that fails to decrypt', () => {
 
   it('PM-D7: a path that fails, for a doc synced here at exactly the offered version, sends no fileDelete', async () => {
     await connectWith({ 'docs/e.md': 'e v1\n' });
-    const id = sha256('docs/e.md');
+    const id = idOf('docs/e.md');
     const before = await serviceState();
     const mark = marks();
 
@@ -312,7 +369,7 @@ describe('a sync response entry that fails to decrypt', () => {
 
   it('PM-D8: content that fails, for a doc new here, creates no file at its path', async () => {
     await connectWith({ 'docs/a.md': 'v1 local\n' });
-    const id = sha256('docs/n.md');
+    const id = idOf('docs/n.md');
     const before = await serviceState();
     const mark = marks();
 
@@ -323,7 +380,7 @@ describe('a sync response entry that fails to decrypt', () => {
 
   it('PM-D9 (Q2): a doc whose title alone fails is written as offered, and the title failure is logged once', async () => {
     await connectWith({ 'docs/t.md': 't v1\n' });
-    const id = sha256('docs/t.md');
+    const id = idOf('docs/t.md');
 
     await respond({ updatedFiles: [await entry('docs/t.md', 't v2 from phone\n', T0 + 60_000, ['title'])] });
     expect(await readFile(path.join(ws, 'docs/t.md'), 'utf-8')).toBe('t v2 from phone\n');
@@ -341,7 +398,7 @@ describe('a sync response entry that fails to decrypt', () => {
     await connectWith({
       'docs/bad.md': 'bad v1\n', 'docs/good.md': 'good v1\n', 'docs/need.md': 'need v1\n', 'docs/gone.md': 'gone v1\n', 'docs/conf.md': 'conf v1\n',
     });
-    const id = (rel: string) => sha256(rel);
+    const id = (rel: string) => idOf(rel);
     // Edited here with no save event yet; the server asks for it.
     await writeDocs(ws, { 'docs/need.md': 'need v2 here\n' }, T0 + 30_000);
     // A push of conf whose ack was lost; this response settles it.
@@ -384,11 +441,11 @@ describe('a sync response entry that fails to decrypt', () => {
     const updatedFiles = await Promise.all([0, 1, 2, 3, 4, 5].map((i) => entry(`docs/k${i}.md`, `k${i} v2 from phone\n`, T0 + 60_000, all)));
     const newFiles = await Promise.all([0, 1, 2, 3, 4, 5].map((i) => entry(`docs/n${i}.md`, `n${i} from phone\n`, T0 + 60_000, all)));
 
-    await respond({ updatedFiles, newFiles, needFromClient: [sha256('docs/mine.md')] });
+    await respond({ updatedFiles, newFiles, needFromClient: [idOf('docs/mine.md')] });
 
     expect(await tree(ws)).toEqual(treeBefore);
     expect(sentSince(mark.sent, ['fileDelete', 'fileContentPush'])).toEqual([]);
-    expect(await pushesSince(mark.sent)).toEqual([{ syncId: sha256('docs/mine.md'), relativePath: 'docs/mine.md', content: 'mine v2 here\n' }]);
+    expect(await pushesSince(mark.sent)).toEqual([{ syncId: idOf('docs/mine.md'), relativePath: 'docs/mine.md', content: 'mine v2 here\n' }]);
     const summary = wrongKeyLines();
     expect(summary).toHaveLength(1);
     expect(summary[0].text).toContain('12');
@@ -417,10 +474,10 @@ describe('a sync response entry that fails to decrypt', () => {
     expect(skipLines()).toEqual([]);
   });
 
-  it('PM-D17: a readable entry is written whatever its syncId hashes from (Windows backslash ids, other ids)', async () => {
+  it('PM-D17: a readable entry is written whatever its syncId hashes from (the other platform\'s separator, other ids)', async () => {
     await connectWith({ 'docs/a.md': 'v1 local\n' });
     await respond({ newFiles: [
-      await entry('docs/w.md', 'w\n', T0 + 60_000, [], { syncId: sha256('docs\\w.md') }),
+      await entry('docs/w.md', 'w\n', T0 + 60_000, [], { syncId: foreignIdOf('docs/w.md') }),
       await entry('docs/r.md', 'r\n', T0 + 60_000, [], { syncId: 'f'.repeat(64) }),
       await entry('docs\\v.md', 'v\n', T0 + 60_000, [], { syncId: sha256('docs/v.md') }),
     ] });
@@ -448,9 +505,9 @@ describe('a sync response entry that fails to decrypt', () => {
       expect(await readdir(ws)).not.toContain('unknown.md');
       await expect(stat(path.join(ws, 'docs/m2.md'))).rejects.toMatchObject({ code: 'ENOENT' });
       await expect(stat(path.join(ws, 'docs/m3.md'))).rejects.toMatchObject({ code: 'ENOENT' });
-      expect(titleLines(sha256('docs/m1.md')).map((l) => l.text)).toEqual([expect.stringContaining('title (TypeError)')]);
-      expect(skipLines(sha256('docs/m2.md')).map((l) => l.text)).toEqual([expect.stringContaining('path (OperationError)')]);
-      expect(skipLines(sha256('docs/m3.md')).map((l) => l.text)).toEqual([expect.stringContaining('content (OperationError)')]);
+      expect(titleLines(idOf('docs/m1.md')).map((l) => l.text)).toEqual([expect.stringContaining('title (TypeError)')]);
+      expect(skipLines(idOf('docs/m2.md')).map((l) => l.text)).toEqual([expect.stringContaining('path (OperationError)')]);
+      expect(skipLines(idOf('docs/m3.md')).map((l) => l.text)).toEqual([expect.stringContaining('content (OperationError)')]);
       expect(unhandled).not.toHaveBeenCalled();
     } finally {
       process.off('unhandledRejection', unhandled);
@@ -459,8 +516,8 @@ describe('a sync response entry that fails to decrypt', () => {
 
   it('PM-D21: the next sync request announces a skipped doc exactly as before, so the server offers it again', async () => {
     await connectWith({ 'docs/a.md': 'v1 local\n' });
-    const id = sha256('docs/a.md');
-    const newId = sha256('docs/n.md');
+    const id = idOf('docs/a.md');
+    const newId = idOf('docs/n.md');
     await provider.resync('proj');
     const announced = (req: any) => ({ a: req.files.find((f: any) => f.syncId === id), n: req.files.find((f: any) => f.syncId === newId) });
     const before = announced(requests().at(-1));
@@ -481,7 +538,7 @@ describe('a sync response entry that fails to decrypt', () => {
 describe('a live broadcast that fails to decrypt', () => {
   it('PM-D2: content that fails leaves a synced doc, its baseline and the server alone', async () => {
     await connectWith({ 'docs/a.md': 'v1 local\n' });
-    const id = sha256('docs/a.md');
+    const id = idOf('docs/a.md');
     const before = await serviceState();
     const mark = marks();
 
@@ -493,7 +550,7 @@ describe('a live broadcast that fails to decrypt', () => {
 
   it('PM-D4: a path that fails writes no unknown.md for a doc new here', async () => {
     await connectWith({ 'docs/a.md': 'v1 local\n' });
-    const id = sha256('notes/b.md');
+    const id = idOf('notes/b.md');
     const before = await serviceState();
     const mark = marks();
 
@@ -525,7 +582,7 @@ describe('the log of a doc that fails to decrypt', () => {
 
     const p = skipLines(pathFails.syncId);
     const c = skipLines(contentFails.syncId);
-    const m = skipLines(sha256('docs/m.md'));
+    const m = skipLines(idOf('docs/m.md'));
     expect([p.length, c.length, m.length]).toEqual([1, 1, 1]);
     expect(p[0].text).toContain('path (OperationError)');
     expect(p[0].text).not.toContain('content (');
@@ -546,7 +603,7 @@ describe('the log of a doc that fails to decrypt', () => {
 
   it('PM-D13: a doc is logged once per run per project, across responses, reconnects and a broadcast; another project with the same path gets its own line', async () => {
     const first = await connectWith({ 'docs/x.md': 'x v1\n' });
-    const id = sha256('docs/x.md');
+    const id = idOf('docs/x.md');
     const bad = () => entry('docs/x.md', 'x v2 from phone\n', T0 + 60_000, ['content']);
     await respond({ updatedFiles: [await bad()] });
 
@@ -602,7 +659,7 @@ describe('the log of a doc that fails to decrypt', () => {
 describe('a skipped doc is offered again', () => {
   it('PM-D15: after a logged skip, the readable re-offer of that version and a later readable broadcast are both written', async () => {
     await connectWith({ 'docs/x.md': 'x v1\n' });
-    const id = sha256('docs/x.md');
+    const id = idOf('docs/x.md');
     await respond({ updatedFiles: [await entry('docs/x.md', 'x v2 from phone\n', T0 + 60_000, ['content'])] });
 
     await respond({ updatedFiles: [await entry('docs/x.md', 'x v2 from phone\n', T0 + 60_000)] });
@@ -631,7 +688,7 @@ describe('a skipped doc is offered again', () => {
     const mark = marks();
     await writeFile(path.join(ws, 'docs/s.md'), 's v2 saved here\n');
     await service.handleFileSaved(path.join(ws, 'docs/s.md'), ws, 'proj');
-    expect(await pushesSince(mark.sent)).toEqual([{ syncId: sha256('docs/s.md'), relativePath: 'docs/s.md', content: 's v2 saved here\n' }]);
+    expect(await pushesSince(mark.sent)).toEqual([{ syncId: idOf('docs/s.md'), relativePath: 'docs/s.md', content: 's v2 saved here\n' }]);
     expect(socket.sent.at(-1).type).toBe('fileContentPush');
   });
 });
@@ -668,12 +725,12 @@ describe('an unreadable message still supersedes a held delete (Q1)', () => {
 
   it('PM-D20 control: with no message during the hold, each delete goes out', async () => {
     await heldLocalDelete(async () => {});
-    expect(deletes()).toEqual([sha256(x)]);
+    expect(deletes()).toEqual([idOf(x)]);
   });
 
   it('PM-D20 control: a delete held by an offer goes out with no message during the hold', async () => {
     await heldOfferDelete(async () => {});
-    expect(deletes()).toEqual([sha256(x)]);
+    expect(deletes()).toEqual([idOf(x)]);
   });
 
   it('PM-D20: an unreadable broadcast of the doc during a held local delete supersedes it (no fileDelete)', async () => {
@@ -712,21 +769,24 @@ describe('an unreadable message still supersedes a held delete (Q1)', () => {
     expect(deletes()).toEqual([]);
   });
 
-  it('PM-D20: an unreadable broadcast drops a scheduled retry of an unknown local copy and schedules no retry of its own', async () => {
-    await connectWith({ [x]: 'x v1\n' });
-    const filePath = path.join(ws, x);
-    await chmod(filePath, 0o000);
-    try {
-      await respond({ updatedFiles: [await entry(x, 'x v2 from phone\n', T0 + 60_000)] });
-      const retries = () => [...(service as any).unknownRetries.keys()];
-      expect(retries()).toHaveLength(1);
-      // A readable message would drop the retry too, then decide for itself; this one has nothing to decide on.
-      await broadcast(await entry(x, 'x v3 from phone\n', T0 + 120_000, ['content']));
-      expect(retries()).toEqual([]);
-    } finally {
-      await chmod(filePath, 0o644);
-    }
-  });
+  const noChmod = process.getuid?.() === 0 || process.platform === 'win32';
+  for (const [how, skip] of [['injected', false], ['chmod', noChmod]] as const) {
+    it.skipIf(skip)(`PM-D20 (${how}): an unreadable broadcast drops a scheduled retry of an unknown local copy and schedules no retry of its own`, async () => {
+      await connectWith({ [x]: 'x v1\n' });
+      const filePath = path.join(ws, x);
+      const release = await cannotRead(filePath, how);
+      try {
+        await respond({ updatedFiles: [await entry(x, 'x v2 from phone\n', T0 + 60_000)] });
+        const retries = () => [...(service as any).unknownRetries.keys()];
+        expect(retries()).toHaveLength(1);
+        // A readable message would drop the retry too, then decide for itself; this one has nothing to decide on.
+        await broadcast(await entry(x, 'x v3 from phone\n', T0 + 120_000, ['content']));
+        expect(retries()).toEqual([]);
+      } finally {
+        await release();
+      }
+    });
+  }
 });
 
 describe('an unreadable message drops a remote write deferred for a dirty editor at the baseline (Q1, adversary r1 B1)', () => {
@@ -936,7 +996,7 @@ describe('an unreadable message keeps a deferred remote write newer than the bas
 
   it('R2-1 control delete (a remote delete of x after v2): the delete drops the deferred v2; the save re-pushes the edit', async () => {
     const out = await deferredThenSave(async () => {
-      await deliver({ type: 'fileDeleteBroadcast', syncId: sha256(x), fromConnectionId: 'tablet' });
+      await deliver({ type: 'fileDeleteBroadcast', syncId: idOf(x), fromConnectionId: 'tablet' });
     });
     expect(out.deferredBeforeSave).toEqual([]);
     expect(out.extras).toEqual([]);
@@ -997,6 +1057,376 @@ describe('an unreadable message keeps a deferred remote write newer than the bas
   });
 });
 
+describe('a deferred remote write an unreadable message overtook neither re-pushes nor deletes when replayed (review P1-1)', () => {
+  const x = 'docs/x.md';
+  const deferredContents = () => [...(service as any).deferredRemoteWrites.values()].map((w: any) => w.file.content);
+  const deletes = () => FakeSocket.log.filter((m) => m.type === 'fileDelete').map((m) => m.syncId);
+  const touch = (filePath: string, at: number) => utimes(filePath, new Date(at), new Date(at));
+  /** Track looks started by a retry timer or a save's redo too, so settle() waits for them. */
+  const trackLooks = () => {
+    const real = (service as any).writeRemoteFileToDisk.bind(service);
+    (service as any).writeRemoteFileToDisk = (...args: unknown[]) => { const p = real(...args); pending.push(p); return p; };
+  };
+
+  /** docs/x.md synced at v1 and open with unsaved edits; the phone's readable v2 is deferred; then, if asked, an unreadable v3 arrives. */
+  async function v2Deferred(unreadableV3: boolean) {
+    await connectWith({ [x]: 'x v1\n' });
+    const filePath = path.join(ws, x);
+    dirtyEditorRegistry.setDirty(filePath, true);
+    await broadcast(await entry(x, 'x v2 from phone\n', T0 + 60_000));
+    if (unreadableV3) await broadcast(await entry(x, 'x v3 from tablet\n', T0 + 120_000, ['content']));
+    expect(deferredContents()).toEqual(['x v2 from phone\n']);
+    return filePath;
+  }
+  /** The editor closes without saving; what went to the server since `mark`, and what is on disk. */
+  async function closeEditor(filePath: string, mark: ReturnType<typeof marks>) {
+    dirtyEditorRegistry.setDirty(filePath, false);
+    await settle();
+    return { sent: (await pushesSince(mark.sent)).map((p) => [p.relativePath, p.content]), deletes: deletes(), onDisk: await readFile(filePath, 'utf-8').catch(() => null) };
+  }
+
+  it('control: with no unreadable message, an mtime-only touch of unchanged v1 then closing re-pushes v1 (mtime last-writer-wins)', async () => {
+    const filePath = await v2Deferred(false);
+    await touch(filePath, T0 + 90_000);
+    const mark = marks();
+    expect(await closeEditor(filePath, mark)).toEqual({ sent: [[x, 'x v1\n']], deletes: [], onDisk: 'x v1\n' });
+  });
+
+  it('after an unreadable v3, an mtime-only touch of unchanged v1 then closing pushes nothing over v3', async () => {
+    const filePath = await v2Deferred(true);
+    await touch(filePath, T0 + 90_000);
+    const mark = marks();
+    expect(await closeEditor(filePath, mark)).toEqual({ sent: [], deletes: [], onDisk: 'x v1\n' });
+    expect(sentSince(mark.sent)).toEqual([]);
+  });
+
+  /**
+   * On a fresh connection, before the server's first sync response: x (synced at v1) is open with unsaved
+   * edits and the phone's readable v2 is deferred; another tool writes v2 to x and its save is pushed; then, if
+   * asked, an unreadable v3 arrives. The response (from a server without push acks) settles the push as stored,
+   * so the baseline reaches v2 after v3. Then x is removed with no unlink event.
+   */
+  async function baselineReachesV2ThenGone(unreadableV3: boolean) {
+    await writeDocs(ws, { [x]: 'x v1\n' });
+    await service.syncProject(ws, 'proj');
+    const socket = FakeSocket.last;
+    socket.onopen!();
+    await vi.waitFor(() => expect(socket.sent.some((m) => m.type === 'projectSyncRequest')).toBe(true), { timeout: 10_000 });
+    const filePath = path.join(ws, x);
+    dirtyEditorRegistry.setDirty(filePath, true);
+    await broadcast(await entry(x, 'x v2 from phone\n', T0 + 60_000));
+    await writeFile(filePath, 'x v2 from phone\n');
+    const saving = service.handleFileSaved(filePath, ws, 'proj');
+    await vi.waitFor(() => expect(socket.sent.some((m) => m.type === 'fileContentPush')).toBe(true));
+    if (unreadableV3) await broadcast(await entry(x, 'x v3 from tablet\n', T0 + 120_000, ['content']));
+    expect(deferredContents()).toEqual(['x v2 from phone\n']);
+    await respond({});
+    await saving;
+    expect((service as any).projectStates.get('proj').get(idOf(x)).contentHash).toBe(sha256('x v2 from phone\n'));
+    await unlink(filePath);
+    return filePath;
+  }
+
+  it('control: with no unreadable message, closing over a removed x synced at v2 sends its delete', async () => {
+    const filePath = await baselineReachesV2ThenGone(false);
+    expect((await closeEditor(filePath, marks())).deletes).toEqual([idOf(x)]);
+  });
+
+  it('after an unreadable v3, a baseline that reached v2 and x removed with no unlink event: closing sends no fileDelete', async () => {
+    const filePath = await baselineReachesV2ThenGone(true);
+    const mark = marks();
+    expect(await closeEditor(filePath, mark)).toEqual({ sent: [], deletes: [], onDisk: null });
+    expect(sentSince(mark.sent)).toEqual([]);
+  });
+
+  it('an unreadable v3 that arrives while the replay of v2 reads x stops its re-push', async () => {
+    const filePath = await v2Deferred(false);
+    await touch(filePath, T0 + 90_000);
+    const read = holdNextRead(filePath);
+    const mark = marks();
+    dirtyEditorRegistry.setDirty(filePath, false);
+    await read.entered;
+    await broadcast(await entry(x, 'x v3 from tablet\n', T0 + 120_000, ['content']));
+    read.release();
+    await settle();
+    expect(sentSince(mark.sent)).toEqual([]);
+    expect(await readFile(filePath, 'utf-8')).toBe('x v1\n');
+  });
+
+  it('a retry of the replay, scheduled for an unreadable local copy after the unreadable v3, neither re-pushes nor deletes', async () => {
+    const filePath = await v2Deferred(true);
+    const release = await cannotRead(filePath, 'injected');
+    trackLooks();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    dirtyEditorRegistry.setDirty(filePath, false);
+    await settle();
+    expect([...(service as any).unknownRetries.keys()]).toHaveLength(1);
+    await release();
+    await touch(filePath, T0 + 90_000);
+    const mark = marks();
+    await vi.advanceTimersByTimeAsync(2_000);
+    vi.useRealTimers();
+    await settle();
+    expect(sentSince(mark.sent)).toEqual([]);
+    expect(await readFile(filePath, 'utf-8')).toBe('x v1\n');
+  });
+
+  it('a replay paused for a local save in progress, run again when the save proves unchanged, does not re-push', async () => {
+    const filePath = await v2Deferred(true);
+    await touch(filePath, T0 + 90_000);
+    trackLooks();
+    const save = holdNextRead(filePath);
+    const saving = service.handleFileSaved(filePath, ws, 'proj');
+    await save.entered;
+    const mark = marks();
+    dirtyEditorRegistry.setDirty(filePath, false);
+    await settle();
+    save.release();
+    await saving;
+    await settle();
+    expect(sentSince(mark.sent)).toEqual([]);
+    expect(await readFile(filePath, 'utf-8')).toBe('x v1\n');
+  });
+});
+
+describe('an unreadable message cancels a remote delete deferred for a dirty editor (review P1-2)', () => {
+  const x = 'docs/x.md';
+  const deferredDeletes = () => [...(service as any).deferredRemoteDeletes.keys()];
+  const tombstone = (rel: string, projectId = 'proj') => deliver({ type: 'fileDeleteBroadcast', syncId: idOf(rel), fromConnectionId: 'tablet' }, projectId);
+  const pushed = async (mark: ReturnType<typeof marks>) => (await pushesSince(mark.sent)).map((p) => [p.relativePath, p.content]);
+
+  /** docs/x.md synced at v1, open with unsaved edits, deleted elsewhere (deferred here), and edited on disk here with no save event yet. */
+  async function tombstoneOverEditedX() {
+    await connectWith({ [x]: 'x v1\n', 'docs/y.md': 'y v1\n' });
+    const filePath = path.join(ws, x);
+    dirtyEditorRegistry.setDirty(filePath, true);
+    await tombstone(x);
+    expect(deferredDeletes()).toEqual([filePath]);
+    await writeDocs(ws, { [x]: 'x edited here\n' }, T0 + 30_000);
+    return filePath;
+  }
+
+  it('control: closing the editor over the diverged copy re-pushes it (a local edit wins over the delete)', async () => {
+    const filePath = await tombstoneOverEditedX();
+    const mark = marks();
+    dirtyEditorRegistry.setDirty(filePath, false);
+    await settle();
+    expect(await pushed(mark)).toEqual([[x, 'x edited here\n']]);
+  });
+
+  it('after an unreadable update of x, closing the editor sends nothing and leaves the edit on disk', async () => {
+    const filePath = await tombstoneOverEditedX();
+    await broadcast(await entry(x, 'x v3 from phone\n', T0 + 120_000, ['content']));
+    expect(deferredDeletes()).toEqual([]);
+    const mark = marks();
+    dirtyEditorRegistry.setDirty(filePath, false);
+    await settle();
+    expect(sentSince(mark.sent)).toEqual([]);
+    expect(await readFile(filePath, 'utf-8')).toBe('x edited here\n');
+  });
+
+  it('guard: an unreadable message about another doc, or about x in another project, leaves the deferred delete', async () => {
+    const filePath = await tombstoneOverEditedX();
+    const other = await mkdtemp(path.join(os.tmpdir(), 'decrypt-skip-q-'));
+    try {
+      await connectWith({ [x]: 'x v1\n' }, 'projQ', other);
+      await broadcast(await entry('docs/y.md', 'y v2 from phone\n', T0 + 60_000, ['content']));
+      await broadcast(await entry(x, 'x v2 in Q\n', T0 + 60_000, ['content']), 'projQ');
+      expect(deferredDeletes()).toEqual([filePath]);
+      const mark = marks();
+      dirtyEditorRegistry.setDirty(filePath, false);
+      await settle();
+      expect(await pushed(mark)).toEqual([[x, 'x edited here\n']]);
+    } finally {
+      service.disconnectProject('projQ');
+      await rm(other, { recursive: true, force: true });
+    }
+  });
+
+  describe('inside the Local wiki', () => {
+    const wiki = 'nimbalyst-local/wiki';
+    const zebra = `${wiki}/Zebra.md`;
+    const apple = `${wiki}/Apple.md`;
+    const page = '---\nid: 01J9Z3K6V4C2W8N5QX7R1T0BHM\n---\n# Zebra\n\nNotes.\n';
+
+    /** Zebra.md and Apple.md carry one page id (the phone moved Zebra to Apple); Zebra is open with unsaved edits when its delete arrives. */
+    async function movedPageTombstoneDeferred() {
+      await connectWith({ [`${wiki}/.nimbalyst-wiki.yaml`]: 'formatVersion: 1\n', [zebra]: page, [apple]: page });
+      const filePath = path.join(ws, zebra);
+      dirtyEditorRegistry.setDirty(filePath, true);
+      await tombstone(zebra);
+      expect(deferredDeletes()).toEqual([filePath]);
+      return filePath;
+    }
+    const trashed = async () => readdir(path.join(ws, wiki, '.trash')).catch(() => []);
+
+    it('control: closing the editor moves the unchanged stale copy to the wiki trash', async () => {
+      const filePath = await movedPageTombstoneDeferred();
+      dirtyEditorRegistry.setDirty(filePath, false);
+      await settle();
+      expect(await trashed()).toHaveLength(1);
+      await expect(stat(filePath)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('after an unreadable update of Zebra, closing the editor leaves Zebra in place and trashes nothing', async () => {
+      const filePath = await movedPageTombstoneDeferred();
+      await broadcast(await entry(zebra, page.replace('Notes.', 'Newer notes.'), T0 + 120_000, ['content']));
+      const mark = marks();
+      dirtyEditorRegistry.setDirty(filePath, false);
+      await settle();
+      expect(await trashed()).toEqual([]);
+      expect(await readFile(filePath, 'utf-8')).toBe(page);
+      expect(sentSince(mark.sent)).toEqual([]);
+    });
+  });
+});
+
+describe('a stale sync response or a re-push does not publish over a newer unreadable message (review R1-R3)', () => {
+  const a = 'docs/a.md';
+  const x = 'docs/x.md';
+  const y = 'docs/y.md';
+  const deletes = () => FakeSocket.log.filter((m) => m.type === 'fileDelete').map((m) => m.syncId);
+  const pushed = async (mark: ReturnType<typeof marks>) => (await pushesSince(mark.sent)).map((p) => [p.relativePath, p.content]);
+  const unreadableX = async () => broadcast(await entry(x, 'x v3 from tablet\n', T0 + 120_000, ['content']));
+
+  /** Deliver a sync response whose first offer (docs/a.md) holds its local read; `during` runs while it is held. */
+  async function heldResponse(response: object, during: () => Promise<void>) {
+    const read = holdNextRead(path.join(ws, a));
+    const from = pending.length;
+    await provider.handleMessage('proj', JSON.stringify(syncResponse(response)));
+    await read.entered;
+    await during();
+    read.release();
+    await settle(from);
+  }
+  const aV2 = () => entry(a, 'a v2 from phone\n', T0 + 60_000);
+
+  /** x synced at v1 and removed here with no unlink event; the response offers a's v2, then x at v1. */
+  async function offerOfRemovedX(during: () => Promise<void>) {
+    await connectWith({ [a]: 'a v1\n', [x]: 'x v1\n' });
+    await unlink(path.join(ws, x));
+    await heldResponse({ updatedFiles: [await aV2(), await entry(x, 'x v1\n', T0)] }, during);
+  }
+  it('R1 control: a later offer of x at the synced version, x removed here, sends its delete', async () => {
+    await offerOfRemovedX(async () => {});
+    expect(deletes()).toEqual([idOf(x)]);
+  });
+  it('R1: an unreadable v3 of x that arrives while the response handles an earlier offer stops x\'s delete', async () => {
+    await offerOfRemovedX(unreadableX);
+    expect(deletes()).toEqual([]);
+  });
+
+  /** x synced at v1 and edited here with no save event; the response offers a's v2, then the phone's v2 of x. */
+  async function offerOverEditedX(during: () => Promise<void>) {
+    await connectWith({ [a]: 'a v1\n', [x]: 'x v1\n' });
+    await writeDocs(ws, { [x]: 'x edited here\n' }, T0 + 30_000);
+    const mark = marks();
+    await heldResponse({ updatedFiles: [await aV2(), await entry(x, 'x v2 from phone\n', T0 + 60_000)] }, during);
+    return pushed(mark);
+  }
+  it('R1 control: a later offer of x over a diverged copy re-pushes the local edit', async () => {
+    expect(await offerOverEditedX(async () => {})).toEqual([[x, 'x edited here\n']]);
+  });
+  it('R1: an unreadable v3 of x that arrives while the response handles an earlier offer stops the re-push', async () => {
+    expect(await offerOverEditedX(unreadableX)).toEqual([]);
+  });
+
+  /** x open with unsaved edits and edited on disk; the response offers a's v2 and deletes x; then the editor closes. */
+  async function tombstoneOfDirtyX(during: () => Promise<void>) {
+    await connectWith({ [a]: 'a v1\n', [x]: 'x v1\n' });
+    const filePath = path.join(ws, x);
+    dirtyEditorRegistry.setDirty(filePath, true);
+    await writeDocs(ws, { [x]: 'x edited here\n' }, T0 + 30_000);
+    const mark = marks();
+    await heldResponse({ updatedFiles: [await aV2()], deletedSyncIds: [idOf(x)] }, during);
+    dirtyEditorRegistry.setDirty(filePath, false);
+    await settle();
+    return pushed(mark);
+  }
+  it('R1 control: the response\'s delete of x is deferred for the editor and re-pushes the edit when it closes', async () => {
+    expect(await tombstoneOfDirtyX(async () => {})).toEqual([[x, 'x edited here\n']]);
+  });
+  it('R1: an unreadable v3 of x that arrives while the response handles an earlier offer stops the response\'s delete of x', async () => {
+    expect(await tombstoneOfDirtyX(unreadableX)).toEqual([]);
+  });
+
+  /** x and y edited here with no save event; the response offers a's v2 and asks for x and y. */
+  async function needFromClientXY(during: () => Promise<void>) {
+    await connectWith({ [a]: 'a v1\n', [x]: 'x v1\n', [y]: 'y v1\n' });
+    await writeDocs(ws, { [x]: 'x edited here\n', [y]: 'y edited here\n' }, T0 + 30_000);
+    const mark = marks();
+    await heldResponse({ updatedFiles: [await aV2()], needFromClient: [idOf(x), idOf(y)] }, during);
+    return pushed(mark);
+  }
+  it('R2 control: needFromClient pushes both docs', async () => {
+    expect(await needFromClientXY(async () => {})).toEqual([[x, 'x edited here\n'], [y, 'y edited here\n']]);
+  });
+  it('R2: an unreadable v3 of x that arrives while the response handles an earlier offer keeps x out of the push; y is still pushed', async () => {
+    expect(await needFromClientXY(unreadableX)).toEqual([[y, 'y edited here\n']]);
+    expect((service as any).projectStates.get('proj').get(idOf(x)).contentHash).toBe(sha256('x v1\n'));
+  });
+
+  /** Hold the first AES-GCM encryption (a push's) until the test releases it; decryption is not held. */
+  function holdEncryption() {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((r) => { enter = r; });
+    const gate = new Promise<void>((r) => { release = r; });
+    let held = false;
+    setAesGcmImplementation({
+      decrypt: webCryptoAesGcm.decrypt,
+      encrypt: async (k, iv, data) => {
+        if (!held) { held = true; enter(); await gate; }
+        return webCryptoAesGcm.encrypt(k, iv, data);
+      },
+    });
+    return { entered, release };
+  }
+
+  /** x edited here; the phone's readable v2 is refused as diverged and the edit re-pushed; `during` runs while the push encrypts. */
+  async function repushWhileEncrypting(during: () => Promise<void>) {
+    await connectWith({ [x]: 'x v1\n' });
+    await writeDocs(ws, { [x]: 'x edited here\n' }, T0 + 30_000);
+    const mark = marks();
+    const crypt = holdEncryption();
+    const from = pending.length;
+    await provider.handleMessage('proj', JSON.stringify({ type: 'fileContentBroadcast', fromConnectionId: 'phone', ...(await entry(x, 'x v2 from phone\n', T0 + 60_000)) }));
+    await crypt.entered;
+    await during();
+    crypt.release();
+    await settle(from);
+    return { pushed: await pushed(mark), baseline: (service as any).projectStates.get('proj').get(idOf(x)).contentHash };
+  }
+  it('R3 control: the re-push of a diverged copy is sent once encrypted, and the baseline moves to it', async () => {
+    expect(await repushWhileEncrypting(async () => {})).toEqual({ pushed: [[x, 'x edited here\n']], baseline: sha256('x edited here\n') });
+  });
+  it('R3: an unreadable v3 of x handled while the re-push encrypts cancels the send, and the baseline stays', async () => {
+    expect(await repushWhileEncrypting(unreadableX)).toEqual({ pushed: [], baseline: sha256('x v1\n') });
+  });
+
+  /** x and y edited here; the response asks for both; `during` runs while the batch encrypts. */
+  async function needFromClientWhileEncrypting(during: () => Promise<void>) {
+    await connectWith({ [x]: 'x v1\n', [y]: 'y v1\n' });
+    await writeDocs(ws, { [x]: 'x edited here\n', [y]: 'y edited here\n' }, T0 + 30_000);
+    const mark = marks();
+    const crypt = holdEncryption();
+    const from = pending.length;
+    await provider.handleMessage('proj', JSON.stringify(syncResponse({ needFromClient: [idOf(x), idOf(y)] })));
+    await crypt.entered;
+    await during();
+    crypt.release();
+    await settle(from);
+    return pushed(mark);
+  }
+  it('R3 control (batch): needFromClient sends both docs once encrypted', async () => {
+    expect(await needFromClientWhileEncrypting(async () => {})).toEqual([[x, 'x edited here\n'], [y, 'y edited here\n']]);
+  });
+  it('R3 (batch): an unreadable v3 of x handled while the batch encrypts drops x from the frame; y is still sent', async () => {
+    expect(await needFromClientWhileEncrypting(unreadableX)).toEqual([[y, 'y edited here\n']]);
+    expect((service as any).projectStates.get('proj').get(idOf(x)).contentHash).toBe(sha256('x v1\n'));
+  });
+});
+
 describe('under the main process AES-GCM (node:crypto)', () => {
   it('PM-D25: an entry whose path or content fails is skipped and logged with the same error name', async () => {
     const { nodeAesGcm } = await import('../nodeAesGcm');
@@ -1005,8 +1435,8 @@ describe('under the main process AES-GCM (node:crypto)', () => {
     const before = await serviceState();
     const mark = marks();
     await respond({ updatedFiles: [await entry('docs/a.md', 'v2 from phone\n', T0 + 60_000, ['content'])], newFiles: [await entry('docs/e.md', 'e v1\n', T0, ['path'])] });
-    await expectUntouched(before, mark, [sha256('docs/a.md'), sha256('docs/e.md')]);
-    expect(skipLines(sha256('docs/a.md')).map((l) => l.text)).toEqual([expect.stringContaining('content (OperationError)')]);
-    expect(skipLines(sha256('docs/e.md')).map((l) => l.text)).toEqual([expect.stringContaining('path (OperationError)')]);
+    await expectUntouched(before, mark, [idOf('docs/a.md'), idOf('docs/e.md')]);
+    expect(skipLines(idOf('docs/a.md')).map((l) => l.text)).toEqual([expect.stringContaining('content (OperationError)')]);
+    expect(skipLines(idOf('docs/e.md')).map((l) => l.text)).toEqual([expect.stringContaining('path (OperationError)')]);
   });
 });

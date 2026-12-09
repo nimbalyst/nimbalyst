@@ -15,9 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 <!-- Changes to existing functionality go here -->
 - The iOS Live Activity now fills its rows with currently running and recently finished sessions instead of showing "Nothing waiting on you", hides the redundant footer when all active sessions fit on the card, and uses the same status colors as desktop across the Live Activity, Dynamic Island, and mobile app (green for running, amber for waiting, blue for finished/unread).
+- The iOS and Android apps take each session's agent, model and version label from the paired desktop instead of a list built into the app, and the mobile model picker offers the same providers and models as the desktop picker. Needs both the desktop and the mobile app updated.
+- The mobile "+" menu has New Session, which starts in the current model, and New Session with Model, which asks for the model first and makes it the current model.
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Desktop project doc sync skips undecryptable updates instead of applying placeholder paths or empty text, and checks superseded deferred operations before deleting or pushing files (#2108).
 - Session search repairs missing results and database maintenance no longer fails because of damaged search indexes after migration (#2110).
 - Fixed a page tag declaration that caused Gemini to reject OpenCode prompts before replying (#2105).
 

@@ -99,6 +99,19 @@ export interface ProjectFilePushOutcome {
   stored: string[];
   rejected: ProjectSyncFileRejection[];
   unconfirmed: string[];
+  /** Not sent or queued: the caller's `stillValid` returned false once the doc was encrypted. */
+  cancelled?: string[];
+}
+
+/** Options for a push whose docs may stop being worth sending while they are hashed and encrypted. */
+export interface ProjectFilePushOptions {
+  /**
+   * Asked per doc after it is hashed and encrypted, immediately before it is
+   * sent or queued. A doc it returns false for is not sent and is reported in
+   * `cancelled`. A message already queued for an offline socket is not asked
+   * again when the queue is replayed.
+   */
+  stillValid?: (syncId: string) => boolean;
 }
 
 const PUSH_ACK_TIMEOUT_MS = 30_000;
@@ -524,7 +537,8 @@ export class ProjectSyncProvider {
     content: string,
     relativePath: string,
     title: string,
-    lastModifiedAt: number
+    lastModifiedAt: number,
+    opts: ProjectFilePushOptions = {},
   ): Promise<ProjectFilePushOutcome> {
     const key = this.config.encryptionKey;
     const contentHash = await this.sha256(content);
@@ -548,6 +562,8 @@ export class ProjectSyncProvider {
       lastModifiedAt,
       requestId: crypto.randomUUID(),
     };
+    // No await between this check and the send (or queue).
+    if (opts.stillValid && !opts.stillValid(syncId)) return { stored: [], rejected: [], unconfirmed: [], cancelled: [syncId] };
     return this.sendAwaitingAck(projectId, msg, [{ syncId, contentHash, lastModifiedAt }]);
   }
 
@@ -558,16 +574,25 @@ export class ProjectSyncProvider {
    * sent are reported unconfirmed and are not queued: the next sync request
    * asks for whatever the server still lacks.
    */
-  async pushFileBatch(projectId: string, files: ProjectSyncPushFile[]): Promise<ProjectFilePushOutcome> {
+  async pushFileBatch(projectId: string, files: ProjectSyncPushFile[], opts: ProjectFilePushOptions = {}): Promise<ProjectFilePushOutcome> {
     const outcome: ProjectFilePushOutcome = { stored: [], rejected: [], unconfirmed: [] };
     const ws = this.connections.get(projectId);
     const stillOpen = () => ws !== undefined && this.connections.get(projectId) === ws && ws.readyState === WebSocket.OPEN;
     const batches = planProjectSyncPushBatches(files, projectSyncPushEntryBytes);
     for (let i = 0; i < batches.length; i++) {
-      const msg = stillOpen() ? await this.encryptBatch(batches[i]) : undefined;
+      let msg = stillOpen() ? await this.encryptBatch(batches[i]) : undefined;
       if (!msg || !stillOpen()) {
         for (const rest of batches.slice(i)) outcome.unconfirmed.push(...rest.map(f => f.syncId));
         break;
+      }
+      // No await between this filter and the send.
+      if (opts.stillValid) {
+        const dropped = msg.files.filter(f => !opts.stillValid!(f.syncId));
+        if (dropped.length > 0) {
+          (outcome.cancelled ??= []).push(...dropped.map(f => f.syncId));
+          msg = { ...msg, files: msg.files.filter(f => !dropped.includes(f)) };
+          if (msg.files.length === 0) continue;
+        }
       }
       const result = await this.sendAwaitingAck(projectId, msg, msg.files.map(({ syncId, contentHash, lastModifiedAt }) => ({ syncId, contentHash, lastModifiedAt })));
       outcome.stored.push(...result.stored);
