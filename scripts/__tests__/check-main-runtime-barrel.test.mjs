@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { checkMainRuntimeBarrel, findBarrelChains, valueSpecifiers } from '../check-main-runtime-barrel.mjs';
+import { checkMainRuntimeBarrel, findBarrelChains, resolveSpecifier, valueSpecifiers } from '../check-main-runtime-barrel.mjs';
 
 test('counts value imports and skips type-only ones', () => {
   const source = [
@@ -21,6 +22,17 @@ test('counts value imports and skips type-only ones', () => {
     '@nimbalyst/extension-sdk',
     './lazy',
   ]);
+});
+
+test('resolves package directory indexes to native path identities', () => {
+  const fromFile = fileURLToPath(import.meta.url);
+  const root = path.resolve(path.dirname(fromFile), '..', '..');
+  for (const name of ['extension-sdk', 'runtime']) {
+    assert.equal(
+      resolveSpecifier('@nimbalyst/' + name, fromFile),
+      path.join(root, 'packages', name, 'src', 'index.ts'),
+    );
+  }
 });
 
 test('reports the chain when a file value-imports a barrel transitively', () => {
