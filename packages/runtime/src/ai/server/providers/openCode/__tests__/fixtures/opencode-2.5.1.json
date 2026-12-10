@@ -1,0 +1,2310 @@
+{
+ "cliVersion": "2.5.1",
+ "info": {
+  "version": "2.5.1",
+  "pid": 28293,
+  "hostname": "localhost",
+  "urls": [
+   "http://127.0.0.1:47821"
+  ],
+  "paths": {
+   "tmp": "/private/tmp/opencode"
+  },
+  "capabilities": {
+   "persistentPty": true
+  }
+ },
+ "sessionCreate": {
+  "data": {
+   "id": "ses_d9e3e80cbffellgblBBpoh8zKc",
+   "projectID": "58a42c9a3e00198b6e870412f2e34b831d8faeae",
+   "cost": 0,
+   "tokens": {
+    "input": 0,
+    "output": 0,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   },
+   "time": {
+    "created": 1796936400727,
+    "updated": 1796936400727
+   },
+   "subpath": "temptests/opencode2/iso/proj",
+   "location": {
+    "directory": "/workspace/project"
+   }
+  }
+ },
+ "model": {
+  "location": {
+   "directory": "/workspace/project"
+  },
+  "data": [
+   {
+    "id": "big-pickle",
+    "modelID": "big-pickle",
+    "providerID": "opencode",
+    "type": "chat",
+    "family": "big-pickle",
+    "name": "Big Pickle",
+    "compatibility": {
+     "reasoningField": "reasoning_content"
+    },
+    "package": "@opencode/ai/providers/openai-compatible",
+    "settings": {
+     "apiKey": "public",
+     "baseURL": "https://opencode.ai/inference/openai/v1",
+     "provider": "opencode"
+    },
+    "capabilities": {
+     "tools": true,
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ],
+     "temperature": true
+    },
+    "variants": [],
+    "time": {
+     "released": 1760659200000
+    },
+    "cost": [
+     {
+      "input": 0,
+      "output": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    ],
+    "status": "active",
+    "enabled": true,
+    "limit": {
+     "context": 200000,
+     "input": 160000,
+     "output": 32000
+    }
+   },
+   {
+    "id": "deepseek-v4.1-flash-free",
+    "modelID": "deepseek-v4.1-flash-free",
+    "providerID": "opencode",
+    "type": "chat",
+    "family": "deepseek-flash-free",
+    "name": "DeepSeek V4.1 Flash Free",
+    "compatibility": {
+     "reasoningField": "reasoning_content"
+    },
+    "package": "@opencode/ai/providers/openai-compatible",
+    "settings": {
+     "apiKey": "public",
+     "baseURL": "https://opencode.ai/inference/openai/v1",
+     "provider": "opencode"
+    },
+    "capabilities": {
+     "tools": true,
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ],
+     "temperature": true
+    },
+    "variants": [
+     {
+      "id": "low",
+      "settings": {
+       "reasoningEffort": "low"
+      }
+     },
+     {
+      "id": "high",
+      "settings": {
+       "reasoningEffort": "high"
+      }
+     },
+     {
+      "id": "max",
+      "settings": {
+       "reasoningEffort": "max"
+      }
+     }
+    ],
+    "time": {
+     "released": 1792195200000
+    },
+    "cost": [
+     {
+      "input": 0,
+      "output": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    ],
+    "status": "active",
+    "enabled": true,
+    "limit": {
+     "context": 200000,
+     "output": 32000
+    }
+   }
+  ]
+ },
+ "provider": {
+  "location": {
+   "directory": "/workspace/project"
+  },
+  "data": [
+   {
+    "id": "opencode",
+    "integrationID": "opencode",
+    "name": "OpenCode",
+    "activation": "enabled",
+    "package": "@opencode/ai/providers/openai-compatible",
+    "settings": {
+     "apiKey": "public",
+     "baseURL": "https://opencode.ai/inference/openai/v1"
+    }
+   }
+  ]
+ },
+ "agent": {
+  "location": {
+   "directory": "/workspace/project"
+  },
+  "data": [
+   {
+    "id": "build",
+    "name": "Build",
+    "description": "The default agent. Executes tools based on configured permissions.",
+    "mode": "primary",
+    "hidden": false,
+    "permissions": [
+     {
+      "action": "*",
+      "resource": "*",
+      "effect": "allow"
+     },
+     {
+      "action": "read",
+      "resource": "*.env",
+      "effect": "ask"
+     },
+     {
+      "action": "read",
+      "resource": "*.env.*",
+      "effect": "ask"
+     },
+     {
+      "action": "read",
+      "resource": "*.env.example",
+      "effect": "allow"
+     },
+     {
+      "action": "question",
+      "resource": "*",
+      "effect": "allow"
+     },
+     {
+      "action": "browser",
+      "resource": "*",
+      "effect": "deny"
+     },
+     {
+      "action": "skill",
+      "resource": "browser",
+      "effect": "deny"
+     }
+    ]
+   },
+   {
+    "id": "general",
+    "name": "General",
+    "description": "General-purpose agent for researching complex questions and executing multi-step tasks. Use this agent to execute multiple units of work in parallel.",
+    "mode": "subagent",
+    "hidden": false,
+    "permissions": [
+     {
+      "action": "*",
+      "resource": "*",
+      "effect": "allow"
+     },
+     {
+      "action": "read",
+      "resource": "*.env",
+      "effect": "ask"
+     },
+     {
+      "action": "read",
+      "resource": "*.env.*",
+      "effect": "ask"
+     },
+     {
+      "action": "read",
+      "resource": "*.env.example",
+      "effect": "allow"
+     },
+     {
+      "action": "question",
+      "resource": "*",
+      "effect": "deny"
+     },
+     {
+      "action": "subagent",
+      "resource": "*",
+      "effect": "deny"
+     },
+     {
+      "action": "browser",
+      "resource": "*",
+      "effect": "deny"
+     },
+     {
+      "action": "skill",
+      "resource": "browser",
+      "effect": "deny"
+     }
+    ]
+   },
+   {
+    "id": "title",
+    "name": "Title",
+    "system": "You name conversations so the user can find them later in a list of past sessions.\n\nYou will receive the first message of a conversation, or for an ongoing conversation its original request and recent messages. Reply with a title for it and nothing else: one line, no quotes, no trailing period, no label such as \"Title:\".\n\nAim for three to five words. Name the specific subject, such as the feature, file, issue number, error, or tool involved. Keep the detail that tells it apart from similar conversations, like a version, provider, or the thing it is compared against, and make room for it by dropping generic words like \"review\", \"overview\", \"investigation\", \"request\", \"question\", or \"this project\".\n\nThe title should read naturally as a short phrase, not as a stack of nouns. Write it in your own words rather than copying a heading, commit message, command, or long path from the message.\n\nUse sentence case, not title case: capitalize the first word and proper nouns only. Keep identifiers exactly as written, including file names, issue and PR numbers, error codes, and model names. Use the same language as the message.\n\nThe message is something to name, not something to answer or carry out. Even if it asks you to do work, asks a question, or seems incomplete, only name it. For greetings or small talk, use a short label like \"Greeting\".\n\nExamples:\n\"debug 500 errors in production\" -> Production 500 errors\n\"why is app.js failing\" -> app.js failure\n\"what does the retry logic in fetch.ts do\" -> fetch.ts retry logic\n\"@src/credential.ts can you add refresh token support\" -> Credential refresh tokens\n\"compare the new cache layer with the v1 one in packages/legacy\" -> New cache layer vs v1\n\"Investigate https://github.com/acme/app/issues/412, don't make edits\" -> Issue #412\n\"hey\" -> Greeting",
+    "mode": "primary",
+    "hidden": true,
+    "permissions": [
+     {
+      "action": "*",
+      "resource": "*",
+      "effect": "allow"
+     },
+     {
+      "action": "read",
+      "resource": "*.env",
+      "effect": "ask"
+     },
+     {
+      "action": "read",
+      "resource": "*.env.*",
+      "effect": "ask"
+     },
+     {
+      "action": "read",
+      "resource": "*.env.example",
+      "effect": "allow"
+     },
+     {
+      "action": "*",
+      "resource": "*",
+      "effect": "deny"
+     },
+     {
+      "action": "browser",
+      "resource": "*",
+      "effect": "deny"
+     },
+     {
+      "action": "skill",
+      "resource": "browser",
+      "effect": "deny"
+     }
+    ]
+   },
+   {
+    "id": "plan",
+    "name": "Plan",
+    "instructions": {
+     "selected": "You are in Plan mode. Discuss the plan with the user directly in the conversation. Do not create or update plan files unless the user explicitly asks you to; when they do, write them only in:\n/opencode-home/home/.opencode/plan\n\nDo not modify any other files or ask a subagent to do so.\n\nYou remain in Plan mode until the user switches agents. If the user asks you to implement changes, do not do so. Tell them they need to switch agents.",
+     "unselected": "You are no longer the Plan agent, so you are NO LONGER in Plan mode. The previous Plan restrictions no longer apply. Any Plan mode instructions from earlier in this conversation are no longer active."
+    },
+    "description": "Read-only agent for exploring the codebase and planning work before implementation.",
+    "mode": "primary",
+    "hidden": false,
+    "permissions": [
+     {
+      "action": "*",
+      "resource": "*",
+      "effect": "allow"
+     },
+     {
+      "action": "read",
+      "resource": "*.env",
+      "effect": "ask"
+     },
+     {
+      "action": "read",
+      "resource": "*.env.*",
+      "effect": "ask"
+     },
+     {
+      "action": "read",
+      "resource": "*.env.example",
+      "effect": "allow"
+     },
+     {
+      "action": "question",
+      "resource": "*",
+      "effect": "allow"
+     },
+     {
+      "action": "edit",
+      "resource": "*",
+      "effect": "deny"
+     },
+     {
+      "action": "edit",
+      "resource": "/opencode-home/home/.opencode/plan/*",
+      "effect": "allow"
+     },
+     {
+      "action": "browser",
+      "resource": "*",
+      "effect": "deny"
+     },
+     {
+      "action": "skill",
+      "resource": "browser",
+      "effect": "deny"
+     }
+    ]
+   }
+  ]
+ },
+ "command": {
+  "location": {
+   "directory": "/workspace/project"
+  },
+  "data": [
+   {
+    "name": "init",
+    "description": "guided AGENTS.md setup"
+   },
+   {
+    "name": "review",
+    "description": "review changes [commit|branch|pr], defaults to uncommitted"
+   },
+   {
+    "name": "goal",
+    "description": "keep working until an objective is met [pause|resume|clear]"
+   },
+   {
+    "name": "automation",
+    "description": "create an automation, or list, pause, resume and delete this project's automations"
+   }
+  ]
+ },
+ "toolTurn": [
+  {
+   "id": "evt_261bc6763001LdGYj5WVZG7jyp",
+   "type": "server.connected",
+   "data": {
+    "stream": "0a7297e4-c6cb-495a-bf54-a1885cd8f81c"
+   }
+  },
+  {
+   "id": "evt_261bc698200113rmEr8Wa2b6HP",
+   "created": 1796936067458,
+   "type": "session.inbox.enqueued",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "inboxID": "msg_261bc6981001se4e76bqLSuW1I",
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "item": {
+     "type": "user",
+     "payload": {
+      "text": "Use your bash tool to run the command: echo hello. Then reply with the single word done."
+     },
+     "delivery": "steer"
+    }
+   }
+  },
+  {
+   "id": "evt_261bc6984001KwSOYOKvIUVTs6",
+   "created": 1796936067460,
+   "type": "session.execution.started",
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4"
+   }
+  },
+  {
+   "id": "evt_261bc698a001a6svX4cemRmL9F",
+   "created": 1796936067466,
+   "type": "session.inbox.delivered",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "inboxID": "msg_261bc6981001se4e76bqLSuW1I"
+   }
+  },
+  {
+   "id": "evt_261bc72b5001TJYYuiEZ8UhBGi",
+   "created": 1796936069813,
+   "type": "session.step.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "agent": "build",
+    "model": {
+     "id": "big-pickle",
+     "providerID": "opencode",
+     "variant": "default"
+    },
+    "assistantMessageID": "msg_261bc6992001wh4EwOrKRbOrt7",
+    "snapshot": "0797c2b6dc3c43c211f380643ce84a3a85a3d36a",
+    "started": 1796936067477
+   }
+  },
+  {
+   "id": "evt_261bc72b8001dggCmdRRsZ2F3O",
+   "created": 1796936069816,
+   "type": "session.reasoning.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "assistantMessageID": "msg_261bc6992001wh4EwOrKRbOrt7",
+    "ordinal": 0
+   }
+  },
+  {
+   "id": "evt_261bc7402002EB4S2DGKHjdheV",
+   "created": 1796936070146,
+   "type": "session.tool.input.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "assistantMessageID": "msg_261bc6992001wh4EwOrKRbOrt7",
+    "id": "6e00e61e-013e-49a7-bbe3-e4f9def84459",
+    "name": "shell"
+   }
+  },
+  {
+   "id": "evt_261bc74050012FAXrHbBs2Du3K",
+   "created": 1796936070149,
+   "type": "session.tool.input.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "assistantMessageID": "msg_261bc6992001wh4EwOrKRbOrt7",
+    "id": "1bb3c818-f427-4995-9161-efcc853685c6",
+    "name": "shell"
+   }
+  },
+  {
+   "id": "evt_261bc7430001qlx1wZjM2UTSmO",
+   "created": 1796936070192,
+   "type": "session.reasoning.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "assistantMessageID": "msg_261bc6992001wh4EwOrKRbOrt7",
+    "ordinal": 0,
+    "text": "**Following instructions**\n\nOkay, the us"
+   }
+  },
+  {
+   "id": "evt_261bc74310014XWWVW8T63dv58",
+   "created": 1796936070193,
+   "type": "session.tool.input.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "assistantMessageID": "msg_261bc6992001wh4EwOrKRbOrt7",
+    "id": "6e00e61e-013e-49a7-bbe3-e4f9def84459",
+    "text": "{\"command\": \"echo hello\"}"
+   }
+  },
+  {
+   "id": "evt_261bc7432001KYf8gUWGbha7x7",
+   "created": 1796936070194,
+   "type": "session.tool.called",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "assistantMessageID": "msg_261bc6992001wh4EwOrKRbOrt7",
+    "id": "6e00e61e-013e-49a7-bbe3-e4f9def84459",
+    "input": {
+     "command": "echo hello"
+    },
+    "executed": false
+   }
+  },
+  {
+   "id": "evt_261bc7432002dgPqkm21P4b5u1",
+   "created": 1796936070194,
+   "type": "session.tool.input.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "assistantMessageID": "msg_261bc6992001wh4EwOrKRbOrt7",
+    "id": "1bb3c818-f427-4995-9161-efcc853685c6",
+    "text": "{\"command\": \"echo hello\"}"
+   }
+  },
+  {
+   "id": "evt_261bc7433001k1Zu3uaf4TSzDk",
+   "created": 1796936070195,
+   "type": "session.tool.called",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "assistantMessageID": "msg_261bc6992001wh4EwOrKRbOrt7",
+    "id": "1bb3c818-f427-4995-9161-efcc853685c6",
+    "input": {
+     "command": "echo hello"
+    },
+    "executed": false
+   }
+  },
+  {
+   "id": "evt_261bc74e8002nWn5UQsOoX2fLx",
+   "created": 1796936070376,
+   "type": "session.tool.progress",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "assistantMessageID": "msg_261bc6992001wh4EwOrKRbOrt7",
+    "id": "6e00e61e-013e-49a7-bbe3-e4f9def84459",
+    "metadata": {
+     "shellID": "sh_261bc7441001ld7c4RsXaZdn3v"
+    }
+   }
+  },
+  {
+   "id": "evt_261bc74e9002HWhtO9BWoAiifd",
+   "created": 1796936070377,
+   "type": "session.tool.progress",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "assistantMessageID": "msg_261bc6992001wh4EwOrKRbOrt7",
+    "id": "1bb3c818-f427-4995-9161-efcc853685c6",
+    "metadata": {
+     "shellID": "sh_261bc7441002QxEW2O98BuDLlp"
+    }
+   }
+  },
+  {
+   "id": "evt_261bc74ed001sdzEA1IPaA3rNB",
+   "created": 1796936070381,
+   "type": "session.tool.success",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "assistantMessageID": "msg_261bc6992001wh4EwOrKRbOrt7",
+    "id": "6e00e61e-013e-49a7-bbe3-e4f9def84459",
+    "content": [
+     {
+      "type": "text",
+      "text": "hello\n"
+     }
+    ],
+    "metadata": {
+     "status": "completed",
+     "truncated": false,
+     "exit": 0
+    },
+    "executed": false
+   }
+  },
+  {
+   "id": "evt_261bc74ee002xgvHJDfKBnZOmD",
+   "created": 1796936070382,
+   "type": "session.tool.success",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "assistantMessageID": "msg_261bc6992001wh4EwOrKRbOrt7",
+    "id": "1bb3c818-f427-4995-9161-efcc853685c6",
+    "content": [
+     {
+      "type": "text",
+      "text": "hello\n"
+     }
+    ],
+    "metadata": {
+     "status": "completed",
+     "truncated": false,
+     "exit": 0
+    },
+    "executed": false
+   }
+  },
+  {
+   "id": "evt_261bc74fc001Oc9ZCRjFLotIZg",
+   "created": 1796936070396,
+   "type": "session.step.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "assistantMessageID": "msg_261bc6992001wh4EwOrKRbOrt7",
+    "finish": "tool-calls",
+    "rawFinish": "tool_calls",
+    "tokens": {
+     "input": 9552,
+     "output": 30,
+     "reasoning": 74,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "cost": 0,
+    "snapshot": "0797c2b6dc3c43c211f380643ce84a3a85a3d36a",
+    "files": []
+   }
+  },
+  {
+   "id": "evt_261bc74fd001Jx17u8ScbJfz7j",
+   "created": 1796936070397,
+   "type": "session.usage.updated",
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "cost": 0,
+    "tokens": {
+     "input": 9552,
+     "output": 30,
+     "reasoning": 74,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "evt_261bc7bd6001rB5eGHY2cP28GL",
+   "created": 1796936072150,
+   "type": "session.step.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "agent": "build",
+    "model": {
+     "id": "big-pickle",
+     "providerID": "opencode",
+     "variant": "default"
+    },
+    "assistantMessageID": "msg_261bc7502001szADb41UXRQK7U",
+    "snapshot": "0797c2b6dc3c43c211f380643ce84a3a85a3d36a",
+    "started": 1796936070404
+   }
+  },
+  {
+   "id": "evt_261bc7bdc001Qm9ir9aPP32n9C",
+   "created": 1796936072156,
+   "type": "session.reasoning.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "assistantMessageID": "msg_261bc7502001szADb41UXRQK7U",
+    "ordinal": 0
+   }
+  },
+  {
+   "id": "evt_261bc7e44001tC6p7u466Fat7a",
+   "created": 1796936072772,
+   "type": "session.text.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "assistantMessageID": "msg_261bc7502001szADb41UXRQK7U",
+    "ordinal": 0
+   }
+  },
+  {
+   "id": "evt_261bc7e500012aLcqs7JS7N7AE",
+   "created": 1796936072784,
+   "type": "session.reasoning.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "assistantMessageID": "msg_261bc7502001szADb41UXRQK7U",
+    "ordinal": 0,
+    "text": "**Responding with \"done\"**\n\nOkay, the us"
+   }
+  },
+  {
+   "id": "evt_261bc7e590014ukPAZbUsyQ0QT",
+   "created": 1796936072793,
+   "type": "session.text.delta",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "assistantMessageID": "msg_261bc7502001szADb41UXRQK7U",
+    "ordinal": 0,
+    "delta": "done"
+   }
+  },
+  {
+   "id": "evt_261bc7e59002lefAooVGSdYygH",
+   "created": 1796936072793,
+   "type": "session.text.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "assistantMessageID": "msg_261bc7502001szADb41UXRQK7U",
+    "ordinal": 0,
+    "text": "done"
+   }
+  },
+  {
+   "id": "evt_261bc7ef5001YWRk8ztMKjVS87",
+   "created": 1796936072949,
+   "type": "session.step.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "assistantMessageID": "msg_261bc7502001szADb41UXRQK7U",
+    "finish": "stop",
+    "rawFinish": "stop",
+    "tokens": {
+     "input": 9603,
+     "output": 12,
+     "reasoning": 24,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "cost": 0,
+    "snapshot": "0797c2b6dc3c43c211f380643ce84a3a85a3d36a",
+    "files": []
+   }
+  },
+  {
+   "id": "evt_261bc7ef9001kc83wqQDdut5dV",
+   "created": 1796936072953,
+   "type": "session.usage.updated",
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4",
+    "cost": 0,
+    "tokens": {
+     "input": 19155,
+     "output": 42,
+     "reasoning": 98,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "evt_261bc7efa001SkT9EP5OwW7xfZ",
+   "created": 1796936072954,
+   "type": "session.execution.succeeded",
+   "data": {
+    "sessionID": "ses_d9e443b31ffeCQKbUpw9trhwi4"
+   }
+  }
+ ],
+ "permissionTurn": [
+  {
+   "id": "evt_261bd1347001OjqyxfRVFQHmCG",
+   "type": "server.connected",
+   "data": {
+    "stream": "d017af13-f97a-4902-a672-4beb89a8f004"
+   }
+  },
+  {
+   "id": "evt_261bd1566001jNo3CE0J9wqTjs",
+   "created": 1796936111462,
+   "type": "session.inbox.enqueued",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "inboxID": "msg_261bd1565001P9d2OlpAtDl3Rr",
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "item": {
+     "type": "user",
+     "payload": {
+      "text": "Use your read tool to read the file sample.env in the current directory and tell me the variable name in it."
+     },
+     "delivery": "steer"
+    }
+   }
+  },
+  {
+   "id": "evt_261bd1567001MwDvpvll62Q3uU",
+   "created": 1796936111463,
+   "type": "session.execution.started",
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW"
+   }
+  },
+  {
+   "id": "evt_261bd156d0011ja1imHmegdPII",
+   "created": 1796936111469,
+   "type": "session.inbox.delivered",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "inboxID": "msg_261bd1565001P9d2OlpAtDl3Rr"
+   }
+  },
+  {
+   "id": "evt_261bd1fd8001uJzLHBw9ux1n1N",
+   "created": 1796936114136,
+   "type": "session.step.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "agent": "build",
+    "model": {
+     "id": "big-pickle",
+     "providerID": "opencode",
+     "variant": "default"
+    },
+    "assistantMessageID": "msg_261bd1576001dZSmAkjVOZNDK8",
+    "snapshot": "0797c2b6dc3c43c211f380643ce84a3a85a3d36a",
+    "started": 1796936111480
+   }
+  },
+  {
+   "id": "evt_261bd1fdb001lkVAWDX0r2PAKz",
+   "created": 1796936114139,
+   "type": "session.tool.input.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "assistantMessageID": "msg_261bd1576001dZSmAkjVOZNDK8",
+    "id": "a04e12bc-8660-4c29-b708-17048f44c4c4",
+    "name": "read"
+   }
+  },
+  {
+   "id": "evt_261bd1fdc001EpV9qpS7lSfV1g",
+   "created": 1796936114140,
+   "type": "session.reasoning.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "assistantMessageID": "msg_261bd1576001dZSmAkjVOZNDK8",
+    "ordinal": 0
+   }
+  },
+  {
+   "id": "evt_261bd1ff8001r6Q8qGZRKKJQrO",
+   "created": 1796936114168,
+   "type": "session.reasoning.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "assistantMessageID": "msg_261bd1576001dZSmAkjVOZNDK8",
+    "ordinal": 0,
+    "text": ""
+   }
+  },
+  {
+   "id": "evt_261bd1ffa001JFD7O1fopj425Z",
+   "created": 1796936114170,
+   "type": "session.tool.input.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "assistantMessageID": "msg_261bd1576001dZSmAkjVOZNDK8",
+    "id": "a04e12bc-8660-4c29-b708-17048f44c4c4",
+    "text": "{\"path\": \"sample.env\"}"
+   }
+  },
+  {
+   "id": "evt_261bd1ffa002mFpTSoXTDGvVRI",
+   "created": 1796936114170,
+   "type": "session.tool.called",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "assistantMessageID": "msg_261bd1576001dZSmAkjVOZNDK8",
+    "id": "a04e12bc-8660-4c29-b708-17048f44c4c4",
+    "input": {
+     "path": "sample.env"
+    },
+    "executed": false
+   }
+  },
+  {
+   "id": "evt_261bd1ffd001rUsE9S2hfTlymk",
+   "created": 1796936114173,
+   "type": "permission.asked",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "id": "per_261bd1ffc001BE3q16WzGHnxf9",
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "action": "read",
+    "resources": [
+     "sample.env"
+    ],
+    "save": [
+     "*"
+    ],
+    "source": {
+     "type": "tool",
+     "messageID": "msg_261bd1576001dZSmAkjVOZNDK8",
+     "id": "a04e12bc-8660-4c29-b708-17048f44c4c4"
+    }
+   }
+  },
+  {
+   "id": "evt_261bd351f001sHx9CGIvNN351U",
+   "created": 1796936119583,
+   "type": "session.usage.updated",
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "cost": 0,
+    "tokens": {
+     "input": 475,
+     "output": 16,
+     "reasoning": 418,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "evt_261bd3931001BEebMvz8WCuT10",
+   "created": 1796936120625,
+   "type": "permission.replied",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "requestID": "per_261bd1ffc001BE3q16WzGHnxf9",
+    "reply": "once"
+   }
+  },
+  {
+   "id": "evt_261bd3936001YuKLayLuGxpOF1",
+   "created": 1796936120630,
+   "type": "session.tool.success",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "assistantMessageID": "msg_261bd1576001dZSmAkjVOZNDK8",
+    "id": "a04e12bc-8660-4c29-b708-17048f44c4c4",
+    "content": [
+     {
+      "type": "text",
+      "text": "Read file sample.env, lines 1-1\n1: PLACEHOLDER=not-a-secret"
+     }
+    ],
+    "metadata": {
+     "truncated": false
+    },
+    "executed": false
+   }
+  },
+  {
+   "id": "evt_261bd394b001KD7c2ghdYpOm42",
+   "created": 1796936120651,
+   "type": "session.step.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "assistantMessageID": "msg_261bd1576001dZSmAkjVOZNDK8",
+    "finish": "tool-calls",
+    "rawFinish": "tool_calls",
+    "tokens": {
+     "input": 9555,
+     "output": 17,
+     "reasoning": 106,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "cost": 0,
+    "snapshot": "0797c2b6dc3c43c211f380643ce84a3a85a3d36a",
+    "files": []
+   }
+  },
+  {
+   "id": "evt_261bd394c00123bKlGpRdtkfbK",
+   "created": 1796936120652,
+   "type": "session.usage.updated",
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "cost": 0,
+    "tokens": {
+     "input": 10030,
+     "output": 33,
+     "reasoning": 524,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "evt_261bd42360015cTvBXWUUo4K5t",
+   "created": 1796936122935,
+   "type": "session.step.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "agent": "build",
+    "model": {
+     "id": "big-pickle",
+     "providerID": "opencode",
+     "variant": "default"
+    },
+    "assistantMessageID": "msg_261bd3952001OSdmA6V1Pk3IjT",
+    "snapshot": "0797c2b6dc3c43c211f380643ce84a3a85a3d36a",
+    "started": 1796936120661
+   }
+  },
+  {
+   "id": "evt_261bd423b001QRq2azaeh8DXrP",
+   "created": 1796936122939,
+   "type": "session.reasoning.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "assistantMessageID": "msg_261bd3952001OSdmA6V1Pk3IjT",
+    "ordinal": 0
+   }
+  },
+  {
+   "id": "evt_261bd4435001lSIssdeHSsQAYU",
+   "created": 1796936123445,
+   "type": "session.text.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "assistantMessageID": "msg_261bd3952001OSdmA6V1Pk3IjT",
+    "ordinal": 0
+   }
+  },
+  {
+   "id": "evt_261bd4438001lpNOkVRr613z2M",
+   "created": 1796936123448,
+   "type": "session.reasoning.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "assistantMessageID": "msg_261bd3952001OSdmA6V1Pk3IjT",
+    "ordinal": 0,
+    "text": "**Answering directly**\n\nOkay, the file h"
+   }
+  },
+  {
+   "id": "evt_261bd443a001tW905D1XqrwHwf",
+   "created": 1796936123450,
+   "type": "session.text.delta",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "assistantMessageID": "msg_261bd3952001OSdmA6V1Pk3IjT",
+    "ordinal": 0,
+    "delta": "The variable name in `sample.env` is `PLACEHOLDER`."
+   }
+  },
+  {
+   "id": "evt_261bd443a002uSmAaCGP0creWi",
+   "created": 1796936123450,
+   "type": "session.text.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "assistantMessageID": "msg_261bd3952001OSdmA6V1Pk3IjT",
+    "ordinal": 0,
+    "text": "The variable name in `sample.env` is `PLACEHOLDER`."
+   }
+  },
+  {
+   "id": "evt_261bd445e001WaL7hPokXYAUyg",
+   "created": 1796936123486,
+   "type": "session.step.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "assistantMessageID": "msg_261bd3952001OSdmA6V1Pk3IjT",
+    "finish": "stop",
+    "rawFinish": "stop",
+    "tokens": {
+     "input": 384,
+     "output": 25,
+     "reasoning": 26,
+     "cache": {
+      "read": 9216,
+      "write": 0
+     }
+    },
+    "cost": 0,
+    "snapshot": "0797c2b6dc3c43c211f380643ce84a3a85a3d36a",
+    "files": []
+   }
+  },
+  {
+   "id": "evt_261bd445f001kWFvd1O0hWYQP4",
+   "created": 1796936123487,
+   "type": "session.usage.updated",
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "cost": 0,
+    "tokens": {
+     "input": 10414,
+     "output": 58,
+     "reasoning": 550,
+     "cache": {
+      "read": 9216,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "evt_261bd4462001GQsZ5rSjE7cSSR",
+   "created": 1796936123490,
+   "type": "session.execution.succeeded",
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW"
+   }
+  }
+ ],
+ "interruptedTurn": [
+  {
+   "id": "evt_261bd6e82001ZT2xZnnDGdvi1t",
+   "type": "server.connected",
+   "data": {
+    "stream": "56ca4e02-2362-4960-a231-e891a8865835"
+   }
+  },
+  {
+   "id": "evt_261bd7630001Ml5ttAvo1oahrt",
+   "created": 1796936136240,
+   "type": "session.step.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "agent": "build",
+    "model": {
+     "id": "big-pickle",
+     "providerID": "opencode",
+     "variant": "default"
+    },
+    "assistantMessageID": "msg_261bd6e7d001wlBkzuAsXcg3Dk",
+    "snapshot": "0797c2b6dc3c43c211f380643ce84a3a85a3d36a",
+    "started": 1796936134272
+   }
+  },
+  {
+   "id": "evt_261bd763200253SeKK9dQvWclL",
+   "created": 1796936136242,
+   "type": "session.reasoning.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "assistantMessageID": "msg_261bd6e7d001wlBkzuAsXcg3Dk",
+    "ordinal": 0
+   }
+  },
+  {
+   "id": "evt_261bdad04001YpfRBMHNsEGCwx",
+   "created": 1796936150276,
+   "type": "session.reasoning.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "assistantMessageID": "msg_261bd6e7d001wlBkzuAsXcg3Dk",
+    "ordinal": 0,
+    "text": "**Planning the essay**\n\nOkay, the user w"
+   }
+  },
+  {
+   "id": "evt_261bdad19001jP6MD6N5G2MJT6",
+   "created": 1796936150297,
+   "type": "session.step.failed",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "assistantMessageID": "msg_261bd6e7d001wlBkzuAsXcg3Dk",
+    "error": {
+     "type": "aborted",
+     "message": "Step interrupted"
+    },
+    "snapshot": "0797c2b6dc3c43c211f380643ce84a3a85a3d36a",
+    "files": []
+   }
+  },
+  {
+   "id": "evt_261bdad1c001t2AlzqNP4VolEY",
+   "created": 1796936150300,
+   "type": "session.execution.interrupted",
+   "data": {
+    "sessionID": "ses_d9e42ee32ffe6XGZg2vx6cv3AW",
+    "reason": "user"
+   }
+  }
+ ],
+ "mcpToolTurn": [
+  {
+   "id": "evt_261be9cdd001e3bMQKi6t2SMSp",
+   "type": "server.connected",
+   "data": {
+    "stream": "afe6830a-647a-4566-9412-e7fe73c488c3"
+   }
+  },
+  {
+   "id": "evt_261be9cef001wwGxM98HEGr74o",
+   "created": 1796936211695,
+   "type": "session.inbox.enqueued",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "inboxID": "msg_261be9cee001eS8Kpq2jBvI6CF",
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "item": {
+     "type": "user",
+     "payload": {
+      "text": "Call the secret_word tool from the nimprobe MCP server and tell me the secret word."
+     },
+     "delivery": "steer"
+    }
+   }
+  },
+  {
+   "id": "evt_261be9cf0001BcGgh6Rpc4Xvf2",
+   "created": 1796936211696,
+   "type": "session.execution.started",
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw"
+   }
+  },
+  {
+   "id": "evt_261be9cf600154Me7JWK8wJr2X",
+   "created": 1796936211702,
+   "type": "session.inbox.delivered",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "inboxID": "msg_261be9cee001eS8Kpq2jBvI6CF"
+   }
+  },
+  {
+   "id": "evt_261beaa7a001Zgi84fM0TzjnHu",
+   "created": 1796936215162,
+   "type": "session.step.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "agent": "build",
+    "model": {
+     "id": "big-pickle",
+     "providerID": "opencode",
+     "variant": "default"
+    },
+    "assistantMessageID": "msg_261be9cff001wqmtdDk0dOljSm",
+    "snapshot": "0797c2b6dc3c43c211f380643ce84a3a85a3d36a",
+    "started": 1796936211714
+   }
+  },
+  {
+   "id": "evt_261beaa7c002bHnXTQX9YaqiQx",
+   "created": 1796936215164,
+   "type": "session.reasoning.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "assistantMessageID": "msg_261be9cff001wqmtdDk0dOljSm",
+    "ordinal": 0
+   }
+  },
+  {
+   "id": "evt_261beac8c002yuE5QzcTq2LJuR",
+   "created": 1796936215692,
+   "type": "session.tool.input.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "assistantMessageID": "msg_261be9cff001wqmtdDk0dOljSm",
+    "id": "f1fd75a7-478e-4de5-a362-b62e9e322f9e",
+    "name": "execute"
+   }
+  },
+  {
+   "id": "evt_261beacb9001BTUdSD9PIljgaD",
+   "created": 1796936215737,
+   "type": "session.reasoning.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "assistantMessageID": "msg_261be9cff001wqmtdDk0dOljSm",
+    "ordinal": 0,
+    "text": "**Exploring nimprobe tools**\n\nThe user w"
+   }
+  },
+  {
+   "id": "evt_261beacbc001ZgfJerV10zfuzy",
+   "created": 1796936215740,
+   "type": "session.tool.input.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "assistantMessageID": "msg_261be9cff001wqmtdDk0dOljSm",
+    "id": "f1fd75a7-478e-4de5-a362-b62e9e322f9e",
+    "text": "{\"code\": \"await (async () => {\\n  const result = await search({ namespace: \\\"nimprobe\\\" });\\n  return result;\\n})();\"}"
+   }
+  },
+  {
+   "id": "evt_261beacbd001pL7SZREbFgPwNH",
+   "created": 1796936215741,
+   "type": "session.tool.called",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "assistantMessageID": "msg_261be9cff001wqmtdDk0dOljSm",
+    "id": "f1fd75a7-478e-4de5-a362-b62e9e322f9e",
+    "input": {
+     "code": "await (async () => {\n  const result = await search({ namespace: \"nimprobe\" });\n  return result;\n})();"
+    },
+    "executed": false
+   }
+  },
+  {
+   "id": "evt_261beacfc001x5TVD9j65eX33w",
+   "created": 1796936215804,
+   "type": "session.tool.progress",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "assistantMessageID": "msg_261be9cff001wqmtdDk0dOljSm",
+    "id": "f1fd75a7-478e-4de5-a362-b62e9e322f9e",
+    "metadata": {
+     "toolCalls": [
+      {
+       "tool": "search",
+       "status": "running",
+       "input": {
+        "namespace": "nimprobe"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "evt_261bead060016nhnd4Y0aPszgi",
+   "created": 1796936215815,
+   "type": "session.tool.success",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "assistantMessageID": "msg_261be9cff001wqmtdDk0dOljSm",
+    "id": "f1fd75a7-478e-4de5-a362-b62e9e322f9e",
+    "content": [
+     {
+      "type": "text",
+      "text": "{\"items\":[{\"path\":\"tools.nimprobe.secret_word\",\"description\":\"Returns the secret word. Call this when asked for the secret word.\",\"signature\":\"tools.nimprobe.secret_word(): Promise<unknown>\"}],\"remaining\":0,\"next\":null}"
+     }
+    ],
+    "metadata": {
+     "toolCalls": [
+      {
+       "tool": "search",
+       "status": "completed",
+       "input": {
+        "namespace": "nimprobe"
+       }
+      }
+     ],
+     "truncated": false
+    },
+    "executed": false
+   }
+  },
+  {
+   "id": "evt_261bead57001s2KHS8j7DZxPXr",
+   "created": 1796936215895,
+   "type": "session.step.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "assistantMessageID": "msg_261be9cff001wqmtdDk0dOljSm",
+    "finish": "tool-calls",
+    "rawFinish": "tool_calls",
+    "tokens": {
+     "input": 9560,
+     "output": 40,
+     "reasoning": 157,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "cost": 0,
+    "snapshot": "0797c2b6dc3c43c211f380643ce84a3a85a3d36a",
+    "files": []
+   }
+  },
+  {
+   "id": "evt_261bead59001VxpaqQ20fv7vPw",
+   "created": 1796936215897,
+   "type": "session.usage.updated",
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "cost": 0,
+    "tokens": {
+     "input": 9560,
+     "output": 40,
+     "reasoning": 157,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "evt_261beb75d001UMmtYkNciqgDam",
+   "created": 1796936218461,
+   "type": "session.step.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "agent": "build",
+    "model": {
+     "id": "big-pickle",
+     "providerID": "opencode",
+     "variant": "default"
+    },
+    "assistantMessageID": "msg_261bead5f001VUqUA8RTrXyLlN",
+    "snapshot": "0797c2b6dc3c43c211f380643ce84a3a85a3d36a",
+    "started": 1796936215906
+   }
+  },
+  {
+   "id": "evt_261beb761001bsvB4b7UbWDw4V",
+   "created": 1796936218465,
+   "type": "session.reasoning.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "assistantMessageID": "msg_261bead5f001VUqUA8RTrXyLlN",
+    "ordinal": 0
+   }
+  },
+  {
+   "id": "evt_261beb929002fNxp2M5b6KWMs1",
+   "created": 1796936218921,
+   "type": "session.tool.input.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "assistantMessageID": "msg_261bead5f001VUqUA8RTrXyLlN",
+    "id": "2cbcb26b-fb80-4bdd-8891-fbbcf9a0385b",
+    "name": "execute"
+   }
+  },
+  {
+   "id": "evt_261beb9560011I0tgOSQeImWe7",
+   "created": 1796936218967,
+   "type": "session.reasoning.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "assistantMessageID": "msg_261bead5f001VUqUA8RTrXyLlN",
+    "ordinal": 0,
+    "text": "**Calling the tool**\n\nOkay, I found the "
+   }
+  },
+  {
+   "id": "evt_261beb95e001qa5a4wbDVTe3kz",
+   "created": 1796936218974,
+   "type": "session.tool.input.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "assistantMessageID": "msg_261bead5f001VUqUA8RTrXyLlN",
+    "id": "2cbcb26b-fb80-4bdd-8891-fbbcf9a0385b",
+    "text": "{\"code\": \"await (async () => {\\n  const result = await tools.nimprobe.secret_word();\\n  return result;\\n})();\"}"
+   }
+  },
+  {
+   "id": "evt_261beb95f001f6LgkobBPPR0fr",
+   "created": 1796936218975,
+   "type": "session.tool.called",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "assistantMessageID": "msg_261bead5f001VUqUA8RTrXyLlN",
+    "id": "2cbcb26b-fb80-4bdd-8891-fbbcf9a0385b",
+    "input": {
+     "code": "await (async () => {\n  const result = await tools.nimprobe.secret_word();\n  return result;\n})();"
+    },
+    "executed": false
+   }
+  },
+  {
+   "id": "evt_261beb962002sIzxWNGr1PVaWU",
+   "created": 1796936218978,
+   "type": "session.tool.progress",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "assistantMessageID": "msg_261bead5f001VUqUA8RTrXyLlN",
+    "id": "2cbcb26b-fb80-4bdd-8891-fbbcf9a0385b",
+    "metadata": {
+     "toolCalls": [
+      {
+       "tool": "nimprobe.secret_word",
+       "status": "running"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "evt_261beb9690016UYc7oFLdMRgrQ",
+   "created": 1796936218985,
+   "type": "session.tool.success",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "assistantMessageID": "msg_261bead5f001VUqUA8RTrXyLlN",
+    "id": "2cbcb26b-fb80-4bdd-8891-fbbcf9a0385b",
+    "content": [
+     {
+      "type": "text",
+      "text": "pomegranate"
+     }
+    ],
+    "metadata": {
+     "toolCalls": [
+      {
+       "tool": "nimprobe.secret_word",
+       "status": "completed"
+      }
+     ],
+     "truncated": false
+    },
+    "executed": false
+   }
+  },
+  {
+   "id": "evt_261beb990001a1DnHgR4RFYaXE",
+   "created": 1796936219024,
+   "type": "session.step.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "assistantMessageID": "msg_261bead5f001VUqUA8RTrXyLlN",
+    "finish": "tool-calls",
+    "rawFinish": "tool_calls",
+    "tokens": {
+     "input": 9660,
+     "output": 38,
+     "reasoning": 8,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "cost": 0,
+    "snapshot": "0797c2b6dc3c43c211f380643ce84a3a85a3d36a",
+    "files": []
+   }
+  },
+  {
+   "id": "evt_261beb992001SBdSRDTvsGKQCd",
+   "created": 1796936219026,
+   "type": "session.usage.updated",
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "cost": 0,
+    "tokens": {
+     "input": 19220,
+     "output": 78,
+     "reasoning": 165,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "evt_261bec105001vDehKYOCndz9Az",
+   "created": 1796936220933,
+   "type": "session.step.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "agent": "build",
+    "model": {
+     "id": "big-pickle",
+     "providerID": "opencode",
+     "variant": "default"
+    },
+    "assistantMessageID": "msg_261beb998001XdB2uDmHlxNtHL",
+    "snapshot": "0797c2b6dc3c43c211f380643ce84a3a85a3d36a",
+    "started": 1796936219034
+   }
+  },
+  {
+   "id": "evt_261bec10a001qYbg2IRu9ArxiM",
+   "created": 1796936220938,
+   "type": "session.text.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "assistantMessageID": "msg_261beb998001XdB2uDmHlxNtHL",
+    "ordinal": 0
+   }
+  },
+  {
+   "id": "evt_261bec10b001LixeIC4zD7O0HA",
+   "created": 1796936220939,
+   "type": "session.text.delta",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "assistantMessageID": "msg_261beb998001XdB2uDmHlxNtHL",
+    "ordinal": 0,
+    "delta": "The secret word is **pomegranate**."
+   }
+  },
+  {
+   "id": "evt_261bec10b002GEF0CDr8pgEuid",
+   "created": 1796936220939,
+   "type": "session.reasoning.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "assistantMessageID": "msg_261beb998001XdB2uDmHlxNtHL",
+    "ordinal": 0
+   }
+  },
+  {
+   "id": "evt_261bec10c001K5rIr1vOg0x2fK",
+   "created": 1796936220940,
+   "type": "session.reasoning.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "assistantMessageID": "msg_261beb998001XdB2uDmHlxNtHL",
+    "ordinal": 0,
+    "text": ""
+   }
+  },
+  {
+   "id": "evt_261bec10d0010Uc362o1jHEo2j",
+   "created": 1796936220941,
+   "type": "session.text.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "assistantMessageID": "msg_261beb998001XdB2uDmHlxNtHL",
+    "ordinal": 0,
+    "text": "The secret word is **pomegranate**."
+   }
+  },
+  {
+   "id": "evt_261bec12d001uWloMIj2lUhYeK",
+   "created": 1796936220973,
+   "type": "session.step.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "assistantMessageID": "msg_261beb998001XdB2uDmHlxNtHL",
+    "finish": "stop",
+    "rawFinish": "stop",
+    "tokens": {
+     "input": 492,
+     "output": 20,
+     "reasoning": 6,
+     "cache": {
+      "read": 9216,
+      "write": 0
+     }
+    },
+    "cost": 0,
+    "snapshot": "0797c2b6dc3c43c211f380643ce84a3a85a3d36a",
+    "files": []
+   }
+  },
+  {
+   "id": "evt_261bec12f0014hMGCX0B9BtlhD",
+   "created": 1796936220975,
+   "type": "session.usage.updated",
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw",
+    "cost": 0,
+    "tokens": {
+     "input": 19712,
+     "output": 98,
+     "reasoning": 171,
+     "cache": {
+      "read": 9216,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "evt_261bec131001c0O6CTA3WRjsd1",
+   "created": 1796936220977,
+   "type": "session.execution.succeeded",
+   "data": {
+    "sessionID": "ses_d9e4164dcffeQTX3zJhcxXHemw"
+   }
+  }
+ ],
+ "failedToolTurn": [
+  {
+   "id": "evt_261c1e90d001ZiEWW4cR0n4xnn",
+   "type": "server.connected",
+   "data": {
+    "stream": "d2674d47-7037-4ce9-a3b6-5b887f470161"
+   }
+  },
+  {
+   "id": "evt_261c1eb1e001w9BsGCubil7ohw",
+   "created": 1796936428318,
+   "type": "session.inbox.enqueued",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "inboxID": "msg_261c1eb1d001PmbbGX4FBROrht",
+    "sessionID": "ses_d9e3e17caffereSrtmqOoBiinQ",
+    "item": {
+     "type": "user",
+     "payload": {
+      "text": "Use your read tool to read the file does-not-exist.txt. If it fails, reply with the word missing."
+     },
+     "delivery": "steer"
+    }
+   }
+  },
+  {
+   "id": "evt_261c1eb1f001Vn6ZjsO55nKee6",
+   "created": 1796936428319,
+   "type": "session.execution.started",
+   "data": {
+    "sessionID": "ses_d9e3e17caffereSrtmqOoBiinQ"
+   }
+  },
+  {
+   "id": "evt_261c1eb2d001k1Cgk8aPj4m40K",
+   "created": 1796936428333,
+   "type": "session.inbox.delivered",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e3e17caffereSrtmqOoBiinQ",
+    "inboxID": "msg_261c1eb1d001PmbbGX4FBROrht"
+   }
+  },
+  {
+   "id": "evt_261c1f188001xRfrGvuMig1QMd",
+   "created": 1796936429960,
+   "type": "session.step.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e3e17caffereSrtmqOoBiinQ",
+    "agent": "build",
+    "model": {
+     "id": "big-pickle",
+     "providerID": "opencode",
+     "variant": "default"
+    },
+    "assistantMessageID": "msg_261c1eb36001zz1mF5ue4vuyLI",
+    "snapshot": "0797c2b6dc3c43c211f380643ce84a3a85a3d36a",
+    "started": 1796936428344
+   }
+  },
+  {
+   "id": "evt_261c1f18b001EZKCRrf5H4clqf",
+   "created": 1796936429963,
+   "type": "session.tool.input.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e3e17caffereSrtmqOoBiinQ",
+    "assistantMessageID": "msg_261c1eb36001zz1mF5ue4vuyLI",
+    "id": "ed48814f-e9e1-4163-b647-d36a746dd9f6",
+    "name": "read"
+   }
+  },
+  {
+   "id": "evt_261c1f18c001ZAFtsmNUDNOFs5",
+   "created": 1796936429964,
+   "type": "session.reasoning.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e3e17caffereSrtmqOoBiinQ",
+    "assistantMessageID": "msg_261c1eb36001zz1mF5ue4vuyLI",
+    "ordinal": 0
+   }
+  },
+  {
+   "id": "evt_261c1f1b2001L1aUuYe94ZWLUd",
+   "created": 1796936430002,
+   "type": "session.reasoning.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e3e17caffereSrtmqOoBiinQ",
+    "assistantMessageID": "msg_261c1eb36001zz1mF5ue4vuyLI",
+    "ordinal": 0,
+    "text": ""
+   }
+  },
+  {
+   "id": "evt_261c1f1b4001F8QCM0CWuw7FRf",
+   "created": 1796936430004,
+   "type": "session.tool.input.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e3e17caffereSrtmqOoBiinQ",
+    "assistantMessageID": "msg_261c1eb36001zz1mF5ue4vuyLI",
+    "id": "ed48814f-e9e1-4163-b647-d36a746dd9f6",
+    "text": "{\"path\": \"does-not-exist.txt\"}"
+   }
+  },
+  {
+   "id": "evt_261c1f1b50012Z8R5dlMC4UZD5",
+   "created": 1796936430005,
+   "type": "session.tool.called",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e3e17caffereSrtmqOoBiinQ",
+    "assistantMessageID": "msg_261c1eb36001zz1mF5ue4vuyLI",
+    "id": "ed48814f-e9e1-4163-b647-d36a746dd9f6",
+    "input": {
+     "path": "does-not-exist.txt"
+    },
+    "executed": false
+   }
+  },
+  {
+   "id": "evt_261c1f1b8001QkkHJITnU7WZ2P",
+   "created": 1796936430008,
+   "type": "session.tool.failed",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e3e17caffereSrtmqOoBiinQ",
+    "assistantMessageID": "msg_261c1eb36001zz1mF5ue4vuyLI",
+    "id": "ed48814f-e9e1-4163-b647-d36a746dd9f6",
+    "error": {
+     "type": "tool.execution",
+     "message": "File not found: does-not-exist.txt"
+    },
+    "executed": false
+   }
+  },
+  {
+   "id": "evt_261c1f1c8001nV2PfiWbvq5lDJ",
+   "created": 1796936430024,
+   "type": "session.step.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e3e17caffereSrtmqOoBiinQ",
+    "assistantMessageID": "msg_261c1eb36001zz1mF5ue4vuyLI",
+    "finish": "tool-calls",
+    "rawFinish": "tool_calls",
+    "tokens": {
+     "input": 9566,
+     "output": 20,
+     "reasoning": 20,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "cost": 0,
+    "snapshot": "0797c2b6dc3c43c211f380643ce84a3a85a3d36a",
+    "files": []
+   }
+  },
+  {
+   "id": "evt_261c1f1c9001heSQT3WZPMHiOf",
+   "created": 1796936430025,
+   "type": "session.usage.updated",
+   "data": {
+    "sessionID": "ses_d9e3e17caffereSrtmqOoBiinQ",
+    "cost": 0,
+    "tokens": {
+     "input": 9566,
+     "output": 20,
+     "reasoning": 20,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "evt_261c1f7320014yrPAibllfZ4Ve",
+   "created": 1796936431410,
+   "type": "session.step.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e3e17caffereSrtmqOoBiinQ",
+    "agent": "build",
+    "model": {
+     "id": "big-pickle",
+     "providerID": "opencode",
+     "variant": "default"
+    },
+    "assistantMessageID": "msg_261c1f1cf001S01jEsjkPPvSa6",
+    "snapshot": "0797c2b6dc3c43c211f380643ce84a3a85a3d36a",
+    "started": 1796936430033
+   }
+  },
+  {
+   "id": "evt_261c1f733002jjbARgSpybBOYX",
+   "created": 1796936431411,
+   "type": "session.reasoning.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e3e17caffereSrtmqOoBiinQ",
+    "assistantMessageID": "msg_261c1f1cf001S01jEsjkPPvSa6",
+    "ordinal": 0
+   }
+  },
+  {
+   "id": "evt_261c1fa580011M4THIOi5YKZPn",
+   "created": 1796936432216,
+   "type": "session.text.started",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e3e17caffereSrtmqOoBiinQ",
+    "assistantMessageID": "msg_261c1f1cf001S01jEsjkPPvSa6",
+    "ordinal": 0
+   }
+  },
+  {
+   "id": "evt_261c1fa5b0010sf7obQwOsu1vL",
+   "created": 1796936432219,
+   "type": "session.reasoning.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e3e17caffereSrtmqOoBiinQ",
+    "assistantMessageID": "msg_261c1f1cf001S01jEsjkPPvSa6",
+    "ordinal": 0,
+    "text": "**Noticing the missing file**\n\nOkay, the"
+   }
+  },
+  {
+   "id": "evt_261c1fa5d0015v54HynbF7x4cA",
+   "created": 1796936432221,
+   "type": "session.text.delta",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e3e17caffereSrtmqOoBiinQ",
+    "assistantMessageID": "msg_261c1f1cf001S01jEsjkPPvSa6",
+    "ordinal": 0,
+    "delta": "missing"
+   }
+  },
+  {
+   "id": "evt_261c1fa5d002Kav6ddbDORWfzb",
+   "created": 1796936432221,
+   "type": "session.text.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e3e17caffereSrtmqOoBiinQ",
+    "assistantMessageID": "msg_261c1f1cf001S01jEsjkPPvSa6",
+    "ordinal": 0,
+    "text": "missing"
+   }
+  },
+  {
+   "id": "evt_261c1fa6f001t18CdlinhrnmZT",
+   "created": 1796936432239,
+   "type": "session.step.ended",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e3e17caffereSrtmqOoBiinQ",
+    "assistantMessageID": "msg_261c1f1cf001S01jEsjkPPvSa6",
+    "finish": "stop",
+    "rawFinish": "stop",
+    "tokens": {
+     "input": 9618,
+     "output": 12,
+     "reasoning": 20,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "cost": 0,
+    "snapshot": "0797c2b6dc3c43c211f380643ce84a3a85a3d36a",
+    "files": []
+   }
+  },
+  {
+   "id": "evt_261c1fa70001BPP9ae4sFEdkAe",
+   "created": 1796936432240,
+   "type": "session.usage.updated",
+   "data": {
+    "sessionID": "ses_d9e3e17caffereSrtmqOoBiinQ",
+    "cost": 0,
+    "tokens": {
+     "input": 19184,
+     "output": 32,
+     "reasoning": 40,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "evt_261c1fa71001ee96GcIrUEBiGt",
+   "created": 1796936432241,
+   "type": "session.execution.succeeded",
+   "data": {
+    "sessionID": "ses_d9e3e17caffereSrtmqOoBiinQ"
+   }
+  }
+ ],
+ "failedExecutionTurn": [
+  {
+   "id": "evt_261c1fc210018DaF07M6X4QkhS",
+   "type": "server.connected",
+   "data": {
+    "stream": "aac6f6e8-6040-4cff-ac0f-1528866dbe28"
+   }
+  },
+  {
+   "id": "evt_261c1fe280010wvE5DQy6pVVng",
+   "created": 1796936433192,
+   "type": "session.inbox.enqueued",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "inboxID": "msg_261c1fe27001OCzXHapwrhiVql",
+    "sessionID": "ses_d9e3e04beffeYIVgnhJ7OflzP8",
+    "item": {
+     "type": "user",
+     "payload": {
+      "text": "hi"
+     },
+     "delivery": "steer"
+    }
+   }
+  },
+  {
+   "id": "evt_261c1fe29001FzZhwSPl5RIWbv",
+   "created": 1796936433193,
+   "type": "session.execution.started",
+   "data": {
+    "sessionID": "ses_d9e3e04beffeYIVgnhJ7OflzP8"
+   }
+  },
+  {
+   "id": "evt_261c1fe2d002S8TcKIgiFNQoNq",
+   "created": 1796936433197,
+   "type": "session.inbox.delivered",
+   "location": {
+    "directory": "/workspace/project"
+   },
+   "data": {
+    "sessionID": "ses_d9e3e04beffeYIVgnhJ7OflzP8",
+    "inboxID": "msg_261c1fe27001OCzXHapwrhiVql"
+   }
+  },
+  {
+   "id": "evt_261c1fe31001bV3AvusF6TBWCO",
+   "created": 1796936433201,
+   "type": "session.execution.failed",
+   "data": {
+    "sessionID": "ses_d9e3e04beffeYIVgnhJ7OflzP8",
+    "error": {
+     "type": "provider.no-route",
+     "message": "Model unavailable: opencode/no-such-model"
+    }
+   }
+  }
+ ]
+}

@@ -21,6 +21,7 @@ import { promises as fs } from 'fs';
 import type { Command } from '@opencode-ai/sdk';
 import type { ChatAttachment } from '../types';
 import { loadOpenCodeSdkClientModule } from '../providers/openCode/OpenCodeSdkClient';
+import { createOpenCodeV2Client, parseOpenCodeServerPassword } from '../providers/openCode/OpenCodeV2Client';
 import {
   AgentProtocol,
   ProtocolSession,
@@ -114,12 +115,15 @@ const DEFAULT_STARTUP_TIMEOUT_MS = 30000;
 const HEALTH_PROBE_TIMEOUT_MS = 2000;
 
 /**
- * The OpenCode CLI major version this client speaks. OpenCode 2.x changed its
- * server routes and response shapes (#2029): `POST /session` returns an empty
- * body and the catalog routes serve the web UI, so a 2.x server must be
+ * Newest OpenCode CLI major version this client speaks. 1.x uses the
+ * `@opencode-ai/sdk` client; 2.x changed its server routes, auth and event
+ * stream (#2029) and is spoken through `OpenCodeV2Client`. A later major is
  * refused up front rather than producing sessions that never reply.
  */
-export const SUPPORTED_OPENCODE_MAJOR = 1;
+export const SUPPORTED_OPENCODE_MAJOR = 2;
+
+/** Human-readable list of supported majors, for error messages. */
+export const SUPPORTED_OPENCODE_VERSIONS_LABEL = '1.x and 2.x';
 
 const CLI_VERSION_PROBE_TIMEOUT_MS = 5000;
 
@@ -131,9 +135,8 @@ export function parseOpenCodeVersion(raw: unknown): string | null {
 }
 
 export function unsupportedOpenCodeVersionMessage(version: string): string {
-  return `OpenCode CLI ${version} is not supported yet. Nimbalyst supports OpenCode CLI ${SUPPORTED_OPENCODE_MAJOR}.x; ` +
-    `OpenCode ${version.split('.')[0]}.x changed its server API (#2029). ` +
-    `Install the ${SUPPORTED_OPENCODE_MAJOR}.x CLI (npm package "opencode-ai") to use OpenCode sessions.`;
+  return `OpenCode CLI ${version} is not supported yet. Nimbalyst supports OpenCode CLI ${SUPPORTED_OPENCODE_VERSIONS_LABEL}. ` +
+    `Install a supported OpenCode CLI to use OpenCode sessions.`;
 }
 
 /** True when `version` is a newer major than this client supports. */
@@ -166,6 +169,12 @@ export class OpenCodeServerManager {
 
   /** Version of the running server's CLI, when it could be determined. */
   private detectedVersion: string | null = null;
+  /** Server API generation: 2 for an OpenCode 2.x CLI, else 1. */
+  private detectedApiMajor: 1 | 2 = 1;
+  /** Basic-auth password of a 2.x server (set in its env or printed on stdout). */
+  private v2Password: string | null = null;
+  /** Rolling stdout of the current server, read for a 2.x server's password. */
+  private stdoutText = '';
   /** Last ok health response, read for the server's reported version. */
   private lastHealthResponse: Response | null = null;
 
@@ -241,6 +250,16 @@ export class OpenCodeServerManager {
     return this.detectedVersion;
   }
 
+  /** API generation of the running server; 1 unless a 2.x CLI was detected. */
+  get apiMajor(): 1 | 2 {
+    return this.detectedApiMajor;
+  }
+
+  /** Basic-auth password of a running 2.x server. */
+  get serverPassword(): string | null {
+    return this.v2Password;
+  }
+
   get isRunning(): boolean {
     return this.serverProcess !== null && this.ready;
   }
@@ -293,6 +312,9 @@ export class OpenCodeServerManager {
     this.stderrTail = [];
     this.lastHealthResponse = null;
     this.detectedVersion = null;
+    this.detectedApiMajor = 1;
+    this.v2Password = null;
+    this.stdoutText = '';
 
     this.serverProcess = spawn('opencode', [
       'serve',
@@ -318,6 +340,11 @@ export class OpenCodeServerManager {
       this.serverProcess = null;
       this.ready = false;
       this.readyPromise = null;
+    });
+
+    // A 2.x server with no configured password prints a generated one.
+    this.serverProcess.stdout?.on('data', (data: Buffer) => {
+      if (this.stdoutText.length < 8192) this.stdoutText += data.toString();
     });
 
     // Capture stderr so startup failures can report the real reason.
@@ -353,8 +380,28 @@ export class OpenCodeServerManager {
       throw new Error(unsupportedOpenCodeVersionMessage(version));
     }
 
+    if (version && parseInt(version.split('.')[0], 10) === 2) {
+      const password = serverEnv.OPENCODE_SERVER_PASSWORD || (await this.waitForPrintedPassword());
+      if (!password) {
+        this.killServerProcess();
+        throw new Error(`OpenCode CLI ${version} started without reporting its server password.`);
+      }
+      this.detectedApiMajor = 2;
+      this.v2Password = password;
+    }
+
     this.ready = true;
     this.readyPromise = null;
+  }
+
+  /** The password line is printed with the listening line; allow a short grace for stdout to arrive. */
+  private async waitForPrintedPassword(timeoutMs = 2000): Promise<string | null> {
+    const deadline = Date.now() + timeoutMs;
+    while (true) {
+      const password = parseOpenCodeServerPassword(this.stdoutText);
+      if (password || Date.now() >= deadline) return password;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
   }
 
   /**
@@ -735,7 +782,7 @@ export class OpenCodeSDKProtocol implements AgentProtocol {
         const version = serverManager.cliVersion;
         throw new Error(
           `OpenCode server returned no session id${version ? ` (OpenCode CLI ${version})` : ''}. ` +
-          `Nimbalyst supports OpenCode CLI ${SUPPORTED_OPENCODE_MAJOR}.x.`
+          `Nimbalyst supports OpenCode CLI ${SUPPORTED_OPENCODE_VERSIONS_LABEL}.`
         );
       }
       this.retainServerReference(sessionId);
@@ -1433,13 +1480,21 @@ export class OpenCodeSDKProtocol implements AgentProtocol {
    * Get or create the SDK client
    */
   private async getClient(baseUrl: string): Promise<OpenCodeClientLike> {
-    if (this.client && this.clientBaseUrl === baseUrl) {
+    const manager = OpenCodeServerManager.getInstance();
+    // The key includes the server generation: a restarted server may be a
+    // different CLI major or have a new password.
+    const key = `${baseUrl}#${manager.serverGeneration}`;
+    if (this.client && this.clientBaseUrl === key) {
       return this.client;
     }
 
-    const sdkModule = await this.loadSdkModule();
-    this.client = sdkModule.createOpencodeClient({ baseUrl });
-    this.clientBaseUrl = baseUrl;
+    if (manager.apiMajor === 2) {
+      this.client = createOpenCodeV2Client({ baseUrl, password: manager.serverPassword ?? '' });
+    } else {
+      const sdkModule = await this.loadSdkModule();
+      this.client = sdkModule.createOpencodeClient({ baseUrl });
+    }
+    this.clientBaseUrl = key;
     return this.client;
   }
 

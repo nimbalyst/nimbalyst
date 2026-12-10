@@ -3,11 +3,12 @@ import { OPENCODE_PRESET_MODELS } from '../../../modelConstants';
 import type { AIModel, AIProviderType } from '../../types';
 import {
   OpenCodeServerManager,
-  SUPPORTED_OPENCODE_MAJOR,
+  SUPPORTED_OPENCODE_VERSIONS_LABEL,
   isUnsupportedOpenCodeVersion,
   unsupportedOpenCodeVersionMessage,
 } from '../../protocols/OpenCodeSDKProtocol';
 import { loadOpenCodeSdkClientModule } from './OpenCodeSdkClient';
+import { createOpenCodeV2Client } from './OpenCodeV2Client';
 
 const CATALOG_CACHE_VERSION = 2 as const;
 const CATALOG_STALE_AFTER_MS = 24 * 60 * 60 * 1000;
@@ -86,6 +87,10 @@ const defaultDependencies: Required<OpenCodeModelCatalogDependencies> = {
   getRetainedModelIds: () => [],
   getEnvironment: () => undefined,
   createClient: async (baseUrl) => {
+    const manager = OpenCodeServerManager.getInstance();
+    if (manager.apiMajor === 2) {
+      return createOpenCodeV2Client({ baseUrl, password: manager.serverPassword ?? '' });
+    }
     const sdk = await loadOpenCodeSdkClientModule();
     return sdk.createOpencodeClient({ baseUrl });
   },
@@ -232,7 +237,7 @@ async function refreshFromServer(
       version && isUnsupportedOpenCodeVersion(version)
         ? unsupportedOpenCodeVersionMessage(version)
         : `OpenCode provider.list returned an unrecognized catalog${version ? ` (OpenCode CLI ${version})` : ''}. ` +
-          `Nimbalyst supports OpenCode CLI ${SUPPORTED_OPENCODE_MAJOR}.x.`
+          `Nimbalyst supports OpenCode CLI ${SUPPORTED_OPENCODE_VERSIONS_LABEL}.`
     );
   }
 
