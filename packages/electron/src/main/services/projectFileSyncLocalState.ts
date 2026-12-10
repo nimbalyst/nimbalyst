@@ -1,5 +1,4 @@
 import * as fs from 'fs/promises';
-import { constants as fsConstants } from 'fs';
 import * as path from 'path';
 import { logger } from '../utils/logger';
 
@@ -30,26 +29,38 @@ function errorCode(err: unknown): string {
   return typeof code === 'string' && code !== '' ? code : 'UNKNOWN';
 }
 
+/** How long a successful listing of a root may stand in for a fresh one. */
+const ROOT_LISTED_FRESH_MS = 1000;
+/** Workspace root -> when it was last listed successfully. Any failure removes it. */
+const rootListedAt = new Map<string, number>();
+
 /**
  * Null when the workspace root is a folder this process can list, else the
- * error code: ENOENT when it is missing, ENOTDIR when it is not a folder,
- * EACCES/EPERM when it cannot be read. Uses stat and access rather than
- * opening a Dir handle: Windows crash dumps fault in the completion callback
- * of fs.opendir (#2124), and this runs on every local read.
+ * error code (ENOENT missing, ENOTDIR not a folder, EACCES/EPERM unreadable).
+ *
+ * Only a listing proves that: a Windows folder ACL can allow stat and access
+ * while denying listing. The listing is a readdir, not a Dir handle, because
+ * Windows crash dumps fault in the completion callback of fs.opendir (#2124).
+ * A manifest build reads every doc, so `fresh: false` may reuse a listing from
+ * the last second; the check that lets a doc be called absent always passes
+ * `fresh: true`.
  */
-async function rootProblem(workspacePath: string): Promise<string | null> {
+async function rootProblem(workspacePath: string, { fresh }: { fresh: boolean }): Promise<string | null> {
+  const listedAt = rootListedAt.get(workspacePath);
+  if (!fresh && listedAt !== undefined && Date.now() - listedAt < ROOT_LISTED_FRESH_MS) return null;
   try {
-    if (!(await fs.stat(workspacePath)).isDirectory()) return 'ENOTDIR';
-    await fs.access(workspacePath, fsConstants.R_OK | fsConstants.X_OK);
+    await fs.readdir(workspacePath);
+    rootListedAt.set(workspacePath, Date.now());
     return null;
   } catch (err) {
+    rootListedAt.delete(workspacePath);
     return errorCode(err);
   }
 }
 
 /** Reads the local copy of `filePath` and says whether it is present, confirmed absent, or unknown. */
 export async function readLocalCopy(filePath: string, workspacePath: string): Promise<LocalCopy> {
-  const root = await rootProblem(workspacePath);
+  const root = await rootProblem(workspacePath, { fresh: false });
   if (root) return { kind: 'unknown', code: root, reason: 'root' };
   try {
     // Stat before reading, so a change in between leaves an older mtime on an
@@ -70,7 +81,8 @@ export async function readLocalCopy(filePath: string, workspacePath: string): Pr
   const folder = await danglingFolderLink(filePath, workspacePath);
   if (folder) return folder;
   // The root may have moved while the path was probed; its ENOENT then says nothing about the doc.
-  const rootAfter = await rootProblem(workspacePath);
+  // Always a fresh listing: this is the check that lets the doc be called absent.
+  const rootAfter = await rootProblem(workspacePath, { fresh: true });
   if (rootAfter) return { kind: 'unknown', code: rootAfter, reason: 'root' };
   return { kind: 'absent' };
 }

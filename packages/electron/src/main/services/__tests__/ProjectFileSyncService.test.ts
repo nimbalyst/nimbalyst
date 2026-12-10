@@ -98,6 +98,7 @@ vi.mock('../../database/PGLiteDatabaseWorker', () => ({
 }));
 
 import { ProjectFileSyncService } from '../ProjectFileSyncService';
+import { readLocalCopy } from '../projectFileSyncLocalState';
 import { dirtyEditorRegistry } from '../DirtyEditorRegistry';
 import { logger } from '../../utils/logger';
 
@@ -1789,6 +1790,26 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
     });
   }
 
+  // A Windows folder ACL can allow attribute access (stat, access) and deny
+  // listing. Only a listing proves the root readable; anything less must keep
+  // a missing doc "unknown" rather than "absent", or a delete can follow.
+  it('PM-20 (listing denied, attributes allowed): a missing doc reads as unknown, not absent', async () => {
+    const a = await seed(path.join('docs', 'a.md'), '# A\n');
+    await rm(a.abs);
+    const denied = failFs('readdir', (p) => p === ws, 'EACCES');
+    expect(await readLocalCopy(a.abs, ws)).toEqual({ kind: 'unknown', code: 'EACCES', reason: 'root' });
+    expect(denied).toContain(ws);
+  });
+
+  it('PM-20 (listing denied after an ok): a cached ok root never turns a missing doc into absent', async () => {
+    const a = await seed(path.join('docs', 'a.md'), '# A\n');
+    const b = await seed(path.join('docs', 'b.md'), '# B\n');
+    expect((await readLocalCopy(a.abs, ws)).kind).toBe('present');
+    await rm(b.abs);
+    failFs('readdir', (p) => p === ws, 'EACCES');
+    expect(await readLocalCopy(b.abs, ws)).toMatchObject({ kind: 'unknown', reason: 'root' });
+  });
+
   it('PM-26 (absent): a deferred remote delete for a doc that is already gone still clears its sync state', async () => {
     const a = await seed(path.join('docs', 'a.md'), 'X\n');
     dirtyEditorRegistry.setDirty(a.abs, true);
@@ -1808,7 +1829,7 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
       if (how === 'renamed') await rename(ws, `${ws}-moved`);
       if (how === 'removed') await rm(ws, { recursive: true });
       const injected = how === 'unlistable'
-        ? { access: failFs('access', (p) => p === ws, 'EACCES'), readdir: failFs('readdir', (p) => p === ws, 'EACCES') }
+        ? { readdir: failFs('readdir', (p) => p === ws, 'EACCES') }
         : null;
       fsMock.spies.opendir.mockClear();
       expect(await (service as any).buildManifest(ws, 'proj', { seedBaseline: false })).toEqual([]);
@@ -1826,7 +1847,6 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
       expect(warnings(ws)).toHaveLength(1);
       if (injected) {
         expect(injected.readdir).toContain(ws);
-        expect(injected.access).toContain(ws);
       }
       // A Dir handle's completion callback is where Windows crash dumps fault (#2124); the probe never opens one.
       expect(fsMock.spies.opendir).not.toHaveBeenCalled();
