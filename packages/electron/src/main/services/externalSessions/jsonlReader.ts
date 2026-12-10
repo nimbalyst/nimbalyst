@@ -256,36 +256,32 @@ export function validWorkspace(cwd: unknown, expected: string): cwd is string {
   );
 }
 
-/** One yield per visited directory entry lets callers cap IO, including irrelevant files. */
+/**
+ * One yield per visited directory entry lets callers cap IO, including irrelevant files.
+ * Lists one folder at a time with readdir instead of opening a Dir handle:
+ * Windows crash dumps fault in the completion callback of fs.opendir (#2124).
+ * Only the folders on the current descent path are held in memory.
+ */
 async function* walk(
   root: string,
   depth: number,
   includeDirectory: (relative: string) => boolean,
   prefix = ""
 ): AsyncGenerator<string | null> {
-  let dir;
+  let entries;
   try {
-    dir = await fs.opendir(path.join(root, prefix));
+    entries = await fs.readdir(path.join(root, prefix), { withFileTypes: true });
   } catch (error: any) {
     if (error?.code === "ENOENT") return;
     throw error;
   }
-  try {
-    for await (const entry of dir) {
-      const relative = path.join(prefix, entry.name);
-      yield entry.isFile() && entry.name.endsWith(".jsonl")
-        ? path.join(root, relative)
-        : null;
-      if (depth > 0 && entry.isDirectory() && includeDirectory(relative))
-        yield* walk(root, depth - 1, includeDirectory, relative);
-    }
-  } finally {
-    // for-await closes normally; return() while paused must also close it.
-    try {
-      await dir.close();
-    } catch (error: any) {
-      if (error?.code !== "ERR_DIR_CLOSED") throw error;
-    }
+  for (const entry of entries) {
+    const relative = path.join(prefix, entry.name);
+    yield entry.isFile() && entry.name.endsWith(".jsonl")
+      ? path.join(root, relative)
+      : null;
+    if (depth > 0 && entry.isDirectory() && includeDirectory(relative))
+      yield* walk(root, depth - 1, includeDirectory, relative);
   }
 }
 

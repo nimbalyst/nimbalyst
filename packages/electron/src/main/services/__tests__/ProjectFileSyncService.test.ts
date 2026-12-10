@@ -10,7 +10,7 @@ import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, syml
 // share them), so a test can fail one path the way Node fails it. Every other
 // path, and every test that injects nothing, gets the real call.
 const fsMock = vi.hoisted(() => {
-  const names = ['stat', 'lstat', 'readFile', 'readdir', 'opendir', 'writeFile', 'mkdir', 'utimes'] as const;
+  const names = ['stat', 'lstat', 'access', 'readFile', 'readdir', 'opendir', 'writeFile', 'mkdir', 'utimes'] as const;
   const state = {
     names,
     real: {} as Record<(typeof names)[number], (...args: any[]) => any>,
@@ -1197,8 +1197,8 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
     return err;
   }
 
-  type FsCall = 'stat' | 'lstat' | 'readFile' | 'readdir' | 'opendir';
-  const SYSCALL: Record<FsCall, string> = { stat: 'stat', lstat: 'lstat', readFile: 'open', readdir: 'scandir', opendir: 'opendir' };
+  type FsCall = 'stat' | 'lstat' | 'access' | 'readFile' | 'readdir' | 'opendir';
+  const SYSCALL: Record<FsCall, string> = { stat: 'stat', lstat: 'lstat', access: 'access', readFile: 'open', readdir: 'scandir', opendir: 'opendir' };
   /** Fail `call` for every path `match` accepts. Returns the paths it failed, so a test can prove it was hit. */
   function failFs(call: FsCall, match: (p: string) => boolean, code: string | undefined): string[] {
     const hits: string[] = [];
@@ -1355,7 +1355,7 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
       const docs = [];
       for (let i = 0; i < 20; i++) docs.push(await seed(path.join('docs', `d${i}.md`), `# ${i}\n`));
       const hitLists = code === 'EPERM'
-        ? (['stat', 'lstat', 'readFile', 'readdir', 'opendir'] as const).map((call) => failFs(call, underWs, 'EPERM'))
+        ? (['stat', 'lstat', 'access', 'readFile', 'readdir', 'opendir'] as const).map((call) => failFs(call, underWs, 'EPERM'))
         : [failFs('readFile', underWs, 'EMFILE')];
       expect(await (service as any).buildManifest(ws, 'proj', { seedBaseline: false })).toEqual([]);
       const before = docs.map((d) => stateOf(d.syncId));
@@ -1808,8 +1808,9 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
       if (how === 'renamed') await rename(ws, `${ws}-moved`);
       if (how === 'removed') await rm(ws, { recursive: true });
       const injected = how === 'unlistable'
-        ? { opendir: failFs('opendir', (p) => p === ws, 'EACCES'), readdir: failFs('readdir', (p) => p === ws, 'EACCES') }
+        ? { access: failFs('access', (p) => p === ws, 'EACCES'), readdir: failFs('readdir', (p) => p === ws, 'EACCES') }
         : null;
+      fsMock.spies.opendir.mockClear();
       expect(await (service as any).buildManifest(ws, 'proj', { seedBaseline: false })).toEqual([]);
       fsMock.spies.writeFile.mockClear();
       fsMock.spies.mkdir.mockClear();
@@ -1825,8 +1826,10 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
       expect(warnings(ws)).toHaveLength(1);
       if (injected) {
         expect(injected.readdir).toContain(ws);
-        expect(injected.opendir).toContain(ws);
+        expect(injected.access).toContain(ws);
       }
+      // A Dir handle's completion callback is where Windows crash dumps fault (#2124); the probe never opens one.
+      expect(fsMock.spies.opendir).not.toHaveBeenCalled();
     });
   }
 

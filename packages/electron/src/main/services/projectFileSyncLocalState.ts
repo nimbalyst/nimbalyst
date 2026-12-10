@@ -1,4 +1,5 @@
 import * as fs from 'fs/promises';
+import { constants as fsConstants } from 'fs';
 import * as path from 'path';
 import { logger } from '../utils/logger';
 
@@ -29,11 +30,17 @@ function errorCode(err: unknown): string {
   return typeof code === 'string' && code !== '' ? code : 'UNKNOWN';
 }
 
-/** Null when the workspace root is a folder this process can list, else the error code. */
+/**
+ * Null when the workspace root is a folder this process can list, else the
+ * error code: ENOENT when it is missing, ENOTDIR when it is not a folder,
+ * EACCES/EPERM when it cannot be read. Uses stat and access rather than
+ * opening a Dir handle: Windows crash dumps fault in the completion callback
+ * of fs.opendir (#2124), and this runs on every local read.
+ */
 async function rootProblem(workspacePath: string): Promise<string | null> {
   try {
-    const dir = await fs.opendir(workspacePath);
-    await dir.close();
+    if (!(await fs.stat(workspacePath)).isDirectory()) return 'ENOTDIR';
+    await fs.access(workspacePath, fsConstants.R_OK | fsConstants.X_OK);
     return null;
   } catch (err) {
     return errorCode(err);
