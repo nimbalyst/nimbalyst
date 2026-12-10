@@ -64,6 +64,9 @@ export type OnAutomationFire = (
   prompt: string,
 ) => Promise<AutomationFireResult>;
 
+/** How early a timer may fire and still count as due. */
+const TIMER_SLACK_MS = 1000;
+
 export class AutomationScheduler {
   private automations = new Map<string, ScheduledAutomation>();
   private fs: ExtensionFileSystem;
@@ -155,9 +158,12 @@ export class AutomationScheduler {
             this.clearTimer(existing);
             existing.nextRunAt = null;
             this.scheduleNext(existing);
+          } else {
+            // Otherwise keep the existing timer and nextRunAt untouched so the
+            // interval clock is not reset by the 30s poll, unless the target
+            // already passed on the wall clock while the computer slept.
+            this.fireIfOverslept(existing);
           }
-          // Otherwise keep the existing timer and nextRunAt untouched so the
-          // interval clock is not reset by the 30s poll.
         } else {
           const automation: ScheduledAutomation = {
             filePath,
@@ -347,6 +353,22 @@ export class AutomationScheduler {
     this.automations.clear();
   }
 
+  /**
+   * Timers run on a clock that stops while the computer sleeps, so after
+   * wake the wall clock can be past `nextRunAt` while the armed timer is still
+   * hours away (#2114, #1645). The 30s rescan compares wall-clock time with the
+   * target and re-arms a due automation at zero delay, so it fires within one
+   * rescan after wake. Only an armed timer that has not fired is touched: a
+   * timer whose callback is running has already cleared `timerId`, so a run
+   * in flight is never started twice.
+   */
+  private fireIfOverslept(automation: ScheduledAutomation): void {
+    if (automation.timerId === null || automation.nextRunAt === null) return;
+    if (Date.now() < automation.nextRunAt - TIMER_SLACK_MS) return;
+    // console.log(`[Automations] ${automation.filePath} came due while the timer clock was stopped; firing now`);
+    this.armTimer(automation);
+  }
+
   private scheduleNext(automation: ScheduledAutomation): void {
     if (this.disposed || !automation.status.enabled) return;
 
@@ -370,7 +392,9 @@ export class AutomationScheduler {
   private armTimer(automation: ScheduledAutomation): void {
     if (this.disposed || automation.nextRunAt === null) return;
 
-    const SLACK_MS = 1000;
+    // One timer per automation: re-arming replaces any timer still pending.
+    this.clearTimer(automation);
+    const SLACK_MS = TIMER_SLACK_MS;
     const delay = Math.max(0, automation.nextRunAt - Date.now());
     const cappedMs = Math.min(delay, 86_400_000);
 
@@ -379,6 +403,8 @@ export class AutomationScheduler {
       // app-level "Unhandled Promise Rejection" toast and takes this
       // automation's timer chain down with it (#1374). One automation's
       // failure must stay that automation's failure.
+      // This timer has fired; a rescan must not treat it as still armed.
+      automation.timerId = null;
       try {
         if (this.disposed) return;
 

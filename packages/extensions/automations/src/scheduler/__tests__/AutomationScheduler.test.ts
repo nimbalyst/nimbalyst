@@ -96,6 +96,52 @@ describe('AutomationScheduler timer firing', () => {
     scheduler.dispose();
   });
 
+  // #2114, #1645: timers run on a clock that stops while the computer sleeps,
+  // so the wall clock can pass nextRunAt with the armed timer still far off.
+  it('fires a run that came due during sleep on the next rescan, exactly once', async () => {
+    const path = 'nimbalyst-local/automations/hourly.md';
+    const fs = makeFs({
+      [path]: automationFile({ id: 'hourly', scheduleYaml: '    type: interval\n    intervalMinutes: 60' }),
+    });
+    const scheduler = new AutomationScheduler(fs, makeUi());
+    let finishRun: () => void = () => {};
+    const fire = vi.fn(() => new Promise<Awaited<ReturnType<OnAutomationFire>>>((resolve) => {
+      finishRun = () => resolve({ success: true, response: 'done', sessionId: 's1', outputFile: 'out.md' });
+    }));
+    scheduler.setOnFire(fire);
+    await scheduler.initialize();
+
+    // Ten minutes of timer time pass, then the machine sleeps for two hours:
+    // the wall clock jumps, the armed timer does not move.
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+    vi.setSystemTime(Date.now() + 2 * 60 * 60 * 1000);
+    expect(fire).not.toHaveBeenCalled();
+
+    await scheduler.rescan();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fire).toHaveBeenCalledTimes(1);
+
+    // Rescans while that run is still in flight must not start another one.
+    await scheduler.rescan();
+    await vi.advanceTimersByTimeAsync(0);
+    await scheduler.rescan();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fire).toHaveBeenCalledTimes(1);
+
+    finishRun();
+    await vi.advanceTimersByTimeAsync(0);
+    await scheduler.rescan();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fire).toHaveBeenCalledTimes(1);
+    expect(parseAutomationStatus(fs.files.get(path)!)?.runCount).toBe(1);
+
+    // The original timer, had it survived, would fire around here; it must not.
+    await vi.advanceTimersByTimeAsync(55 * 60 * 1000);
+    expect(fire).toHaveBeenCalledTimes(1);
+
+    scheduler.dispose();
+  });
+
   it('does not fire before the interval elapses', async () => {
     const path = 'nimbalyst-local/automations/hourly.md';
     const fs = makeFs({
