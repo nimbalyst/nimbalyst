@@ -5,6 +5,9 @@ import { activeWorkspacePathAtom } from '../openProjects';
 import {
   createChildSessionAtom,
   loadSessionChildrenAtom,
+  refreshSessionListAtom,
+  refreshSessionCountsAtom,
+  sessionListLoadingAtom,
   reparentSessionAtom,
   activeSessionIdAtom,
   sessionRegistryAtom,
@@ -63,6 +66,47 @@ beforeEach(() => {
   } as any;
 });
 describe('tree navigation atoms', () => {
+  it('opens a child while Git is pending and updates its badge when counts arrive', async () => {
+    let finishGit!: (value: unknown) => void;
+    const git = new Promise(resolve => { finishGit = resolve; });
+    const invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'sessions:get-uncommitted-counts') return git;
+      if (channel === 'sessions:list' || channel === 'sessions:list-children') {
+        // A list that asks main to compute counts must wait for the same Git query.
+        const options = args.at(-1) as { includeUncommittedCounts?: boolean } | undefined;
+        if (options?.includeUncommittedCounts !== false) await git;
+        return channel === 'sessions:list'
+          ? { success: true, sessions: rows }
+          : { success: true, children: rows.slice(1, 3) };
+      }
+      return { success: true };
+    });
+    window.electronAPI.invoke = invoke as typeof window.electronAPI.invoke;
+    await store.set(refreshSessionListAtom);
+    await store.set(selectSessionActionAtom, 'leaf');
+    expect(store.get(sessionListLoadingAtom)).toBe(false);
+    expect(store.get(activeSessionIdAtom)).toBe('leaf');
+    expect(invoke).toHaveBeenCalledWith('sessions:get-uncommitted-counts', '/project');
+    finishGit({ success: true, counts: { leaf: 3 } });
+    await vi.waitFor(() => expect(store.get(sessionRegistryAtom).get('leaf')?.uncommittedCount).toBe(3));
+    await store.set(loadSessionChildrenAtom, { parentSessionId: 'root', workspacePath: '/project' });
+    expect(store.get(sessionRegistryAtom).get('leaf')?.uncommittedCount).toBe(3);
+  });
+  it('keeps the post-commit count when an older Git result arrives last', async () => {
+    const registry = new Map(store.get(sessionRegistryAtom));
+    registry.set('leaf', row('leaf', 'middle', { uncommittedCount: 2 }));
+    store.set(sessionRegistryAtom, registry);
+    let finishOld!: (value: unknown) => void;
+    window.electronAPI.invoke = vi.fn()
+      .mockReturnValueOnce(new Promise(resolve => { finishOld = resolve; }))
+      .mockResolvedValueOnce({ success: true, counts: { leaf: 0 } });
+    const older = store.set(refreshSessionCountsAtom, '/project');
+    await store.set(refreshSessionCountsAtom, '/project');
+    finishOld({ success: true, counts: { leaf: 2 } });
+    await older;
+    expect(store.get(sessionRegistryAtom).get('leaf')?.uncommittedCount).toBe(0);
+  });
+
   it('lists only sessions of the current workspace, the same rule the send path enforces (GitHub #1887)', async () => {
     store.set(sessionRegistryAtom, new Map([...store.get(sessionRegistryAtom), ['foreign', row('foreign', null, { workspaceId: '/other' })]]));
     expect(store.get(sessionListRootAtom).map((r) => r.id)).not.toContain('foreign');

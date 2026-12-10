@@ -414,10 +414,11 @@ export async function registerSessionHandlers() {
     });
 
     // List sessions for workspace
-    safeHandle('sessions:list', (event, workspacePath: string, options?: { includeArchived?: boolean }) =>
-        sessionListFlight(`${workspacePath}\u0000${options?.includeArchived ? 1 : 0}`, () => listSessions(workspacePath, options)));
+    type ListOptions = { includeArchived?: boolean; includeUncommittedCounts?: boolean };
+    safeHandle('sessions:list', (event, workspacePath: string, options?: ListOptions) =>
+        sessionListFlight(`${workspacePath}\u0000${options?.includeArchived ? 1 : 0}\u0000${options?.includeUncommittedCounts !== false}`, () => listSessions(workspacePath, options)));
 
-    async function listSessions(workspacePath: string, options?: { includeArchived?: boolean }) {
+    async function listSessions(workspacePath: string, options?: ListOptions) {
         try {
             const startTime = performance.now();
             const entries = await AISessionsRepository.list(workspacePath, options);
@@ -429,9 +430,10 @@ export async function registerSessionHandlers() {
             // Uses cached git status and a query bounded to currently-uncommitted paths
             const uncommittedMap = new Map<string, number>();
             try {
-                const uncommittedFiles = await getCachedUncommittedFiles(workspacePath);
+                const uncommittedFiles = options?.includeUncommittedCounts === false
+                    ? undefined : await getCachedUncommittedFiles(workspacePath);
 
-                if (uncommittedFiles.size > 0) {
+                if (uncommittedFiles?.size) {
                     const fileToSession = await getSessionsForUncommittedFiles(workspacePath, uncommittedFiles);
                     // Every entry is, by construction, a currently-uncommitted file
                     fileToSession.forEach((sessionId) => {
@@ -456,7 +458,7 @@ export async function registerSessionHandlers() {
         event,
         parentSessionId: string,
         workspacePath: string,
-        options?: { includeArchived?: boolean }
+        options?: ListOptions
     ) => {
         try {
             if (await remoteSessions.get(parentSessionId, workspacePath)) {
@@ -484,9 +486,10 @@ export async function registerSessionHandlers() {
             // Uses cached git status and a query bounded to currently-uncommitted paths
             const uncommittedMap = new Map<string, number>();
             try {
-                const uncommittedFiles = await getCachedUncommittedFiles(workspacePath);
+                const uncommittedFiles = options?.includeUncommittedCounts === false
+                    ? undefined : await getCachedUncommittedFiles(workspacePath);
 
-                if (uncommittedFiles.size > 0) {
+                if (uncommittedFiles?.size) {
                     // Get the session IDs we care about (children of this parent)
                     const childSessionIds = new Set(rows.map((r: any) => r.id));
 
