@@ -155,6 +155,9 @@ export class HooklessAgentFileWatcher {
       existing.attributionMode = attributionMode;
       workspaceFileAttributionPolicy.set(sessionId, workspacePath, attributionMode);
       if (attributionMode === 'shell-window') await shellWindowLifecycle?.register(sessionId, workspacePath);
+      // Now fuzzy inside an outage that began in shell-window mode: the rest
+      // of that outage's events are lost to this session too.
+      if (attributionMode === 'fuzzy') existing.watcher.reportOpenOutage();
       return;
     }
 
@@ -199,6 +202,7 @@ export class HooklessAgentFileWatcher {
     }
 
     workspaceFileAttributionPolicy.set(sessionId, workspacePath, attributionMode);
+    const entry: WatcherEntry = { cache, watcher, workspacePath, attributionMode };
     try {
       await watcher.start(
         workspacePath,
@@ -227,11 +231,13 @@ export class HooklessAgentFileWatcher {
         () => {
           // Only a fuzzy session's edits come from this watcher alone. In
           // shell-window mode ShellFileAttribution marks the command windows
-          // the outage overlapped. The mode is read now, since a later
-          // ensureForSession can change it in place; during start the entry
-          // is not stored yet.
-          if ((this.watchers.get(sessionId)?.attributionMode ?? attributionMode) !== 'fuzzy') return;
+          // the outage overlapped. The mode is this entry's now: a later
+          // ensureForSession can change it in place, and stopForSession
+          // detaches the entry before its watcher stops. Declining keeps the
+          // outage open for a switch to fuzzy before it ends.
+          if (entry.attributionMode !== 'fuzzy') return false;
           reportWatcherLoss(sessionId);
+          return true;
         },
       );
     } catch (error) {
@@ -239,7 +245,7 @@ export class HooklessAgentFileWatcher {
       cache.stopSession();
       throw error;
     }
-    this.watchers.set(sessionId, { cache, watcher, workspacePath, attributionMode });
+    this.watchers.set(sessionId, entry);
     if (attributionMode === 'shell-window') await shellWindowLifecycle?.register(sessionId, workspacePath);
   }
 

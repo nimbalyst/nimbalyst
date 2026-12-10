@@ -31,7 +31,8 @@ export interface ProjectSyncWatchHandlers {
    * The watcher recovered from an outage whose events were lost; re-announce
    * current disk. Called once the root has stayed `watching` for
    * PROJECT_SYNC_RESYNC_SETTLE_MS after `recovering`, one at a time: the
-   * outages that settle while it runs get one follow-up after it finishes.
+   * outages that settle while it runs get one follow-up after it finishes,
+   * unless a new outage begins first.
    */
   resync?(): Promise<void> | void;
 }
@@ -120,6 +121,9 @@ export function createProjectSyncWatch(workspacePath: string, owner: string, bus
     if (health.state === 'recovering') {
       recovering = true;
       clearTimeout(settleTimer);
+      // A follow-up still owed would build inside this outage; its own settle
+      // resyncs instead, and queues the follow-up again if a build still runs.
+      resyncAgain = false;
     } else if (health.state === 'watching' && recovering) {
       recovering = false;
       settleTimer = setTimeout(resync, PROJECT_SYNC_RESYNC_SETTLE_MS);

@@ -69,6 +69,8 @@ export class SessionFileWatcher {
   private active = false;
   /** Identifies the current start, so a stopped one's listener stays inert. */
   private run: object | null = null;
+  /** Asks the current start's `onWatcherLoss` again about an open outage it declined. */
+  private askAboutOpenOutage: (() => void) | null = null;
   private onFileChanged: ((event: SessionFileWatcherEditEvent) => Promise<void> | void) | null = null;
 
   /**
@@ -103,14 +105,16 @@ export class SessionFileWatcher {
    * `onWatcherLoss` hears each outage once: the first `recovering` after this
    * start or after a `watching`. Events from the outage are lost, so the
    * session's edit list may be incomplete. It can be called during `start`,
-   * when the root is already in an outage.
+   * when the root is already in an outage. A callback that returns `false`
+   * declines the mark: it hears the outage's next `recovering`, and
+   * `reportOpenOutage`, again until the outage ends.
    */
   async start(
     workspacePath: string,
     sessionId: string,
     cache: FileSnapshotCache,
     onFileChanged?: (event: SessionFileWatcherEditEvent) => Promise<void> | void,
-    onWatcherLoss?: (health: FileWatchHealth) => void
+    onWatcherLoss?: (health: FileWatchHealth) => boolean | void
   ): Promise<void> {
     await this.stop();
 
@@ -121,15 +125,24 @@ export class SessionFileWatcher {
     this.onFileChanged = onFileChanged ?? null;
     const run = {};
     this.run = run;
+    /** The open outage's latest `recovering`; undefined while the root is `watching`. */
+    let outage: FileWatchHealth | undefined;
     let lossReported = false;
+    const ask = () => {
+      if (!outage || lossReported) return;
+      lossReported = onWatcherLoss?.(outage) !== false;
+    };
+    this.askAboutOpenOutage = ask;
 
     await workspaceEventBus.subscribe(workspacePath, sessionId, {
       onHealthChanged: (health) => {
         if (this.run !== run) return;
-        if (health.state === 'watching') lossReported = false;
-        else if (health.state === 'recovering' && !lossReported) {
-          lossReported = true;
-          onWatcherLoss?.(health);
+        if (health.state === 'watching') {
+          outage = undefined;
+          lossReported = false;
+        } else if (health.state === 'recovering') {
+          outage = health;
+          ask();
         }
       },
       onChange: (filePath: string) => this.handleChange(filePath),
@@ -140,8 +153,18 @@ export class SessionFileWatcher {
     // logger.main.info('[SessionFileWatcher] Started watching:', { workspacePath, sessionId });
   }
 
+  /**
+   * Asks `onWatcherLoss` about the outage the root is in now, if this start
+   * has not marked it yet: the caller's answer may have changed since the
+   * outage began (a session switched to fuzzy mode in place).
+   */
+  reportOpenOutage(): void {
+    this.askAboutOpenOutage?.();
+  }
+
   async stop(): Promise<void> {
     this.run = null;
+    this.askAboutOpenOutage = null;
     if (this.workspacePath && this.sessionId) {
       workspaceEventBus.unsubscribe(this.workspacePath, this.sessionId);
     }

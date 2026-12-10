@@ -531,5 +531,54 @@ describe('SessionFileWatcher', () => {
       expect(second).toHaveBeenCalledTimes(1);
       await watcher.stop();
     });
+
+    // #2089 notes C-N1/T-3: a session can become fuzzy in place during an outage.
+    it('C-N1/T-3 a declined mark is asked again while the outage lasts, and a taken one is not', async () => {
+      const answers = [false, false, true];
+      const onWatcherLoss = vi.fn((_health: FileWatchHealth) => answers.shift());
+      const watcher = new SessionFileWatcher();
+      await watcher.start(workspacePath, sessionId, createMockCache(), undefined, onWatcherLoss);
+      deliver(overflow(1));
+      expect(onWatcherLoss).toHaveBeenCalledTimes(1);
+      // A native failure in the same outage asks again; so does a caller whose mode changed.
+      deliver(failed(2));
+      expect(onWatcherLoss).toHaveBeenCalledTimes(2);
+      watcher.reportOpenOutage();
+      expect(onWatcherLoss).toHaveBeenCalledTimes(3);
+      expect(onWatcherLoss.mock.calls.map(([health]) => health)).toEqual([overflow(1), failed(2), failed(2)]);
+      // Taken: the rest of this outage asks nothing.
+      watcher.reportOpenOutage();
+      deliver(starting(2), failed(3));
+      expect(onWatcherLoss).toHaveBeenCalledTimes(3);
+      deliver(watching(3), overflow(3));
+      expect(onWatcherLoss).toHaveBeenCalledTimes(4);
+      await watcher.stop();
+    });
+
+    it('C-N1/T-3 reportOpenOutage asks nothing with no open outage, after stop, or for a previous start', async () => {
+      const onWatcherLoss = vi.fn(() => false);
+      const watcher = new SessionFileWatcher();
+      watcher.reportOpenOutage();
+      await watcher.start(workspacePath, sessionId, createMockCache(), undefined, onWatcherLoss);
+      watcher.reportOpenOutage();
+      deliver(overflow(1), watching(1));
+      watcher.reportOpenOutage();
+      expect(onWatcherLoss).toHaveBeenCalledTimes(1);
+
+      // Declined, then stopped while the outage is open.
+      deliver(overflow(1));
+      expect(onWatcherLoss).toHaveBeenCalledTimes(2);
+      await watcher.stop();
+      watcher.reportOpenOutage();
+      expect(onWatcherLoss).toHaveBeenCalledTimes(2);
+
+      // The next start in a quiet root does not inherit the old start's outage.
+      const next = vi.fn(() => false);
+      await watcher.start(workspacePath, sessionId, createMockCache(), undefined, next);
+      watcher.reportOpenOutage();
+      expect(next).not.toHaveBeenCalled();
+      expect(onWatcherLoss).toHaveBeenCalledTimes(2);
+      await watcher.stop();
+    });
   });
 });
