@@ -1,4 +1,5 @@
 import { SAVED_CREDENTIAL } from '../../../../shared/providerCredentials';
+import { OpenAICompatibleProvider } from '@nimbalyst/runtime/ai/server/providers/OpenAICompatibleProvider';
 import { getProviderCredentials } from '../../credentials/providerCredentials';
 import { safeHandle } from '../../../utils/ipcRegistry';
 import { logger } from '../../../utils/logger';
@@ -272,6 +273,10 @@ export function registerSettingsHandlers(ctx: AIServiceContext): void {
           // LMStudio doesn't need an API key, just test the connection
           apiKey = 'not-required';
           break;
+        case 'openai-compatible':
+          // Endpoint keys are read from the vault by the provider.
+          apiKey = 'not-required';
+          break;
         default:
           return { success: false, error: `Unknown provider: ${provider}` };
       }
@@ -302,6 +307,15 @@ export function registerSettingsHandlers(ctx: AIServiceContext): void {
     }
 
     try {
+      // OpenAI-compatible: at least one configured endpoint lists a model.
+      // Each endpoint also has its own Test action in its settings panel.
+      if (provider === 'openai-compatible') {
+        const models = await OpenAICompatibleProvider.listModels();
+        return models.length > 0
+          ? { success: true, provider }
+          : { success: false, error: 'No endpoint returned a model. Test each endpoint in its settings.' };
+      }
+
       // For OpenAI, just try to list models as a connection test
       if (provider === 'openai') {
         // OpenAI's model list is account-scoped, not project-scoped.

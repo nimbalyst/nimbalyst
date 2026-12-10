@@ -233,6 +233,7 @@ export function ModelSelector({
       case 'cursor-agent':
       case 'antigravity-gemini-agent':
       case 'lmstudio':
+      case 'openai-compatible':
         return provider;
       case 'openai-codex-acp':
         // Settings still live under the OpenAI Codex panel.
@@ -293,6 +294,7 @@ export function ModelSelector({
       case 'cursor-agent': return 'Cursor Agent';
       case 'antigravity-gemini-agent': return 'Gemini';
       case 'lmstudio': return 'LMStudio';
+      case 'openai-compatible': return 'OpenAI-compatible';
       default: {
         // Extension-contributed providers carry their contribution id here
         // (e.g. "antigravity-gemini-agent"). Prettify it for the group header

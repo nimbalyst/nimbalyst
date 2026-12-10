@@ -1,4 +1,4 @@
-export const DIRECT_CHAT_PROVIDER_IDS = ['claude', 'openai', 'lmstudio'] as const;
+export const DIRECT_CHAT_PROVIDER_IDS = ['claude', 'openai', 'lmstudio', 'openai-compatible'] as const;
 
 export type DirectChatProviderId = typeof DIRECT_CHAT_PROVIDER_IDS[number];
 

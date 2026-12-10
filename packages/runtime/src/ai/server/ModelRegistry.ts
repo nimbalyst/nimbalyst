@@ -42,6 +42,8 @@ const PROVIDER_API_KEY_SOURCE: Readonly<Record<AIProviderType, string | null>> =
 
   // Its base URL travels separately, as the fourth argument.
   lmstudio: null,
+  // Each endpoint's optional key is read by the provider's endpoint source.
+  'openai-compatible': null,
 
   'claude-code': null,
   'claude-code-cli': null,
@@ -197,6 +199,9 @@ export class ModelRegistry {
       case 'lmstudio':
         const { LMStudioProvider } = await import('./providers/LMStudioProvider');
         return LMStudioProvider.getModels(baseUrl || LMSTUDIO_DEFAULT_BASE_URL);
+      case 'openai-compatible':
+        const { OpenAICompatibleProvider } = await import('./providers/OpenAICompatibleProvider');
+        return OpenAICompatibleProvider.listModels();
       case 'copilot-cli':
         const { CopilotCLIProvider } = await import('./providers/CopilotCLIProvider');
         return CopilotCLIProvider.getModels();
@@ -308,6 +313,9 @@ export class ModelRegistry {
       case 'lmstudio':
         const { LMStudioProvider } = await import('./providers/LMStudioProvider');
         return LMStudioProvider.getDefaultModel();
+      case 'openai-compatible':
+        const { OpenAICompatibleProvider: OACP } = await import('./providers/OpenAICompatibleProvider');
+        return OACP.getDefaultModel();
       case 'copilot-cli':
         const { CopilotCLIProvider: CLP } = await import('./providers/CopilotCLIProvider');
         return CLP.getDefaultModel();

@@ -1293,6 +1293,8 @@ const defaultProviders: Record<string, ProviderConfig> = {
   'cursor-agent': { enabled: false, testStatus: 'idle', installStatus: 'not-installed' },
   'antigravity-gemini-agent': { enabled: false, testStatus: 'idle', installStatus: 'not-installed' },
   lmstudio: { enabled: false, baseUrl: 'http://127.0.0.1:8234', testStatus: 'idle' },
+  // Endpoints are stored separately and managed by the main process (#1568).
+  'openai-compatible': { enabled: false, testStatus: 'idle' },
 };
 
 /**

@@ -90,3 +90,19 @@ it('builds modelLabels from static tables without a network or CLI call', () => 
   expect(fetchSpy).not.toHaveBeenCalled();
   fetchSpy.mockRestore();
 });
+
+it('fetches and offers OpenAI-compatible endpoint models only when that provider is enabled (#1568)', async () => {
+  h.getAllModels.mockImplementation(async (_config: unknown, _ws: unknown, enabled: Set<string>) =>
+    enabled.has('openai-compatible')
+      ? [{ id: 'openai-compatible:ep_1/qwen2.5:14b', name: 'Local / qwen2.5:14b', provider: 'openai-compatible' }]
+      : []);
+
+  const off = await listEnabledModels({ providerSettings, apiKeys });
+  const on = await listEnabledModels({
+    providerSettings: { ...providerSettings, 'openai-compatible': { enabled: true } },
+    apiKeys,
+  });
+
+  expect(off.models.some(m => m.provider === 'openai-compatible')).toBe(false);
+  expect(on.models.map(m => m.id)).toContain('openai-compatible:ep_1/qwen2.5:14b');
+});

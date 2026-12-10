@@ -1,4 +1,5 @@
 import { registerProviderCredentialHandlers } from './ProviderCredentialHandlers';
+import { registerOpenAICompatibleHandlers } from './OpenAICompatibleHandlers';
 import { registerCloudflareSandboxHandlers } from './CloudflareSandboxHandlers';
 import { BrowserWindow, safeStorage, session, dialog } from 'electron';
 import { getWindowIdForWindow, windowStates } from '../window/windowState';
@@ -167,6 +168,7 @@ function getLocalNetworkIP(): string | null {
 
 export function registerSettingsHandlers() {
     registerProviderCredentialHandlers();
+    registerOpenAICompatibleHandlers();
     registerCloudflareSandboxHandlers();
     // ============================================================
     // Flat-key SettingsService (per-key reads/writes + broadcast)

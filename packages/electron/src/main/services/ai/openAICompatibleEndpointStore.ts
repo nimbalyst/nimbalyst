@@ -1,0 +1,122 @@
+/**
+ * Named OpenAI-compatible endpoints (#1568, #726, #1163), owned by the main
+ * process. Settings hold `{ id, name, baseUrl, manualModelIds }`; each
+ * endpoint's optional API key lives in the provider credential vault under
+ * `openai_compatible.<id>`. The id is generated once and never derived from
+ * the name or URL, so renaming or re-pointing an endpoint keeps its key slot
+ * and every persisted model id (`openai-compatible:<id>/<model>`).
+ */
+
+import {
+  endpointCredentialName,
+  generateEndpointId,
+  normalizeEndpoints,
+  type OpenAICompatibleEndpoint,
+  type ResolvedOpenAICompatibleEndpoint,
+} from '@nimbalyst/runtime/ai/server/providers/openAICompatible/openAICompatibleEndpoints';
+
+export interface OpenAICompatibleEndpointView extends OpenAICompatibleEndpoint {
+  hasApiKey: boolean;
+}
+
+export interface SaveOpenAICompatibleEndpointInput {
+  /** Omit to add a new endpoint. */
+  id?: string;
+  name: string;
+  baseUrl: string;
+  manualModelIds?: string[];
+  /** undefined keeps the saved key; '' or null removes it; a string replaces it. */
+  apiKey?: string | null;
+}
+
+export interface OpenAICompatibleEndpointStoreDeps {
+  readEndpoints: () => unknown;
+  writeEndpoints: (endpoints: OpenAICompatibleEndpoint[]) => void;
+  getKey: (name: string) => string | undefined;
+  setKey: (name: string, value: string) => void;
+  deleteKey: (name: string) => void;
+  /** Called after any change so cached model catalogs are dropped. */
+  onChanged: () => void;
+  generateId?: () => string;
+}
+
+function validateBaseUrl(baseUrl: string): string {
+  const trimmed = baseUrl.trim();
+  let protocol = '';
+  try {
+    protocol = new URL(trimmed).protocol;
+  } catch {
+    // reported below
+  }
+  if (protocol !== 'http:' && protocol !== 'https:') {
+    throw new Error('Enter a base URL that starts with http:// or https://');
+  }
+  return trimmed;
+}
+
+export function createOpenAICompatibleEndpointStore(deps: OpenAICompatibleEndpointStoreDeps) {
+  const read = () => normalizeEndpoints(deps.readEndpoints());
+
+  const withKey = (endpoint: OpenAICompatibleEndpoint): ResolvedOpenAICompatibleEndpoint => {
+    const apiKey = deps.getKey(endpointCredentialName(endpoint.id));
+    return apiKey ? { ...endpoint, apiKey } : { ...endpoint };
+  };
+
+  return {
+    list(): OpenAICompatibleEndpointView[] {
+      return read().map((endpoint) => ({
+        ...endpoint,
+        hasApiKey: !!deps.getKey(endpointCredentialName(endpoint.id)),
+      }));
+    },
+
+    listResolved(): ResolvedOpenAICompatibleEndpoint[] {
+      return read().map(withKey);
+    },
+
+    resolve(endpointId: string): ResolvedOpenAICompatibleEndpoint | null {
+      const endpoint = read().find((e) => e.id === endpointId);
+      return endpoint ? withKey(endpoint) : null;
+    },
+
+    save(input: SaveOpenAICompatibleEndpointInput): OpenAICompatibleEndpoint {
+      const endpoints = read();
+      const existingIndex = input.id ? endpoints.findIndex((e) => e.id === input.id) : -1;
+      if (input.id && existingIndex === -1) {
+        throw new Error('This endpoint was removed. Reload the list and try again.');
+      }
+      const id = existingIndex >= 0 ? endpoints[existingIndex].id : (deps.generateId ?? generateEndpointId)();
+      const [endpoint] = normalizeEndpoints([{
+        id,
+        name: input.name,
+        baseUrl: validateBaseUrl(input.baseUrl),
+        manualModelIds: input.manualModelIds ?? (existingIndex >= 0 ? endpoints[existingIndex].manualModelIds : []),
+      }]);
+      if (!endpoint) throw new Error('Invalid endpoint');
+
+      if (existingIndex >= 0) endpoints[existingIndex] = endpoint;
+      else endpoints.push(endpoint);
+      deps.writeEndpoints(endpoints);
+
+      if (input.apiKey !== undefined) {
+        const keyName = endpointCredentialName(id);
+        if (input.apiKey) deps.setKey(keyName, input.apiKey);
+        else deps.deleteKey(keyName);
+      }
+      deps.onChanged();
+      return endpoint;
+    },
+
+    remove(endpointId: string): void {
+      const endpoints = read();
+      const remaining = endpoints.filter((e) => e.id !== endpointId);
+      if (remaining.length === endpoints.length) return;
+      deps.writeEndpoints(remaining);
+      // The key belongs to this endpoint id alone; nothing else can use it.
+      deps.deleteKey(endpointCredentialName(endpointId));
+      deps.onChanged();
+    },
+  };
+}
+
+export type OpenAICompatibleEndpointStore = ReturnType<typeof createOpenAICompatibleEndpointStore>;

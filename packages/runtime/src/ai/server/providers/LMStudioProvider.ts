@@ -68,12 +68,16 @@ export class LMStudioProvider extends BaseAIProvider {
   static readonly MAX_TOOL_ROUNDS = 200;
 
   /** Name used in user-facing errors and console logs. */
-  protected readonly displayName: string = 'LMStudio';
+  protected displayName: string = 'LMStudio';
   /** `source` written with agent messages and errors. */
-  protected readonly logSource: string = 'lmstudio';
+  protected logSource: string = 'lmstudio';
 
   protected getRequestHeaders(): Record<string, string> {
     return { 'Content-Type': 'application/json' };
+  }
+
+  protected chatCompletionsUrl(): string {
+    return `${this.baseUrl}/v1/chat/completions`;
   }
 
   // DEFAULT_MODEL is a UI placeholder — the actual model is resolved from
@@ -438,7 +442,7 @@ export class LMStudioProvider extends BaseAIProvider {
     const result: CompletionRoundResult = { content: '', toolCalls: [], errored: false };
 
     // Make streaming request with tools
-    const response = await fetch(`${this.baseUrl}/v1/chat/completions`, {
+    const response = await fetch(this.chatCompletionsUrl(), {
       method: 'POST',
       headers: this.getRequestHeaders(),
       body: JSON.stringify(requestBody),

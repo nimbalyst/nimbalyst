@@ -878,7 +878,7 @@ export class MessageStreamingHandler {
     // their runtime config from the persisted session before each send so a
     // cached provider cannot keep an empty or stale model after the picker
     // updates session.model and invalidates the prior instance.
-    if (['claude', 'openai', 'lmstudio'].includes(session.provider)) {
+    if (['claude', 'openai', 'lmstudio', 'openai-compatible'].includes(session.provider)) {
       let expectedModel: string | undefined;
       const fullModel = session.model || session.providerConfig?.model;
       if (fullModel) {
@@ -899,10 +899,13 @@ export class MessageStreamingHandler {
       const currentModel = ((provider as any).config as ProviderConfig | undefined)?.model;
       if (expectedModel && currentModel !== expectedModel) {
         const effectiveWorkspacePath = session.workspacePath || workspacePath;
-        const apiKey = session.provider === 'lmstudio'
+        // LM Studio needs no key; an OpenAI-compatible endpoint's key is read
+        // by the provider itself from the credential vault.
+        const keylessProvider = session.provider === 'lmstudio' || session.provider === 'openai-compatible';
+        const apiKey = keylessProvider
           ? 'not-required'
           : this.svc.getApiKeyForProvider(session.provider, effectiveWorkspacePath);
-        if (!apiKey && session.provider !== 'lmstudio') {
+        if (!apiKey && !keylessProvider) {
           throw new Error(session.provider === 'openai' ? 'OpenAI API key not configured' : 'Anthropic API key not configured');
         }
 

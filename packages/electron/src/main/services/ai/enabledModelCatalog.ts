@@ -58,6 +58,7 @@ export function buildEnabledProviders(
       ...lists(s['antigravity-gemini-agent']),
     },
     'lmstudio': { enabled: s['lmstudio']?.enabled === true, ...lists(s['lmstudio']) },
+    'openai-compatible': { enabled: s['openai-compatible']?.enabled === true, ...lists(s['openai-compatible']) },
   } as Record<AIProviderType, ProviderEnablement>;
 }
 

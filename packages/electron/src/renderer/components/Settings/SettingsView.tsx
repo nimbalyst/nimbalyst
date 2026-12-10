@@ -35,6 +35,7 @@ import { GrokBuildPanel } from '../GlobalSettings/panels/GrokBuildPanel';
 import { CursorAgentPanel } from '../GlobalSettings/panels/CursorAgentPanel';
 import { GeminiPanel } from '../GlobalSettings/panels/GeminiPanel';
 import { LMStudioPanel } from '../GlobalSettings/panels/LMStudioPanel';
+import { OpenAICompatiblePanel } from '../GlobalSettings/panels/OpenAICompatiblePanel';
 import { AdvancedPanel } from '../GlobalSettings/panels/AdvancedPanel';
 import { DatabasePanel } from '../GlobalSettings/panels/DatabasePanel';
 import { AgentFeaturesPanel } from './AgentFeaturesPanel';
@@ -984,6 +985,12 @@ export function SettingsView({
         );
       case 'lmstudio':
         return wrapWithOverride('lmstudio', 'LM Studio', <LMStudioPanel {...commonProps} />);
+      case 'openai-compatible':
+        return wrapWithOverride(
+          'openai-compatible',
+          'OpenAI-compatible',
+          <OpenAICompatiblePanel config={commonProps.config} onToggle={commonProps.onToggle} />,
+        );
       case 'advanced':
         // AdvancedPanel is self-contained - uses Jotai atoms and IPC directly
         return <AdvancedPanel />;

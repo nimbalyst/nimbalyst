@@ -52,6 +52,7 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
       enabledSet.add('antigravity-gemini-agent');
     }
     if (providerSettings['lmstudio']?.enabled === true) enabledSet.add('lmstudio');
+    if (providerSettings['openai-compatible']?.enabled === true) enabledSet.add('openai-compatible');
 
     const modelsConfig = {
       ...apiKeys,

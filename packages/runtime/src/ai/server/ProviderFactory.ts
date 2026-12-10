@@ -10,6 +10,7 @@ import { OpenAIProvider } from './providers/OpenAIProvider';
 import { OpenAICodexProvider } from './providers/OpenAICodexProvider';
 import { OpenAICodexACPProvider } from './providers/OpenAICodexACPProvider';
 import { LMStudioProvider } from './providers/LMStudioProvider';
+import { OpenAICompatibleProvider } from './providers/OpenAICompatibleProvider';
 import { OpenCodeProvider } from './providers/OpenCodeProvider';
 import { CopilotCLIProvider } from './providers/CopilotCLIProvider';
 import { GrokBuildProvider } from './providers/GrokBuildProvider';
@@ -81,6 +82,9 @@ export class ProviderFactory {
         break;
       case 'lmstudio':
         provider = new LMStudioProvider();
+        break;
+      case 'openai-compatible':
+        provider = new OpenAICompatibleProvider();
         break;
       case 'copilot-cli':
         provider = new CopilotCLIProvider();

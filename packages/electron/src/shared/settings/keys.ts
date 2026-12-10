@@ -154,6 +154,24 @@ export const SETTINGS_REGISTRY = {
     { store: 'ai-settings', path: 'providerSettings.lmstudio' },
     { enabled: false, baseUrl: 'http://127.0.0.1:8234', testStatus: 'idle' },
   ),
+  'ai.provider.openai-compatible': setting(
+    ProviderConfigSchema,
+    { store: 'ai-settings', path: 'providerSettings.openai-compatible' },
+    { enabled: false, testStatus: 'idle' },
+  ),
+  // Named OpenAI-compatible endpoints (#1568). Written only by the main
+  // process (OpenAICompatibleHandlers), never with keys: each endpoint's
+  // optional key is in the provider credential vault.
+  'ai.openAICompatible.endpoints': setting(
+    z.array(z.object({
+      id: z.string(),
+      name: z.string(),
+      baseUrl: z.string(),
+      manualModelIds: z.array(z.string()).optional(),
+    })),
+    { store: 'ai-settings', path: 'openAICompatibleEndpoints' },
+    [],
+  ),
 
   // ---- API keys (per-key) ----
   'ai.apiKey.anthropic': setting(

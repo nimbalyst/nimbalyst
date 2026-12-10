@@ -76,6 +76,11 @@ export function resolveProviderAuthRequirement(
       // Needs only a base URL, but the provider signature still takes a key.
       return { ...NEEDS_NO_KEY, placeholderApiKey: 'not-required' };
 
+    case 'openai-compatible':
+      // Each endpoint's optional key is read by the provider from the
+      // credential vault through its endpoint source, not passed here.
+      return { ...NEEDS_NO_KEY, placeholderApiKey: 'not-required' };
+
     default: {
       // Compile-time exhaustiveness: adding a member to AIProviderType without
       // a case here fails `npm run typecheck` rather than the user's send.
