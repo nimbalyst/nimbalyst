@@ -255,6 +255,26 @@ describe('overlapping ClaudeCodeProvider turns', () => {
     } finally { terminal(); acknowledge(); provider.abort(); await first; await second; await cut; }
   });
 
+  // #2119 follow-up: the SDK's control request has no timeout, so an interrupt
+  // the CLI never answers must not hold Send now until a hard Stop.
+  it('falls back to ending the turn when the SDK never acknowledges the interrupt', async () => {
+    const provider = await makeProvider();
+    (provider as unknown as { interruptAckTimeoutMs: number }).interruptAckTimeoutMs = 20;
+    const interrupt = vi.fn(() => new Promise<void>(() => {}));
+    queryMock.mockImplementationOnce(({ options }: { options: { abortController: AbortController } }) => ({
+      ...liveQuery(options.abortController), interrupt,
+    }));
+    let settled = false;
+    const running = drain(provider, 'ordinary message').then(() => { settled = true; });
+    try {
+      await waitForInterruptWaiter(provider);
+      expect(await provider.interruptCurrentTurn()).toEqual({ method: 'interrupt' });
+      await running;
+      expect(settled).toBe(true);
+      expect(provider.isLeadBusy()).toBe(false);
+    } finally { provider.abort(); await running; }
+  });
+
   it('hard Stop stays responsive when an SDK interrupt acknowledgement is pending', async () => {
     const provider = await makeProvider();
     let acknowledge!: () => void;

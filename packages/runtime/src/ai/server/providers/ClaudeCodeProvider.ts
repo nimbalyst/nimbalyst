@@ -1926,6 +1926,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
    * that abort is a no-op, so the caller has to clear the session's live state
    * itself or a stuck-running session strands its queue forever (NIM-2434).
    */
+  /** How long interruptCurrentTurn waits for the SDK to acknowledge before ending the turn locally. */
+  protected interruptAckTimeoutMs = 5_000;
+
   async interruptCurrentTurn(): Promise<InterruptTurnResult> {
     const query = this.leadQuery;
     const controller = this.abortController;
@@ -1938,13 +1941,25 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     console.log('[CLAUDE-CODE] interruptCurrentTurn: interrupting active lead query');
     this.wasInterrupted = true;
 
+    // The SDK's control request has no timeout of its own. If the CLI never
+    // acknowledges, fall back to the pre-#2119 behaviour of ending the turn
+    // locally so Send now does not wait for a hard Stop.
+    let ackTimer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await query.interrupt();
+      const acknowledged = await Promise.race([
+        query.interrupt().then(() => true),
+        new Promise<false>(resolve => { ackTimer = setTimeout(() => resolve(false), this.interruptAckTimeoutMs); }),
+      ]);
+      if (!acknowledged) {
+        console.warn(`[CLAUDE-CODE] interruptCurrentTurn: no interrupt acknowledgement after ${this.interruptAckTimeoutMs}ms; ending the turn locally`);
+      }
     } catch (err) {
       console.warn('[CLAUDE-CODE] interruptCurrentTurn: interrupt() failed (transport may be closed):', err);
       // An attempted interrupt is not an acknowledgement. The original
       // iterator can still finish normally or be stopped by the existing abort.
       return { method: 'interrupt' };
+    } finally {
+      if (ackTimer) clearTimeout(ackTimer);
     }
 
     // Terminal settlement or another turn may have replaced this owner while
