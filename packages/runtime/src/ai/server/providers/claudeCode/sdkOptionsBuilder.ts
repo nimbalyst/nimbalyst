@@ -13,10 +13,10 @@ import type { ContentBlockParam, TextBlockParam, MessageParam } from '@anthropic
 // verified by diffing the .d.ts by hand, because this object was `any`. Bound to
 // the SDK's own type, a removed or renamed option fails typecheck at the next
 // bump instead of silently becoming a no-op at runtime.
-import type { Options as ClaudeAgentSdkOptions, SettingSource } from '@anthropic-ai/claude-agent-sdk';
+import type { HookCallback, HookJSONOutput, Options as ClaudeAgentSdkOptions, SettingSource } from '@anthropic-ai/claude-agent-sdk';
 import path from 'path';
 import { getHostEnvironment } from '../../../../host/hostEnvironment';
-import { ClaudeCodeDeps } from './dependencyInjection';
+import { ClaudeCodeDeps, type LateAnswerBatch } from './dependencyInjection';
 import { CLAUDE_TASK_TOOLS, createClaudeSystemPrompt } from './sdkCompatibility';
 import { INTERNAL_MCP_TOOLS } from './toolPolicy';
 import { wantsPromptSuggestion } from './promptSuggestionWait';
@@ -34,6 +34,9 @@ type SDKUserMessage = {
   parent_tool_use_id: string | null;
   /** 'next' folds the message into a running turn at the next model request. */
   priority?: 'now' | 'next' | 'later';
+  origin?: { kind: 'human' };
+  /** The CLI stamps the reply to this message with it (`user_message_uuid`). */
+  uuid?: string;
 };
 
 export interface BuildSdkOptionsDeps {
@@ -106,6 +109,13 @@ export interface PromptStreamController {
    * background shell is keeping alive (see ClaudeCodeProvider drain handoff).
    */
   push(message: SDKUserMessage): boolean;
+  /**
+   * Push a message and resolve true once the SDK has taken it, which is when
+   * it asks for the following one: by then it has written this one to the
+   * CLI. Resolves false if the stream has ended, or if the SDK has not taken
+   * the message within `timeoutMs`, in which case it is withdrawn.
+   */
+  deliver(message: SDKUserMessage, timeoutMs: number): Promise<boolean>;
 }
 
 export interface BuildSdkOptionsResult {
@@ -119,7 +129,7 @@ export function createPersistentPromptStream(
   initialMessage: SDKUserMessage,
 ): { iterable: AsyncIterable<SDKUserMessage>; controller: PromptStreamController } {
   let ended = false;
-  const pushed: SDKUserMessage[] = [];
+  const pushed: Array<{ message: SDKUserMessage; taken?: () => void }> = [];
   let wake: (() => void) | null = null;
   const signal = () => {
     const resolve = wake;
@@ -136,7 +146,10 @@ export function createPersistentPromptStream(
     // sendMessage's finally block and abort() ensure we always exit.
     while (true) {
       if (pushed.length > 0) {
-        yield pushed.shift()!;
+        const entry = pushed.shift()!;
+        yield entry.message;
+        // Resumed by the SDK's request for the next message.
+        entry.taken?.();
         continue;
       }
       if (ended) return;
@@ -156,11 +169,89 @@ export function createPersistentPromptStream(
       isEnded: () => ended,
       push: (message: SDKUserMessage) => {
         if (ended) return false;
-        pushed.push(message);
+        pushed.push({ message });
         signal();
         return true;
       },
+      deliver: (message: SDKUserMessage, timeoutMs: number) => {
+        if (ended) return Promise.resolve(false);
+        return new Promise<boolean>((resolve) => {
+          const entry = {
+            message,
+            taken: () => {
+              clearTimeout(timer);
+              resolve(true);
+            },
+          };
+          const timer = setTimeout(() => {
+            const index = pushed.indexOf(entry);
+            // Already handed to the SDK: it was written, so count it.
+            if (index === -1) return resolve(true);
+            pushed.splice(index, 1);
+            resolve(false);
+          }, timeoutMs);
+          pushed.push(entry);
+          signal();
+        });
+      },
     },
+  };
+}
+
+/** How long the SDK may take to pick up the message before it is withdrawn. */
+const DELIVERY_TIMEOUT_MS = 2_000;
+
+/**
+ * A widget answer that reaches no live waiter while the turn is running is
+ * queued, not sent, because a send would replace the running turn. Left in
+ * the queue it waits for the turn to end, which in a long turn means the agent
+ * works on without the user's reply. This hook hands it to the running turn at
+ * its next tool boundary instead.
+ *
+ * It goes in as a user message with priority 'next', which Claude Code reads
+ * in the same turn once the running tool calls finish. Hook `additionalContext`
+ * is not usable for this: it is attached to the tool result, and the model
+ * rightly ignores "the user answered" text that arrives inside a tool result
+ * (seen in a live run on 2026-11-09).
+ *
+ * PostToolBatch fires after a batch's tool calls resolve and before the next
+ * model request. The message is handed to the SDK before this hook replies,
+ * so it reaches the CLI first and the next request carries it; the turn
+ * cannot end in between. A turn that makes no further tool calls leaves the
+ * answer to the queue at turn end, as before.
+ */
+export function createLateAnswerHook(
+  sessionId: string | undefined,
+  getPromptStream: () => PromptStreamController | null,
+): HookCallback {
+  return async (input): Promise<HookJSONOutput> => {
+    const load = ClaudeCodeDeps.lateAnswerLoader;
+    const stream = getPromptStream();
+    // A sub-agent's batch carries agent_id. The answer is the lead's.
+    if (!sessionId || !load || input.agent_id || !stream || stream.isEnded()) return {};
+
+    let batch: LateAnswerBatch | null;
+    try {
+      batch = await load(sessionId);
+    } catch (error) {
+      // The answers stay queued for the turn end; never fail the batch over them.
+      console.warn(`[CLAUDE-CODE] Could not read queued answers for the running turn of ${sessionId}:`, error);
+      return {};
+    }
+    if (!batch) return {};
+
+    const delivered = await stream.deliver({
+      type: 'user',
+      message: { role: 'user', content: batch.text },
+      parent_tool_use_id: null,
+      priority: 'next',
+      origin: { kind: 'human' },
+    }, DELIVERY_TIMEOUT_MS);
+    console.log(`[CLAUDE-CODE] Queued answers ${delivered ? 'handed to' : 'could not reach'} the running turn of ${sessionId}`);
+    await batch.settle(delivered).catch((error) => {
+      console.error(`[CLAUDE-CODE] Could not settle queued answers for ${sessionId} (delivered=${delivered}):`, error);
+    });
+    return {};
   };
 }
 
@@ -264,6 +355,9 @@ export async function buildSdkOptions(
   const resolvedModel = resolveModelVariant();
   const explicitOnly = getHostEnvironment().agentConfiguration === 'explicit-only';
 
+  // The late-answer hook needs this query's prompt stream, which is created
+  // after the options below.
+  let promptStreamForHooks: PromptStreamController | null = null;
   const options: ClaudeAgentSdkOptions = {
     pathToClaudeCodeExecutable: effectivePath,
     // NOTE: this `append` string is re-sent on EVERY resumed turn and sits at
@@ -347,6 +441,9 @@ export async function buildSdkOptions(
       // the dialog vanishes while the user is away (seconds, not ms).
       'PreToolUse': [{ hooks: [toolHooksService.createPreToolUseHook()], timeout: 86400 }],
       'PostToolUse': [{ hooks: [toolHooksService.createPostToolUseHook()] }],
+      // Widget answers queued while this turn runs, delivered before the next
+      // model request instead of after the turn ends.
+      'PostToolBatch': [{ hooks: [createLateAnswerHook(sessionId, () => promptStreamForHooks)] }],
       // PermissionDenied fires when the SDK denies a tool call without
       // escalating through canUseTool (auto-mode classifier confident deny,
       // headless auto-deny, deny rules, dontAsk mode). In auto-mode sessions
@@ -622,6 +719,7 @@ export async function buildSdkOptions(
 
   const { iterable: promptInput, controller: promptController } =
     createPersistentPromptStream(initialMessage);
+  promptStreamForHooks = promptController;
 
   return { options, promptInput, promptController, helperMethod };
 }
