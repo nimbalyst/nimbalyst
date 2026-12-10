@@ -1,0 +1,63 @@
+import { BrowserWindow } from 'electron';
+import { logger } from '../../utils/logger';
+import type { QueuedPrompt } from '../PGLiteQueuedPromptsStore';
+
+/**
+ * What a user Stop takes out of a session besides its running turn (#1744):
+ * every pending queued prompt (marked stopped, not deleted) and every
+ * scheduled wakeup that could still fire. Without this, the queue driver saw
+ * the stopped turn's `session:interrupted` as idle and started the next
+ * queued prompt right after Stop, and a scheduled wakeup fired later.
+ *
+ * Only the user's Stop calls this. Send now and `send_prompt` with
+ * `interrupt: true` interrupt the turn to run a prompt and keep the queue.
+ */
+export interface StoppedQueuedWork {
+  stoppedPrompts: QueuedPrompt[];
+  cancelledWakeupIds: string[];
+}
+
+/** Renderer event carrying the prompts a Stop took out of a session's queue. */
+export const QUEUED_PROMPTS_STOPPED_CHANNEL = 'ai:queuedPromptsStopped';
+
+export async function stopSessionQueuedWork(sessionId: string): Promise<StoppedQueuedWork> {
+  const result: StoppedQueuedWork = { stoppedPrompts: [], cancelledWakeupIds: [] };
+
+  try {
+    const { getQueuedPromptsStore } = await import('../RepositoryManager');
+    result.stoppedPrompts = await getQueuedPromptsStore().stopAllPendingForSession(sessionId);
+  } catch (error) {
+    logger.main.error(`[AIService] Stop: failed to stop queued prompts for ${sessionId} (#1744):`, error);
+  }
+
+  try {
+    const { SessionWakeupScheduler } = await import('../SessionWakeupScheduler');
+    const cancelled = await SessionWakeupScheduler.getInstance().cancelActiveForSession(sessionId);
+    result.cancelledWakeupIds = cancelled.map((row) => row.id);
+  } catch (error) {
+    logger.main.error(`[AIService] Stop: failed to cancel scheduled wakeups for ${sessionId} (#1744):`, error);
+  }
+
+  if (result.stoppedPrompts.length > 0 || result.cancelledWakeupIds.length > 0) {
+    logger.main.info(
+      `[AIService] Stop: session ${sessionId} -- ${result.stoppedPrompts.length} queued prompt(s) marked stopped, ${result.cancelledWakeupIds.length} scheduled wakeup(s) cancelled (#1744)`,
+    );
+  }
+
+  if (result.stoppedPrompts.length > 0) {
+    const payload = {
+      sessionId,
+      prompts: result.stoppedPrompts.map((row) => ({
+        id: row.id,
+        prompt: row.prompt,
+        timestamp: row.createdAt,
+        attachments: row.attachments,
+      })),
+    };
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) window.webContents.send(QUEUED_PROMPTS_STOPPED_CHANNEL, payload);
+    }
+  }
+
+  return result;
+}

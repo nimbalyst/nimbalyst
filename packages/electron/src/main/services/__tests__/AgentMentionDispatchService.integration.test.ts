@@ -165,6 +165,7 @@ function memoryQueue(): QueuedPromptsStore {
     },
     async listSessionIdsWithPending() { return []; },
     async failAllPendingForSession() { return 0; },
+    async stopAllPendingForSession() { return []; },
     async claim(id) {
       const row = rows.get(id);
       if (!row || row.status !== 'pending') return null;

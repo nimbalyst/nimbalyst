@@ -110,7 +110,7 @@ import {
   clearSessionError,
   loadInitialQueuedPrompts,
 } from '../../store';
-import { streamCompletionSignalAtom } from '../../store/atoms/sessionTranscript';
+import { streamCompletionSignalAtom, sessionStoppedPromptsAtom } from '../../store/atoms/sessionTranscript';
 import { sessionBackgroundTasksAtom } from '../../store/atoms/sessionBackgroundTasks';
 import { sessionPromptAdditionsAtom, sessionLastSubmitAtAtom, sessionDraftLocalModifiedAtAtom, nextOptimisticId } from '../../store/atoms/sessions';
 import { sessionViewRetention } from '../../store/sessionViewRetention';
@@ -618,6 +618,8 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   const [promptAdditions, setPromptAdditions] = useAtom(sessionPromptAdditionsAtom(sessionId));
   // Queued prompts - centralized in atom, updated by sessionTranscriptListeners
   const [queuedPrompts, setQueuedPrompts] = useAtom(sessionQueuedPromptsAtom(sessionId));
+  // Prompts a Stop took out of the queue (#1744); listed, never run.
+  const [stoppedPrompts, setStoppedPrompts] = useAtom(sessionStoppedPromptsAtom(sessionId));
 
   // ============================================================
   // DB-derived pending prompts (durable across session switches/restarts)
@@ -1575,6 +1577,18 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       console.error('[SessionTranscript] Failed to edit queued prompt:', error);
     }
   }, [setDraftInput]);
+
+  // A stopped prompt's row stays in the database as stopped; dismissing only
+  // takes it off the list (#1744).
+  const handleDismissStoppedPrompt = useCallback((id: string) => {
+    setStoppedPrompts(prev => prev.filter(p => p.id !== id));
+  }, [setStoppedPrompts]);
+
+  const handleEditStoppedPrompt = useCallback((id: string, prompt: string) => {
+    setStoppedPrompts(prev => prev.filter(p => p.id !== id));
+    setDraftInput(prev => prev.trim().length > 0 ? `${prev}\n\n${prompt}` : prompt);
+    inputRef.current?.focus();
+  }, [setStoppedPrompts, setDraftInput]);
 
   const handleSendNowQueuedPrompt = useCallback(async (_id: string, _prompt: string) => {
     try {
@@ -2818,6 +2832,9 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         onCancel={handleCancelQueuedPrompt}
         onEdit={handleEditQueuedPrompt}
         onSendNow={isLoading && !isClaudeCliTerminalSession(provider) ? handleSendNowQueuedPrompt : undefined}
+        stopped={stoppedPrompts}
+        onDismissStopped={handleDismissStoppedPrompt}
+        onEditStopped={handleEditStoppedPrompt}
       />
 
       {/* Note: All interactive prompts (ToolPermission, ExitPlanMode, AskUserQuestion) use inline widgets in transcript */}

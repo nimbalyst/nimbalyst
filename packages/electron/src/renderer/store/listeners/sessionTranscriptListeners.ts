@@ -25,8 +25,10 @@ import { updateSessionStoreAtom, sessionPromptAdditionsAtom } from '../atoms/ses
 import {
   sessionErrorAtom,
   sessionQueuedPromptsAtom,
+  sessionStoppedPromptsAtom,
   streamCompletionSignalAtom,
   transcriptEventSignalAtom,
+  type QueuedPrompt,
 } from '../atoms/sessionTranscript';
 
 /**
@@ -165,6 +167,27 @@ export function initSessionTranscriptListeners(): () => void {
         console.error('[sessionTranscriptListeners] Failed to load queued prompts:', error);
         store.set(sessionQueuedPromptsAtom(sessionId), []);
       }
+    })
+  );
+
+  // =========================================================================
+  // Queued Prompts Stopped (#1744)
+  // A Stop (desktop or phone) marked these stopped in the database. They leave
+  // the queue and are listed as stopped until the user dismisses them.
+  // =========================================================================
+  cleanups.push(
+    window.electronAPI.on('ai:queuedPromptsStopped', (data: { sessionId: string; prompts: QueuedPrompt[] }) => {
+      const { sessionId, prompts } = data ?? ({} as typeof data);
+      if (!sessionId || !Array.isArray(prompts) || prompts.length === 0) return;
+      const stoppedIds = new Set(prompts.map(p => p.id));
+      store.set(
+        sessionQueuedPromptsAtom(sessionId),
+        store.get(sessionQueuedPromptsAtom(sessionId)).filter(p => !stoppedIds.has(p.id))
+      );
+      store.set(sessionStoppedPromptsAtom(sessionId), [
+        ...store.get(sessionStoppedPromptsAtom(sessionId)).filter(p => !stoppedIds.has(p.id)),
+        ...prompts,
+      ]);
     })
   );
 

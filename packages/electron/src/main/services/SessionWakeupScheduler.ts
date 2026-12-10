@@ -133,6 +133,21 @@ export class SessionWakeupScheduler {
     return row;
   }
 
+  /**
+   * Cancel every wakeup that could still fire for a session. A user Stop ends
+   * the session's scheduled work along with its running turn (#1744).
+   */
+  async cancelActiveForSession(sessionId: string): Promise<SessionWakeup[]> {
+    if (!this.deps) return [];
+    const active = await this.deps.store.listActiveForSession(sessionId);
+    const cancelled: SessionWakeup[] = [];
+    for (const row of active) {
+      const updated = await this.cancel(row.id);
+      if (updated) cancelled.push(updated);
+    }
+    return cancelled;
+  }
+
   /** Move fire_at to now and fire immediately. Used by "Run now" UI. */
   async runNow(id: string): Promise<SessionWakeup | null> {
     if (!this.deps) return null;
