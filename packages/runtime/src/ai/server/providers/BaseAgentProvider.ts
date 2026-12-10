@@ -17,6 +17,7 @@ import { AIProviderType, ProviderCapabilities, type DocumentContext } from '../t
 import { AgentCapabilities, BUILTIN_AGENT_CAPABILITIES } from '../agentCapabilities';
 import { AISessionsRepository } from '../../../storage/repositories/AISessionsRepository';
 import { FrozenSessionDirectives } from './sessionDirective';
+import type { ClaudeInstructionPreference } from '../../claudeInstructions';
 import type { MetaAgentWorkflowPreset } from '../../prompt';
 import {
   ProviderPermissionMixin,
@@ -323,6 +324,15 @@ export abstract class BaseAgentProvider extends BaseAIProvider {
   /** `metadata.sessionDirective`, read on the session's first turn and frozen. */
   protected getSessionDirective(sessionId?: string): Promise<string | undefined> {
     return this.sessionDirectives.get(sessionId);
+  }
+
+  /**
+   * The edited or disabled Core instructions saved on the session, frozen
+   * with the directive. Pass to buildClaudeCodeSystemPrompt so the user's
+   * Core setting reaches every provider, not only Claude (#2098).
+   */
+  protected getSessionCoreInstructions(sessionId?: string): Promise<ClaudeInstructionPreference | undefined> {
+    return this.sessionDirectives.getCoreInstructions(sessionId);
   }
 
   private readonly outOfBandNamingBySession = new Map<string, boolean>();

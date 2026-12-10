@@ -20,6 +20,7 @@ import { handleToolPermissionFallback } from './claudeCode/toolAuthorization';
 import { describeUnusableWorkspacePath } from './workspacePreconditions';
 import { buildUserMessageAddition } from './documentContextUtils';
 import { buildClaudeCodeSystemPrompt } from '../../prompt';
+import type { ClaudeInstructionPreference } from '../../claudeInstructions';
 import type { AIModel, AgentToolDefinition, ChatAttachment, DocumentContext, Message, StreamChunk } from '../types';
 
 function internalProxyKey(servers?: Record<string, MCPServerConfig>): string | undefined {
@@ -195,6 +196,17 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
     return this.sessions.hasSession(sessionId) ? this.sessions.getProviderSessionData(sessionId) : super.getProviderSessionData(sessionId);
   }
 
+  /** System prompt for one turn, from the session's frozen prompt inputs. */
+  protected async buildTurnSystemPrompt(documentContext: DocumentContext | undefined, sessionId?: string): Promise<string> {
+    const coreInstructions: ClaudeInstructionPreference | undefined = await this.getSessionCoreInstructions(sessionId);
+    return buildClaudeCodeSystemPrompt({
+      hasSessionNaming: isInternalMcpServerEnabled(),
+      trackersEnabled: areTrackerToolsEnabled(resolveTrackersWorkspacePath(documentContext)),
+      toolReferenceStyle: 'codex', sessionDirective: await this.getSessionDirective(sessionId),
+      worktreePath: documentContext?.worktreePath, hasOutOfBandNaming: this.isNamedOutOfBand(sessionId, documentContext),
+    }, coreInstructions);
+  }
+
   async *sendMessage(
     message: string, documentContext?: DocumentContext, sessionId?: string,
     messages?: Message[], workspacePath?: string, attachments?: ChatAttachment[],
@@ -235,12 +247,7 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
         yield { type: 'error', error: 'Select a Gemini language-server model for a coordinator session with scoped tools.' };
         return;
       }
-      const prompt = buildClaudeCodeSystemPrompt({
-        hasSessionNaming: isInternalMcpServerEnabled(),
-        trackersEnabled: areTrackerToolsEnabled(resolveTrackersWorkspacePath(documentContext)),
-        toolReferenceStyle: 'codex', sessionDirective: await this.getSessionDirective(sessionId),
-        worktreePath: documentContext?.worktreePath, hasOutOfBandNaming: this.isNamedOutOfBand(sessionId, documentContext),
-      });
+      const prompt = await this.buildTurnSystemPrompt(documentContext, sessionId);
       const { messageWithContext } = buildUserMessageAddition(message, documentContext);
       await this.logAgentMessageBestEffort(sessionId, 'input', messageWithContext, {
         metadata: { ...this.withPromptProvenanceMetadata(documentContext), role: 'user', mode: documentContext?.mode, attachments },

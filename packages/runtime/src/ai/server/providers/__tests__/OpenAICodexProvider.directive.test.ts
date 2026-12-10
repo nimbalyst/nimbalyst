@@ -123,4 +123,46 @@ describe('OpenAICodexProvider session-stable system prompt', () => {
     expect(systemPrompts[2]).toContain('CRITICAL: You MUST call this tool');
     expect(systemPrompts[3]).toBe(systemPrompts[2]);
   });
+
+  // The Core instructions edited or turned off in settings are snapshotted
+  // onto the session and must reach Codex too, not only Claude (#2098).
+  it('uses the edited or disabled Core instructions saved on the session', async () => {
+    const startThread = vi.fn(() => ({
+      id: 'thread-core',
+      runStreamed: async () => ({
+        events: createAsyncEventStream([{ type: 'item.completed', item: { type: 'agent_message', text: 'ok' } }]),
+      }),
+    }));
+    const preferences: Record<string, unknown> = {
+      'session-custom': { 'claude-code': { enabled: true, customText: 'CUSTOM CORE RULES' } },
+      'session-off': { 'claude-code': { enabled: false } },
+    };
+    vi.spyOn(AISessionsRepository, 'get').mockImplementation(async (id: string) => ({
+      metadata: { claudeInstructionPreferences: preferences[id] },
+    }) as any);
+    configureMcpServers({ mcpServerPort: 41001 });
+
+    const provider = new OpenAICodexProvider(
+      { apiKey: 'test-key' },
+      {
+        loadSdkModule: async () =>
+          ({ Codex: class { startThread = startThread; resumeThread = startThread; } }) as any,
+      }
+    );
+    await provider.initialize({ apiKey: 'test-key', model: 'openai-codex:gpt-5.5' });
+    const systemPrompts: string[] = [];
+    provider.on('promptAdditions', (payload: { systemPromptAddition: string }) => {
+      systemPrompts.push(payload.systemPromptAddition);
+    });
+
+    for (const sessionId of ['session-custom', 'session-off']) {
+      for await (const _chunk of provider.sendMessage('go', { hasBeenNamed: true } as any, sessionId, [], process.cwd())) {
+        // drain
+      }
+    }
+
+    expect(systemPrompts[0]).toContain('CUSTOM CORE RULES');
+    expect(systemPrompts[0]).not.toContain('## Visual Communication');
+    expect(systemPrompts[1] ?? '').not.toContain('## Visual Communication');
+  });
 });

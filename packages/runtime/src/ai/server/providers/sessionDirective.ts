@@ -22,6 +22,16 @@ export class FrozenSessionDirectives {
     return this.read(sessionId).then((inputs) => inputs.directive, () => undefined);
   }
 
+  /**
+   * The Core instructions preference saved on the session, for providers
+   * other than Claude (#2098). They share the Claude Agent preference, which
+   * is what the Core settings panel edits by default. A failed read falls back
+   * to the default text, as these providers did before the preference applied.
+   */
+  async getCoreInstructions(sessionId?: string): Promise<ClaudeInstructionPreference | undefined> {
+    return this.read(sessionId).then((inputs) => inputs.claudeInstructions, () => undefined);
+  }
+
   async getPromptInputs(sessionId?: string): Promise<SessionPromptInputs> {
     const inputs = this.read(sessionId);
     try {

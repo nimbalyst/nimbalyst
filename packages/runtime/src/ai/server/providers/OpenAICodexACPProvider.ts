@@ -20,6 +20,7 @@ import { BaseAgentProvider } from './BaseAgentProvider';
 import { buildUserMessageAddition } from './documentContextUtils';
 import { describeUnusableWorkspacePath } from './workspacePreconditions';
 import { buildClaudeCodeSystemPrompt, buildMetaAgentSystemPrompt, type MetaAgentWorkflowPreset } from '../../prompt';
+import type { ClaudeInstructionPreference } from '../../claudeInstructions';
 import { DEFAULT_MODELS } from '../../modelConstants';
 import { AIToolCall, AIToolResult } from '../../types';
 import {
@@ -278,10 +279,7 @@ export class OpenAICodexACPProvider extends BaseAgentProvider {
     const agentRole = await this.getAgentRole(sessionId);
     const isMetaAgent = agentRole === 'meta-agent';
     const workflowPreset = isMetaAgent ? await this.getWorkflowPreset(sessionId) : 'default';
-    const sessionDirective = await this.getSessionDirective(sessionId);
-    const systemPrompt = this.buildSystemPrompt(
-      documentContext, isMetaAgent, workflowPreset, sessionDirective, this.isNamedOutOfBand(sessionId, documentContext),
-    );
+    const systemPrompt = await this.buildTurnSystemPrompt(documentContext, sessionId, isMetaAgent, workflowPreset);
     const { userMessageAddition, messageWithContext } = buildUserMessageAddition(message, documentContext);
     const unsupportedAttachmentHints = attachments?.filter(
       (attachment) => attachment.type !== 'image' && attachment.type !== 'document'
@@ -505,6 +503,7 @@ export class OpenAICodexACPProvider extends BaseAgentProvider {
     workflowPreset: MetaAgentWorkflowPreset = 'default',
     sessionDirective?: string,
     hasOutOfBandNaming: boolean = false,
+    coreInstructions?: ClaudeInstructionPreference,
   ): string {
     if (isMetaAgent) {
       return buildMetaAgentSystemPrompt('codex', workflowPreset, {
@@ -529,7 +528,26 @@ export class OpenAICodexACPProvider extends BaseAgentProvider {
       voiceModeCodingAgentPrompt,
       enableAgentTeams: false,
       trackersEnabled: areTrackerToolsEnabled(resolveTrackersWorkspacePath(documentContext)),
-    });
+    }, coreInstructions);
+  }
+
+  /** System prompt for one turn, from the session's frozen prompt inputs. */
+  protected async buildTurnSystemPrompt(
+    documentContext: DocumentContext | undefined,
+    sessionId?: string,
+    isMetaAgent?: boolean,
+    workflowPreset?: MetaAgentWorkflowPreset,
+  ): Promise<string> {
+    const metaAgent = isMetaAgent ?? (await this.getAgentRole(sessionId)) === 'meta-agent';
+    const preset = workflowPreset ?? (metaAgent ? await this.getWorkflowPreset(sessionId) : 'default');
+    return this.buildSystemPrompt(
+      documentContext,
+      metaAgent,
+      preset,
+      await this.getSessionDirective(sessionId),
+      this.isNamedOutOfBand(sessionId, documentContext),
+      await this.getSessionCoreInstructions(sessionId),
+    );
   }
 
   private async getConfiguredModel(): Promise<string> {

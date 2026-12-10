@@ -1065,6 +1065,7 @@ export class OpenAICodexProvider extends BaseAgentProvider {
       documentContext, isMetaAgent, workflowPreset, model: this.config?.model ?? undefined,
       sessionDirective: await this.getSessionDirective(sessionId),
       hasOutOfBandNaming: this.isNamedOutOfBand(sessionId, documentContext),
+      coreInstructions: await this.getSessionCoreInstructions(sessionId),
     });
     const { userMessageAddition, messageWithContext } = buildUserMessageAddition(message, documentContext);
     const unsupportedAttachmentHints = attachments?.filter(
