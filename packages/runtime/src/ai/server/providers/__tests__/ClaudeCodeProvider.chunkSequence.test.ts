@@ -1592,6 +1592,77 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
     expect(idleMessages).toHaveLength(1);
   });
 
+  // #1946 follow-up: the host holds a wake while the session waits on an open
+  // prompt, which can be a question the CLI's own turn asked. The 60s fallback
+  // then closed the CLI under that open question.
+  it('keeps the live CLI open past the live-wake window while the host holds the wake', async () => {
+    const { provider } = await makeProvider();
+    const live = liveQuery();
+    queryMock.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+      live.attach(prompt);
+      return live.query;
+    });
+    const idleMessages: Array<{ message: string }> = [];
+    provider.on('teammate:messageWhileIdle', (payload) => {
+      idleMessages.push(payload);
+      provider.onIdleWakeHeld();
+    });
+
+    live.send(INIT_CHUNK, backgroundShell('task_1', 'sleep 45'), STARTED, LEAD_RESULT);
+    const first: StreamChunk[] = [];
+    let firstTurnEnded = false;
+    const firstTurn = runTurn(provider, 'start the shell', (chunk) => first.push(chunk))
+      .then(() => { firstTurnEnded = true; });
+    await waitFor(() => first.some((chunk) => chunk.type === 'complete'));
+    live.send(shellSettled('task_1'), INIT_CHUNK, assistantText('msg_own', 'CLI_OWN_TURN'));
+    await waitFor(() => idleMessages.length === 1);
+
+    // Past the (mocked 400ms) window.
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(live.close).not.toHaveBeenCalled();
+    expect(firstTurnEnded).toBe(false);
+
+    // The prompt clears and the host releases the wake: it still takes the CLI's turn.
+    const wake: StreamChunk[] = [];
+    const wakeTurn = runTurn(provider, idleMessages[0].message, (chunk) => wake.push(chunk));
+    await firstTurn;
+    live.send({ type: 'result', subtype: 'success', is_error: false, num_turns: 1 });
+    await wakeTurn;
+    expect(wake.filter((chunk) => chunk.type === 'text').map((chunk) => chunk.content)).toEqual(['CLI_OWN_TURN']);
+    expect(queryMock).toHaveBeenCalledTimes(1);
+    expect(live.close).not.toHaveBeenCalled();
+    expect(idleMessages).toHaveLength(1);
+  });
+
+  // #1946 follow-up: a wake the host drops (the session ended while it was due)
+  // never starts a turn. The provider must stop waiting for it, or it reads as
+  // busy and suppresses every later idle wake until the user sends something.
+  it('stops waiting for a live wake the host dropped', async () => {
+    const { provider } = await makeProvider();
+    const live = liveQuery();
+    queryMock.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+      live.attach(prompt);
+      return live.query;
+    });
+    const idleMessages: Array<{ message: string }> = [];
+    provider.on('teammate:messageWhileIdle', (payload) => {
+      idleMessages.push(payload);
+      provider.onIdleWakeDropped();
+    });
+
+    live.send(INIT_CHUNK, backgroundShell('task_1', 'sleep 45'), STARTED, LEAD_RESULT);
+    const first: StreamChunk[] = [];
+    const firstTurn = runTurn(provider, 'start the shell', (chunk) => first.push(chunk));
+    await waitFor(() => first.some((chunk) => chunk.type === 'complete'));
+    live.send(shellSettled('task_1'));
+    await firstTurn;
+
+    expect(idleMessages).toHaveLength(1);
+    expect(provider.isLeadBusy()).toBe(false);
+    expect(provider.willResumeAfterCompletion()).toBe(false);
+    expect(live.close).toHaveBeenCalledOnce();
+  });
+
   // The draining turn stops reading behind its live wake. A wake turn that cannot
   // take the live CLI over aborts it instead, and the parked turn must still end.
   it('ends the parked turn and closes its CLI when the wake turn starts a new query', async () => {

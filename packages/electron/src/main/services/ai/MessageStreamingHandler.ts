@@ -104,7 +104,7 @@ import { createTeammateIdleWakeListener, type TeammateIdleWakeDeps } from './tea
 // still waiting on the user. Refs #1549.
 import { openPrompt, resolvePrompt, hasOpenPrompts } from './openPromptRegistry';
 import { isSessionBlockedOnUser, onSessionUnblocked } from './idleWakeSignals';
-import { createHeldIdleWakeRelease, deferIdleWakeMessage } from './idleWakeGating';
+import { createHeldIdleWakeRelease, deferIdleWakeMessage, peekDeferredIdleWakeMessages } from './idleWakeGating';
 import { getAgentWorkflowService } from '../AgentWorkflowService';
 import { repairOrphanedSessionMetaCall } from './repairOrphanedSessionMetaCall';
 import {
@@ -304,6 +304,15 @@ async function getWorkspacePathForSession(sessionId: string): Promise<string | n
   return null;
 }
 
+/** The Claude Code provider's idle-wake hooks, when the session has one (#2079). */
+function idleWakeProvider(sessionId: string): {
+  onIdleWakeHeld?: () => void;
+  onIdleWakeDropped?: () => void;
+  canTakeIdleWakeNow?: () => boolean;
+} | null {
+  return ProviderFactory.getProvider('claude-code', sessionId) as never;
+}
+
 export class MessageStreamingHandler {
   private readonly svc: AIServiceInternal;
   private readonly unsubscribeBatchListener: () => void;
@@ -313,10 +322,17 @@ export class MessageStreamingHandler {
   private readonly unsubscribePromptCleared: () => void;
   // Sessions with a handle() turn between its in-flight point and its finally.
   // Counted, not a set: an idle wake can overlap a turn that is still unwinding.
-  // A held wake released while a turn is in flight (the user's message
-  // superseded the question during this turn's setup, before the provider's
-  // query exists) must queue behind it, never start a second send.
+  // A held wake released while a completed turn is still in flight goes only
+  // into that turn's live query; otherwise its end releases it again.
   private readonly turnsInFlight = new Map<string, number>();
+  // Sessions with a handle() turn between its in-flight point and its
+  // `complete` chunk (or its finally, if it never completes). An idle wake that
+  // arrives meanwhile is held, not sent: a send would replace the running
+  // request and its in-flight tool calls would read as the user declining
+  // them (#2079). A turn draining background tasks after `complete` is not
+  // counted; its wakes go into the live query.
+  private readonly turnsBeforeComplete = new Map<string, number>();
+  private readonly releaseHeldWakes: (sessionId: string) => Promise<void>;
   // Per-provider map of event -> currently-installed listener. Used by
   // installListener so handle() can re-wire its own subscriptions on every
   // ai:sendMessage call without nuking listeners owned by other modules.
@@ -334,21 +350,20 @@ export class MessageStreamingHandler {
     // its end was deferred for exactly that send, so its status still reads
     // running and the queue driver would wait for an end that never comes. If
     // the answer (or a message that superseded the question) already started a
-    // turn, queue the results behind it instead of racing it; that turn's
-    // completion drains the queue.
+    // turn, keep holding: that turn's completion releases them (#2079).
     const releaseHeldWakes = createHeldIdleWakeRelease({
       isBlockedOnUser: (id) => isSessionBlockedOnUser(id),
+      // Released again when that turn completes (#2079).
+      isTurnRunning: (id) => this.isTurnRunning(id),
       isSessionActive: (id) => getSessionStateManager().isSessionActive(id),
+      onDropped: (id) => idleWakeProvider(id)?.onIdleWakeDropped?.(),
       deliver: async (id, message) => {
         const workspacePath = await getWorkspacePathForSession(id);
         if (!workspacePath) return false;
-        if (this.turnsInFlight.has(id)) {
-          await this.svc.queuePromptForSession(id, message, undefined, {
-            promptProvenance: { actor: 'system', origin: 'session-orchestration' },
-          });
-          this.svc.requestQueueDrive(id, workspacePath, 'session-idle');
-          return true;
-        }
+        // A completed turn still unwinding, or draining background tasks: send
+        // only into its live query. Otherwise the send would replace it; its
+        // own end releases again.
+        if (this.turnsInFlight.has(id) && !idleWakeProvider(id)?.canTakeIdleWakeNow?.()) return false;
         const wake = this.createIdleWakeListener(() => workspacePath, {
           // The release already checked; the listener must not re-hold what it
           // is handing over.
@@ -360,6 +375,7 @@ export class MessageStreamingHandler {
       logInfo: (message) => logger.main.info(message),
       logWarn: (message, error) => logger.main.warn(message, error),
     });
+    this.releaseHeldWakes = releaseHeldWakes;
     this.unsubscribePromptCleared = onSessionUnblocked((sessionId) => {
       void releaseHeldWakes(sessionId);
     });
@@ -398,6 +414,11 @@ export class MessageStreamingHandler {
     });
   }
 
+  /** A handle() turn on the session has started and not yet completed. */
+  private isTurnRunning(sessionId: string): boolean {
+    return (this.turnsBeforeComplete.get(sessionId) ?? 0) > 0;
+  }
+
   /** The teammate idle-wake listener, bound to this service. See teammateIdleWake.ts. */
   private createIdleWakeListener(
     turnWorkspacePath: () => string,
@@ -408,6 +429,9 @@ export class MessageStreamingHandler {
       isSessionActive: (id) => sessionStateManagerForWake.isSessionActive(id),
       startSession: (options) => sessionStateManagerForWake.startSession(options),
       endSession: (id) => sessionStateManagerForWake.endSession(id),
+      isTurnRunning: (id) => this.isTurnRunning(id),
+      onHeld: (id) => idleWakeProvider(id)?.onIdleWakeHeld?.(),
+      onDropped: (id) => idleWakeProvider(id)?.onIdleWakeDropped?.(),
       ...gate,
       turnWorkspacePath,
       resolveOwnerWorkspacePath: getWorkspacePathForSession,
@@ -1346,8 +1370,19 @@ export class MessageStreamingHandler {
     let inboxTurn: ReturnType<typeof sessionInbox.current>;
     let questionTurn: ReturnType<typeof codexQuestionTurns.current>;
     const setup = beginTurnSetup(session.id, { submissionId: (documentContext as any)?.submissionId });
+    // Counted in turnsBeforeComplete until `complete` (or the finally) ends it.
+    let turnCountedBeforeComplete = false;
+    const endTurnBeforeComplete = (): void => {
+      if (!turnCountedBeforeComplete) return;
+      turnCountedBeforeComplete = false;
+      const left = (this.turnsBeforeComplete.get(session.id) ?? 1) - 1;
+      if (left > 0) this.turnsBeforeComplete.set(session.id, left);
+      else this.turnsBeforeComplete.delete(session.id);
+    };
     try {
       this.turnsInFlight.set(session.id, (this.turnsInFlight.get(session.id) ?? 0) + 1);
+      this.turnsBeforeComplete.set(session.id, (this.turnsBeforeComplete.get(session.id) ?? 0) + 1);
+      turnCountedBeforeComplete = true;
       inboxTurn = ['claude-code', 'openai-codex'].includes(session.provider)
         ? await setup.stage('inbox', () => sessionInbox.begin(session.id, session.workspacePath ?? workspacePath)) : undefined;
       questionTurn = session.provider === 'openai-codex' ? codexQuestionTurns.begin(session.id) : undefined;
@@ -2361,7 +2396,13 @@ export class MessageStreamingHandler {
             }
             break;
 
-          case 'complete':
+          case 'complete': {
+            // #2079: wakes held while this turn ran go out now, into the live
+            // query if it drains, otherwise when the turn ends. Held results
+            // keep the session from ending under them.
+            endTurnBeforeComplete();
+            const heldWakesAtComplete = peekDeferredIdleWakeMessages(session.id).length > 0;
+            if (heldWakesAtComplete) void this.releaseHeldWakes(session.id);
             await sessionInbox.end(inboxTurn, !hadError);
             await codexQuestionTurns.end(questionTurn);
             // if (isClaudeCode) {
@@ -2643,9 +2684,9 @@ export class MessageStreamingHandler {
             const hasTeammates = session.provider === 'claude-code'
               && typeof (provider as any).hasActiveTeammates === 'function'
               && (provider as any).hasActiveTeammates();
-            const willResume = session.provider === 'claude-code'
+            const willResume = heldWakesAtComplete || (session.provider === 'claude-code'
               && typeof (provider as any).willResumeAfterCompletion === 'function'
-              && (provider as any).willResumeAfterCompletion();
+              && (provider as any).willResumeAfterCompletion());
             const queuedChainAlreadyActive = this.svc.sessionsProcessingQueue.has(session.id);
             let queuedContinuationScheduled = false;
             if (!hasTeammates && !willResume && !queuedChainAlreadyActive) {
@@ -2833,6 +2874,7 @@ export class MessageStreamingHandler {
             }
 
             break;
+          }
         }
       }
 
@@ -3055,6 +3097,9 @@ export class MessageStreamingHandler {
       const turnsLeft = (this.turnsInFlight.get(session.id) ?? 1) - 1;
       if (turnsLeft > 0) this.turnsInFlight.set(session.id, turnsLeft);
       else this.turnsInFlight.delete(session.id);
+      endTurnBeforeComplete();
+      // Wakes held behind this turn that did not go into its live query.
+      if (peekDeferredIdleWakeMessages(session.id).length > 0) void this.releaseHeldWakes(session.id);
       await Promise.all([questionRetirement, inboxRetirement]);
 
       // A cancelled turn or a provider that disconnected mid-command never sends

@@ -374,6 +374,18 @@ describe('buildTaskResultContinuationMessage', () => {
       expect(msg).toContain("didn't finish before the previous session ended");
     }
   });
+
+  // #2079: closing the CLI cancels the tool calls its own turn had in flight,
+  // and the resumed CLI records them as the user declining. The agent then told
+  // the user they had rejected something they never saw.
+  it('tells the agent that tool calls cut off by the closed process were not declined by the user', () => {
+    const msg = buildTaskResultContinuationMessage([{ taskId: 'a1', description: 'build', status: 'completed' }]);
+    expect(msg).toContain("doesn't want to take this action");
+    expect(msg).toContain('the user did not decline');
+    // The live wake goes into the open CLI, which cancelled nothing.
+    expect(buildTaskResultContinuationMessage([{ taskId: 'a1', description: 'build', status: 'completed' }], { processClosed: false }))
+      .not.toContain('the user did not decline');
+  });
 });
 
 describe('hasRunningTasks', () => {

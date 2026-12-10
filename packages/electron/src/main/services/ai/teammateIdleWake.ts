@@ -32,8 +32,14 @@ export interface TeammateIdleWakeDeps<W extends WakeTargetWindow = WakeTargetWin
   endSession: (sessionId: string) => Promise<void>;
   /** The lead is parked on an interactive prompt, waiting on the user. */
   isBlockedOnUser: (sessionId: string) => boolean;
-  /** Hold a wake until the lead is no longer blocked on the user. */
+  /** Hold a wake until the lead is no longer blocked on the user or running a turn. */
   holdForUser: (sessionId: string, message: string) => void;
+  /** A turn on the session has started and not yet completed (#2079). */
+  isTurnRunning?: (sessionId: string) => boolean;
+  /** The wake was held; the provider must not give up on it while it waits. */
+  onHeld?: (sessionId: string) => void;
+  /** The wake will never start a turn; the provider stops waiting for it. */
+  onDropped?: (sessionId: string) => void;
   /** Workspace path of the turn that installed this listener. */
   turnWorkspacePath: () => string;
   resolveOwnerWorkspacePath: (sessionId: string) => Promise<string | null>;
@@ -62,14 +68,19 @@ export function createTeammateIdleWakeListener<W extends WakeTargetWindow>(deps:
       // between the message being queued and this handler running).
       sessionActive: deps.isSessionActive(data.sessionId),
       hasPendingPrompt: deps.isBlockedOnUser(data.sessionId),
+      turnRunning: deps.isTurnRunning?.(data.sessionId) ?? false,
     });
     if (decision.action === 'drop') {
       deps.logInfo(`[AIService] Ignoring teammate message for ended session ${data.sessionId}`);
+      deps.onDropped?.(data.sessionId);
       return 'dropped';
     }
     if (decision.action === 'defer') {
       deps.holdForUser(data.sessionId, data.message);
-      deps.logInfo(`[AIService] Holding teammate message for session ${data.sessionId}: lead is waiting on an interactive prompt`);
+      deps.onHeld?.(data.sessionId);
+      deps.logInfo(decision.reason === 'turn-running'
+        ? `[AIService] Holding teammate message for session ${data.sessionId}: a turn is running; it is delivered when that turn completes`
+        : `[AIService] Holding teammate message for session ${data.sessionId}: lead is waiting on an interactive prompt`);
       return 'held';
     }
     deps.logInfo(`[AIService] Teammate message while lead idle, triggering sendMessage for session ${data.sessionId}`);
@@ -81,6 +92,7 @@ export function createTeammateIdleWakeListener<W extends WakeTargetWindow>(deps:
     // send from starting must undo that or the session reads as running forever.
     const abandon = (message: string, error: unknown) => {
       deps.logError(message, error);
+      deps.onDropped?.(data.sessionId);
       deps.endSession(data.sessionId).catch((endError) => {
         deps.logError('[AIService] Failed to end session after abandoned idle wake', endError);
       });

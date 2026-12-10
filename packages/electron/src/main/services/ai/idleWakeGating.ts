@@ -9,12 +9,14 @@
 
 export type IdleWakeDecision =
   | { action: 'deliver' }
-  | { action: 'defer'; reason: 'pending-prompt' }
+  | { action: 'defer'; reason: 'pending-prompt' | 'turn-running' }
   | { action: 'drop'; reason: 'session-ended' };
 
 export function decideIdleWake(params: {
   sessionActive: boolean;
   hasPendingPrompt: boolean;
+  /** A turn on the session has started and not yet completed. */
+  turnRunning?: boolean;
 }): IdleWakeDecision {
   if (!params.sessionActive) return { action: 'drop', reason: 'session-ended' };
   // A lead parked on an interactive prompt is blocked on the user, not idle.
@@ -22,6 +24,10 @@ export function decideIdleWake(params: {
   // the agent receives a transport error in place of the answer, so the question
   // is destroyed and never re-asked (#1557).
   if (params.hasPendingPrompt) return { action: 'defer', reason: 'pending-prompt' };
+  // A send replaces the running request: its in-flight tool calls are aborted
+  // and reach the model as the user declining them (#2079). The results wait
+  // for the turn and go out with any others held meanwhile.
+  if (params.turnRunning) return { action: 'defer', reason: 'turn-running' };
   return { action: 'deliver' };
 }
 
@@ -52,6 +58,10 @@ export function resetDeferredIdleWakes(): void {
 
 export interface HeldIdleWakeReleaseDeps {
   isBlockedOnUser: (sessionId: string) => boolean;
+  /** A turn is running; its completion releases again (#2079). */
+  isTurnRunning?: (sessionId: string) => boolean;
+  /** The held results were dropped, so the provider stops waiting for their turn. */
+  onDropped?: (sessionId: string) => void;
   isSessionActive: (sessionId: string) => boolean;
   /**
    * Hand the held results to the session. Resolves true once they are handed
@@ -84,11 +94,16 @@ export function createHeldIdleWakeRelease(deps: HeldIdleWakeReleaseDeps) {
         deps.logInfo(`[AIService] Still holding ${held.length} teammate message(s) for session ${sessionId}: another prompt is open`);
         return;
       }
+      if (deps.isTurnRunning?.(sessionId)) {
+        deps.logInfo(`[AIService] Still holding ${held.length} teammate message(s) for session ${sessionId}: a turn is running`);
+        return;
+      }
       if (!deps.isSessionActive(sessionId)) {
         // Same rule as an unheld wake: a session that ended (stopped, or its
         // deferred end ran) is not woken by a late background result.
         removeDeferredIdleWakeMessages(sessionId, held.length);
         deps.logInfo(`[AIService] Dropping ${held.length} held teammate message(s) for ended session ${sessionId}`);
+        deps.onDropped?.(sessionId);
         return;
       }
       let delivered = false;

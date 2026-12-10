@@ -297,6 +297,11 @@ const CLOSED_PROCESS_NOTE =
   + ' If a task notification or hand-back just above was answered with "No response requested.",'
   + ' Claude Code inserted that reply because the process closed before you could answer: you did not write it,'
   + ' and that input is still unhandled.'
+  // #2079: the close also cancels that turn's in-flight tool calls, which the
+  // resumed CLI records as user interruptions or refusals.
+  + ' A tool call in that turn marked "[Request interrupted by user for tool use]", or answered with'
+  + ' "The user doesn\'t want to take this action right now", was cancelled by Nimbalyst closing the process:'
+  + ' the user did not decline it, so do not tell them they did; retry it if the work still needs it.'
   + ' A notice that one of these tasks "didn\'t finish before the previous session ended" refers to the closed process;'
   + ' the status listed here is the real outcome.';
 

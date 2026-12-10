@@ -304,7 +304,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
   // The last background task settled during a drain and its result went out as a
   // wake that takes this live query (drainHandoff.ts). `cold` is the same report
   // for a fresh query, used when the wake cannot take this one. Any turn consumes it.
-  private liveWake: { live: string; cold: string; timer: ReturnType<typeof setTimeout> | null; expired: boolean } | null = null;
+  private liveWake: { live: string; cold: string; timer: ReturnType<typeof setTimeout> | null; expired: boolean; discarded?: boolean } | null = null;
 
   // Teammate management: spawning, messaging, lifecycle, config I/O
   private teammateManager: TeammateManager;
@@ -709,7 +709,8 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     // adopts that live query; aborting it would kill the task with the process.
     // So does the live wake carrying the last task's result.
     const pendingWake = this.liveWake;
-    const liveWake = pendingWake?.live === message ? pendingWake : null;
+    // The host may release a held live wake joined with other held messages.
+    const liveWake = pendingWake && message.includes(pendingWake.live) ? pendingWake : null;
     const canAdopt = liveWake ? this.canAdoptLiveQuery(!liveWake.expired) : this.canAcceptFollowUpDuringDrain();
     const adopted = canAdopt && this.liveQueryModelVariant === this.resolveModelVariant()
       ? await this.takeOverDrainingQuery()
@@ -721,11 +722,12 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     if (liveWake && !adopted) {
       // A fresh query resumes the conversation from a closed process: send the report that says so.
       console.log('[CLAUDE-CODE] SUBAGENT_DRAIN: the live wake could not take the live query; delivering it on a new query');
-      state.message = liveWake.cold;
+      state.message = message.replace(liveWake.live, liveWake.cold);
     }
     // The live CLI already has the results and answers them in a turn of its own;
     // the wake turn is that turn. Sending the wake too would get a second answer.
-    const takesCliTurn = liveWake !== null && adopted !== null;
+    // Joined with other messages, the wake is sent like a follow-up instead.
+    const takesCliTurn = liveWake !== null && adopted !== null && message === liveWake.live;
 
     if (adopted) {
       // The live process was spawned with this controller and these hooks.
@@ -1675,6 +1677,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
             // gets a CLI turn of its own after this `result`: the turn drains, as if
             // the task were still running, and its live wake takes that CLI turn
             // over (#1410). Decided before `complete` for the same reason as above.
+            if (state.notificationsTakenIn > 0) {
+              this.logTaskResultOwner('cli-notification-in-turn', this.drainTerminalNotifications.slice(0, state.notificationsTakenIn));
+            }
             this.drainTerminalNotifications = this.drainTerminalNotifications.slice(state.notificationsTakenIn);
             const settledUnseen = !willDrainSubagents && this.drainTerminalNotifications.length > 0;
             if (settledUnseen) this.drainingBackgroundTasks = true;
@@ -2504,8 +2509,62 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     }, LIVE_WAKE_TIMEOUT_MS);
     this.liveWake = liveWake;
     console.log(`[CLAUDE-CODE] SUBAGENT_DRAIN: waking session ${sessionId} with ${this.drainTerminalNotifications.length} background task result(s) on the live query`);
+    this.logTaskResultOwner('live-wake', this.drainTerminalNotifications);
     this.emit('teammate:messageWhileIdle', { sessionId, message: liveWake.live });
     return true;
+  }
+
+  /**
+   * The host held this session's idle wake: an open prompt blocks the session
+   * (possibly a question the CLI's own turn asked) or a turn is running. A
+   * pending live wake keeps the CLI open while it waits: its fallback timer
+   * would otherwise close the CLI under that open prompt.
+   */
+  public onIdleWakeHeld(): void {
+    const wake = this.liveWake;
+    if (!wake?.timer) return;
+    clearTimeout(wake.timer);
+    wake.timer = null;
+    console.log('[CLAUDE-CODE] SUBAGENT_DRAIN: the host is holding the live wake; keeping the CLI open until it is released');
+  }
+
+  /**
+   * A wake sent now would go into the live query instead of replacing the turn
+   * that holds it: the live wake it is waiting for, or a follow-up a draining
+   * turn can adopt. The host releases held wakes early only when this is true.
+   */
+  public canTakeIdleWakeNow(): boolean {
+    return (this.liveWake !== null && !this.liveWake.expired) || this.canAcceptFollowUpDuringDrain();
+  }
+
+  /**
+   * The host dropped this session's idle wake (the session ended), so no turn
+   * will start for it. Stop reading as busy, and end a drain parked behind a
+   * live wake without waking again.
+   */
+  public onIdleWakeDropped(): void {
+    this.teammateIdleMessagePending = false;
+    const wake = this.liveWake;
+    if (!wake) return;
+    if (wake.timer) clearTimeout(wake.timer);
+    wake.timer = null;
+    wake.expired = true;
+    wake.discarded = true;
+    console.log('[CLAUDE-CODE] TASK_RESULT_OWNER: dropped -- the host dropped the live wake for an ended session');
+    const resolve = this.interruptResolve;
+    this.interruptResolve = null;
+    resolve?.();
+  }
+
+  /**
+   * One line per settled background task naming the single path that answers
+   * it, so main.log shows one owner per result (#2079): the CLI's notification
+   * read into the running turn, the live wake that takes the CLI's own turn, or
+   * a wake on a fresh query after the CLI was closed.
+   */
+  private logTaskResultOwner(path: 'cli-notification-in-turn' | 'live-wake' | 'cold-wake', notifications: TaskTerminalNotification[]): void {
+    if (notifications.length === 0) return;
+    console.log(`[CLAUDE-CODE] TASK_RESULT_OWNER: ${path} -- task(s) [${notifications.map(n => `${n.taskId}:${n.status}`).join(', ')}]`);
   }
 
   /** Asks the draining turn to stop iterating and waits for its live query. */
@@ -2728,6 +2787,11 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         clearTimeout(this.liveWake.timer);
         this.liveWake.timer = null;
       }
+      // Dropped by the host: no turn will consume it.
+      if (this.liveWake.discarded) {
+        this.liveWake = null;
+        return;
+      }
       this.teammateIdleMessagePending = true;
       return;
     }
@@ -2758,6 +2822,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     ) {
       const message = buildTaskResultContinuationMessage(this.drainTerminalNotifications);
       console.log(`[CLAUDE-CODE] SUBAGENT_DRAIN: waking session ${sessionId} with ${this.drainTerminalNotifications.length} background task result(s)`);
+      this.logTaskResultOwner('cold-wake', this.drainTerminalNotifications);
       this.teammateIdleMessagePending = true;
       this.emit('teammate:messageWhileIdle', { sessionId, message });
       return;
