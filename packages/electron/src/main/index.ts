@@ -4,6 +4,11 @@ import {
     type TrackerDeepLinkTarget,
     type TrackerDeepLinkView,
 } from '../shared/trackerDeepLinks';
+import {
+    OPEN_FILE_DEEP_LINK_HOST,
+    parseOpenFileDeepLink,
+    type OpenFileDeepLinkTarget,
+} from './utils/openFileLinks';
 import { parseInviteDeepLink, type InviteDeepLinkTarget } from '../shared/inviteDeepLinks';
 import { safeHandle, safeOn } from './utils/ipcRegistry';
 import { installMicrophoneGate } from './mediaPermissionGate';
@@ -1118,6 +1123,15 @@ async function handleDeepLink(url: string): Promise<void> {
                 trackerLink.orgId,
                 trackerLink.view,
             );
+        } else if (parsed.host === OPEN_FILE_DEEP_LINK_HOST || parsed.pathname === `/${OPEN_FILE_DEEP_LINK_HOST}`) {
+            // Open a local file, optionally at a line:
+            // nimbalyst://open?path=/abs/file[&line=N][&workspace=/abs/ws]
+            const target = parseOpenFileDeepLink(url);
+            if (!target) {
+                logger.main.warn('[DeepLink] Invalid open-file link:', summarizeDeepLink(url));
+                return;
+            }
+            await openFileFromDeepLink(target);
         } else {
             logger.main.warn('[DeepLink] Unknown deep link:', summarizeDeepLink(url));
         }
@@ -1307,6 +1321,48 @@ async function openTrackerFromDeepLink(
         view,
     });
     createWindow(false, true, workspacePath);
+    return true;
+}
+
+/**
+ * Deep-link twin of the OS open-file path. Deliberately stricter than
+ * openFileWithWorkspaceDetection's fallbacks: a link any web page can mint
+ * must not enroll new workspaces or land arbitrary files in the frontmost
+ * window. The target must exist, be a regular file, and resolve (post-symlink)
+ * into a known workspace — or into the hinted workspace when that workspace is
+ * already open — else we warn and stop.
+ */
+async function openFileFromDeepLink(target: OpenFileDeepLinkTarget): Promise<boolean> {
+    let realPath: string;
+    try {
+        realPath = fs.realpathSync(target.path);
+    } catch {
+        logger.main.warn('[DeepLink] Open-file target does not exist:', { path: target.path });
+        return false;
+    }
+    let stats: fs.Stats;
+    try {
+        stats = fs.statSync(realPath);
+    } catch {
+        logger.main.warn('[DeepLink] Open-file target is not readable:', { path: realPath });
+        return false;
+    }
+    if (!stats.isFile()) {
+        logger.main.warn('[DeepLink] Open-file target is not a regular file:', { path: realPath });
+        return false;
+    }
+
+    const detectedWorkspace = detectFileWorkspace(realPath);
+    const hintedWindow = target.workspacePath ? findWindowByWorkspace(target.workspacePath) : null;
+    const hintContains = target.workspacePath
+        ? realPath.startsWith(path.normalize(target.workspacePath) + path.sep)
+        : false;
+    if (!detectedWorkspace && !(hintedWindow && !hintedWindow.isDestroyed() && hintContains)) {
+        logger.main.warn('[DeepLink] Open-file target is outside known workspaces:', { path: realPath });
+        return false;
+    }
+
+    await openFileWithWorkspaceDetection(realPath);
     return true;
 }
 
