@@ -152,7 +152,7 @@ import {
 } from './claudeCode/promptSuggestionWait';
 import { injectPendingTeammateMessages } from './claudeCode/teammateInjection';
 import { hydrateTaskListItems, persistCurrentTasks, persistCurrentTodos, stopStaleRunningTasks } from './claudeCode/sessionMetadataWrites';
-import { applySystemTaskChunk, recordBackgroundEvidence, type TrackedSystemTask } from './claudeCode/systemTaskChunks';
+import { adoptAcknowledgedLaunch, applySystemTaskChunk, recordBackgroundEvidence, type TrackedSystemTask } from './claudeCode/systemTaskChunks';
 import {
   raceNextChunkWithStallWatchdog,
   resolveStreamStallMs,
@@ -1642,16 +1642,27 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
                 if (item.subtype === 'task_notification') {
                   state.sawTaskNotificationThisTurn = true;
                 }
-                // Tracked in activeTasks from task_started on.
-                if (typeof item.chunk?.task_id === 'string') this.launchedShellsAwaitingStart.delete(item.chunk.task_id);
-                let taskChunk = item.chunk;
+                // An acknowledged launch becomes a tracked task on its first event,
+                // whatever that event is (state table in systemTaskChunks.ts).
+                const adoption = adoptAcknowledgedLaunch({
+                  subtype: item.subtype,
+                  chunk: item.chunk,
+                  tasks: this.activeTasks,
+                  acknowledged: this.launchedShellsAwaitingStart,
+                });
+                let taskChunk = adoption.chunk;
                 if (item.subtype === 'task_started' && taskChunk.task_type === 'local_bash' && !taskChunk.is_backgrounded) {
                   const launch = state.toolCallsById.get(taskChunk.tool_use_id);
                   if (launch?.name === 'Bash' && !launch.isError && isBackgroundLaunchAcknowledgement(launch.result, taskChunk.task_id)) {
                     taskChunk = { ...taskChunk, is_backgrounded: true };
                   }
                 }
-                if (this.handleSystemTask(item.subtype, taskChunk, sessionId) && state.resultReceivedTime !== null) {
+                const taskChanged = this.handleSystemTask(item.subtype, taskChunk, sessionId);
+                if (adoption.changed && !taskChanged) {
+                  this.emitTaskUpdate(sessionId).catch(() => {});
+                  this.publishBackgroundWait(sessionId);
+                }
+                if ((taskChanged || adoption.changed) && state.resultReceivedTime !== null) {
                   armPromptEndTimer('grace-period-task-state-changed');
                 }
                 break;

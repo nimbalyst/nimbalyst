@@ -108,6 +108,62 @@ export function persistedTasks(tasks: Iterable<TrackedSystemTask>): Array<Omit<T
   return Array.from(tasks, ({ pendingTerminalNotification: _held, ...task }) => task);
 }
 
+/**
+ * Move a shell the CLI acknowledged as launched into `tasks` on the first task
+ * event that names it, before that event is applied. The acknowledgement already
+ * proved it backgrounded; until then it lives only in `acknowledged`. Returns the
+ * chunk to apply (a task_started is marked backgrounded) and whether `tasks`
+ * changed. A shell that may still be running is never left in neither (V1-20).
+ *
+ * State after the event, for each task event the CLI sends (the adapter passes
+ * only these four subtypes) and each prior state. "running" and "terminal" are
+ * the tracked entry's status; draining means the lead's turn already ended.
+ *
+ * | Event                                   | Acknowledged only                 | Tracked running                  | Unknown                     |
+ * |-----------------------------------------|-----------------------------------|----------------------------------|-----------------------------|
+ * | task_started                            | tracked running (backgrounded)    | tracked running (entry replaced) | tracked running             |
+ * | task_progress                           | tracked running                   | tracked running                  | unknown (ignored)           |
+ * | task_updated pending/running/paused     | tracked running                   | tracked running                  | unknown (ignored)           |
+ * | task_updated completed/failed/killed    | tracked terminal; while draining  | same as acknowledged only        | unknown (ignored)           |
+ * |                                         | tracked running (only a           |                                  |                             |
+ * |                                         | notification ends it then)        |                                  |                             |
+ * | task_updated, no status or no patch     | tracked running                   | tracked running                  | unknown (ignored)           |
+ * | task_notification (any status)          | tracked terminal, result recorded | tracked terminal, result recorded| unknown (ignored)           |
+ *
+ * In every row the shell leaves `acknowledged` only into a tracked entry, which
+ * stays running until a terminal event. "Unknown" means the CLI never told us it
+ * launched the task, so there is nothing to keep open for it.
+ */
+export function adoptAcknowledgedLaunch(params: {
+  subtype: string;
+  chunk: any;
+  tasks: Map<string, TrackedSystemTask>;
+  acknowledged: Set<string>;
+}): { chunk: any; changed: boolean } {
+  const { subtype, chunk, tasks, acknowledged } = params;
+  const taskId = chunk?.task_id;
+  if (typeof taskId !== 'string' || !acknowledged.has(taskId)) return { chunk, changed: false };
+  acknowledged.delete(taskId);
+  if (subtype === 'task_started') {
+    return { chunk: chunk.is_backgrounded === true ? chunk : { ...chunk, is_backgrounded: true }, changed: false };
+  }
+  if (tasks.has(taskId)) return { chunk, changed: false };
+  const description = typeof chunk.description === 'string' ? chunk.description
+    : typeof chunk.patch?.description === 'string' ? chunk.patch.description : '';
+  tasks.set(taskId, {
+    taskId,
+    description,
+    taskType: 'local_bash',
+    status: 'running',
+    startedAt: Date.now(),
+    isBackgrounded: true,
+    toolCount: 0,
+    tokenCount: 0,
+    durationMs: 0,
+  });
+  return { chunk, changed: true };
+}
+
 export interface ApplySystemTaskChunkParams {
   subtype: string;
   chunk: any;
@@ -130,6 +186,8 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
   const log = params.log ?? (() => {});
 
   if (subtype === 'task_started') {
+    // Evidence already recorded for this id (its launch acknowledgement) is kept.
+    const wasBackgrounded = tasks.get(chunk.task_id)?.isBackgrounded === true;
     tasks.set(chunk.task_id, {
       taskId: chunk.task_id,
       description: chunk.description || '',
@@ -139,7 +197,7 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
       // The CLI reports foregroundness here for every task it tracks, ordinary
       // foreground Bash calls included. Preserve the absent case as undefined —
       // "no signal" is not "backgrounded". See #1493.
-      isBackgrounded: typeof chunk.is_backgrounded === 'boolean' ? chunk.is_backgrounded : undefined,
+      isBackgrounded: wasBackgrounded || (typeof chunk.is_backgrounded === 'boolean' ? chunk.is_backgrounded : undefined),
       toolUseId: chunk.tool_use_id,
       toolCount: 0,
       tokenCount: 0,

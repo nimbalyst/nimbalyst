@@ -2019,6 +2019,61 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
     });
   }
 
+  // V1-20: B's first event after its acknowledgement was a task_updated, which
+  // took it out of the acknowledged set without creating a tracked task. B was
+  // then in neither, A's wake started, and the silence that followed closed the
+  // CLI under B. A host runs every wake as it arrives.
+  for (const path of ['15 second (no state reports)', '5 minute (state reports)'] as const) {
+    it(`keeps a shell tracked across a task_updated that precedes its task_started, on the ${path} path`, async () => {
+      const { provider } = await makeProvider();
+      const live = liveQuery();
+      queryMock.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+        live.attach(prompt);
+        return live.query;
+      });
+      const idleMessages: Array<{ message: string; kind?: string }> = [];
+      const turns: Promise<unknown>[] = [];
+      provider.on('teammate:messageWhileIdle', (payload) => {
+        idleMessages.push(payload);
+        turns.push(runTurn(provider, payload.message));
+      });
+      const reports = path.startsWith('5') ? [sessionState('running')] : [];
+
+      live.send(
+        INIT_CHUNK,
+        leadToolUse('msg_0', 'toolu_B', 'sleep 300'),
+        SHELL_B_ACK,
+        leadToolUse('msg_1', 'toolu_task_1', 'sleep 4'),
+        backgroundShell('task_1', 'sleep 4'),
+        launchAck('toolu_task_1'),
+        shellSettled('task_1'),
+        { type: 'system', subtype: 'task_updated', task_id: 'shellB', patch: { status: 'running' } },
+        assistantText('msg_2', 'STORY'),
+        LEAD_RESULT,
+        ...reports,
+      );
+      const first: StreamChunk[] = [];
+      turns.push(runTurn(provider, 'start both shells, then write a story', (chunk) => first.push(chunk)));
+      await waitFor(() => first.some((chunk) => chunk.type === 'complete'));
+      // Silence past both (mocked) windows.
+      await new Promise((resolve) => setTimeout(resolve, 1700));
+      expect(live.close).not.toHaveBeenCalled();
+      expect(live.promptStreamEnded).toBe(false);
+
+      live.send(SHELL_B_STARTED, shellSettled('shellB'));
+      await waitFor(() => idleMessages.some((m) => m.message.includes('sleep 300')));
+      expect(live.close).not.toHaveBeenCalled();
+      expect(live.promptStreamEnded).toBe(false);
+      // Each result is delivered once, in one wake, and nothing was pushed for A alone.
+      expect(idleMessages).toHaveLength(1);
+      expect(idleMessages[0].message.split('"sleep 4"')).toHaveLength(2);
+      expect(idleMessages[0].message.split('"sleep 300"')).toHaveLength(2);
+      expect(live.prompts.filter((p) => JSON.stringify(p).includes('sleep 4'))).toHaveLength(0);
+      provider.abort();
+      await Promise.allSettled(turns);
+    });
+  }
+
   // V1-20: when the CLI goes away under the wake turn, whatever was tracked as
   // running in it died with it. It is reaped, so the next turn does not drain
   // on a dead shell, and the result the wake turn was holding still goes out.

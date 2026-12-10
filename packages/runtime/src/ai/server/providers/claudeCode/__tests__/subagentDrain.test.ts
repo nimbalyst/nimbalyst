@@ -18,6 +18,7 @@ import {
   buildTaskResultContinuationMessage,
   summarizeBackgroundWait,
 } from '../subagentDrain';
+import { adoptAcknowledgedLaunch, applySystemTaskChunk, type TrackedSystemTask } from '../systemTaskChunks';
 
 describe('shouldSettleTaskFromToolResult', () => {
   it('keeps a shell running only for its own launch acknowledgement', () => {
@@ -532,4 +533,55 @@ describe('summarizeBackgroundWait', () => {
       { taskId: 'a', description: 'Run the gates', taskType: 'local_bash', startedAt: 100 },
     ]);
   });
+});
+
+// V1-20: the rows of the state table beside adoptAcknowledgedLaunch. A shell the
+// CLI acknowledged as launched must never end up in neither the acknowledged set
+// nor a running tracked entry while it may still be running.
+describe('acknowledged launch across every task event', () => {
+  type Prior = 'acknowledged' | 'tracked running' | 'unknown';
+  type After = 'acknowledged' | 'running' | 'terminal' | 'neither';
+  const events: Array<{ name: string; subtype: string; chunk: Record<string, unknown>; terminal: { draining: boolean; idle: boolean } }> = [
+    { name: 'task_started', subtype: 'task_started', chunk: { task_type: 'local_bash', description: 'sleep 300' }, terminal: { draining: false, idle: false } },
+    { name: 'task_progress', subtype: 'task_progress', chunk: { usage: { tool_uses: 1 } }, terminal: { draining: false, idle: false } },
+    ...['pending', 'running', 'paused'].map((status) => ({ name: `task_updated ${status}`, subtype: 'task_updated', chunk: { patch: { status } }, terminal: { draining: false, idle: false } })),
+    ...['completed', 'failed', 'killed'].map((status) => ({ name: `task_updated ${status}`, subtype: 'task_updated', chunk: { patch: { status } }, terminal: { draining: false, idle: true } })),
+    { name: 'task_updated without status', subtype: 'task_updated', chunk: { patch: { description: 'renamed' } }, terminal: { draining: false, idle: false } },
+    { name: 'task_updated without patch', subtype: 'task_updated', chunk: {}, terminal: { draining: false, idle: false } },
+    ...['completed', 'failed', 'stopped'].map((status) => ({ name: `task_notification ${status}`, subtype: 'task_notification', chunk: { status, summary: 'done' }, terminal: { draining: true, idle: true } })),
+  ];
+
+  function run(prior: Prior, event: typeof events[number], draining: boolean) {
+    const tasks = new Map<string, TrackedSystemTask>();
+    const acknowledged = new Set<string>();
+    const notifications: Parameters<typeof applySystemTaskChunk>[0]['notifications'] = [];
+    if (prior === 'acknowledged') acknowledged.add('shellB');
+    if (prior === 'tracked running') {
+      tasks.set('shellB', { taskId: 'shellB', description: 'sleep 300', taskType: 'local_bash', status: 'running', startedAt: 1, isBackgrounded: true, toolCount: 0, tokenCount: 0, durationMs: 0 });
+    }
+    const adopted = adoptAcknowledgedLaunch({ subtype: event.subtype, chunk: { task_id: 'shellB', ...event.chunk }, tasks, acknowledged });
+    applySystemTaskChunk({ subtype: event.subtype, chunk: adopted.chunk, tasks, draining, graceExpired: false, notifications });
+    const task = tasks.get('shellB');
+    const after: After = acknowledged.has('shellB') ? 'acknowledged'
+      : task?.status === 'running' ? 'running'
+        : task ? 'terminal' : 'neither';
+    return { after, task, notifications };
+  }
+
+  for (const draining of [false, true]) {
+    for (const event of events) {
+      it(`${event.name}${draining ? ' while draining' : ''}`, () => {
+        const ends = draining ? event.terminal.draining : event.terminal.idle;
+        for (const prior of ['acknowledged', 'tracked running'] as const) {
+          const { after, task, notifications } = run(prior, event, draining);
+          expect(after, `${prior} -> ${after}`).toBe(ends ? 'terminal' : 'running');
+          // The acknowledgement is evidence of backgrounding, kept through every event.
+          expect(task?.isBackgrounded).toBe(true);
+          if (event.subtype === 'task_notification') expect(notifications).toHaveLength(1);
+        }
+        const unknown = run('unknown', event, draining);
+        expect(unknown.after).toBe(event.subtype === 'task_started' ? 'running' : 'neither');
+      });
+    }
+  }
 });
