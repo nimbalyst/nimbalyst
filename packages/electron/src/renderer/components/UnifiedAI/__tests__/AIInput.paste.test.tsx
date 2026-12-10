@@ -72,27 +72,6 @@ it('keeps Stop available for a pending prompt even without the running indicator
   expect(screen.getByRole('button', { name: 'Send message' })).toBeDefined();
 });
 
-it.each([
-  { label: 'queued input with lightning available', queueCount: 2, available: true, sendNow: true },
-  { label: 'empty queue', queueCount: 0, available: true, sendNow: false },
-  { label: 'queued input without lightning available', queueCount: 2, available: false, sendNow: false },
-])('routes Escape for $label through the ordinary matching action while the button remains plain Stop', ({queueCount, available, sendNow}) => {
-  const onCancel = vi.fn(), onSendNow = vi.fn(), onSend = vi.fn();
-  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { invoke: vi.fn(async () => ({})) } });
-  render(<Provider store={createStore()}><AIInput value="" onChange={vi.fn()} onSend={onSend}
-    sessionId="escape-queue" remoteSession isLoading onCancel={onCancel} queueCount={queueCount}
-    onSendNow={available ? onSendNow : undefined} /></Provider>);
-  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' });
-  expect(onSendNow).toHaveBeenCalledTimes(sendNow ? 1 : 0);
-  expect(onCancel).toHaveBeenCalledTimes(sendNow ? 0 : 1);
-  expect(onSend).not.toHaveBeenCalled();
-  const stop = screen.getByRole('button', { name: 'Cancel request' });
-  expect(stop.getAttribute('title')).toBe(sendNow ? 'Cancel request' : 'Cancel request (Esc)');
-  fireEvent.click(stop);
-  expect(onCancel).toHaveBeenCalledTimes(sendNow ? 1 : 2);
-  expect(onSendNow).toHaveBeenCalledTimes(sendNow ? 1 : 0);
-});
-
 describe('Windows clipboard image paste', () => {
   it('cancels an image read when the paste is undone before the clipboard responds', async () => {
     const { input, onAttachmentAdd, invoke, resolveClipboard } = setup();

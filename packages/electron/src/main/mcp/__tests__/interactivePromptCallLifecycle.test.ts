@@ -262,6 +262,36 @@ it('cancels an ended CLI question without creating a waiting state or listener',
   }
 });
 
+// #2118: an idle CLI between turns stays in the state manager's active set
+// (only process exit ends it), so a question asked there must keep waiting
+// instead of taking the ended-turn early return above.
+it('keeps waiting on a question in a CLI session that is idle but still running', async () => {
+  vi.clearAllMocks();
+  const sessionId = 'idle-running-cli-question';
+  const questionId = 'idle-running-question';
+  const controller = new AbortController();
+  const ipc = ipcMain as unknown as EventEmitter;
+  seams.cli = true;
+  seams.active = true;
+  seams.windows = [];
+  let settled = false;
+  const result = handleAskUserQuestion(
+    { questions: [{ header: 'Choice', question: 'Select', options: [{ label: 'A', description: 'Option A' }] }] },
+    sessionId,
+    { params: { _meta: { toolUseId: questionId } } },
+    { signal: controller.signal, sendNotification: vi.fn(async () => {}) },
+  ).then(value => { settled = true; return value; });
+  try {
+    await vi.waitFor(() => expect(ipc.listenerCount('ask-user-question-response:' + sessionId + ':' + questionId)).toBe(1), { timeout: 1000 });
+    expect(settled).toBe(false);
+    expect(countLiveInteractivePrompts(sessionId)).toBe(1);
+    expect(seams.activity).toHaveBeenCalledWith(expect.objectContaining({ sessionId, status: 'waiting_for_input' }));
+  } finally {
+    controller.abort();
+    await result;
+  }
+});
+
 describe('AskUserQuestion in an SDK session', () => {
   it('tells every window once no question is left waiting', async () => {
     vi.clearAllMocks();

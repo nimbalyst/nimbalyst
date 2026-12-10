@@ -140,8 +140,6 @@ export interface AIInputProps {
   // Queue support
   onQueue?: (message: string) => void;
   queueCount?: number;
-  /** The same available action as the queue list lightning button. */
-  onSendNow?: () => void;
 
   // Mockup annotation indicator support
   currentFilePath?: string;
@@ -221,7 +219,6 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
     provider,
     onQueue,
     queueCount = 0,
-    onSendNow,
     currentFilePath,
     currentFileName,
     testId,
@@ -1087,12 +1084,10 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
         }
       }
 
-      // Escape uses the existing queue lightning action when available.
-      // Otherwise stop the current or pending turn, without changing the button.
+      // Handle Escape to cancel the current or pending turn (only if typeahead is not open)
       if (e.key === 'Escape' && (isLoading || hasPendingInteractivePrompt) && onCancel) {
         e.preventDefault();
-        if (queueCount > 0 && onSendNow) onSendNow();
-        else onCancel();
+        onCancel();
         return;
       }
 
@@ -1664,7 +1659,7 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
                 console.log('[AIInput] Cancel button clicked, onCancel:', !!onCancel);
                 onCancel();
               }}
-              title={queueCount > 0 && onSendNow ? 'Cancel request' : 'Cancel request (Esc)'}
+              title="Cancel request (Esc)"
               aria-label="Cancel request"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
