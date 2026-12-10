@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../services/BrowserSessionService', () => ({
   BrowserSessionService: { getInstance: vi.fn() },
+  lookupWorktreeProjectPath: vi.fn(async () => null),
+  resolveBrowserJarProject: vi.fn(async (path?: string) => path),
 }));
 vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
   AISessionsRepository: { get: vi.fn(async () => null) },
@@ -93,6 +95,7 @@ describe('agentBrowserTabs', () => {
       url: 'https://paypal.com/entry',
       agentOwned: true,
       viewport: undefined,
+      workspacePath: undefined,
     });
     expect(send).toHaveBeenCalledWith(
       'open-workspace-file',
@@ -127,6 +130,26 @@ describe('agentBrowserTabs', () => {
 
     forgetBrowserAlias('sess-1', 'paypal-connect');
     expect(resolveBrowserAlias('sess-1', 'paypal-connect')).toBe('paypal-connect');
+  });
+
+  it("opens a worktree agent's tab in its parent project's cookie jar", async () => {
+    const service = createFakeService();
+    const lookupWorktreeProject = vi.fn(async (p: string) => (p === '/wt/feature' ? '/Users/me/project' : null));
+    const { resolveBrowserJarProject } = await import('../../../services/BrowserSessionService');
+    vi.mocked(resolveBrowserJarProject).mockImplementationOnce(async (path, lookup) =>
+      (path && (await lookup(path))) || path,
+    );
+    await handleAgentBrowserOpenSession({
+      args: { url: 'https://example.com' },
+      agentSessionId: 'sess-wt',
+      workspacePath: '/wt/feature',
+      targetWindow: { webContents: { send: vi.fn() } } as never,
+      deps: { service, generateTabId: () => 'agent-wt', lookupWorktreeProject },
+    });
+    expect(lookupWorktreeProject).toHaveBeenCalledWith('/wt/feature');
+    expect(service.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'browser-virtual:agent-wt', workspacePath: '/Users/me/project' }),
+    );
   });
 
   it('promotes an existing headless session to a foreground tab at its live URL', async () => {

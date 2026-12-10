@@ -42,6 +42,8 @@ export interface BrowserCreateOptions {
   /** Create an agent-owned session in the shared off-screen host window. */
   headless?: boolean;
   viewport?: { width: number; height: number };
+  /** Project the tab is open in; main uses that project's cookie jar. */
+  workspacePath?: string;
 }
 
 /** Target for click/type/scroll: a CSS selector or a getPageInfo index. */
@@ -115,6 +117,7 @@ export async function createBrowserSession(
     partition: options?.partition,
     headless: options?.headless,
     viewport: options?.viewport,
+    workspacePath: options?.workspacePath,
   });
   if (!res.success || !res.state) {
     throw new Error(res.error || 'Failed to create browser session');

@@ -92,6 +92,7 @@ export async function handleExtensionTool(
     const handled = await handleAgentBrowserOpenSession({
       args: toolArgs,
       agentSessionId: sessionId,
+      workspacePath,
       targetWindow,
     });
     if (handled) return handled;

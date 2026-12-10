@@ -107,6 +107,7 @@ import {
   keyEventsForText,
   isAllowedBrowserUrl,
   liesAboveOrLeftOfWindow,
+  resolveBrowserJarProject,
   resolveBrowserPartitionName,
   scaleBoundsForZoom,
   selectIdleHeadlessSessions,
@@ -566,8 +567,18 @@ describe('BrowserSessionService agent-owned tabs', () => {
 });
 
 describe('resolveBrowserPartitionName', () => {
-  it('uses the persistent preview partition by default so logins survive restarts', () => {
-    expect(resolveBrowserPartitionName()).toBe('persist:preview');
+  it('gives each project its own persistent partition by default', () => {
+    const a = resolveBrowserPartitionName(undefined, '/Users/me/project-a');
+    const b = resolveBrowserPartitionName(undefined, '/Users/me/project-b');
+    expect(a).toMatch(/^persist:browser-project-[0-9a-f]{16}$/);
+    expect(b).toMatch(/^persist:browser-project-[0-9a-f]{16}$/);
+    expect(a).not.toBe(b);
+    expect(resolveBrowserPartitionName(undefined, '/Users/me/project-a/')).toBe(a);
+  });
+
+  it('uses the in-memory preview partition when no project is known', () => {
+    expect(resolveBrowserPartitionName()).toBe('browser-preview');
+    expect(resolveBrowserPartitionName('  ', '')).toBe('browser-preview');
   });
 
   it('keeps plain partition names in-memory', () => {
@@ -576,6 +587,23 @@ describe('resolveBrowserPartitionName', () => {
 
   it('preserves explicit persist: partitions', () => {
     expect(resolveBrowserPartitionName('persist:customer-a')).toBe('persist:customer-a');
+  });
+});
+
+describe('resolveBrowserJarProject', () => {
+  it('uses the parent project for a worktree, so a worktree session shares its project jar', async () => {
+    const lookup = vi.fn(async (p: string) => (p === '/wt/feature' ? '/Users/me/project' : null));
+    await expect(resolveBrowserJarProject('/wt/feature', lookup)).resolves.toBe('/Users/me/project');
+    await expect(resolveBrowserJarProject('/Users/me/project', lookup)).resolves.toBe('/Users/me/project');
+  });
+
+  it('keeps the given path when the worktree lookup fails, and nothing when no path is given', async () => {
+    const failing = vi.fn(async () => {
+      throw new Error('db not ready');
+    });
+    await expect(resolveBrowserJarProject('/Users/me/project', failing)).resolves.toBe('/Users/me/project');
+    await expect(resolveBrowserJarProject(undefined, failing)).resolves.toBeUndefined();
+    expect(failing).toHaveBeenCalledTimes(1);
   });
 });
 

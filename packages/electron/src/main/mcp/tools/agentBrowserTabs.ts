@@ -12,8 +12,8 @@
  *    aliases for the underlying `browser-virtual:<tabId>` session across all
  *    `browser.*` tools.
  *  - Calling `open_session({ sessionId, foreground: true })` on an existing
- *    headless session promotes it to a tab at its current URL (cookies are
- *    shared via `persist:preview`) and closes the old headless session.
+ *    headless session promotes it to a tab at its current URL in the same
+ *    cookie jar and closes the old headless session.
  */
 
 import { randomUUID } from 'crypto';
@@ -21,6 +21,8 @@ import type { BrowserWindow } from 'electron';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import {
   BrowserSessionService,
+  lookupWorktreeProjectPath,
+  resolveBrowserJarProject,
   type BrowserNavigationState,
 } from '../../services/BrowserSessionService';
 
@@ -121,6 +123,7 @@ export interface AgentBrowserOpenDeps {
   >;
   getSessionTitle?: (agentSessionId: string) => Promise<string | undefined>;
   generateTabId?: () => string;
+  lookupWorktreeProject?: (path: string) => Promise<string | null | undefined>;
 }
 
 export interface AgentBrowserOpenResult {
@@ -173,6 +176,8 @@ async function lookupSessionTitle(
 export async function handleAgentBrowserOpenSession(opts: {
   args: Record<string, unknown>;
   agentSessionId?: string;
+  /** Calling agent's project or worktree; selects the project's cookie jar. */
+  workspacePath?: string;
   targetWindow: Pick<BrowserWindow, 'webContents'>;
   deps?: AgentBrowserOpenDeps;
 }): Promise<AgentBrowserOpenResult | null> {
@@ -275,11 +280,16 @@ export async function handleAgentBrowserOpenSession(opts: {
   const title = formatAgentBrowserTabTitle(sessionTitle, url);
 
   try {
+    const workspacePath = await resolveBrowserJarProject(
+      opts.workspacePath,
+      deps?.lookupWorktreeProject ?? lookupWorktreeProjectPath,
+    );
     const state = service.createSession({
       sessionId: realSessionId,
       url,
       agentOwned: true,
       viewport,
+      workspacePath,
     });
     tabMetaByRealSessionId.set(realSessionId, { tabId, title, agentSessionId });
     if (requestedName) {

@@ -94,7 +94,7 @@ export const aiTools: ExtensionAITool[] = [
     scope: 'global',
     access: { kind: 'filesystem' } as const,
     description:
-      'Open a browser tab for this session and load a URL (cookies/logins persist across restarts via persist:preview). Opens in the background by default so you can drive it without interrupting the user; pass foreground=true only when the user must act directly (captcha, passkey, phone/app approval, or an unknown login) and tell them which session tab to open. Handle normal logins, email verification codes, and consent buttons yourself — never create a .browser.json file or ask the user to open an external browser. Returns the sessionId to use with the other browser tools.',
+      'Open a browser tab for this session and load a URL (cookies and logins persist across restarts, one cookie jar per project). Opens in the background by default so you can drive it without interrupting the user; pass foreground=true only when the user must act directly (captcha, passkey, phone/app approval, or an unknown login) and tell them which session tab to open. Handle normal logins, email verification codes, and consent buttons yourself — never create a .browser.json file or ask the user to open an external browser. Returns the sessionId to use with the other browser tools.',
     inputSchema: {
       type: 'object',
       properties: {

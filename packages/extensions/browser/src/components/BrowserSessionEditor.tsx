@@ -117,7 +117,9 @@ export function BrowserSessionEditor({ host }: EditorHostProps): JSX.Element {
     const sessionId = sessionIdRef.current;
     let cancelled = false;
 
-    createBrowserSession(sessionId, docRef.current.url || 'about:blank')
+    createBrowserSession(sessionId, docRef.current.url || 'about:blank', {
+      workspacePath: host.workspacePath,
+    })
       .then((state) => {
         if (cancelled) return;
         setNavState(state);

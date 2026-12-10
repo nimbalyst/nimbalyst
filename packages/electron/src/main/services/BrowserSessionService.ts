@@ -30,6 +30,8 @@
 
 import { WebContentsView, BrowserWindow, session as electronSession } from 'electron';
 import { EventEmitter } from 'events';
+import { createHash } from 'crypto';
+import { resolve as resolvePath } from 'path';
 import { logger } from '../utils/logger';
 import { ensureNimPreviewProtocolForSession } from '../protocols/nimPreviewProtocol';
 import { PAGE_INFO_SCRIPT } from './browserPageInfoScript';
@@ -41,11 +43,18 @@ export interface BrowserSessionInitOptions {
   /** Initial URL to load. May be a `nim-preview://`, `http(s)://`, or `about:blank` URL. */
   url: string;
   /**
-   * Session partition. Defaults to `'persist:preview'` so logins and cookies
-   * survive app restarts. Explicit plain names stay in-memory (`browser-<name>`);
-   * explicit `persist:` prefixes are preserved as-is.
+   * Session partition. When omitted, the session uses its project's on-disk
+   * cookie jar (see `workspacePath`), or the in-memory `'preview'` partition
+   * when no project is known. Explicit plain names stay in-memory
+   * (`browser-<name>`); explicit `persist:` prefixes are preserved as-is.
    */
   partition?: string;
+  /**
+   * Project the session belongs to. Selects the project's persistent cookie
+   * jar when `partition` is omitted, so logins survive restarts without being
+   * shared across projects.
+   */
+  workspacePath?: string;
   /**
    * Agent-owned headless session. When true the view is never attached to a
    * visible window; hosting it in a hidden off-screen window keeps layout,
@@ -254,10 +263,53 @@ export function isAllowedBrowserUrl(url: string): boolean {
   );
 }
 
-export function resolveBrowserPartitionName(partition?: string): string {
+/**
+ * The project whose cookie jar a session uses. A worktree path maps to its
+ * parent project so a worktree session shares the project's logins. A failed
+ * lookup keeps the given path: the jar is then the worktree's own, never
+ * another project's.
+ */
+export async function resolveBrowserJarProject(
+  workspacePath: string | undefined,
+  lookupWorktreeProject: (path: string) => Promise<string | null | undefined>,
+): Promise<string | undefined> {
+  const path = workspacePath?.trim();
+  if (!path) return undefined;
+  try {
+    return (await lookupWorktreeProject(path)) || path;
+  } catch (err) {
+    logger.main.warn(
+      `[BrowserSessionService] worktree lookup failed for ${path}: ${(err as Error)?.message}`,
+    );
+    return path;
+  }
+}
+
+/** Parent project of a worktree path, or null when the path is not a worktree. */
+export async function lookupWorktreeProjectPath(path: string): Promise<string | null> {
+  const { getDatabase } = await import('../database/initialize');
+  const { createWorktreeStore } = await import('./WorktreeStore');
+  const worktree = await createWorktreeStore(getDatabase()).getByPath(path);
+  return worktree?.projectPath ?? null;
+}
+
+/**
+ * Chromium partition for a session. An explicit `partition` wins. Otherwise a
+ * session in a project gets that project's persistent jar, keyed by a hash of
+ * the resolved project path, and a session with no project gets the in-memory
+ * `browser-preview` partition it always had.
+ */
+export function resolveBrowserPartitionName(partition?: string, workspacePath?: string): string {
   const normalized = partition?.trim();
-  if (!normalized) return 'persist:preview';
-  return normalized.startsWith('persist:') ? normalized : `browser-${normalized}`;
+  if (normalized) {
+    return normalized.startsWith('persist:') ? normalized : `browser-${normalized}`;
+  }
+  const project = workspacePath?.trim();
+  if (project) {
+    const key = createHash('sha256').update(resolvePath(project)).digest('hex').slice(0, 16);
+    return `persist:browser-project-${key}`;
+  }
+  return 'browser-preview';
 }
 
 /**
@@ -403,7 +455,11 @@ export class BrowserSessionService extends EventEmitter {
   public createSession(opts: BrowserSessionInitOptions): BrowserNavigationState {
     const existing = this.sessions.get(opts.sessionId);
     if (existing) {
-      const requestedPartition = resolveBrowserPartitionName(opts.partition);
+      // Only an explicit partition can conflict. A remounting tab that names
+      // its project gets the live session, whose jar was chosen at creation.
+      const requestedPartition = opts.partition?.trim()
+        ? resolveBrowserPartitionName(opts.partition)
+        : existing.partitionName;
       if (existing.partitionName !== requestedPartition) {
         throw new Error(
           `Browser session ${opts.sessionId} already exists with different configuration`,
@@ -421,7 +477,7 @@ export class BrowserSessionService extends EventEmitter {
       throw new Error(`Disallowed browser URL: ${opts.url}`);
     }
 
-    const partitionName = resolveBrowserPartitionName(opts.partition);
+    const partitionName = resolveBrowserPartitionName(opts.partition, opts.workspacePath);
     const ses = electronSession.fromPartition(partitionName);
     // Belt-and-suspenders with the global session-created hook: browsed web
     // content must remain microphone-denied even after Voice Mode is granted.

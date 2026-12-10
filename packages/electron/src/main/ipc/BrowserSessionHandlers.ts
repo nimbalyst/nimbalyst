@@ -28,6 +28,8 @@ import { relative, isAbsolute, resolve, join } from 'path';
 import { mkdir, writeFile } from 'fs/promises';
 import {
   BrowserSessionService,
+  lookupWorktreeProjectPath,
+  resolveBrowserJarProject,
   type BrowserSessionBounds,
   type BrowserNavigationState,
 } from '../services/BrowserSessionService';
@@ -39,6 +41,7 @@ import {
 } from '../protocols/nimPreviewProtocol';
 import { logger } from '../utils/logger';
 import { safeHandle } from '../utils/ipcRegistry';
+import { resolveActiveWorkspacePathForWindowId, getWindowIdForWindow } from '../window/windowState';
 
 export const BROWSER_TRANSCRIPT_IMAGE_DIRNAME = 'transcript-images';
 
@@ -48,6 +51,8 @@ interface CreatePayload {
   partition?: string;
   headless?: boolean;
   viewport?: { width: number; height: number };
+  /** Project the tab is open in; selects that project's cookie jar. */
+  workspacePath?: string;
 }
 
 interface BoundsPayload {
@@ -66,6 +71,10 @@ interface NavigatePayload {
 
 export function getBrowserTranscriptImageDir(workspacePath: string): string {
   return join(resolve(workspacePath), '.nimbalyst', BROWSER_TRANSCRIPT_IMAGE_DIRNAME);
+}
+
+function senderActiveProject(sender: Electron.WebContents): string | undefined {
+  return resolveActiveWorkspacePathForWindowId(getWindowIdForWindow(BrowserWindow.fromWebContents(sender)));
 }
 
 function broadcastState(state: BrowserNavigationState): void {
@@ -95,15 +104,20 @@ export function registerBrowserSessionHandlers(): void {
     listenersWired = true;
   }
 
-  safeHandle('browser-session:create', async (_event, payload: CreatePayload) => {
+  safeHandle('browser-session:create', async (event, payload: CreatePayload) => {
     if (!payload?.sessionId || !payload?.url) {
       return { success: false, error: 'sessionId and url are required' };
     }
     try {
+      const workspacePath = await resolveBrowserJarProject(
+        payload.workspacePath || senderActiveProject(event.sender),
+        lookupWorktreeProjectPath,
+      );
       const state = service.createSession({
         sessionId: payload.sessionId,
         url: payload.url,
         partition: payload.partition,
+        workspacePath,
         headless: payload.headless,
         viewport: payload.viewport,
       });
