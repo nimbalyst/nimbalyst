@@ -240,4 +240,37 @@ describe('resolveTranscriptFileTargetFromHref', () => {
   it('still returns null for external links', () => {
     expect(resolveTranscriptFileTargetFromHref('https://nimbalyst.com/docs')).toBeNull();
   });
+
+  // A `#heading` fragment is carried as the anchor so the opened file can
+  // scroll to that heading instead of opening at the top (#2084). The
+  // fragment never changes the resolved path.
+  it('keeps a #heading fragment as the anchor', () => {
+    expect(resolveTranscriptFileTargetFromHref('/Users/test/plans/guide.md#install-steps')).toEqual({
+      path: '/Users/test/plans/guide.md',
+      anchor: 'install-steps',
+    });
+    expect(resolveTranscriptFileTargetFromHref('C:/repo/docs/guide.md#install-steps')).toEqual({
+      path: 'C:/repo/docs/guide.md',
+      anchor: 'install-steps',
+    });
+    expect(resolveTranscriptFileTargetFromHref('file:///C:/repo/docs/guide.md#install-steps')).toEqual({
+      path: 'C:/repo/docs/guide.md',
+      anchor: 'install-steps',
+    });
+  });
+
+  it('keeps both a :line suffix and a #heading fragment', () => {
+    expect(resolveTranscriptFileTargetFromHref('/Users/test/plans/guide.md:42#install-steps')).toEqual({
+      path: '/Users/test/plans/guide.md',
+      line: 42,
+      anchor: 'install-steps',
+    });
+  });
+
+  it('reports no anchor for an empty fragment, and still returns null for same-document anchors', () => {
+    expect(resolveTranscriptFileTargetFromHref('/Users/test/plans/guide.md#')).toEqual({
+      path: '/Users/test/plans/guide.md',
+    });
+    expect(resolveTranscriptFileTargetFromHref('#install-steps')).toBeNull();
+  });
 });

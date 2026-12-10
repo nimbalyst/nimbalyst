@@ -396,12 +396,28 @@ function stripQueryAndHash(value: string): string {
   return result;
 }
 
+/**
+ * Split a `#heading` fragment off a link href, decoded; `anchor` is
+ * undefined when the link had no fragment (or an empty one). The fragment is
+ * the GitHub-style heading slug, so it is kept verbatim after decoding --
+ * callers match it against the slug ids the editor puts on headings.
+ */
+function splitHeadingFragment(value: string): { base: string; anchor?: string } {
+  const hashIndex = value.indexOf('#');
+  if (hashIndex < 0) return { base: value };
+  const raw = value.slice(hashIndex + 1);
+  const anchor = safeDecodeURIComponent(raw);
+  return { base: value.slice(0, hashIndex), ...(anchor ? { anchor } : {}) };
+}
+
 /** A position inside a file, as carried by a `:42` / `:42:7` link suffix. */
 export interface TranscriptFileLocation {
-  /** 1-based line. */
-  line: number;
+  /** 1-based line. Absent when the link carried only a `#heading` anchor. */
+  line?: number;
   /** 1-based column. Honored by Monaco; the rich markdown view is block-granular. */
   column?: number;
+  /** Heading slug after `#` (`guide.md#install-steps`), when the link had one. */
+  anchor?: string;
 }
 
 /** A file reference from the transcript, with the location suffix parsed out. */
@@ -409,16 +425,21 @@ export interface TranscriptFileTarget {
   path: string;
   line?: number;
   column?: number;
+  /** Heading slug after `#` (`guide.md#install-steps`), when the link had one. */
+  anchor?: string;
 }
 
-/** Narrow a target to its location, or undefined when the link carried no line. */
+/** Narrow a target to its location, or undefined when the link carried neither a line nor an anchor. */
 export function transcriptFileLocation(
   target: TranscriptFileTarget | null | undefined,
 ): TranscriptFileLocation | undefined {
-  if (!target || target.line === undefined) return undefined;
-  return target.column === undefined
-    ? { line: target.line }
-    : { line: target.line, column: target.column };
+  if (!target) return undefined;
+  if (target.line === undefined && target.anchor === undefined) return undefined;
+  return {
+    ...(target.line !== undefined ? { line: target.line } : {}),
+    ...(target.column !== undefined ? { column: target.column } : {}),
+    ...(target.anchor !== undefined ? { anchor: target.anchor } : {}),
+  };
 }
 
 /**
@@ -519,7 +540,11 @@ export function resolveTranscriptFilePathFromHref(href?: string): string | null 
 
 /**
  * Resolve href to an openable local file path plus any `:line[:col]` suffix, so
- * a link like `/abs/notes.md:653` can land on line 653 rather than the top.
+ * a link like `/abs/notes.md:653` can land on line 653 rather than the top,
+ * and any `#heading` fragment, so a link like `guide.md#install-steps` can
+ * scroll to that heading instead of opening at the top (#2084). The fragment
+ * is carried on the target as `anchor`; same-document `#...` links return null
+ * here, as before -- the app-level click handler scrolls those in place.
  * Returns null for non-file/external links.
  */
 export function resolveTranscriptFileTargetFromHref(href?: string): TranscriptFileTarget | null {
@@ -530,11 +555,15 @@ export function resolveTranscriptFileTargetFromHref(href?: string): TranscriptFi
     return null;
   }
 
-  let candidate = trimmedHref;
+  // Split the `#heading` fragment off first: `stripQueryAndHash` below drops
+  // it, and the line suffix is parsed from the fragment-free remainder.
+  const { base: hrefWithoutFragment, anchor } = splitHeadingFragment(trimmedHref);
 
-  if (/^file:\/\//i.test(trimmedHref)) {
+  let candidate = hrefWithoutFragment;
+
+  if (/^file:\/\//i.test(hrefWithoutFragment)) {
     try {
-      const parsedUrl = new URL(trimmedHref);
+      const parsedUrl = new URL(hrefWithoutFragment);
       candidate = safeDecodeURIComponent(stripQueryAndHash(parsedUrl.pathname));
       // file:///C:/Users/... => /C:/Users/... (normalize for Windows absolute path)
       if (/^\/[A-Za-z]:[\\/]/.test(candidate)) {
@@ -549,15 +578,15 @@ export function resolveTranscriptFileTargetFromHref(href?: string): TranscriptFi
     // `d:` scheme. Detect and normalize it (dropping the spurious leading
     // slash) before the external-scheme rejection below, otherwise these
     // links are treated as external URLs and open a blank window (#744).
-    const windowsDrive = trimmedHref.match(WINDOWS_DRIVE_PATH_RE);
+    const windowsDrive = hrefWithoutFragment.match(WINDOWS_DRIVE_PATH_RE);
     if (windowsDrive) {
       candidate = safeDecodeURIComponent(stripQueryAndHash(windowsDrive[1]));
     } else {
       // Keep web links (https:, mailto:, etc.) as external links.
-      if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(trimmedHref)) {
+      if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(hrefWithoutFragment)) {
         return null;
       }
-      candidate = safeDecodeURIComponent(stripQueryAndHash(trimmedHref));
+      candidate = safeDecodeURIComponent(stripQueryAndHash(hrefWithoutFragment));
     }
   }
 
@@ -584,6 +613,7 @@ export function resolveTranscriptFileTargetFromHref(href?: string): TranscriptFi
     path: cleanedPath,
     ...(parsed.line !== undefined ? { line: parsed.line } : {}),
     ...(parsed.column !== undefined ? { column: parsed.column } : {}),
+    ...(anchor !== undefined ? { anchor } : {}),
   };
 }
 

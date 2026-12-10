@@ -1,8 +1,10 @@
 /**
- * Routes "scroll to this line" requests to whichever editor is mounted for a
+ * Routes "scroll to this spot" requests to whichever editor is mounted for a
  * file. Line links (a transcript reference like `/abs/path.md:653`, or a Quick
  * Open grep hit) usually target a file that has no tab yet, so the request
- * almost always arrives before there is an editor to service it.
+ * almost always arrives before there is an editor to service it. Heading
+ * links (`guide.md#install-steps`, #2084) are the same shape: the request
+ * carries an `anchor` instead of (or as well as) a line.
  *
  * A request with no handler is therefore held as *pending* and replayed when a
  * handler registers. TabEditor registers only once its editor is mounted and
@@ -16,10 +18,12 @@
  */
 
 export interface EditorRevealPosition {
-  /** 1-based line in the file's on-disk text. */
-  line: number;
+  /** 1-based line in the file's on-disk text. Absent for anchor-only requests. */
+  line?: number;
   /** 1-based column. Honored by Monaco; the rich markdown view is block-granular. */
   column?: number;
+  /** Heading slug after `#` (`guide.md#install-steps`), when the link had one. */
+  anchor?: string;
 }
 
 type EditorRevealHandler = (position: EditorRevealPosition) => void;
