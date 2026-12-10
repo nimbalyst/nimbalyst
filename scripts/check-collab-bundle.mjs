@@ -58,7 +58,13 @@ export const COLLAB_BUNDLE_EAGER_GZIP_BUDGET_BYTES = {
   // Raised from 359,000 with ~2% headroom.
   // 2026-11-03: 372,811 after colored text and highlight colors in the
   // selection toolbar. Raised from 370,000 with ~2% headroom.
-  editor: 380_000,
+  // 2026-12-10: 418,660 after Markdown frontmatter is kept byte for byte on
+  // save (#1971). FrontmatterUtils now edits a single field in place through
+  // frontmatterSource, which statically imports the `yaml` document API (68
+  // modules) next to js-yaml. The call is synchronous inside serialization,
+  // so it cannot be a dynamic import without making the save path async.
+  // Raised from 380,000 with ~2% headroom.
+  editor: 427_000,
   // Measured at 70,625 gzip bytes on 2026-09-08, when the list took over
   // folder browsing from the tree for the browser console (folder rows, the
   // browse scope, the row "more" action). The row context menu itself is
