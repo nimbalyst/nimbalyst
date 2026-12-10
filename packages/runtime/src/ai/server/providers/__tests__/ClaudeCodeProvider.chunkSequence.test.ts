@@ -1389,7 +1389,9 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
       await turn;
     }
   });
-  it('reports a CLI background deadline once and omits the partial output file', async () => {
+  // The report states what happened and what output exists; it does not tell
+  // the agent to stop using tools or forbid continuing authorised work.
+  it('reports a CLI background deadline once, as a fact, with the output written before the stop', async () => {
     const { provider } = await makeProvider();
     const wake = vi.fn();
     provider.on('teammate:messageWhileIdle', wake);
@@ -1406,9 +1408,9 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
     await runTurn(provider, 'start capture');
     expect(wake).toHaveBeenCalledOnce();
     const message = wake.mock.calls[0][0].message;
-    expect(message).toContain('process outcome is unknown');
-    expect(message).toContain('Do not restart it automatically');
-    expect(message).not.toContain('partial.output');
+    expect(message).toContain('stopped it when it reached its background time limit');
+    expect(message).toContain('/tmp/partial.output');
+    expect(message).not.toMatch(/without tool calls|do not restart|requires verifying/i);
     expect(queryMock).toHaveBeenCalledOnce();
   });
   // NIM-7327 follow-up: a prompt sent after the answer, while a backgrounded

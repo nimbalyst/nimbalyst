@@ -325,8 +325,17 @@ export function buildTaskResultContinuationMessage(
 
   const lines = reportable.map(n => {
     if (n.backgroundDeadlineReached) {
-      const description = n.description || n.taskId;
-      return `- "${description}": Claude Code reached its background time limit. The process outcome is unknown; it may still be running. Report this loss of tracking now without tool calls. Any later retry requires verifying the process state or result first. Do not restart it automatically.`;
+      // Facts only: what stopped it, and what output exists. The agent decides
+      // what to do next, tools included. Re-running starts from the beginning.
+      const parts = [
+        `- "${n.description || n.taskId}": Claude Code stopped it when it reached its background time limit`
+        + (n.elapsedMs !== undefined ? `, after ${formatElapsed(n.elapsedMs)}` : '')
+        + ', before it finished on its own. Running it again starts it from the beginning.',
+      ];
+      parts.push(n.outputFile
+        ? `  Output written before the stop: ${n.outputFile}`
+        : '  No output file was reported.');
+      return parts.join('\n');
     }
     const parts = wasKilledByTeardown(n)
       ? [
@@ -345,9 +354,7 @@ export function buildTaskResultContinuationMessage(
       ? '[System: background task(s) you launched were killed before finishing:'
       : '[System: background task(s) you launched have settled:';
 
-  const footer = reportable.some(n => n.backgroundDeadlineReached)
-    ? '\nReport the available results and distinguish unknown outcomes.]'
-    : killed.length > 0
+  const footer = killed.length > 0
     ? '\nAny output file above holds only partial output, up to the moment of the kill.'
       + ' Treat the killed work as NOT done: re-run it, or report that it could not complete.'
       + ' Continue the work that was waiting on the rest.]'
