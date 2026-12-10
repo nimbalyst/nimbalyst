@@ -15,6 +15,14 @@ import { LEGACY_SESSION_TYPES_SQL } from '../../database/legacySessionTypes';
 
 vi.mock('../../database/PGLiteDatabaseWorker', () => ({ database: { query: vi.fn() } }));
 
+// Spawn limits are app settings read at enforcement time (#1931, #2102).
+const spawnLimitSettings = vi.hoisted(() => ({ values: {} as Record<string, number> }));
+vi.mock('../SettingsService', () => ({
+  getSettingsService: () => ({
+    get: (key: string) => spawnLimitSettings.values[key] ?? ({ 'agent.maxConcurrentChildSessions': 4, 'agent.maxLifetimeChildSessions': 50 } as Record<string, number>)[key],
+  }),
+}));
+
 // Isolated in-memory PostgreSQL fixture; never opens the user's live database.
 const PG_SCHEMA = `CREATE TABLE worktrees (id TEXT PRIMARY KEY, name TEXT, branch TEXT, path TEXT, workspace_id TEXT, is_archived BOOLEAN DEFAULT FALSE);
   CREATE TABLE ai_sessions (
@@ -293,4 +301,31 @@ it('walks session subtrees by parent, not by scanning the workspace, on SQLite',
       expect(step).toMatch(/^ \| SCAN p \| SEARCH c USING INDEX idx_ai_sessions_parent \(parent_session_id=\?\)/);
     }
   } finally { await close(); }
+});
+
+it.each(['pglite', 'sqlite'] as const)('%s reads the spawn limits from settings and names them when refusing (#1931, #2102)', async backend => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'nim-spawn-limits-'));
+  const raw = backend === 'pglite' ? new PGlite() : new SQLiteDatabase({ dbDir: temporary,
+    schemaDir: path.resolve(__dirname, '../../database/sqlite/schemas'), sampleRate: 0 });
+  try {
+    if (raw instanceof PGlite) { await raw.waitReady; await raw.exec(PG_SCHEMA); }
+    else await raw.initialize();
+    await raw.query("INSERT INTO ai_sessions (id, workspace_id, provider) VALUES ('mgr', '/p', 'claude-code')");
+    for (let i = 0; i < 5; i++) await raw.query("INSERT INTO ai_sessions (id, workspace_id, provider, created_by_session_id, status) VALUES ($1, '/p', 'claude-code', 'mgr', 'running')", [`c${i}`]);
+
+    // Defaults keep today's limits: 5 running children is over 4.
+    spawnLimitSettings.values = {};
+    await expect(assertChildSpawnCapacity('/p', 'mgr', raw)).rejects.toThrow(/Max concurrent child sessions/);
+
+    // A raised concurrent limit is honored without a restart.
+    spawnLimitSettings.values = { 'agent.maxConcurrentChildSessions': 8 };
+    await expect(assertChildSpawnCapacity('/p', 'mgr', raw)).resolves.toBeUndefined();
+
+    // A lowered lifetime limit refuses and names its setting.
+    spawnLimitSettings.values = { 'agent.maxConcurrentChildSessions': 8, 'agent.maxLifetimeChildSessions': 5 };
+    await expect(assertChildSpawnCapacity('/p', 'mgr', raw)).rejects.toThrow(/Max child sessions per agent/);
+  } finally {
+    spawnLimitSettings.values = {};
+    await raw.close(); fs.rmSync(temporary, { recursive: true, force: true });
+  }
 });

@@ -283,6 +283,21 @@ export const SETTINGS_REGISTRY = {
     { store: 'app-settings', path: 'externalSessionFollowEnabled' },
     false,
   ),
+  /**
+   * Child sessions one agent may have running at once through spawn_session /
+   * create_session. Read at enforcement time (#1931, #2102).
+   */
+  'agent.maxConcurrentChildSessions': setting(
+    z.number().int().min(1),
+    { store: 'app-settings', path: 'metaAgent.maxConcurrentChildSessions' },
+    4,
+  ),
+  /** Child sessions one agent may create in total (non-archived). #1931, #2102. */
+  'agent.maxLifetimeChildSessions': setting(
+    z.number().int().min(1),
+    { store: 'app-settings', path: 'metaAgent.maxLifetimeChildSessions' },
+    50,
+  ),
   /** Width (px) of the gutter's agent sessions attention popover. */
   'agent.sessionsPopoverWidth': setting(
     z.number(),

@@ -697,6 +697,12 @@ export class MetaAgentService {
         metadata: childMetadata,
       }), preferredParentId, besideCallerParentId);
 
+      // A successor started beside its caller takes over the caller's slot in
+      // the session list, so it keeps the caller's pin (#1898).
+      if (args.besideCaller === true && parentSession?.isPinned) {
+        await AISessionsRepository.updateMetadata(sessionId, { isPinned: true } as any);
+      }
+
       const initialPrompt = args.prompt?.trim();
       const shouldBypassExecution = this.shouldBypassChildAgentExecutionForTests();
 
