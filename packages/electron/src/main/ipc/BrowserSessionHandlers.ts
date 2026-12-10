@@ -113,42 +113,52 @@ export interface AgentBrowserCaller {
 
 type AgentAccessService = Pick<BrowserSessionService, 'hasSession' | 'getOwnerProject'>;
 
+/** An agent-made call's resolved project (normalized; null for none). */
+export interface AgentScope {
+  project: string | null;
+}
+
+/**
+ * The project of an agent-made call, or null for a call that is not
+ * agent-made (no `agentCaller`). This is the only await in the check; callers
+ * resolve it first and then decide with `agentSessionRefusal`, which does not
+ * await, immediately before touching the session.
+ */
+export async function resolveAgentScope(
+  payload: { agentCaller?: AgentBrowserCaller } | undefined,
+  lookupWorktreeProject: (path: string) => Promise<string | null | undefined> = lookupWorktreeProjectPath,
+): Promise<AgentScope | null> {
+  if (!payload || payload.agentCaller === undefined) return null;
+  const caller = payload.agentCaller;
+  const callerPath = typeof caller?.workspacePath === 'string' ? caller.workspacePath : undefined;
+  return { project: normalizeBrowserProject(await resolveBrowserJarProject(callerPath, lookupWorktreeProject)) };
+}
+
 /**
  * The one check every agent-made browser action passes through (#1728): an
  * agent may act only on a live session its own project owns (worktrees map to
  * their project; an agent with no project only on sessions with no owner).
  * This runs where the session is finally known, after alias, headless-name,
  * file-path and active-document resolution, so no way of choosing the session
- * can lead around it. Returns the refusal error, or null when the call may
- * proceed (always for calls that are not agent-made). `allowNew` lets a create
- * of an id with no live session through; the jar rule decides its project.
+ * can lead around it. It is synchronous so that nothing can change the
+ * session between this decision and the action that follows it: a handler
+ * that awaits before touching the session calls it again after its last
+ * await. Returns the refusal error, or null when the call may proceed (always
+ * for calls that are not agent-made). `allowNew` lets a create of an id with
+ * no live session through; the jar rule decides its project.
  */
-export async function agentSessionRefusal(
+export function agentSessionRefusal(
   service: AgentAccessService,
-  payload: { sessionId?: unknown; agentCaller?: AgentBrowserCaller } | undefined,
-  opts?: {
-    allowNew?: boolean;
-    lookupWorktreeProject?: (path: string) => Promise<string | null | undefined>;
-  },
-): Promise<string | null> {
-  if (!payload || payload.agentCaller === undefined) return null;
-  // Resolve the caller's project first, so the owner comparison and the
-  // handler that follows run with no await between them.
-  const project = await agentProjectOf(payload.agentCaller, opts?.lookupWorktreeProject);
-  const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : '';
-  const refusal = `No browser session: ${sessionId || String(payload.sessionId ?? '')}`;
-  if (!sessionId) return refusal;
-  if (!service.hasSession(sessionId)) return opts?.allowNew ? null : refusal;
-  return service.getOwnerProject(sessionId) === normalizeBrowserProject(project) ? null : refusal;
-}
-
-/** The calling agent's project (a worktree maps to its project), or undefined for none. */
-async function agentProjectOf(
-  caller: AgentBrowserCaller | undefined,
-  lookupWorktreeProject: (path: string) => Promise<string | null | undefined> = lookupWorktreeProjectPath,
-): Promise<string | undefined> {
-  const callerPath = typeof caller?.workspacePath === 'string' ? caller.workspacePath : undefined;
-  return resolveBrowserJarProject(callerPath, lookupWorktreeProject);
+  sessionId: unknown,
+  scope: AgentScope | null,
+  opts?: { allowNew?: boolean },
+): string | null {
+  if (!scope) return null;
+  const id = typeof sessionId === 'string' ? sessionId : '';
+  const refusal = `No browser session: ${id || String(sessionId ?? '')}`;
+  if (!id) return refusal;
+  if (!service.hasSession(id)) return opts?.allowNew ? null : refusal;
+  return service.getOwnerProject(id) === scope.project ? null : refusal;
 }
 
 /**
@@ -250,20 +260,25 @@ export function registerBrowserSessionHandlers(): void {
 
   // Every channel that acts on an existing session registers through this, so
   // an agent-made call is checked against the session's owner before the
-  // handler runs (#1728).
+  // handler runs (#1728). The handler is called with no await after the
+  // check, and every handler except create touches the session (the service
+  // takes the session's entry synchronously) before its own first await;
+  // create awaits first and checks again with `scope` immediately before
+  // reaching the service.
   const handleSession = <P extends { sessionId?: unknown; agentCaller?: AgentBrowserCaller }>(
     channel: string,
-    handler: (event: Electron.IpcMainInvokeEvent, payload: P) => Promise<unknown>,
+    handler: (event: Electron.IpcMainInvokeEvent, payload: P, scope: AgentScope | null) => Promise<unknown>,
     opts?: { allowNew?: boolean },
   ): void => {
     safeHandle(channel, async (event, payload: P) => {
-      const refusal = await agentSessionRefusal(service, payload, opts);
+      const scope = await resolveAgentScope(payload);
+      const refusal = agentSessionRefusal(service, payload?.sessionId, scope, opts);
       if (refusal) return { success: false, error: refusal };
-      return handler(event, payload);
+      return handler(event, payload, scope);
     });
   };
 
-  handleSession('browser-session:create', async (event, payload: CreatePayload) => {
+  handleSession('browser-session:create', async (event, payload: CreatePayload, scope) => {
     if (!payload?.sessionId || !payload?.url) {
       return { success: false, error: 'sessionId and url are required' };
     }
@@ -273,24 +288,36 @@ export function registerBrowserSessionHandlers(): void {
         pendingCreates,
         payload.sessionId,
         () => resolveBrowserJarProject(jar.workspacePath, lookupWorktreeProjectPath),
-        (workspacePath) => service.createSession({
-          sessionId: payload.sessionId,
-          url: payload.url,
-          partition: jar.partition,
-          workspacePath,
-          agentOwned: payload.agentOwned === true,
-          ownerWindow:
-            payload.agentOwned === true
-              ? (BrowserWindow.fromWebContents(event.sender) ?? undefined)
-              : undefined,
-          headless: payload.headless,
-          viewport: payload.viewport,
-        }),
+        (workspacePath) => {
+          // Decided again after the last await, immediately before the
+          // service: the id may have been created meanwhile by another
+          // project's call, and the service would hand back that session.
+          const refusal = agentSessionRefusal(service, payload.sessionId, scope, { allowNew: true });
+          if (refusal) return { refusal };
+          return {
+            state: service.createSession({
+              sessionId: payload.sessionId,
+              url: payload.url,
+              partition: jar.partition,
+              workspacePath,
+              agentOwned: payload.agentOwned === true,
+              ownerWindow:
+                payload.agentOwned === true
+                  ? (BrowserWindow.fromWebContents(event.sender) ?? undefined)
+                  : undefined,
+              headless: payload.headless,
+              viewport: payload.viewport,
+            }),
+          };
+        },
       );
       if (outcome.closed) {
         return { success: false, error: 'Browser tab was closed before its page opened' };
       }
-      return { success: true, state: outcome.value };
+      if ('refusal' in outcome.value) {
+        return { success: false, error: outcome.value.refusal };
+      }
+      return { success: true, state: outcome.value.state };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       logger.main.warn(`[BrowserSessionHandlers] create failed: ${message}`);
@@ -459,7 +486,8 @@ export function registerBrowserSessionHandlers(): void {
 
   safeHandle('browser-session:list-sessions', async (_event, payload?: { agentCaller?: AgentBrowserCaller }) => {
     if (payload?.agentCaller !== undefined) {
-      return { success: true, sessionIds: service.listSessionsOwnedBy(await agentProjectOf(payload.agentCaller)) };
+      const scope = await resolveAgentScope(payload);
+      return { success: true, sessionIds: service.listSessionsOwnedBy(scope?.project ?? undefined) };
     }
     return { success: true, sessionIds: service.listSessions() };
   });

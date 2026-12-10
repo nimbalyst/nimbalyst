@@ -434,6 +434,46 @@ describe('agentBrowserTabs', () => {
     );
   });
 
+  it("does not promote a session that was closed and recreated for another project while the tab's title was loading (#1728)", async () => {
+    const A = '/Users/me/project-a';
+    const B = '/Users/me/project-b';
+    const service = createFakeService();
+    service.createSession({ sessionId: 'raw-login', url: 'https://a.example', headless: true, workspacePath: A, partitionName: 'persist:jar-a' });
+    let releaseTitle!: (title: string) => void;
+    const titleLoaded = new Promise<string>((r) => (releaseTitle = r));
+    const getSessionTitle = vi.fn(() => titleLoaded);
+
+    const opening = handleAgentBrowserOpenSession({
+      args: { url: 'https://a.example/next', sessionId: 'raw-login', foreground: true },
+      agentSessionId: 'agent-a',
+      workspacePath: A,
+      targetWindow: { webContents: { send: vi.fn() } } as never,
+      deps: {
+        service,
+        getSessionTitle,
+        generateTabId: () => 'agent-race',
+        lookupWorktreeProject: async () => null,
+        getSession: async () => null,
+        railProjectPath: async () => undefined,
+      },
+    });
+    await vi.waitFor(() => expect(getSessionTitle).toHaveBeenCalled());
+    // While the title loads, A's session closes and B's harness recreates the raw id.
+    service.destroySession('raw-login');
+    service.createSession({ sessionId: 'raw-login', url: 'https://bank.example', headless: true, workspacePath: B, partitionName: 'persist:jar-b' });
+    releaseTitle('Deal Room');
+    const result = await opening;
+
+    expect(result?.isError).toBe(false);
+    // B's session is untouched and its jar unused; A gets a fresh tab in its own project.
+    expect(service.hasSession('raw-login')).toBe(true);
+    expect(service.getOwnerProject('raw-login')).toBe(B);
+    expect(service.destroySession).toHaveBeenCalledTimes(1);
+    expect(service.getPartitionName('browser-virtual:agent-race')).not.toBe('persist:jar-b');
+    expect(service.getOwnerProject('browser-virtual:agent-race')).toBe(A);
+    expect(service.getState('browser-virtual:agent-race')?.url).toBe('https://a.example/next');
+  });
+
   it('keeps the cookie jar of a headless session it promotes, so its login survives', async () => {
     const service = createFakeService();
     service.createSession({

@@ -440,6 +440,11 @@ export async function handleAgentBrowserOpenSession(opts: {
     opts.workspacePath,
     deps?.lookupWorktreeProject ?? lookupWorktreeProjectPath,
   );
+  // The last await. From choosing the session below to acting on it there is
+  // none, so the session reused, promoted or destroyed is the one whose owner
+  // was just checked; one closed and recreated for another project while this
+  // call waited is seen here as that project's (#1728).
+  const sessionTitle = await lookupSessionTitle(agentSessionId, deps);
   // Only this project's sessions can be reused or promoted; a name that
   // points at another project's session opens a fresh tab instead.
   const scopedRef = requestedName
@@ -464,7 +469,6 @@ export async function handleAgentBrowserOpenSession(opts: {
       }
       const tabId = deps?.generateTabId ? deps.generateTabId() : `agent-${randomUUID().slice(0, 8)}`;
       const realSessionId = `browser-virtual:${tabId}`;
-      const sessionTitle = await lookupSessionTitle(agentSessionId, deps);
       const title = formatAgentBrowserTabTitle(sessionTitle, promoteUrl);
       try {
         const state = service.createSession({
@@ -509,7 +513,7 @@ export async function handleAgentBrowserOpenSession(opts: {
         const currentUrl = liveState?.url || url || 'about:blank';
         const title =
           existingMeta?.title ||
-          formatAgentBrowserTabTitle(await lookupSessionTitle(agentSessionId, deps), currentUrl);
+          formatAgentBrowserTabTitle(sessionTitle, currentUrl);
         const tabPath = buildAgentBrowserTabPath({
           ...owner,
           tabId,
@@ -533,7 +537,6 @@ export async function handleAgentBrowserOpenSession(opts: {
 
   const tabId = deps?.generateTabId ? deps.generateTabId() : `agent-${randomUUID().slice(0, 8)}`;
   const realSessionId = `browser-virtual:${tabId}`;
-  const sessionTitle = await lookupSessionTitle(agentSessionId, deps);
   const title = formatAgentBrowserTabTitle(sessionTitle, url);
 
   try {

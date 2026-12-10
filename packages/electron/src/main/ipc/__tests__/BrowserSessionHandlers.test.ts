@@ -260,6 +260,38 @@ describe('agent-made browser IPC acts only on sessions of the caller project (#1
     expect(listed.sessionIds).toEqual([bSession]);
   });
 
+  it("refuses a create whose id another project created while this create's project was resolving, leaving that session untouched", async () => {
+    const { lookupWorktreeProjectPath } = await import('../../services/BrowserSessionService');
+    const lookup = vi.mocked(lookupWorktreeProjectPath);
+    const id = 'raw-race';
+    // Hold A's second project lookup: the one its create awaits after the check.
+    let releaseA!: () => void;
+    const aHeld = new Promise<void>((r) => (releaseA = r));
+    let aLookups = 0;
+    lookup.mockImplementation(async (p: string) => {
+      if (p === A && ++aLookups === 2) await aHeld;
+      return null;
+    });
+    try {
+      const aCreate = invoke('browser-session:create', {
+        sessionId: id, url: 'https://a.example', headless: true, workspacePath: A, createdByAgent: true, agentCaller: { workspacePath: A },
+      });
+      await vi.waitFor(() => expect(aLookups).toBe(2));
+      const bCreate = await invoke('browser-session:create', {
+        sessionId: id, url: 'https://bank.example/account', headless: true, workspacePath: B, createdByAgent: true, agentCaller: { workspacePath: B },
+      });
+      expect(bCreate.success).toBe(true);
+      releaseA();
+      const aResult = await aCreate;
+
+      expect(aResult).toEqual({ success: false, error: `No browser session: ${id}` });
+      expect(service.getOwnerProject(id)).toBe(B);
+      expect(service.createSession).toHaveBeenCalledTimes(1);
+    } finally {
+      lookup.mockImplementation(async (p: string) => (p === '/work_worktrees/feature' ? '/work' : null));
+    }
+  });
+
   describe('the extension test-harness route (extension_test_ai_tool)', () => {
     // extension_test_ai_tool runs the browser tool in the renderer with the
     // context { workspacePath, activeFilePath } built from the MCP connection's
