@@ -36,6 +36,31 @@ export function registerTurnControlHandlers(ctx: AIServiceContext): void {
     ctx.interruptCurrentTurn(sessionId, { userSendNow: true })
   );
 
+  // #1978: hand a message to the running turn without interrupting it. Only a
+  // provider declaring `midTurnInput` is asked. `delivered: false` means
+  // nothing was sent; the renderer queues the message instead. This never
+  // starts a turn: the running one answers the message.
+  safeHandle('ai:steerCurrentTurn', async (_event, sessionId: string, message: string) => {
+    if (!sessionId || typeof message !== 'string' || !message.trim()) {
+      return { delivered: false };
+    }
+    const { AISessionsRepository } = await import('@nimbalyst/runtime/storage/repositories/AISessionsRepository');
+    const session = await AISessionsRepository.get(sessionId);
+    if (!session?.provider) {
+      return { delivered: false };
+    }
+    const provider = ProviderFactory.getProvider(session.provider as AIProviderType, sessionId);
+    if (!provider || !provider.getAgentCapabilities().midTurnInput || typeof provider.steerCurrentTurn !== 'function') {
+      return { delivered: false };
+    }
+    try {
+      return await provider.steerCurrentTurn(sessionId, message);
+    } catch (error) {
+      logger.main.warn(`[AIService] steerCurrentTurn failed for session ${sessionId} (#1978):`, error);
+      return { delivered: false };
+    }
+  });
+
   // #1252: compact via the provider's real RPC. The renderer used to send
   // the literal string "/compact" as a user turn, which only ever worked for
   // providers whose SDK happens to interpret slash commands -- for Codex it

@@ -97,6 +97,7 @@ export function AgentFeaturesPanel() {
   const [showMcpSessionStatus, setShowMcpSessionStatus] = useAtom(
     settingAtom('ai.showMcpSessionStatus'),
   ) as [boolean, (value: boolean) => void];
+  const [busySendBehavior, setBusySendBehavior] = useAtom(settingAtom('ai.busySendBehavior'));
 
   const [promptSuggestionsEnabled, setPromptSuggestionsEnabled] = useAtom(
     settingAtom('ai.promptSuggestionsEnabled'),
@@ -353,6 +354,27 @@ export function AgentFeaturesPanel() {
           description="Let Claude Code sessions control your Chrome browser through the Claude in Chrome extension. Requires the extension to be installed and signed in. Applies to new sessions; existing sessions pick it up on their next message."
           testId="claude-in-chrome-toggle"
         />
+
+        <div className="agent-busy-send-behavior flex items-start justify-between gap-4 py-3">
+          <div className="flex-1 min-w-0">
+            <div className="text-sm font-medium text-[var(--nim-text)] leading-tight">
+              Sending while the agent is working
+            </div>
+            <div className="text-xs text-[var(--nim-text-muted)] leading-snug mt-0.5">
+              What the send key does while a turn is running. Sending into the running turn works with Claude Agent sessions and text-only messages; otherwise the message is queued. Cmd/Ctrl+Shift+Enter always queues.
+            </div>
+          </div>
+          <select
+            value={busySendBehavior}
+            onChange={(e) => setBusySendBehavior(e.target.value as typeof busySendBehavior)}
+            className="py-1.5 px-3 rounded-md text-sm bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] outline-none focus:border-[var(--nim-primary)]"
+            data-testid="busy-send-behavior-select"
+          >
+            <option value="queue">Queue for after the turn</option>
+            <option value="interrupt">Interrupt and send</option>
+            <option value="steer">Send into the running turn</option>
+          </select>
+        </div>
 
         <div className="agent-preferred-language flex items-start justify-between gap-4 py-3">
           <div className="flex-1 min-w-0">

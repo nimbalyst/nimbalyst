@@ -280,6 +280,16 @@ export const SETTINGS_REGISTRY = {
     { store: 'ai-settings', path: 'diffPeekSize' },
     null,
   ),
+  /**
+   * What Enter does while a turn is running (#1978): queue the message for
+   * after the turn (the default), interrupt the turn and send it, or send it
+   * into the running turn where the provider takes mid-turn input.
+   */
+  'ai.busySendBehavior': setting(
+    z.enum(['queue', 'interrupt', 'steer']),
+    { store: 'ai-settings', path: 'busySendBehavior' },
+    'queue',
+  ),
   'ai.showUsageIndicator': setting(
     z.boolean(),
     { store: 'ai-settings', path: 'showUsageIndicator' },

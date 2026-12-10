@@ -52,7 +52,7 @@ import {
   baseContextWindowForVariant,
 } from '../../modelConstants';
 import { withClaudeCustomModels } from '../../claudeCustomModels';
-import type { InterruptTurnResult } from '../AIProvider';
+import type { InterruptTurnResult, SteerTurnResult } from '../AIProvider';
 import { isBedrockToolSearchError } from '../utils/errorDetection';
 import { AgentMessagesRepository } from '../../../storage/repositories/AgentMessagesRepository';
 import { TranscriptMigrationRepository } from '../../../storage/repositories/TranscriptMigrationRepository';
@@ -192,6 +192,9 @@ export interface ScheduleWakeupRequest {
 }
 
 
+/** How long the SDK may take to pick up a steered message before it is withdrawn (#1978). */
+const STEER_DELIVERY_TIMEOUT_MS = 2_000;
+
 export class ClaudeCodeProvider extends BaseAgentProvider {
   private currentMode?: 'planning' | 'agent' | 'auto'; // Track session mode for prompt customization and tool filtering
   // The mode the UI asked for, before the bypass-all -> auto classifier upgrade.
@@ -287,6 +290,13 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
   // is still iterating to drain background sub-agents that outlived the turn.
   // See subagentDrain.ts and NIM-1344 / GitHub #732.
   private drainingBackgroundTasks: boolean = false;
+  // True from the start of a fresh lead turn until its `result` is read: the
+  // window in which a steered message joins the running turn (#1978).
+  private leadReplyPending: boolean = false;
+  // Steered messages the CLI has not yet stamped a reply to. A turn whose
+  // `result` leaves one unanswered is not complete: the CLI answers it in a
+  // turn of its own, which is read as part of this one (#1978).
+  private readonly steeredUnanswered = new Set<string>();
   // The turn answered and only waits for the SDK's `prompt_suggestion` frame; a follow-up may adopt the live query (promptSuggestionWait.ts).
   private awaitingPromptSuggestion: boolean = false;
   // Absolute end of that wait, set before `complete` is yielded so the host can read it (willAwaitPromptSuggestion).
@@ -880,6 +890,10 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       this.adoptionPending = false;
       ClaudeCodeProvider.streamingInstances.add(this);
       this.teammateIdleMessagePending = false;
+      // Only a fresh turn takes steered messages: an adopted one may be reading
+      // the CLI's own turn about a settled task (#1978).
+      this.leadReplyPending = !adopted;
+      this.steeredUnanswered.clear();
       // Reset per-turn background-drain state (defensive; also reset in finally).
       this.drainingBackgroundTasks = false;
       this.awaitingPromptSuggestion = false;
@@ -1228,6 +1242,20 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
             }
           }
           const beforeOwnReply = bindUuid !== null;
+
+          // #1978: a steered message the turn's last model request missed is
+          // answered by the CLI in a turn of its own right after this result.
+          // Keep reading it as this turn, so the session neither goes idle in
+          // between nor answers the message on a second query.
+          if (this.steeredUnanswered.size > 0 && !beforeOwnReply && !state.completeEmitted) {
+            for (const uuid of [...this.steeredUnanswered]) {
+              if (answersPushedMessage(chunk, uuid)) this.steeredUnanswered.delete(uuid);
+            }
+            if (chunk?.type === 'result' && this.steeredUnanswered.size > 0) {
+              console.log(`[CLAUDE-CODE] STEER: the turn ended before taking in ${this.steeredUnanswered.size} steered message(s); reading the CLI's own turn for them (#1978)`);
+              continue;
+            }
+          }
 
           // Grace-period stdin-close logic. The SDK's `isSingleUserTurn` is
           // false because we always pass an AsyncIterable prompt -- so the
@@ -1766,6 +1794,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           }
 
           if (typeof chunk === 'object' && chunk !== null && chunk.type === 'result' && !state.completeEmitted && !beforeOwnReply) {
+            this.leadReplyPending = false;
             await this.flushPendingWrites();
             if (sessionId) await this.processTranscriptMessages(sessionId);
 
@@ -1994,6 +2023,8 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       .then((files) => files.length > 0 ? hooksForShellSnapshots?.createSnapshotsForFiles(files) : undefined)
       .catch((error) => console.warn('[CLAUDE-CODE] Turn-end shell snapshots failed:', error));
     ClaudeCodeProvider.streamingInstances.delete(this);
+    this.leadReplyPending = false;
+    this.steeredUnanswered.clear();
     this.abortController = null;
     this.wasInterrupted = false;
     this.interruptResolve = null;
@@ -2104,6 +2135,8 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     if (this.promptController) {
       this.promptController.end('abort');
     }
+    this.leadReplyPending = false;
+    this.steeredUnanswered.clear();
 
     // Call base class abort (handles abortController and rejectAllPendingPermissions)
     super.abort();
@@ -2310,6 +2343,66 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       this.emitTaskUpdate(this.currentSessionId).catch(() => {});
     }
     return true;
+  }
+
+  /**
+   * Hand a user message to the running turn without interrupting it (#1978).
+   * It goes onto the open prompt stream with priority 'next', which the CLI
+   * reads at the turn's next model request, and with a uuid the CLI stamps
+   * on its reply: a turn whose result arrives first keeps reading until the
+   * CLI has answered it (see `steeredUnanswered`).
+   *
+   * `delivered: false` means nothing was sent and the caller still owns the
+   * message: no turn is running, the turn already has its result, it was
+   * interrupted, or it is draining background work or reading the CLI's own
+   * turn. Not `leadQuery.streamInput()`: that waits for the turn's result and
+   * then closes stdin, the "Stream closed" failure the persistent prompt
+   * stream exists to avoid.
+   */
+  async steerCurrentTurn(sessionId: string, message: string): Promise<SteerTurnResult> {
+    const text = message.trim();
+    const controller = this.promptController;
+    if (
+      !text
+      || !this.leadQuery
+      || !this.leadReplyPending
+      || !controller || controller.isEnded()
+      || this.wasInterrupted
+      || this.drainingBackgroundTasks
+      || this.awaitingPromptSuggestion
+      || this.liveWake
+      || this.drainHandoff
+      || this.promptEndTimer !== null
+    ) {
+      return { delivered: false };
+    }
+
+    const uuid = randomUUID();
+    // Registered before the write: the reply can arrive before deliver() resolves.
+    this.steeredUnanswered.add(uuid);
+    const delivered = await controller.deliver({
+      type: 'user',
+      message: { role: 'user', content: text },
+      parent_tool_use_id: null,
+      priority: 'next',
+      origin: { kind: 'human' },
+      uuid,
+    }, STEER_DELIVERY_TIMEOUT_MS);
+    if (!delivered) {
+      this.steeredUnanswered.delete(uuid);
+      return { delivered: false };
+    }
+    console.log(`[CLAUDE-CODE] STEER: handed a message to the running turn of ${sessionId} (#1978)`);
+
+    if (sessionId) {
+      await this.logAgentMessage(
+        sessionId, 'claude-code', 'input',
+        JSON.stringify({ prompt: text }),
+        { deliveredMidTurn: true },
+        false, undefined, true /* searchable */
+      ).catch(err => console.warn('[CLAUDE-CODE] steerCurrentTurn: failed to log message:', err));
+    }
+    return { delivered: true };
   }
 
   /**

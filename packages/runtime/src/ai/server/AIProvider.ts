@@ -135,6 +135,11 @@ export function readProviderWorkflowCatalog(
   };
 }
 
+export interface SteerTurnResult {
+  /** `false` means nothing was sent; the caller still owns the message. */
+  delivered: boolean;
+}
+
 export interface InterruptTurnResult {
   method: 'interrupt' | 'abort';
   /**
@@ -192,6 +197,13 @@ export interface AIProvider extends EventEmitter {
    * next queued prompt. The return value lets the caller distinguish the two.
    */
   interruptCurrentTurn(): Promise<InterruptTurnResult>;
+
+  /**
+   * Hand a user message to the running turn without interrupting it (#1978).
+   * Only providers declaring `midTurnInput` implement it; callers check the
+   * capability first and treat a missing method as `delivered: false`.
+   */
+  steerCurrentTurn?(sessionId: string, message: string): Promise<SteerTurnResult>;
 
   /**
    * Get the transport-shape capabilities of this provider (does it stream, does

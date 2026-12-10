@@ -2388,6 +2388,89 @@ describe('ClaudeCodeProvider prompt suggestions', () => {
   });
 });
 
+// #1978: a message the user sends while a turn runs, steered into that turn
+// instead of queued or sent as an interrupt.
+describe('ClaudeCodeProvider.steerCurrentTurn', () => {
+  async function runningTurn() {
+    queryMock.mockClear();
+    const { provider } = await makeProvider();
+    const live = liveQuery();
+    queryMock.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+      live.attach(prompt);
+      return live.query;
+    });
+    const chunks: StreamChunk[] = [];
+    live.send(INIT_CHUNK, leadToolUse('msg_1', 'toolu_1', 'npm test'));
+    const turn = runTurn(provider, 'run the tests', (chunk) => chunks.push(chunk));
+    await waitFor(() => chunks.some((chunk) => chunk.type === 'tool_call'));
+    return { provider, live, chunks, turn };
+  }
+
+  it('folds the message into the running turn at the next model request', async () => {
+    const { provider, live, chunks, turn } = await runningTurn();
+
+    await expect(provider.steerCurrentTurn('nimbalyst-session-1', ' use the v2 API ')).resolves.toEqual({ delivered: true });
+    await waitFor(() => live.prompts.length === 2);
+    const steered = live.prompts[1] as { message: { content: unknown }; priority?: string; uuid?: string };
+    expect(steered.message.content).toBe('use the v2 API');
+    expect(steered.priority).toBe('next');
+    expect(steered.uuid).toEqual(expect.any(String));
+    // Recorded as the user's message so the transcript shows it.
+    expect(JSON.stringify(stubsOf(provider).logAgentMessage.mock.calls)).toContain('use the v2 API');
+
+    live.send(
+      { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'ok', is_error: false }] } },
+      { ...assistantText('msg_2', 'USING_V2'), user_message_uuid: steered.uuid },
+      { ...LEAD_RESULT, user_message_uuids: [steered.uuid] },
+    );
+    await turn;
+    expect(chunks.filter((chunk) => chunk.type === 'complete')).toHaveLength(1);
+    expect(queryMock).toHaveBeenCalledTimes(1);
+  });
+
+  // The CLI answers a message that missed the turn's last model request in a
+  // turn of its own. That turn is read as part of the running one, so the
+  // message is answered once and the session does not go idle in between.
+  it('reads the CLI\'s own turn for a steered message the running turn did not take in', async () => {
+    const { provider, live, chunks, turn } = await runningTurn();
+    live.send(
+      { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'ok', is_error: false }] } },
+    );
+    await expect(provider.steerCurrentTurn('nimbalyst-session-1', 'also lint')).resolves.toEqual({ delivered: true });
+    await waitFor(() => live.prompts.length === 2);
+    const uuid = (live.prompts[1] as { uuid?: string }).uuid;
+
+    live.send(assistantText('msg_2', 'TESTS_PASS'), LEAD_RESULT);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(chunks.filter((chunk) => chunk.type === 'complete')).toHaveLength(0);
+
+    live.send(
+      INIT_CHUNK,
+      { ...assistantText('msg_3', 'LINT_CLEAN'), user_message_uuid: uuid },
+      { ...LEAD_RESULT, user_message_uuids: [uuid] },
+    );
+    await turn;
+    expect(chunks.filter((chunk) => chunk.type === 'text').map((chunk) => chunk.content)).toEqual(['TESTS_PASS', 'LINT_CLEAN']);
+    expect(chunks.filter((chunk) => chunk.type === 'complete')).toHaveLength(1);
+    expect(queryMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends nothing when no turn is running, or once the turn has its result', async () => {
+    const { provider: idle } = await makeProvider();
+    await expect(idle.steerCurrentTurn('nimbalyst-session-1', 'hello')).resolves.toEqual({ delivered: false });
+
+    const { provider, live, turn } = await runningTurn();
+    live.send(
+      { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'ok', is_error: false }] } },
+      assistantText('msg_2', 'DONE'),
+      LEAD_RESULT,
+    );
+    await turn;
+    await expect(provider.steerCurrentTurn('nimbalyst-session-1', 'too late')).resolves.toEqual({ delivered: false });
+    expect(live.prompts).toHaveLength(1);
+  });
+});
+
 /**
  * A live CLI stand-in: it reads the provider's prompt stream the way the SDK
  * does and yields whatever the test sends, so a turn can stay open across a

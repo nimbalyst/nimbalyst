@@ -61,6 +61,7 @@ import { type SerializableDocumentContext } from '../../hooks/useDocumentContext
 import { serializeEditorContextItemsForIpc } from './editorContextSerialization';
 import { isClaudeCliTerminalSession } from './claudeCliInputRouting';
 import { expandSessionMentions } from './sessionMentions';
+import { BUSY_SEND_PLACEHOLDERS, resolveBusySendAction } from './busySendRouting';
 import { diffTreeGroupByDirectoryAtom, setDiffTreeGroupByDirectoryAtom } from '../../store/atoms/projectState';
 import { openSettingsCommandAtom } from '../../store/atoms/settingsNavigation';
 import {
@@ -412,6 +413,9 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   // Declared, not guessed: 'unsupported' hides the Compact affordance instead
   // of offering a button that silently does nothing (#1252).
   const compactionSupport = agentCapabilitiesForProviderType(provider).compaction;
+  // #1978: what Enter does while a turn runs. Defaults to queue.
+  const busySendBehavior = useAtomValue(settingAtom('ai.busySendBehavior'));
+  const providerTakesMidTurnInput = agentCapabilitiesForProviderType(provider).midTurnInput;
   const tokenUsage = useAtomValue(sessionTokenUsageAtom(sessionId));
   const isDataLoading = useAtomValue(sessionLoadingAtom(sessionId));
   const loadError = useAtomValue(sessionLoadErrorAtom(sessionId));
@@ -1058,8 +1062,8 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     setDraftAttachments(prev => prev.filter(a => a.id !== attachmentId));
   }, [setDraftAttachments]);
 
-  const handleQueue = useCallback(async (message: string) => {
-    if (!message.trim() || isQueueing) return;
+  const handleQueue = useCallback(async (message: string): Promise<boolean> => {
+    if (!message.trim() || isQueueing) return false;
     setIsQueueing(true);
 
     try {
@@ -1091,12 +1095,34 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       setDraftInput('');
       setDraftAttachments([]);
       clearAIInputHistory(sessionId);
+      return true;
     } catch (error) {
       console.error('[SessionTranscript] Failed to queue prompt:', error);
+      return false;
     } finally {
       setIsQueueing(false);
     }
   }, [sessionId, getEffectiveDocumentContext, setDraftInput, setDraftAttachments, setLastSubmitAt, isQueueing, clearAIInputHistory]);
+
+  // Send now: interrupt the running turn and run the queue. Shared by the
+  // queue list's Send now and the interrupt choice for Enter while busy (#1978).
+  const sendQueuedNow = useCallback(async () => {
+    try {
+      // Two-step send-now: (1) interrupt the current turn (graceful for
+      // Claude Code, hard abort for other providers via the BaseAIProvider
+      // default); (2) explicitly trigger queue processing. The natural
+      // completion-handler path also triggers it, and the server's
+      // sessionsProcessingQueue guard de-dupes, so this is safe to call.
+      // We don't rely on the isLoading auto-effect because session:completed
+      // may race or, in some edge cases, may not fire cleanly after abort.
+      await window.electronAPI.invoke('ai:interruptCurrentTurn', sessionId);
+      if (workspacePath) {
+        await window.electronAPI.invoke('ai:triggerQueueProcessing', sessionId, workspacePath, 'send-now');
+      }
+    } catch (error) {
+      console.error('[SessionTranscript] Failed to interrupt for send-now:', error);
+    }
+  }, [sessionId, workspacePath]);
 
   // What the composer looked like when this session opened. Once per session,
   // not per render: we are trying to explain why people do not act on a screen,
@@ -1216,7 +1242,34 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     }
 
     if (isLoading) {
-      handleQueue(currentDraftInput.trim());
+      const busyMessage = currentDraftInput.trim();
+      // #1978: queue (default), interrupt and send, or steer into the running
+      // turn. Steering falls back to the queue whenever it cannot deliver.
+      const action = resolveBusySendAction(busySendBehavior, {
+        midTurnInput: providerTakesMidTurnInput,
+        hasAttachments: (store.get(sessionDraftAttachmentsAtom(sessionId)) ?? []).length > 0,
+      });
+      if (action === 'steer') {
+        const steerMessage = expandSessionMentions(busyMessage, store.get(sessionRegistryAtom));
+        const result = await window.electronAPI
+          .invoke('ai:steerCurrentTurn', sessionId, steerMessage)
+          .catch((error: unknown) => {
+            console.error('[SessionTranscript] Failed to steer the running turn:', error);
+            return null;
+          }) as { delivered: boolean } | null;
+        if (result?.delivered) {
+          setLastSubmitAt(Date.now());
+          setDraftInput('');
+          clearAIInputHistory(sessionId);
+          resetHistory(sessionId);
+          blocked('steered_mid_turn');
+          return;
+        }
+      }
+      const queued = await handleQueue(busyMessage);
+      if (queued && action === 'interrupt') {
+        await sendQueuedNow();
+      }
       blocked('queued_while_loading');
       return;
     }
@@ -1389,7 +1442,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       }
       setIsProcessing(false);
     }
-  }, [sessionId, sessionData, isLoading, getEffectiveDocumentContext, aiMode, workspacePath, setDraftInput, setDraftAttachments, setLastSubmitAt, resetHistory, updateSessionStore, handleQueue, setIsProcessing, messages, sessionHasMessages, startedCliSessionId, mode, onClearSession, onClearAgentSession, clearAIInputHistory, provider, recordClaudeActivity]);
+  }, [sessionId, sessionData, isLoading, getEffectiveDocumentContext, aiMode, workspacePath, setDraftInput, setDraftAttachments, setLastSubmitAt, resetHistory, updateSessionStore, handleQueue, setIsProcessing, messages, sessionHasMessages, startedCliSessionId, mode, onClearSession, onClearAgentSession, clearAIInputHistory, provider, recordClaudeActivity, busySendBehavior, providerTakesMidTurnInput, sendQueuedNow]);
 
   // Launch a sibling session from a `launch: new-session` action prompt.
   // Builds the originating-session mention prefix here (in the renderer) so the
@@ -1591,22 +1644,8 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   }, [setStoppedPrompts, setDraftInput]);
 
   const handleSendNowQueuedPrompt = useCallback(async (_id: string, _prompt: string) => {
-    try {
-      // Two-step send-now: (1) interrupt the current turn (graceful for
-      // Claude Code, hard abort for other providers via the BaseAIProvider
-      // default); (2) explicitly trigger queue processing. The natural
-      // completion-handler path also triggers it, and the server's
-      // sessionsProcessingQueue guard de-dupes, so this is safe to call.
-      // We don't rely on the isLoading auto-effect because session:completed
-      // may race or, in some edge cases, may not fire cleanly after abort.
-      await window.electronAPI.invoke('ai:interruptCurrentTurn', sessionId);
-      if (workspacePath) {
-        await window.electronAPI.invoke('ai:triggerQueueProcessing', sessionId, workspacePath, 'send-now');
-      }
-    } catch (error) {
-      console.error('[SessionTranscript] Failed to interrupt for send-now:', error);
-    }
-  }, [sessionId, workspacePath]);
+    await sendQueuedNow();
+  }, [sendQueuedNow]);
 
   const handleCloseAndArchive = useCallback(async () => {
     // The helper shows an error message itself if the save fails. Stop here so the screen never says "archived" when it was not saved.
@@ -2858,7 +2897,11 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
           // Undefined lets AIInput build the default, which names the configured send key.
           mode === 'chat'
             ? "Ask a question. @ for files, @@ for sessions, / for commands"
-            : undefined
+            : isLoading && !isClaudeCliTerminalSession(provider)
+              && resolveBusySendAction(busySendBehavior, { midTurnInput: providerTakesMidTurnInput, hasAttachments: false }) !== 'queue'
+              // #1978: name what Enter does when the user chose something other than queueing.
+              ? BUSY_SEND_PLACEHOLDERS[resolveBusySendAction(busySendBehavior, { midTurnInput: providerTakesMidTurnInput, hasAttachments: false })]
+              : undefined
         }
         mode={aiMode as AIMode}
         onModeChange={handleAIModeChange}

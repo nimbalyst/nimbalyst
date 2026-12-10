@@ -58,6 +58,8 @@ export const SEND_BLOCKED_REASONS = [
   'cli_submit_failed',
   'submission_record_failed',
   'queued_while_loading',
+  // #1978: the message went into the running turn instead of a new one.
+  'steered_mid_turn',
   'mode_switch_failed',
   'slash_command_only',
   'slash_command_clear',

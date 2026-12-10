@@ -68,6 +68,13 @@ export interface AgentCapabilities {
   compaction: CompactionSupport;
 
   contextReporting: ContextReportingSupport;
+
+  /**
+   * The provider takes a user message while a turn is running, through
+   * `steerCurrentTurn()`, without the host queueing it or interrupting the
+   * turn first (#1978). Absent means false: the composer queues instead.
+   */
+  midTurnInput?: boolean;
 }
 
 /**
@@ -105,12 +112,14 @@ export const BUILTIN_AGENT_CAPABILITIES: Readonly<Record<AIProviderType, AgentCa
   'openai-compatible': TOKEN_COUNT_ONLY_CAPABILITIES,
 
   // The Claude Agent SDK reports its own commands and skills in the init
-  // payload and interprets `/compact` as a real command.
+  // payload and interprets `/compact` as a real command. Its streaming input
+  // takes a user message into a running turn.
   'claude-code': {
     slashCommands: true,
     skills: true,
     compaction: 'slash-command',
     contextReporting: 'context-window',
+    midTurnInput: true,
   },
 
   // The genuine CLI is driven by its PTY, not by this provider class:
