@@ -43,13 +43,15 @@ export type IdleWakeKind = 'live-task-wake' | 'message';
 interface HeldIdleWake {
   message: string;
   kind: IdleWakeKind;
+  /** The session's stop count when it was held; a Stop since cancels it. */
+  stopEpoch?: number;
 }
 
 const deferred = new Map<string, HeldIdleWake[]>();
 
-export function deferIdleWakeMessage(sessionId: string, message: string, kind: IdleWakeKind = 'message'): void {
+export function deferIdleWakeMessage(sessionId: string, message: string, kind: IdleWakeKind = 'message', stopEpoch?: number): void {
   const queue = deferred.get(sessionId);
-  const item = { message, kind };
+  const item = { message, kind, stopEpoch };
   if (queue) queue.push(item);
   else deferred.set(sessionId, [item]);
 }
@@ -89,6 +91,13 @@ export interface HeldIdleWakeReleaseDeps {
   isTurnRunning?: (sessionId: string) => boolean;
   /** The held results were dropped, so the provider stops waiting for their turn. */
   onDropped?: (sessionId: string) => void;
+  /**
+   * The session's stop count (Stop, or its provider destroyed). With it, only
+   * results held before a Stop are dropped: a session that is merely idle
+   * again (its turn ended, or Send now reset it) gets them delivered (V1-18).
+   * Without it, an inactive session drops them all.
+   */
+  stopEpoch?: (sessionId: string) => number;
   isSessionActive: (sessionId: string) => boolean;
   /**
    * Hand the held results to the session. Resolves true once they are handed
@@ -126,13 +135,15 @@ export function createHeldIdleWakeRelease(deps: HeldIdleWakeReleaseDeps) {
         deps.logInfo(`[AIService] Still holding ${held.length} teammate message(s) for session ${sessionId}: a turn is running`);
         return;
       }
-      if (!deps.isSessionActive(sessionId)) {
-        // Same rule as an unheld wake: a session that ended (stopped, or its
-        // deferred end ran) is not woken by a late background result.
-        removeDeferredIdleWakes(sessionId, held);
-        deps.logInfo(`[AIService] Dropping ${held.length} held teammate message(s) for ended session ${sessionId}`);
+      const cancelled = deps.stopEpoch
+        ? held.filter((item) => item.stopEpoch !== undefined && item.stopEpoch !== deps.stopEpoch!(sessionId))
+        : deps.isSessionActive(sessionId) ? [] : held;
+      if (cancelled.length > 0) {
+        // A session stopped since they were held is not woken by them.
+        removeDeferredIdleWakes(sessionId, cancelled);
+        deps.logInfo(`[AIService] Dropping ${cancelled.length} held teammate message(s) for session ${sessionId}: it was stopped while they were held`);
         deps.onDropped?.(sessionId);
-        return;
+        continue;
       }
       const group = nextDeliveryGroup(held);
       let delivered: boolean | 'held' = false;

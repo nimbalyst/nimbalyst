@@ -304,6 +304,8 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
   // The last background task settled during a drain and its result went out as a
   // wake that takes this live query (drainHandoff.ts). `cold` is the same report
   // for a fresh query, used when the wake cannot take this one. Any turn consumes it.
+  private stopCount = 0;
+  private abortIsTurnlessInterrupt = false;
   // The live CLI's own report of whether it is working (session_state_changed,
   // emitted because sdkOptionsBuilder sets CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS).
   // `seen` stays false for a CLI that does not send it. `afterNotification` is
@@ -1946,7 +1948,17 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     this.transportDied = false;
   }
 
+  /**
+   * How many times this session was stopped (abort()), not counting the abort
+   * Send now falls back to on a session with no turn. The host cancels
+   * in-flight background-result wakes when it changes (#2079).
+   */
+  public getStopCount(): number {
+    return this.stopCount;
+  }
+
   abort(): void {
+    if (!this.abortIsTurnlessInterrupt) this.stopCount++;
     console.log('[CLAUDE-CODE] Abort called, abortController:', this.abortController ? 'exists' : 'NULL');
     this.streamClosedRetryCount = 0;
     this.abnormalExitRetryCount = 0;
@@ -2102,8 +2114,14 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     const controller = this.abortController;
     if (!query) {
       console.log('[CLAUDE-CODE] interruptCurrentTurn: no active lead query, falling back to abort');
-      const outcome = await super.interruptCurrentTurn();
-      return { ...outcome, hadActiveTurn: false };
+      // A reset of a session with no turn, not a Stop (getStopCount).
+      this.abortIsTurnlessInterrupt = true;
+      try {
+        const outcome = await super.interruptCurrentTurn();
+        return { ...outcome, hadActiveTurn: false };
+      } finally {
+        this.abortIsTurnlessInterrupt = false;
+      }
     }
 
     console.log('[CLAUDE-CODE] interruptCurrentTurn: interrupting active lead query');

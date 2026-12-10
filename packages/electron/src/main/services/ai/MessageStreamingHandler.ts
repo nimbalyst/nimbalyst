@@ -309,8 +309,19 @@ function idleWakeProvider(sessionId: string): {
   onIdleWakeHeld?: () => void;
   onIdleWakeDropped?: () => void;
   canTakeIdleWakeNow?: () => boolean;
+  getStopCount?: () => number;
 } | null {
   return ProviderFactory.getProvider('claude-code', sessionId) as never;
+}
+
+/**
+ * Changes when the session is stopped (the provider's Stop count) or its
+ * provider is destroyed (deleted, archived). Send now's reset of a stuck
+ * session changes neither, so it cancels no wake (V1-18).
+ */
+function idleWakeStopEpoch(sessionId: string): number {
+  const provider = idleWakeProvider(sessionId);
+  return provider ? (provider.getStopCount?.() ?? 0) * 2 : -1;
 }
 
 export class MessageStreamingHandler {
@@ -336,10 +347,7 @@ export class MessageStreamingHandler {
   // A started idle wake counts as a running turn until the turn its send starts
   // takes the reservation in handle() (V1-02).
   private readonly wakeReservations = new Map<string, Array<{ consumed: boolean; cancelled: boolean }>>();
-  // Bumped when a session is stopped (session:interrupted), so a wake that was
-  // decided before a Stop never sends after it.
-  private readonly stopEpochs = new Map<string, number>();
-  private readonly unsubscribeStopEpochs: () => void;
+
   // Per-provider map of event -> currently-installed listener. Used by
   // installListener so handle() can re-wire its own subscriptions on every
   // ai:sendMessage call without nuking listeners owned by other modules.
@@ -363,6 +371,7 @@ export class MessageStreamingHandler {
       // Released again when that turn completes (#2079).
       isTurnRunning: (id) => this.isTurnRunning(id),
       isSessionActive: (id) => getSessionStateManager().isSessionActive(id),
+      stopEpoch: (id) => idleWakeStopEpoch(id),
       onDropped: (id) => idleWakeProvider(id)?.onIdleWakeDropped?.(),
       deliver: async (id, message, kind) => {
         const workspacePath = await getWorkspacePathForSession(id);
@@ -376,7 +385,7 @@ export class MessageStreamingHandler {
           // during the hand-off is re-checked by the listener, which holds the
           // message again itself ('held').
           isBlockedOnUser: () => false,
-          holdForUser: (heldId, heldMessage, heldKind) => deferIdleWakeMessage(heldId, heldMessage, heldKind),
+          holdForUser: (heldId, heldMessage, heldKind) => deferIdleWakeMessage(heldId, heldMessage, heldKind, idleWakeStopEpoch(heldId)),
         });
         const outcome = await wake({ sessionId: id, message, kind });
         return outcome === 'started' ? true : outcome === 'held' ? 'held' : outcome === 'dropped';
@@ -385,11 +394,7 @@ export class MessageStreamingHandler {
       logWarn: (message, error) => logger.main.warn(message, error),
     });
     this.releaseHeldWakes = releaseHeldWakes;
-    this.unsubscribeStopEpochs = getSessionStateManager().subscribe((stateEvent) => {
-      if (stateEvent.type === 'session:interrupted') {
-        this.stopEpochs.set(stateEvent.sessionId, (this.stopEpochs.get(stateEvent.sessionId) ?? 0) + 1);
-      }
-    });
+
     this.unsubscribePromptCleared = onSessionUnblocked((sessionId) => {
       void releaseHeldWakes(sessionId);
     });
@@ -469,8 +474,7 @@ export class MessageStreamingHandler {
       endSession: (id) => sessionStateManagerForWake.endSession(id),
       isTurnRunning: (id) => this.isTurnRunning(id),
       reserveTurn: (id) => this.reserveWakeTurn(id),
-      // A destroyed provider (session deleted or archived) changes it too.
-      stopEpoch: (id) => (this.stopEpochs.get(id) ?? 0) * 2 + (idleWakeProvider(id) ? 0 : 1),
+      stopEpoch: (id) => idleWakeStopEpoch(id),
       onHeld: (id) => idleWakeProvider(id)?.onIdleWakeHeld?.(),
       onDropped: (id) => idleWakeProvider(id)?.onIdleWakeDropped?.(),
       ...gate,
@@ -498,7 +502,6 @@ export class MessageStreamingHandler {
   destroy(): void {
     this.unsubscribeBatchListener();
     this.unsubscribePromptCleared();
-    this.unsubscribeStopEpochs();
   }
 
   /**
@@ -1250,7 +1253,7 @@ export class MessageStreamingHandler {
     // held until the prompt clears (#1557).
     const onTeammateMessageWhileIdle = this.createIdleWakeListener(() => effectiveWorkspacePath, {
       isBlockedOnUser: (id) => isSessionBlockedOnUser(id),
-      holdForUser: (id, message, kind) => deferIdleWakeMessage(id, message, kind),
+      holdForUser: (id, message, kind) => deferIdleWakeMessage(id, message, kind, idleWakeStopEpoch(id)),
     });
     this.installListener(provider, 'teammate:messageWhileIdle', onTeammateMessageWhileIdle);
 

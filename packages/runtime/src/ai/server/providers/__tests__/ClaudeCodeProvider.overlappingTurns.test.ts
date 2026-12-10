@@ -298,6 +298,18 @@ describe('overlapping ClaudeCodeProvider turns', () => {
     } finally { provider.abort(); await running; }
   });
 
+  // V1-18: the host cancels in-flight background-result wakes on Stop only.
+  // Send now on a session with no turn falls back to abort() internally; that
+  // reset is not a Stop and must not cancel them.
+  it('counts a Stop, but not the reset Send now does on a session with no turn', async () => {
+    const provider = await makeProvider();
+    const before = provider.getStopCount();
+    expect(await provider.interruptCurrentTurn()).toEqual(expect.objectContaining({ hadActiveTurn: false }));
+    expect(provider.getStopCount()).toBe(before);
+    provider.abort();
+    expect(provider.getStopCount()).toBe(before + 1);
+  });
+
   it('hard Stop stays responsive when an SDK interrupt acknowledgement is pending', async () => {
     const provider = await makeProvider();
     let acknowledge!: () => void;

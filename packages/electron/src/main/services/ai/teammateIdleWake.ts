@@ -119,28 +119,37 @@ export function createTeammateIdleWakeListener<W extends WakeTargetWindow>(deps:
     // a worktree the agent cd'd into and was adopted only in memory; loading
     // with it is rejected as cross-workspace, and the wake was lost.
     const workspacePath = (await deps.resolveOwnerWorkspacePath(data.sessionId)) ?? deps.turnWorkspacePath();
-    if (stoppedSince() || !deps.isSessionActive(data.sessionId)) return drop('while its workspace was resolved');
+    // Only a Stop or delete cancels it. A session reset to idle meanwhile (its
+    // turn ended, or Send now cleared a stuck state) still gets it (V1-18).
+    if (stoppedSince()) return drop('while its workspace was resolved');
     if (deps.isTurnRunning?.(data.sessionId)) return hold('a turn started while its workspace was resolved');
     const reservation = deps.reserveTurn?.(data.sessionId);
     // startSession below marks the session running; anything that stops the
     // send from starting must undo that or the session reads as running forever.
     const abandon = (message: string, error: unknown) => {
+      // The wake's own turn, or one started since, owns the state once it began.
+      const ownsState = !reservation?.superseded();
       reservation?.cancel();
       deps.logError(message, error);
       deps.onDropped?.(data.sessionId);
+      if (!ownsState) return;
       deps.endSession(data.sessionId).catch((endError) => {
         deps.logError('[AIService] Failed to end session after abandoned idle wake', endError);
       });
     };
-    // A Stop after startSession: the session must end again, not stay running.
+    const supersededByTurn = (): boolean => reservation ? reservation.superseded() : (deps.isTurnRunning?.(data.sessionId) ?? false);
+    // A Stop after startSession: the session must end again, not stay running,
+    // unless a turn started since owns its state now.
     const dropAfterStart = (when: string): 'dropped' => {
+      const ownsState = !supersededByTurn();
       reservation?.cancel();
-      deps.endSession(data.sessionId).catch((endError) => {
-        deps.logError('[AIService] Failed to end session after a stopped idle wake', endError);
-      });
+      if (ownsState) {
+        deps.endSession(data.sessionId).catch((endError) => {
+          deps.logError('[AIService] Failed to end session after a stopped idle wake', endError);
+        });
+      }
       return drop(when);
     };
-    const supersededByTurn = (): boolean => reservation ? reservation.superseded() : (deps.isTurnRunning?.(data.sessionId) ?? false);
     try {
       // Mark the session running so the UI shows the stop button before the
       // deferred send starts. startSession is idempotent.

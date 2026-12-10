@@ -176,5 +176,26 @@ describe('a wake that loses a race with Stop or a new turn', () => {
     expect(await race.wake({ sessionId: 's1', message: 'second' })).toBe('held');
     expect(race.held).toEqual(['second']);
   });
+
+  // V1-18: Send now's reset of a stuck session makes it inactive without a
+  // Stop. Only Stop and provider destruction cancel a wake; a reset does not.
+  it('still delivers a wake whose session was reset to idle by Send now while its workspace was resolved', async () => {
+    let resetNow = () => {};
+    const race = raceSetup({ resolveOwnerWorkspacePath: async () => { resetNow(); return OWNER; } });
+    resetNow = () => { race.state.active = false; };
+    const { wake } = setup({ ...race.deps, defer: (fn) => fn() });
+    expect(await wake({ sessionId: 's1', message: 'result' })).toBe('started');
+    expect(race.deps.sendMessage).toHaveBeenCalledWith(expect.anything(), 'result', 's1', OWNER);
+  });
+
+  it('never ends the state of a turn that started after a Stop, before the old send ran', async () => {
+    const race = raceSetup();
+    expect(await race.wake({ sessionId: 's1', message: 'result' })).toBe('started');
+    race.stop();
+    race.state.turnRunning = true;
+    race.runDeferred();
+    expect(race.deps.sendMessage).not.toHaveBeenCalled();
+    expect(race.deps.endSession).not.toHaveBeenCalled();
+  });
 });
 

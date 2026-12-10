@@ -143,5 +143,20 @@ describe('releasing held idle wakes', () => {
     expect(deliver.mock.calls.slice(1)).toEqual([['s1', 'teammate says hi\n\nanother result', 'message']]);
     expect(peekDeferredIdleWakeMessages('s1')).toEqual([]);
   });
+
+  // V1-18: a session reset to idle by Send now is not a stopped session. A
+  // result held across the reset is delivered; one held across a Stop is not.
+  it('delivers results held across a reset to idle, and drops only those held across a Stop', async () => {
+    let epoch = 0;
+    deferIdleWakeMessage('s1', 'before stop', 'message', epoch);
+    epoch = 1;
+    deferIdleWakeMessage('s1', 'after stop', 'message', epoch);
+    const deliver = vi.fn(async (_id: string, _message: string, _kind?: string) => true as const);
+    const { release } = releaseSetup({ isSessionActive: () => false, stopEpoch: () => epoch, deliver });
+
+    await release('s1');
+    expect(deliver.mock.calls).toEqual([['s1', 'after stop', 'message']]);
+    expect(peekDeferredIdleWakeMessages('s1')).toEqual([]);
+  });
 });
 
