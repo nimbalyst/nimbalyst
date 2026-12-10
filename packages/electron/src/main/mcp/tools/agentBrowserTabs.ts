@@ -17,7 +17,6 @@
  */
 
 import { createHash, randomUUID } from 'crypto';
-import { isAbsolute as isAbsolutePath, relative as relativePath, resolve as resolvePath } from 'path';
 import type { BrowserWindow } from 'electron';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import {
@@ -319,12 +318,6 @@ const DOCUMENT_FREE_TOOLS = new Set([
   'browser.close_session',
 ]);
 
-function isInsideDir(file: string, dir: string | undefined): boolean {
-  if (!dir) return false;
-  const rel = relativePath(resolvePath(dir), resolvePath(file));
-  return rel === '' || (!rel.startsWith('..') && !isAbsolutePath(rel));
-}
-
 /**
  * Keep an agent's browser tool call inside the agent's own project.
  *
@@ -333,9 +326,9 @@ function isInsideDir(file: string, dir: string | undefined): boolean {
  * `sessionId` is a string or absent (`close_session` coerces it with
  * `String`, the other tools ignore a non-string one), and `filePath` is a
  * string. Then: a session id that names another project's session is refused
- * as not found; with no session id, the document the tool would resolve to
- * (`filePath`, else the agent's active document) must be the caller's own
- * browser tab or a file inside the caller's project, or it is refused;
+ * as not found; with no session id, an agent browser tab the tool would
+ * resolve to (`filePath`, else the agent's active document) must be the
+ * caller's own, or it is refused;
  * `list_sessions` lists only the project's sessions; a named headless
  * `open_session` is given the project's id for that name.
  */
@@ -387,17 +380,18 @@ export async function scopeAgentBrowserToolCall(opts: {
     const tabBase = target.startsWith(AGENT_BROWSER_VIRTUAL_PREFIX)
       ? target.slice(AGENT_BROWSER_VIRTUAL_PREFIX.length).split('?')[0]
       : '';
-    let allowed: boolean;
-    if (tabBase) {
-      const sid = `browser-virtual:${tabBase}`;
-      allowed =
-        service.hasSession(sid) &&
-        service.getOwnerProject(sid) === normalizeBrowserProject(project);
-    } else if (isAbsolutePath(target)) {
-      allowed = isInsideDir(target, project) || isInsideDir(target, opts.workspacePath);
-    } else {
-      allowed = false;
-    }
+    // Any other document (a .browser.json or .html file anywhere) goes on:
+    // which session it reaches is only known once the renderer resolves its
+    // editor, and main refuses the tool's call on that session unless this
+    // project owns it (`agentSessionRefusal` in BrowserSessionHandlers). A
+    // folder test here wrongly refused a user-opened /tmp document whose
+    // session this project owns and wrongly allowed a nested project's file.
+    if (!tabBase) return { args };
+    // An agent tab is refused here as well, before the bridge would mount
+    // another project's tab editor to look up its session.
+    const sid = `browser-virtual:${tabBase}`;
+    const allowed =
+      service.hasSession(sid) && service.getOwnerProject(sid) === normalizeBrowserProject(project);
     return allowed ? { args } : { result: formatErrorResult(`No browser session: ${target}`) };
   }
 

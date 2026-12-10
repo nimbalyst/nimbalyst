@@ -16,27 +16,13 @@
  *    agent-owned *headless* sessions (rendered in a shared off-screen window)
  *    so an agent can drive a browser without the user opening a tab.
  *
- * Tool handlers run in the renderer, so they call the browserClient IPC
- * wrappers directly.
+ * Tool handlers run in the renderer and make every session call through
+ * `agentBrowserClient(context.workspacePath)`, which names the calling agent's
+ * project so main refuses a session that project does not own (#1728).
  */
 
 import type { ExtensionAITool, AIToolContext } from '@nimbalyst/extension-sdk';
-import {
-  clickInBrowserSession,
-  createBrowserSession,
-  destroyBrowserSession,
-  evaluateInBrowserSession,
-  getBrowserPageInfo,
-  listBrowserSessions,
-  navigateBrowserSession,
-  reloadBrowserSession,
-  goBackBrowserSession,
-  goForwardBrowserSession,
-  buildPreviewUrl,
-  screenshotBrowserSessionToFile,
-  scrollBrowserSession,
-  typeInBrowserSession,
-} from './browserClient';
+import { agentBrowserClient, buildPreviewUrl } from './browserClient';
 
 /** Imperative API an editor registers so editor-scoped tools can find its session. */
 export interface BrowserEditorAPI {
@@ -133,11 +119,9 @@ export const aiTools: ExtensionAITool[] = [
       try {
         // The calling agent's project selects the cookie jar; main never
         // substitutes the project the window happens to show.
-        const state = await createBrowserSession(sessionId, url, {
+        const state = await agentBrowserClient(context?.workspacePath).create(sessionId, url, {
           headless,
           viewport,
-          workspacePath: context?.workspacePath,
-          createdByAgent: true,
         });
         return {
           success: true,
@@ -170,11 +154,7 @@ export const aiTools: ExtensionAITool[] = [
       try {
         const url = await buildPreviewUrl(filePath, context.workspacePath);
         const sessionId = `agent-preview:${Date.now()}-${Math.random().toString(16).slice(2)}`;
-        const state = await createBrowserSession(sessionId, url, {
-          headless,
-          workspacePath: context.workspacePath,
-          createdByAgent: true,
-        });
+        const state = await agentBrowserClient(context.workspacePath).create(sessionId, url, { headless });
         return { success: true, message: `Preview opened for ${filePath}`, data: { sessionId, url, state } };
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };
@@ -187,9 +167,9 @@ export const aiTools: ExtensionAITool[] = [
     access: { kind: 'filesystem' } as const,
     description: 'List the ids of all open browser sessions (both editor-backed and agent-owned).',
     inputSchema: { type: 'object', properties: {} },
-    handler: async () => {
+    handler: async (_params, context) => {
       try {
-        const sessionIds = await listBrowserSessions();
+        const sessionIds = await agentBrowserClient(context?.workspacePath).list();
         return { success: true, data: { sessionIds } };
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };
@@ -206,11 +186,11 @@ export const aiTools: ExtensionAITool[] = [
       properties: { sessionId: { type: 'string', description: 'Session id to close.' } },
       required: ['sessionId'],
     },
-    handler: async (params) => {
+    handler: async (params, context) => {
       const sessionId = String(params.sessionId ?? '');
       if (!sessionId) return { success: false, error: 'sessionId is required' };
       try {
-        await destroyBrowserSession(sessionId);
+        await agentBrowserClient(context?.workspacePath).destroy(sessionId);
         return { success: true, message: `Closed ${sessionId}` };
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };
@@ -236,7 +216,7 @@ export const aiTools: ExtensionAITool[] = [
     handler: async (params, context) => {
       try {
         const sid = resolveSessionId(params, context);
-        await navigateBrowserSession(sid, String(params.url ?? ''));
+        await agentBrowserClient(context.workspacePath).navigate(sid, String(params.url ?? ''));
         return { success: true, message: `Navigating to ${params.url}` };
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };
@@ -252,7 +232,7 @@ export const aiTools: ExtensionAITool[] = [
     inputSchema: { type: 'object', properties: { ...SESSION_ID_PROP } },
     handler: async (params, context) => {
       try {
-        await reloadBrowserSession(resolveSessionId(params, context));
+        await agentBrowserClient(context.workspacePath).reload(resolveSessionId(params, context));
         return { success: true };
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };
@@ -268,7 +248,7 @@ export const aiTools: ExtensionAITool[] = [
     inputSchema: { type: 'object', properties: { ...SESSION_ID_PROP } },
     handler: async (params, context) => {
       try {
-        await goBackBrowserSession(resolveSessionId(params, context));
+        await agentBrowserClient(context.workspacePath).goBack(resolveSessionId(params, context));
         return { success: true };
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };
@@ -284,7 +264,7 @@ export const aiTools: ExtensionAITool[] = [
     inputSchema: { type: 'object', properties: { ...SESSION_ID_PROP } },
     handler: async (params, context) => {
       try {
-        await goForwardBrowserSession(resolveSessionId(params, context));
+        await agentBrowserClient(context.workspacePath).goForward(resolveSessionId(params, context));
         return { success: true };
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };
@@ -301,7 +281,7 @@ export const aiTools: ExtensionAITool[] = [
     inputSchema: { type: 'object', properties: { ...SESSION_ID_PROP } },
     handler: async (params, context) => {
       try {
-        const info = await getBrowserPageInfo(resolveSessionId(params, context));
+        const info = await agentBrowserClient(context.workspacePath).getPageInfo(resolveSessionId(params, context));
         return { success: true, data: info };
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };
@@ -330,7 +310,7 @@ export const aiTools: ExtensionAITool[] = [
         const target = targetFromParams(params);
         const x = typeof params.x === 'number' ? params.x : undefined;
         const y = typeof params.y === 'number' ? params.y : undefined;
-        await clickInBrowserSession(sid, { ...target, x, y });
+        await agentBrowserClient(context.workspacePath).click(sid, { ...target, x, y });
         return { success: true };
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };
@@ -357,7 +337,7 @@ export const aiTools: ExtensionAITool[] = [
     handler: async (params, context) => {
       try {
         const sid = resolveSessionId(params, context);
-        await typeInBrowserSession(sid, {
+        await agentBrowserClient(context.workspacePath).type(sid, {
           ...targetFromParams(params),
           text: String(params.text ?? ''),
           clear: params.clear === true,
@@ -387,7 +367,7 @@ export const aiTools: ExtensionAITool[] = [
     handler: async (params, context) => {
       try {
         const sid = resolveSessionId(params, context);
-        await scrollBrowserSession(sid, {
+        await agentBrowserClient(context.workspacePath).scroll(sid, {
           ...targetFromParams(params),
           dx: typeof params.dx === 'number' ? params.dx : undefined,
           dy: typeof params.dy === 'number' ? params.dy : undefined,
@@ -416,7 +396,7 @@ export const aiTools: ExtensionAITool[] = [
     handler: async (params, context) => {
       try {
         const sid = resolveSessionId(params, context);
-        const result = await evaluateInBrowserSession(sid, String(params.script ?? ''));
+        const result = await agentBrowserClient(context.workspacePath).evaluate(sid, String(params.script ?? ''));
         return { success: true, data: { result } };
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };
@@ -443,7 +423,7 @@ export const aiTools: ExtensionAITool[] = [
       }
       try {
         const sid = resolveSessionId(params, context);
-        const path = await screenshotBrowserSessionToFile(
+        const path = await agentBrowserClient(context.workspacePath).screenshotToFile(
           sid,
           context.workspacePath,
           typeof params.label === 'string' ? params.label : undefined,

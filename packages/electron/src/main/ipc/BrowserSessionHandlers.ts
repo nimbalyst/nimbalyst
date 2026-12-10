@@ -30,6 +30,7 @@ import { mkdir, writeFile } from 'fs/promises';
 import {
   BrowserSessionService,
   lookupWorktreeProjectPath,
+  normalizeBrowserProject,
   resolveBrowserJarProject,
   type BrowserSessionBounds,
   type BrowserNavigationState,
@@ -49,6 +50,7 @@ export const BROWSER_TRANSCRIPT_IMAGE_DIRNAME = 'transcript-images';
 
 interface CreatePayload {
   sessionId: string;
+  agentCaller?: AgentBrowserCaller;
   url: string;
   partition?: string;
   headless?: boolean;
@@ -68,6 +70,7 @@ interface BoundsPayload {
 
 interface SessionIdPayload {
   sessionId: string;
+  agentCaller?: AgentBrowserCaller;
 }
 
 interface NavigatePayload {
@@ -97,6 +100,55 @@ export function browserJarForCreate(
     return { workspacePath: requested };
   }
   return { partition: payload.partition, workspacePath: requested || senderProject };
+}
+
+/**
+ * Present on every browser IPC call an agent's browser tool makes (the browser
+ * extension's `agentBrowserClient` adds it), naming the calling agent's
+ * project or worktree. Absent on the user's own actions (editor tab, toolbar).
+ */
+export interface AgentBrowserCaller {
+  workspacePath?: string;
+}
+
+type AgentAccessService = Pick<BrowserSessionService, 'hasSession' | 'getOwnerProject'>;
+
+/**
+ * The one check every agent-made browser action passes through (#1728): an
+ * agent may act only on a live session its own project owns (worktrees map to
+ * their project; an agent with no project only on sessions with no owner).
+ * This runs where the session is finally known, after alias, headless-name,
+ * file-path and active-document resolution, so no way of choosing the session
+ * can lead around it. Returns the refusal error, or null when the call may
+ * proceed (always for calls that are not agent-made). `allowNew` lets a create
+ * of an id with no live session through; the jar rule decides its project.
+ */
+export async function agentSessionRefusal(
+  service: AgentAccessService,
+  payload: { sessionId?: unknown; agentCaller?: AgentBrowserCaller } | undefined,
+  opts?: {
+    allowNew?: boolean;
+    lookupWorktreeProject?: (path: string) => Promise<string | null | undefined>;
+  },
+): Promise<string | null> {
+  if (!payload || payload.agentCaller === undefined) return null;
+  // Resolve the caller's project first, so the owner comparison and the
+  // handler that follows run with no await between them.
+  const project = await agentProjectOf(payload.agentCaller, opts?.lookupWorktreeProject);
+  const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : '';
+  const refusal = `No browser session: ${sessionId || String(payload.sessionId ?? '')}`;
+  if (!sessionId) return refusal;
+  if (!service.hasSession(sessionId)) return opts?.allowNew ? null : refusal;
+  return service.getOwnerProject(sessionId) === normalizeBrowserProject(project) ? null : refusal;
+}
+
+/** The calling agent's project (a worktree maps to its project), or undefined for none. */
+async function agentProjectOf(
+  caller: AgentBrowserCaller | undefined,
+  lookupWorktreeProject: (path: string) => Promise<string | null | undefined> = lookupWorktreeProjectPath,
+): Promise<string | undefined> {
+  const callerPath = typeof caller?.workspacePath === 'string' ? caller.workspacePath : undefined;
+  return resolveBrowserJarProject(callerPath, lookupWorktreeProject);
 }
 
 /**
@@ -196,7 +248,22 @@ export function registerBrowserSessionHandlers(): void {
 
   const pendingCreates = new PendingBrowserCreates();
 
-  safeHandle('browser-session:create', async (event, payload: CreatePayload) => {
+  // Every channel that acts on an existing session registers through this, so
+  // an agent-made call is checked against the session's owner before the
+  // handler runs (#1728).
+  const handleSession = <P extends { sessionId?: unknown; agentCaller?: AgentBrowserCaller }>(
+    channel: string,
+    handler: (event: Electron.IpcMainInvokeEvent, payload: P) => Promise<unknown>,
+    opts?: { allowNew?: boolean },
+  ): void => {
+    safeHandle(channel, async (event, payload: P) => {
+      const refusal = await agentSessionRefusal(service, payload, opts);
+      if (refusal) return { success: false, error: refusal };
+      return handler(event, payload);
+    });
+  };
+
+  handleSession('browser-session:create', async (event, payload: CreatePayload) => {
     if (!payload?.sessionId || !payload?.url) {
       return { success: false, error: 'sessionId and url are required' };
     }
@@ -229,9 +296,9 @@ export function registerBrowserSessionHandlers(): void {
       logger.main.warn(`[BrowserSessionHandlers] create failed: ${message}`);
       return { success: false, error: message };
     }
-  });
+  }, { allowNew: true });
 
-  safeHandle('browser-session:destroy', async (_event, payload: SessionIdPayload) => {
+  handleSession('browser-session:destroy', async (_event, payload: SessionIdPayload) => {
     if (!payload?.sessionId) {
       return { success: false, error: 'sessionId is required' };
     }
@@ -240,7 +307,7 @@ export function registerBrowserSessionHandlers(): void {
     return { success: true };
   });
 
-  safeHandle('browser-session:attach', async (event, payload: BoundsPayload) => {
+  handleSession('browser-session:attach', async (event, payload: BoundsPayload) => {
     if (!payload?.sessionId || !payload?.bounds) {
       return { success: false, error: 'sessionId and bounds are required' };
     }
@@ -257,7 +324,7 @@ export function registerBrowserSessionHandlers(): void {
     }
   });
 
-  safeHandle('browser-session:detach', async (_event, payload: SessionIdPayload) => {
+  handleSession('browser-session:detach', async (_event, payload: SessionIdPayload) => {
     if (!payload?.sessionId) {
       return { success: false, error: 'sessionId is required' };
     }
@@ -265,7 +332,7 @@ export function registerBrowserSessionHandlers(): void {
     return { success: true };
   });
 
-  safeHandle('browser-session:set-bounds', async (_event, payload: BoundsPayload) => {
+  handleSession('browser-session:set-bounds', async (_event, payload: BoundsPayload) => {
     if (!payload?.sessionId || !payload?.bounds) {
       return { success: false, error: 'sessionId and bounds are required' };
     }
@@ -273,7 +340,7 @@ export function registerBrowserSessionHandlers(): void {
     return { success: true };
   });
 
-  safeHandle('browser-session:navigate', async (_event, payload: NavigatePayload) => {
+  handleSession('browser-session:navigate', async (_event, payload: NavigatePayload) => {
     if (!payload?.sessionId || !payload?.url) {
       return { success: false, error: 'sessionId and url are required' };
     }
@@ -286,7 +353,7 @@ export function registerBrowserSessionHandlers(): void {
     }
   });
 
-  safeHandle('browser-session:reload', async (_event, payload: SessionIdPayload) => {
+  handleSession('browser-session:reload', async (_event, payload: SessionIdPayload) => {
     if (!payload?.sessionId) {
       return { success: false, error: 'sessionId is required' };
     }
@@ -298,7 +365,7 @@ export function registerBrowserSessionHandlers(): void {
     }
   });
 
-  safeHandle('browser-session:go-back', async (_event, payload: SessionIdPayload) => {
+  handleSession('browser-session:go-back', async (_event, payload: SessionIdPayload) => {
     if (!payload?.sessionId) {
       return { success: false, error: 'sessionId is required' };
     }
@@ -310,7 +377,7 @@ export function registerBrowserSessionHandlers(): void {
     }
   });
 
-  safeHandle('browser-session:go-forward', async (_event, payload: SessionIdPayload) => {
+  handleSession('browser-session:go-forward', async (_event, payload: SessionIdPayload) => {
     if (!payload?.sessionId) {
       return { success: false, error: 'sessionId is required' };
     }
@@ -322,7 +389,7 @@ export function registerBrowserSessionHandlers(): void {
     }
   });
 
-  safeHandle('browser-session:screenshot', async (_event, payload: SessionIdPayload) => {
+  handleSession('browser-session:screenshot', async (_event, payload: SessionIdPayload) => {
     if (!payload?.sessionId) {
       return { success: false, error: 'sessionId is required' };
     }
@@ -383,21 +450,24 @@ export function registerBrowserSessionHandlers(): void {
     },
   );
 
-  safeHandle('browser-session:get-state', async (_event, payload: SessionIdPayload) => {
+  handleSession('browser-session:get-state', async (_event, payload: SessionIdPayload) => {
     if (!payload?.sessionId) {
       return { success: false, error: 'sessionId is required' };
     }
     return { success: true, state: service.getState(payload.sessionId) };
   });
 
-  safeHandle('browser-session:list-sessions', async () => {
+  safeHandle('browser-session:list-sessions', async (_event, payload?: { agentCaller?: AgentBrowserCaller }) => {
+    if (payload?.agentCaller !== undefined) {
+      return { success: true, sessionIds: service.listSessionsOwnedBy(await agentProjectOf(payload.agentCaller)) };
+    }
     return { success: true, sessionIds: service.listSessions() };
   });
 
   // Capture a screenshot and write it to a PNG file under the workspace,
   // returning the absolute path. Used by the agent screenshot tool so large
   // base64 blobs never travel through the renderer or the tool result.
-  safeHandle(
+  handleSession(
     'browser-session:screenshot-to-file',
     async (_event, payload: { sessionId: string; workspacePath: string; label?: string }) => {
       if (!payload?.sessionId || !payload?.workspacePath) {
@@ -426,7 +496,7 @@ export function registerBrowserSessionHandlers(): void {
 
   // ---- Interaction (agentic control) ----
 
-  safeHandle(
+  handleSession(
     'browser-session:evaluate',
     async (_event, payload: { sessionId: string; script: string }) => {
       if (!payload?.sessionId || typeof payload?.script !== 'string') {
@@ -441,7 +511,7 @@ export function registerBrowserSessionHandlers(): void {
     },
   );
 
-  safeHandle('browser-session:get-page-info', async (_event, payload: SessionIdPayload) => {
+  handleSession('browser-session:get-page-info', async (_event, payload: SessionIdPayload) => {
     if (!payload?.sessionId) {
       return { success: false, error: 'sessionId is required' };
     }
@@ -453,7 +523,7 @@ export function registerBrowserSessionHandlers(): void {
     }
   });
 
-  safeHandle(
+  handleSession(
     'browser-session:click',
     async (
       _event,
@@ -471,7 +541,7 @@ export function registerBrowserSessionHandlers(): void {
     },
   );
 
-  safeHandle(
+  handleSession(
     'browser-session:type',
     async (
       _event,
@@ -489,7 +559,7 @@ export function registerBrowserSessionHandlers(): void {
     },
   );
 
-  safeHandle(
+  handleSession(
     'browser-session:scroll',
     async (
       _event,

@@ -250,14 +250,28 @@ describe('agentBrowserTabs', () => {
       // The agent's own active document pointing at B's tab is refused the same way.
       const foreignActive = await call(undefined, tabPath('b-tab'));
       expect('result' in foreignActive && foreignActive.result.isError).toBe(true);
-      // A .browser.json document outside the caller's project is refused.
-      const foreignFile = await call(`${B}/login.browser.json`);
-      expect('result' in foreignFile && foreignFile.result.isError).toBe(true);
-
       const own = await call(tabPath('a-tab'));
       expect('args' in own && own.args.filePath).toBe(tabPath('a-tab'));
       const ownFile = await call(`${A}/site.browser.json`);
       expect('args' in ownFile).toBe(true);
+    });
+
+    it('passes a browser document path through to the tool, whose session main checks, inside or outside the project', async () => {
+      // Which session a file path reaches is only known once the renderer
+      // resolves its editor; main refuses it there unless the caller's project
+      // owns it, so the entrance neither refuses a user-opened /tmp document
+      // whose session A owns nor relies on folder nesting (#1728).
+      const service = createFakeService();
+      for (const filePath of ['/tmp/site.browser.json', `${A}/site.browser.json`]) {
+        const scoped = await scopeAgentBrowserToolCall({
+          toolName: 'browser.get_page_info',
+          args: { filePath },
+          agentSessionId: 'agent-a',
+          workspacePath: A,
+          deps: { service, ...noWorktrees },
+        });
+        expect('args' in scoped && scoped.args.filePath).toBe(filePath);
+      }
     });
 
     it('scopes the exact id close_session will act on when sessionId is not a string', async () => {
