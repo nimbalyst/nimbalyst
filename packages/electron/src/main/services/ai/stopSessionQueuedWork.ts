@@ -61,3 +61,34 @@ export async function stopSessionQueuedWork(sessionId: string): Promise<StoppedQ
 
   return result;
 }
+
+/**
+ * Desktop Stop on a Claude Code CLI (terminal) session. The Stop button sends
+ * the escalating terminal interrupt (`claude-cli:interrupt`), not
+ * `ai:cancelRequest`, so this is where that Stop ends the queue and wakeups
+ * too (#1744). They are stopped before the interrupt: once the CLI goes idle,
+ * the PID-idle flusher types the next pending prompt into it.
+ */
+export async function stopClaudeCliTurn<R>(sessionId: string, interrupt: (sessionId: string) => Promise<R>): Promise<R> {
+  const { stoppedPrompts } = await stopSessionQueuedWork(sessionId);
+  if (stoppedPrompts.length > 0) {
+    try {
+      const [{ publishQueuedPromptsToSync }, { getSyncProvider }, { getQueuedPromptsStore }] = await Promise.all([
+        import('./queuedPromptSyncPublisher'),
+        import('../SyncManager'),
+        import('../RepositoryManager'),
+      ]);
+      await publishQueuedPromptsToSync(
+        {
+          listPending: (id) => getQueuedPromptsStore().listPending(id),
+          getSyncProvider,
+          logWarn: (message) => logger.main.warn(message),
+        },
+        sessionId,
+      );
+    } catch (error) {
+      logger.main.error(`[AIService] Stop: queue sync publish failed for ${sessionId} (#1744):`, error);
+    }
+  }
+  return interrupt(sessionId);
+}

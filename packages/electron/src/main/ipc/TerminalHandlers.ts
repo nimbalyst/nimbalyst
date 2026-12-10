@@ -448,7 +448,10 @@ export function registerTerminalHandlers(): void {
     if (!sessionId || typeof sessionId !== 'string') {
       throw new Error('sessionId is required and must be a string');
     }
-    return manager.interruptClaudeCliTurn(sessionId);
+    // Only the Stop button sends this, so it also stops the session's queue
+    // and scheduled wakeups, like Stop on every other session (#1744).
+    const { stopClaudeCliTurn } = await import('../services/ai/stopSessionQueuedWork');
+    return stopClaudeCliTurn(sessionId, (id) => manager.interruptClaudeCliTurn(id));
   });
 
   /**

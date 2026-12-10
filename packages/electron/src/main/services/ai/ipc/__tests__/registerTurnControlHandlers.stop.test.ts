@@ -46,12 +46,14 @@ vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
   AISessionsRepository: { get: async () => mocks.session },
 }));
 vi.mock('../../../RepositoryManager', () => ({ getQueuedPromptsStore: () => mocks.queueStore }));
+vi.mock('../../../SyncManager', () => ({ getSyncProvider: () => null }));
 
 import { SQLiteDatabase } from '../../../../database/sqlite/SQLiteDatabase';
 import { createPGLiteQueuedPromptsStore } from '../../../PGLiteQueuedPromptsStore';
 import { createPGLiteSessionWakeupsStore } from '../../../PGLiteSessionWakeupsStore';
 import { SessionWakeupScheduler } from '../../../SessionWakeupScheduler';
 import { registerTurnControlHandlers } from '../registerTurnControlHandlers';
+import { stopClaudeCliTurn } from '../../stopSessionQueuedWork';
 import type { AIServiceContext } from '../AIServiceContext';
 
 describe('ai:cancelRequest (#1744)', () => {
@@ -70,6 +72,7 @@ describe('ai:cancelRequest (#1744)', () => {
     const handle = sqlite.getRawHandle()!;
     handle.prepare("INSERT INTO ai_sessions(id, provider, title) VALUES ('s1', 'claude-code', 'S1')").run();
     handle.prepare("INSERT INTO ai_sessions(id, provider, title) VALUES ('other', 'claude-code', 'Other')").run();
+    handle.prepare("INSERT INTO ai_sessions(id, provider, title) VALUES ('cli1', 'claude-code-cli', 'CLI')").run();
     mocks.queueStore = createPGLiteQueuedPromptsStore(sqlite as never);
     mocks.handlers.clear();
     mocks.provider.abort.mockClear();
@@ -126,5 +129,42 @@ describe('ai:cancelRequest (#1744)', () => {
 
     // Another session's queue is untouched.
     expect((await store.listPending('other')).map((r: { id: string }) => r.id)).toEqual(['q-other']);
+  });
+
+  // The Stop button on a Claude Code CLI (terminal) session goes through the
+  // escalating terminal interrupt, not ai:cancelRequest. It used to leave the
+  // queue for the PID-idle flusher to type into the CLI right after Stop.
+  it('stops a CLI session\'s queue and wakeups before interrupting its terminal', async () => {
+    const store = mocks.queueStore;
+    await store.create({ id: 'c1', sessionId: 'cli1', prompt: 'first queued' });
+    await store.create({ id: 'c2', sessionId: 'cli1', prompt: 'second queued' });
+
+    const wakeupsStore = createPGLiteSessionWakeupsStore(sqlite as never);
+    const executor = vi.fn(async () => ({ triggered: true }));
+    const scheduler = SessionWakeupScheduler.getInstance();
+    scheduler.configure({ store: wakeupsStore, executor, broadcastChanged: () => {}, hasWorkspaceWindow: () => true });
+    await scheduler.start();
+    await wakeupsStore.create({ id: 'cw1', sessionId: 'cli1', workspaceId: '/ws', prompt: 'continue', fireAt: Date.now() + 60_000 });
+
+    let pendingAtInterrupt: string[] | undefined;
+    const interrupt = vi.fn(async (sessionId: string) => {
+      pendingAtInterrupt = (await store.listPending(sessionId)).map((row: { id: string }) => row.id);
+      return { success: true, resolvedAfter: 'first-interrupt' as const };
+    });
+
+    await expect(stopClaudeCliTurn('cli1', interrupt)).resolves.toEqual({ success: true, resolvedAfter: 'first-interrupt' });
+    expect(interrupt).toHaveBeenCalledWith('cli1');
+    // Nothing was left for the flusher to type once the CLI went idle.
+    expect(pendingAtInterrupt).toEqual([]);
+    expect(await store.claim('c1')).toBeNull();
+    expect(await store.claim('c2')).toBeNull();
+    const rows = await store.listForSession('cli1', { includeCompleted: true });
+    expect(rows.map((r: { id: string; status: string }) => [r.id, r.status]).sort()).toEqual([
+      ['c1', 'stopped'],
+      ['c2', 'stopped'],
+    ]);
+    expect((await wakeupsStore.get('cw1'))?.status).toBe('cancelled');
+    expect(await scheduler.runNow('cw1')).toBeNull();
+    expect(executor).not.toHaveBeenCalled();
   });
 });
