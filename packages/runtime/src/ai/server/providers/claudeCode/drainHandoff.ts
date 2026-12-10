@@ -39,6 +39,14 @@ export const LIVE_WAKE_TIMEOUT_MS = 60_000;
 export const CLI_TURN_START_MS = 15_000;
 
 /**
+ * How long a wake turn waits, with no frame at all, for a CLI that reports its
+ * state to show either a turn of its own or idle. Any frame (an api_retry
+ * included) restarts it. Past it the CLI is closed and the results go out on a
+ * new query, so they are delivered and the session is not left waiting (#2079).
+ */
+export const CLI_STATE_EVIDENCE_MS = 5 * 60_000;
+
+/**
  * True for a frame that belongs to a CLI turn. Other frames can still trail the
  * previous turn's `result` (a prompt suggestion, an older CLI's duplicate task
  * notification) and do not show that the CLI started one.

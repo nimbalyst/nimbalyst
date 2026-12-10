@@ -43,6 +43,7 @@ vi.mock('../claudeCode/drainHandoff', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../claudeCode/drainHandoff')>()),
   LIVE_WAKE_TIMEOUT_MS: 400,
   CLI_TURN_START_MS: 300,
+  CLI_STATE_EVIDENCE_MS: 1500,
 }));
 
 const queryMock = vi.fn();
@@ -1864,6 +1865,46 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
     expect(wake.filter((chunk) => chunk.type === 'text').map((chunk) => chunk.content)).toEqual(['CLI_OWN_TURN']);
     expect(live.prompts).toHaveLength(1);
     expect(idleMessages).toHaveLength(1);
+  });
+
+  // V1-19: a CLI that reports state but then sends neither idle nor a turn
+  // left the wake turn waiting forever with no watchdog. Past the evidence
+  // window (any frame restarts it), the CLI is closed and the result goes out
+  // once on a new query, so it is delivered and the session is not stuck.
+  it('closes a reporting CLI that sends no idle and no turn, and delivers the result once on a new query', async () => {
+    const { provider } = await makeProvider();
+    const live = liveQuery();
+    queryMock.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+      live.attach(prompt);
+      return live.query;
+    });
+    const idleMessages: Array<{ message: string; kind?: string }> = [];
+    provider.on('teammate:messageWhileIdle', (payload) => idleMessages.push(payload));
+
+    live.send(
+      INIT_CHUNK,
+      leadToolUse('msg_1', 'toolu_task_1', 'sleep 4'),
+      backgroundShell('task_1', 'sleep 4'),
+      launchAck('toolu_task_1'),
+      shellSettled('task_1'),
+      assistantText('msg_2', 'STORY'),
+      LEAD_RESULT,
+      sessionState('running'),
+    );
+    const firstTurn = runTurn(provider, 'start the shell, then write a story');
+    await waitFor(() => idleMessages.length === 1);
+
+    const wakeTurn = runTurn(provider, idleMessages[0].message);
+    await firstTurn;
+    let wakeEnded = false;
+    void wakeTurn.then(() => { wakeEnded = true; });
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    expect(wakeEnded).toBe(true);
+    expect(live.prompts).toHaveLength(1);
+    expect(live.close).toHaveBeenCalled();
+    expect(idleMessages).toHaveLength(2);
+    expect(idleMessages[1].message).toContain('sleep 4');
+    expect(idleMessages[1].message).toContain('closed the Claude Code process');
   });
 
   it('sends the wake as soon as the CLI reports it went idle without a turn of its own', async () => {

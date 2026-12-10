@@ -137,6 +137,7 @@ import {
   DrainHandoff,
   LIVE_WAKE_TIMEOUT_MS,
   CLI_TURN_START_MS,
+  CLI_STATE_EVIDENCE_MS,
   startsCliTurn,
   parkedUntilAborted,
   type AdoptedQuery,
@@ -1063,12 +1064,15 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           // starts a turn or reports idle; only one that never reports falls back
           // to the silence window (with the duplicate-prompt risk that carries).
           const cliTurnTimerArmed = awaitingCliTurn && !this.cliSessionState.seen;
-          const watchdogActive = !parked && (awaitingSuggestion || cliTurnTimerArmed || (!awaitingCliTurn && (bindUuid !== null ? foreignResultSeen : shouldArmStreamStallWatchdog({
+          // A reporting CLI still gets a bound: silence past CLI_STATE_EVIDENCE_MS
+          // with neither idle nor a turn start closes it (V1-19).
+          const cliEvidenceTimerArmed = awaitingCliTurn && this.cliSessionState.seen;
+          const watchdogActive = !parked && (awaitingSuggestion || awaitingCliTurn || (bindUuid !== null ? foreignResultSeen : shouldArmStreamStallWatchdog({
             resultReceivedTime: state.resultReceivedTime,
             outstandingToolCalls: state.outstandingToolCalls,
             hasRunningTasks: this.hasRunningTasks(),
             hasPendingUserInteraction: this.hasPendingUserInteraction(),
-          }))));
+          })));
           const nextPromise: Promise<IteratorResult<any>> = parked
             ? parkedUntilAborted(turnController?.signal)
             : carriedNext ?? iterator.next();
@@ -1077,7 +1081,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
             nextPromise,
             interruptPromise,
             watchdogActive,
-            stallMs: awaitingSuggestion ? suggestionWaitMs : cliTurnTimerArmed ? CLI_TURN_START_MS : streamStallMs,
+            stallMs: awaitingSuggestion ? suggestionWaitMs : cliTurnTimerArmed ? CLI_TURN_START_MS : cliEvidenceTimerArmed ? CLI_STATE_EVIDENCE_MS : streamStallMs,
           });
 
           if (raceResult.kind === 'interrupted') {
@@ -1109,6 +1113,12 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
             // Close it, so that turn can no longer come, and deliver the results
             // once on a new query.
             console.warn(`[CLAUDE-CODE] DRAIN_HANDOFF: the CLI started no turn about the settled task(s) within ${CLI_TURN_START_MS}ms and reports no state; closing it and delivering the results on a new query`);
+            closeCliAndDeliverCold(nextPromise);
+            break;
+          }
+
+          if (raceResult.kind === 'stalled' && cliEvidenceTimerArmed) {
+            console.warn(`[CLAUDE-CODE] DRAIN_HANDOFF: the CLI reported neither idle nor a turn about the settled task(s) within ${CLI_STATE_EVIDENCE_MS}ms of silence; closing it and delivering the results on a new query`);
             closeCliAndDeliverCold(nextPromise);
             break;
           }
