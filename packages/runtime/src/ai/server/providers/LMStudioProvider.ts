@@ -29,6 +29,16 @@ interface CompletedToolCall {
   resultContent: string;
 }
 
+/** A tool call being assembled from streamed fragments. */
+interface PendingToolCall {
+  index: number;
+  id: string;
+  name: string;
+  args: string;
+  /** Live editor streaming state, for streamContent only. */
+  stream?: { started: boolean; ended: boolean; sent: string; config: any; rawContent?: string };
+}
+
 interface CompletionRoundResult {
   content: string;
   toolCalls: CompletedToolCall[];
@@ -417,9 +427,9 @@ export class LMStudioProvider extends BaseAIProvider {
   }
 
   /**
-   * Run one streamed /v1/chat/completions request. Text and tool events are
-   * yielded as they arrive; tool calls are executed as soon as their
-   * arguments are complete. Returns the round's text and executed tool calls
+   * Run one streamed /v1/chat/completions request. Text and streamed edits
+   * are yielded as they arrive; tool calls run in index order once the
+   * round's calls are final (finish_reason or end of stream). Returns the round's text and executed tool calls
    * so the caller can decide whether to continue the loop.
    */
   private async *streamCompletionRound(
@@ -454,11 +464,11 @@ export class LMStudioProvider extends BaseAIProvider {
     // before the first tool call is logged so the transcript keeps the order
     // the model produced.
     let unloggedText = '';
-    let currentToolCall: any = null;
-    let toolCallBuffer = '';
-    let isStreamingContent = false;
-    let streamContentBuffer = '';
-    let streamConfig: any = null;
+    // Tool calls in this round, keyed by tool_calls[].index. Fragments of
+    // different calls can interleave, so each call accumulates on its own and
+    // runs only once the round's tool calls are final (#1951 review).
+    const pendingCalls = new Map<number, PendingToolCall>();
+    let lastIndex = -1;
     let chunkCount = 0;
     let streamDone = false;
 
@@ -534,204 +544,212 @@ export class LMStudioProvider extends BaseAIProvider {
         }
 
         // Handle tool calls (OpenAI format)
-        if (!delta?.tool_calls) continue;
-
-        for (const toolCall of delta.tool_calls) {
-          if (toolCall.id) {
-            // A new call starting while the previous one never parsed: run it
-            // with whatever arguments arrived.
-            if (currentToolCall && !isStreamingContent) {
-              yield* this.finishToolCall(currentToolCall, toolCallBuffer, sessionId, result, flushText);
-            }
-            currentToolCall = {
-              id: toolCall.id,
-              type: toolCall.type,
-              function: {
-                name: toolCall.function?.name || '',
-                arguments: ''
-              }
-            };
-            toolCallBuffer = '';
-          }
-
-          if (!toolCall.function?.arguments || !currentToolCall) continue;
-
-          // Accumulate function arguments
-          toolCallBuffer += toolCall.function.arguments;
-
-          // Special handling for streamContent to enable true streaming
-          if (currentToolCall.function.name === 'streamContent') {
-            if (!isStreamingContent && toolCallBuffer.includes('"content"')) {
-              const positionMatch = toolCallBuffer.match(/"position"\s*:\s*"([^"]+)"/);
-              const insertAfterMatch = toolCallBuffer.match(/"insertAfter"\s*:\s*"([^"]+)"/);
-              // Default to cursor if position not found yet
-              const position = positionMatch ? positionMatch[1] : 'cursor';
-
-              isStreamingContent = true;
-              streamConfig = {
-                position: position,
-                insertAfter: insertAfterMatch ? insertAfterMatch[1] : undefined,
-                insertAtEnd: position === 'end',
-                mode: 'after'
-              };
-
-              yield {
-                type: 'stream_edit_start',
-                config: streamConfig
-              };
-
-              // Initialize stream content buffer to track what we've sent
-              streamContentBuffer = '';
-            }
-
-            if (!isStreamingContent) continue;
-
-            const contentMatch = toolCallBuffer.match(/"content"\s*:\s*"/);
-            if (!contentMatch || contentMatch.index === undefined) continue;
-
-            // Find where content value starts (after the matched pattern)
-            const contentStartIndex = contentMatch.index + contentMatch[0].length;
-
-            // Find potential end of content (look for ", but handle escaped quotes)
-            let contentEndIndex = -1;
-            let escaped = false;
-            for (let i = contentStartIndex; i < toolCallBuffer.length; i++) {
-              if (toolCallBuffer[i] === '\\' && !escaped) {
-                escaped = true;
-                continue;
-              }
-              if (toolCallBuffer[i] === '"' && !escaped) {
-                contentEndIndex = i;
-                break;
-              }
-              escaped = false;
-            }
-
-            if (contentEndIndex > 0) {
-              // We have complete content
-              const rawContent = toolCallBuffer.substring(contentStartIndex, contentEndIndex);
-
-              // Only send new content that hasn't been streamed yet
-              if (rawContent.length > streamContentBuffer.length) {
-                const unescaped = unescapeJsonFragment(rawContent.substring(streamContentBuffer.length));
-                if (unescaped.length > 0) {
-                  yield {
-                    type: 'stream_edit_content',
-                    content: unescaped
-                  };
-                }
-                streamContentBuffer = rawContent;
-              }
-
-              // End streaming since content is complete
-              yield {
-                type: 'stream_edit_end'
-              };
-
-              const toolId = currentToolCall.id || `tool-${Date.now()}`;
-              const toolResult = { success: true, message: 'Content streamed to editor' };
-
-              // Log streamContent tool call to database
-              if (sessionId) {
-                await flushText();
-                // Parse full args for logging
-                let fullArgs: any = {};
-                try {
-                  fullArgs = JSON.parse(toolCallBuffer);
-                } catch (e) {
-                  fullArgs = { content: rawContent, position: streamConfig?.position || 'cursor' };
-                }
-                this.logToolUseAndResult(sessionId, toolId, 'streamContent', fullArgs, JSON.stringify(toolResult), false);
-              }
-
-              // Yield tool_call event so AIService can track it
-              yield {
-                type: 'tool_call',
-                toolCall: {
-                  id: toolId,
-                  name: 'streamContent',
-                  arguments: { content: rawContent, position: streamConfig?.position || 'cursor' },
-                  result: { success: true, output: 'Content streamed to editor' }
-                }
-              };
-
-              result.toolCalls.push({
-                id: toolId,
-                name: 'streamContent',
-                argumentsJson: toolCallBuffer,
-                resultContent: JSON.stringify(toolResult),
-              });
-
-              isStreamingContent = false;
-              streamContentBuffer = '';
-              streamConfig = null;
-              currentToolCall = null;
-              toolCallBuffer = '';
+        if (delta?.tool_calls) {
+          for (const toolCall of delta.tool_calls) {
+            let index: number;
+            if (typeof toolCall.index === 'number') {
+              index = toolCall.index;
+            } else if (toolCall.id && ![...pendingCalls.values()].some((c) => c.id === toolCall.id)) {
+              // Servers that omit index: a new id starts the next call.
+              index = pendingCalls.size === 0 ? 0 : Math.max(...pendingCalls.keys()) + 1;
             } else {
-              // Content not complete yet, but we can stream what we have so far
-              const partialContent = toolCallBuffer.substring(contentStartIndex);
-              if (partialContent.length > streamContentBuffer.length) {
-                const newContent = partialContent.substring(streamContentBuffer.length);
-                // Don't send incomplete escape sequences
-                const safeEndIndex = newContent.endsWith('\\') ? newContent.length - 1 : newContent.length;
-                if (safeEndIndex > 0) {
-                  const unescaped = unescapeJsonFragment(newContent.substring(0, safeEndIndex));
-                  if (unescaped.length > 0) {
-                    yield {
-                      type: 'stream_edit_content',
-                      content: unescaped
-                    };
-                  }
-                  streamContentBuffer = partialContent.substring(0, streamContentBuffer.length + safeEndIndex);
-                }
-              }
+              index = lastIndex;
             }
-            continue;
-          }
+            if (index < 0) continue;
+            lastIndex = index;
 
-          // Not streaming: run the tool once its arguments parse as complete JSON
-          let args: any;
-          try {
-            args = JSON.parse(toolCallBuffer);
-          } catch {
-            // Arguments not complete yet, continue accumulating
-            continue;
+            let call = pendingCalls.get(index);
+            if (!call) {
+              call = { index, id: '', name: '', args: '' };
+              pendingCalls.set(index, call);
+            }
+            if (toolCall.id) call.id = toolCall.id;
+            if (toolCall.function?.name) call.name = toolCall.function.name;
+            if (toolCall.function?.arguments) call.args += toolCall.function.arguments;
+
+            // streamContent streams its content into the editor while the
+            // arguments arrive; the tool call itself is recorded at finalise.
+            if (call.name === 'streamContent' && toolCall.function?.arguments) {
+              yield* this.streamContentProgress(call);
+            }
           }
-          yield* this.runToolCall(currentToolCall, args, toolCallBuffer, sessionId, result, flushText);
-          currentToolCall = null;
-          toolCallBuffer = '';
+        }
+
+        // The model finished this choice: its tool calls are final.
+        if (json.choices?.[0]?.finish_reason && pendingCalls.size > 0) {
+          yield* this.finalizeToolCalls(pendingCalls, sessionId, result, flushText);
         }
       }
     }
 
-    // A call whose arguments never parsed mid-stream (for example a tool with
-    // no arguments, which streams an empty string) still runs.
-    if (currentToolCall && !isStreamingContent) {
-      yield* this.finishToolCall(currentToolCall, toolCallBuffer, sessionId, result, flushText);
+    // Calls still pending when the stream ends (no finish_reason sent).
+    if (pendingCalls.size > 0) {
+      yield* this.finalizeToolCalls(pendingCalls, sessionId, result, flushText);
     }
 
     await flushText();
     return result;
   }
 
-  /** Run a pending call whose arguments are as complete as they will get. */
-  private async *finishToolCall(
-    toolCall: any,
-    argsBuffer: string,
+  /** Run every pending call in index order, then clear them. */
+  private async *finalizeToolCalls(
+    pendingCalls: Map<number, PendingToolCall>,
     sessionId: string | undefined,
     result: CompletionRoundResult,
     flushText: () => Promise<void>,
   ): AsyncGenerator<StreamChunk, void> {
-    let args: any = {};
-    const trimmed = argsBuffer.trim();
-    if (trimmed) {
-      try {
-        args = JSON.parse(trimmed);
-      } catch {
-        args = {};
+    const calls = [...pendingCalls.values()].sort((a, b) => a.index - b.index);
+    pendingCalls.clear();
+    for (const call of calls) {
+      if (!call.id) call.id = `tool-${Date.now()}-${call.index}`;
+      if (call.name === 'streamContent' && call.stream?.started) {
+        yield* this.recordStreamedContent(call, sessionId, result, flushText);
+        continue;
+      }
+      const trimmed = call.args.trim();
+      let args: any = {};
+      if (trimmed) {
+        try {
+          args = JSON.parse(trimmed);
+        } catch {
+          // Never run a tool with arguments we could not read.
+          const error = `The model sent arguments for ${call.name || 'a tool'} that are not valid JSON.`;
+          yield { type: 'tool_error', toolError: { name: call.name, arguments: { raw: trimmed }, error, result: { success: false, error } } };
+          const resultContent = JSON.stringify({ success: false, error });
+          if (sessionId) {
+            await flushText();
+            this.logToolUseAndResult(sessionId, call.id, call.name, { raw: trimmed }, resultContent, true);
+          }
+          result.toolCalls.push({ id: call.id, name: call.name, argumentsJson: trimmed, resultContent });
+          continue;
+        }
+      }
+      yield* this.runToolCall(
+        { id: call.id, function: { name: call.name } },
+        args,
+        trimmed || '{}',
+        sessionId,
+        result,
+        flushText,
+      );
+    }
+  }
+
+  /** Stream the `content` argument of a streamContent call as it arrives. */
+  private async *streamContentProgress(call: PendingToolCall): AsyncGenerator<StreamChunk, void> {
+    const buffer = call.args;
+    if (!call.stream) {
+      if (!buffer.includes('"content"')) return;
+      const positionMatch = buffer.match(/"position"\s*:\s*"([^"]+)"/);
+      const insertAfterMatch = buffer.match(/"insertAfter"\s*:\s*"([^"]+)"/);
+      // Default to cursor if position not found yet
+      const position = positionMatch ? positionMatch[1] : 'cursor';
+      call.stream = {
+        started: true,
+        ended: false,
+        sent: '',
+        config: {
+          position,
+          insertAfter: insertAfterMatch ? insertAfterMatch[1] : undefined,
+          insertAtEnd: position === 'end',
+          mode: 'after',
+        },
+      };
+      yield { type: 'stream_edit_start', config: call.stream.config };
+    }
+    const stream = call.stream;
+    if (stream.ended) return;
+
+    const contentMatch = buffer.match(/"content"\s*:\s*"/);
+    if (!contentMatch || contentMatch.index === undefined) return;
+    const contentStartIndex = contentMatch.index + contentMatch[0].length;
+
+    // Find the closing quote of the content value, skipping escaped quotes
+    let contentEndIndex = -1;
+    let escaped = false;
+    for (let i = contentStartIndex; i < buffer.length; i++) {
+      if (buffer[i] === '\\' && !escaped) {
+        escaped = true;
+        continue;
+      }
+      if (buffer[i] === '"' && !escaped) {
+        contentEndIndex = i;
+        break;
+      }
+      escaped = false;
+    }
+
+    if (contentEndIndex > 0) {
+      const rawContent = buffer.substring(contentStartIndex, contentEndIndex);
+      if (rawContent.length > stream.sent.length) {
+        const unescaped = unescapeJsonFragment(rawContent.substring(stream.sent.length));
+        if (unescaped.length > 0) yield { type: 'stream_edit_content', content: unescaped };
+        stream.sent = rawContent;
+      }
+      stream.rawContent = rawContent;
+      stream.ended = true;
+      yield { type: 'stream_edit_end' };
+      return;
+    }
+
+    // Content not complete yet: stream what is safe so far
+    const partialContent = buffer.substring(contentStartIndex);
+    if (partialContent.length > stream.sent.length) {
+      const newContent = partialContent.substring(stream.sent.length);
+      // Don't send an incomplete escape sequence
+      const safeEndIndex = newContent.endsWith('\\') ? newContent.length - 1 : newContent.length;
+      if (safeEndIndex > 0) {
+        const unescaped = unescapeJsonFragment(newContent.substring(0, safeEndIndex));
+        if (unescaped.length > 0) yield { type: 'stream_edit_content', content: unescaped };
+        stream.sent = partialContent.substring(0, stream.sent.length + safeEndIndex);
       }
     }
-    yield* this.runToolCall(toolCall, args, trimmed || '{}', sessionId, result, flushText);
+  }
+
+  /** Record a finished streamContent call as a tool call with its result. */
+  private async *recordStreamedContent(
+    call: PendingToolCall,
+    sessionId: string | undefined,
+    result: CompletionRoundResult,
+    flushText: () => Promise<void>,
+  ): AsyncGenerator<StreamChunk, void> {
+    const stream = call.stream!;
+    if (!stream.ended) {
+      stream.ended = true;
+      yield { type: 'stream_edit_end' };
+    }
+    const rawContent = stream.rawContent ?? stream.sent;
+    const position = stream.config?.position || 'cursor';
+    const toolResult = { success: true, message: 'Content streamed to editor' };
+
+    if (sessionId) {
+      await flushText();
+      let fullArgs: any;
+      try {
+        fullArgs = JSON.parse(call.args);
+      } catch {
+        fullArgs = { content: rawContent, position };
+      }
+      this.logToolUseAndResult(sessionId, call.id, 'streamContent', fullArgs, JSON.stringify(toolResult), false);
+    }
+
+    // Yield tool_call event so AIService can track it
+    yield {
+      type: 'tool_call',
+      toolCall: {
+        id: call.id,
+        name: 'streamContent',
+        arguments: { content: rawContent, position },
+        result: { success: true, output: 'Content streamed to editor' },
+      },
+    };
+
+    result.toolCalls.push({
+      id: call.id,
+      name: 'streamContent',
+      argumentsJson: call.args,
+      resultContent: JSON.stringify(toolResult),
+    });
   }
 
   private async *runToolCall(

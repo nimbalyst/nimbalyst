@@ -79,6 +79,54 @@ describe('LMStudioProvider tool loop (#1951)', () => {
     expect(chunks.some((c) => c.type === 'text' && c.content === 'The file says hello.')).toBe(true);
   });
 
+  it('keeps interleaved tool calls apart by index and runs them in index order', async () => {
+    const call = (index: number, extra: Record<string, unknown>) => ({ choices: [{ delta: { tool_calls: [{ index, ...extra }] } }] });
+    fetchMock
+      .mockResolvedValueOnce(sseResponse([
+        call(0, { id: 'call_a', type: 'function', function: { name: 'readFile', arguments: '{"pa' } }),
+        call(1, { id: 'call_b', type: 'function', function: { name: 'readFile', arguments: '{"path":' } }),
+        call(0, { function: { arguments: 'th":"a.md"' } }),
+        call(1, { function: { arguments: '"b.md"}' } }),
+        call(0, { function: { arguments: '}' } }),
+        { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+      ]))
+      .mockResolvedValueOnce(textRound('done'));
+
+    await collect(provider.sendMessage('read both', undefined, 'session-1'));
+
+    expect((provider as any).executeToolCall.mock.calls).toEqual([
+      ['readFile', { path: 'a.md' }],
+      ['readFile', { path: 'b.md' }],
+    ]);
+    const second = requestBody(fetchMock, 1);
+    const assistant = second.messages.find((m: any) => m.tool_calls);
+    expect(assistant.tool_calls.map((tc: any) => [tc.id, JSON.parse(tc.function.arguments)])).toEqual([
+      ['call_a', { path: 'a.md' }],
+      ['call_b', { path: 'b.md' }],
+    ]);
+    expect(second.messages.slice(-2).map((m: any) => m.tool_call_id)).toEqual(['call_a', 'call_b']);
+  });
+
+  it('streams streamContent into the editor and sends its result back', async () => {
+    const frag = (extra: Record<string, unknown>) => ({ choices: [{ delta: { tool_calls: [{ index: 0, ...extra }] } }] });
+    fetchMock
+      .mockResolvedValueOnce(sseResponse([
+        frag({ id: 'call_s', type: 'function', function: { name: 'streamContent', arguments: '{"position":"end","content":"Hel' } }),
+        frag({ function: { arguments: 'lo\\nworld"}' } }),
+        { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+      ]))
+      .mockResolvedValueOnce(textRound('written'));
+
+    const chunks = await collect(provider.sendMessage('write', undefined, 'session-1'));
+
+    const edits = chunks.filter((c) => c.type.startsWith('stream_edit'));
+    expect(edits[0]).toEqual({ type: 'stream_edit_start', config: expect.objectContaining({ position: 'end' }) });
+    expect(edits.filter((c) => c.type === 'stream_edit_content').map((c) => c.content).join('')).toBe('Hello\nworld');
+    expect(edits.at(-1)).toEqual({ type: 'stream_edit_end' });
+    expect((provider as any).executeToolCall).not.toHaveBeenCalled();
+    expect(requestBody(fetchMock, 1).messages.at(-1)).toEqual(expect.objectContaining({ role: 'tool', tool_call_id: 'call_s' }));
+  });
+
   it('has no round cap: keeps going until the model answers without tool calls', async () => {
     const rounds = 205;
     for (let i = 0; i < rounds; i++) {
