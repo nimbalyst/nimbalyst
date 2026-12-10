@@ -53,6 +53,8 @@ interface CreatePayload {
   viewport?: { width: number; height: number };
   /** Project the tab is open in; selects that project's cookie jar. */
   workspacePath?: string;
+  /** Agent-opened tab mounted or restored by the renderer. */
+  agentOwned?: boolean;
 }
 
 interface BoundsPayload {
@@ -118,6 +120,11 @@ export function registerBrowserSessionHandlers(): void {
         url: payload.url,
         partition: payload.partition,
         workspacePath,
+        agentOwned: payload.agentOwned === true,
+        ownerWindow:
+          payload.agentOwned === true
+            ? (BrowserWindow.fromWebContents(event.sender) ?? undefined)
+            : undefined,
         headless: payload.headless,
         viewport: payload.viewport,
       });

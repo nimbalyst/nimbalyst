@@ -119,6 +119,7 @@ export function BrowserSessionEditor({ host }: EditorHostProps): JSX.Element {
 
     createBrowserSession(sessionId, docRef.current.url || 'about:blank', {
       workspacePath: host.workspacePath,
+      agentOwned: virtualRef.current?.isAgent === true,
     })
       .then((state) => {
         if (cancelled) return;

@@ -44,6 +44,11 @@ export interface BrowserCreateOptions {
   viewport?: { width: number; height: number };
   /** Project the tab is open in; main uses that project's cookie jar. */
   workspacePath?: string;
+  /**
+   * Agent-opened tab (`agent=1`): parked off-screen while hidden, reaped when
+   * idle, and destroyed with its window or when its tab is closed.
+   */
+  agentOwned?: boolean;
 }
 
 /** Target for click/type/scroll: a CSS selector or a getPageInfo index. */
@@ -118,6 +123,7 @@ export async function createBrowserSession(
     headless: options?.headless,
     viewport: options?.viewport,
     workspacePath: options?.workspacePath,
+    agentOwned: options?.agentOwned,
   });
   if (!res.success || !res.state) {
     throw new Error(res.error || 'Failed to create browser session');

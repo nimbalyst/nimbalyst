@@ -61,7 +61,14 @@ describe('BrowserSessionEditor unmount cleanup', () => {
         host={makeHost('virtual://com.nimbalyst.browser/agent-1?url=https%3A%2F%2Fexample.com&agent=1')}
       />,
     );
-    await waitFor(() => expect(createBrowserSession).toHaveBeenCalledWith('browser-virtual:agent-1', 'https://example.com'));
+    // agentOwned: a tab restored after a restart, or reopened, is still parked,
+    // reaped and tied to its window like the one the agent opened.
+    await waitFor(() =>
+      expect(createBrowserSession).toHaveBeenCalledWith('browser-virtual:agent-1', 'https://example.com', {
+        workspacePath: undefined,
+        agentOwned: true,
+      }),
+    );
     view.unmount();
     expect(destroyBrowserSession).not.toHaveBeenCalled();
   });
@@ -72,7 +79,12 @@ describe('BrowserSessionEditor unmount cleanup', () => {
         host={makeHost('virtual://com.nimbalyst.browser/user-1?url=https%3A%2F%2Fexample.com')}
       />,
     );
-    await waitFor(() => expect(createBrowserSession).toHaveBeenCalledWith('browser-virtual:user-1', 'https://example.com'));
+    await waitFor(() =>
+      expect(createBrowserSession).toHaveBeenCalledWith('browser-virtual:user-1', 'https://example.com', {
+        workspacePath: undefined,
+        agentOwned: false,
+      }),
+    );
     view.unmount();
     expect(destroyBrowserSession).toHaveBeenCalledWith('browser-virtual:user-1');
   });
