@@ -12,6 +12,7 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 
 import { ModelRegistry } from '../ModelRegistry';
+import { LMStudioProvider } from '../providers/LMStudioProvider';
 import { AI_PROVIDER_TYPES, type AIModel, type AIProviderType } from '../types';
 
 type ModelRegistryInternals = {
@@ -184,5 +185,17 @@ describe('ModelRegistry catalog cache', () => {
     expect(await ModelRegistry.getModelsForProvider('openai', undefined, 'new-key'))
       .toEqual([model('openai', 'new')]);
     expect(fetchFresh).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('ModelRegistry LM Studio default URL', () => {
+  // Model discovery must probe the same server the provider connects to when
+  // the user never edited the URL (the provider defaults to 8234).
+  it('discovers models at the provider default URL when no URL is saved', async () => {
+    const getModels = vi.spyOn(LMStudioProvider, 'getModels').mockResolvedValue([]);
+
+    await ModelRegistry.getModelsForProvider('lmstudio', undefined, undefined, undefined);
+
+    expect(getModels).toHaveBeenCalledWith('http://127.0.0.1:8234');
   });
 });

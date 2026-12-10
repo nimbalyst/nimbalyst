@@ -15,9 +15,10 @@ import {
   ModelIdentifier
 } from '../types';
 import { buildUserMessageAddition } from './documentContextUtils';
+import { LMSTUDIO_DEFAULT_BASE_URL } from './lmStudioDefaults';
 
 interface LMStudioConfig extends ProviderConfig {
-  baseUrl?: string;  // Default: http://127.0.0.1:8234 (LM Studio's own default port is 1234)
+  baseUrl?: string;  // Default: LMSTUDIO_DEFAULT_BASE_URL
 }
 
 /** One executed tool call, in the shape needed to send it back to the model. */
@@ -55,7 +56,7 @@ function unescapeJsonFragment(fragment: string): string {
 }
 
 export class LMStudioProvider extends BaseAIProvider {
-  protected baseUrl: string = 'http://127.0.0.1:8234';
+  protected baseUrl: string = LMSTUDIO_DEFAULT_BASE_URL;
   private abortController: AbortController | null = null;
   protected resolvedModel: string | null = null;
 
@@ -81,7 +82,7 @@ export class LMStudioProvider extends BaseAIProvider {
 
   async initialize(config: LMStudioConfig): Promise<void> {
     this.config = config;
-    this.baseUrl = config.baseUrl || 'http://127.0.0.1:8234';
+    this.baseUrl = config.baseUrl || LMSTUDIO_DEFAULT_BASE_URL;
 
     // Test connection and discover the actual loaded model
     try {
@@ -868,7 +869,7 @@ export class LMStudioProvider extends BaseAIProvider {
   /**
    * Get available models from LMStudio
    */
-  static async getModels(baseUrl: string = 'http://127.0.0.1:8234'): Promise<AIModel[]> {
+  static async getModels(baseUrl: string = LMSTUDIO_DEFAULT_BASE_URL): Promise<AIModel[]> {
     try {
       const response = await fetch(`${baseUrl}/v1/models`);
       

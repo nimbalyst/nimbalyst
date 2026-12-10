@@ -2,6 +2,7 @@
  * Registry of available AI models with dynamic fetching
  */
 
+import { LMSTUDIO_DEFAULT_BASE_URL } from './providers/lmStudioDefaults';
 import {
   AIModel,
   AIProviderType,
@@ -195,7 +196,7 @@ export class ModelRegistry {
         return OpenCodeProvider.getModels(workspacePath);
       case 'lmstudio':
         const { LMStudioProvider } = await import('./providers/LMStudioProvider');
-        return LMStudioProvider.getModels(baseUrl || 'http://127.0.0.1:1234');
+        return LMStudioProvider.getModels(baseUrl || LMSTUDIO_DEFAULT_BASE_URL);
       case 'copilot-cli':
         const { CopilotCLIProvider } = await import('./providers/CopilotCLIProvider');
         return CopilotCLIProvider.getModels();
@@ -223,7 +224,7 @@ export class ModelRegistry {
       return JSON.stringify([provider, workspacePath ?? null]);
     }
     if (provider === 'lmstudio') {
-      return JSON.stringify([provider, baseUrl ?? 'http://127.0.0.1:1234']);
+      return JSON.stringify([provider, baseUrl ?? LMSTUDIO_DEFAULT_BASE_URL]);
     }
     return JSON.stringify([provider]);
   }
