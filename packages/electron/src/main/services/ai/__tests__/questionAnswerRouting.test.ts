@@ -23,6 +23,8 @@ const h = vi.hoisted(() => {
     queued: new Map<string, { id: string; sessionId: string; prompt: string; documentContext?: unknown; status?: string }>(),
     /** Rows the turn-end dispatch claims between our list and our claim. */
     raced: new Set<string>(),
+    /** Queue writes that put a row back fail. */
+    failWrites: false,
   };
 });
 
@@ -60,7 +62,10 @@ vi.mock('../../SyncManager', () => ({ getSyncProvider: () => null }));
 vi.mock('../../RepositoryManager', () => ({
   getQueuedPromptsStore: () => ({
     get: async (id: string) => h.queued.get(id) ?? null,
-    create: async (row: { id: string; sessionId: string; prompt: string }) => { h.queued.set(row.id, { ...row, status: 'pending' }); return row; },
+    create: async (row: { id: string; sessionId: string; prompt: string }) => {
+      if (h.failWrites) throw new Error('fixture: write failed');
+      h.queued.set(row.id, { ...row, status: 'pending' }); return row;
+    },
     listPending: async (sessionId: string) => [...h.queued.values()].filter((row) => row.sessionId === sessionId && row.status === 'pending'),
     claim: async (id: string) => {
       const row = h.queued.get(id);
@@ -70,6 +75,11 @@ vi.mock('../../RepositoryManager', () => ({
     },
     complete: async (id: string) => { const row = h.queued.get(id); if (row) row.status = 'completed'; },
     delete: async (id: string) => { h.queued.delete(id); },
+    releaseClaim: async (id: string) => {
+      if (h.failWrites) throw new Error('fixture: write failed');
+      const row = h.queued.get(id);
+      if (row?.status === 'executing') row.status = 'pending';
+    },
   }),
 }));
 
@@ -282,6 +292,18 @@ describe('a queued answer reaching the running turn at its next tool boundary', 
       id: 'answer-a', prompt: 'Q: a', documentContext: { promptOrigin: 'interactive-question' }, status: 'pending',
     })]);
     expect(claimed).not.toHaveBeenCalled();
+  });
+
+  // #1946 follow-up: returning an answer to the queue must never pass through a
+  // state where the row is gone, or a failed write loses what the user typed.
+  it('keeps an answer that did not reach the turn when returning it to the queue fails', async () => {
+    h.queued.set('answer-b', { id: 'answer-b', sessionId: sid, prompt: 'Q: b', documentContext: { promptOrigin: 'interactive-question' }, status: 'pending' });
+    h.failWrites = true;
+    try {
+      await (await takeLateAnswersForRunningTurn(sid))!.settle(false);
+    } finally { h.failWrites = false; }
+
+    expect(h.queued.get('answer-b')).toEqual(expect.objectContaining({ id: 'answer-b', prompt: 'Q: b' }));
   });
 
   it('leaves the user\'s own queued prompts, and an answer the turn-end dispatch claims first', async () => {

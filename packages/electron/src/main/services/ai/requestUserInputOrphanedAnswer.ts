@@ -128,6 +128,11 @@ export async function takeLateAnswersForRunningTurn(
           if (delivered) {
             await queue.complete(row.id);
             notifyClaimed?.(row.id);
+          } else if (queue.releaseClaim) {
+            // Flip the claim back to pending in place: the row is never absent,
+            // so a failed write leaves it claimed (the boot sweep recovers it)
+            // instead of deleting what the user typed.
+            await queue.releaseClaim(row.id);
           } else {
             // Same id, so a repeat answer still cannot queue it twice.
             await queue.delete(row.id);
