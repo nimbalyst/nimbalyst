@@ -2121,6 +2121,44 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
     expect(idleMessages).toHaveLength(1);
   });
 
+  // V1-22: B's notification arrived before anything else about B, so its result
+  // was held for lack of background evidence. The evidence then came on B's late
+  // task_started or on a backgrounding patch, and was dropped: the result never
+  // went out.
+  for (const evidence of ['late task_started', 'backgrounding patch'] as const) {
+    it(`releases a held result when its background evidence arrives on a ${evidence}`, async () => {
+      const { provider } = await makeProvider();
+      const live = liveQuery();
+      queryMock.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+        live.attach(prompt);
+        return live.query;
+      });
+      const idleMessages: Array<{ message: string; kind?: string }> = [];
+      const wakeTurns: Promise<unknown>[] = [];
+      provider.on('teammate:messageWhileIdle', (payload) => {
+        idleMessages.push(payload);
+        wakeTurns.push(runTurn(provider, payload.message));
+      });
+
+      live.send(
+        INIT_CHUNK,
+        shellSettled('shellB'),
+        evidence === 'late task_started'
+          ? SHELL_B_STARTED
+          : { type: 'system', subtype: 'task_updated', task_id: 'shellB', patch: { is_backgrounded: true } },
+        assistantText('msg_2', 'STORY'),
+        LEAD_RESULT,
+      );
+      await runTurn(provider, 'start the shell, then write a story');
+      await waitFor(() => idleMessages.length === 1);
+      expect(idleMessages[0].message.split('shellB finished')).toHaveLength(2);
+      live.send(INIT_CHUNK, assistantText('msg_reply', 'WAKE_ANSWER'), LEAD_RESULT);
+      await Promise.all(wakeTurns);
+      expect(idleMessages).toHaveLength(1);
+      expect(provider.willResumeAfterCompletion()).toBe(false);
+    });
+  }
+
   // V1-20: when the CLI goes away under the wake turn, whatever was tracked as
   // running in it died with it. It is reaped, so the next turn does not drain
   // on a dead shell, and the result the wake turn was holding still goes out.

@@ -137,11 +137,15 @@ export function persistedTasks(tasks: Iterable<TrackedSystemTask>): Array<Omit<T
  *
  * | Event                                   | Tracked terminal                                    | Unknown                                    |
  * |-----------------------------------------|-----------------------------------------------------|--------------------------------------------|
- * | task_started                            | unchanged (ignored)                                 | tracked running                            |
+ * | task_started                            | unchanged (ignored); with is_backgrounded: true,    | tracked running                            |
+ * |                                         | a held result is released once                      |                                            |
  * | task_progress                           | still terminal (usage counters only)                | unknown (ignored)                          |
  * | task_updated pending/running/paused     | unchanged                                           | unknown (ignored)                          |
  * | task_updated completed/failed/killed    | unchanged                                           | unknown (ignored)                          |
  * | task_updated, no status or no patch     | still terminal (description, background flag only)  | unknown (ignored)                          |
+ * | task_updated is_backgrounded: true      | still terminal; a held result is released once      | unknown (ignored)                          |
+ * | (any status)                            |                                                     |                                            |
+ * | launch acknowledgement (tool_result)    | still terminal; a held result is released once      | acknowledged (adoptAcknowledgedLaunch)     |
  * | task_notification, result not recorded  | terminal with the notification's status, recorded   | tracked terminal, result held until a      |
  * |                                         | (or held without background evidence)               | launch acknowledgement for the id          |
  * | task_notification, result recorded      | unchanged, not recorded again                       | n/a                                        |
@@ -151,6 +155,13 @@ export function persistedTasks(tasks: Iterable<TrackedSystemTask>): Array<Omit<T
  * row creates a running entry except task_started for a task not known to have
  * ended. Task ids are treated as single use: the CLI generates a fresh id for
  * each launch, and nothing we have seen reuses one for a new run.
+ *
+ * Every carrier of background evidence goes through recordBackgroundEvidence,
+ * which releases a held result exactly once (`terminalNotified`). A result held
+ * with no evidence ever arriving is kept with its ended entry until the entry is
+ * pruned (FINISHED_TASK_RETENTION) or the provider goes away; it is never
+ * released on a timer, because without evidence the task may have run in the
+ * foreground and its result is already part of the turn.
  */
 export function adoptAcknowledgedLaunch(params: {
   subtype: string;
@@ -210,7 +221,9 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
     // again, or the drain waits for a task that already finished (V1-21).
     if (prior && prior.status !== 'running') {
       log(`[CLAUDE-CODE] SUBAGENT_TASK start after end ignored: id=${chunk.task_id} status=${prior.status}`);
-      return false;
+      // Its background evidence still counts: it releases a result held for
+      // lack of it, once (V1-22).
+      return chunk.is_backgrounded === true && recordBackgroundEvidence(prior, notifications);
     }
     // Evidence already recorded for this id (its launch acknowledgement) is kept.
     const wasBackgrounded = prior?.isBackgrounded === true;
@@ -329,7 +342,8 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
     if (!patch || typeof patch !== 'object') return false;
     // Promotion only. A patch never demotes a task the launch acknowledgement
     // already proved backgrounded.
-    if (patch.is_backgrounded === true) existing.isBackgrounded = true;
+    // The evidence also releases a result held for lack of it, once (V1-22).
+    if (patch.is_backgrounded === true) recordBackgroundEvidence(existing, notifications);
     if (typeof patch.description === 'string' && patch.description) existing.description = patch.description;
     // While draining, terminal status comes ONLY from task_notification —
     // settling on the (earlier) terminal patch exits the drain loop before the

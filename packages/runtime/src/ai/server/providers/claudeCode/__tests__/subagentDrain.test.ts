@@ -628,4 +628,37 @@ describe('an ended task stays ended (V1-21)', () => {
     recordBackgroundEvidence(tasks.get('shellB')!, notifications);
     expect(notifications.map((n) => n.summary)).toEqual(['done']);
   });
+
+  // V1-22: each carrier of background evidence releases a held result once and
+  // leaves the ended status alone.
+  const carriers: Array<[string, (tasks: Map<string, TrackedSystemTask>, n: Parameters<typeof applySystemTaskChunk>[0]['notifications']) => void]> = [
+    ['task_started with is_backgrounded', (tasks, n) => apply(tasks, n, 'task_started', { task_type: 'local_bash', is_backgrounded: true })],
+    ['backgrounding patch', (tasks, n) => apply(tasks, n, 'task_updated', { patch: { is_backgrounded: true } })],
+    ['backgrounding patch with a running status', (tasks, n) => apply(tasks, n, 'task_updated', { patch: { is_backgrounded: true, status: 'running' } })],
+    ['launch acknowledgement', (tasks, n) => recordBackgroundEvidence(tasks.get('shellB')!, n)],
+  ];
+  for (const [name, carry] of carriers) {
+    it(`releases a held result once on a ${name}`, () => {
+      const tasks = new Map<string, TrackedSystemTask>();
+      const notifications: Parameters<typeof applySystemTaskChunk>[0]['notifications'] = [];
+      apply(tasks, notifications, 'task_notification', { status: 'failed', summary: 'done' });
+      carry(tasks, notifications);
+      carry(tasks, notifications);
+      expect(notifications.map((n) => [n.status, n.summary])).toEqual([['failed', 'done']]);
+      // Evidence from any other carrier afterwards does not release it again.
+      for (const [, other] of carriers) other(tasks, notifications);
+      expect(notifications).toHaveLength(1);
+      expect(tasks.get('shellB')?.status).toBe('failed');
+    });
+  }
+
+  it('keeps a held result on a start that does not say it was backgrounded', () => {
+    const tasks = new Map<string, TrackedSystemTask>();
+    const notifications: Parameters<typeof applySystemTaskChunk>[0]['notifications'] = [];
+    apply(tasks, notifications, 'task_notification', { status: 'completed', summary: 'done' });
+    apply(tasks, notifications, 'task_started', { task_type: 'local_bash', is_backgrounded: false });
+    apply(tasks, notifications, 'task_updated', { patch: { status: 'running' } });
+    expect(notifications).toHaveLength(0);
+    expect(tasks.get('shellB')?.pendingTerminalNotification?.summary).toBe('done');
+  });
 });
