@@ -7,6 +7,7 @@ import {
   isSameVirtualBrowserTab,
   openAgentBrowserTabInWorkstream,
   parseAgentBrowserTabPath,
+  routeAgentBrowserTab,
 } from '../agentBrowserTab';
 import { fileResource, initWorkstreamState, workstreamStateAtom } from '../../store/atoms/workstreamState';
 
@@ -123,5 +124,37 @@ describe('agentBrowserTab helpers', () => {
     }
     expect(received).toEqual([{ baseUri: 'virtual://com.nimbalyst.browser/agent-mounted' }]);
     expect(store.get(workstreamStateAtom(wsId)).openResources).toHaveLength(1);
+  });
+
+  it("records a tab for another project's agent in that project's saved state, not the project on screen", async () => {
+    initWorkstreamState('/Users/me/project-b');
+    const saved: Record<string, unknown> = {
+      root: { openResources: [{ resource: { kind: 'file', resourceId: '/a.md', filePath: '/a.md' } }], activeResourceId: '/a.md' },
+    };
+    const invoke = vi.fn(async (channel: string, arg: any) => {
+      if (channel === 'workspace:get-state') return { workstreamStates: saved };
+      if (channel === 'workspace:set-workstream-state') saved[arg.workstreamId] = arg.state;
+      return { success: true };
+    });
+    (window as any).electronAPI = { invoke };
+    const uri =
+      'virtual://com.nimbalyst.browser/agent-a?url=https%3A%2F%2Fexample.com&agent=1&session=child&ws=root&project=%2FUsers%2Fme%2Fproject-a';
+
+    await routeAgentBrowserTab(uri, 'child');
+
+    expect(invoke).toHaveBeenCalledWith('workspace:get-state', '/Users/me/project-a');
+    const setCall = invoke.mock.calls.find((c) => c[0] === 'workspace:set-workstream-state');
+    expect(setCall?.[1]).toMatchObject({ workspacePath: '/Users/me/project-a', workstreamId: 'root' });
+    expect((saved.root as any).openResources.map((r: any) => r.resource.resourceId)).toEqual(['/a.md', uri]);
+    expect((saved.root as any).activeResourceId).toBe('/a.md');
+    expect(store.get(workstreamStateAtom('root')).openResources).toEqual([]);
+  });
+
+  it('opens the tab in the on-screen workstream state when its project is the one shown', async () => {
+    initWorkstreamState('/Users/me/project-a');
+    const uri =
+      'virtual://com.nimbalyst.browser/agent-same?url=https%3A%2F%2Fexample.com&agent=1&session=c2&ws=root-same&project=%2FUsers%2Fme%2Fproject-a';
+    await routeAgentBrowserTab(uri, 'c2');
+    expect(store.get(workstreamStateAtom('root-same')).openResources.map((r) => r.resource.resourceId)).toEqual([uri]);
   });
 });

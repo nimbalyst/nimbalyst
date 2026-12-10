@@ -81,8 +81,8 @@ import {
 import { sessionTreeRootId } from './components/AgenticCoding/sessionTreeModel';
 import {
   initAgentBrowserTabListeners,
-  openAgentBrowserTabInWorkstream,
   parseAgentBrowserTabPath,
+  routeAgentBrowserTab,
 } from './utils/agentBrowserTab';
 import { dispatchCreateNewSession, openWorktreeSessionActionAtom } from './store/actions/sessionHistoryActions';
 import { openSessionInOwningProject } from './store/actions/sessionNotificationNavigation';
@@ -1755,11 +1755,8 @@ export default function App() {
         const workstreamId = registry.has(agentBrowserTab.agentSessionId)
           ? sessionTreeRootId(agentBrowserTab.agentSessionId, registry)
           : agentBrowserTab.agentSessionId;
-        openAgentBrowserTabInWorkstream({
-          workstreamId,
-          filePath,
-          foreground: agentBrowserTab.foreground,
-        });
+        // Main names the owning workstream and project; this is the fallback.
+        await routeAgentBrowserTab(filePath, workstreamId);
         return;
       }
       if (agentBrowserTab.foreground) {

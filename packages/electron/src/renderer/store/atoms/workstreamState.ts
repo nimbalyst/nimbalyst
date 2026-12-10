@@ -1313,6 +1313,42 @@ function schedulePersist(workstreamId: string): void {
 // Initialization
 // ============================================================
 
+/** The project whose workstream states are loaded in this window, if any. */
+export function getLoadedWorkstreamProject(): string | null {
+  return currentWorkspacePath;
+}
+
+/**
+ * Append a resource to a workstream's saved state in another project, one
+ * whose states are not loaded here. The tab then appears when that project
+ * and workstream are shown. `isSame` skips the append when an equivalent
+ * resource is already saved. The active tab is left alone.
+ */
+export async function appendResourceToSavedWorkstream(
+  projectPath: string,
+  workstreamId: string,
+  resourceId: string,
+  isSame: (savedResourceId: string) => boolean = (id) => id === resourceId,
+): Promise<boolean> {
+  const workspaceState = await window.electronAPI.invoke('workspace:get-state', projectPath);
+  const saved = workspaceState?.workstreamStates?.[workstreamId] as
+    | (LegacyWorkstreamTabState & Partial<WorkstreamState>)
+    | undefined;
+  const { openResources, activeResourceId } = migrateWorkstreamResources(saved);
+  if (openResources.some((t) => isSame(t.resource.resourceId))) return false;
+  const state = {
+    ...(saved ?? createDefaultState(workstreamId)),
+    openResources: [...openResources, { resource: fileResource(resourceId) }],
+    activeResourceId,
+  };
+  await window.electronAPI.invoke('workspace:set-workstream-state', {
+    workspacePath: projectPath,
+    workstreamId,
+    state,
+  });
+  return true;
+}
+
 /**
  * Initialize workstream state module with workspace path.
  * Call this when workspace path is known.

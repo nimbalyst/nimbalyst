@@ -14,8 +14,10 @@
 import { store } from '@nimbalyst/runtime/store';
 import { revealWorkstreamEditorAtom } from '../store/atoms/agentFileViewer';
 import {
+  appendResourceToSavedWorkstream,
   dropWorkstreamResources,
   fileResource,
+  getLoadedWorkstreamProject,
   workstreamStateAtom,
 } from '../store/atoms/workstreamState';
 
@@ -153,4 +155,31 @@ export function initAgentBrowserTabListeners(): () => void {
     },
   );
   return typeof off === 'function' ? off : () => {};
+}
+
+/**
+ * Place an agent-opened browser tab in the workstream of the agent session
+ * that opened it. Main puts that workstream (`ws`) and its project
+ * (`project`) in the path. When another project's states are loaded in this
+ * window, the tab is written into the owning project's saved state, so it is
+ * there when the user switches to that project; nothing on screen changes.
+ */
+export async function routeAgentBrowserTab(
+  filePath: string,
+  fallbackWorkstreamId: string,
+): Promise<void> {
+  const info = parseAgentBrowserTabPath(filePath);
+  if (!info) return;
+  const q = filePath.indexOf('?');
+  const params = new URLSearchParams(q >= 0 ? filePath.slice(q + 1) : '');
+  const workstreamId = params.get('ws')?.trim() || fallbackWorkstreamId;
+  const projectPath = params.get('project')?.trim() || null;
+  const loaded = getLoadedWorkstreamProject();
+  if (projectPath && loaded && projectPath !== loaded) {
+    await appendResourceToSavedWorkstream(projectPath, workstreamId, filePath, (id) =>
+      isSameVirtualBrowserTab(id, filePath),
+    );
+    return;
+  }
+  openAgentBrowserTabInWorkstream({ workstreamId, filePath, foreground: info.foreground });
 }

@@ -126,6 +126,10 @@ export function buildAgentBrowserTabPath(opts: {
   title: string;
   agentSessionId?: string;
   foreground?: boolean;
+  /** Root workstream whose editor strip owns the tab. */
+  workstreamId?: string;
+  /** Project whose saved state records the tab. */
+  projectPath?: string;
 }): string {
   const params = new URLSearchParams();
   params.set('url', opts.url);
@@ -133,6 +137,8 @@ export function buildAgentBrowserTabPath(opts: {
   params.set('agent', '1');
   if (opts.agentSessionId) params.set('session', opts.agentSessionId);
   if (opts.foreground) params.set('foreground', '1');
+  if (opts.workstreamId) params.set('ws', opts.workstreamId);
+  if (opts.projectPath) params.set('project', opts.projectPath);
   return `${AGENT_BROWSER_VIRTUAL_PREFIX}${opts.tabId}?${params.toString()}`;
 }
 
@@ -149,6 +155,57 @@ export interface AgentBrowserOpenDeps {
   getSessionTitle?: (agentSessionId: string) => Promise<string | undefined>;
   generateTabId?: () => string;
   lookupWorktreeProject?: (path: string) => Promise<string | null | undefined>;
+  getSession?: (sessionId: string) => Promise<AgentTabSessionRow | null | undefined>;
+}
+
+export interface AgentTabSessionRow {
+  id: string;
+  parentSessionId?: string | null;
+  sessionType?: string;
+  worktreeId?: string | null;
+  workspacePath?: string;
+}
+
+/**
+ * The workstream strip and project a new agent tab belongs to: the opening
+ * session's root workstream (same rule as the session tree: stop at a blitz
+ * parent or a worktree boundary) and that session's project, so the tab is
+ * recorded in the right project's saved state whichever project is on screen.
+ */
+export async function resolveAgentTabOwner(
+  agentSessionId: string | undefined,
+  callerWorkspacePath: string | undefined,
+  deps?: Pick<AgentBrowserOpenDeps, 'getSession' | 'lookupWorktreeProject'>,
+): Promise<{ workstreamId?: string; projectPath?: string }> {
+  const getSession =
+    deps?.getSession ??
+    (async (id: string) => (await AISessionsRepository.get(id)) as AgentTabSessionRow | null);
+  const lookup = deps?.lookupWorktreeProject ?? lookupWorktreeProjectPath;
+  if (!agentSessionId) {
+    return { projectPath: await resolveBrowserJarProject(callerWorkspacePath, lookup) };
+  }
+  let rootId = agentSessionId;
+  let sessionProject: string | undefined;
+  try {
+    let row = await getSession(agentSessionId);
+    sessionProject = row?.workspacePath;
+    const seen = new Set<string>([agentSessionId]);
+    while (row?.parentSessionId && !seen.has(row.parentSessionId) && seen.size < 50) {
+      const parent = await getSession(row.parentSessionId);
+      if (!parent || parent.sessionType === 'blitz') break;
+      if ((row.worktreeId ?? null) !== (parent.worktreeId ?? null)) break;
+      seen.add(parent.id);
+      rootId = parent.id;
+      sessionProject = sessionProject || parent.workspacePath;
+      row = parent;
+    }
+  } catch {
+    // Unknown session: the tab goes to a workstream keyed by the session id.
+  }
+  return {
+    workstreamId: rootId,
+    projectPath: await resolveBrowserJarProject(sessionProject || callerWorkspacePath, lookup),
+  };
 }
 
 export interface AgentBrowserOpenResult {
@@ -214,6 +271,7 @@ export async function handleAgentBrowserOpenSession(opts: {
   if (headless && !foreground) {
     return null;
   }
+  const owner = await resolveAgentTabOwner(agentSessionId, opts.workspacePath, deps);
 
   const service = deps?.service ?? BrowserSessionService.getInstance();
   const requestedName = typeof args.sessionId === 'string' ? args.sessionId.trim() : '';
@@ -255,6 +313,7 @@ export async function handleAgentBrowserOpenSession(opts: {
           getOrCreateBucket(agentSessionId).set(requestedName, realSessionId);
         }
         const tabPath = buildAgentBrowserTabPath({
+          ...owner,
           tabId,
           url: promoteUrl,
           title,
@@ -283,6 +342,7 @@ export async function handleAgentBrowserOpenSession(opts: {
           existingMeta?.title ||
           formatAgentBrowserTabTitle(await lookupSessionTitle(agentSessionId, deps), currentUrl);
         const tabPath = buildAgentBrowserTabPath({
+          ...owner,
           tabId,
           url: currentUrl,
           title,
@@ -325,6 +385,7 @@ export async function handleAgentBrowserOpenSession(opts: {
       getOrCreateBucket(agentSessionId).set(requestedName, realSessionId);
     }
     const tabPath = buildAgentBrowserTabPath({
+          ...owner,
       tabId,
       url,
       title,

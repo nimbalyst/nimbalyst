@@ -18,6 +18,7 @@ import {
   formatAgentBrowserTabTitle,
   handleAgentBrowserOpenSession,
   isBrowserExtensionTool,
+  resolveAgentTabOwner,
   resolveBrowserAlias,
 } from '../agentBrowserTabs';
 import type { BrowserNavigationState } from '../../../services/BrowserSessionService';
@@ -88,6 +89,52 @@ describe('agentBrowserTabs', () => {
     expect(isBrowserExtensionTool({ name: 'excalidraw.draw', extensionId: 'com.nimbalyst.browser' })).toBe(false);
   });
 
+  it("records a tab against the opening session's root workstream and its project", async () => {
+    const rows: Record<string, { id: string; parentSessionId?: string | null; sessionType?: string; worktreeId?: string; workspacePath?: string }> = {
+      root: { id: 'root', sessionType: 'workstream', workspacePath: '/Users/me/project-a' },
+      child: { id: 'child', parentSessionId: 'root', workspacePath: '/Users/me/project-a' },
+      blitzChild: { id: 'blitzChild', parentSessionId: 'blitz', workspacePath: '/Users/me/project-a' },
+      blitz: { id: 'blitz', sessionType: 'blitz', workspacePath: '/Users/me/project-a' },
+      wtChild: { id: 'wtChild', parentSessionId: 'root', worktreeId: 'wt1', workspacePath: '/Users/me/project-a' },
+    };
+    const getSession = async (id: string) => rows[id] ?? null;
+    const lookupWorktreeProject = async () => null;
+    const { resolveBrowserJarProject } = await import('../../../services/BrowserSessionService');
+    vi.mocked(resolveBrowserJarProject).mockImplementation(async (path) => path);
+    await expect(resolveAgentTabOwner('child', undefined, { getSession, lookupWorktreeProject })).resolves.toEqual({
+      workstreamId: 'root',
+      projectPath: '/Users/me/project-a',
+    });
+    await expect(resolveAgentTabOwner('blitzChild', undefined, { getSession, lookupWorktreeProject })).resolves.toMatchObject({ workstreamId: 'blitzChild' });
+    await expect(resolveAgentTabOwner('wtChild', undefined, { getSession, lookupWorktreeProject })).resolves.toMatchObject({ workstreamId: 'wtChild' });
+    await expect(resolveAgentTabOwner('unknown', '/Users/me/project-b', { getSession, lookupWorktreeProject })).resolves.toEqual({
+      workstreamId: 'unknown',
+      projectPath: '/Users/me/project-b',
+    });
+  });
+
+  it('puts the owning workstream and project in the tab path the renderer receives', async () => {
+    const service = createFakeService();
+    const send = vi.fn();
+    const { resolveBrowserJarProject } = await import('../../../services/BrowserSessionService');
+    vi.mocked(resolveBrowserJarProject).mockImplementation(async (path) => path);
+    await handleAgentBrowserOpenSession({
+      args: { url: 'https://example.com' },
+      agentSessionId: 'child',
+      workspacePath: '/Users/me/project-a',
+      targetWindow: { webContents: { send } } as never,
+      deps: {
+        service,
+        generateTabId: () => 'agent-owner',
+        getSession: async (id: string) =>
+          id === 'child' ? { id, parentSessionId: 'root' } : id === 'root' ? { id, workspacePath: '/Users/me/project-a' } : null,
+      },
+    });
+    const params = new URLSearchParams(String(send.mock.calls[0][1]).split('?')[1]);
+    expect(params.get('ws')).toBe('root');
+    expect(params.get('project')).toBe('/Users/me/project-a');
+  });
+
   it('formats tab titles as "<session> · <host>"', () => {
     expect(formatAgentBrowserTabTitle('Flippa PayPal', 'https://www.paypal.com/login')).toBe(
       'Flippa PayPal · paypal.com',
@@ -143,6 +190,7 @@ describe('agentBrowserTabs', () => {
         title: 'Deal Room · paypal.com',
         agentSessionId: 'sess-1',
         foreground: false,
+        workstreamId: 'sess-1',
       }),
     );
 
@@ -174,7 +222,7 @@ describe('agentBrowserTabs', () => {
     const service = createFakeService();
     const lookupWorktreeProject = vi.fn(async (p: string) => (p === '/wt/feature' ? '/Users/me/project' : null));
     const { resolveBrowserJarProject } = await import('../../../services/BrowserSessionService');
-    vi.mocked(resolveBrowserJarProject).mockImplementationOnce(async (path, lookup) =>
+    vi.mocked(resolveBrowserJarProject).mockImplementation(async (path, lookup) =>
       (path && (await lookup(path))) || path,
     );
     await handleAgentBrowserOpenSession({
