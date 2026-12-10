@@ -61,7 +61,7 @@ import { type SerializableDocumentContext } from '../../hooks/useDocumentContext
 import { serializeEditorContextItemsForIpc } from './editorContextSerialization';
 import { isClaudeCliTerminalSession } from './claudeCliInputRouting';
 import { expandSessionMentions } from './sessionMentions';
-import { BUSY_SEND_PLACEHOLDERS, resolveBusySendAction } from './busySendRouting';
+import { BUSY_SEND_PLACEHOLDERS, resolveBusySendAction, submitWhileBusy } from './busySendRouting';
 import { diffTreeGroupByDirectoryAtom, setDiffTreeGroupByDirectoryAtom } from '../../store/atoms/projectState';
 import { openSettingsCommandAtom } from '../../store/atoms/settingsNavigation';
 import {
@@ -1249,28 +1249,29 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         midTurnInput: providerTakesMidTurnInput,
         hasAttachments: (store.get(sessionDraftAttachmentsAtom(sessionId)) ?? []).length > 0,
       });
-      if (action === 'steer') {
-        const steerMessage = expandSessionMentions(busyMessage, store.get(sessionRegistryAtom));
-        const result = await window.electronAPI
-          .invoke('ai:steerCurrentTurn', sessionId, steerMessage)
-          .catch((error: unknown) => {
-            console.error('[SessionTranscript] Failed to steer the running turn:', error);
-            return null;
-          }) as { delivered: boolean } | null;
-        if (result?.delivered) {
+      await submitWhileBusy({
+        action,
+        submitting: submittingRef,
+        steer: async () => {
+          const steerMessage = expandSessionMentions(busyMessage, store.get(sessionRegistryAtom));
+          const result = await window.electronAPI
+            .invoke('ai:steerCurrentTurn', sessionId, steerMessage)
+            .catch((error: unknown) => {
+              console.error('[SessionTranscript] Failed to steer the running turn:', error);
+              return null;
+            }) as { delivered: boolean } | null;
+          return result?.delivered === true;
+        },
+        queue: () => handleQueue(busyMessage),
+        sendQueuedNow,
+        onSteered: () => {
           setLastSubmitAt(Date.now());
           setDraftInput('');
           clearAIInputHistory(sessionId);
           resetHistory(sessionId);
-          blocked('steered_mid_turn');
-          return;
-        }
-      }
-      const queued = await handleQueue(busyMessage);
-      if (queued && action === 'interrupt') {
-        await sendQueuedNow();
-      }
-      blocked('queued_while_loading');
+        },
+        blocked,
+      });
       return;
     }
 
