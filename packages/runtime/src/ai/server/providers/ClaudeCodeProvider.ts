@@ -735,6 +735,8 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     // The live CLI already has the results and answers them in a turn of its own;
     // the wake turn is that turn. Sending the wake too would get a second answer.
     const takesCliTurn = liveWake !== null && adopted !== null;
+    // Delivered on a new query if this turn has to close the CLI (closeCliAndDeliverCold).
+    const coldWakeText = takesCliTurn ? liveWake!.cold : null;
 
     if (adopted) {
       // The live process was spawned with this controller and these hooks.
@@ -995,6 +997,24 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
             throw new Error('Claude Code closed its input before the background results could be delivered. Send a message to continue.');
           }
         };
+        // No evidence either way within the window: close the CLI (its own turn
+        // about the results can then never arrive) and hand the results to the
+        // host as an ordinary wake, which runs on a new query once this turn ends.
+        const closeCliAndDeliverCold = (pending: Promise<IteratorResult<any>>): void => {
+          void pending.catch(() => {});
+          unsentWake = null;
+          try {
+            (turnQuery as { close?: () => void } | null)?.close?.();
+          } catch {
+            // Best effort: the process may already have exited.
+          }
+          this.drainExitCause = 'resolved';
+          if (sessionId && coldWakeText) {
+            console.log(`[CLAUDE-CODE] TASK_RESULT_OWNER: cold-wake -- the live CLI was closed before it showed whether it answered the settled task(s)`);
+            this.teammateIdleMessagePending = true;
+            this.emit('teammate:messageWhileIdle', { sessionId, message: coldWakeText });
+          }
+        };
         // Already reported idle since the last notification: no turn is coming.
         if (unsentWake !== null && this.cliSessionState.afterNotification === 'idle') {
           console.log('[CLAUDE-CODE] DRAIN_HANDOFF: the CLI had already reported idle after the settled task(s); sending the wake');
@@ -1083,11 +1103,14 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           }
 
           if (raceResult.kind === 'stalled' && cliTurnTimerArmed) {
-            // This CLI sends no state reports; silence is the only signal left.
-            console.warn(`[CLAUDE-CODE] DRAIN_HANDOFF: the CLI started no turn about the settled task(s) within ${CLI_TURN_START_MS}ms and reports no state; sending the wake`);
-            sendUnsentWake(nextPromise);
-            carriedNext = nextPromise;
-            continue;
+            // This CLI sends no state reports, so silence cannot show it started
+            // no turn: an API delay is silent too, and a wake pushed into it now
+            // could be answered alongside its own notification turn (V1-05).
+            // Close it, so that turn can no longer come, and deliver the results
+            // once on a new query.
+            console.warn(`[CLAUDE-CODE] DRAIN_HANDOFF: the CLI started no turn about the settled task(s) within ${CLI_TURN_START_MS}ms and reports no state; closing it and delivering the results on a new query`);
+            closeCliAndDeliverCold(nextPromise);
+            break;
           }
 
           if (raceResult.kind === 'stalled') {

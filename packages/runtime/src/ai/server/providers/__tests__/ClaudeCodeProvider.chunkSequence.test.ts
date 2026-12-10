@@ -1774,14 +1774,19 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
 
   // If the CLI took the result in after all, it starts no turn, and the wake
   // turn would wait on silence until the stall watchdog. It sends the wake instead.
-  it('sends the wake into the live query when the CLI starts no turn of its own', async () => {
+  // V1-05: a CLI that sends no state reports cannot show it started no turn of
+  // its own, and pushing the wake into it after a silence let it answer the
+  // task twice once its own notification turn arrived. It is never sent the
+  // wake: after the silence it is closed, so its own turn can no longer come,
+  // and the result goes out once on a new query.
+  it('closes a CLI that reports no state and stays silent, and delivers the result once on a new query', async () => {
     const { provider } = await makeProvider();
     const live = liveQuery();
     queryMock.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
       live.attach(prompt);
       return live.query;
     });
-    const idleMessages: Array<{ message: string }> = [];
+    const idleMessages: Array<{ message: string; kind?: string }> = [];
     provider.on('teammate:messageWhileIdle', (payload) => idleMessages.push(payload));
 
     live.send(
@@ -1802,18 +1807,21 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
     const wake: StreamChunk[] = [];
     const wakeTurn = runTurn(provider, idleMessages[0].message, (chunk) => wake.push(chunk));
     await firstTurn;
-    await waitFor(() => live.prompts.length === 2);
-    expect((live.prompts[1] as { message: { content: unknown } }).message.content).toBe(idleMessages[0].message);
-
-    live.send(INIT_CHUNK, assistantText('msg_reply', 'WAKE_ANSWER'), LEAD_RESULT);
     await wakeTurn;
-    expect(wake.filter((chunk) => chunk.type === 'text').map((chunk) => chunk.content)).toEqual(['WAKE_ANSWER']);
-    expect(wake.filter((chunk) => chunk.type === 'error')).toEqual([]);
-    expect(queryMock).toHaveBeenCalledTimes(1);
-    expect(live.close).not.toHaveBeenCalled();
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(idleMessages).toHaveLength(1);
-    expect(provider.isLeadBusy()).toBe(false);
+    // The synthetic prompt never reached the live CLI; the CLI was closed instead.
+    expect(live.prompts).toHaveLength(1);
+    expect(live.close).toHaveBeenCalled();
+    expect(idleMessages).toHaveLength(2);
+    expect(idleMessages[1].kind).toBeUndefined();
+    expect(idleMessages[1].message).toContain('sleep 4');
+    expect(idleMessages[1].message).toContain('closed the Claude Code process');
+
+    queryMock.mockImplementation(() => scriptQuery([INIT_CHUNK, assistantText('msg_reply', 'WAKE_ANSWER'), LEAD_RESULT]));
+    const cold: StreamChunk[] = [];
+    await runTurn(provider, idleMessages[1].message, (chunk) => cold.push(chunk));
+    expect(cold.filter((chunk) => chunk.type === 'text').map((chunk) => chunk.content)).toEqual(['WAKE_ANSWER']);
+    expect(queryMock).toHaveBeenCalledTimes(2);
+    expect(idleMessages).toHaveLength(2);
   });
 
   // #1946 follow-up: a CLI that is still working on its own notification turn
