@@ -592,8 +592,14 @@ export class OpenAICodexProvider extends BaseAgentProvider {
       OpenAICodexProvider.getModelsFromSdk(apiKey, deps),
       OpenAICodexProvider.getModelsFromOpenAI(apiKey),
     ]);
-    return OpenAICodexProvider.mergeCatalogModels(
-      catalogModels,
+    // #1895: the menu is what the installed codex reports. The built-in list
+    // is only the fallback for when its model/list is unavailable.
+    const visibleCatalog = catalogModels.filter((model) => !model.hidden);
+    if (visibleCatalog.length > 0) {
+      return OpenAICodexProvider.modelsFromCatalog(visibleCatalog, sdkModels, apiModels);
+    }
+    return OpenAICodexProvider.withUnknownDiscoveredModels(
+      sdkModels,
       OpenAICodexProvider.getPreferredModels(sdkModels, apiModels),
     );
   }
@@ -625,23 +631,52 @@ export class OpenAICodexProvider extends BaseAgentProvider {
   }
 
   /**
-   * Add catalog models the built-in list does not know yet, ahead of the
-   * built-in list, so a model shipped in a newer codex is selectable without
-   * a Nimbalyst release. Hidden catalog entries stay hidden. Built-in models
-   * absent from the catalog are kept: codex hides older models from its
-   * picker but still runs them, and existing sessions may use them.
+   * The codex model/list catalog in codex's own order (#1891, #1895). Hidden
+   * entries are already filtered out by the caller, matching codex's picker.
+   * Context window and output limits come from other discovery sources or the
+   * built-in list when they know the model; the catalog does not report them.
    */
-  static mergeCatalogModels(catalogModels: CodexCatalogModel[], builtInModels: AIModel[]): AIModel[] {
+  static modelsFromCatalog(catalogModels: CodexCatalogModel[], ...metadataSources: AIModel[][]): AIModel[] {
+    const metadataById = new Map<string, AIModel>();
+    for (const source of metadataSources) {
+      for (const model of source) {
+        const rawId = OpenAICodexProvider.toRawModelId(model.id);
+        if (rawId && !metadataById.has(rawId)) metadataById.set(rawId, model);
+      }
+    }
+    const seen = new Set<string>();
+    const models: AIModel[] = [];
+    for (const catalogModel of catalogModels) {
+      if (seen.has(catalogModel.id)) continue;
+      seen.add(catalogModel.id);
+      const discovered = metadataById.get(catalogModel.id);
+      const builtIn = OpenAICodexProvider.FALLBACK_MODELS_BY_ID.get(catalogModel.id);
+      const contextWindow = discovered?.contextWindow ?? builtIn?.contextWindow;
+      const maxTokens = discovered?.maxTokens ?? builtIn?.maxTokens;
+      models.push({
+        id: ModelIdentifier.create('openai-codex', catalogModel.id).combined,
+        name: catalogModel.displayName || discovered?.name || builtIn?.name || catalogModel.id,
+        provider: 'openai-codex' as AIProviderType,
+        ...(contextWindow !== undefined ? { contextWindow } : {}),
+        ...(maxTokens !== undefined ? { maxTokens } : {}),
+      });
+    }
+    return models;
+  }
+
+  /**
+   * Fallback roster plus any SDK-reported model the built-in list does not
+   * know, ahead of it, so a model the installed codex reports is never
+   * dropped for missing from the built-in list (#1895).
+   */
+  private static withUnknownDiscoveredModels(discoveredModels: AIModel[], builtInModels: AIModel[]): AIModel[] {
     const known = new Set(builtInModels.map((model) => OpenAICodexProvider.toRawModelId(model.id)));
     const extras: AIModel[] = [];
-    for (const catalogModel of catalogModels) {
-      if (catalogModel.hidden || known.has(catalogModel.id)) continue;
-      known.add(catalogModel.id);
-      extras.push({
-        id: ModelIdentifier.create('openai-codex', catalogModel.id).combined,
-        name: catalogModel.displayName || catalogModel.id,
-        provider: 'openai-codex' as AIProviderType,
-      });
+    for (const model of discoveredModels) {
+      const rawId = OpenAICodexProvider.toRawModelId(model.id);
+      if (!rawId || known.has(rawId)) continue;
+      known.add(rawId);
+      extras.push({ ...model, id: ModelIdentifier.create('openai-codex', rawId).combined, provider: 'openai-codex' as AIProviderType });
     }
     return [...extras, ...builtInModels];
   }

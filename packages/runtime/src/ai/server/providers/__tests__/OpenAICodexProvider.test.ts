@@ -313,8 +313,40 @@ describe('OpenAICodexProvider', () => {
     });
     expect(ids).not.toContain('openai-codex:gpt-6-internal');
     expect(ids.filter((id) => id === 'openai-codex:gpt-6.1-sol')).toHaveLength(1);
-    // Built-in models the catalog omits stay selectable.
-    expect(ids).toContain('openai-codex:gpt-5.4-mini');
+  });
+
+  // #1895: the menu is what the installed codex reports. The built-in list is
+  // only the fallback when discovery fails, so a built-in model the CLI does
+  // not list is not offered, and a listed model keeps the built-in metadata.
+  it('shows only the models codex model/list reports when discovery succeeds', async () => {
+    const models = await OpenAICodexProvider.getModels(undefined, {
+      listCatalogModels: async () => [
+        { id: 'gpt-6.2-nova', displayName: 'GPT-6.2 Nova', hidden: false, isDefault: false },
+        { id: 'gpt-6.1-sol', displayName: 'GPT-6.1-Sol', hidden: false, isDefault: true },
+        { id: 'gpt-6-internal', displayName: 'Internal', hidden: true, isDefault: false },
+      ],
+    });
+
+    expect(models.map((model) => model.id)).toEqual([
+      'openai-codex:gpt-6.2-nova',
+      'openai-codex:gpt-6.1-sol',
+    ]);
+    expect(models[1]).toEqual(expect.objectContaining({ contextWindow: 272000, maxTokens: 128000 }));
+  });
+
+  it('keeps an SDK-reported model the built-in list does not know', async () => {
+    const models = await OpenAICodexProvider.getModels(undefined, {
+      loadSdkModule: async () =>
+        ({
+          Codex: class {
+            listModels = async () => ({ data: [{ id: 'gpt-7-preview', name: 'GPT-7 Preview' }] });
+            startThread = vi.fn();
+            resumeThread = vi.fn();
+          },
+        }) as any,
+    });
+
+    expect(models.map((model) => model.id)).toContain('openai-codex:gpt-7-preview');
   });
 
   it('falls back to the built-in Codex model list when model/list fails', async () => {
