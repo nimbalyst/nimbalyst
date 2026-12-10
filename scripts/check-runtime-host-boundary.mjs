@@ -212,7 +212,11 @@ export const HEADLESS_ENTRY_POINTS = nodeProgramConfig.fileNames.map(file => pat
 // Headroom over the measured 143 so ordinary growth does not trip the gate. A
 // re-introduced barrel cycle lands at 600+, so this catches the failure mode
 // without policing every added module.
-export const HEADLESS_CLOSURE_FILE_BUDGET = 200;
+// 2026-12-10: measured 201 (no .tsx, no packages/electron files). The closure
+// had grown to exactly 200 by ordinary additions, and one new module,
+// ai/server/permissions/permissionExpiry.ts (#1987), went over. Raised from
+// 200 to restore headroom; still far below the 600+ of a barrel cycle.
+export const HEADLESS_CLOSURE_FILE_BUDGET = 240;
 
 export function measureHeadlessClosure() {
   const configPath = path.join(repoRoot, 'packages/runtime/tsconfig.json');
