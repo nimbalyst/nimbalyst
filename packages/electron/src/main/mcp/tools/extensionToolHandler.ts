@@ -6,7 +6,7 @@ import {
   forgetBrowserAlias,
   handleAgentBrowserOpenSession,
   isBrowserExtensionTool,
-  resolveBrowserAlias,
+  scopeAgentBrowserToolCall,
 } from "./agentBrowserTabs";
 
 type McpToolResult = {
@@ -98,11 +98,17 @@ export async function handleExtensionTool(
       targetWindow,
     });
     if (handled) return handled;
-  } else if (rawBrowserSessionId) {
-    const resolvedBrowserSessionId = resolveBrowserAlias(sessionId, rawBrowserSessionId);
-    if (resolvedBrowserSessionId !== rawBrowserSessionId) {
-      toolArgs = { ...toolArgs, sessionId: resolvedBrowserSessionId };
-    }
+  }
+  if (isBrowserTool) {
+    // An agent can only reach browser sessions of its own project (#1728).
+    const scoped = await scopeAgentBrowserToolCall({
+      toolName: extensionTool.name,
+      args: toolArgs,
+      agentSessionId: sessionId,
+      workspacePath,
+    });
+    if ("result" in scoped) return scoped.result;
+    toolArgs = scoped.args;
   }
 
   // Prefer filePath from tool args (agent targeting a specific file) over session state

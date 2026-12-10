@@ -16,12 +16,13 @@
  *    cookie jar and closes the old headless session.
  */
 
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import type { BrowserWindow } from 'electron';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import {
   BrowserSessionService,
   lookupWorktreeProjectPath,
+  normalizeBrowserProject,
   resolveBrowserJarProject,
   type BrowserNavigationState,
 } from '../../services/BrowserSessionService';
@@ -149,6 +150,8 @@ export interface AgentBrowserOpenDeps {
     | 'isHeadlessSession'
     | 'getState'
     | 'getPartitionName'
+    | 'getOwnerProject'
+    | 'listSessionsOwnedBy'
     | 'createSession'
     | 'destroySession'
   >;
@@ -250,6 +253,95 @@ async function lookupSessionTitle(
 }
 
 /**
+ * Real id of an agent's named headless session. Names are scoped per project
+ * (worktrees map to their project), so agents in one project share a name and
+ * agents in another project get their own session for the same name.
+ */
+export function headlessSessionIdFor(project: string | undefined, name: string): string {
+  const normalized = normalizeBrowserProject(project);
+  const key = normalized
+    ? createHash('sha256').update(normalized).digest('hex').slice(0, 16)
+    : 'none';
+  return `agent-headless:${key}:${name}`;
+}
+
+type ScopingService = Pick<BrowserSessionService, 'hasSession' | 'getOwnerProject' | 'listSessionsOwnedBy'>;
+
+/**
+ * Resolve the session an agent's reference names, looking only within the
+ * agent's project: its own tab aliases, then its project's headless names,
+ * then the id as given. `foreign` is true when that names a live session of
+ * another project (or a project's session for a caller with none).
+ */
+function resolveScopedSessionId(
+  service: ScopingService,
+  agentSessionId: string | undefined,
+  project: string | undefined,
+  ref: string,
+): { id: string; foreign: boolean } {
+  const alias = resolveBrowserAlias(agentSessionId, ref);
+  let id = ref;
+  if (alias !== ref && service.hasSession(alias)) {
+    id = alias;
+  } else {
+    const scoped = headlessSessionIdFor(project, ref);
+    if (service.hasSession(scoped)) id = scoped;
+  }
+  const foreign =
+    service.hasSession(id) && service.getOwnerProject(id) !== normalizeBrowserProject(project);
+  return { id, foreign };
+}
+
+/**
+ * Keep an agent's browser tool call inside the agent's own project. A session
+ * id that names another project's session is refused as not found, with no
+ * action taken; `list_sessions` lists only the project's sessions; a named
+ * headless `open_session` is given the project's id for that name. Calls with
+ * no session id (the editor the agent's own document has open) pass through.
+ */
+export async function scopeAgentBrowserToolCall(opts: {
+  toolName: string;
+  args: Record<string, unknown>;
+  agentSessionId?: string;
+  workspacePath?: string;
+  deps?: Pick<AgentBrowserOpenDeps, 'lookupWorktreeProject'> & { service?: ScopingService };
+}): Promise<{ args: Record<string, unknown> } | { result: AgentBrowserOpenResult }> {
+  const { toolName, args, agentSessionId, deps } = opts;
+  const service = deps?.service ?? BrowserSessionService.getInstance();
+  const project = await resolveBrowserJarProject(
+    opts.workspacePath,
+    deps?.lookupWorktreeProject ?? lookupWorktreeProjectPath,
+  );
+
+  if (toolName === 'browser.list_sessions') {
+    const data = { sessionIds: service.listSessionsOwnedBy(project) };
+    return {
+      result: {
+        content: [{ type: 'text', text: `Browser sessions\n\nData: ${JSON.stringify(data, null, 2)}` }],
+        isError: false,
+      },
+    };
+  }
+
+  const ref = typeof args.sessionId === 'string' ? args.sessionId.trim() : '';
+  if (!ref) return { args };
+
+  if (toolName === 'browser.open_session') {
+    // A name already resolving to this project's session reuses it;
+    // anything else becomes this project's session for that name.
+    const { id, foreign } = resolveScopedSessionId(service, agentSessionId, project, ref);
+    const ownLive = service.hasSession(id) && !foreign;
+    return { args: { ...args, sessionId: ownLive ? id : headlessSessionIdFor(project, ref) } };
+  }
+
+  const { id, foreign } = resolveScopedSessionId(service, agentSessionId, project, ref);
+  if (foreign) {
+    return { result: formatErrorResult(`No browser session: ${ref}`) };
+  }
+  return { args: id === ref ? args : { ...args, sessionId: id } };
+}
+
+/**
  * Intercept `browser.open_session` to open an agent browser tab in the
  * workspace window. Returns `null` only when the caller explicitly requested
  * `headless: true` without `foreground: true` (handled by the extension's
@@ -275,9 +367,16 @@ export async function handleAgentBrowserOpenSession(opts: {
 
   const service = deps?.service ?? BrowserSessionService.getInstance();
   const requestedName = typeof args.sessionId === 'string' ? args.sessionId.trim() : '';
-  const resolvedId = requestedName
-    ? resolveBrowserAlias(agentSessionId, requestedName)
-    : '';
+  const callerProject = await resolveBrowserJarProject(
+    opts.workspacePath,
+    deps?.lookupWorktreeProject ?? lookupWorktreeProjectPath,
+  );
+  // Only this project's sessions can be reused or promoted; a name that
+  // points at another project's session opens a fresh tab instead.
+  const scopedRef = requestedName
+    ? resolveScopedSessionId(service, agentSessionId, callerProject, requestedName)
+    : null;
+  const resolvedId = scopedRef && !scopedRef.foreign ? scopedRef.id : '';
   const url = typeof args.url === 'string' ? args.url.trim() : '';
   const viewport =
     typeof args.width === 'number' && typeof args.height === 'number'
@@ -306,6 +405,7 @@ export async function handleAgentBrowserOpenSession(opts: {
           viewport,
           ownerWindow: targetWindow,
           partitionName: service.getPartitionName(resolvedId) ?? undefined,
+          workspacePath: service.getOwnerProject(resolvedId) ?? undefined,
         });
         service.destroySession(resolvedId);
         tabMetaByRealSessionId.set(realSessionId, { tabId, title, agentSessionId });
@@ -368,10 +468,7 @@ export async function handleAgentBrowserOpenSession(opts: {
   const title = formatAgentBrowserTabTitle(sessionTitle, url);
 
   try {
-    const workspacePath = await resolveBrowserJarProject(
-      opts.workspacePath,
-      deps?.lookupWorktreeProject ?? lookupWorktreeProjectPath,
-    );
+    const workspacePath = callerProject;
     const state = service.createSession({
       sessionId: realSessionId,
       url,

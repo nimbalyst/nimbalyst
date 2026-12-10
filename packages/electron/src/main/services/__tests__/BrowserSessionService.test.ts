@@ -572,6 +572,16 @@ describe('BrowserSessionService exact partition', () => {
     fakes.createdViews.length = 0;
   });
 
+  it("records the project a session belongs to, or null when it has none", () => {
+    const service = BrowserSessionService.getInstance();
+    service.createSession({ sessionId: 'owned', url: 'about:blank', workspacePath: '/Users/me/project-a/' });
+    service.createSession({ sessionId: 'unowned', url: 'about:blank' });
+    expect(service.getOwnerProject('owned')).toBe('/Users/me/project-a');
+    expect(service.getOwnerProject('unowned')).toBeNull();
+    expect(service.listSessionsOwnedBy('/Users/me/project-a')).toEqual(['owned']);
+    expect(service.listSessionsOwnedBy(undefined)).toEqual(['unowned']);
+  });
+
   it('creates a session in an exact partition and reports it', () => {
     const service = BrowserSessionService.getInstance();
     service.createSession({

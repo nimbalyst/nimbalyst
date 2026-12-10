@@ -150,6 +150,8 @@ interface SessionEntry {
   agentOwned: boolean;
   /** Window whose close destroys this agent-owned session, if any. */
   ownerWindowId: number | null;
+  /** Normalized project the session was created for, or null for none. */
+  ownerProject: string | null;
   /**
    * Set while an editor-backed view is moved into the shared off-screen host
    * window because its placeholder lies entirely outside `hostWindow` (e.g. an
@@ -296,6 +298,12 @@ export async function resolveBrowserJarProject(
     );
     return path;
   }
+}
+
+/** Canonical form of a project path for ownership comparisons, or null for none. */
+export function normalizeBrowserProject(project: string | null | undefined): string | null {
+  const trimmed = project?.trim();
+  return trimmed ? resolvePath(trimmed) : null;
 }
 
 /** Parent project of a worktree path, or null when the path is not a worktree. */
@@ -457,6 +465,17 @@ export class BrowserSessionService extends EventEmitter {
     return this.sessions.get(sessionId)?.partitionName ?? null;
   }
 
+  /** The project a live session was created for, or null (none, or no such session). */
+  public getOwnerProject(sessionId: string): string | null {
+    return this.sessions.get(sessionId)?.ownerProject ?? null;
+  }
+
+  /** Ids of the live sessions created for `project`; with no project, those created without one. */
+  public listSessionsOwnedBy(project: string | undefined): string[] {
+    const key = normalizeBrowserProject(project);
+    return [...this.sessions.values()].filter((e) => e.ownerProject === key).map((e) => e.sessionId);
+  }
+
   public isHeadlessSession(sessionId: string): boolean {
     return this.sessions.get(sessionId)?.headless === true;
   }
@@ -535,6 +554,7 @@ export class BrowserSessionService extends EventEmitter {
       headless,
       agentOwned,
       ownerWindowId: null,
+      ownerProject: normalizeBrowserProject(opts.workspacePath),
       parkedIn: null,
       lastUsedAt: Date.now(),
       state: {

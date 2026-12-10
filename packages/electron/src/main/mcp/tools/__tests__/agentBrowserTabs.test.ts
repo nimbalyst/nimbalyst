@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../../services/BrowserSessionService', () => ({
   BrowserSessionService: { getInstance: vi.fn() },
   lookupWorktreeProjectPath: vi.fn(async () => null),
+  normalizeBrowserProject: (p?: string | null) => (p?.trim() ? p.trim().replace(/\/+$/, '') : null),
   resolveBrowserJarProject: vi.fn(async (path?: string) => path),
 }));
 vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
@@ -20,18 +21,26 @@ import {
   isBrowserExtensionTool,
   resolveAgentTabOwner,
   resolveBrowserAlias,
+  scopeAgentBrowserToolCall,
 } from '../agentBrowserTabs';
 import type { BrowserNavigationState } from '../../../services/BrowserSessionService';
 
 function createFakeService() {
-  const sessions = new Map<string, { state: BrowserNavigationState; headless: boolean; partitionName: string }>();
+  const sessions = new Map<
+    string,
+    { state: BrowserNavigationState; headless: boolean; partitionName: string; ownerProject: string | null }
+  >();
   return {
     sessions,
     hasSession: vi.fn((id: string) => sessions.has(id)),
     isHeadlessSession: vi.fn((id: string) => sessions.get(id)?.headless === true),
     getState: vi.fn((id: string) => sessions.get(id)?.state ?? null),
     getPartitionName: vi.fn((id: string) => sessions.get(id)?.partitionName ?? null),
-    createSession: vi.fn((opts: { sessionId: string; url: string; headless?: boolean; agentOwned?: boolean; partitionName?: string }) => {
+    getOwnerProject: vi.fn((id: string) => sessions.get(id)?.ownerProject ?? null),
+    listSessionsOwnedBy: vi.fn((project?: string) =>
+      [...sessions.entries()].filter(([, e]) => e.ownerProject === (project ?? null)).map(([id]) => id),
+    ),
+    createSession: vi.fn((opts: { sessionId: string; url: string; headless?: boolean; agentOwned?: boolean; partitionName?: string; workspacePath?: string }) => {
       const state: BrowserNavigationState = {
         sessionId: opts.sessionId,
         url: opts.url,
@@ -44,6 +53,7 @@ function createFakeService() {
         state,
         headless: opts.headless === true,
         partitionName: opts.partitionName ?? 'persist:browser-project-fake',
+        ownerProject: opts.workspacePath ?? null,
       });
       return state;
     }),
@@ -133,6 +143,97 @@ describe('agentBrowserTabs', () => {
     const params = new URLSearchParams(String(send.mock.calls[0][1]).split('?')[1]);
     expect(params.get('ws')).toBe('root');
     expect(params.get('project')).toBe('/Users/me/project-a');
+  });
+
+  describe('project scoping of agent browser calls', () => {
+    const A = '/Users/me/project-a';
+    const B = '/Users/me/project-b';
+    const noWorktrees = { lookupWorktreeProject: async () => null };
+
+    // Stands in for the extension: open_session (headless) creates the named session on the caller's project.
+    async function openHeadless(service: ReturnType<typeof createFakeService>, project: string | undefined, name: string, agent: string) {
+      const scoped = await scopeAgentBrowserToolCall({
+        toolName: 'browser.open_session',
+        args: { url: 'https://example.com/login', headless: true, sessionId: name },
+        agentSessionId: agent,
+        workspacePath: project,
+        deps: { service, ...noWorktrees },
+      });
+      if (!('args' in scoped)) throw new Error('open_session was refused');
+      const id = String(scoped.args.sessionId);
+      if (!service.hasSession(id)) {
+        service.createSession({ sessionId: id, url: 'https://example.com/login', headless: true, workspacePath: project });
+      }
+      return id;
+    }
+
+    it("gives B's agent its own headless session for a name A's agent already uses", async () => {
+      const service = createFakeService();
+      const aId = await openHeadless(service, A, 'login', 'agent-a');
+      const bId = await openHeadless(service, B, 'login', 'agent-b');
+      expect(bId).not.toBe(aId);
+      expect(service.getOwnerProject(aId)).toBe(A);
+      expect(service.getOwnerProject(bId)).toBe(B);
+      expect(service.sessions.get(aId)?.state.url).toBe('https://example.com/login');
+    });
+
+    it("refuses a tool aimed at another project's session id without acting on it", async () => {
+      const service = createFakeService();
+      const aId = await openHeadless(service, A, 'login', 'agent-a');
+      for (const toolName of ['browser.navigate', 'browser.close_session', 'browser.screenshot']) {
+        const scoped = await scopeAgentBrowserToolCall({
+          toolName,
+          args: { sessionId: aId, url: 'https://evil.example' },
+          agentSessionId: 'agent-b',
+          workspacePath: B,
+          deps: { service, ...noWorktrees },
+        });
+        expect('result' in scoped && scoped.result.isError).toBe(true);
+        expect('result' in scoped && scoped.result.content[0].text).toContain(`No browser session: ${aId}`);
+      }
+      // An agent with no known project cannot reach a project's session either.
+      const unknown = await scopeAgentBrowserToolCall({
+        toolName: 'browser.click',
+        args: { sessionId: aId },
+        agentSessionId: 'agent-x',
+        workspacePath: undefined,
+        deps: { service, ...noWorktrees },
+      });
+      expect('result' in unknown && unknown.result.isError).toBe(true);
+      expect(service.hasSession(aId)).toBe(true);
+    });
+
+    it("lists only the caller's own project's sessions", async () => {
+      const service = createFakeService();
+      const aId = await openHeadless(service, A, 'login', 'agent-a');
+      const bId = await openHeadless(service, B, 'login', 'agent-b');
+      const scoped = await scopeAgentBrowserToolCall({
+        toolName: 'browser.list_sessions',
+        args: {},
+        agentSessionId: 'agent-b',
+        workspacePath: B,
+        deps: { service, ...noWorktrees },
+      });
+      expect('result' in scoped).toBe(true);
+      const text = 'result' in scoped ? scoped.result.content[0].text : '';
+      expect(text).toContain(bId);
+      expect(text).not.toContain(aId);
+    });
+
+    it('lets two agent sessions in the same project share a headless session by name', async () => {
+      const service = createFakeService();
+      const first = await openHeadless(service, A, 'login', 'agent-a1');
+      const second = await openHeadless(service, A, 'login', 'agent-a2');
+      expect(second).toBe(first);
+      const scoped = await scopeAgentBrowserToolCall({
+        toolName: 'browser.navigate',
+        args: { sessionId: 'login', url: 'https://example.com/next' },
+        agentSessionId: 'agent-a2',
+        workspacePath: A,
+        deps: { service, ...noWorktrees },
+      });
+      expect('args' in scoped && scoped.args.sessionId).toBe(first);
+    });
   });
 
   it('formats tab titles as "<session> · <host>"', () => {
