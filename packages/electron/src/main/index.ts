@@ -1375,7 +1375,9 @@ async function openFileFromDeepLink(target: OpenFileDeepLinkTarget): Promise<boo
     const decision = resolveOpenFileDeepLinkTarget(target.path, {
         platform: process.platform,
         recentWorkspaces: getRecentItems('workspaces').map(item => item.path),
-        realpath: p => fs.realpathSync(p),
+        // The native call reports the case stored on disk, which the gate needs
+        // on case-insensitive macOS volumes. Elsewhere the two agree on case.
+        realpath: p => (process.platform === 'darwin' ? fs.realpathSync.native(p) : fs.realpathSync(p)),
         isFile: p => fs.statSync(p).isFile(),
     });
     if (!decision.ok) {

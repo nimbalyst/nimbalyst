@@ -115,6 +115,75 @@ describe('open-file deep link gate', () => {
     expect(resolveOpenFileDeepLinkTarget(path.join(workspace, 'docs'), deps([workspace]))).toEqual({ ok: false, reason: 'not-a-file' });
   });
 
+  it('admits names that merely begin with two dots', () => {
+    writeFileSync(path.join(workspace, '..draft.md'), '# draft');
+    mkdirSync(path.join(workspace, '..notes'));
+    writeFileSync(path.join(workspace, '..notes', 'a.md'), '# a');
+    for (const rel of ['..draft.md', path.join('..notes', 'a.md')]) {
+      expect(resolveOpenFileDeepLinkTarget(path.join(workspace, rel), deps([workspace]))).toEqual({
+        ok: true, filePath: path.join(workspace, rel), workspacePath: workspace,
+      });
+    }
+  });
+
+  // macOS volumes are case-insensitive by default, so a link may spell a path
+  // in a different case than the recorded workspace. The real-path check then
+  // decides, on the case the disk reports.
+  describe('letter case', () => {
+    const onDisk = new Map([
+      ['/users/a/project', '/Users/a/Project'],
+      ['/users/a/project/docs/plan.md', '/Users/a/Project/docs/plan.md'],
+    ]);
+    const fake = (platform: NodeJS.Platform, caseInsensitiveVolume: boolean) => ({
+      platform,
+      recentWorkspaces: ['/Users/a/Project'],
+      realpath: vi.fn((p: string) => {
+        const hit = caseInsensitiveVolume ? onDisk.get(p.toLowerCase()) : [...onDisk.values()].find((v) => v === p);
+        if (!hit) throw new Error('ENOENT');
+        return hit;
+      }),
+      isFile: () => true,
+    });
+
+    it('admits a differently cased path on macOS and reports it in the case on disk', () => {
+      expect(resolveOpenFileDeepLinkTarget('/users/a/project/Docs/PLAN.md', fake('darwin', true))).toEqual({
+        ok: true, filePath: '/Users/a/Project/docs/plan.md', workspacePath: '/Users/a/Project',
+      });
+    });
+
+    it('reports a differently cased path as missing on a case-sensitive macOS volume', () => {
+      expect(resolveOpenFileDeepLinkTarget('/users/a/project/docs/plan.md', fake('darwin', false))).toEqual({ ok: false, reason: 'missing' });
+    });
+
+    it('keeps the comparison case-sensitive on Linux, without touching the filesystem', () => {
+      const d = fake('linux', false);
+      expect(resolveOpenFileDeepLinkTarget('/users/a/project/docs/plan.md', d)).toEqual({ ok: false, reason: 'outside-workspace' });
+      expect(d.realpath).not.toHaveBeenCalled();
+    });
+
+    // The same resolver main passes on macOS, against the real disk.
+    it.runIf(process.platform === 'darwin')('admits a differently cased real path through the native resolver', () => {
+      const shouted = path.join(workspace, 'DOCS', 'PLAN.MD');
+      let caseInsensitiveVolume = true;
+      try { statSync(shouted); } catch { caseInsensitiveVolume = false; }
+      const result = resolveOpenFileDeepLinkTarget(shouted, {
+        platform: 'darwin',
+        recentWorkspaces: [workspace],
+        realpath: (p) => realpathSync.native(p),
+        isFile: (p) => statSync(p).isFile(),
+      });
+      expect(result).toEqual(caseInsensitiveVolume
+        ? { ok: true, filePath: path.join(workspace, 'docs', 'plan.md'), workspacePath: workspace }
+        : { ok: false, reason: 'missing' });
+    });
+
+    it('still refuses a sibling folder whose name differs by more than case', () => {
+      const d = fake('darwin', true);
+      expect(resolveOpenFileDeepLinkTarget('/users/a/project-other/x.md', d)).toEqual({ ok: false, reason: 'outside-workspace' });
+      expect(d.realpath).not.toHaveBeenCalled();
+    });
+  });
+
   // A UNC path makes Windows contact the named host (SMB, NTLM) as soon as
   // anything stats it, and device paths reach the filesystem the same way.
   it('rejects UNC and device paths before any filesystem call, even inside a UNC workspace', () => {

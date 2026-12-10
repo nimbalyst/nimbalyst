@@ -67,7 +67,11 @@ export interface OpenFileGateDeps {
   platform: NodeJS.Platform;
   /** Paths of the user's recent workspaces, as recorded. */
   recentWorkspaces: readonly string[];
-  /** fs.realpathSync; throws when the path does not exist. */
+  /**
+   * Resolves symlinks; throws when the path does not exist. On macOS it must
+   * also return the case stored on disk (fs.realpathSync.native does, the
+   * JavaScript fs.realpathSync keeps the caller's spelling).
+   */
   realpath: (p: string) => string;
   /** True for a regular file. Called only on a real path already inside a workspace. */
   isFile: (p: string) => boolean;
@@ -84,7 +88,9 @@ function isDeviceOrUncPath(rawPath: string): boolean {
 
 function isInside(pathApi: path.PlatformPath, child: string, parent: string): boolean {
   const relative = pathApi.relative(parent, child);
-  return relative === '' || (!!relative && !relative.startsWith('..') && !pathApi.isAbsolute(relative));
+  // Only a `..` segment leaves the parent; a name such as `..draft.md` does not.
+  const leaves = relative === '..' || relative.startsWith(`..${pathApi.sep}`);
+  return !leaves && !pathApi.isAbsolute(relative);
 }
 
 /**
@@ -105,9 +111,13 @@ export function resolveOpenFileDeepLinkTarget(rawPath: string, deps: OpenFileGat
   if (!pathApi.isAbsolute(rawPath)) return { ok: false, reason: 'outside-workspace' };
 
   const lexical = pathApi.normalize(rawPath);
+  // macOS volumes are case-insensitive by default, so this first pass ignores
+  // case there (path.win32 already does). It only decides whether the disk may
+  // be consulted; the real-path check below compares the case the disk reports.
+  const fold = (p: string) => (deps.platform === 'darwin' ? p.toLowerCase() : p);
   const candidates = deps.recentWorkspaces
     .filter((workspace) => !isDeviceOrUncPath(workspace) && pathApi.isAbsolute(workspace))
-    .filter((workspace) => isInside(pathApi, lexical, pathApi.normalize(workspace)))
+    .filter((workspace) => isInside(pathApi, fold(lexical), fold(pathApi.normalize(workspace))))
     // Most specific first, so a nested project wins over its parent.
     .sort((a, b) => b.length - a.length);
   if (candidates.length === 0) return { ok: false, reason: 'outside-workspace' };
