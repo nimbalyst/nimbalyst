@@ -125,7 +125,12 @@ export function selectGeminiModels(
       const displayName = ownName || entitledLabels.get(info.enum) || (version ? `Gemini ${version} Flash` : 'Gemini Flash');
       if (version && !isOfferedFlashModel(`Gemini ${version} Flash`)) continue;
       out.push({ key: info.key, displayName });
-    } else if (!entitledEnums.size || entitledEnums.has(info.enum)) {
+    } else if (!entitledEnums.size) {
+      // Entitlement unknown (GetUserStatus failed or listed nothing): nothing
+      // says which non-Flash models this account may use, so offer only the
+      // current Flash agent, as before #2068.
+      if (isOfferedFlashModel(ownName)) out.push({ key: info.key, displayName: ownName });
+    } else if (entitledEnums.has(info.enum)) {
       const displayName = ownName || (enumsWithOwnLabel.has(info.enum) ? '' : (entitledLabels.get(info.enum) ?? ''));
       if (!isOfferedGeminiModel(displayName, info.key)) continue;
       out.push({ key: info.key, displayName });
@@ -167,8 +172,10 @@ export function isDesktopFlashSelection(key: string): boolean {
  * account catalog.
  *
  * A saved Flash tier only upgrades to an equal-or-newer Flash generation.
- * The cold-start default prefers Flash when available and falls back to any
- * entitled Gemini model when the account entitles only non-Flash models.
+ * The cold-start default prefers Flash when available. When the account
+ * entitles only non-Flash models it takes the first offered model in the
+ * account's own `clientModelConfigs` order, the order Antigravity lists them
+ * in, rather than guessing from names or effort suffixes.
  */
 export function resolveDesktopFlashSelection(key: string, catalog: Map<string, AntigravityModelInfo>, userStatus: unknown): string | undefined {
   const { configured, disabled, labels } = accountModels(userStatus);
@@ -193,8 +200,14 @@ export function resolveDesktopFlashSelection(key: string, catalog: Map<string, A
     ?? choices.find(m => catalog.get(m.key)?.tieredFlash)
     ?? (saved ? undefined : choices[0]);
 
-  const replacement = pickPreferred(flashChoices) ?? (saved ? undefined : pickPreferred(allChoices));
-  return replacement && catalog.get(replacement.key)?.enum;
+  const flash = pickPreferred(flashChoices);
+  if (flash) return catalog.get(flash.key)?.enum;
+  if (saved) return undefined;
+  const offeredEnums = new Set(allChoices.map(m => catalog.get(m.key)?.enum));
+  for (const model of configured) {
+    if (!disabled.has(model) && offeredEnums.has(model)) return model;
+  }
+  return undefined;
 }
 
 /** Discover without spawning. A successful but empty catalog has no pickable desktop model. */

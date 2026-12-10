@@ -6,6 +6,7 @@ import {
   discoverGeminiModels,
   isOfferedFlashModel,
   isOfferedGeminiModel,
+  resolveDesktopFlashSelection,
   selectGeminiModels,
 } from '../geminiAntigravityModels';
 import { AntigravityServerManager, type AntigravityModelInfo } from '../AntigravityServerManager';
@@ -137,6 +138,47 @@ describe('selectGeminiModels', () => {
       { key: 'gemini-4-carbon', displayName: 'Gemini 4 Carbon' },
       { key: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
     ]);
+  });
+});
+
+describe('selectGeminiModels with unknown entitlement', () => {
+  // GetUserStatus failed or returned no configs: nothing says which non-Flash
+  // models this account may use, so only the current Flash agent is offered.
+  it('offers only current Flash models', () => {
+    const catalog = catalogOf(
+      ['gemini-3.8-flash-medium', 'Gemini 3.8 Flash (Medium)'],
+      ['gemini-4-hydrogen-high', 'Gemini 4 Hydrogen (High)'],
+      ['gemini-4-carbon', 'Gemini 4 Carbon'],
+    );
+
+    expect(selectGeminiModels(catalog, new Set())).toEqual([
+      { key: 'gemini-3.8-flash-medium', displayName: 'Gemini 3.8 Flash (Medium)' },
+    ]);
+  });
+});
+
+describe('resolveDesktopFlashSelection', () => {
+  const catalog = catalogOf(
+    ['gemini-4-hydrogen-medium', 'Gemini 4 Hydrogen (Medium)'],
+    ['gemini-4-carbon', 'Gemini 4 Carbon'],
+    ['gemini-4-neon', 'Gemini 4 Neon'],
+  );
+  const enumOf = (key: string) => catalog.get(key)!.enum;
+  const statusListing = (...keys: string[]) => ({
+    cascadeModelConfigData: { clientModelConfigs: keys.map((key) => ({ modelOrAlias: { model: enumOf(key) } })) },
+  });
+
+  // With no Flash entitled, the cold default is the first offered model in the
+  // account's own clientModelConfigs order, not a name or effort heuristic.
+  it('defaults to the first offered model in the account order when no Flash is entitled', () => {
+    expect(resolveDesktopFlashSelection(DEFAULT_GEMINI_MODEL_KEY, catalog, statusListing('gemini-4-neon', 'gemini-4-hydrogen-medium', 'gemini-4-carbon')))
+      .toBe(enumOf('gemini-4-neon'));
+    expect(resolveDesktopFlashSelection(DEFAULT_GEMINI_MODEL_KEY, catalog, statusListing('gemini-4-carbon', 'gemini-4-hydrogen-medium')))
+      .toBe(enumOf('gemini-4-carbon'));
+  });
+
+  it('has no default when entitlement is unknown and no Flash model is listed', () => {
+    expect(resolveDesktopFlashSelection(DEFAULT_GEMINI_MODEL_KEY, catalog, null)).toBeUndefined();
   });
 });
 

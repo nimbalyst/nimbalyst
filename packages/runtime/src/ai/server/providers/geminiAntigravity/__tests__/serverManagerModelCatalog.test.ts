@@ -142,8 +142,8 @@ describe('desktop Flash catalog changes', () => {
       { key: 'gemini-4-hydrogen-xhigh', displayName: 'Gemini 4 Hydrogen (XHigh)' },
       { key: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
     ]);
-    // Cold-start default falls back to an entitled non-Flash model rather than failing.
-    expect(await manager.resolveModelEnum(DEFAULT_GEMINI_MODEL_KEY, ep)).toBe('H_MED');
+    // Cold-start default falls back to the first entitled model in the account's order.
+    expect(await manager.resolveModelEnum(DEFAULT_GEMINI_MODEL_KEY, ep)).toBe('H_LOW');
     // Explicit top-tier models resolve directly.
     expect(await manager.resolveModelEnum('gemini-4-hydrogen-xhigh', ep)).toBe('H_XHIGH');
     expect(await manager.resolveModelEnum('gemini-4-carbon', ep)).toBe('CARBON');
