@@ -119,7 +119,12 @@ export function buildAgentBrowserTabPath(opts: {
 export interface AgentBrowserOpenDeps {
   service?: Pick<
     BrowserSessionService,
-    'hasSession' | 'isHeadlessSession' | 'getState' | 'createSession' | 'destroySession'
+    | 'hasSession'
+    | 'isHeadlessSession'
+    | 'getState'
+    | 'getPartitionName'
+    | 'createSession'
+    | 'destroySession'
   >;
   getSessionTitle?: (agentSessionId: string) => Promise<string | undefined>;
   generateTabId?: () => string;
@@ -205,8 +210,8 @@ export async function handleAgentBrowserOpenSession(opts: {
   if (resolvedId && service.hasSession(resolvedId)) {
     const liveState = service.getState(resolvedId);
     if (service.isHeadlessSession(resolvedId) && foreground) {
-      // Promote headless -> visible tab at its current URL; persist:preview
-      // shares cookies seamlessly across the transition.
+      // Promote headless -> visible tab at its current URL, in the headless
+      // session's own cookie jar so a login made there carries over.
       const promoteUrl = liveState?.url || url;
       if (!promoteUrl) {
         return formatErrorResult('url is required');
@@ -222,6 +227,7 @@ export async function handleAgentBrowserOpenSession(opts: {
           agentOwned: true,
           viewport,
           ownerWindow: targetWindow,
+          partitionName: service.getPartitionName(resolvedId) ?? undefined,
         });
         service.destroySession(resolvedId);
         tabMetaByRealSessionId.set(realSessionId, { tabId, title, agentSessionId });

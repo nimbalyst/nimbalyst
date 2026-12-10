@@ -566,6 +566,25 @@ describe('BrowserSessionService agent-owned tabs', () => {
   });
 });
 
+describe('BrowserSessionService exact partition', () => {
+  afterEach(() => {
+    BrowserSessionService.__resetForTests();
+    fakes.createdViews.length = 0;
+  });
+
+  it('creates a session in an exact partition and reports it', () => {
+    const service = BrowserSessionService.getInstance();
+    service.createSession({
+      sessionId: 'exact-1',
+      url: 'about:blank',
+      partitionName: 'browser-isolated',
+      workspacePath: '/Users/me/project',
+    });
+    expect(service.getPartitionName('exact-1')).toBe('browser-isolated');
+    expect(service.getPartitionName('missing')).toBeNull();
+  });
+});
+
 describe('BrowserSessionService agent tab owner window', () => {
   afterEach(() => {
     BrowserSessionService.__resetForTests();

@@ -21,13 +21,14 @@ import {
 import type { BrowserNavigationState } from '../../../services/BrowserSessionService';
 
 function createFakeService() {
-  const sessions = new Map<string, { state: BrowserNavigationState; headless: boolean }>();
+  const sessions = new Map<string, { state: BrowserNavigationState; headless: boolean; partitionName: string }>();
   return {
     sessions,
     hasSession: vi.fn((id: string) => sessions.has(id)),
     isHeadlessSession: vi.fn((id: string) => sessions.get(id)?.headless === true),
     getState: vi.fn((id: string) => sessions.get(id)?.state ?? null),
-    createSession: vi.fn((opts: { sessionId: string; url: string; headless?: boolean; agentOwned?: boolean }) => {
+    getPartitionName: vi.fn((id: string) => sessions.get(id)?.partitionName ?? null),
+    createSession: vi.fn((opts: { sessionId: string; url: string; headless?: boolean; agentOwned?: boolean; partitionName?: string }) => {
       const state: BrowserNavigationState = {
         sessionId: opts.sessionId,
         url: opts.url,
@@ -36,7 +37,11 @@ function createFakeService() {
         canGoBack: false,
         canGoForward: false,
       };
-      sessions.set(opts.sessionId, { state, headless: opts.headless === true });
+      sessions.set(opts.sessionId, {
+        state,
+        headless: opts.headless === true,
+        partitionName: opts.partitionName ?? 'persist:browser-project-fake',
+      });
       return state;
     }),
     destroySession: vi.fn((id: string) => {
@@ -153,6 +158,23 @@ describe('agentBrowserTabs', () => {
     );
   });
 
+  it('keeps the cookie jar of a headless session it promotes, so its login survives', async () => {
+    const service = createFakeService();
+    service.createSession({
+      sessionId: 'headless-login',
+      url: 'https://shop.example.com/account',
+      headless: true,
+      partitionName: 'browser-isolated',
+    });
+    await handleAgentBrowserOpenSession({
+      args: { url: 'https://shop.example.com', sessionId: 'headless-login', foreground: true },
+      agentSessionId: 'sess-jar',
+      targetWindow: { webContents: { send: vi.fn() } } as never,
+      deps: { service, generateTabId: () => 'agent-jar' },
+    });
+    expect(service.getPartitionName('browser-virtual:agent-jar')).toBe('browser-isolated');
+  });
+
   it('promotes an existing headless session to a foreground tab at its live URL', async () => {
     const service = createFakeService();
     service.createSession({
@@ -182,6 +204,7 @@ describe('agentBrowserTabs', () => {
       agentOwned: true,
       viewport: undefined,
       ownerWindow: expect.anything(),
+      partitionName: 'persist:browser-project-fake',
     });
     expect(send).toHaveBeenCalledWith(
       'open-workspace-file',

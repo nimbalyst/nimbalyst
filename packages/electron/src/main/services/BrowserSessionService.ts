@@ -56,6 +56,12 @@ export interface BrowserSessionInitOptions {
    */
   workspacePath?: string;
   /**
+   * Exact Chromium partition, used as-is. For recreating a session in the
+   * jar of one that already exists (see `getPartitionName`). Wins over
+   * `partition` and `workspacePath`.
+   */
+  partitionName?: string;
+  /**
    * Agent-owned headless session. When true the view is never attached to a
    * visible window; hosting it in a hidden off-screen window keeps layout,
    * navigation, CDP screenshots, and DOM interaction working. Used by AI tools
@@ -446,6 +452,11 @@ export class BrowserSessionService extends EventEmitter {
     return this.sessions.has(sessionId);
   }
 
+  /** The Chromium partition (cookie jar) a live session uses, or null. */
+  public getPartitionName(sessionId: string): string | null {
+    return this.sessions.get(sessionId)?.partitionName ?? null;
+  }
+
   public isHeadlessSession(sessionId: string): boolean {
     return this.sessions.get(sessionId)?.headless === true;
   }
@@ -464,9 +475,11 @@ export class BrowserSessionService extends EventEmitter {
     if (existing) {
       // Only an explicit partition can conflict. A remounting tab that names
       // its project gets the live session, whose jar was chosen at creation.
-      const requestedPartition = opts.partition?.trim()
-        ? resolveBrowserPartitionName(opts.partition)
-        : existing.partitionName;
+      const requestedPartition = opts.partitionName
+        ? opts.partitionName
+        : opts.partition?.trim()
+          ? resolveBrowserPartitionName(opts.partition)
+          : existing.partitionName;
       if (existing.partitionName !== requestedPartition) {
         throw new Error(
           `Browser session ${opts.sessionId} already exists with different configuration`,
@@ -484,7 +497,8 @@ export class BrowserSessionService extends EventEmitter {
       throw new Error(`Disallowed browser URL: ${opts.url}`);
     }
 
-    const partitionName = resolveBrowserPartitionName(opts.partition, opts.workspacePath);
+    const partitionName =
+      opts.partitionName || resolveBrowserPartitionName(opts.partition, opts.workspacePath);
     const ses = electronSession.fromPartition(partitionName);
     // Belt-and-suspenders with the global session-created hook: browsed web
     // content must remain microphone-denied even after Voice Mode is granted.
