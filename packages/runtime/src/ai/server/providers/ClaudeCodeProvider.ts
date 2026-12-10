@@ -304,6 +304,11 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
   // The last background task settled during a drain and its result went out as a
   // wake that takes this live query (drainHandoff.ts). `cold` is the same report
   // for a fresh query, used when the wake cannot take this one. Any turn consumes it.
+  // The live CLI's own report of whether it is working (session_state_changed,
+  // emitted because sdkOptionsBuilder sets CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS).
+  // `seen` stays false for a CLI that does not send it. `afterNotification` is
+  // the last state reported since the last task notification.
+  private cliSessionState: { seen: boolean; afterNotification: 'idle' | 'running' | 'requires_action' | null } = { seen: false, afterNotification: null };
   private liveWake: { live: string; cold: string; timer: ReturnType<typeof setTimeout> | null; expired: boolean; discarded?: boolean } | null = null;
 
   // Teammate management: spawning, messaging, lifecycle, config I/O
@@ -844,12 +849,14 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       let foreignChunkCount = 0;
       let foreignResultSeen = false;
       if (bindUuid) console.log(`[CLAUDE-CODE] DRAIN_HANDOFF: a background task settled during the drain; this turn starts at the CLI's reply to message ${bindUuid}`);
-      if (takesCliTurn) console.log(`[CLAUDE-CODE] DRAIN_HANDOFF: the wake turn reads the CLI's own turn about the settled task(s); it sends the wake only if no turn starts within ${CLI_TURN_START_MS}ms`);
+      if (takesCliTurn) console.log(`[CLAUDE-CODE] DRAIN_HANDOFF: the wake turn reads the CLI's own turn about the settled task(s); it sends the wake only if the CLI reports idle without starting one${this.cliSessionState.seen ? '' : ` (this CLI sends no state reports: falling back to ${CLI_TURN_START_MS}ms of silence)`}`);
       const delivered = adopted
         ? await this.deliverToAdoptedQuery(adopted, promptInput, builtPromptController, bindUuid, !takesCliTurn)
         : null;
       // Held back until the CLI shows it starts no turn of its own.
       let unsentWake: Parameters<PromptStreamController['push']>[0] | null = delivered?.unsent ?? null;
+      // A fresh CLI process has reported nothing yet.
+      if (!adopted) this.cliSessionState = { seen: false, afterNotification: null };
       const leadQuery: AsyncIterable<any> = delivered
         ? delivered.query
         : query({
@@ -978,6 +985,19 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           ? adopted.iterator as AsyncIterator<any>
           : (queryIterator as AsyncIterable<any>)[Symbol.asyncIterator]();
         let carriedNext = adopted?.pendingNext ?? null;
+        const sendUnsentWake = (pending: Promise<IteratorResult<any>> | null): void => {
+          const wake: Parameters<PromptStreamController['push']>[0] = unsentWake!;
+          unsentWake = null;
+          if (!turnPromptController?.push(wake)) {
+            void pending?.catch(() => {});
+            throw new Error('Claude Code closed its input before the background results could be delivered. Send a message to continue.');
+          }
+        };
+        // Already reported idle since the last notification: no turn is coming.
+        if (unsentWake !== null && this.cliSessionState.afterNotification === 'idle') {
+          console.log('[CLAUDE-CODE] DRAIN_HANDOFF: the CLI had already reported idle after the settled task(s); sending the wake');
+          sendUnsentWake(null);
+        }
         let interruptPromise = new Promise<'interrupted'>(resolve => {
           this.interruptResolve = () => resolve('interrupted');
         });
@@ -1016,12 +1036,17 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           // A turn that replaces it without adopting aborts it, which still ends it.
           const parked = this.liveWake !== null && carriedNext === null;
           const awaitingCliTurn = unsentWake !== null;
-          const watchdogActive = !parked && (awaitingSuggestion || awaitingCliTurn || (bindUuid !== null ? foreignResultSeen : shouldArmStreamStallWatchdog({
+          // Silence alone is not evidence the CLI started no turn: an API delay or
+          // retry is silent too. A CLI that reports its state is waited on until it
+          // starts a turn or reports idle; only one that never reports falls back
+          // to the silence window (with the duplicate-prompt risk that carries).
+          const cliTurnTimerArmed = awaitingCliTurn && !this.cliSessionState.seen;
+          const watchdogActive = !parked && (awaitingSuggestion || cliTurnTimerArmed || (!awaitingCliTurn && (bindUuid !== null ? foreignResultSeen : shouldArmStreamStallWatchdog({
             resultReceivedTime: state.resultReceivedTime,
             outstandingToolCalls: state.outstandingToolCalls,
             hasRunningTasks: this.hasRunningTasks(),
             hasPendingUserInteraction: this.hasPendingUserInteraction(),
-          })));
+          }))));
           const nextPromise: Promise<IteratorResult<any>> = parked
             ? parkedUntilAborted(turnController?.signal)
             : carriedNext ?? iterator.next();
@@ -1030,7 +1055,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
             nextPromise,
             interruptPromise,
             watchdogActive,
-            stallMs: awaitingSuggestion ? suggestionWaitMs : awaitingCliTurn ? CLI_TURN_START_MS : streamStallMs,
+            stallMs: awaitingSuggestion ? suggestionWaitMs : cliTurnTimerArmed ? CLI_TURN_START_MS : streamStallMs,
           });
 
           if (raceResult.kind === 'interrupted') {
@@ -1055,15 +1080,10 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
             break;
           }
 
-          if (raceResult.kind === 'stalled' && awaitingCliTurn) {
-            // The CLI had taken the results in after all: send the wake and read its reply.
-            console.warn(`[CLAUDE-CODE] DRAIN_HANDOFF: the CLI started no turn about the settled task(s) within ${CLI_TURN_START_MS}ms; sending the wake`);
-            const wake: Parameters<PromptStreamController['push']>[0] = unsentWake!;
-            unsentWake = null;
-            if (!turnPromptController?.push(wake)) {
-              void nextPromise.catch(() => {});
-              throw new Error('Claude Code closed its input before the background results could be delivered. Send a message to continue.');
-            }
+          if (raceResult.kind === 'stalled' && cliTurnTimerArmed) {
+            // This CLI sends no state reports; silence is the only signal left.
+            console.warn(`[CLAUDE-CODE] DRAIN_HANDOFF: the CLI started no turn about the settled task(s) within ${CLI_TURN_START_MS}ms and reports no state; sending the wake`);
+            sendUnsentWake(nextPromise);
             carriedNext = nextPromise;
             continue;
           }
@@ -1099,6 +1119,21 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
 
           const chunk = rawChunk as any;
           state.chunkCount++;
+          if (chunk?.type === 'system' && chunk.subtype === 'task_notification') {
+            this.cliSessionState.afterNotification = null;
+          }
+          // The CLI's state report: never part of the transcript, never persisted.
+          if (chunk?.type === 'system' && chunk.subtype === 'session_state_changed') {
+            this.cliSessionState.seen = true;
+            this.cliSessionState.afterNotification = chunk.state ?? null;
+            if (unsentWake !== null && chunk.state === 'idle') {
+              // The CLI went idle without a turn about the results: it had taken
+              // them in, so the wake goes in now and this turn reads the reply.
+              console.log('[CLAUDE-CODE] DRAIN_HANDOFF: the CLI reported idle without a turn about the settled task(s); sending the wake');
+              sendUnsentWake(null);
+            }
+            continue;
+          }
           if (unsentWake !== null && startsCliTurn(chunk)) {
             // The CLI started its turn about the results: the wake turn is that turn.
             unsentWake = null;

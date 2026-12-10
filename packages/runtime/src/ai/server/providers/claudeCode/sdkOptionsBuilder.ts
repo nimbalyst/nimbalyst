@@ -565,6 +565,12 @@ export async function buildSdkOptions(
     // the official CLI and removes that asymmetry. The user can still
     // override via their own env var if they want the original sdk-ts label.
     ...(sanitizedProcessEnv.CLAUDE_CODE_ENTRYPOINT == null && { CLAUDE_CODE_ENTRYPOINT: 'cli' }),
+    // The CLI reports whether it is working (session_state_changed). By default
+    // the SDK consumes those reports itself; this passes them on too, without
+    // changing what the SDK does with them. ClaudeCodeProvider reads them to
+    // tell a CLI that started no turn about a settled background task from one
+    // that is still working on it (#1946, #2079).
+    ...(sanitizedProcessEnv.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS == null && { CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' }),
     // The Claude CLI currently defaults to xhigh when this variable is absent.
     // Always forward a resolved Nimbalyst selection, including "high", so the
     // effort shown in the selector matches the request sent to the CLI.

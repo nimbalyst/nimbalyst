@@ -1813,8 +1813,90 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
     expect(idleMessages).toHaveLength(1);
     expect(provider.isLeadBusy()).toBe(false);
   });
+
+  // #1946 follow-up: a CLI that is still working on its own notification turn
+  // (an API delay or retry) can be silent for longer than the fallback window.
+  // Sending the wake then gave that CLI both its own turn and a second prompt.
+  // Only the CLI's own idle report shows it started no turn.
+  it('never sends the wake while the CLI reports it is still working, however long it is silent', async () => {
+    const { provider } = await makeProvider();
+    const live = liveQuery();
+    queryMock.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+      live.attach(prompt);
+      return live.query;
+    });
+    const idleMessages: Array<{ message: string }> = [];
+    provider.on('teammate:messageWhileIdle', (payload) => idleMessages.push(payload));
+
+    live.send(
+      INIT_CHUNK,
+      leadToolUse('msg_1', 'toolu_task_1', 'sleep 4'),
+      backgroundShell('task_1', 'sleep 4'),
+      launchAck('toolu_task_1'),
+      shellSettled('task_1'),
+      assistantText('msg_2', 'STORY'),
+      LEAD_RESULT,
+      sessionState('running'),
+      { type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 10, retry_delay_ms: 5000, error_status: 529, error: 'overloaded', uuid: 'r1', session_id: 'sdk-session-1' },
+    );
+    const firstTurn = runTurn(provider, 'start the shell, then write a story');
+    await waitFor(() => idleMessages.length === 1);
+
+    const wake: StreamChunk[] = [];
+    const wakeTurn = runTurn(provider, idleMessages[0].message, (chunk) => wake.push(chunk));
+    await firstTurn;
+    // Well past the (mocked 300ms) window.
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(live.prompts).toHaveLength(1);
+
+    live.send(INIT_CHUNK, assistantText('msg_own', 'CLI_OWN_TURN'), LEAD_RESULT);
+    await wakeTurn;
+    expect(wake.filter((chunk) => chunk.type === 'text').map((chunk) => chunk.content)).toEqual(['CLI_OWN_TURN']);
+    expect(live.prompts).toHaveLength(1);
+    expect(idleMessages).toHaveLength(1);
+  });
+
+  it('sends the wake as soon as the CLI reports it went idle without a turn of its own', async () => {
+    const { provider } = await makeProvider();
+    const live = liveQuery();
+    queryMock.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+      live.attach(prompt);
+      return live.query;
+    });
+    const idleMessages: Array<{ message: string }> = [];
+    provider.on('teammate:messageWhileIdle', (payload) => idleMessages.push(payload));
+
+    live.send(
+      INIT_CHUNK,
+      leadToolUse('msg_1', 'toolu_task_1', 'sleep 4'),
+      backgroundShell('task_1', 'sleep 4'),
+      launchAck('toolu_task_1'),
+      shellSettled('task_1'),
+      assistantText('msg_2', 'STORY'),
+      LEAD_RESULT,
+      sessionState('running'),
+    );
+    const firstTurn = runTurn(provider, 'start the shell, then write a story');
+    await waitFor(() => idleMessages.length === 1);
+
+    const wake: StreamChunk[] = [];
+    const wakeTurn = runTurn(provider, idleMessages[0].message, (chunk) => wake.push(chunk));
+    await firstTurn;
+    const sentAt = Date.now();
+    live.send(sessionState('idle'));
+    await waitFor(() => live.prompts.length === 2);
+    expect(Date.now() - sentAt).toBeLessThan(250);
+    expect((live.prompts[1] as { message: { content: unknown } }).message.content).toBe(idleMessages[0].message);
+
+    live.send(INIT_CHUNK, assistantText('msg_reply', 'WAKE_ANSWER'), LEAD_RESULT);
+    await wakeTurn;
+    expect(wake.filter((chunk) => chunk.type === 'text').map((chunk) => chunk.content)).toEqual(['WAKE_ANSWER']);
+  });
 });
 
+function sessionState(state: 'idle' | 'running' | 'requires_action') {
+  return { type: 'system', subtype: 'session_state_changed', state, uuid: `state-${state}`, session_id: 'sdk-session-1' };
+}
 const STARTED ={ type: 'assistant', session_id: 'sdk-session-1', message: { id: 'msg_1', content: [{ type: 'text', text: 'STARTED' }] } };
 const LEAD_RESULT = { type: 'result', subtype: 'success', is_error: false, num_turns: 1 };
 

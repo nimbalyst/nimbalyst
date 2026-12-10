@@ -106,6 +106,14 @@ describe('buildSdkOptions MCP config (NIM-2372)', () => {
     expect(options.env?.CLAUDE_CODE_ENTRYPOINT).toBe('cli');
   });
 
+  // ClaudeCodeProvider waits on these reports instead of silence before sending
+  // a background-result wake into a CLI that may be answering it already.
+  it('asks the CLI to pass its working/idle state reports through the SDK', async () => {
+    setHostEnvironment({ isPackaged: () => false, getAppPath: () => '/app', agentConfiguration: 'explicit-only' });
+    const { options } = await buildSdkOptions(makeDeps(), makeParams());
+    expect(options.env?.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS).toBe('1');
+  });
+
   it('preserves platform networking and location variables without inheriting credentials or provider controls', async () => {
     setHostEnvironment({ isPackaged: () => false, getAppPath: () => '/app', agentConfiguration: 'explicit-only' });
     const platformEnv = {
