@@ -41,6 +41,9 @@ import { useProjectOrg } from '../../hooks/useProjectOrg';
 import { AlphaBadge } from '../common/AlphaBadge';
 import { AccountInspectorPopover } from '../Accounts/AccountInspectorPopover';
 import { summarizeSyncStatus } from '../Accounts/syncStatusSummary';
+import { resolveMobileAppMenuEntry } from '../MobileApp/mobilePairingState';
+import { dialogRef } from '../../contexts/DialogContext';
+import { DIALOG_IDS } from '../../dialogs/registry';
 import { useSyncStatus } from '../../hooks/useSyncStatus';
 import { GutterContextMenu } from './GutterContextMenu';
 import { CustomizeGutterPopover } from './CustomizeGutterPopover';
@@ -216,6 +219,11 @@ export const NavigationGutter: React.FC<NavigationGutterProps> = ({
   const syncStatus = useSyncStatus(workspacePath || undefined);
   const syncSummary = summarizeSyncStatus(syncStatus);
   const accountNeedsAttention = needsSignIn || (syncSummary?.needsAttention ?? false);
+  const mobileAppEntry = resolveMobileAppMenuEntry({
+    signedIn: isSignedIn === true,
+    syncEnabled,
+    hasSyncSummary: syncSummary !== null,
+  });
 
   // Get extension panel buttons from the panel registry
   const extensionPanelButtons = useExtensionGutterButtons();
@@ -617,6 +625,11 @@ export const NavigationGutter: React.FC<NavigationGutterProps> = ({
             setUserMenuOpen(false);
             // Per-project sync selection lives in the Mobile App panel.
             handleNavigateSettings('account', 'account-mobile');
+          }}
+          mobileAppTarget={mobileAppEntry.target}
+          onOpenMobilePairing={() => {
+            setUserMenuOpen(false);
+            dialogRef.current?.open(DIALOG_IDS.MOBILE_PAIRING, { workspacePath: workspacePath ?? null });
           }}
         />
       )}

@@ -52,8 +52,17 @@ interface AccountInspectorPopoverProps {
   onOpenProjectSettings: () => void;
   /** One-line sync state, or null when the user isn't signed in. */
   sync?: SyncSummary | null;
-  /** Open the account settings screen that owns per-project sync selection. */
+  /** Open Settings > Account > Mobile App, which owns per-project sync selection. */
   onOpenSyncSettings?: () => void;
+  /**
+   * What the always-visible "Mobile App" row opens. `pairing-dialog` (signed
+   * out or not set up) shows "Connect your phone" and calls
+   * `onOpenMobilePairing`; `settings` shows the sync detail and calls
+   * `onOpenSyncSettings`. See `resolveMobileAppMenuEntry`.
+   */
+  mobileAppTarget?: 'pairing-dialog' | 'settings';
+  /** Open the "Connect your phone" dialog. */
+  onOpenMobilePairing?: () => void;
 }
 
 const SYNC_TONE_CLASS: Record<SyncTone, string> = {
@@ -89,6 +98,8 @@ export function AccountInspectorPopover({
   onOpenMessages,
   sync = null,
   onOpenSyncSettings,
+  mobileAppTarget = sync ? 'settings' : 'pairing-dialog',
+  onOpenMobilePairing,
 }: AccountInspectorPopoverProps) {
   const { refs, floatingStyles, context } = useFloating({
     open: true,
@@ -222,12 +233,12 @@ export function AccountInspectorPopover({
 
         <div className="border-t border-[var(--nim-border)]" />
 
-        {/* Sync → the account screen that owns per-project sync selection.
-            This replaced a dedicated gutter slot whose popover reported session
-            counts, file counts and a per-project toggle. The counts were
-            diagnostics, and the toggle is a coarser version of the Mobile App
-            panel's per-project grid, so only the state survives the move. */}
-        {sync && (
+        {/* Mobile App → always present. Until the phone is set up it starts
+            pairing in a dialog; afterwards it reports sync state and opens
+            Settings > Account > Mobile App, which owns per-project sync
+            selection. This row replaced a dedicated gutter slot whose popover
+            reported session counts, file counts and a per-project toggle. */}
+        {mobileAppTarget === 'settings' && sync ? (
           <button
             type="button"
             className={`${ROW_CLASS} py-2`}
@@ -241,10 +252,26 @@ export function AccountInspectorPopover({
               className={`shrink-0 ${SYNC_TONE_CLASS[sync.tone]}`}
             />
             <span className="min-w-0 flex-1 text-sm font-medium">
-              Mobile Sync
+              Mobile App
             </span>
             <span className={`min-w-0 shrink truncate text-xs ${SYNC_TONE_CLASS[sync.tone]}`}>
               {sync.detail}
+            </span>
+            <MaterialSymbol icon="chevron_right" size={18} className="shrink-0 text-[var(--nim-text-faint)]" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            className={`${ROW_CLASS} py-2`}
+            data-testid="account-inspector-mobile-app-row"
+            onClick={() => onOpenMobilePairing?.()}
+          >
+            <MaterialSymbol icon="smartphone" size={20} className="shrink-0 text-[var(--nim-text-muted)]" />
+            <span className="min-w-0 flex-1 text-sm font-medium">
+              Mobile App
+            </span>
+            <span className="min-w-0 shrink truncate text-xs text-[var(--nim-primary)]">
+              Connect your phone
             </span>
             <MaterialSymbol icon="chevron_right" size={18} className="shrink-0 text-[var(--nim-text-faint)]" />
           </button>

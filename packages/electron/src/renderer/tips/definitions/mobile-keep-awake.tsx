@@ -59,7 +59,7 @@ export const mobileKeepAwakeTip: TipDefinition = {
       variant: 'primary',
     },
     secondaryAction: {
-      label: 'Sync Settings',
+      label: 'Mobile App Settings',
       onClick: () => {
         store.set(openSettingsCommandAtom, { category: 'sync', timestamp: Date.now() });
       },

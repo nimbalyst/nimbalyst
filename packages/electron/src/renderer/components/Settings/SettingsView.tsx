@@ -72,7 +72,6 @@ import { teamsConfiguredAtom } from '../../store/atoms/settingsDomains';
 import { dbActiveBackendAtom } from '../../store/atoms/dbMigration';
 import { omitModelsField } from '@nimbalyst/runtime/ai/server/utils/modelConfigUtils';
 import {
-  AccountDevicesSettingsPanel,
   AccountSettingsPanel,
   AccountSharedLinksSettingsPanel,
   MobileAppSettingsPanel,
@@ -1059,13 +1058,13 @@ export function SettingsView({
         return <AccountSettingsPanel />;
       // 'sync' is the mobile tips' deep link: they want pairing and the
       // prevent-sleep control, which both live in the Mobile App panel.
+      // Devices merged into Mobile App; the old ids still land there.
       case 'account-mobile':
       case 'personal-mobile':
       case 'sync':
-        return <MobileAppSettingsPanel />;
       case 'account-devices':
       case 'personal-devices':
-        return <AccountDevicesSettingsPanel />;
+        return <MobileAppSettingsPanel workspacePath={workspacePath} />;
       case 'account-shared-links':
       case 'personal-shared-links':
       case 'shared-links':
@@ -1221,7 +1220,7 @@ export function SettingsView({
             {scope === 'application'
               ? 'These settings apply to all projects'
               : scope === 'account'
-                ? 'Accounts, personal sync, devices, and shared links'
+                ? 'Accounts, mobile app, and shared links'
                 : `Settings for ${panelWorkspaceName || 'this project'}`}
           </span>
         </div>

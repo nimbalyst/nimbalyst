@@ -54,6 +54,8 @@ export const DIALOG_IDS = {
   // Share group
   SHARE: 'share',
   ACCOUNT_LOGIN: 'account-login',
+  // "Connect your phone": Mobile App setup steps outside Settings.
+  MOBILE_PAIRING: 'mobile-pairing',
 
   // Collaboration group
   SHARE_TO_TEAM: 'share-to-team',

@@ -477,7 +477,7 @@ Because the dedup key is the user's *local* date, a user far from the project ti
 | `sync_sign_out` | `SyncPanel.tsx` | User clicks sign out | None | (pending release) |  |
 | `sync_enabled` | `SyncPanel.tsx` | User enables session sync toggle | `projectCount` (exact number) | (pending release) |  |
 | `sync_disabled` | `SyncPanel.tsx` | User disables session sync toggle | `projectCount` (exact number) | (pending release) |  |
-| `sync_qr_pairing_opened` | `SyncPanel.tsx` | User opens the QR pairing modal | None | (pending release) |  |
+| `sync_qr_pairing_opened` | `MobilePairingCode.tsx` | The mobile pairing QR code is first shown, once per mount. Before the guided setup this fired on the Pair Device click; `settings-setup` now fires when the code appears on the Mobile App page without a click, so compare across that change by `surface` | `surface` (`settings-setup`, `settings-pair-another`, `dialog`) | (pending release) |  |
 | `sync_auth_callback_completed` | `StytchAuthService.ts` | Deep link auth callback completes successfully (authoritative sign-in) | None | (pending release) |  |
 
 ### Voice Mode

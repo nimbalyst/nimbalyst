@@ -77,6 +77,7 @@ import {
 } from '../services/PersonalSyncProfiles';
 import { purgeOfflineCollabAccounts } from '../services/CollabOfflineAccountLifecycle';
 import { listPersonalSyncDevices, updatePersonalSyncDevices } from '../services/PersonalSyncDevicesService';
+import { decideMobileProjectPreselect } from '../services/MobileProjectPreselect';
 import { recordProjectWalkOriginator } from '../services/ProjectWalkClaim';
 import {
   getDefaultBackendModuleLifecycleDeps,
@@ -978,7 +979,18 @@ export function registerSettingsHandlers() {
     });
 
     safeHandle('sync:set-config', async (_event, config: SessionSyncConfig | null) => {
-        setSessionSyncConfig(config ? persistActivePersonalSyncProfile(config) : undefined);
+        // The renderer persists its whole atom, which can predate the one-time
+        // pre-select marker, and saves null when sync is off. Neither may undo
+        // the marker, or an unchecked project would be selected again.
+        const preselectDone = getSessionSyncConfig()?.mobileProjectPreselectDone === true;
+        if (config) {
+            const next = persistActivePersonalSyncProfile(config);
+            setSessionSyncConfig(preselectDone ? { ...next, mobileProjectPreselectDone: true } : next);
+        } else {
+            setSessionSyncConfig(preselectDone
+                ? { enabled: false, serverUrl: '', enabledProjects: [], mobileProjectPreselectDone: true }
+                : undefined);
+        }
         logger.store.info(`[SettingsHandlers] Session sync ${config?.enabled ? 'enabled' : 'disabled'}`);
 
         // Reinitialize sync with the new configuration
@@ -1186,8 +1198,9 @@ export function registerSettingsHandlers() {
     // Apply a whole project selection at once. The multi-select UI can change
     // every project in one interaction; routing that through per-project
     // toggles meant N read-modify-writes and up to N sync triggers.
-    safeHandle('sync:set-project-selection', async (
-        _event,
+    // Shared by the Mobile App checklist and the one-time pre-select below,
+    // so a pre-selected project starts syncing exactly as if it were ticked.
+    const applyProjectSelection = async (
         selection: { enabledProjects?: string[]; docSyncEnabledProjects?: string[] },
     ) => {
         const config = getSessionSyncConfig() ?? { enabled: false, serverUrl: '', enabledProjects: [] };
@@ -1234,6 +1247,40 @@ export function registerSettingsHandlers() {
         }
 
         return { success: true, enabledProjects, docSyncEnabledProjects };
+    };
+
+    safeHandle('sync:set-project-selection', async (
+        _event,
+        selection: { enabledProjects?: string[]; docSyncEnabledProjects?: string[] },
+    ) => applyProjectSelection(selection));
+
+    // Mobile App setup: select the current project for the phone at most once
+    // per install. The marker is written synchronously before any await, so two
+    // calls (React StrictMode, two windows) cannot both select. Idempotent; the
+    // renderer calls it every time the setup steps mount signed in.
+    safeHandle('sync:preselect-mobile-project-once', async (_event, workspacePath: string) => {
+        if (typeof workspacePath !== 'string') {
+            throw new Error('sync:preselect-mobile-project-once requires a workspacePath');
+        }
+        const current = getSessionSyncConfig();
+        const decision = decideMobileProjectPreselect(current, workspacePath);
+        if (decision.markDone) {
+            setSessionSyncConfig({
+                ...(current ?? { enabled: false, serverUrl: '', enabledProjects: [] }),
+                mobileProjectPreselectDone: true,
+            });
+        }
+        if (decision.enable) {
+            const result = await applyProjectSelection({
+                enabledProjects: [workspacePath],
+                docSyncEnabledProjects: current?.docSyncEnabledProjects ?? [],
+            });
+            if (!result.success) {
+                return { success: false, selected: false, error: result.error, config: getSessionSyncConfig() ?? null };
+            }
+        }
+        logger.store.info(`[sync:preselect-mobile-project-once] markDone=${decision.markDone} selected=${decision.enable}`);
+        return { success: true, selected: decision.enable, config: getSessionSyncConfig() ?? null };
     });
 
     // Toggle sync for a specific project

@@ -27,9 +27,6 @@ vi.mock('../../../../contexts/DialogContext', () => ({
   dialogRef: mocks.dialogRef,
   useDialog: () => ({ confirm: vi.fn() }),
 }));
-vi.mock('../QRPairingModal', () => ({
-  QRPairingModal: () => null,
-}));
 vi.mock('../../../Accounts/AccountLoginForm', () => ({
   AccountLoginForm: () => null,
 }));
@@ -74,7 +71,7 @@ function renderAccounts(accounts: PersonalAccountSummary[], configOverrides: Rec
   store.set(personalAccountsAtom, accounts);
   render(
     <Provider store={store}>
-      <SyncPanel section="accounts" />
+      <SyncPanel />
     </Provider>,
   );
   return store;

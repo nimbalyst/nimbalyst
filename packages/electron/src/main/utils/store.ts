@@ -2312,6 +2312,9 @@ export interface SessionSyncConfig {
   // Prevent system sleep while sync is active (uses Electron powerSaveBlocker).
   // 'off' = no sleep prevention, 'always' = always prevent, 'pluggedIn' = only when on AC power.
   preventSleepMode?: 'off' | 'always' | 'pluggedIn';
+  // Install-wide: the Mobile App setup has made its one-time "select the
+  // current project" decision. Never cleared (see sync:preselect-mobile-project-once).
+  mobileProjectPreselectDone?: boolean;
 }
 
 // Stytch Auth Configuration (stored separately from session sync)

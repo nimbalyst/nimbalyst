@@ -3,7 +3,7 @@
 
     <!-- Pairing -->
     <string name="pairing_title">Pair with Nimbalyst</string>
-    <string name="pairing_instructions">Open Nimbalyst in the desktop app, go to Settings &gt; Mobile Sync, and scan the QR code to pair this device.</string>
+    <string name="pairing_instructions">Open Nimbalyst in the desktop app, go to Settings &gt; Account &gt; Mobile App, and scan the QR code to pair this device.</string>
     <string name="pairing_scan_button">Scan QR Code</string>
     <string name="pairing_invalid_qr">Invalid QR code. Make sure you\'re scanning a Nimbalyst pairing code.</string>
 

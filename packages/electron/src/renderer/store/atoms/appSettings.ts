@@ -828,6 +828,7 @@ export interface SyncConfig {
   }>;
   preventSleepWhenSyncing?: boolean; // DEPRECATED: migrated to preventSleepMode
   preventSleepMode?: 'off' | 'always' | 'pluggedIn'; // prevent system sleep while sync is active
+  mobileProjectPreselectDone?: boolean; // install-wide: Mobile App setup already made its one-time project pre-select (owned by main)
 }
 
 /**

@@ -118,10 +118,10 @@ describe('AccountInspectorPopover', () => {
     screen.getByTestId('account-inspector-organization-loading');
   });
 
-  // Sync gave up its gutter slot to this row, so the row has to be the thing
-  // that appears — and it must stay away entirely for a user with no sync,
-  // who is exactly who the old gutter icon hid itself from.
-  it('shows the sync row only when there is sync state, and links it to settings', () => {
+  // Sync gave up its gutter slot to the Mobile App row. With sync state it
+  // reports that state and links to Settings; without it, the same row offers
+  // to connect a phone instead of disappearing.
+  it('shows the sync detail only when there is sync state, and links it to settings', () => {
     const onOpenSyncSettings = vi.fn();
     const { rerender } = render(
       <AccountInspectorPopover
@@ -158,5 +158,32 @@ describe('AccountInspectorPopover', () => {
     screen.getByText('Disconnected');
     fireEvent.click(row);
     expect(onOpenSyncSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the Mobile App row when signed out or not set up, and starts pairing instead of opening Settings', () => {
+    const onOpenSyncSettings = vi.fn();
+    const onOpenMobilePairing = vi.fn();
+    render(
+      <AccountInspectorPopover
+        accounts={[]}
+        projectOrg={null}
+        anchorEl={anchor()}
+        onClose={vi.fn()}
+        onOpenAccount={vi.fn()}
+        onManageOrganization={vi.fn()}
+        onOpenApplicationSettings={vi.fn()}
+        onOpenProjectSettings={vi.fn()}
+        // Signed in with a sync summary, but no project syncs to a phone yet.
+        sync={{ tone: 'idle', detail: 'Off for this project', needsAttention: false }}
+        mobileAppTarget="pairing-dialog"
+        onOpenSyncSettings={onOpenSyncSettings}
+        onOpenMobilePairing={onOpenMobilePairing}
+      />,
+    );
+
+    expect(screen.queryByTestId('account-inspector-sync-row')).toBeNull();
+    fireEvent.click(screen.getByTestId('account-inspector-mobile-app-row'));
+    expect(onOpenMobilePairing).toHaveBeenCalledTimes(1);
+    expect(onOpenSyncSettings).not.toHaveBeenCalled();
   });
 });

@@ -349,6 +349,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Teammate invitations can include a role, additional projects, and folders to share; accepting an invitation leads into the team's browser workspace
 - Shared projects can be opened into a chosen local folder, including projects without a Git repository
 - Pick mobile projects in bulk — the Mobile App screen lists every project as a checkbox with Select all / Deselect all, so many projects (and their document sync) change in one interaction instead of one control at a time
+- Guided mobile app setup — Settings → Account → Mobile App walks through three steps on one page (sign in, with the reason an account is needed; choose projects, with the current project selected the first time; scan a QR code shown on the page) and reports when the phone connects. Once a phone is paired the page becomes the management view: paired devices, projects on the phone, keep-awake and push notification delay. The user menu's Mobile App entry is present when signed out and opens the same steps in a dialog
 - Decision-first project sharing — Project Settings → Sharing asks one question (add to an organization you already administer, or create a new one), then confirms in plain words what will happen and who gets access; a missing git remote is explained rather than silently disabling the flow. Projects are always added from the project itself, not by name from the organization window
 - Per-personal-account mobile-sync profiles — project and document selections are retained when switching the active zero-knowledge sync account, independently of team organization selection
 - Paired-computer inventory: the execution picker filters stale offline installations without project history; device settings support reversible Hide/Restore and labels when the sync server advertises inventory support, preserving historical sessions
@@ -529,7 +530,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 ## Settings
 
 - Application: theme, AI providers, MCP servers, notifications, advanced, beta features, and extensions
-- Account: signed-in accounts, sync-account selection, active zero-knowledge mobile-sync profile, paired devices, and account-attributed shared links
+- Account: signed-in accounts, sync-account selection, mobile app setup and management (active zero-knowledge mobile-sync profile, paired devices), and account-attributed shared links
 - Project: sharing/organization attachment, project access, AI provider overrides, agent permissions, tracker config, GitHub, and extensions
 - Tools & Token Cost panel: per-tool-group estimated context-token cost and load policy (eager / on-demand / conditional) across built-in, extension, and user MCP servers; trackers toggle inline; reachable from the AI panel's token meter ("Manage tools")
 - Claude instructions in Tools & Token Cost: inspect the built-in text, save a replacement per agent, disable it, or restore defaults for new Claude Agent and Claude Code CLI sessions. Core tools and session naming stay on.

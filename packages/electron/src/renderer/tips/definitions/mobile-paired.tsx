@@ -30,7 +30,7 @@ export const mobilePairedTip: TipDefinition = {
     title: 'Drive sessions from your phone',
     body: 'Pair the iOS app and prompt your desktop agents from anywhere. The desktop runs the heavy work; you steer it from the couch or the road.',
     action: {
-      label: 'Open Sync Settings',
+      label: 'Open Mobile App Settings',
       onClick: () => {
         store.set(openSettingsCommandAtom, { category: 'sync', timestamp: Date.now() });
       },

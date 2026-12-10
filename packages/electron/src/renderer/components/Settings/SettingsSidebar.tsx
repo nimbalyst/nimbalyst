@@ -12,7 +12,9 @@ import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { getProviderIcon } from '@nimbalyst/runtime/ui/icons/ProviderIcons';
 import { AlphaBadge, SETTINGS_ALPHA_TOOLTIP } from '../common/AlphaBadge';
 import { TEAM_BETA_TOOLTIP } from '../common/TeamBetaNotice';
-import { developerModeAtom } from '../../store/atoms/appSettings';
+import { developerModeAtom, syncEnabledAtom } from '../../store/atoms/appSettings';
+import { stytchIsSignedInAtom } from '../../store/atoms/stytchAuth';
+import { mobileAppNeedsSetup } from '../MobileApp/mobilePairingState';
 import { teamsConfiguredAtom } from '../../store/atoms/settingsDomains';
 import { dbActiveBackendAtom } from '../../store/atoms/dbMigration';
 import {
@@ -58,6 +60,9 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
   const developerMode = useAtomValue(developerModeAtom);
   const teamsConfigured = useAtomValue(teamsConfiguredAtom);
   const pgliteActive = useAtomValue(dbActiveBackendAtom) === 'pglite';
+  const signedIn = useAtomValue(stytchIsSignedInAtom);
+  const syncEnabled = useAtomValue(syncEnabledAtom);
+  const mobileNeedsSetup = mobileAppNeedsSetup({ signedIn, syncEnabled });
   const [extAgentProviders, setExtAgentProviders] = useState<
     Array<{ id: string; name: string; icon?: string; status: string }>
   >([]);
@@ -163,6 +168,14 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       stage={route.id === 'project-sharing' ? 'beta' : 'alpha'}
                       tooltip={route.id === 'project-sharing' ? TEAM_BETA_TOOLTIP : SETTINGS_ALPHA_TOOLTIP}
                     />
+                  )}
+                  {id === 'account-mobile' && mobileNeedsSetup && (
+                    <span
+                      className="settings-sidebar-item-setup shrink-0 rounded-full border border-[var(--nim-primary)] px-1.5 text-[10px] leading-4 text-[var(--nim-primary)]"
+                      data-testid="settings-route-account-mobile-setup"
+                    >
+                      Set up
+                    </span>
                   )}
                   {(status === 'success' || status === 'active' || status === 'error' || status === 'denied') && (
                     <span className={`settings-sidebar-item-status h-2 w-2 rounded-full ${status === 'success' || status === 'active' ? 'bg-[var(--nim-success)]' : 'bg-[var(--nim-error)]'}`} />
