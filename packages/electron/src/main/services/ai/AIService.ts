@@ -98,6 +98,7 @@ import { publishQueuedPromptsToSync } from './queuedPromptSyncPublisher';
 import { onWorkspaceWindowAvailable } from '../../window/workspaceWindowAvailability';
 import { dispatchQueuedPromptToClaudeCli } from './claudeCliQueueDispatch';
 import { publishQueuedPromptClaim } from './queuedPromptClaimEvents';
+import { broadcastStoppedPrompts } from './stopSessionQueuedWork';
 import { canDispatchIntoDrain, isLeadTurnPending } from './drainFollowUp';
 import { hasLiveInteractivePrompt } from '../../mcp/tools/interactivePromptLiveness';
 import { isCommitProposalInFlight } from '@nimbalyst/runtime/ai/server/commitProposalInFlight';
@@ -1106,6 +1107,8 @@ export class AIService {
         // The claimed row leaves the queue mobile sees; the publisher never throws.
         void this.publishQueueStateToSync(claimedSessionId);
       },
+      // A Stop covered rows this dispatch had claimed (#1744).
+      onPromptsStopped: (stoppedSessionId, rows) => broadcastStoppedPrompts(stoppedSessionId, rows),
       processingSet: this.sessionsProcessingQueue,
       queueStore,
       sendMessageHandler: this.sendMessageHandler,

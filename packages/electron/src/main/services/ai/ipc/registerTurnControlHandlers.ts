@@ -15,7 +15,7 @@ import { agentCapabilitiesForProviderType } from '@nimbalyst/runtime/ai/server/a
 import { safeSend } from '../aiServiceUtils';
 import { cancelTurnSetup } from '../turnSetupStages';
 import { stopSessionQueuedWork } from '../stopSessionQueuedWork';
-import { noteSessionStop } from '../sessionStopGeneration';
+import { beginSessionStop } from '../sessionStopGeneration';
 import type { AIServiceContext } from './AIServiceContext';
 
 /**
@@ -169,9 +169,22 @@ export async function cancelSessionRequest(
   if (!sessionId) {
     throw new Error('Session ID is required to cancel request');
   }
-  // #1744: before any await, so a queue dispatch resuming during this Stop
-  // sees it and does not send the prompt this Stop is about to mark stopped.
-  noteSessionStop(sessionId);
+  // #1744: before any await, and held until this Stop returns or throws. Queue
+  // dispatch, the CLI flush and the wakeup scheduler claim and fire nothing for
+  // the session while it is held; see sessionStopEventOrder.md.
+  const endStop = beginSessionStop(sessionId);
+  try {
+    return await runSessionStop(ctx, sessionId, chunksReceived);
+  } finally {
+    endStop();
+  }
+}
+
+async function runSessionStop(
+  ctx: CancelSessionRequestContext,
+  sessionId: string,
+  chunksReceived?: number,
+): Promise<{ success: boolean; error?: string; stoppedPromptIds?: string[] }> {
 
   // Use repository directly - we just need session metadata (provider type),
   // not the full session load with messages

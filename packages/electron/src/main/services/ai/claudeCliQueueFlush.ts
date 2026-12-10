@@ -17,6 +17,8 @@
  */
 
 import { releaseUndeliveredClaim } from './releaseUndeliveredClaim';
+import { isSessionStopping, runWhenSessionStopEnds, sessionStopGeneration, stoppedSince } from './sessionStopGeneration';
+import { QUEUED_PROMPT_STOPPED_MESSAGE } from '../PGLiteQueuedPromptsStore';
 import type { ChatAttachment } from '@nimbalyst/runtime/ai/server/types';
 import type { ClaudeCliDocumentContext } from './claudeCliPromptComposer';
 
@@ -41,13 +43,22 @@ export interface FlushClaudeCliQueueDeps {
     prompt: string;
     attachments?: ChatAttachment[];
     documentContext?: ClaudeCliDocumentContext | null;
-  }) => Promise<{ submitted: boolean }>;
+    /** True once a user Stop covers this prompt; the submit writes nothing more to the PTY (#1744). */
+    shouldAbort?: () => boolean;
+  }) => Promise<{ submitted: boolean; stopped?: boolean }>;
   /**
    * Tell the renderer a queued prompt has left the pending queue, so it drops
    * the row from the queued-prompts UI (NIM-830). Mirrors the SDK dispatcher's
    * `ai:promptClaimed`. Fired right after a successful claim.
    */
   notifyClaimed?: (promptId: string) => void;
+  /** A claimed prompt was marked stopped because a Stop covered it (#1744). */
+  notifyStopped?: (prompt: FlushQueuedPrompt) => void;
+  /**
+   * Run the flush again once a running Stop ends (#1744). Defaults to calling
+   * this core again with the same arguments.
+   */
+  retryAfterStop?: () => unknown;
 }
 
 /**
@@ -64,8 +75,30 @@ export async function flushNextClaudeCliQueuedPrompt(
   if (pending.length === 0) return false;
 
   if (deps.isEligible && !await deps.isEligible(args.sessionId)) return false;
+  // #1744: nothing is claimed while a Stop is running. Its sweep owns what is
+  // pending now; a prompt queued after the sweep is flushed once it ends.
+  if (isSessionStopping(args.sessionId)) {
+    runWhenSessionStopEnds(
+      args.sessionId,
+      'claude-cli-queue-flush',
+      deps.retryAfterStop ?? (() => flushNextClaudeCliQueuedPrompt(args, deps)),
+    );
+    return false;
+  }
+  // Read at the same point as the check above; a later Stop changes it.
+  const stopGeneration = sessionStopGeneration(args.sessionId);
+  const stopCovers = () => stoppedSince(args.sessionId, stopGeneration);
   const claimed = await deps.claim(pending[0].id);
   if (!claimed) return false;
+  // The CLI Stop does not sweep claimed rows, so this flush settles its own.
+  const markStopped = async () => {
+    await deps.fail(claimed.id, QUEUED_PROMPT_STOPPED_MESSAGE);
+    deps.notifyStopped?.(claimed);
+  };
+  if (stopCovers()) {
+    await markStopped();
+    return false;
+  }
 
   if (deps.isEligible && !await deps.isEligible(args.sessionId).catch(() => false)) {
     await releaseUndeliveredClaim(deps, claimed.id);
@@ -74,13 +107,18 @@ export async function flushNextClaudeCliQueuedPrompt(
   deps.notifyClaimed?.(claimed.id);
 
   try {
-    const { submitted } = await deps.submit({
+    const { submitted, stopped } = await deps.submit({
       sessionId: args.sessionId,
       workspacePath: args.workspacePath,
       prompt: claimed.prompt ?? '',
       attachments: (claimed.attachments as ChatAttachment[] | undefined) ?? undefined,
       documentContext: claimed.documentContext ?? undefined,
+      shouldAbort: stopCovers,
     });
+    if (stopped) {
+      await markStopped();
+      return false;
+    }
     // #1387: `submitted: false` means the prompt never reached the PTY (nothing
     // to compose). Completing it anyway dropped it from the queue silently, with
     // no record and nothing shown to the user.
@@ -91,6 +129,10 @@ export async function flushNextClaudeCliQueuedPrompt(
     await deps.complete(claimed.id);
     return true;
   } catch (error) {
+    if (stopCovers()) {
+      await markStopped();
+      return false;
+    }
     await deps.fail(claimed.id, error instanceof Error ? error.message : 'Unknown error');
     return false;
   }

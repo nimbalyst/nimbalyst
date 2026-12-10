@@ -1,7 +1,13 @@
 import type { DocumentContext } from '@nimbalyst/runtime/ai/server/types';
 import { releaseUndeliveredClaim } from './releaseUndeliveredClaim';
 import { mergeClaimedRun, selectCoalescibleRun } from './coalesceQueuedPrompts';
-import { sessionStopGeneration } from './sessionStopGeneration';
+import {
+  isSessionStopping,
+  runWhenSessionStopEnds,
+  sessionStopGeneration,
+  stoppedSince,
+} from './sessionStopGeneration';
+import { QUEUED_PROMPT_STOPPED_MESSAGE } from '../PGLiteQueuedPromptsStore';
 
 /**
  * The per-session "a queued-prompt chain is running" guard, as an ownership lease.
@@ -114,6 +120,33 @@ interface DispatchClaimedQueuedPromptOptions {
   logInfo?: (message: string) => void;
   /** `sessionStopGeneration` when the prompt was claimed; read at entry when omitted (#1744). */
   stopGeneration?: number;
+  /** The claimed rows in full, so a Stop that covers them can list them as stopped. */
+  claimedRows?: ClaimedQueuedPrompt[];
+  /** Rows this dispatch claimed and then marked stopped because a Stop covered them (#1744). */
+  onPromptsStopped?: (sessionId: string, rows: ClaimedQueuedPrompt[]) => void;
+}
+
+/**
+ * Mark rows this dispatch claimed as stopped: a Stop covered them, and it may
+ * have finished its sweep before the claim landed, which leaves them
+ * `executing` with nobody to settle them (#1744).
+ */
+async function markClaimedRowsStopped(
+  queueStore: QueuedPromptStoreLike,
+  sessionId: string,
+  rows: ClaimedQueuedPrompt[],
+  logError: (message: string, error: unknown) => void,
+  onPromptsStopped?: (sessionId: string, rows: ClaimedQueuedPrompt[]) => void,
+): Promise<void> {
+  for (const row of rows) {
+    await queueStore.fail(row.id, QUEUED_PROMPT_STOPPED_MESSAGE).catch((error) =>
+      logError(`[AIService] Failed to mark stopped prompt ${row.id}:`, error));
+  }
+  try {
+    onPromptsStopped?.(sessionId, rows);
+  } catch (error) {
+    logError('[AIService] Failed to announce stopped prompts:', error);
+  }
 }
 
 export async function dispatchClaimedQueuedPrompt(
@@ -143,7 +176,7 @@ export async function dispatchClaimedQueuedPrompt(
   // #1744: a user Stop after the claim marked these rows stopped. Every await
   // below can resume after one, so the send and the settle check it again.
   const stopGeneration = options.stopGeneration ?? sessionStopGeneration(sessionId);
-  const stoppedSinceClaim = () => sessionStopGeneration(sessionId) !== stopGeneration;
+  const stoppedSinceClaim = () => stoppedSince(sessionId, stopGeneration);
 
   // #1018: hold the guard as a lease. An interrupt can drop it and hand the
   // session to a priority prompt while this dispatch is still in flight, so the
@@ -187,6 +220,8 @@ export async function dispatchClaimedQueuedPrompt(
       }
       if (stoppedSinceClaim()) {
         logInfo?.(`[AIService] ${source}: session ${sessionId} was stopped after prompt ${claimed.id} was claimed; not sending it (#1744)`);
+        const rows = options.claimedRows ?? settleIds.map((id) => (id === claimed.id ? claimed : { id, prompt: '' }));
+        await markClaimedRowsStopped(queueStore, sessionId, rows, logError, options.onPromptsStopped);
         return;
       }
       await sendMessageHandler(mockEvent, claimed.prompt, docContext, sessionId, workspacePath);
@@ -278,6 +313,7 @@ interface TryClaimAndDispatchNextQueuedPromptOptions {
   /** True when a draining turn holds the guard but its live query can take this prompt. */
   canBypassChainGuard?: () => boolean;
   isLeadTurnPending?: DispatchClaimedQueuedPromptOptions['isLeadTurnPending'];
+  onPromptsStopped?: DispatchClaimedQueuedPromptOptions['onPromptsStopped'];
 }
 
 export async function tryClaimAndDispatchNextQueuedPrompt(
@@ -335,7 +371,17 @@ export async function tryClaimAndDispatchNextQueuedPrompt(
     logInfo(`[AIService] ${source}: processing prompt ${nextPrompt.id} for session ${sessionId}`);
 
     if (options.signal?.aborted) return false;
-    // Read before the claim: a Stop from here on owns what this claims (#1744).
+    // #1744: nothing is claimed while a Stop is running. Its sweep owns what is
+    // pending now; anything queued after the sweep is dispatched once it ends.
+    if (isSessionStopping(sessionId)) {
+      logInfo(`[AIService] ${source}: a Stop is running for session ${sessionId}; dispatching once it ends (#1744)`);
+      runWhenSessionStopEnds(sessionId, 'queued-prompt-dispatch', () =>
+        tryClaimAndDispatchNextQueuedPrompt(options).catch((error) =>
+          logError(`[AIService] ${source}: dispatch after Stop failed:`, error)));
+      return false;
+    }
+    // Read at the same point as the check above: a Stop that begins from here
+    // on changes it, and owns what this claims.
     const stopGeneration = sessionStopGeneration(sessionId);
     const claimedHead = await queueStore.claim(nextPrompt.id);
     if (!claimedHead) {
@@ -373,8 +419,9 @@ export async function tryClaimAndDispatchNextQueuedPrompt(
       for (const id of claimedIds) await releaseUndeliveredClaim(queueStore, id);
       return false;
     }
-    if (sessionStopGeneration(sessionId) !== stopGeneration) {
+    if (stoppedSince(sessionId, stopGeneration)) {
       logInfo(`[AIService] ${source}: session ${sessionId} was stopped while claiming; not dispatching (#1744)`);
+      await markClaimedRowsStopped(queueStore, sessionId, claimedRun, logError, options.onPromptsStopped);
       return false;
     }
     if (!sendMessageHandler) {
@@ -388,6 +435,8 @@ export async function tryClaimAndDispatchNextQueuedPrompt(
     await dispatchClaimedQueuedPrompt({
       signal: options.signal,
       stopGeneration,
+      claimedRows: claimedRun,
+      onPromptsStopped: options.onPromptsStopped,
       claimed,
       claimedIds,
       continueQueuedPromptChain,

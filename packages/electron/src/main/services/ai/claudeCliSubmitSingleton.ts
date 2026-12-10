@@ -24,7 +24,7 @@ import { closeSupersededQuestions, snapshotQuestionsToSupersede } from './supers
 /** Submit a CLI prompt using the real terminal/log/analytics deps. */
 export async function submitClaudeCliPromptProduction(
   input: SubmitClaudeCliPromptInput,
-): Promise<{ submitted: boolean }> {
+): Promise<{ submitted: boolean; stopped?: boolean }> {
   await claimExternalSessionForLocalExecution(input.sessionId);
   const manager = getTerminalSessionManager();
   const supersedeSnapshot = await snapshotQuestionsToSupersede({

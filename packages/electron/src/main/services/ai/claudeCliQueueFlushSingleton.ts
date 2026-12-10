@@ -17,6 +17,7 @@ import { submitClaudeCliPromptProduction } from './claudeCliSubmitSingleton';
 import { flushNextClaudeCliQueuedPrompt } from './claudeCliQueueFlush';
 import { publishQueuedPromptClaim } from './queuedPromptClaimEvents';
 import { publishQueuedPromptsToSync } from './queuedPromptSyncPublisher';
+import { broadcastStoppedPrompts } from './stopSessionQueuedWork';
 
 /** Per-session guard so two close `idle` events can't double-flush. */
 const flushInFlight = new Set<string>();
@@ -60,6 +61,10 @@ export async function flushNextClaudeCliQueuedPromptForSession(
           return !heldReportSignal.aborted && !!recipient && !recipient.isArchived;
         }),
         submit: (input) => submitClaudeCliPromptProduction(input),
+        // A Stop covered the claimed prompt: list it as stopped (#1744).
+        notifyStopped: (prompt) => broadcastStoppedPrompts(sessionId, [prompt]),
+        // A Stop was running: flush again through this guard once it ends.
+        retryAfterStop: () => flushNextClaudeCliQueuedPromptForSession(sessionId, workspacePath, heldReportSignal),
         // The flush runs from the PID-idle transition with no originating IPC
         // event, so there is no single target window; broadcasting is safe
         // because the renderer filters by sessionId (NIM-830).

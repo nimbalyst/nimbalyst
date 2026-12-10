@@ -5,7 +5,7 @@ import { sessionInbox } from './sessionInboxService';
 import { codexQuestionTurns } from './codexQuestionTurns';
 import { supersedeOpenQuestions } from './supersedeOpenQuestions';
 import { beginTurnSetup, cancelTurnSetup, TurnSetupCancelledError } from './turnSetupStages';
-import { sessionStopGeneration } from './sessionStopGeneration';
+import { stoppedSince } from './sessionStopGeneration';
 import { canDispatchIntoDrain } from './drainFollowUp';
 import { publishTurnNotExecuting } from './turnExecutingSync';
 import { cancelUsageLimitResume, maybeScheduleUsageLimitResume } from './usageLimitAutoResume';
@@ -682,7 +682,7 @@ export class MessageStreamingHandler {
     // keeps the prompt from running.
     const queuedStopGeneration = (documentContext as any)?.queuedStopGeneration as number | undefined;
     const stoppedSinceQueued = () =>
-      queuedStopGeneration !== undefined && sessionStopGeneration(session.id) !== queuedStopGeneration;
+      queuedStopGeneration !== undefined && stoppedSince(session.id, queuedStopGeneration);
     if (stoppedSinceQueued()) {
       if (queuedPromptId) this.svc.processingQueuedPromptIds.delete(queuedPromptId);
       logger.main.info(`[AIService] Not sending queued prompt ${queuedPromptId ?? ''} for session ${session.id}: stopped after it was claimed (#1744)`);

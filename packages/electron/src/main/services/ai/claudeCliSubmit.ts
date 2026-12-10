@@ -69,6 +69,11 @@ export interface SubmitClaudeCliPromptInput {
   attachments?: ChatAttachment[];
   /** Active document / selection context (NIM-818) — appended to the PTY line. */
   documentContext?: ClaudeCliDocumentContext | null;
+  /**
+   * The queue flush passes this: true once a user Stop covers the prompt
+   * (#1744). Checked before the first PTY write and before Enter.
+   */
+  shouldAbort?: () => boolean;
 }
 
 export interface SubmitClaudeCliPromptDeps {
@@ -96,9 +101,11 @@ export interface SubmitClaudeCliPromptDeps {
 export async function submitClaudeCliPrompt(
   input: SubmitClaudeCliPromptInput,
   deps: SubmitClaudeCliPromptDeps,
-): Promise<{ submitted: boolean }> {
+): Promise<{ submitted: boolean; stopped?: boolean }> {
   const prompt = (input.prompt ?? '').trim();
   const attachments = input.attachments ?? [];
+  const stopped = () => input.shouldAbort?.() === true;
+  if (stopped()) return { submitted: false, stopped: true };
 
   // NIM-819: the claude TUI only opens its slash-command/memory mode when
   // / or # arrives as the FIRST interactive keystroke on an empty prompt — a
@@ -134,6 +141,8 @@ export async function submitClaudeCliPrompt(
       deps.writeToTerminal(input.sessionId, ' ');
       await deps.delay(SUBMIT_WRITE_GAP_MS);
     }
+    // A Stop during the gaps above: leave the line unsubmitted.
+    if (stopped()) return { submitted: false, stopped: true };
     deps.writeToTerminal(input.sessionId, SUBMIT_TERMINATOR);
   } else {
     const ptyText = composeClaudeCliPtySubmission({
@@ -153,6 +162,7 @@ export async function submitClaudeCliPrompt(
       BRACKETED_PASTE_START + ptyText + BRACKETED_PASTE_END,
     );
     await deps.delay(submitWriteGapMs(Buffer.byteLength(ptyText, 'utf8')));
+    if (stopped()) return { submitted: false, stopped: true };
     deps.writeToTerminal(input.sessionId, SUBMIT_TERMINATOR);
   }
 

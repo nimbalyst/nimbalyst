@@ -1,6 +1,6 @@
 import { BrowserWindow } from 'electron';
 import { logger } from '../../utils/logger';
-import { noteSessionStop } from './sessionStopGeneration';
+import { beginSessionStop } from './sessionStopGeneration';
 import type { QueuedPrompt } from '../PGLiteQueuedPromptsStore';
 
 /**
@@ -45,22 +45,33 @@ export async function stopSessionQueuedWork(sessionId: string): Promise<StoppedQ
     );
   }
 
-  if (result.stoppedPrompts.length > 0) {
-    const payload = {
-      sessionId,
-      prompts: result.stoppedPrompts.map((row) => ({
-        id: row.id,
-        prompt: row.prompt,
-        timestamp: row.createdAt,
-        attachments: row.attachments,
-      })),
-    };
-    for (const window of BrowserWindow.getAllWindows()) {
-      if (!window.isDestroyed()) window.webContents.send(QUEUED_PROMPTS_STOPPED_CHANNEL, payload);
-    }
-  }
+  broadcastStoppedPrompts(sessionId, result.stoppedPrompts);
 
   return result;
+}
+
+/**
+ * Tell renderers these prompts were stopped: they leave the queue list and are
+ * listed as stopped. Also used by a dispatch that claimed a prompt and then
+ * declined to send it because a Stop covered it (#1744).
+ */
+export function broadcastStoppedPrompts(
+  sessionId: string,
+  rows: ReadonlyArray<{ id: string; prompt?: string | null; createdAt?: number; attachments?: unknown[] | null }>,
+): void {
+  if (rows.length === 0) return;
+  const payload = {
+    sessionId,
+    prompts: rows.map((row) => ({
+      id: row.id,
+      prompt: row.prompt ?? '',
+      timestamp: row.createdAt,
+      attachments: row.attachments,
+    })),
+  };
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed()) window.webContents.send(QUEUED_PROMPTS_STOPPED_CHANNEL, payload);
+  }
 }
 
 /**
@@ -71,7 +82,16 @@ export async function stopSessionQueuedWork(sessionId: string): Promise<StoppedQ
  * the PID-idle flusher types the next pending prompt into it.
  */
 export async function stopClaudeCliTurn<R>(sessionId: string, interrupt: (sessionId: string) => Promise<R>): Promise<R> {
-  noteSessionStop(sessionId);
+  // Held through the interrupt: the CLI going idle is what flushes the queue.
+  const endStop = beginSessionStop(sessionId);
+  try {
+    return await runClaudeCliStop(sessionId, interrupt);
+  } finally {
+    endStop();
+  }
+}
+
+async function runClaudeCliStop<R>(sessionId: string, interrupt: (sessionId: string) => Promise<R>): Promise<R> {
   const { stoppedPrompts } = await stopSessionQueuedWork(sessionId);
   if (stoppedPrompts.length > 0) {
     try {

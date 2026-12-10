@@ -8,7 +8,8 @@ import {
   type QueuedPromptStoreLike,
 } from '../queuedPromptDispatcher';
 import { MAX_COALESCED_PROMPTS, mergeClaimedRun } from '../coalesceQueuedPrompts';
-import { noteSessionStop } from '../sessionStopGeneration';
+import { beginSessionStop } from '../sessionStopGeneration';
+import { QUEUED_PROMPT_STOPPED_MESSAGE } from '../../PGLiteQueuedPromptsStore';
 
 describe('queuedPromptDispatcher', () => {
   afterEach(() => {
@@ -146,7 +147,7 @@ describe('queuedPromptDispatcher', () => {
 
     // What Stop does to the session: note the stop, drop the lease, and mark
     // the undelivered claim stopped.
-    noteSessionStop('stop-session');
+    beginSessionStop('stop-session')();
     processingSet.delete('stop-session');
     rows.get('p1')!.status = 'stopped';
 
@@ -154,9 +155,11 @@ describe('queuedPromptDispatcher', () => {
     await dispatch;
     await vi.runAllTimersAsync();
     expect(sendMessageHandler).not.toHaveBeenCalled();
-    // The row keeps the stopped state Stop gave it.
+    // The row ends stopped, never completed or failed with an error. The
+    // dispatch marks its own claim stopped too, in case the claim landed after
+    // Stop's sweep (#1744).
     expect(queueStore.complete).not.toHaveBeenCalled();
-    expect(queueStore.fail).not.toHaveBeenCalled();
+    expect(vi.mocked(queueStore.fail).mock.calls).toEqual([['p1', QUEUED_PROMPT_STOPPED_MESSAGE]]);
   });
 
   it('starts the session before dispatching a claimed queued prompt', async () => {

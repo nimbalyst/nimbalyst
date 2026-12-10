@@ -24,7 +24,7 @@ import {
   type SessionWakeup,
   type SessionWakeupsStore,
 } from './PGLiteSessionWakeupsStore';
-import { sessionStopGeneration } from './ai/sessionStopGeneration';
+import { isSessionStopping, sessionStopGeneration, stoppedSince } from './ai/sessionStopGeneration';
 
 const logger = log.scope('SessionWakeupScheduler');
 
@@ -265,10 +265,18 @@ export class SessionWakeupScheduler {
       return;
     }
 
-    // #1744: read before the row turns 'firing'. Stop cancels only wakeups that
-    // have not started firing; one already firing checks this instead.
+    // #1744: a wakeup that comes due while a Stop is running is one that Stop
+    // covers. Its wakeup cancellation may not have run yet, and it skips rows
+    // already 'firing', so cancel it here rather than fire it.
+    if (isSessionStopping(row.sessionId)) {
+      logger.info('Wakeup came due while its session was being stopped; cancelling it', { id: row.id });
+      await this.cancel(row.id);
+      return;
+    }
+    // Read at the same point as the check above, before the row turns
+    // 'firing'. A Stop from here on changes it; a firing wakeup checks this.
     const stopGeneration = sessionStopGeneration(row.sessionId);
-    const isStopped = () => sessionStopGeneration(row.sessionId) !== stopGeneration;
+    const isStopped = () => stoppedSince(row.sessionId, stopGeneration);
     const firingRow = await this.deps.store.markFiring(row.id);
     if (!firingRow) {
       logger.warn('Failed to mark wakeup firing (status changed)', { id: row.id });
