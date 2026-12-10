@@ -65,6 +65,15 @@ describe('ToolPermissionWidget — host-null regression (#276)', () => {
     setInteractiveWidgetHost(sessionId, null);
   });
 
+  it('shows a timed-out request as expired with nothing to answer (#1987)', () => {
+    setInteractiveWidgetHost(sessionId, makeFakeHost());
+    const message = makeMessage({ result: JSON.stringify({ decision: 'deny', scope: 'once', expired: true, reason: 'timeout' }) });
+    renderWithStore(<ToolPermissionWidget message={message} sessionId={sessionId} isExpanded={false} onToggle={() => {}} />);
+    expect(screen.getByTestId('tool-permission-widget').getAttribute('data-state')).toBe('expired');
+    expect(screen.queryByTestId('tool-permission-allow-once')).toBeNull();
+    expect(screen.queryByTestId('tool-permission-deny')).toBeNull();
+  });
+
   it('starts a constrained request on deny and offers only one-call approval', async () => {
     const host = makeFakeHost();
     setInteractiveWidgetHost(sessionId, host);

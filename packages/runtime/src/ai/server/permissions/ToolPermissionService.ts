@@ -22,6 +22,8 @@ import {
   PendingPermission,
 } from '../providers/ProviderPermissionMixin';
 import { AgentMessagesRepository } from '../../../storage/repositories/AgentMessagesRepository';
+// Callers persist an "expired" result for these two rejections (#1987); keep the messages shared.
+import { PERMISSION_ABORTED_MESSAGE, PERMISSION_TIMED_OUT_MESSAGE } from './permissionExpiry';
 import { constrainPermissionResponse, permissionPromptHints, type PermissionPromptHints, type UserDecisionRequirement } from './permissionPromptPolicy';
 
 /**
@@ -314,7 +316,7 @@ export class ToolPermissionService {
   rejectAllPending(): void {
     const count = this.pendingPermissions.size;
     for (const [requestId, pending] of this.pendingPermissions) {
-      pending.reject(new Error('Request aborted'));
+      pending.reject(new Error(PERMISSION_ABORTED_MESSAGE));
     }
     this.pendingPermissions.clear();
     if (count > 0) {
@@ -550,7 +552,7 @@ export class ToolPermissionService {
       if (signal) {
         signal.addEventListener('abort', () => {
           this.pendingPermissions.delete(requestId);
-          reject(new Error('Request aborted'));
+          reject(new Error(PERMISSION_ABORTED_MESSAGE));
         }, { once: true });
       }
     });
@@ -803,7 +805,7 @@ export class ToolPermissionService {
     // Polling timed out - reject the pending promise
     const pending = this.pendingPermissions.get(requestId);
     if (pending) {
-      pending.reject(new Error('Permission request timed out'));
+      pending.reject(new Error(PERMISSION_TIMED_OUT_MESSAGE));
       this.pendingPermissions.delete(requestId);
     }
   }
