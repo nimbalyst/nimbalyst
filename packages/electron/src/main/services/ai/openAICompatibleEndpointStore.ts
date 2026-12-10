@@ -33,6 +33,8 @@ export interface OpenAICompatibleEndpointStoreDeps {
   readEndpoints: () => unknown;
   writeEndpoints: (endpoints: OpenAICompatibleEndpoint[]) => void;
   getKey: (name: string) => string | undefined;
+  /** Whether a key is configured, readable even when the vault is locked. */
+  hasKey: (name: string) => boolean;
   setKey: (name: string, value: string) => void;
   deleteKey: (name: string) => void;
   /** Called after any change so cached model catalogs are dropped. */
@@ -66,7 +68,7 @@ export function createOpenAICompatibleEndpointStore(deps: OpenAICompatibleEndpoi
     list(): OpenAICompatibleEndpointView[] {
       return read().map((endpoint) => ({
         ...endpoint,
-        hasApiKey: !!deps.getKey(endpointCredentialName(endpoint.id)),
+        hasApiKey: deps.hasKey(endpointCredentialName(endpoint.id)),
       }));
     },
 
@@ -108,12 +110,14 @@ export function createOpenAICompatibleEndpointStore(deps: OpenAICompatibleEndpoi
     },
 
     remove(endpointId: string): void {
+      // Key first: if the vault refuses (locked keychain), the endpoint stays
+      // listed and Remove can simply be retried. Idempotent: removing an id
+      // that is already gone still deletes a key left behind under it.
+      const keyName = endpointCredentialName(endpointId);
+      if (deps.hasKey(keyName)) deps.deleteKey(keyName);
       const endpoints = read();
       const remaining = endpoints.filter((e) => e.id !== endpointId);
-      if (remaining.length === endpoints.length) return;
-      deps.writeEndpoints(remaining);
-      // The key belongs to this endpoint id alone; nothing else can use it.
-      deps.deleteKey(endpointCredentialName(endpointId));
+      if (remaining.length !== endpoints.length) deps.writeEndpoints(remaining);
       deps.onChanged();
     },
   };

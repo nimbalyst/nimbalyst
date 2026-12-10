@@ -18,6 +18,8 @@ function getStore(): OpenAICompatibleEndpointStore {
     writeEndpoints: (endpoints: OpenAICompatibleEndpoint[]) =>
       getSettingsService().set("ai.openAICompatible.endpoints", endpoints),
     getKey: (name) => getProviderCredentials().get(name),
+    hasKey: (name) =>
+      getProviderCredentials().snapshot().credentials.some((c) => c.name === name && !c.workspacePath),
     setKey: (name, value) => getProviderCredentials().set(name, value),
     deleteKey: (name) => getProviderCredentials().delete(name),
     onChanged: () => ModelRegistry.clearCache("openai-compatible"),

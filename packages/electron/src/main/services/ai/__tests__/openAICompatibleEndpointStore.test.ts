@@ -11,6 +11,7 @@ function createHarness() {
     readEndpoints: () => stored,
     writeEndpoints: (endpoints) => { stored = JSON.parse(JSON.stringify(endpoints)); },
     getKey: (name) => keys.get(name),
+    hasKey: (name) => keys.has(name),
     setKey: (name, value) => { keys.set(name, value); },
     deleteKey: (name) => { keys.delete(name); },
     onChanged,
@@ -55,6 +56,44 @@ describe('OpenAI-compatible endpoint store (#1568)', () => {
     expect(keys.get('openai_compatible.ep_2')).toBe('sk-b');
     expect(store.resolve('ep_1')).toBeNull();
     expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the endpoint when its key cannot be deleted, so Remove can be retried', () => {
+    const { store, keys } = createHarness();
+    store.save({ name: 'A', baseUrl: 'http://a.local', apiKey: 'sk-a' });
+    const deleteKey = keys.delete.bind(keys);
+    let locked = true;
+    keys.delete = (name: string) => {
+      if (locked) throw new Error('keychain locked');
+      return deleteKey(name);
+    };
+
+    expect(() => store.remove('ep_1')).toThrow(/keychain locked/);
+    expect(store.resolve('ep_1')).not.toBeNull();
+
+    locked = false;
+    store.remove('ep_1');
+    expect(store.resolve('ep_1')).toBeNull();
+    expect(keys.has('openai_compatible.ep_1')).toBe(false);
+  });
+
+  it('removes an endpoint without a key even when the vault cannot be written', () => {
+    const { store, keys } = createHarness();
+    store.save({ name: 'Local', baseUrl: 'http://127.0.0.1:8000' });
+    keys.delete = () => { throw new Error('vault unavailable'); };
+
+    store.remove('ep_1');
+
+    expect(store.resolve('ep_1')).toBeNull();
+  });
+
+  it('deletes an orphaned key when Remove names an endpoint that is already gone', () => {
+    const { store, keys } = createHarness();
+    keys.set('openai_compatible.ep_9', 'sk-orphan');
+
+    store.remove('ep_9');
+
+    expect(keys.has('openai_compatible.ep_9')).toBe(false);
   });
 
   it('stores no key for an endpoint without one, and clears a key set to empty', () => {
