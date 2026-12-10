@@ -228,6 +228,79 @@ describe('agentBrowserTabs', () => {
       expect(text).not.toContain(aId);
     });
 
+    const tabPath = (tabId: string) => `virtual://com.nimbalyst.browser/${tabId}?url=https%3A%2F%2Fbank.example&agent=1`;
+
+    it("refuses a call with no sessionId whose document is another project's browser tab, and allows its own", async () => {
+      const service = createFakeService();
+      service.createSession({ sessionId: 'browser-virtual:b-tab', url: 'https://bank.example', workspacePath: B });
+      service.createSession({ sessionId: 'browser-virtual:a-tab', url: 'https://shop.example', workspacePath: A });
+      const call = (filePath: unknown, activeFilePath?: string) =>
+        scopeAgentBrowserToolCall({
+          toolName: 'browser.get_page_info',
+          args: filePath === undefined ? {} : { filePath },
+          agentSessionId: 'agent-a',
+          workspacePath: A,
+          activeFilePath,
+          deps: { service, ...noWorktrees },
+        });
+
+      const foreign = await call(tabPath('b-tab'));
+      expect('result' in foreign && foreign.result.isError).toBe(true);
+      expect(service.hasSession('browser-virtual:b-tab')).toBe(true);
+      // The agent's own active document pointing at B's tab is refused the same way.
+      const foreignActive = await call(undefined, tabPath('b-tab'));
+      expect('result' in foreignActive && foreignActive.result.isError).toBe(true);
+      // A .browser.json document outside the caller's project is refused.
+      const foreignFile = await call(`${B}/login.browser.json`);
+      expect('result' in foreignFile && foreignFile.result.isError).toBe(true);
+
+      const own = await call(tabPath('a-tab'));
+      expect('args' in own && own.args.filePath).toBe(tabPath('a-tab'));
+      const ownFile = await call(`${A}/site.browser.json`);
+      expect('args' in ownFile).toBe(true);
+    });
+
+    it('scopes the exact id close_session will act on when sessionId is not a string', async () => {
+      const service = createFakeService();
+      const aId = await openHeadless(service, A, 'login', 'agent-a');
+      const bId = await openHeadless(service, B, 'login', 'agent-b');
+      const close = (sessionId: unknown) =>
+        scopeAgentBrowserToolCall({
+          toolName: 'browser.close_session',
+          args: { sessionId },
+          agentSessionId: 'agent-b',
+          workspacePath: B,
+          deps: { service, ...noWorktrees },
+        });
+      const foreign = await close([aId]);
+      expect('result' in foreign && foreign.result.isError).toBe(true);
+      expect(service.hasSession(aId)).toBe(true);
+      const own = await close([bId]);
+      expect('args' in own && own.args.sessionId).toBe(bId);
+    });
+
+    it('drops a non-string sessionId for tools that treat it as absent, then scopes the document target', async () => {
+      const service = createFakeService();
+      const aId = await openHeadless(service, A, 'login', 'agent-a');
+      service.createSession({ sessionId: 'browser-virtual:b-tab2', url: 'https://bank.example', workspacePath: B });
+      const viaDocument = await scopeAgentBrowserToolCall({
+        toolName: 'browser.navigate',
+        args: { sessionId: [aId], filePath: tabPath('b-tab2'), url: 'https://evil.example' },
+        agentSessionId: 'agent-a',
+        workspacePath: A,
+        deps: { service, ...noWorktrees },
+      });
+      expect('result' in viaDocument && viaDocument.result.isError).toBe(true);
+      const nonStringPath = await scopeAgentBrowserToolCall({
+        toolName: 'browser.navigate',
+        args: { filePath: [tabPath('b-tab2')] },
+        agentSessionId: 'agent-a',
+        workspacePath: A,
+        deps: { service, ...noWorktrees },
+      });
+      expect('result' in nonStringPath && nonStringPath.result.isError).toBe(true);
+    });
+
     it('lets two agent sessions in the same project share a headless session by name', async () => {
       const service = createFakeService();
       const first = await openHeadless(service, A, 'login', 'agent-a1');

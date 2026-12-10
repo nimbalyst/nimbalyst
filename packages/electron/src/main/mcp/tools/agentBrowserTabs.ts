@@ -17,6 +17,7 @@
  */
 
 import { createHash, randomUUID } from 'crypto';
+import { isAbsolute as isAbsolutePath, relative as relativePath, resolve as resolvePath } from 'path';
 import type { BrowserWindow } from 'electron';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import {
@@ -307,21 +308,47 @@ function resolveScopedSessionId(
   return { id, foreign };
 }
 
+/** Tools that read `sessionId` with `String(...)` rather than only as a string. */
+const SESSION_ID_COERCING_TOOLS = new Set(['browser.close_session']);
+
+/** Tools that never act on the editor of a document, so a missing `sessionId` needs no document check. */
+const DOCUMENT_FREE_TOOLS = new Set([
+  'browser.open_session',
+  'browser.open_local_preview',
+  'browser.list_sessions',
+  'browser.close_session',
+]);
+
+function isInsideDir(file: string, dir: string | undefined): boolean {
+  if (!dir) return false;
+  const rel = relativePath(resolvePath(dir), resolvePath(file));
+  return rel === '' || (!rel.startsWith('..') && !isAbsolutePath(rel));
+}
+
 /**
- * Keep an agent's browser tool call inside the agent's own project. A session
- * id that names another project's session is refused as not found, with no
- * action taken; `list_sessions` lists only the project's sessions; a named
- * headless `open_session` is given the project's id for that name. Calls with
- * no session id (the editor the agent's own document has open) pass through.
+ * Keep an agent's browser tool call inside the agent's own project.
+ *
+ * Arguments are normalized once, the way the tool reads them, and the
+ * normalized value is what goes on, so the check and the tool see one id:
+ * `sessionId` is a string or absent (`close_session` coerces it with
+ * `String`, the other tools ignore a non-string one), and `filePath` is a
+ * string. Then: a session id that names another project's session is refused
+ * as not found; with no session id, the document the tool would resolve to
+ * (`filePath`, else the agent's active document) must be the caller's own
+ * browser tab or a file inside the caller's project, or it is refused;
+ * `list_sessions` lists only the project's sessions; a named headless
+ * `open_session` is given the project's id for that name.
  */
 export async function scopeAgentBrowserToolCall(opts: {
   toolName: string;
   args: Record<string, unknown>;
   agentSessionId?: string;
   workspacePath?: string;
+  /** The agent's active document, which the tool targets when no filePath is given. */
+  activeFilePath?: string;
   deps?: Pick<AgentBrowserOpenDeps, 'lookupWorktreeProject'> & { service?: ScopingService };
 }): Promise<{ args: Record<string, unknown> } | { result: AgentBrowserOpenResult }> {
-  const { toolName, args, agentSessionId, deps } = opts;
+  const { toolName, agentSessionId, deps } = opts;
   const service = deps?.service ?? BrowserSessionService.getInstance();
   const project = await resolveBrowserJarProject(
     opts.workspacePath,
@@ -338,8 +365,41 @@ export async function scopeAgentBrowserToolCall(opts: {
     };
   }
 
+  const args: Record<string, unknown> = { ...opts.args };
+  if ('sessionId' in args && typeof args.sessionId !== 'string') {
+    if (SESSION_ID_COERCING_TOOLS.has(toolName)) {
+      args.sessionId = String(args.sessionId ?? '');
+    } else {
+      delete args.sessionId;
+    }
+  }
+  if ('filePath' in args && args.filePath !== undefined && typeof args.filePath !== 'string') {
+    args.filePath = String(args.filePath ?? '');
+  }
+
   const ref = typeof args.sessionId === 'string' ? args.sessionId.trim() : '';
-  if (!ref) return { args };
+
+  if (!ref) {
+    if (DOCUMENT_FREE_TOOLS.has(toolName)) return { args };
+    const target =
+      (typeof args.filePath === 'string' && args.filePath) || opts.activeFilePath || '';
+    if (!target) return { args };
+    const tabBase = target.startsWith(AGENT_BROWSER_VIRTUAL_PREFIX)
+      ? target.slice(AGENT_BROWSER_VIRTUAL_PREFIX.length).split('?')[0]
+      : '';
+    let allowed: boolean;
+    if (tabBase) {
+      const sid = `browser-virtual:${tabBase}`;
+      allowed =
+        service.hasSession(sid) &&
+        service.getOwnerProject(sid) === normalizeBrowserProject(project);
+    } else if (isAbsolutePath(target)) {
+      allowed = isInsideDir(target, project) || isInsideDir(target, opts.workspacePath);
+    } else {
+      allowed = false;
+    }
+    return allowed ? { args } : { result: formatErrorResult(`No browser session: ${target}`) };
+  }
 
   if (toolName === 'browser.open_session') {
     // A name already resolving to this project's session reuses it;
@@ -353,7 +413,7 @@ export async function scopeAgentBrowserToolCall(opts: {
   if (foreign) {
     return { result: formatErrorResult(`No browser session: ${ref}`) };
   }
-  return { args: id === ref ? args : { ...args, sessionId: id } };
+  return { args: { ...args, sessionId: id } };
 }
 
 /**

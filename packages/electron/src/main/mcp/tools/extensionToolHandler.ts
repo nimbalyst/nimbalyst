@@ -106,6 +106,7 @@ export async function handleExtensionTool(
       args: toolArgs,
       agentSessionId: sessionId,
       workspacePath,
+      activeFilePath: currentDocState?.filePath,
     });
     if ("result" in scoped) return scoped.result;
     toolArgs = scoped.args;
