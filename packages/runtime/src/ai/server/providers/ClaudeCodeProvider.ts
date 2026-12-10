@@ -714,8 +714,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     // adopts that live query; aborting it would kill the task with the process.
     // So does the live wake carrying the last task's result.
     const pendingWake = this.liveWake;
-    // The host may release a held live wake joined with other held messages.
-    const liveWake = pendingWake && message.includes(pendingWake.live) ? pendingWake : null;
+    // The host releases a held live wake on its own, never joined with other
+    // messages (idleWakeGating.ts), so only the exact text is the live wake.
+    const liveWake = pendingWake?.live === message ? pendingWake : null;
     const canAdopt = liveWake ? this.canAdoptLiveQuery(!liveWake.expired) : this.canAcceptFollowUpDuringDrain();
     const adopted = canAdopt && this.liveQueryModelVariant === this.resolveModelVariant()
       ? await this.takeOverDrainingQuery()
@@ -727,12 +728,11 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     if (liveWake && !adopted) {
       // A fresh query resumes the conversation from a closed process: send the report that says so.
       console.log('[CLAUDE-CODE] SUBAGENT_DRAIN: the live wake could not take the live query; delivering it on a new query');
-      state.message = message.replace(liveWake.live, liveWake.cold);
+      state.message = liveWake.cold;
     }
     // The live CLI already has the results and answers them in a turn of its own;
     // the wake turn is that turn. Sending the wake too would get a second answer.
-    // Joined with other messages, the wake is sent like a follow-up instead.
-    const takesCliTurn = liveWake !== null && adopted !== null && message === liveWake.live;
+    const takesCliTurn = liveWake !== null && adopted !== null;
 
     if (adopted) {
       // The live process was spawned with this controller and these hooks.
@@ -2561,7 +2561,8 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     this.liveWake = liveWake;
     console.log(`[CLAUDE-CODE] SUBAGENT_DRAIN: waking session ${sessionId} with ${this.drainTerminalNotifications.length} background task result(s) on the live query`);
     this.logTaskResultOwner('live-wake', this.drainTerminalNotifications);
-    this.emit('teammate:messageWhileIdle', { sessionId, message: liveWake.live });
+    // The kind keeps the host from joining it with other held messages (#2079).
+    this.emit('teammate:messageWhileIdle', { sessionId, message: liveWake.live, kind: 'live-task-wake' });
     return true;
   }
 

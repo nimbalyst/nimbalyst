@@ -54,7 +54,7 @@ describe('teammate idle wake', () => {
     const { deps, wake } = setup({ isBlockedOnUser: () => true });
     expect(await wake({ sessionId: 's1', message: 'background task finished' })).toBe('held');
 
-    expect(deps.holdForUser).toHaveBeenCalledWith('s1', 'background task finished');
+    expect(deps.holdForUser).toHaveBeenCalledWith('s1', 'background task finished', 'message');
     expect(deps.startSession).not.toHaveBeenCalled();
     expect(deps.sendMessage).not.toHaveBeenCalled();
   });
@@ -110,4 +110,71 @@ describe('a wake that arrives while a turn is running', () => {
     expect(deps.sendMessage).toHaveBeenCalledWith(expect.anything(), 'result A\n\nresult B', 's1', OWNER);
     expect(peekDeferredIdleWakeMessages('s1')).toEqual([]);
   });
+
 });
+
+// V1-02: the checks above ran before the listener's awaits and its deferred
+// send. A Stop or a new turn landing in between must win: the wake is never
+// sent beside a turn and never restarts a stopped session.
+describe('a wake that loses a race with Stop or a new turn', () => {
+  function raceSetup(overrides: Partial<TeammateIdleWakeDeps> = {}) {
+    const state = { stopEpoch: 0, active: true, turnRunning: false, reservations: [] as Array<{ consumed: boolean; cancelled: boolean }> };
+    let deferred: (() => void) | null = null;
+    const held: string[] = [];
+    const { deps, wake } = setup({
+      isSessionActive: () => state.active,
+      stopEpoch: () => state.stopEpoch,
+      isTurnRunning: () => state.turnRunning || state.reservations.some((r) => !r.consumed && !r.cancelled),
+      reserveTurn: () => {
+        const r = { consumed: false, cancelled: false };
+        state.reservations.push(r);
+        return { superseded: () => r.consumed || state.turnRunning, cancel: () => { r.cancelled = true; } };
+      },
+      holdForUser: (_id, message) => { held.push(message); },
+      defer: (fn) => { deferred = fn; },
+      ...overrides,
+    });
+    const stop = () => { state.stopEpoch++; state.active = false; };
+    return { deps, wake, state, held, stop, runDeferred: () => deferred?.() };
+  }
+
+  it('drops the wake when Stop lands while the workspace is being resolved, without restarting the session', async () => {
+    let stopNow = () => {};
+    const race = raceSetup({ resolveOwnerWorkspacePath: async () => { stopNow(); return OWNER; } });
+    stopNow = race.stop;
+    const onDropped = vi.fn();
+    const { wake } = setup({ ...race.deps, onDropped });
+    expect(await wake({ sessionId: 's1', message: 'result' })).toBe('dropped');
+    expect(race.deps.startSession).not.toHaveBeenCalled();
+    expect(race.deps.sendMessage).not.toHaveBeenCalled();
+    expect(onDropped).toHaveBeenCalledWith('s1');
+  });
+
+  it('does not send when Stop lands before the deferred send, and leaves the session stopped', async () => {
+    const race = raceSetup();
+    expect(await race.wake({ sessionId: 's1', message: 'result' })).toBe('started');
+    race.stop();
+    race.runDeferred();
+    expect(race.deps.sendMessage).not.toHaveBeenCalled();
+    expect(race.deps.endSession).toHaveBeenCalledWith('s1');
+    expect(race.state.reservations.every((r) => r.cancelled || r.consumed)).toBe(true);
+  });
+
+  it('holds the wake again when a new turn starts before the deferred send', async () => {
+    const race = raceSetup();
+    expect(await race.wake({ sessionId: 's1', message: 'result' })).toBe('started');
+    race.state.turnRunning = true;
+    race.runDeferred();
+    expect(race.deps.sendMessage).not.toHaveBeenCalled();
+    expect(race.held).toEqual(['result']);
+    expect(race.deps.endSession).not.toHaveBeenCalled();
+  });
+
+  it('counts a started wake as a running turn, so a second wake is held instead of sent beside it', async () => {
+    const race = raceSetup();
+    expect(await race.wake({ sessionId: 's1', message: 'first' })).toBe('started');
+    expect(await race.wake({ sessionId: 's1', message: 'second' })).toBe('held');
+    expect(race.held).toEqual(['second']);
+  });
+});
+

@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     isSessionActive: vi.fn(() => false),
     // No follow-up adopted the turn's query: the not-executing publish proceeds.
     getSessionState: vi.fn(() => undefined),
+    subscribe: vi.fn(() => () => {}),
   },
 }));
 

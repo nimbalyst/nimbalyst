@@ -333,6 +333,13 @@ export class MessageStreamingHandler {
   // counted; its wakes go into the live query.
   private readonly turnsBeforeComplete = new Map<string, number>();
   private readonly releaseHeldWakes: (sessionId: string) => Promise<void>;
+  // A started idle wake counts as a running turn until the turn its send starts
+  // takes the reservation in handle() (V1-02).
+  private readonly wakeReservations = new Map<string, Array<{ consumed: boolean; cancelled: boolean }>>();
+  // Bumped when a session is stopped (session:interrupted), so a wake that was
+  // decided before a Stop never sends after it.
+  private readonly stopEpochs = new Map<string, number>();
+  private readonly unsubscribeStopEpochs: () => void;
   // Per-provider map of event -> currently-installed listener. Used by
   // installListener so handle() can re-wire its own subscriptions on every
   // ai:sendMessage call without nuking listeners owned by other modules.
@@ -357,7 +364,7 @@ export class MessageStreamingHandler {
       isTurnRunning: (id) => this.isTurnRunning(id),
       isSessionActive: (id) => getSessionStateManager().isSessionActive(id),
       onDropped: (id) => idleWakeProvider(id)?.onIdleWakeDropped?.(),
-      deliver: async (id, message) => {
+      deliver: async (id, message, kind) => {
         const workspacePath = await getWorkspacePathForSession(id);
         if (!workspacePath) return false;
         // A completed turn still unwinding, or draining background tasks: send
@@ -365,17 +372,24 @@ export class MessageStreamingHandler {
         // own end releases again.
         if (this.turnsInFlight.has(id) && !idleWakeProvider(id)?.canTakeIdleWakeNow?.()) return false;
         const wake = this.createIdleWakeListener(() => workspacePath, {
-          // The release already checked; the listener must not re-hold what it
-          // is handing over.
+          // The release already checked the prompt. A Stop or a turn that lands
+          // during the hand-off is re-checked by the listener, which holds the
+          // message again itself ('held').
           isBlockedOnUser: () => false,
-          holdForUser: () => {},
+          holdForUser: (heldId, heldMessage, heldKind) => deferIdleWakeMessage(heldId, heldMessage, heldKind),
         });
-        return (await wake({ sessionId: id, message })) === 'started';
+        const outcome = await wake({ sessionId: id, message, kind });
+        return outcome === 'started' ? true : outcome === 'held' ? 'held' : outcome === 'dropped';
       },
       logInfo: (message) => logger.main.info(message),
       logWarn: (message, error) => logger.main.warn(message, error),
     });
     this.releaseHeldWakes = releaseHeldWakes;
+    this.unsubscribeStopEpochs = getSessionStateManager().subscribe((stateEvent) => {
+      if (stateEvent.type === 'session:interrupted') {
+        this.stopEpochs.set(stateEvent.sessionId, (this.stopEpochs.get(stateEvent.sessionId) ?? 0) + 1);
+      }
+    });
     this.unsubscribePromptCleared = onSessionUnblocked((sessionId) => {
       void releaseHeldWakes(sessionId);
     });
@@ -414,9 +428,33 @@ export class MessageStreamingHandler {
     });
   }
 
-  /** A handle() turn on the session has started and not yet completed. */
+  /** A handle() turn on the session has started and not yet completed, or a started wake is about to begin one. */
   private isTurnRunning(sessionId: string): boolean {
-    return (this.turnsBeforeComplete.get(sessionId) ?? 0) > 0;
+    return (this.turnsBeforeComplete.get(sessionId) ?? 0) > 0
+      || (this.wakeReservations.get(sessionId) ?? []).some((r) => !r.consumed && !r.cancelled);
+  }
+
+  private reserveWakeTurn(sessionId: string) {
+    const reservation = { consumed: false, cancelled: false };
+    const list = this.wakeReservations.get(sessionId) ?? [];
+    list.push(reservation);
+    this.wakeReservations.set(sessionId, list);
+    const forget = () => {
+      const current = (this.wakeReservations.get(sessionId) ?? []).filter((r) => r !== reservation);
+      if (current.length) this.wakeReservations.set(sessionId, current);
+      else this.wakeReservations.delete(sessionId);
+    };
+    return {
+      // Another turn began: it took this reservation, or is counted on its own.
+      superseded: () => reservation.consumed || (this.turnsBeforeComplete.get(sessionId) ?? 0) > 0,
+      cancel: () => { reservation.cancelled = true; forget(); },
+    };
+  }
+
+  /** The turn handle() is starting takes the oldest open wake reservation. */
+  private consumeWakeReservation(sessionId: string): void {
+    const open = (this.wakeReservations.get(sessionId) ?? []).find((r) => !r.consumed && !r.cancelled);
+    if (open) open.consumed = true;
   }
 
   /** The teammate idle-wake listener, bound to this service. See teammateIdleWake.ts. */
@@ -430,6 +468,9 @@ export class MessageStreamingHandler {
       startSession: (options) => sessionStateManagerForWake.startSession(options),
       endSession: (id) => sessionStateManagerForWake.endSession(id),
       isTurnRunning: (id) => this.isTurnRunning(id),
+      reserveTurn: (id) => this.reserveWakeTurn(id),
+      // A destroyed provider (session deleted or archived) changes it too.
+      stopEpoch: (id) => (this.stopEpochs.get(id) ?? 0) * 2 + (idleWakeProvider(id) ? 0 : 1),
       onHeld: (id) => idleWakeProvider(id)?.onIdleWakeHeld?.(),
       onDropped: (id) => idleWakeProvider(id)?.onIdleWakeDropped?.(),
       ...gate,
@@ -457,6 +498,7 @@ export class MessageStreamingHandler {
   destroy(): void {
     this.unsubscribeBatchListener();
     this.unsubscribePromptCleared();
+    this.unsubscribeStopEpochs();
   }
 
   /**
@@ -1208,7 +1250,7 @@ export class MessageStreamingHandler {
     // held until the prompt clears (#1557).
     const onTeammateMessageWhileIdle = this.createIdleWakeListener(() => effectiveWorkspacePath, {
       isBlockedOnUser: (id) => isSessionBlockedOnUser(id),
-      holdForUser: (id, message) => deferIdleWakeMessage(id, message),
+      holdForUser: (id, message, kind) => deferIdleWakeMessage(id, message, kind),
     });
     this.installListener(provider, 'teammate:messageWhileIdle', onTeammateMessageWhileIdle);
 
@@ -1386,6 +1428,7 @@ export class MessageStreamingHandler {
       this.turnsInFlight.set(session.id, (this.turnsInFlight.get(session.id) ?? 0) + 1);
       this.turnsBeforeComplete.set(session.id, (this.turnsBeforeComplete.get(session.id) ?? 0) + 1);
       turnCountedBeforeComplete = true;
+      this.consumeWakeReservation(session.id);
       inboxTurn = ['claude-code', 'openai-codex'].includes(session.provider)
         ? await setup.stage('inbox', () => sessionInbox.begin(session.id, session.workspacePath ?? workspacePath)) : undefined;
       questionTurn = session.provider === 'openai-codex' ? codexQuestionTurns.begin(session.id) : undefined;

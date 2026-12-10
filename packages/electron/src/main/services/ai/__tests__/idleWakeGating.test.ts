@@ -59,7 +59,7 @@ describe('releasing held idle wakes', () => {
     await release('s1');
 
     expect(deps.deliver).toHaveBeenCalledTimes(1);
-    expect(deps.deliver).toHaveBeenCalledWith('s1', 'first\n\nsecond');
+    expect(deps.deliver).toHaveBeenCalledWith('s1', 'first\n\nsecond', 'message');
     expect(peekDeferredIdleWakeMessages('s1')).toEqual([]);
     expect(peekDeferredIdleWakeMessages('s2')).toEqual(['other session']);
   });
@@ -89,7 +89,7 @@ describe('releasing held idle wakes', () => {
 
     await release('s1');
     expect(deliver).toHaveBeenCalledTimes(3);
-    expect(deliver).toHaveBeenLastCalledWith('s1', 'result');
+    expect(deliver).toHaveBeenLastCalledWith('s1', 'result', 'message');
     expect(peekDeferredIdleWakeMessages('s1')).toEqual([]);
   });
 
@@ -120,4 +120,28 @@ describe('releasing held idle wakes', () => {
     expect(deps.deliver).not.toHaveBeenCalled();
     expect(peekDeferredIdleWakeMessages('s1')).toEqual([]);
   });
+
+  // V1-04 (#2079): a live-task wake goes into a CLI that already holds the
+  // task notification and answers it in its own turn. Joined with another held
+  // message, the whole text was pushed into that CLI: a second prompt about the
+  // same result. Each held item keeps its kind, and the live-task wake is
+  // delivered alone, before anything else.
+  it('delivers a held live-task wake on its own, and the other held message once, after it', async () => {
+    deferIdleWakeMessage('s1', 'teammate says hi');
+    deferIdleWakeMessage('s1', 'LIVE TASK WAKE', 'live-task-wake');
+    deferIdleWakeMessage('s1', 'another result');
+    let turnRunning = false;
+    const deliver = vi.fn(async (_id: string, _message: string, _kind?: string) => { turnRunning = true; return true as const; });
+    const { release } = releaseSetup({ deliver, isTurnRunning: () => turnRunning });
+
+    await release('s1');
+    expect(deliver.mock.calls).toEqual([['s1', 'LIVE TASK WAKE', 'live-task-wake']]);
+    expect(peekDeferredIdleWakeMessages('s1')).toEqual(['teammate says hi', 'another result']);
+
+    turnRunning = false;
+    await release('s1');
+    expect(deliver.mock.calls.slice(1)).toEqual([['s1', 'teammate says hi\n\nanother result', 'message']]);
+    expect(peekDeferredIdleWakeMessages('s1')).toEqual([]);
+  });
 });
+

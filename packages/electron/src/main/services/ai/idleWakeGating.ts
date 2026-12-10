@@ -31,25 +31,52 @@ export function decideIdleWake(params: {
   return { action: 'deliver' };
 }
 
-const deferred = new Map<string, string[]>();
+/**
+ * What a held wake is. A 'live-task-wake' goes into a Claude Code process that
+ * already holds the settled task's notification and answers it in a turn of
+ * its own (ClaudeCodeProvider.startLiveWake); it is only ever delivered alone,
+ * so its text is never pushed into that process as part of another prompt
+ * (#2079). Everything else is a plain 'message'.
+ */
+export type IdleWakeKind = 'live-task-wake' | 'message';
 
-export function deferIdleWakeMessage(sessionId: string, message: string): void {
+interface HeldIdleWake {
+  message: string;
+  kind: IdleWakeKind;
+}
+
+const deferred = new Map<string, HeldIdleWake[]>();
+
+export function deferIdleWakeMessage(sessionId: string, message: string, kind: IdleWakeKind = 'message'): void {
   const queue = deferred.get(sessionId);
-  if (queue) queue.push(message);
-  else deferred.set(sessionId, [message]);
+  const item = { message, kind };
+  if (queue) queue.push(item);
+  else deferred.set(sessionId, [item]);
 }
 
 /** The messages held for a session, oldest first, without removing them. */
 export function peekDeferredIdleWakeMessages(sessionId: string): string[] {
-  return [...(deferred.get(sessionId) ?? [])];
+  return (deferred.get(sessionId) ?? []).map((item) => item.message);
 }
 
-/** Remove the oldest `count` held messages; ones held since stay queued. */
-function removeDeferredIdleWakeMessages(sessionId: string, count: number): void {
+/** Remove exactly these held items; ones held since stay queued. */
+function removeDeferredIdleWakes(sessionId: string, items: readonly HeldIdleWake[]): void {
   const queue = deferred.get(sessionId);
   if (!queue) return;
-  queue.splice(0, count);
-  if (queue.length === 0) deferred.delete(sessionId);
+  const remaining = queue.filter((item) => !items.includes(item));
+  if (remaining.length === 0) deferred.delete(sessionId);
+  else deferred.set(sessionId, remaining);
+}
+
+/**
+ * The next group to hand over: a live-task wake on its own (it is tied to a
+ * process waiting for exactly that turn), otherwise every plain message held,
+ * joined into one turn.
+ */
+function nextDeliveryGroup(held: readonly HeldIdleWake[]): { items: HeldIdleWake[]; message: string; kind: IdleWakeKind } {
+  const live = held.find((item) => item.kind === 'live-task-wake');
+  if (live) return { items: [live], message: live.message, kind: 'live-task-wake' };
+  return { items: [...held], message: held.map((item) => item.message).join('\n\n'), kind: 'message' };
 }
 
 export function resetDeferredIdleWakes(): void {
@@ -65,10 +92,11 @@ export interface HeldIdleWakeReleaseDeps {
   isSessionActive: (sessionId: string) => boolean;
   /**
    * Hand the held results to the session. Resolves true once they are handed
-   * off (a wake started, or a queued-prompt row persisted behind a live turn),
-   * false to keep holding them. A rejection also keeps them.
+   * off (a wake started), false to keep holding them, 'held' when the
+   * deliverer held them again itself (a turn started meanwhile). A rejection
+   * also keeps them.
    */
-  deliver: (sessionId: string, message: string) => Promise<boolean>;
+  deliver: (sessionId: string, message: string, kind: IdleWakeKind) => Promise<boolean | 'held'>;
   logInfo: (message: string) => void;
   logWarn: (message: string, error?: unknown) => void;
 }
@@ -88,7 +116,7 @@ export function createHeldIdleWakeRelease(deps: HeldIdleWakeReleaseDeps) {
 
   const releaseHeld = async (sessionId: string): Promise<void> => {
     for (;;) {
-      const held = peekDeferredIdleWakeMessages(sessionId);
+      const held = [...(deferred.get(sessionId) ?? [])];
       if (held.length === 0) return;
       if (deps.isBlockedOnUser(sessionId)) {
         deps.logInfo(`[AIService] Still holding ${held.length} teammate message(s) for session ${sessionId}: another prompt is open`);
@@ -101,24 +129,27 @@ export function createHeldIdleWakeRelease(deps: HeldIdleWakeReleaseDeps) {
       if (!deps.isSessionActive(sessionId)) {
         // Same rule as an unheld wake: a session that ended (stopped, or its
         // deferred end ran) is not woken by a late background result.
-        removeDeferredIdleWakeMessages(sessionId, held.length);
+        removeDeferredIdleWakes(sessionId, held);
         deps.logInfo(`[AIService] Dropping ${held.length} held teammate message(s) for ended session ${sessionId}`);
         deps.onDropped?.(sessionId);
         return;
       }
-      let delivered = false;
+      const group = nextDeliveryGroup(held);
+      let delivered: boolean | 'held' = false;
       try {
-        delivered = await deps.deliver(sessionId, held.join('\n\n'));
+        delivered = await deps.deliver(sessionId, group.message, group.kind);
       } catch (error) {
-        deps.logWarn(`[AIService] Failed to deliver ${held.length} held teammate message(s) for session ${sessionId}; keeping them for the next release`, error);
+        deps.logWarn(`[AIService] Failed to deliver ${group.items.length} held teammate message(s) for session ${sessionId}; keeping them for the next release`, error);
         return;
       }
-      if (!delivered) {
-        deps.logWarn(`[AIService] Could not deliver ${held.length} held teammate message(s) for session ${sessionId}; keeping them for the next release`);
+      if (delivered === false) {
+        deps.logWarn(`[AIService] Could not deliver ${group.items.length} held teammate message(s) for session ${sessionId}; keeping them for the next release`);
         return;
       }
-      removeDeferredIdleWakeMessages(sessionId, held.length);
-      deps.logInfo(`[AIService] Released ${held.length} held teammate message(s) for session ${sessionId}`);
+      // Handed off, or held again by the deliverer as a new item.
+      removeDeferredIdleWakes(sessionId, group.items);
+      if (delivered === 'held') return;
+      deps.logInfo(`[AIService] Released ${group.items.length} held teammate message(s) (${group.kind}) for session ${sessionId}`);
     }
   };
 

@@ -1573,6 +1573,8 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
     await waitFor(() => idleMessages.length === 1);
     expect(idleMessages[0].message).toContain('sleep 45');
     expect(idleMessages[0].message).not.toContain('closed the Claude Code process');
+    // The host holds and releases this kind alone, never joined with other messages.
+    expect((idleMessages[0] as { kind?: string }).kind).toBe('live-task-wake');
     expect(provider.canAcceptFollowUpDuringDrain()).toBe(false);
 
     const wake: StreamChunk[] = [];
