@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added two Agent Features settings for how many child sessions one agent can run at once (default 4) and create in total (default 50); the refusal message names the setting to raise (#1931).
 - Agents can archive, unarchive, pin and unpin sessions in their workspace, and a successor session started beside its caller keeps the caller's pin (#2102, #1898).
 - A `nimbalyst://open?path=<file>&line=<n>` link opens a file inside one of your recent projects in that project's window, at the given line when there is one.
+- A `nimbalyst://session/<id>` link opens that AI session in its project's window.
+- Agent browser sessions open as tabs in the agent session's editor tab strip, in the background unless the agent asks for the foreground. Closing the tab ends the page, and in-app browser logins persist across restarts with a separate cookie jar per project (#1728).
+- A setting under Agent Features chooses what Enter does while an agent is working: queue the message (default), interrupt and send, or send it into the running turn. Sending into the running turn works for Claude Agent sessions and text-only messages; otherwise the message is queued (#1978).
 
 ### Changed
 <!-- Changes to existing functionality go here -->
@@ -24,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The mobile "+" menu has New Session, which starts in the current model, and New Session with Model, which asks for the model first and makes it the current model.
 - `tracker_create` and `tracker_update` refuse a status the item's type does not define and reply with the valid statuses, instead of saving it (#2099).
 - The Codex model menu lists the models the installed Codex CLI reports and uses the built-in list only when that lookup fails (#1895).
+- Stop now also stops the session's queued prompts and cancels its scheduled wakeups, on desktop, from the phone, and for Claude Code CLI sessions. The stopped prompts are listed under the queue, where they can be put back into the composer, until the window reloads (#1744).
 
 ### Fixed
 <!-- Bug fixes go here -->
@@ -44,7 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The first agent session started in a git worktree gets its project's extension tools (#2081).
 - Edited or disabled Core instructions apply to Codex, OpenCode, Copilot, Cursor, Grok and Gemini sessions, not only Claude (#2098).
 - LM Studio sessions send tool results back to the model and continue, instead of ending after the first tool call (#1951).
-- With an OpenCode 2.x CLI installed, OpenCode sessions and model discovery say that the version is not supported instead of hanging or failing with "payload.all is not iterable". OpenCode 2.x itself is not supported yet (#2029).
+- OpenCode sessions, model discovery and roles work with the OpenCode 2.x CLI. Checked against 2.5.1: starting a session, a permission prompt, an MCP tool call, Stop and compaction. OpenCode 1.x is unchanged (#2029).
+- A file link in an agent transcript or a page link that ends in `#heading` now opens the document scrolled to that heading instead of at the top (#2084).
+- The Gemini model menu for Antigravity lists every Google model your account is entitled to, not only Flash. When Antigravity cannot report entitlements it lists only Flash models (#2068).
 
 ### Removed
 <!-- Removed features go here -->
@@ -64,7 +70,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
-- A file link in an agent transcript or a page link that ends in `#heading` now opens the document scrolled to that heading instead of at the top (#2084).
 - The Linux AppImage and .deb start again on distributions with glibc older than 2.42, such as Ubuntu 24.04, Debian 12 and Linux Mint 22. Since 0.82.4 they stayed running at launch without ever opening a window (#1949).
 - The file watcher stays open when its event backlog overflows instead of re-crawling the workspace, and folders excluded by .git/info/exclude or core.excludesFile are no longer watched (#2022, #2046).
 - Project doc sync resyncs after a watcher outage ends, and the ignore rules are re-read when an overflow ends.

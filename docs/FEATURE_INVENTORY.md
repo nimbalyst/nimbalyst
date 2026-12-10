@@ -73,7 +73,7 @@ Thirteen built-in provider lanes, plus any agent an extension contributes. Every
 - Gemini via Google Antigravity (Connect-RPC over the user's Antigravity login; reports no usage numbers, so context and cost display as unavailable rather than guessed; Settings > Gemini signs in, switches, and signs out the Google account through the language server's own login RPCs, and picks up account changes made in the Antigravity IDE)
 - Native Gemini coding sessions via Antigravity CLI, with streamed text and tools, per-action approvals, on-demand discovery and invocation of enabled Nimbalyst, extension, and developer tools, sibling-session spawning and messaging, inline metadata and tracker results, interactive forms and commit proposals, image and document attachments, and conversation resume.
 - Gemini command and skill autocomplete for explicit workspace and extension workflows on both Gemini transports; native Antigravity CLI commands are discovered from the running session.
-- OpenCode, with slash commands, Compact, agent roles, and a model picker populated from the user's connected accounts
+- OpenCode (CLI 1.x and 2.x), with slash commands, Compact, agent roles, and a model picker populated from the user's connected accounts
 
 **Cross-provider behavior**
 
@@ -151,6 +151,8 @@ Thirteen built-in provider lanes, plus any agent an extension contributes. Every
 - Image attachment support
 - A named file or page context indicator above the chat input, with a separate short preview of selected text, consistent across Files, Agent and Wiki modes (shared, Local and Personal pages). Selection chips show selected text, mockup annotations and extension-provided items from node-like editors such as Excalidraw; each selection chip has an × to drop it from the prompt while keeping the document context, and node-like editors can report multiple selections at once
 - Queued prompts display; messages queued while the agent works (typed by the user or sent by other sessions) are delivered together in one turn, each labeled with its author, with slash commands and differing document context kept as separate turns
+- Stop also stops the session's queued prompts (kept and listed under the queue as stopped, restorable to the composer) and cancels its scheduled wakeups, from desktop, the phone, and Claude Code CLI sessions
+- Sending while the agent works (Settings > Agent Features): Enter queues the message (default), interrupts and sends, or sends it into the running turn (Claude Agent sessions, text-only messages; otherwise it queues)
 - Reports and status updates sent to an idle session can start a background turn after a batching delay while its project is open
 - Slash command typeahead
 - Action prompts dropdown in composer (reusable prompt presets defined in `nimbalyst-local/ai-actions.md`; pick to insert verbatim into the draft, with undo support)
@@ -231,6 +233,7 @@ Thirteen built-in provider lanes, plus any agent an extension contributes. Every
 - .gitignore-aware filtering
 - New file dialog with type selection and folder picker
 - New browser tab (Cmd+Shift+B) -- opens a fileless Browser virtual tab in files mode
+- Agent browser tabs -- `browser.open_session` opens a tab in the calling session's editor tab strip, in the background by default (`foreground: true` brings it forward); closing the tab, the agent's `close_session`, closing the window, or 60 minutes idle while hidden ends the page; cookies persist on disk per project, and worktrees share their project's jar
 - Quick open (Cmd+O), with a remembered Local / Shared file filter
 - Content search across files (Cmd+Shift+F)
 - Auto-save (configurable interval)
@@ -575,6 +578,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Customize each project’s initials, color, or image in Project Settings → Appearance or from the project rail’s context menu. Overrides stay on this computer, survive closing and reopening projects, and can be reset to the automatic defaults.
 
 - Multi-window support with per-project state persistence
+- Deep links: `nimbalyst://open?path=&line=` opens a file inside a recent project at an optional line (UNC, device and out-of-project paths are refused before the disk is touched); `nimbalyst://session/<id>` opens a local AI session in its project's window
 - Multi-project rail with an optional "Allow unlimited projects" setting. The default is eight projects per window; enabling unlimited projects can use more memory and CPU. Turning it off keeps current and restored projects open.
 - Reorder project rail icons by dragging, Move up/down, or Sort by name; order persists without changing the active project.
 - Drag a project from one window's rail to another window's rail to move it there, or drop it outside every window to open it in a new window at that spot. A window whose last project is dragged away closes.
