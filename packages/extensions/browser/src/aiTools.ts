@@ -94,7 +94,7 @@ export const aiTools: ExtensionAITool[] = [
     scope: 'global',
     access: { kind: 'filesystem' } as const,
     description:
-      'Open a browser tab for this session and load a URL (cookies and logins persist across restarts, one cookie jar per project). Opens in the background by default so you can drive it without interrupting the user; pass foreground=true only when the user must act directly (captcha, passkey, phone/app approval, or an unknown login) and tell them which session tab to open. Handle normal logins, email verification codes, and consent buttons yourself — never create a .browser.json file or ask the user to open an external browser. Returns the sessionId to use with the other browser tools.',
+      "Open a browser tab in this session's editor tab strip and load a URL. The tab opens in the background unless foreground is true. Cookies persist across restarts, with one cookie jar per project. When the user closes the tab, the page ends. Returns the sessionId to use with the other browser tools.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -102,7 +102,7 @@ export const aiTools: ExtensionAITool[] = [
         foreground: {
           type: 'boolean',
           description:
-            'Default false. Set true only when human interaction is required (captcha, passkey, phone approval, or unknown login) to bring the tab to the front in this session (also reuses an existing sessionId or promotes a headless session).',
+            "Default false. True activates the tab in this session's strip and shows the editor pane. With an existing sessionId it brings that tab forward, or turns a headless session into a tab.",
         },
         headless: {
           type: 'boolean',
