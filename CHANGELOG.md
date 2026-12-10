@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 <!-- New features go here -->
 - Added a Year in Review report under Window -> Year in Review that summarizes your cross-agent activity over the last 12 months or a calendar year with an agent-colored contribution grid, profanity and politeness trends, model breakdown, achievements, and a shareable animated GIF studio.
+- Added OpenAI-compatible endpoints as a chat provider: in Settings you can add any number of named endpoints, each with a base URL, an optional API key, and models read from the endpoint or entered by hand (#1568).
+- Added two Agent Features settings for how many child sessions one agent can run at once (default 4) and create in total (default 50); the refusal message names the setting to raise (#1931).
+- Agents can archive, unarchive, pin and unpin sessions in their workspace, and a successor session started beside its caller keeps the caller's pin (#2102, #1898).
 
 ### Changed
 <!-- Changes to existing functionality go here -->
@@ -18,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The iOS Live Activity now fills its rows with currently running and recently finished sessions instead of showing "Nothing waiting on you", hides the redundant footer when all active sessions fit on the card, and uses the same status colors as desktop across the Live Activity, Dynamic Island, and mobile app (green for running, amber for waiting, blue for finished/unread).
 - The iOS and Android apps take each session's agent, model and version label from the paired desktop instead of a list built into the app, and the mobile model picker offers the same providers and models as the desktop picker. Needs both the desktop and the mobile app updated.
 - The mobile "+" menu has New Session, which starts in the current model, and New Session with Model, which asks for the model first and makes it the current model.
+- `tracker_create` and `tracker_update` refuse a status the item's type does not define and reply with the valid statuses, instead of saving it (#2099).
+- The Codex model menu lists the models the installed Codex CLI reports and uses the built-in list only when that lookup fails (#1895).
 
 ### Fixed
 <!-- Bug fixes go here -->
@@ -26,6 +31,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed a page tag declaration that caused Gemini to reject OpenCode prompts before replying (#2105).
 - Extensions that are off by default, such as Memory and Crew, do not start their background processes in open workspaces until you turn them on, and the Memory index and file watcher skip the repository copies under `.claude/worktrees` (#2121, #2122).
 - Loading the session list and switching to a child session no longer wait on Git status; uncommitted-change badges fill in once Git finishes (#2093).
+- Claude Code: a background task result that arrives while a turn is running waits for that turn instead of starting a second one beside it, which could cancel in-flight tool calls and report them as declined by the user; a result that lands mid-turn is answered once (#2079, #2125, #1943).
+- Claude Code: a background command that produces no output for a while is kept running until it finishes, and one stopped at its time limit is reported to the agent as a fact without telling it not to use tools (#1355).
+- Claude Code: Send now waits for the interrupt to be acknowledged before the next prompt starts, and ends the turn itself after 5 seconds if the interrupt is rejected or never acknowledged (#1739).
+- Stop works while a question is waiting for an answer, and a question from a session whose process has ended is cancelled instead of left waiting (#1010).
+- A permission request that timed out, or whose turn ended, shows as expired with no buttons instead of staying pending and answerable after a reload (#1987).
+- Saving a Markdown file from the rich editor writes its YAML frontmatter back exactly as loaded unless a field is edited, and an edited field changes only its own lines; values such as `16:30`, dates, empty keys and quoted ids were being rewritten. A file with CRLF line endings keeps them on save (#1971, #1829).
+- Windows: the main process no longer opens directory handles in project file sync or external session discovery, the call a crash dump for the 0xC0000005 exits pointed at. Whether this stops those exits is not yet confirmed on Windows (#2124, #2058).
+- Git status for agent sessions is read once per repository per change and shared by every session and window, instead of once per session (#1729).
+- A scheduled automation that came due while the computer was asleep runs within about 30 seconds of waking, instead of being delayed by the time spent asleep (#2114, #1645).
+- The first agent session started in a git worktree gets its project's extension tools (#2081).
+- Edited or disabled Core instructions apply to Codex, OpenCode, Copilot, Cursor, Grok and Gemini sessions, not only Claude (#2098).
+- LM Studio sessions send tool results back to the model and continue, instead of ending after the first tool call (#1951).
+- With an OpenCode 2.x CLI installed, OpenCode sessions and model discovery say that the version is not supported instead of hanging or failing with "payload.all is not iterable". OpenCode 2.x itself is not supported yet (#2029).
 
 ### Removed
 <!-- Removed features go here -->

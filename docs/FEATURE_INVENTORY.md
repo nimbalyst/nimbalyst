@@ -51,13 +51,14 @@ Maintain this when notable capabilities are added, significantly expanded, or re
 
 ## AI Providers
 
-Twelve built-in provider lanes, plus any agent an extension contributes. Every lane runs on keys the user entered in Nimbalyst settings or on a CLI the user already logged into — no provider is read from the environment, and no lane is required for another to work.
+Thirteen built-in provider lanes, plus any agent an extension contributes. Every lane runs on keys the user entered in Nimbalyst settings or on a CLI the user already logged into — no provider is read from the environment, and no lane is required for another to work.
 
 **Chat**
 
 - Claude (direct Anthropic API)
 - OpenAI / ChatGPT (direct API)
 - LM Studio (local models, auto-discovered)
+- OpenAI-compatible endpoints: any number of named endpoints, each with a base URL, an optional API key sent only to that endpoint's origin, and models read from the endpoint or entered by hand
 
 **Coding agents**
 
@@ -107,6 +108,7 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Workstream session tabs (switch between child sessions)
 - Agent-to-agent session spawning (`/launch-new-session`, `spawn_session`, and `create_session`) places workers beneath their caller and shares the tree's files, tabs, and overview; isolated sessions and workers launched into another worktree remain separate roots managed by their caller; each spawn chooses how the worker reports back (`reporting`: none by default, final response only, or mid-run messages)
 - Launching sessions can select a child session's reasoning effort, and coordinating sessions can interrupt a running session to deliver an instruction immediately
+- Child-session limits: two Agent Features settings cap how many child sessions one agent runs at once (default 4) and creates in total (default 50); a refused spawn names the setting to raise
 
 ## Session Kanban Board
 
@@ -491,6 +493,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 
 - Session context (summaries, workstream overview, recent sessions, edited files, scheduled wakeups)
 - Session naming (name, tags, phase)
+- Session board (`update_session_board`): an agent can archive, unarchive, pin and unpin sessions in its own workspace; a successor session started beside its caller keeps the caller's pin
 - Meta-agent (`create_session`, `spawn_session`, `send_prompt`, `notify_user`, `respond_to_prompt`, `get_session_status`, `get_session_result`, `list_spawned_sessions`, `list_worktrees`) — lets a session spawn and orchestrate child, sibling, or isolated sessions and send bounded OS notifications when the user has authorized an attention signal
 - Settings control (`settings_get_overview`, `workspace_create`, `workspace_open`, `sync_set_for_project`, `appearance_set_theme`, `analytics_set_enabled`, `ai_set_default_model`, `features_toggle`, `extension_set_enabled`, `tracker_set_sync_policy`, etc.) — lets the agent change Nimbalyst settings through a curated, allow-listed surface; never exposes API keys or auth credentials; kill-switch via `settingsAgentToolsDisabled`
 - Developer tools (extension lifecycle, database query, log access, renderer eval, environment info)
