@@ -17,6 +17,7 @@ import {
   forgetBrowserSession,
   formatAgentBrowserTabTitle,
   handleAgentBrowserOpenSession,
+  isBrowserExtensionTool,
   resolveBrowserAlias,
 } from '../agentBrowserTabs';
 import type { BrowserNavigationState } from '../../../services/BrowserSessionService';
@@ -78,6 +79,13 @@ describe('agentBrowserTabs', () => {
     });
     forgetBrowserSession('browser-virtual:agent-reaped');
     expect(resolveBrowserAlias('sess-reaped', 'checkout')).toBe('checkout');
+  });
+
+  it("takes over only the browser extension's own tools, not another extension's browser.* tool", () => {
+    expect(isBrowserExtensionTool({ name: 'browser.open_session', extensionId: 'com.nimbalyst.browser' })).toBe(true);
+    expect(isBrowserExtensionTool({ name: 'browser.click', extensionId: 'com.nimbalyst.browser' })).toBe(true);
+    expect(isBrowserExtensionTool({ name: 'browser.open_session', extensionId: 'com.example.other' })).toBe(false);
+    expect(isBrowserExtensionTool({ name: 'excalidraw.draw', extensionId: 'com.nimbalyst.browser' })).toBe(false);
   });
 
   it('formats tab titles as "<session> · <host>"', () => {

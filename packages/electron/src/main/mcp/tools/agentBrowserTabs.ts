@@ -28,6 +28,18 @@ import {
 
 export const AGENT_BROWSER_VIRTUAL_PREFIX = 'virtual://com.nimbalyst.browser/';
 
+const BROWSER_EXTENSION_ID = 'com.nimbalyst.browser';
+
+/**
+ * Whether core may take over this tool call (open it as a tab, resolve its
+ * session alias). Only the browser extension's own `browser.*` tools qualify:
+ * matching on the name alone would also rewrite the arguments of another
+ * extension's tool that happens to be named `browser.*`.
+ */
+export function isBrowserExtensionTool(tool: { name: string; extensionId?: string }): boolean {
+  return tool.extensionId === BROWSER_EXTENSION_ID && tool.name.startsWith('browser.');
+}
+
 interface AgentBrowserTabMeta {
   tabId: string;
   title: string;

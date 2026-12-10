@@ -5,6 +5,7 @@ import { requestFromRenderer } from "../rendererRequest";
 import {
   forgetBrowserAlias,
   handleAgentBrowserOpenSession,
+  isBrowserExtensionTool,
   resolveBrowserAlias,
 } from "./agentBrowserTabs";
 
@@ -84,11 +85,12 @@ export async function handleExtensionTool(
   // (issue #1728) unless the caller explicitly asked for headless without
   // foreground, and resolve self-chosen sessionId aliases for all browser.* tools.
   let toolArgs = args || {};
+  const isBrowserTool = isBrowserExtensionTool(extensionTool);
   const rawBrowserSessionId =
-    extensionTool.name.startsWith("browser.") && typeof toolArgs.sessionId === "string"
+    isBrowserTool && typeof toolArgs.sessionId === "string"
       ? toolArgs.sessionId
       : undefined;
-  if (extensionTool.name === "browser.open_session") {
+  if (isBrowserTool && extensionTool.name === "browser.open_session") {
     const handled = await handleAgentBrowserOpenSession({
       args: toolArgs,
       agentSessionId: sessionId,
