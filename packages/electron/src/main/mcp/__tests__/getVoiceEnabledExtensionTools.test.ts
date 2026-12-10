@@ -93,7 +93,7 @@ describe('getActiveExtensionShortNames for a worktree nobody has resolved yet', 
       await vi.waitFor(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
         expect(getActiveExtensionShortNames(worktree)).toEqual(['excalidraw']);
-        expect((await getAvailableExtensionTools(worktree)).map((t) => t.name)).toEqual(['excalidraw.draw']);
+        expect((await getAvailableExtensionTools(worktree, undefined)).map((t) => t.name)).toEqual(['excalidraw.draw']);
       });
       await new Promise((resolve) => setTimeout(resolve, 10));
       expect(getActiveExtensionShortNames(worktree)).toEqual(['excalidraw']);
