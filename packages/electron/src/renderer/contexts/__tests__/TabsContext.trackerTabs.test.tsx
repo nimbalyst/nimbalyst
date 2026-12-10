@@ -233,3 +233,39 @@ describe('TabsContext tracker tabs', () => {
     ]);
   });
 });
+
+describe('TabsContext agent browser tabs', () => {
+  const agentTab =
+    'virtual://com.nimbalyst.browser/agent-1?url=https%3A%2F%2Fexample.com&title=T&agent=1&session=s1';
+
+  function destroyedSessions(): string[] {
+    return invoke.mock.calls
+      .filter((c) => c[0] === 'browser-session:destroy')
+      .map((c) => c[1]?.sessionId);
+  }
+
+  it('closing an agent browser tab ends its browser session', () => {
+    const { result } = renderHook(() => useTabs(), { wrapper });
+    let id = '';
+    act(() => {
+      id = result.current.addTab(agentTab, '') as string;
+    });
+    act(() => {
+      result.current.removeTab(id);
+    });
+    expect(destroyedSessions()).toEqual(['browser-virtual:agent-1']);
+  });
+
+  it('leaves user browser tabs and files to their own teardown', () => {
+    const { result } = renderHook(() => useTabs(), { wrapper });
+    const ids: string[] = [];
+    act(() => {
+      ids.push(result.current.addTab('virtual://com.nimbalyst.browser/user-1?url=https%3A%2F%2Fexample.com', '') as string);
+      ids.push(result.current.addTab('/Users/me/notes.md', '') as string);
+    });
+    act(() => {
+      for (const id of ids) result.current.removeTab(id);
+    });
+    expect(destroyedSessions()).toEqual([]);
+  });
+});

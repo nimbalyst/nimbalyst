@@ -91,6 +91,23 @@ export function isPersonalPageTabPath(filePath: string): boolean {
   return filePath.startsWith(PERSONAL_PAGE_TAB_PREFIX);
 }
 
+const AGENT_BROWSER_TAB_PREFIX = 'virtual://com.nimbalyst.browser/';
+
+/**
+ * Browser session id behind an agent-opened browser tab
+ * (`virtual://com.nimbalyst.browser/<tabId>?...&agent=1`), or null for any
+ * other tab. The browser editor keeps an agent tab's session alive when it
+ * unmounts, so closing the tab is what ends it.
+ */
+export function agentBrowserSessionIdForTabPath(filePath: string): string | null {
+  if (!filePath.startsWith(AGENT_BROWSER_TAB_PREFIX)) return null;
+  const q = filePath.indexOf('?');
+  if (q < 0) return null;
+  const tabId = filePath.slice(AGENT_BROWSER_TAB_PREFIX.length, q);
+  if (!tabId || new URLSearchParams(filePath.slice(q + 1)).get('agent') !== '1') return null;
+  return `browser-virtual:${tabId}`;
+}
+
 /** True when a tab represents a non-filesystem resource (virtual/collab/tracker/type/personal). */
 export function isNonFilesystemTab(filePath: string): boolean {
   return (
@@ -370,6 +387,12 @@ export function TabsProvider({
 
     // Call onTabClose callback
     onTabCloseRef.current?.(tab);
+
+    // Closing an agent browser tab ends its page (#2026).
+    const agentBrowserSessionId = agentBrowserSessionIdForTabPath(tab.filePath);
+    if (agentBrowserSessionId && window.electronAPI) {
+      window.electronAPI.invoke('browser-session:destroy', { sessionId: agentBrowserSessionId }).catch(() => {});
+    }
 
     // Get the index BEFORE removing from tabOrder
     const currentIndex = store.tabOrder.indexOf(tabId);
