@@ -935,6 +935,55 @@ describe('OpenCodeSDKProtocol', () => {
       }
     });
 
+    describe('unsupported OpenCode 2.x (#2029)', () => {
+      afterEach(() => {
+        OpenCodeServerManager.cliVersionProbeOverride = null;
+      });
+
+      it('fails session start naming the installed version when the server reports 2.x', async () => {
+        mockFetch.mockResolvedValue({
+          ok: true,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({ healthy: true, version: '2.4.0' }),
+        } as any);
+        const { loadSdkModule, createFn } = createMockSdkModule([]);
+        const protocol = new OpenCodeSDKProtocol(loadSdkModule);
+
+        await expect(protocol.createSession({ workspacePath: '/tmp/test' })).rejects.toThrow(
+          /OpenCode CLI 2\.4\.0.*supports OpenCode CLI 1\.x/s,
+        );
+        expect(createFn).not.toHaveBeenCalled();
+        expect(OpenCodeServerManager.getInstance().isRunning).toBe(false);
+      });
+
+      it('falls back to the CLI version when the health endpoint has no version', async () => {
+        mockFetch.mockResolvedValue({ ok: true });
+        OpenCodeServerManager.cliVersionProbeOverride = async () => 'opencode 2.4.0';
+        const { loadSdkModule } = createMockSdkModule([]);
+        const protocol = new OpenCodeSDKProtocol(loadSdkModule);
+
+        await expect(protocol.createSession({ workspacePath: '/tmp/test' })).rejects.toThrow(/2\.4\.0/);
+      });
+
+      it('starts normally when the installed CLI is 1.x', async () => {
+        mockFetch.mockResolvedValue({ ok: true });
+        OpenCodeServerManager.cliVersionProbeOverride = async () => '1.19.6';
+        const { loadSdkModule } = createMockSdkModule([]);
+        const protocol = new OpenCodeSDKProtocol(loadSdkModule);
+
+        const session = await protocol.createSession({ workspacePath: '/tmp/test' });
+        expect(session.id).toBe('oc-session-1');
+      });
+
+      it('fails session start instead of continuing with an undefined session id', async () => {
+        const { loadSdkModule, createFn } = createMockSdkModule([]);
+        createFn.mockResolvedValueOnce({} as any);
+        const protocol = new OpenCodeSDKProtocol(loadSdkModule);
+
+        await expect(protocol.createSession({ workspacePath: '/tmp/test' })).rejects.toThrow(/no session id/i);
+      });
+    });
+
     it('surfaces a missing-CLI spawn error instead of a generic timeout', async () => {
       const childProcess = await import('child_process');
       (childProcess.spawn as unknown as ReturnType<typeof vi.fn>).mockImplementationOnce(() => {

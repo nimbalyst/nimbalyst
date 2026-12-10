@@ -16,7 +16,7 @@
  * - Custom Nimbalyst plugin integration for file edit tracking
  */
 
-import { ChildProcess, spawn } from 'child_process';
+import { ChildProcess, execFile, spawn } from 'child_process';
 import { promises as fs } from 'fs';
 import type { Command } from '@opencode-ai/sdk';
 import type { ChatAttachment } from '../types';
@@ -113,6 +113,35 @@ const DEFAULT_STARTUP_TIMEOUT_MS = 30000;
  */
 const HEALTH_PROBE_TIMEOUT_MS = 2000;
 
+/**
+ * The OpenCode CLI major version this client speaks. OpenCode 2.x changed its
+ * server routes and response shapes (#2029): `POST /session` returns an empty
+ * body and the catalog routes serve the web UI, so a 2.x server must be
+ * refused up front rather than producing sessions that never reply.
+ */
+export const SUPPORTED_OPENCODE_MAJOR = 1;
+
+const CLI_VERSION_PROBE_TIMEOUT_MS = 5000;
+
+/** Pull a semver-looking version out of `opencode --version` or a health body. */
+export function parseOpenCodeVersion(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const match = raw.match(/\d+\.\d+(?:\.\d+)?(?:[-+][\w.]+)?/);
+  return match ? match[0] : null;
+}
+
+export function unsupportedOpenCodeVersionMessage(version: string): string {
+  return `OpenCode CLI ${version} is not supported yet. Nimbalyst supports OpenCode CLI ${SUPPORTED_OPENCODE_MAJOR}.x; ` +
+    `OpenCode ${version.split('.')[0]}.x changed its server API (#2029). ` +
+    `Install the ${SUPPORTED_OPENCODE_MAJOR}.x CLI (npm package "opencode-ai") to use OpenCode sessions.`;
+}
+
+/** True when `version` is a newer major than this client supports. */
+export function isUnsupportedOpenCodeVersion(version: string): boolean {
+  const major = parseInt(version.split('.')[0], 10);
+  return Number.isFinite(major) && major > SUPPORTED_OPENCODE_MAJOR;
+}
+
 /** True when a fetch rejected because its AbortSignal fired (timeout), not a network error. */
 function isAbortError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
@@ -131,6 +160,14 @@ export class OpenCodeServerManager {
    * production so the env var / default is used.
    */
   static startupTimeoutOverrideMs: number | null = null;
+
+  /** Test hook: replaces the `opencode --version` probe. */
+  static cliVersionProbeOverride: ((env: Record<string, string>) => Promise<string | null>) | null = null;
+
+  /** Version of the running server's CLI, when it could be determined. */
+  private detectedVersion: string | null = null;
+  /** Last ok health response, read for the server's reported version. */
+  private lastHealthResponse: Response | null = null;
 
   private serverProcess: ChildProcess | null = null;
   private port: number = 0;
@@ -199,6 +236,11 @@ export class OpenCodeServerManager {
     return this.generation;
   }
 
+  /** Installed OpenCode CLI version detected at the last server start, if known. */
+  get cliVersion(): string | null {
+    return this.detectedVersion;
+  }
+
   get isRunning(): boolean {
     return this.serverProcess !== null && this.ready;
   }
@@ -249,6 +291,8 @@ export class OpenCodeServerManager {
 
     this.lastSpawnError = null;
     this.stderrTail = [];
+    this.lastHealthResponse = null;
+    this.detectedVersion = null;
 
     this.serverProcess = spawn('opencode', [
       'serve',
@@ -284,23 +328,73 @@ export class OpenCodeServerManager {
     // Wait for the server to be ready by polling the health endpoint.
     try {
       await this.waitForReady();
-      this.ready = true;
-      this.readyPromise = null;
     } catch (startError) {
       // The server may have finished booting right at/after the deadline;
       // adopt the healthy process instead of orphaning it.
       if (this.serverProcess && (await this.probeHealthOnce())) {
         console.log(`[OPENCODE-PROTOCOL] Adopting late-ready OpenCode server on port ${this.port}`);
-        this.ready = true;
-        this.readyPromise = null;
-        return;
+      } else {
+        // Otherwise kill the still-booting child and clear all state so the next
+        // message retries cleanly rather than re-failing on a cached rejection.
+        const failure = this.buildStartupError(startError);
+        this.killServerProcess();
+        throw failure;
       }
-      // Otherwise kill the still-booting child and clear all state so the next
-      // message retries cleanly rather than re-failing on a cached rejection.
-      const failure = this.buildStartupError(startError);
-      this.killServerProcess();
-      throw failure;
     }
+
+    // A 2.x server answers its health check but not the 1.x API (#2029).
+    // Refuse it with the installed version instead of creating sessions that
+    // never reply. An undetectable version is let through unchanged.
+    const version = await this.detectVersion(serverEnv);
+    this.detectedVersion = version;
+    if (version && isUnsupportedOpenCodeVersion(version)) {
+      console.warn(`[OPENCODE-PROTOCOL] Unsupported OpenCode CLI version ${version}; stopping server`);
+      this.killServerProcess();
+      throw new Error(unsupportedOpenCodeVersionMessage(version));
+    }
+
+    this.ready = true;
+    this.readyPromise = null;
+  }
+
+  /**
+   * Version of the CLI behind the server: the health endpoint's `version`
+   * field when it reports one, else `opencode --version`. Null when neither
+   * answers.
+   */
+  private async detectVersion(env: Record<string, string>): Promise<string | null> {
+    const health = this.lastHealthResponse;
+    if (health && typeof (health as any).json === 'function') {
+      try {
+        const body = await health.json();
+        const fromHealth = parseOpenCodeVersion(body?.version);
+        if (fromHealth) return fromHealth;
+      } catch {
+        // Not JSON (a 2.x server can answer with its web UI); ask the CLI.
+      }
+    }
+    try {
+      const raw = OpenCodeServerManager.cliVersionProbeOverride
+        ? await OpenCodeServerManager.cliVersionProbeOverride(env)
+        : await this.probeCliVersion(env);
+      return parseOpenCodeVersion(raw);
+    } catch (error) {
+      console.warn('[OPENCODE-PROTOCOL] Could not determine OpenCode CLI version:', error instanceof Error ? error.message : String(error));
+      return null;
+    }
+  }
+
+  private probeCliVersion(env: Record<string, string>): Promise<string | null> {
+    // Explicit promise rather than promisify(execFile) so the call stays
+    // mockable in tests.
+    return new Promise((resolve) => {
+      execFile(
+        'opencode',
+        ['--version'],
+        { cwd: this.workspacePath || undefined, env, timeout: CLI_VERSION_PROBE_TIMEOUT_MS, windowsHide: true },
+        (error, stdout) => resolve(error ? null : String(stdout).trim() || null),
+      );
+    });
   }
 
   private async waitForReady(timeoutMs = this.getStartupTimeoutMs()): Promise<void> {
@@ -319,6 +413,7 @@ export class OpenCodeServerManager {
       try {
         const response = await this.fetchHealth();
         if (response.ok) {
+          this.lastHealthResponse = response;
           console.log(`[OPENCODE-PROTOCOL] Server ready on port ${this.port}`);
           return;
         }
@@ -402,6 +497,7 @@ export class OpenCodeServerManager {
   private async probeHealthOnce(): Promise<boolean> {
     try {
       const response = await this.fetchHealth();
+      if (response.ok) this.lastHealthResponse = response;
       return !!response.ok;
     } catch {
       return false;
@@ -634,6 +730,14 @@ export class OpenCodeSDKProtocol implements AgentProtocol {
 
       const sessionId = result.data?.id ?? (result as any).id;
       console.log('[OPENCODE-PROTOCOL] Session created:', sessionId);
+      if (typeof sessionId !== 'string' || sessionId === '') {
+        // Continuing with an undefined id sends prompts nowhere (#2029).
+        const version = serverManager.cliVersion;
+        throw new Error(
+          `OpenCode server returned no session id${version ? ` (OpenCode CLI ${version})` : ''}. ` +
+          `Nimbalyst supports OpenCode CLI ${SUPPORTED_OPENCODE_MAJOR}.x.`
+        );
+      }
       this.retainServerReference(sessionId);
       acquisitionOutstanding = false;
 

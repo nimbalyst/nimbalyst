@@ -7,6 +7,7 @@ import { EventEmitter } from 'events';
 import {
   configureOpenCodeModelCatalog,
   getOpenCodeModelCatalog,
+  refreshOpenCodeModelCatalog,
   resetOpenCodeModelCatalogForTests,
   type OpenCodeModelCatalogCache,
 } from '../openCode/OpenCodeModelCatalog';
@@ -191,6 +192,25 @@ describe('OpenCodeProvider', () => {
     // A caller with genuinely no workspace still gets presets -- but it has to
     // say so, and it must not borrow workspace A's discovery result.
     expect(await OpenCodeProvider.getModels(undefined)).not.toContainEqual(discovered);
+  });
+
+  it('fails catalog refresh with the installed version when provider.list is not a 1.x catalog (#2029)', async () => {
+    configureOpenCodeModelCatalog({
+      getCacheKey: () => 'binary-a:auth-a',
+      getServerManager: () => ({
+        isRunning: true,
+        baseUrl: 'http://127.0.0.1:19999',
+        cliVersion: '2.4.0',
+        ensureRunning: vi.fn(),
+        release: vi.fn(),
+      }),
+      // A 2.x server answers the 1.x route with its web UI.
+      createClient: async () => ({
+        provider: { list: async () => ({ data: '<!doctype html><html></html>' as any }) },
+      }),
+    });
+
+    await expect(refreshOpenCodeModelCatalog('/workspace-a')).rejects.toThrow(/OpenCode CLI 2\.4\.0/);
   });
 
   it('replaces presets with provider.list results once discovery succeeds', async () => {
