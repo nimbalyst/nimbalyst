@@ -1,5 +1,6 @@
 import { BrowserWindow } from 'electron';
 import { logger } from '../../utils/logger';
+import { noteSessionStop } from './sessionStopGeneration';
 import type { QueuedPrompt } from '../PGLiteQueuedPromptsStore';
 
 /**
@@ -70,6 +71,7 @@ export async function stopSessionQueuedWork(sessionId: string): Promise<StoppedQ
  * the PID-idle flusher types the next pending prompt into it.
  */
 export async function stopClaudeCliTurn<R>(sessionId: string, interrupt: (sessionId: string) => Promise<R>): Promise<R> {
+  noteSessionStop(sessionId);
   const { stoppedPrompts } = await stopSessionQueuedWork(sessionId);
   if (stoppedPrompts.length > 0) {
     try {

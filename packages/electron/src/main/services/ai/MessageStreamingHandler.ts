@@ -4,7 +4,8 @@ import type { SessionChange } from '@nimbalyst/runtime/sync/types';
 import { sessionInbox } from './sessionInboxService';
 import { codexQuestionTurns } from './codexQuestionTurns';
 import { supersedeOpenQuestions } from './supersedeOpenQuestions';
-import { beginTurnSetup, TurnSetupCancelledError } from './turnSetupStages';
+import { beginTurnSetup, cancelTurnSetup, TurnSetupCancelledError } from './turnSetupStages';
+import { sessionStopGeneration } from './sessionStopGeneration';
 import { canDispatchIntoDrain } from './drainFollowUp';
 import { publishTurnNotExecuting } from './turnExecutingSync';
 import { cancelUsageLimitResume, maybeScheduleUsageLimitResume } from './usageLimitAutoResume';
@@ -675,6 +676,18 @@ export class MessageStreamingHandler {
       mode: documentContext?.mode,
     };
     // logger.main.info(`[AIService] Adding user message to session ${session.id}: "${message.substring(0, 50)}..." (queuedPromptId: ${queuedPromptId || 'none'}, mode: ${documentContext?.mode})`);
+    // #1744: a user Stop after the queue claimed this prompt marked it
+    // stopped. Checked here, before the message is recorded, and again once
+    // turn setup is tracked, so a Stop at any point before the provider starts
+    // keeps the prompt from running.
+    const queuedStopGeneration = (documentContext as any)?.queuedStopGeneration as number | undefined;
+    const stoppedSinceQueued = () =>
+      queuedStopGeneration !== undefined && sessionStopGeneration(session.id) !== queuedStopGeneration;
+    if (stoppedSinceQueued()) {
+      if (queuedPromptId) this.svc.processingQueuedPromptIds.delete(queuedPromptId);
+      logger.main.info(`[AIService] Not sending queued prompt ${queuedPromptId ?? ''} for session ${session.id}: stopped after it was claimed (#1744)`);
+      return { content: '' };
+    }
     await this.svc.sessionManager.addMessage(userMessage, session.id);
     // logger.main.info(`[AIService] User message added successfully to session ${session.id}`);
 
@@ -1420,6 +1433,9 @@ export class MessageStreamingHandler {
     let inboxTurn: ReturnType<typeof sessionInbox.current>;
     let questionTurn: ReturnType<typeof codexQuestionTurns.current>;
     const setup = beginTurnSetup(session.id, { submissionId: (documentContext as any)?.submissionId });
+    // Stopped between recording the message and here: the next setup stage
+    // throws TurnSetupCancelledError, as for a Stop during setup (#1744).
+    if (stoppedSinceQueued()) cancelTurnSetup(session.id);
     // Counted in turnsBeforeComplete until `complete` (or the finally) ends it.
     let turnCountedBeforeComplete = false;
     const endTurnBeforeComplete = (): void => {

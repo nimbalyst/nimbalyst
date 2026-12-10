@@ -1,6 +1,7 @@
 import type { DocumentContext } from '@nimbalyst/runtime/ai/server/types';
 import { releaseUndeliveredClaim } from './releaseUndeliveredClaim';
 import { mergeClaimedRun, selectCoalescibleRun } from './coalesceQueuedPrompts';
+import { sessionStopGeneration } from './sessionStopGeneration';
 
 /**
  * The per-session "a queued-prompt chain is running" guard, as an ownership lease.
@@ -111,6 +112,8 @@ interface DispatchClaimedQueuedPromptOptions {
   /** The provider started (or is about to start) a turn of its own, e.g. a background-task wake. */
   isLeadTurnPending?: () => boolean;
   logInfo?: (message: string) => void;
+  /** `sessionStopGeneration` when the prompt was claimed; read at entry when omitted (#1744). */
+  stopGeneration?: number;
 }
 
 export async function dispatchClaimedQueuedPrompt(
@@ -137,6 +140,10 @@ export async function dispatchClaimedQueuedPrompt(
   } = options;
 
   const settleIds = claimedIds && claimedIds.length > 0 ? claimedIds : [claimed.id];
+  // #1744: a user Stop after the claim marked these rows stopped. Every await
+  // below can resume after one, so the send and the settle check it again.
+  const stopGeneration = options.stopGeneration ?? sessionStopGeneration(sessionId);
+  const stoppedSinceClaim = () => sessionStopGeneration(sessionId) !== stopGeneration;
 
   // #1018: hold the guard as a lease. An interrupt can drop it and hand the
   // session to a priority prompt while this dispatch is still in flight, so the
@@ -160,6 +167,8 @@ export async function dispatchClaimedQueuedPrompt(
     ...(claimed.documentContext || {}),
     queuedPromptId: claimed.id,
     attachments: claimed.attachments,
+    // handle() checks it again before the turn reaches the provider.
+    queuedStopGeneration: stopGeneration,
   } as DocumentContext;
 
   setImmediate(async () => {
@@ -176,11 +185,21 @@ export async function dispatchClaimedQueuedPrompt(
         }
         return;
       }
+      if (stoppedSinceClaim()) {
+        logInfo?.(`[AIService] ${source}: session ${sessionId} was stopped after prompt ${claimed.id} was claimed; not sending it (#1744)`);
+        return;
+      }
       await sendMessageHandler(mockEvent, claimed.prompt, docContext, sessionId, workspacePath);
       for (const promptId of settleIds) {
         await queueStore.complete(promptId);
       }
     } catch (queueError) {
+      // A Stop during the turn's setup cancels it; the rows keep the state
+      // Stop gave them rather than reading as failed.
+      if (stoppedSinceClaim()) {
+        logInfo?.(`[AIService] ${source}: prompt ${claimed.id} ended by a Stop (#1744)`);
+        return;
+      }
       logError(`[AIService] Failed to process queued prompt ${claimed.id}:`, queueError);
       for (const promptId of settleIds) {
         await queueStore.fail(
@@ -316,6 +335,8 @@ export async function tryClaimAndDispatchNextQueuedPrompt(
     logInfo(`[AIService] ${source}: processing prompt ${nextPrompt.id} for session ${sessionId}`);
 
     if (options.signal?.aborted) return false;
+    // Read before the claim: a Stop from here on owns what this claims (#1744).
+    const stopGeneration = sessionStopGeneration(sessionId);
     const claimedHead = await queueStore.claim(nextPrompt.id);
     if (!claimedHead) {
       logInfo(`[AIService] ${source}: prompt ${nextPrompt.id} already claimed`);
@@ -352,6 +373,10 @@ export async function tryClaimAndDispatchNextQueuedPrompt(
       for (const id of claimedIds) await releaseUndeliveredClaim(queueStore, id);
       return false;
     }
+    if (sessionStopGeneration(sessionId) !== stopGeneration) {
+      logInfo(`[AIService] ${source}: session ${sessionId} was stopped while claiming; not dispatching (#1744)`);
+      return false;
+    }
     if (!sendMessageHandler) {
       for (const promptId of claimedIds) {
         await queueStore.fail(promptId, 'sendMessageHandler not initialized');
@@ -362,6 +387,7 @@ export async function tryClaimAndDispatchNextQueuedPrompt(
 
     await dispatchClaimedQueuedPrompt({
       signal: options.signal,
+      stopGeneration,
       claimed,
       claimedIds,
       continueQueuedPromptChain,
