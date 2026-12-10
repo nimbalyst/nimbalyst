@@ -8,7 +8,7 @@ import type { ClaudeTurnState } from '../claudeCliPidState';
  * Ctrl-C → Ctrl-C → SIGINT, re-checking the PID-file turn state between steps.
  */
 
-function harness(stateSequence: Array<ClaudeTurnState | null>) {
+function harness(stateSequence: Array<ClaudeTurnState | null>, justSubmitted?: boolean) {
   const writes: string[] = [];
   const kills: Array<string | undefined> = [];
   const delays: number[] = [];
@@ -24,6 +24,7 @@ function harness(stateSequence: Array<ClaudeTurnState | null>) {
     delay: async (ms) => {
       delays.push(ms);
     },
+    justSubmitted,
   });
   return { writes, kills, delays, result };
 }
@@ -98,3 +99,25 @@ describe('escalateClaudeCliInterrupt', () => {
     expect(outcome.resolvedAfter).toBe('sigint');
   });
 });
+
+// #1744: Stop waited for a queued prompt our flush was typing, and that
+// prompt's Enter was just written. The PID file can still read idle; the
+// interrupt waits for the turn instead of skipping, and writes Ctrl-C only to
+// a turn it saw running.
+describe('escalateClaudeCliInterrupt after our own Enter (#1744)', () => {
+  it('waits through a stale idle read and interrupts the turn once it shows running', async () => {
+    const h = harness(['idle', 'idle', 'running', 'idle'], true);
+    const outcome = await h.result;
+    expect(h.writes).toEqual([CLAUDE_CLI_INTERRUPT]);
+    expect(h.kills).toEqual([]);
+    expect(outcome.resolvedAfter).toBe('first-interrupt');
+  });
+
+  it('writes nothing when the submitted prompt never starts a turn (a local command)', async () => {
+    const h = harness(['idle'], true);
+    const outcome = await h.result;
+    expect(h.writes).toEqual([]);
+    expect(outcome.resolvedAfter).toBe('already-idle');
+  });
+});
+

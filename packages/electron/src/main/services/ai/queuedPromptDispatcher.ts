@@ -241,6 +241,13 @@ export async function dispatchClaimedQueuedPrompt(
       // Stop gave them rather than reading as failed.
       if (stoppedSinceClaim()) {
         logInfo?.(`[AIService] ${source}: prompt ${claimed.id} ended by a Stop (#1744)`);
+        // Setup was cancelled before the provider was called: nothing was
+        // sent, so the rows end stopped. Any other error after a Stop is the
+        // aborted turn of a prompt that was sent; its rows keep Stop's state.
+        if (queueError instanceof Error && queueError.name === 'TurnSetupCancelledError') {
+          const rows = options.claimedRows ?? settleIds.map((id) => (id === claimed.id ? claimed : { id, prompt: '' }));
+          await markClaimedRowsStopped(queueStore, sessionId, rows, logError, options.onPromptsStopped);
+        }
         return;
       }
       logError(`[AIService] Failed to process queued prompt ${claimed.id}:`, queueError);

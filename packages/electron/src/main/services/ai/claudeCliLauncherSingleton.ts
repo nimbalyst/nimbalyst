@@ -38,6 +38,7 @@ import { startClaudeCliProxyObservation, fireClaudeCliTurnCompletion } from './c
 import { flushNextClaudeCliQueuedPromptForSession } from './claudeCliQueueFlushSingleton';
 import { maybeAutoNameClaudeCliSessionProduction } from './claudeCliSessionAutoNameSingleton';
 import type { ClaudeTurnState } from './claudeCliPidState';
+import { forgetClaudeCliSession, noteClaudeCliTurnState } from './claudeCliTurnTracker';
 
 interface ClaudeCliLauncherConfig {
   // Internal MCP-server enablement (ports, kill-switches, loaders, auth token)
@@ -354,6 +355,8 @@ export async function ensureClaudeCliSession(
         rows: input.rows,
         additionalDirectories,
         onTurnState: (state: ClaudeTurnState) => {
+          // First, so a flush this triggers sees the state it reacts to (#1744).
+          noteClaudeCliTurnState(input.sessionId, state);
           // idle is the terminal turn boundary; running/waiting are mid-turn.
           // Root the file watcher at the spawn cwd (the worktree for worktree
           // sessions), where edits actually land.
@@ -386,6 +389,7 @@ export async function ensureClaudeCliSession(
           }
         },
         onExit: (exitCode) => {
+          forgetClaudeCliSession(input.sessionId);
           console.log(`[ClaudeCliLauncher] Claude CLI exited for ${input.sessionId} with code ${exitCode}; ending AI session state`);
           void cliFileWatcher.stopForSession(input.sessionId).catch(() => {});
           void stateManager.endSession(input.sessionId).catch((err) => {

@@ -20,6 +20,11 @@ const mocks = vi.hoisted(() => ({
   session: { id: 's1', provider: 'claude-code' } as Record<string, unknown> | null,
   sessionLookupError: null as Error | null,
   cliTurnState: 'idle' as string | null,
+  terminal: {
+    getClaudeCliLiveTurnState: async () => mocks.cliTurnState,
+    isTerminalActive: () => true,
+    writeToTerminal: (_id: string, _data: string) => {},
+  } as Record<string, any>,
   cliSubmit: null as null | ((input: any) => Promise<{ submitted: boolean; stopped?: boolean }>),
 }));
 
@@ -38,7 +43,7 @@ vi.mock('../../../../utils/ipcRegistry', () => ({
 }));
 vi.mock('../../../../utils/logger', () => ({ logger: { main: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } }));
 vi.mock('../../../TerminalSessionManager', () => ({
-  getTerminalSessionManager: () => ({ getClaudeCliLiveTurnState: async () => mocks.cliTurnState }),
+  getTerminalSessionManager: () => mocks.terminal,
 }));
 vi.mock('../../claudeCliSubmitSingleton', () => ({
   submitClaudeCliPromptProduction: (input: any) => mocks.cliSubmit!(input),
@@ -74,6 +79,8 @@ import { SessionProcessingGuard, tryClaimAndDispatchNextQueuedPrompt } from '../
 import { flushNextClaudeCliQueuedPrompt } from '../../claudeCliQueueFlush';
 import { ptyWriteDelay, submitClaudeCliPrompt } from '../../claudeCliSubmit';
 import { flushNextClaudeCliQueuedPromptForSession } from '../../claudeCliQueueFlushSingleton';
+import { noteClaudeCliTurnState } from '../../claudeCliTurnTracker';
+import { escalateClaudeCliInterrupt } from '../../claudeCliInterrupt';
 
 describe('ai:cancelRequest (#1744)', () => {
   let tmp: string;
@@ -98,6 +105,7 @@ describe('ai:cancelRequest (#1744)', () => {
     mocks.sessionLookupError = null;
     mocks.cliTurnState = 'idle';
     mocks.cliSubmit = null;
+    mocks.session = { id: 's1', provider: 'claude-code' };
   });
 
   afterEach(async () => {
@@ -175,7 +183,7 @@ describe('ai:cancelRequest (#1744)', () => {
     });
 
     await expect(stopClaudeCliTurn('cli1', interrupt)).resolves.toEqual({ success: true, resolvedAfter: 'first-interrupt' });
-    expect(interrupt).toHaveBeenCalledWith('cli1');
+    expect(interrupt).toHaveBeenCalledWith('cli1', { justSubmitted: false });
     // Nothing was left for the flusher to type once the CLI went idle.
     expect(pendingAtInterrupt).toEqual([]);
     expect(await store.claim('c1')).toBeNull();
@@ -478,83 +486,165 @@ describe('ai:cancelRequest (#1744)', () => {
     expect(dispatched).toBe(true);
     await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
   });
-  // #1744 review round 2: schedules the first table missed. Both run the CLI
-  // flush through its production singleton (in-flight guard, retry wiring)
-  // and the real submit composer; only submission preparation is replaced, so
-  // the test can hold it open. The third schedule, a Stop inside handle()
-  // before the message is recorded, needs the real handle() and is in
-  // __tests__/MessageStreamingHandler.externalOwnership.test.ts.
-  type Schedule = 'a flush in flight when Stop began, and a prompt queued after Stop' | 'Stop between PTY writes';
-  interface ScheduleOutcome { old: string; new?: string; writtenAfterStopBegan: string[] }
+  // #1744 review rounds 2 and 3: CLI schedules the first table missed. They
+  // run the flush through its production singleton (in-flight guard, recorded
+  // request, retry wiring) and the real submit composer with the production
+  // write delay under fake timers. Only submission preparation and logging are
+  // replaced, so the test can hold them open. Typing a prompt is one unit: a
+  // Stop that lands while it is being typed lets it be submitted, then
+  // interrupts the turn it started with exactly one Ctrl-C.
+  type CliSchedule =
+    | 'flush in flight before its first byte when Stop began; prompt queued after Stop'
+    | 'Stop between first byte and Enter (desktop)'
+    | 'Stop between first byte and Enter (phone)'
+    | 'Stop before the first byte'
+    | 'CLI became busy before the first byte'
+    | 'Stop interrupts a submitted turn; prompt queued after Stop meets the guard';
+  interface CliOutcome { old: string; new?: string; pty: string[] }
 
-  async function runCliSchedule(schedule: Schedule): Promise<ScheduleOutcome> {
+  async function runCliSchedule(schedule: CliSchedule, prompt = 'queued before Stop'): Promise<CliOutcome> {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      return await runCliScheduleInner(schedule, prompt);
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  async function runCliScheduleInner(schedule: CliSchedule, prompt: string): Promise<CliOutcome> {
     const store = mocks.queueStore;
-    const sessionId = 'cli1';
-    const writes: Array<{ data: string; afterStop: boolean }> = [];
-    let stopBegan = false;
+    const sessionId = `cli-${Math.random().toString(36).slice(2)}`;
+    sqlite.getRawHandle()!.prepare("INSERT INTO ai_sessions(id, provider, title) VALUES (?, 'claude-code-cli', 'CLI')").run(sessionId);
+    noteClaudeCliTurnState(sessionId, 'idle');
+    mocks.session = { id: sessionId, provider: 'claude-code-cli' };
+    const pty: string[] = [];
+    mocks.terminal.writeToTerminal = (_id: string, data: string) => { pty.push(data); };
+    // The PID file: idle until our Enter; the first read after it is stale
+    // (still idle), later reads show the turn running until a Ctrl-C ends it.
+    let readsAfterEnter = 0;
+    const readTurnState = async () => {
+      if (!pty.includes('\r') || pty.includes('\x03')) return 'idle' as const;
+      readsAfterEnter++;
+      return readsAfterEnter === 1 ? 'idle' as const : 'running' as const;
+    };
+    mocks.cliTurnState = 'idle';
+    const desktopStop = () => stopClaudeCliTurn(sessionId, (_id, options) => escalateClaudeCliInterrupt({
+      write: (data) => { pty.push(data); },
+      kill: () => {},
+      readTurnState,
+      justSubmitted: options?.justSubmitted,
+    }));
+    const phoneStop = () => mocks.handlers.get('ai:cancelRequest')!({}, sessionId);
+    registerTurnControlHandlers({
+      analytics: { sendEvent: vi.fn() },
+      sessionsProcessingQueue: new Set<string>(),
+      publishQueueStateToSync: vi.fn(async () => {}),
+      forceSessionIdleOnCancel: vi.fn(async () => {}),
+    } as unknown as AIServiceContext);
+
     let releasePrep!: () => void;
     const prep = new Promise<void>((resolve) => { releasePrep = resolve; });
+    let releaseLog!: () => void;
+    const logGate = new Promise<void>((resolve) => { releaseLog = resolve; });
     let stopping: Promise<unknown> | undefined;
-    const stop = () => stopClaudeCliTurn(sessionId, async () => ({ success: true }));
     mocks.cliSubmit = async (input) => {
-      if (schedule === 'a flush in flight when Stop began, and a prompt queued after Stop' && input.prompt === 'queued before Stop') {
+      if (input.prompt === prompt && schedule !== 'Stop between first byte and Enter (desktop)'
+        && schedule !== 'Stop between first byte and Enter (phone)'
+        && schedule !== 'Stop interrupts a submitted turn; prompt queued after Stop meets the guard') {
         await prep;
       }
       return submitClaudeCliPrompt(input, {
         writeToTerminal: (_id, data) => {
-          writes.push({ data, afterStop: stopBegan });
-          // Stop lands in the gap after the first write of the prompt.
-          if (schedule === 'Stop between PTY writes' && !stopping) {
-            stopBegan = true;
-            stopping = stop();
-          }
+          pty.push(data);
+          if (!stopping && schedule === 'Stop between first byte and Enter (desktop)') stopping = desktopStop();
+          if (!stopping && schedule === 'Stop between first byte and Enter (phone)') stopping = phoneStop();
         },
-        logUserPrompt: async () => {},
+        logUserPrompt: async (p) => { if (p.prompt === prompt.trim() && schedule === 'Stop interrupts a submitted turn; prompt queued after Stop meets the guard') await logGate; },
         sendAnalytics: () => {},
         delay: ptyWriteDelay,
       });
     };
+    const advance = async () => { for (let i = 0; i < 40; i++) await vi.advanceTimersByTimeAsync(250); };
 
-    await store.create({ id: 'old', sessionId, prompt: 'queued before Stop' });
+    await store.create({ id: `${sessionId}-old`, sessionId, prompt });
     const first = flushNextClaudeCliQueuedPromptForSession(sessionId, '/ws');
+    const statusOf = async (id: string) => (await store.get(`${sessionId}-${id}`))?.status;
 
-    if (schedule === 'a flush in flight when Stop began, and a prompt queued after Stop') {
-      await vi.waitFor(async () => expect((await store.get('old'))?.status).toBe('executing'));
-      stopBegan = true;
-      await stop();
-      // A prompt queued after the Stop; its flush meets the older one's guard.
-      await store.create({ id: 'new', sessionId, prompt: 'queued after Stop' });
+    if (schedule === 'flush in flight before its first byte when Stop began; prompt queued after Stop') {
+      await vi.waitFor(async () => expect(await statusOf('old')).toBe('executing'));
+      stopping = desktopStop();
+      await advance();
+      await stopping;
+      await store.create({ id: `${sessionId}-new`, sessionId, prompt: 'queued after Stop' });
       expect(await flushNextClaudeCliQueuedPromptForSession(sessionId, '/ws')).toBe(false);
       releasePrep();
+    } else if (schedule === 'Stop before the first byte') {
+      await vi.waitFor(async () => expect(await statusOf('old')).toBe('executing'));
+      stopping = desktopStop();
+      await advance();
+      releasePrep();
+    } else if (schedule === 'CLI became busy before the first byte') {
+      await vi.waitFor(async () => expect(await statusOf('old')).toBe('executing'));
+      // The user started a turn in the CLI while the flush was preparing.
+      noteClaudeCliTurnState(sessionId, 'running');
+      mocks.cliTurnState = 'running';
+      releasePrep();
+    } else if (schedule === 'Stop interrupts a submitted turn; prompt queued after Stop meets the guard') {
+      await vi.waitFor(() => expect(pty).toContain('\r'));
+      stopping = desktopStop();
+      await advance();
+      await stopping;
+      // The interrupted turn: the watcher saw it run and go idle again. Its
+      // idle notification, and the new prompt's flush, meet the guard.
+      noteClaudeCliTurnState(sessionId, 'running');
+      noteClaudeCliTurnState(sessionId, 'idle');
+      await store.create({ id: `${sessionId}-new`, sessionId, prompt: 'queued after Stop' });
+      expect(await flushNextClaudeCliQueuedPromptForSession(sessionId, '/ws')).toBe(false);
+      releaseLog();
     }
+    await advance();
     await first;
     await stopping;
-    await settleTicks();
+    await advance();
 
-    const outcome: ScheduleOutcome = {
-      old: (await store.get('old'))?.status ?? 'none',
-      writtenAfterStopBegan: writes.filter((w) => w.afterStop).map((w) => w.data),
-    };
-    const created = await store.get('new');
-    if (created) outcome.new = created.status;
+    const outcome: CliOutcome = { old: (await statusOf('old')) ?? 'none', pty: [...pty] };
+    const created = await statusOf('new');
+    if (created) outcome.new = created;
 
-    // Never twice: a later flush (the next idle transition) types nothing more.
-    const writesBefore = writes.length;
-    await flushNextClaudeCliQueuedPromptForSession(sessionId, '/ws');
-    await settleTicks();
-    expect(writes.length).toBe(writesBefore);
+    // Never twice: once settled, another flush types nothing more.
+    const before = pty.length;
+    noteClaudeCliTurnState(sessionId, 'running');
+    noteClaudeCliTurnState(sessionId, 'idle');
+    const later = flushNextClaudeCliQueuedPromptForSession(sessionId, '/ws');
+    await advance();
+    await later;
+    if (outcome.old !== 'pending') expect(pty.length).toBe(before);
     return outcome;
   }
 
-  it.each<[Schedule, ScheduleOutcome]>([
-    ['a flush in flight when Stop began, and a prompt queued after Stop', {
-      old: 'stopped', new: 'completed',
-      writtenAfterStopBegan: ['\x1b[200~queued after Stop\x1b[201~', '\r'],
+  const PLAIN = '\x1b[200~queued before Stop\x1b[201~';
+  it.each<[CliSchedule, CliOutcome]>([
+    ['flush in flight before its first byte when Stop began; prompt queued after Stop', {
+      old: 'stopped', new: 'completed', pty: ['\x1b[200~queued after Stop\x1b[201~', '\r'],
     }],
-    ['Stop between PTY writes', { old: 'stopped', writtenAfterStopBegan: ['\x03'] }],
+    ['Stop between first byte and Enter (desktop)', { old: 'completed', pty: [PLAIN, '\r', '\x03'] }],
+    ['Stop between first byte and Enter (phone)', { old: 'completed', pty: [PLAIN, '\r', '\x03'] }],
+    ['Stop before the first byte', { old: 'stopped', pty: [] }],
+    ['CLI became busy before the first byte', { old: 'pending', pty: [] }],
+    ['Stop interrupts a submitted turn; prompt queued after Stop meets the guard', {
+      old: 'completed', new: 'completed', pty: [PLAIN, '\r', '\x03', '\x1b[200~queued after Stop\x1b[201~', '\r'],
+    }],
   ])('cli queue, %s', async (schedule, expected) => {
     expect(await runCliSchedule(schedule)).toEqual(expected);
   });
+
+  it.each<[string, string[]]>([
+    ['/compact', ['/', 'compact', ' ', '\r', '\x03']],
+    ['# remember this', ['#', ' remember this', '\r', '\x03']],
+  ])('cli queue, Stop between first byte and Enter of %s (desktop)', async (prompt, pty) => {
+    expect(await runCliSchedule('Stop between first byte and Enter (desktop)', prompt)).toEqual({ old: 'completed', pty });
+  });
+
   // A due wakeup whose workspace window is closed is recorded as waiting for
   // the workspace instead of firing. A Stop that cancelled it in between used
   // to be undone by that write, and the wakeup fired when the workspace opened.

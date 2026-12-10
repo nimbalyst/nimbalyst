@@ -1194,7 +1194,9 @@ export class TerminalSessionManager {
    * (harmless) instead of stacking timers.
    */
   async interruptClaudeCliTurn(
-    sessionId: string
+    sessionId: string,
+    /** From a Stop that waited for our own just-written Enter (#1744). */
+    options?: { justSubmitted?: boolean },
   ): Promise<{ success: boolean; resolvedAfter?: ClaudeCliInterruptResult['resolvedAfter'] }> {
     const terminal = this.terminals.get(sessionId);
     if (!terminal) {
@@ -1211,6 +1213,7 @@ export class TerminalSessionManager {
         write: (data) => terminal.pty.write(data),
         kill: (signal) => terminal.pty.kill(signal),
         readTurnState: () => readClaudePidTurnState({ pid: terminal.pty.pid }),
+        justSubmitted: options?.justSubmitted,
         log: (message) => console.log(`[TerminalSessionManager] interrupt ${sessionId}: ${message}`),
       });
       return { success: true, resolvedAfter: result.resolvedAfter };

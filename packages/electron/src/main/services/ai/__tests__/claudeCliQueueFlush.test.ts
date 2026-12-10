@@ -34,7 +34,7 @@ describe('flushNextClaudeCliQueuedPrompt', () => {
       workspacePath: '/w',
       prompt: 'first',
       attachments: [{ filepath: '/tmp/a.png' }],
-      shouldAbort: expect.any(Function),
+      beforeFirstByte: expect.any(Function),
     });
     expect(h.complete).toHaveBeenCalledWith('q1');
     expect(h.fail).not.toHaveBeenCalled();

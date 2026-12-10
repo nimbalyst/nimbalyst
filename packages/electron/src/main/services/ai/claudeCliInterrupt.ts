@@ -37,7 +37,17 @@ export interface ClaudeCliInterruptDeps {
   delay?: (ms: number) => Promise<void>;
   /** Optional progress logger. */
   log?: (message: string) => void;
+  /**
+   * Our own submit wrote Enter for this session during or just before the
+   * Stop (#1744). The PID file can still read idle; wait for the turn that
+   * Enter started instead of skipping, and interrupt only a turn seen running.
+   */
+  justSubmitted?: boolean;
 }
+
+/** How long a Stop waits for a just-submitted prompt's turn to show as running. */
+const JUST_SUBMITTED_WAIT_MS = 3000;
+const JUST_SUBMITTED_POLL_MS = 100;
 
 export interface ClaudeCliInterruptResult {
   resolvedAfter: 'already-idle' | 'first-interrupt' | 'second-interrupt' | 'sigint' | 'unresolved';
@@ -60,7 +70,17 @@ export async function escalateClaudeCliInterrupt(
   // anyway pushes a keystroke into the idle TUI, and the claude TUI treats
   // Ctrl-C at an idle prompt as "press again to exit" — so two interrupts
   // against an idle session quit the CLI. Bail before writing.
-  if (isResolved(await deps.readTurnState())) {
+  let state = await deps.readTurnState();
+  // #1744: still the rule above. Nothing is written until the turn our Enter
+  // started is observed running; a prompt that starts no turn (a local
+  // command) gets nothing.
+  if (deps.justSubmitted) {
+    for (let waited = 0; state === 'idle' && waited < JUST_SUBMITTED_WAIT_MS; waited += JUST_SUBMITTED_POLL_MS) {
+      await delay(JUST_SUBMITTED_POLL_MS);
+      state = await deps.readTurnState();
+    }
+  }
+  if (isResolved(state)) {
     return { resolvedAfter: 'already-idle' };
   }
 

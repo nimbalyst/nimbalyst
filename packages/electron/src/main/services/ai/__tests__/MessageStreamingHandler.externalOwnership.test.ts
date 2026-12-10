@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   claim: vi.fn(),
   decrypt: vi.fn(async (attachments: unknown[]) => attachments),
+  cancelResume: vi.fn(async () => {}),
   pushChange: vi.fn(),
   providerFactory: {
     getProvider: vi.fn(),
@@ -219,6 +220,11 @@ vi.mock("../../tutorial/tutorialAnalytics", () => ({
   captureTutorialMilestone: vi.fn(),
 }));
 
+vi.mock("../usageLimitAutoResume", () => ({
+  cancelUsageLimitResume: mocks.cancelResume,
+  maybeScheduleUsageLimitResume: vi.fn(),
+}));
+
 vi.mock("../../externalSessions/ExternalSessionService", () => ({
   claimExternalSessionForLocalExecution: mocks.claim,
 }));
@@ -395,7 +401,9 @@ describe("MessageStreamingHandler external ownership", () => {
 // overwriting the stopped status Stop gave it. Rows here are the
 // "SDK queue, Stop inside handle()" schedule in sessionStopEventOrder.md.
 describe("MessageStreamingHandler queued prompt stopped inside handle() (#1744)", () => {
-  type AwaitPoint = "attachment decryption" | "session loading" | "external session claim" | "file watcher start";
+  type AwaitPoint =
+    | "attachment decryption" | "session loading" | "external session claim" | "file watcher start"
+    | "provider initialization, which then fails" | "usage-limit resume cancel, after setup finished";
 
   async function dispatchThroughHandle(stopAt: AwaitPoint | null) {
     vi.clearAllMocks();
@@ -428,17 +436,29 @@ describe("MessageStreamingHandler queued prompt stopped inside handle() (#1744)"
 
     // What a Stop does at that point: the count and interval, and the sweep
     // rolling the undelivered claim back and marking it stopped.
+    const addMessage = vi.fn();
+    // The sweep is delivery-aware: once the message is recorded it marks the
+    // row failed (delivered, unanswered), before that it stops it.
     const stopHere = async <T>(point: AwaitPoint, value: T): Promise<T> => {
       if (point === stopAt) {
         const end = beginSessionStop(sessionId);
-        status.set("p1", "stopped");
+        status.set("p1", addMessage.mock.calls.length > 0 ? "failed" : "stopped");
         end();
       }
       return value;
     };
+    mocks.cancelResume.mockImplementation(() => stopHere("usage-limit resume cancel, after setup finished", undefined));
+    let initCalls = 0;
+    provider.initialize = async (config: Record<string, unknown>) => {
+      provider.initializeConfigs.push(config);
+      provider.config = config;
+      if (stopAt === "provider initialization, which then fails" && initCalls++ === 0) {
+        await stopHere("provider initialization, which then fails", undefined);
+        throw new Error("connection reset");
+      }
+    };
     mocks.decrypt.mockImplementation((attachments: unknown[]) => stopHere("attachment decryption", attachments));
     mocks.claim.mockImplementation(() => stopHere("external session claim", undefined));
-    const addMessage = vi.fn();
     const service = {
       sessionManager: {
         loadSession: vi.fn(() => stopHere("session loading", session)),
@@ -499,6 +519,8 @@ describe("MessageStreamingHandler queued prompt stopped inside handle() (#1744)"
     ["session loading", { status: "stopped", recorded: false, sent: false, listedStopped: ["p1"] }],
     ["external session claim", { status: "stopped", recorded: false, sent: false, listedStopped: ["p1"] }],
     ["file watcher start", { status: "stopped", recorded: false, sent: false, listedStopped: ["p1"] }],
+    ["provider initialization, which then fails", { status: "stopped", recorded: true, sent: false, listedStopped: ["p1"] }],
+    ["usage-limit resume cancel, after setup finished", { status: "stopped", recorded: true, sent: false, listedStopped: ["p1"] }],
     [null, { status: "completed", recorded: true, sent: true, listedStopped: [] }],
   ])("Stop at %s", async (stopAt, expected) => {
     expect(await dispatchThroughHandle(stopAt)).toEqual(expected);

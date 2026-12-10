@@ -451,7 +451,7 @@ export function registerTerminalHandlers(): void {
     // Only the Stop button sends this, so it also stops the session's queue
     // and scheduled wakeups, like Stop on every other session (#1744).
     const { stopClaudeCliTurn } = await import('../services/ai/stopSessionQueuedWork');
-    return stopClaudeCliTurn(sessionId, (id) => manager.interruptClaudeCliTurn(id));
+    return stopClaudeCliTurn(sessionId, (id, options) => manager.interruptClaudeCliTurn(id, options));
   });
 
   /**

@@ -16,6 +16,7 @@ import { safeSend } from '../aiServiceUtils';
 import { cancelTurnSetup } from '../turnSetupStages';
 import { stopSessionQueuedWork } from '../stopSessionQueuedWork';
 import { beginSessionStop } from '../sessionStopGeneration';
+import { claudeCliTypingSettled } from '../claudeCliTurnTracker';
 import type { AIServiceContext } from './AIServiceContext';
 
 /**
@@ -220,6 +221,10 @@ async function runSessionStop(
       return { success: false, error: 'No active terminal for session', stoppedPromptIds };
     }
 
+    // A queued prompt being typed when this Stop began is typed whole; this
+    // Ctrl-C lands after its Enter and stops the turn it starts (#1744). It is
+    // this Stop's only interrupt: the phone Stop does not run the escalation.
+    await claudeCliTypingSettled(sessionId);
     terminalManager.writeToTerminal(sessionId, '\x03');
     ctx.analytics.sendEvent('ai_stream_interrupted', {
       provider: 'claude-code-cli',

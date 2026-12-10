@@ -5,7 +5,7 @@ import { sessionInbox } from './sessionInboxService';
 import { codexQuestionTurns } from './codexQuestionTurns';
 import { supersedeOpenQuestions } from './supersedeOpenQuestions';
 import { beginTurnSetup, cancelTurnSetup, TurnSetupCancelledError } from './turnSetupStages';
-import { stoppedSince } from './sessionStopGeneration';
+import { sessionStopGeneration, stoppedSince } from './sessionStopGeneration';
 import { canDispatchIntoDrain } from './drainFollowUp';
 import { publishTurnNotExecuting } from './turnExecutingSync';
 import { cancelUsageLimitResume, maybeScheduleUsageLimitResume } from './usageLimitAutoResume';
@@ -532,6 +532,9 @@ export class MessageStreamingHandler {
     sessionId?: string,
     workspacePath?: string,
   ) => {
+    // #1744: a Stop that begins after this send started stops it. Read before
+    // any await; a queued prompt uses the count from when it was claimed.
+    const stopGenerationAtSend = sessionStopGeneration(sessionId ?? '');
     // Check for queued prompt deduplication - prevents duplicate execution from multiple renderer panels
     const queuedPromptId = (documentContext as any)?.queuedPromptId as string | undefined;
     if (queuedPromptId) {
@@ -889,8 +892,9 @@ export class MessageStreamingHandler {
           this.svc.processingQueuedPromptIds.delete(queuedPromptId);
         }
 
-        // Return empty response instead of throwing - the error message is now in the conversation
-        return { content: '' };
+        // Return empty response instead of throwing - the error message is now in the conversation.
+        // A Stop during initialization: the prompt was never sent (#1744).
+        return stoppedSinceQueued() ? { content: '', stopped: true } : { content: '' };
       }
 
       // CRITICAL: Restore provider session data from database
@@ -1697,6 +1701,15 @@ export class MessageStreamingHandler {
       setup.finish();
       // Awaited so it can never cancel the resume this same turn schedules on its own limit error.
       await cancelUsageLimitResume(session.id).catch(error => logger.main.error('[AIService] Failed to cancel usage-limit resume:', error));
+      // #1744: the guarantee that nothing starts after a Stop. Synchronous and
+      // immediately before the provider call, with no await in between, so
+      // every await above is covered, including ones added later. The earlier
+      // checks only save work. A provider may create a fresh abort controller
+      // when the call starts, so an abort that came earlier would not stop it.
+      const stoppedBeforeSend = queuedStopGeneration !== undefined
+        ? stoppedSinceQueued()
+        : sessionStopGeneration(session.id) !== stopGenerationAtSend;
+      if (stoppedBeforeSend) throw new TurnSetupCancelledError();
       for await (const chunk of provider.sendMessage(messageToSend, contextWithSession, session.id, sessionMessages, effectiveWorkspacePath, attachments, toolLoopTools, toolLoopSystemPrompt)) {
         if (!chunk) continue;
         chunkCount++;

@@ -43,9 +43,9 @@ export interface FlushClaudeCliQueueDeps {
     prompt: string;
     attachments?: ChatAttachment[];
     documentContext?: ClaudeCliDocumentContext | null;
-    /** True once a user Stop covers this prompt; the submit writes nothing more to the PTY (#1744). */
-    shouldAbort?: () => boolean;
-  }) => Promise<{ submitted: boolean; stopped?: boolean }>;
+    /** Asked once, immediately before the first byte (#1744); see `SubmitClaudeCliPromptInput`. */
+    beforeFirstByte?: () => 'go' | 'stopped' | 'busy';
+  }) => Promise<{ submitted: boolean; stopped?: boolean; busy?: boolean }>;
   /**
    * Tell the renderer a queued prompt has left the pending queue, so it drops
    * the row from the queued-prompts UI (NIM-830). Mirrors the SDK dispatcher's
@@ -59,6 +59,15 @@ export interface FlushClaudeCliQueueDeps {
    * this core again with the same arguments.
    */
   retryAfterStop?: () => unknown;
+  /**
+   * Synchronous idle check (#1744): before the claim and immediately before
+   * the first byte. Without it the flush types whenever it is called.
+   */
+  isIdleNow?: (sessionId: string) => boolean;
+  /** A claimed prompt went back to pending because the CLI was not idle. */
+  notifyReleased?: (prompt: FlushQueuedPrompt) => void;
+  /** The flush declined because the CLI was not idle; the caller may try again later. */
+  onBusy?: () => void;
 }
 
 /**
@@ -85,6 +94,11 @@ export async function flushNextClaudeCliQueuedPrompt(
     );
     return false;
   }
+  // Not idle: leave the queue for the CLI's next idle transition.
+  if (deps.isIdleNow && !deps.isIdleNow(args.sessionId)) {
+    deps.onBusy?.();
+    return false;
+  }
   // Read at the same point as the check above; a later Stop changes it.
   const stopGeneration = sessionStopGeneration(args.sessionId);
   const stopCovers = () => stoppedSince(args.sessionId, stopGeneration);
@@ -109,17 +123,33 @@ export async function flushNextClaudeCliQueuedPrompt(
   }
   deps.notifyClaimed?.(claimed.id);
 
+  // #1744: asked immediately before the first byte, with no await between.
+  // After it says go, the prompt is typed whole and counts as sent.
+  let typingStarted = false;
+  const beforeFirstByte = (): 'go' | 'stopped' | 'busy' => {
+    if (stopCovers()) return 'stopped';
+    if (deps.isIdleNow && !deps.isIdleNow(args.sessionId)) return 'busy';
+    typingStarted = true;
+    return 'go';
+  };
   try {
-    const { submitted, stopped } = await deps.submit({
+    const { submitted, stopped, busy } = await deps.submit({
       sessionId: args.sessionId,
       workspacePath: args.workspacePath,
       prompt: claimed.prompt ?? '',
       attachments: (claimed.attachments as ChatAttachment[] | undefined) ?? undefined,
       documentContext: claimed.documentContext ?? undefined,
-      shouldAbort: stopCovers,
+      beforeFirstByte,
     });
     if (stopped) {
       await markStopped();
+      return false;
+    }
+    if (busy) {
+      // Back to pending, not stopped: the CLI's next idle transition flushes it.
+      await releaseUndeliveredClaim(deps, claimed.id);
+      deps.notifyReleased?.(claimed);
+      deps.onBusy?.();
       return false;
     }
     // #1387: `submitted: false` means the prompt never reached the PTY (nothing
@@ -132,7 +162,7 @@ export async function flushNextClaudeCliQueuedPrompt(
     await deps.complete(claimed.id);
     return true;
   } catch (error) {
-    if (stopCovers()) {
+    if (!typingStarted && stopCovers()) {
       await markStopped();
       return false;
     }

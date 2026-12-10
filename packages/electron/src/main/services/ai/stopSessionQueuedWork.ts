@@ -1,6 +1,7 @@
 import { BrowserWindow } from 'electron';
 import { logger } from '../../utils/logger';
 import { beginSessionStop } from './sessionStopGeneration';
+import { claudeCliEnterWrittenSince, claudeCliTypingSettled } from './claudeCliTurnTracker';
 import type { QueuedPrompt } from '../PGLiteQueuedPromptsStore';
 
 /**
@@ -81,17 +82,38 @@ export function broadcastStoppedPrompts(
  * too (#1744). They are stopped before the interrupt: once the CLI goes idle,
  * the PID-idle flusher types the next pending prompt into it.
  */
-export async function stopClaudeCliTurn<R>(sessionId: string, interrupt: (sessionId: string) => Promise<R>): Promise<R> {
+/** What the CLI interrupt is told about this Stop (#1744). */
+export interface ClaudeCliStopInterruptOptions {
+  /**
+   * Our own submit wrote Enter for this session during this Stop or within
+   * CLI_JUST_SUBMITTED_WINDOW_MS before it. The PID file may still read idle;
+   * the interrupt waits for that turn rather than skipping it.
+   */
+  justSubmitted: boolean;
+}
+
+/** How long before a Stop our own Enter still counts as "just submitted". */
+export const CLI_JUST_SUBMITTED_WINDOW_MS = 3000;
+
+export async function stopClaudeCliTurn<R>(
+  sessionId: string,
+  interrupt: (sessionId: string, options: ClaudeCliStopInterruptOptions) => Promise<R>,
+): Promise<R> {
+  const stopBeganAt = Date.now();
   // Held through the interrupt: the CLI going idle is what flushes the queue.
   const endStop = beginSessionStop(sessionId);
   try {
-    return await runClaudeCliStop(sessionId, interrupt);
+    return await runClaudeCliStop(sessionId, interrupt, stopBeganAt);
   } finally {
     endStop();
   }
 }
 
-async function runClaudeCliStop<R>(sessionId: string, interrupt: (sessionId: string) => Promise<R>): Promise<R> {
+async function runClaudeCliStop<R>(
+  sessionId: string,
+  interrupt: (sessionId: string, options: ClaudeCliStopInterruptOptions) => Promise<R>,
+  stopBeganAt: number,
+): Promise<R> {
   const { stoppedPrompts } = await stopSessionQueuedWork(sessionId);
   if (stoppedPrompts.length > 0) {
     try {
@@ -112,5 +134,10 @@ async function runClaudeCliStop<R>(sessionId: string, interrupt: (sessionId: str
       logger.main.error(`[AIService] Stop: queue sync publish failed for ${sessionId} (#1744):`, error);
     }
   }
-  return interrupt(sessionId);
+  // A queued prompt being typed when this Stop began is typed whole (one
+  // unit). Wait for its Enter so the interrupt lands on the turn it starts,
+  // never between its bytes.
+  await claudeCliTypingSettled(sessionId);
+  const justSubmitted = claudeCliEnterWrittenSince(sessionId, stopBeganAt - CLI_JUST_SUBMITTED_WINDOW_MS);
+  return interrupt(sessionId, { justSubmitted });
 }
