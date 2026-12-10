@@ -101,6 +101,21 @@ export function openAgentBrowserTabInWorkstream(
     return;
   }
 
+  // While this window is still reading the project's saved states, a write
+  // to live state would be replaced when the load lands; queue it instead so
+  // it is applied on top of the loaded state.
+  const loadedProject = getLoadedWorkstreamProject();
+  if (loadedProject && isLoadingWorkstreamStates(loadedProject)) {
+    applyAppendedWorkstreamResource(
+      loadedProject,
+      workstreamId,
+      filePath,
+      virtualBrowserTabBaseUri(filePath) ?? undefined,
+    );
+    if (foreground) store.set(revealWorkstreamEditorAtom, workstreamId);
+    return;
+  }
+
   // Workstream editor strip is not currently mounted (user is in another
   // session or another mode). Seed the tab into persisted workstream state so
   // it appears when the user opens that session.

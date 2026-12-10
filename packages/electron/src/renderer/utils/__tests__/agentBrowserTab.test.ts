@@ -238,4 +238,20 @@ describe('agentBrowserTab helpers', () => {
     await loading;
     expect(store.get(workstreamStateAtom('mid-root')).openResources.map((r) => r.resource.resourceId)).toEqual([midTab]);
   });
+
+  it('keeps a tab opened by the ordinary route while its project is still loading', async () => {
+    let release!: (v: unknown) => void;
+    (window as any).electronAPI = {
+      invoke: vi.fn((channel: string) =>
+        channel === 'workspace:get-state' ? new Promise((r) => (release = r)) : Promise.resolve({ success: true }),
+      ),
+    };
+    const loading = loadWorkstreamStates('/Users/me/project-d');
+    const uri =
+      'virtual://com.nimbalyst.browser/agent-during-load?url=https%3A%2F%2Fexample.com&agent=1&session=s&ws=load-root&project=%2FUsers%2Fme%2Fproject-d';
+    await routeAgentBrowserTab(uri, 's');
+    release({ workstreamStates: { 'load-root': { openResources: [] } } });
+    await loading;
+    expect(store.get(workstreamStateAtom('load-root')).openResources.map((r) => r.resource.resourceId)).toEqual([uri]);
+  });
 });
