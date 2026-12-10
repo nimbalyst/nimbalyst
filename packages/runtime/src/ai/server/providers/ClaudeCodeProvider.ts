@@ -120,6 +120,7 @@ import {
   classifyDrainOutcome,
   shouldSettleTaskFromToolResult,
   isBackgroundLaunchAcknowledgement,
+  backgroundShellIdFromAcknowledgement,
   isLeadToolResultChunk,
   extractToolResultText,
   isNotificationFlushResult,
@@ -306,6 +307,10 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
   // wake that takes this live query (drainHandoff.ts). `cold` is the same report
   // for a fresh query, used when the wake cannot take this one. Any turn consumes it.
   private stopCount = 0;
+  // Shells the CLI acknowledged as launched in the background whose
+  // task_started has not arrived yet. They are running in the CLI all the same,
+  // so closing it would kill them (V1-20).
+  private launchedShellsAwaitingStart = new Set<string>();
   private abortIsTurnlessInterrupt = false;
   // The live CLI's own report of whether it is working (session_state_changed,
   // emitted because sdkOptionsBuilder sets CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS).
@@ -1009,6 +1014,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           } catch {
             // Best effort: the process may already have exited.
           }
+          this.reapWorkThatDiedWithCli(sessionId);
           this.drainExitCause = 'resolved';
           if (sessionId && coldWakeText) {
             console.log(`[CLAUDE-CODE] TASK_RESULT_OWNER: cold-wake -- the live CLI was closed before it showed whether it answered the settled task(s)`);
@@ -1106,6 +1112,17 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
             break;
           }
 
+          if (raceResult.kind === 'stalled' && awaitingCliTurn && this.hasWorkRunningInCli()) {
+            // Closing the CLI now would kill background work still running in
+            // it. Push the wake into it instead: the result is delivered and
+            // nothing is killed, at the cost that a CLI which showed no evidence
+            // either way may answer its own notification as well (V1-20).
+            console.warn(`[CLAUDE-CODE] DRAIN_HANDOFF: no evidence whether the CLI answers the settled task(s), but background work is still running in it; sending the wake into it instead of closing it`);
+            sendUnsentWake(nextPromise);
+            carriedNext = nextPromise;
+            continue;
+          }
+
           if (raceResult.kind === 'stalled' && cliTurnTimerArmed) {
             // This CLI sends no state reports, so silence cannot show it started
             // no turn: an API delay is silent too, and a wake pushed into it now
@@ -1148,6 +1165,15 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           const iterResult = raceResult.result;
           if (iterResult.done) {
             this.drainExitCause = 'iterator-done';
+            if (unsentWake !== null && sessionId && coldWakeText) {
+              // The CLI went away before showing whether it answered the
+              // settled task(s); it can no longer, so the result goes out once
+              // on a new query rather than being lost.
+              unsentWake = null;
+              console.warn('[CLAUDE-CODE] TASK_RESULT_OWNER: cold-wake -- the live CLI ended before it answered the settled task(s)');
+              this.teammateIdleMessagePending = true;
+              this.emit('teammate:messageWhileIdle', { sessionId, message: coldWakeText });
+            }
             break;
           }
           const rawChunk = iterResult.value;
@@ -1506,6 +1532,11 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
                     this.captureTaskListMutation(sessionId, toolCall.name, toolCall.arguments, item.content);
                   }
 
+                  if (!toolCall.isError) {
+                    const launchedShell = backgroundShellIdFromAcknowledgement(item.content);
+                    if (launchedShell && !this.activeTasks.has(launchedShell)) this.launchedShellsAwaitingStart.add(launchedShell);
+                  }
+
                   if (item.toolUseId) {
                     for (const task of this.activeTasks.values()) {
                       // Only settle FOREGROUND tasks here (the tool call blocked
@@ -1608,6 +1639,8 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
                 if (item.subtype === 'task_notification') {
                   state.sawTaskNotificationThisTurn = true;
                 }
+                // Tracked in activeTasks from task_started on.
+                if (typeof item.chunk?.task_id === 'string') this.launchedShellsAwaitingStart.delete(item.chunk.task_id);
                 let taskChunk = item.chunk;
                 if (item.subtype === 'task_started' && taskChunk.task_type === 'local_bash' && !taskChunk.is_backgrounded) {
                   const launch = state.toolCallsById.get(taskChunk.tool_use_id);
@@ -1964,6 +1997,10 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     // actually release the deferred session. Reads drainExitCause /
     // drainingBackgroundTasks, so reset those only afterward. NIM-1344 / #732.
     this.finalizeBackgroundDrain(sessionId, queryForDrainCleanup);
+    // The prompt stream just ended, so the CLI exits and takes its background
+    // work with it, whether or not this turn was flagged as draining (an
+    // adopted wake turn is not). Nothing later may wait on it (V1-20).
+    this.reapWorkThatDiedWithCli(sessionId);
     this.drainingBackgroundTasks = false;
     this.awaitingPromptSuggestion = false;
     this.promptSuggestionDeadline = null;
@@ -1979,6 +2016,21 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     this.finishStreamClosedTurnState();
 
     this.transportDied = false;
+  }
+
+  /** A task tracked as running, or a shell acknowledged as launched and not yet started. */
+  private hasWorkRunningInCli(): boolean {
+    return this.hasRunningTasks() || this.launchedShellsAwaitingStart.size > 0;
+  }
+
+  /** The CLI is gone: what ran in it is stopped, and nothing waits on it any more. */
+  private reapWorkThatDiedWithCli(sessionId: string | undefined): void {
+    this.launchedShellsAwaitingStart.clear();
+    const dead = reapRunningTasks(this.activeTasks.values());
+    if (dead.length > 0) {
+      console.warn(`[CLAUDE-CODE] SUBAGENT_TASK: the CLI closed with ${dead.length} task(s) still running; marking stopped. tasks=[${dead.join(', ')}]`);
+      this.emitTaskUpdate(sessionId).catch(() => {});
+    }
   }
 
   /**

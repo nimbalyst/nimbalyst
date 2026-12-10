@@ -83,6 +83,12 @@ export function isBackgroundLaunchAcknowledgement(resultContent: unknown, shellT
   return !!shell || BACKGROUND_LAUNCH_ACK.test(text);
 }
 
+/** The shell id a Bash background-launch acknowledgement names, if it is one. */
+export function backgroundShellIdFromAcknowledgement(resultContent: unknown): string | null {
+  const shell = SHELL_LAUNCH_ACK.exec(extractToolResultText(resultContent).trimStart());
+  return shell?.[1] ?? shell?.[2] ?? null;
+}
+
 export function shouldSettleTaskFromToolResult(
   task: { taskId?: string; taskType?: string; isBackgrounded?: boolean; status: string },
   resultContent: unknown,

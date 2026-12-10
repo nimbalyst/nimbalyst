@@ -1907,6 +1907,105 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
     expect(idleMessages[1].message).toContain('closed the Claude Code process');
   });
 
+  // V1-20: shell B was acknowledged as launched before task A settled, and its
+  // task_started only arrives after the wake turn took the live CLI over. The
+  // silence fallbacks then closed the CLI, killing B. With anything running or
+  // launched in the CLI, the wake is pushed into it instead (a CLI that gave no
+  // evidence may then answer twice), and nothing is killed.
+  const SHELL_B_ACK = { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_B', content: 'Command running in background with ID: shellB.', is_error: false }] } };
+  const SHELL_B_STARTED = { type: 'system', subtype: 'task_started', task_id: 'shellB', task_type: 'local_bash', is_backgrounded: true, description: 'sleep 300', tool_use_id: 'toolu_B' };
+  for (const path of ['15 second (no state reports)', '5 minute (state reports)'] as const) {
+    it(`never closes the CLI under a shell launched before the wake, on the ${path} path`, async () => {
+      const { provider } = await makeProvider();
+      const live = liveQuery();
+      queryMock.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+        live.attach(prompt);
+        return live.query;
+      });
+      const idleMessages: Array<{ message: string; kind?: string }> = [];
+      provider.on('teammate:messageWhileIdle', (payload) => idleMessages.push(payload));
+      const reports = path.startsWith('5') ? [sessionState('running')] : [];
+
+      live.send(
+        INIT_CHUNK,
+        leadToolUse('msg_0', 'toolu_B', 'sleep 300'),
+        SHELL_B_ACK,
+        leadToolUse('msg_1', 'toolu_task_1', 'sleep 4'),
+        backgroundShell('task_1', 'sleep 4'),
+        launchAck('toolu_task_1'),
+        shellSettled('task_1'),
+        assistantText('msg_2', 'STORY'),
+        LEAD_RESULT,
+        ...reports,
+      );
+      const firstTurn = runTurn(provider, 'start both shells, then write a story');
+      await waitFor(() => idleMessages.length === 1);
+      const wake: StreamChunk[] = [];
+      const wakeTurn = runTurn(provider, idleMessages[0].message, (chunk) => wake.push(chunk));
+      await firstTurn;
+      live.send(SHELL_B_STARTED);
+      // Past the (mocked) 300ms and 1500ms windows.
+      await new Promise((resolve) => setTimeout(resolve, 1800));
+
+      expect(live.close).not.toHaveBeenCalled();
+      expect(live.promptStreamEnded).toBe(false);
+      // A's result went into the live CLI once; no second, closed-process wake.
+      expect(live.prompts).toHaveLength(2);
+      expect((live.prompts[1] as { message: { content: unknown } }).message.content).toBe(idleMessages[0].message);
+      expect(idleMessages).toHaveLength(1);
+
+      live.send(INIT_CHUNK, assistantText('msg_reply', 'WAKE_ANSWER'), LEAD_RESULT);
+      await waitFor(() => wake.some((chunk) => chunk.type === 'complete'));
+      // B keeps the turn draining instead of being killed.
+      expect(provider.canAcceptFollowUpDuringDrain()).toBe(true);
+      expect(live.close).not.toHaveBeenCalled();
+      provider.abort();
+      await wakeTurn;
+    });
+  }
+
+  // V1-20: when the CLI goes away under the wake turn, whatever was tracked as
+  // running in it died with it. It is reaped, so the next turn does not drain
+  // on a dead shell, and the result the wake turn was holding still goes out.
+  it('reaps tasks that died with the CLI and still delivers the held result', async () => {
+    const { provider } = await makeProvider();
+    const live = liveQuery();
+    queryMock.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+      live.attach(prompt);
+      return live.query;
+    });
+    const idleMessages: Array<{ message: string; kind?: string }> = [];
+    provider.on('teammate:messageWhileIdle', (payload) => idleMessages.push(payload));
+
+    live.send(
+      INIT_CHUNK,
+      leadToolUse('msg_0', 'toolu_B', 'sleep 300'),
+      SHELL_B_ACK,
+      leadToolUse('msg_1', 'toolu_task_1', 'sleep 4'),
+      backgroundShell('task_1', 'sleep 4'),
+      launchAck('toolu_task_1'),
+      shellSettled('task_1'),
+      assistantText('msg_2', 'STORY'),
+      LEAD_RESULT,
+    );
+    const firstTurn = runTurn(provider, 'start both shells, then write a story');
+    await waitFor(() => idleMessages.length === 1);
+    const wakeTurn = runTurn(provider, idleMessages[0].message);
+    await firstTurn;
+    live.send(SHELL_B_STARTED);
+    live.exit();
+    await wakeTurn;
+
+    expect(idleMessages).toHaveLength(2);
+    expect(idleMessages[1].message).toContain('sleep 4');
+    queryMock.mockImplementation(() => scriptQuery([INIT_CHUNK, assistantText('msg_next', 'NEXT'), LEAD_RESULT]));
+    const next: StreamChunk[] = [];
+    await runTurn(provider, idleMessages[1].message, (chunk) => next.push(chunk));
+    expect(next.filter((chunk) => chunk.type === 'text').map((chunk) => chunk.content)).toEqual(['NEXT']);
+    expect(provider.canAcceptFollowUpDuringDrain()).toBe(false);
+    expect(idleMessages).toHaveLength(2);
+  });
+
   it('sends the wake as soon as the CLI reports it went idle without a turn of its own', async () => {
     const { provider } = await makeProvider();
     const live = liveQuery();
@@ -1964,7 +2063,9 @@ function leadToolUse(id: string, toolUseId: string, command: string) {
 }
 
 function launchAck(toolUseId: string) {
-  return { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: toolUseId, content: 'Command running in background with ID: b0hywzbc1.', is_error: false }] } };
+  // The CLI names the shell it launched; backgroundShell() gives it the id after `toolu_`.
+  const shellId = toolUseId.replace(/^toolu_/, '');
+  return { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: toolUseId, content: `Command running in background with ID: ${shellId}.`, is_error: false }] } };
 }
 
 function assistantText(id: string, text: string) {
@@ -2139,6 +2240,7 @@ function liveQuery() {
   let wake: (() => void) | null = null;
   const prompts: unknown[] = [];
   let promptStreamEnded = false;
+  let processExited = false;
   const close = vi.fn();
   const query = {
     async *[Symbol.asyncIterator]() {
@@ -2147,6 +2249,7 @@ function liveQuery() {
           yield outbox.shift();
           continue;
         }
+        if (processExited) return;
         await new Promise<void>((resolve) => { wake = resolve; });
       }
     },
@@ -2167,6 +2270,13 @@ function liveQuery() {
     },
     send(...chunks: unknown[]) {
       outbox.push(...chunks);
+      const resolve = wake;
+      wake = null;
+      resolve?.();
+    },
+    /** The CLI process exits: the iterator ends once queued frames are read. */
+    exit() {
+      processExited = true;
       const resolve = wake;
       wake = null;
       resolve?.();
