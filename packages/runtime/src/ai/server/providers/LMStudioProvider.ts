@@ -60,13 +60,6 @@ export class LMStudioProvider extends BaseAIProvider {
   private abortController: AbortController | null = null;
   protected resolvedModel: string | null = null;
 
-  /**
-   * Upper bound on completion rounds in one turn. Each round is one model
-   * reply that called tools; the bound only stops a model stuck calling tools
-   * forever, so it is set well above what real work uses.
-   */
-  static readonly MAX_TOOL_ROUNDS = 200;
-
   /** Name used in user-facing errors and console logs. */
   protected displayName: string = 'LMStudio';
   /** `source` written with agent messages and errors. */
@@ -250,14 +243,9 @@ export class LMStudioProvider extends BaseAIProvider {
 
     try {
       // Tool loop (#1951): keep requesting completions, feeding tool results
-      // back, until the model answers without calling a tool.
+      // back, until the model answers without calling a tool or the user
+      // stops the turn. There is deliberately no round cap.
       for (let round = 0; ; round++) {
-        if (round >= LMStudioProvider.MAX_TOOL_ROUNDS) {
-          const limitMessage = `Stopped after ${LMStudioProvider.MAX_TOOL_ROUNDS} consecutive rounds of tool calls without a final answer.`;
-          this.logError(sessionId, this.logSource, new Error(limitMessage), 'tool_round_limit');
-          yield { type: 'error', error: limitMessage };
-          return;
-        }
 
         console.log(`[${this.displayName}] Sending request with tools:`, {
           model: baseRequest.model,

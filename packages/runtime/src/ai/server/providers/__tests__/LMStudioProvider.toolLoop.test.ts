@@ -79,6 +79,20 @@ describe('LMStudioProvider tool loop (#1951)', () => {
     expect(chunks.some((c) => c.type === 'text' && c.content === 'The file says hello.')).toBe(true);
   });
 
+  it('has no round cap: keeps going until the model answers without tool calls', async () => {
+    const rounds = 205;
+    for (let i = 0; i < rounds; i++) {
+      fetchMock.mockResolvedValueOnce(toolCallRound(`call_${i}`, 'readFile', { path: `f${i}.md` }));
+    }
+    fetchMock.mockResolvedValueOnce(textRound('all read'));
+
+    const chunks = await collect(provider.sendMessage('read everything', undefined, 'session-1'));
+
+    expect(fetchMock).toHaveBeenCalledTimes(rounds + 1);
+    expect(chunks.some((c) => c.type === 'error')).toBe(false);
+    expect(chunks[chunks.length - 1].type).toBe('complete');
+  });
+
   it('runs a tool whose arguments stream as an empty string, then continues', async () => {
     fetchMock
       .mockResolvedValueOnce(sseResponse([
