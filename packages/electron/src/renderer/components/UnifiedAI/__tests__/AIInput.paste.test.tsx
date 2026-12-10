@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { Provider, createStore } from 'jotai';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AIInput } from '../AIInput';
+import { sessionHasPendingInteractivePromptAtom } from '../../../store/atoms/sessions';
 import { DEFAULT_DICTATION_SETTINGS } from '../../../../shared/dictation';
 import { dictationSettingsAtom } from '../../../store/atoms/dictation';
 import { getDictationTarget } from '../../../dictation/dictationTargets';
@@ -48,6 +49,49 @@ function setup(save?: Promise<unknown>) {
     switchSession: () => view.rerender(<Provider store={store}><Harness sessionId="other-session" /></Provider>),
   };
 }
+
+it('keeps Stop available for a pending prompt even without the running indicator, and preserves Send', async () => {
+  const store = createStore(), sessionId = 'waiting-input-control';
+  store.set(sessionHasPendingInteractivePromptAtom(sessionId), true);
+  const onCancel = vi.fn(), onSend = vi.fn();
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { invoke: vi.fn(async () => ({})) } });
+  render(<Provider store={store}><AIInput value="Please continue" onChange={vi.fn()} onSend={onSend}
+    sessionId={sessionId} remoteSession isLoading={false} onCancel={onCancel} /></Provider>);
+  const stop = screen.getByRole('button', { name: 'Cancel request' });
+  expect((stop as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(stop);
+  expect(onCancel).toHaveBeenCalledOnce();
+  const send = screen.getByRole('button', { name: 'Send message' });
+  expect((send as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(send);
+  expect(onSend).toHaveBeenCalledWith('Please continue');
+  await act(async () => fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' }));
+  expect(onSend).toHaveBeenCalledTimes(2);
+  act(() => { store.set(sessionHasPendingInteractivePromptAtom(sessionId), false); });
+  expect(screen.queryByRole('button', { name: 'Cancel request' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Send message' })).toBeDefined();
+});
+
+it.each([
+  { label: 'queued input with lightning available', queueCount: 2, available: true, sendNow: true },
+  { label: 'empty queue', queueCount: 0, available: true, sendNow: false },
+  { label: 'queued input without lightning available', queueCount: 2, available: false, sendNow: false },
+])('routes Escape for $label through the ordinary matching action while the button remains plain Stop', ({queueCount, available, sendNow}) => {
+  const onCancel = vi.fn(), onSendNow = vi.fn(), onSend = vi.fn();
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { invoke: vi.fn(async () => ({})) } });
+  render(<Provider store={createStore()}><AIInput value="" onChange={vi.fn()} onSend={onSend}
+    sessionId="escape-queue" remoteSession isLoading onCancel={onCancel} queueCount={queueCount}
+    onSendNow={available ? onSendNow : undefined} /></Provider>);
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' });
+  expect(onSendNow).toHaveBeenCalledTimes(sendNow ? 1 : 0);
+  expect(onCancel).toHaveBeenCalledTimes(sendNow ? 0 : 1);
+  expect(onSend).not.toHaveBeenCalled();
+  const stop = screen.getByRole('button', { name: 'Cancel request' });
+  expect(stop.getAttribute('title')).toBe(sendNow ? 'Cancel request' : 'Cancel request (Esc)');
+  fireEvent.click(stop);
+  expect(onCancel).toHaveBeenCalledTimes(sendNow ? 1 : 2);
+  expect(onSendNow).toHaveBeenCalledTimes(sendNow ? 1 : 0);
+});
 
 describe('Windows clipboard image paste', () => {
   it('cancels an image read when the paste is undone before the clipboard responds', async () => {

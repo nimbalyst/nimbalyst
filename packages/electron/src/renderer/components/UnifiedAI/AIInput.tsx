@@ -34,6 +34,7 @@ import {
   sessionMentionOptionsAtom,
   searchSessionMentionAtom,
   sessionRegistryAtom,
+  sessionHasPendingInteractivePromptAtom,
   sessionWorktreePathAtom,
 } from '../../store';
 import { useAIInputUndo } from '../../hooks/useAIInputUndo';
@@ -139,6 +140,8 @@ export interface AIInputProps {
   // Queue support
   onQueue?: (message: string) => void;
   queueCount?: number;
+  /** The same available action as the queue list lightning button. */
+  onSendNow?: () => void;
 
   // Mockup annotation indicator support
   currentFilePath?: string;
@@ -218,6 +221,7 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
     provider,
     onQueue,
     queueCount = 0,
+    onSendNow,
     currentFilePath,
     currentFileName,
     testId,
@@ -451,6 +455,7 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
 
     // Session registry for drag-and-drop session mention insertion
     const sessionRegistry = useAtomValue(sessionRegistryAtom);
+    const hasPendingInteractivePrompt = useAtomValue(sessionHasPendingInteractivePromptAtom(sessionId ?? ''));
     // A worktree session's agent runs in the worktree; its native command
     // catalog is cached there, not under the parent project.
     const sessionWorktreePath = useAtomValue(sessionWorktreePathAtom(sessionId ?? ''));
@@ -1082,10 +1087,12 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
         }
       }
 
-      // Handle Escape to cancel (only if typeahead is not open)
-      if (e.key === 'Escape' && isLoading && onCancel) {
+      // Escape uses the existing queue lightning action when available.
+      // Otherwise stop the current or pending turn, without changing the button.
+      if (e.key === 'Escape' && (isLoading || hasPendingInteractivePrompt) && onCancel) {
         e.preventDefault();
-        onCancel();
+        if (queueCount > 0 && onSendNow) onSendNow();
+        else onCancel();
         return;
       }
 
@@ -1650,6 +1657,21 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
           )}
           </div>
           {!isMemoryMode && <DictationButton targetKey={dictationKey} disabled={disabled} />}
+          {!isMemoryMode && (isLoading || hasPendingInteractivePrompt) && onCancel && (
+            <button
+              className="ai-chat-cancel-button w-9 h-9 flex items-center justify-center bg-red-600 border-none rounded-md text-white cursor-pointer transition-all duration-200 animate-pulse hover:bg-red-700 hover:scale-105 hover:animate-none"
+              onClick={() => {
+                console.log('[AIInput] Cancel button clicked, onCancel:', !!onCancel);
+                onCancel();
+              }}
+              title={queueCount > 0 && onSendNow ? 'Cancel request' : 'Cancel request (Esc)'}
+              aria-label="Cancel request"
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <path d="M12 4L4 12M4 4L12 12" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+              </svg>
+            </button>
+          )}
           {isMemoryMode ? (
             // Memory mode: show save button
             <MemorySaveButton
@@ -1657,23 +1679,7 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
               disabled={disabled || !getMemoryContent(value).trim()}
               isSaving={isSaving}
             />
-          ) : isLoading ? (
-            onCancel && (
-              <button
-                className="ai-chat-cancel-button w-9 h-9 flex items-center justify-center bg-red-600 border-none rounded-md text-white cursor-pointer transition-all duration-200 animate-pulse hover:bg-red-700 hover:scale-105 hover:animate-none"
-                onClick={() => {
-                  console.log('[AIInput] Cancel button clicked, onCancel:', !!onCancel);
-                  onCancel();
-                }}
-                title="Cancel request (Esc)"
-                aria-label="Cancel request"
-              >
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-                  <path d="M12 4L4 12M4 4L12 12" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-                </svg>
-              </button>
-            )
-          ) : (
+          ) : !isLoading && (
             <button
               className="ai-chat-send-button w-9 h-9 flex items-center justify-center bg-[var(--nim-primary)] border-none rounded-md text-white cursor-pointer transition-all duration-200 shrink-0 hover:enabled:bg-[var(--nim-primary-hover)] hover:enabled:scale-105 disabled:opacity-40 disabled:cursor-not-allowed"
               onClick={handleSend}

@@ -1576,7 +1576,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     }
   }, [setDraftInput]);
 
-  const handleSendNowQueuedPrompt = useCallback(async (_id: string, _prompt: string) => {
+  const handleSendNowQueuedPrompt = useCallback(async () => {
     try {
       // Two-step send-now: (1) interrupt the current turn (graceful for
       // Claude Code, hard abort for other providers via the BaseAIProvider
@@ -1593,6 +1593,10 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       console.error('[SessionTranscript] Failed to interrupt for send-now:', error);
     }
   }, [sessionId, workspacePath]);
+
+  // Escape and the queue's lightning button share exactly the same available action.
+  const sendNowQueuedPrompt = isLoading && !isClaudeCliTerminalSession(provider)
+    ? handleSendNowQueuedPrompt : undefined;
 
   const handleCloseAndArchive = useCallback(async () => {
     // The helper shows an error message itself if the save fails. Stop here so the screen never says "archived" when it was not saved.
@@ -2817,7 +2821,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         queue={queuedPrompts}
         onCancel={handleCancelQueuedPrompt}
         onEdit={handleEditQueuedPrompt}
-        onSendNow={isLoading && !isClaudeCliTerminalSession(provider) ? handleSendNowQueuedPrompt : undefined}
+        onSendNow={sendNowQueuedPrompt}
       />
 
       {/* Note: All interactive prompts (ToolPermission, ExitPlanMode, AskUserQuestion) use inline widgets in transcript */}
@@ -2873,6 +2877,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         provider={provider}
         onQueue={handleQueue}
         queueCount={queuedPrompts.length}
+        onSendNow={sendNowQueuedPrompt}
         currentFilePath={currentFilePath}
         currentFileName={documentContext?.fileName}
         onLaunchActionInNewSession={handleLaunchActionInNewSession}
