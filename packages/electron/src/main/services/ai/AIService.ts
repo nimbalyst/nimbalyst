@@ -76,7 +76,8 @@ import { registerInitHandlers } from './ipc/registerInitHandlers';
 import { registerSessionHandlers } from './ipc/registerSessionHandlers';
 import { registerQueuedPromptHandlers } from './ipc/registerQueuedPromptHandlers';
 import { registerInteractivePromptHandlers } from './ipc/registerInteractivePromptHandlers';
-import { registerTurnControlHandlers } from './ipc/registerTurnControlHandlers';
+import { cancelSessionRequest, registerTurnControlHandlers } from './ipc/registerTurnControlHandlers';
+import { createInFlightCoalescer } from './coalesceInFlight';
 import { registerSettingsHandlers } from './ipc/registerSettingsHandlers';
 import { registerModelHandlers } from './ipc/registerModelHandlers';
 import { registerProjectSettingsHandlers } from './ipc/registerProjectSettingsHandlers';
@@ -217,6 +218,12 @@ export class AIService {
     // Initialize mobile sync handler if sync is enabled
     this.mobileSync = new MobileSyncHandler({
       sessionManager: this.sessionManager,
+      cancelSessionTurn: (sessionId) => cancelSessionRequest({
+        analytics: this.analytics,
+        sessionsProcessingQueue: this.sessionsProcessingQueue,
+        publishQueueStateToSync: (id) => this.publishQueueStateToSync(id),
+        forceSessionIdleOnCancel: (id) => this.forceSessionIdleOnCancel(id),
+      }, sessionId),
       publishQueueStateToSync: (sessionId) => this.publishQueueStateToSync(sessionId),
       triggerQueuedPromptProcessingForSession: (sessionId, workspacePath, reason) =>
         this.triggerQueuedPromptProcessingForSession(sessionId, workspacePath, reason),
@@ -565,13 +572,27 @@ export class AIService {
    * proposal still waiting on them instead of waiting for it (NIM-7642).
    * Meta-agent interrupts leave it unset.
    */
-  public async interruptCurrentTurn(
+  private readonly coalesceInterrupt = createInFlightCoalescer<string, InterruptCurrentTurnResult>();
+
+  public interruptCurrentTurn(
     sessionId: string,
     options: { userSendNow?: boolean } = {},
   ): Promise<InterruptCurrentTurnResult> {
     if (!sessionId) {
-      throw new Error('Session ID is required to interrupt');
+      return Promise.reject(new Error('Session ID is required to interrupt'));
     }
+    // Repeated Send now presses join the interrupt already in flight instead
+    // of sending another, which could stop the turn the first one started.
+    // Only requests with the same intent join: a user Send now closes a
+    // waiting commit proposal, an agent interrupt does not.
+    const key = `${sessionId}:${options.userSendNow ? 'user' : 'agent'}`;
+    return this.coalesceInterrupt(key, () => this.interruptCurrentTurnOnce(sessionId, options));
+  }
+
+  private async interruptCurrentTurnOnce(
+    sessionId: string,
+    options: { userSendNow?: boolean },
+  ): Promise<InterruptCurrentTurnResult> {
 
     const { AISessionsRepository } = await import('@nimbalyst/runtime/storage/repositories/AISessionsRepository');
     // #1682: an interrupt mid-commit makes the SDK report a rejection while the

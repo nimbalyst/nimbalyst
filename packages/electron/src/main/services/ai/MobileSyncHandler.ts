@@ -1,6 +1,5 @@
 import { decodeMobileLiveRequest } from "../voice/mobileLiveRelay";
 import { handleMobileLiveTool } from "../voice/mobileLiveTools";
-import { sessionInbox } from './sessionInboxService';
 import { applyRemoteReadReceipt } from '../../ipc/ReadReceiptHandlers';
 import { applyRemoteTrackerPersonalState } from '../../ipc/TrackerPersonalStateHandlers';
 import { logger } from '../../utils/logger';
@@ -34,6 +33,8 @@ const MOBILE_REQUEST_DEDUP_GRACE_MS = 60_000;
  */
 export interface MobileSyncContext {
   sessionManager: SessionManager;
+  /** The user's Stop, shared with the desktop button (#1744). */
+  cancelSessionTurn(sessionId: string): Promise<{ success: boolean; error?: string }>;
   publishQueueStateToSync(sessionId: string): Promise<void>;
   triggerQueuedPromptProcessingForSession(
     sessionId: string,
@@ -316,17 +317,7 @@ export class MobileSyncHandler {
       initMobileSessionControlHandler(syncProvider, findWindowByWorkspace, {
         triggerQueuedPromptProcessing: (sessionId, workspacePath) =>
           this.ctx.triggerQueuedPromptProcessingForSession(sessionId, workspacePath, 'mobile-control'),
-        rollbackExecutingPrompts: async (sessionId) => {
-          await sessionInbox.end(sessionInbox.current(sessionId), false).catch(err => logger.main.error('[AIService] Inbox retirement failed during mobile interruption:', err));
-          // Use the delivery-aware sweep so that a mobile-initiated cancel
-          // doesn't re-deliver a prompt that already landed in the
-          // conversation. Returns the count of rows that actually moved
-          // back to pending (matches the prior contract).
-          const { getQueuedPromptsStore } = await import('../RepositoryManager');
-          const { rolledBack } = await getQueuedPromptsStore().sweepExecutingForSession(sessionId);
-          await this.ctx.publishQueueStateToSync(sessionId);
-          return rolledBack;
-        },
+        cancelSessionTurn: (sessionId) => this.ctx.cancelSessionTurn(sessionId),
       });
     } catch (error) {
       logger.main.error('[AIService] Failed to initialize mobile sync handler:', error);
