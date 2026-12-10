@@ -20,6 +20,7 @@ import {
   $setFrontmatter,
   buildFrontmatterReplacement,
   splitFrontmatterBlock,
+  $restoreLoadedLineEndings,
 } from '../FrontmatterUtils';
 import { updateFieldInFrontmatter } from '../../../plugins/FrontmatterPlugin/fieldUtils';
 import { applyFrontmatterUpdateIfNeeded } from '../../plugins/DiffPlugin/core/diffFrontmatter';
@@ -289,5 +290,43 @@ describe('frontmatter bytes through real import and export (#1971 review)', () =
       out = $convertToEnhancedMarkdownString(CORE_TRANSFORMERS);
     });
     expect(out.startsWith('---\r\nstart: 16:30\r\nend: 17:00\r\n---\r\n')).toBe(true);
+  });
+});
+
+describe('file line endings on a rich-editor save (#1971 review)', () => {
+  /** Import, optional edit, export, then the disk-save step. */
+  function saveRoundTrip(markdown: string, mutate?: () => void): { saved: string; exported: string } {
+    const editor = makeEditor();
+    editor.update(() => {
+      $convertFromEnhancedMarkdownString(markdown, CORE_TRANSFORMERS);
+    }, { discrete: true });
+    editor.update(() => { if (mutate) mutate(); }, { discrete: true });
+    let saved = '';
+    let exported = '';
+    editor.getEditorState().read(() => {
+      exported = $convertToEnhancedMarkdownString(CORE_TRANSFORMERS);
+      saved = $restoreLoadedLineEndings(exported);
+    });
+    return { saved, exported };
+  }
+
+  it('writes a uniformly CRLF file back with CRLF everywhere after one typed character', () => {
+    const md = '---\r\nstart: 16:30\r\n---\r\n\r\n# Title\r\n\r\nBody one\r\n\r\n- a\r\n- b\r\n';
+    const { saved } = saveRoundTrip(md, $typeOneCharacter);
+    expect(saved).not.toMatch(/(^|[^\r])\n/);
+    expect(saved.startsWith('---\r\nstart: 16:30\r\n---\r\n\r\n')).toBe(true);
+    expect(saved).toContain('Titlex');
+  });
+
+  it('leaves an LF file and a mixed-ending file exactly as the export writes them today', () => {
+    for (const md of ['---\nstart: 16:30\n---\n\nBody\n\nMore\n', '---\r\nstart: 16:30\r\n---\n\nBody\r\n\nMore\n']) {
+      const { saved, exported } = saveRoundTrip(md, $typeOneCharacter);
+      expect(saved).toBe(exported);
+    }
+  });
+
+  it('keeps the export itself, used for diffs and copy, free of CRLF in the body', () => {
+    const { exported } = saveRoundTrip('Body one\r\n\r\nBody two\r\n', $typeOneCharacter);
+    expect(exported).not.toContain('\r');
   });
 });

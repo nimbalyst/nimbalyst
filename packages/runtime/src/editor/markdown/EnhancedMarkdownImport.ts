@@ -23,6 +23,7 @@ import {
   createFrontmatterSource,
   splitFrontmatterBlock,
   $setFrontmatterSource,
+  $setLoadedLineEnding,
   type FrontmatterData
 } from './FrontmatterUtils';
 
@@ -143,6 +144,11 @@ export function $convertFromEnhancedMarkdownString(
   // multiline transformers (e.g. mermaid, code blocks) because `$` in
   // regexes doesn't match before `\r`.
   const normalizedMarkdown = markdown.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  // A whole-document load remembers whether the file was CRLF throughout so
+  // the disk save can write it back that way (#1971).
+  if (!node) {
+    $setLoadedLineEnding(markdown);
+  }
   let content = normalizedMarkdown;
   let frontmatter: FrontmatterData | null = null;
   let originalContent: string | undefined;

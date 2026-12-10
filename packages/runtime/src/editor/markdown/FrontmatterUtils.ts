@@ -87,6 +87,33 @@ export function createFrontmatterSource(
 }
 
 /**
+ * Whether the file as loaded used CRLF for every line break. Import
+ * normalises to LF for Lexical, and the export stays LF for diffs, copy and
+ * agent reads; only the disk save puts CRLF back (#1971).
+ */
+const loadedLineEndingState = createState('loadedLineEnding', {
+  parse: (value: unknown): 'crlf' | null => (value === 'crlf' ? 'crlf' : null),
+});
+
+/** True when the text has at least one line break and every one is CRLF. */
+export function usesCrlfUniformly(text: string): boolean {
+  return text.includes('\r\n') && !/(^|[^\r])\n/.test(text) && !/\r(?!\n)/.test(text);
+}
+
+export function $setLoadedLineEnding(markdown: string): void {
+  $setState($getRoot(), loadedLineEndingState, usesCrlfUniformly(markdown) ? 'crlf' : null);
+}
+
+/**
+ * Disk-save step: a file loaded with CRLF throughout is written with CRLF
+ * throughout. LF and mixed-ending files are returned unchanged.
+ */
+export function $restoreLoadedLineEndings(markdown: string): string {
+  if ($getState($getRoot(), loadedLineEndingState) !== 'crlf') return markdown;
+  return markdown.replace(/\r?\n/g, '\r\n');
+}
+
+/**
  * Stores frontmatter data in the root node's NodeState.
  * This data will be preserved during editor operations, collaboration, and reconciliation.
  */
