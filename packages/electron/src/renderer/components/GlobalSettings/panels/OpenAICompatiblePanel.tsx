@@ -177,7 +177,7 @@ export function OpenAICompatiblePanel({ config, onToggle }: OpenAICompatiblePane
                 <input className={inputClass} value={draft.baseUrl} placeholder="http://127.0.0.1:8000/v1" onChange={(e) => setDraft({ ...draft, baseUrl: e.target.value })} />
               </label>
               <label className="text-xs text-[var(--nim-text-muted)]">
-                API key (optional{draft.id ? '; leave empty to keep the saved key' : ''})
+                API key (optional{draft.id ? '; leave empty to keep the saved key. A saved key is cleared if the scheme, host or port changes' : ''})
                 <input
                   className={inputClass}
                   type="password"

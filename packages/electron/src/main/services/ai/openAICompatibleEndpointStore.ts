@@ -56,6 +56,15 @@ function validateBaseUrl(baseUrl: string): string {
   return trimmed;
 }
 
+/** scheme://host:port of a URL, the unit an API key is bound to. */
+function originOf(baseUrl: string): string | null {
+  try {
+    return new URL(baseUrl.trim()).origin;
+  } catch {
+    return null;
+  }
+}
+
 export function createOpenAICompatibleEndpointStore(deps: OpenAICompatibleEndpointStoreDeps) {
   const read = () => normalizeEndpoints(deps.readEndpoints());
 
@@ -96,14 +105,28 @@ export function createOpenAICompatibleEndpointStore(deps: OpenAICompatibleEndpoi
       }]);
       if (!endpoint) throw new Error('Invalid endpoint');
 
+      const keyName = endpointCredentialName(id);
+      // A saved key is bound to the origin it was entered for. Moving the
+      // endpoint to another scheme, host or port without entering a key
+      // drops the old one, so it is never sent somewhere the user did not
+      // send it. Deleted before the new URL is written: if the vault refuses,
+      // nothing changes.
+      if (
+        existingIndex >= 0 &&
+        input.apiKey === undefined &&
+        originOf(endpoints[existingIndex].baseUrl) !== originOf(endpoint.baseUrl) &&
+        deps.hasKey(keyName)
+      ) {
+        deps.deleteKey(keyName);
+      }
+
       if (existingIndex >= 0) endpoints[existingIndex] = endpoint;
       else endpoints.push(endpoint);
       deps.writeEndpoints(endpoints);
 
       if (input.apiKey !== undefined) {
-        const keyName = endpointCredentialName(id);
         if (input.apiKey) deps.setKey(keyName, input.apiKey);
-        else deps.deleteKey(keyName);
+        else if (deps.hasKey(keyName)) deps.deleteKey(keyName);
       }
       deps.onChanged();
       return endpoint;

@@ -28,13 +28,34 @@ describe('OpenAI-compatible endpoint store (#1568)', () => {
     expect(created.id).toBe('ep_1');
     expect(keys.get('openai_compatible.ep_1')).toBe('sk-1');
 
-    // Editing without touching the key keeps it.
-    store.save({ id: 'ep_1', name: 'Renamed', baseUrl: 'http://10.0.0.5:9000' });
+    // Renaming and changing the path on the same origin keep the key.
+    store.save({ id: 'ep_1', name: 'Renamed', baseUrl: 'https://router.example/v2' });
 
     expect(store.list()).toEqual([
-      { id: 'ep_1', name: 'Renamed', baseUrl: 'http://10.0.0.5:9000', manualModelIds: [], hasApiKey: true },
+      { id: 'ep_1', name: 'Renamed', baseUrl: 'https://router.example/v2', manualModelIds: [], hasApiKey: true },
     ]);
-    expect(store.resolve('ep_1')).toEqual(expect.objectContaining({ apiKey: 'sk-1', baseUrl: 'http://10.0.0.5:9000' }));
+    expect(store.resolve('ep_1')).toEqual(expect.objectContaining({ apiKey: 'sk-1', baseUrl: 'https://router.example/v2' }));
+  });
+
+  it('drops the saved key when the base URL moves to another origin without a new key', () => {
+    const { store, keys } = createHarness();
+    store.save({ name: 'Router', baseUrl: 'https://router.example/api/v1', apiKey: 'sk-1' });
+
+    // Same origin, different path: the key stays.
+    store.save({ id: 'ep_1', name: 'Router', baseUrl: 'https://router.example/v2' });
+    expect(keys.get('openai_compatible.ep_1')).toBe('sk-1');
+
+    // Different host, port or scheme: a key is never sent where it was not entered.
+    for (const moved of ['https://evil.example/api/v1', 'https://router.example:8443/v2', 'http://router.example/v2']) {
+      store.save({ id: 'ep_1', name: 'Router', baseUrl: 'https://router.example/v2', apiKey: 'sk-1' });
+      store.save({ id: 'ep_1', name: 'Router', baseUrl: moved });
+      expect(keys.has('openai_compatible.ep_1')).toBe(false);
+      expect(store.resolve('ep_1')).not.toHaveProperty('apiKey');
+    }
+
+    // A new key entered together with the new origin is kept.
+    store.save({ id: 'ep_1', name: 'Router', baseUrl: 'https://other.example/v1', apiKey: 'sk-2' });
+    expect(keys.get('openai_compatible.ep_1')).toBe('sk-2');
   });
 
   it('never writes the key into settings', () => {
