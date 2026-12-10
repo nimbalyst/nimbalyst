@@ -99,6 +99,61 @@ export function browserJarForCreate(
   return { partition: payload.partition, workspacePath: requested || senderProject };
 }
 
+/**
+ * Creates whose project resolution is still pending, by session id. A
+ * `browser-session:destroy` for such an id (the user closed the tab while it
+ * was opening) cancels them, since there is no session yet to destroy.
+ */
+export class PendingBrowserCreates {
+  private pending = new Map<string, Set<{ cancelled: boolean }>>();
+
+  begin(sessionId: string): { cancelled: boolean } {
+    const token = { cancelled: false };
+    let set = this.pending.get(sessionId);
+    if (!set) {
+      set = new Set();
+      this.pending.set(sessionId, set);
+    }
+    set.add(token);
+    return token;
+  }
+
+  end(sessionId: string, token: { cancelled: boolean }): void {
+    const set = this.pending.get(sessionId);
+    set?.delete(token);
+    if (set && set.size === 0) this.pending.delete(sessionId);
+  }
+
+  /** Cancels pending creates for the id; true when there were any. */
+  cancel(sessionId: string): boolean {
+    const set = this.pending.get(sessionId);
+    if (!set || set.size === 0) return false;
+    for (const token of set) token.cancelled = true;
+    return true;
+  }
+}
+
+/**
+ * Runs `prepare` (async project resolution), then `create`, unless the
+ * session was closed in between; a create that resolves after its tab closed
+ * must not leave a live page that no tab owns.
+ */
+export async function createUnlessClosed<P, R>(
+  pending: PendingBrowserCreates,
+  sessionId: string,
+  prepare: () => Promise<P>,
+  create: (prepared: P) => R,
+): Promise<{ closed: true } | { closed: false; value: R }> {
+  const token = pending.begin(sessionId);
+  try {
+    const prepared = await prepare();
+    if (token.cancelled) return { closed: true };
+    return { closed: false, value: create(prepared) };
+  } finally {
+    pending.end(sessionId, token);
+  }
+}
+
 function senderActiveProject(sender: Electron.WebContents): string | undefined {
   return resolveActiveWorkspacePathForWindowId(getWindowIdForWindow(BrowserWindow.fromWebContents(sender)));
 }
@@ -139,27 +194,36 @@ export function registerBrowserSessionHandlers(): void {
     listenersWired = true;
   }
 
+  const pendingCreates = new PendingBrowserCreates();
+
   safeHandle('browser-session:create', async (event, payload: CreatePayload) => {
     if (!payload?.sessionId || !payload?.url) {
       return { success: false, error: 'sessionId and url are required' };
     }
     try {
       const jar = browserJarForCreate(payload, senderActiveProject(event.sender));
-      const workspacePath = await resolveBrowserJarProject(jar.workspacePath, lookupWorktreeProjectPath);
-      const state = service.createSession({
-        sessionId: payload.sessionId,
-        url: payload.url,
-        partition: jar.partition,
-        workspacePath,
-        agentOwned: payload.agentOwned === true,
-        ownerWindow:
-          payload.agentOwned === true
-            ? (BrowserWindow.fromWebContents(event.sender) ?? undefined)
-            : undefined,
-        headless: payload.headless,
-        viewport: payload.viewport,
-      });
-      return { success: true, state };
+      const outcome = await createUnlessClosed(
+        pendingCreates,
+        payload.sessionId,
+        () => resolveBrowserJarProject(jar.workspacePath, lookupWorktreeProjectPath),
+        (workspacePath) => service.createSession({
+          sessionId: payload.sessionId,
+          url: payload.url,
+          partition: jar.partition,
+          workspacePath,
+          agentOwned: payload.agentOwned === true,
+          ownerWindow:
+            payload.agentOwned === true
+              ? (BrowserWindow.fromWebContents(event.sender) ?? undefined)
+              : undefined,
+          headless: payload.headless,
+          viewport: payload.viewport,
+        }),
+      );
+      if (outcome.closed) {
+        return { success: false, error: 'Browser tab was closed before its page opened' };
+      }
+      return { success: true, state: outcome.value };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       logger.main.warn(`[BrowserSessionHandlers] create failed: ${message}`);
@@ -171,6 +235,7 @@ export function registerBrowserSessionHandlers(): void {
     if (!payload?.sessionId) {
       return { success: false, error: 'sessionId is required' };
     }
+    pendingCreates.cancel(payload.sessionId);
     service.destroySession(payload.sessionId);
     return { success: true };
   });

@@ -1,9 +1,11 @@
 import * as path from 'path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   BROWSER_TRANSCRIPT_IMAGE_DIRNAME,
   browserJarForCreate,
+  createUnlessClosed,
+  PendingBrowserCreates,
   getBrowserTranscriptImageDir,
 } from '../BrowserSessionHandlers';
 import { resolveBrowserPartitionName } from '../../services/BrowserSessionService';
@@ -56,5 +58,32 @@ describe('browserJarForCreate', () => {
     expect(jar(browserJarForCreate({ workspacePath: A }, B))).toBe(resolveBrowserPartitionName(undefined, A));
     expect(jar(browserJarForCreate({}, B))).toBe(resolveBrowserPartitionName(undefined, B));
     expect(jar(browserJarForCreate({ partition: 'persist:custom' }, B))).toBe('persist:custom');
+  });
+});
+
+describe('createUnlessClosed', () => {
+  it('does not open a page when its tab was closed while project resolution was pending', async () => {
+    const pending = new PendingBrowserCreates();
+    let release!: (p: string) => void;
+    const resolving = new Promise<string>((r) => (release = r));
+    const create = vi.fn(() => ({ ok: true }));
+
+    const result = createUnlessClosed(pending, 'browser-virtual:agent-1', () => resolving, create);
+    // The tab closes (browser-session:destroy) before resolution finishes.
+    expect(pending.cancel('browser-virtual:agent-1')).toBe(true);
+    release('/Users/me/project-a');
+
+    await expect(result).resolves.toEqual({ closed: true });
+    expect(create).not.toHaveBeenCalled();
+    expect(pending.cancel('browser-virtual:agent-1')).toBe(false);
+  });
+
+  it('creates normally when nothing closed it, and a later close does not reach a finished create', async () => {
+    const pending = new PendingBrowserCreates();
+    const create = vi.fn((project: string) => ({ project }));
+    await expect(
+      createUnlessClosed(pending, 'browser-virtual:agent-2', async () => '/p', create),
+    ).resolves.toEqual({ closed: false, value: { project: '/p' } });
+    expect(pending.cancel('browser-virtual:agent-2')).toBe(false);
   });
 });
