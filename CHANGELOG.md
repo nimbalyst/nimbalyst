@@ -63,7 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
-- Links with a `#heading` fragment now scroll to that heading when they open another file or wiki page, instead of opening at the top (#2084).
+- A file link in an agent transcript or a page link that ends in `#heading` now opens the document scrolled to that heading instead of at the top (#2084).
 - The Linux AppImage and .deb start again on distributions with glibc older than 2.42, such as Ubuntu 24.04, Debian 12 and Linux Mint 22. Since 0.82.4 they stayed running at launch without ever opening a window (#1949).
 - The file watcher stays open when its event backlog overflows instead of re-crawling the workspace, and folders excluded by .git/info/exclude or core.excludesFile are no longer watched (#2022, #2046).
 - Project doc sync resyncs after a watcher outage ends, and the ignore rules are re-read when an overflow ends.

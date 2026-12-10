@@ -18,7 +18,7 @@ import type { UploadedEditorAsset } from '@nimbalyst/runtime/editor/EditorConfig
 import { revealMarkdownHeading } from '@nimbalyst/runtime/editor/markdown/revealMarkdownHeading';
 import { DocumentPathProvider } from '@nimbalyst/runtime/DocumentPathContext';
 import { store } from '@nimbalyst/runtime/store';
-import { registerEditorRevealHandler } from '../TabEditor/editorRevealCommand';
+import { registerHeadingRevealHandler } from '../TabEditor/editorRevealCommand';
 import { historyDialogFileAtom } from '../../store/atoms/historyDialog';
 import { nimAssetUrl } from '../../utils/assetUrl';
 import { usePersonalPageBody } from './usePersonalPageBody';
@@ -88,19 +88,13 @@ export const PersonalPageBodyEditor: React.FC<PersonalPageBodyEditorProps> = ({ 
 
   // A `#heading` link to this page (#2084): scroll to the heading once the
   // editor has it. The body loads asynchronously, so the heading element may
-  // not exist yet when the request drains -- poll briefly for it, the same
-  // way the settings anchor scroll polls for its panel.
+  // not exist yet when the request drains; the handler polls briefly and
+  // stops when this editor unmounts.
   useEffect(() => {
     if (!editor) return;
-    return registerEditorRevealHandler(`personal://${documentId}`, ({ anchor }) => {
-      if (!anchor) return;
-      let attempts = 0;
-      const tryReveal = () => {
-        if (revealMarkdownHeading({ editor, anchor })) return;
-        if (attempts++ < 20) setTimeout(tryReveal, 100);
-      };
-      tryReveal();
-    });
+    return registerHeadingRevealHandler(`personal://${documentId}`, (anchor) =>
+      revealMarkdownHeading({ editor, anchor }),
+    );
   }, [editor, documentId]);
   useEffect(() => {
     onGetContentReady?.(() => getContentRef.current?.() ?? '');

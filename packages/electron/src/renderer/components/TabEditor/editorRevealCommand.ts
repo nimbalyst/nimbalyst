@@ -88,6 +88,44 @@ export function registerEditorRevealHandler(
   };
 }
 
+/** How often, and how many times, a heading reveal retries while the editor's content loads. */
+export const HEADING_REVEAL_POLL_MS = 100;
+export const HEADING_REVEAL_POLL_ATTEMPTS = 20;
+
+/**
+ * Register a handler for `#heading` requests on an editor whose content loads
+ * after it mounts (team documents, personal pages). `tryReveal` returns true
+ * once it scrolled to the heading; until then it is retried every
+ * HEADING_REVEAL_POLL_MS, up to HEADING_REVEAL_POLL_ATTEMPTS more times. A new
+ * request replaces the running poll, and unregistering cancels it, so a tab
+ * closed mid-poll runs nothing against its detached editor.
+ */
+export function registerHeadingRevealHandler(
+  filePath: string,
+  tryReveal: (anchor: string) => boolean,
+): () => void {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const cancel = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+  };
+  const unregister = registerEditorRevealHandler(filePath, ({ anchor }) => {
+    cancel();
+    if (!anchor) return;
+    let attempts = 0;
+    const attempt = () => {
+      timer = null;
+      if (tryReveal(anchor)) return;
+      if (attempts++ < HEADING_REVEAL_POLL_ATTEMPTS) timer = setTimeout(attempt, HEADING_REVEAL_POLL_MS);
+    };
+    attempt();
+  });
+  return () => {
+    cancel();
+    unregister();
+  };
+}
+
 /** Test seam: drop every handler and armed request so one test's state can't leak into the next. */
 export function resetEditorRevealCommand(): void {
   for (const filePath of [...pendingByFilePath.keys()]) {

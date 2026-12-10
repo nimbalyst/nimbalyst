@@ -104,7 +104,7 @@ import { useLexicalSelectionContext } from '../../hooks/useLexicalSelectionConte
 import { teamMemberDisplayName } from '../../utils/teamMemberDisplayName';
 import { SearchReplaceStateManager, isLexicalSearchEditor } from '@nimbalyst/runtime/plugins/SearchReplace';
 import { hasEditorFind, registerEditorFindHandler } from './editorFindCommand';
-import { registerEditorRevealHandler } from './editorRevealCommand';
+import { registerHeadingRevealHandler } from './editorRevealCommand';
 import { revealMarkdownHeading } from '@nimbalyst/runtime/editor/markdown/revealMarkdownHeading';
 import { markDocViewed } from '../../hooks/useDocUnread';
 import { recordDocOpened } from '../../store/atoms/collabDiscovery';
@@ -1324,18 +1324,12 @@ export const CollaborativeTabEditor: React.FC<CollaborativeTabEditorProps> = ({
 
   // A `#heading` link to this document (#2084): scroll to the heading once
   // its editor has it. Collab content arrives asynchronously, so the heading
-  // element may not exist yet when the request drains -- poll briefly for it,
-  // the same way the settings anchor scroll polls for its panel.
+  // element may not exist yet when the request drains; the handler polls
+  // briefly and stops when this editor unmounts.
   useEffect(() => {
-    return registerEditorRevealHandler(filePath, ({ anchor }) => {
-      if (!anchor) return;
-      let attempts = 0;
-      const tryReveal = () => {
-        const editor = lexicalEditorRef.current;
-        if (editor && revealMarkdownHeading({ editor, anchor })) return;
-        if (attempts++ < 20) setTimeout(tryReveal, 100);
-      };
-      tryReveal();
+    return registerHeadingRevealHandler(filePath, (anchor) => {
+      const editor = lexicalEditorRef.current;
+      return !!editor && revealMarkdownHeading({ editor, anchor });
     });
   }, [filePath]);
   // Why an extension editor is (un)available. The unavailable cases are kept
