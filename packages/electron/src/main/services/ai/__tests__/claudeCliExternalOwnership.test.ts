@@ -18,6 +18,7 @@ vi.mock("../supersedeOpenQuestions", () => ({
 }));
 vi.mock("../claudeCliSubmit", () => ({
   submitClaudeCliPrompt: ownership.submit,
+  ptyWriteDelay: async () => {},
 }));
 vi.mock("../claudeCliUserPromptLog", () => ({
   logClaudeCliUserPrompt: ownership.raw,

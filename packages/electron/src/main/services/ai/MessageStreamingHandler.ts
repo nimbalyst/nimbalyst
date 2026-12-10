@@ -192,7 +192,9 @@ export type SendMessageHandler = (
   documentContext?: DocumentContext,
   sessionId?: string,
   workspacePath?: string,
-) => Promise<{ content: string }>;
+  // `stopped`: a queued prompt was not sent because a user Stop covered it
+  // (#1744); the caller marks it stopped instead of completed.
+) => Promise<{ content: string; stopped?: boolean }>;
 
 /**
  * Structural view of the AIService members this handler needs. Keeping it
@@ -686,7 +688,7 @@ export class MessageStreamingHandler {
     if (stoppedSinceQueued()) {
       if (queuedPromptId) this.svc.processingQueuedPromptIds.delete(queuedPromptId);
       logger.main.info(`[AIService] Not sending queued prompt ${queuedPromptId ?? ''} for session ${session.id}: stopped after it was claimed (#1744)`);
-      return { content: '' };
+      return { content: '', stopped: true };
     }
     await this.svc.sessionManager.addMessage(userMessage, session.id);
     // logger.main.info(`[AIService] User message added successfully to session ${session.id}`);

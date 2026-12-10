@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { flushNextClaudeCliQueuedPrompt, type FlushQueuedPrompt } from '../claudeCliQueueFlush';
+import { beginSessionStop } from '../sessionStopGeneration';
+import { QUEUED_PROMPT_STOPPED_MESSAGE } from '../../PGLiteQueuedPromptsStore';
 
 function harness(pending: FlushQueuedPrompt[]) {
   const claim = vi.fn(async (id: string) => pending.find((p) => p.id === id) ?? null);
@@ -58,6 +60,23 @@ describe('flushNextClaudeCliQueuedPrompt', () => {
     })).toBe(false);
     expect(releaseClaim).toHaveBeenCalledExactlyOnceWith('report');
     expect(h.fail).not.toHaveBeenCalled();
+    expect(h.submit).not.toHaveBeenCalled();
+  });
+
+  // #1744: a Stop that lands while eligibility is re-checked after the claim.
+  // Released to pending after Stop's sweep, the row would be typed by the next
+  // flush; it is marked stopped instead.
+  it('marks the claim stopped instead of releasing it when a Stop lands during the eligibility re-check', async () => {
+    const h = harness([{ id: 'report', prompt: 'child finished' }]);
+    const releaseClaim = vi.fn(async () => {});
+    const isEligible = vi.fn()
+      .mockResolvedValueOnce(true)
+      .mockImplementationOnce(async () => { beginSessionStop('parent-stopped')(); return false; });
+    expect(await flushNextClaudeCliQueuedPrompt({ sessionId: 'parent-stopped', workspacePath: '/ws' }, {
+      ...h.deps, isEligible, releaseClaim,
+    })).toBe(false);
+    expect(releaseClaim).not.toHaveBeenCalled();
+    expect(h.fail).toHaveBeenCalledExactlyOnceWith('report', QUEUED_PROMPT_STOPPED_MESSAGE);
     expect(h.submit).not.toHaveBeenCalled();
   });
 

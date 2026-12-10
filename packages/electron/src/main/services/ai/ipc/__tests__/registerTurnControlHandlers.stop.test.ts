@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   provider: { providerType: 'claude-code', abort: vi.fn() },
   session: { id: 's1', provider: 'claude-code' } as Record<string, unknown> | null,
   sessionLookupError: null as Error | null,
+  cliTurnState: 'idle' as string | null,
+  cliSubmit: null as null | ((input: any) => Promise<{ submitted: boolean; stopped?: boolean }>),
 }));
 
 vi.mock('electron', () => ({
@@ -35,7 +37,12 @@ vi.mock('../../../../utils/ipcRegistry', () => ({
   safeOn: () => {},
 }));
 vi.mock('../../../../utils/logger', () => ({ logger: { main: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } }));
-vi.mock('../../../TerminalSessionManager', () => ({ getTerminalSessionManager: () => undefined }));
+vi.mock('../../../TerminalSessionManager', () => ({
+  getTerminalSessionManager: () => ({ getClaudeCliLiveTurnState: async () => mocks.cliTurnState }),
+}));
+vi.mock('../../claudeCliSubmitSingleton', () => ({
+  submitClaudeCliPromptProduction: (input: any) => mocks.cliSubmit!(input),
+}));
 vi.mock('../../sessionInboxService', () => ({
   sessionInbox: { current: () => undefined, end: async () => {} },
 }));
@@ -65,7 +72,8 @@ import { QUEUED_PROMPT_STOPPED_MESSAGE } from '../../../PGLiteQueuedPromptsStore
 import type { AIServiceContext } from '../AIServiceContext';
 import { SessionProcessingGuard, tryClaimAndDispatchNextQueuedPrompt } from '../../queuedPromptDispatcher';
 import { flushNextClaudeCliQueuedPrompt } from '../../claudeCliQueueFlush';
-import { submitClaudeCliPrompt } from '../../claudeCliSubmit';
+import { ptyWriteDelay, submitClaudeCliPrompt } from '../../claudeCliSubmit';
+import { flushNextClaudeCliQueuedPromptForSession } from '../../claudeCliQueueFlushSingleton';
 
 describe('ai:cancelRequest (#1744)', () => {
   let tmp: string;
@@ -88,6 +96,8 @@ describe('ai:cancelRequest (#1744)', () => {
     mocks.handlers.clear();
     mocks.provider.abort.mockClear();
     mocks.sessionLookupError = null;
+    mocks.cliTurnState = 'idle';
+    mocks.cliSubmit = null;
   });
 
   afterEach(async () => {
@@ -467,6 +477,117 @@ describe('ai:cancelRequest (#1744)', () => {
     });
     expect(dispatched).toBe(true);
     await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+  });
+  // #1744 review round 2: schedules the first table missed. Both run the CLI
+  // flush through its production singleton (in-flight guard, retry wiring)
+  // and the real submit composer; only submission preparation is replaced, so
+  // the test can hold it open. The third schedule, a Stop inside handle()
+  // before the message is recorded, needs the real handle() and is in
+  // __tests__/MessageStreamingHandler.externalOwnership.test.ts.
+  type Schedule = 'a flush in flight when Stop began, and a prompt queued after Stop' | 'Stop between PTY writes';
+  interface ScheduleOutcome { old: string; new?: string; writtenAfterStopBegan: string[] }
+
+  async function runCliSchedule(schedule: Schedule): Promise<ScheduleOutcome> {
+    const store = mocks.queueStore;
+    const sessionId = 'cli1';
+    const writes: Array<{ data: string; afterStop: boolean }> = [];
+    let stopBegan = false;
+    let releasePrep!: () => void;
+    const prep = new Promise<void>((resolve) => { releasePrep = resolve; });
+    let stopping: Promise<unknown> | undefined;
+    const stop = () => stopClaudeCliTurn(sessionId, async () => ({ success: true }));
+    mocks.cliSubmit = async (input) => {
+      if (schedule === 'a flush in flight when Stop began, and a prompt queued after Stop' && input.prompt === 'queued before Stop') {
+        await prep;
+      }
+      return submitClaudeCliPrompt(input, {
+        writeToTerminal: (_id, data) => {
+          writes.push({ data, afterStop: stopBegan });
+          // Stop lands in the gap after the first write of the prompt.
+          if (schedule === 'Stop between PTY writes' && !stopping) {
+            stopBegan = true;
+            stopping = stop();
+          }
+        },
+        logUserPrompt: async () => {},
+        sendAnalytics: () => {},
+        delay: ptyWriteDelay,
+      });
+    };
+
+    await store.create({ id: 'old', sessionId, prompt: 'queued before Stop' });
+    const first = flushNextClaudeCliQueuedPromptForSession(sessionId, '/ws');
+
+    if (schedule === 'a flush in flight when Stop began, and a prompt queued after Stop') {
+      await vi.waitFor(async () => expect((await store.get('old'))?.status).toBe('executing'));
+      stopBegan = true;
+      await stop();
+      // A prompt queued after the Stop; its flush meets the older one's guard.
+      await store.create({ id: 'new', sessionId, prompt: 'queued after Stop' });
+      expect(await flushNextClaudeCliQueuedPromptForSession(sessionId, '/ws')).toBe(false);
+      releasePrep();
+    }
+    await first;
+    await stopping;
+    await settleTicks();
+
+    const outcome: ScheduleOutcome = {
+      old: (await store.get('old'))?.status ?? 'none',
+      writtenAfterStopBegan: writes.filter((w) => w.afterStop).map((w) => w.data),
+    };
+    const created = await store.get('new');
+    if (created) outcome.new = created.status;
+
+    // Never twice: a later flush (the next idle transition) types nothing more.
+    const writesBefore = writes.length;
+    await flushNextClaudeCliQueuedPromptForSession(sessionId, '/ws');
+    await settleTicks();
+    expect(writes.length).toBe(writesBefore);
+    return outcome;
+  }
+
+  it.each<[Schedule, ScheduleOutcome]>([
+    ['a flush in flight when Stop began, and a prompt queued after Stop', {
+      old: 'stopped', new: 'completed',
+      writtenAfterStopBegan: ['\x1b[200~queued after Stop\x1b[201~', '\r'],
+    }],
+    ['Stop between PTY writes', { old: 'stopped', writtenAfterStopBegan: ['\x03'] }],
+  ])('cli queue, %s', async (schedule, expected) => {
+    expect(await runCliSchedule(schedule)).toEqual(expected);
+  });
+  // A due wakeup whose workspace window is closed is recorded as waiting for
+  // the workspace instead of firing. A Stop that cancelled it in between used
+  // to be undone by that write, and the wakeup fired when the workspace opened.
+  it.each([true, false])('wakeup with its workspace closed: Stop while it is being recorded waiting (Stop: %s)', async (withStop) => {
+    const real = createPGLiteSessionWakeupsStore(sqlite as never);
+    const store = {
+      ...real,
+      markWaitingForWorkspace: async (id: string) => {
+        if (withStop) await mocks.handlers.get('ai:cancelRequest')!({}, 's1');
+        return real.markWaitingForWorkspace(id);
+      },
+    };
+    const executor = vi.fn(async () => ({ triggered: true }));
+    const scheduler = SessionWakeupScheduler.getInstance();
+    let windowOpen = false;
+    scheduler.configure({ store, executor, broadcastChanged: () => {}, hasWorkspaceWindow: () => windowOpen });
+    await scheduler.start();
+    registerTurnControlHandlers({
+      analytics: { sendEvent: vi.fn() },
+      sessionsProcessingQueue: new Set<string>(),
+      publishQueueStateToSync: vi.fn(async () => {}),
+      forceSessionIdleOnCancel: vi.fn(async () => {}),
+    } as unknown as AIServiceContext);
+    await real.create({ id: 'closed-ws', sessionId: 's1', workspaceId: '/ws', prompt: 'continue', fireAt: Date.now() + 60_000 });
+    await scheduler.runNow('closed-ws');
+    await vi.waitFor(async () => expect((await real.get('closed-ws'))?.status).not.toBe('pending'));
+    await settleTicks();
+    expect((await real.get('closed-ws'))?.status).toBe(withStop ? 'cancelled' : 'waiting_for_workspace');
+    // Opening the workspace fires only a wakeup that Stop did not cancel.
+    windowOpen = true;
+    await scheduler.onWorkspaceOpened('/ws');
+    await settleTicks();
+    expect(executor).toHaveBeenCalledTimes(withStop ? 0 : 1);
   });
 });
 

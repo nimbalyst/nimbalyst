@@ -101,7 +101,10 @@ export async function flushNextClaudeCliQueuedPrompt(
   }
 
   if (deps.isEligible && !await deps.isEligible(args.sessionId).catch(() => false)) {
-    await releaseUndeliveredClaim(deps, claimed.id);
+    // Released to pending only when no Stop covers it; after Stop's sweep a
+    // released row would be typed by the next flush.
+    if (stopCovers()) await markStopped();
+    else await releaseUndeliveredClaim(deps, claimed.id);
     return false;
   }
   deps.notifyClaimed?.(claimed.id);

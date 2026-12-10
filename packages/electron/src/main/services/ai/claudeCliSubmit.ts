@@ -62,6 +62,19 @@ export function submitWriteGapMs(payloadByteLength: number): number {
   );
 }
 
+/**
+ * Written once when a Stop lands after part of a queued prompt was typed but
+ * before its Enter (#1744). At the CLI's idle prompt with text in the input
+ * box, Ctrl-C clears the input box; it does not interrupt anything, because
+ * the prompt was never submitted. It clears the whole input box: if the user
+ * had typed into the CLI's own input before the queue flush typed after it,
+ * that text goes too (the flush cannot see the box's contents).
+ */
+export const CLEAR_TYPED_INPUT = '\x03';
+
+/** The real gap between PTY writes, used by the production submit. */
+export const ptyWriteDelay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
 export interface SubmitClaudeCliPromptInput {
   sessionId: string;
   workspacePath: string;
@@ -106,6 +119,20 @@ export async function submitClaudeCliPrompt(
   const attachments = input.attachments ?? [];
   const stopped = () => input.shouldAbort?.() === true;
   if (stopped()) return { submitted: false, stopped: true };
+  // #1744: every write is checked. Once a Stop covers the prompt nothing more
+  // of it is written, and what was already typed is cleared so a later Enter
+  // (the user's, or the next queued prompt's) cannot submit it.
+  let typedAny = false;
+  const write = (data: string): boolean => {
+    if (stopped()) {
+      if (typedAny) deps.writeToTerminal(input.sessionId, CLEAR_TYPED_INPUT);
+      return false;
+    }
+    deps.writeToTerminal(input.sessionId, data);
+    typedAny = true;
+    return true;
+  };
+  const STOPPED = { submitted: false, stopped: true } as const;
 
   // NIM-819: the claude TUI only opens its slash-command/memory mode when
   // / or # arrives as the FIRST interactive keystroke on an empty prompt — a
@@ -117,10 +144,10 @@ export async function submitClaudeCliPrompt(
     (prompt.startsWith('/') || prompt.startsWith('#')) && attachments.length === 0;
 
   if (isTuiTrigger) {
-    deps.writeToTerminal(input.sessionId, prompt[0]);
+    if (!write(prompt[0])) return STOPPED;
     await deps.delay(SUBMIT_WRITE_GAP_MS);
     if (prompt.length > 1) {
-      deps.writeToTerminal(input.sessionId, prompt.slice(1));
+      if (!write(prompt.slice(1))) return STOPPED;
       await deps.delay(SUBMIT_WRITE_GAP_MS);
     }
     // NIM-851: writing `/` first opens the claude TUI's slash-command
@@ -138,12 +165,10 @@ export async function submitClaudeCliPrompt(
     const isBareSlashCommand =
       prompt.startsWith('/') && prompt.length > 1 && !/\s/.test(prompt);
     if (isBareSlashCommand) {
-      deps.writeToTerminal(input.sessionId, ' ');
+      if (!write(' ')) return STOPPED;
       await deps.delay(SUBMIT_WRITE_GAP_MS);
     }
-    // A Stop during the gaps above: leave the line unsubmitted.
-    if (stopped()) return { submitted: false, stopped: true };
-    deps.writeToTerminal(input.sessionId, SUBMIT_TERMINATOR);
+    if (!write(SUBMIT_TERMINATOR)) return STOPPED;
   } else {
     const ptyText = composeClaudeCliPtySubmission({
       prompt,
@@ -157,13 +182,9 @@ export async function submitClaudeCliPrompt(
     // Wrapped, so the CLI sees one paste instead of one per PTY fragment.
     // The slash/# branch above is deliberately NOT wrapped: the trigger char
     // has to land as a real keystroke to open the TUI's command menu.
-    deps.writeToTerminal(
-      input.sessionId,
-      BRACKETED_PASTE_START + ptyText + BRACKETED_PASTE_END,
-    );
+    if (!write(BRACKETED_PASTE_START + ptyText + BRACKETED_PASTE_END)) return STOPPED;
     await deps.delay(submitWriteGapMs(Buffer.byteLength(ptyText, 'utf8')));
-    if (stopped()) return { submitted: false, stopped: true };
-    deps.writeToTerminal(input.sessionId, SUBMIT_TERMINATOR);
+    if (!write(SUBMIT_TERMINATOR)) return STOPPED;
   }
 
   // Log the CLEAN typed prompt (+ attachment chips), NOT the path-augmented PTY

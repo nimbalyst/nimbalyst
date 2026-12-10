@@ -251,6 +251,14 @@ export class SessionWakeupScheduler {
 
   private async fire(row: SessionWakeup): Promise<void> {
     if (!this.deps) return;
+    // #1744: a wakeup that comes due while a Stop is running is one that Stop
+    // covers. Its wakeup cancellation may not have run yet, and it skips rows
+    // already 'firing', so cancel it here rather than fire it.
+    if (isSessionStopping(row.sessionId)) {
+      logger.info('Wakeup came due while its session was being stopped; cancelling it', { id: row.id });
+      await this.cancel(row.id);
+      return;
+    }
     const hasWindow = this.deps.hasWorkspaceWindow
       ? this.deps.hasWorkspaceWindow(row.workspaceId)
       : !!findWindowByWorkspace(row.workspaceId);
@@ -265,14 +273,6 @@ export class SessionWakeupScheduler {
       return;
     }
 
-    // #1744: a wakeup that comes due while a Stop is running is one that Stop
-    // covers. Its wakeup cancellation may not have run yet, and it skips rows
-    // already 'firing', so cancel it here rather than fire it.
-    if (isSessionStopping(row.sessionId)) {
-      logger.info('Wakeup came due while its session was being stopped; cancelling it', { id: row.id });
-      await this.cancel(row.id);
-      return;
-    }
     // Read at the same point as the check above, before the row turns
     // 'firing'. A Stop from here on changes it; a firing wakeup checks this.
     const stopGeneration = sessionStopGeneration(row.sessionId);

@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   claim: vi.fn(),
+  decrypt: vi.fn(async (attachments: unknown[]) => attachments),
   pushChange: vi.fn(),
   providerFactory: {
     getProvider: vi.fn(),
@@ -149,6 +150,7 @@ vi.mock("../../../file/WorkspaceEventBus", () => ({
 vi.mock("../../SyncManager", () => ({
   getSyncProvider: vi.fn(() => ({ pushChange: mocks.pushChange })),
   isDesktopTrulyAway: vi.fn(() => false),
+  decryptMobileAttachments: mocks.decrypt,
 }));
 
 vi.mock("../mobilePushRequest", () => ({
@@ -222,6 +224,13 @@ vi.mock("../../externalSessions/ExternalSessionService", () => ({
 }));
 
 import { MessageStreamingHandler } from "../MessageStreamingHandler";
+import {
+  SessionProcessingGuard,
+  tryClaimAndDispatchNextQueuedPrompt,
+  type ClaimedQueuedPrompt,
+} from "../queuedPromptDispatcher";
+import { beginSessionStop } from "../sessionStopGeneration";
+import { QUEUED_PROMPT_STOPPED_MESSAGE } from "../../PGLiteQueuedPromptsStore";
 import { logger } from "../../../utils/logger";
 import { resolveClaudeCodeParentContextWindow } from "@nimbalyst/runtime/ai/modelConstants";
 import { resetPushOutcomeWarnings } from "@nimbalyst/runtime/sync/pushOutcome";
@@ -377,5 +386,121 @@ describe("MessageStreamingHandler external ownership", () => {
     release();
     await running;
     expect(addMessage).toHaveBeenCalledOnce();
+  });
+});
+
+// #1744 review round 2: a Stop that lands at an await in handle() before the
+// queued prompt's message is recorded. handle() used to return normally
+// without sending, and the dispatcher then marked the prompt completed,
+// overwriting the stopped status Stop gave it. Rows here are the
+// "SDK queue, Stop inside handle()" schedule in sessionStopEventOrder.md.
+describe("MessageStreamingHandler queued prompt stopped inside handle() (#1744)", () => {
+  type AwaitPoint = "attachment decryption" | "session loading" | "external session claim" | "file watcher start";
+
+  async function dispatchThroughHandle(stopAt: AwaitPoint | null) {
+    vi.clearAllMocks();
+    mocks.providerFactory.getProvider.mockReturnValue(null);
+    mocks.claim.mockResolvedValue(undefined);
+    const sessionId = `stop-in-handle-${stopAt ?? "none"}`;
+    const provider = new RecordingProvider();
+    mocks.providerFactory.createProvider.mockReturnValue(provider);
+    const session = openCodeSession({ id: sessionId, providerConfig: { imported: true } });
+
+    const status = new Map<string, string>([["p1", "pending"]]);
+    const row: ClaimedQueuedPrompt = {
+      id: "p1",
+      prompt: "queued",
+      // A phone attachment, so the decryption await runs.
+      attachments: [{ encryptedData: "x", iv: "y" }],
+    };
+    const queueStore = {
+      listPending: vi.fn(async () => (status.get("p1") === "pending" ? [row] : [])),
+      claim: vi.fn(async () => {
+        if (status.get("p1") !== "pending") return null;
+        status.set("p1", "executing");
+        return row;
+      }),
+      complete: vi.fn(async (id: string) => { status.set(id, "completed"); }),
+      fail: vi.fn(async (id: string, message: string) => {
+        status.set(id, message === QUEUED_PROMPT_STOPPED_MESSAGE ? "stopped" : "failed");
+      }),
+    };
+
+    // What a Stop does at that point: the count and interval, and the sweep
+    // rolling the undelivered claim back and marking it stopped.
+    const stopHere = async <T>(point: AwaitPoint, value: T): Promise<T> => {
+      if (point === stopAt) {
+        const end = beginSessionStop(sessionId);
+        status.set("p1", "stopped");
+        end();
+      }
+      return value;
+    };
+    mocks.decrypt.mockImplementation((attachments: unknown[]) => stopHere("attachment decryption", attachments));
+    mocks.claim.mockImplementation(() => stopHere("external session claim", undefined));
+    const addMessage = vi.fn();
+    const service = {
+      sessionManager: {
+        loadSession: vi.fn(() => stopHere("session loading", session)),
+        addMessage,
+      },
+      analytics: { sendEvent: vi.fn() },
+      sendMessageHandler: null,
+      processingQueuedPromptIds: new Set(),
+      matchDebounceTimers: new Map(),
+      sessionsProcessingQueue: new Set(),
+      documentContextService: {
+        prepareContext: vi.fn(() => ({ documentContext: {}, userMessageAdditions: {} })),
+      },
+      hooklessWatcher: {
+        ensureForSession: vi.fn(() => stopHere("file watcher start", undefined)),
+        stopForSession: vi.fn(),
+        scheduleStop: vi.fn(),
+      },
+      getSettingsStore: vi.fn(),
+      getApiKeyForProvider: vi.fn(() => undefined),
+      buildClaudeCodeRuntimeConfig: vi.fn(),
+      tryDispatchNextQueuedPrompt: vi.fn(async () => false),
+      requestQueueDrive: vi.fn(),
+      createToolHandler: vi.fn(() => vi.fn()),
+    };
+    const handler = new MessageStreamingHandler(service as never);
+    const onPromptsStopped = vi.fn();
+    const chainContinued = vi.fn(async () => {});
+    await tryClaimAndDispatchNextQueuedPrompt({
+      queueStore,
+      processingSet: new SessionProcessingGuard(),
+      sendMessageHandler: handler.handle,
+      continueQueuedPromptChain: chainContinued,
+      logError: vi.fn(),
+      logInfo: vi.fn(),
+      onPromptClaimed: vi.fn(),
+      onPromptsStopped,
+      startSession: async () => {},
+      targetWindow: {
+        isDestroyed: () => false,
+        webContents: { id: 7, isDestroyed: () => false, send: vi.fn(), mainFrame: {} },
+      } as unknown as Electron.BrowserWindow,
+      sessionId,
+      workspacePath: "/workspace",
+      source: "stop-in-handle",
+    });
+    await vi.waitFor(() => expect(chainContinued).toHaveBeenCalled());
+    return {
+      status: status.get("p1"),
+      recorded: addMessage.mock.calls.length > 0,
+      sent: provider.requestConfigs.length > 0,
+      listedStopped: onPromptsStopped.mock.calls.flatMap(([, rows]) => rows.map((r: { id: string }) => r.id)),
+    };
+  }
+
+  it.each<[AwaitPoint | null, { status: string; recorded: boolean; sent: boolean; listedStopped: string[] }]>([
+    ["attachment decryption", { status: "stopped", recorded: false, sent: false, listedStopped: ["p1"] }],
+    ["session loading", { status: "stopped", recorded: false, sent: false, listedStopped: ["p1"] }],
+    ["external session claim", { status: "stopped", recorded: false, sent: false, listedStopped: ["p1"] }],
+    ["file watcher start", { status: "stopped", recorded: false, sent: false, listedStopped: ["p1"] }],
+    [null, { status: "completed", recorded: true, sent: true, listedStopped: [] }],
+  ])("Stop at %s", async (stopAt, expected) => {
+    expect(await dispatchThroughHandle(stopAt)).toEqual(expected);
   });
 });

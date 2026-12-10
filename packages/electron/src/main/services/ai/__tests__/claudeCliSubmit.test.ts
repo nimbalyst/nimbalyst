@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
+import { beginSessionStop, sessionStopGeneration, stoppedSince } from '../sessionStopGeneration';
 import {
+  ptyWriteDelay,
   submitClaudeCliPrompt,
   submitWriteGapMs,
   SUBMIT_WRITE_GAP_MS,
@@ -271,5 +273,52 @@ describe('submitClaudeCliPrompt', () => {
       );
       expect(large.delays[0]).toBeGreaterThan(small.delays[0]);
     });
+  });
+});
+
+// #1744 review round 2: a Stop that lands part-way through typing a queued
+// prompt must leave none of it where a later Enter would submit it, and write
+// no more of it. The delays are the production ones, under fake timers.
+describe('submitClaudeCliPrompt, Stop between PTY writes (#1744)', () => {
+  it.each([
+    ['plain', 'summarize the diff'],
+    ['slash', '/compact'],
+    ['memory', '# remember this'],
+  ])('%s: writes nothing after the Stop except one Ctrl-C to clear what it typed', async (_form, prompt) => {
+    vi.useFakeTimers();
+    try {
+      const sessionId = `stop-between-writes-${prompt}`;
+      const writes: string[] = [];
+      const generation = sessionStopGeneration(sessionId);
+      const submitting = submitClaudeCliPrompt(
+        { sessionId, workspacePath: '/w', prompt, shouldAbort: () => stoppedSince(sessionId, generation) },
+        {
+          writeToTerminal: (_id, data) => { writes.push(data); },
+          logUserPrompt: vi.fn(async () => undefined),
+          sendAnalytics: vi.fn(),
+          delay: ptyWriteDelay,
+        },
+      );
+      // The first write happens before the first delay; Stop lands in that delay.
+      expect(writes.length).toBe(1);
+      const firstWrite = writes[0];
+      const end = beginSessionStop(sessionId);
+      await vi.runAllTimersAsync();
+      end();
+      await expect(submitting).resolves.toEqual({ submitted: false, stopped: true });
+      expect(writes).toEqual([firstWrite, '\x03']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('writes nothing at all when the Stop began before the first write', async () => {
+    const writes: string[] = [];
+    const result = await submitClaudeCliPrompt(
+      { sessionId: 's-stopped', workspacePath: '/w', prompt: 'hello', shouldAbort: () => true },
+      { writeToTerminal: (_id, data) => { writes.push(data); }, logUserPrompt: vi.fn(async () => undefined), sendAnalytics: vi.fn(), delay: ptyWriteDelay },
+    );
+    expect(result).toEqual({ submitted: false, stopped: true });
+    expect(writes).toEqual([]);
   });
 });

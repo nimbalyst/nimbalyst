@@ -10,6 +10,7 @@
  */
 
 import { BrowserWindow } from 'electron';
+import { getTerminalSessionManager } from '../TerminalSessionManager';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { getQueuedPromptsStore } from '../RepositoryManager';
 import { getSyncProvider } from '../SyncManager';
@@ -23,6 +24,31 @@ import { broadcastStoppedPrompts } from './stopSessionQueuedWork';
 const flushInFlight = new Set<string>();
 
 /**
+ * A flush that met the in-flight guard (#1744). The flush in flight may end
+ * without typing anything, e.g. because a Stop covered its prompt, and the CLI
+ * is then already idle: no later idle transition would come to deliver a
+ * prompt queued meanwhile. So the flush in flight runs the latest request when
+ * it ends without typing. When it did type, the CLI is running and its next
+ * idle transition flushes as usual.
+ */
+const flushRequested = new Map<string, { workspacePath: string; heldReportSignal?: AbortSignal }>();
+
+/**
+ * Flush again for a session, for the two follow-ups above (a request the
+ * guard deferred, and the retry after a Stop). Types only into an idle CLI,
+ * as `dispatchQueuedPromptToClaudeCli` does before it kicks a flush.
+ */
+async function flushAgainIfIdle(sessionId: string, workspacePath: string, heldReportSignal?: AbortSignal): Promise<void> {
+  try {
+    const live = await getTerminalSessionManager().getClaudeCliLiveTurnState(sessionId);
+    if (live !== 'idle') return;
+    await flushNextClaudeCliQueuedPromptForSession(sessionId, workspacePath, heldReportSignal);
+  } catch (error) {
+    console.warn('[ClaudeCliQueueFlush] follow-up flush failed:', error);
+  }
+}
+
+/**
  * Flush the next queued prompt for a session on PID `idle`. Best-effort and
  * self-guarded — never throws into the turn-state callback.
  */
@@ -31,8 +57,12 @@ export async function flushNextClaudeCliQueuedPromptForSession(
   workspacePath: string,
   heldReportSignal?: AbortSignal,
 ): Promise<boolean> {
-  if (flushInFlight.has(sessionId)) return false;
+  if (flushInFlight.has(sessionId)) {
+    flushRequested.set(sessionId, { workspacePath, heldReportSignal });
+    return false;
+  }
   flushInFlight.add(sessionId);
+  let flushed = false;
   try {
     const store = getQueuedPromptsStore();
     // This path claims rows outside AIService, so it owns its own mirror of the
@@ -47,7 +77,7 @@ export async function flushNextClaudeCliQueuedPromptForSession(
         sessionId,
       );
 
-    const flushed = await flushNextClaudeCliQueuedPrompt(
+    flushed = await flushNextClaudeCliQueuedPrompt(
       { sessionId, workspacePath },
       {
         listPending: (s) => store.listPending(s),
@@ -64,7 +94,7 @@ export async function flushNextClaudeCliQueuedPromptForSession(
         // A Stop covered the claimed prompt: list it as stopped (#1744).
         notifyStopped: (prompt) => broadcastStoppedPrompts(sessionId, [prompt]),
         // A Stop was running: flush again through this guard once it ends.
-        retryAfterStop: () => flushNextClaudeCliQueuedPromptForSession(sessionId, workspacePath, heldReportSignal),
+        retryAfterStop: () => flushAgainIfIdle(sessionId, workspacePath, heldReportSignal),
         // The flush runs from the PID-idle transition with no originating IPC
         // event, so there is no single target window; broadcasting is safe
         // because the renderer filters by sessionId (NIM-830).
@@ -91,5 +121,10 @@ export async function flushNextClaudeCliQueuedPromptForSession(
     return false;
   } finally {
     flushInFlight.delete(sessionId);
+    const requested = flushRequested.get(sessionId);
+    flushRequested.delete(sessionId);
+    if (requested && !flushed) {
+      void flushAgainIfIdle(sessionId, requested.workspacePath, requested.heldReportSignal);
+    }
   }
 }

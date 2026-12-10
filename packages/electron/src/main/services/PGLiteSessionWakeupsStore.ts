@@ -265,12 +265,16 @@ export function createPGLiteSessionWakeupsStore(
 
     async markWaitingForWorkspace(id: string): Promise<SessionWakeup | null> {
       await ensureReady();
+      // Only a wakeup that can still fire. A user Stop may have cancelled it
+      // after the scheduler read it as due; this write must not undo that and
+      // let it fire when the workspace opens (#1744).
       const { rows } = await db.query<any>(
         `UPDATE ai_session_wakeups
             SET status = 'waiting_for_workspace'
           WHERE id = $1
+            AND status = ANY($2::text[])
           RETURNING *`,
-        [id],
+        [id, [...ACTIVE_STATUSES, 'firing']],
       );
       return rows.length > 0 ? rowToWakeup(rows[0]) : null;
     },

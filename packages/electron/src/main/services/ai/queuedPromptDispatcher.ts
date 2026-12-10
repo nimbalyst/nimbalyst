@@ -109,7 +109,7 @@ interface DispatchClaimedQueuedPromptOptions {
     documentContext?: DocumentContext,
     sessionId?: string,
     workspacePath?: string,
-  ) => Promise<{ content: string }>;
+  ) => Promise<{ content: string; stopped?: boolean }>;
   sessionId: string;
   source: string;
   startSession: (options: { sessionId: string; workspacePath: string }) => Promise<void>;
@@ -224,7 +224,15 @@ export async function dispatchClaimedQueuedPrompt(
         await markClaimedRowsStopped(queueStore, sessionId, rows, logError, options.onPromptsStopped);
         return;
       }
-      await sendMessageHandler(mockEvent, claimed.prompt, docContext, sessionId, workspacePath);
+      const result = await sendMessageHandler(mockEvent, claimed.prompt, docContext, sessionId, workspacePath);
+      if (result?.stopped) {
+        // handle() noticed the Stop before recording the message: nothing was
+        // sent, so the rows end stopped rather than completed.
+        logInfo?.(`[AIService] ${source}: prompt ${claimed.id} was not sent; a Stop covered it (#1744)`);
+        const rows = options.claimedRows ?? settleIds.map((id) => (id === claimed.id ? claimed : { id, prompt: '' }));
+        await markClaimedRowsStopped(queueStore, sessionId, rows, logError, options.onPromptsStopped);
+        return;
+      }
       for (const promptId of settleIds) {
         await queueStore.complete(promptId);
       }
