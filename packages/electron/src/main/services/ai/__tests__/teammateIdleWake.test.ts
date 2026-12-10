@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createTeammateIdleWakeListener, type TeammateIdleWakeDeps } from '../teammateIdleWake';
+import { createTeammateIdleWakeListener, heldWakeReleaseOutcome, type TeammateIdleWakeDeps } from '../teammateIdleWake';
 import { createHeldIdleWakeRelease, deferIdleWakeMessage, peekDeferredIdleWakeMessages, resetDeferredIdleWakes } from '../idleWakeGating';
 
 const OWNER = '/repo';
@@ -196,6 +196,49 @@ describe('a wake that loses a race with Stop or a new turn', () => {
     race.runDeferred();
     expect(race.deps.sendMessage).not.toHaveBeenCalled();
     expect(race.deps.endSession).not.toHaveBeenCalled();
+  });
+});
+
+// V1-18: the release reads the stop count, then awaits the session's workspace
+// before calling the listener. Send now resetting the session in that await
+// left it inactive, and the listener's first gate dropped the result for good.
+// Only a Stop (or a destroyed provider) may remove a held result undelivered.
+describe('releasing a held wake across a Send now reset', () => {
+  beforeEach(() => resetDeferredIdleWakes());
+
+  function releaseRace(during: (state: { stopEpoch: number; active: boolean }) => void) {
+    const state = { stopEpoch: 0, active: true };
+    const { deps, wake } = setup({ isSessionActive: () => state.active, stopEpoch: () => state.stopEpoch });
+    const release = createHeldIdleWakeRelease({
+      isBlockedOnUser: () => false,
+      isSessionActive: () => state.active,
+      stopEpoch: () => state.stopEpoch,
+      // As MessageStreamingHandler does: read the stop count, then resolve the workspace.
+      deliver: async (id, message, kind) => {
+        const stopEpochAtHold = state.stopEpoch;
+        await Promise.resolve();
+        during(state);
+        return heldWakeReleaseOutcome(await wake({ sessionId: id, message, kind, stopEpochAtHold }));
+      },
+      logInfo: () => {},
+      logWarn: () => {},
+    });
+    deferIdleWakeMessage('s1', 'result', 'message', state.stopEpoch);
+    return { deps, release };
+  }
+
+  it('still delivers the held result when Send now resets the session during the release', async () => {
+    const { deps, release } = releaseRace((state) => { state.active = false; });
+    await release('s1');
+    await vi.waitFor(() => expect(deps.sendMessage).toHaveBeenCalledWith(expect.anything(), 'result', 's1', OWNER));
+    expect(peekDeferredIdleWakeMessages('s1')).toEqual([]);
+  });
+
+  it('drops the held result when a Stop lands during the release', async () => {
+    const { deps, release } = releaseRace((state) => { state.stopEpoch++; state.active = false; });
+    await release('s1');
+    expect(deps.sendMessage).not.toHaveBeenCalled();
+    expect(peekDeferredIdleWakeMessages('s1')).toEqual([]);
   });
 });
 

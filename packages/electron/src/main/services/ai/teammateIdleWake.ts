@@ -15,6 +15,12 @@ export interface TeammateIdleWakeData {
   message: string;
   /** Set by the provider for a live-task wake (#2079); held and released alone. */
   kind?: IdleWakeKind;
+  /**
+   * Set when a release hands over a held wake: the stop count it was held
+   * under. Then only a Stop or a destroyed provider since cancels it; a session
+   * that is merely inactive (its turn ended, Send now reset it) still gets it.
+   */
+  stopEpochAtHold?: number;
 }
 
 /** A started wake counts as a running turn until the turn it sends begins. */
@@ -80,10 +86,15 @@ export function createTeammateIdleWakeListener<W extends WakeTargetWindow>(deps:
       deps.logWarn('[AIService] teammate:messageWhileIdle with no sessionId');
       return 'ignored';
     }
+    // A held wake being released is cancelled only by a Stop (or a destroyed
+    // provider) since it was held, not by the session being inactive (V1-18).
+    const heldUnderStopEpoch = data.stopEpochAtHold;
     const decision = decideIdleWake({
       // Don't wake a session that already ended (e.g., all teammates completed
       // between the message being queued and this handler running).
-      sessionActive: deps.isSessionActive(data.sessionId),
+      sessionActive: heldUnderStopEpoch !== undefined
+        ? (deps.stopEpoch?.(data.sessionId) ?? 0) === heldUnderStopEpoch
+        : deps.isSessionActive(data.sessionId),
       hasPendingPrompt: deps.isBlockedOnUser(data.sessionId),
       turnRunning: deps.isTurnRunning?.(data.sessionId) ?? false,
     });
@@ -107,7 +118,7 @@ export function createTeammateIdleWakeListener<W extends WakeTargetWindow>(deps:
     // Every check above is re-made after each await below and at the deferred
     // send, the last synchronous point before it: a Stop or delete in between
     // drops the wake, a turn started in between gets it held again (V1-02).
-    const epochAtDecision = deps.stopEpoch?.(data.sessionId) ?? 0;
+    const epochAtDecision = heldUnderStopEpoch ?? deps.stopEpoch?.(data.sessionId) ?? 0;
     const stoppedSince = (): boolean => (deps.stopEpoch?.(data.sessionId) ?? 0) !== epochAtDecision;
     const drop = (when: string): 'dropped' => {
       deps.logInfo(`[AIService] Dropping teammate message for session ${data.sessionId}: the session was stopped or deleted ${when}`);
@@ -189,4 +200,15 @@ export function createTeammateIdleWakeListener<W extends WakeTargetWindow>(deps:
       return 'abandoned';
     }
   };
+}
+
+/**
+ * What a release does with held items after handing them to the listener:
+ * remove them when a turn started or a Stop cancelled them ('dropped' is only
+ * returned for a Stop, a destroyed provider, or an ended session on an unheld
+ * wake), let the listener's own re-hold replace them ('held'), and otherwise
+ * keep them for the next release.
+ */
+export function heldWakeReleaseOutcome(outcome: TeammateIdleWakeOutcome): boolean | 'held' {
+  return outcome === 'started' ? true : outcome === 'held' ? 'held' : outcome === 'dropped';
 }

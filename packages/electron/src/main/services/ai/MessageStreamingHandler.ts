@@ -98,7 +98,7 @@ import { getSyncProvider, isDesktopTrulyAway } from '../SyncManager';
 import { publishContextUsage } from './publishContextUsage';
 import { requestMobilePush } from './mobilePushRequest';
 import { createAskUserQuestionListeners } from './askUserQuestionListeners';
-import { createTeammateIdleWakeListener, type TeammateIdleWakeDeps } from './teammateIdleWake';
+import { createTeammateIdleWakeListener, heldWakeReleaseOutcome, type TeammateIdleWakeDeps } from './teammateIdleWake';
 // The per-session pending-prompt bit is derived from the set of prompts still
 // open, so one prompt settling cannot clear the indicator for another that is
 // still waiting on the user. Refs #1549.
@@ -374,6 +374,9 @@ export class MessageStreamingHandler {
       stopEpoch: (id) => idleWakeStopEpoch(id),
       onDropped: (id) => idleWakeProvider(id)?.onIdleWakeDropped?.(),
       deliver: async (id, message, kind) => {
+        // The release dropped items held before a Stop just now; the rest were
+        // held under this count. Read before the await below (V1-18).
+        const stopEpochAtHold = idleWakeStopEpoch(id);
         const workspacePath = await getWorkspacePathForSession(id);
         if (!workspacePath) return false;
         // A completed turn still unwinding, or draining background tasks: send
@@ -387,8 +390,7 @@ export class MessageStreamingHandler {
           isBlockedOnUser: () => false,
           holdForUser: (heldId, heldMessage, heldKind) => deferIdleWakeMessage(heldId, heldMessage, heldKind, idleWakeStopEpoch(heldId)),
         });
-        const outcome = await wake({ sessionId: id, message, kind });
-        return outcome === 'started' ? true : outcome === 'held' ? 'held' : outcome === 'dropped';
+        return heldWakeReleaseOutcome(await wake({ sessionId: id, message, kind, stopEpochAtHold }));
       },
       logInfo: (message) => logger.main.info(message),
       logWarn: (message, error) => logger.main.warn(message, error),
