@@ -65,19 +65,58 @@ function originOf(baseUrl: string): string | null {
   }
 }
 
+/**
+ * The vault value for an endpoint key: the key together with the origin it
+ * was entered for, in one write. A key is only ever handed out for a request
+ * to that same origin, so no failed or partial save, and no stored URL edit,
+ * can send it anywhere else (#1568).
+ */
+function encodeStoredKey(origin: string, key: string): string {
+  return JSON.stringify({ v: 1, origin, key });
+}
+
+function decodeStoredKey(raw: string | undefined): { origin: string; key: string } | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed?.v === 1 && typeof parsed.origin === 'string' && typeof parsed.key === 'string' && parsed.key) {
+      return { origin: parsed.origin, key: parsed.key };
+    }
+  } catch {
+    // Not a bound key (for example one saved before keys were bound): never sent.
+  }
+  return null;
+}
+
 export function createOpenAICompatibleEndpointStore(deps: OpenAICompatibleEndpointStoreDeps) {
   const read = () => normalizeEndpoints(deps.readEndpoints());
 
+  /** The endpoint's key, only when it was entered for the endpoint's current origin. */
+  const usableKey = (endpoint: OpenAICompatibleEndpoint): string | undefined => {
+    const stored = decodeStoredKey(deps.getKey(endpointCredentialName(endpoint.id)));
+    const origin = originOf(endpoint.baseUrl);
+    return stored && origin && stored.origin === origin ? stored.key : undefined;
+  };
+
   const withKey = (endpoint: OpenAICompatibleEndpoint): ResolvedOpenAICompatibleEndpoint => {
-    const apiKey = deps.getKey(endpointCredentialName(endpoint.id));
+    const apiKey = usableKey(endpoint);
     return apiKey ? { ...endpoint, apiKey } : { ...endpoint };
+  };
+
+  const hasUsableKey = (endpoint: OpenAICompatibleEndpoint): boolean => {
+    try {
+      return usableKey(endpoint) !== undefined;
+    } catch {
+      // Vault locked: report what is configured without reading it.
+      return deps.hasKey(endpointCredentialName(endpoint.id));
+    }
   };
 
   return {
     list(): OpenAICompatibleEndpointView[] {
       return read().map((endpoint) => ({
         ...endpoint,
-        hasApiKey: deps.hasKey(endpointCredentialName(endpoint.id)),
+        hasApiKey: hasUsableKey(endpoint),
       }));
     },
 
@@ -91,6 +130,16 @@ export function createOpenAICompatibleEndpointStore(deps: OpenAICompatibleEndpoi
     },
 
     save(input: SaveOpenAICompatibleEndpointInput): OpenAICompatibleEndpoint {
+      // Validate every input before anything is written.
+      if (!input || typeof input !== 'object') throw new Error('Invalid endpoint');
+      if (input.apiKey !== undefined && input.apiKey !== null && typeof input.apiKey !== 'string') {
+        throw new Error('Invalid API key');
+      }
+      if (typeof input.baseUrl !== 'string') {
+        throw new Error('Enter a base URL that starts with http:// or https://');
+      }
+      const baseUrl = validateBaseUrl(input.baseUrl);
+
       const endpoints = read();
       const existingIndex = input.id ? endpoints.findIndex((e) => e.id === input.id) : -1;
       if (input.id && existingIndex === -1) {
@@ -100,34 +149,33 @@ export function createOpenAICompatibleEndpointStore(deps: OpenAICompatibleEndpoi
       const [endpoint] = normalizeEndpoints([{
         id,
         name: input.name,
-        baseUrl: validateBaseUrl(input.baseUrl),
+        baseUrl,
         manualModelIds: input.manualModelIds ?? (existingIndex >= 0 ? endpoints[existingIndex].manualModelIds : []),
       }]);
       if (!endpoint) throw new Error('Invalid endpoint');
 
       const keyName = endpointCredentialName(id);
-      // A saved key is bound to the origin it was entered for. Moving the
-      // endpoint to another scheme, host or port without entering a key
-      // drops the old one, so it is never sent somewhere the user did not
-      // send it. Deleted before the new URL is written: if the vault refuses,
-      // nothing changes.
-      if (
+      const newOrigin = originOf(endpoint.baseUrl)!;
+      // Key changes happen before the URL is written. A stored key carries its
+      // origin, so even if the settings write below fails, the key is only
+      // ever sent to the origin it was entered for.
+      if (typeof input.apiKey === 'string' && input.apiKey) {
+        deps.setKey(keyName, encodeStoredKey(newOrigin, input.apiKey));
+      } else if (input.apiKey === '' || input.apiKey === null) {
+        if (deps.hasKey(keyName)) deps.deleteKey(keyName);
+      } else if (
         existingIndex >= 0 &&
-        input.apiKey === undefined &&
-        originOf(endpoints[existingIndex].baseUrl) !== originOf(endpoint.baseUrl) &&
+        originOf(endpoints[existingIndex].baseUrl) !== newOrigin &&
         deps.hasKey(keyName)
       ) {
+        // Moving to another scheme, host or port without a new key: the old
+        // key no longer applies, so it is removed rather than left unusable.
         deps.deleteKey(keyName);
       }
 
       if (existingIndex >= 0) endpoints[existingIndex] = endpoint;
       else endpoints.push(endpoint);
       deps.writeEndpoints(endpoints);
-
-      if (input.apiKey !== undefined) {
-        if (input.apiKey) deps.setKey(keyName, input.apiKey);
-        else if (deps.hasKey(keyName)) deps.deleteKey(keyName);
-      }
       deps.onChanged();
       return endpoint;
     },
