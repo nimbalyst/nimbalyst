@@ -52,6 +52,8 @@ export interface ResolvedBackendModules {
    * keeps their MCP tools away from agents.
    */
   requiresDeveloperMode?: boolean;
+  /** Manifest `defaultEnabled: false`: off until the user turns it on. Absent means on. */
+  defaultEnabled?: boolean;
 }
 
 /**
@@ -63,8 +65,12 @@ export interface BackendModuleLifecycleDeps {
   listBackendModuleExtensions: () => Promise<ResolvedBackendModules[]>;
   /** Resolve one extension's backend modules (null if not installed / declares none). */
   resolveBackendModules: (extensionId: string) => Promise<ResolvedBackendModules | null>;
-  /** Whether an extension is enabled (mirrors store.getExtensionEnabled). */
-  isExtensionEnabled: (extensionId: string) => boolean;
+  /**
+   * Whether an extension is enabled (mirrors store.getExtensionEnabled).
+   * `defaultEnabled` is the manifest default, used when the user has never
+   * toggled the extension; callers holding a resolved extension must pass it.
+   */
+  isExtensionEnabled: (extensionId: string, defaultEnabled?: boolean) => boolean;
   /** Whether Developer Mode is on (mirrors store.isDeveloperMode). */
   isDeveloperMode: () => boolean;
   /** Currently-open workspace paths. */
@@ -172,7 +178,12 @@ async function startModulesAcrossWorkspaces(
     for (const workspacePath of workspaces) {
       try {
         await runForModule(workspacePath, resolved.extensionId, module.id, async () => {
-          if (!deps.isWorkspaceInUse(workspacePath) || !deps.isExtensionEnabled(resolved.extensionId)) return;
+          if (
+            !deps.isWorkspaceInUse(workspacePath) ||
+            !deps.isExtensionEnabled(resolved.extensionId, resolved.defaultEnabled)
+          ) {
+            return;
+          }
           // Developer Mode may have been turned off while this start was queued.
           if (resolved.requiresDeveloperMode && !deps.isDeveloperMode()) return;
           const handle = await deps.startModule({
@@ -192,7 +203,7 @@ async function startModulesAcrossWorkspaces(
           // and may have found nothing to stop, so undo the start here.
           const stillWanted =
             deps.isWorkspaceInUse(workspacePath) &&
-            deps.isExtensionEnabled(resolved.extensionId) &&
+            deps.isExtensionEnabled(resolved.extensionId, resolved.defaultEnabled) &&
             (!resolved.requiresDeveloperMode || deps.isDeveloperMode());
           if (!stillWanted) {
             await deps.stopModule(resolved.extensionId, module.id, workspacePath);
@@ -275,7 +286,7 @@ export async function startWorkspaceBackendModules(
 ): Promise<void> {
   const all = await deps.listBackendModuleExtensions();
   for (const resolved of all) {
-    if (!deps.isExtensionEnabled(resolved.extensionId)) continue;
+    if (!deps.isExtensionEnabled(resolved.extensionId, resolved.defaultEnabled)) continue;
     await startModulesAcrossWorkspaces(resolved, [workspacePath], deps);
   }
 }
@@ -295,7 +306,7 @@ export async function syncDeveloperModeBackendModules(
     if (!resolved.requiresDeveloperMode) continue;
     if (!developerMode) {
       await stopExtensionBackendModules(resolved.extensionId, deps);
-    } else if (deps.isExtensionEnabled(resolved.extensionId)) {
+    } else if (deps.isExtensionEnabled(resolved.extensionId, resolved.defaultEnabled)) {
       await startModulesAcrossWorkspaces(resolved, deps.collectWorkspaces(), deps);
     }
   }
@@ -329,7 +340,7 @@ export async function syncEnabledBackendModulesOnStartup(
   const all = await deps.listBackendModuleExtensions();
   const workspaces = deps.collectWorkspaces();
   for (const resolved of all) {
-    if (!deps.isExtensionEnabled(resolved.extensionId)) continue;
+    if (!deps.isExtensionEnabled(resolved.extensionId, resolved.defaultEnabled)) continue;
     await startModulesAcrossWorkspaces(resolved, workspaces, deps);
   }
 }
@@ -343,7 +354,7 @@ export function getDefaultBackendModuleLifecycleDeps(): BackendModuleLifecycleDe
   return {
     listBackendModuleExtensions: () => listExtensionBackendModules(),
     resolveBackendModules: (extensionId) => resolveExtensionBackendModules(extensionId),
-    isExtensionEnabled: (extensionId) => getExtensionEnabled(extensionId),
+    isExtensionEnabled: (extensionId, defaultEnabled) => getExtensionEnabled(extensionId, defaultEnabled),
     isDeveloperMode: () => isDeveloperMode(),
     // A workspace is registered for MCP routing only once its window reports an
     // open file or runs an agent turn. A window that has done neither is still

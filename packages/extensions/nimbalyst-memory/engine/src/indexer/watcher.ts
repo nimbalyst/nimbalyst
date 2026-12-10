@@ -25,7 +25,11 @@ import type { Indexer } from './indexer.js';
 
 const DEBOUNCE_MS = 400;
 const IGNORED = /(^|[/\\])(node_modules|\.git|dist|\.vite|\.cache)([/\\]|$)/;
-const FG_IGNORE = ['**/node_modules/**', '**/.git/**', '**/dist/**', '**/.vite/**'];
+// Worktrees under `.claude/worktrees` hold full copies of every CLAUDE.md,
+// AGENTS.md and rules file; watching them multiplies the watch set per worktree.
+// Matched relative to the root (fast-glob cwd), so a workspace that is itself a
+// worktree still watches its own files.
+const FG_IGNORE = ['**/node_modules/**', '**/.git/**', '**/dist/**', '**/.vite/**', '**/.claude/worktrees/**'];
 
 /** Static directory prefix of a glob (the part before the first magic char). */
 export function globBaseDir(glob: string): string {
@@ -99,6 +103,34 @@ export function computeWatchScopes(
   });
 }
 
+/**
+ * Absolute paths to hand chokidar: the existing source base dirs plus the
+ * current matches of any root-anchored globs (as individual files). This is
+ * what keeps the watch set tiny instead of the whole monorepo.
+ */
+export function resolveWatchTargets(sources: SourceSet[], roots: ResolvedRoot[]): string[] {
+  const targets: string[] = [];
+  for (const scope of computeWatchScopes(sources, roots)) {
+    for (const d of scope.dirs) {
+      const abs = path.join(scope.root.dir, d);
+      if (existsSync(abs)) targets.push(abs);
+    }
+    if (scope.rootAnchoredGlobs.length) {
+      const files = fg.sync(scope.rootAnchoredGlobs, {
+        cwd: scope.root.dir,
+        absolute: true,
+        dot: true,
+        onlyFiles: true,
+        followSymbolicLinks: false,
+        suppressErrors: true,
+        ignore: FG_IGNORE,
+      });
+      targets.push(...files);
+    }
+  }
+  return targets;
+}
+
 export class IndexWatcher {
   private watcher: FSWatcher | null = null;
   private pending = new Map<string, 'upsert' | 'remove'>();
@@ -112,7 +144,7 @@ export class IndexWatcher {
 
   start(): void {
     if (this.watcher) return;
-    const targets = this.resolveWatchTargets();
+    const targets = resolveWatchTargets(this.config.sources, this.indexer.sourceRoots());
     if (targets.length === 0) return;
     this.watcher = chokidar.watch(targets, {
       ignored: (p: string) => IGNORED.test(p),
@@ -124,34 +156,6 @@ export class IndexWatcher {
       .on('add', (p) => this.queue(p, 'upsert'))
       .on('change', (p) => this.queue(p, 'upsert'))
       .on('unlink', (p) => this.queue(p, 'remove'));
-  }
-
-  /**
-   * Absolute paths to hand chokidar: the existing source base dirs plus the
-   * current matches of any root-anchored globs (as individual files). This is
-   * what keeps the watch set tiny instead of the whole monorepo.
-   */
-  private resolveWatchTargets(): string[] {
-    const targets: string[] = [];
-    for (const scope of computeWatchScopes(this.config.sources, this.indexer.sourceRoots())) {
-      for (const d of scope.dirs) {
-        const abs = path.join(scope.root.dir, d);
-        if (existsSync(abs)) targets.push(abs);
-      }
-      if (scope.rootAnchoredGlobs.length) {
-        const files = fg.sync(scope.rootAnchoredGlobs, {
-          cwd: scope.root.dir,
-          absolute: true,
-          dot: true,
-          onlyFiles: true,
-          followSymbolicLinks: false,
-          suppressErrors: true,
-          ignore: FG_IGNORE,
-        });
-        targets.push(...files);
-      }
-    }
-    return targets;
   }
 
   private queue(absPath: string, op: 'upsert' | 'remove'): void {

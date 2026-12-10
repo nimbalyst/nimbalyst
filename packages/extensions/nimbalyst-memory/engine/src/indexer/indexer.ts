@@ -141,7 +141,8 @@ function pageRowFor(
   };
 }
 
-const BASE_IGNORE = ['**/node_modules/**', '**/.git/**', '**/dist/**', '**/.vite/**'];
+// `.claude/worktrees` holds full copies of the repo; indexing them duplicates every doc.
+const BASE_IGNORE = ['**/node_modules/**', '**/.git/**', '**/dist/**', '**/.vite/**', '**/.claude/worktrees/**'];
 
 export class Indexer {
   private roots: ResolvedRoot[];

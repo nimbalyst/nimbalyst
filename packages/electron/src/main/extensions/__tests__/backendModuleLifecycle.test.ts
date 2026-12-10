@@ -40,6 +40,7 @@ import {
   type ResolvedBackendModules,
 } from '../backendModuleLifecycle';
 import type { ModuleHandle } from '../PrivilegedExtensionHost';
+import { getExtensionEnabled } from '../../utils/store';
 import { getRegisteredWorkspacePaths } from '../../mcp/mcpWorkspaceResolver';
 import { listOpenWorkspacePaths } from '../../window/windowState';
 
@@ -435,6 +436,45 @@ describe('requiresDeveloperMode extensions', () => {
     });
     await syncDeveloperModeBackendModules(deps);
     expect(deps.startModule).not.toHaveBeenCalled();
+  });
+});
+
+describe('extensions that are off by default', () => {
+  // Mirrors store.getExtensionEnabled for an extension with no saved setting:
+  // the manifest default decides, and only an explicit `false` turns it off.
+  const neverToggled = (_id: string, defaultEnabled?: boolean) => defaultEnabled !== false;
+  const offByDefault = () => resolved({ defaultEnabled: false });
+
+  it('starts nothing on startup, workspace open, enable-sync or retry when never toggled', async () => {
+    const deps = makeDeps({
+      listBackendModuleExtensions: vi.fn(async () => [offByDefault()]),
+      resolveBackendModules: vi.fn(async () => offByDefault()),
+      isExtensionEnabled: vi.fn(neverToggled),
+      listModuleHandles: vi.fn(() => [
+        { extensionId: EXT, moduleId: MOD, workspacePath: '/ws/a', state: { status: 'awaiting-trust' } } as ModuleHandle,
+      ]),
+    });
+
+    await syncEnabledBackendModulesOnStartup(deps);
+    await startWorkspaceBackendModules('/ws/new', deps);
+    await retryBackendModulesAwaitingTrust(deps);
+
+    expect(deps.startModule).not.toHaveBeenCalled();
+  });
+
+  it('still starts an off-by-default extension once the user has turned it on', async () => {
+    const deps = makeDeps({
+      listBackendModuleExtensions: vi.fn(async () => [offByDefault()]),
+      isExtensionEnabled: vi.fn(() => true),
+    });
+    await syncEnabledBackendModulesOnStartup(deps);
+    expect(deps.startModule).toHaveBeenCalledTimes(2);
+  });
+
+  it('the default deps pass the manifest default through to the store', () => {
+    vi.mocked(getExtensionEnabled).mockClear();
+    getDefaultBackendModuleLifecycleDeps().isExtensionEnabled(EXT, false);
+    expect(getExtensionEnabled).toHaveBeenCalledWith(EXT, false);
   });
 });
 
