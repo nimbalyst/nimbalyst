@@ -160,8 +160,11 @@ export function $convertFromEnhancedMarkdownString(
     }
     // Keep the loaded text so save writes it back unchanged unless a field
     // is edited, and never drops a block that failed to parse (#1971).
-    const source = createFrontmatterSource(normalizedMarkdown, frontmatter);
-    if (source && splitFrontmatterBlock(normalizedMarkdown)?.body.replace(/^\s+/, '') !== content.replace(/^\s+/, '')) {
+    // Captured from the raw text, before line endings are normalised, so a
+    // CRLF block is written back with CRLF (#1971).
+    const source = createFrontmatterSource(markdown, frontmatter);
+    const rawBody = splitFrontmatterBlock(markdown)?.body.replace(/\r\n?/g, '\n');
+    if (source && rawBody?.replace(/^\s+/, '') !== content.replace(/^\s+/, '')) {
       // The parser saw a different block boundary than the splitter; do not
       // trust the source in that case.
       $setFrontmatterSource(null);

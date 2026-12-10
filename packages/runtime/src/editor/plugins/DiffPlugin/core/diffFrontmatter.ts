@@ -155,7 +155,7 @@ export function applyFrontmatterUpdateIfNeeded(
       if (frontmatterChanged) {
         $setFrontmatter(newData as FrontmatterData | null);
       }
-      $setFrontmatterSource(createFrontmatterSource(newMarkdown.replace(/\r\n/g, "\n"), newData));
+      $setFrontmatterSource(createFrontmatterSource(newMarkdown, newData));
     }, { discrete: true });
   }
 

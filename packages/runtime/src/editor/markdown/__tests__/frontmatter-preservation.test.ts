@@ -22,6 +22,7 @@ import {
   splitFrontmatterBlock,
 } from '../FrontmatterUtils';
 import { updateFieldInFrontmatter } from '../../../plugins/FrontmatterPlugin/fieldUtils';
+import { applyFrontmatterUpdateIfNeeded } from '../../plugins/DiffPlugin/core/diffFrontmatter';
 
 // Exact sample from #1971.
 const ISSUE_1971_SAMPLE = `---
@@ -249,5 +250,44 @@ id: "0123"
     const md = '---\nstart: 16:30\nauthor:\n  name: A\n  role: dev\n---\nBody\n';
     const next = updateFieldInFrontmatter(md, 'author.name', 'B');
     expect(next).toBe('---\nstart: 16:30\nauthor:\n  name: B\n  role: dev\n---\nBody\n');
+  });
+});
+
+describe('frontmatter bytes through real import and export (#1971 review)', () => {
+  it('writes CRLF frontmatter back byte for byte after a body edit', () => {
+    const out = roundTrip('---\r\nstart: 16:30\r\n---\r\nBody', $typeOneCharacter);
+    expect(out.startsWith('---\r\nstart: 16:30\r\n---\r\n')).toBe(true);
+    expect(out).toContain('Bodyx');
+  });
+
+  it('keeps CRLF on untouched lines when a field is edited', () => {
+    const out = roundTrip('---\r\nstart: 16:30\r\ntitle: Old\r\n---\r\n\r\nBody', () => {
+      $setFrontmatter({ ...$getFrontmatter(), title: 'New' });
+    });
+    expect(out.startsWith('---\r\nstart: 16:30\r\ntitle: New\r\n---\r\n\r\n')).toBe(true);
+  });
+
+  it('keeps a leading BOM and the block after a body edit', () => {
+    const out = roundTrip('﻿---\nstart: 16:30\n---\nBody', $typeOneCharacter);
+    expect(out.startsWith('﻿---\nstart: 16:30\n---\n')).toBe(true);
+    expect(out).toContain('Bodyx');
+  });
+
+  it('keeps a block with no newline after the closing delimiter', () => {
+    const md = '---\nstart: 16:30\n---';
+    expect(roundTrip(md)).toBe(md);
+  });
+
+  it('keeps CRLF frontmatter that arrives through an applied diff', () => {
+    const editor = makeEditor();
+    editor.update(() => {
+      $convertFromEnhancedMarkdownString('---\nstart: 16:30\n---\nBody', CORE_TRANSFORMERS);
+    }, { discrete: true });
+    applyFrontmatterUpdateIfNeeded(editor, '---\nstart: 16:30\n---\nBody', '---\r\nstart: 16:30\r\nend: 17:00\r\n---\r\nBody');
+    let out = '';
+    editor.getEditorState().read(() => {
+      out = $convertToEnhancedMarkdownString(CORE_TRANSFORMERS);
+    });
+    expect(out.startsWith('---\r\nstart: 16:30\r\nend: 17:00\r\n---\r\n')).toBe(true);
   });
 });
