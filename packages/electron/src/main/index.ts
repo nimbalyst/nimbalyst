@@ -10,6 +10,7 @@ import {
     resolveOpenFileDeepLinkTarget,
     type OpenFileDeepLinkTarget,
 } from './utils/openFileLinks';
+import { parseSessionDeepLink, planSessionDeepLinkOpen, SESSION_DEEP_LINK_HOST } from './utils/sessionDeepLinks';
 import { parseInviteDeepLink, type InviteDeepLinkTarget } from '../shared/inviteDeepLinks';
 import { safeHandle, safeOn } from './utils/ipcRegistry';
 import { installMicrophoneGate } from './mediaPermissionGate';
@@ -1124,6 +1125,14 @@ async function handleDeepLink(url: string): Promise<void> {
                 trackerLink.orgId,
                 trackerLink.view,
             );
+        } else if (parsed.host === SESSION_DEEP_LINK_HOST || parsed.pathname?.startsWith(`/${SESSION_DEEP_LINK_HOST}/`)) {
+            // nimbalyst://session/{sessionId}
+            const target = parseSessionDeepLink(url);
+            if (!target) {
+                logger.main.warn('[DeepLink] Invalid session link:', summarizeDeepLink(url));
+                return;
+            }
+            await openSessionFromDeepLink(target.sessionId);
         } else if (parsed.host === OPEN_FILE_DEEP_LINK_HOST || parsed.pathname === `/${OPEN_FILE_DEEP_LINK_HOST}`) {
             // Open a local file, optionally at a line:
             // nimbalyst://open?path=/abs/file[&line=N]
@@ -1323,6 +1332,35 @@ async function openTrackerFromDeepLink(
     });
     createWindow(false, true, workspacePath);
     return true;
+}
+
+/**
+ * Open a local AI session in its project's window, with the same routing a
+ * session notification click uses (focus the project's window, or open the
+ * project and queue the selection). An id with no local session opens nothing:
+ * the frontmost project window shows its "could not be found" warning.
+ */
+async function openSessionFromDeepLink(sessionId: string): Promise<void> {
+    let session: { workspacePath?: string | null } | null = null;
+    try {
+        session = await AISessionsRepository.get(sessionId);
+    } catch (error) {
+        logger.main.warn('[DeepLink] Could not read session for link:', { sessionId, error });
+    }
+    const frontmost = getMostRecentlyFocusedWorkspaceWindow();
+    const frontmostWorkspacePath = frontmost && !frontmost.isDestroyed()
+        ? resolveActiveWorkspacePathForWindowId(getWindowIdForWindow(frontmost)) ?? null
+        : null;
+
+    const plan = planSessionDeepLinkOpen(sessionId, session, frontmostWorkspacePath);
+    if (plan.action === 'ignore') {
+        logger.main.warn('[DeepLink] Session link names no local session and no project window is open:', { sessionId });
+        return;
+    }
+    if (plan.action === 'not-found') {
+        logger.main.warn('[DeepLink] Session link names no local session:', { sessionId });
+    }
+    notificationService.navigateToSession({ sessionId: plan.sessionId, workspacePath: plan.workspacePath, sourceLabel: '' });
 }
 
 /**
