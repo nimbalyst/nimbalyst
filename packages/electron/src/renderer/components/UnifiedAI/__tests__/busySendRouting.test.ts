@@ -52,4 +52,46 @@ describe('submitWhileBusy', () => {
     // The lock is released for the next draft.
     expect(deps.submitting.current).toBe(false);
   });
+
+  // Review V2-07 follow-up: in interrupt mode the lock was held through the
+  // interrupt IPCs after draft A had been queued and cleared, so a different
+  // draft B entered then was rejected as a duplicate and left in the composer.
+  it('queues a different draft entered while the first draft\'s interrupt is in flight, and still drops a repeat of it', async () => {
+    const gates: Array<() => void> = [];
+    const next = () => new Promise<void>((resolve) => { gates.push(resolve); });
+    const open = async () => { gates.shift()!(); await new Promise((resolve) => setTimeout(resolve, 0)); };
+    const queued: string[] = [];
+    const blocked = vi.fn();
+    const submitting = { current: false };
+    const submit = (draft: string, queueGate?: () => Promise<void>) => submitWhileBusy({
+      action: 'interrupt',
+      submitting,
+      steer: vi.fn(async () => false),
+      queue: async () => { await queueGate?.(); queued.push(draft); return true; },
+      sendQueuedNow: next,
+      onSteered: vi.fn(),
+      blocked,
+    });
+
+    // A is queued (and cleared from the composer); its interrupt is in flight.
+    const a = submit('A');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(queued).toEqual(['A']);
+
+    // B is entered now and is still being queued when A's interrupt settles.
+    const b = submit('B', next);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(blocked.mock.calls).toEqual([]);
+    await open(); // A's interrupt settles; it must not release B's lock.
+    await a;
+    // A second Enter on B before B is queued is the one input dropped.
+    await submit('B');
+    await open(); // B is queued
+    await open(); // B's interrupt settles
+    await b;
+
+    expect(queued).toEqual(['A', 'B']);
+    expect(blocked.mock.calls).toEqual([['queued_while_loading'], ['duplicate_prompt'], ['queued_while_loading']]);
+    expect(submitting.current).toBe(false);
+  });
 });

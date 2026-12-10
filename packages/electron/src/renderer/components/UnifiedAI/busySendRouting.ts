@@ -37,9 +37,12 @@ export interface SubmitWhileBusyDeps {
 
 /**
  * Send while a turn is running (#1978): steer, queue, or queue and interrupt.
- * Holds the composer's submission lock across its awaits, as the idle send
- * path does, so a second Enter before the first resolves is dropped instead
- * of submitting the same draft again (review V2-07).
+ * Holds the composer's submission lock until the draft is accepted (steered,
+ * or queued and cleared from the composer), as the idle send path holds it
+ * until the draft is recorded. A second Enter on the same draft before then
+ * is dropped instead of submitting it again (review V2-07). The lock is not
+ * held through the interrupt: a different draft entered then is queued, as it
+ * was before the lock existed.
  */
 export async function submitWhileBusy(deps: SubmitWhileBusyDeps): Promise<void> {
   if (deps.submitting.current) {
@@ -47,16 +50,25 @@ export async function submitWhileBusy(deps: SubmitWhileBusyDeps): Promise<void> 
     return;
   }
   deps.submitting.current = true;
+  let held = true;
+  // Once released, the lock may belong to the next draft; never clear it again.
+  const release = () => {
+    if (!held) return;
+    held = false;
+    deps.submitting.current = false;
+  };
   try {
     if (deps.action === 'steer' && await deps.steer()) {
       deps.onSteered();
+      release();
       deps.blocked('steered_mid_turn');
       return;
     }
     const queued = await deps.queue();
+    release();
     if (queued && deps.action === 'interrupt') await deps.sendQueuedNow();
     deps.blocked('queued_while_loading');
   } finally {
-    deps.submitting.current = false;
+    release();
   }
 }
