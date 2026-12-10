@@ -121,6 +121,14 @@ describe('agentBrowserTabs', () => {
       workstreamId: 'unknown',
       projectPath: '/Users/me/project-b',
     });
+    // The window rail's spelling of the project wins, so the renderer's loaded-project check matches it.
+    await expect(
+      resolveAgentTabOwner('child', undefined, {
+        getSession,
+        lookupWorktreeProject,
+        railProjectPath: async (p) => (p === '/Users/me/project-a' ? '/Users/Me/Project-A' : undefined),
+      }),
+    ).resolves.toEqual({ workstreamId: 'root', projectPath: '/Users/Me/Project-A' });
   });
 
   it('puts the owning workstream and project in the tab path the renderer receives', async () => {

@@ -9,7 +9,15 @@ import {
   parseAgentBrowserTabPath,
   routeAgentBrowserTab,
 } from '../agentBrowserTab';
-import { fileResource, initWorkstreamState, workstreamStateAtom } from '../../store/atoms/workstreamState';
+import {
+  appendResourceToSavedWorkstream,
+  applyAppendedWorkstreamResource,
+  fileResource,
+  initWorkstreamState,
+  loadWorkstreamStates,
+  workstreamStateAtom,
+} from '../../store/atoms/workstreamState';
+import { appendResourceToWorkstreamEntry } from '../../../shared/workstreamResourceAppend';
 
 describe('agentBrowserTab helpers', () => {
   afterEach(() => {
@@ -132,8 +140,13 @@ describe('agentBrowserTab helpers', () => {
       root: { openResources: [{ resource: { kind: 'file', resourceId: '/a.md', filePath: '/a.md' } }], activeResourceId: '/a.md' },
     };
     const invoke = vi.fn(async (channel: string, arg: any) => {
-      if (channel === 'workspace:get-state') return { workstreamStates: saved };
-      if (channel === 'workspace:set-workstream-state') saved[arg.workstreamId] = arg.state;
+      if (channel === 'workspace:append-workstream-resource') {
+        const { entry, appended } = appendResourceToWorkstreamEntry(
+          saved[arg.workstreamId] as any, arg.workstreamId, arg.resourceId, arg.matchBaseUri,
+        );
+        saved[arg.workstreamId] = entry;
+        return { success: true, appended };
+      }
       return { success: true };
     });
     (window as any).electronAPI = { invoke };
@@ -142,9 +155,12 @@ describe('agentBrowserTab helpers', () => {
 
     await routeAgentBrowserTab(uri, 'child');
 
-    expect(invoke).toHaveBeenCalledWith('workspace:get-state', '/Users/me/project-a');
-    const setCall = invoke.mock.calls.find((c) => c[0] === 'workspace:set-workstream-state');
-    expect(setCall?.[1]).toMatchObject({ workspacePath: '/Users/me/project-a', workstreamId: 'root' });
+    expect(invoke).toHaveBeenCalledWith('workspace:append-workstream-resource', {
+      workspacePath: '/Users/me/project-a',
+      workstreamId: 'root',
+      resourceId: uri,
+      matchBaseUri: 'virtual://com.nimbalyst.browser/agent-a',
+    });
     expect((saved.root as any).openResources.map((r: any) => r.resource.resourceId)).toEqual(['/a.md', uri]);
     expect((saved.root as any).activeResourceId).toBe('/a.md');
     expect(store.get(workstreamStateAtom('root')).openResources).toEqual([]);
@@ -156,5 +172,70 @@ describe('agentBrowserTab helpers', () => {
       'virtual://com.nimbalyst.browser/agent-same?url=https%3A%2F%2Fexample.com&agent=1&session=c2&ws=root-same&project=%2FUsers%2Fme%2Fproject-a';
     await routeAgentBrowserTab(uri, 'c2');
     expect(store.get(workstreamStateAtom('root-same')).openResources.map((r) => r.resource.resourceId)).toEqual([uri]);
+  });
+
+  it('keeps both tabs when two opens append to one off-screen workstream at the same time', async () => {
+    // Stands in for main: reads see a snapshot, an append is applied in one step.
+    const disk: Record<string, any> = {
+      root: { openResources: [{ resource: { kind: 'file', resourceId: '/a.md', filePath: '/a.md' } }] },
+    };
+    const tick = () => new Promise((r) => setTimeout(r, 0));
+    const invoke = vi.fn(async (channel: string, arg: any) => {
+      if (channel === 'workspace:get-state') {
+        const snapshot = JSON.parse(JSON.stringify({ workstreamStates: disk }));
+        await tick();
+        return snapshot;
+      }
+      if (channel === 'workspace:set-workstream-state') {
+        await tick();
+        disk[arg.workstreamId] = arg.state;
+        return { success: true };
+      }
+      if (channel === 'workspace:append-workstream-resource') {
+        await tick();
+        const { entry, appended } = appendResourceToWorkstreamEntry(
+          disk[arg.workstreamId], arg.workstreamId, arg.resourceId, arg.matchBaseUri,
+        );
+        disk[arg.workstreamId] = entry;
+        return { success: true, appended };
+      }
+      return { success: true };
+    });
+    (window as any).electronAPI = { invoke };
+    const tab1 = 'virtual://com.nimbalyst.browser/agent-c1?agent=1';
+    const tab2 = 'virtual://com.nimbalyst.browser/agent-c2?agent=1';
+
+    await Promise.all([
+      appendResourceToSavedWorkstream('/Users/me/project-a', 'root', tab1, 'virtual://com.nimbalyst.browser/agent-c1'),
+      appendResourceToSavedWorkstream('/Users/me/project-a', 'root', tab2, 'virtual://com.nimbalyst.browser/agent-c2'),
+    ]);
+
+    expect(disk.root.openResources.map((r: any) => r.resource.resourceId)).toEqual(['/a.md', tab1, tab2]);
+  });
+
+  it("merges a tab appended in main into a window that has that project loaded, also when it arrives mid-load", async () => {
+    const tab = 'virtual://com.nimbalyst.browser/agent-live?agent=1';
+    initWorkstreamState('/Users/me/project-a');
+    applyAppendedWorkstreamResource('/Users/me/project-a', 'live-root', tab);
+    applyAppendedWorkstreamResource('/Users/me/project-a', 'live-root', tab);
+    expect(store.get(workstreamStateAtom('live-root')).openResources.map((r) => r.resource.resourceId)).toEqual([tab]);
+
+    // Another project loaded here: nothing changes in memory.
+    applyAppendedWorkstreamResource('/Users/me/project-b', 'other-root', tab);
+    expect(store.get(workstreamStateAtom('other-root')).openResources).toEqual([]);
+
+    // An append that lands while the project's states are being read is kept after the load.
+    let release!: (v: unknown) => void;
+    (window as any).electronAPI = {
+      invoke: vi.fn((channel: string) =>
+        channel === 'workspace:get-state' ? new Promise((r) => (release = r)) : Promise.resolve({ success: true }),
+      ),
+    };
+    const loading = loadWorkstreamStates('/Users/me/project-c');
+    const midTab = 'virtual://com.nimbalyst.browser/agent-mid?agent=1';
+    applyAppendedWorkstreamResource('/Users/me/project-c', 'mid-root', midTab);
+    release({ workstreamStates: { 'mid-root': { openResources: [] } } });
+    await loading;
+    expect(store.get(workstreamStateAtom('mid-root')).openResources.map((r) => r.resource.resourceId)).toEqual([midTab]);
   });
 });

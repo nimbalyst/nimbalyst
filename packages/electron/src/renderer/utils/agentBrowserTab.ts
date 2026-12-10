@@ -15,7 +15,9 @@ import { store } from '@nimbalyst/runtime/store';
 import { revealWorkstreamEditorAtom } from '../store/atoms/agentFileViewer';
 import {
   appendResourceToSavedWorkstream,
+  applyAppendedWorkstreamResource,
   dropWorkstreamResources,
+  isLoadingWorkstreamStates,
   fileResource,
   getLoadedWorkstreamProject,
   workstreamStateAtom,
@@ -154,7 +156,25 @@ export function initAgentBrowserTabListeners(): () => void {
       if (typeof payload?.sessionId === 'string') closeEndedBrowserSessionTab(payload.sessionId);
     },
   );
-  return typeof off === 'function' ? off : () => {};
+  // A tab main appended to a project's saved state: if that project is
+  // loaded here, put it in the live state too so this window's saves keep it.
+  const offAppended = window.electronAPI?.on?.(
+    'workspace:workstream-resource-appended',
+    (payload: { workspacePath?: string; workstreamId?: string; resourceId?: string; matchBaseUri?: string }) => {
+      const { workspacePath, workstreamId, resourceId, matchBaseUri } = payload ?? {};
+      if (!workspacePath || !workstreamId || !resourceId) return;
+      const loaded = getLoadedWorkstreamProject();
+      if (!isLoadingWorkstreamStates(workspacePath) && loaded === workspacePath) {
+        openAgentBrowserTabInWorkstream({ workstreamId, filePath: resourceId, foreground: false });
+        return;
+      }
+      applyAppendedWorkstreamResource(workspacePath, workstreamId, resourceId, matchBaseUri);
+    },
+  );
+  return () => {
+    if (typeof off === 'function') off();
+    if (typeof offAppended === 'function') offAppended();
+  };
 }
 
 /**
@@ -176,8 +196,11 @@ export async function routeAgentBrowserTab(
   const projectPath = params.get('project')?.trim() || null;
   const loaded = getLoadedWorkstreamProject();
   if (projectPath && loaded && projectPath !== loaded) {
-    await appendResourceToSavedWorkstream(projectPath, workstreamId, filePath, (id) =>
-      isSameVirtualBrowserTab(id, filePath),
+    await appendResourceToSavedWorkstream(
+      projectPath,
+      workstreamId,
+      filePath,
+      virtualBrowserTabBaseUri(filePath) ?? undefined,
     );
     return;
   }

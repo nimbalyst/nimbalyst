@@ -27,6 +27,7 @@
 import { atom } from 'jotai';
 import { atomFamily } from '../debug/atomFamilyRegistry';
 import { store } from '@nimbalyst/runtime/store';
+import { isSameWorkstreamResource } from '../../../shared/workstreamResourceAppend';
 import { agentFilePlacementAtom, setAgentFilePlacementAtom } from './agentFilePlacement';
 
 // ============================================================
@@ -1319,34 +1320,65 @@ export function getLoadedWorkstreamProject(): string | null {
 }
 
 /**
- * Append a resource to a workstream's saved state in another project, one
- * whose states are not loaded here. The tab then appears when that project
- * and workstream are shown. `isSame` skips the append when an equivalent
- * resource is already saved. The active tab is left alone.
+ * Append a tab to a workstream's saved state in a project whose states are
+ * not loaded in this window. Main applies it in one step to the stored entry,
+ * so concurrent appends (and a racing save of other fields) all survive, and
+ * tells any window that has the project loaded so its own next save keeps the
+ * tab. `matchBaseUri` treats a saved resource with that base as the same tab.
  */
 export async function appendResourceToSavedWorkstream(
   projectPath: string,
   workstreamId: string,
   resourceId: string,
-  isSame: (savedResourceId: string) => boolean = (id) => id === resourceId,
+  matchBaseUri?: string,
 ): Promise<boolean> {
-  const workspaceState = await window.electronAPI.invoke('workspace:get-state', projectPath);
-  const saved = workspaceState?.workstreamStates?.[workstreamId] as
-    | (LegacyWorkstreamTabState & Partial<WorkstreamState>)
-    | undefined;
-  const { openResources, activeResourceId } = migrateWorkstreamResources(saved);
-  if (openResources.some((t) => isSame(t.resource.resourceId))) return false;
-  const state = {
-    ...(saved ?? createDefaultState(workstreamId)),
-    openResources: [...openResources, { resource: fileResource(resourceId) }],
-    activeResourceId,
-  };
-  await window.electronAPI.invoke('workspace:set-workstream-state', {
+  const result = await window.electronAPI.invoke('workspace:append-workstream-resource', {
     workspacePath: projectPath,
     workstreamId,
-    state,
+    resourceId,
+    matchBaseUri,
   });
-  return true;
+  return result?.appended === true;
+}
+
+/** Project whose states are being read by `loadWorkstreamStates`, and appends that landed meanwhile. */
+let loadingWorkspacePath: string | null = null;
+let appendsDuringLoad: Array<{ workstreamId: string; resourceId: string; matchBaseUri?: string }> = [];
+
+function sameProjectPath(a: string | null, b: string | null): boolean {
+  const norm = (p: string | null) => (p ? p.replace(/[\\/]+$/, '') : p);
+  return !!a && !!b && norm(a) === norm(b);
+}
+
+/** True while this window is reading `workspacePath`'s saved workstream states. */
+export function isLoadingWorkstreamStates(workspacePath: string): boolean {
+  return sameProjectPath(loadingWorkspacePath, workspacePath);
+}
+
+/**
+ * Apply a tab main appended to `workspacePath`'s saved state to this window's
+ * loaded copy, so this window's next save of that workstream keeps it. Queued
+ * when the project's states are still being read, and ignored when another
+ * project is loaded here.
+ */
+export function applyAppendedWorkstreamResource(
+  workspacePath: string,
+  workstreamId: string,
+  resourceId: string,
+  matchBaseUri?: string,
+): void {
+  if (isLoadingWorkstreamStates(workspacePath)) {
+    appendsDuringLoad.push({ workstreamId, resourceId, matchBaseUri });
+    return;
+  }
+  if (!sameProjectPath(currentWorkspacePath, workspacePath)) return;
+  const state = store.get(workstreamStateAtom(workstreamId));
+  if (state.openResources.some((t) => isSameWorkstreamResource(t.resource.resourceId, resourceId, matchBaseUri))) {
+    return;
+  }
+  store.set(workstreamStateAtom(workstreamId), {
+    openResources: [...state.openResources, { resource: fileResource(resourceId) }],
+  });
 }
 
 /**
@@ -1363,6 +1395,8 @@ export function initWorkstreamState(workspacePath: string): void {
  */
 export async function loadWorkstreamStates(workspacePath: string): Promise<void> {
   currentWorkspacePath = workspacePath;
+  loadingWorkspacePath = workspacePath;
+  appendsDuringLoad = [];
 
   try {
     const workspaceState = await window.electronAPI.invoke('workspace:get-state', workspacePath);
@@ -1379,6 +1413,14 @@ export async function loadWorkstreamStates(workspacePath: string): Promise<void>
     }
     store.set(workstreamStatesAtom, map);
     store.set(workstreamStatesLoadedAtom, true);
+    if (loadingWorkspacePath === workspacePath) {
+      loadingWorkspacePath = null;
+      const pending = appendsDuringLoad;
+      appendsDuringLoad = [];
+      for (const a of pending) {
+        applyAppendedWorkstreamResource(workspacePath, a.workstreamId, a.resourceId, a.matchBaseUri);
+      }
+    }
 
     // console.log('[workstreamState] Loaded states for', map.size, 'workstreams');
 
@@ -1392,6 +1434,7 @@ export async function loadWorkstreamStates(workspacePath: string): Promise<void>
     // console.log('[workstreamState] Loaded active sessions for', worktreeMap.size, 'worktrees');
   } catch (err) {
     console.error('[workstreamState] Failed to load states:', err);
+    if (loadingWorkspacePath === workspacePath) loadingWorkspacePath = null;
     // Still mark as loaded so UI doesn't hang
     store.set(workstreamStatesLoadedAtom, true);
   }

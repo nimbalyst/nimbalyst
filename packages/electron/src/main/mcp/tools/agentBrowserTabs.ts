@@ -159,6 +159,13 @@ export interface AgentBrowserOpenDeps {
   generateTabId?: () => string;
   lookupWorktreeProject?: (path: string) => Promise<string | null | undefined>;
   getSession?: (sessionId: string) => Promise<AgentTabSessionRow | null | undefined>;
+  /** The window rail's own spelling of a project path (symlink and case aware), when a window has it. */
+  railProjectPath?: (projectPath: string) => Promise<string | undefined>;
+}
+
+async function defaultRailProjectPath(projectPath: string): Promise<string | undefined> {
+  const { findWorkspaceWindowMatch } = await import('../../window/WindowManager');
+  return findWorkspaceWindowMatch(projectPath)?.matchedPath;
 }
 
 export interface AgentTabSessionRow {
@@ -178,7 +185,7 @@ export interface AgentTabSessionRow {
 export async function resolveAgentTabOwner(
   agentSessionId: string | undefined,
   callerWorkspacePath: string | undefined,
-  deps?: Pick<AgentBrowserOpenDeps, 'getSession' | 'lookupWorktreeProject'>,
+  deps?: Pick<AgentBrowserOpenDeps, 'getSession' | 'lookupWorktreeProject' | 'railProjectPath'>,
 ): Promise<{ workstreamId?: string; projectPath?: string }> {
   const getSession =
     deps?.getSession ??
@@ -205,10 +212,18 @@ export async function resolveAgentTabOwner(
   } catch {
     // Unknown session: the tab goes to a workstream keyed by the session id.
   }
-  return {
-    workstreamId: rootId,
-    projectPath: await resolveBrowserJarProject(sessionProject || callerWorkspacePath, lookup),
-  };
+  const projectPath = await resolveBrowserJarProject(sessionProject || callerWorkspacePath, lookup);
+  // The renderer compares this with the project path it loaded, which is the
+  // window rail's spelling; use that spelling when a window has the project.
+  let railPath: string | undefined;
+  if (projectPath) {
+    try {
+      railPath = await (deps?.railProjectPath ?? defaultRailProjectPath)(projectPath);
+    } catch {
+      railPath = undefined;
+    }
+  }
+  return { workstreamId: rootId, projectPath: railPath || projectPath };
 }
 
 export interface AgentBrowserOpenResult {
