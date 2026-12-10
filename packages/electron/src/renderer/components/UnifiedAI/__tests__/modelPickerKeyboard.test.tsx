@@ -7,6 +7,7 @@ import { ModelSelector } from '../ModelSelector';
 import { AIInputControls } from '../AIInputControls';
 import { isOpenModelPickerShortcut } from '../AIInput';
 import { advancedSettingsAtom } from '../../../store/atoms/appSettings';
+import { settingAtom } from '../../../store/atoms/settingAtomFamily';
 
 vi.mock('@nimbalyst/runtime/ui/icons/MaterialSymbol', () => ({
   MaterialSymbol: () => null,
@@ -75,6 +76,28 @@ describe('AI model picker keyboard controls', () => {
     fireEvent.click(screen.getByTestId('model-picker'));
     expect(await screen.findByRole('button', { name: 'Haiku' })).toBeTruthy();
     expect(screen.queryByText('Loading models...')).toBeNull();
+  });
+
+  // Endpoint changes are broadcast to every window as a settings change; a
+  // mounted picker must reload rather than keep a stale endpoint list (#1568).
+  it('reloads the catalog when the OpenAI-compatible endpoint list changes', async () => {
+    const aiGetModels = vi.fn().mockResolvedValue({ success: true, grouped: {} });
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { aiGetModels } });
+    const testStore = createStore();
+    render(
+      <Provider store={testStore}>
+        <ModelSelector currentModel="claude:haiku" onModelChange={() => {}} />
+      </Provider>,
+    );
+    await waitFor(() => expect(aiGetModels).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      await testStore.set(settingAtom('ai.openAICompatible.endpoints'), [
+        { id: 'ep_1', name: 'Local', baseUrl: 'http://127.0.0.1:8000', manualModelIds: [] },
+      ]);
+    });
+
+    await waitFor(() => expect(aiGetModels).toHaveBeenCalledTimes(2));
   });
 
   it('opens from the input shortcut, then changes models with ArrowDown and Enter', async () => {

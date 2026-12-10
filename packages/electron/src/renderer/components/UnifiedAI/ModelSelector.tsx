@@ -19,6 +19,7 @@ import { registerClaudeCustomModelsFromCatalog } from '@nimbalyst/runtime/ai/cla
 import { registerModelEffortLevels } from '@nimbalyst/runtime/ai/server/effortLevels';
 import { getClaudeCodeModelLabel } from '../../utils/modelUtils';
 import { advancedSettingsAtom, aiProviderSettingsAtom } from '../../store/atoms/appSettings';
+import { settingAtom } from '../../store/atoms/settingAtomFamily';
 import { setWindowModeAtom } from '../../store/atoms/windowMode';
 import { navigateToSettingsAtom } from '../../store/atoms/settingsNavigation';
 import type { SettingsCategory } from '../Settings/SettingsSidebar';
@@ -86,6 +87,10 @@ export function ModelSelector({
   const aiProviderSettings = useAtomValue(aiProviderSettingsAtom);
   const advancedSettings = useAtomValue(advancedSettingsAtom);
   const { providers } = aiProviderSettings;
+  // OpenAI-compatible endpoints are their own setting, written by the main
+  // process and broadcast to every window. A change must reload the catalog
+  // like a provider-setting change does (#1568).
+  const openAICompatibleEndpoints = useAtomValue(settingAtom('ai.openAICompatible.endpoints'));
   const setWindowMode = useSetAtom(setWindowModeAtom);
   const navigateToSettings = useSetAtom(navigateToSettingsAtom);
   const menuRef = React.useRef<HTMLDivElement>(null);
@@ -149,7 +154,7 @@ export function ModelSelector({
   useEffect(() => {
     setModels({});
     void loadModels();
-  }, [providers, loadModels]);
+  }, [providers, openAICompatibleEndpoints, loadModels]);
 
   const handleModelSelect = (modelId: string) => {
     resetTypeahead();
