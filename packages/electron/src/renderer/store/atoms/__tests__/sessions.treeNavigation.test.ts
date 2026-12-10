@@ -22,7 +22,7 @@ import {
   type SessionMeta,
 } from '../sessions';
 import { initWorkstreamState, workstreamStateAtom } from '../workstreamState';
-import { createNewSessionActionAtom, selectChildSessionActionAtom, selectSessionActionAtom } from '../../actions/sessionHistoryActions';
+import { createNewSessionActionAtom, openSessionInTabActionAtom, selectChildSessionActionAtom, selectSessionActionAtom } from '../../actions/sessionHistoryActions';
 import { createWorkstreamAtom, selectedActiveSessionIdAtom, setActiveSessionInWorkstreamAtom } from '../sessions';
 const row = (
   id: string,
@@ -105,6 +105,24 @@ describe('tree navigation atoms', () => {
     finishOld({ success: true, counts: { leaf: 2 } });
     await older;
     expect(store.get(sessionRegistryAtom).get('leaf')?.uncommittedCount).toBe(0);
+  });
+
+  // A session chip, an agent link or quick-open lists sessions without the Git query.
+  it('keeps the badges already shown when a session is opened by id, then applies the counts Git returns', async () => {
+    const registry = new Map(store.get(sessionRegistryAtom));
+    registry.set('leaf', row('leaf', 'middle', { uncommittedCount: 2 }));
+    store.set(sessionRegistryAtom, registry);
+    let finishGit!: (value: unknown) => void;
+    window.electronAPI.invoke = vi.fn(async (channel: string) => {
+      if (channel === 'sessions:get-uncommitted-counts') return new Promise(resolve => { finishGit = resolve; });
+      if (channel === 'sessions:list') return { success: true, sessions: rows };
+      if (channel === 'sessions:list-children') return { success: true, children: rows.slice(1, 3) };
+      return { success: true };
+    }) as typeof window.electronAPI.invoke;
+    await store.set(openSessionInTabActionAtom, 'root');
+    expect(store.get(sessionRegistryAtom).get('leaf')?.uncommittedCount).toBe(2);
+    finishGit({ success: true, counts: { leaf: 1 } });
+    await vi.waitFor(() => expect(store.get(sessionRegistryAtom).get('leaf')?.uncommittedCount).toBe(1));
   });
 
   it('lists only sessions of the current workspace, the same rule the send path enforces (GitHub #1887)', async () => {

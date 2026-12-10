@@ -45,6 +45,7 @@ import {
   type SessionMeta,
 } from '../index';
 import { activeWorkspacePathAtom } from '../atoms/openProjects';
+import { refreshSessionCountsAtom } from '../atoms/sessions';
 import { openSessionInOwningProject } from './sessionNotificationNavigation';
 import { activeFileRepoPathAtom } from '../atoms/workspaceRepos';
 import { defaultAgentModelAtom, worktreesFeatureAvailableAtom, alphaFeatureEnabledAtom } from '../atoms/appSettings';
@@ -196,8 +197,15 @@ export const openSessionInTabActionAtom = atom(null, async (get, set, sessionId:
     if (get(activeWorkspacePathAtom) !== workspacePath) return;
 
     const registry = new Map(get(sessionRegistryAtom));
-    for (const row of result.sessions) registry.set(row.id, sessionListMetadata(row, workspacePath));
+    for (const row of result.sessions) {
+      const metadata = sessionListMetadata(row, workspacePath);
+      // This list skipped the Git query, so its rows carry no counts. Keep the
+      // badge already shown instead of zeroing it; the refresh below corrects it.
+      if (!metadata.remoteHostDeviceId) metadata.uncommittedCount = registry.get(row.id)?.uncommittedCount ?? 0;
+      registry.set(row.id, metadata);
+    }
     set(sessionRegistryAtom, registry);
+    void set(refreshSessionCountsAtom, workspacePath);
     await set(selectSessionActionAtom, sessionId);
   } catch (error) {
     console.error('[sessionHistoryActions] Failed to open session:', error);

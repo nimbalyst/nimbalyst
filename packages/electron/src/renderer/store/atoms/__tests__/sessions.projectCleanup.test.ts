@@ -84,10 +84,15 @@ describe('rail project switch session list', () => {
     const { initSessionList, sessionListRootAtom, sessionListLoadingAtom } = await import('../sessions');
     const row = (id: string, workspaceId: string) => ({ id, workspaceId, title: id, createdAt: 1, updatedAt: 1, sessionType: 'session' });
     const pending = deferred();
-    const invoke = vi.fn()
-      .mockResolvedValueOnce({ success: true, sessions: [row('a1', '/a')] })
-      .mockResolvedValueOnce({ success: true, sessions: [row('b1', '/b')] })
-      .mockReturnValueOnce(pending.promise);
+    // Each list refresh also asks for uncommitted counts, so answer by channel.
+    const lists: unknown[] = [
+      { success: true, sessions: [row('a1', '/a')] },
+      { success: true, sessions: [row('b1', '/b')] },
+      pending.promise,
+    ];
+    const invoke = vi.fn(async (channel: string) =>
+      channel === 'sessions:list' ? lists.shift() : { success: true, counts: {} });
+    const listCalls = () => invoke.mock.calls.filter(([channel]) => channel === 'sessions:list');
     vi.stubGlobal('window', { electronAPI: { invoke } });
 
     await initSessionList('/a');
@@ -98,7 +103,7 @@ describe('rail project switch session list', () => {
     pending.resolve({ success: true, sessions: [row('a1', '/a'), row('a2', '/a')] });
     await back;
     expect(store.get(sessionListRootAtom).map(s => s.id).sort()).toEqual(['a1', 'a2']);
-    expect(invoke).toHaveBeenCalledTimes(3);
+    expect(listCalls()).toHaveLength(3);
   });
 
   it('keeps the visible project list when the user switches back before the other project loads', async () => {
@@ -106,8 +111,11 @@ describe('rail project switch session list', () => {
     const { initSessionList, sessionListRootAtom, sessionListWorkspaceAtom } = await import('../sessions');
     const row = (id: string, workspaceId: string) => ({ id, workspaceId, title: id, createdAt: 1, updatedAt: 1, sessionType: 'session' });
     const slow = deferred();
-    const invoke = vi.fn(async (_channel: string, workspacePath: string) =>
-      workspacePath === '/d' && invoke.mock.calls.length === 2 ? slow.promise : { success: true, sessions: [row(`${workspacePath}1`, workspacePath)] });
+    let listsOfD = 0;
+    const invoke = vi.fn(async (channel: string, workspacePath: string) => {
+      if (channel !== 'sessions:list') return { success: true, counts: {} };
+      return workspacePath === '/d' && ++listsOfD === 1 ? slow.promise : { success: true, sessions: [row(`${workspacePath}1`, workspacePath)] };
+    });
     vi.stubGlobal('window', { electronAPI: { invoke } });
 
     await initSessionList('/c');

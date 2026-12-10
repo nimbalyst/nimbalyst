@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Desktop project doc sync skips undecryptable updates instead of applying placeholder paths or empty text, and checks superseded deferred operations before deleting or pushing files (#2108).
 - Session search repairs missing results and database maintenance no longer fails because of damaged search indexes after migration (#2110).
 - Fixed a page tag declaration that caused Gemini to reject OpenCode prompts before replying (#2105).
+- Loading the session list and switching to a child session no longer wait on Git status; uncommitted-change badges fill in once Git finishes (#2093).
 
 ### Removed
 <!-- Removed features go here -->
