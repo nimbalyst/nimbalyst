@@ -303,8 +303,12 @@ export function initFileStateListeners(workspacePath: string): () => void {
           // per file edit (see the note below on session-files:updated volume),
           // so coalesce the refresh per session instead of running a full
           // git:get-file-status over the session's edited-file list every time.
+          //
+          // `fresh`: an edit moves no git ref or index, so no change event
+          // invalidated main's shared status snapshot. Without it this refresh
+          // could be answered from a snapshot taken before the edit (#1729).
           sessionGitStatusRefresh.schedule(sessionId, () => {
-            void refreshSessionGitStatus(sessionId);
+            void refreshSessionGitStatus(sessionId, { fresh: true });
           });
 
           // Pending-review state refreshes separately via the debounced
@@ -379,7 +383,9 @@ export function initFileStateListeners(workspacePath: string): () => void {
             store.set(workspaceUncommittedFilesAtom(refreshPath), uncommittedResult.files);
           }
 
-          // 2. Refresh git status for ALL sessions in this workspace
+          // 2. Refresh git status for ALL sessions in this workspace. Main
+          // serves every session's list from one `git status` per repository
+          // for this change event (#1729), so this fan-out costs no spawns.
           const sessionsInWorkspace = Array.from(sessionWorkspaceRegistry.entries())
             .filter(([, wsPath]) => wsPath === refreshPath)
             .map(([sessionId]) => sessionId);
@@ -545,8 +551,11 @@ async function enrichEditsWithToolCallMatches(
 
 /**
  * Refresh git status for a specific session's files.
+ *
+ * Pass `fresh` when reacting to a working-tree edit rather than a
+ * `git:status-changed` event; see `GetFileStatusOptions` in main.
  */
-async function refreshSessionGitStatus(sessionId: string): Promise<void> {
+async function refreshSessionGitStatus(sessionId: string, options?: { fresh: boolean }): Promise<void> {
   const workspacePath = sessionWorkspaceRegistry.get(sessionId);
   if (!workspacePath) return;
 
@@ -560,7 +569,7 @@ async function refreshSessionGitStatus(sessionId: string): Promise<void> {
       return relativePath !== null ? relativePath : f.filePath;
     });
 
-    const result = await window.electronAPI.invoke('git:get-file-status', workspacePath, filePaths);
+    const result = await window.electronAPI.invoke('git:get-file-status', workspacePath, filePaths, options);
     if (result.success && result.status) {
       store.set(sessionGitStatusAtom(sessionId), result.status);
     }

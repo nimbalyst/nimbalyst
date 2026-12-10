@@ -1,6 +1,7 @@
 import { BrowserWindow } from 'electron';
 import { realpathSync } from 'fs';
 import log from 'electron-log/main';
+import { clearSharedGitStatusCache } from './GitStatusService';
 
 /** The branch/ahead/behind snapshot the title bar and Git panel both render. */
 export interface GitBranchStatusSnapshot {
@@ -32,6 +33,12 @@ export interface GitStatusChangedPayload {
 export interface GitStatusRefreshCoordinatorOptions {
   readStatus: (workspacePath: string) => Promise<GitBranchStatusSnapshot | null>;
   broadcast?: (payload: GitStatusChangedPayload) => void;
+  /**
+   * Invalidate the shared per-file status before broadcasting. Every renderer
+   * refreshes its sessions' file statuses on `git:status-changed`, and they
+   * must not be served a snapshot from before the operation (#1729).
+   */
+  invalidateFileStatus?: (workspacePath: string) => void;
 }
 
 function defaultBroadcast(payload: GitStatusChangedPayload): void {
@@ -57,6 +64,7 @@ function defaultBroadcast(payload: GitStatusChangedPayload): void {
 export class GitStatusRefreshCoordinator {
   private readonly readStatus: (workspacePath: string) => Promise<GitBranchStatusSnapshot | null>;
   private readonly broadcast: (payload: GitStatusChangedPayload) => void;
+  private readonly invalidateFileStatus: (workspacePath: string) => void;
   private readonly canonicalPaths = new Map<string, string>();
   /** Canonical path -> the refresh currently running for it. */
   private readonly inFlight = new Map<string, Promise<void>>();
@@ -67,6 +75,7 @@ export class GitStatusRefreshCoordinator {
   constructor(options: GitStatusRefreshCoordinatorOptions) {
     this.readStatus = options.readStatus;
     this.broadcast = options.broadcast ?? defaultBroadcast;
+    this.invalidateFileStatus = options.invalidateFileStatus ?? clearSharedGitStatusCache;
   }
 
   /**
@@ -97,6 +106,9 @@ export class GitStatusRefreshCoordinator {
   }
 
   private async refresh(workspacePath: string, canonical: string): Promise<void> {
+    // The operation has settled, so per-file status may have moved whether or
+    // not the branch read below succeeds.
+    this.invalidateFileStatus(workspacePath);
     let status: GitBranchStatusSnapshot | null;
     try {
       status = await this.readStatus(workspacePath);

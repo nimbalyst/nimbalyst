@@ -112,6 +112,30 @@ export function findGitRootForFileWith(
  * Inspired by Crystal's GitStatusManager, but simplified for our use case
  * of showing git status for edited files in the AgenticPanel.
  */
+/**
+ * One `git status --porcelain` of one repository, shared by every caller that
+ * asks about that repository until the repository changes (#1729).
+ */
+interface RepoStatusSnapshot {
+  /** The repository's generation when the spawn STARTED. */
+  generation: number;
+  takenAt: number;
+  statusMap: Map<string, FileGitStatus>;
+  /** Untracked entries git printed with a trailing slash, relative to the root. */
+  untrackedDirs: Set<string>;
+  /** Lazily computed files inside `untrackedDirs`, shared like the status. */
+  untrackedExpansion?: Promise<Set<string>>;
+}
+
+export interface GetFileStatusOptions {
+  /**
+   * The working tree changed since the last change event (an agent edited a
+   * file, which moves no git ref or index). Treat this request as the change
+   * signal: it gets a status taken after it arrived, never an older snapshot.
+   */
+  fresh?: boolean;
+}
+
 export class GitStatusService {
   private cache: Map<string, { status: GitStatusResult; timestamp: number }> = new Map();
   private readonly CACHE_TTL_MS = 5000; // 5 seconds cache
@@ -119,10 +143,26 @@ export class GitStatusService {
   // this generation prevents an older command from repopulating an invalidated
   // cache entry after it completes.
   private cacheGeneration = 0;
-  // Coalesce same-repository cache misses from independent status APIs. This
-  // holds only the child-process result; each caller still parses and caches
-  // its own result shape.
+  // Coalesce same-repository spawns. Keyed by the resolved root so two
+  // spellings of one repository share the child.
   private readonly inFlightGitStatus = new Map<string, Promise<string>>();
+
+  // Shared per-repository status (#1729). A repository's generation advances on
+  // every change signal (`clearCache` from the ref/index/gitignore watchers and
+  // the operation coordinator, or a `fresh` request). A snapshot serves any
+  // caller whose required generation it meets, so N sessions with N different
+  // file lists asking after one change event share one `git status`. The TTL
+  // stays as a second bound for callers that have no change signal at all
+  // (a focus refetch after an external edit).
+  private generationCounter = 0;
+  private allRootsGeneration = 0;
+  private readonly rootGenerations = new Map<string, number>();
+  private readonly snapshots = new Map<string, RepoStatusSnapshot>();
+  private readonly inFlightSnapshots = new Map<string, { generation: number; promise: Promise<RepoStatusSnapshot> }>();
+  // At most one spawn waits behind the running one. Every caller that needs a
+  // newer generation than the running spawn joins it; it captures the
+  // generation when it starts, which covers all of them.
+  private readonly queuedSnapshots = new Map<string, Promise<RepoStatusSnapshot>>();
   // Same coalescing, one layer down, for the untracked-directory expansion.
   // Keyed by repo root plus the exact directory set, so the three status APIs
   // share a single `git ls-files` whenever they are expanding the same
@@ -138,7 +178,11 @@ export class GitStatusService {
    * @param filePaths Array of file paths (relative to workspace) to check
    * @returns Map of file paths to their git status
    */
-  async getFileStatus(workspacePath: string, filePaths: string[]): Promise<GitStatusResult> {
+  async getFileStatus(
+    workspacePath: string,
+    filePaths: string[],
+    options: GetFileStatusOptions = {},
+  ): Promise<GitStatusResult> {
     if (!workspacePath || filePaths.length === 0) {
       return {};
     }
@@ -180,25 +224,14 @@ export class GitStatusService {
       return this.createEmptyResult(filePaths);
     }
 
-    // Cache key includes every owning root we are about to query, so a
-    // call mixing files from two different nested repos is cached
-    // separately from a call that hits only one of them.
-    const sortedRoots = Array.from(filesByRoot.keys()).sort();
-    const sortedFiles = [...filePaths].sort().join(',');
-    const cacheKey = `${workspacePath}\0${sortedRoots.join('\0')}\0${sortedFiles}`;
-    const cached = this.cache.get(cacheKey);
-    if (cached && Date.now() - cached.timestamp < this.CACHE_TTL_MS) {
-      return cached.status;
-    }
-
+    // No per-file-list cache: every list is filtered in memory from the one
+    // shared snapshot of each owning repository (#1729).
     const result: GitStatusResult = {};
-    const cacheGeneration = this.cacheGeneration;
 
     for (const [rootPath, rootFiles] of filesByRoot) {
-      let statusMap: Map<string, FileGitStatus>;
+      let snapshot: RepoStatusSnapshot;
       try {
-        const statusOutput = await this.executeGitStatus(rootPath);
-        statusMap = this.parseGitStatus(statusOutput);
+        snapshot = await this.readRepoStatus(rootPath, options);
       } catch (error) {
         logEbadfDiagnostic('GitStatusService', error);
         console.error('[GitStatusService] Error getting git status for root', rootPath, error);
@@ -209,6 +242,7 @@ export class GitStatusService {
         }
         continue;
       }
+      const statusMap = snapshot.statusMap;
 
       // git status --porcelain prints paths relative to the repo root. Convert
       // each requested filePath (may be absolute, may be relative to the
@@ -246,14 +280,24 @@ export class GitStatusService {
       // it applies the repo's ignore rules and stops at nested-repository
       // boundaries, so a gitignored file under an untracked directory is not
       // reported as untracked (NIM-1782).
-      const expandedFiles = new Set<string>();
+      let expandedFiles = new Set<string>();
       if (untrackedAncestors.size > 0) {
-        const ancestorDirs = Array.from(new Set(untrackedAncestors.values()))
-          .map(relDir => resolve(rootPath, relDir));
-        const expansions = await this.expandUntrackedDirectories(rootPath, ancestorDirs);
-        for (const relFiles of expansions.values()) {
-          for (const relFile of relFiles) {
-            expandedFiles.add(relFile);
+        const ancestors = Array.from(new Set(untrackedAncestors.values()));
+        if (ancestors.every(relDir => snapshot.untrackedDirs.has(relDir))) {
+          // Expand every untracked directory of this snapshot once, shared by
+          // all callers, rather than one `git ls-files` per caller's subset.
+          // Untracked directories in porcelain output never nest, so a file's
+          // membership in the union is the same as in its own ancestor's list.
+          expandedFiles = await this.expandSnapshotUntrackedDirectories(rootPath, snapshot);
+        } else {
+          const expansions = await this.expandUntrackedDirectories(
+            rootPath,
+            ancestors.map(relDir => resolve(rootPath, relDir)),
+          );
+          for (const relFiles of expansions.values()) {
+            for (const relFile of relFiles) {
+              expandedFiles.add(relFile);
+            }
           }
         }
       }
@@ -283,12 +327,148 @@ export class GitStatusService {
       result[fp] = { filePath: fp, status: 'untracked' };
     }
 
-    // Cache the result
-    if (this.cacheGeneration === cacheGeneration) {
-      this.cache.set(cacheKey, { status: result, timestamp: Date.now() });
+    return result;
+  }
+
+  /**
+   * The shared status of one repository, no older than the repository's
+   * generation when this call arrived (#1729).
+   *
+   * - A cached snapshot whose generation is current (and within the TTL) is
+   *   served without a spawn.
+   * - A spawn already running for the current generation is joined.
+   * - A spawn running for an OLDER generation is not: the caller joins the
+   *   single spawn queued behind it, so it never receives a pre-change result.
+   */
+  private readRepoStatus(rootPath: string, options: GetFileStatusOptions = {}): Promise<RepoStatusSnapshot> {
+    const root = resolve(rootPath);
+    if (options.fresh) {
+      this.rootGenerations.set(root, ++this.generationCounter);
+    }
+    const required = this.currentGeneration(root);
+
+    const snapshot = this.snapshots.get(root);
+    if (snapshot && snapshot.generation >= required && Date.now() - snapshot.takenAt < this.CACHE_TTL_MS) {
+      return Promise.resolve(snapshot);
     }
 
-    return result;
+    const running = this.inFlightSnapshots.get(root);
+    if (running && running.generation >= required) {
+      return running.promise;
+    }
+
+    const queued = this.queuedSnapshots.get(root);
+    if (queued) {
+      return queued;
+    }
+
+    if (running) {
+      const next = running.promise
+        .then(() => undefined, () => undefined)
+        .then(() => {
+          this.queuedSnapshots.delete(root);
+          return this.startRepoStatus(root, rootPath);
+        });
+      this.queuedSnapshots.set(root, next);
+      return next;
+    }
+
+    return this.startRepoStatus(root, rootPath);
+  }
+
+  private startRepoStatus(root: string, cwd: string): Promise<RepoStatusSnapshot> {
+    const generation = this.currentGeneration(root);
+    let promise: Promise<RepoStatusSnapshot>;
+    promise = this.executeGitStatus(cwd)
+      .then(output => {
+        const snapshot: RepoStatusSnapshot = {
+          generation,
+          takenAt: Date.now(),
+          statusMap: this.parseGitStatus(output),
+          untrackedDirs: this.parseUntrackedDirectories(output),
+        };
+        const existing = this.snapshots.get(root);
+        if (!existing || existing.generation <= generation) {
+          this.snapshots.set(root, snapshot);
+        }
+        return snapshot;
+      })
+      .finally(() => {
+        if (this.inFlightSnapshots.get(root)?.promise === promise) {
+          this.inFlightSnapshots.delete(root);
+        }
+      });
+    this.inFlightSnapshots.set(root, { generation, promise });
+    return promise;
+  }
+
+  private currentGeneration(root: string): number {
+    return Math.max(this.allRootsGeneration, this.rootGenerations.get(root) ?? 0);
+  }
+
+  /**
+   * Advance the generation of every repository `changedPath` can affect: the
+   * path itself, repositories below it, and the repository containing it.
+   */
+  private invalidateRepoStatus(changedPath?: string): void {
+    const generation = ++this.generationCounter;
+    if (!changedPath) {
+      this.allRootsGeneration = generation;
+      this.snapshots.clear();
+      return;
+    }
+    const changed = resolve(changedPath);
+    const roots = new Set<string>([
+      changed,
+      ...this.snapshots.keys(),
+      ...this.inFlightSnapshots.keys(),
+      ...this.rootGenerations.keys(),
+    ]);
+    for (const root of roots) {
+      if (root === changed || root.startsWith(changed + path.sep) || changed.startsWith(root + path.sep)) {
+        this.rootGenerations.set(root, generation);
+        this.snapshots.delete(root);
+      }
+    }
+  }
+
+  /**
+   * Untracked directories as git printed them: a `??` entry ending in `/`.
+   * Relative to the repository root, normalized like `parseGitStatus` keys.
+   */
+  private parseUntrackedDirectories(statusOutput: string): Set<string> {
+    const dirs = new Set<string>();
+    for (const line of statusOutput.split('\n')) {
+      if (!line.startsWith('?? ')) continue;
+      const rawPath = line.substring(3).replace(/^"|"$/g, '');
+      if (rawPath.endsWith('/')) {
+        dirs.add(this.normalizePath(rawPath));
+      }
+    }
+    return dirs;
+  }
+
+  /** Files git lists inside every untracked directory of `snapshot`, once per snapshot. */
+  private expandSnapshotUntrackedDirectories(
+    rootPath: string,
+    snapshot: RepoStatusSnapshot,
+  ): Promise<Set<string>> {
+    if (!snapshot.untrackedExpansion) {
+      const dirs = Array.from(snapshot.untrackedDirs).map(relDir => resolve(rootPath, relDir));
+      const expansion = this.expandUntrackedDirectories(rootPath, dirs).then(expansions => {
+        const files = new Set<string>();
+        for (const relFiles of expansions.values()) {
+          for (const relFile of relFiles) files.add(relFile);
+        }
+        return files;
+      });
+      // A failed expansion must not stick to the snapshot; the next caller retries.
+      expansion.catch(() => {
+        if (snapshot.untrackedExpansion === expansion) snapshot.untrackedExpansion = undefined;
+      });
+      snapshot.untrackedExpansion = expansion;
+    }
+    return snapshot.untrackedExpansion;
   }
 
   /**
@@ -296,7 +476,8 @@ export class GitStatusService {
    * @private
    */
   private async executeGitStatus(workspacePath: string): Promise<string> {
-    const inFlight = this.inFlightGitStatus.get(workspacePath);
+    const key = resolve(workspacePath);
+    const inFlight = this.inFlightGitStatus.get(key);
     if (inFlight) {
       return inFlight;
     }
@@ -319,11 +500,11 @@ export class GitStatusService {
         resolve(stdout);
       });
     }).finally(() => {
-      if (this.inFlightGitStatus.get(workspacePath) === statusPromise) {
-        this.inFlightGitStatus.delete(workspacePath);
+      if (this.inFlightGitStatus.get(key) === statusPromise) {
+        this.inFlightGitStatus.delete(key);
       }
     });
-    this.inFlightGitStatus.set(workspacePath, statusPromise);
+    this.inFlightGitStatus.set(key, statusPromise);
     // IMPORTANT: Don't trim() here as it removes the leading space from status codes.
     return statusPromise;
   }
@@ -551,11 +732,9 @@ export class GitStatusService {
 
     const cacheGeneration = this.cacheGeneration;
     try {
-      // Get git status for the entire repository using porcelain format
-      const statusOutput = await this.executeGitStatus(workspacePath);
-
-      // Parse status output
-      const statusMap = this.parseGitStatus(statusOutput);
+      // The shared snapshot of this repository (#1729): the same `git status`
+      // that serves every session's file list for this generation.
+      const { statusMap } = await this.readRepoStatus(workspacePath);
 
       // Expand every collapsed untracked directory in one batched git call
       // before building the result, so the output order below is unchanged.
@@ -902,11 +1081,9 @@ export class GitStatusService {
 
     const cacheGeneration = this.cacheGeneration;
     try {
-      // Get git status for the entire repository using porcelain format
-      const statusOutput = await this.executeGitStatus(workspacePath);
-
-      // Parse status output
-      const statusMap = this.parseGitStatus(statusOutput);
+      // The shared snapshot of this repository (#1729): the same `git status`
+      // that serves every session's file list for this generation.
+      const { statusMap } = await this.readRepoStatus(workspacePath);
 
       // Expand every collapsed untracked directory in one batched git call.
       const untrackedDirs = this.collectUntrackedDirectories(workspacePath, statusMap);
@@ -1036,19 +1213,14 @@ export class GitStatusService {
    */
   clearCache(workspacePath?: string): void {
     this.cacheGeneration += 1;
+    this.invalidateRepoStatus(workspacePath);
     if (workspacePath) {
       // Clear cache entries for this workspace.
       //
-      // Two key shapes coexist:
-      //   1) `${workspacePath}:uncommitted` and `${workspacePath}\0all-statuses`
-      //      and the legacy `${workspacePath}:${filePaths}` shape used by older
-      //      `getFileStatus` callers.
-      //   2) The new nested-repo `${workspacePath}\0${sortedRoots}\0${files}`
-      //      shape introduced for the multi-root grouping in `getFileStatus`.
-      //
-      // The colon-prefix predicate alone misses the new null-byte keys, so a
-      // git ref-watcher invalidation would leave per-file cache entries stale
-      // for up to the 5 second TTL. Match either separator here.
+      // The derived caches use `${workspacePath}:uncommitted`,
+      // `${workspacePath}:worktree-modified` and `${workspacePath}\0all-statuses`,
+      // so match either separator. The shared per-repository snapshots that
+      // `getFileStatus` reads are invalidated above by generation.
       const keysToDelete: string[] = [];
       for (const key of this.cache.keys()) {
         if (key.startsWith(`${workspacePath}:`) || key.startsWith(`${workspacePath}\0`)) {
@@ -1062,6 +1234,22 @@ export class GitStatusService {
     }
   }
 
+}
+
+let sharedGitStatusService: GitStatusService | null = null;
+
+/**
+ * The process-wide instance the git status IPC handlers serve from. Change
+ * signals must reach this instance, or its snapshots go stale.
+ */
+export function getSharedGitStatusService(): GitStatusService {
+  if (!sharedGitStatusService) sharedGitStatusService = new GitStatusService();
+  return sharedGitStatusService;
+}
+
+/** Invalidate the shared status of the repositories `workspacePath` can affect. */
+export function clearSharedGitStatusCache(workspacePath?: string): void {
+  sharedGitStatusService?.clearCache(workspacePath);
 }
 
 function runGitText(workspacePath: string, args: string[]): Promise<string | null> {
