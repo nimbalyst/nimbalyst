@@ -222,6 +222,7 @@ import {
 } from './protocols/collabAssetProtocol';
 import { SessionNamingService } from './services/SessionNamingService';
 import { SessionWakeupScheduler } from './services/SessionWakeupScheduler';
+import { createSessionWakeupExecutor } from './services/sessionWakeupExecutor';
 import { createSessionWakeup } from './services/sessionWakeupCreation';
 import { configureUsageLimitAutoResume } from './services/ai/usageLimitAutoResume';
 import { getSettingsService } from './services/SettingsService';
@@ -2969,18 +2970,17 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
         const scheduler = SessionWakeupScheduler.getInstance();
         scheduler.configure({
             store: getSessionWakeupsStore(),
-            executor: async ({ sessionId, workspacePath, prompt }) => {
-                if (!aiSvcRef) {
-                    return { triggered: false };
-                }
-                await aiSvcRef.queueWakeupPrompt(sessionId, prompt);
-                const outcome = await aiSvcRef.driveQueuedPrompts(sessionId, workspacePath, 'wakeup');
-                // A deferred outcome still counts as triggered: the queue driver
-                // owns the retry from here. Reporting false would send the row
-                // back to waiting-for-workspace, and re-firing this executor
-                // would queue a second copy of the same prompt (#962).
-                return { triggered: outcome.kind !== 'failed' };
-            },
+            executor: aiSvcRef
+                ? createSessionWakeupExecutor({
+                    queueWakeupPrompt: (sessionId, prompt) => aiSvcRef.queueWakeupPrompt(sessionId, prompt),
+                    stopQueuedPrompt: async (promptId) => {
+                        const { getQueuedPromptsStore } = await import('./services/RepositoryManager');
+                        const { QUEUED_PROMPT_STOPPED_MESSAGE } = await import('./services/PGLiteQueuedPromptsStore');
+                        await getQueuedPromptsStore().fail(promptId, QUEUED_PROMPT_STOPPED_MESSAGE);
+                    },
+                    drive: (sessionId, workspacePath) => aiSvcRef.driveQueuedPrompts(sessionId, workspacePath, 'wakeup'),
+                })
+                : async () => ({ triggered: false }),
             broadcastChanged: (row) => {
                 for (const window of BrowserWindow.getAllWindows()) {
                     if (!window.isDestroyed()) {

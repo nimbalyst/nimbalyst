@@ -54,6 +54,8 @@ import { createPGLiteSessionWakeupsStore } from '../../../PGLiteSessionWakeupsSt
 import { SessionWakeupScheduler } from '../../../SessionWakeupScheduler';
 import { registerTurnControlHandlers } from '../registerTurnControlHandlers';
 import { stopClaudeCliTurn } from '../../stopSessionQueuedWork';
+import { createSessionWakeupExecutor } from '../../../sessionWakeupExecutor';
+import { QUEUED_PROMPT_STOPPED_MESSAGE } from '../../../PGLiteQueuedPromptsStore';
 import type { AIServiceContext } from '../AIServiceContext';
 
 describe('ai:cancelRequest (#1744)', () => {
@@ -166,5 +168,48 @@ describe('ai:cancelRequest (#1744)', () => {
     expect((await wakeupsStore.get('cw1'))?.status).toBe('cancelled');
     expect(await scheduler.runNow('cw1')).toBeNull();
     expect(executor).not.toHaveBeenCalled();
+  });
+
+  // Review V2-03: a wakeup already firing when Stop ran used to queue and
+  // drive its prompt after Stop had swept the queue, and its row read 'fired'.
+  it('keeps a wakeup that was already firing from queueing or starting a turn after Stop', async () => {
+    const store = mocks.queueStore;
+    const wakeupsStore = createPGLiteSessionWakeupsStore(sqlite as never);
+    let resume!: () => void;
+    const paused = new Promise<void>((resolve) => { resume = resolve; });
+    let reached!: () => void;
+    const atPause = new Promise<void>((resolve) => { reached = resolve; });
+    const drive = vi.fn(async () => ({ kind: 'started' }));
+    const executor = createSessionWakeupExecutor({
+      queueWakeupPrompt: async (sessionId, prompt) => {
+        reached();
+        await paused;
+        return store.create({ id: 'from-wakeup', sessionId, prompt });
+      },
+      stopQueuedPrompt: (id) => store.fail(id, QUEUED_PROMPT_STOPPED_MESSAGE),
+      drive,
+    });
+    const scheduler = SessionWakeupScheduler.getInstance();
+    scheduler.configure({ store: wakeupsStore, executor, broadcastChanged: () => {}, hasWorkspaceWindow: () => true });
+    await scheduler.start();
+    await wakeupsStore.create({ id: 'fw1', sessionId: 's1', workspaceId: '/ws', prompt: 'continue', fireAt: Date.now() + 60_000 });
+    await scheduler.runNow('fw1');
+    await atPause;
+    expect((await wakeupsStore.get('fw1'))?.status).toBe('firing');
+
+    registerTurnControlHandlers({
+      analytics: { sendEvent: vi.fn() },
+      sessionsProcessingQueue: new Set<string>(),
+      publishQueueStateToSync: vi.fn(async () => {}),
+      forceSessionIdleOnCancel: vi.fn(async () => {}),
+    } as unknown as AIServiceContext);
+    await mocks.handlers.get('ai:cancelRequest')!({}, 's1');
+
+    resume();
+    await vi.waitFor(async () => expect((await wakeupsStore.get('fw1'))?.status).not.toBe('firing'));
+    expect(drive).not.toHaveBeenCalled();
+    expect(await store.listPending('s1')).toEqual([]);
+    expect((await store.get('from-wakeup'))?.status ?? 'never queued').toMatch(/stopped|never queued/);
+    expect((await wakeupsStore.get('fw1'))?.status).toBe('cancelled');
   });
 });

@@ -24,6 +24,7 @@ import {
   type SessionWakeup,
   type SessionWakeupsStore,
 } from './PGLiteSessionWakeupsStore';
+import { sessionStopGeneration } from './ai/sessionStopGeneration';
 
 const logger = log.scope('SessionWakeupScheduler');
 
@@ -37,7 +38,9 @@ export type WakeupExecutor = (args: {
   sessionId: string;
   workspacePath: string;
   prompt: string;
-}) => Promise<{ triggered: boolean }>;
+  /** True once a user Stop has run on the session since this wakeup began firing (#1744). */
+  isStopped?: () => boolean;
+}) => Promise<{ triggered: boolean; stopped?: boolean }>;
 
 export interface SessionWakeupSchedulerDeps {
   store: SessionWakeupsStore;
@@ -238,6 +241,14 @@ export class SessionWakeupScheduler {
     await this.armNext();
   }
 
+  /** A user Stop ran while this wakeup was firing: record it cancelled, not fired (#1744). */
+  private async markStoppedWhileFiring(id: string): Promise<void> {
+    if (!this.deps) return;
+    logger.info('Wakeup was firing when its session was stopped; marking it cancelled', { id });
+    const cancelled = await this.deps.store.cancelFiring(id);
+    if (cancelled) this.deps.broadcastChanged(cancelled);
+  }
+
   private async fire(row: SessionWakeup): Promise<void> {
     if (!this.deps) return;
     const hasWindow = this.deps.hasWorkspaceWindow
@@ -254,6 +265,10 @@ export class SessionWakeupScheduler {
       return;
     }
 
+    // #1744: read before the row turns 'firing'. Stop cancels only wakeups that
+    // have not started firing; one already firing checks this instead.
+    const stopGeneration = sessionStopGeneration(row.sessionId);
+    const isStopped = () => sessionStopGeneration(row.sessionId) !== stopGeneration;
     const firingRow = await this.deps.store.markFiring(row.id);
     if (!firingRow) {
       logger.warn('Failed to mark wakeup firing (status changed)', { id: row.id });
@@ -266,7 +281,13 @@ export class SessionWakeupScheduler {
         sessionId: row.sessionId,
         workspacePath: row.workspaceId,
         prompt: row.prompt,
+        isStopped,
       });
+
+      if (result.stopped || isStopped()) {
+        await this.markStoppedWhileFiring(row.id);
+        return;
+      }
 
       if (!result.triggered) {
         const waitingRow = await this.deps.store.markWaitingForWorkspace(row.id);
@@ -280,6 +301,10 @@ export class SessionWakeupScheduler {
         notifyWakeupFired(fired);
       }
     } catch (error) {
+      if (isStopped()) {
+        await this.markStoppedWhileFiring(row.id);
+        return;
+      }
       const message = error instanceof Error ? error.message : String(error);
       logger.error('Wakeup execution failed', { id: row.id, error: message });
       const failed = await this.deps.store.markFailed(row.id, message);
