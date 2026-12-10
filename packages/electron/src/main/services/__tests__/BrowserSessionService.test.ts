@@ -566,6 +566,41 @@ describe('BrowserSessionService agent-owned tabs', () => {
   });
 });
 
+describe('BrowserSessionService agent tab owner window', () => {
+  afterEach(() => {
+    BrowserSessionService.__resetForTests();
+    for (const w of fakes.createdWindows as Array<{ destroy(): void }>) w.destroy();
+    fakes.createdWindows.length = 0;
+    fakes.createdViews.length = 0;
+  });
+
+  it('destroys a parked agent tab when the workspace window that opened it closes', () => {
+    const service = BrowserSessionService.getInstance();
+    const owner = new BrowserWindow() as unknown as BrowserWindow & { destroy(): void };
+    service.createSession({
+      sessionId: 'browser-virtual:agent-owned-by-window',
+      url: 'https://example.com',
+      agentOwned: true,
+      ownerWindow: owner,
+    });
+    expect(service.hasSession('browser-virtual:agent-owned-by-window')).toBe(true);
+    owner.destroy();
+    expect(service.hasSession('browser-virtual:agent-owned-by-window')).toBe(false);
+  });
+
+  it('keeps destroying on owner close after the tab was attached to it and detached again', () => {
+    const service = BrowserSessionService.getInstance();
+    const owner = new BrowserWindow() as unknown as BrowserWindow & { destroy(): void };
+    const id = 'browser-virtual:agent-attach-detach';
+    service.createSession({ sessionId: id, url: 'https://example.com', agentOwned: true, ownerWindow: owner });
+    service.attachToWindow(id, owner, { x: 10, y: 10, width: 300, height: 200 });
+    service.detachFromWindow(id);
+    expect(service.hasSession(id)).toBe(true);
+    owner.destroy();
+    expect(service.hasSession(id)).toBe(false);
+  });
+});
+
 describe('resolveBrowserPartitionName', () => {
   it('gives each project its own persistent partition by default', () => {
     const a = resolveBrowserPartitionName(undefined, '/Users/me/project-a');

@@ -96,6 +96,7 @@ describe('agentBrowserTabs', () => {
       agentOwned: true,
       viewport: undefined,
       workspacePath: undefined,
+      ownerWindow: expect.anything(),
     });
     expect(send).toHaveBeenCalledWith(
       'open-workspace-file',
@@ -180,6 +181,7 @@ describe('agentBrowserTabs', () => {
       url: 'https://www.paypal.com/challenge',
       agentOwned: true,
       viewport: undefined,
+      ownerWindow: expect.anything(),
     });
     expect(send).toHaveBeenCalledWith(
       'open-workspace-file',

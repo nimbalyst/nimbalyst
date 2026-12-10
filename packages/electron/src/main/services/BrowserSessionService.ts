@@ -71,6 +71,11 @@ export interface BrowserSessionInitOptions {
    */
   agentOwned?: boolean;
   /**
+   * Workspace window an agent-owned tab belongs to. The session is destroyed
+   * when that window closes, even while it is parked off-screen.
+   */
+  ownerWindow?: BrowserWindow;
+  /**
    * Logical viewport for a headless or initially parked agent session, in CSS
    * pixels. Defaults to a desktop preset. Once attached to an editor tab, the
    * size is driven by the editor placeholder's bounds.
@@ -137,6 +142,8 @@ interface SessionEntry {
   headless: boolean;
   /** Agent-opened browser tab that parks off-screen when detached. */
   agentOwned: boolean;
+  /** Window whose close destroys this agent-owned session, if any. */
+  ownerWindowId: number | null;
   /**
    * Set while an editor-backed view is moved into the shared off-screen host
    * window because its placeholder lies entirely outside `hostWindow` (e.g. an
@@ -513,6 +520,7 @@ export class BrowserSessionService extends EventEmitter {
       requestedBounds: null,
       headless,
       agentOwned,
+      ownerWindowId: null,
       parkedIn: null,
       lastUsedAt: Date.now(),
       state: {
@@ -543,6 +551,12 @@ export class BrowserSessionService extends EventEmitter {
       const vp = opts.viewport ?? DEFAULT_HEADLESS_VIEWPORT;
       this.parkDetachedAgentSession(entry, vp);
       this.startHeadlessReaper();
+      if (opts.ownerWindow && !opts.ownerWindow.isDestroyed()) {
+        // A parked tab has no host window of its own, so tie its life to the
+        // workspace window that opened it.
+        entry.ownerWindowId = opts.ownerWindow.id;
+        this.installWindowCloseListener(opts.ownerWindow, opts.sessionId);
+      }
     }
 
     // Kick off the initial load. We intentionally do not await -- the renderer
@@ -600,6 +614,9 @@ export class BrowserSessionService extends EventEmitter {
       );
     }
 
+    if (entry.ownerWindowId !== null) {
+      this.removeWindowCloseListener(entry.ownerWindowId, sessionId);
+    }
     this.sessions.delete(sessionId);
     this.maybeTeardownHeadlessHost();
     logger.main.info(`[BrowserSessionService] Destroyed session ${sessionId}`);
@@ -630,7 +647,9 @@ export class BrowserSessionService extends EventEmitter {
           // ignore -- detach is best-effort
         }
       }
-      this.removeWindowCloseListener(entry.hostWindow.id, sessionId);
+      if (entry.hostWindow.id !== entry.ownerWindowId) {
+        this.removeWindowCloseListener(entry.hostWindow.id, sessionId);
+      }
     }
 
     // A parked view stays off screen until setBounds sees an on-screen rect.
@@ -660,7 +679,9 @@ export class BrowserSessionService extends EventEmitter {
           );
         }
       }
-      this.removeWindowCloseListener(entry.hostWindow.id, sessionId);
+      if (entry.hostWindow.id !== entry.ownerWindowId) {
+        this.removeWindowCloseListener(entry.hostWindow.id, sessionId);
+      }
     }
     entry.hostWindow = null;
     entry.bounds = null;

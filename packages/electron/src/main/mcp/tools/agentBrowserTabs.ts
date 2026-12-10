@@ -178,7 +178,8 @@ export async function handleAgentBrowserOpenSession(opts: {
   agentSessionId?: string;
   /** Calling agent's project or worktree; selects the project's cookie jar. */
   workspacePath?: string;
-  targetWindow: Pick<BrowserWindow, 'webContents'>;
+  /** Workspace window the tab opens in; closing it ends the session. */
+  targetWindow: BrowserWindow;
   deps?: AgentBrowserOpenDeps;
 }): Promise<AgentBrowserOpenResult | null> {
   const { args, agentSessionId, targetWindow, deps } = opts;
@@ -220,6 +221,7 @@ export async function handleAgentBrowserOpenSession(opts: {
           url: promoteUrl,
           agentOwned: true,
           viewport,
+          ownerWindow: targetWindow,
         });
         service.destroySession(resolvedId);
         tabMetaByRealSessionId.set(realSessionId, { tabId, title, agentSessionId });
@@ -290,6 +292,7 @@ export async function handleAgentBrowserOpenSession(opts: {
       agentOwned: true,
       viewport,
       workspacePath,
+      ownerWindow: targetWindow,
     });
     tabMetaByRealSessionId.set(realSessionId, { tabId, title, agentSessionId });
     if (requestedName) {
