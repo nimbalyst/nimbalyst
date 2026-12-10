@@ -1374,7 +1374,14 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
             // task_started or task_notification (V1-20).
             if (item.kind === 'tool_result' && !item.isError && isLeadToolResultChunk(chunk)) {
               const launchedShell = backgroundShellIdFromAcknowledgement(item.content);
-              if (launchedShell && !this.activeTasks.has(launchedShell)) this.launchedShellsAwaitingStart.add(launchedShell);
+              const tracked = launchedShell ? this.activeTasks.get(launchedShell) : undefined;
+              if (launchedShell && !tracked) this.launchedShellsAwaitingStart.add(launchedShell);
+              // Already tracked (it may even have ended before its acknowledgement
+              // arrived): the acknowledgement is its background evidence, which
+              // releases a result held for lack of it (V1-21).
+              if (tracked && recordBackgroundEvidence(tracked, this.drainTerminalNotifications)) {
+                this.emitTaskUpdate(sessionId).catch(() => {});
+              }
             }
             if ((beforeOwnReply || (state.completeEmitted && (this.drainingBackgroundTasks || this.awaitingPromptSuggestion))) && item.kind !== 'system_task') {
               continue;

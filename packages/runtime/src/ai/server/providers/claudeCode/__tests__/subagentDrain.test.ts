@@ -18,7 +18,7 @@ import {
   buildTaskResultContinuationMessage,
   summarizeBackgroundWait,
 } from '../subagentDrain';
-import { adoptAcknowledgedLaunch, applySystemTaskChunk, type TrackedSystemTask } from '../systemTaskChunks';
+import { adoptAcknowledgedLaunch, applySystemTaskChunk, recordBackgroundEvidence, type TrackedSystemTask } from '../systemTaskChunks';
 
 describe('shouldSettleTaskFromToolResult', () => {
   it('keeps a shell running only for its own launch acknowledgement', () => {
@@ -539,7 +539,7 @@ describe('summarizeBackgroundWait', () => {
 // CLI acknowledged as launched must never end up in neither the acknowledged set
 // nor a running tracked entry while it may still be running.
 describe('acknowledged launch across every task event', () => {
-  type Prior = 'acknowledged' | 'tracked running' | 'unknown';
+  type Prior = 'acknowledged' | 'tracked running' | 'tracked terminal' | 'unknown';
   type After = 'acknowledged' | 'running' | 'terminal' | 'neither';
   const events: Array<{ name: string; subtype: string; chunk: Record<string, unknown>; terminal: { draining: boolean; idle: boolean } }> = [
     { name: 'task_started', subtype: 'task_started', chunk: { task_type: 'local_bash', description: 'sleep 300' }, terminal: { draining: false, idle: false } },
@@ -558,6 +558,9 @@ describe('acknowledged launch across every task event', () => {
     if (prior === 'acknowledged') acknowledged.add('shellB');
     if (prior === 'tracked running') {
       tasks.set('shellB', { taskId: 'shellB', description: 'sleep 300', taskType: 'local_bash', status: 'running', startedAt: 1, isBackgrounded: true, toolCount: 0, tokenCount: 0, durationMs: 0 });
+    }
+    if (prior === 'tracked terminal') {
+      tasks.set('shellB', { taskId: 'shellB', description: 'sleep 300', taskType: 'local_bash', status: 'completed', startedAt: 1, isBackgrounded: true, terminalNotified: true, summary: 'first', toolCount: 0, tokenCount: 0, durationMs: 0 });
     }
     const adopted = adoptAcknowledgedLaunch({ subtype: event.subtype, chunk: { task_id: 'shellB', ...event.chunk }, tasks, acknowledged });
     applySystemTaskChunk({ subtype: event.subtype, chunk: adopted.chunk, tasks, draining, graceExpired: false, notifications });
@@ -579,9 +582,50 @@ describe('acknowledged launch across every task event', () => {
           expect(task?.isBackgrounded).toBe(true);
           if (event.subtype === 'task_notification') expect(notifications).toHaveLength(1);
         }
+        // Terminal is absorbing, and a recorded result is neither rewritten nor recorded again (V1-21).
+        const ended = run('tracked terminal', event, draining);
+        expect(ended.after).toBe('terminal');
+        expect(ended.task?.status).toBe('completed');
+        expect(ended.task?.summary).toBe('first');
+        expect(ended.notifications).toHaveLength(0);
+        // Never acknowledged or tracked: only a start opens a running entry; a
+        // notification leaves an ended one with its result held, nothing else changes.
         const unknown = run('unknown', event, draining);
-        expect(unknown.after).toBe(event.subtype === 'task_started' ? 'running' : 'neither');
+        expect(unknown.after).toBe(event.subtype === 'task_started' ? 'running'
+          : event.subtype === 'task_notification' ? 'terminal' : 'neither');
+        expect(unknown.notifications).toHaveLength(0);
       });
     }
   }
+});
+
+describe('an ended task stays ended (V1-21)', () => {
+  const shell = (fields: Partial<TrackedSystemTask>): TrackedSystemTask => ({ taskId: 'shellB', description: 'sleep 300', taskType: 'local_bash', status: 'running', startedAt: 1, isBackgrounded: true, toolCount: 0, tokenCount: 0, durationMs: 0, ...fields });
+  const apply = (tasks: Map<string, TrackedSystemTask>, notifications: Parameters<typeof applySystemTaskChunk>[0]['notifications'], subtype: string, chunk: Record<string, unknown>) =>
+    applySystemTaskChunk({ subtype, chunk: { task_id: 'shellB', ...chunk }, tasks, draining: false, graceExpired: false, notifications });
+
+  it('records the notification of a task that ended without one, with the notification\'s status, once', () => {
+    for (const ended of [shell({ status: 'stopped' }), shell({ status: 'completed' })]) {
+      const tasks = new Map([['shellB', ended]]);
+      const notifications: Parameters<typeof applySystemTaskChunk>[0]['notifications'] = [];
+      apply(tasks, notifications, 'task_notification', { status: 'completed', summary: 'done' });
+      apply(tasks, notifications, 'task_notification', { status: 'failed', summary: 'again' });
+      apply(tasks, notifications, 'task_started', { task_type: 'local_bash' });
+      expect(notifications.map((n) => [n.status, n.summary])).toEqual([['completed', 'done']]);
+      expect(tasks.get('shellB')?.status).toBe('completed');
+    }
+  });
+
+  it('holds the result of a notification for an unseen task until its acknowledgement, and never runs it', () => {
+    const tasks = new Map<string, TrackedSystemTask>();
+    const notifications: Parameters<typeof applySystemTaskChunk>[0]['notifications'] = [];
+    apply(tasks, notifications, 'task_notification', { status: 'completed', summary: 'done' });
+    apply(tasks, notifications, 'task_started', { task_type: 'local_bash' });
+    apply(tasks, notifications, 'task_updated', { patch: { status: 'running' } });
+    expect(tasks.get('shellB')?.status).toBe('completed');
+    expect(notifications).toHaveLength(0);
+    recordBackgroundEvidence(tasks.get('shellB')!, notifications);
+    recordBackgroundEvidence(tasks.get('shellB')!, notifications);
+    expect(notifications.map((n) => n.summary)).toEqual(['done']);
+  });
 });

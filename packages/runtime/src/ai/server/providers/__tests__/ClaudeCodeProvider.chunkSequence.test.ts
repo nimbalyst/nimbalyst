@@ -2074,6 +2074,53 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
     });
   }
 
+  // V1-21: B's notification overtook its task_started. The late start made the
+  // finished B running again, so once A settled the drain waited on B forever.
+  it('does not revive a shell whose start arrives after its notification', async () => {
+    const { provider } = await makeProvider();
+    const live = liveQuery();
+    queryMock.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+      live.attach(prompt);
+      return live.query;
+    });
+    const idleMessages: Array<{ message: string; kind?: string }> = [];
+    const wakeTurns: Promise<unknown>[] = [];
+    const wake: StreamChunk[] = [];
+    provider.on('teammate:messageWhileIdle', (payload) => {
+      idleMessages.push(payload);
+      wakeTurns.push(runTurn(provider, payload.message, (chunk) => wake.push(chunk)));
+    });
+
+    live.send(
+      INIT_CHUNK,
+      leadToolUse('msg_1', 'toolu_task_1', 'sleep 4'),
+      backgroundShell('task_1', 'sleep 4'),
+      launchAck('toolu_task_1'),
+      leadToolUse('msg_0', 'toolu_B', 'sleep 300'),
+      SHELL_B_ACK,
+      { ...shellSettled('shellB'), description: 'sleep 300' },
+      SHELL_B_STARTED,
+      assistantText('msg_2', 'STORY'),
+      LEAD_RESULT,
+    );
+    const firstTurn = runTurn(provider, 'start both shells, then write a story');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(idleMessages).toHaveLength(0);
+    live.send(shellSettled('task_1'));
+    await waitFor(() => idleMessages.length === 1);
+    await firstTurn;
+    expect(idleMessages[0].message.split('"sleep 4"')).toHaveLength(2);
+    expect(idleMessages[0].message.split('"sleep 300"')).toHaveLength(2);
+
+    // The wake turn is the CLI's own turn about the results; nothing keeps it draining.
+    live.send(INIT_CHUNK, assistantText('msg_reply', 'WAKE_ANSWER'), LEAD_RESULT);
+    await Promise.all(wakeTurns);
+    expect(wake.filter((chunk) => chunk.type === 'text').map((chunk) => chunk.content)).toEqual(['WAKE_ANSWER']);
+    expect(provider.canAcceptFollowUpDuringDrain()).toBe(false);
+    expect(provider.willResumeAfterCompletion()).toBe(false);
+    expect(idleMessages).toHaveLength(1);
+  });
+
   // V1-20: when the CLI goes away under the wake turn, whatever was tracked as
   // running in it died with it. It is reaped, so the next turn does not drain
   // on a dead shell, and the result the wake turn was holding still goes out.
