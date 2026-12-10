@@ -5,6 +5,7 @@ import {
   DEFAULT_GEMINI_MODEL_KEY,
   discoverGeminiModels,
   isOfferedFlashModel,
+  isOfferedGeminiModel,
   selectGeminiModels,
 } from '../geminiAntigravityModels';
 import { AntigravityServerManager, type AntigravityModelInfo } from '../AntigravityServerManager';
@@ -84,6 +85,59 @@ describe('selectGeminiModels', () => {
 
     expect(selectGeminiModels(catalog, new Set(['MODEL_SOMETHING_ELSE']))).toEqual([]);
   });
+
+  it('offers entitled top-tier Gemini models such as Hydrogen, Carbon, Neon, and Pro (#2068)', () => {
+    const catalog = catalogOf(
+      ['gemini-4-hydrogen-low', 'Gemini 4 Hydrogen (Low)'],
+      ['gemini-4-hydrogen-medium', 'Gemini 4 Hydrogen (Medium)'],
+      ['gemini-4-hydrogen-high', 'Gemini 4 Hydrogen (High)'],
+      ['gemini-4-hydrogen-xhigh', 'Gemini 4 Hydrogen (XHigh)'],
+      ['gemini-4-carbon', 'Gemini 4 Carbon'],
+      ['gemini-4-neon-medium', 'Gemini 4 Neon (Medium)'],
+      ['gemini-3.1-pro-high', 'Gemini 3.1 Pro (High)'],
+      ['gemini-3.5-flash-low', 'Gemini 3.5 Flash (Medium)'],
+      ['gemini-3.1-flash-image', 'Gemini 3.1 Flash Image'],
+      ['gemini-3.5-flash-lite', 'Gemini 3.5 Flash Lite'],
+      ['gemini-4-hydrogen-sonar', ''],
+    );
+    const entitled = new Set([
+      catalog.get('gemini-4-hydrogen-low')!.enum,
+      catalog.get('gemini-4-hydrogen-medium')!.enum,
+      catalog.get('gemini-4-hydrogen-high')!.enum,
+      catalog.get('gemini-4-hydrogen-xhigh')!.enum,
+      catalog.get('gemini-4-carbon')!.enum,
+      catalog.get('gemini-4-neon-medium')!.enum,
+      catalog.get('gemini-3.5-flash-low')!.enum,
+    ]);
+
+    expect(selectGeminiModels(catalog, entitled)).toEqual([
+      { key: 'gemini-4-carbon', displayName: 'Gemini 4 Carbon' },
+      { key: 'gemini-4-hydrogen-high', displayName: 'Gemini 4 Hydrogen (High)' },
+      { key: 'gemini-4-hydrogen-low', displayName: 'Gemini 4 Hydrogen (Low)' },
+      { key: 'gemini-4-hydrogen-medium', displayName: 'Gemini 4 Hydrogen (Medium)' },
+      { key: 'gemini-4-hydrogen-xhigh', displayName: 'Gemini 4 Hydrogen (XHigh)' },
+      { key: 'gemini-4-neon-medium', displayName: 'Gemini 4 Neon (Medium)' },
+    ]);
+  });
+
+  it('uses clientModelConfigs labels when GetAvailableModels leaves displayName empty without duplicating aliases', () => {
+    const catalog = new Map<string, AntigravityModelInfo>([
+      ['gemini-4-carbon', model({ key: 'gemini-4-carbon', enum: 'MODEL_CARBON', displayName: '' })],
+      ['gemini-4-neon', model({ key: 'gemini-4-neon', enum: 'MODEL_NEON', displayName: 'Gemini 4 Neon' })],
+      ['gemini-4-neon-internal', model({ key: 'gemini-4-neon-internal', enum: 'MODEL_NEON', displayName: '' })],
+      ['gemini-4-hydrogen-sonar', model({ key: 'gemini-4-hydrogen-sonar', enum: 'MODEL_SONAR', displayName: '' })],
+    ]);
+    const entitled = new Set(['MODEL_CARBON', 'MODEL_NEON']);
+    const labels = new Map([
+      ['MODEL_CARBON', 'Gemini 4 Carbon'],
+      ['MODEL_NEON', 'Gemini 4 Neon'],
+    ]);
+
+    expect(selectGeminiModels(catalog, entitled, new Set(), labels)).toEqual([
+      { key: 'gemini-4-carbon', displayName: 'Gemini 4 Carbon' },
+      { key: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+    ]);
+  });
 });
 
 describe('isOfferedFlashModel', () => {
@@ -104,10 +158,31 @@ describe('isOfferedFlashModel', () => {
   });
 });
 
+describe('isOfferedGeminiModel', () => {
+  it('accepts current Flash models and top-tier non-Flash Gemini agent models', () => {
+    expect(isOfferedGeminiModel('Gemini 3.8 Flash (High)', 'gemini-3.8-flash-high')).toBe(true);
+    expect(isOfferedGeminiModel('Gemini 4 Hydrogen (XHigh)', 'gemini-4-hydrogen-xhigh')).toBe(true);
+    expect(isOfferedGeminiModel('Gemini 4 Carbon', 'gemini-4-carbon')).toBe(true);
+    expect(isOfferedGeminiModel('Gemini 4 Neon (Medium)', 'gemini-4-neon-medium')).toBe(true);
+    expect(isOfferedGeminiModel('Gemini 3.1 Pro (High)', 'gemini-3.1-pro-high')).toBe(true);
+  });
+
+  it('rejects retired Flash tiers, unlabelled slots, and non-agent Google products', () => {
+    expect(isOfferedGeminiModel('Gemini 3.5 Flash (High)', 'gemini-3-flash-agent')).toBe(false);
+    expect(isOfferedGeminiModel('Gemini 3.6 Flash (High)', 'gemini-3.6-flash-high')).toBe(false);
+    expect(isOfferedGeminiModel('Gemini 3.5 Flash Lite', 'gemini-3.5-flash-lite')).toBe(false);
+    expect(isOfferedGeminiModel('Gemini 3.1 Flash Image', 'gemini-3.1-flash-image')).toBe(false);
+    expect(isOfferedGeminiModel('Image', 'gemini-3.1-flash-image')).toBe(false);
+    expect(isOfferedGeminiModel('Gemini Embedding 001', 'gemini-embedding-001')).toBe(false);
+    expect(isOfferedGeminiModel('', 'gemini-4-hydrogen-sonar')).toBe(false);
+    expect(isOfferedGeminiModel('Gemini Tab', 'tab_flash_lite_preview')).toBe(false);
+  });
+});
+
 it('offers a version-independent desktop default when no server is running', async () => {
   const server = new AntigravityServerManager();
   vi.spyOn(server, 'findRunningEndpoint').mockResolvedValue(null);
   const start = vi.spyOn(server, 'ensureRunning');
-  expect(await discoverGeminiModels(server)).toEqual([{ key: DEFAULT_GEMINI_MODEL_KEY, displayName: 'Gemini Flash (Desktop default)' }]);
+  expect(await discoverGeminiModels(server)).toEqual([{ key: DEFAULT_GEMINI_MODEL_KEY, displayName: 'Gemini (Desktop default)' }]);
   expect(start).not.toHaveBeenCalled();
 });

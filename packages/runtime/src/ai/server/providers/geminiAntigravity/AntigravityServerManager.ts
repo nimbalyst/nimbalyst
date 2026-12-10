@@ -23,7 +23,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
 import { randomUUID } from 'crypto';
-import { isDesktopFlashSelection, resolveDesktopFlashSelection } from './geminiAntigravityModels';
+import { DEFAULT_GEMINI_MODEL_KEY, isDesktopFlashSelection, resolveDesktopFlashSelection } from './geminiAntigravityModels';
 import { acquireSpawnLock, releaseSpawnLock } from './spawnLock';
 
 const SERVICE = 'exa.language_server_pb.LanguageServerService';
@@ -455,7 +455,7 @@ export class AntigravityServerManager {
       return byKey.enum;
     }
     for (const info of catalog.values()) {
-      if (info.displayName.toLowerCase() === keyOrDisplayName.toLowerCase() && info.enum) {
+      if (info.displayName && info.displayName.toLowerCase() === keyOrDisplayName.toLowerCase() && info.enum) {
         this.enumCache.set(keyOrDisplayName, info.enum);
         return info.enum;
       }
@@ -467,7 +467,8 @@ export class AntigravityServerManager {
         this.enumCache.set(keyOrDisplayName, replacement);
         return replacement;
       }
-      throw new Error('No compatible Gemini Flash model is available through Antigravity Desktop. Refresh the model picker and select an available model.');
+      const label = keyOrDisplayName === DEFAULT_GEMINI_MODEL_KEY ? 'Gemini' : 'Gemini Flash';
+      throw new Error(`No compatible ${label} model is available through Antigravity Desktop. Refresh the model picker and select an available model.`);
     }
     throw new Error(
       `Antigravity model ${keyOrDisplayName} not found; available keys: ` +

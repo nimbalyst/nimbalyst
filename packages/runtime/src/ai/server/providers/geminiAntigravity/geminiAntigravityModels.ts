@@ -28,7 +28,11 @@ const MIN_FLASH_GENERATION: readonly [major: number, minor: number] = [3, 7];
  * Flash Lite" and "Gemini 3.1 Flash Image", which are different products that
  * happen to share the prefix -- an unanchored match would drag them in.
  */
-const FLASH_LABEL = /^Gemini (\d+)(?:\.(\d+))? Flash(?: \((?:High|Medium|Low)\))?$/;
+const FLASH_LABEL = /^Gemini (\d+)(?:\.(\d+))? Flash(?: \((?:High|Medium|Low|XHigh)\))?$/;
+
+/** Non-agent Google products that can appear in `GetAvailableModels`. */
+const NON_AGENT_MODEL_LABEL = /\b(?:Image|Imagen|Lite|Embedding|Audio|TTS|Speech|Video|Veo|Live)\b/i;
+const NON_AGENT_MODEL_KEY = /(?:^|[-_])(?:image|imagen|lite|embedding|audio|tts|speech|video|veo|live|tab)(?:$|[-_])/i;
 
 /**
  * Generation of a Flash agent label as `[major, minor]`, or null when the
@@ -54,9 +58,26 @@ export function isOfferedFlashModel(displayName: string): boolean {
   return major !== minMajor ? major > minMajor : minor >= minMinor;
 }
 
+/**
+ * True when a Google catalog model should be offered in the picker.
+ *
+ * Accepts current/future Flash agent tiers (`>= MIN_FLASH_GENERATION`) as well
+ * as top-tier non-Flash Gemini models (e.g. Gemini 4 Hydrogen/Carbon/Neon,
+ * Gemini Pro), while still rejecting retired Flash tiers (#1519), unlabelled
+ * internal slots, and non-agent products such as Image/Lite/Embedding models.
+ */
+export function isOfferedGeminiModel(displayName: string, key = ''): boolean {
+  const trimmed = displayName.trim();
+  if (!trimmed) return false;
+  if (/\bFlash\b/i.test(trimmed)) return isOfferedFlashModel(trimmed);
+  if (!/^Gemini\s+\S/i.test(trimmed)) return false;
+  if (NON_AGENT_MODEL_LABEL.test(trimmed) || NON_AGENT_MODEL_KEY.test(key)) return false;
+  return true;
+}
+
 // A picker opened before the server starts cannot know a concrete model ID.
 export const DEFAULT_GEMINI_MODEL_KEY = 'flash-auto';
-const desktopDefault = { key: DEFAULT_GEMINI_MODEL_KEY, displayName: 'Gemini Flash (Desktop default)' };
+const desktopDefault = { key: DEFAULT_GEMINI_MODEL_KEY, displayName: 'Gemini (Desktop default)' };
 const SAVED_FLASH_KEY = /^gemini-(\d+(?:\.\d+)?)-flash-(high|medium|low)$/;
 
 /**
@@ -73,67 +94,106 @@ export function bareGeminiModelKey(raw: string | undefined | null): string {
 interface GeminiAccountModels {
   configured: ReadonlySet<string>;
   disabled: ReadonlySet<string>;
+  labels: ReadonlyMap<string, string>;
 }
 
-/** Older servers list each effort as a model. Newer servers advertise one Flash slot separately. */
+/**
+ * Filter the language server's model catalog down to pickable Google Gemini
+ * agent models. Newer servers advertise a unified Flash slot via `tieredFlash`;
+ * all other models are gated on account entitlement (`clientModelConfigs`),
+ * enabled status, and `isOfferedGeminiModel`.
+ */
 export function selectGeminiModels(
   catalog: Map<string, AntigravityModelInfo>,
   entitledEnums: ReadonlySet<string>,
   disabledEnums: ReadonlySet<string> = new Set(),
+  entitledLabels: ReadonlyMap<string, string> = new Map(),
 ): Array<{ key: string; displayName: string }> {
+  const enumsWithOwnLabel = new Set<string>();
+  for (const info of catalog.values()) {
+    if (info.enum && (info.tieredFlash || info.displayName.trim())) {
+      enumsWithOwnLabel.add(info.enum);
+    }
+  }
+
   const out: Array<{ key: string; displayName: string }> = [];
   for (const info of catalog.values()) {
     if (info.apiProvider !== GOOGLE_API_PROVIDER || !info.enum || info.disabled || disabledEnums.has(info.enum)) continue;
+    const ownName = info.displayName.trim();
     if (info.tieredFlash) {
       const version = /^gemini-(\d+(?:\.\d+)?)-flash-tiered$/.exec(info.key)?.[1];
-      const displayName = info.displayName || (version ? `Gemini ${version} Flash` : 'Gemini Flash');
+      const displayName = ownName || entitledLabels.get(info.enum) || (version ? `Gemini ${version} Flash` : 'Gemini Flash');
       if (version && !isOfferedFlashModel(`Gemini ${version} Flash`)) continue;
       out.push({ key: info.key, displayName });
-    } else if ((!entitledEnums.size || entitledEnums.has(info.enum)) && isOfferedFlashModel(info.displayName)) {
-      out.push({ key: info.key, displayName: info.displayName });
+    } else if (!entitledEnums.size || entitledEnums.has(info.enum)) {
+      const displayName = ownName || (enumsWithOwnLabel.has(info.enum) ? '' : (entitledLabels.get(info.enum) ?? ''));
+      if (!isOfferedGeminiModel(displayName, info.key)) continue;
+      out.push({ key: info.key, displayName });
     }
   }
-  return out.sort((a, b) => a.displayName.localeCompare(b.displayName));
+  return out.sort((a, b) => a.displayName.localeCompare(b.displayName, 'en', { numeric: true }));
 }
 
 function accountModels(userStatus: unknown): GeminiAccountModels {
   const configured = new Set<string>();
   const disabled = new Set<string>();
+  const labels = new Map<string, string>();
   const configs = (userStatus as {
-    cascadeModelConfigData?: { clientModelConfigs?: Array<{ modelOrAlias?: { model?: string }; disabled?: boolean }> };
+    cascadeModelConfigData?: {
+      clientModelConfigs?: Array<{
+        modelOrAlias?: { model?: string };
+        label?: string;
+        disabled?: boolean;
+      }>;
+    };
   } | null)?.cascadeModelConfigData?.clientModelConfigs;
   for (const config of Array.isArray(configs) ? configs : []) {
     const model = config?.modelOrAlias?.model;
     if (!model) continue;
     configured.add(model);
     if (config.disabled) disabled.add(model);
+    const label = typeof config.label === 'string' ? config.label.trim() : '';
+    if (label) labels.set(model, label);
   }
-  return { configured, disabled };
+  return { configured, disabled, labels };
 }
 
 export function isDesktopFlashSelection(key: string): boolean {
   return key === DEFAULT_GEMINI_MODEL_KEY || SAVED_FLASH_KEY.test(key);
 }
 
-/** Resolve a cold-start default or a missing saved Flash tier against today's account catalog. */
+/**
+ * Resolve a cold-start default or a missing saved Flash tier against today's
+ * account catalog.
+ *
+ * A saved Flash tier only upgrades to an equal-or-newer Flash generation.
+ * The cold-start default prefers Flash when available and falls back to any
+ * entitled Gemini model when the account entitles only non-Flash models.
+ */
 export function resolveDesktopFlashSelection(key: string, catalog: Map<string, AntigravityModelInfo>, userStatus: unknown): string | undefined {
-  const { configured, disabled } = accountModels(userStatus);
+  const { configured, disabled, labels } = accountModels(userStatus);
   const saved = SAVED_FLASH_KEY.exec(key);
-  const choices = selectGeminiModels(catalog, configured, disabled)
-    .filter(({ displayName }) => {
-      if (!saved) return true;
-      const version = FLASH_LABEL.exec(displayName);
-      if (!version) return false;
-      const generation = version[2] ? version[1] + '.' + version[2] : version[1];
-      return generation.localeCompare(saved[1], 'en', { numeric: true }) >= 0;
-    })
+  const allChoices = selectGeminiModels(catalog, configured, disabled, labels)
     .sort((a, b) => b.displayName.localeCompare(a.displayName, 'en', { numeric: true }));
+
+  const flashChoices = allChoices.filter(({ key: modelKey, displayName }) => {
+    const isFlash = catalog.get(modelKey)?.tieredFlash || isOfferedFlashModel(displayName);
+    if (!isFlash) return false;
+    if (!saved) return true;
+    const version = FLASH_LABEL.exec(displayName);
+    if (!version) return false;
+    const generation = version[2] ? version[1] + '.' + version[2] : version[1];
+    return generation.localeCompare(saved[1], 'en', { numeric: true }) >= 0;
+  });
 
   // Preserve the selected effort on older servers. A unified slot lets Google select the effort.
   const effort = saved?.[2] ?? 'medium';
-  const replacement = choices.find(m => m.key.endsWith('-' + effort))
+  const pickPreferred = (choices: Array<{ key: string; displayName: string }>) =>
+    choices.find(m => m.key.endsWith('-' + effort))
     ?? choices.find(m => catalog.get(m.key)?.tieredFlash)
     ?? (saved ? undefined : choices[0]);
+
+  const replacement = pickPreferred(flashChoices) ?? (saved ? undefined : pickPreferred(allChoices));
   return replacement && catalog.get(replacement.key)?.enum;
 }
 
@@ -146,8 +206,8 @@ export async function discoverGeminiModels(server: AntigravityServerManager): Pr
       server.getAvailableModels(endpoint),
       server.getUserStatus(endpoint).catch(() => null),
     ]);
-    const { configured, disabled } = accountModels(userStatus);
-    return selectGeminiModels(catalog, configured, disabled);
+    const { configured, disabled, labels } = accountModels(userStatus);
+    return selectGeminiModels(catalog, configured, disabled, labels);
   } catch {
     return [desktopDefault];
   }
