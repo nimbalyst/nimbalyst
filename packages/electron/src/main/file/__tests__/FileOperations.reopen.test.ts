@@ -60,6 +60,18 @@ describe('reloadIntoWindowWithFile', () => {
     expect(window.webContents.send).toHaveBeenCalledWith('open-document', expect.objectContaining({ path: '/ws/a.md' }));
   });
 
+  it('carries a deep link line with the queued open', () => {
+    const window = makeWindow(1);
+    Object.assign(windowStates.get(1)!, { workspacePath: '/ws' });
+    loadFileIntoWindow(window as unknown as BrowserWindow, '/ws/a.md', undefined, 42);
+    expect(window.webContents.send).toHaveBeenCalledWith('open-document', expect.objectContaining({ path: '/ws/a.md', line: 42 }));
+    window.webContents.send.mockClear();
+
+    expect(reloadIntoWindowWithFile('/ws/a.md', 7)).toBe(true);
+    expect(window.webContents.send).toHaveBeenCalledWith('open-document', expect.objectContaining({ path: '/ws/a.md', line: 7 }));
+    expect(fileOperations.getPendingFileOpens(window.webContents as any, '/ws').map(request => request.line)).toEqual([42, 7]);
+  });
+
   it('leaves a file no window has loaded to the workspace routing', () => {
     const window = makeWindow(1);
     loadFileIntoWindow(window as unknown as BrowserWindow, '/ws/a.md');

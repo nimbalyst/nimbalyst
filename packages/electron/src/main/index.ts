@@ -7,6 +7,7 @@ import {
 import {
     OPEN_FILE_DEEP_LINK_HOST,
     parseOpenFileDeepLink,
+    resolveOpenFileDeepLinkTarget,
     type OpenFileDeepLinkTarget,
 } from './utils/openFileLinks';
 import { parseInviteDeepLink, type InviteDeepLinkTarget } from '../shared/inviteDeepLinks';
@@ -1125,7 +1126,7 @@ async function handleDeepLink(url: string): Promise<void> {
             );
         } else if (parsed.host === OPEN_FILE_DEEP_LINK_HOST || parsed.pathname === `/${OPEN_FILE_DEEP_LINK_HOST}`) {
             // Open a local file, optionally at a line:
-            // nimbalyst://open?path=/abs/file[&line=N][&workspace=/abs/ws]
+            // nimbalyst://open?path=/abs/file[&line=N]
             const target = parseOpenFileDeepLink(url);
             if (!target) {
                 logger.main.warn('[DeepLink] Invalid open-file link:', summarizeDeepLink(url));
@@ -1325,44 +1326,25 @@ async function openTrackerFromDeepLink(
 }
 
 /**
- * Deep-link twin of the OS open-file path. Deliberately stricter than
+ * Deep-link twin of the OS open-file path. Stricter than
  * openFileWithWorkspaceDetection's fallbacks: a link any web page can mint
- * must not enroll new workspaces or land arbitrary files in the frontmost
- * window. The target must exist, be a regular file, and resolve (post-symlink)
- * into a known workspace — or into the hinted workspace when that workspace is
- * already open — else we warn and stop.
+ * must not enroll new workspaces, land arbitrary files in the frontmost
+ * window, or make the filesystem contact another host. resolveOpenFileDeepLinkTarget
+ * admits only a regular file whose real path is inside a recent workspace,
+ * and refuses UNC and device paths before any filesystem call.
  */
 async function openFileFromDeepLink(target: OpenFileDeepLinkTarget): Promise<boolean> {
-    let realPath: string;
-    try {
-        realPath = fs.realpathSync(target.path);
-    } catch {
-        logger.main.warn('[DeepLink] Open-file target does not exist:', { path: target.path });
+    const decision = resolveOpenFileDeepLinkTarget(target.path, {
+        platform: process.platform,
+        recentWorkspaces: getRecentItems('workspaces').map(item => item.path),
+        realpath: p => fs.realpathSync(p),
+        isFile: p => fs.statSync(p).isFile(),
+    });
+    if (!decision.ok) {
+        logger.main.warn('[DeepLink] Open-file link refused:', { reason: decision.reason, path: target.path });
         return false;
     }
-    let stats: fs.Stats;
-    try {
-        stats = fs.statSync(realPath);
-    } catch {
-        logger.main.warn('[DeepLink] Open-file target is not readable:', { path: realPath });
-        return false;
-    }
-    if (!stats.isFile()) {
-        logger.main.warn('[DeepLink] Open-file target is not a regular file:', { path: realPath });
-        return false;
-    }
-
-    const detectedWorkspace = detectFileWorkspace(realPath);
-    const hintedWindow = target.workspacePath ? findWindowByWorkspace(target.workspacePath) : null;
-    const hintContains = target.workspacePath
-        ? realPath.startsWith(path.normalize(target.workspacePath) + path.sep)
-        : false;
-    if (!detectedWorkspace && !(hintedWindow && !hintedWindow.isDestroyed() && hintContains)) {
-        logger.main.warn('[DeepLink] Open-file target is outside known workspaces:', { path: realPath });
-        return false;
-    }
-
-    await openFileWithWorkspaceDetection(realPath);
+    await openFileWithWorkspaceDetection(decision.filePath, target.line);
     return true;
 }
 
@@ -1410,19 +1392,19 @@ function openLaunchTarget(target: LaunchTarget): boolean {
 }
 
 // Helper function to open a file with workspace detection
-async function openFileWithWorkspaceDetection(filePath: string): Promise<void> {
+async function openFileWithWorkspaceDetection(filePath: string, line?: number): Promise<void> {
     // Detect which workspace this file belongs to
     const workspacePath = detectFileWorkspace(filePath);
 
     // The window whose rail holds the project may be showing another rail
     // project; it switches to the file's project before the file opens. This
     // also covers a file that window already has open.
-    if (workspacePath && loadFileIntoWorkspaceWindow(workspacePath, filePath)) {
+    if (workspacePath && loadFileIntoWorkspaceWindow(workspacePath, filePath, line)) {
         return;
     }
 
     // Check if file is already open in a window
-    if (reloadIntoWindowWithFile(filePath)) {
+    if (reloadIntoWindowWithFile(filePath, line)) {
         return;
     }
 
@@ -1438,14 +1420,14 @@ async function openFileWithWorkspaceDetection(filePath: string): Promise<void> {
         updateTrackerSchemaWorkspace(workspacePath);
         // createWindow reveals the window itself — inactive while this runs
         // during launch, activating for a file opened later.
-        loadFileIntoWindow(workspaceWindow, filePath);
+        loadFileIntoWindow(workspaceWindow, filePath, undefined, line);
     } else {
         // File is not in a known workspace - open it in the frontmost workspace window as an external file
         logger.main.info(`File not in known workspace, opening as external file in frontmost window`);
 
         const frontmostWindow = getMostRecentlyFocusedWorkspaceWindow();
         if (frontmostWindow) {
-            await loadFileIntoWindow(frontmostWindow, filePath);
+            await loadFileIntoWindow(frontmostWindow, filePath, undefined, line);
         } else {
             // No workspace windows open - try to detect a project root and open it
             const suggestedWorkspace = suggestWorkspaceForFile(filePath);
@@ -1457,7 +1439,7 @@ async function openFileWithWorkspaceDetection(filePath: string): Promise<void> {
                     startupFrontmost: true,
                 });
                 updateTrackerSchemaWorkspace(suggestedWorkspace);
-                loadFileIntoWindow(newWindow, filePath);
+                loadFileIntoWindow(newWindow, filePath, undefined, line);
             } else {
                 // No project root detected - use the file's directory as workspace
                 const fileDir = path.dirname(filePath);
@@ -1468,7 +1450,7 @@ async function openFileWithWorkspaceDetection(filePath: string): Promise<void> {
                     startupFrontmost: true,
                 });
                 updateTrackerSchemaWorkspace(fileDir);
-                loadFileIntoWindow(newWindow, filePath);
+                loadFileIntoWindow(newWindow, filePath, undefined, line);
             }
         }
     }

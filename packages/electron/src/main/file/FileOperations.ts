@@ -9,6 +9,8 @@ export interface PendingFileOpen {
     requestId: number;
     path: string;
     workspacePath?: string;
+    /** 1-based line to reveal once the file's editor mounts (`nimbalyst://open?line=`). */
+    line?: number;
 }
 
 // First paint is not editor readiness (#1864). Retain requests across renderer
@@ -33,7 +35,7 @@ export function acknowledgeFileOpen(sender: WebContents, workspacePath: string, 
 // which triggers handleWorkspaceFileSelect to load content and create tab.
 // `workspacePath` names the rail project that opens the file; without it the
 // project the window is showing does.
-export function loadFileIntoWindow(window: BrowserWindow, filePath: string, workspacePath?: string) {
+export function loadFileIntoWindow(window: BrowserWindow, filePath: string, workspacePath?: string, line?: number) {
     try {
         const windowId = getWindowId(window);
         if (windowId === null) {
@@ -62,6 +64,7 @@ export function loadFileIntoWindow(window: BrowserWindow, filePath: string, work
             requestId: ++nextFileOpenId,
             path: filePath,
             workspacePath: workspacePath ?? state?.activeWorkspacePath ?? state?.workspacePath ?? undefined,
+            ...(line ? { line } : {}),
         };
         requests.push(request);
         // This is a notification, not proof of delivery. A newly mounted
@@ -87,10 +90,10 @@ export function loadFileIntoWindow(window: BrowserWindow, filePath: string, work
  * request stamped with that project would open the file there.
  * Returns false when no open window holds the project.
  */
-export function loadFileIntoWorkspaceWindow(workspacePath: string, filePath: string): boolean {
+export function loadFileIntoWorkspaceWindow(workspacePath: string, filePath: string, line?: number): boolean {
     const match = reuseOpenWorkspaceWindow(workspacePath);
     if (!match) return false;
-    loadFileIntoWindow(match.window, filePath, match.matchedPath);
+    loadFileIntoWindow(match.window, filePath, match.matchedPath, line);
     return true;
 }
 
@@ -98,12 +101,12 @@ export function loadFileIntoWorkspaceWindow(workspacePath: string, filePath: str
 // is the last file loaded into a new tab in that window, not the active tab: switching or
 // closing tabs never updates it. The renderer selects the tab, or reopens it if it was closed.
 // Returns false when no window has loaded the file, so the caller routes it by workspace.
-export function reloadIntoWindowWithFile(filePath: string): boolean {
+export function reloadIntoWindowWithFile(filePath: string, line?: number): boolean {
     const existingWindow = findWindowByFilePath(filePath);
     if (!existingWindow) {
         return false;
     }
-    loadFileIntoWindow(existingWindow, filePath);
+    loadFileIntoWindow(existingWindow, filePath, undefined, line);
     return true;
 }
 
