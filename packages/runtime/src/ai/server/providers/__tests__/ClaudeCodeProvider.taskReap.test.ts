@@ -6,7 +6,7 @@
  * A background Task/Bash sub-agent runs inside the SDK subprocess. abort()
  * kills that subprocess, so the task's terminal `task_notification` can never
  * arrive. If it is left `status: 'running'` in `activeTasks`, the *next* turn's
- * `result` sees hasRunningTasks() === true and defers teardown to the drain
+ * `result` sees hasWorkRunningInCli() === true and defers teardown to the drain
  * loop — the session stays 'running' and its queued prompts stall until the
  * drain grace expires. Observed as a ~5 minute stall on 2026-08-04.
  *
@@ -34,7 +34,8 @@ import { ClaudeCodeProvider } from '../ClaudeCodeProvider';
 
 type ProviderInternals = {
   activeTasks: Map<string, { taskId: string; description: string; status: string }>;
-  hasRunningTasks: () => boolean;
+  launchedShellsAwaitingStart: Set<string>;
+  hasWorkRunningInCli: () => boolean;
   leadQuery: unknown;
 };
 
@@ -49,6 +50,8 @@ function seedTasks(state: ProviderInternals): void {
     description: 'Already finished',
     status: 'completed',
   });
+  // Acknowledged as launched, task_started not yet seen: it dies with the query too.
+  state.launchedShellsAwaitingStart.add('b7launched');
 }
 
 function internals(provider: ClaudeCodeProvider): ProviderInternals {
@@ -63,7 +66,7 @@ describe('ClaudeCodeProvider background task reaping', () => {
 
     provider.abort();
 
-    expect(state.hasRunningTasks()).toBe(false);
+    expect(state.hasWorkRunningInCli()).toBe(false);
     expect(state.activeTasks.get('bkxaizroy')?.status).toBe('stopped');
     // A task that already settled keeps its own terminal status.
     expect(state.activeTasks.get('done')?.status).toBe('completed');
@@ -80,7 +83,7 @@ describe('ClaudeCodeProvider background task reaping', () => {
 
     expect(outcome.method).toBe('interrupt');
     expect(interrupt).toHaveBeenCalledTimes(1);
-    expect(state.hasRunningTasks()).toBe(false);
+    expect(state.hasWorkRunningInCli()).toBe(false);
     expect(state.activeTasks.get('bkxaizroy')?.status).toBe('stopped');
     expect(state.activeTasks.get('done')?.status).toBe('completed');
   });

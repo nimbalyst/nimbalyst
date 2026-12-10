@@ -110,7 +110,6 @@ import { resolvePermissionMode, type PromptStreamController } from './claudeCode
 import { resolveEffectiveSessionMode } from './claudeCode/resolveEffectiveSessionMode';
 import { resolveClaudeConfigDir } from './claudeCode/claudeConfigDir';
 import {
-  hasRunningTasks as computeHasRunningTasks,
   countRunningTasks,
   reapRunningTasks,
   resolvePromptEndDelay,
@@ -757,6 +756,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           reapRunningTasks(this.activeTasks.values());
           this.emitTaskUpdate(this.currentSessionId).catch(() => {});
         }
+        this.launchedShellsAwaitingStart.clear();
         this.abortController.abort();
       }
 
@@ -960,7 +960,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         if (turnPromptEndTimer) {
           clearTimeout(turnPromptEndTimer);
         }
-        const delay = resolvePromptEndDelay(this.activeTasks.values(), {
+        const delay = resolvePromptEndDelay(this.workRunningInCli(), {
           idle: PROMPT_GRACE_MS,
           subagent: SUBAGENT_DRAIN_GRACE_MS,
           shell: shellDrainMs,
@@ -977,9 +977,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           // closes the CLI's stdin, which kills every live background task with
           // the process — they then report 'stopped', indistinguishable from a
           // user stop unless we remember that we caused it. See #1355.
-          if (this.hasRunningTasks()) {
+          if (this.hasWorkRunningInCli()) {
             this.drainGraceExpired = true;
-            console.warn(`[CLAUDE-CODE] SUBAGENT_DRAIN: grace window (${delay}ms) expired with ${countRunningTasks(this.activeTasks.values())} task(s) still running; ending stream will kill them`);
+            console.warn(`[CLAUDE-CODE] SUBAGENT_DRAIN: grace window (${delay}ms) expired with ${countRunningTasks(this.workRunningInCli())} task(s) still running; ending stream will kill them`);
           }
           turnPromptController?.end(reason);
         }, delay);
@@ -1076,7 +1076,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           const watchdogActive = !parked && (awaitingSuggestion || awaitingCliTurn || (bindUuid !== null ? foreignResultSeen : shouldArmStreamStallWatchdog({
             resultReceivedTime: state.resultReceivedTime,
             outstandingToolCalls: state.outstandingToolCalls,
-            hasRunningTasks: this.hasRunningTasks(),
+            hasRunningTasks: this.hasWorkRunningInCli(),
             hasPendingUserInteraction: this.hasPendingUserInteraction(),
           })));
           const nextPromise: Promise<IteratorResult<any>> = parked
@@ -1368,6 +1368,14 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
             // here — sub-agent assistant text, tool calls, usage — must NOT be
             // yielded: the consumer already received isComplete:true and any further
             // text would mutate the finished parent response. See NIM-1344 / #732 (Medium).
+            // A shell the CLI acknowledged as launched runs in it from now on,
+            // even when the frame is not shown (a CLI turn read while draining
+            // or before the wake's own turn starts). Tracked until its
+            // task_started or task_notification (V1-20).
+            if (item.kind === 'tool_result' && !item.isError && isLeadToolResultChunk(chunk)) {
+              const launchedShell = backgroundShellIdFromAcknowledgement(item.content);
+              if (launchedShell && !this.activeTasks.has(launchedShell)) this.launchedShellsAwaitingStart.add(launchedShell);
+            }
             if ((beforeOwnReply || (state.completeEmitted && (this.drainingBackgroundTasks || this.awaitingPromptSuggestion))) && item.kind !== 'system_task') {
               continue;
             }
@@ -1530,11 +1538,6 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
                   // only available in the result, so capture happens here).
                   if (!toolCall.isError) {
                     this.captureTaskListMutation(sessionId, toolCall.name, toolCall.arguments, item.content);
-                  }
-
-                  if (!toolCall.isError) {
-                    const launchedShell = backgroundShellIdFromAcknowledgement(item.content);
-                    if (launchedShell && !this.activeTasks.has(launchedShell)) this.launchedShellsAwaitingStart.add(launchedShell);
                   }
 
                   if (item.toolUseId) {
@@ -1770,7 +1773,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
             // synchronously while handling `complete` to decide whether to end the
             // session; the flag must already be set or the deferral (and any later
             // continuation) is lost. See NIM-1344 / GitHub #732 (High).
-            const willDrainSubagents = shouldDeferTeardownForSubagents(this.hasRunningTasks());
+            const willDrainSubagents = shouldDeferTeardownForSubagents(this.hasWorkRunningInCli());
             if (willDrainSubagents) {
               this.drainingBackgroundTasks = true;
               this.publishBackgroundWait(sessionId);
@@ -1860,7 +1863,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
 
           // While draining background sub-agents after `complete` was emitted,
           // exit as soon as every task has reported a terminal status.
-          if (!this.liveWake && shouldExitDrain(state.completeEmitted, this.drainingBackgroundTasks, this.hasRunningTasks())) {
+          if (!this.liveWake && shouldExitDrain(state.completeEmitted, this.drainingBackgroundTasks, this.hasWorkRunningInCli())) {
             // Keep the CLI open for the wake carrying the results, so its own turn about them is not cut off.
             if (this.startLiveWake(sessionId)) continue;
             this.drainExitCause = 'resolved';
@@ -2018,9 +2021,24 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     this.transportDied = false;
   }
 
-  /** A task tracked as running, or a shell acknowledged as launched and not yet started. */
+  /**
+   * Everything running in the CLI: tracked tasks still running, and shells the
+   * CLI acknowledged as launched whose task_started has not arrived yet. An
+   * acknowledged launch is a backgrounded shell already, so it gets a shell's
+   * silence window and keeps the CLI open exactly as a started one does (V1-20).
+   */
+  private *workRunningInCli(): Iterable<{ status: string; taskType?: string; isBackgrounded?: boolean; description?: string; taskId?: string }> {
+    for (const task of this.activeTasks.values()) {
+      if (task.status === 'running') yield task;
+    }
+    for (const taskId of this.launchedShellsAwaitingStart) {
+      yield { status: 'running', taskType: 'local_bash', isBackgrounded: true, taskId };
+    }
+  }
+
+  /** The one answer to "is anything still running in this CLI"; every teardown and drain decision asks it. */
   private hasWorkRunningInCli(): boolean {
-    return this.hasRunningTasks() || this.launchedShellsAwaitingStart.size > 0;
+    return !this.workRunningInCli()[Symbol.iterator]().next().done;
   }
 
   /** The CLI is gone: what ran in it is stopped, and nothing waits on it any more. */
@@ -2087,6 +2105,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     if (this.drainingBackgroundTasks && !this.drainGraceExpired) {
       this.reportLostShells(this.currentSessionId);
     }
+    this.launchedShellsAwaitingStart.clear();
     const orphanedTasks = reapRunningTasks(this.activeTasks.values());
     if (orphanedTasks.length > 0) {
       console.warn(`[CLAUDE-CODE] SUBAGENT_TASK: abort orphaned ${orphanedTasks.length} running task(s); marking stopped. tasks=[${orphanedTasks.join(', ')}]`);
@@ -2266,6 +2285,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     // queued prompts stalled behind it, and a silent drain then tells the
     // session a sub-agent was interrupted when none was. #1269.
     if (this.drainingBackgroundTasks) this.reportLostShells(this.currentSessionId);
+    this.launchedShellsAwaitingStart.clear();
     const orphanedTasks = reapRunningTasks(this.activeTasks.values());
     if (orphanedTasks.length > 0) {
       console.warn(`[CLAUDE-CODE] SUBAGENT_TASK: interrupt orphaned ${orphanedTasks.length} running task(s); marking stopped. tasks=[${orphanedTasks.join(', ')}]`);
@@ -2464,7 +2484,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       || this.teammateManager.hasPendingTeammateMessages()
       || this.teammateManager.hasActiveTeammates()
       || this.drainingBackgroundTasks
-      || this.hasRunningTasks()
+      || this.hasWorkRunningInCli()
     ) {
       return;
     }
@@ -2579,7 +2599,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       // turn ended. endSession must be deferred so finalizeBackgroundDrain()'s later
       // continuation / settle isn't dropped for an inactive session. NIM-1344 / #732.
       || this.drainingBackgroundTasks
-      || this.hasRunningTasks();
+      || this.hasWorkRunningInCli();
   }
 
   /** The answered turn keeps its stream open only to read the next-prompt suggestion (promptSuggestionWait.ts). */
@@ -2611,7 +2631,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       hasLeadQuery: this.leadQuery !== null,
       draining: this.drainingBackgroundTasks,
       promptStreamOpen: !!this.promptController && !this.promptController.isEnded(),
-      hasRunningTasks: this.hasRunningTasks(),
+      hasRunningTasks: this.hasWorkRunningInCli(),
       liveWakePending,
       graceExpired: this.drainGraceExpired,
       wasInterrupted: this.wasInterrupted,
@@ -2876,11 +2896,6 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     }
   }
 
-  /** True if any tracked SDK-native sub-agent task is still running. */
-  private hasRunningTasks(): boolean {
-    return computeHasRunningTasks(this.activeTasks.values());
-  }
-
   private hasPendingUserInteraction(): boolean {
     return this.pendingExitPlanModeConfirmations.size > 0
       || this.pendingAskUserQuestions.size > 0
@@ -2924,7 +2939,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
 
     const outcome = classifyDrainOutcome({
       wasDraining: this.drainingBackgroundTasks,
-      hasRunningTasks: this.hasRunningTasks(),
+      hasRunningTasks: this.hasWorkRunningInCli(),
       cause: this.drainExitCause,
     });
 
@@ -3000,7 +3015,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
   }
 
   private lostShellMessage(): string | undefined {
-    const shells = [...this.activeTasks.values()].filter(task =>
+    const shells = [...this.workRunningInCli()].filter(task =>
       task.status === 'running' && task.taskType === 'local_bash' && task.isBackgrounded);
     if (!shells.length) return undefined;
     const names = shells.map(task => task.description || task.taskId).join(', ');
