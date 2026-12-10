@@ -98,7 +98,7 @@ export async function discoverImporters(): Promise<ResolvedImporter[]> {
       if (required === 'alpha' && channel !== 'alpha') continue;
 
       // Importers are inert unless the extension is enabled.
-      if (!getExtensionEnabled(extensionId)) continue;
+      if (!getExtensionEnabled(extensionId, manifest.defaultEnabled)) continue;
 
       const backendModules = contributions?.backendModules as
         | BackendModuleContribution[]

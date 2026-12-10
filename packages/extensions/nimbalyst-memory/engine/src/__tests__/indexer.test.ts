@@ -87,6 +87,19 @@ describe('Indexer', () => {
     store.close();
   });
 
+  it('does not index copies of files inside git worktrees', async () => {
+    const { root, config } = setup();
+    config.sources = [{ sourceClass: 'claude', include: ['CLAUDE.md', '**/CLAUDE.md'] }];
+    mkdirSync(path.join(root, '.claude/worktrees/wt1'), { recursive: true });
+    writeFileSync(path.join(root, 'CLAUDE.md'), '# Real\nthe real rules');
+    writeFileSync(path.join(root, '.claude/worktrees/wt1/CLAUDE.md'), '# Copy\nthe real rules');
+
+    const store = new SqliteStore(config.dbPath);
+    await new Indexer(config, store, new FakeEmbedder()).indexAll();
+    expect(store.sourcePaths()).toEqual(['CLAUDE.md']);
+    store.close();
+  });
+
   it('prunes files deleted from disk', async () => {
     const { root, config } = setup();
     writeFileSync(path.join(root, 'docs/keep.md'), '# Keep\nstays');
