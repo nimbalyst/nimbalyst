@@ -1002,6 +1002,14 @@ describe('handleTrackerCreate issue-key timing', () => {
   // that publishing would never produce a key -- both false, and the opposite
   // polarity of the #1346 failure this message exists to prevent. Whether a key
   // can EVER be minted is a question about the team, not about the socket.
+  it('refuses to create an item with a status its type does not define (#2099)', async () => {
+    (mockGlobalRegistry.get as any).mockReturnValue({ type: 'bug', fields: [{ name: 'status', type: 'select', options: [{ value: 'to-do' }, { value: 'done' }] }] });
+    const result = await handleTrackerCreate({ type: 'bug', title: 'Bug', status: 'shipped' }, '/tmp/ws');
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('to-do, done');
+    expect(mockQuery).not.toHaveBeenCalled();
+  });
+
   it('tells an offline create the key is pending, not that there is no team', async () => {
     vi.mocked(isTrackerSyncActive).mockReturnValue(false);
     vi.mocked(isTrackerSyncConfigured).mockReturnValue(true);
@@ -2505,6 +2513,38 @@ describe('handleTrackerUpdate description / collab body', () => {
     const payload = JSON.parse(result.content[0].text!);
     expect(payload.structured.action).toBe('validationFailed');
     expect(payload.structured.tool).toBe('tracker_update');
+  });
+
+  // #2099: the schema only warns on an unknown select option, so an invented status was saved silently.
+  const statusModel = (type: string, values: string[]) => ({
+    type,
+    sharing: 'personal',
+    draftByDefault: false,
+    fields: [{ name: 'status', type: 'select', options: values.map((value) => ({ value, label: value })) }],
+  });
+
+  it('refuses a status the item type does not define and names the valid ones', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [makeRow({ id: 'bug_target', workspace: '/tmp/ws', source: 'native', document_path: '' })] });
+    (mockGlobalRegistry.get as any).mockReturnValue(statusModel('bug', ['to-do', 'in-progress', 'in-review', 'done']));
+
+    for (const args of [{ status: 'shipped' }, { fields: { status: 'shipped' } }]) {
+      mockQuery.mockClear();
+      mockQuery.mockResolvedValueOnce({ rows: [makeRow({ id: 'bug_target', workspace: '/tmp/ws', source: 'native', document_path: '' })] });
+      const result = await handleTrackerUpdate({ id: 'NIM-1', ...args }, '/tmp/ws');
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain("'shipped'");
+      expect(result.content[0].text).toContain('to-do, in-progress, in-review, done');
+      // Nothing was written: only the lookup ran.
+      expect(mockQuery).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('accepts a status a custom type defines', async () => {
+    mockQuery.mockResolvedValue({ rows: [makeRow({ id: 'inc_1', type: 'incident', workspace: '/tmp/ws', source: 'native', document_path: '' })] });
+    (mockGlobalRegistry.get as any).mockReturnValue(statusModel('incident', ['open', 'mitigated', 'resolved']));
+    const result = await handleTrackerUpdate({ id: 'inc_1', status: 'mitigated' }, '/tmp/ws');
+    expect(result.content[0].text).not.toContain('is not a status');
+    mockQuery.mockReset();
   });
 
   it('archives an item that predates a required field, and still refuses a write that clears it', async () => {
