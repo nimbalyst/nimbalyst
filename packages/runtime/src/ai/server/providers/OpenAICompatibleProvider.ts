@@ -18,6 +18,7 @@ import { AgentCapabilities, BUILTIN_AGENT_CAPABILITIES } from '../agentCapabilit
 import type { AIModel, AIProviderType, DocumentContext, ProviderConfig, StreamChunk } from '../types';
 import {
   OPENAI_COMPATIBLE_PROVIDER,
+  assertHttpBaseUrl,
   formatOpenAICompatibleModelId,
   parseOpenAICompatibleModelId,
   resolveApiRoot,
@@ -99,6 +100,7 @@ export class OpenAICompatibleProvider extends LMStudioProvider {
         'Pick a model from an existing endpoint.',
       );
     }
+    assertHttpBaseUrl(endpoint.baseUrl, endpoint.name);
     this.baseUrl = resolveApiRoot(endpoint.baseUrl);
     this.displayName = endpoint.name;
     this.apiKey = endpoint.apiKey || undefined;
@@ -126,6 +128,7 @@ export class OpenAICompatibleProvider extends LMStudioProvider {
 
   /** Model ids the endpoint reports at `<api root>/models`. Throws on failure. */
   static async fetchEndpointModelIds(endpoint: ResolvedOpenAICompatibleEndpoint): Promise<string[]> {
+    assertHttpBaseUrl(endpoint.baseUrl, endpoint.name);
     const apiRoot = resolveApiRoot(endpoint.baseUrl);
     const response = await fetch(`${apiRoot}/models`, {
       headers: OpenAICompatibleProvider.headersFor(endpoint.apiKey),

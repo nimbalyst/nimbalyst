@@ -378,6 +378,19 @@ function dynamicDescriptor(key: string): SettingDescriptor<z.ZodTypeAny> | undef
   return undefined;
 }
 
+/**
+ * Keys only the main process writes. The generic settings IPC refuses them:
+ * the OpenAI-compatible endpoint list is validated and kept in step with
+ * vault keys by OpenAICompatibleHandlers (#1568).
+ */
+const MAIN_PROCESS_ONLY_SETTING_KEYS: ReadonlySet<string> = new Set(['ai.openAICompatible.endpoints']);
+
+export function assertRendererMayWriteSetting(key: string): void {
+  if (MAIN_PROCESS_ONLY_SETTING_KEYS.has(key)) {
+    throw new Error(`[settings] ${key} is written only by the main process`);
+  }
+}
+
 export function isSettingKey(key: string): key is SettingKey {
   return key in SETTINGS_REGISTRY || dynamicDescriptor(key) !== undefined;
 }

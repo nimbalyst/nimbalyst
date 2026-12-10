@@ -51,6 +51,7 @@ import {
 import { getEnhancedPath } from '../services/shellEnvironment';
 import { logger } from '../utils/logger';
 import { getSettingsService, isSettingKey } from '../services/SettingsService';
+import { assertRendererMayWriteSetting } from '../../shared/settings/keys';
 import { SessionNamingService } from '../services/SessionNamingService';
 import { getDialogDefaultPath, rememberDialogSelection } from '../utils/dialogPaths';
 import { SoundNotificationService } from '../services/SoundNotificationService';
@@ -193,6 +194,7 @@ export function registerSettingsHandlers() {
             // registry/key mismatch we want to catch in dev, not paper over.
             throw new Error(`[settings:set] Unknown setting key: ${key}`);
         }
+        assertRendererMayWriteSetting(key);
         settingsService.set(key, value as any);
         return { ok: true };
     });
@@ -201,6 +203,7 @@ export function registerSettingsHandlers() {
         if (!isSettingKey(key)) {
             throw new Error(`[settings:delete] Unknown setting key: ${key}`);
         }
+        assertRendererMayWriteSetting(key);
         settingsService.delete(key);
         return { ok: true };
     });

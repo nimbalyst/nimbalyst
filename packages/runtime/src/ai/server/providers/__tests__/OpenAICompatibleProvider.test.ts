@@ -118,6 +118,17 @@ describe('OpenAICompatibleProvider', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('never fetches a stored base URL that is not http or https', async () => {
+    endpoints.ep_bad = { id: 'ep_bad', name: 'Bad', baseUrl: 'data:text/plain,hi', manualModelIds: ['m'] };
+
+    await expect(createProvider('ep_bad/m')).rejects.toThrow(/http:\/\/ or https:\/\//);
+    await expect(OpenAICompatibleProvider.fetchEndpointModelIds(endpoints.ep_bad)).rejects.toThrow(/http:\/\/ or https:\/\//);
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ data: [] }), { status: 200 }));
+    await OpenAICompatibleProvider.listModels();
+    expect(fetchMock.mock.calls.map((c) => c[0])).not.toContain('data:text/plain,hi/models');
+    expect(fetchMock.mock.calls.every((c) => /^https?:/.test(c[0] as string))).toBe(true);
+  });
+
   it('lists each endpoint models plus manual ids, keeping manual ids when listing fails', async () => {
     fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
       if (url === 'https://router.example/api/v1/models') {

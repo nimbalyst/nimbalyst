@@ -65,6 +65,23 @@ export function parseOpenAICompatibleModelId(
 }
 
 /**
+ * Throws unless `baseUrl` is an http(s) URL. Checked where an endpoint is
+ * used for a request, not only when it is saved, so a bad stored value can
+ * never reach fetch.
+ */
+export function assertHttpBaseUrl(baseUrl: string, endpointName = 'This endpoint'): void {
+  let protocol = '';
+  try {
+    protocol = new URL(baseUrl.trim()).protocol;
+  } catch {
+    // reported below
+  }
+  if (protocol !== 'http:' && protocol !== 'https:') {
+    throw new Error(`${endpointName} needs a base URL that starts with http:// or https://`);
+  }
+}
+
+/**
  * The API root requests are made against. A URL with a path is used as given
  * (`https://host/api/v1`, `https://host/openai/v1beta`); a bare host gets the
  * conventional `/v1` (`http://localhost:11434` -> `http://localhost:11434/v1`).
