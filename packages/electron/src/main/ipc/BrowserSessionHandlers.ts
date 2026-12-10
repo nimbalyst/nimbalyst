@@ -57,6 +57,8 @@ interface CreatePayload {
   workspacePath?: string;
   /** Agent-opened tab mounted or restored by the renderer. */
   agentOwned?: boolean;
+  /** Created by an agent tool call (any mode); selects the jar rule for agents. */
+  createdByAgent?: boolean;
 }
 
 interface BoundsPayload {
@@ -75,6 +77,26 @@ interface NavigatePayload {
 
 export function getBrowserTranscriptImageDir(workspacePath: string): string {
   return join(resolve(workspacePath), '.nimbalyst', BROWSER_TRANSCRIPT_IMAGE_DIRNAME);
+}
+
+/**
+ * Which cookie jar a renderer-requested session gets. A session an agent
+ * created (headless, or an agent-owned tab) uses only the project the request
+ * names, the calling agent's own, and the in-memory partition when it names
+ * none; never the project the window happens to show. An agent's explicit
+ * `partition` is ignored: no agent tool exposes one, and honouring it would
+ * let an agent name another project's jar. A user tab keeps its explicit
+ * partition, else the project it was opened in, else the window's project.
+ */
+export function browserJarForCreate(
+  payload: Pick<CreatePayload, 'partition' | 'workspacePath' | 'headless' | 'agentOwned' | 'createdByAgent'>,
+  senderProject: string | undefined,
+): { partition?: string; workspacePath?: string } {
+  const requested = payload.workspacePath?.trim() || undefined;
+  if (payload.headless === true || payload.agentOwned === true || payload.createdByAgent === true) {
+    return { workspacePath: requested };
+  }
+  return { partition: payload.partition, workspacePath: requested || senderProject };
 }
 
 function senderActiveProject(sender: Electron.WebContents): string | undefined {
@@ -122,14 +144,12 @@ export function registerBrowserSessionHandlers(): void {
       return { success: false, error: 'sessionId and url are required' };
     }
     try {
-      const workspacePath = await resolveBrowserJarProject(
-        payload.workspacePath || senderActiveProject(event.sender),
-        lookupWorktreeProjectPath,
-      );
+      const jar = browserJarForCreate(payload, senderActiveProject(event.sender));
+      const workspacePath = await resolveBrowserJarProject(jar.workspacePath, lookupWorktreeProjectPath);
       const state = service.createSession({
         sessionId: payload.sessionId,
         url: payload.url,
-        partition: payload.partition,
+        partition: jar.partition,
         workspacePath,
         agentOwned: payload.agentOwned === true,
         ownerWindow:

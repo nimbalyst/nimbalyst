@@ -49,6 +49,8 @@ export interface BrowserCreateOptions {
    * idle, and destroyed with its window or when its tab is closed.
    */
   agentOwned?: boolean;
+  /** Set by agent tools: main then uses only `workspacePath`'s jar, or none. */
+  createdByAgent?: boolean;
 }
 
 /** Target for click/type/scroll: a CSS selector or a getPageInfo index. */
@@ -124,6 +126,7 @@ export async function createBrowserSession(
     viewport: options?.viewport,
     workspacePath: options?.workspacePath,
     agentOwned: options?.agentOwned,
+    createdByAgent: options?.createdByAgent,
   });
   if (!res.success || !res.state) {
     throw new Error(res.error || 'Failed to create browser session');

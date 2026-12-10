@@ -119,7 +119,7 @@ export const aiTools: ExtensionAITool[] = [
       },
       required: ['url'],
     },
-    handler: async (params) => {
+    handler: async (params, context) => {
       const url = String(params.url ?? '');
       if (!url) return { success: false, error: 'url is required' };
       const headless = params.headless !== false;
@@ -131,7 +131,14 @@ export const aiTools: ExtensionAITool[] = [
           ? { width: params.width, height: params.height }
           : undefined;
       try {
-        const state = await createBrowserSession(sessionId, url, { headless, viewport });
+        // The calling agent's project selects the cookie jar; main never
+        // substitutes the project the window happens to show.
+        const state = await createBrowserSession(sessionId, url, {
+          headless,
+          viewport,
+          workspacePath: context?.workspacePath,
+          createdByAgent: true,
+        });
         return {
           success: true,
           message: `Opened browser session ${sessionId}`,
@@ -163,7 +170,11 @@ export const aiTools: ExtensionAITool[] = [
       try {
         const url = await buildPreviewUrl(filePath, context.workspacePath);
         const sessionId = `agent-preview:${Date.now()}-${Math.random().toString(16).slice(2)}`;
-        const state = await createBrowserSession(sessionId, url, { headless });
+        const state = await createBrowserSession(sessionId, url, {
+          headless,
+          workspacePath: context.workspacePath,
+          createdByAgent: true,
+        });
         return { success: true, message: `Preview opened for ${filePath}`, data: { sessionId, url, state } };
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };
