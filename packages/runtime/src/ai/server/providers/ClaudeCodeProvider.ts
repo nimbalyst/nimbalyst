@@ -2077,6 +2077,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     // The SDK's control request has no timeout of its own. If the CLI never
     // acknowledges, fall back to the pre-#2119 behaviour of ending the turn
     // locally so Send now does not wait for a hard Stop.
+    const deadline = Date.now() + this.interruptAckTimeoutMs;
     let ackTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       const acknowledged = await Promise.race([
@@ -2088,16 +2089,32 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       }
     } catch (err) {
       console.warn('[CLAUDE-CODE] interruptCurrentTurn: interrupt() failed (transport may be closed):', err);
-      // An attempted interrupt is not an acknowledgement. The original
-      // iterator can still finish normally or be stopped by the existing abort.
+      // An attempted interrupt is not an acknowledgement: the original iterator
+      // may still finish normally. If it has not by the same deadline an
+      // unacknowledged interrupt gets, end the turn locally, so Send now never
+      // waits without limit behind an iterator that stays pending.
+      const fallback = setTimeout(() => {
+        if (this.releaseInterruptedTurn(query, controller)) {
+          console.warn('[CLAUDE-CODE] interruptCurrentTurn: the turn did not end after a rejected interrupt; ending it locally');
+        }
+      }, Math.max(0, deadline - Date.now()));
+      fallback.unref?.();
       return { method: 'interrupt' };
     } finally {
       if (ackTimer) clearTimeout(ackTimer);
     }
 
-    // Terminal settlement or another turn may have replaced this owner while
-    // the SDK was acknowledging. Do not release a successor's waiter or tasks.
-    if (this.leadQuery !== query || this.abortController !== controller) return { method: 'interrupt' };
+    this.releaseInterruptedTurn(query, controller);
+    return { method: 'interrupt' };
+  }
+
+  /**
+   * Break the streaming loop of the turn `query` owns and reap its tasks.
+   * False when terminal settlement or another turn replaced that owner
+   * meanwhile: a successor's waiter and tasks are never released.
+   */
+  private releaseInterruptedTurn(query: Query, controller: AbortController | null): boolean {
+    if (this.leadQuery !== query || this.abortController !== controller) return false;
     if (this.interruptResolve) {
       this.interruptResolve();
       this.interruptResolve = null;
@@ -2116,8 +2133,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       console.warn(`[CLAUDE-CODE] SUBAGENT_TASK: interrupt orphaned ${orphanedTasks.length} running task(s); marking stopped. tasks=[${orphanedTasks.join(', ')}]`);
       this.emitTaskUpdate(this.currentSessionId).catch(() => {});
     }
-
-    return { method: 'interrupt' };
+    return true;
   }
 
   /**

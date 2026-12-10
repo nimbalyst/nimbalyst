@@ -275,6 +275,29 @@ describe('overlapping ClaudeCodeProvider turns', () => {
     } finally { provider.abort(); await running; }
   });
 
+  // A rejected interrupt is not an acknowledgement either. When the original
+  // iterator then never reaches a terminal frame, Send now must still not wait
+  // without limit (the stream watchdog is off during a foreground tool).
+  it('falls back to ending the turn when the interrupt is rejected and no terminal frame follows', async () => {
+    const provider = await makeProvider();
+    (provider as unknown as { interruptAckTimeoutMs: number }).interruptAckTimeoutMs = 20;
+    const interrupt = vi.fn(() => Promise.reject(new Error('fixture: transport closed')));
+    queryMock.mockImplementationOnce(() => ({
+      async *[Symbol.asyncIterator]() {
+        yield INIT_CHUNK;
+        await new Promise<void>(() => {});
+      },
+      interrupt, streamInput: async () => {}, close: vi.fn(),
+    }));
+    let settled = false;
+    const running = drain(provider, 'ordinary message').then(() => { settled = true; });
+    try {
+      await waitForInterruptWaiter(provider);
+      expect(await provider.interruptCurrentTurn()).toEqual({ method: 'interrupt' });
+      await vi.waitFor(() => expect(settled).toBe(true), { timeout: 2000 });
+    } finally { provider.abort(); await running; }
+  });
+
   it('hard Stop stays responsive when an SDK interrupt acknowledgement is pending', async () => {
     const provider = await makeProvider();
     let acknowledge!: () => void;
