@@ -56,6 +56,17 @@ describe('agentBrowserTabs', () => {
     vi.restoreAllMocks();
   });
 
+  it("does not resolve another caller's alias: a name from a call with no agent session stays private to such calls", async () => {
+    const service = createFakeService();
+    await handleAgentBrowserOpenSession({
+      args: { url: 'https://example.com', sessionId: 'shared-name' },
+      targetWindow: { webContents: { send: vi.fn() } } as never,
+      deps: { service, generateTabId: () => 'agent-nosession' },
+    });
+    expect(resolveBrowserAlias(undefined, 'shared-name')).toBe('browser-virtual:agent-nosession');
+    expect(resolveBrowserAlias('sess-other', 'shared-name')).toBe('shared-name');
+  });
+
   it('formats tab titles as "<session> · <host>"', () => {
     expect(formatAgentBrowserTabTitle('Flippa PayPal', 'https://www.paypal.com/login')).toBe(
       'Flippa PayPal · paypal.com',

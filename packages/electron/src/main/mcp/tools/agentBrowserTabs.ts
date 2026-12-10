@@ -34,7 +34,7 @@ interface AgentBrowserTabMeta {
   agentSessionId?: string;
 }
 
-const GLOBAL_ALIAS_BUCKET = '__global__';
+const NO_SESSION_ALIAS_BUCKET = '__no_session__';
 
 /** Per-agent-session alias -> real BrowserSessionService sessionId. */
 const aliasesByAgentSession = new Map<string, Map<string, string>>();
@@ -43,7 +43,7 @@ const aliasesByAgentSession = new Map<string, Map<string, string>>();
 const tabMetaByRealSessionId = new Map<string, AgentBrowserTabMeta>();
 
 function aliasBucket(agentSessionId?: string): string {
-  return agentSessionId?.trim() || GLOBAL_ALIAS_BUCKET;
+  return agentSessionId?.trim() || NO_SESSION_ALIAS_BUCKET;
 }
 
 function getOrCreateBucket(agentSessionId?: string): Map<string, string> {
@@ -60,13 +60,10 @@ function getOrCreateBucket(agentSessionId?: string): Map<string, string> {
 export function resolveBrowserAlias(agentSessionId: string | undefined, sessionId: string): string {
   const trimmed = sessionId.trim();
   if (!trimmed) return trimmed;
-  const scoped = aliasesByAgentSession.get(aliasBucket(agentSessionId))?.get(trimmed);
-  if (scoped) return scoped;
-  if (agentSessionId) {
-    const globalHit = aliasesByAgentSession.get(GLOBAL_ALIAS_BUCKET)?.get(trimmed);
-    if (globalHit) return globalHit;
-  }
-  return trimmed;
+  // Aliases are scoped to the agent session that chose them. Calls with no
+  // agent session share one bucket that sessioned calls never fall back to,
+  // so one agent's name cannot steer another agent into its page.
+  return aliasesByAgentSession.get(aliasBucket(agentSessionId))?.get(trimmed) ?? trimmed;
 }
 
 /** Remove an alias and any tab metadata when a browser session is closed. */
