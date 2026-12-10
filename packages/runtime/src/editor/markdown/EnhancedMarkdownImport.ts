@@ -20,6 +20,9 @@ import {
   $setFrontmatter,
   $getFrontmatter,
   parseFrontmatter,
+  createFrontmatterSource,
+  splitFrontmatterBlock,
+  $setFrontmatterSource,
   type FrontmatterData
 } from './FrontmatterUtils';
 
@@ -154,6 +157,16 @@ export function $convertFromEnhancedMarkdownString(
     // Store frontmatter in the root node
     if (frontmatter) {
       $setFrontmatter(frontmatter);
+    }
+    // Keep the loaded text so save writes it back unchanged unless a field
+    // is edited, and never drops a block that failed to parse (#1971).
+    const source = createFrontmatterSource(normalizedMarkdown, frontmatter);
+    if (source && splitFrontmatterBlock(normalizedMarkdown)?.body.replace(/^\s+/, '') !== content.replace(/^\s+/, '')) {
+      // The parser saw a different block boundary than the splitter; do not
+      // trust the source in that case.
+      $setFrontmatterSource(null);
+    } else {
+      $setFrontmatterSource(source);
     }
   }
 

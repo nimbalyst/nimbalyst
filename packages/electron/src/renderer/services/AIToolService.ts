@@ -146,7 +146,7 @@ export class AIToolService {
 
     const targetFilePath = args.targetFilePath;
 
-    const { parseFrontmatter, serializeWithFrontmatter } = await import('@nimbalyst/runtime');
+    const { parseFrontmatter, buildFrontmatterReplacement } = await import('@nimbalyst/runtime');
     const currentContent = editorRegistry.getContent(targetFilePath);
     const { data: existingData } = parseFrontmatter(currentContent);
 
@@ -184,32 +184,9 @@ export class AIToolService {
     // Merge with existing frontmatter
     const mergedData = this.mergeFrontmatterData(existingData ?? {}, normalizedUpdates);
 
-    // Generate new frontmatter block (`\r?\n` tolerates Windows CRLF; nimbalyst#68)
-    const frontmatterMatch = currentContent.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
-    const newFrontmatterBlockBase = serializeWithFrontmatter('', mergedData);
-
-    let replacements: Array<{ oldText: string; newText: string }>;
-
-    if (frontmatterMatch) {
-      // Replace existing frontmatter
-      const originalFrontmatterBlock = frontmatterMatch[0];
-      const trailingNewlines = originalFrontmatterBlock.match(/\n*$/)?.[0] ?? '';
-      const trimmedBase = newFrontmatterBlockBase.replace(/\s*$/, '');
-      const newFrontmatterBlock = `${trimmedBase}${trailingNewlines || '\n'}`;
-
-      replacements = [{
-        oldText: originalFrontmatterBlock,
-        newText: newFrontmatterBlock,
-      }];
-    } else {
-      // Add new frontmatter at the beginning
-      const trimmedBase = newFrontmatterBlockBase.replace(/\s*$/, '');
-      const newFrontmatterBlock = `${trimmedBase}\n\n`;
-      replacements = [{
-        oldText: currentContent,
-        newText: `${newFrontmatterBlock}${currentContent}`,
-      }];
-    }
+    // Rewrites only the updated keys' lines; every other byte of the block,
+    // including CRLF line endings, is kept (#1971, nimbalyst#68).
+    const replacements = [buildFrontmatterReplacement(currentContent, mergedData)];
 
     // Apply the replacement
     const result = await editorRegistry.applyReplacements(targetFilePath, replacements);

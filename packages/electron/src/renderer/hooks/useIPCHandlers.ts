@@ -7,7 +7,7 @@ import {
   REJECT_DIFF_COMMAND,
   COPY_AS_MARKDOWN_COMMAND,
   parseFrontmatter,
-  serializeWithFrontmatter,
+  buildFrontmatterReplacement,
   type FrontmatterData,
 } from '@nimbalyst/runtime';
 import { editorRegistry } from '@nimbalyst/runtime/ai/EditorRegistry';
@@ -916,30 +916,9 @@ export function useIPCHandlers(props: UseIPCHandlersProps) {
           const normalizedUpdates: Record<string, unknown> = { ...updates };
           const mergedData = mergeFrontmatterData(existingData ?? {}, normalizedUpdates as Partial<FrontmatterData>);
 
-          // `\r?\n` tolerates Windows CRLF (nimbalyst#68).
-          const frontmatterMatch = currentContent.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
-          const newFrontmatterBlockBase = serializeWithFrontmatter('', mergedData);
-
-          let replacements: Array<{ oldText: string; newText: string }>;
-
-          if (frontmatterMatch) {
-            const originalFrontmatterBlock = frontmatterMatch[0];
-            const trailingNewlines = originalFrontmatterBlock.match(/\n*$/)?.[0] ?? '';
-            const trimmedBase = newFrontmatterBlockBase.replace(/\s*$/, '');
-            const newFrontmatterBlock = `${trimmedBase}${trailingNewlines || '\n'}`;
-
-            replacements = [{
-              oldText: originalFrontmatterBlock,
-              newText: newFrontmatterBlock,
-            }];
-          } else {
-            const trimmedBase = newFrontmatterBlockBase.replace(/\s*$/, '');
-            const newFrontmatterBlock = `${trimmedBase}\n\n`;
-            replacements = [{
-              oldText: currentContent,
-              newText: `${newFrontmatterBlock}${currentContent}`,
-            }];
-          }
+          // Rewrites only the updated keys' lines; every other byte of the
+          // block, including CRLF line endings, is kept (#1971, nimbalyst#68).
+          const replacements = [buildFrontmatterReplacement(currentContent, mergedData)];
 
           // Apply the replacement
           const result = await editorRegistry.applyReplacements(filePath, replacements);
