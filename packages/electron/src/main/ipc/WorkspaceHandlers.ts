@@ -50,6 +50,9 @@ import { workspaceLocalKeyStore } from '../services/tracker/workspaceLocalKeySto
 import { database } from '../database/PGLiteDatabaseWorker';
 import { findWorkspaceFiles, listContentSearchRoots, searchFileContent } from '../file/QuickOpenFileScanner';
 import { quickOpenFileNameCache } from '../file/QuickOpenFileNameCache';
+import { containsLinkPath, resolveFileLinkCandidates, resolveMarkdownLinkTarget } from '../file/markdownLinkTarget';
+import { hasCustomEditor } from '../extensions/RegisteredFileTypes';
+import { createWorktreeStore } from '../services/WorktreeStore';
 
 /**
  * Deep merge utility for workspace state updates.
@@ -873,6 +876,19 @@ export function registerWorkspaceHandlers() {
         }
     });
 
+    function openInProject(window: BrowserWindow, absoluteFilePath: string, workspacePath: string) {
+        const windowId = getWindowId(window);
+        const state = windowId !== null ? windowStates.get(windowId) : undefined;
+        const railWorkspacePath = workspacePath && state && getWindowProjectPaths(state).includes(workspacePath)
+            ? workspacePath : undefined;
+        if (railWorkspacePath && railWorkspacePath !== resolveActiveWorkspacePath(state)) {
+            window.webContents.send(WORKSPACE_ACTIVATE_CHANNEL, { workspacePath: railWorkspacePath });
+        }
+        window.webContents.send('open-document', railWorkspacePath
+            ? { path: absoluteFilePath, workspacePath: railWorkspacePath }
+            : { path: absoluteFilePath });
+    }
+
     safeHandle('workspace:open-file', async (event, options: { workspacePath: string; filePath: string }) => {
         try {
             const { workspacePath, filePath } = options;
@@ -893,24 +909,48 @@ export function registerWorkspaceHandlers() {
             // Name the rail project so the open lands in that project's
             // editor, not whichever one is on screen. A root outside the rail
             // (an attached folder) has no editor of its own, so it is omitted.
-            const windowId = getWindowId(window);
-            const state = windowId !== null ? windowStates.get(windowId) : undefined;
-            const railWorkspacePath = workspacePath && state && getWindowProjectPaths(state).includes(workspacePath)
-                ? workspacePath
-                : undefined;
-            if (railWorkspacePath && railWorkspacePath !== resolveActiveWorkspacePath(state)) {
-                // The open waits for that project's editor, so bring it on screen.
-                window.webContents.send(WORKSPACE_ACTIVATE_CHANNEL, { workspacePath: railWorkspacePath });
-            }
-            window.webContents.send('open-document', railWorkspacePath
-                ? { path: absoluteFilePath, workspacePath: railWorkspacePath }
-                : { path: absoluteFilePath });
+            openInProject(window, absoluteFilePath, workspacePath);
 
             return { success: true };
         } catch (error: any) {
             console.error('Error opening file in workspace:', error);
             return { success: false, error: error.message };
         }
+    });
+
+    safeHandle('markdown:file-link', async (event, href: string, documentPath: string, action: 'open' | 'resolve' | 'open-transcript-audio') => {
+        const win = BrowserWindow.fromWebContents(event.sender);
+        const id = win && getWindowId(win);
+        const state = id != null ? windowStates.get(id) : undefined;
+        if (!win || !state || !path.isAbsolute(documentPath)) throw new Error('Cannot identify project for ' + documentPath);
+        const projects = getWindowProjectPaths(state);
+        const roots = projects.flatMap(project => [project, ...getWorkspaceRoots(project)]);
+        let owner = roots.filter(root => containsLinkPath(root, documentPath)).sort((a, b) => b.length - a.length)[0];
+        if (!owner) {
+            const trees = createWorktreeStore(database);
+            const lists = await Promise.all(projects.map(project => trees.list(project)));
+            owner = lists.flat().map(tree => tree.path).filter(root => containsLinkPath(root, documentPath))
+                .sort((a, b) => b.length - a.length)[0];
+        }
+        if (!owner) throw new Error('Cannot identify project for ' + documentPath);
+        const fromTranscript = action === 'open-transcript-audio';
+        if (fromTranscript && !path.isAbsolute(href)) throw new Error('Expected an absolute file path');
+        const target = fromTranscript
+            ? await resolveFileLinkCandidates([href], owner, href)
+            : await resolveMarkdownLinkTarget(href, documentPath, owner);
+        if (action === 'open' || fromTranscript) {
+            if (target.isAudio && !hasCustomEditor(target.path)) {
+                const reason = await systemShell.openPath(target.path);
+                if (reason) throw new Error(target.path + ': ' + reason);
+                if (fromTranscript) return true;
+            } else if (fromTranscript) {
+                if (!target.isAudio) throw new Error('Not an audio file: ' + target.path);
+                return false;
+            } else {
+                openInProject(win, target.path, owner);
+            }
+        }
+        return target.path;
     });
 
     safeHandle('open-in-default-app', async (event, filePath: string) => {

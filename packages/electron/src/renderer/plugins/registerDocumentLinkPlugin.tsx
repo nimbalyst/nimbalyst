@@ -9,7 +9,10 @@
  * contains one.
  */
 
-import React, { useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { CommonFileActions } from '../components/CommonFileActions';
+import { FloatingPortal, useFloatingMenu, virtualElement } from '../hooks/useFloatingMenu';
+import { errorNotificationService } from '../services/ErrorNotificationService';
 import { isAbsolute, join } from 'pathe';
 import {
   TypeaheadMenuPlugin,
@@ -202,6 +205,31 @@ function referenceSourceFor(documentPath: string | null): CollabReferenceSource 
   }
 }
 
+type FileMenuRequest = { href: string; documentPath: string; x: number; y: number };
+
+function MarkdownFileMenu({ request, onClose }: { request: FileMenuRequest; onClose: () => void }) {
+  const [path, setPath] = useState('');
+  const [failure, setFailure] = useState('');
+  const reference = useMemo(() => virtualElement(request.x, request.y), [request]);
+  const menu = useFloatingMenu({ placement: 'right-start', reference, open: true, onOpenChange: open => { if (!open) onClose(); } });
+  useEffect(() => {
+    let active = true;
+    window.electronAPI.invoke('markdown:file-link', request.href, request.documentPath, 'resolve')
+      .then((value: string) => { if (active) setPath(value); })
+      .catch((error: unknown) => { if (active) setFailure(String(error)); });
+    return () => { active = false; };
+  }, [request]);
+  return <FloatingPortal>
+    <div ref={menu.refs.setFloating} {...menu.getFloatingProps()}
+      style={{ ...menu.floatingStyles, background: 'var(--nim-bg)', border: '1px solid var(--nim-border)' }}
+      className="min-w-[200px] p-1 rounded-md shadow-lg z-[10000] overflow-y-auto">
+      {path ? <CommonFileActions filePath={path} fileName={path.split(/[\\/]/).pop() || path} onClose={onClose}
+        menuItemClass="w-full py-2 px-3 text-[13px] text-left cursor-pointer flex items-center gap-2.5 hover:bg-[var(--nim-bg-hover)]"
+        separatorClass="h-px my-1 bg-[var(--nim-border)]" useButtons /> : <div role="status">{failure || 'Locating file…'}</div>}
+    </div>
+  </FloatingPortal>;
+}
+
 function DocumentLinkPluginWrapper() {
   const triggerFn = useMemo(
     () => createDocumentLinkTrigger('@', { minLength: 0, maxLength: 75 }),
@@ -214,16 +242,26 @@ function DocumentLinkPluginWrapper() {
   // menu opens, so no editor re-renders as pages change.
   const { documentPath } = useDocumentPath();
   const collabReferenceSource = useMemo(() => referenceSourceFor(documentPath), [documentPath]);
+  const [request, setRequest] = useState<FileMenuRequest | null>(null);
+  const showMenu = useCallback((href: string, x: number, y: number) => {
+    if (documentPath) setRequest({ href, documentPath, x, y });
+  }, [documentPath]);
 
   return (
-    <DocumentLinkPlugin
-      documentService={documentService}
-      TypeaheadMenuPlugin={TypeaheadMenuPlugin as React.ComponentType<unknown>}
-      triggerFn={triggerFn}
-      anchorElem={anchorElem || undefined}
-      collabReferenceSource={collabReferenceSource}
-      getMentionMembers={listMentionMembers}
-    />
+    <>
+      <DocumentLinkPlugin
+        documentService={documentService}
+        TypeaheadMenuPlugin={TypeaheadMenuPlugin as React.ComponentType<unknown>}
+        triggerFn={triggerFn}
+        anchorElem={anchorElem || undefined}
+        collabReferenceSource={collabReferenceSource}
+        getMentionMembers={listMentionMembers}
+        onFileContextMenu={documentPath && isAbsolute(documentPath) ? showMenu : undefined}
+      />
+      {request && request.documentPath === documentPath && (
+        <MarkdownFileMenu key={JSON.stringify(request)} request={request} onClose={() => setRequest(null)} />
+      )}
+    </>
   );
 }
 
@@ -232,6 +270,11 @@ export function registerDocumentLinkPlugin(): void {
   // through the document service instead of window.open, which would spawn a
   // blank Electron child window (NIM-1487).
   setWorkspaceFileLinkOpener((rawHref, currentDocumentPath) => {
+    if (currentDocumentPath && isAbsolute(currentDocumentPath)) {
+      void window.electronAPI.invoke('markdown:file-link', rawHref, currentDocumentPath, 'open')
+        .catch((error: unknown) => errorNotificationService.showError('Could not open file', String(error)));
+      return;
+    }
     const workspacePath =
       (window as unknown as { __workspacePath?: string }).__workspacePath ?? null;
     const candidatePaths = resolveDocumentLinkLookupPaths(

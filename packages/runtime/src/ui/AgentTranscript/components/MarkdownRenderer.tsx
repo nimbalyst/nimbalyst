@@ -23,6 +23,7 @@ import {
   dispatchAppActionHref,
   isAppActionHref,
 } from '../../../utils/appActionLinks';
+import { isAudioFileLink } from '../../../utils/markdownFilePathCandidates';
 import { copyToClipboard } from '../../../utils/clipboard';
 import { MaterialSymbol } from '../../icons/MaterialSymbol';
 
@@ -578,7 +579,7 @@ export function resolveTranscriptFileTargetFromHref(href?: string): TranscriptFi
     cleanedPath = cleanedPath.slice('/abs/path/'.length);
   }
 
-  if (!isAbsoluteFilePath(cleanedPath)) return null;
+  if (!isAbsoluteFilePath(cleanedPath) && !isAudioFileLink(cleanedPath)) return null;
 
   return {
     path: cleanedPath,
