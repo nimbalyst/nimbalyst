@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { store } from '@nimbalyst/runtime/store';
 import {
+  AGENT_BROWSER_CLOSE_EVENT,
   AGENT_BROWSER_OPEN_EVENT,
+  closeEndedBrowserSessionTab,
   isSameVirtualBrowserTab,
   openAgentBrowserTabInWorkstream,
   parseAgentBrowserTabPath,
@@ -84,5 +86,42 @@ describe('agentBrowserTab helpers', () => {
     } finally {
       window.removeEventListener(AGENT_BROWSER_OPEN_EVENT, listener);
     }
+  });
+
+  it('removes the tab of an ended browser session from a workstream whose strip is not mounted', () => {
+    initWorkstreamState('/project');
+    const wsId = 'ended-ws-browser-test';
+    const uri = 'virtual://com.nimbalyst.browser/agent-ended?url=https%3A%2F%2Fexample.com&agent=1&session=x';
+    store.set(workstreamStateAtom(wsId), {
+      openResources: [{ resource: fileResource('/a.md') }, { resource: fileResource(uri) }],
+      activeResourceId: uri,
+    });
+
+    closeEndedBrowserSessionTab('browser-virtual:agent-ended');
+
+    const after = store.get(workstreamStateAtom(wsId));
+    expect(after.openResources.map((r) => r.resource.resourceId)).toEqual(['/a.md']);
+    expect(after.activeResourceId).toBe('/a.md');
+  });
+
+  it('leaves state to a mounted strip that closes the tab itself, and ignores non-tab sessions', () => {
+    initWorkstreamState('/project');
+    const wsId = 'ended-mounted-ws-browser-test';
+    const uri = 'virtual://com.nimbalyst.browser/agent-mounted?agent=1';
+    store.set(workstreamStateAtom(wsId), { openResources: [{ resource: fileResource(uri) }] });
+    const received: unknown[] = [];
+    const listener = (e: Event) => {
+      e.preventDefault();
+      received.push((e as CustomEvent).detail);
+    };
+    window.addEventListener(AGENT_BROWSER_CLOSE_EVENT, listener);
+    try {
+      closeEndedBrowserSessionTab('browser-virtual:agent-mounted');
+      closeEndedBrowserSessionTab('headless-123');
+    } finally {
+      window.removeEventListener(AGENT_BROWSER_CLOSE_EVENT, listener);
+    }
+    expect(received).toEqual([{ baseUri: 'virtual://com.nimbalyst.browser/agent-mounted' }]);
+    expect(store.get(workstreamStateAtom(wsId)).openResources).toHaveLength(1);
   });
 });

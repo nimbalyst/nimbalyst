@@ -82,6 +82,17 @@ export function forgetBrowserAlias(agentSessionId: string | undefined, sessionId
   tabMetaByRealSessionId.delete(resolved);
 }
 
+/** Drop the tab metadata and every alias that points at an ended session. */
+export function forgetBrowserSession(realSessionId: string): void {
+  tabMetaByRealSessionId.delete(realSessionId);
+  for (const [bucketKey, bucket] of aliasesByAgentSession) {
+    for (const [alias, realId] of bucket) {
+      if (realId === realSessionId) bucket.delete(alias);
+    }
+    if (bucket.size === 0) aliasesByAgentSession.delete(bucketKey);
+  }
+}
+
 /** Format the tab title shown in the tab bar: `<session title> · <host>`. */
 export function formatAgentBrowserTabTitle(sessionTitle: string | undefined, url: string): string {
   const cleanTitle = (sessionTitle ?? '').replace(/\s+/g, ' ').trim();

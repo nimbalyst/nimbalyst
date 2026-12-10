@@ -37,8 +37,11 @@ import {
   isFeedbackRequestTab,
 } from '../FeedbackRequest/feedbackRequestTab';
 import {
+  AGENT_BROWSER_CLOSE_EVENT,
   AGENT_BROWSER_OPEN_EVENT,
   isSameVirtualBrowserTab,
+  virtualBrowserTabBaseUri,
+  type AgentBrowserCloseEventDetail,
   type AgentBrowserOpenEventDetail,
 } from '../../utils/agentBrowserTab';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
@@ -280,6 +283,23 @@ const WorkstreamEditorTabsInner = forwardRef<WorkstreamEditorTabsRef, Workstream
       window.addEventListener(AGENT_BROWSER_OPEN_EVENT, handler);
       return () => window.removeEventListener(AGENT_BROWSER_OPEN_EVENT, handler);
     }, [workstreamId, tabs, tabsActions, revealEditor]);
+
+    // Close the tab of a browser session that ended in main (agent
+    // close_session, idle reaper), so it does not recreate the page later.
+    useEffect(() => {
+      const handler = (e: Event) => {
+        const detail = (e as CustomEvent<AgentBrowserCloseEventDetail>).detail;
+        if (!detail?.baseUri) return;
+        for (const tab of tabs) {
+          if (tab.filePath && virtualBrowserTabBaseUri(tab.filePath) === detail.baseUri) {
+            e.preventDefault();
+            tabsActions.removeTab(tab.id);
+          }
+        }
+      };
+      window.addEventListener(AGENT_BROWSER_CLOSE_EVENT, handler);
+      return () => window.removeEventListener(AGENT_BROWSER_CLOSE_EVENT, handler);
+    }, [tabs, tabsActions]);
 
 
     // Subscribe to file-deletion atoms for every currently-open tab path so

@@ -14,6 +14,7 @@ import {
   __resetAgentBrowserTabsForTests,
   buildAgentBrowserTabPath,
   forgetBrowserAlias,
+  forgetBrowserSession,
   formatAgentBrowserTabTitle,
   handleAgentBrowserOpenSession,
   resolveBrowserAlias,
@@ -65,6 +66,18 @@ describe('agentBrowserTabs', () => {
     });
     expect(resolveBrowserAlias(undefined, 'shared-name')).toBe('browser-virtual:agent-nosession');
     expect(resolveBrowserAlias('sess-other', 'shared-name')).toBe('shared-name');
+  });
+
+  it('drops every alias of a browser session that ended outside close_session', async () => {
+    const service = createFakeService();
+    await handleAgentBrowserOpenSession({
+      args: { url: 'https://example.com', sessionId: 'checkout' },
+      agentSessionId: 'sess-reaped',
+      targetWindow: { webContents: { send: vi.fn() } } as never,
+      deps: { service, generateTabId: () => 'agent-reaped' },
+    });
+    forgetBrowserSession('browser-virtual:agent-reaped');
+    expect(resolveBrowserAlias('sess-reaped', 'checkout')).toBe('checkout');
   });
 
   it('formats tab titles as "<session> · <host>"', () => {

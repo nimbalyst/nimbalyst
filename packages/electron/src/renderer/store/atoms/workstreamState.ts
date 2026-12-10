@@ -465,6 +465,28 @@ export const workstreamStateAtom = atomFamily((workstreamId: string) =>
 );
 
 /**
+ * Removes every open editor resource that `match` selects from every
+ * workstream, moving the active tab to the last remaining one when the active
+ * tab was removed. For tabs whose backing object ended while their strip was
+ * not mounted. Returns the ids of the workstreams that changed.
+ */
+export function dropWorkstreamResources(match: (resourceId: string) => boolean): string[] {
+  const changed: string[] = [];
+  for (const workstreamId of [...store.get(workstreamStatesAtom).keys()]) {
+    const state = store.get(workstreamStateAtom(workstreamId));
+    const kept = state.openResources.filter((t) => !match(t.resource.resourceId));
+    if (kept.length === state.openResources.length) continue;
+    const activeGone = state.activeResourceId != null && match(state.activeResourceId);
+    store.set(workstreamStateAtom(workstreamId), {
+      openResources: kept,
+      ...(activeGone ? { activeResourceId: kept[kept.length - 1]?.resource.resourceId ?? null } : {}),
+    });
+    changed.push(workstreamId);
+  }
+  return changed;
+}
+
+/**
  * Sets the explicit tree expansion of many parents in one store update, as
  * "Collapse all" / "Expand all" do. Parents already at the target are left
  * alone, and each changed parent persists through the usual debounced path.

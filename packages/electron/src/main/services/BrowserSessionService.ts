@@ -634,6 +634,9 @@ export class BrowserSessionService extends EventEmitter {
     this.sessions.delete(sessionId);
     this.maybeTeardownHeadlessHost();
     logger.main.info(`[BrowserSessionService] Destroyed session ${sessionId}`);
+    // Lets the renderer close the session's tab and the MCP bridge drop its
+    // aliases, whichever path ended it (close_session, reaper, window close).
+    this.emit('session-destroyed', { sessionId });
   }
 
   // ============ ATTACH / DETACH ============

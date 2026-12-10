@@ -80,6 +80,7 @@ import {
 } from './store/atoms/sessions';
 import { sessionTreeRootId } from './components/AgenticCoding/sessionTreeModel';
 import {
+  initAgentBrowserTabListeners,
   openAgentBrowserTabInWorkstream,
   parseAgentBrowserTabPath,
 } from './utils/agentBrowserTab';
@@ -448,6 +449,7 @@ export default function App() {
     const cleanupGemini = initGeminiUsageListeners();
     const cleanupFileOpen = initFileOpenListeners();
     const cleanupFileChange = initFileChangeListeners();
+    const cleanupAgentBrowserTabs = initAgentBrowserTabListeners();
     const cleanupMcp = initMcpListeners();
     const cleanupMenuCommand = initMenuCommandListeners();
     const cleanupNotification = initNotificationListeners();
@@ -507,6 +509,7 @@ export default function App() {
       cleanupGemini?.();
       cleanupFileOpen();
       cleanupFileChange?.();
+      cleanupAgentBrowserTabs();
       cleanupMcp?.();
       cleanupMenuCommand?.();
       cleanupNotification?.();

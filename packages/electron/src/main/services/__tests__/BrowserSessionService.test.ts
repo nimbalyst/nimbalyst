@@ -593,6 +593,16 @@ describe('BrowserSessionService agent tab owner window', () => {
     fakes.createdViews.length = 0;
   });
 
+  it('announces every destroyed session so its tab can be closed', () => {
+    const service = BrowserSessionService.getInstance();
+    const ended: string[] = [];
+    service.on('session-destroyed', (e: { sessionId: string }) => ended.push(e.sessionId));
+    service.createSession({ sessionId: 'browser-virtual:agent-end', url: 'https://example.com', agentOwned: true });
+    service.destroySession('browser-virtual:agent-end');
+    service.destroySession('browser-virtual:agent-end');
+    expect(ended).toEqual(['browser-virtual:agent-end']);
+  });
+
   it('destroys a parked agent tab when the workspace window that opened it closes', () => {
     const service = BrowserSessionService.getInstance();
     const owner = new BrowserWindow() as unknown as BrowserWindow & { destroy(): void };

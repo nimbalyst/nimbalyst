@@ -17,6 +17,7 @@
  * Event (main -> renderer, broadcast to host window of the session):
  *   browser-session:state-changed -> state
  *   browser-session:external-nav  -> { sessionId, url }
+ *   browser-session:destroyed     -> { sessionId } (tab strips close its tab)
  *
  * The renderer drives the lifecycle: the browser editor component owns a
  * placeholder div, observes its bounding rect, and calls attach + set-bounds
@@ -41,6 +42,7 @@ import {
 } from '../protocols/nimPreviewProtocol';
 import { logger } from '../utils/logger';
 import { safeHandle } from '../utils/ipcRegistry';
+import { forgetBrowserSession } from '../mcp/tools/agentBrowserTabs';
 import { resolveActiveWorkspacePathForWindowId, getWindowIdForWindow } from '../window/windowState';
 
 export const BROWSER_TRANSCRIPT_IMAGE_DIRNAME = 'transcript-images';
@@ -79,6 +81,14 @@ function senderActiveProject(sender: Electron.WebContents): string | undefined {
   return resolveActiveWorkspacePathForWindowId(getWindowIdForWindow(BrowserWindow.fromWebContents(sender)));
 }
 
+function broadcastSessionDestroyed(payload: { sessionId: string }): void {
+  forgetBrowserSession(payload.sessionId);
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) continue;
+    win.webContents.send('browser-session:destroyed', payload);
+  }
+}
+
 function broadcastState(state: BrowserNavigationState): void {
   // Broadcast to all renderer windows. The renderer-side central listener
   // filters by sessionId so unrelated windows ignore the event cheaply.
@@ -103,6 +113,7 @@ export function registerBrowserSessionHandlers(): void {
   if (!listenersWired) {
     service.on('state-changed', broadcastState);
     service.on('external-navigation-requested', broadcastExternalNav);
+    service.on('session-destroyed', broadcastSessionDestroyed);
     listenersWired = true;
   }
 

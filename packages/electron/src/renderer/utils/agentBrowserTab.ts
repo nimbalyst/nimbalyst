@@ -13,12 +13,27 @@
 
 import { store } from '@nimbalyst/runtime/store';
 import { revealWorkstreamEditorAtom } from '../store/atoms/agentFileViewer';
-import { fileResource, workstreamStateAtom } from '../store/atoms/workstreamState';
+import {
+  dropWorkstreamResources,
+  fileResource,
+  workstreamStateAtom,
+} from '../store/atoms/workstreamState';
 
 export const VIRTUAL_BROWSER_PREFIX = 'virtual://com.nimbalyst.browser/';
 
 /** Dispatched at an already-mounted WorkstreamEditorTabs strip. */
 export const AGENT_BROWSER_OPEN_EVENT = 'nimbalyst:workstream-open-browser';
+
+/**
+ * Dispatched when a browser session ended in main (agent `close_session`, the
+ * idle reaper, or its window closing). A mounted tab strip holding the tab
+ * closes it and calls preventDefault.
+ */
+export const AGENT_BROWSER_CLOSE_EVENT = 'nimbalyst:browser-session-ended';
+
+export interface AgentBrowserCloseEventDetail {
+  baseUri: string;
+}
 
 export interface AgentBrowserTabInfo {
   tabId: string;
@@ -107,4 +122,35 @@ export function openAgentBrowserTabInWorkstream(
   if (foreground) {
     store.set(revealWorkstreamEditorAtom, workstreamId);
   }
+}
+
+/**
+ * Close the tab of a browser session that ended in main, so the tab does not
+ * linger and recreate the page when it is next shown. Mounted strips close
+ * their own tab; otherwise the tab is dropped from persisted workstream state.
+ */
+export function closeEndedBrowserSessionTab(browserSessionId: string): void {
+  const prefix = 'browser-virtual:';
+  if (!browserSessionId.startsWith(prefix)) return;
+  const tabId = browserSessionId.slice(prefix.length);
+  if (!tabId) return;
+  const baseUri = `${VIRTUAL_BROWSER_PREFIX}${tabId}`;
+  const event = new CustomEvent<AgentBrowserCloseEventDetail>(AGENT_BROWSER_CLOSE_EVENT, {
+    detail: { baseUri },
+    cancelable: true,
+  });
+  window.dispatchEvent(event);
+  if (event.defaultPrevented) return;
+  dropWorkstreamResources((resourceId) => virtualBrowserTabBaseUri(resourceId) === baseUri);
+}
+
+/** Subscribe to main's browser-session end events. Returns an unsubscribe. */
+export function initAgentBrowserTabListeners(): () => void {
+  const off = window.electronAPI?.on?.(
+    'browser-session:destroyed',
+    (payload: { sessionId?: string }) => {
+      if (typeof payload?.sessionId === 'string') closeEndedBrowserSessionTab(payload.sessionId);
+    },
+  );
+  return typeof off === 'function' ? off : () => {};
 }
