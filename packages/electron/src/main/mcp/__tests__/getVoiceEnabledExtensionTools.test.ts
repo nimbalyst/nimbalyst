@@ -75,7 +75,7 @@ describe('getAvailableExtensionTools filePath injection', () => {
 // connection has warmed the worktree -> project cache, so the first session in
 // a worktree got no extension servers.
 describe('getActiveExtensionShortNames for a worktree nobody has resolved yet', () => {
-  it('maps the worktree to its project from the worktree\'s .git file', () => {
+  it('maps the worktree to its project from the worktree\'s .git file', async () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ext-worktree-')));
     try {
       const project = path.join(root, 'repo');
@@ -86,6 +86,20 @@ describe('getActiveExtensionShortNames for a worktree nobody has resolved yet', 
       fs.writeFileSync(path.join(project, '.git', 'worktrees', 'first', 'commondir'), '../..\n');
       registerExtensionTools(project, [{ ...tool('excalidraw.draw', undefined), extensionId: 'com.nimbalyst.excalidraw' }], new Map());
 
+      expect(getActiveExtensionShortNames(worktree)).toEqual(['excalidraw']);
+      // The worktree store does not know this worktree (its lookup answers null).
+      // Once that answer lands, later lookups must still advertise the same tools
+      // the first one did, sync and async alike.
+      await vi.waitFor(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(getActiveExtensionShortNames(worktree)).toEqual(['excalidraw']);
+        expect((await getAvailableExtensionTools(worktree)).map((t) => t.name)).toEqual(['excalidraw.draw']);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(getActiveExtensionShortNames(worktree)).toEqual(['excalidraw']);
+      // The .git answer is cached: removing the file does not change it, so the
+      // synchronous reads happened once for this path.
+      fs.rmSync(path.join(worktree, '.git'));
       expect(getActiveExtensionShortNames(worktree)).toEqual(['excalidraw']);
       // A folder that is not a worktree still gets nothing, and does not throw.
       expect(getActiveExtensionShortNames(path.join(root, 'plain'))).toEqual([]);

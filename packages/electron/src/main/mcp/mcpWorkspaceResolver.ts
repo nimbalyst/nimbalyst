@@ -337,10 +337,12 @@ function resolveExtensionToolsWorkspacePathSync(
   // Cold cache (#2081): a session's MCP config is built synchronously before
   // any MCP connection has run the async worktree lookup, so the first session
   // in a worktree got no extension servers. Read the project from the
-  // worktree's own .git file instead, and warm the authoritative cache for
-  // later calls.
-  if (!worktreeToProjectPathCache.has(workspacePath)) {
-    warmWorktreeProjectPathCache(workspacePath);
+  // worktree's own .git file, and warm the database cache for later calls.
+  // The .git answer is consulted whenever the database has no project for the
+  // path, including when it answered null (a worktree it never recorded), so
+  // tools advertised by the first lookup stay resolvable at dispatch.
+  if (!projectPath) {
+    if (!worktreeToProjectPathCache.has(workspacePath)) warmWorktreeProjectPathCache(workspacePath);
     const gitProjectPath = projectPathFromGitWorktreeFile(workspacePath);
     if (
       gitProjectPath &&
@@ -383,8 +385,10 @@ const gitWorktreeProjectPathCache = new Map<string, string | null>();
 /**
  * The main checkout of a linked git worktree, read from files only: the
  * worktree's `.git` file names `<repo>/.git/worktrees/<name>`, whose
- * `commondir` names the shared `.git` folder. Two small reads per path, once,
- * and no git process, so it is safe on the main thread (#2081).
+ * `commondir` names the shared `.git` folder. No git process, and the answer
+ * (including "not a worktree") is cached, so the two small synchronous reads
+ * happen at most once per path for the life of the process (#2081). They are
+ * synchronous because the MCP config loader that needs them is synchronous.
  */
 function projectPathFromGitWorktreeFile(workspacePath: string): string | null {
   if (gitWorktreeProjectPathCache.has(workspacePath)) {
