@@ -291,6 +291,61 @@ describe('GitStatusService shared per-repository status (#1729)', () => {
     expect(countStatusSpawns()).toBe(1);
   });
 
+  it('does not hand a fresh request an untracked-folder listing that started before it', async () => {
+    const lsFilesCallbacks: Array<(error: Error | null, stdout: string, stderr: string) => void> = [];
+    execFileMock.mockImplementation((_file, args: string[], _options, callback) => {
+      if (args.includes('status')) {
+        queueMicrotask(() => callback(null, '?? drafts/\n', ''));
+      } else {
+        lsFilesCallbacks.push(callback);
+      }
+    });
+    const service = new GitStatusService();
+
+    const before = service.getFileStatus(workspacePath, ['drafts/a.md']);
+    await vi.waitFor(() => expect(lsFilesCallbacks).toHaveLength(1));
+
+    // drafts/new.md is created while that listing is pending, then a fresh
+    // request asks about it.
+    const after = service.getFileStatus(workspacePath, ['drafts/new.md'], { fresh: true });
+    await new Promise(resolve => setImmediate(resolve));
+    lsFilesCallbacks[0](null, 'drafts/a.md\0', '');
+    await expect(before).resolves.toEqual({ 'drafts/a.md': expect.objectContaining({ status: 'untracked' }) });
+
+    await vi.waitFor(() => expect(lsFilesCallbacks).toHaveLength(2));
+    lsFilesCallbacks[1](null, 'drafts/a.md\0drafts/new.md\0', '');
+    await expect(after).resolves.toEqual({ 'drafts/new.md': expect.objectContaining({ status: 'untracked' }) });
+  });
+
+  it('does not hand getUncommittedFiles an untracked-folder listing from before a change', async () => {
+    await fs.mkdir(path.join(workspacePath, 'drafts'));
+    const lsFilesCallbacks: Array<(error: Error | null, stdout: string, stderr: string) => void> = [];
+    execFileMock.mockImplementation((_file, args: string[], _options, callback) => {
+      if (args.includes('status')) {
+        queueMicrotask(() => callback(null, '?? drafts/\n', ''));
+      } else {
+        lsFilesCallbacks.push(callback);
+      }
+    });
+    const service = new GitStatusService();
+
+    const before = service.getUncommittedFiles(workspacePath);
+    await vi.waitFor(() => expect(lsFilesCallbacks).toHaveLength(1));
+
+    service.clearCache(workspacePath);
+    const after = service.getUncommittedFiles(workspacePath);
+    await new Promise(resolve => setImmediate(resolve));
+    lsFilesCallbacks[0](null, 'drafts/a.md\0', '');
+    await expect(before).resolves.toEqual([path.join(workspacePath, 'drafts/a.md')]);
+
+    await vi.waitFor(() => expect(lsFilesCallbacks).toHaveLength(2));
+    lsFilesCallbacks[1](null, 'drafts/a.md\0drafts/new.md\0', '');
+    await expect(after).resolves.toEqual([
+      path.join(workspacePath, 'drafts/a.md'),
+      path.join(workspacePath, 'drafts/new.md'),
+    ]);
+  });
+
   it('spawn count: 8 sessions x 5 change events x 2 windows', async () => {
     mockPorcelain(() => ' M session-3.ts\n?? staged-5.ts\n');
     const service = new GitStatusService();

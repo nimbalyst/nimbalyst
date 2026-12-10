@@ -169,7 +169,11 @@ export class GitStatusService {
   // directories (they derive them from the same coalesced status output), and a
   // caller expanding a different set never receives someone else's narrower
   // answer.
-  private readonly inFlightUntrackedExpansion = new Map<string, Promise<Map<string, string[]>>>();
+  private readonly inFlightUntrackedExpansion = new Map<
+    string,
+    { generation: number; promise: Promise<Map<string, string[]>> }
+  >();
+  private readonly queuedUntrackedExpansion = new Map<string, Promise<Map<string, string[]>>>();
 
   /**
    * Get git status for a list of files in a workspace.
@@ -293,6 +297,7 @@ export class GitStatusService {
           const expansions = await this.expandUntrackedDirectories(
             rootPath,
             ancestors.map(relDir => resolve(rootPath, relDir)),
+            snapshot.generation,
           );
           for (const relFiles of expansions.values()) {
             for (const relFile of relFiles) {
@@ -455,7 +460,7 @@ export class GitStatusService {
   ): Promise<Set<string>> {
     if (!snapshot.untrackedExpansion) {
       const dirs = Array.from(snapshot.untrackedDirs).map(relDir => resolve(rootPath, relDir));
-      const expansion = this.expandUntrackedDirectories(rootPath, dirs).then(expansions => {
+      const expansion = this.expandUntrackedDirectories(rootPath, dirs, snapshot.generation).then(expansions => {
         const files = new Set<string>();
         for (const relFiles of expansions.values()) {
           for (const relFile of relFiles) files.add(relFile);
@@ -519,32 +524,66 @@ export class GitStatusService {
    * repo root plus the directory set so concurrent callers expanding the same
    * directories share a single subprocess, mirroring `executeGitStatus`.
    *
+   * The same generation rule as the status itself applies (#1729): a caller
+   * never joins a listing that started before the change behind its request,
+   * or a file created in the folder while that listing ran would come back
+   * "unchanged". Such a caller joins the one listing queued behind the running
+   * one for the same root and directory set.
+   *
    * @param rootPath Absolute path to the git working-tree root.
    * @param dirAbsolutePaths Absolute paths of the untracked directories.
+   * @param requiredGeneration Generation of the status snapshot the caller
+   *   derived the directories from; the listing must be at least this new.
    * @returns Map from each directory to its files, relative to `rootPath`.
    * @private
    */
   private expandUntrackedDirectories(
     rootPath: string,
-    dirAbsolutePaths: string[]
+    dirAbsolutePaths: string[],
+    requiredGeneration: number,
   ): Promise<Map<string, string[]>> {
     if (dirAbsolutePaths.length === 0) {
       return Promise.resolve(new Map());
     }
 
     const key = `${rootPath}\0${[...dirAbsolutePaths].sort().join('\0')}`;
-    const inFlight = this.inFlightUntrackedExpansion.get(key);
-    if (inFlight) {
-      return inFlight;
+    const running = this.inFlightUntrackedExpansion.get(key);
+    if (running && running.generation >= requiredGeneration) {
+      return running.promise;
     }
 
+    const queued = this.queuedUntrackedExpansion.get(key);
+    if (queued) {
+      return queued;
+    }
+
+    if (running) {
+      const next = running.promise
+        .then(() => undefined, () => undefined)
+        .then(() => {
+          this.queuedUntrackedExpansion.delete(key);
+          return this.startUntrackedExpansion(key, rootPath, dirAbsolutePaths);
+        });
+      this.queuedUntrackedExpansion.set(key, next);
+      return next;
+    }
+
+    return this.startUntrackedExpansion(key, rootPath, dirAbsolutePaths);
+  }
+
+  private startUntrackedExpansion(
+    key: string,
+    rootPath: string,
+    dirAbsolutePaths: string[],
+  ): Promise<Map<string, string[]>> {
+    const generation = this.currentGeneration(resolve(rootPath));
     let expansionPromise: Promise<Map<string, string[]>>;
     expansionPromise = getUntrackedFilesInDirectories(rootPath, dirAbsolutePaths).finally(() => {
-      if (this.inFlightUntrackedExpansion.get(key) === expansionPromise) {
+      if (this.inFlightUntrackedExpansion.get(key)?.promise === expansionPromise) {
         this.inFlightUntrackedExpansion.delete(key);
       }
     });
-    this.inFlightUntrackedExpansion.set(key, expansionPromise);
+    this.inFlightUntrackedExpansion.set(key, { generation, promise: expansionPromise });
     return expansionPromise;
   }
 
@@ -734,14 +773,15 @@ export class GitStatusService {
     try {
       // The shared snapshot of this repository (#1729): the same `git status`
       // that serves every session's file list for this generation.
-      const { statusMap } = await this.readRepoStatus(workspacePath);
+      const { statusMap, generation } = await this.readRepoStatus(workspacePath);
 
       // Expand every collapsed untracked directory in one batched git call
       // before building the result, so the output order below is unchanged.
       const untrackedDirs = this.collectUntrackedDirectories(workspacePath, statusMap);
       const expansions = await this.expandUntrackedDirectories(
         workspacePath,
-        Array.from(untrackedDirs)
+        Array.from(untrackedDirs),
+        generation,
       );
 
       // Filter for uncommitted files (untracked or modified, not deleted)
@@ -1083,13 +1123,14 @@ export class GitStatusService {
     try {
       // The shared snapshot of this repository (#1729): the same `git status`
       // that serves every session's file list for this generation.
-      const { statusMap } = await this.readRepoStatus(workspacePath);
+      const { statusMap, generation } = await this.readRepoStatus(workspacePath);
 
       // Expand every collapsed untracked directory in one batched git call.
       const untrackedDirs = this.collectUntrackedDirectories(workspacePath, statusMap);
       const expansions = await this.expandUntrackedDirectories(
         workspacePath,
-        Array.from(untrackedDirs)
+        Array.from(untrackedDirs),
+        generation,
       );
 
       // Build result with absolute paths
