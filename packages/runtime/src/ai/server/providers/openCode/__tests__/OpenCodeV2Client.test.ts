@@ -1,6 +1,8 @@
 // @vitest-environment node
 
 import { describe, it, expect, vi } from 'vitest';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import fixture from './fixtures/opencode-2.5.1.json';
 import {
   OpenCodeV2EventTranslator,
@@ -175,7 +177,7 @@ describe('OpenCode 2.x client requests', () => {
     expect(result.data.id).toBe(fixture.sessionCreate.data.id);
     expect(calls[0].body).toEqual({ location: { directory: '/workspace/project' } });
     expect(calls[0].headers.authorization).toBe(`Basic ${Buffer.from('opencode:pw').toString('base64')}`);
-    expect(calls[0].headers['x-opencode-directory']).toBe('/workspace/project');
+    expect(decodeURIComponent(calls[0].headers['x-opencode-directory'])).toBe('/workspace/project');
   });
 
   it('selects model and agent on the session, then sends text and file attachments', async () => {
@@ -295,5 +297,43 @@ describe('OpenCode 2.x client requests', () => {
 
     const commands = (await client.command.list({})).data!;
     expect(commands.map((c) => c.name)).toEqual(['init', 'review', 'goal', 'automation']);
+  });
+});
+
+describe('OpenCode 2.x workspace directory over real fetch', () => {
+  // Real `fetch` and a real HTTP server, so header values go through the same
+  // ByteString conversion they do in the app. A 2.5.1 server percent-decodes
+  // `x-opencode-directory`; raw UTF-8 bytes are read as Latin-1 and miss.
+  async function receivedDirectories(directories: string[]): Promise<string[]> {
+    const received: string[] = [];
+    const server = createServer((req, res) => {
+      received.push(String(req.headers['x-opencode-directory']));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: { id: 'ses_1' } }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const client = createOpenCodeV2Client({ baseUrl: `http://127.0.0.1:${port}`, password: 'pw' });
+      for (const directory of directories) {
+        const result = await client.session.create({ query: { directory } });
+        expect(result.data.id).toBe('ses_1');
+      }
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    return received;
+  }
+
+  it('sends a non-ASCII or Windows workspace path in a form the server decodes back to the same path', async () => {
+    const directories = ['/Users/alice/项目', 'C:\\Users\\Иван\\repo', '/Users/zoë/café'];
+    const received = await receivedDirectories(directories);
+    expect(received.map((value) => decodeURIComponent(value))).toEqual(directories);
+  });
+
+  it('sends an ASCII path with a space or a literal percent so it decodes unchanged', async () => {
+    const directories = ['/Users/alice/my project', '/Users/alice/a%41b'];
+    const received = await receivedDirectories(directories);
+    expect(received.map((value) => decodeURIComponent(value))).toEqual(directories);
   });
 });

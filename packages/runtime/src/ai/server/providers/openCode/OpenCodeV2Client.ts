@@ -400,7 +400,10 @@ export function createOpenCodeV2Client(options: OpenCodeV2ClientOptions): OpenCo
 
   async function request(method: string, path: string, req: RequestOptions = {}): Promise<any> {
     const headers: Record<string, string> = { authorization };
-    if (req.directory) headers['x-opencode-directory'] = req.directory;
+    // Header values must be ByteStrings, so a Unicode path would make fetch
+    // throw. The 2.x server percent-decodes this header (observed on 2.5.1),
+    // so encoding round-trips any path, including a literal `%` in it.
+    if (req.directory) headers['x-opencode-directory'] = encodeURIComponent(req.directory);
     if (req.body !== undefined) headers['content-type'] = 'application/json';
     const response = await doFetch(`${baseUrl}${path}`, {
       method,
