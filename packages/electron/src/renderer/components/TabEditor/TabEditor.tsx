@@ -1,4 +1,5 @@
 import { track } from '../../analytics/track';
+import { isShortcutOff } from '../../keyboard/isShortcut';
  /**
  * TabEditor - Fully encapsulated editor component for a single file
  *
@@ -3242,7 +3243,8 @@ export const TabEditor: React.FC<TabEditorProps> = ({
   }, []);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 's') {
+    // file.save turned off in the Keyboard Shortcuts dialog leaves Cmd+S to the editor (#1677).
+    if ((e.metaKey || e.ctrlKey) && e.key === 's' && !isShortcutOff('file.save')) {
       e.preventDefault();
       e.stopPropagation();
       handleManualSaveRef.current();

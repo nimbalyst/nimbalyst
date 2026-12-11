@@ -1,6 +1,6 @@
 import { store } from '@nimbalyst/runtime/store';
 import { settingAtom } from '../store/atoms/settingAtomFamily';
-import { matchesShortcut, type ShortcutId, type ShortcutKeyEvent } from '../../shared/shortcutRegistry';
+import { isShortcutDisabled, matchesShortcut, type ShortcutId, type ShortcutKeyEvent } from '../../shared/shortcutRegistry';
 
 const isMacPlatform = typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac');
 
@@ -12,4 +12,9 @@ const isMacPlatform = typeof navigator !== 'undefined' && navigator.platform.sta
  */
 export function isShortcut(event: ShortcutKeyEvent, id: ShortcutId, isMac: boolean = isMacPlatform): boolean {
   return matchesShortcut(event, id, { isMac, disabled: store.get(settingAtom('keyboard.disabledShortcuts')) });
+}
+
+/** True when the user turned `id` off. For handlers that keep their own chord check. */
+export function isShortcutOff(id: ShortcutId): boolean {
+  return isShortcutDisabled(id, store.get(settingAtom('keyboard.disabledShortcuts')));
 }
