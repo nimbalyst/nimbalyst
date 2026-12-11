@@ -41,19 +41,19 @@ describe('escapeCurrencyDollars', () => {
       'solution that generated $7M in SaaS ARR within 24 months, and supported more than $40M in ARR';
     const out = escapeCurrencyDollars(input);
     expect(out).toBe(
-      'solution that generated \\$7M in SaaS ARR within 24 months, and supported more than \\$40M in ARR',
+      'solution that generated \\$7M in SaaS ARR within 24 months, and supported more than $40M in ARR',
     );
   });
 
   it('escapes $5 to $10 style pair', () => {
     expect(escapeCurrencyDollars('cost is $5 to $10 per unit')).toBe(
-      'cost is \\$5 to \\$10 per unit',
+      'cost is \\$5 to $10 per unit',
     );
   });
 
   it('escapes the typing-shortcut case from Greg s tests', () => {
     expect(escapeCurrencyDollars('we made $7M last year and $40M this year')).toBe(
-      'we made \\$7M last year and \\$40M this year',
+      'we made \\$7M last year and $40M this year',
     );
   });
 
@@ -92,13 +92,13 @@ describe('escapeCurrencyDollars', () => {
 
     it('escapes currency on the same line without touching the formula', () => {
       const out = escapeCurrencyDollars('costs $5 to $10 given $$2x = 4$$ today');
-      expect(out).toBe('costs \\$5 to \\$10 given $$2x = 4$$ today');
+      expect(out).toBe('costs \\$5 to $10 given $$2x = 4$$ today');
       expect(mathNodes(out)).toEqual([['inlineMath', '2x = 4']]);
     });
 
     it('escapes a currency pair that follows a numeric display block', () => {
       const out = escapeCurrencyDollars('$$3x$$ then $7M grew to $40M');
-      expect(out).toBe('$$3x$$ then \\$7M grew to \\$40M');
+      expect(out).toBe('$$3x$$ then \\$7M grew to $40M');
       expect(mathNodes(out)).toEqual([['inlineMath', '3x']]);
     });
 
@@ -125,7 +125,7 @@ describe('escapeCurrencyDollars', () => {
     it('escapes a pair split across a soft line break', () => {
       const input = 'the plan is $990/mo.\nand comes with a $1,500 freebie';
       expect(escapeCurrencyDollars(input)).toBe(
-        'the plan is \\$990/mo.\nand comes with a \\$1,500 freebie',
+        'the plan is \\$990/mo.\nand comes with a $1,500 freebie',
       );
     });
 
@@ -139,9 +139,11 @@ describe('escapeCurrencyDollars', () => {
       expect(escapeCurrencyDollars(input)).toBe(input);
     });
 
-    it('does not span two line breaks', () => {
+    // remark-math pairs across any number of soft breaks in one paragraph.
+    it('spans more than one soft line break, as the parser does', () => {
       const input = 'costs $5\nper seat\nplus $10 setup';
-      expect(escapeCurrencyDollars(input)).toBe(input);
+      expect(escapeCurrencyDollars(input)).toBe('costs \\$5\nper seat\nplus $10 setup');
+      expect(mathNodes(escapeCurrencyDollars(input))).toEqual([]);
     });
 
     it('leaves inline math unchanged', () => {
@@ -184,13 +186,13 @@ describe('escapeCurrencyDollars', () => {
     it('escapes prose but not the fence between it', () => {
       const input = 'prose $7 to $40 then\n```sh\necho $1 $2\n```\nand $3 to $50';
       expect(escapeCurrencyDollars(input)).toBe(
-        'prose \\$7 to \\$40 then\n```sh\necho $1 $2\n```\nand \\$3 to \\$50',
+        'prose \\$7 to $40 then\n```sh\necho $1 $2\n```\nand \\$3 to $50',
       );
     });
 
     it('escapes around an inline span on the same line', () => {
       expect(escapeCurrencyDollars('paid $5 to $10 running `echo $1 $2` daily')).toBe(
-        'paid \\$5 to \\$10 running `echo $1 $2` daily',
+        'paid \\$5 to $10 running `echo $1 $2` daily',
       );
     });
   });
@@ -200,7 +202,42 @@ describe('escapeCurrencyDollars', () => {
   // nodes after the fact would flatten this to literal asterisks.
   it('preserves markdown that crosses the currency span', () => {
     expect(escapeCurrencyDollars('grew from $7M to **$40M** total')).toBe(
-      'grew from \\$7M to **\\$40M** total',
+      'grew from \\$7M to **$40M** total',
     );
+  });
+
+  // #1385 follow-up: the rule is pandoc's. A single-dollar span is math only
+  // when the opening `$` is followed by a non-space and the closing `$` is
+  // preceded by a non-space and not followed by a digit. Asserted against the
+  // parser the transcript uses, so this checks what renders, not the string.
+  describe('pandoc inline-math rule (#1385)', () => {
+    const table: Array<[string, Array<[string, string]>]> = [
+      ['costs $5 and $10', []],
+      ['$5-$10 per seat', []],
+      ['$5k up front and $10/mo after', []],
+      ['$10/mo or $100/yr', []],
+      ['$146/mo ($1,760/yr)', []],
+      ['$HOME and $PATH', []],
+      ['$990/mo ... $Pro tier', []],
+      ['$12 ... $ 15', []],
+      ['$500 for the $ sign itself', []],
+      ['It is $990/mo.\nThe timeline is the design,\nand the $1,500 freebie.', []],
+      ['- costs $5\n- and $10', []],
+      ['$x^2$', [['inlineMath', 'x^2']]],
+      ['$a+b$ and $c$', [['inlineMath', 'a+b'], ['inlineMath', 'c']]],
+      ['costs $5 and $10, while $x = 5$ holds', [['inlineMath', 'x = 5']]],
+      ['$5 and $x$', [['inlineMath', 'x']]],
+      ['the $n$th term', [['inlineMath', 'n']]],
+      ['inline $$5x + 1$$ display', [['inlineMath', '5x + 1']]],
+    ];
+    for (const [input, expected] of table) {
+      it(JSON.stringify(input), () => {
+        expect(mathNodes(escapeCurrencyDollars(input))).toEqual(expected);
+      });
+    }
+
+    it('amounts still read as dollar amounts after escaping', () => {
+      expect(escapeCurrencyDollars('costs $5 and $10')).toMatch(/^costs \\?\$5 and \\?\$10$/);
+    });
   });
 });
