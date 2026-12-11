@@ -45,6 +45,7 @@ import {
   type SessionMeta,
 } from '../index';
 import { activeWorkspacePathAtom } from '../atoms/openProjects';
+import { forgetDeletedSessionsInManualOrderAtom } from '../atoms/agentMode';
 import { refreshSessionCountsAtom } from '../atoms/sessions';
 import { openSessionInOwningProject } from './sessionNotificationNavigation';
 import { activeFileRepoPathAtom } from '../atoms/workspaceRepos';
@@ -340,6 +341,8 @@ export const deleteSessionActionAtom = atom(null, async (get, set, sessionId: st
     const result = await window.electronAPI.invoke('sessions:delete', sessionId);
     if (result.success) {
       set(removeSessionFullAtom, sessionId);
+      // A deleted session never comes back, so its place in the manual order goes too (#2028).
+      void set(forgetDeletedSessionsInManualOrderAtom, [sessionId]);
       const selected = get(selectedWorkstreamAtom(workspacePath));
       if (selected?.id === sessionId) {
         set(setSelectedWorkstreamAtom, { workspacePath, selection: null });

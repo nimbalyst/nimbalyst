@@ -5,7 +5,7 @@ import { sessionRegistryAtom } from '../../store/atoms/sessions';
 import { reparentSessionAtom } from '../../store';
 import { errorNotificationService } from '../../services/ErrorNotificationService';
 import { sessionMoveError } from './sessionTreeModel';
-import { manualSessionOrderAtom, setManualSessionOrderAtom, sortOrderAtom } from '../../store/atoms/agentMode';
+import { manualSessionOrderAtom, sortOrderAtom, updateManualSessionOrderAtom } from '../../store/atoms/agentMode';
 import { compareManualOrder, manualOrderRanks, moveInManualOrder } from './sessionHistoryOrder';
 
 const MIME = 'application/x-nimbalyst-session';
@@ -27,7 +27,7 @@ export function useSessionTreeMove(id: string, workspacePath?: string) {
     useMemo(() => atom((get) => !!get(sessionRegistryAtom).get(id)?.worktreeId), [id])
   );
   const reparent = useSetAtom(reparentSessionAtom);
-  const setManualOrder = useSetAtom(setManualSessionOrderAtom);
+  const updateManualOrder = useSetAtom(updateManualSessionOrderAtom);
   const [isDragging, setDragging] = useState(false);
   const [hint, setHint] = useState<{ valid: boolean; label: string; between: boolean } | null>(null);
   const isDraggable = !!workspacePath && sessionType !== 'workstream' && sessionType !== 'blitz';
@@ -150,7 +150,8 @@ export function useSessionTreeMove(id: string, workspacePath?: string) {
       .filter((s) => s.workspaceId === targetRow.workspaceId && (s.parentSessionId ?? null) === parentId)
       .sort((a, b) => compareManualOrder(ranks, a, b))
       .map((s) => s.id);
-    setManualOrder(moveInManualOrder(order, shownSiblings, sourceId, id, placement));
+    // The siblings are what this window shows; the move applies to the saved order.
+    return updateManualOrder((saved) => moveInManualOrder(saved, shownSiblings, sourceId, id, placement));
   };
   return {
     move,
@@ -210,7 +211,7 @@ export function useSessionTreeMove(id: string, workspacePath?: string) {
           const manual = between && store.get(sortOrderAtom) === 'manual';
           const sameParent = (store.get(sessionRegistryAtom).get(data.sessionId)?.parentSessionId ?? null) === parentId;
           const moved = sameParent ? manual : await move(data.sessionId, parentId);
-          if (manual && moved) placeInManualOrder(data.sessionId, placement);
+          if (manual && moved) await placeInManualOrder(data.sessionId, placement);
         }
       } catch (error) {
         errorNotificationService.showError('Cannot move session', String(error));

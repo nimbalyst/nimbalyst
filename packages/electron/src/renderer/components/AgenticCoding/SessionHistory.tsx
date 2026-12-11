@@ -49,7 +49,7 @@ import { activeWorkspacePathAtom } from '../../store/atoms/openProjects';
 import { useGitRepoProbe } from '../../hooks/useGitRepoProbe';
 import { setTreeExpandedForAtom } from '../../store/atoms/workstreamState';
 import { refreshSessionCountsAtom, activeSessionIdAtom as globalActiveSessionIdAtom, sessionPinnedUpdateAtom, createWorkstreamAtom, sessionListUnreadIdsAtom } from '../../store/atoms/sessions';
-import { collapsedGroupsAtom, compactRowsAtom, setCompactRowsAtom, showContextUsageAtom, setShowContextUsageAtom, sortOrderAtom, setCollapsedGroupsAtom, setSortOrderAtom, manualSessionOrderAtom, setManualSessionOrderAtom, type SessionListSortOrder } from '../../store/atoms/agentMode';
+import { collapsedGroupsAtom, compactRowsAtom, setCompactRowsAtom, showContextUsageAtom, setShowContextUsageAtom, sortOrderAtom, setCollapsedGroupsAtom, setSortOrderAtom, manualSessionOrderAtom, updateManualSessionOrderAtom, type SessionListSortOrder } from '../../store/atoms/agentMode';
 import { compareManualOrder, manualOrderRanks, seedManualOrder } from './sessionHistoryOrder';
 import {
   recentlyRenamedSessionAtom,
@@ -462,7 +462,7 @@ const SessionHistoryComponent: React.FC = () => {
   // activity never moves a row.
   const timeSortBy: 'updated' | 'created' = sortBy === 'manual' ? 'created' : sortBy;
   const manualOrder = useAtomValue(manualSessionOrderAtom);
-  const setManualOrder = useSetAtom(setManualSessionOrderAtom);
+  const updateManualOrder = useSetAtom(updateManualSessionOrderAtom);
   const [sortDropdownOpen, setSortDropdownOpen] = useState(false);
   const newDropdownMenu = useFloatingMenu({ placement: 'bottom-end', offsetPx: 4 });
   const [worktreeBaseBranchPickerOpen, setWorktreeBaseBranchPickerOpen] = useState(false);
@@ -1953,7 +1953,10 @@ const SessionHistoryComponent: React.FC = () => {
         if (entry.kind === 'item') shown.push(unifiedItemId(entry.item));
         else if (entry.kind === 'tree-row') shown.push(entry.row.node.session.id);
       }
-      setManualOrder(seedManualOrder(manualOrder, shown));
+      // Switch once the saved order (possibly another window's) is in place.
+      setSortDropdownOpen(false);
+      void updateManualOrder((saved) => seedManualOrder(saved, shown)).finally(() => setSortBy('manual'));
+      return;
     }
     setSortBy(option);
     setSortDropdownOpen(false);
