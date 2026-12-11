@@ -186,3 +186,75 @@ describe('desktop Flash catalog changes', () => {
     expect(await manager.resolveModelEnum(DEFAULT_GEMINI_MODEL_KEY, ep)).toBe('FLASH');
   });
 });
+
+// #1895: the Gemini menu used to show only the placeholder until a session had
+// started the language server, because discovery never started one itself.
+describe('Gemini discovery before any session has started (#1895)', () => {
+  const ep = { httpsPort: 1, csrf: 'test', owned: true };
+  const google = 'API_PROVIDER_GOOGLE_GEMINI';
+  const placeholder = [{ key: DEFAULT_GEMINI_MODEL_KEY, displayName: 'Gemini (Desktop default)' }];
+  const accountCatalog = {
+    response: {
+      models: {
+        'gemini-3.8-flash-tiered': { model: 'FLASH', apiProvider: google },
+        'gemini-4-carbon': { model: 'CARBON', displayName: 'Gemini 4 Carbon', apiProvider: google },
+      },
+      tieredModelIds: { flash: ['gemini-3.8-flash-tiered'] },
+    },
+  };
+  const accountStatus = { userStatus: { cascadeModelConfigData: { clientModelConfigs: [{ modelOrAlias: { model: 'CARBON' } }] } } };
+  const accountModels = [
+    { key: 'gemini-3.8-flash-tiered', displayName: 'Gemini 3.8 Flash' },
+    { key: 'gemini-4-carbon', displayName: 'Gemini 4 Carbon' },
+  ];
+
+  function rpcAnswering(manager: AntigravityServerManager) {
+    return vi.spyOn(manager as unknown as { rpc: (method: string) => Promise<unknown> }, 'rpc')
+      .mockImplementation(async method => (method === 'GetUserStatus' ? accountStatus : accountCatalog));
+  }
+
+  it('starts the language server the way a session does and then lists the account models', async () => {
+    const manager = new AntigravityServerManager();
+    // No IDE hub is open and nothing has started a server yet.
+    vi.spyOn(manager as unknown as { discoverRunningHub: () => Promise<unknown> }, 'discoverRunningHub').mockResolvedValue(null);
+    const spawn = vi.spyOn(manager as unknown as { spawnStandaloneSerialized: () => Promise<unknown> }, 'spawnStandaloneSerialized')
+      .mockResolvedValue(ep);
+    vi.spyOn(manager as unknown as { isHealthy: () => Promise<boolean> }, 'isHealthy').mockResolvedValue(true);
+    rpcAnswering(manager);
+    const established = vi.fn();
+    manager.onEndpointEstablished(established);
+
+    // The menu is never held up by the start: the first answer is immediate.
+    expect(await discoverGeminiModels(manager, { startIfIdle: true })).toEqual(placeholder);
+    await vi.waitFor(() => expect(established).toHaveBeenCalledTimes(1));
+    expect(spawn).toHaveBeenCalledTimes(1);
+
+    expect(await discoverGeminiModels(manager, { startIfIdle: true })).toEqual(accountModels);
+    expect(spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the last discovered list when a later discovery fails', async () => {
+    const manager = new AntigravityServerManager();
+    const find = vi.spyOn(manager, 'findRunningEndpoint').mockResolvedValue(ep);
+    const rpc = rpcAnswering(manager);
+    expect(await discoverGeminiModels(manager)).toEqual(accountModels);
+
+    rpc.mockRejectedValue(new Error('connect ECONNREFUSED'));
+    expect(await discoverGeminiModels(manager)).toEqual(accountModels);
+
+    // The server went away entirely: still the last known list, not the placeholder.
+    find.mockResolvedValue(null);
+    expect(await discoverGeminiModels(manager)).toEqual(accountModels);
+  });
+
+  it('does not retry a failed start on every menu read', async () => {
+    const manager = new AntigravityServerManager();
+    vi.spyOn(manager, 'findRunningEndpoint').mockResolvedValue(null);
+    const start = vi.spyOn(manager, 'ensureRunning').mockRejectedValue(new Error('not signed in'));
+
+    expect(await discoverGeminiModels(manager, { startIfIdle: true })).toEqual(placeholder);
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    expect(await discoverGeminiModels(manager, { startIfIdle: true })).toEqual(placeholder);
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+});

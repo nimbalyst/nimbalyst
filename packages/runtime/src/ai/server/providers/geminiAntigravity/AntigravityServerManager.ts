@@ -116,6 +116,7 @@ export class AntigravityServerManager {
   private startPromise: Promise<AntigravityEndpoint> | null = null;
   /** Cache of key -> enum, valid for the current endpoint only. */
   private enumCache = new Map<string, string>();
+  private endpointListeners = new Set<(ep: AntigravityEndpoint) => void>();
 
   // Injected configuration. Falls back to the hardcoded defaults when the
   // host hasn't called configure() (dev harness, unit tests).
@@ -183,20 +184,37 @@ export class AntigravityServerManager {
       this.enumCache.clear();
 
       const attached = await this.discoverRunningHub();
-      if (attached) {
-        this.endpoint = attached;
-        return attached;
-      }
-
-      const spawned = await this.spawnStandaloneSerialized();
-      this.endpoint = spawned;
-      return spawned;
+      const established = attached ?? (await this.spawnStandaloneSerialized());
+      this.endpoint = established;
+      this.notifyEndpointEstablished(established);
+      return established;
     })();
 
     try {
       return await this.startPromise;
     } finally {
       this.startPromise = null;
+    }
+  }
+
+  /**
+   * Run `listener` each time ensureRunning() establishes a new endpoint, i.e.
+   * when a session (or model discovery) attaches to or starts a server. The
+   * model catalog uses this to drop a list it cached while no server was up
+   * (#1895). Returns an unsubscribe function.
+   */
+  onEndpointEstablished(listener: (ep: AntigravityEndpoint) => void): () => void {
+    this.endpointListeners.add(listener);
+    return () => this.endpointListeners.delete(listener);
+  }
+
+  private notifyEndpointEstablished(ep: AntigravityEndpoint): void {
+    for (const listener of this.endpointListeners) {
+      try {
+        listener(ep);
+      } catch {
+        /* a listener must never fail the start */
+      }
     }
   }
 

@@ -530,13 +530,27 @@ export class GeminiAntigravityProvider extends BaseAgentProvider {
     return `${GEMINI_ANTIGRAVITY_PROVIDER}:${DEFAULT_GEMINI_MODEL_KEY}`;
   }
 
+  private static catalogInvalidationRegistered = false;
+
   /**
-   * The model catalog, discovered from the language server when it is already
-   * running and offering a version-independent default otherwise. See
-   * `geminiAntigravityModels.ts` for why discovery never spawns the server.
+   * The model catalog from the language server.
+   *
+   * With no server running, discovery starts one in the background the way a
+   * session would and answers with the last known list (or the desktop
+   * default) right away. Whenever a server comes up, from that start or from
+   * a session, the registry's cached Gemini list is dropped so the next menu
+   * read lists the account's models instead of keeping the placeholder for
+   * the registry's cache lifetime (#1895).
    */
   static async getModels(): Promise<AIModel[]> {
-    const models = await discoverGeminiModels(AntigravityServerManager.shared());
+    const server = AntigravityServerManager.shared();
+    if (!GeminiAntigravityProvider.catalogInvalidationRegistered) {
+      GeminiAntigravityProvider.catalogInvalidationRegistered = true;
+      server.onEndpointEstablished(() => {
+        void import('../ModelRegistry').then(({ ModelRegistry }) => ModelRegistry.clearCache(GEMINI_ANTIGRAVITY_PROVIDER));
+      });
+    }
+    const models = await discoverGeminiModels(server, { startIfIdle: AntigravityServerManager.isInstalled() });
     return models.map((m) => ({
       id: `${GEMINI_ANTIGRAVITY_PROVIDER}:${m.key}`,
       name: m.displayName,

@@ -199,3 +199,33 @@ describe('ModelRegistry LM Studio default URL', () => {
     expect(getModels).toHaveBeenCalledWith('http://127.0.0.1:8234');
   });
 });
+
+describe('Gemini catalog after the language server comes up (#1895)', () => {
+  it('drops the cached placeholder so the next read lists the account models', async () => {
+    const { GeminiAntigravityProvider } = await import('../providers/GeminiAntigravityProvider');
+    const { AntigravityServerManager } = await import('../providers/geminiAntigravity/AntigravityServerManager');
+    const server = AntigravityServerManager.shared();
+    vi.spyOn(AntigravityServerManager, 'isInstalled').mockReturnValue(false);
+    vi.spyOn(server, 'findRunningEndpoint').mockResolvedValue(null);
+    // Registers the invalidation hook; answers with the placeholder.
+    await GeminiAntigravityProvider.getModels();
+
+    const fetch = vi.spyOn(registryInternals, 'fetchFreshModels')
+      .mockResolvedValueOnce([{ id: 'antigravity-gemini-agent:flash-auto', name: 'Gemini (Desktop default)', provider: 'antigravity-gemini-agent' }])
+      .mockResolvedValueOnce([{ id: 'antigravity-gemini-agent:gemini-4-carbon', name: 'Gemini 4 Carbon', provider: 'antigravity-gemini-agent' }]);
+    expect((await ModelRegistry.getModelsForProvider('antigravity-gemini-agent', undefined)).map(m => m.name))
+      .toEqual(['Gemini (Desktop default)']);
+
+    // A session (or discovery) starts the server.
+    vi.spyOn(server as unknown as { discoverRunningHub: () => Promise<unknown> }, 'discoverRunningHub')
+      .mockResolvedValue({ httpsPort: 1, csrf: 'x', owned: false });
+    await server.ensureRunning();
+
+    await vi.waitFor(async () => {
+      expect((await ModelRegistry.getModelsForProvider('antigravity-gemini-agent', undefined)).map(m => m.name))
+        .toEqual(['Gemini 4 Carbon']);
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    server.clearEndpoint();
+  });
+});
