@@ -100,7 +100,8 @@ export const SHORTCUT_INFO: Record<ShortcutId, ShortcutInfo> = {
   'window.kanbanView': { label: 'Session Kanban View' },
   'window.newWorktree': { label: 'New Worktree' },
   'window.aiModels': { label: 'Settings' },
-  'window.minimize': { label: 'Minimize' },
+  // A role item: Electron falls back to the role's own accelerator when none is given.
+  'window.minimize': { label: 'Minimize', configurable: false },
   'window.switchProject': { label: 'Go to Project 1-9 (project rail)' },
   'window.closeRailProject': { label: 'Close Project (project rail)' },
 

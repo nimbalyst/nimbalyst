@@ -1,4 +1,4 @@
-import { KeyboardShortcuts } from './KeyboardShortcuts';
+import type { ShortcutId } from '../../shared/shortcutRegistry';
 import { sendOrgWindowCommand } from '../window/TeamManagementWindow';
 import { AnalyticsService } from '../services/analytics/AnalyticsService';
 import type { OrgWindowCommand } from '../../shared/orgWindowCommands';
@@ -21,12 +21,13 @@ import type { OrgWindowCommand } from '../../shared/orgWindowCommands';
 export function buildMessagesMenu(): any {
     const command = (
         label: string,
-        accelerator: string,
+        shortcut: ShortcutId,
         id: OrgWindowCommand,
         action: string,
     ) => ({
         label,
-        accelerator,
+        // Resolved to an accelerator by resolveMenuShortcuts in ApplicationMenu.ts.
+        shortcut,
         click: async () => {
             AnalyticsService.getInstance().sendEvent('menu_action_used', {
                 menu: 'messages',
@@ -40,15 +41,15 @@ export function buildMessagesMenu(): any {
     return {
         label: 'Messages',
         submenu: [
-            command('New Message...', KeyboardShortcuts.orgWindow.newMessage, 'newMessage', 'new_message'),
+            command('New Message...', 'orgWindow.newMessage', 'newMessage', 'new_message'),
             { type: 'separator' },
-            command('Go to Inbox', KeyboardShortcuts.orgWindow.goToInbox, 'goToInbox', 'go_to_inbox'),
-            command('Search Messages', KeyboardShortcuts.orgWindow.searchMessages, 'searchMessages', 'search_messages'),
+            command('Go to Inbox', 'orgWindow.goToInbox', 'goToInbox', 'go_to_inbox'),
+            command('Search Messages', 'orgWindow.searchMessages', 'searchMessages', 'search_messages'),
             { type: 'separator' },
-            command('Next Conversation', KeyboardShortcuts.orgWindow.nextConversation, 'nextConversation', 'next_conversation'),
-            command('Previous Conversation', KeyboardShortcuts.orgWindow.previousConversation, 'previousConversation', 'previous_conversation'),
+            command('Next Conversation', 'orgWindow.nextConversation', 'nextConversation', 'next_conversation'),
+            command('Previous Conversation', 'orgWindow.previousConversation', 'previousConversation', 'previous_conversation'),
             { type: 'separator' },
-            command('Mark All as Read', KeyboardShortcuts.orgWindow.markAllRead, 'markAllRead', 'mark_all_read'),
+            command('Mark All as Read', 'orgWindow.markAllRead', 'markAllRead', 'mark_all_read'),
         ],
     };
 }

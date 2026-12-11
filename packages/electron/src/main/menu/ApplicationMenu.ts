@@ -40,6 +40,8 @@ import {
     registerTeamManagementFocusChange,
 } from '../window/TeamManagementWindow';
 import { buildMessagesMenu } from './messagesMenu';
+import { installShortcutSettingMenuRefresh, resolveMenuShortcuts } from './menuShortcuts';
+import { getSettingsService } from '../services/SettingsService';
 import { resolveCreateAction, type CreateActionMode } from '../../shared/createActions';
 import { createAIUsageReportWindow } from '../window/AIUsageReportWindow';
 import { createYearInReviewWindow } from '../window/YearInReviewWindow';
@@ -55,7 +57,6 @@ import { logger } from '../utils/logger';
 import { getFocusedWindow } from '../utils/windowFocus';
 import { showSplashScreen } from '../window/SplashScreen';
 import { autoUpdaterService } from '../services/autoUpdater';
-import { KeyboardShortcuts } from './KeyboardShortcuts';
 import { notifyWindowMenuChanged } from './menuBarBridge';
 import { getHasOrganizationsForMenu, registerOrganizationMenuRebuild } from './organizationMenuState';
 import { AnalyticsService } from '../services/analytics/AnalyticsService';
@@ -298,7 +299,7 @@ export async function createApplicationMenu() {
                 {
                     id: 'file-new-session',
                     label: 'Launch New Session...',
-                    accelerator: KeyboardShortcuts.file.sessionLaunchPopup,
+                    shortcut: 'file.sessionLaunchPopup',
                     click: async () => {
                         const focusedWindow = getFocusedWindow();
 
@@ -318,7 +319,7 @@ export async function createApplicationMenu() {
                 {
                     id: 'file-new-tracker-item',
                     label: 'New Tracker Item...',
-                    accelerator: KeyboardShortcuts.file.trackerQuickCreate,
+                    shortcut: 'file.trackerQuickCreate',
                     click: async () => {
                         const focusedWindow = getFocusedWindow();
                         if (!focusedWindow) return;
@@ -335,7 +336,7 @@ export async function createApplicationMenu() {
                 {
                     id: 'file-new-browser-tab',
                     label: 'New Browser Tab',
-                    accelerator: KeyboardShortcuts.file.newBrowserTab,
+                    shortcut: 'file.newBrowserTab',
                     click: async () => {
                         const focusedWindow = getFocusedWindow();
                         if (!focusedWindow) return;
@@ -390,7 +391,7 @@ export async function createApplicationMenu() {
                     // Hidden menu item that handles Cmd+N dynamically based on current mode
                     id: 'file-new-dynamic',
                     label: 'New',
-                    accelerator: KeyboardShortcuts.file.newFile,
+                    shortcut: 'file.newFile',
                     visible: false, // Hidden from menu - only provides the accelerator
                     click: async () => {
                         const focusedWindow = getFocusedWindow();
@@ -444,7 +445,7 @@ export async function createApplicationMenu() {
                 { type: 'separator' },
                 {
                     label: 'Open...',
-                    accelerator: KeyboardShortcuts.file.open,
+                    shortcut: 'file.open',
                     click: async () => {
                         const focusedWindow = BrowserWindow.getFocusedWindow();
                         const dialogOptions: Electron.OpenDialogOptions = {
@@ -522,7 +523,7 @@ export async function createApplicationMenu() {
                 ...(process.platform !== 'darwin' ? [
                   {
                       label: 'Settings...',
-                      accelerator: KeyboardShortcuts.window.aiModels,
+                      shortcut: 'window.aiModels',
                       click: async () => {
                           // Track settings opened
                           AnalyticsService.getInstance().sendEvent('global_settings_opened', {
@@ -540,7 +541,7 @@ export async function createApplicationMenu() {
                 { type: 'separator' },
                 {
                     label: 'Save',
-                    accelerator: KeyboardShortcuts.file.save,
+                    shortcut: 'file.save',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused && !isAboutWindow(focused)) {
@@ -551,7 +552,7 @@ export async function createApplicationMenu() {
                 { type: 'separator' },
                 {
                     label: 'Close Tab',
-                    accelerator: KeyboardShortcuts.file.closeTab,
+                    shortcut: 'file.closeTab',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) {
@@ -576,7 +577,7 @@ export async function createApplicationMenu() {
                 },
                 {
                     label: 'Reopen Closed Tab',
-                    accelerator: KeyboardShortcuts.file.reopenClosedTab,
+                    shortcut: 'file.reopenClosedTab',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) {
@@ -599,7 +600,7 @@ export async function createApplicationMenu() {
                 },
                 {
                     label: 'Close Project',
-                    accelerator: KeyboardShortcuts.file.closeProject,
+                    shortcut: 'file.closeProject',
                     click: async () => {
                         const focused = getFocusedWindow();
 
@@ -633,7 +634,7 @@ export async function createApplicationMenu() {
                 { type: 'separator' },
                 {
                     label: 'Quit',
-                    accelerator: KeyboardShortcuts.file.quit,
+                    shortcut: 'file.quit',
                     click: async () => {
                         try {
                             console.log('Quit menu item clicked');
@@ -650,14 +651,14 @@ export async function createApplicationMenu() {
         {
             label: 'Edit',
             submenu: [
-                { label: 'Undo', accelerator: KeyboardShortcuts.edit.undo, role: 'undo' },
-                { label: 'Redo', accelerator: KeyboardShortcuts.edit.redo, role: 'redo' },
+                { label: 'Undo', shortcut: 'edit.undo', role: 'undo' },
+                { label: 'Redo', shortcut: 'edit.redo', role: 'redo' },
                 { type: 'separator' },
-                { label: 'Cut', accelerator: KeyboardShortcuts.edit.cut, role: 'cut' },
-                { label: 'Copy', accelerator: KeyboardShortcuts.edit.copy, role: 'copy' },
+                { label: 'Cut', shortcut: 'edit.cut', role: 'cut' },
+                { label: 'Copy', shortcut: 'edit.copy', role: 'copy' },
                 {
                     label: 'Copy as Markdown',
-                    accelerator: KeyboardShortcuts.edit.copyMarkdown,
+                    shortcut: 'edit.copyMarkdown',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) {
@@ -665,14 +666,14 @@ export async function createApplicationMenu() {
                         }
                     }
                 },
-                { label: 'Paste', accelerator: KeyboardShortcuts.edit.paste, role: 'paste' },
-                { label: 'Select All', accelerator: KeyboardShortcuts.edit.selectAll, role: 'selectAll' },
+                { label: 'Paste', shortcut: 'edit.paste', role: 'paste' },
+                { label: 'Select All', shortcut: 'edit.selectAll', role: 'selectAll' },
                 { type: 'separator' },
                 {
                     label: 'Find...',
                     // Yielded to Messages > Search Messages while the org
                     // window is focused; there is nothing to find there.
-                    accelerator: orgWindowFocused ? undefined : KeyboardShortcuts.edit.find,
+                    shortcut: orgWindowFocused ? undefined : 'edit.find',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) {
@@ -682,7 +683,7 @@ export async function createApplicationMenu() {
                 },
                 {
                     label: 'Find Next',
-                    accelerator: KeyboardShortcuts.edit.findNext,
+                    shortcut: 'edit.findNext',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) {
@@ -692,7 +693,7 @@ export async function createApplicationMenu() {
                 },
                 {
                     label: 'Find Previous',
-                    accelerator: KeyboardShortcuts.edit.findPrevious,
+                    shortcut: 'edit.findPrevious',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) {
@@ -703,7 +704,7 @@ export async function createApplicationMenu() {
                 { type: 'separator' },
                 {
                     label: 'View Local History...',
-                    accelerator: KeyboardShortcuts.edit.viewHistory,
+                    shortcut: 'edit.viewHistory',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) {
@@ -713,7 +714,7 @@ export async function createApplicationMenu() {
                 },
                 {
                     label: 'View Folder History...',
-                    accelerator: 'CmdOrCtrl+Shift+H',
+                    shortcut: 'edit.viewFolderHistory',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) {
@@ -724,7 +725,7 @@ export async function createApplicationMenu() {
                 { type: 'separator' },
                 {
                     label: 'Approve Current Action',
-                    accelerator: KeyboardShortcuts.edit.approve,
+                    shortcut: 'edit.approve',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) {
@@ -734,7 +735,7 @@ export async function createApplicationMenu() {
                 },
                 {
                     label: 'Reject Current Action',
-                    accelerator: KeyboardShortcuts.edit.reject,
+                    shortcut: 'edit.reject',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) {
@@ -750,7 +751,7 @@ export async function createApplicationMenu() {
                 // View Modes
                 {
                     label: 'Files Mode',
-                    accelerator: KeyboardShortcuts.view.filesMode,
+                    shortcut: 'view.filesMode',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) {
@@ -762,7 +763,7 @@ export async function createApplicationMenu() {
                     label: 'Agent Mode',
                     // Yielded to Messages > New Message while the org window is
                     // focused; it has no content modes to switch between.
-                    accelerator: orgWindowFocused ? undefined : KeyboardShortcuts.view.agentMode,
+                    shortcut: orgWindowFocused ? undefined : 'view.agentMode',
                     click: async () => {
                         console.log('[Menu] Agent Mode clicked');
                         const focused = getFocusedWindow();
@@ -777,7 +778,7 @@ export async function createApplicationMenu() {
                 // Panels
                 {
                     label: 'Toggle AI Chat Panel',
-                    accelerator: KeyboardShortcuts.view.toggleAIChat,
+                    shortcut: 'view.toggleAIChat',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) {
@@ -787,7 +788,7 @@ export async function createApplicationMenu() {
                 },
                 {
                     label: 'Toggle Bottom Panel',
-                    accelerator: KeyboardShortcuts.view.toggleBottomPanel,
+                    shortcut: 'view.toggleBottomPanel',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) {
@@ -799,7 +800,7 @@ export async function createApplicationMenu() {
                     // Same action as double-clicking a tab: collapse the active
                     // mode's surrounding panels so the editor fills the window.
                     label: 'Toggle Expanded Tab',
-                    accelerator: KeyboardShortcuts.view.toggleExpandedTab,
+                    shortcut: 'view.toggleExpandedTab',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) {
@@ -811,7 +812,7 @@ export async function createApplicationMenu() {
                 // Navigation
                 {
                     label: 'Navigate Back',
-                    accelerator: KeyboardShortcuts.view.navigateBack,
+                    shortcut: 'view.navigateBack',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) {
@@ -821,7 +822,7 @@ export async function createApplicationMenu() {
                 },
                 {
                     label: 'Navigate Forward',
-                    accelerator: KeyboardShortcuts.view.navigateForward,
+                    shortcut: 'view.navigateForward',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) {
@@ -833,7 +834,7 @@ export async function createApplicationMenu() {
                 // Tab Navigation
                 {
                     label: 'Next Tab',
-                    accelerator: KeyboardShortcuts.view.nextTab,
+                    shortcut: 'view.nextTab',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) {
@@ -843,7 +844,7 @@ export async function createApplicationMenu() {
                 },
                 {
                     label: 'Previous Tab',
-                    accelerator: KeyboardShortcuts.view.prevTab,
+                    shortcut: 'view.prevTab',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) {
@@ -855,7 +856,7 @@ export async function createApplicationMenu() {
                 // Zoom
                 {
                     label: 'Actual Size',
-                    accelerator: KeyboardShortcuts.view.actualSize,
+                    shortcut: 'view.actualSize',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) applyZoomFactor(focused, 1);
@@ -863,7 +864,7 @@ export async function createApplicationMenu() {
                 },
                 {
                     label: 'Zoom In',
-                    accelerator: KeyboardShortcuts.view.zoomIn,
+                    shortcut: 'view.zoomIn',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) {
@@ -880,7 +881,7 @@ export async function createApplicationMenu() {
                     // when Windows reports the unshifted `=` keycode. Pattern
                     // matches the hidden `New File` accelerator above. See #205.
                     label: 'Zoom In (alt)',
-                    accelerator: 'CmdOrCtrl+=',
+                    shortcut: 'view.zoomInEquals',
                     visible: false,
                     click: async () => {
                         const focused = getFocusedWindow();
@@ -896,7 +897,7 @@ export async function createApplicationMenu() {
                     // report this with the Shift modifier still set, so the
                     // bare `CmdOrCtrl+=` binding above doesn't always catch it.
                     label: 'Zoom In (Shift+=)',
-                    accelerator: 'CmdOrCtrl+Shift+=',
+                    shortcut: 'view.zoomInShiftEquals',
                     visible: false,
                     click: async () => {
                         const focused = getFocusedWindow();
@@ -911,7 +912,7 @@ export async function createApplicationMenu() {
                     // distinct keycode from the main-row `+`, so neither
                     // CmdOrCtrl+Plus nor CmdOrCtrl+= pick it up.
                     label: 'Zoom In (numpad)',
-                    accelerator: 'CmdOrCtrl+numadd',
+                    shortcut: 'view.zoomInNumpad',
                     visible: false,
                     click: async () => {
                         const focused = getFocusedWindow();
@@ -923,7 +924,7 @@ export async function createApplicationMenu() {
                 },
                 {
                     label: 'Zoom Out',
-                    accelerator: KeyboardShortcuts.view.zoomOut,
+                    shortcut: 'view.zoomOut',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) {
@@ -936,7 +937,7 @@ export async function createApplicationMenu() {
                     // Hidden alias for the numeric keypad `-`. Symmetric with
                     // the numpad zoom-in binding above.
                     label: 'Zoom Out (numpad)',
-                    accelerator: 'CmdOrCtrl+numsub',
+                    shortcut: 'view.zoomOutNumpad',
                     visible: false,
                     click: async () => {
                         const focused = getFocusedWindow();
@@ -1075,7 +1076,7 @@ export async function createApplicationMenu() {
                 // Full screen
                 {
                     label: 'Toggle Full Screen',
-                    accelerator: KeyboardShortcuts.view.toggleFullScreen,
+                    shortcut: 'view.toggleFullScreen',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) {
@@ -1091,7 +1092,7 @@ export async function createApplicationMenu() {
             submenu: [
                 {
                     label: 'Project Manager',
-                    accelerator: KeyboardShortcuts.window.workspaceManager,
+                    shortcut: 'window.workspaceManager',
                     click: async () => {
                         // Track menu action
                         AnalyticsService.getInstance().sendEvent('menu_action_used', {
@@ -1113,7 +1114,7 @@ export async function createApplicationMenu() {
                     // listTeams reports a membership (dev builds always show it
                     // so the create flow stays reachable).
                     visible: isDev || getHasOrganizationsForMenu(),
-                    accelerator: KeyboardShortcuts.window.organizationManager,
+                    shortcut: 'window.organizationManager',
                     click: async () => {
                         AnalyticsService.getInstance().sendEvent('menu_action_used', {
                             menu: 'window',
@@ -1125,7 +1126,7 @@ export async function createApplicationMenu() {
                 },
                 {
                     label: 'Switch Project',
-                    accelerator: KeyboardShortcuts.window.projectQuickOpen,
+                    shortcut: 'window.projectQuickOpen',
                     registerAccelerator: false, // Handled by renderer keyboard handler
                     click: () => {
                         const focused = getFocusedWindow();
@@ -1135,7 +1136,7 @@ export async function createApplicationMenu() {
                 { type: 'separator' },
                 {
                     label: 'Quick Open',
-                    accelerator: KeyboardShortcuts.file.open,
+                    shortcut: 'file.open',
                     registerAccelerator: false,
                     click: () => {
                         const focused = getFocusedWindow();
@@ -1144,7 +1145,7 @@ export async function createApplicationMenu() {
                 },
                 {
                     label: 'Session Quick Open',
-                    accelerator: KeyboardShortcuts.window.sessionQuickOpen,
+                    shortcut: 'window.sessionQuickOpen',
                     registerAccelerator: false,
                     click: () => {
                         const focused = getFocusedWindow();
@@ -1153,7 +1154,7 @@ export async function createApplicationMenu() {
                 },
                 {
                     label: 'Prompt Quick Open',
-                    accelerator: KeyboardShortcuts.window.promptQuickOpen,
+                    shortcut: 'window.promptQuickOpen',
                     registerAccelerator: false,
                     click: () => {
                         const focused = getFocusedWindow();
@@ -1162,7 +1163,7 @@ export async function createApplicationMenu() {
                 },
                 {
                     label: 'Content Search',
-                    accelerator: KeyboardShortcuts.window.contentSearch,
+                    shortcut: 'window.contentSearch',
                     registerAccelerator: false,
                     click: () => {
                         const focused = getFocusedWindow();
@@ -1171,7 +1172,7 @@ export async function createApplicationMenu() {
                 },
                 {
                     label: 'Memory Search',
-                    accelerator: KeyboardShortcuts.window.globalSearch,
+                    shortcut: 'window.globalSearch',
                     registerAccelerator: false, // Handled by renderer keyboard handler
                     click: () => {
                         const focused = getFocusedWindow();
@@ -1180,7 +1181,7 @@ export async function createApplicationMenu() {
                 },
                 {
                     label: 'Team Quick Open',
-                    accelerator: KeyboardShortcuts.window.teamQuickOpen,
+                    shortcut: 'window.teamQuickOpen',
                     registerAccelerator: false, // Handled by renderer keyboard handler
                     click: () => {
                         const focused = getFocusedWindow();
@@ -1242,7 +1243,7 @@ export async function createApplicationMenu() {
                 //     }
                 // },
                 { type: 'separator' },
-                { label: 'Minimize', accelerator: KeyboardShortcuts.window.minimize, role: 'minimize' },
+                { label: 'Minimize', shortcut: 'window.minimize', role: 'minimize' },
                 { type: 'separator' },
                 { label: 'Bring All to Front', role: 'front' },
                 { type: 'separator' },
@@ -1259,7 +1260,7 @@ export async function createApplicationMenu() {
                 { type: 'separator' },
                 {
                     label: 'Toggle Developer Tools',
-                    accelerator: KeyboardShortcuts.view.toggleDevTools,
+                    shortcut: 'view.toggleDevTools',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) focused.webContents.toggleDevTools();
@@ -1280,7 +1281,7 @@ export async function createApplicationMenu() {
                 { type: 'separator' },
                 {
                     label: 'Reload',
-                    accelerator: KeyboardShortcuts.view.reload,
+                    shortcut: 'view.reload',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) focused.webContents.reload();
@@ -1288,7 +1289,7 @@ export async function createApplicationMenu() {
                 },
                 {
                     label: 'Force Reload',
-                    accelerator: KeyboardShortcuts.view.forceReload,
+                    shortcut: 'view.forceReload',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) focused.webContents.reloadIgnoringCache();
@@ -1309,7 +1310,7 @@ export async function createApplicationMenu() {
                 },
                 {
                     label: 'Refresh File Tree',
-                    accelerator: KeyboardShortcuts.developer.refreshFileTree,
+                    shortcut: 'developer.refreshFileTree',
                     click: async () => {
                         const focused = getFocusedWindow();
                         if (focused) {
@@ -1672,7 +1673,7 @@ export async function createApplicationMenu() {
                 { type: 'separator' },
                 {
                     label: 'Settings...',
-                    accelerator: KeyboardShortcuts.window.aiModels,
+                    shortcut: 'window.aiModels',
                     click: async () => {
                         // Track settings opened
                         AnalyticsService.getInstance().sendEvent('global_settings_opened', {
@@ -1780,7 +1781,7 @@ export async function createApplicationMenu() {
                 }] : []),
                 {
                     label: 'Keyboard Shortcuts',
-                    accelerator: 'CmdOrCtrl+/',
+                    shortcut: 'help.keyboardShortcuts',
                     click: async () => {
                         // Track help accessed
                         AnalyticsService.getInstance().sendEvent('help_accessed', {
@@ -1949,7 +1950,7 @@ export async function createApplicationMenu() {
                 }] : []),
                 {
                     label: 'Keyboard Shortcuts',
-                    accelerator: 'CmdOrCtrl+/',
+                    shortcut: 'help.keyboardShortcuts',
                     click: async () => {
                         // Track help accessed
                         AnalyticsService.getInstance().sendEvent('help_accessed', {
@@ -2062,7 +2063,9 @@ export async function createApplicationMenu() {
         });
     }
 
-    Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+    // Items name registry ids; turned-off ids get no accelerator (#1677).
+    const disabledShortcuts = getSettingsService().get('keyboard.disabledShortcuts');
+    Menu.setApplicationMenu(Menu.buildFromTemplate(resolveMenuShortcuts(template, disabledShortcuts)));
     // Windows/Linux hide the native strip behind the custom title bar, so the
     // renderer mirrors this menu — tell it the model changed.
     notifyWindowMenuChanged();
@@ -2075,6 +2078,10 @@ registerOrganizationMenuRebuild(() => { void updateApplicationMenu(); });
 // Rebuild when the organization window gains or loses focus, so the Messages
 // menu (and the Cmd+K / Cmd+F accelerators it borrows) follows the key window.
 registerTeamManagementFocusChange(() => { void updateApplicationMenu(); });
+
+// Rebuild when shortcuts are turned on or off in the Keyboard Shortcuts dialog,
+// so the menu's accelerators follow the setting.
+installShortcutSettingMenuRefresh((fn) => getSettingsService().subscribe(fn), () => { void updateApplicationMenu(); });
 
 // Rebuild when windows open, close, or take focus, so the Window menu's
 // project list and checkmark match the real windows.
