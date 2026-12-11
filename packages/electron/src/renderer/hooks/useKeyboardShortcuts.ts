@@ -135,9 +135,10 @@ export function isRichTextEditingTarget(target: EventTarget | null): boolean {
 /**
  * True when the keystroke landed inside a surface that claims `chord` for
  * itself with `data-claims-shortcuts="mod+k mod+b"` (the CSV grid uses Cmd+K
- * for links and Cmd+B for bold). Opt-in per element; nothing else changes.
+ * for links and Cmd+B for bold; the drawing editor uses Cmd+D to duplicate,
+ * #1677). Opt-in per element; nothing else changes.
  */
-export function isShortcutClaimedByTarget(target: EventTarget | null, chord: 'mod+k' | 'mod+b'): boolean {
+export function isShortcutClaimedByTarget(target: EventTarget | null, chord: 'mod+k' | 'mod+b' | 'mod+d'): boolean {
   if (!(target instanceof Element)) return false;
   return target.closest(`[data-claims-shortcuts~="${chord}"]`) !== null;
 }
@@ -275,7 +276,8 @@ export function useKeyboardShortcuts({
       }
 
       // Cmd+D to switch to Shared Documents (Collab) mode
-      if (workspaceMode && isAppModifier && !e.shiftKey && !e.altKey && e.key === 'd') {
+      if (workspaceMode && isAppModifier && !e.shiftKey && !e.altKey && e.key === 'd'
+          && !isShortcutClaimedByTarget(e.target, 'mod+d')) {
         e.preventDefault();
         e.stopPropagation();
         if (isFullscreenPanelActive) exitFullscreenPanel();

@@ -477,6 +477,8 @@ export const ExcalidrawEditor = forwardRef<any, EditorHostProps>(function Excali
     );
   }
 
+  const viewModeEnabled = readOnly || (isCollaborative && !collabBinding);
+
   // Key by theme to force remount when theme changes. `viewModeEnabled`
   // does NOT force remount -- the Excalidraw library accepts it as a live
   // prop, so toggling it from the embed chrome flips toolbars on/off
@@ -488,6 +490,10 @@ export const ExcalidrawEditor = forwardRef<any, EditorHostProps>(function Excali
       ref={excalidrawDomRef}
       data-collab-status={isCollaborative ? collabStatus : undefined}
       data-collab-binding-ready={isCollaborative ? String(!!collabBinding) : undefined}
+      // Cmd+D duplicates the selection here; without the claim the host's
+      // capture-phase Collab-mode switch consumes it first (#1677). In view
+      // mode nothing can be duplicated, so the host keeps the chord.
+      data-claims-shortcuts={viewModeEnabled ? undefined : 'mod+d'}
     >
       <Excalidraw
         key={theme}
@@ -509,7 +515,7 @@ export const ExcalidrawEditor = forwardRef<any, EditorHostProps>(function Excali
         // hydration completes, a little before this extension's async binding
         // factory necessarily finishes. Keep the canvas non-editable during
         // that gap so no user gesture can occur without a Y.Doc listener.
-        viewModeEnabled={readOnly || (isCollaborative && !collabBinding)}
+        viewModeEnabled={viewModeEnabled}
       />
     </div>
   );

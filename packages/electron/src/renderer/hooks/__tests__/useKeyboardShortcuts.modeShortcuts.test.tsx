@@ -181,6 +181,31 @@ describe('shortcuts an editor claims', () => {
   });
 });
 
+describe('Cmd+D inside a drawing (#1677)', () => {
+  // The drawing editor duplicates the selection on Cmd+D; the capture-phase
+  // Collab switch used to consume it before the canvas saw it.
+  it('leaves Cmd+D to a surface that claims mod+d', () => {
+    const { container } = render(
+      <>
+        <Harness activeMode="files" />
+        <div data-claims-shortcuts="mod+d"><canvas /></div>
+      </>,
+    );
+    const isMac = navigator.platform.startsWith('Mac');
+    const event = new KeyboardEvent('keydown', { key: 'd', metaKey: isMac, ctrlKey: !isMac, bubbles: true, cancelable: true });
+    container.querySelector('canvas')!.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(setActiveMode).not.toHaveBeenCalled();
+  });
+
+  it('still switches to Collab mode everywhere else', () => {
+    render(<Harness activeMode="files" />);
+    pressAppModifier('d');
+    expect(setActiveMode).toHaveBeenCalledWith('collab');
+  });
+});
+
 describe('Cmd+Alt+M', () => {
   // Option rewrites the character on macOS (Option+M is "µ"), so the chord is
   // matched on `code` as well — a `key`-only match silently never fires.
