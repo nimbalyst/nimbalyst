@@ -144,7 +144,7 @@ export class OutboxDrainer {
    * `respectBackoff` is for the unconditional periodic cadence only. An
    * event-driven trigger — network restored, auth restored, a live provider
    * detaching — is new information that the previous failure may no longer
-   * apply, so it always retries immediately.
+   * apply. A repeatedly missing room keeps its own backoff on those events.
    */
   drainOnce(
     accountId?: string,
@@ -210,7 +210,11 @@ export class OutboxDrainer {
         });
       }
 
-      if (respectBackoff && document.lastAttemptAt !== null) {
+      // Detaching an unrelated tab or refreshing credentials cannot make a
+      // long-missing room appear. Keep its batches durable and retry when due.
+      const missingRoom = document.maxAttemptCount >= OUTBOX_STUCK_ATTEMPTS &&
+        document.lastErrorCode === "Outbox drain WebSocket rejected with HTTP 404";
+      if ((respectBackoff || missingRoom) && document.lastAttemptAt !== null) {
         const waitUntil =
           document.lastAttemptAt + outboxRetryDelayMs(document.maxAttemptCount);
         if (this.now() < waitUntil) {

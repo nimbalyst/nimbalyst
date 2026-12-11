@@ -79,6 +79,19 @@ function encodeWithTrimmedActivity(payload: TrackerItemPayload): string {
  */
 export function encodeTrackerPayloadPlaintext(payload: TrackerItemPayload): string {
   const stripped = stripLocalOnlyFields(payload);
+  // Older desktop comment handlers could store an unedited stub with no
+  // body at all. Keep it locally for recovery. Sending it prevents every
+  // other change on the item from reaching the room. Never drop edits,
+  // deletions, or comments with a present but invalid body.
+  if (Array.isArray(stripped.comments)) {
+    stripped.comments = stripped.comments.filter(comment => !(
+      typeof comment?.id === 'string' && comment.id.startsWith('comment_') &&
+      !Object.prototype.hasOwnProperty.call(comment, 'body') && comment.deleted === false &&
+      comment.updatedAt == null && comment.serverOrdinal == null &&
+      Number.isFinite(comment.createdAt) && comment.authorIdentity &&
+      typeof comment.authorIdentity === 'object' && !Array.isArray(comment.authorIdentity)
+    ));
+  }
   let encoded = JSON.stringify(stripped);
   if (byteLength(encoded) > MAX_TRACKER_ITEM_PAYLOAD_BYTES) {
     encoded = encodeWithTrimmedActivity(stripped);

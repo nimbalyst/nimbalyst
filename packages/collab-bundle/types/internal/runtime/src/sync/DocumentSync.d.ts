@@ -95,6 +95,7 @@ export declare class DocumentSyncProvider {
     private lastAwarenessSendTime;
     private awarenessCleanupTimer;
     private reconnectAttempt;
+    private consecutiveMissingRooms;
     private reconnectTimer;
     private suppressReconnect;
     /**

@@ -68,6 +68,31 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 1000): Promise<vo
   }
 }
 
+describe('legacy tracker outbox comments', () => {
+  it('uploads valid comments while retaining unedited local comment stubs for recovery', async () => {
+    const server = createFakeServer();
+    const persistence = new InMemoryTrackerPersistence();
+    const { engine } = buildEngine(persistence, server.connect);
+    const stub = { id: 'comment_123_example', authorIdentity: { email: 'a@example.com', displayName: 'A', gitName: null, gitEmail: null }, createdAt: 123, deleted: false };
+    const valid = { ...stub, id: 'comment_124_example', body: 'keep me' };
+    const item = payload('legacy', { comments: [stub, valid] as TrackerItemPayload['comments'] });
+    try {
+      const sent = JSON.parse(encodeTrackerPayloadPlaintext(item));
+      expect(sent.comments).toEqual([valid]);
+      expect(item.comments).toEqual([stub, valid]);
+      await engine.connect();
+      await engine.upsertItem(item);
+      await waitUntil(() => server.room.receivedMutations.length === 1);
+      expect(server.room.receivedMutations[0].itemId).toBe('legacy');
+      for (const invalid of [{ ...stub, updatedAt: 200 }, { ...stub, body: 4 }, { ...stub, deleted: true }]) {
+        expect(() => encodeTrackerPayloadPlaintext({ ...item, comments: [invalid] } as TrackerItemPayload)).toThrow(/invalid comment/);
+      }
+    } finally {
+      engine.destroy();
+    }
+  });
+});
+
 describe('oversized tracker items (NIM-7336)', () => {
   it('trims activity on the wire until the item fits, newest entries kept', () => {
     const item = payload('plan-1', { activity: bloatedActivity(37, 8_000) });

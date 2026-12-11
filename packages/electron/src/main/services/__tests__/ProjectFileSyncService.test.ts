@@ -603,6 +603,12 @@ describe('ProjectFileSyncService.buildManifest', () => {
     await put('vendor/lib/.git', 'gitdir: ../../.git/modules/lib\n');
     await put('vendor/lib/README.md', '# submodule\n');
 
+    const { scanProjectSyncCandidatesInline } = await import('../sync/projectSyncScan');
+    const request = { root: tmpDir, extensions: ['.md'], names: [] };
+    const fallback = await scanProjectSyncCandidatesInline(request);
+    expect(await scanProjectSyncCandidatesInline(request, 'worker')).toEqual(fallback);
+
+
     const manifest = await (service as any).buildManifest(tmpDir, 'proj-enc', { seedBaseline: true });
     expect(manifest.map((f: any) => f.syncId).sort()).toEqual(
       ['doc.md', path.join('vendor', 'lib', 'README.md')].map(syncIdFromPath).sort(),

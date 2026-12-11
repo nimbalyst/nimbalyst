@@ -23,7 +23,9 @@ import {
 import type { SharedDocument, SharedFolder } from '../../store/atoms/collabDocuments';
 import { openPageTab, toPersistedPageEntry } from './collabPageTabs';
 import { getSharedDocumentDisplayPathWithFallback } from './collabTree';
-import { pageDisplayName } from '@nimbalyst/collab-client/docs';
+import { pageDisplayName, sharedDocumentsForScopeAtom } from '@nimbalyst/collab-client/docs';
+import { isHomePageId } from './pagesSectionTabs';
+import { useAtomValue } from 'jotai';
 import { isSharedHomeTab } from './sharedHomeTab';
 
 interface CollabTabPersistenceInput {
@@ -34,6 +36,15 @@ interface CollabTabPersistenceInput {
   tabsActions: ReturnType<typeof useTabsActions>;
   sharedDocuments: SharedDocument[];
   sharedFolders: SharedFolder[];
+}
+
+// A legacy Home id identifies a project, but not its organization. Other
+// projects' Homes are valid links once this team's index confirms them.
+function canRestore(scope: CollabScope, entry: PersistedCollabEntry, index: readonly SharedDocument[] = []): boolean {
+  if (entry.orgId && entry.orgId !== scope.orgId) return false;
+  return !isHomePageId(entry.documentId) ||
+    entry.documentId === `home:${scope.indexConfig.teamProjectId}` ||
+    index.some((doc) => doc.documentId === entry.documentId);
 }
 
 /** Returns true once the saved tabs have been reopened. */
@@ -48,6 +59,7 @@ export function useCollabTabPersistence({
 }: CollabTabPersistenceInput): boolean {
   const [restored, setRestored] = useState(false);
   const heldDocEntriesRef = useRef<PersistedCollabEntry[]>([]);
+  const linkable = useAtomValue(sharedDocumentsForScopeAtom(workspacePath));
   const teamScopeRef = useRef(teamScope);
   teamScopeRef.current = teamScope;
   // The open-tabs list lives in the workspace's state, which the team scope's
@@ -60,7 +72,7 @@ export function useCollabTabPersistence({
   const docEntryForTab = useCallback((tab: TabData, scope: CollabScope): PersistedCollabEntry | null => {
     if (!isCollabUri(tab.filePath)) return null;
     try {
-      const { documentId } = parseCollabUri(tab.filePath);
+      const { orgId, documentId } = parseCollabUri(tab.filePath);
       const document = sharedDocuments.find((candidate) => candidate.documentId === documentId);
       const registeredPath = getCollabConfig(scope, tab.filePath)?.displayPath;
       const displayPath = document
@@ -71,6 +83,7 @@ export function useCollabTabPersistence({
           )
         : registeredPath || tab.fileName;
       return {
+        orgId,
         documentId,
         documentType: document?.documentType ?? 'markdown',
         metadataVersion: document?.metadataVersion,
@@ -114,7 +127,7 @@ export function useCollabTabPersistence({
   useEffect(() => {
     const previous = previousTeamScopeRef.current;
     previousTeamScopeRef.current = teamScope;
-    if (!previous || teamScope) return;
+    if (!previous || previous.orgId === teamScope?.orgId) return;
     for (const tab of tabs) {
       const entry = docEntryForTab(tab, previous);
       if (entry) heldDocEntriesRef.current.push(entry);
@@ -135,8 +148,8 @@ export function useCollabTabPersistence({
       .filter((entry): entry is PersistedCollabTabEntry => entry !== null);
     // A held entry whose tab is already open (its reopen is still settling)
     // is written once, as the tab.
-    const openDocumentIds = new Set(entries.flatMap((entry) => ('documentId' in entry ? [entry.documentId] : [])));
-    const held = heldDocEntriesRef.current.filter((entry) => !openDocumentIds.has(entry.documentId));
+    const held = heldDocEntriesRef.current.filter((entry) => !entries.some((open) =>
+      'documentId' in open && open.documentId === entry.documentId && (!entry.orgId || open.orgId === entry.orgId)));
     persistOpenCollabDocs(persistenceScope, [...entries, ...held]);
   }, [tabs, teamScope, persistenceScope, docEntryForTab, restored]);
 
@@ -156,7 +169,7 @@ export function useCollabTabPersistence({
           continue;
         }
         const scope = teamScopeRef.current;
-        if (scope) await openDocEntry(scope, entry);
+        if (scope && canRestore(scope, entry)) await openDocEntry(scope, entry);
         else heldDocEntriesRef.current.push(entry);
       }
       if (!cancelled) setRestored(true);
@@ -165,27 +178,24 @@ export function useCollabTabPersistence({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []); // TabsProvider is keyed by workspace; tabsActions is stable per mount.
 
-  // The team scope arrived: open the doc tabs held while it was missing. An
-  // entry leaves the held list only once its tab opened; one that fails stays
-  // held and persisted, and is tried again the next time a team scope arrives
-  // (once per arrival, not on every re-run of this effect).
-  const reopenedForScopeRef = useRef<CollabScope | null>(null);
+  // Retry held tabs once per scope arrival. A legacy Home from another
+  // project can become eligible later, when the organization index loads.
+  const attempted = useRef(new Set<PersistedCollabEntry>());
+  useEffect(() => { attempted.current.clear(); }, [teamScope]);
   useEffect(() => {
-    if (!teamScope) {
-      reopenedForScopeRef.current = null;
-      return;
-    }
-    if (!restored || reopenedForScopeRef.current === teamScope) return;
-    reopenedForScopeRef.current = teamScope;
-    if (heldDocEntriesRef.current.length === 0) return;
-    const held = [...heldDocEntriesRef.current];
+    if (!teamScope || !restored) return;
+    const held = heldDocEntriesRef.current;
     void (async () => {
       for (const entry of held) {
+        if (teamScopeRef.current !== teamScope) return;
+        if (attempted.current.has(entry)) continue;
+        if (!canRestore(teamScope, entry, linkable)) continue;
+        attempted.current.add(entry);
         if (!(await openDocEntry(teamScope, entry))) continue;
         heldDocEntriesRef.current = heldDocEntriesRef.current.filter((candidate) => candidate !== entry);
       }
     })();
-  }, [restored, teamScope, openDocEntry]);
+  }, [restored, teamScope, openDocEntry, linkable]);
 
   return restored;
 }

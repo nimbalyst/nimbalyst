@@ -3432,6 +3432,9 @@ export async function handleTrackerAddComment(
   args: any,
   workspacePath: string | undefined
 ): Promise<McpToolResult> {
+  if (typeof args?.body !== 'string' || !args.body.trim()) {
+    return { isError: true, content: [{ type: 'text', text: 'A non-empty comment body is required.' }] };
+  }
   try {
     const { getDatabase } = await import("../../database/initialize");
     const db = getDatabase();

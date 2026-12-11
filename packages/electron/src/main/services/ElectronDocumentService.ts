@@ -4353,6 +4353,9 @@ export function setupDocumentServiceHandlers(resolver: DocumentServiceResolver) 
     itemId: string;
     body: string;
   }) => {
+    if (typeof payload?.body !== 'string' || !payload.body.trim()) {
+      return { success: false, error: 'A non-empty comment body is required.' };
+    }
     try {
       const row = await database.query<any>(`SELECT * FROM tracker_items WHERE id = $1`, [payload.itemId]);
       if (row.rows.length === 0) return { success: false, error: 'Item not found' };

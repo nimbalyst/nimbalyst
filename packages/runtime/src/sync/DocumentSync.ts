@@ -175,6 +175,7 @@ export class DocumentSyncProvider {
 
   // Reconnect state
   private reconnectAttempt = 0;
+  private consecutiveMissingRooms = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private suppressReconnect = false;
   /**
@@ -365,7 +366,7 @@ export class DocumentSyncProvider {
     // legacy filename-shaped ids (spaces, '%', '.') are not, so we URL-encode
     // the segment -- the server decodes it back before addressing the DO. Warn
     // once so legacy ids stay visible without blocking the connection.
-    if (!isValidCollabDocumentId(documentId)) {
+    if (!/^(?:home:|tracker-content\/)[a-zA-Z0-9_-]+$/.test(documentId) && !isValidCollabDocumentId(documentId)) {
       console.warn(
         `[DocumentSync] documentId ${JSON.stringify(documentId)} is not a plain ` +
           'URL-safe id (likely a legacy filename); connecting with it URL-encoded.'
@@ -425,6 +426,8 @@ export class DocumentSyncProvider {
       }
       this.suppressReconnect = false;
       this.reconnectAttempt = 0;
+      this.consecutiveMissingRooms = 0;
+      this.lastAuthRejectionStatus = null;
       this.setStatus('syncing');
       this.startAwarenessCleanup();
       this.requestSync();
@@ -451,10 +454,13 @@ export class DocumentSyncProvider {
       // `auth-rejected:<status>`. Force a fresh JWT exchange on the next attempt
       // so we don't re-present the same rejected (wrong-org / expired) token.
       if (typeof event.reason === 'string' && event.reason.startsWith('auth-rejected')) {
-        this.forceJwtRefreshNextConnect = true;
         const status = Number.parseInt(event.reason.split(':')[1] ?? '', 10);
         this.lastAuthRejectionStatus = Number.isFinite(status) ? status : 0;
+        this.forceJwtRefreshNextConnect = status !== 404;
+      } else {
+        this.lastAuthRejectionStatus = null;
       }
+      this.consecutiveMissingRooms = this.lastAuthRejectionStatus === 404 ? this.consecutiveMissingRooms + 1 : 0;
       if (event.code === COMMENT_UPDATE_REFUSED_CLOSE) {
         // Never handleDisconnect(): that would schedule a reconnect that
         // resends the refused update.
@@ -1847,7 +1853,9 @@ export class DocumentSyncProvider {
       return;
     }
 
-    const delay = Math.min(
+    // An index registration can race the first opens. After three 404s,
+    // keep probing for recovery without polling a missing room twice a minute.
+    const delay = this.consecutiveMissingRooms >= 3 ? 5 * 60_000 : Math.min(
       DocumentSyncProvider.RECONNECT_BASE_MS * Math.pow(2, this.reconnectAttempt),
       DocumentSyncProvider.RECONNECT_MAX_MS
     );

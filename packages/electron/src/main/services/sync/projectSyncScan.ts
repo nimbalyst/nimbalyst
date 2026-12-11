@@ -1,4 +1,5 @@
 import { readFile, readdir, stat } from 'node:fs/promises';
+import { readdirSync, statSync } from 'node:fs';
 import * as path from 'node:path';
 
 /**
@@ -31,11 +32,17 @@ const SKIP_DIRS = new Set([
   'target', 'Pods', '.gradle', 'DerivedData',
 ]);
 
-export async function scanProjectSyncCandidatesInline(request: ProjectSyncScanRequest): Promise<ProjectSyncScanCandidate[]> {
+// The dedicated worker can read metadata directly. Dispatching thousands of
+// single-entry operations to the process-wide libuv pool makes every scan
+// compete with IPC file reads. The main-thread fallback must stay async.
+export async function scanProjectSyncCandidatesInline(
+  request: ProjectSyncScanRequest,
+  mode: 'inline' | 'worker' = 'inline',
+): Promise<ProjectSyncScanCandidate[]> {
   const results: ProjectSyncScanCandidate[] = [];
   const names = new Set(request.names);
   const wanted = (name: string) => names.has(name) || request.extensions.some((ext) => name.endsWith(ext));
-  await walk(request.root, request.root, wanted, results);
+  await walk(request.root, request.root, wanted, results, mode === 'worker');
   return results;
 }
 
@@ -44,13 +51,16 @@ async function walk(
   root: string,
   wanted: (name: string) => boolean,
   results: ProjectSyncScanCandidate[],
+  inWorker: boolean,
 ): Promise<void> {
   const basename = path.basename(dir);
   if (SKIP_DIRS.has(basename) || basename.startsWith('.build')) return;
 
   let entries;
   try {
-    entries = await readdir(dir, { withFileTypes: true });
+    entries = inWorker
+      ? readdirSync(dir, { withFileTypes: true })
+      : await readdir(dir, { withFileTypes: true });
   } catch {
     return; // Permission denied or other error
   }
@@ -59,10 +69,10 @@ async function walk(
   for (const entry of entries) {
     const fullPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      await walk(fullPath, root, wanted, results);
+      await walk(fullPath, root, wanted, results, inWorker);
     } else if (entry.isFile() && wanted(entry.name)) {
       try {
-        const stats = await stat(fullPath);
+        const stats = inWorker ? statSync(fullPath) : await stat(fullPath);
         results.push({ filePath: fullPath, size: stats.size, mtime: Math.floor(stats.mtimeMs) });
       } catch {
         // Skip files we can't stat

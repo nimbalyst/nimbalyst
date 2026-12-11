@@ -253,6 +253,13 @@ describe('deleteTrackerItem sync integration', () => {
 });
 
 describe('tracker batch IPC handlers', () => {
+  it('rejects a missing tracker comment body before any database access', async () => {
+    const handler = mockIpcHandlers.get('document-service:tracker-item-add-comment')!;
+    const result = await handler({}, { itemId: 'bug-1' });
+    expect(result).toMatchObject({ success: false, error: expect.stringMatching(/body/i) });
+    expect(mockQuery).not.toHaveBeenCalled();
+  });
+
   it('rejects every malformed or oversized batch before the first write', async () => {
     const updateInFile = vi.spyOn(service, 'updateTrackerItemInFile');
     const updateStore = vi.spyOn(service, 'updateTrackerItem');

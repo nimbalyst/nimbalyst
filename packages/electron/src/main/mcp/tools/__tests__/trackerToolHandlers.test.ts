@@ -924,6 +924,13 @@ describe('handleTrackerAddComment', () => {
     vi.clearAllMocks();
   });
 
+  it.each([undefined, null, 42, '   '])('rejects an invalid body %j before touching the row', async (body) => {
+    const result = await handleTrackerAddComment({ trackerId: 'NIM-1', body }, '/tmp/ws');
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toMatch(/body/i);
+    expect(mockQuery).not.toHaveBeenCalled();
+  });
+
   it('persists an agent comment and attributed activity through the tracker row', async () => {
     const row = makeRow({ workspace: '/tmp/ws' });
     mockQuery

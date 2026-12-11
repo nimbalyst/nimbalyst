@@ -15,6 +15,7 @@ import { getCollabSyncWsUrl } from "../utils/collabSyncUrl";
 import { getOrgScopedJwt } from "./TeamService";
 import {
   getPersonalUserId,
+  isAuthenticated,
   onAuthStateChange,
 } from "./StytchAuthService";
 import { onNetworkAvailable } from "./NetworkAvailability";
@@ -266,6 +267,9 @@ export class CollabOutboxDrainCoordinator {
     if (!net.isOnline()) return;
     const accountId = getPersonalUserId();
     if (!accountId) {
+      // The initial check precedes session restoration. The auth listener
+      // retries it once an identity is available.
+      if (!isAuthenticated()) return;
       logger.main.error(
         "[CollabOutboxDrainer] Personal account identity unavailable; refusing org-scoped fallback",
         { source }
@@ -274,9 +278,8 @@ export class CollabOutboxDrainCoordinator {
     }
     const startedAt = Date.now();
     void this.drainer
-      // Only the unconditional 30s tick honours the retry backoff. Every other
-      // source is an event that changes the odds — the network came back, auth
-      // was restored, a live provider let go — so those still retry at once.
+      // Events bypass normal backoff. A persistently missing room still
+      // follows its own retry schedule in the drainer.
       .drainOnce(accountId, { respectBackoff: source === "periodic" })
       .then((result) => {
         // Only log drains that did WORK. The previous guard keyed on

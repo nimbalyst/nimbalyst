@@ -60,7 +60,7 @@ parentPort.on('message', (request: WorkerRequest | WorkerScanRequest) => {
     if ('scan' in request) {
       // The walk stats every candidate in the workspace (16k files on a large
       // repo, seconds of main-process work per reconnect); only metadata returns.
-      parentPort?.postMessage({ id: request.id, results: await scanProjectSyncCandidatesInline(request.scan) });
+      parentPort?.postMessage({ id: request.id, results: await scanProjectSyncCandidatesInline(request.scan, 'worker') });
       return;
     }
     const results: HashedFileResult[] = [];

@@ -181,6 +181,21 @@ describe("OutboxDrainer — a document that never converges", () => {
     );
   });
 
+  it("keeps a repeatedly missing room on backoff across unrelated reconnects without losing its batch", async () => {
+    server = new HarnessDocumentServer();
+    server.failEveryDrainWith = "Outbox drain WebSocket rejected with HTTP 404";
+    client = new HarnessClient("user-a", server);
+    client.edit("stranded", "unsent work");
+    await waitFor(() => client?.persistedOutboxStates()[0] === "queued", "queued durable outbox");
+    client.closeEditor({ autoDrain: false });
+    for (let i = 0; i < OUTBOX_STUCK_ATTEMPTS; i++) await client.drainOutboxOnce();
+    const result = await client.drainOutboxOnce();
+    expect(result.documentsDeferred).toBe(1);
+    expect(result.stuck).toHaveLength(1);
+    expect(client.persistedOutboxStates()).toEqual(["inflight"]);
+    expect(client.outboxAttemptCounts()).toEqual([OUTBOX_STUCK_ATTEMPTS]);
+  });
+
   // The periodic tick is what fired 2,880 times a day. An event-driven trigger
   // is new information and must still retry at once.
   it("defers the periodic retry but never an event-driven one", async () => {

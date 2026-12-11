@@ -41,6 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Wiki restores a team’s Home tab only when it belongs to the current project or appears in the team’s page index, and backs off retries for missing pages.
+- Shared tracker items can sync again when an older comment has no saved text, with the incomplete comment kept locally.
+- A worktree left on disk no longer causes startup to reopen child sessions of an archived workstream outside that worktree.
 - iPhone retries sync after unlock when a background launch could not open the protected database.
 - Desktop project doc sync skips undecryptable updates instead of applying placeholder paths or empty text, and checks superseded deferred operations before deleting or pushing files (#2108).
 - Session search repairs missing results and database maintenance no longer fails because of damaged search indexes after migration (#2110).
