@@ -1196,7 +1196,7 @@ export class TerminalSessionManager {
   async interruptClaudeCliTurn(
     sessionId: string,
     /** From a Stop that waited for our own just-written Enter (#1744). */
-    options?: { justSubmitted?: boolean },
+    options?: { justSubmitted?: boolean; abandoned?: () => boolean },
   ): Promise<{ success: boolean; resolvedAfter?: ClaudeCliInterruptResult['resolvedAfter'] }> {
     const terminal = this.terminals.get(sessionId);
     if (!terminal) {
@@ -1214,6 +1214,7 @@ export class TerminalSessionManager {
         kill: (signal) => terminal.pty.kill(signal),
         readTurnState: () => readClaudePidTurnState({ pid: terminal.pty.pid }),
         justSubmitted: options?.justSubmitted,
+        abandoned: options?.abandoned,
         log: (message) => console.log(`[TerminalSessionManager] interrupt ${sessionId}: ${message}`),
       });
       return { success: true, resolvedAfter: result.resolvedAfter };

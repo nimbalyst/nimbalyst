@@ -43,6 +43,12 @@ export interface ClaudeCliInterruptDeps {
    * Enter started instead of skipping, and interrupt only a turn seen running.
    */
   justSubmitted?: boolean;
+  /**
+   * With `justSubmitted`: true once the user has pressed Enter in the CLI
+   * terminal themselves since our Enter (#1744). A turn seen running after
+   * that may be theirs, so nothing is written.
+   */
+  abandoned?: () => boolean;
 }
 
 /** How long a Stop waits for a just-submitted prompt's turn to show as running. */
@@ -52,7 +58,8 @@ const JUST_SUBMITTED_POLL_MS = 100;
 export interface ClaudeCliInterruptResult {
   /**
    * `not-started`: a just-submitted prompt's turn was never observed running
-   * within the wait, so nothing was written (#1744).
+   * within the wait, or the user pressed Enter in the terminal themselves
+   * first, so nothing was written (#1744).
    */
   resolvedAfter: 'already-idle' | 'not-started' | 'first-interrupt' | 'second-interrupt' | 'sigint' | 'unresolved';
 }
@@ -85,7 +92,8 @@ export async function escalateClaudeCliInterrupt(
       await delay(JUST_SUBMITTED_POLL_MS);
       state = await deps.readTurnState();
     }
-    if (state !== 'running') return { resolvedAfter: 'not-started' };
+    // Checked with no await before the write below.
+    if (state !== 'running' || deps.abandoned?.()) return { resolvedAfter: 'not-started' };
   }
   if (isResolved(state)) {
     return { resolvedAfter: 'already-idle' };

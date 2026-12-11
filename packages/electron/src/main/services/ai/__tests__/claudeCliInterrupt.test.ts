@@ -1,9 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
 import { escalateClaudeCliInterrupt, CLAUDE_CLI_INTERRUPT } from '../claudeCliInterrupt';
 import {
-  armLateClaudeCliInterrupt,
+  beginClaudeCliTyping,
+  claudeCliUserEnteredAfterOurEnter,
   forgetClaudeCliSession,
-  noteClaudeCliTurnState,
   noteClaudeCliUserTerminalInput,
 } from '../claudeCliTurnTracker';
 import type { ClaudeTurnState } from '../claudeCliPidState';
@@ -14,7 +14,7 @@ import type { ClaudeTurnState } from '../claudeCliPidState';
  * Ctrl-C → Ctrl-C → SIGINT, re-checking the PID-file turn state between steps.
  */
 
-function harness(stateSequence: Array<ClaudeTurnState | null>, justSubmitted?: boolean) {
+function harness(stateSequence: Array<ClaudeTurnState | null>, justSubmitted?: boolean, abandonedAfterReads?: number) {
   const writes: string[] = [];
   const kills: Array<string | undefined> = [];
   const delays: number[] = [];
@@ -31,6 +31,7 @@ function harness(stateSequence: Array<ClaudeTurnState | null>, justSubmitted?: b
       delays.push(ms);
     },
     justSubmitted,
+    abandoned: abandonedAfterReads === undefined ? undefined : () => readIndex >= abandonedAfterReads,
   });
   return { writes, kills, delays, result };
 }
@@ -164,26 +165,44 @@ describe('escalateClaudeCliInterrupt after our own Enter (#1744)', () => {
 });
 
 
-// A pending late interrupt was armed for a prompt we typed. Once the user
-// presses Enter in the CLI terminal themselves, a turn that starts may be
-// theirs, so the pending interrupt must not fire on it.
-describe('late interrupt and the user typing in the CLI terminal (#1744)', () => {
-  it('is dropped when the user presses Enter in the terminal', () => {
-    const fire = vi.fn();
-    armLateClaudeCliInterrupt('s-user-enter', fire);
-    noteClaudeCliUserTerminalInput('s-user-enter', 'do something else\r');
-    noteClaudeCliTurnState('s-user-enter', 'running');
-    expect(fire).not.toHaveBeenCalled();
-    forgetClaudeCliSession('s-user-enter');
+// The wait above is for the turn our own Enter started. Once the user presses
+// Enter in the CLI terminal themselves, a turn that shows running may be
+// theirs, so the wait gives up without writing anything.
+describe('just-submitted wait and the user typing in the CLI terminal (#1744)', () => {
+  it('writes nothing when the user pressed Enter before the turn showed running', async () => {
+    const h = harness(['idle', 'idle', 'running', 'running'], true, 2);
+    const outcome = await h.result;
+    expect(h.writes).toEqual([]);
+    expect(h.kills).toEqual([]);
+    expect(outcome.resolvedAfter).toBe('not-started');
   });
 
-  it('survives terminal input that submits nothing', () => {
-    const fire = vi.fn();
-    armLateClaudeCliInterrupt('s-user-focus', fire);
-    noteClaudeCliUserTerminalInput('s-user-focus', '\x1b[I');
-    noteClaudeCliUserTerminalInput('s-user-focus', 'half a thought');
-    noteClaudeCliTurnState('s-user-focus', 'running');
-    expect(fire).toHaveBeenCalledTimes(1);
-    forgetClaudeCliSession('s-user-focus');
+  it('writes nothing when the user pressed Enter in the same poll the turn showed running', async () => {
+    const h = harness(['idle', 'running', 'running'], true, 2);
+    const outcome = await h.result;
+    expect(h.writes).toEqual([]);
+    expect(outcome.resolvedAfter).toBe('not-started');
+  });
+
+  it('knows the user pressed Enter after ours, and ignores input that submits nothing', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const id = 's-user-enter';
+      beginClaudeCliTyping(id)(true);
+      expect(claudeCliUserEnteredAfterOurEnter(id)).toBe(false);
+      vi.advanceTimersByTime(50);
+      noteClaudeCliUserTerminalInput(id, '\x1b[I');
+      noteClaudeCliUserTerminalInput(id, 'half a thought');
+      expect(claudeCliUserEnteredAfterOurEnter(id)).toBe(false);
+      noteClaudeCliUserTerminalInput(id, 'do something else\r');
+      expect(claudeCliUserEnteredAfterOurEnter(id)).toBe(true);
+      // Our next prompt starts a new question.
+      vi.advanceTimersByTime(50);
+      beginClaudeCliTyping(id)(true);
+      expect(claudeCliUserEnteredAfterOurEnter(id)).toBe(false);
+      forgetClaudeCliSession(id);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
