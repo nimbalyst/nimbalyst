@@ -28,7 +28,7 @@ import { sessionLaunchCountsAtom } from './sessionLaunchCounts';
 import { sessionListMetadata } from './sessionListMetadata';
 import { isWorkstreamContainer, unreadSessionIdsInScope, type SessionListScope } from './sessionListFilter';
 import { workstreamStateAtom, setWorkstreamActiveChildAtom } from './workstreamState';
-import { clearSessionUnreadAtom } from './sessionActivity';
+import { clearSessionUnreadAtom, markSessionUnreadAtom } from './sessionActivity';
 import { aiInputHistoryAtom } from './aiInputUndo';
 
 // SessionMeta is imported from @nimbalyst/runtime (canonical type).
@@ -1995,6 +1995,28 @@ export const markSessionReadAtom = atom(null, (get, set, sessionId: string) => {
 export const markSessionsReadAtom = atom(null, (get, set, sessionIds: string[]) => {
   for (const sessionId of new Set(sessionIds)) {
     set(markSessionReadAtom, sessionId);
+  }
+});
+
+/**
+ * Mark sessions as unread by hand (#1201). Sets the same state new output sets
+ * in the background (sessionStateListeners `markBackgroundSessionUnread`), so the
+ * dot, the workspace activity and the phone all show it; opening clears it.
+ */
+export const markSessionsUnreadAtom = atom(null, (get, set, sessionIds: string[]) => {
+  const registry = get(sessionRegistryAtom);
+  for (const sessionId of new Set(sessionIds)) {
+    const sessionType = registry.get(sessionId)?.sessionType;
+    // Containers have no conversation of their own to read.
+    if (sessionType === 'workstream' || sessionType === 'blitz') continue;
+    set(sessionUnreadAtom(sessionId), true);
+    const workspacePath = registry.get(sessionId)?.workspaceId;
+    if (workspacePath) set(markSessionUnreadAtom, { sessionId, workspacePath });
+    window.electronAPI?.invoke('ai:updateSessionMetadata', sessionId, {
+      metadata: { hasUnread: true },
+    }).catch((err: Error) => {
+      console.error('[sessions] Failed to persist unread state:', err);
+    });
   }
 });
 

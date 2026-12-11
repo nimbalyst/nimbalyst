@@ -531,6 +531,7 @@ export const SessionListItem = memo<SessionListItemProps>(function SessionListIt
           onDelete={onDelete}
           selectedCount={selectedCount}
           moveCount={moveIds.length}
+          unreadToggleIds={moveIds}
         />
       )}
     </div>

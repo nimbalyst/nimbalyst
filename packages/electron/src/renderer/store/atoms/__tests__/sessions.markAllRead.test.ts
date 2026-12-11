@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { store } from '@nimbalyst/runtime/store';
 import type { SessionMeta } from '@nimbalyst/runtime';
-import { markSessionsReadAtom, sessionListUnreadIdsAtom, sessionRegistryAtom, sessionUnreadAtom } from '../sessions';
+import { markSessionsReadAtom, markSessionsUnreadAtom, sessionListUnreadIdsAtom, sessionRegistryAtom, sessionUnreadAtom, setActiveSessionAtom } from '../sessions';
+import { globalSessionActivityAtom } from '../sessionActivity';
 
 describe('markSessionsReadAtom', () => {
   afterEach(() => {
@@ -46,5 +47,30 @@ describe('sessionListUnreadIdsAtom (#1307)', () => {
     const first = store.get(scoped);
     store.set(sessionUnreadAtom('unread-scope-c'), false);
     expect(store.get(scoped)).toBe(first);
+  });
+});
+
+describe('markSessionsUnreadAtom (#1201)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('sets the same unread state new output sets, and opening the session clears it', () => {
+    const invoke = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('window', { electronAPI: { invoke } });
+    const base = { title: 't', provider: 'p', sessionType: 'session', worktreeId: null, parentSessionId: null, childCount: 0, uncommittedCount: 0, createdAt: 1, updatedAt: 1, messageCount: 1, isArchived: false, isPinned: false } as const;
+    const id = 'manual-unread-a';
+    store.set(sessionRegistryAtom, new Map([[id, { ...base, id, workspaceId: '/manual-unread' } as SessionMeta]]));
+
+    store.set(markSessionsUnreadAtom, [id]);
+
+    expect(store.get(sessionUnreadAtom(id))).toBe(true);
+    expect(store.get(globalSessionActivityAtom).get('/manual-unread')?.unread.has(id)).toBe(true);
+    expect(invoke).toHaveBeenCalledWith('ai:updateSessionMetadata', id, { metadata: { hasUnread: true } });
+
+    store.set(setActiveSessionAtom, id);
+
+    expect(store.get(sessionUnreadAtom(id))).toBe(false);
+    expect(store.get(globalSessionActivityAtom).get('/manual-unread')?.unread.has(id) ?? false).toBe(false);
   });
 });

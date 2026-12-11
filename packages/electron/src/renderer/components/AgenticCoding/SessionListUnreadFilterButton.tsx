@@ -26,7 +26,7 @@ export function SessionListUnreadFilterButton({ scopeKey, active, onToggle }: {
       aria-pressed={active}
       data-testid="session-list-unread-filter"
     >
-      <svg width="12" height="12" viewBox="0 0 16 16" className={active ? '' : 'text-[var(--nim-primary)]'} aria-hidden="true">
+      <svg width="12" height="12" viewBox="0 0 16 16" style={active ? undefined : { color: 'var(--nim-primary)' }} aria-hidden="true">
         <circle cx="8" cy="8" r="4" fill="currentColor" />
       </svg>
       {count > 0 && (

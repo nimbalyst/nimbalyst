@@ -9,7 +9,7 @@
  */
 import React, { useState, useRef, useMemo, useCallback } from 'react';
 import { atom, useAtomValue, useSetAtom } from 'jotai';
-import { sessionRegistryAtom } from '../../store/atoms/sessions';
+import { markSessionsReadAtom, markSessionsUnreadAtom, sessionRegistryAtom, sessionUnreadAtom } from '../../store/atoms/sessions';
 import { MaterialSymbol, copyToClipboard } from '@nimbalyst/runtime';
 import { sessionShareAtom, shareKeysAtom, removeSessionShareAtom, buildShareUrl } from '../../store';
 import { setSessionPhaseAtom, SESSION_PHASE_COLUMNS } from '../../store/atoms/sessionKanban';
@@ -50,6 +50,11 @@ export interface SessionContextMenuProps {
   selectedCount?: number;
   /** How many sessions "Move to workstream..." moves (the multi-selection, or this row). */
   moveCount?: number;
+  /**
+   * Sessions "Mark as unread" / "Mark as read" applies to (the multi-selection,
+   * or this row). The item is shown only when provided (#1201).
+   */
+  unreadToggleIds?: readonly string[];
 }
 
 export const SessionContextMenu: React.FC<SessionContextMenuProps> = ({
@@ -73,6 +78,7 @@ export const SessionContextMenu: React.FC<SessionContextMenuProps> = ({
   onDelete,
   selectedCount = 1,
   moveCount = 1,
+  unreadToggleIds,
 }) => {
   const [showPhaseSubmenu, setShowPhaseSubmenu] = useState(false);
   const [submenuFlipped, setSubmenuFlipped] = useState(false);
@@ -82,6 +88,9 @@ export const SessionContextMenu: React.FC<SessionContextMenuProps> = ({
     useMemo(() => atom((get) => get(sessionRegistryAtom).get(sessionId)?.sessionType === 'workstream'), [sessionId])
   );
   const rowNoun = isContainer ? 'Workstream' : isWorktreeSession ? 'Worktree' : 'Session';
+  const isUnread = useAtomValue(sessionUnreadAtom(sessionId));
+  const markUnread = useSetAtom(markSessionsUnreadAtom);
+  const markRead = useSetAtom(markSessionsReadAtom);
 
   // Share state
   const shareInfo = useAtomValue(sessionShareAtom(sessionId));
@@ -209,6 +218,22 @@ export const SessionContextMenu: React.FC<SessionContextMenuProps> = ({
           <button className={menuItemClass} onClick={(e) => handleAction(e, () => onPinToggle(!isPinned))}>
             <MaterialSymbol icon="push_pin" size={14} />
             {isPinned ? 'Unpin' : 'Pin'}
+          </button>
+        )}
+        {unreadToggleIds && unreadToggleIds.length > 0 && !isContainer && (
+          <button
+            className={menuItemClass}
+            data-testid="session-context-menu-toggle-unread"
+            onClick={(e) => handleAction(e, () => (isUnread ? markRead : markUnread)([...unreadToggleIds]))}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" style={{ color: isUnread ? 'var(--nim-text-muted)' : 'var(--nim-primary)' }}>
+              {isUnread
+                ? <circle cx="8" cy="8" r="4" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                : <circle cx="8" cy="8" r="4" fill="currentColor" />}
+            </svg>
+            {unreadToggleIds.length > 1
+              ? `Mark ${unreadToggleIds.length} Sessions as ${isUnread ? 'read' : 'unread'}`
+              : `Mark as ${isUnread ? 'read' : 'unread'}`}
           </button>
         )}
         {/* Set Phase submenu */}
