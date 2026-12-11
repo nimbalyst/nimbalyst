@@ -13,7 +13,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAtom, useAtomValue, useStore } from 'jotai';
-import { questionSubmissionAtom, retireQuestionSubmission, runQuestionSubmission } from './questionSubmission';
+import { questionSubmissionAtom, retireQuestionSubmission, runQuestionSubmission, settledQuestionSubmissionAtom } from './questionSubmission';
 
 import { ReorderList } from './shared/ReorderList';
 
@@ -807,8 +807,8 @@ export const RequestUserInputWidget: React.FC<CustomToolWidgetProps> = ({ messag
 
   // Shared per tool call id, so every instance of this form agrees (#2126).
   const jotaiStore = useStore();
-  const submission = useAtomValue(questionSubmissionAtom(promptId));
   const hasTranscriptResult = parsedResult !== null;
+  const submission = useAtomValue(hasTranscriptResult ? settledQuestionSubmissionAtom : questionSubmissionAtom(promptId));
   useEffect(() => {
     if (hasTranscriptResult && promptId) retireQuestionSubmission(promptId);
   }, [hasTranscriptResult, promptId]);

@@ -1,9 +1,10 @@
 /**
  * Submitted state of a question form, shared by every widget instance for one
  * tool call id (#2126). The fallback form, the row form that replaces it, and
- * a second panel on the same session must agree: once one of them submits,
- * none of them is answerable again. Main refuses a second answer regardless;
- * this keeps the screen from offering one.
+ * a second panel on the same session must agree: while one of them is
+ * submitting, and once one of them has submitted, none of them is answerable.
+ * This is what stops one window from answering a prompt twice. It does not
+ * cover a second window or the phone, which are separate processes.
  *
  * "Submitted" is recorded only after main accepted the answer (or reported it
  * already answered). A failure returns the form to answerable, with the
@@ -30,6 +31,13 @@ export const IDLE_QUESTION_SUBMISSION: QuestionSubmission<never> = { isSubmittin
 export const questionSubmissionAtom = atomFamily((_toolCallId: string) =>
   atom<QuestionSubmission<any>>(IDLE_QUESTION_SUBMISSION)
 );
+
+/**
+ * What a widget reads once the transcript carries the prompt's own result.
+ * Reading the family there would create the entry again on every render
+ * after retireQuestionSubmission removed it.
+ */
+export const settledQuestionSubmissionAtom = atom<QuestionSubmission<any>>(IDLE_QUESTION_SUBMISSION);
 
 interface StoreLike {
   get: <V>(a: import('jotai').Atom<V>) => V;

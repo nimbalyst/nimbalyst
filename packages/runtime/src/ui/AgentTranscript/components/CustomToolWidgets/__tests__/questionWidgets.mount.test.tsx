@@ -25,6 +25,7 @@ import {
 } from '../PendingQuestionFallback';
 import { ToolWidgetErrorBoundary } from '../ToolWidgetErrorBoundary';
 import { throwUnlessAnswerAccepted, type InteractiveWidgetHost } from '../InteractiveWidgetHost';
+import { questionSubmissionAtom } from '../questionSubmission';
 
 const SESSION_ID = 'session-2126';
 
@@ -375,6 +376,30 @@ describe('an answer main did not accept', () => {
     expect(screen.queryByTestId('ask-user-question-cancelled')).toBeNull();
     expect(screen.getByTestId('ask-user-question-submit')).not.toBeNull();
     expect(screen.getByTestId('ask-user-question-error').textContent).toContain('IPC failed');
+  });
+
+  it('a row that carries its result holds no shared submission entry, however often it re-renders', async () => {
+    clearAskUserQuestionDraft('q-retire');
+    const row = (result?: string) => (
+      <JotaiProvider store={store}>
+        <AskUserQuestionWidget
+          message={{ type: 'tool_call', toolCall: { toolName: 'AskUserQuestion', providerToolCallId: 'q-retire', arguments: ASK_ARGS, status: result ? 'completed' : 'running', result } } as any}
+          sessionId={SESSION_ID}
+          isExpanded
+          onToggle={() => {}}
+        />
+      </JotaiProvider>
+    );
+    const view = render(row());
+    await act(async () => {});
+    expect([...questionSubmissionAtom.getParams()]).toContain('q-retire');
+
+    const answered = JSON.stringify({ answers: { 'Which color?': 'Red' } });
+    view.rerender(row(answered));
+    await act(async () => {});
+    view.rerender(row(answered));
+    await act(async () => {});
+    expect([...questionSubmissionAtom.getParams()]).not.toContain('q-retire');
   });
 
   it('the host resolves on success or already answered, and throws on any other failure', () => {

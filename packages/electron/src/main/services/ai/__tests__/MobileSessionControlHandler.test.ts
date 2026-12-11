@@ -20,17 +20,10 @@ const mocks = vi.hoisted(() => {
     onPromptResolved: vi.fn(),
     getDatabase: vi.fn(() => null),
     createWorktreeStore: vi.fn(),
-    isPromptAnswered: vi.fn(async () => false),
   };
 });
 
 vi.mock('../PromptAnswerReservation', () => ({ reservePromptAnswer: () => true }));
-
-vi.mock('../questionTerminalResultLookup', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../questionTerminalResultLookup')>()),
-  isInteractivePromptClosed: vi.fn(async () => false),
-  isPromptAnswered: mocks.isPromptAnswered,
-}));
 
 vi.mock('../codexQuestionDelivery', () => ({ deliverCodexQuestionAnswer: mocks.deliverCodex }));
 
@@ -115,7 +108,6 @@ vi.mock('../../WorktreeStore', () => ({
   createWorktreeStore: mocks.createWorktreeStore,
 }));
 
-import { heldPromptAnswerClaimCount, withPromptAnswerClaim } from '../promptAnswerGate';
 import { initMobileSessionControlHandler, resolveExactVoicePromptResponse, resolveGitCommitWorkspacePath, resolveVoicePromptResponse } from '../MobileSessionControlHandler';
 
 describe('MobileSessionControlHandler', () => {
@@ -477,62 +469,6 @@ describe('MobileSessionControlHandler', () => {
 // #1744: Stop from the phone is the same user Stop as the desktop button. It
 // used to abort the provider itself and roll the in-flight prompt back to
 // pending, so the queue ran on as soon as the aborted turn went idle.
-// #2126 review V3-02/V3-07: one answer per form, and a phone answer never
-// leaves the form unanswerable when its lookup or delivery fails.
-describe('mobile PromptForUserInput answer', () => {
-  beforeEach(() => {
-    mocks.createMessage.mockReset();
-    mocks.isPromptAnswered.mockReset();
-    mocks.isPromptAnswered.mockResolvedValue(false);
-    mocks.getSession.mockResolvedValue({ provider: 'claude-code' });
-    mocks.getProvider.mockReturnValue(null);
-  });
-  const answer = (promptId: string) => resolveVoicePromptResponse('session-1', {
-    promptType: 'request_user_input',
-    promptId,
-    response: { answers: { ok: { type: 'confirm', value: true } }, cancelled: false },
-  } as any);
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
-
-  it('is written once when two arrive together, and no claim is left held', async () => {
-    answer('toolu_phone_only');
-    answer('toolu_phone_only');
-    await settle();
-    expect(mocks.createMessage).toHaveBeenCalledTimes(1);
-    expect(heldPromptAnswerClaimCount()).toBe(0);
-  });
-
-  it('is refused while the desktop is answering the same form', async () => {
-    let finish!: () => void;
-    const desktop = withPromptAnswerClaim('session-1', 'toolu_desktop_first', () => new Promise<void>((resolve) => { finish = resolve; }));
-    answer('toolu_desktop_first');
-    await settle();
-    expect(mocks.createMessage).not.toHaveBeenCalled();
-    finish();
-    await desktop;
-  });
-
-  it('leaves the form answerable when the closed-form lookup rejects', async () => {
-    mocks.isPromptAnswered.mockRejectedValueOnce(new Error('fixture: lookup failed'));
-    answer('toolu_lookup_fails');
-    await settle();
-    expect(heldPromptAnswerClaimCount()).toBe(0);
-    // Desktop or phone can still answer it.
-    expect(await withPromptAnswerClaim('session-1', 'toolu_lookup_fails', async () => 'desktop')).toBe('desktop');
-    answer('toolu_lookup_fails');
-    await vi.waitFor(() => expect(mocks.createMessage).toHaveBeenCalledTimes(1));
-  });
-
-  it('leaves the form answerable when the delivery fails', async () => {
-    mocks.createMessage.mockRejectedValueOnce(new Error('fixture: write failed'));
-    answer('toolu_delivery_fails');
-    await settle();
-    expect(heldPromptAnswerClaimCount()).toBe(0);
-    answer('toolu_delivery_fails');
-    await vi.waitFor(() => expect(mocks.createMessage).toHaveBeenCalledTimes(2));
-  });
-});
-
 describe('mobile Stop', () => {
   it('goes through the shared Stop path instead of aborting and re-queueing on its own', async () => {
     const abort = vi.fn();

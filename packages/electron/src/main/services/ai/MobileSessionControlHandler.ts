@@ -24,8 +24,7 @@ import {
   getToolPermissionResponseChannel,
 } from '../../mcp/tools/interactiveToolHandlers';
 import { deliverMobilePromptResponse } from './MobilePromptDelivery';
-import { isPromptAnswered } from './questionTerminalResultLookup';
-import { withPromptAnswerClaim } from './promptAnswerGate';
+import { isInteractivePromptClosed } from './questionTerminalResultLookup';
 import { handleGitCommitResponse } from './MobileGitCommitResponse';
 import { buildToolPermissionResponseRecord } from './claudeCliToolPermission';
 import { findWindowByWorkspace } from '../../window/WindowManager';
@@ -346,16 +345,10 @@ async function handleRequestUserInputResponse(
   log.info(
     `[Mobile] RequestUserInput response: promptId=${promptId}, sessionId=${sessionId}, cancelled=${response.cancelled === true}`,
   );
-  // The same one-answer rule as the desktop response handler (#2126): the
-  // claim covers a concurrent answer, the durable check a later one. Delivery
-  // is awaited inside the claim, so a failed lookup or delivery leaves the
-  // prompt answerable and no claim behind.
-  await withPromptAnswerClaim(sessionId, promptId, async () => {
-  // A form closed by a newer user turn, or already answered, must not be
-  // answered again, and must never reach the session fallback channel where
-  // it could settle a newer form.
-  if (await isPromptAnswered(sessionId, promptId)) {
-    log.warn(`[Mobile] RequestUserInput response refused, prompt already closed or answered: ${promptId}`);
+  // A form closed by a newer user turn must not be answered, and must never
+  // reach the session fallback channel where it could settle a newer form.
+  if (await isInteractivePromptClosed(sessionId, promptId)) {
+    log.warn(`[Mobile] RequestUserInput response refused, prompt already closed: ${promptId}`);
     return;
   }
 
@@ -373,7 +366,7 @@ async function handleRequestUserInputResponse(
     respondedBy: 'mobile' as const,
   };
 
-  const accepted = await deliverMobilePromptResponse({
+  void deliverMobilePromptResponse({
     promptType: 'request_user_input',
     sessionId,
     waiterIds,
@@ -394,10 +387,6 @@ async function handleRequestUserInputResponse(
     notify: () => {
       notifyAllWindows('ai:requestUserInputResolved', { sessionId, promptId });
     },
-  });
-  if (!accepted) {
-    log.warn(`[Mobile] RequestUserInput response was not persisted or delivered; the prompt stays answerable: ${promptId}`);
-  }
   });
 }
 

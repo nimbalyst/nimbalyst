@@ -256,7 +256,7 @@ describe('supersedeOpenQuestions', () => {
       respondedBy: 'mobile',
     });
 
-    expect(result).toMatchObject({ success: false });
+    expect(result).toEqual({ success: false, alreadyAnswered: true, error: 'This form is already closed.' });
     expect(newForm).not.toHaveBeenCalled();
   });
 
@@ -290,7 +290,7 @@ describe('supersedeOpenQuestions', () => {
       message: expect.stringContaining('thirty minutes of typing'),
     }));
 
-    expect(await respondToForm('form_orphan', { answers })).toMatchObject({ success: false });
+    expect(await respondToForm('form_orphan', { answers })).toEqual({ success: false, alreadyAnswered: true, error: 'This form is already closed.' });
     expect(resume).toHaveBeenCalledTimes(1);
   });
 

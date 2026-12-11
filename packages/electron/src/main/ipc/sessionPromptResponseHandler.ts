@@ -1,5 +1,4 @@
 import { reservePromptAnswer } from '../services/ai/PromptAnswerReservation';
-import { ALREADY_ANSWERED, withPromptAnswerClaim } from '../services/ai/promptAnswerGate';
 import { cancelCommitProposalOnce, acceptsCommitProposalResponse } from '../services/ai/CommitProposalExecution';
 import { hasLiveInteractivePrompt } from "../mcp/tools/interactivePromptLiveness";
 import { SessionCommitService } from "../services/SessionCommitService";
@@ -15,26 +14,13 @@ import {
 } from "../services/ai/gitCommitProposalPromptUtils";
 import { setSessionPendingPrompt } from "../services/ai/pendingPromptPersistence";
 import { deliverCodexQuestionAnswer } from "../services/ai/codexQuestionDelivery";
-import { hasPersistedPromptResponse, isInteractivePromptClosed, isPromptAnswered } from "../services/ai/questionTerminalResultLookup";
+import { isInteractivePromptClosed } from "../services/ai/questionTerminalResultLookup";
 import { settleOrphanedRequestUserInput } from "../services/ai/requestUserInputOrphanedAnswer";
 import {
   getRequestUserInputFallbackResponseChannel,
   getRequestUserInputResponseChannel,
   sessionFallbackMayCarryAnswer,
 } from "../mcp/tools/interactivePromptFallback";
-
-type RespondToPromptParams = {
-  sessionId: string;
-  promptId: string;
-  promptType:
-    | "permission_request"
-    | "ask_user_question_request"
-    | "exit_plan_mode_request"
-    | "git_commit_proposal_request"
-    | "request_user_input_request";
-  response: any;
-  respondedBy: "desktop" | "mobile";
-};
 
 export function registerSessionPromptResponseHandler(): void {
   /**
@@ -43,27 +29,21 @@ export function registerSessionPromptResponseHandler(): void {
    */
   safeHandle(
     "messages:respond-to-prompt",
-    async (event, params: RespondToPromptParams) => {
-      // At most one answer per prompt id (#2126). The claim covers concurrent
-      // duplicates; the durable check inside covers later ones, because the
-      // response row is written before this call returns.
-      return withPromptAnswerClaim(params?.sessionId, params?.promptId, async () => {
-        try {
-          if (await isPromptAnswered(params.sessionId, params.promptId)) return ALREADY_ANSWERED;
-        } catch (error) {
-          console.error("[SessionHandlers] Could not check whether the prompt was already answered:", error);
-          return { success: false, error: String(error) };
-        }
-        return respondToPrompt(event, params);
-      });
-    }
-  );
-}
-
-async function respondToPrompt(
-  event: Electron.IpcMainInvokeEvent,
-  params: RespondToPromptParams,
-): Promise<any> {
+    async (
+      event,
+      params: {
+        sessionId: string;
+        promptId: string;
+        promptType:
+          | "permission_request"
+          | "ask_user_question_request"
+          | "exit_plan_mode_request"
+          | "git_commit_proposal_request"
+          | "request_user_input_request";
+        response: any;
+        respondedBy: "desktop" | "mobile";
+      }
+    ) => {
       try {
         const { sessionId, promptId, promptType, response, respondedBy } =
           params;
@@ -92,7 +72,7 @@ async function respondToPrompt(
           promptType === "request_user_input_request" &&
           (await isInteractivePromptClosed(sessionId, promptId))
         ) {
-          return { success: false, error: "This form is already closed." };
+          return { success: false, alreadyAnswered: true, error: "This form is already closed." };
         }
         const { database } = await import("../database/PGLiteDatabaseWorker");
         const timestamp = Date.now();
@@ -105,12 +85,8 @@ async function respondToPrompt(
             ? await resolveGitCommitProposalPromptId(sessionId, promptId, false)
             : promptId;
 
-        // The canonical proposal id can differ from the one the caller sent.
-        if (promptType === "git_commit_proposal_request" && canonicalPromptId !== promptId && await hasPersistedPromptResponse(sessionId, canonicalPromptId)) {
-          return ALREADY_ANSWERED;
-        }
         if (promptType === 'git_commit_proposal_request' && response.action === 'cancelled' && !await cancelCommitProposalOnce(sessionId, canonicalPromptId)) {
-          return { success: false, error: 'This proposal was already handled.' };
+          return { success: false, alreadyAnswered: true, error: 'This proposal was already handled.' };
         }
         if (promptType === 'git_commit_proposal_request' && !acceptsCommitProposalResponse(sessionId, canonicalPromptId, response)) {
           return { success: false, error: 'This response does not match the existing commit outcome.' };
@@ -118,7 +94,7 @@ async function respondToPrompt(
 
         if (promptType === 'permission_request' || promptType === 'ask_user_question_request') {
           const answer = promptType === 'permission_request' ? response : { answers: response.answers ?? response, cancelled: response.cancelled === true };
-          if (!reservePromptAnswer(sessionId, promptType === 'permission_request' ? 'permission' : 'question', canonicalPromptId, answer, 'record')) return { success: false, error: 'This prompt was already answered differently.' };
+          if (!reservePromptAnswer(sessionId, promptType === 'permission_request' ? 'permission' : 'question', canonicalPromptId, answer, 'record')) return { success: false, alreadyAnswered: true, error: 'This prompt was already answered differently.' };
         }
 
         // Determine response type and content
@@ -426,4 +402,6 @@ async function respondToPrompt(
         console.error("[SessionHandlers] Failed to respond to prompt:", error);
         return { success: false, error: String(error) };
       }
+    }
+  );
 }

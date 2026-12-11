@@ -10,7 +10,7 @@
 
 import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react';
 import { useAtom, useAtomValue, useStore } from 'jotai';
-import { questionSubmissionAtom, retireQuestionSubmission, runQuestionSubmission } from './questionSubmission';
+import { questionSubmissionAtom, retireQuestionSubmission, runQuestionSubmission, settledQuestionSubmissionAtom } from './questionSubmission';
 import type { CustomToolWidgetProps } from './index';
 import { interactiveWidgetHostAtom } from '../../../../store/atoms/interactiveWidgetHost';
 import {
@@ -194,7 +194,7 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
 
   // Shared per tool call id, so every instance of this form agrees (#2126).
   const jotaiStore = useStore();
-  const submission = useAtomValue(questionSubmissionAtom(questionId));
+  const submission = useAtomValue(hasResult ? settledQuestionSubmissionAtom : questionSubmissionAtom(questionId));
   useEffect(() => {
     if (hasResult && questionId) retireQuestionSubmission(questionId);
   }, [hasResult, questionId]);

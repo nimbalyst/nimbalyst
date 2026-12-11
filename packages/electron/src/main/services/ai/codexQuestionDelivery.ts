@@ -19,11 +19,10 @@ export function configureCodexQuestionDelivery(value: DeliveryHost): void {
   host = value;
 }
 
-type CodexAnswerResult =
-  | { success: true; delivery: "live" | "queued" | "already-answered" }
-  | { success: false; alreadyAnswered: true; delivery: "already-answered"; error: string };
-
-const claims = new Map<string, Promise<CodexAnswerResult>>();
+const claims = new Map<
+  string,
+  Promise<{ success: true; delivery: "live" | "queued" | "already-answered" }>
+>();
 const recoveries = new Map<string, Promise<void>>();
 
 function recoverOnce(id: string, action: () => Promise<void>): Promise<void> {
@@ -148,7 +147,10 @@ async function deliver(
   questionId: string,
   answer: QuestionAnswer,
   queueId: string
-): Promise<CodexAnswerResult> {
+): Promise<{
+  success: true;
+  delivery: "live" | "queued" | "already-answered";
+}> {
   if (!host) throw new Error("Codex question delivery is not initialized");
   const deliveryHost = host;
   const session = await AISessionsRepository.get(sessionId);
@@ -218,13 +220,7 @@ async function deliver(
   }
   if (await hasAnswer(sessionId, questionId))
     return { success: true, delivery: "already-answered" };
-  // Checked and reserved with no await before the write (#2126): an answer
-  // from another entry point after this one was routed writes no second
-  // response row and is reported as already answered.
-  if (!codexQuestionTurns.reserveAnswer(sessionId, questionId))
-    return { success: false as const, alreadyAnswered: true as const, delivery: "already-answered" as const, error: "This question was already answered." };
-  try {
-    await AgentMessagesRepository.create({
+  await AgentMessagesRepository.create({
     sessionId,
     source: "openai-codex",
     direction: "output",
@@ -237,11 +233,7 @@ async function deliver(
       respondedBy: answer.respondedBy,
       respondedAt: Date.now(),
     }),
-    });
-  } catch (error) {
-    codexQuestionTurns.releaseAnswer(sessionId, questionId);
-    throw error;
-  }
+  });
   const result = codexQuestionTurns.claim(
     sessionId,
     questionId,

@@ -84,7 +84,6 @@ vi.mock('../../RepositoryManager', () => ({
 }));
 
 import { registerSessionPromptResponseHandler } from '../../../ipc/sessionPromptResponseHandler';
-import { heldPromptAnswerClaimCount } from '../promptAnswerGate';
 import { registerAskUserQuestionAnswerHandler } from '../ipc/registerAskUserQuestionAnswerHandler';
 import { configureRequestUserInputResume, LATE_ANSWER_PREAMBLE, takeLateAnswersForRunningTurn } from '../requestUserInputOrphanedAnswer';
 import { registerInteractivePromptHandlers } from '../ipc/registerInteractivePromptHandlers';
@@ -376,118 +375,5 @@ describe('Cancel on a card with no live waiter', () => {
 
     expect(provider.rejectAskUserQuestion).toHaveBeenCalledWith('toolu_sdk_dismiss', expect.any(Error));
     expect(provider.abort).not.toHaveBeenCalled();
-  });
-});
-
-// #2126 review V3-02: with a fallback form and a row form, or two panels, one
-// prompt could be answered twice. Main accepts at most one answer per id; the
-// reservation is taken before the handler's first await.
-describe('a second answer for the same prompt id', () => {
-  const respond = (promptId: string, promptType: string, response: unknown) =>
-    h.handlers.get('messages:respond-to-prompt')!({ sender: { send: vi.fn() } }, {
-      sessionId: sid, promptId, promptType, response, respondedBy: 'desktop',
-    });
-  const inserts = async () => {
-    const { database } = await import('../../../database/PGLiteDatabaseWorker');
-    return (database.query as any).mock.calls.filter(([sql]: [string]) => sql.includes('INSERT INTO ai_agent_messages')).length;
-  };
-
-  it('PromptForUserInput: two answers in flight produce one response and one waiter resolution', async () => {
-    registerSessionPromptResponseHandler();
-    const waiter = vi.fn();
-    h.ipcMain.on(`request-user-input-response:${sid}:toolu_form`, waiter);
-    const answer = { answers: { ok: { type: 'confirm', value: true } } };
-
-    const [first, second] = await Promise.all([
-      respond('toolu_form', 'request_user_input_request', answer),
-      respond('toolu_form', 'request_user_input_request', answer),
-    ]);
-
-    expect(first).toMatchObject({ success: true });
-    expect(second).toMatchObject({ success: false, alreadyAnswered: true });
-    expect(waiter).toHaveBeenCalledTimes(1);
-    expect(await inserts()).toBe(1);
-    expect(h.queued.size).toBe(0);
-  });
-
-  it('AskUserQuestion: the same answer twice is written once', async () => {
-    registerSessionPromptResponseHandler();
-    const answer = { answers: { Q: 'A' } };
-
-    const [first, second] = await Promise.all([
-      respond('toolu_q', 'ask_user_question_request', answer),
-      respond('toolu_q', 'ask_user_question_request', answer),
-    ]);
-
-    expect(first).toMatchObject({ success: true });
-    expect(second).toMatchObject({ success: false, alreadyAnswered: true });
-    expect(await inserts()).toBe(1);
-  });
-
-  it('PromptForUserInput with no waiter: orphan recovery runs once, and a duplicate never reaches it', async () => {
-    registerSessionPromptResponseHandler();
-    const resume = vi.fn(async () => undefined);
-    configureRequestUserInputResume(resume);
-    const answer = { answers: { ok: { type: 'confirm', value: true } } };
-
-    const [first, second] = await Promise.all([
-      respond('toolu_orphan', 'request_user_input_request', answer),
-      respond('toolu_orphan', 'request_user_input_request', answer),
-    ]);
-
-    expect(first).toMatchObject({ success: true });
-    expect(second).toMatchObject({ success: false, alreadyAnswered: true });
-    expect(h.rows.filter((row) => row.toolUseId === 'toolu_orphan')).toHaveLength(1);
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(resume).toHaveBeenCalledTimes(1);
-    expect(h.queued.size).toBe(0);
-    expect(await inserts()).toBe(1);
-  });
-
-  it('a failed write releases the reservation so the user can answer again', async () => {
-    registerSessionPromptResponseHandler();
-    const { database } = await import('../../../database/PGLiteDatabaseWorker');
-    (database.query as any).mockRejectedValueOnce(new Error('fixture: write failed'));
-    const waiter = vi.fn();
-    h.ipcMain.on(`request-user-input-response:${sid}:toolu_retry`, waiter);
-    const answer = { answers: { ok: { type: 'confirm', value: true } } };
-
-    expect(await respond('toolu_retry', 'request_user_input_request', answer)).toMatchObject({ success: false });
-    expect(await respond('toolu_retry', 'request_user_input_request', answer)).toMatchObject({ success: true });
-    expect(waiter).toHaveBeenCalledTimes(1);
-  });
-});
-
-// #2126 review V3-07/V3-11: the claim never outlives the call; a later
-// duplicate is refused by the durable response row, not by a held claim.
-describe('after an answer was accepted', () => {
-  it('holds no claim, and a late duplicate is refused by the durable check', async () => {
-    registerSessionPromptResponseHandler();
-    const { database } = await import('../../../database/PGLiteDatabaseWorker');
-    const written: string[] = [];
-    (database.query as any).mockImplementation(async (sql: string, params: unknown[]) => {
-      if (sql.includes('INSERT INTO ai_agent_messages')) {
-        written.push(String(params[3]));
-        return { rows: [] };
-      }
-      if (sql.includes("'%_response%'")) {
-        const needle = String(params[1]).replace(/^%|%$/g, '');
-        return { rows: written.filter((content) => content.includes(needle)).map((content) => ({ content })) };
-      }
-      return { rows: [] };
-    });
-    const waiter = vi.fn();
-    h.ipcMain.on(`request-user-input-response:${sid}:toolu_late`, waiter);
-    const respond = () => h.handlers.get('messages:respond-to-prompt')!({ sender: { send: vi.fn() } }, {
-      sessionId: sid, promptId: 'toolu_late', promptType: 'request_user_input_request',
-      response: { answers: { ok: { type: 'confirm', value: true } } }, respondedBy: 'desktop',
-    });
-
-    expect(await respond()).toMatchObject({ success: true });
-    expect(heldPromptAnswerClaimCount()).toBe(0);
-    expect(await respond()).toMatchObject({ success: false, alreadyAnswered: true });
-    expect(written).toHaveLength(1);
-    expect(waiter).toHaveBeenCalledTimes(1);
-    (database.query as any).mockImplementation(async () => ({ rows: [] }));
   });
 });

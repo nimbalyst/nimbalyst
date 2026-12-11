@@ -36,21 +36,6 @@ vi.mock("@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository",
 vi.mock("../../utils/ipcRegistry", () => ({
   safeHandle: (name: string, fn: any) => mocks.handlers.set(name, fn),
 }));
-// The durable prompt checks read the same rows the repository mock holds.
-vi.mock("../../database/PGLiteDatabaseWorker", () => ({
-  database: {
-    query: vi.fn(async (sql: string, params: unknown[]) => {
-      const likes = [...sql.matchAll(/LIKE '([^']*)'/g)].map((m) => m[1]);
-      const needles = [...likes, ...params.slice(1).map(String)].map((like) => like.replace(/^%|%$/g, ""));
-      return {
-        rows: mocks.rows
-          .filter((row) => row.sessionId === params[0])
-          .filter((row) => needles.every((needle) => row.content.includes(needle))),
-      };
-    }),
-  },
-}));
-
 vi.mock(
   "@nimbalyst/runtime/storage/repositories/AgentMessagesRepository",
   () => ({
@@ -419,26 +404,6 @@ describe("Codex first answer delivery", () => {
       "ai:askUserQuestionAnswered",
       expect.objectContaining({ sessionId: "session" })
     );
-  });
-
-  // #2126 review V3-02: answer A through the prompt-response IPC, then B
-  // through answer-question after A's delivery returned and before the tool
-  // completion was persisted. B must write nothing and report already answered.
-  it("writes one response row when a second entry point answers after the first was routed", async () => {
-    setup();
-    const { pending } = await openQuestion();
-    registerSessionPromptResponseHandler();
-    const id = `nimtc|exec-question|${codexQuestionTurns.current("session")!.startedAt}|1`;
-    const a = await mocks.handlers.get("messages:respond-to-prompt")!(
-      { sender: { send: vi.fn() } },
-      { sessionId: "session", promptId: id, promptType: "ask_user_question_request", response: { answers: { "Proceed?": "Design" } }, respondedBy: "desktop" }
-    );
-    expect(a).toMatchObject({ success: true });
-    const b = await submit();
-    expect(b).toMatchObject({ alreadyAnswered: true });
-    const responses = mocks.rows.filter((row) => JSON.parse(row.content).type === "ask_user_question_response");
-    expect(responses).toHaveLength(1);
-    await pending;
   });
 
   it("serializes a retry with turn-end recovery while its queue write is still in flight", async () => {
