@@ -30,6 +30,7 @@ import type { TranscriptFileLocation } from '@nimbalyst/runtime/ui/AgentTranscri
 import { ClaudeCliTerminalStrip } from './ClaudeCliTerminalStrip';
 import { ClaudeCliNotInstalledNotice } from './ClaudeCliNotInstalledNotice';
 import type { HunkSelection, InteractiveWidgetHost, PermissionScope } from '@nimbalyst/runtime/ui/AgentTranscript/components/CustomToolWidgets/InteractiveWidgetHost';
+import { throwUnlessAnswerAccepted } from '@nimbalyst/runtime/ui/AgentTranscript/components/CustomToolWidgets/InteractiveWidgetHost';
 import type { TodoItem } from '@nimbalyst/runtime/ui/AgentTranscript/types';
 import { isToolLikeMessage } from '@nimbalyst/runtime/ui/AgentTranscript/utils/messageTypeHelpers';
 import type { AIInputRef } from './AIInput';
@@ -1914,25 +1915,25 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
 
       // AskUserQuestion operations
       askUserQuestionSubmit: async (questionId: string, answers: Record<string, string>) => {
-        await window.electronAPI.invoke('claude-code:answer-question', { questionId, answers, sessionId });
+        throwUnlessAnswerAccepted(await window.electronAPI.invoke('claude-code:answer-question', { questionId, answers, sessionId }));
         track('ask_user_question_answered', {
           numQuestions: Object.keys(answers).length,
         });
       },
       askUserQuestionCancel: async (questionId: string) => {
-        await window.electronAPI.invoke('claude-code:cancel-question', { questionId, sessionId });
+        throwUnlessAnswerAccepted(await window.electronAPI.invoke('claude-code:cancel-question', { questionId, sessionId }));
         track('ask_user_question_cancelled');
       },
 
       // RequestUserInput operations - durable prompt path
       requestUserInputSubmit: async (promptId: string, answers) => {
-        await window.electronAPI.invoke('messages:respond-to-prompt', {
+        throwUnlessAnswerAccepted(await window.electronAPI.invoke('messages:respond-to-prompt', {
           sessionId,
           promptId,
           promptType: 'request_user_input_request' as const,
           response: { answers, cancelled: false },
           respondedBy: 'desktop' as const,
-        });
+        }));
         // Counts of each field type, no PII.
         const fieldTypeCounts: Record<string, number> = {};
         for (const a of Object.values(answers)) {
@@ -1945,13 +1946,13 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         refreshPendingPrompts(sessionId);
       },
       requestUserInputCancel: async (promptId: string) => {
-        await window.electronAPI.invoke('messages:respond-to-prompt', {
+        throwUnlessAnswerAccepted(await window.electronAPI.invoke('messages:respond-to-prompt', {
           sessionId,
           promptId,
           promptType: 'request_user_input_request' as const,
           response: { answers: {}, cancelled: true },
           respondedBy: 'desktop' as const,
-        });
+        }));
         track('request_user_input_cancelled');
         refreshPendingPrompts(sessionId);
       },

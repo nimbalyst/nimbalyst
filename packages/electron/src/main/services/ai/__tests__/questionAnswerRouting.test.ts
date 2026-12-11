@@ -84,6 +84,7 @@ vi.mock('../../RepositoryManager', () => ({
 }));
 
 import { registerSessionPromptResponseHandler } from '../../../ipc/sessionPromptResponseHandler';
+import { heldPromptAnswerClaimCount } from '../promptAnswerGate';
 import { registerAskUserQuestionAnswerHandler } from '../ipc/registerAskUserQuestionAnswerHandler';
 import { configureRequestUserInputResume, LATE_ANSWER_PREAMBLE, takeLateAnswersForRunningTurn } from '../requestUserInputOrphanedAnswer';
 import { registerInteractivePromptHandlers } from '../ipc/registerInteractivePromptHandlers';
@@ -454,5 +455,39 @@ describe('a second answer for the same prompt id', () => {
     expect(await respond('toolu_retry', 'request_user_input_request', answer)).toMatchObject({ success: false });
     expect(await respond('toolu_retry', 'request_user_input_request', answer)).toMatchObject({ success: true });
     expect(waiter).toHaveBeenCalledTimes(1);
+  });
+});
+
+// #2126 review V3-07/V3-11: the claim never outlives the call; a later
+// duplicate is refused by the durable response row, not by a held claim.
+describe('after an answer was accepted', () => {
+  it('holds no claim, and a late duplicate is refused by the durable check', async () => {
+    registerSessionPromptResponseHandler();
+    const { database } = await import('../../../database/PGLiteDatabaseWorker');
+    const written: string[] = [];
+    (database.query as any).mockImplementation(async (sql: string, params: unknown[]) => {
+      if (sql.includes('INSERT INTO ai_agent_messages')) {
+        written.push(String(params[3]));
+        return { rows: [] };
+      }
+      if (sql.includes("'%_response%'")) {
+        const needle = String(params[1]).replace(/^%|%$/g, '');
+        return { rows: written.filter((content) => content.includes(needle)).map((content) => ({ content })) };
+      }
+      return { rows: [] };
+    });
+    const waiter = vi.fn();
+    h.ipcMain.on(`request-user-input-response:${sid}:toolu_late`, waiter);
+    const respond = () => h.handlers.get('messages:respond-to-prompt')!({ sender: { send: vi.fn() } }, {
+      sessionId: sid, promptId: 'toolu_late', promptType: 'request_user_input_request',
+      response: { answers: { ok: { type: 'confirm', value: true } } }, respondedBy: 'desktop',
+    });
+
+    expect(await respond()).toMatchObject({ success: true });
+    expect(heldPromptAnswerClaimCount()).toBe(0);
+    expect(await respond()).toMatchObject({ success: false, alreadyAnswered: true });
+    expect(written).toHaveLength(1);
+    expect(waiter).toHaveBeenCalledTimes(1);
+    (database.query as any).mockImplementation(async () => ({ rows: [] }));
   });
 });

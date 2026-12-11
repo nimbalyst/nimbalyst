@@ -13,7 +13,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAtom, useAtomValue, useStore } from 'jotai';
-import { questionSubmissionAtom, IDLE_QUESTION_SUBMISSION } from './questionSubmission';
+import { questionSubmissionAtom, retireQuestionSubmission, runQuestionSubmission } from './questionSubmission';
 
 import { ReorderList } from './shared/ReorderList';
 
@@ -807,7 +807,11 @@ export const RequestUserInputWidget: React.FC<CustomToolWidgetProps> = ({ messag
 
   // Shared per tool call id, so every instance of this form agrees (#2126).
   const jotaiStore = useStore();
-  const [submission, setSubmission] = useAtom(questionSubmissionAtom(promptId));
+  const submission = useAtomValue(questionSubmissionAtom(promptId));
+  const hasTranscriptResult = parsedResult !== null;
+  useEffect(() => {
+    if (hasTranscriptResult && promptId) retireQuestionSubmission(promptId);
+  }, [hasTranscriptResult, promptId]);
   const isSubmitting = submission.isSubmitting;
   const localResult = submission.localResult as { answers: Record<string, RequestUserInputAnswer>; cancelled?: boolean } | null;
   const hasResponded = localResult !== null;
@@ -820,36 +824,14 @@ export const RequestUserInputWidget: React.FC<CustomToolWidgetProps> = ({ messag
   const handleSubmit = useCallback(async () => {
     if (!host || !args || hasResponded || !isPending || !allValid) return;
     const answers = draftToAnswers(args, draft);
-    // Taken synchronously from the store so a second click, or another
-    // instance of this form, cannot submit in between (#2126).
-    if (jotaiStore.get(questionSubmissionAtom(promptId)).localResult !== null) return;
-    setSubmission({ isSubmitting: true, localResult: { answers } });
-    try {
-      await host.requestUserInputSubmit(promptId, answers);
-      clearRequestUserInputDraft(promptId);
-    } catch (error) {
-      console.error('[RequestUserInputWidget] Failed to submit:', error);
-      setSubmission(IDLE_QUESTION_SUBMISSION);
-    } finally {
-      setSubmission(prev => ({ ...prev, isSubmitting: false }));
-    }
-  }, [host, args, draft, promptId, hasResponded, isPending, allValid]);
+    // Recorded as submitted only after main accepted it (#2126).
+    await runQuestionSubmission(jotaiStore, promptId, { answers }, () => host.requestUserInputSubmit(promptId, answers), () => clearRequestUserInputDraft(promptId));
+  }, [host, args, draft, promptId, hasResponded, isPending, allValid, jotaiStore]);
 
   const handleCancel = useCallback(async () => {
     if (!host || hasResponded || !isPending) return;
-    // Taken synchronously from the store so a second click, or another
-    // instance of this form, cannot submit in between (#2126).
-    if (jotaiStore.get(questionSubmissionAtom(promptId)).localResult !== null) return;
-    setSubmission({ isSubmitting: true, localResult: { answers: {}, cancelled: true } });
-    try {
-      await host.requestUserInputCancel(promptId);
-      clearRequestUserInputDraft(promptId);
-    } catch (error) {
-      console.error('[RequestUserInputWidget] Failed to cancel:', error);
-    } finally {
-      setSubmission(prev => ({ ...prev, isSubmitting: false }));
-    }
-  }, [host, promptId, hasResponded, isPending]);
+    await runQuestionSubmission(jotaiStore, promptId, { answers: {}, cancelled: true }, () => host.requestUserInputCancel(promptId), () => clearRequestUserInputDraft(promptId));
+  }, [host, promptId, hasResponded, isPending, jotaiStore]);
 
   if (!toolCall || !promptId) {
     if (toolCall) {
@@ -1017,6 +999,9 @@ export const RequestUserInputWidget: React.FC<CustomToolWidgetProps> = ({ messag
           );
         })}
 
+        {submission.error && (
+          <div data-testid="request-user-input-error" className="request-user-input-error text-xs text-[var(--nim-error)] select-text">{submission.error}</div>
+        )}
         <div className="flex items-center justify-between gap-2 pt-2 border-t border-nim">
           <div
             className={`flex items-center gap-1.5 text-[0.6875rem] ${

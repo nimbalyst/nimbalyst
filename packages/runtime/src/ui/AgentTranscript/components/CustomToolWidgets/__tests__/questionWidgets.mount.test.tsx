@@ -24,7 +24,7 @@ import {
   type PendingQuestionPrompt,
 } from '../PendingQuestionFallback';
 import { ToolWidgetErrorBoundary } from '../ToolWidgetErrorBoundary';
-import type { InteractiveWidgetHost } from '../InteractiveWidgetHost';
+import { throwUnlessAnswerAccepted, type InteractiveWidgetHost } from '../InteractiveWidgetHost';
 
 const SESSION_ID = 'session-2126';
 
@@ -293,5 +293,93 @@ describe('a prompt answered in one widget instance', () => {
     expect(screen.getByTestId('request-user-input-widget').getAttribute('data-state')).toBe('completed');
     expect(screen.queryByTestId('request-user-input-submit')).toBeNull();
     expect(host.requestUserInputSubmit).toHaveBeenCalledTimes(1);
+  });
+});
+
+// #2126 review V3-08: the form says "submitted" only after main accepted the
+// answer. A refused or failed answer leaves it answerable, draft intact, with
+// the error shown, in the row widget, the fallback and after a remount.
+describe('an answer main did not accept', () => {
+  const pick = (label: string) => {
+    const option = screen.getAllByTestId('ask-user-question-option').find(el => el.getAttribute('data-option-label') === label)!;
+    fireEvent.click(option.querySelector('button') ?? option);
+  };
+  const selected = (label: string) =>
+    screen.getAllByTestId('ask-user-question-option').find(el => el.getAttribute('data-option-label') === label)!.getAttribute('data-selected');
+
+  it('AskUserQuestion row widget: stays answerable with the draft and the error, also after a remount', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    clearAskUserQuestionDraft('ask-refused');
+    host.askUserQuestionSubmit.mockRejectedValueOnce(new Error('This form is already closed.'));
+    const row = () => (
+      <JotaiProvider store={store}>
+        <AskUserQuestionWidget message={toolMessage('AskUserQuestion', 'ask-refused', ASK_ARGS)} sessionId={SESSION_ID} isExpanded onToggle={() => {}} />
+      </JotaiProvider>
+    );
+    const first = render(row());
+    await act(async () => {});
+    pick('Blue');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('ask-user-question-submit'));
+    });
+    expect(screen.getByTestId('ask-user-question-error').textContent).toContain('already closed');
+    expect(screen.queryByTestId('ask-user-question-completed')).toBeNull();
+    expect(selected('Blue')).toBe('true');
+    first.unmount();
+    render(row());
+    await act(async () => {});
+    expect(screen.getByTestId('ask-user-question-submit')).not.toBeNull();
+    expect(selected('Blue')).toBe('true');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('ask-user-question-submit'));
+    });
+    expect(host.askUserQuestionSubmit).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('ask-user-question-completed')).not.toBeNull();
+  });
+
+  it('fallback form: a refused PromptForUserInput answer stays answerable with the error', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    clearRequestUserInputDraft('form-refused');
+    host.requestUserInputSubmit.mockRejectedValueOnce(new Error('The answer could not be saved.'));
+    render(
+      <JotaiProvider store={store}>
+        <PendingQuestionFallback
+          sessionId={SESSION_ID}
+          prompts={[{ promptId: 'form-refused', promptType: 'request_user_input_request', data: { args: FORM_ARGS } }]}
+          messages={[]}
+        />
+      </JotaiProvider>,
+    );
+    await act(async () => {});
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('request-user-input-submit'));
+    });
+    expect(screen.getByTestId('request-user-input-error').textContent).toContain('could not be saved');
+    expect(screen.getByTestId('request-user-input-widget').getAttribute('data-state')).not.toBe('completed');
+    expect(screen.getByTestId('request-user-input-submit')).not.toBeNull();
+  });
+
+  it('a cancel that throws leaves the form answerable', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    clearAskUserQuestionDraft('ask-cancel-throws');
+    host.askUserQuestionCancel.mockRejectedValueOnce(new Error('IPC failed'));
+    render(
+      <JotaiProvider store={store}>
+        <AskUserQuestionWidget message={toolMessage('AskUserQuestion', 'ask-cancel-throws', ASK_ARGS)} sessionId={SESSION_ID} isExpanded onToggle={() => {}} />
+      </JotaiProvider>,
+    );
+    await act(async () => {});
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('ask-user-question-cancel'));
+    });
+    expect(screen.queryByTestId('ask-user-question-cancelled')).toBeNull();
+    expect(screen.getByTestId('ask-user-question-submit')).not.toBeNull();
+    expect(screen.getByTestId('ask-user-question-error').textContent).toContain('IPC failed');
+  });
+
+  it('the host resolves on success or already answered, and throws on any other failure', () => {
+    expect(() => throwUnlessAnswerAccepted({ success: true })).not.toThrow();
+    expect(() => throwUnlessAnswerAccepted({ success: false, alreadyAnswered: true, error: 'x' })).not.toThrow();
+    expect(() => throwUnlessAnswerAccepted({ success: false, error: 'This form is already closed.' })).toThrow('already closed');
   });
 });

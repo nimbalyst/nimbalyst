@@ -24,6 +24,8 @@ interface Question {
   persistCompletion?: () => Promise<void>;
   answerId?: string;
   retired?: boolean;
+  /** An answer is being written for this question (#2126). */
+  answerReserved?: boolean;
 }
 export interface QuestionTurn {
   sessionId: string;
@@ -165,6 +167,26 @@ export class CodexQuestionTurns {
     if (!question) return id;
     question.answerId ??= id;
     return question.answerId;
+  }
+
+  /**
+   * Reserve the answer for a question before its response row is written
+   * (#2126), synchronously, so a second answer from another entry point
+   * writes nothing. False when it is already answered or being answered.
+   * A question this turn does not know about is left to the durable check.
+   */
+  reserveAnswer(sessionId: string, id: string): boolean {
+    const question = this.find(sessionId, id);
+    if (!question) return true;
+    if (question.answerReserved || question.recover || (question.completed && question.persistCompletion)) return false;
+    question.answerReserved = true;
+    return true;
+  }
+
+  /** Give a reservation back after the response row could not be written. */
+  releaseAnswer(sessionId: string, id: string): void {
+    const question = this.find(sessionId, id);
+    if (question) question.answerReserved = false;
   }
 
   claim(

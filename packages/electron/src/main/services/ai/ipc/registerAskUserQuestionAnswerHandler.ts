@@ -77,7 +77,7 @@ export function registerAskUserQuestionAnswerHandler(
         });
       }
 
-      if (!reservePromptAnswer(resolvedSessionId, "question", questionId, { answers })) return { success: false, error: "Question already answered or delivery is unknown." };
+      if (!reservePromptAnswer(resolvedSessionId, "question", questionId, { answers })) return { success: false, alreadyAnswered: true, error: "Question already answered or delivery is unknown." };
 
       // External/agentless providers (e.g. claude-code-cli) have NO in-process
       // provider instance holding the pending question — the MCP server handler is
@@ -199,7 +199,7 @@ export function registerAskUserQuestionAnswerHandler(
           logger.main.info(
             `[AIService] AskUserQuestion already answered without a live handler; ignoring repeat: ${questionId}`
           );
-          return { success: false, error: "Question already answered" };
+          return { success: false, alreadyAnswered: true, error: "Question already answered" };
         }
 
         // Issue #1116: terminalize the tool call BEFORE resuming. The live paths

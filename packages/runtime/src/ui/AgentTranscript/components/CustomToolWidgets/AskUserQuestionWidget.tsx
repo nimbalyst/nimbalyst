@@ -10,7 +10,7 @@
 
 import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react';
 import { useAtom, useAtomValue, useStore } from 'jotai';
-import { questionSubmissionAtom, IDLE_QUESTION_SUBMISSION } from './questionSubmission';
+import { questionSubmissionAtom, retireQuestionSubmission, runQuestionSubmission } from './questionSubmission';
 import type { CustomToolWidgetProps } from './index';
 import { interactiveWidgetHostAtom } from '../../../../store/atoms/interactiveWidgetHost';
 import {
@@ -194,7 +194,10 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
 
   // Shared per tool call id, so every instance of this form agrees (#2126).
   const jotaiStore = useStore();
-  const [submission, setSubmission] = useAtom(questionSubmissionAtom(questionId));
+  const submission = useAtomValue(questionSubmissionAtom(questionId));
+  useEffect(() => {
+    if (hasResult && questionId) retireQuestionSubmission(questionId);
+  }, [hasResult, questionId]);
   const isSubmitting = submission.isSubmitting;
   const localResult = submission.localResult as { answers: Record<string, string>; cancelled?: boolean } | null;
   const hasResponded = localResult !== null;
@@ -288,41 +291,16 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
       return;
     }
 
-    // Taken synchronously from the store so a second click, or another
-    // instance of this form, cannot submit in between (#2126).
-    if (jotaiStore.get(questionSubmissionAtom(questionId)).localResult !== null) return;
-    setSubmission({ isSubmitting: true, localResult: { answers } });
-
-    try {
-      await host.askUserQuestionSubmit(questionId, answers);
-      // Resolved: drop the draft atom so we don't leak memory for completed questions.
-      clearAskUserQuestionDraft(questionId);
-    } catch (error) {
-      console.error('[AskUserQuestionWidget] Failed to submit:', error);
-      setSubmission(IDLE_QUESTION_SUBMISSION);
-    } finally {
-      setSubmission(prev => ({ ...prev, isSubmitting: false }));
-    }
-  }, [host, questionId, questions, selections, otherSelected, otherText, hasResponded, isPending]);
+    // Recorded as submitted only after main accepted it (#2126).
+    await runQuestionSubmission(jotaiStore, questionId, { answers }, () => host.askUserQuestionSubmit(questionId, answers), () => clearAskUserQuestionDraft(questionId));
+  }, [host, questionId, questions, selections, otherSelected, otherText, hasResponded, isPending, jotaiStore]);
 
   // Handle cancel
   const handleCancel = useCallback(async () => {
     if (!host || hasResponded || !isPending) return;
 
-    // Taken synchronously from the store so a second click, or another
-    // instance of this form, cannot submit in between (#2126).
-    if (jotaiStore.get(questionSubmissionAtom(questionId)).localResult !== null) return;
-    setSubmission({ isSubmitting: true, localResult: { answers: {}, cancelled: true } });
-
-    try {
-      await host.askUserQuestionCancel(questionId);
-      clearAskUserQuestionDraft(questionId);
-    } catch (error) {
-      console.error('[AskUserQuestionWidget] Failed to cancel:', error);
-    } finally {
-      setSubmission(prev => ({ ...prev, isSubmitting: false }));
-    }
-  }, [host, questionId, hasResponded, isPending]);
+    await runQuestionSubmission(jotaiStore, questionId, { answers: {}, cancelled: true }, () => host.askUserQuestionCancel(questionId), () => clearAskUserQuestionDraft(questionId));
+  }, [host, questionId, hasResponded, isPending, jotaiStore]);
 
   // A question without a stable ID can't be submitted (host.askUserQuestionSubmit
   // keys off it) and draft state would collide with other no-ID widgets.
@@ -580,6 +558,12 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
             </WidgetBlock>
           );
         })}
+
+        {submission.error && (
+          <WidgetNoteRow rootClassName="ask-user-question-error text-[var(--nim-error)]" testId="ask-user-question-error">
+            {submission.error}
+          </WidgetNoteRow>
+        )}
 
         {/* Action buttons */}
         <WidgetFooter>

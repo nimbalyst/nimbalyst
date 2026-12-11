@@ -1,5 +1,5 @@
 import { reservePromptAnswer } from '../services/ai/PromptAnswerReservation';
-import { ALREADY_ANSWERED, claimPromptAnswer, releasePromptAnswer } from '../services/ai/promptAnswerGate';
+import { ALREADY_ANSWERED, withPromptAnswerClaim } from '../services/ai/promptAnswerGate';
 import { cancelCommitProposalOnce, acceptsCommitProposalResponse } from '../services/ai/CommitProposalExecution';
 import { hasLiveInteractivePrompt } from "../mcp/tools/interactivePromptLiveness";
 import { SessionCommitService } from "../services/SessionCommitService";
@@ -15,7 +15,7 @@ import {
 } from "../services/ai/gitCommitProposalPromptUtils";
 import { setSessionPendingPrompt } from "../services/ai/pendingPromptPersistence";
 import { deliverCodexQuestionAnswer } from "../services/ai/codexQuestionDelivery";
-import { isInteractivePromptClosed } from "../services/ai/questionTerminalResultLookup";
+import { hasPersistedPromptResponse, isInteractivePromptClosed, isPromptAnswered } from "../services/ai/questionTerminalResultLookup";
 import { settleOrphanedRequestUserInput } from "../services/ai/requestUserInputOrphanedAnswer";
 import {
   getRequestUserInputFallbackResponseChannel,
@@ -44,17 +44,18 @@ export function registerSessionPromptResponseHandler(): void {
   safeHandle(
     "messages:respond-to-prompt",
     async (event, params: RespondToPromptParams) => {
-      // At most one answer per prompt id, claimed before the first await (#2126).
-      // A duplicate returns here and never reaches orphan recovery.
-      if (!claimPromptAnswer(params?.sessionId, params?.promptId)) return ALREADY_ANSWERED;
-      let written = false;
-      try {
-        const result = await respondToPrompt(event, params, () => { written = true; });
-        if (result?.success) written = true;
-        return result;
-      } finally {
-        if (!written) releasePromptAnswer(params?.sessionId, params?.promptId);
-      }
+      // At most one answer per prompt id (#2126). The claim covers concurrent
+      // duplicates; the durable check inside covers later ones, because the
+      // response row is written before this call returns.
+      return withPromptAnswerClaim(params?.sessionId, params?.promptId, async () => {
+        try {
+          if (await isPromptAnswered(params.sessionId, params.promptId)) return ALREADY_ANSWERED;
+        } catch (error) {
+          console.error("[SessionHandlers] Could not check whether the prompt was already answered:", error);
+          return { success: false, error: String(error) };
+        }
+        return respondToPrompt(event, params);
+      });
     }
   );
 }
@@ -62,7 +63,6 @@ export function registerSessionPromptResponseHandler(): void {
 async function respondToPrompt(
   event: Electron.IpcMainInvokeEvent,
   params: RespondToPromptParams,
-  markWritten: () => void,
 ): Promise<any> {
       try {
         const { sessionId, promptId, promptType, response, respondedBy } =
@@ -105,6 +105,10 @@ async function respondToPrompt(
             ? await resolveGitCommitProposalPromptId(sessionId, promptId, false)
             : promptId;
 
+        // The canonical proposal id can differ from the one the caller sent.
+        if (promptType === "git_commit_proposal_request" && canonicalPromptId !== promptId && await hasPersistedPromptResponse(sessionId, canonicalPromptId)) {
+          return ALREADY_ANSWERED;
+        }
         if (promptType === 'git_commit_proposal_request' && response.action === 'cancelled' && !await cancelCommitProposalOnce(sessionId, canonicalPromptId)) {
           return { success: false, error: 'This proposal was already handled.' };
         }
@@ -198,7 +202,6 @@ async function respondToPrompt(
             false,
           ]
         );
-        markWritten();
 
         // Drive the canonical transformer forward immediately so the
         // associated tool_call event (e.g. developer_git_commit_proposal)
