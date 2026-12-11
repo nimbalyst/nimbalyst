@@ -15,6 +15,25 @@ final class SyncRecoveryCoordinatorTests: XCTestCase {
         XCTAssertTrue(result)
     }
 
+    func testRecoveryRetriesLockedDatabaseAndReusesManagerAfterUnlock() throws {
+        let account = MobileAccount(id: "test-account", email: "test@example.com",
+                                    personalOrgId: "org", stytchUserId: "user",
+                                    e2eSeed: "seed", serverUrl: "https://localhost")
+        let state = AppState(databaseManager: try DatabaseManager(), registerDeviceCallbacks: false)
+        var opens = 0
+        let open: (MobileAccount) throws -> DatabaseManager = { _ in
+            opens += 1
+            if opens == 1 { throw CocoaError(.fileReadNoPermission) }
+            return try DatabaseManager()
+        }
+
+        state.setupManagers(account: account, openDatabase: open)
+        XCTAssertNil(state.syncManager)
+        let recovered = try XCTUnwrap(state.managerForRecovery(account: account, openDatabase: open))
+        XCTAssertTrue(state.managerForRecovery(account: account, openDatabase: open) === recovered)
+        XCTAssertEqual(opens, 2)
+    }
+
     func testOverlappingWakeNetworkAndTimerWaitForOneCredentialRefresh() async {
         var jwt = token(expiresIn: -300)
         let fresh = token(expiresIn: 300)

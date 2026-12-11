@@ -74,6 +74,7 @@ public final class AppState: ObservableObject {
     @Published public var voiceNavigationRequest: String?
     #endif
 
+    private let registerDeviceCallbacks: Bool
     private var cryptoManager: CryptoManager?
     public private(set) var syncManager: SyncManager?
     public private(set) var documentSyncManager: DocumentSyncManager?
@@ -138,6 +139,7 @@ public final class AppState: ObservableObject {
     }
 
     public init() {
+        registerDeviceCallbacks = true
         // Initialize analytics early so events can be captured throughout the lifecycle
         AnalyticsManager.shared.initialize()
 
@@ -164,7 +166,8 @@ public final class AppState: ObservableObject {
     }
 
     /// Initialize with pre-built managers (for testing and previews).
-    public init(databaseManager: DatabaseManager, documentSyncManager: DocumentSyncManager? = nil, syncManager: SyncManager? = nil) {
+    public init(databaseManager: DatabaseManager, documentSyncManager: DocumentSyncManager? = nil, syncManager: SyncManager? = nil, registerDeviceCallbacks: Bool = true) {
+        self.registerDeviceCallbacks = registerDeviceCallbacks
         self.documentSyncManager = documentSyncManager
         self.databaseManager = databaseManager
         self.syncManager = syncManager
@@ -391,8 +394,9 @@ public final class AppState: ObservableObject {
 
     private func performSyncRecovery() async -> Bool {
         guard isPaired, authManager.isAuthenticated,
-              let accountId = KeychainManager.getActiveAccount()?.id,
-              let sync = syncManager else { return false }
+              let account = KeychainManager.getActiveAccount(),
+              let sync = managerForRecovery(account: account) else { return false }
+        let accountId = account.id
         sync.prepareForRecovery()
         guard let jwt = await SyncCredentials.freshToken(
             read: { self.authManager.sessionJwt },
@@ -632,11 +636,34 @@ public final class AppState: ObservableObject {
         syncAuthDegraded = true
     }
 
+    func managerForRecovery(
+        account: MobileAccount,
+        openDatabase: (MobileAccount) throws -> DatabaseManager = AppState.openAccountDatabase
+    ) -> SyncManager? {
+        // A background push can start the app while its protected database is
+        // locked. Retry setup on the foreground recovery schedule after unlock.
+        if syncManager == nil {
+            setupManagers(account: account, openDatabase: openDatabase)
+        }
+        return syncManager
+    }
+
+    nonisolated static func openAccountDatabase(_ account: MobileAccount) throws -> DatabaseManager {
+        try DatabaseManager(path: DatabaseManager.path(for: account))
+    }
+
     private func setupManagers() {
         guard let account = KeychainManager.getActiveAccount() else {
             logger.warning("setupManagers: no selected account in Keychain")
             return
         }
+        setupManagers(account: account)
+    }
+
+    func setupManagers(
+        account: MobileAccount,
+        openDatabase: (MobileAccount) throws -> DatabaseManager = AppState.openAccountDatabase
+    ) {
         let seed = account.e2eSeed
 
         // Key derivation must use the same userId as the desktop.
@@ -665,7 +692,7 @@ public final class AppState: ObservableObject {
 
         // Initialize DatabaseManager
         do {
-            databaseManager = try DatabaseManager(path: DatabaseManager.path(for: account))
+            databaseManager = try openDatabase(account)
         } catch {
             logger.error("Failed to initialize DatabaseManager: \(error.localizedDescription)")
             return
@@ -673,10 +700,10 @@ public final class AppState: ObservableObject {
 
         // Initialize SyncManager
         guard let crypto = cryptoManager,
-              let database = databaseManager,
-              let serverUrl = KeychainManager.getServerUrl() else { return }
+              let database = databaseManager else { return }
+        let serverUrl = account.serverUrl
 
-        let sync = SyncManager(crypto: crypto, database: database, serverUrl: serverUrl, userId: keyUserId)
+        let sync = SyncManager(crypto: crypto, database: database, serverUrl: serverUrl, userId: keyUserId, registerDeviceCallbacks: registerDeviceCallbacks)
         syncManager = sync
         sync.setAppInForeground(recovery.isForeground, recover: false)
         sync.onReconnectNeeded = { [weak self] in self?.recovery.connectionFailed() }

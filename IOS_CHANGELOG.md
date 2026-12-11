@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- iPhone retries sync after unlock when a background launch could not open the protected database.
 
 ### Removed
 <!-- Removed features go here -->
