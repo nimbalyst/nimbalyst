@@ -56,7 +56,10 @@ function isLineEnding(code: Code): boolean {
 }
 
 function isWhitespace(code: Code): boolean {
-  return code === null || code < 0 || code === SPACE;
+  // Negative codes are the parser's line endings and virtual spaces. Any
+  // other code is tested as the rule is stated, so a non-breaking space, a
+  // thin space or a vertical tab next to a `$` counts as whitespace (#1385).
+  return code === null || code < 0 || code === SPACE || /\s/.test(String.fromCodePoint(code));
 }
 
 function isDigit(code: Code): boolean {

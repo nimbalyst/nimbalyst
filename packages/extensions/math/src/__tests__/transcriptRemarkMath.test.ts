@@ -55,6 +55,12 @@ const TABLE: Array<[string, string[]]> = [
   ['`$5` **$x$2**then$z', ['2**then']],
   ['<https://a/$5> **$x$2**then$z', ['2**then']],
   ['**$5** per seat and **$10** per month', []],
+  // Whitespace means any whitespace, not only ASCII: a non-breaking or thin
+  // space, or a vertical tab, next to a `$` keeps it literal.
+  ['$\u00a0x$', []],
+  ['$x\u00a0$', []],
+  ['$\u2009x$', []],
+  ['$x\v$', []],
 ];
 
 describe('remarkTranscriptMath inline rule', () => {

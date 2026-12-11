@@ -86,7 +86,7 @@ export function registerSessionPromptResponseHandler(): void {
             : promptId;
 
         if (promptType === 'git_commit_proposal_request' && response.action === 'cancelled' && !await cancelCommitProposalOnce(sessionId, canonicalPromptId)) {
-          return { success: false, alreadyAnswered: true, error: 'This proposal was already handled.' };
+          return { success: false, error: 'This proposal was already handled.' };
         }
         if (promptType === 'git_commit_proposal_request' && !acceptsCommitProposalResponse(sessionId, canonicalPromptId, response)) {
           return { success: false, error: 'This response does not match the existing commit outcome.' };
@@ -94,7 +94,7 @@ export function registerSessionPromptResponseHandler(): void {
 
         if (promptType === 'permission_request' || promptType === 'ask_user_question_request') {
           const answer = promptType === 'permission_request' ? response : { answers: response.answers ?? response, cancelled: response.cancelled === true };
-          if (!reservePromptAnswer(sessionId, promptType === 'permission_request' ? 'permission' : 'question', canonicalPromptId, answer, 'record')) return { success: false, alreadyAnswered: true, error: 'This prompt was already answered differently.' };
+          if (!reservePromptAnswer(sessionId, promptType === 'permission_request' ? 'permission' : 'question', canonicalPromptId, answer, 'record')) return { success: false, error: 'This prompt was already answered differently.' };
         }
 
         // Determine response type and content
