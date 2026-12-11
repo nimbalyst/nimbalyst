@@ -30,6 +30,7 @@ import {
   WidgetStatusPill,
 } from './shared/InteractiveWidgetChrome';
 import { erroredQuestionOutcome, parseAnswers, parseCancelledResult } from './askUserQuestionResult';
+import { useRegisterQuestionWidget } from './questionWidgetMounts';
 
 // Shared with the feedback surfaces via InteractiveWidgetChrome; the glyph
 // itself stays local because it is this widget's identity.
@@ -109,33 +110,30 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
   superseded,
 }) => {
   const toolCall = message.toolCall;
-  const questionId = toolCall?.providerToolCallId || '';
-
-  // A question without a stable ID can't be submitted (host.askUserQuestionSubmit
-  // keys off it) and draft state would collide with other no-ID widgets. Fail loud
-  // rather than rendering a widget that can't do anything useful.
-  if (!toolCall || !questionId) {
-    if (toolCall && !questionId) {
-      console.warn('[AskUserQuestionWidget] missing providerToolCallId on tool call; skipping render');
-    }
-    return null;
-  }
+  // Every hook below runs on every render, with or without an id (#2126). The
+  // early return used to sit above the hooks, so a row whose id dropped out for
+  // a render lost the widget's local state: a submitted answer went back to an
+  // answerable form. Keep the last id this widget saw for the gap.
+  const lastQuestionIdRef = useRef('');
+  if (toolCall?.providerToolCallId) lastQuestionIdRef.current = toolCall.providerToolCallId;
+  const questionId = toolCall?.providerToolCallId || lastQuestionIdRef.current;
+  useRegisterQuestionWidget(questionId);
 
   // Get host from atom (set by SessionTranscript)
   const host = useAtomValue(interactiveWidgetHostAtom(sessionId));
 
-  const questions = parseQuestions(toolCall.arguments);
+  const questions = useMemo(() => parseQuestions(toolCall?.arguments), [toolCall?.arguments]);
 
   // Parse result to determine completion state
-  const rawResult = toolCall.result;
+  const rawResult = toolCall?.result;
   // An errored result is never read for answers (#1577); see erroredQuestionOutcome.
   const errored = useMemo(
-    () => erroredQuestionOutcome(toolCall),
-    [toolCall.isError, toolCall.status, rawResult],
+    () => (toolCall ? erroredQuestionOutcome(toolCall) : null),
+    [toolCall?.isError, toolCall?.status, rawResult],
   );
   const parsedAnswers = useMemo(
-    () => (errored ? {} : parseAnswers(toolCall.arguments, rawResult)),
-    [errored, toolCall.arguments, rawResult],
+    () => (errored || !toolCall ? {} : parseAnswers(toolCall.arguments, rawResult)),
+    [errored, toolCall?.arguments, rawResult],
   );
   const hasResult = rawResult !== undefined && rawResult !== null && rawResult !== '';
 
@@ -320,6 +318,15 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
       setIsSubmitting(false);
     }
   }, [host, questionId, hasResponded, isPending]);
+
+  // A question without a stable ID can't be submitted (host.askUserQuestionSubmit
+  // keys off it) and draft state would collide with other no-ID widgets.
+  if (!toolCall || !questionId) {
+    if (toolCall) {
+      console.warn('[AskUserQuestionWidget] missing providerToolCallId on tool call; skipping render');
+    }
+    return null;
+  }
 
   // If no questions, show nothing
   if (questions.length === 0) {

@@ -2687,6 +2687,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
             todos={todos}
             isProcessing={isLoading}
             hasPendingInteractivePrompt={hasPendingInteractivePrompt}
+            pendingQuestionPrompts={pendingPrompts}
             onFileClick={handleFileClick}
             onOpenSession={handleOpenSession}
             hideSidebar={hideSidebar || mode === 'chat'}

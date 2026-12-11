@@ -9,6 +9,7 @@ import { FileEditsSidebar } from './FileEditsSidebar';
 import { FloatingTranscriptActions } from './FloatingTranscriptActions';
 import { buildPromptMarkers } from '../utils/promptMarkers';
 import { MaterialSymbol } from '../../icons/MaterialSymbol';
+import type { PendingQuestionPrompt } from './CustomToolWidgets/PendingQuestionFallback';
 
 interface Todo {
   status: 'pending' | 'in_progress' | 'completed';
@@ -43,6 +44,8 @@ interface AgentTranscriptPanelProps {
   isProcessing?: boolean; // Whether the session is currently processing a request
   /** When true, session is waiting for user input — suppresses the "Thinking..." indicator */
   hasPendingInteractivePrompt?: boolean;
+  /** Prompts main is waiting on; see RichTranscriptView (#2126). */
+  pendingQuestionPrompts?: readonly PendingQuestionPrompt[];
   onSettingsChange?: (settings: TranscriptSettings) => void;
   showSettings?: boolean;
   initialSettings?: TranscriptSettings;
@@ -142,6 +145,7 @@ const AgentTranscriptPanelComponent = React.forwardRef<
   todos = [],
   isProcessing,
   hasPendingInteractivePrompt,
+  pendingQuestionPrompts,
   onSettingsChange,
   showSettings,
   initialSettings,
@@ -287,6 +291,7 @@ const AgentTranscriptPanelComponent = React.forwardRef<
           sessionStatus={sessionData.metadata?.sessionStatus as string}
           isProcessing={isProcessing}
           hasPendingInteractivePrompt={hasPendingInteractivePrompt}
+          pendingQuestionPrompts={pendingQuestionPrompts}
           messages={sessionData.messages}
           provider={sessionData.provider}
           settings={initialSettings}
@@ -448,6 +453,10 @@ export const AgentTranscriptPanel = React.memo(
         prev: prevProps.hasPendingInteractivePrompt,
         next: nextProps.hasPendingInteractivePrompt,
       });
+      return false;
+    }
+    if (prevProps.pendingQuestionPrompts !== nextProps.pendingQuestionPrompts) {
+      logPanelMemoDiff(nextProps.sessionId, 'pendingQuestionPrompts');
       return false;
     }
 

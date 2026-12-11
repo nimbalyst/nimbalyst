@@ -17,6 +17,7 @@ import { useElapsedTimeRef } from './CustomToolWidgets/useElapsedTime';
 import type { SubagentChildContext, TranscriptToolShared } from './TranscriptToolCard';
 import { TranscriptMessageRow, computeTranscriptRowInfos, type TranscriptRowInfo } from './TranscriptMessageRow';
 import { TranscriptImageGalleryProvider } from './TranscriptImageGallery';
+import { PendingQuestionFallback, type PendingQuestionPrompt } from './CustomToolWidgets/PendingQuestionFallback';
 
 // Edit/diff extraction moved with the tool card; re-exported for existing importers.
 export {
@@ -366,6 +367,12 @@ interface RichTranscriptViewProps {
   isProcessing?: boolean; // Whether the session is currently processing a request
   /** When true, session is waiting for user input — suppresses the "Thinking..." indicator */
   hasPendingInteractivePrompt?: boolean;
+  /**
+   * Optional: prompts main is waiting on, from the host's pending-prompt state.
+   * A question among them with no transcript row yet is drawn from this data
+   * so the form does not depend on the row having loaded (#2126).
+   */
+  pendingQuestionPrompts?: readonly PendingQuestionPrompt[];
   messages: TranscriptViewMessage[];
   provider?: string;
   settings?: TranscriptSettings;
@@ -536,7 +543,7 @@ const getTranscriptMessageKey = (
 export const RichTranscriptView = React.forwardRef<
   { scrollToMessage: (index: number, toolCallId?: string) => void; scrollToTop: () => void },
   RichTranscriptViewProps
->(({ sessionId, sessionStatus, isProcessing, hasPendingInteractivePrompt, messages, provider, settings: propsSettings, onSettingsChange, showSettings, documentContext, workspacePath, renderEmptyExtra, hideEmptyHelp, readFile, onOpenFile, onOpenSession, onCompact, promptAdditions, currentTeammates, waitingForNoun, backgroundTasks, appStartTime, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, onSearchBarVisibilityChange, persistScrollState = true }, ref) => {
+>(({ sessionId, sessionStatus, isProcessing, hasPendingInteractivePrompt, pendingQuestionPrompts, messages, provider, settings: propsSettings, onSettingsChange, showSettings, documentContext, workspacePath, renderEmptyExtra, hideEmptyHelp, readFile, onOpenFile, onOpenSession, onCompact, promptAdditions, currentTeammates, waitingForNoun, backgroundTasks, appStartTime, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, onSearchBarVisibilityChange, persistScrollState = true }, ref) => {
   const [collapsedMessages, setCollapsedMessages] = useState<Set<number>>(new Set());
   const [expandedTools, setExpandedTools] = useState<Set<string>>(new Set());
   const scrollButtonRef = useRef<HTMLDivElement>(null);
@@ -1306,6 +1313,14 @@ export const RichTranscriptView = React.forwardRef<
                     }}
                   >
                     {renderedMessages}
+                    {pendingQuestionPrompts && pendingQuestionPrompts.length > 0 && (
+                      <PendingQuestionFallback
+                        key="pending-question-fallback"
+                        sessionId={sessionId}
+                        prompts={pendingQuestionPrompts}
+                        messages={messages}
+                      />
+                    )}
                     {promptAdditions && <PromptAdditionsInline key="prompt-additions" {...promptAdditions} />}
                     {/* Restart indicator at bottom when all messages precede the restart (dev mode only) */}
                     {restartAtBottom && (

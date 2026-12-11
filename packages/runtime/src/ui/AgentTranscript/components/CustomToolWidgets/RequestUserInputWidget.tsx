@@ -46,6 +46,7 @@ import {
 } from 'lexical';
 
 import type { CustomToolWidgetProps } from './index';
+import { useRegisterQuestionWidget } from './questionWidgetMounts';
 import { interactiveWidgetHostAtom } from '../../../../store/atoms/interactiveWidgetHost';
 import {
   clearRequestUserInputDraft,
@@ -748,23 +749,21 @@ function FieldCard({
 
 export const RequestUserInputWidget: React.FC<CustomToolWidgetProps> = ({ message, sessionId, superseded }) => {
   const toolCall = message.toolCall;
-  const promptId = toolCall?.providerToolCallId || '';
-
-  if (!toolCall || !promptId) {
-    if (toolCall && !promptId) {
-      console.warn('[RequestUserInputWidget] missing providerToolCallId; skipping render');
-    }
-    return null;
-  }
+  // Every hook below runs on every render, with or without an id (#2126); see
+  // AskUserQuestionWidget for why the last id is kept across a gap.
+  const lastPromptIdRef = useRef('');
+  if (toolCall?.providerToolCallId) lastPromptIdRef.current = toolCall.providerToolCallId;
+  const promptId = toolCall?.providerToolCallId || lastPromptIdRef.current;
+  useRegisterQuestionWidget(promptId);
 
   const host = useAtomValue(interactiveWidgetHostAtom(sessionId));
-  const args = parseArgs(toolCall.arguments);
+  const args = useMemo(() => parseArgs(toolCall?.arguments), [toolCall?.arguments]);
 
-  const rawResult = toolCall.result;
+  const rawResult = toolCall?.result;
   // An errored result is never read for answers (#1577); see erroredQuestionOutcome.
   const errored = useMemo(
     () => erroredQuestionOutcome(toolCall),
-    [toolCall.isError, toolCall.status, rawResult],
+    [toolCall?.isError, toolCall?.status, rawResult],
   );
   const parsedResult = useMemo(() => {
     if (!errored) return parseRequestUserInputResult(rawResult);
@@ -846,6 +845,13 @@ export const RequestUserInputWidget: React.FC<CustomToolWidgetProps> = ({ messag
       setIsSubmitting(false);
     }
   }, [host, promptId, hasResponded, isPending]);
+
+  if (!toolCall || !promptId) {
+    if (toolCall) {
+      console.warn('[RequestUserInputWidget] missing providerToolCallId; skipping render');
+    }
+    return null;
+  }
 
   if (!args) return null;
 
