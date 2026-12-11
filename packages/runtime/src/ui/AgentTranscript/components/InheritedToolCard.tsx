@@ -1,5 +1,5 @@
 /**
- * A tool call on a row a fork shows from its parent's history (#1904).
+ * A tool call on a row a fork shows from its parent's history (#2117).
  *
  * The parent's own transcript renders the same tool call, with the same
  * provider tool call id, through the live widgets. Those widgets keep drafts,

@@ -1,5 +1,5 @@
 /**
- * Fork from a message (#2117, #1904): the main-process half.
+ * Fork from a message (#2117): the main-process half.
  *
  * The user clicks one of their own prompts. One boundary is computed here,
  * and both the provider conversation and the fork's shown history derive
@@ -273,7 +273,7 @@ export interface ForkFromMessageDeps {
   ) => Promise<{ id: string }>;
 }
 
-/** One operation per parent session and message while it runs (#1904). */
+/** One operation per parent session and message while it runs (#2117). */
 const inFlightForks = new Map<string, Promise<unknown>>();
 
 /**

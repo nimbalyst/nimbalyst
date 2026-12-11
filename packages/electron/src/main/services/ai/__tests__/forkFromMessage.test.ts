@@ -110,7 +110,7 @@ const sessions: Record<string, ForkSessionRecord> = {
 };
 
 /**
- * Histories for the boundary table (#1904), one session each. A clicked
+ * Histories for the boundary table (#2117), one session each. A clicked
  * prompt is marked `CLICK`. Ids are fixed so both backends agree.
  */
 const legacyAssistant = (uuid: string | null, text: string) => ({

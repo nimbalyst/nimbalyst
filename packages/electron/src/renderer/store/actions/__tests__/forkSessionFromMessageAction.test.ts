@@ -1,6 +1,6 @@
 // @vitest-environment node
 /**
- * Fork from a message (#1904): a double click on one message makes one fork.
+ * Fork from a message (#2117): a double click on one message makes one fork.
  */
 import { describe, expect, it, vi } from 'vitest';
 import { createStore } from 'jotai';

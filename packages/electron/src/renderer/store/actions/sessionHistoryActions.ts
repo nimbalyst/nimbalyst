@@ -456,7 +456,7 @@ export const branchSessionActionAtom = atom(null, async (get, set, sessionId: st
  * edit and send. `sessionId` is the session showing the message; a row read
  * from an ancestor into a fork forks that ancestor at that row.
  */
-/** Forks in flight, by source session and message row: a double click makes one fork (#1904). */
+/** Forks in flight, by source session and message row: a double click makes one fork (#2117). */
 const forksInFlight = new Set<string>();
 
 export const forkSessionFromMessageActionAtom = atom(

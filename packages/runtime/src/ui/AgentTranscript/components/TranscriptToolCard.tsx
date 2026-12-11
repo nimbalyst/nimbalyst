@@ -44,7 +44,7 @@ export interface TranscriptToolShared {
   loadToolCallDiffs?: (toolCallItemId: string, toolCallTimestamp?: number) => Promise<ToolCallDiffLoadResult>;
   onToggleTool: (toolId: string) => void;
   /**
-   * The row was read from an ancestor into a fork (#1904). Its tool calls
+   * The row was read from an ancestor into a fork (#2117). Its tool calls
    * carry the ancestor's tool call ids, so a live widget would share drafts,
    * submission state and the mounted-question registry with the ancestor's
    * own row. Only widgets in INHERITED_LIVE_WIDGETS render live; every other
@@ -55,7 +55,7 @@ export interface TranscriptToolShared {
 
 /**
  * Widgets with no state outside the component and no action that reaches a
- * session or a store (#1904). A widget joins this list only after checking
+ * session or a store (#2117). A widget joins this list only after checking
  * both; a keyed cache counts as shared state.
  */
 const INHERITED_LIVE_WIDGETS: ReadonlySet<CustomToolWidgetComponent> = new Set<CustomToolWidgetComponent>([

@@ -239,7 +239,7 @@ describe('fork from a message (#2117)', () => {
     expect(screen.queryByTestId('transcript-fork-from-message')).toBeNull();
   });
 
-  describe('an unanswered question read from the parent, with the real question widgets (#1904)', () => {
+  describe('an unanswered question read from the parent, with the real question widgets (#2117)', () => {
     const askArgs = { questions: [{ question: 'Proceed?', header: 'Go', multiSelect: false,
       options: [{ label: 'Yes', description: '' }, { label: 'No', description: '' }] }] };
     const formArgs = { title: 'Pick', fields: [{ type: 'confirm', id: 'ok', label: 'Proceed?', defaultValue: true }] };

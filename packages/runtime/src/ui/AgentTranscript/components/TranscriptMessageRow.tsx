@@ -581,7 +581,7 @@ export interface TranscriptMessageRowProps {
 }
 
 /**
- * A row read from an ancestor into a fork (#1904) renders its tool calls
+ * A row read from an ancestor into a fork (#2117) renders its tool calls
  * through InheritedToolCard (see TranscriptToolShared.inherited): no live
  * question, permission, plan or commit widget mounts, because those key their
  * drafts, submission state and mount registry by the tool call id the
