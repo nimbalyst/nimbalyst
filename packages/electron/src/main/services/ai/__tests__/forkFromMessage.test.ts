@@ -22,6 +22,7 @@ import {
   forkClaudeProviderSession,
   forkSessionFromMessage,
   ForkFromMessageError,
+  MAX_FORK_DEPTH,
   type ForkQueryDb,
   type ForkSessionRecord,
 } from '../forkFromMessage';
@@ -117,6 +118,8 @@ const legacyAssistant = (uuid: string | null, text: string) => ({
   content: JSON.stringify({ type: 'assistant', ...(uuid ? { uuid } : {}), session_id: 'sdk-t', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text }] } }),
 });
 const resultRow = () => ({ direction: 'output', content: JSON.stringify({ type: 'result', subtype: 'success', session_id: 'sdk-t' }) });
+/** The row written when a question is answered in the app, before the agent's own echo of the answer. */
+const answerRow = (toolUseId: string) => ({ direction: 'output', content: JSON.stringify({ type: 'nimbalyst_tool_result', tool_use_id: toolUseId, result: '{"answers":{"q":"Yes"}}' }) });
 const t = (uuid: string, opts: { toolUse?: string } = {}) => assistant(uuid, { sid: 'sdk-t', ...opts });
 const TABLE: Record<string, Array<[number, Row]>> = {
   clean: [[201, prompt('A')], [202, t('ca1')], [203, resultRow()], [204, prompt('CLICK')]],
@@ -127,7 +130,9 @@ const TABLE: Record<string, Array<[number, Row]>> = {
   legacyUuid: [[251, prompt('A')], [252, legacyAssistant('la1', 'old reply')], [253, prompt('CLICK')]],
   firstInterrupted: [[261, prompt('A')], [262, prompt('CLICK')]],
   first: [[271, prompt('CLICK')]],
-  // Forks of `clean` cut where the new code would cut it (its boundary 204).
+  // An answer recorded in the app after the agent's last entry: outside the provider copy.
+  answerAfterCut: [[331, prompt('A')], [332, t('qa1', { toolUse: 'q1' })], [333, answerRow('q1')], [334, prompt('CLICK')]],
+  // Forks of `clean` cut where the new code would cut it (its boundary 203, the row after the reply).
   nestedEmpty: [[281, prompt('CLICK')]],
   nestedOwnPrompt: [[291, prompt('A')], [292, prompt('CLICK')]],
   // A fork of p stored at the clicked row 8, after interrupted prompt 7.
@@ -138,11 +143,19 @@ const TABLE: Record<string, Array<[number, Row]>> = {
   pageSpanning: [[1001, prompt('A')], [1002, t('old', { toolUse: 'old-tool' })],
     ...Array.from({ length: 210 }, (_, i) => [1003 + i, t(`e${i}`)] as [number, Row]), [1213, prompt('CLICK')]],
 };
+// A chain of forks, each made at the previous one's first prompt: deep0 holds
+// the only reply, deepN has N ancestors. The display reads eight ancestors.
+TABLE.deep0 = [[2000, prompt('A')], [2001, t('d0')], [2002, prompt('CLICK')]];
+for (let n = 1; n <= 8; n++) TABLE[`deep${n}`] = [[2000 + n * 10, prompt('CLICK')]];
+// The same eighth fork with a reply of its own: the cut is in it, the oldest history would still not be shown.
+TABLE.deep8own = [[2100, prompt('A')], [2101, t('d8')], [2102, prompt('CLICK')]];
 const tableSession = (id: string, extra: Partial<ForkSessionRecord> = {}): ForkSessionRecord =>
   ({ id, provider: 'claude-code', title: id, providerSessionId: 'sdk-t', workspacePath: '/ws', ...extra });
 for (const id of Object.keys(TABLE)) sessions[id] = tableSession(id);
-Object.assign(sessions.nestedEmpty, { branchedFromSessionId: 'clean', branchPointMessageId: 204 });
-Object.assign(sessions.nestedOwnPrompt, { branchedFromSessionId: 'clean', branchPointMessageId: 204 });
+Object.assign(sessions.nestedEmpty, { branchedFromSessionId: 'clean', branchPointMessageId: 203 });
+Object.assign(sessions.nestedOwnPrompt, { branchedFromSessionId: 'clean', branchPointMessageId: 203 });
+Object.assign(sessions.deep8own, { branchedFromSessionId: 'deep7', branchPointMessageId: 2070 });
+for (let n = 1; n <= 8; n++) Object.assign(sessions[`deep${n}`], { branchedFromSessionId: `deep${n - 1}`, branchPointMessageId: n === 1 ? 2002 : 2000 + (n - 1) * 10 });
 Object.assign(sessions.misaligned, { branchedFromSessionId: 'p', branchPointMessageId: 8 });
 Object.assign(sessions.orphan, { branchedFromSessionId: 'gone', branchPointMessageId: 5 });
 Object.assign(sessions.ordinaryBranch, { branchedFromSessionId: 'clean' });
@@ -200,20 +213,24 @@ describe.each(['pglite', 'sqlite'] as const)('fork point on %s', (backend) => {
   const clickedRow = (session: string) => TABLE[session].find(([, row]) => row.content === prompt('CLICK').content)![0];
 
   /**
-   * The newest conversation row the fork shows (a prompt or a chain entry's
-   * uuid), read the way the display reads ancestors: nearest ancestor first.
+   * The newest row the fork shows, read the way the display reads ancestors:
+   * nearest ancestor first, at most eight of them. A chain entry is named by
+   * its uuid; any other row is named by what it is, so a row shown after the
+   * provider cut fails the comparison.
    */
   async function lastShownRow(start: { branchedFromSessionId?: string; branchPointMessageId?: number }): Promise<string | null> {
     let current = start;
-    while (current.branchedFromSessionId && current.branchPointMessageId != null) {
+    for (let depth = 0; depth < MAX_FORK_DEPTH && current.branchedFromSessionId && current.branchPointMessageId != null; depth++) {
       const { rows } = await db.query<any>(
-        'SELECT id, direction, content, provider_message_id FROM ai_agent_messages WHERE session_id = $1 AND id < $2 ORDER BY id DESC',
+        'SELECT id, direction, content, provider_message_id FROM ai_agent_messages WHERE session_id = $1 AND id < $2 ORDER BY id DESC LIMIT 1',
         [current.branchedFromSessionId, current.branchPointMessageId],
       );
-      for (const row of rows) {
+      const row = rows[0];
+      if (row) {
         if (row.direction === 'input') return `prompt ${row.id}`;
         const chunk = JSON.parse(row.content);
         if ((chunk.type === 'assistant' || chunk.type === 'user') && !chunk.parent_tool_use_id) return row.provider_message_id ?? chunk.uuid ?? `entry ${row.id} with no id`;
+        return `row ${row.id} (${chunk.type}) after the cut`;
       }
       current = sessions[current.branchedFromSessionId];
     }
@@ -245,6 +262,10 @@ describe.each(['pglite', 'sqlite'] as const)('fork point on %s', (backend) => {
     ['a prompt steered into a running turn', 'steered', { cut: 'sa1', lastShown: 'sa1' }],
     ['a waiting tool call older than the newest page', 'pageSpanning', { cut: 'e209', lastShown: 'e209' }],
     ['a reply saved before uuids were stamped, with the uuid in its chunk', 'legacyUuid', { cut: 'la1', lastShown: 'la1' }],
+    ['an answer recorded in the app after the agent\'s last entry', 'answerAfterCut', { cut: 'qa1', lastShown: 'qa1' }],
+    ['a fork with eight ancestors, the oldest holding the only reply', 'deep7', { cut: 'd0', lastShown: 'd0' }],
+    ['a fork that would have nine ancestors, one more than the display reads', 'deep8', 'fails visibly'],
+    ['a fork that would have nine ancestors, with the cut in its own parent', 'deep8own', 'fails visibly'],
     ['a nested fork with no rows of its own', 'nestedEmpty', { cut: 'ca1', lastShown: 'ca1' }],
     ['a nested fork whose own rows hold only an interrupted prompt', 'nestedOwnPrompt', { cut: 'ca1', lastShown: 'ca1' }],
     ['the first message', 'first', { cut: null, lastShown: null }],

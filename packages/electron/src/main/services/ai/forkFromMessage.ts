@@ -111,18 +111,20 @@ function parseChainEntry(row: ScannedRow): ChainEntry | null {
 }
 
 type SessionScan =
-  /** `endBefore`: the first row of this session after the entry that is not shown. */
+  /** `endBefore`: the row right after the entry (or the scan's upper bound), the first row not shown. */
   | { kind: 'entry'; entry: ChainEntry & { uuid: string }; endBefore: number }
   /** No entry before `before`. `oldestRowId` is the session's first row there, if it has any. */
   | { kind: 'none'; oldestRowId: number | null };
 
 /**
  * The newest main-chain entry of `sessionId` below `before`, read newest first
- * through the (session_id, id) index, and the first prompt row after it.
+ * through the (session_id, id) index, and the row right after it. Rows after
+ * the entry (a turn's result row, an answer recorded in the app before the
+ * agent echoed it) are not in the provider copy, so they are not shown either.
  */
 export async function scanSessionForCut(db: ForkQueryDb, sessionId: string, before: number): Promise<SessionScan> {
   let cursor = before;
-  let firstPromptAfter: number | null = null;
+  let rowAfter: number | null = null;
   let oldest: number | null = null;
   for (let page = 0; page < SCAN_MAX_PAGES; page++) {
     const { rows } = await db.query<ScannedRow>(
@@ -136,19 +138,17 @@ export async function scanSessionForCut(db: ForkQueryDb, sessionId: string, befo
     for (const row of rows) {
       const id = Number(row.id);
       oldest = id;
-      if (row.direction === 'input') {
-        firstPromptAfter = id;
+      const entry = row.direction === 'output' ? parseChainEntry(row) : null;
+      if (!entry) {
+        rowAfter = id;
         continue;
       }
-      if (row.direction !== 'output') continue;
-      const entry = parseChainEntry(row);
-      if (!entry) continue;
       if (!entry.uuid) {
         throw new ForkFromMessageError(
           'The agent reply before this message was saved without the id needed to fork it. Fork from a later message.',
         );
       }
-      return { kind: 'entry', entry: { ...entry, uuid: entry.uuid }, endBefore: firstPromptAfter ?? before };
+      return { kind: 'entry', entry: { ...entry, uuid: entry.uuid }, endBefore: rowAfter ?? before };
     }
     if (rows.length < SCAN_PAGE_SIZE) return { kind: 'none', oldestRowId: oldest };
     cursor = oldest!;
@@ -179,7 +179,8 @@ export async function resolveForkBoundary(
   // parent's first row, so nothing of the parent after the cut is shown.
   let storedBoundary = clickedRowId;
   let sawRows = false;
-  for (let depth = 0; depth <= MAX_FORK_DEPTH; depth++) {
+  // Depth d is the new fork's ancestor d + 1; the display reads MAX_FORK_DEPTH of them.
+  for (let depth = 0; depth < MAX_FORK_DEPTH; depth++) {
     const scan = await scanSessionForCut(db, session.id, before);
     if (scan.kind === 'entry') {
       // An ancestor's rows below its descendant's boundary are all shown, so
@@ -226,6 +227,24 @@ export async function resolveForkBoundary(
     session = ancestor;
   }
   throw new ForkFromMessageError('This conversation is forked too many times over to fork from this message.');
+}
+
+/**
+ * A fork of `parent` shows its ancestors through `loadForkHistory`, which
+ * reads MAX_FORK_DEPTH of them. One more and the oldest history would be in
+ * the provider copy but not shown, so the fork is refused.
+ */
+export async function assertShownAncestryFits(getSession: GetForkSession, parent: ForkSessionRecord): Promise<void> {
+  let ancestors = 1;
+  let current: ForkSessionRecord = parent;
+  while (current.branchedFromSessionId && current.branchPointMessageId != null) {
+    const next = await getSession(current.branchedFromSessionId);
+    if (!next) return;
+    if (++ancestors > MAX_FORK_DEPTH) {
+      throw new ForkFromMessageError('This conversation is forked too many times over to fork from this message.');
+    }
+    current = next;
+  }
 }
 
 /** The SDK's fork, seamed for tests. */
@@ -296,6 +315,7 @@ async function runForkFromMessage<T extends { id: string }>(
   if (boundary.kind === 'empty') {
     return deps.branchSession(parent.id, args.branchPointMessageId, args.workspacePath, { providerSessionId: undefined });
   }
+  await assertShownAncestryFits(deps.getSession, parent);
   const providerSessionId = await deps.forkProviderSession(boundary.point);
   return deps.branchSession(parent.id, boundary.branchPointMessageId, args.workspacePath, { providerSessionId });
 }
