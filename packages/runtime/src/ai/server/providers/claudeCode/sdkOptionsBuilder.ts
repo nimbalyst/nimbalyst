@@ -689,7 +689,12 @@ export async function buildSdkOptions(
     } else {
       const branchedFromSessionId = documentContext?.branchedFromSessionId;
       const branchedFromProviderSessionId = documentContext?.branchedFromProviderSessionId;
-      if (branchedFromSessionId && branchedFromProviderSessionId) {
+      if (documentContext?.branchPointMessageId != null) {
+        // A fork from a message (#2117) made its provider fork when the user
+        // clicked and stored it as this session's own provider id. Without one
+        // it has no history before the clicked message, so it starts fresh:
+        // resuming the parent here would fork from the parent's end instead.
+      } else if (branchedFromSessionId && branchedFromProviderSessionId) {
         options.resume = branchedFromProviderSessionId;
         options.forkSession = true;
       } else if (branchedFromSessionId) {

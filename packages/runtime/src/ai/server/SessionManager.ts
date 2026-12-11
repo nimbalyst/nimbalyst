@@ -939,7 +939,12 @@ export class SessionManager {
   async branchSession(
     parentSessionId: string,
     branchPointMessageId?: number,
-    workspacePath?: string
+    workspacePath?: string,
+    /**
+     * A fork from a message (#2117) passes the provider session forked when the
+     * user clicked; it becomes the fork's own provider id and is resumed as is.
+     */
+    options?: { providerSessionId?: string }
   ): Promise<SessionData> {
     // Load the parent session to get its configuration
     const parentSession = await this.loadSession(parentSessionId, workspacePath);
@@ -979,8 +984,11 @@ export class SessionManager {
     }
 
     // Store source session's providerSessionId so we can fork from it
-    // This is the Claude SDK's session ID that we need to resume from
-    const branchedFromProviderSessionId = parentSession.providerSessionId;
+    // This is the Claude SDK's session ID that we need to resume from.
+    // A fork from a message never forks the parent at send time (#2117).
+    const isMessageFork = branchPointMessageId != null;
+    const branchedFromProviderSessionId = isMessageFork ? undefined : parentSession.providerSessionId;
+    const providerSessionId = isMessageFork ? options?.providerSessionId : undefined;
 
     // Create the branch session with branch tracking
     // NOTE: branchedFromSessionId is SEPARATE from parentSessionId (hierarchical workstreams)
@@ -1001,6 +1009,7 @@ export class SessionManager {
       branchedFromSessionId: parentSessionId,  // The session this branch was forked from
       branchPointMessageId,
       branchedAt: now,
+      ...(providerSessionId ? { providerSessionId } : {}),
     });
 
     const session: SessionData = {
@@ -1024,6 +1033,7 @@ export class SessionManager {
       branchedAt: now,
       // Store source session's provider session ID for forking
       branchedFromProviderSessionId,
+      ...(providerSessionId ? { providerSessionId } : {}),
     };
 
     this.currentSession = session;

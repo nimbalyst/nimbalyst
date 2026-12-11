@@ -32,6 +32,7 @@ import { externalIdentityForSession } from '../services/externalSessions/Externa
 import { isLocalWikiItemId } from '../services/localWiki/localWikiItemIds';
 import { createTrailingSingleFlight } from '../utils/asyncCache';
 import { createUncommittedSessionLookup } from './uncommittedSessionLookup';
+import { forkClaudeProviderSession, forkSessionFromMessage } from '../services/ai/forkFromMessage';
 
 // Several listeners refresh the list on one event; eight identical calls in the
 // same millisecond each materialized every session row before the OOM abort.
@@ -368,11 +369,21 @@ export async function registerSessionHandlers() {
     }) => {
         try {
             const { parentSessionId, branchPointMessageId, workspacePath } = payload;
-            const branchedSession = await sessionManager.branchSession(
-                parentSessionId,
-                branchPointMessageId,
-                workspacePath
-            );
+            // With a branch point this is "Fork from here" on a message (#2117):
+            // the provider conversation is forked now, at the clicked message.
+            const branchedSession = branchPointMessageId != null
+                ? await forkSessionFromMessage({
+                    db: database,
+                    getSession: (id) => AISessionsRepository.get(id),
+                    forkProviderSession: forkClaudeProviderSession,
+                    branchSession: (parentId, pointId, workspace, options) =>
+                        sessionManager.branchSession(parentId, pointId, workspace, options),
+                }, { parentSessionId, branchPointMessageId, workspacePath })
+                : await sessionManager.branchSession(
+                    parentSessionId,
+                    undefined,
+                    workspacePath
+                );
 
             // Notify all windows about the new branch
             const { BrowserWindow } = await import('electron');
@@ -385,7 +396,7 @@ export async function registerSessionHandlers() {
             return { success: true, session: branchedSession };
         } catch (error) {
             console.error('[SessionHandlers] Failed to branch session:', error);
-            return { success: false, error: String(error) };
+            return { success: false, error: error instanceof Error ? error.message : String(error) };
         }
     });
 

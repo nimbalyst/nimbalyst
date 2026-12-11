@@ -34,6 +34,11 @@ export interface UserMessagePayload {
    */
   promptActor?: 'human' | 'agent' | 'system';
   promptOrigin?: string;
+  /**
+   * In memory only: the `ai_agent_messages` row id of the prompt's input row.
+   * A fork from this message uses it as its boundary (#2117).
+   */
+  rawMessageId?: number;
   attachments?: Array<{
     id: string;
     filename: string;

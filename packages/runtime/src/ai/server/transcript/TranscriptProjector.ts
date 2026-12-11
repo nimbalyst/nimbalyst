@@ -69,6 +69,12 @@ export interface TranscriptViewMessage {
   promptActor?: UserMessagePayload['promptActor'];
   /** user_message only: automated origin such as `interactive-question`. */
   promptOrigin?: string;
+  /** user_message only: id of the prompt's `ai_agent_messages` input row (in memory, #2117). */
+  rawMessageId?: number;
+  /** Set on rows read from an ancestor session into a fork's transcript: that session's id. */
+  inheritedFrom?: string;
+  /** A divider row after an ancestor's rows in a fork: the ancestor the session was forked from. */
+  forkDivider?: { sessionId: string; title?: string };
   /**
    * user_message only: shown before main persisted it. A send that then fails
    * leaves this row behind, so it must not close open questions.
@@ -257,6 +263,7 @@ function projectEvent(
       }
       if (p.promptActor) base.promptActor = p.promptActor;
       if (p.promptOrigin) base.promptOrigin = p.promptOrigin;
+      if (p.rawMessageId) base.rawMessageId = p.rawMessageId;
       break;
     }
     case 'assistant_message': {

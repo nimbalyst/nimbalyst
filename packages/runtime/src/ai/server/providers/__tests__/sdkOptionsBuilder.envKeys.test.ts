@@ -326,3 +326,43 @@ describe('buildSdkOptions env-key hardening', () => {
     ]));
   });
 });
+
+describe('buildSdkOptions resume for forks (#2117)', () => {
+  const sessions = (ids: Record<string, string>) => ({ getSessionId: (id: string) => ids[id] ?? null });
+
+  it('resumes the provider session a fork from a message stored at click time, with no fork flag to drift', async () => {
+    const { options } = await buildSdkOptions(
+      makeDeps({ sessions: sessions({ fork: 'forked-at-click', parent: 'parent-now' }) }),
+      makeParams({
+        sessionId: 'fork',
+        documentContext: { branchedFromSessionId: 'parent', branchedFromProviderSessionId: 'parent-now', branchPointMessageId: 41 },
+      }),
+    );
+    expect(options.resume).toBe('forked-at-click');
+    expect(options.forkSession).toBeUndefined();
+  });
+
+  it('starts a fork from the first message fresh instead of resuming the parent from its end', async () => {
+    const { options } = await buildSdkOptions(
+      makeDeps({ sessions: sessions({ parent: 'parent-now' }) }),
+      makeParams({
+        sessionId: 'fork',
+        documentContext: { branchedFromSessionId: 'parent', branchedFromProviderSessionId: 'parent-now', branchPointMessageId: 7 },
+      }),
+    );
+    expect(options.resume).toBeUndefined();
+    expect(options.forkSession).toBeUndefined();
+  });
+
+  it('keeps Branch conversation forking the parent at the first send', async () => {
+    const { options } = await buildSdkOptions(
+      makeDeps({ sessions: sessions({ parent: 'parent-now' }) }),
+      makeParams({
+        sessionId: 'branch',
+        documentContext: { branchedFromSessionId: 'parent', branchedFromProviderSessionId: 'parent-now' },
+      }),
+    );
+    expect(options.resume).toBe('parent-now');
+    expect(options.forkSession).toBe(true);
+  });
+});

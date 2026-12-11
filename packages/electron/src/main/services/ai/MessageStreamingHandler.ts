@@ -1618,6 +1618,7 @@ export class MessageStreamingHandler {
         // Branch tracking for session forking
         branchedFromSessionId: session.branchedFromSessionId,
         branchedFromProviderSessionId: session.branchedFromProviderSessionId,
+        branchPointMessageId: session.branchPointMessageId,
 
         // Pre-built prompts from DocumentContextService (for user message additions)
         documentContextPrompt: userMessageAdditions.documentContextPrompt,

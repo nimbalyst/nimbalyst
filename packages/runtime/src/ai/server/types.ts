@@ -69,6 +69,8 @@ export interface DocumentContext {
   attachments?: ChatAttachment[];
   branchedFromSessionId?: string;  // For session forking
   branchedFromProviderSessionId?: string;
+  /** Set on a fork from a message (#2117): its provider fork was made when the user clicked. */
+  branchPointMessageId?: number;
 
   // Pre-built prompts from DocumentContextService (for user message additions)
   documentContextPrompt?: string;  // File path, cursor, selection, content/diff, transitions
@@ -458,6 +460,11 @@ export interface SessionData {
   agentRole?: AgentRole;
   createdBySessionId?: string | null;
   messages: TranscriptViewMessage[];
+  /**
+   * Display only (#2117): a fork's ancestors' rows up to each fork point,
+   * read from those sessions, never copied. Only the transcript view reads it.
+   */
+  forkHistory?: TranscriptViewMessage[];
   /** Renderer-only: messages were dropped from memory; metadata is still current. */
   messagesEvicted?: boolean;
   documentContext?: DocumentContext;
