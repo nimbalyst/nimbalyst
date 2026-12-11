@@ -185,9 +185,13 @@ export class AntigravityServerManager {
       this.enumCache.clear();
 
       const attached = await this.discoverRunningHub();
+      // Registered before the spawn, not after it: the child exists for the
+      // whole health wait (up to a minute), and a quit during that wait must
+      // stop it too. Harmless when the spawn path ends up attaching to a
+      // sibling's server, because stop() only kills a child of this process.
+      if (!attached) this.registerExitCleanup();
       const established = attached ?? (await this.spawnStandaloneSerialized());
       this.endpoint = established;
-      if (established.owned) this.registerExitCleanup();
       this.notifyEndpointEstablished(established);
       return established;
     })();
@@ -212,7 +216,7 @@ export class AntigravityServerManager {
 
   /**
    * Stop a server this process spawned when the process exits. Registered
-   * here, where every start goes through, so a server started by a session,
+   * in ensureRunning, where every start goes through, so a server started by a session,
    * by model discovery or by the sign-in flow has the same owner and the same
    * cleanup (#1895). Once per manager. stop() kills only a child this
    * process spawned, so it does not depend on the cached endpoint, which the

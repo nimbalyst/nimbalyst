@@ -289,6 +289,22 @@ describe('Gemini discovery and the language server (#1895)', () => {
     once.mockRestore();
   });
 
+  it('the exit cleanup is in place while the spawned server is still starting', async () => {
+    const once = vi.spyOn(process, 'once');
+    const { manager, spawn } = managerWithoutHub();
+    spawn.mockReturnValue(new Promise(() => {}));
+    const stop = vi.spyOn(manager, 'stop');
+
+    void manager.ensureRunning();
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
+
+    const exitHooks = once.mock.calls.filter(([event]) => event === 'exit');
+    expect(exitHooks).toHaveLength(1);
+    (exitHooks[0][1] as () => void)();
+    expect(stop).toHaveBeenCalledTimes(1);
+    once.mockRestore();
+  });
+
   it('attaching to an IDE hub registers no exit cleanup', async () => {
     const once = vi.spyOn(process, 'once');
     const manager = new AntigravityServerManager();

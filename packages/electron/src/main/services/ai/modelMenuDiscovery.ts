@@ -33,14 +33,18 @@ export function startServersForModelMenu(options: unknown, providerSettings: Rec
 let broadcastInstalled = false;
 
 /**
- * Settings that can change what the codex-acp adapter reports: its provider
- * settings and the credential ModelRegistry hands it (the OpenAI key).
+ * The setting that can change what the codex-acp adapter reports: the
+ * credential ModelRegistry hands it (the OpenAI key). The provider's own
+ * settings key is deliberately not here. It is written for display choices
+ * such as hiding a model, and the settings service notifies on every write
+ * whether or not the value changed, so listening to it threw away the
+ * account's reported models for changes that cannot affect them.
  */
-const CODEX_ACP_CATALOG_SETTINGS = new Set(['ai.provider.openai-codex-acp', 'ai.apiKey.openai']);
+const CODEX_ACP_CATALOG_SETTINGS = new Set(['ai.apiKey.openai']);
 
 /**
  * Forward ModelRegistry catalog changes to every open window, and drop the
- * Codex ACP adapter's reported list when a setting that can change it does
+ * Codex ACP adapter's reported list when the credential that can change it is written
  * (the menu falls back to the built-in list until the next session reports).
  * Idempotent.
  */

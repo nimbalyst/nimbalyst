@@ -62,10 +62,11 @@ describe('installModelCatalogBroadcast', () => {
 });
 
 // #1895: the Codex ACP menu lists what the adapter last reported. A change to
-// the provider's settings or its credential may change what it reports, so the
-// list falls back to the built-in one until the next session reports.
+// its credential may change what it reports, so the list falls back to the
+// built-in one until the next session reports. A write to the provider's own
+// settings (hiding a model, an unchanged save) keeps the reported list.
 describe('Codex ACP reported list and settings changes', () => {
-  it('drops the reported list and announces it when the ACP settings or OpenAI key change', async () => {
+  it('drops the reported list and announces it when the OpenAI key is written, and keeps it for provider settings writes', async () => {
     installModelCatalogBroadcast();
     expect(settingsSubscribers).toHaveLength(1);
     const notify = vi.spyOn(ModelRegistry, 'notifyCatalogChanged');
@@ -76,12 +77,12 @@ describe('Codex ACP reported list and settings changes', () => {
     expect((await OpenAICodexACPProvider.getModels()).map((m) => m.id)).toEqual(['openai-codex-acp:gpt-5.3-codex']);
     expect(notify).not.toHaveBeenCalled();
 
-    settingsSubscribers[0]('ai.provider.openai-codex-acp', { enabled: true });
-    expect((await OpenAICodexACPProvider.getModels()).map((m) => m.id)).toContain('openai-codex-acp:gpt-5.6-sol');
-    expect(notify).toHaveBeenCalledWith('openai-codex-acp');
+    settingsSubscribers[0]('ai.provider.openai-codex-acp', { enabled: true, hiddenModels: ['gpt-5.3-codex'] });
+    expect((await OpenAICodexACPProvider.getModels()).map((m) => m.id)).toEqual(['openai-codex-acp:gpt-5.3-codex']);
+    expect(notify).not.toHaveBeenCalled();
 
-    OpenAICodexACPProvider.recordReportedModels(report);
     settingsSubscribers[0]('ai.apiKey.openai', 'sk-new');
     expect((await OpenAICodexACPProvider.getModels()).map((m) => m.id)).toContain('openai-codex-acp:gpt-5.6-sol');
+    expect(notify).toHaveBeenCalledWith('openai-codex-acp');
   });
 });
