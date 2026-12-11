@@ -3,6 +3,7 @@
  */
 
 import { LMSTUDIO_DEFAULT_BASE_URL } from './providers/lmStudioDefaults';
+import { registerModelEffortLevels } from './effortLevels';
 import {
   AIModel,
   AIProviderType,
@@ -143,6 +144,7 @@ export class ModelRegistry {
             refreshedAt: Date.now(),
           });
           this.cachedModels.set(provider, models);
+          if (provider === 'openai-codex') registerModelEffortLevels(models);
         }
         return models;
       })

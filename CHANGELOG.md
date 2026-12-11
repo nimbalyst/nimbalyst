@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- GPT-6.3 Astra is available in Codex and OpenAI sessions for accounts with access, and the Codex effort picker uses the reasoning levels each model reports.
 - Settings -> Storage lets you preview and remove older prompt images, set when they expire, choose how many database backups to keep, and compact the database while keeping your conversations.
 - Added a Year in Review report under Window -> Year in Review that summarizes your cross-agent activity over the last 12 months or a calendar year with an agent-colored contribution grid, profanity and politeness trends, model breakdown, achievements, and a shareable animated GIF studio.
 - Added OpenAI-compatible endpoints as a chat provider: in Settings you can add any number of named endpoints, each with a base URL, an optional API key, and models read from the endpoint or entered by hand (#1568).

@@ -261,6 +261,7 @@ describe('OpenAICodexProvider', () => {
   it('leads the Codex roster with the GPT-6 models and keeps them out of the ACP roster', async () => {
     const expectedCodexModelIds = [
       'gpt-6.2-sol',
+      'gpt-6.3-astra',
       'gpt-6.2-astra',
       'gpt-6.1-sol',
       'gpt-6.1-terra',
@@ -360,6 +361,19 @@ describe('OpenAICodexProvider', () => {
     expect(models.map((model) => model.id)).toContain('openai-codex:gpt-5.4-mini');
   });
 
+  it('carries supported reasoning efforts from the wire to the picker', async () => {
+    const page = parseCodexModelListPage({ data: [{
+      model: 'gpt-6.3-astra',
+      supportedReasoningEfforts: [
+        { reasoningEffort: 'low' }, null, { reasoningEffort: 'ultra' }, { reasoningEffort: 'persistent' },
+      ],
+    }] });
+    const models = await OpenAICodexProvider.getModels(undefined, { listCatalogModels: async () => page.models });
+    expect(models[0]).toMatchObject({
+      id: 'openai-codex:gpt-6.3-astra', effortLevels: ['low', 'ultra'], contextWindow: 272000, maxTokens: 128000,
+    });
+  });
+
   it('parses model/list pages, preferring the runnable model id and skipping malformed entries', () => {
     expect(parseCodexModelListPage({
       data: [
@@ -452,7 +466,7 @@ describe('OpenAICodexProvider', () => {
         provider: 'openai-codex',
       }),
     ]));
-    expect(models).toHaveLength(13);
+    expect(models).toHaveLength(14);
   });
 
   it('preserves CLI auth when initialized without an API key', async () => {

@@ -37,6 +37,15 @@ engineStrict: true
 # Release cooldown: never resolve a version published less than 72 hours ago.
 minimumReleaseAge: 4320
 minimumReleaseAgeExclude:
+  # ChatGPT sign-in requires Codex 0.177.1 for GPT-6.3 Astra (released 2026-12-11).
+  - '@openai/codex-sdk@0.177.1'
+  - '@openai/codex@0.177.1'
+  - '@openai/codex@0.177.1-darwin-arm64'
+  - '@openai/codex@0.177.1-darwin-x64'
+  - '@openai/codex@0.177.1-linux-arm64'
+  - '@openai/codex@0.177.1-linux-x64'
+  - '@openai/codex@0.177.1-win32-arm64'
+  - '@openai/codex@0.177.1-win32-x64'
   # 2026-11-29: our own UserCurrent SDKs, published today (NIM-7819). Remove once they clear the cooldown (2026-12-02).
   - '@usercurrent/sdk-electron@0.1.1'
   - '@usercurrent/sdk-web@1.0.2'

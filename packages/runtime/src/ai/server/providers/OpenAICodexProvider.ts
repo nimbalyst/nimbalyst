@@ -134,6 +134,7 @@ export class OpenAICodexProvider extends BaseAgentProvider {
     // catalog lists a 272k default context window for all of them except
     // 6.1 Terra and 6.2 Sol, which default to 500k.
     { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', contextWindow: 500000, maxTokens: 128000 },
+    { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', contextWindow: 272000, maxTokens: 128000 },
     { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra', contextWindow: 272000, maxTokens: 128000 },
     { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', contextWindow: 272000, maxTokens: 128000 },
     { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', contextWindow: 500000, maxTokens: 128000 },
@@ -656,6 +657,7 @@ export class OpenAICodexProvider extends BaseAgentProvider {
       models.push({
         id: ModelIdentifier.create('openai-codex', catalogModel.id).combined,
         name: catalogModel.displayName || discovered?.name || builtIn?.name || catalogModel.id,
+        ...(catalogModel.effortLevels ? { effortLevels: catalogModel.effortLevels } : {}),
         provider: 'openai-codex' as AIProviderType,
         ...(contextWindow !== undefined ? { contextWindow } : {}),
         ...(maxTokens !== undefined ? { maxTokens } : {}),

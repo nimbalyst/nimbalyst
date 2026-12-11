@@ -38,6 +38,7 @@ const EFFORT_RANK: Record<EffortLevel, number> = {
  * ceiling is rejected by codex, so callers clamp rather than pass through.
  */
 const CODEX_EFFORT_CEILINGS: Readonly<Record<string, EffortLevel>> = {
+  'gpt-6.3-astra': 'ultra',
   'gpt-6.2-sol': 'ultra',
   'gpt-6.2-astra': 'ultra',
   'gpt-6-astra': 'ultra',
@@ -114,7 +115,9 @@ export function registerModelEffortLevels(models: readonly { id: string; effortL
  */
 export function getRegisteredEffortLevels(modelId?: string): EffortLevel[] {
   if (!modelId) return [];
-  const exact = registeredEffortLevels.get(modelId);
+  // Codex passes the bare model id to its thread transports.
+  const exact = registeredEffortLevels.get(modelId)
+    ?? (!modelId.includes(':') ? registeredEffortLevels.get(`openai-codex:${modelId}`) : undefined);
   if (exact) return [...exact];
   const suffix = /^(.+)-(low|medium|high|xhigh|max|ultra)$/.exec(modelId);
   const family = suffix ? registeredEffortLevels.get(suffix[1]) : undefined;
@@ -158,7 +161,7 @@ export function resolveEffortCeiling(modelId?: string): EffortLevel {
     return reported[reported.length - 1];
   }
   const raw = stripProviderPrefix(modelId);
-  if (modelId.toLowerCase().startsWith('openai-codex') || raw in CODEX_EFFORT_CEILINGS) {
+  if (modelId.toLowerCase().startsWith('openai-codex') || (!modelId.includes(':') && raw in CODEX_EFFORT_CEILINGS)) {
     return resolveCodexEffortCeiling(modelId);
   }
   return DEFAULT_EFFORT_CEILING;

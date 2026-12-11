@@ -156,6 +156,13 @@ export const CLAUDE_MODELS: ModelDefinition[] = [
 
 export const OPENAI_MODELS: ModelDefinition[] = [
   {
+    id: 'gpt-6.3-astra',
+    displayName: 'GPT-6.3 Astra',
+    shortName: '6.3 Astra',
+    maxTokens: 128000,
+    contextWindow: 1050000,
+  },
+  {
     id: 'gpt-6.1-sol',
     displayName: 'GPT-6.1 Sol',
     shortName: '6.1 Sol',

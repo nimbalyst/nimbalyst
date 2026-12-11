@@ -10,6 +10,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
+import { EFFORT_LEVELS, type EffortLevel } from '../../effortLevels';
 import { JsonRpcClient } from './jsonRpcClient';
 import { getCodexVendorPathEntries } from './codexAppServerBinary';
 
@@ -18,6 +19,7 @@ export interface CodexCatalogModel {
   displayName?: string;
   hidden: boolean;
   isDefault: boolean;
+  effortLevels?: EffortLevel[];
 }
 
 export interface ListCodexCatalogModelsOptions {
@@ -47,11 +49,16 @@ export function parseCodexModelListPage(result: unknown): { models: CodexCatalog
       ? item.model.trim()
       : typeof item.id === 'string' ? item.id.trim() : '';
     if (!id) continue;
+    const efforts = Array.isArray(item.supportedReasoningEfforts)
+      ? item.supportedReasoningEfforts.map(option => option?.reasoningEffort)
+      : [];
+    const effortLevels = EFFORT_LEVELS.map(level => level.key).filter(key => efforts.includes(key));
     models.push({
       id,
       displayName: typeof item.displayName === 'string' && item.displayName.trim() ? item.displayName.trim() : undefined,
       hidden: item.hidden === true,
       isDefault: item.isDefault === true,
+      ...(effortLevels.length ? { effortLevels } : {}),
     });
   }
   const nextCursor = typeof record.nextCursor === 'string' && record.nextCursor ? record.nextCursor : null;
