@@ -684,11 +684,14 @@ describe('ai:cancelRequest (#1744)', () => {
   // up after the wait (nothing stays pending once Stop has returned), and not
   // to one the user started by pressing Enter in the CLI terminal themselves.
   type AfterEnter = 'turn shows running within the wait' | 'turn shows running after the wait'
-    | 'the user presses Enter in the terminal, then a turn runs';
+    | 'the user presses Enter in the terminal, then a turn runs'
+    | 'the user started a turn themselves before pressing Stop';
   it.each<[AfterEnter, string[]]>([
     ['turn shows running within the wait', ['\x03']],
     ['turn shows running after the wait', []],
     ['the user presses Enter in the terminal, then a turn runs', []],
+    // The Stop was pressed after that turn began, so it is the one being stopped.
+    ['the user started a turn themselves before pressing Stop', ['\x03']],
   ])('cli: Stop just after our Enter (%s)', async (order, expected) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     try {
@@ -699,6 +702,11 @@ describe('ai:cancelRequest (#1744)', () => {
       // Our submit wrote Enter just before the Stop.
       beginClaudeCliTyping(sessionId)(true);
       await vi.advanceTimersByTimeAsync(10);
+      if (order === 'the user started a turn themselves before pressing Stop') {
+        noteClaudeCliUserTerminalInput(sessionId, 'my own prompt\r');
+        cli = 'running';
+        await vi.advanceTimersByTimeAsync(500);
+      }
       const stopped = stopClaudeCliTurn(sessionId, (_id, options) => escalateClaudeCliInterrupt({
         write: (data) => { pty.push(data); if (data === '\x03') cli = 'idle'; },
         kill: () => {},

@@ -1,8 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { escalateClaudeCliInterrupt, CLAUDE_CLI_INTERRUPT } from '../claudeCliInterrupt';
 import {
-  beginClaudeCliTyping,
-  claudeCliUserEnteredAfterOurEnter,
+  claudeCliUserEnteredSince,
   forgetClaudeCliSession,
   noteClaudeCliUserTerminalInput,
 } from '../claudeCliTurnTracker';
@@ -184,23 +183,23 @@ describe('just-submitted wait and the user typing in the CLI terminal (#1744)', 
     expect(outcome.resolvedAfter).toBe('not-started');
   });
 
-  it('knows the user pressed Enter after ours, and ignores input that submits nothing', () => {
+  it('knows whether the user pressed Enter since a given moment, and ignores input that submits nothing', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const id = 's-user-enter';
-      beginClaudeCliTyping(id)(true);
-      expect(claudeCliUserEnteredAfterOurEnter(id)).toBe(false);
+      const stopBeganAt = Date.now();
+      expect(claudeCliUserEnteredSince(id, stopBeganAt)).toBe(false);
       vi.advanceTimersByTime(50);
       noteClaudeCliUserTerminalInput(id, '\x1b[I');
       noteClaudeCliUserTerminalInput(id, 'half a thought');
-      expect(claudeCliUserEnteredAfterOurEnter(id)).toBe(false);
+      expect(claudeCliUserEnteredSince(id, stopBeganAt)).toBe(false);
       noteClaudeCliUserTerminalInput(id, 'do something else\r');
-      expect(claudeCliUserEnteredAfterOurEnter(id)).toBe(true);
-      // Our next prompt starts a new question.
+      expect(claudeCliUserEnteredSince(id, stopBeganAt)).toBe(true);
+      // A Stop that begins later is not affected by that earlier Enter.
       vi.advanceTimersByTime(50);
-      beginClaudeCliTyping(id)(true);
-      expect(claudeCliUserEnteredAfterOurEnter(id)).toBe(false);
+      expect(claudeCliUserEnteredSince(id, Date.now())).toBe(false);
       forgetClaudeCliSession(id);
+      expect(claudeCliUserEnteredSince(id, stopBeganAt)).toBe(false);
     } finally {
       vi.useRealTimers();
     }

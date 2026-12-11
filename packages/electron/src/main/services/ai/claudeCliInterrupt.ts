@@ -45,8 +45,8 @@ export interface ClaudeCliInterruptDeps {
   justSubmitted?: boolean;
   /**
    * With `justSubmitted`: true once the user has pressed Enter in the CLI
-   * terminal themselves since our Enter (#1744). A turn seen running after
-   * that may be theirs, so nothing is written.
+   * terminal themselves since the Stop began (#1744). A turn seen running
+   * after that may be one they started after it, so nothing is written.
    */
   abandoned?: () => boolean;
 }

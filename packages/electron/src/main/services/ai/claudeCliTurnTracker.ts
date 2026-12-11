@@ -30,9 +30,8 @@ const typing = new Map<string, { settled: Promise<void>; resolve: () => void }>(
 const lastUserEnterAt = new Map<string, number>();
 
 /**
- * The user typed into the session's CLI terminal (#1744). Their Enter is
- * remembered so a Stop waiting for the turn our own Enter started can tell
- * that a turn showing up now may be theirs. Input that submits nothing (text
+ * The user typed into the session's CLI terminal (#1744). The time of
+ * their Enter is remembered for `claudeCliUserEnteredSince`. Input that submits nothing (text
  * without Enter, focus and mouse reports) is ignored.
  */
 export function noteClaudeCliUserTerminalInput(sessionId: string, data: string): void {
@@ -40,14 +39,14 @@ export function noteClaudeCliUserTerminalInput(sessionId: string, data: string):
 }
 
 /**
- * True when the user pressed Enter in the CLI terminal at or after our own
- * last Enter for the session. From then on a running turn is not known to be
- * the one our prompt started, so a Stop must not interrupt on its account.
+ * True when the user pressed Enter in the CLI terminal at or after `since`.
+ * A Stop passes the moment it began: an Enter after that means a turn showing
+ * up now may be one the user started after asking for the Stop, which the
+ * Stop must not interrupt. An Enter before the Stop began does not count; a
+ * turn the user started and then stopped is the one being stopped.
  */
-export function claudeCliUserEnteredAfterOurEnter(sessionId: string): boolean {
-  const ours = lastEnterAt.get(sessionId);
-  const theirs = lastUserEnterAt.get(sessionId);
-  return ours !== undefined && theirs !== undefined && theirs >= ours;
+export function claudeCliUserEnteredSince(sessionId: string, since: number): boolean {
+  return (lastUserEnterAt.get(sessionId) ?? -Infinity) >= since;
 }
 
 /** The PID watcher reported a turn-state change for the session. */
@@ -94,8 +93,6 @@ export function beginClaudeCliTyping(sessionId: string): (entered: boolean) => v
     done = true;
     if (entered) {
       const now = Date.now();
-      // A new prompt of ours: an earlier Enter by the user no longer matters.
-      lastUserEnterAt.delete(sessionId);
       lastEnterAt.set(sessionId, now);
       unconfirmedEnterAt.set(sessionId, now);
     }

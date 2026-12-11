@@ -4,7 +4,7 @@ import { beginSessionStop } from './sessionStopGeneration';
 import {
   claudeCliEnterWrittenSince,
   claudeCliTypingSettled,
-  claudeCliUserEnteredAfterOurEnter,
+  claudeCliUserEnteredSince,
 } from './claudeCliTurnTracker';
 import type { QueuedPrompt } from '../PGLiteQueuedPromptsStore';
 
@@ -96,8 +96,9 @@ export interface ClaudeCliStopInterruptOptions {
   justSubmitted: boolean;
   /**
    * True once the user has pressed Enter in the CLI terminal themselves since
-   * our Enter. A turn that shows running after that may be theirs, so the
-   * wait for a just-submitted turn gives up without writing anything.
+   * this Stop began. A turn that shows running after that may be one they
+   * started after asking for the Stop, so the wait for a just-submitted turn
+   * gives up without writing anything.
    */
   abandoned: () => boolean;
 }
@@ -157,7 +158,7 @@ async function runClaudeCliStop<R>(
   // stopped by pressing Stop again.
   const result = await interrupt(sessionId, {
     justSubmitted,
-    abandoned: () => claudeCliUserEnteredAfterOurEnter(sessionId),
+    abandoned: () => claudeCliUserEnteredSince(sessionId, stopBeganAt),
   });
   return result;
 }
