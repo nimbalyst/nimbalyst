@@ -117,7 +117,43 @@ describe('escalateClaudeCliInterrupt after our own Enter (#1744)', () => {
     const h = harness(['idle'], true);
     const outcome = await h.result;
     expect(h.writes).toEqual([]);
-    expect(outcome.resolvedAfter).toBe('already-idle');
+    expect(outcome.resolvedAfter).toBe('not-started');
+  });
+
+  // Review round 4: an unknown reading (the PID file unreadable or unparsable)
+  // is "not yet known", never permission to write.
+  it('writes nothing for idle, then unknown, then idle (a local command)', async () => {
+    const h = harness(['idle', null, 'idle'], true);
+    const outcome = await h.result;
+    expect(h.writes).toEqual([]);
+    expect(h.kills).toEqual([]);
+    expect(outcome.resolvedAfter).toBe('not-started');
+  });
+
+  it('writes exactly one Ctrl-C for idle, then unknown, then running', async () => {
+    const h = harness(['idle', null, 'running', 'idle'], true);
+    const outcome = await h.result;
+    expect(h.writes).toEqual([CLAUDE_CLI_INTERRUPT]);
+    expect(h.kills).toEqual([]);
+    expect(outcome.resolvedAfter).toBe('first-interrupt');
+  });
+
+  it('writes nothing and sends no SIGINT when the state stays unknown to the bound', async () => {
+    const h = harness([null], true);
+    const outcome = await h.result;
+    expect(h.writes).toEqual([]);
+    expect(h.kills).toEqual([]);
+    expect(outcome.resolvedAfter).toBe('not-started');
+  });
+
+  // Unchanged from before #1744: without a just-submitted prompt, an initial
+  // unknown reading escalates (an unobservable turn is not a resolved one).
+  it('without a just-submitted prompt, an initial unknown reading still writes Ctrl-C', async () => {
+    const h = harness([null, 'idle']);
+    const outcome = await h.result;
+    expect(h.writes).toEqual([CLAUDE_CLI_INTERRUPT]);
+    expect(h.kills).toEqual([]);
+    expect(outcome.resolvedAfter).toBe('first-interrupt');
   });
 });
 

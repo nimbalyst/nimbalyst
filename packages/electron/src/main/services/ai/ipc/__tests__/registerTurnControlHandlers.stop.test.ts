@@ -79,7 +79,7 @@ import { SessionProcessingGuard, tryClaimAndDispatchNextQueuedPrompt } from '../
 import { flushNextClaudeCliQueuedPrompt } from '../../claudeCliQueueFlush';
 import { ptyWriteDelay, submitClaudeCliPrompt } from '../../claudeCliSubmit';
 import { flushNextClaudeCliQueuedPromptForSession } from '../../claudeCliQueueFlushSingleton';
-import { noteClaudeCliTurnState } from '../../claudeCliTurnTracker';
+import { CLI_LATE_INTERRUPT_MS, beginClaudeCliTyping, forgetClaudeCliSession, noteClaudeCliTurnState } from '../../claudeCliTurnTracker';
 import { escalateClaudeCliInterrupt } from '../../claudeCliInterrupt';
 
 describe('ai:cancelRequest (#1744)', () => {
@@ -678,6 +678,56 @@ describe('ai:cancelRequest (#1744)', () => {
     await scheduler.onWorkspaceOpened('/ws');
     await settleTicks();
     expect(executor).toHaveBeenCalledTimes(withStop ? 0 : 1);
+  });
+  // Review round 4: our Enter was written, Stop ran, and the PID file read
+  // idle for the whole wait. The turn may still start afterwards. The
+  // interrupt for that submission stays pending for a bounded period and fires
+  // once, only on the watcher observing the turn running, unless dropped.
+  type LateCase = 'turn starts within the bound' | 'the bound passes' | 'we submit another prompt'
+    | 'the CLI exits' | 'a new Stop takes over';
+  it.each<[LateCase, string[]]>([
+    ['turn starts within the bound', ['\x03']],
+    ['the bound passes', []],
+    ['we submit another prompt', []],
+    ['the CLI exits', []],
+    ['a new Stop takes over', []],
+  ])('cli: a turn that starts after Stop\'s wait (%s)', async (late, expected) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const sessionId = `late-${Math.random().toString(36).slice(2)}`;
+      noteClaudeCliTurnState(sessionId, 'idle');
+      const pty: string[] = [];
+      let cli: 'idle' | 'running' = 'idle';
+      const stop = () => stopClaudeCliTurn(sessionId, (_id, options) => escalateClaudeCliInterrupt({
+        write: (data) => { pty.push(data); if (data === '\x03') cli = 'idle'; },
+        kill: () => {},
+        readTurnState: async () => cli,
+        justSubmitted: options?.justSubmitted,
+      }));
+      // Our submit wrote Enter just before the Stop.
+      beginClaudeCliTyping(sessionId)(true);
+      const first = stop();
+      await vi.advanceTimersByTimeAsync(5_000);
+      await first;
+      expect(pty).toEqual([]);
+
+      if (late === 'the bound passes') await vi.advanceTimersByTimeAsync(CLI_LATE_INTERRUPT_MS + 1_000);
+      if (late === 'we submit another prompt') beginClaudeCliTyping(sessionId)(true);
+      if (late === 'the CLI exits') forgetClaudeCliSession(sessionId);
+      if (late === 'a new Stop takes over') {
+        const second = stop();
+        await vi.advanceTimersByTimeAsync(5_000);
+        await second;
+      }
+      // The turn starts; the PID watcher reports it.
+      await vi.advanceTimersByTimeAsync(1_000);
+      cli = 'running';
+      noteClaudeCliTurnState(sessionId, 'running');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(pty).toEqual(expected);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

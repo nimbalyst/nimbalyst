@@ -1,7 +1,12 @@
 import { BrowserWindow } from 'electron';
 import { logger } from '../../utils/logger';
 import { beginSessionStop } from './sessionStopGeneration';
-import { claudeCliEnterWrittenSince, claudeCliTypingSettled } from './claudeCliTurnTracker';
+import {
+  armLateClaudeCliInterrupt,
+  claudeCliEnterWrittenSince,
+  claudeCliTypingSettled,
+  dropLateClaudeCliInterrupt,
+} from './claudeCliTurnTracker';
 import type { QueuedPrompt } from '../PGLiteQueuedPromptsStore';
 
 /**
@@ -100,6 +105,8 @@ export async function stopClaudeCliTurn<R>(
   interrupt: (sessionId: string, options: ClaudeCliStopInterruptOptions) => Promise<R>,
 ): Promise<R> {
   const stopBeganAt = Date.now();
+  // This Stop takes over from a previous Stop's pending late interrupt.
+  dropLateClaudeCliInterrupt(sessionId);
   // Held through the interrupt: the CLI going idle is what flushes the queue.
   const endStop = beginSessionStop(sessionId);
   try {
@@ -139,5 +146,16 @@ async function runClaudeCliStop<R>(
   // never between its bytes.
   await claudeCliTypingSettled(sessionId);
   const justSubmitted = claudeCliEnterWrittenSince(sessionId, stopBeganAt - CLI_JUST_SUBMITTED_WINDOW_MS);
-  return interrupt(sessionId, { justSubmitted });
+  const result = await interrupt(sessionId, { justSubmitted });
+  // The submitted prompt's turn did not show as running within the wait. It
+  // may still start: keep this one interrupt pending, bounded, firing only if
+  // the turn is observed running (see armLateClaudeCliInterrupt). Stop itself
+  // returns now.
+  if (justSubmitted && (result as { resolvedAfter?: string } | null)?.resolvedAfter === 'not-started') {
+    armLateClaudeCliInterrupt(sessionId, () => {
+      void Promise.resolve(interrupt(sessionId, { justSubmitted: true })).catch((error) =>
+        logger.main.error(`[AIService] Stop: late interrupt failed for ${sessionId} (#1744):`, error));
+    });
+  }
+  return result;
 }
