@@ -1,4 +1,5 @@
 import { reservePromptAnswer } from '../services/ai/PromptAnswerReservation';
+import { ALREADY_ANSWERED, claimPromptAnswer, releasePromptAnswer } from '../services/ai/promptAnswerGate';
 import { cancelCommitProposalOnce, acceptsCommitProposalResponse } from '../services/ai/CommitProposalExecution';
 import { hasLiveInteractivePrompt } from "../mcp/tools/interactivePromptLiveness";
 import { SessionCommitService } from "../services/SessionCommitService";
@@ -22,6 +23,19 @@ import {
   sessionFallbackMayCarryAnswer,
 } from "../mcp/tools/interactivePromptFallback";
 
+type RespondToPromptParams = {
+  sessionId: string;
+  promptId: string;
+  promptType:
+    | "permission_request"
+    | "ask_user_question_request"
+    | "exit_plan_mode_request"
+    | "git_commit_proposal_request"
+    | "request_user_input_request";
+  response: any;
+  respondedBy: "desktop" | "mobile";
+};
+
 export function registerSessionPromptResponseHandler(): void {
   /**
    * Respond to an interactive prompt.
@@ -29,21 +43,27 @@ export function registerSessionPromptResponseHandler(): void {
    */
   safeHandle(
     "messages:respond-to-prompt",
-    async (
-      event,
-      params: {
-        sessionId: string;
-        promptId: string;
-        promptType:
-          | "permission_request"
-          | "ask_user_question_request"
-          | "exit_plan_mode_request"
-          | "git_commit_proposal_request"
-          | "request_user_input_request";
-        response: any;
-        respondedBy: "desktop" | "mobile";
+    async (event, params: RespondToPromptParams) => {
+      // At most one answer per prompt id, claimed before the first await (#2126).
+      // A duplicate returns here and never reaches orphan recovery.
+      if (!claimPromptAnswer(params?.sessionId, params?.promptId)) return ALREADY_ANSWERED;
+      let written = false;
+      try {
+        const result = await respondToPrompt(event, params, () => { written = true; });
+        if (result?.success) written = true;
+        return result;
+      } finally {
+        if (!written) releasePromptAnswer(params?.sessionId, params?.promptId);
       }
-    ) => {
+    }
+  );
+}
+
+async function respondToPrompt(
+  event: Electron.IpcMainInvokeEvent,
+  params: RespondToPromptParams,
+  markWritten: () => void,
+): Promise<any> {
       try {
         const { sessionId, promptId, promptType, response, respondedBy } =
           params;
@@ -178,6 +198,7 @@ export function registerSessionPromptResponseHandler(): void {
             false,
           ]
         );
+        markWritten();
 
         // Drive the canonical transformer forward immediately so the
         // associated tool_call event (e.g. developer_git_commit_proposal)
@@ -402,6 +423,4 @@ export function registerSessionPromptResponseHandler(): void {
         console.error("[SessionHandlers] Failed to respond to prompt:", error);
         return { success: false, error: String(error) };
       }
-    }
-  );
 }

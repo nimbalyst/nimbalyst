@@ -290,7 +290,7 @@ describe('supersedeOpenQuestions', () => {
       message: expect.stringContaining('thirty minutes of typing'),
     }));
 
-    expect(await respondToForm('form_orphan', { answers })).toEqual({ success: false, error: 'This form is already closed.' });
+    expect(await respondToForm('form_orphan', { answers })).toMatchObject({ success: false });
     expect(resume).toHaveBeenCalledTimes(1);
   });
 

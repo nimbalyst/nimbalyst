@@ -239,3 +239,59 @@ describe('a prompt pending in main with no transcript row loaded', () => {
     expect(String(lines[0][0])).toContain('ask-orphan');
   });
 });
+
+// #2126 review V3-02: submitted state lived in component state, so the row
+// widget that takes over from the fallback (or a second panel) showed an
+// answerable form for a prompt that was already answered.
+describe('a prompt answered in one widget instance', () => {
+  it('AskUserQuestion: the row widget mounted after the fallback submitted shows submitted and cannot submit', async () => {
+    clearAskUserQuestionDraft('ask-handover');
+    const prompt: PendingQuestionPrompt = {
+      promptId: 'ask-handover',
+      promptType: 'ask_user_question_request',
+      data: { questions: ASK_ARGS.questions },
+    };
+    const fallback = render(
+      <JotaiProvider store={store}>
+        <PendingQuestionFallback sessionId={SESSION_ID} prompts={[prompt]} messages={[]} />
+      </JotaiProvider>,
+    );
+    await act(async () => {});
+    const red = screen.getAllByTestId('ask-user-question-option').find(el => el.getAttribute('data-option-label') === 'Red')!;
+    fireEvent.click(red.querySelector('button') ?? red);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('ask-user-question-submit'));
+    });
+    fallback.unmount();
+
+    render(
+      <JotaiProvider store={store}>
+        <AskUserQuestionWidget message={toolMessage('AskUserQuestion', 'ask-handover', ASK_ARGS)} sessionId={SESSION_ID} isExpanded onToggle={() => {}} />
+      </JotaiProvider>,
+    );
+    await act(async () => {});
+    expect(screen.getByTestId('ask-user-question-completed')).not.toBeNull();
+    expect(screen.queryByTestId('ask-user-question-submit')).toBeNull();
+    expect(host.askUserQuestionSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it('PromptForUserInput: a second panel on the same prompt shows submitted and cannot submit', async () => {
+    clearRequestUserInputDraft('form-two-panels');
+    const panel = () => (
+      <JotaiProvider store={store}>
+        <RequestUserInputWidget message={toolMessage('PromptForUserInput', 'form-two-panels', FORM_ARGS)} sessionId={SESSION_ID} isExpanded onToggle={() => {}} />
+      </JotaiProvider>
+    );
+    const first = render(panel());
+    await act(async () => {});
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('request-user-input-submit'));
+    });
+    first.unmount();
+    render(panel());
+    await act(async () => {});
+    expect(screen.getByTestId('request-user-input-widget').getAttribute('data-state')).toBe('completed');
+    expect(screen.queryByTestId('request-user-input-submit')).toBeNull();
+    expect(host.requestUserInputSubmit).toHaveBeenCalledTimes(1);
+  });
+});

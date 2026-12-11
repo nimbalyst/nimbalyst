@@ -12,7 +12,8 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAtom, useAtomValue } from 'jotai';
+import { useAtom, useAtomValue, useStore } from 'jotai';
+import { questionSubmissionAtom, IDLE_QUESTION_SUBMISSION } from './questionSubmission';
 
 import { ReorderList } from './shared/ReorderList';
 
@@ -804,9 +805,12 @@ export const RequestUserInputWidget: React.FC<CustomToolWidgetProps> = ({ messag
     [setDraft],
   );
 
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [hasResponded, setHasResponded] = useState(false);
-  const [localResult, setLocalResult] = useState<{ answers: Record<string, RequestUserInputAnswer>; cancelled?: boolean } | null>(null);
+  // Shared per tool call id, so every instance of this form agrees (#2126).
+  const jotaiStore = useStore();
+  const [submission, setSubmission] = useAtom(questionSubmissionAtom(promptId));
+  const isSubmitting = submission.isSubmitting;
+  const localResult = submission.localResult as { answers: Record<string, RequestUserInputAnswer>; cancelled?: boolean } | null;
+  const hasResponded = localResult !== null;
 
   const allValid = useMemo(() => {
     if (!args) return false;
@@ -816,33 +820,34 @@ export const RequestUserInputWidget: React.FC<CustomToolWidgetProps> = ({ messag
   const handleSubmit = useCallback(async () => {
     if (!host || !args || hasResponded || !isPending || !allValid) return;
     const answers = draftToAnswers(args, draft);
-    setIsSubmitting(true);
-    setLocalResult({ answers });
-    setHasResponded(true);
+    // Taken synchronously from the store so a second click, or another
+    // instance of this form, cannot submit in between (#2126).
+    if (jotaiStore.get(questionSubmissionAtom(promptId)).localResult !== null) return;
+    setSubmission({ isSubmitting: true, localResult: { answers } });
     try {
       await host.requestUserInputSubmit(promptId, answers);
       clearRequestUserInputDraft(promptId);
     } catch (error) {
       console.error('[RequestUserInputWidget] Failed to submit:', error);
-      setLocalResult(null);
-      setHasResponded(false);
+      setSubmission(IDLE_QUESTION_SUBMISSION);
     } finally {
-      setIsSubmitting(false);
+      setSubmission(prev => ({ ...prev, isSubmitting: false }));
     }
   }, [host, args, draft, promptId, hasResponded, isPending, allValid]);
 
   const handleCancel = useCallback(async () => {
     if (!host || hasResponded || !isPending) return;
-    setIsSubmitting(true);
-    setLocalResult({ answers: {}, cancelled: true });
-    setHasResponded(true);
+    // Taken synchronously from the store so a second click, or another
+    // instance of this form, cannot submit in between (#2126).
+    if (jotaiStore.get(questionSubmissionAtom(promptId)).localResult !== null) return;
+    setSubmission({ isSubmitting: true, localResult: { answers: {}, cancelled: true } });
     try {
       await host.requestUserInputCancel(promptId);
       clearRequestUserInputDraft(promptId);
     } catch (error) {
       console.error('[RequestUserInputWidget] Failed to cancel:', error);
     } finally {
-      setIsSubmitting(false);
+      setSubmission(prev => ({ ...prev, isSubmitting: false }));
     }
   }, [host, promptId, hasResponded, isPending]);
 

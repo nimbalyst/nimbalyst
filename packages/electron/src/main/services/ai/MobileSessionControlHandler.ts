@@ -25,6 +25,7 @@ import {
 } from '../../mcp/tools/interactiveToolHandlers';
 import { deliverMobilePromptResponse } from './MobilePromptDelivery';
 import { isInteractivePromptClosed } from './questionTerminalResultLookup';
+import { claimPromptAnswer } from './promptAnswerGate';
 import { handleGitCommitResponse } from './MobileGitCommitResponse';
 import { buildToolPermissionResponseRecord } from './claudeCliToolPermission';
 import { findWindowByWorkspace } from '../../window/WindowManager';
@@ -345,6 +346,13 @@ async function handleRequestUserInputResponse(
   log.info(
     `[Mobile] RequestUserInput response: promptId=${promptId}, sessionId=${sessionId}, cancelled=${response.cancelled === true}`,
   );
+  // The same one-answer claim the desktop response handler takes (#2126),
+  // before the first await. Delivery below is durable and not awaited, so the
+  // claim is kept.
+  if (!claimPromptAnswer(sessionId, promptId)) {
+    log.warn(`[Mobile] RequestUserInput response refused, prompt already answered: ${promptId}`);
+    return;
+  }
   // A form closed by a newer user turn must not be answered, and must never
   // reach the session fallback channel where it could settle a newer form.
   if (await isInteractivePromptClosed(sessionId, promptId)) {

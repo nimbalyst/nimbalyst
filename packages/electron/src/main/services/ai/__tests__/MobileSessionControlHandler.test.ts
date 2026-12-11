@@ -25,6 +25,11 @@ const mocks = vi.hoisted(() => {
 
 vi.mock('../PromptAnswerReservation', () => ({ reservePromptAnswer: () => true }));
 
+vi.mock('../questionTerminalResultLookup', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../questionTerminalResultLookup')>()),
+  isInteractivePromptClosed: vi.fn(async () => false),
+}));
+
 vi.mock('../codexQuestionDelivery', () => ({ deliverCodexQuestionAnswer: mocks.deliverCodex }));
 
 vi.mock('electron', async () => ({
@@ -108,6 +113,7 @@ vi.mock('../../WorktreeStore', () => ({
   createWorktreeStore: mocks.createWorktreeStore,
 }));
 
+import { claimPromptAnswer } from '../promptAnswerGate';
 import { initMobileSessionControlHandler, resolveExactVoicePromptResponse, resolveGitCommitWorkspacePath, resolveVoicePromptResponse } from '../MobileSessionControlHandler';
 
 describe('MobileSessionControlHandler', () => {
@@ -469,6 +475,36 @@ describe('MobileSessionControlHandler', () => {
 // #1744: Stop from the phone is the same user Stop as the desktop button. It
 // used to abort the provider itself and roll the in-flight prompt back to
 // pending, so the queue ran on as soon as the aborted turn went idle.
+// #2126 review V3-02: a form answered on the desktop must not take a second
+// answer from the phone while the first is still being written.
+describe('mobile PromptForUserInput answer', () => {
+  beforeEach(() => {
+    mocks.createMessage.mockReset();
+    mocks.getSession.mockResolvedValue({ provider: 'claude-code' });
+    mocks.getProvider.mockReturnValue(null);
+  });
+  const answer = (promptId: string) => resolveVoicePromptResponse('session-1', {
+    promptType: 'request_user_input',
+    promptId,
+    response: { answers: { ok: { type: 'confirm', value: true } }, cancelled: false },
+  } as any);
+
+  it('is written once when no other answer was taken', async () => {
+    answer('toolu_phone_only');
+    answer('toolu_phone_only');
+    await vi.waitFor(() => expect(mocks.createMessage).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('is refused when the desktop already claimed the answer', async () => {
+    expect(claimPromptAnswer('session-1', 'toolu_desktop_first')).toBe(true);
+    answer('toolu_desktop_first');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mocks.createMessage).not.toHaveBeenCalled();
+  });
+});
+
 describe('mobile Stop', () => {
   it('goes through the shared Stop path instead of aborting and re-queueing on its own', async () => {
     const abort = vi.fn();

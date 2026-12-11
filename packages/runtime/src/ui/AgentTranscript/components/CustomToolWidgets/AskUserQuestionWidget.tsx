@@ -9,7 +9,8 @@
  */
 
 import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react';
-import { useAtom, useAtomValue } from 'jotai';
+import { useAtom, useAtomValue, useStore } from 'jotai';
+import { questionSubmissionAtom, IDLE_QUESTION_SUBMISSION } from './questionSubmission';
 import type { CustomToolWidgetProps } from './index';
 import { interactiveWidgetHostAtom } from '../../../../store/atoms/interactiveWidgetHost';
 import {
@@ -191,9 +192,12 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
     primedRef.current = true;
   }, [questions, parsedAnswers, draft, setDraft]);
 
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [hasResponded, setHasResponded] = useState(false);
-  const [localResult, setLocalResult] = useState<{ answers: Record<string, string>; cancelled?: boolean } | null>(null);
+  // Shared per tool call id, so every instance of this form agrees (#2126).
+  const jotaiStore = useStore();
+  const [submission, setSubmission] = useAtom(questionSubmissionAtom(questionId));
+  const isSubmitting = submission.isSubmitting;
+  const localResult = submission.localResult as { answers: Record<string, string>; cancelled?: boolean } | null;
+  const hasResponded = localResult !== null;
   const otherInputRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
 
   // Handle option toggle
@@ -284,9 +288,10 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
       return;
     }
 
-    setIsSubmitting(true);
-    setLocalResult({ answers });
-    setHasResponded(true);
+    // Taken synchronously from the store so a second click, or another
+    // instance of this form, cannot submit in between (#2126).
+    if (jotaiStore.get(questionSubmissionAtom(questionId)).localResult !== null) return;
+    setSubmission({ isSubmitting: true, localResult: { answers } });
 
     try {
       await host.askUserQuestionSubmit(questionId, answers);
@@ -294,10 +299,9 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
       clearAskUserQuestionDraft(questionId);
     } catch (error) {
       console.error('[AskUserQuestionWidget] Failed to submit:', error);
-      setLocalResult(null);
-      setHasResponded(false);
+      setSubmission(IDLE_QUESTION_SUBMISSION);
     } finally {
-      setIsSubmitting(false);
+      setSubmission(prev => ({ ...prev, isSubmitting: false }));
     }
   }, [host, questionId, questions, selections, otherSelected, otherText, hasResponded, isPending]);
 
@@ -305,9 +309,10 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
   const handleCancel = useCallback(async () => {
     if (!host || hasResponded || !isPending) return;
 
-    setIsSubmitting(true);
-    setLocalResult({ answers: {}, cancelled: true });
-    setHasResponded(true);
+    // Taken synchronously from the store so a second click, or another
+    // instance of this form, cannot submit in between (#2126).
+    if (jotaiStore.get(questionSubmissionAtom(questionId)).localResult !== null) return;
+    setSubmission({ isSubmitting: true, localResult: { answers: {}, cancelled: true } });
 
     try {
       await host.askUserQuestionCancel(questionId);
@@ -315,7 +320,7 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
     } catch (error) {
       console.error('[AskUserQuestionWidget] Failed to cancel:', error);
     } finally {
-      setIsSubmitting(false);
+      setSubmission(prev => ({ ...prev, isSubmitting: false }));
     }
   }, [host, questionId, hasResponded, isPending]);
 
