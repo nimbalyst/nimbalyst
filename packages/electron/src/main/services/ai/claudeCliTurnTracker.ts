@@ -61,6 +61,17 @@ export function dropLateClaudeCliInterrupt(sessionId: string): void {
   lateInterrupts.delete(sessionId);
 }
 
+/**
+ * The user typed into the session's CLI terminal (#1744). Once they press
+ * Enter themselves, a turn that starts may be theirs and not the one our
+ * prompt was expected to start, so a pending late interrupt is dropped. Input
+ * that submits nothing (text without Enter, focus and mouse reports) leaves it
+ * armed.
+ */
+export function noteClaudeCliUserTerminalInput(sessionId: string, data: string): void {
+  if (data.includes('\r')) dropLateClaudeCliInterrupt(sessionId);
+}
+
 /** The PID watcher reported a turn-state change for the session. */
 export function noteClaudeCliTurnState(sessionId: string, state: ClaudeTurnState): void {
   watcherStates.set(sessionId, state);

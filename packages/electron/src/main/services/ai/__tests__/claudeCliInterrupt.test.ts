@@ -1,5 +1,11 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { escalateClaudeCliInterrupt, CLAUDE_CLI_INTERRUPT } from '../claudeCliInterrupt';
+import {
+  armLateClaudeCliInterrupt,
+  forgetClaudeCliSession,
+  noteClaudeCliTurnState,
+  noteClaudeCliUserTerminalInput,
+} from '../claudeCliTurnTracker';
 import type { ClaudeTurnState } from '../claudeCliPidState';
 
 /**
@@ -157,3 +163,27 @@ describe('escalateClaudeCliInterrupt after our own Enter (#1744)', () => {
   });
 });
 
+
+// A pending late interrupt was armed for a prompt we typed. Once the user
+// presses Enter in the CLI terminal themselves, a turn that starts may be
+// theirs, so the pending interrupt must not fire on it.
+describe('late interrupt and the user typing in the CLI terminal (#1744)', () => {
+  it('is dropped when the user presses Enter in the terminal', () => {
+    const fire = vi.fn();
+    armLateClaudeCliInterrupt('s-user-enter', fire);
+    noteClaudeCliUserTerminalInput('s-user-enter', 'do something else\r');
+    noteClaudeCliTurnState('s-user-enter', 'running');
+    expect(fire).not.toHaveBeenCalled();
+    forgetClaudeCliSession('s-user-enter');
+  });
+
+  it('survives terminal input that submits nothing', () => {
+    const fire = vi.fn();
+    armLateClaudeCliInterrupt('s-user-focus', fire);
+    noteClaudeCliUserTerminalInput('s-user-focus', '\x1b[I');
+    noteClaudeCliUserTerminalInput('s-user-focus', 'half a thought');
+    noteClaudeCliTurnState('s-user-focus', 'running');
+    expect(fire).toHaveBeenCalledTimes(1);
+    forgetClaudeCliSession('s-user-focus');
+  });
+});

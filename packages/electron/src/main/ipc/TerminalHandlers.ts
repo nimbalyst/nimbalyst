@@ -17,6 +17,7 @@ import {
 import { ensureClaudeCliSession, isClaudeCliInstalled } from '../services/ai/claudeCliLauncherSingleton';
 import { submitClaudeCliPromptProduction } from '../services/ai/claudeCliSubmitSingleton';
 import { switchClaudeCliModel } from '../services/ai/claudeCliModelSwitch';
+import { noteClaudeCliUserTerminalInput } from '../services/ai/claudeCliTurnTracker';
 import type { ClaudeCliDocumentContext } from '../services/ai/claudeCliPromptComposer';
 import type { ChatAttachment } from '@nimbalyst/runtime/ai/server/types';
 import { ShellDetector } from '../services/ShellDetector';
@@ -458,6 +459,7 @@ export function registerTerminalHandlers(): void {
    * Write data to a terminal (user input)
    */
   safeHandle('terminal:write', async (_event, sessionId: string, data: string) => {
+    noteClaudeCliUserTerminalInput(sessionId, data);
     manager.writeToTerminal(sessionId, data);
     return { success: true };
   });
