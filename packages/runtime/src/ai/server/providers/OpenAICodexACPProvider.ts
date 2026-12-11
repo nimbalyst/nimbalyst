@@ -49,6 +49,14 @@ interface OpenAICodexACPProviderDeps {
   permissionService?: ToolPermissionService;
 }
 
+/**
+ * @deprecated Codex sessions run on the app-server transport through
+ * `OpenAICodexProvider`. This provider cannot be turned on and gets no new
+ * sessions (see `ai/retiredProviders.ts`); it stays so sessions already stored
+ * as `openai-codex-acp` keep running, and is to be deleted in a later release.
+ * Do not add features to it. `CodexACPProtocol` is shared with the Gemini
+ * provider and is not deprecated.
+ */
 export class OpenAICodexACPProvider extends BaseAgentProvider {
   static readonly DEFAULT_MODEL = DEFAULT_MODELS['openai-codex-acp'];
   // Reuse the same fallback model catalog as the SDK provider; the underlying

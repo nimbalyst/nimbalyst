@@ -42,6 +42,7 @@ import { extractMessageText, extractUserPrompts } from './metaAgentMessageText';
 import type { NotificationOptions, NotificationResult } from './NotificationService';
 import type { MobilePushResult } from '@nimbalyst/runtime/sync/types';
 import { composeNotificationTitle } from '../../shared/notificationTitle';
+import { replaceDeprecatedSelection } from '@nimbalyst/runtime/ai/retiredProviders';
 
 type SessionStatusValue = 'idle' | 'running' | 'waiting_for_input' | 'error' | 'interrupted';
 type PromptType = 'permission_request' | 'ask_user_question_request' | 'exit_plan_mode_request';
@@ -558,7 +559,7 @@ export class MetaAgentService {
     const explicitModel = normalizeStoredChildModelIdentifier(explicitModelProvider, args.model ?? null);
     const model = explicitModel || defaultModel;
     const parsed = ModelIdentifier.tryParse(model);
-    const provider = (args.provider ||
+    const resolvedProvider = (args.provider ||
       parsed?.provider ||
       parentProvider ||
       'claude-code') as AIProviderType;
@@ -570,10 +571,14 @@ export class MetaAgentService {
     const parentModelProvider = parentModel
       ? (ModelIdentifier.tryParse(parentModel)?.provider ?? parentProvider)
       : null;
-    const normalizedModel =
+    const resolvedModel =
       explicitModel
-      || (parentModel && parentModelProvider === provider ? parentModel : null)
-      || ModelIdentifier.getDefaultModelId(provider);
+      || (parentModel && parentModelProvider === resolvedProvider ? parentModel : null)
+      || ModelIdentifier.getDefaultModelId(resolvedProvider);
+    // A new child never runs on a deprecated provider, whatever its parent runs on.
+    const replacedSelection = replaceDeprecatedSelection(resolvedProvider, resolvedModel);
+    const provider = replacedSelection.provider as AIProviderType;
+    const normalizedModel = replacedSelection.model;
 
     const callerProvidedTitle = !!args.title?.trim() && !args.provisionalTitle;
     const title = (args.title || this.deriveTitleFromPrompt(args.prompt) || 'Meta Task').trim();

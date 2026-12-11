@@ -454,6 +454,11 @@ describe('mobile create-session provider resolution', () => {
     expect(resolveMobileCreateModel({}, 'openai-codex:gpt-6')).toEqual({ provider: 'openai-codex', model: 'openai-codex:gpt-6' });
   });
 
+  it('creates on the main Codex provider when the phone or the desktop default names the deprecated ACP one', () => {
+    expect(resolveMobileCreateModel({}, 'openai-codex-acp:gpt-5.6-sol')).toEqual({ provider: 'openai-codex', model: 'openai-codex:gpt-5.6-sol' });
+    expect(resolveMobileCreateModel({ provider: 'openai-codex-acp', model: 'openai-codex-acp:gpt-5.5' }, 'claude-code:opus')).toEqual({ provider: 'openai-codex', model: 'openai-codex:gpt-5.5' });
+  });
+
   it('derives the provider from the model prefix when the phone sends a model but no provider', () => {
     expect(resolveMobileCreateModel({ model: 'copilot-cli:gpt-5.5' }, 'claude-code:opus')).toEqual({ provider: 'copilot-cli', model: 'copilot-cli:gpt-5.5' });
   });

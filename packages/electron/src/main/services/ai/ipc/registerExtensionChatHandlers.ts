@@ -13,6 +13,7 @@ import { type AIServiceContext } from './AIServiceContext';
 import { AIProvider, ModelRegistry, ProviderFactory } from '@nimbalyst/runtime/ai/server';
 import { type AIProviderType, type Message, ModelIdentifier, type ProviderConfig } from '@nimbalyst/runtime/ai/server/types';
 import { BrowserWindow } from 'electron';
+import { replaceDeprecatedSelection } from '@nimbalyst/runtime/ai/retiredProviders';
 
 /**
  * The extension SDK's AI surface: prompt dispatch, backend tool calls, model
@@ -34,7 +35,9 @@ export function registerExtensionChatHandlers(ctx: AIServiceContext): void {
     options: { prompt: string; sessionName?: string; provider?: string; model?: string; workspacePath?: string }
   ) => {
     const { prompt, sessionName } = options;
-    const provider = (options.provider || 'claude-code') as AIProviderType;
+    // An automation saved with a deprecated provider runs on its replacement.
+    const requested = replaceDeprecatedSelection(options.provider || 'claude-code', options.model);
+    const provider = requested.provider as AIProviderType;
     if (!prompt) {
       throw new Error('prompt is required');
     }
@@ -70,7 +73,7 @@ export function registerExtensionChatHandlers(ctx: AIServiceContext): void {
     }
 
     // Use explicitly requested model, or fall back to provider default
-    const model = options.model || await ModelRegistry.getDefaultModel(provider);
+    const model = requested.model || await ModelRegistry.getDefaultModel(provider);
     const providerConfig: any = {
       maxTokens: ctx.getProviderSetting(provider, 'maxTokens'),
       temperature: ctx.getProviderSetting(provider, 'temperature'),

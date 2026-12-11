@@ -22,6 +22,7 @@ import { registerRemoteSessionHandlers } from './registerRemoteSessionHandlers';
 import { loadForkHistory } from '../forkTranscriptHistory';
 import { database } from '../../../database/PGLiteDatabaseWorker';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { replaceDeprecatedSelection } from '@nimbalyst/runtime/ai/retiredProviders';
 
 /**
  * Session CRUD and the send-message entry point.
@@ -34,13 +35,17 @@ export function registerSessionHandlers(ctx: AIServiceContext): void {
   // Create new session with provider and model selection
   safeHandle('ai:createSession', async (
     event,
-    provider: AIProviderType,
+    requestedProvider: AIProviderType,
     documentContext?: DocumentContext,
     workspacePath?: string,
-    modelId?: string,
+    requestedModelId?: string,
     sessionType?: string,
     worktreeId?: string
   ) => {
+    // A new session never runs on a deprecated provider.
+    const replaced = replaceDeprecatedSelection(requestedProvider, requestedModelId);
+    const provider = replaced.provider as AIProviderType;
+    const modelId = replaced.model;
     // TODO: Debug logging - uncomment if needed
     //   provider,
     //   modelId,

@@ -48,7 +48,8 @@ export function buildEnabledProviders(
     // required -- but they still need models/hiddenModels forwarded, or hiding a
     // model in Settings does nothing to the session picker (#1382).
     'openai-codex': { enabled: s['openai-codex']?.enabled === true, ...lists(s['openai-codex']) },
-    'openai-codex-acp': { enabled: s['openai-codex-acp']?.enabled === true, ...lists(s['openai-codex-acp']) },
+    // Deprecated: never offered, whatever the stored setting says. Sessions already on it keep running.
+    'openai-codex-acp': { enabled: false, ...lists(s['openai-codex-acp']) },
     'opencode': { enabled: s['opencode']?.enabled === true, ...lists(s['opencode']) },
     'copilot-cli': { enabled: s['copilot-cli']?.enabled === true, ...lists(s['copilot-cli']) },
     'grok-build': { enabled: resolveProviderEnabled('grok-build', s['grok-build']), ...lists(s['grok-build']) },

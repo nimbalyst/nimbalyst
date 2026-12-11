@@ -7,6 +7,7 @@ import { getLocalHostDeviceId, isTargetedAtAnotherDevice, stampSessionHost } fro
 import type { SessionManager } from '@nimbalyst/runtime/ai/server';
 import { resolveProviderFromModel } from '@nimbalyst/runtime/ai/modelLabels';
 import { isKnownProviderId, offeredModelProviders } from '../sync/mobileOfferedModels';
+import { replaceDeprecatedSelection } from '@nimbalyst/runtime/ai/retiredProviders';
 import type { IndexPublishOutcome, SessionIndexData, SyncProvider } from '@nimbalyst/runtime/sync';
 
 /**
@@ -150,6 +151,15 @@ async function sendResponse(
  * that is not a known provider id is never used.
  */
 export function resolveMobileCreateModel(
+  request: { provider?: string | null; model?: string | null },
+  desktopDefaultModel: string | null | undefined,
+): { provider: string; model: string } {
+  // A phone with an older model list, or an older default, may still name a deprecated provider.
+  const picked = pickMobileCreateModel(request, desktopDefaultModel);
+  return replaceDeprecatedSelection(picked.provider, picked.model);
+}
+
+function pickMobileCreateModel(
   request: { provider?: string | null; model?: string | null },
   desktopDefaultModel: string | null | undefined,
 ): { provider: string; model: string } {

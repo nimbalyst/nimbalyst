@@ -105,6 +105,7 @@ import { isCommitProposalInFlight } from '@nimbalyst/runtime/ai/server/commitPro
 import { deferInterruptDuringCommit, deferUserSendNowDuringCommit } from './commitInterruptDeferral';
 import { ensureClaudeCliSession } from './claudeCliLauncherSingleton';
 import { countReportParts, formatReportFollowUp } from './reportFolding';
+import { isDeprecatedProvider } from '@nimbalyst/runtime/ai/retiredProviders';
 import {
   resolveProviderWorkflowCatalog,
   type ProviderWorkflowCatalog,
@@ -961,6 +962,8 @@ export class AIService {
    * Check if a provider is enabled for a workspace, considering project-level overrides.
    */
   private isProviderEnabledForWorkspace(provider: string, workspacePath?: string): boolean {
+    // A deprecated provider cannot be turned on, globally or per project.
+    if (isDeprecatedProvider(provider)) return false;
     const providerSettings = this.getSettingsStore().get('providerSettings', {}) as any;
 
     // Claude Code is enabled by default (undefined means enabled).

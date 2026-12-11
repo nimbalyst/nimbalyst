@@ -17,7 +17,7 @@ These providers currently register through `packages/runtime/src/ai/server/Provi
 | --- | --- | --- | --- | --- | --- |
 | `claude-code` | **Claude Agent**. Enabled by default in settings. | Anthropic SDK integration in `ClaudeCodeProvider.ts` using `@anthropic-ai/claude-agent-sdk`. | Claude CLI / account login, with optional stored provider key. | Built-in Claude variants plus custom models from Claude settings `modelPicker` (see [Custom Claude models](#custom-claude-models)). | Historical provider ID is still `claude-code` even though the UI now says "Claude Agent". Agent-verified workspaces transparently use the SDK's `permissionMode: 'auto'` classifier, which approves safe operations silently and escalates destructive or uncertain ones (issue #371). |
 | `openai-codex` | **OpenAI Codex**. First-class settings panel. | Codex app-server over stdio via `CodexAppServerProtocol`. | Codex CLI login by default; optional OpenAI API key override. | Dynamic discovery from Codex/OpenAI. | Main Codex transport. Agent-verified workspaces use Codex's `workspace-write` sandbox with `on-request` approvals and the native automatic reviewer. The old `@openai/codex-sdk`/`CodexSDKProtocol` path is retained only as an explicit `openaiCodex.transport = 'sdk'` escape hatch and for historical transcript parsing. |
-| `openai-codex-acp` | **OpenAI Codex (ACP)**. Hidden behind the experimental ACP toggle in the OpenAI Codex settings panel. | ACP over stdio via `CodexACPProtocol`. | Same auth story as Codex; optional API key. | Reuses Codex model catalog. | Experimental peer provider with native file-edit hooks and better diff attribution. |
+| `openai-codex-acp` | **OpenAI Codex (ACP)**. Deprecated: it cannot be turned on, is not listed in any model picker, and every path that creates a session maps it to `openai-codex` (`packages/runtime/src/ai/retiredProviders.ts`). Sessions already stored with it keep running. To be deleted in a later release. | ACP over stdio via `CodexACPProtocol`. | Same auth story as Codex; optional API key. | Reuses Codex model catalog. | Deprecated peer provider with native file-edit hooks. Do not add features to it. |
 | `opencode` | **OpenCode**. Alpha settings panel. | OpenCode local server + SDK (`OpenCodeSDKProtocol`) over HTTP/SSE. | OpenCode's own config/auth model. | Preset model list plus user-configured providers/models from `opencode.json`. | Best fit when we want an open-source multi-model agent surface. |
 | `copilot-cli` | **GitHub Copilot**. Alpha settings panel. | ACP over stdio via `copilot --acp --stdio` and `CopilotACPProtocol`. | Existing Copilot CLI login. | Minimal fixed catalog (`copilot-cli:default`). | No separate API key flow; relies on CLI auth. |
 | `grok-build` | **Grok Build**. Alpha settings panel. | ACP over stdio via `grok agent stdio` and `GrokACPProtocol`. | `grok login` only. | Discovered from `grok models`, which works without auth. | Grok's ACP updates keep the `rawInput`/`rawOutput` and `{type:'diff', path, oldText, newText}` blocks the old `grok -p` surface carried, and add a live permission round-trip, MCP servers delivered inline through `session/new` (nothing is written to `~/.grok/`), and Grok's native `_x.ai/ask_user_question`. The user's model is applied with `session/set_model` — the `-m` spawn flag is reset at `session/new`. Token counts arrive in `response._meta`, not standard `usage`; grok stays `contextReporting: 'token-counts'`. File-change fidelity is `'tool-args'` — Grok has no delete or move tool, so removals go through `run_terminal_command` and the watcher must stay on. |
@@ -104,7 +104,7 @@ Use this pattern when:
 
 We currently have two CLI-backed sub-patterns:
 
-- **ACP CLI**: `OpenAICodexACPProvider`, `CopilotCLIProvider`
+- **ACP CLI**: `CopilotCLIProvider`, `GeminiCodingAgentProvider`, and the deprecated `OpenAICodexACPProvider`
 - **CLI/server hybrid**: `OpenCodeProvider` starts a subprocess-backed local server and then speaks HTTP/SSE through its SDK client
 
 For new CLI integrations, prefer a structured protocol like ACP or JSON-over-stdio. Avoid PTY scraping unless there is no viable alternative.
@@ -249,7 +249,7 @@ Bad:
 - parsing human-readable TTY status text
 - relying on cursor movement or screen buffers
 
-The existing codebase is set up for structured transports. `CopilotCLIProvider` and `OpenAICodexACPProvider` are the closest templates for stdio/ACP integrations.
+The existing codebase is set up for structured transports. `CopilotCLIProvider` and `GeminiCodingAgentProvider` are the closest templates for stdio/ACP integrations (`OpenAICodexACPProvider` is deprecated).
 
 ### Add CLI installation metadata
 
@@ -302,7 +302,7 @@ Use these as starting points depending on the integration style:
 
 - **Anthropic/SDK-first agent**: `packages/runtime/src/ai/server/providers/ClaudeCodeProvider.ts`
 - **SDK with protocol adapter**: `packages/runtime/src/ai/server/providers/OpenAICodexProvider.ts`
-- **ACP / stdio CLI agent**: `packages/runtime/src/ai/server/providers/OpenAICodexACPProvider.ts`
+- **ACP / stdio CLI agent**: `packages/runtime/src/ai/server/providers/GeminiCodingAgentProvider.ts` (`OpenAICodexACPProvider.ts` is deprecated)
 - **Open-source server-backed agent**: `packages/runtime/src/ai/server/providers/OpenCodeProvider.ts`
 - **Minimal CLI-auth ACP agent**: `packages/runtime/src/ai/server/providers/CopilotCLIProvider.ts`
 - **Headless per-turn NDJSON CLI agent**: `packages/runtime/src/ai/server/providers/HeadlessCliAgentProvider.ts` with `protocols/headless/HeadlessNdjsonProcess.ts`. Subclass the provider and write only a protocol adapter that maps the CLI's records onto `ProtocolEvent`s — see `GrokBuildProvider` / `CursorAgentProvider`, which are ~120 lines each.

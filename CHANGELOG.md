@@ -27,13 +27,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 <!-- Changes to existing functionality go here -->
+- The legacy OpenAI Codex (ACP) provider is deprecated. It can no longer be turned on and is not listed in model menus, and anything that would have started a new session on it uses OpenAI Codex instead. Sessions already using it keep working. If you depend on it, please open an issue.
 - Connecting the mobile app from the desktop is now three steps on one page under Settings -> Account -> Mobile App: sign in there instead of on the separate Accounts page, choose projects (the current project is selected the first time), and scan a QR code shown on the page, which reports when the phone connects. Paired devices moved onto the same page, and the user menu's Mobile App entry is present when signed out and opens the same steps. The iOS and Android pairing screens now point to Settings -> Account -> Mobile App.
 - The iOS Live Activity now fills its rows with currently running and recently finished sessions instead of showing "Nothing waiting on you", hides the redundant footer when all active sessions fit on the card, and uses the same status colors as desktop across the Live Activity, Dynamic Island, and mobile app (green for running, amber for waiting, blue for finished/unread).
 - The iOS and Android apps take each session's agent, model and version label from the paired desktop instead of a list built into the app, and the mobile model picker offers the same providers and models as the desktop picker. Needs both the desktop and the mobile app updated.
 - The mobile "+" menu has New Session, which starts in the current model, and New Session with Model, which asks for the model first and makes it the current model.
 - `tracker_create` and `tracker_update` refuse a status the item's type does not define and reply with the valid statuses, instead of saving it (#2099).
 - The Codex model menu lists the models the installed Codex CLI reports and uses the built-in list only when that lookup fails (#1895).
-- The Gemini model menu lists your account's models once you open the model menu or the Gemini settings page, without starting a session first. Opening either starts Antigravity's language server in the background. The Codex ACP model menu lists the models its adapter reports after a session has started (#1895).
+- The Gemini model menu lists your account's models once you open the model menu or the Gemini settings page, without starting a session first. Opening either starts Antigravity's language server in the background (#1895).
 - Stop now also stops the session's queued prompts and cancels its scheduled wakeups, on desktop, from the phone, and for Claude Code CLI sessions. The stopped prompts are listed under the queue, where they can be put back into the composer, until the window reloads (#1744).
 
 ### Fixed

@@ -31,6 +31,7 @@ import { omitModelsField } from '@nimbalyst/runtime/ai/server/utils/modelConfigU
 import { planWorkstreamStatePrune } from './workstreamStatePrune';
 import type { WorktreeDefaultBaseSetting } from '../services/worktreeBaseBranch';
 import type { OpenCodeModelCatalogCache } from '@nimbalyst/runtime/ai/server';
+import { replaceDeprecatedModel } from '@nimbalyst/runtime/ai/retiredProviders';
 
 // Theme can be a built-in theme or an extension theme ID (format: "extensionId:themeId")
 export type AppTheme = 'dark' | 'light' | 'system' | 'auto' | 'crystal-dark' | string;
@@ -2138,7 +2139,9 @@ export function setDeveloperMode(enabled: boolean): void {
 
 // Default AI Model Settings
 export function getDefaultAIModel(): string | undefined {
-  return getAppStore().get('defaultAIModel');
+  // The default model only ever seeds new sessions, so a stored model of a
+  // deprecated provider reads as its replacement.
+  return replaceDeprecatedModel(getAppStore().get('defaultAIModel'));
 }
 
 export function setDefaultAIModel(model: string): void {
