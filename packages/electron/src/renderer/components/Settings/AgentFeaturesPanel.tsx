@@ -1,6 +1,6 @@
+import { track } from '../../analytics/track';
 import React, { useCallback, useEffect, useState } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
-import { usePostHog } from 'posthog-js/react';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import {
   advancedSettingsAtom,
@@ -34,9 +34,58 @@ interface WorkflowExportSettings {
 
 type AttachmentStagingMode = 'temp' | 'workspace' | 'custom';
 
+/**
+ * Whole-number setting edited as text and committed on blur or Enter, so a
+ * half-typed value never reaches main. Anything below 1 reverts (#1931, #2102).
+ */
+function SpawnLimitInput({
+  label,
+  description,
+  value,
+  onCommit,
+  testId,
+}: {
+  label: string;
+  description: string;
+  value: number;
+  onCommit: (value: number) => void;
+  testId: string;
+}) {
+  const [draft, setDraft] = useState(String(value));
+  useEffect(() => setDraft(String(value)), [value]);
+  const commit = () => {
+    const parsed = Number(draft);
+    if (Number.isInteger(parsed) && parsed >= 1) {
+      if (parsed !== value) onCommit(parsed);
+    } else {
+      setDraft(String(value));
+    }
+  };
+  return (
+    <div className="agent-spawn-limit flex items-start justify-between gap-4 py-3">
+      <div className="flex-1 min-w-0">
+        <div className="text-sm font-medium text-[var(--nim-text)] leading-tight">{label}</div>
+        <div className="text-xs text-[var(--nim-text-muted)] leading-snug mt-0.5">{description}</div>
+      </div>
+      <input
+        type="number"
+        min={1}
+        step={1}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => { if (e.key === 'Enter') commit(); }}
+        className="w-24 py-1.5 px-3 rounded-md text-sm bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] outline-none focus:border-[var(--nim-primary)]"
+        data-testid={testId}
+      />
+    </div>
+  );
+}
+
 export function AgentFeaturesPanel() {
-  const posthog = usePostHog();
   const [externalSessionFollowEnabled, setExternalSessionFollowEnabled] = useAtom(settingAtom('app.externalSessionFollowEnabled'));
+  const [maxConcurrentChildSessions, setMaxConcurrentChildSessions] = useAtom(settingAtom('agent.maxConcurrentChildSessions'));
+  const [maxLifetimeChildSessions, setMaxLifetimeChildSessions] = useAtom(settingAtom('agent.maxLifetimeChildSessions'));
   const [settings] = useAtom(advancedSettingsAtom);
   const [, updateSettings] = useAtom(setAdvancedSettingsAtom);
   const { alphaFeatures } = settings;
@@ -47,6 +96,11 @@ export function AgentFeaturesPanel() {
 
   const [showMcpSessionStatus, setShowMcpSessionStatus] = useAtom(
     settingAtom('ai.showMcpSessionStatus'),
+  ) as [boolean, (value: boolean) => void];
+  const [busySendBehavior, setBusySendBehavior] = useAtom(settingAtom('ai.busySendBehavior'));
+
+  const [chatShowMessageTimes, setChatShowMessageTimes] = useAtom(
+    settingAtom('ai.chatShowMessageTimes'),
   ) as [boolean, (value: boolean) => void];
 
   const [promptSuggestionsEnabled, setPromptSuggestionsEnabled] = useAtom(
@@ -59,7 +113,7 @@ export function AgentFeaturesPanel() {
 
   const [aiDebugSettings] = useAtom(aiDebugSettingsAtom);
   const [, updateAIDebugSettings] = useAtom(setAIDebugSettingsAtom);
-  const { showToolCalls, chatShowToolCalls, aiDebugLogging, showPromptAdditions } = aiDebugSettings;
+  const { showToolCalls, chatShowToolCalls, aiDebugLogging } = aiDebugSettings;
   const [workflowSettingsLoading, setWorkflowSettingsLoading] = useState(false);
   const [preferredAgentLanguage, setPreferredAgentLanguage] = useState<string>('');
   const [apiUpstreamUrl, setApiUpstreamUrl] = useState<string>('');
@@ -88,7 +142,7 @@ export function AgentFeaturesPanel() {
     updateSettings({
       alphaFeatures: { ...alphaFeatures, [tag]: enabled },
     });
-    posthog?.capture('alpha_feature_toggled', {
+    track('alpha_feature_toggled', {
       feature_tag: tag,
       enabled,
       source: 'agent_features_panel',
@@ -254,7 +308,7 @@ export function AgentFeaturesPanel() {
           checked={autoCommitEnabled}
           onChange={(checked) => {
             setAutoCommitEnabled(checked);
-            posthog?.capture('auto_commit_toggled', { enabled: checked });
+            track('auto_commit_toggled', { enabled: checked });
           }}
           name="Auto-approve Commits"
           description="Automatically approve when Claude proposes git commits."
@@ -305,6 +359,27 @@ export function AgentFeaturesPanel() {
           testId="claude-in-chrome-toggle"
         />
 
+        <div className="agent-busy-send-behavior flex items-start justify-between gap-4 py-3">
+          <div className="flex-1 min-w-0">
+            <div className="text-sm font-medium text-[var(--nim-text)] leading-tight">
+              Sending while the agent is working
+            </div>
+            <div className="text-xs text-[var(--nim-text-muted)] leading-snug mt-0.5">
+              What the send key does while a turn is running. Sending into the running turn works with Claude Agent sessions and text-only messages; otherwise the message is queued. Cmd/Ctrl+Shift+Enter always queues.
+            </div>
+          </div>
+          <select
+            value={busySendBehavior}
+            onChange={(e) => setBusySendBehavior(e.target.value as typeof busySendBehavior)}
+            className="py-1.5 px-3 rounded-md text-sm bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] outline-none focus:border-[var(--nim-primary)]"
+            data-testid="busy-send-behavior-select"
+          >
+            <option value="queue">Queue for after the turn</option>
+            <option value="interrupt">Interrupt and send</option>
+            <option value="steer">Send into the running turn</option>
+          </select>
+        </div>
+
         <div className="agent-preferred-language flex items-start justify-between gap-4 py-3">
           <div className="flex-1 min-w-0">
             <div className="text-sm font-medium text-[var(--nim-text)] leading-tight">
@@ -323,6 +398,22 @@ export function AgentFeaturesPanel() {
             data-testid="preferred-agent-language-input"
           />
         </div>
+
+        <SpawnLimitInput
+          label="Max concurrent child sessions"
+          description="How many sessions one agent can have running at once through spawn_session or create_session. Default 4."
+          value={maxConcurrentChildSessions}
+          onCommit={setMaxConcurrentChildSessions}
+          testId="max-concurrent-child-sessions-input"
+        />
+
+        <SpawnLimitInput
+          label="Max child sessions per agent"
+          description="How many sessions one agent can create in total. Archived child sessions do not count. Default 50."
+          value={maxLifetimeChildSessions}
+          onCommit={setMaxLifetimeChildSessions}
+          testId="max-lifetime-child-sessions-input"
+        />
 
         <div
           className="attachment-staging-settings mt-3 rounded border border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] p-3"
@@ -517,6 +608,13 @@ export function AgentFeaturesPanel() {
           name="Show Tool Calls in Chat"
           description="Display tool call rows in the AI chat view. Turn off to hide tool activity and see only the conversational messages."
         />
+
+        <SettingsToggle
+          checked={chatShowMessageTimes}
+          onChange={setChatShowMessageTimes}
+          name="Show Time on Every Message"
+          description="Show each message's time in the right margin of the AI chat view, not only on the first message of a group."
+        />
       </div>
 
       {isDevelopment && (
@@ -540,12 +638,6 @@ export function AgentFeaturesPanel() {
             description="Capture detailed logs of all AI editing operations including LLM requests/responses."
           />
 
-          <SettingsToggle
-            checked={showPromptAdditions}
-            onChange={(checked) => updateAIDebugSettings({ showPromptAdditions: checked })}
-            name="Show Prompt Additions"
-            description="Display system prompt additions and context that Nimbalyst appends to Claude Code requests."
-          />
         </div>
       )}
     </div>

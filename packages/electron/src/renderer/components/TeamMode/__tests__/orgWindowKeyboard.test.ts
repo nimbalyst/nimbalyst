@@ -68,4 +68,23 @@ describe('resolveOrgWindowCommand', () => {
     expect(resolveOrgWindowCommand(press({ key: 'K', metaKey: true, shiftKey: true }), true)).toBeNull();
     expect(resolveOrgWindowCommand(press({ key: 'Enter', metaKey: true }), true)).toBeNull();
   });
+
+  it('leaves the key alone for a command whose shortcut is turned off, and only that one', () => {
+    const presses: Array<[OrgWindowKeyEvent, string]> = [
+      [press({ key: 'k', metaKey: true }), 'orgWindow.newMessage'],
+      [press({ key: 'f', metaKey: true }), 'orgWindow.searchMessages'],
+      [press({ key: 'i', metaKey: true }), 'orgWindow.goToInbox'],
+      [press({ key: 'U', metaKey: true, shiftKey: true }), 'orgWindow.markAllRead'],
+      [press({ key: '}', code: 'BracketRight', metaKey: true, shiftKey: true }), 'orgWindow.nextConversation'],
+      [press({ key: '{', code: 'BracketLeft', metaKey: true, shiftKey: true }), 'orgWindow.previousConversation'],
+    ];
+    for (const [event, id] of presses) {
+      expect(resolveOrgWindowCommand(event, true, 'window', [id])).toBeNull();
+      for (const [other, otherId] of presses) {
+        if (otherId !== id) expect(resolveOrgWindowCommand(other, true, 'window', [id])).not.toBeNull();
+      }
+    }
+    // The project window's own ids do not switch the org window's keys off.
+    expect(resolveOrgWindowCommand(presses[0][0], true, 'window', ['view.agentMode'])).toBe('newMessage');
+  });
 });

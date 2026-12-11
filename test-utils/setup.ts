@@ -4,6 +4,30 @@ import * as path from 'path';
 // Load environment variables from .env file
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
+// Test fixtures commit to scratch repos with the plain `git` binary, which
+// inherits this env. A developer's global `commit.gpgsign=true` otherwise makes
+// every fixture commit need gpg, and gpg cannot reach ~/.gnupg from a sandboxed
+// agent shell, so those tests fail with "gpg failed to sign the data".
+// Inherited env config (`GIT_CONFIG_*`, and `GIT_CONFIG_PARAMETERS` from a
+// `git -c ... push` that runs this suite in a hook) is dropped first: it can
+// carry commands such as `core.fsmonitor` that every git spawn would then run.
+{
+  for (const key of Object.keys(process.env)) {
+    if (key === 'GIT_CONFIG_COUNT' || key === 'GIT_CONFIG_PARAMETERS' || /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/.test(key)) {
+      delete process.env[key];
+    }
+  }
+  const overrides: Array<[string, string]> = [
+    ['commit.gpgsign', 'false'],
+    ['tag.gpgsign', 'false'],
+  ];
+  overrides.forEach(([key, value], i) => {
+    process.env[`GIT_CONFIG_KEY_${i}`] = key;
+    process.env[`GIT_CONFIG_VALUE_${i}`] = value;
+  });
+  process.env.GIT_CONFIG_COUNT = String(overrides.length);
+}
+
 // Make vitest globals available globally
 (global as any).describe = describe;
 (global as any).it = it;

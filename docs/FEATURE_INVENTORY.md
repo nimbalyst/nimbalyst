@@ -51,13 +51,14 @@ Maintain this when notable capabilities are added, significantly expanded, or re
 
 ## AI Providers
 
-Twelve built-in provider lanes, plus any agent an extension contributes. Every lane runs on keys the user entered in Nimbalyst settings or on a CLI the user already logged into — no provider is read from the environment, and no lane is required for another to work.
+Thirteen built-in provider lanes, plus any agent an extension contributes. Every lane runs on keys the user entered in Nimbalyst settings or on a CLI the user already logged into — no provider is read from the environment, and no lane is required for another to work.
 
 **Chat**
 
 - Claude (direct Anthropic API)
 - OpenAI / ChatGPT (direct API)
 - LM Studio (local models, auto-discovered)
+- OpenAI-compatible endpoints: any number of named endpoints, each with a base URL, an optional API key sent only to that endpoint's origin, and models read from the endpoint or entered by hand
 
 **Coding agents**
 
@@ -65,17 +66,19 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Claude Code CLI (off by default; the genuine CLI driven in a terminal, with a raw-terminal drawer for its native pickers and mid-session `/model` switching)
 - Custom Claude models: models listed under `modelPicker` in Claude's user, project, or local settings appear in the Claude Code and Claude Code CLI pickers and are sent to the user's gateway by name (`behavesAs` sets context window and effort/thinking support; `replaceBuiltInOptions` hides the built-in models). CLI sessions follow a loopback `ANTHROPIC_BASE_URL` from Claude settings; non-loopback URLs are not followed
 - OpenAI Codex (SDK / app-server transport with MCP support)
-- OpenAI Codex over ACP
+- OpenAI Codex over ACP (deprecated: cannot be turned on and gets no new sessions; sessions already using it keep working)
 - GitHub Copilot CLI (ACP)
 - Grok Build (ACP)
 - Cursor Agent
-- Gemini via Google Antigravity (Connect-RPC over the user's Antigravity login; reports no usage numbers, so context and cost display as unavailable rather than guessed)
-- OpenCode, with slash commands, Compact, agent roles, and a model picker populated from the user's connected accounts
+- Gemini via Google Antigravity (Connect-RPC over the user's Antigravity login; reports no usage numbers, so context and cost display as unavailable rather than guessed; Settings > Gemini signs in, switches, and signs out the Google account through the language server's own login RPCs, and picks up account changes made in the Antigravity IDE)
+- Native Gemini coding sessions via Antigravity CLI, with streamed text and tools, per-action approvals, on-demand discovery and invocation of enabled Nimbalyst, extension, and developer tools, sibling-session spawning and messaging, inline metadata and tracker results, interactive forms and commit proposals, image and document attachments, and conversation resume.
+- Gemini command and skill autocomplete for explicit workspace and extension workflows on both Gemini transports; native Antigravity CLI commands are discovered from the running session.
+- OpenCode (CLI 1.x and 2.x), with slash commands, Compact, agent roles, and a model picker populated from the user's connected accounts
 
 **Cross-provider behavior**
 
 - Extension-contributed agent providers — an extension can register its own agent lane alongside the built-ins
-- Per-provider file-change fidelity (`providerFileTracking.ts`) — each lane declares how well it can report the files it changed (`structured` / `tool-args` / `none`), and the filesystem watcher is switched off only for lanes that report authoritatively. Lanes with no delete or move tool (Grok Build, Gemini) deliberately keep the watcher on so `rm` inside a shell command still shows up in the files-edited sidebar
+- Per-provider file-change fidelity (`providerFileTracking.ts`) — each lane declares how well it can report the files it changed (`structured` / `tool-args` / `none`), and the filesystem watcher is switched off only for lanes that report authoritatively. Lanes with no delete or move tool (Grok Build, Gemini) deliberately keep the watcher on so `rm` inside a shell command still shows up in the files-edited sidebar. Claude Code Bash commands are bracketed by its pre/post tool hooks, so a file a command changes is linked to the session even when the command never names it (python heredocs, codegen); when two sessions' commands overlap the file is left unlinked and the sidebar lists it as withheld
 - Per-project AI provider overrides (Project settings) on top of application-level provider config
 
 ## AI Sessions
@@ -85,13 +88,15 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Session search with full-text index (Cmd+L)
 - Session pinning
 - Session branching / forking
-- Session tags and phase tracking
+- Fork from here on a user message in a Claude Agent transcript: creates a session whose history ends before that message, shown from the parent session rather than copied, with the message in the new composer and a divider linking back to the parent
+- Session tags and phase tracking, with opt-in phase toggles in the session list that hide sessions by phase (all phases shown by default; applies to top-level sessions, children follow their parent)
 - Session HTML export and clipboard copy
 - Shareable session links (E2E encrypted, 1/7/30 day expiry)
 - Live import of external Claude Code and Codex CLI sessions — opt in with **Follow external agent sessions** under **Settings → Agent Features** (OFF by default); follow sessions in open workspaces and their worktrees into the session list and open transcripts, including later title updates while preserving names set in Nimbalyst
 - Manual import of earlier Claude Code and Codex CLI sessions remains available with live following OFF
 - Session draft persistence (unsent input preserved)
 - Read/unread indicators, with mark-all-read actions for a workstream and the macOS menu bar sessions panel
+- Session list Unread toggle with a count, Mark as unread / Mark as read in the session menu, and a Manual sort order set by dragging rows (per workspace, persisted)
 - Auto-continue sessions after app restart
 - AI auto-naming of sessions after first turn
 - Drag-and-drop session reparenting and searchable move actions, with Undo; moves are organizational only and never make a session another session's manager or message either session
@@ -99,11 +104,13 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 
 ## Workstreams
 
-- Nested session trees within a workspace or worktree, with collapsible orchestrators and subtree activity, unread, and uncommitted-file rollups
+- Nested session trees within a workspace or worktree, with collapsible orchestrators, Collapse all / Expand all controls in the session list header, and subtree activity, unread, and uncommitted-file rollups
+- Workstream containers: a named group with a folder icon that holds peer sessions with no parent or manager among them; created from the create menu or "Move to workstream..." (one or several selected sessions), filled by moving or dragging sessions in or by starting a session while it is selected
 - Workstream editor tabs (multi-file editing per session)
 - Workstream session tabs (switch between child sessions)
 - Agent-to-agent session spawning (`/launch-new-session`, `spawn_session`, and `create_session`) places workers beneath their caller and shares the tree's files, tabs, and overview; isolated sessions and workers launched into another worktree remain separate roots managed by their caller; each spawn chooses how the worker reports back (`reporting`: none by default, final response only, or mid-run messages)
 - Launching sessions can select a child session's reasoning effort, and coordinating sessions can interrupt a running session to deliver an instruction immediately
+- Child-session limits: two Agent Features settings cap how many child sessions one agent runs at once (default 4) and creates in total (default 50); a refused spawn names the setting to raise
 
 ## Session Kanban Board
 
@@ -119,12 +126,17 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Plan mode toggle (Shift+Tab)
 - Suggested next prompt for Claude Code sessions (on by default, toggle under Agent Features): shown in the empty input after a turn you started, Tab fills it in; skipped for turns started by agents or automations
 - Model-aware reasoning effort selector, including Ultra for supported Codex models
+- Per-model default effort: the Claude Agent, Claude Code CLI, OpenAI Codex, and Gemini settings pages list each model with an optional default effort, applied to new sessions and when switching a session to that model; models without one start at the effort last chosen for that model
 - Model selector (per-session or per-workstream)
+- Codex discovers models and supported reasoning levels from the bundled binary's catalog (`model/list`), including GPT-6.3 Astra for accounts with access. GPT-6.3 Astra is also available through the OpenAI API-key provider.
 - Context window usage display with pace tracking
 - Optional context-usage bar under each session-list row (session list menu, **Show context usage**, off by default; providers that report a context window only)
 - Files-edited sidebar with per-session scope
 - Pending review banner (approve/reject AI changes)
 - Red/green diff display per tool call
+- Mermaid fences in agent messages render as diagrams, with a source toggle and an Open larger view (also on Mermaid blocks in Markdown files)
+- Waiting indicator shows Claude Agent API retries with the attempt number and delay
+- Optional time on every chat message (**Settings → Agent Features**, **Show Time on Every Message**, off by default)
 - Approve all / reject all pending changes
 - Interactive prompts (durable, persist across restarts):
   - AskUserQuestion
@@ -143,7 +155,10 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - File `@` mention in input
 - Image attachment support
 - A named file or page context indicator above the chat input, with a separate short preview of selected text, consistent across Files, Agent and Wiki modes (shared, Local and Personal pages). Selection chips show selected text, mockup annotations and extension-provided items from node-like editors such as Excalidraw; each selection chip has an × to drop it from the prompt while keeping the document context, and node-like editors can report multiple selections at once
-- Queued prompts display
+- Queued prompts display; messages queued while the agent works (typed by the user or sent by other sessions) are delivered together in one turn, each labeled with its author, with slash commands and differing document context kept as separate turns
+- Stop also stops the session's queued prompts (kept and listed under the queue as stopped, restorable to the composer) and cancels its scheduled wakeups, from desktop, the phone, and Claude Code CLI sessions
+- Sending while the agent works (Settings > Agent Features): Enter queues the message (default), interrupts and sends, or sends it into the running turn (Claude Agent sessions, text-only messages; otherwise it queues)
+- Reports and status updates sent to an idle session can start a background turn after a batching delay while its project is open
 - Slash command typeahead
 - Action prompts dropdown in composer (reusable prompt presets defined in `nimbalyst-local/ai-actions.md`; pick to insert verbatim into the draft, with undo support)
 
@@ -159,6 +174,7 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 ## Git Worktrees
 
 - Create isolated worktrees for AI coding sessions (Cmd+Alt+W)
+- Per-project default base branch for new worktrees (Project Settings > Worktrees): the remote default branch, the main checkout's current branch, or a specific branch; used by the new-worktree dialog and by agent, mobile and loop worktrees
 - Multiple sessions per worktree
 - Merge worktree into base branch
 - Rebase onto base branch
@@ -189,8 +205,10 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Git operations panel with a Changes list where users select files and commit directly or ask AI to write the message
 - AI-assisted commit message generation
 - Interactive git commit proposal widget with individual-hunk selection to commit only the intended lines of a shared file
-- Commit proposals can target another registered worktree of the session's repository; the widget names its branch and path, and these commits always need approval on desktop, even with auto-commit on
+- Commit proposals accept folder paths (with optional excludes), expanded to the changed files under them for review; files under a folder that only another session edited start unchecked in manual review, and voice and mobile approvals defer those proposals to desktop review; auto-commit commits the whole expansion
+- Commit proposals can target another registered worktree of the session's repository; the widget names its branch and path, and auto-commit applies to them; voice and mobile approvals defer to desktop
 - Commit history view with ahead/behind tracking and links to the AI sessions that produced commits
+- Branch switcher in the Git panel: searchable local and remote-only branches, new branch from a branch or commit, confirmation when uncommitted changes or a running agent session are in the checkout, and "Open session" for branches checked out in another worktree; the Log follows the checked-out branch unless pinned
 - Per-repository status, branches, file lists, and commit controls for multi-folder projects; Commit with AI proposes separate commits per repository; the title-bar branch, Git panel and new-worktree dialog follow the file open in the editor
 - Auto-commit mode (toggle)
 - Merge/rebase conflict dialogs
@@ -213,13 +231,14 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 
 - Multi-folder projects -- attach folders from the File menu or quick open; their files participate in the explorer, search, and agent context, with Git tracked per repository; Quick Open, @ mentions and content search also find files in repositories cloned inside a project, and worktree sessions get the project's attached folders
 - File tree with expand/collapse and keyboard navigation
-- Virtualized file tree for large repositories
+- Virtualized file tree for large repositories; a subfolder cut off at the 200-entry limit ends with a row saying how many items are hidden
 - Context menu: rename, delete, reveal in Finder, open externally, copy path, move, copy
 - Drag-and-drop file/folder operations (Option/Alt to copy)
 - File watching with auto-reload on external changes
 - .gitignore-aware filtering
 - New file dialog with type selection and folder picker
 - New browser tab (Cmd+Shift+B) -- opens a fileless Browser virtual tab in files mode
+- Agent browser tabs -- `browser.open_session` opens a tab in the calling session's editor tab strip, in the background by default (`foreground: true` brings it forward); closing the tab, the agent's `close_session`, closing the window, or 60 minutes idle while hidden ends the page; cookies persist on disk per project, and worktrees share their project's jar
 - Quick open (Cmd+O), with a remembered Local / Shared file filter
 - Content search across files (Cmd+Shift+F)
 - Auto-save (configurable interval)
@@ -251,6 +270,16 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Voice agent tool calls (memory lookups, coding-agent questions, and more) are recorded in the voice session transcript and render as tool widgets, including a dedicated memory-recall widget showing the query and the returned source documents (title + snippet)
 - Available on desktop and iOS; native iOS defaults to Realtime and offers GPT Live as an opt-in preview
 
+## Dictation
+
+- Speech-to-text into the agent input, markdown editor, and Monaco code editor at the cursor; never speaks back and never submits
+- On a Mac the default starts macOS system dictation in the focused field (any editable field); starts listening in about 40 ms
+- Mic button in the agent input; Ctrl+Option+Space starts dictation (on key press for macOS dictation; hold to talk or tap to toggle for our engines), Esc discards pending text on our engines
+- Alternative engines in Settings: on-device macOS speech recognition (Swift helper, audio stays local) or OpenAI transcription on the user's key; an explicit engine choice never falls back
+- Our engines open the mic in parallel with engine start and buffer, so the first words are not lost; live partial text shown muted and replaced by the final text
+- Settings > Dictation toggle turns the feature off and hides every mic button, shortcut, and hint
+- Extension editors can accept dictation through `EditorHost.registerDictationTarget`
+
 ## Mobile (iOS)
 
 - Native SwiftUI app with encrypted sync
@@ -270,7 +299,9 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Mobile session creation with project picker
 - Cancel running sessions from mobile
 - Answer interactive prompts from mobile
-- AI model picker (synced from desktop)
+- AI model picker (synced from desktop), offering the same providers and models as the desktop picker, on iOS and Android
+- Session agent, model and version labels come from the paired desktop rather than a list built into the app, on iOS and Android
+- New Session starts in the current model; New Session with Model asks for the model first and makes it the current model, on iOS and Android
 - Archive/unarchive sessions
 - Context usage display
 - Queued prompt management
@@ -328,6 +359,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Teammate invitations can include a role, additional projects, and folders to share; accepting an invitation leads into the team's browser workspace
 - Shared projects can be opened into a chosen local folder, including projects without a Git repository
 - Pick mobile projects in bulk — the Mobile App screen lists every project as a checkbox with Select all / Deselect all, so many projects (and their document sync) change in one interaction instead of one control at a time
+- Guided mobile app setup — Settings → Account → Mobile App walks through three steps on one page (sign in, with the reason an account is needed; choose projects, with the current project selected the first time; scan a QR code shown on the page) and reports when the phone connects. Once a phone is paired the page becomes the management view: paired devices, projects on the phone, keep-awake and push notification delay. The user menu's Mobile App entry is present when signed out and opens the same steps in a dialog
 - Decision-first project sharing — Project Settings → Sharing asks one question (add to an organization you already administer, or create a new one), then confirms in plain words what will happen and who gets access; a missing git remote is explained rather than silently disabling the flow. Projects are always added from the project itself, not by name from the organization window
 - Per-personal-account mobile-sync profiles — project and document selections are retained when switching the active zero-knowledge sync account, independently of team organization selection
 - Paired-computer inventory: the execution picker filters stale offline installations without project history; device settings support reversible Hide/Restore and labels when the sync server advertises inventory support, preserving historical sessions
@@ -428,6 +460,9 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Nested settings panel contribution plus first-class application/project settings routes with project context
 - Tracker importer contribution (`trackerImporters`) — external-source importers backed by a backend module
 - Extension-driven AI sessions (`ai-sessions` permission): a backend module can create sessions with a system-prompt directive (agent providers only), queue prompts, read status, results, and token usage, and receive settle events for the sessions it owns and their descendants; panels can embed a session transcript with its composer and set a gutter badge, including from the backend while the panel is closed
+- Command terminals for backend modules (`terminals` permission): a module runs a command in a terminal tab it owns, follows the output, reads the log as plain text, sets a status dot on the tab, and stops the whole process group; the host stops the terminals when the module stops or the app quits
+- Developer-mode extensions (`requiresDeveloperMode`): panels, gutter button and agent tools exist only while developer mode is on
+- Gutter badge colors for panel buttons: default, warning, success, error
 - Extension hot reload
 - Extension developer kit with scaffolding
 - Extension marketplace (alpha)
@@ -459,12 +494,14 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Media Viewer — `.mp4` playback in a tab
 - Project Graph — navigable whole-project graph of plans, trackers, sessions, commits, and files, with a horizontally scrollable **Timeline mode** (time ranges down to the last 24 hours with an hourly ruler; phase-colored lifecycle bars per item; collapse items into per-tag activity lanes), plus **Atlas**, **Pulse**, and **Evidence Trails** for exploring a project across broader source coverage, with saved views and linked source exploration
 - SQLite Browser
+- Run Manager (Alpha) -- developer mode only; a Runs bottom panel for a project's long-running processes (dev server, worker, watcher). Run targets are named commands in the committed `.nimbalyst/run.json`; each runs in a pinned terminal tab that is its log. The panel shows status (stopped, starting, running, crashed, or external when another process holds the port), port/URL link and uptime, with start, stop, restart and logs; the gutter button shows the aggregate status color. Agent tools `run_list`, `run_start`, `run_stop`, `run_restart`, `run_logs` and the permission-gated `run_configure`. Nothing starts automatically; Nimbalyst stops runs when it quits, restarts or updates, and when the extension or developer mode is turned off
 - RTL Support -- automatic or forced right-to-left text direction for transcripts, prompts, and Markdown, with per-block detection and a toggle shortcut
 
 ## MCP Servers (Internal)
 
 - Session context (summaries, workstream overview, recent sessions, edited files, scheduled wakeups)
 - Session naming (name, tags, phase)
+- Session board (`update_session_board`): an agent can archive, unarchive, pin and unpin sessions in its own workspace; a successor session started beside its caller keeps the caller's pin
 - Meta-agent (`create_session`, `spawn_session`, `send_prompt`, `notify_user`, `respond_to_prompt`, `get_session_status`, `get_session_result`, `list_spawned_sessions`, `list_worktrees`) — lets a session spawn and orchestrate child, sibling, or isolated sessions and send bounded OS notifications when the user has authorized an attention signal
 - Settings control (`settings_get_overview`, `workspace_create`, `workspace_open`, `sync_set_for_project`, `appearance_set_theme`, `analytics_set_enabled`, `ai_set_default_model`, `features_toggle`, `extension_set_enabled`, `tracker_set_sync_policy`, etc.) — lets the agent change Nimbalyst settings through a curated, allow-listed surface; never exposes API keys or auth credentials; kill-switch via `settingsAgentToolsDisabled`
 - Developer tools (extension lifecycle, database query, log access, renderer eval, environment info)
@@ -477,12 +514,14 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 
 ## CLI and Remote Execution
 
+- `nimbalyst` shell command (macOS, opt-in) -- **Nimbalyst > Install 'nimbalyst' Command in PATH** or **Settings > Advanced > Shell Command** links `/usr/local/bin/nimbalyst` to a script inside the app bundle (asking for an administrator password when the directory is not writable), so it updates with the app. `nimbalyst .` or `nimbalyst <folder>` opens a folder as a project, focusing its window if one is already open; `nimbalyst <file>` opens a file in the project that contains it. It never replaces a `nimbalyst` command it did not install without asking, and Uninstall removes only its own link. Folders passed to the app by `open -a Nimbalyst <folder>` open the same way
 - `nim` CLI for workspace, session, document, and tracker queries, with filters and JSON/CSV output; tracker mutations, readiness queries, release helpers, and live importer commands
 - CLI live mode uses the running app's tools; offline mode supports native tracker reads and writes with schema checks and refuses writes while the live app owns the database. Session/document commands are read-only
 - Nimbalyst Wiki for Claude Code and Codex without the desktop app -- the `nimbalyst-wiki` plugin (skills `start` (a first-run tour), `setup`, `update`, `connect`, `capture`; MIT licensed; installs in Claude Code and the Codex CLI, where it has no end-of-session reminder and no session citations) reads and writes a team project's wiki pages through a remote MCP server with the same wiki tools as the desktop agent (list the tree, search page text, read and edit page bodies, create, move, rename, delete, set a page's type and fields, typed pages and types), cites the terminal user's own typed prompts and answers through a local transcript helper, and cites comments on shared pages; `nim wiki` offers the same tools from a shell (one noun for the team and local wikis; `--team`/`--local` force either). Sign-in is a Nimbalyst account approved in the web console (`nim login` uses a device code); access follows Nimbalyst Teams membership, a team admin binds a repo to a team project, and an agent only reaches projects its user already has. Edits land directly with a history revision; team pages only. Requires the updated sync server
 - Local wiki without the desktop app -- `nim wiki init/list/read/write/move/search` work on the project's Local wiki folder (the same files the desktop Local section uses; drawings and other editor pages are listed with their type and read and written as raw file text), `nim tracker` lists, reads, creates and updates items of wiki types, `nim wiki convert-type` (also the `convertTypeStorage` agent tool, and a button on a table row in the browser view, where table rows are read-only) turns a table type into typed pages with the same item ids, `nim mcp` is a stdio MCP server with the local wiki's page and tracker tools for Claude Code and other agents, which can create the wiki themselves (team targets are refused and named for the remote server), and with file-level mind map and Excalidraw tools (`mindmap_apply_operations`, `excalidraw_add_elements` and the rest) so an agent can build those pages without the app; the `nimbalyst-wiki` plugin runs it as `nimbalyst-local`, so its skills and `/capture` work on a local wiki when the repo has no team project; pages can name the code they cover in a `paths` field, `pagesForFiles` lists the pages a set of files or the working-tree diff touches (with staleness by git commit or file time), `wikiDoctor` reports scan issues, orphan pages, stale pages, near-duplicate titles and `current` pages whose paths match nothing, and `listMarks` lists decided and open marks filtered by kind, person or words; in Claude Code a session-start hook tells the agent what the local wiki covers and which pages cover uncommitted changes, the server's instructions tell any agent to consult the wiki before a change, `capture` and the end-of-session reminder start from the pages the session's changes touched, `setup` records `paths` and offers a wiki pointer for the instruction file, and a `recall` skill answers what the wiki says or decided; and the browser view opens the wiki on this machine for reading and editing (loopback only, token-protected), including drawings, mind maps, CSV spreadsheets, calc sheets, data models, mockups and Project canvases in their own editors, created from its New page menu and saved straight to the files; in markdown pages, pasted or dropped files are stored in the page's `.assets/` folder (25 MB at most) and linked relatively, `@` links to another page or creates one, `#` inserts references to the wiki's typed pages, links to editor pages embed them live, and Cmd+F finds and replaces in the page: from the plugin by asking the agent (`openWikiInBrowser`, the browser app comes with the CLI the plugin runs), or from a shell with `nim wiki serve` (the browser app, `@nimbalyst/wiki-web`, is an exact-version dependency of the CLI and installs with it). The plugin is distributed from its own repository, `nimbalyst/nimbalyst-wiki`, staged from this one, and holds no code: its two local servers and both hooks run `@nimbalyst/cli` from npm through `npx`, pinned to the plugin's version (`nim mcp --plugin-root`/`--plugin-agent codex`, `nim hook`), and staging refuses a version npm can't serve or anything the Anthropic plugin directory would block or hold for a reviewer; its local server checks once a day for a newer plugin version and the agent passes on the update commands for Claude Code or Codex, and a `nim` installed from npm checks the npm registry the same way, telling the agent through `nim mcp` and printing one line on stderr in an interactive terminal (notify only, `NIMBALYST_WIKI_NO_UPDATE_CHECK=1` or `CI` turns it off). `nim update` updates the global `nim` and the plugin's Claude Code and Codex installs through npm/pnpm and the agents' own commands, confirms each new version on disk, and says what to restart (`--check`, `--dry-run`, `--only`); `nim doctor` and the `versions` section of `wikiDoctor` show the running version, how it was installed, the browser app in use, the latest version known and the plugins installed. No account needed. The CLI and browser app are published to npm as `@nimbalyst/cli` and `@nimbalyst/wiki-web`
 - Local wiki as a static website -- `nim wiki export --static <dir>` writes the project's Local wiki as a folder any static host can serve from the root of a site or a subdirectory (`--base /docs/`): each page has its own folder and URL from its place in the tree, with the page prerendered as HTML (readable without JavaScript, links followable by crawlers, title and description tags), and the local wiki browser app then shows it read-only with the same blocks (charts, mermaid, callouts and the rest) and embedded editor pages as the app, a page tree that collapses on a phone, "Linked from" lists and in-page search. Pages marked `export: false` and their children, and excluded types, are left out, person fields are removed unless kept, tracker items from the app that a page links to (`nimbalyst://USR.64`, console item links) get their own read-only item page with fields, body and links, one hop only and without comments (`--tracker-items none` turns it off; needs the Nimbalyst app's data on the machine), and other links readers could not open become plain text (console links optionally kept). CLI only
 - Local wiki to Nimbalyst Teams without the desktop app -- the `nimbalyst-wiki` plugin's `/nimbalyst-wiki:team` skill walks a Claude Code user from a local wiki to a team wiki: the team server (`nimbalyst-team`) ships in a separate `nimbalyst-wiki-team` add-on plugin that the skill installs from the terminal after the user agrees (Claude Code or Codex), so a local-only user is never asked to sign in, and the `connect` skill offers the add-on when a repository is pinned to or moved to a team project; the web console's Claude Code approval page lets someone with no team approve and optionally create a team there, the agent creates a team bound to the repository (`team_create`) or binds an existing project, the plugin's local server signs in on its own (`teamSignIn`, the same device-code sign-in as `nim login`) and moves every page, typed page and type in batches (`moveLocalWikiToTeam`, also `nim wiki move-to-team`, with a dry run), rewriting links between pages to their team pages without page text passing through the conversation; editor pages (drawings, mind maps, data models, mockups, spreadsheets, calc sheets, canvases) move as team documents written with each editor's own collaboration codec when `@nimbalyst/wiki-web` is installed, and the images and attachments markdown pages link to are uploaded into those pages' team documents, with links to both rewritten (anything that cannot move is listed before the move); a re-run resumes rather than duplicating, and the local files are kept and marked as moved once the server's copy is verified. The agent then opens the team wiki in the browser (`openUrl`, console links only) and invites teammates by email (`team_invite`, after the user confirms the exact list) or with an invite link (`team_invite_link_create`). Requires the updated sync server
+- Publish a local wiki to a team project for review -- `nim wiki publish` (and the `publishLocalWikiToTeam` tool in the wiki plugin) copies the project's Local wiki one way into a team project while the files stay the source: agents keep editing the files and each publish updates the team pages. `--init` connects the repository to a team project, creating one when it has none. Pages marked `export: false` and person fields are left out; a file whose frontmatter does not parse is skipped. A page someone edited on the team side is never overwritten: the publish reports it, `nim wiki publish-diff` shows the team text against the file, and once the file matches, the next publish takes the page back. Pages deleted locally go to the team Trash (typed pages are archived) unless they were edited on the team side; more than 3 removals that are also more than 10% of the published pages wait for `--confirm-removals`. `nim wiki comments` (and `listPublishedComments`) lists open comments with the local file and quoted text, and each publish lists comments whose quoted text is gone. Reviewers are invited as team guests with the new Commenter project role (`project-commenter`, also offered in the desktop and web invite and project access screens): they see only that project, comment on markdown pages and typed-page bodies, cannot change page text (the sync server refuses any change outside comments, ends that editor session and the page reloads), may change only their own comments, and get read-only access with no commenting on drawings, mockups, spreadsheets and other editor pages. Team guests now see only projects they are granted, where before they read every project like a viewer. Comments made by commenters anchor by quoted text instead of a mark in the page, and every viewer sees their highlight where the quote occurs once. CLI, desktop and the team web console; needs the updated sync server
 - Headless Node runner creates or resumes Claude Code sessions without Electron, persists transcripts, and can serve as a personal-sync execution device for mapped repositories
 - Cloudflare sandbox management from Settings using the user's own account -- deploy, inspect status, wake, stop, delete, and pair a headless runner
 - Remote sandbox sessions use the normal composer, attachments, project Actions, session list, streamed transcripts, follow-up prompts, and stop controls
@@ -502,17 +541,21 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 ## Settings
 
 - Application: theme, AI providers, MCP servers, notifications, advanced, beta features, and extensions
-- Account: signed-in accounts, sync-account selection, active zero-knowledge mobile-sync profile, paired devices, and account-attributed shared links
+- Account: signed-in accounts, sync-account selection, mobile app setup and management (active zero-knowledge mobile-sync profile, paired devices), and account-attributed shared links
 - Project: sharing/organization attachment, project access, AI provider overrides, agent permissions, tracker config, GitHub, and extensions
 - Tools & Token Cost panel: per-tool-group estimated context-token cost and load policy (eager / on-demand / conditional) across built-in, extension, and user MCP servers; trackers toggle inline; reachable from the AI panel's token meter ("Manage tools")
+- Claude instructions in Tools & Token Cost: inspect the built-in text, save a replacement per agent, disable it, or restore defaults for new Claude Agent and Claude Code CLI sessions. Core tools and session naming stay on.
 - Claude Code: custom executable path, environment variables, effort slider, plan mode, auto-commit, extended context
 - Multi-account support (add/remove/reconnect accounts, per-project binding, explicit share/team account defaults)
 - Release channel selection (stable / beta / alpha)
 - Document history retention
 - Auto-save interval
+- AI chat send key: Enter (Shift+Enter for new line) or Cmd/Ctrl+Enter (Enter for new line)
 - System spellchecker toggle; Windows/Linux language selection follows the OS locale with an override available through settings tools, while macOS uses the system spellchecker languages
-- MCP server configuration and OAuth authorization, including explicit client registration details for servers without dynamic registration; project-level Claude server disabling also applies to external Claude Code
+- MCP server configuration and OAuth authorization, including explicit client registration details (client ID, redirect URI) for servers without dynamic registration; project-level Claude server disabling also applies to external Claude Code
+- Remote MCP OAuth handled by Nimbalyst itself: Authorize signs in from the main process, credentials are stored encrypted in Nimbalyst's own storage (imported once from `~/.mcp-auth`), and agent CLIs reach those servers through a loopback gateway or a bundled stdio bridge on Electron's Node, so no system Node, `npx` or third-party helper is needed; stored `npx mcp-remote <url>` entries using only supported options are routed the same way without rewriting the config. See `docs/MCP_OAUTH.md`
 - Database controls for backup retention, pruning old tool output, migration status, and recovery of preserved database copies
+- Desktop Storage settings for keeping prompt images forever or expiring them after 30, 90, or 180 days, previewing a one-time cleanup, choosing the number of backups, and compacting the database
 
 ## Theming
 
@@ -541,8 +584,10 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Customize each project’s initials, color, or image in Project Settings → Appearance or from the project rail’s context menu. Overrides stay on this computer, survive closing and reopening projects, and can be reset to the automatic defaults.
 
 - Multi-window support with per-project state persistence
+- Deep links: `nimbalyst://open?path=&line=` opens a file inside a recent project at an optional line (UNC, device and out-of-project paths are refused before the disk is touched); `nimbalyst://session/<id>` opens a local AI session in its project's window
 - Multi-project rail with an optional "Allow unlimited projects" setting. The default is eight projects per window; enabling unlimited projects can use more memory and CPU. Turning it off keeps current and restored projects open.
 - Reorder project rail icons by dragging, Move up/down, or Sort by name; order persists without changing the active project.
+- Drag a project from one window's rail to another window's rail to move it there, or drop it outside every window to open it in a new window at that spot. A window whose last project is dragged away closes.
 - Project Manager (Cmd+P)
 - System tray with session status and click-to-navigate
 - macOS menu bar fleet monitoring -- follow active sessions, see which need attention, and open them from the menu bar
@@ -552,7 +597,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Auto-updater with toast notification
 - Deferred restart (waits for active AI sessions)
 - Linux `.deb` package for Debian and Ubuntu, which starts on Ubuntu 24.04 and later where the AppImage is blocked by AppArmor's user-namespace restriction
-- SQLite for new installs and migration from existing PGLite databases, retaining original data and recovery copies; databases up to 1 GiB are migrated automatically at startup and larger ones migrate only from Database settings; backup and recovery controls in Database settings
+- SQLite for new installs and migration from existing PGLite databases, retaining original data and recovery copies; databases up to 3 GiB are migrated automatically at startup and larger ones are offered a one-time migration prompt at launch and can migrate from Database settings, which every install still on PGLite can see; backup and recovery controls in Database settings
 
 ## Onboarding & Help
 
@@ -562,7 +607,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Contextual tips system (targeted tip cards: floating, empty-transcript inline, and Files empty state; All Tips dialog)
 - Files-mode empty state with New file and Ask-the-agent action cards, example prompt chips, and rotating tips
 - Help tooltips (hover, keyed by data-testid)
-- Keyboard shortcuts dialog (Cmd+?)
+- Keyboard shortcuts dialog (Cmd+?), with an on/off switch per application shortcut and Restore defaults (covers menu accelerators and the global key handlers; editor, extension and terminal keys are not configurable)
 - Community channels popup (Discord, YouTube, LinkedIn, X, TikTok, Instagram)
 
 ## Feedback & Bug Reporting
@@ -576,8 +621,9 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 
 ## Analytics
 
-- PostHog integration (opt-in, anonymous)
+- Desktop, iOS, and web console analytics use the shared UserCurrent Production project. Android has no active analytics transport.
 - AI usage report with historical graph and activity heatmap
+- Year in Review report (Window -> Year in Review) with cross-agent activity grid (colored by dominant agent or classic green/blue), monthly profanity/politeness trend, model scoreboard, tool breakdown, achievements, and animated GIF / Markdown export
 - Claude model-specific weekly usage percentages and reset times, including Fable
 - Weekly usage history in the Claude and Codex usage popovers: a chart of utilization across a selected week against an even-pace line, and each past week's final percentage (weekly and per-model limits, recorded locally while the app runs, kept indefinitely; weeks without a reading near their reset show as a lower bound)
 - Per-project usage breakdown

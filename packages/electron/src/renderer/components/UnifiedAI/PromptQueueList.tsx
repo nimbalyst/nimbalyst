@@ -18,6 +18,10 @@ interface PromptQueueListProps {
   onCancel: (id: string) => void;
   onEdit?: (id: string, prompt: string) => void;
   onSendNow?: (id: string, prompt: string) => void;
+  /** Prompts a Stop took out of the queue (#1744). They will not run. */
+  stopped?: QueuedPrompt[];
+  onDismissStopped?: (id: string) => void;
+  onEditStopped?: (id: string, prompt: string) => void;
 }
 
 function AttachmentIndicator({ attachments }: { attachments: QueuedPromptAttachment[] }) {
@@ -54,16 +58,18 @@ function AttachmentIndicator({ attachments }: { attachments: QueuedPromptAttachm
 /**
 - PromptQueueList - Displays queued prompts waiting to be processed
  */
-export function PromptQueueList({ queue, onCancel, onEdit, onSendNow }: PromptQueueListProps) {
-  if (queue.length === 0) {
+export function PromptQueueList({ queue, onCancel, onEdit, onSendNow, stopped = [], onDismissStopped, onEditStopped }: PromptQueueListProps) {
+  if (queue.length === 0 && stopped.length === 0) {
     return null;
   }
 
   return (
     <div className="prompt-queue-list px-3 py-2 border-b border-nim bg-nim-secondary">
+      {queue.length > 0 && (
       <div className="prompt-queue-header flex items-center mb-1.5">
         <span className="prompt-queue-count text-[11px] font-medium text-nim-muted uppercase tracking-wide">{queue.length} queued</span>
       </div>
+      )}
       <div className="prompt-queue-items flex flex-col gap-1 max-h-[30vh] overflow-y-auto">
         {queue.map((item, index) => (
           <div key={item.id} className="prompt-queue-item flex items-center gap-2 px-2 py-1.5 bg-nim-tertiary border border-nim rounded text-[13px]">
@@ -105,6 +111,48 @@ export function PromptQueueList({ queue, onCancel, onEdit, onSendNow }: PromptQu
           </div>
         ))}
       </div>
+      {stopped.length > 0 && (
+        <div className="prompt-queue-stopped">
+          <div className={`prompt-queue-header flex items-center mb-1.5 ${queue.length > 0 ? 'mt-2' : ''}`}>
+            <span className="prompt-queue-stopped-count text-[11px] font-medium text-nim-muted uppercase tracking-wide">
+              {stopped.length} stopped
+            </span>
+          </div>
+          <div className="prompt-queue-items flex flex-col gap-1 max-h-[30vh] overflow-y-auto">
+            {stopped.map(item => (
+              <div
+                key={item.id}
+                className="prompt-queue-item prompt-queue-item-stopped flex items-center gap-2 px-2 py-1.5 border border-dashed border-nim rounded text-[13px] opacity-70"
+              >
+                <span className="prompt-queue-text flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-nim-muted line-through" title={item.prompt}>{item.prompt}</span>
+                {item.attachments && item.attachments.length > 0 && (
+                  <AttachmentIndicator attachments={item.attachments} />
+                )}
+                {onEditStopped && (
+                  <button
+                    className="prompt-queue-edit shrink-0 w-5 h-5 flex items-center justify-center bg-transparent border-none rounded text-nim-muted cursor-pointer text-sm leading-none p-0 transition-all duration-150 hover:bg-nim-hover hover:text-nim-primary"
+                    onClick={() => onEditStopped(item.id, item.prompt)}
+                    title="Put this prompt back in the input"
+                    type="button"
+                  >
+                    &#x270E;
+                  </button>
+                )}
+                {onDismissStopped && (
+                  <button
+                    className="prompt-queue-cancel shrink-0 w-5 h-5 flex items-center justify-center bg-transparent border-none rounded text-nim-muted cursor-pointer text-lg leading-none p-0 transition-all duration-150 hover:bg-nim-hover hover:text-nim-primary"
+                    onClick={() => onDismissStopped(item.id)}
+                    title="Dismiss"
+                    type="button"
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

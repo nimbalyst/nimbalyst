@@ -22,8 +22,7 @@
  */
 import { protocol, app, net } from "electron";
 import { realpath, stat } from "fs/promises";
-import { createReadStream } from "fs";
-import { Readable } from "stream";
+import { createReadStream, realpathSync } from "fs";
 import { resolve, sep, extname } from "path";
 import { pathToFileURL } from "url";
 
@@ -54,10 +53,14 @@ const IMAGE_EXTENSIONS = new Set<string>([
  * but then seeks silently resolve to 0: the `seeked` event fires as though it
  * worked and `currentTime` never leaves the start.
  */
-const MEDIA_EXTENSIONS = new Set<string>([".mp4"]);
+const MEDIA_EXTENSIONS = new Set<string>([".mp4", ".webm", ".mov", ".m4v", ".ogv"]);
 
 const MEDIA_CONTENT_TYPES: Record<string, string> = {
   ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
+  ".m4v": "video/mp4",
+  ".ogv": "video/ogg",
 };
 
 /** Extensions this scheme will serve at all. */
@@ -67,6 +70,80 @@ const SERVABLE_EXTENSIONS = new Set<string>([
 ]);
 
 const allowedRoots = new Set<string>();
+/**
+ * Individual files explicitly opened by the user (e.g. via `FileOpener` or a
+ * `file://` link in a transcript) that may live outside an open workspace root.
+ * Stored normalized via `normalizeNimAssetKey` so lookups are case-insensitive
+ * on Windows.
+ */
+const allowedAssetFiles = new Set<string>();
+
+/**
+ * Strip spurious leading slashes before a Windows drive letter (e.g.
+ * `/C:/Users/...` produced by `URL.pathname` on `file:///C:/Users/...`).
+ */
+export function normalizeNimAssetRequestedPath(
+  requestedAbsPath: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform === "win32" && /^\/+[A-Za-z]:[\\/]/.test(requestedAbsPath)) {
+    return requestedAbsPath.replace(/^\/+/, "");
+  }
+  return requestedAbsPath;
+}
+
+function normalizeNimAssetKey(
+  filePath: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const normalized = resolve(normalizeNimAssetRequestedPath(filePath, platform));
+  return platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+export function isServableNimAssetExtension(filePath: string): boolean {
+  const ext = extname(filePath).toLowerCase();
+  return SERVABLE_EXTENSIONS.has(ext);
+}
+
+/**
+ * Allow `nim-asset://` to serve a single explicitly opened image/media file
+ * even when it lives outside an active workspace root. Idempotent.
+ *
+ * The opened path admits the request; the target it resolves to now is what
+ * the request is finally authorized against. If the path is later swapped for
+ * a symlink elsewhere, its new target is not on the list.
+ */
+export function addNimAssetFile(fileAbsolutePath: string): void {
+  if (!fileAbsolutePath || !isServableNimAssetExtension(fileAbsolutePath)) return;
+  try {
+    const real = realpathSync(normalizeNimAssetRequestedPath(fileAbsolutePath));
+    if (!isServableNimAssetExtension(real)) return;
+    allowedAssetFiles.add(normalizeNimAssetKey(fileAbsolutePath));
+    allowedAssetFiles.add(normalizeNimAssetKey(real));
+  } catch {
+    // A file that cannot be resolved now was not opened; authorize nothing.
+  }
+}
+
+/**
+ * For tests.
+ */
+export function clearNimAssetFiles(): void {
+  allowedAssetFiles.clear();
+}
+
+function isPathInsideNimAssetRoot(
+  candidatePath: string,
+  rootPath: string,
+  platform: NodeJS.Platform = process.platform,
+  pathSep: string = sep,
+): boolean {
+  const candidate = platform === "win32" ? candidatePath.toLowerCase() : candidatePath;
+  const root = platform === "win32" ? rootPath.toLowerCase() : rootPath;
+  if (candidate === root) return true;
+  const prefix = root.endsWith(pathSep) ? root : root + pathSep;
+  return candidate.startsWith(prefix);
+}
 
 /**
  * Add a root prefix that `nim-asset://` is allowed to serve files from. Idempotent.
@@ -123,27 +200,41 @@ export function encodeNimAssetUrl(absolutePath: string): string {
 export function validateNimAssetPath(
   requestedAbsPath: string,
   roots: Iterable<string>,
+  allowedFiles?: Iterable<string>,
+  platform: NodeJS.Platform = process.platform,
 ): string | null {
   if (!requestedAbsPath) return null;
   if (requestedAbsPath.includes("\0")) return null;
+
+  const normalizedReq = normalizeNimAssetRequestedPath(requestedAbsPath, platform);
 
   // Reject `..` traversal explicitly. We split on both POSIX and Windows
   // separators because the renderer may emit a mixed-separator path
   // (e.g. on Windows, `C:\Users\me\doc/assets/img.png`) -- a
   // `normalize() === input` check would over-reject those legitimate
   // paths, so we look for `..` segments directly.
-  const segments = requestedAbsPath.split(/[/\\]+/);
+  const segments = normalizedReq.split(/[/\\]+/);
   if (segments.includes("..")) return null;
 
-  const resolved = resolve(requestedAbsPath);
+  const resolved = resolve(normalizedReq);
 
   const ext = extname(resolved).toLowerCase();
   if (!SERVABLE_EXTENSIONS.has(ext)) return null;
 
+  const resolvedKey = platform === "win32" ? resolved.toLowerCase() : resolved;
+  if (allowedFiles) {
+    for (const file of allowedFiles) {
+      const fileKey = normalizeNimAssetKey(file, platform);
+      if (resolvedKey === fileKey) {
+        return resolved;
+      }
+    }
+  }
+
   let matched = false;
   for (const root of roots) {
-    const rootResolved = resolve(root);
-    if (resolved === rootResolved || resolved.startsWith(rootResolved + sep)) {
+    const rootResolved = resolve(normalizeNimAssetRequestedPath(root, platform));
+    if (isPathInsideNimAssetRoot(resolved, rootResolved, platform)) {
       matched = true;
       break;
     }
@@ -236,6 +327,9 @@ export function registerNimAssetSchemeAsPrivileged(): void {
         // as standard/secure, which is enough for `<img src=>` to load it
         // from any origin in the renderer.
         corsEnabled: true,
+        // Required by Electron so Chromium streams `<video>` byte-range
+        // responses incrementally instead of buffering the whole payload.
+        stream: true,
       },
     },
   ]);
@@ -247,10 +341,11 @@ export function registerNimAssetSchemeAsPrivileged(): void {
  * parsed against the real size and only the requested slice is streamed, which
  * is what lets a media element reach a trailing `moov` atom and seek.
  */
-async function serveMediaWithRange(
+export async function serveMediaWithRange(
   absolutePath: string,
   ext: string,
   rangeHeader: string | null,
+  method = "GET",
 ): Promise<Response> {
   const contentType = MEDIA_CONTENT_TYPES[ext] ?? "application/octet-stream";
 
@@ -267,10 +362,67 @@ async function serveMediaWithRange(
     });
   }
 
+  if (size === 0 || method.toUpperCase() === "HEAD") {
+    const headers: Record<string, string> = {
+      "Content-Type": contentType,
+      "Accept-Ranges": "bytes",
+      "Content-Length": range ? String(range.end - range.start + 1) : String(size),
+    };
+    if (range) {
+      headers["Content-Range"] = `bytes ${range.start}-${range.end}/${size}`;
+    }
+    return new Response(null, {
+      status: range ? 206 : 200,
+      headers,
+    });
+  }
+
   const { start, end } = range ?? { start: 0, end: Math.max(0, size - 1) };
-  const body = Readable.toWeb(
-    createReadStream(absolutePath, { start, end }),
-  ) as ReadableStream<Uint8Array>;
+  const rs = createReadStream(absolutePath, { start, end });
+  let closed = false;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      rs.on("data", (chunk: Buffer | string) => {
+        if (closed) return;
+        try {
+          controller.enqueue(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+          if (controller.desiredSize !== null && controller.desiredSize <= 0) {
+            rs.pause();
+          }
+        } catch {
+          closed = true;
+          rs.destroy();
+        }
+      });
+      rs.on("end", () => {
+        if (closed) return;
+        closed = true;
+        try {
+          controller.close();
+        } catch {
+          // Stream already closed/cancelled.
+        }
+      });
+      rs.on("error", (err) => {
+        if (closed) return;
+        closed = true;
+        try {
+          controller.error(err);
+        } catch {
+          // Stream already closed/cancelled.
+        }
+      });
+    },
+    pull() {
+      if (!closed && rs.isPaused()) {
+        rs.resume();
+      }
+    },
+    cancel() {
+      closed = true;
+      rs.destroy();
+    },
+  });
 
   if (!range) {
     return new Response(body, {
@@ -300,6 +452,37 @@ async function serveMediaWithRange(
  * Wire up the actual handler. Call once after `app.whenReady`. Adds the
  * userData/chat-attachments root automatically.
  */
+/**
+ * Decide whether a decoded `nim-asset://` path may be served. Returns the
+ * realpath to serve, `null` when forbidden, or `"not-found"` when the file
+ * does not exist. Authorization is checked against the realpath, so a symlink
+ * cannot point an allowed path outside the allowed roots.
+ */
+export async function resolveAuthorizedNimAssetPath(
+  decoded: string,
+): Promise<string | null | "not-found"> {
+  const resolved = validateNimAssetPath(decoded, allowedRoots, allowedAssetFiles);
+  if (!resolved) return null;
+
+  // realpath throws if the file does not exist.
+  let real: string;
+  try {
+    real = await realpath(resolved);
+  } catch {
+    return "not-found";
+  }
+
+  const ext = extname(real).toLowerCase();
+  if (!SERVABLE_EXTENSIONS.has(ext)) return null;
+
+  if (allowedAssetFiles.has(normalizeNimAssetKey(real))) return real;
+  for (const root of allowedRoots) {
+    const rootResolved = await realpath(root).catch(() => resolve(root));
+    if (isPathInsideNimAssetRoot(real, rootResolved)) return real;
+  }
+  return null;
+}
+
 export function registerNimAssetProtocolHandler(): void {
   // Auto-allow chat-attachments (the renderer's AttachmentPreview component
   // points at files under here).
@@ -327,35 +510,18 @@ export function registerNimAssetProtocolHandler(): void {
         return new Response("Bad request", { status: 400 });
       }
 
-      const resolved = validateNimAssetPath(decoded, allowedRoots);
-      if (!resolved) {
-        return new Response("Forbidden", { status: 403 });
-      }
-
-      // Defend against symlinks pointing outside the root by realpath'ing
-      // and re-checking. realpath throws if the file does not exist.
-      let real: string;
-      try {
-        real = await realpath(resolved);
-      } catch {
+      const authorized = await resolveAuthorizedNimAssetPath(decoded);
+      if (authorized === "not-found") {
         return new Response("Not found", { status: 404 });
       }
-
-      let realInsideRoot = false;
-      for (const root of allowedRoots) {
-        const rootResolved = await realpath(root).catch(() => resolve(root));
-        if (real === rootResolved || real.startsWith(rootResolved + sep)) {
-          realInsideRoot = true;
-          break;
-        }
-      }
-      if (!realInsideRoot) {
+      if (!authorized) {
         return new Response("Forbidden", { status: 403 });
       }
-
+      const real = authorized;
       const ext = extname(real).toLowerCase();
+
       if (MEDIA_EXTENSIONS.has(ext)) {
-        return serveMediaWithRange(real, ext, request.headers.get("range"));
+        return serveMediaWithRange(real, ext, request.headers.get("range"), request.method);
       }
 
       // Hand the read off to net.fetch on the file:// URL. This streams the

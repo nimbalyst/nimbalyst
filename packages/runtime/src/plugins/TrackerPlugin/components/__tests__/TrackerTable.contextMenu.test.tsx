@@ -7,9 +7,7 @@ import { globalRegistry, loadBuiltinTrackers } from '../../models';
 import { trackerItemsMapAtom } from '../../trackerDataAtoms';
 import { TrackerTable } from '../TrackerTable';
 
-vi.mock('posthog-js/react', () => ({
-  usePostHog: () => ({ capture: vi.fn() }),
-}));
+vi.mock('../../../../analytics/analyticsHost', () => ({ track: vi.fn() }));
 
 function record(id: string): TrackerRecord {
   return {

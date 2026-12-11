@@ -224,7 +224,11 @@ export const FileEditsSidebar: React.FC<FileEditsSidebarProps> = ({
       return;
     }
 
-    const fetchGitStatus = async () => {
+    // `fresh` only when the edited-file list changed: that follows an edit,
+    // which no git change event announced, so main must not answer from a
+    // snapshot taken before it. Focus and `git:status-changed` refetches share
+    // main's per-repository snapshot (#1729).
+    const fetchGitStatus = async (fresh: boolean) => {
       try {
         // Absolute paths, so main can attribute each file to the root and repo
         // that owns it. A relative path is ambiguous once a workspace has more
@@ -235,7 +239,8 @@ export const FileEditsSidebar: React.FC<FileEditsSidebarProps> = ({
           const result = await (window as any).electronAPI.invoke(
             'git:get-file-status',
             workspacePath,
-            filePaths
+            filePaths,
+            { fresh }
           );
           if (result.success && result.status) {
             setGitStatus(result.status);
@@ -246,11 +251,11 @@ export const FileEditsSidebar: React.FC<FileEditsSidebarProps> = ({
       }
     };
 
-    fetchGitStatus();
+    fetchGitStatus(true);
 
     // Refresh on window focus
     const handleFocus = () => {
-      fetchGitStatus();
+      fetchGitStatus(false);
     };
 
     // Listen for git status changes. Multi-root payloads name the repository
@@ -260,7 +265,7 @@ export const FileEditsSidebar: React.FC<FileEditsSidebarProps> = ({
     const handleGitStatusChanged = (data: { workspacePath: string; repoPath?: string }) => {
       const changed = data.repoPath ?? data.workspacePath;
       if (roots.some(root => changed === root || changed.startsWith(`${root}/`))) {
-        fetchGitStatus();
+        fetchGitStatus(false);
       }
     };
 

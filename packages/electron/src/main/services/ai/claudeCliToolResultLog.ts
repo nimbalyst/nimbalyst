@@ -14,7 +14,7 @@
  * persisted exactly once. Deps are injected for unit-testing without a DB / window.
  */
 
-import { AgentMessagesRepository } from '@nimbalyst/runtime';
+import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
 import { buildInteractivePromptToolResultContent } from '../../mcp/tools/interactivePromptTranscript';
 import { broadcastMessageLogged } from './claudeCliUserPromptLog';
 import type { ObservedToolResult } from './claudeCliObservation/claudeApiRequestParser';

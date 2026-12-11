@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import Store from '../../utils/privateSettingsStore';
 export { handleAskUserQuestion } from './askUserQuestionHandler';
 import { BrowserWindow, ipcMain } from "electron";
@@ -20,7 +21,6 @@ import {
   persistInteractivePromptToolResult,
 } from "./interactivePromptTranscript";
 import { applyInteractivePromptSettleTurnState } from "./interactivePromptSettleState";
-import { markToolResultPersisted } from "../../services/ai/claudeCliToolResultSeen";
 import {
   resolveClaudeCliToolPermission,
   normalizeToolPermissionAnswer,
@@ -144,7 +144,9 @@ export function getInteractiveToolSchemas(sessionId: string | undefined) {
 
 IMPORTANT: First call get_session_edited_files, cross-reference with git status, and include ALL session-edited files that have uncommitted changes — do not cherry-pick a subset.
 
-Relative paths target the session's checkout (its worktree when linked). Absolute paths may also target attached repositories. Files outside these roots are rejected. If the work lives in another worktree of the session's repository (listed by \`git worktree list\`), pass that worktree's absolute path as workingDirectory; all files must be in it, and the user always approves that commit by hand.
+A directory path stages every modified, deleted and untracked non-ignored file under it, like \`git add <dir>\`. The user sees the expanded list. When the user reviews by hand, files under the directory edited only by other sessions arrive unchecked; with auto-commit on, every expanded file is committed. Use excludePaths to leave out specific files or subfolders. An ignored directory, a directory with no changes, a nested repository, or more than 2000 files is rejected.
+
+Relative paths target the session's checkout (its worktree when linked). Absolute paths may also target attached repositories. Files outside these roots are rejected. If the work lives in another worktree of the session's repository (listed by \`git worktree list\`), pass that worktree's absolute path as workingDirectory; all files must be in it.
 
 ONE REPOSITORY PER CALL. A commit cannot span repositories. If the files you are committing live in more than one repository (a workspace can have attached folders that are their own checkouts), call this tool once per repository — each call with only that repository's files and a commit message describing that repository's change. A call whose files span repositories is rejected.
 
@@ -176,7 +178,13 @@ Commit message: type prefix (feat:/fix:/refactor:/docs:/test:/chore:), title sta
               ],
             },
             description:
-              "Array of file paths (strings) or file objects with path and status (added/modified/deleted)",
+              "Array of file or directory paths (strings) or file objects with path and status (added/modified/deleted). A directory expands to the changed, non-ignored files under it.",
+          },
+          excludePaths: {
+            type: "array",
+            items: { type: "string" },
+            description:
+              "Optional. Literal files or directory prefixes (relative to the session checkout, or absolute) to leave out after directories are expanded. No globs.",
           },
           commitMessage: {
             type: "string",
@@ -407,6 +415,39 @@ export async function handleToolPermission(
 }
 
 /**
+ * #1986: the commit result names the files git committed, read from each
+ * commit by hash. The proposal or widget list can repeat a file or include
+ * ignored and unchanged files, so its length is not the committed count.
+ * When git cannot be read the result says the list is unavailable rather
+ * than reporting the proposed count as if it were the committed one.
+ *
+ * Returns the text that follows "committed" in the result sentence.
+ */
+async function describeCommittedFiles(
+  commits: ReadonlyArray<{ repoPath: string; commitHash?: string; success?: boolean }>,
+): Promise<string> {
+  const unavailable = (reason: string) => `; the list of committed files is unavailable (${reason})`;
+  const landed = commits.filter(commit => commit.commitHash && commit.success !== false);
+  if (landed.length === 0) return unavailable("no commit hash to read");
+  try {
+    const { listCommittedFiles } = await import("../../services/gitCommittedFiles");
+    const lists = await Promise.all(landed.map(async commit => {
+      const files = await listCommittedFiles(commit.repoPath, commit.commitHash!, getGitSubprocessEnv());
+      // Several repos: repo-relative paths alone would be ambiguous.
+      return landed.length > 1 ? files.map(file => `${commit.repoPath.replace(/[\\/]+$/, "")}/${file}`) : files;
+    }));
+    const files = lists.flat();
+    if (files.length === 0) return " 0 file(s)";
+    const MAX_LISTED = 50;
+    const more = files.length > MAX_LISTED ? `, and ${files.length - MAX_LISTED} more` : "";
+    return ` ${files.length} file(s): ${files.slice(0, MAX_LISTED).join(", ")}${more}`;
+  } catch (error) {
+    console.warn("[MCP Server] Could not list the files in the commit:", error);
+    return unavailable(`git could not list them: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/**
  * Record an approved commit against the session's tracker items.
  *
  * A commit the user approved is their sign-off on the work, so when its message
@@ -484,6 +525,7 @@ async function runGitCommitProposal(
         commitMessage?: string;
         reasoning?: string;
         workingDirectory?: unknown;
+        excludePaths?: unknown;
       }
     | undefined;
 
@@ -540,12 +582,15 @@ async function runGitCommitProposal(
       workspacePath,
       proposalArgs.filesToStage.map(file => typeof file === "string" ? file : file.path),
       proposalArgs.workingDirectory,
+      ...(proposalArgs.excludePaths === undefined ? [] : [{ excludePaths: proposalArgs.excludePaths }]),
     );
     // Persist absolute paths so consumers of the durable proposal do not
     // reinterpret relative files against the parent MCP configuration root.
-    proposalArgs.filesToStage = proposalArgs.filesToStage.map((file, index) =>
-      typeof file === "string" ? target.files[index] : { ...file, path: target.files[index] }
-    );
+    proposalArgs.filesToStage = target.fileDetails
+      ? proposalFilesFromExpansion(proposalArgs.filesToStage, target)
+      : proposalArgs.filesToStage.map((file, index) =>
+          typeof file === "string" ? target.files[index] : { ...file, path: target.files[index] }
+        );
   } catch (error) {
     return {
       content: [{ type: "text", text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
@@ -597,8 +642,22 @@ async function runGitCommitProposal(
   } catch {
     // If we can't read settings, fall through to manual mode
   }
-  // #1756: a commit into a sibling worktree is always approved by hand.
-  if (target.worktree) isAutoCommit = false;
+  // #1968: the auto-commit setting is the only thing that decides this. A
+  // validated sibling worktree target (#1756) and files another session also
+  // edited (#1955) used to force manual approval, which stopped every commit
+  // for agents that work in their own worktrees. Do not add a pause here.
+  const otherSessionFileCount = target.fileDetails?.filter(file => file.otherSession).length ?? 0;
+  if (target.expansion) {
+    console.log(`[MCP Server] Commit proposal ${proposalId} expanded ${JSON.stringify(target.expansion.expandedFrom)} to ${target.files.length} file(s); ${otherSessionFileCount} flagged as another session's.`);
+  }
+  const expansionRecord = target.expansion
+    ? {
+        requestedPaths: target.expansion.requestedPaths,
+        excludePaths: target.expansion.excludePaths,
+        expandedFrom: target.expansion.expandedFrom,
+      }
+    : {};
+  const expansionNote = expansionResultNote(target);
 
   // Persist the proposal to database for durability
   try {
@@ -637,6 +696,8 @@ async function runGitCommitProposal(
               // #1890: the host's decision, so the widget never shows the
               // auto-commit spinner for a proposal waiting on the user.
               autoApproved: isAutoCommit,
+              // #1955: what the agent asked for and how it expanded, so a reload renders the same widget.
+              ...expansionRecord,
             },
           }),
           hidden: false,
@@ -671,6 +732,7 @@ async function runGitCommitProposal(
         targetWorktree: target.worktree,
         // workspacePath above is the validated session checkout; git:commit refuses records without this.
         commitTargetVersion: COMMIT_TARGET_VERSION,
+        ...expansionRecord,
         timestamp: now.getTime(),
         status: "pending",
       }),
@@ -846,17 +908,20 @@ async function runGitCommitProposal(
         workspacePath,
       );
 
+      const committedSummary = await describeCommittedFiles(
+        response.repoResults ?? [{ repoPath: target.repoPath, commitHash: response.commitHash }],
+      );
       return {
         content: [
           {
             type: "text" as const,
-            text: `Auto-committed ${filePaths.length} file(s).\nCommit hash: ${
+            text: `Auto-committed${committedSummary}.\nCommit hash: ${
               response.commitHash
             }${
               response.commitDate
                 ? `\nCommit date: ${response.commitDate}`
                 : ""
-            }\nCommit message: ${commitMessage}`,
+            }\nCommit message: ${commitMessage}${expansionNote}`,
           },
         ],
         isError: false,
@@ -900,9 +965,6 @@ async function runGitCommitProposal(
   if (targetSessionId) noteLiveInteractivePrompt(targetSessionId);
 
   return new Promise((resolve) => {
-    const getFilePath = (f: FileToStage) =>
-      typeof f === "string" ? f : f.path;
-
     let settled = false;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
     let detachCall: (() => void) | null = null;
@@ -914,6 +976,7 @@ async function runGitCommitProposal(
       error?: string;
       filesCommitted?: string[];
       commitMessage?: string;
+      repoResults?: Array<{ repoPath: string; success: boolean; commitHash?: string }>;
       /** Closed because the user sent a new message instead of answering (NIM-7642). */
       superseded?: boolean;
     };
@@ -995,14 +1058,14 @@ async function runGitCommitProposal(
           );
         }
 
-        const filesCount =
-          result.filesCommitted?.length ||
-          proposalArgs.filesToStage!.map(getFilePath).length;
-        resolve({
+        const commitHash = result.commitHash;
+        void describeCommittedFiles(
+          result.repoResults ?? [{ repoPath: target.repoPath, commitHash }],
+        ).then(committedSummary => resolve({
           content: [
             {
               type: "text",
-              text: `User confirmed and committed ${filesCount} file(s).\nCommit hash: ${
+              text: `User confirmed and committed${committedSummary}.\nCommit hash: ${
                 result.commitHash
               }${
                 result.commitDate
@@ -1010,11 +1073,11 @@ async function runGitCommitProposal(
                   : ""
               }\nCommit message: ${
                 result.commitMessage || proposalArgs.commitMessage
-              }`,
+              }${expansionNote}`,
             },
           ],
           isError: false,
-        });
+        }));
       } else if (result.action === "committed" && !result.commitHash) {
         resolve({
           content: [
@@ -1096,6 +1159,49 @@ async function runGitCommitProposal(
       reasoning: proposalArgs.reasoning,
     });
   });
+}
+
+/**
+ * #1955: the stored file list for a proposal that named a directory. Explicit
+ * files keep the agent's own entry (and status); expanded files carry the
+ * status git reported, the directory they came from, and the other session
+ * that edited them, so a reload renders the same widget.
+ */
+function proposalFilesFromExpansion(
+  requested: Array<string | { path: string; status: "added" | "modified" | "deleted" }>,
+  target: Awaited<ReturnType<typeof resolveGitCommitProposalTarget>>,
+): Array<string | {
+  path: string;
+  status: "added" | "modified" | "deleted";
+  fromDirectory?: string;
+  otherSession?: { ownership: "other-session"; sessionId: string; sessionTitle?: string };
+}> {
+  const requestedByAbsolute = new Map<string, string | { path: string; status: "added" | "modified" | "deleted" }>();
+  target.expansion!.requestedPaths.forEach((absolute, index) => requestedByAbsolute.set(absolute, requested[index]));
+  return target.fileDetails!.map(file => {
+    if (!file.fromDirectory) {
+      const original = requestedByAbsolute.get(file.path);
+      return original && typeof original !== "string" ? { ...original, path: file.path } : file.path;
+    }
+    return {
+      path: file.path,
+      status: file.status ?? "modified",
+      fromDirectory: file.fromDirectory,
+      ...(file.otherSession ? { otherSession: file.otherSession } : {}),
+    };
+  });
+}
+
+/** Text appended to the tool result: what directories expanded to, and excludes that matched nothing. */
+function expansionResultNote(target: Awaited<ReturnType<typeof resolveGitCommitProposalTarget>>): string {
+  if (!target.expansion) return "";
+  const lines: string[] = [];
+  const expanded = Object.entries(target.expansion.expandedFrom);
+  if (expanded.length) lines.push(`Expanded: ${expanded.map(([dir, count]) => `${dir} (${count} files)`).join(", ")}.`);
+  if (target.expansion.unmatchedExcludes.length) {
+    lines.push(`excludePaths matched nothing: ${target.expansion.unmatchedExcludes.join(", ")}.`);
+  }
+  return lines.length ? `\n${lines.join("\n")}` : "";
 }
 
 // ============================================================
@@ -1325,7 +1431,9 @@ export async function handleRequestUserInput(
     };
   }
 
-  const promptId =
+  const provider = sessionId ? (await AISessionsRepository.get(sessionId))?.provider : undefined;
+  const isGemini = provider === "antigravity-gemini-agent";
+  const promptId = isGemini ? `rui-${sessionId}-${randomUUID()}` :
     await resolveToolUseIdFromMcpRequest(request, sessionId, "PromptForUserInput") ||
     `rui-${sessionId || "unknown"}-${Date.now()}`;
   const { waiterPromptIds: promptIdAliases } = resolveRequestUserInputPromptTargets(promptId);
@@ -1352,15 +1460,9 @@ export async function handleRequestUserInput(
     void setSessionPendingPrompt(sessionId, true, "decision");
   }
 
-  // NIM-806: do NOT persist a synthetic nimbalyst_tool_use here (same reasoning
-  // as handleAskUserQuestion). The proxy observation bridge already persists the
-  // CLI's assistant turn containing this PromptForUserInput tool_use block (full
-  // name mcp__nimbalyst__PromptForUserInput, which CustomToolWidgets maps to
-  // RequestUserInputWidget), keyed by the same promptId. A second synthetic row
-  // landed ~before the proxy turn's text → widget rendered above its motivating
-  // text + a duplicate card. Settle still writes the synthetic tool_result.
-  // `isCliSession` is still needed by the settle path.
-  const isCliSession = sessionId ? await isClaudeCliSession(sessionId) : false;
+  // Claude's observation bridge already publishes the pending tool_use.
+  // Gemini publishes below, after installing its answer listener.
+  const isCliSession = provider === "claude-code-cli";
 
   // Notify renderer so the widget can pick up the prompt data immediately
   // (used for voice forwarding -- the widget itself reads from the tool call).
@@ -1406,7 +1508,7 @@ export async function handleRequestUserInput(
   // stale-prompt reconcile knows this session is genuinely blocked.
   if (sessionId) noteLiveInteractivePrompt(sessionId);
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     let settled = false;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
     let detachCall: (() => void) | null = null;
@@ -1481,31 +1583,13 @@ export async function handleRequestUserInput(
       // the input mode again on remount. The SDK's later real tool_result is
       // an idempotent re-update on the same row, so duplicates are harmless.
       if (sessionId && terminalize) {
-        // Mark before the write so the CLI proxy's continuation-body scrape skips
-        // this same tool_use_id (NIM-806 Defect B).
-        markToolResultPersisted(sessionId, promptId);
-        try {
-          await AgentMessagesRepository.create({
-            sessionId,
-            source: "claude-code",
-            direction: "output",
-            createdAt: new Date(respondedAt),
-            content: JSON.stringify({
-              type: "nimbalyst_tool_result",
-              tool_use_id: promptId,
-              result: JSON.stringify({
-                cancelled,
-                answers: cancelled ? {} : answers,
-                ...(reason === 'superseded' ? { reason } : {}),
-                respondedBy,
-                respondedAt,
-              }),
-              is_error: cancelled,
-            }),
-          });
-        } catch (err) {
-          console.warn("[MCP Server] Failed to persist synthetic PromptForUserInput tool_result:", err);
-        }
+        await persistInteractivePromptToolResult({
+          sessionId, toolUseId: promptId, isError: cancelled,
+          ...(isGemini && { source: provider }),
+          createdAt: new Date(respondedAt),
+          result: { cancelled, answers: cancelled ? {} : answers,
+            ...(reason === 'superseded' ? { reason } : {}), respondedBy, respondedAt },
+        });
       }
 
       if (cancelled) {
@@ -1603,6 +1687,18 @@ export async function handleRequestUserInput(
       toolName: 'PromptForUserInput',
       onAbort: () => { void settle({ cancelled: true }, 'client-abort', 'client-abandoned'); },
     });
+
+    if (settled) return;
+    if (isGemini && sessionId) {
+      void persistInteractivePromptToolUse({
+        sessionId, source: provider, toolUseId: promptId,
+        toolName: "PromptForUserInput", input: args,
+      }).catch(error => {
+        if (settled) return;
+        reject(error);
+        void settle({ cancelled: true }, "publish-error", "client-abandoned");
+      });
+    }
 
     // Database polling fallback for resilience to IPC drops.
     if (sessionId) {

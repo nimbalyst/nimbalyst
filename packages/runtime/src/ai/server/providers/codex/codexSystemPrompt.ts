@@ -1,5 +1,6 @@
 import { buildClaudeCodeSystemPrompt, buildMetaAgentSystemPrompt, type MetaAgentWorkflowPreset } from '../../../prompt';
 import type { DocumentContext } from '../../types';
+import type { ClaudeInstructionPreference } from '../../../claudeInstructions';
 import {
   areTrackerToolsEnabled,
   isInternalMcpServerEnabled,
@@ -15,6 +16,8 @@ export interface CodexSystemPromptOptions {
   sessionDirective?: string;
   /** The session was titled by its caller, so the agent must not name it (frozen at the first turn). */
   hasOutOfBandNaming: boolean;
+  /** The edited or disabled Core instructions saved on the session (#2098). */
+  coreInstructions?: ClaudeInstructionPreference;
 }
 
 /**
@@ -44,5 +47,5 @@ export function buildCodexSystemPrompt(options: CodexSystemPromptOptions): strin
     // Agent teams are not currently supported for Codex.
     enableAgentTeams: false,
     trackersEnabled: areTrackerToolsEnabled(resolveTrackersWorkspacePath(documentContext)),
-  });
+  }, options.coreInstructions);
 }

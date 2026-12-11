@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { setOpenCodeHeldTextRecord, setOpenCodeTextCoalescingSince } from '../openCodeTextCoalescer';
 import { createMessageSyncHandler, createSyncedSessionStore } from '../SyncedSessionStore';
 import { resetPushOutcomeWarnings } from '../pushOutcome';
 import { buildClientMetadataFromRaw } from '../sessionClientMetadata';
@@ -117,6 +118,86 @@ describe('SyncedSessionStore', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  describe('OpenCode text held until its part completes', () => {
+    const at = Date.parse('2026-12-02T10:00:00Z');
+    let n = 0;
+    const row = (sessionId: string, eventType: string, properties: Record<string, unknown>) => ({
+      id: 0, sessionId, createdAt: new Date(at + ++n * 10), source: 'opencode', direction: 'output' as const,
+      content: JSON.stringify({ id: `evt_${n}`, type: eventType, properties }), metadata: { eventType }, hidden: true,
+    });
+    const start = (sessionId: string, partID: string) =>
+      row(sessionId, 'message.part.updated', { sessionID: 'ses', part: { id: partID, sessionID: 'ses', messageID: 'msg', type: 'text', text: '', time: { start: 1 } } });
+    const delta = (sessionId: string, partID: string, text: string) =>
+      row(sessionId, 'message.part.delta', { sessionID: 'ses', messageID: 'msg', partID, field: 'text', delta: text });
+    const textOf = (message: { content: string }) => JSON.parse(message.content).properties.delta as string | undefined;
+
+    function harness(stored: Array<ReturnType<typeof row>> = []) {
+      const sent: Array<{ content: string; providerMessageId?: string; sessionId: string }> = [];
+      const marks = new Map<string, number>();
+      let deliver = true;
+      mockSyncProvider.isConnected = vi.fn().mockReturnValue(true);
+      mockSyncProvider.pushChange = vi.fn(async (_sessionId: string, change: SessionChange) => {
+        if (change.type !== 'message_added') return { published: true };
+        if (!deliver) return { published: false, reason: 'offline', retryable: true };
+        sent.push(change.message as (typeof sent)[number]);
+        return { published: true };
+      });
+      setOpenCodeTextCoalescingSince(0);
+      setOpenCodeHeldTextRecord({
+        mark: (sessionId, since) => { marks.set(sessionId, Math.min(since, marks.get(sessionId) ?? Infinity)); },
+        clear: sessionId => { marks.delete(sessionId); },
+        pending: () => marks,
+        loadSince: async (sessionId, since) => stored.filter(m => m.sessionId === sessionId && m.createdAt.getTime() > since),
+      });
+      return { sent, marks, setDeliver: (value: boolean) => { deliver = value; } };
+    }
+    afterEach(() => {
+      setOpenCodeTextCoalescingSince(Number.POSITIVE_INFINITY);
+      setOpenCodeHeldTextRecord(undefined);
+    });
+
+    it('sends the held text when the turn is stopped, and a delta still draining does not replace it', async () => {
+      const h = harness();
+      const handler = createMessageSyncHandler(mockSyncProvider);
+      const opening = start('s1', 'prt_cut');
+      for (const message of [opening, delta('s1', 'prt_cut', 'Next I'), delta('s1', 'prt_cut', ' will')]) await handler.onMessageCreated(message, 1);
+      expect(h.sent.map(textOf)).toEqual([undefined]);
+      // Remembered from just before the part began, so a restart can find it.
+      expect([...h.marks]).toEqual([['s1', opening.createdAt.getTime() - 1]]);
+
+      // Stop cancels the provider: no session.idle is ever logged.
+      await handler.flushHeldText('s1');
+      expect(h.sent.at(-1)).toMatchObject({ providerMessageId: 'opencode-part:prt_cut' });
+      expect(textOf(h.sent.at(-1)!)).toBe('Next I will');
+      expect(h.marks.size).toBe(0);
+
+      await handler.onMessageCreated(delta('s1', 'prt_cut', ' never'), 1);
+      await handler.flushHeldText('s1');
+      expect(h.sent.map(textOf)).toEqual([undefined, 'Next I will']);
+    });
+
+    it('keeps the text remembered when it could not be sent, and sends it from the stored rows on the next start', async () => {
+      const rows = [start('s2', 'prt_a'), delta('s2', 'prt_a', 'Half a'), delta('s2', 'prt_a', ' reply')];
+      const h = harness(rows);
+      const handler = createMessageSyncHandler(mockSyncProvider);
+      for (const message of rows) await handler.onMessageCreated(message, 1);
+      // Quit while offline: the flush on disposal reaches nobody.
+      h.setDeliver(false);
+      handler.dispose();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(h.marks.has('s2')).toBe(true);
+      const before = h.sent.length;
+
+      // The next launch has no memory of the part, only the remembered session.
+      h.setDeliver(true);
+      const restarted = createMessageSyncHandler(mockSyncProvider);
+      await restarted.recoverHeldText();
+      const recovered = h.sent.slice(before).filter(message => message.providerMessageId === 'opencode-part:prt_a');
+      expect(recovered.map(textOf)).toEqual(['Half a reply']);
+      expect(h.marks.size).toBe(0);
+    });
   });
 
   it('publishes nothing, and queues nothing, for a session the filter excludes (NIM-7479)', async () => {

@@ -27,7 +27,7 @@ import type { Transformer } from '@lexical/markdown';
 
 import { copyToClipboard } from '../../../utils/clipboard';
 import { $convertSelectionToEnhancedMarkdownString } from '../../markdown/EnhancedMarkdownExport';
-import { $getFrontmatter, serializeWithFrontmatter } from '../../markdown/FrontmatterUtils';
+import { $getFrontmatter, $getFrontmatterSource, serializeWithFrontmatter } from '../../markdown/FrontmatterUtils';
 
 export const COPY_AS_MARKDOWN_COMMAND: LexicalCommand<KeyboardEvent> = createCommand(
   'COPY_AS_MARKDOWN_COMMAND',
@@ -95,8 +95,9 @@ export const MarkdownCopyExtension = defineExtension({
                   rootChildren.every((child) => selectedRootNodes.has(child.getKey()));
                 if (allRootChildrenSelected) {
                   const frontmatter = $getFrontmatter();
-                  if (frontmatter) {
-                    markdown = serializeWithFrontmatter(markdown, frontmatter);
+                  const frontmatterSource = $getFrontmatterSource();
+                  if (frontmatter || frontmatterSource) {
+                    markdown = serializeWithFrontmatter(markdown, frontmatter, frontmatterSource);
                   }
                 }
               }

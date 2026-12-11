@@ -37,10 +37,31 @@ export interface ClaudeCliInterruptDeps {
   delay?: (ms: number) => Promise<void>;
   /** Optional progress logger. */
   log?: (message: string) => void;
+  /**
+   * Our own submit wrote Enter for this session during or just before the
+   * Stop (#1744). The PID file can still read idle; wait for the turn that
+   * Enter started instead of skipping, and interrupt only a turn seen running.
+   */
+  justSubmitted?: boolean;
+  /**
+   * With `justSubmitted`: true once the user has pressed Enter in the CLI
+   * terminal themselves since the Stop began (#1744). A turn seen running
+   * after that may be one they started after it, so nothing is written.
+   */
+  abandoned?: () => boolean;
 }
 
+/** How long a Stop waits for a just-submitted prompt's turn to show as running. */
+const JUST_SUBMITTED_WAIT_MS = 3000;
+const JUST_SUBMITTED_POLL_MS = 100;
+
 export interface ClaudeCliInterruptResult {
-  resolvedAfter: 'already-idle' | 'first-interrupt' | 'second-interrupt' | 'sigint' | 'unresolved';
+  /**
+   * `not-started`: a just-submitted prompt's turn was never observed running
+   * within the wait, or the user pressed Enter in the terminal themselves
+   * first, so nothing was written (#1744).
+   */
+  resolvedAfter: 'already-idle' | 'not-started' | 'first-interrupt' | 'second-interrupt' | 'sigint' | 'unresolved';
 }
 
 const defaultDelay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -60,7 +81,21 @@ export async function escalateClaudeCliInterrupt(
   // anyway pushes a keystroke into the idle TUI, and the claude TUI treats
   // Ctrl-C at an idle prompt as "press again to exit" — so two interrupts
   // against an idle session quit the CLI. Bail before writing.
-  if (isResolved(await deps.readTurnState())) {
+  let state = await deps.readTurnState();
+  // #1744: still the rule above. On this path nothing is written unless the
+  // turn our Enter started is observed running. Any other reading, including
+  // unknown (null: the PID file unreadable or unparsable), is "not yet
+  // known": keep waiting to the bound, and write nothing if running was never
+  // seen. A prompt that starts no turn (a local command) gets nothing.
+  if (deps.justSubmitted) {
+    for (let waited = 0; state !== 'running' && waited < JUST_SUBMITTED_WAIT_MS; waited += JUST_SUBMITTED_POLL_MS) {
+      await delay(JUST_SUBMITTED_POLL_MS);
+      state = await deps.readTurnState();
+    }
+    // Checked with no await before the write below.
+    if (state !== 'running' || deps.abandoned?.()) return { resolvedAfter: 'not-started' };
+  }
+  if (isResolved(state)) {
     return { resolvedAfter: 'already-idle' };
   }
 

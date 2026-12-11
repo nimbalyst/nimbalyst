@@ -81,6 +81,32 @@ describe('DocumentSync connect() retries a failed token exchange', () => {
     expect(sockets).toHaveLength(1);
   });
 
+  it('backs off repeated missing rooms without refreshing a valid token, but refreshes after a 403', async () => {
+    let close!: (event: { reason: string; code: number }) => void;
+    const getJwt = vi.fn(async () => asTeamJwt('token'));
+    provider = new DocumentSyncProvider({
+      serverUrl: 'wss://sync.test', orgId: 'org-1', documentId: 'home:project',
+      teamMemberId: asTeamMemberId('member-1'), getJwt,
+      createWebSocket: () => ({
+        addEventListener(type: string, cb: typeof close) { if (type === 'close') close = cb; },
+        close() {}, readyState: 0,
+      } as unknown as WebSocket),
+    });
+    await provider.connect();
+    close({ code: 1006, reason: 'auth-rejected:403' });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(getJwt).toHaveBeenLastCalledWith({ forceRefresh: true });
+    for (let i = 0; i < 3; i++) {
+      close({ code: 1006, reason: 'auth-rejected:404' });
+      await vi.advanceTimersByTimeAsync(10_000);
+    }
+    expect(provider.getLastAuthRejectionStatus()).toBe(404);
+    expect(getJwt).toHaveBeenCalledTimes(4);
+    expect(getJwt).toHaveBeenLastCalledWith(undefined);
+    await vi.advanceTimersByTimeAsync(500_000);
+    expect(getJwt).toHaveBeenCalledTimes(5);
+  });
+
   it('keeps retrying while the token exchange stays broken', async () => {
     const statuses: DocumentSyncStatus[] = [];
     const getJwt = vi.fn(async () => {

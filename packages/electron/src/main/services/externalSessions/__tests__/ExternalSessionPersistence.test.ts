@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtempSync, readFileSync, rmSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import * as path from 'path';
 import { PGlite } from '@electric-sql/pglite';
@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SQLiteDatabase } from '../../../database/sqlite/SQLiteDatabase';
 import { runTransactionStatements } from '../../../database/transactionStatements';
 import { createPGLiteSessionStore } from '../../PGLiteSessionStore';
+import { copyPGliteTemplate } from '../../testSupport/pgliteTemplate';
 import { ExternalSessionPersistence, externalIdentityForSession } from '../ExternalSessionPersistence';
 import type { ExternalCursor } from '../types';
 
@@ -25,7 +26,11 @@ describe.each(['pglite', 'sqlite'] as const)('ExternalSessionPersistence (%s)', 
       await sqlite.initialize();
       db = sqlite;
     } else {
-      const pg = new PGlite(path.join(dir, 'pg'));
+      // First open copies an initialized dataDir instead of running initdb;
+      // later opens in the same test reopen what is on disk.
+      const pgDir = path.join(dir, 'pg');
+      if (!existsSync(pgDir)) await copyPGliteTemplate(pgDir);
+      const pg = new PGlite(pgDir);
       await pg.waitReady;
       await pg.exec(`
         CREATE TABLE IF NOT EXISTS ai_sessions (id TEXT PRIMARY KEY, provider TEXT NOT NULL, provider_session_id TEXT, workspace_id TEXT NOT NULL, updated_at TIMESTAMPTZ DEFAULT NOW());
@@ -48,6 +53,15 @@ describe.each(['pglite', 'sqlite'] as const)('ExternalSessionPersistence (%s)', 
   afterEach(async () => { await db?.close(); if (dir) rmSync(dir, { recursive: true, force: true }); });
   const append = (expectedCursor: ExternalCursor | null, next: ExternalCursor, ids: string[], target = ref) => persistence.appendAndAdvance({ ref: target, sessionId: 'local', expectedCursor, cursor: next, messages: ids.map(message) });
   async function ids() { return (await db.query<{ provider_message_id: string }>('SELECT provider_message_id FROM ai_agent_messages ORDER BY id')).rows.map(row => row.provider_message_id); }
+
+  it('recognizes an interrupted first import while accepting cursor-only and legacy message-only imports', async () => {
+    expect(await persistence.emptyImportIds(['local'])).toEqual(new Set(['local']));
+    await append(null, cursor(10), []);
+    expect(await persistence.emptyImportIds(['local'])).toEqual(new Set());
+    await append(cursor(10), cursor(20), ['legacy']);
+    await db.query('DELETE FROM external_session_cursors WHERE session_id = $1', ['local']);
+    expect(await persistence.emptyImportIds(['local'])).toEqual(new Set());
+  });
 
   it('names a deleted session by the same identity ingestion resolves, including legacy rows keyed by id (GitHub #1825)', async () => {
     await db.query('INSERT INTO ai_sessions (id,provider,provider_session_id,workspace_id) VALUES ($1,$2,NULL,$3)', ['legacy', 'claude-code-cli', ref.workspacePath]);

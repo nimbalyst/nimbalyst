@@ -42,6 +42,15 @@ export interface BrowserCreateOptions {
   /** Create an agent-owned session in the shared off-screen host window. */
   headless?: boolean;
   viewport?: { width: number; height: number };
+  /** Project the tab is open in; main uses that project's cookie jar. */
+  workspacePath?: string;
+  /**
+   * Agent-opened tab (`agent=1`): parked off-screen while hidden, reaped when
+   * idle, and destroyed with its window or when its tab is closed.
+   */
+  agentOwned?: boolean;
+  /** Set by agent tools: main then uses only `workspacePath`'s jar, or none. */
+  createdByAgent?: boolean;
 }
 
 /** Target for click/type/scroll: a CSS selector or a getPageInfo index. */
@@ -65,6 +74,7 @@ export function parseVirtualBrowserPath(path: string): {
   sessionId: string;
   url: string;
   title: string;
+  isAgent: boolean;
 } {
   const rest = path.slice(BROWSER_VIRTUAL_PREFIX.length);
   const q = rest.indexOf('?');
@@ -76,6 +86,7 @@ export function parseVirtualBrowserPath(path: string): {
     sessionId: `browser-virtual:${tabId}`,
     url: params.get('url') || 'about:blank',
     title: params.get('title') || 'New Tab',
+    isAgent: params.get('agent') === '1',
   };
 }
 
@@ -102,6 +113,88 @@ async function callIpc<T = unknown>(channel: string, payload: unknown): Promise<
   return result;
 }
 
+/**
+ * Marks a browser IPC call made for an agent's tool and names the calling
+ * agent's project. Main refuses such a call on any session that project does
+ * not own (#1728); a call without it is the user's own action.
+ */
+export interface AgentBrowserCaller {
+  workspacePath?: string;
+}
+
+export type AgentBrowserClient = ReturnType<typeof agentBrowserClient>;
+
+/**
+ * The browser IPC calls agent tools make, every one carrying the calling
+ * agent's project as `agentCaller`, including when the agent has none. Tool
+ * handlers use only this, so no tool can reach a session without main's
+ * ownership check. Every call reports main's refusal as an error.
+ */
+export function agentBrowserClient(workspacePath: string | undefined) {
+  const agentCaller: AgentBrowserCaller = workspacePath ? { workspacePath } : {};
+  const call = async <T = unknown>(channel: string, payload: Record<string, unknown>, what: string) => {
+    const res = await callIpc<T>(channel, { ...payload, agentCaller });
+    if (!res?.success) throw new Error(res?.error || `${what} failed`);
+    return res;
+  };
+  return {
+    async create(
+      sessionId: string,
+      url: string,
+      options: { headless?: boolean; viewport?: { width: number; height: number } },
+    ): Promise<BrowserNavigationState> {
+      const res = await call('browser-session:create', {
+        sessionId,
+        url,
+        headless: options.headless,
+        viewport: options.viewport,
+        workspacePath,
+        createdByAgent: true,
+      }, 'Failed to create browser session');
+      if (!res.state) throw new Error('Failed to create browser session');
+      return res.state;
+    },
+    async list(): Promise<string[]> {
+      return (await call('browser-session:list-sessions', {}, 'list-sessions')).sessionIds ?? [];
+    },
+    async evaluate(sessionId: string, script: string): Promise<unknown> {
+      return (await call('browser-session:evaluate', { sessionId, script }, 'evaluate')).result;
+    },
+    async getPageInfo(sessionId: string): Promise<unknown> {
+      return (await call('browser-session:get-page-info', { sessionId }, 'get-page-info')).info;
+    },
+    async click(sessionId: string, target: BrowserTarget & { x?: number; y?: number }): Promise<void> {
+      await call('browser-session:click', { sessionId, ...target }, 'click');
+    },
+    async type(sessionId: string, args: BrowserTarget & { text: string; clear?: boolean }): Promise<void> {
+      await call('browser-session:type', { sessionId, ...args }, 'type');
+    },
+    async scroll(sessionId: string, args: BrowserTarget & { dx?: number; dy?: number }): Promise<void> {
+      await call('browser-session:scroll', { sessionId, ...args }, 'scroll');
+    },
+    async screenshotToFile(sessionId: string, toWorkspacePath: string, label?: string): Promise<string> {
+      const res = await call('browser-session:screenshot-to-file', { sessionId, workspacePath: toWorkspacePath, label }, 'screenshot-to-file');
+      if (!res.path) throw new Error('screenshot-to-file failed');
+      return res.path;
+    },
+    async destroy(sessionId: string): Promise<void> {
+      await call('browser-session:destroy', { sessionId }, 'close');
+    },
+    async navigate(sessionId: string, url: string): Promise<void> {
+      await call('browser-session:navigate', { sessionId, url }, 'navigate');
+    },
+    async reload(sessionId: string): Promise<void> {
+      await call('browser-session:reload', { sessionId }, 'reload');
+    },
+    async goBack(sessionId: string): Promise<void> {
+      await call('browser-session:go-back', { sessionId }, 'go-back');
+    },
+    async goForward(sessionId: string): Promise<void> {
+      await call('browser-session:go-forward', { sessionId }, 'go-forward');
+    },
+  };
+}
+
 export async function createBrowserSession(
   sessionId: string,
   url: string,
@@ -113,6 +206,9 @@ export async function createBrowserSession(
     partition: options?.partition,
     headless: options?.headless,
     viewport: options?.viewport,
+    workspacePath: options?.workspacePath,
+    agentOwned: options?.agentOwned,
+    createdByAgent: options?.createdByAgent,
   });
   if (!res.success || !res.state) {
     throw new Error(res.error || 'Failed to create browser session');

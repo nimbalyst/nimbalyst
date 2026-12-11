@@ -1,17 +1,19 @@
 import { getProviderCredentials } from '../../credentials/providerCredentials';
-import { findOwnedBackendTool } from '../../../mcp/backendToolRegistry';
+import { waitForOwnedBackendTool } from '../../../mcp/backendToolRegistry';
+import { getPrivilegedExtensionHost } from '../../../extensions/PrivilegedExtensionHost';
 import { resolveBackendWorkspacePath } from '../../../mcp/mcpWorkspaceResolver';
 import { handleBackendTool } from '../../../mcp/tools/backendToolHandler';
 import { safeHandle } from '../../../utils/ipcRegistry';
 import { getWindowId } from '../../../window/WindowManager';
-import { resolveSenderWorkspacePath } from '../../../window/captureWindowWorkspace';
-import { resolveActiveWorkspacePathForWindowId } from '../../../window/windowState';
+import { resolveBackendToolCallWorkspacePath } from '../../../window/captureWindowWorkspace';
+import { resolveRequestWorkspacePath, windowStates } from '../../../window/windowState';
 import { extensionPromptRequiresConfiguredApiKey, extractModelForProvider, safeSend } from '.././aiServiceUtils';
 import { getLocalHostDeviceId, stampSessionHost } from '.././sessionHostAttribution';
 import { type AIServiceContext } from './AIServiceContext';
 import { AIProvider, ModelRegistry, ProviderFactory } from '@nimbalyst/runtime/ai/server';
 import { type AIProviderType, type Message, ModelIdentifier, type ProviderConfig } from '@nimbalyst/runtime/ai/server/types';
 import { BrowserWindow } from 'electron';
+import { replaceDeprecatedSelection } from '@nimbalyst/runtime/ai/retiredProviders';
 
 /**
  * The extension SDK's AI surface: prompt dispatch, backend tool calls, model
@@ -20,26 +22,40 @@ import { BrowserWindow } from 'electron';
  * The three helpers below the registrar were private methods on AIService that
  * only these handlers used.
  */
+/**
+ * How long a backend tool call waits for the caller's module to finish
+ * starting (including a pending first-use consent prompt) before failing.
+ */
+const BACKEND_MODULE_START_WAIT_MS = 30_000;
+
 export function registerExtensionChatHandlers(ctx: AIServiceContext): void {
   // Extension SDK: Send a prompt and wait for the full response
   safeHandle('extensions:ai-send-prompt', async (
     event,
-    options: { prompt: string; sessionName?: string; provider?: string; model?: string }
+    options: { prompt: string; sessionName?: string; provider?: string; model?: string; workspacePath?: string }
   ) => {
     const { prompt, sessionName } = options;
-    const provider = (options.provider || 'claude-code') as AIProviderType;
+    // An automation saved with a deprecated provider runs on its replacement.
+    const requested = replaceDeprecatedSelection(options.provider || 'claude-code', options.model);
+    const provider = requested.provider as AIProviderType;
     if (!prompt) {
       throw new Error('prompt is required');
     }
 
-    // Resolve the workspace from the window, honoring the project rail's
-    // active selection. Reading the raw primary `workspacePath` would route
-    // the new session to the startup project in Multi-Project mode (#544).
+    // The caller names the project the session runs in, and this window must
+    // have it open. The on-screen project is never substituted: a scheduled
+    // automation fired into whichever rail project was selected (#1299), and
+    // the raw primary path picked the startup project (#544).
+    if (!options.workspacePath) {
+      throw new Error('sendPrompt requires workspacePath: the project the session runs in');
+    }
     const browserWindow = BrowserWindow.fromWebContents(event.sender);
     const windowId = browserWindow ? getWindowId(browserWindow) : null;
-    const workspacePath = resolveActiveWorkspacePathForWindowId(windowId);
+    const workspacePath = windowId === null || windowId === undefined
+      ? null
+      : resolveRequestWorkspacePath(windowStates.get(windowId), options.workspacePath);
     if (!workspacePath) {
-      throw new Error('No workspace path available for extension AI prompt');
+      throw new Error(`Project ${options.workspacePath} is not open in this window`);
     }
 
     // Validate provider is enabled and has required credentials
@@ -57,7 +73,7 @@ export function registerExtensionChatHandlers(ctx: AIServiceContext): void {
     }
 
     // Use explicitly requested model, or fall back to provider default
-    const model = options.model || await ModelRegistry.getDefaultModel(provider);
+    const model = requested.model || await ModelRegistry.getDefaultModel(provider);
     const providerConfig: any = {
       maxTokens: ctx.getProviderSetting(provider, 'maxTokens'),
       temperature: ctx.getProviderSetting(provider, 'temperature'),
@@ -130,21 +146,14 @@ export function registerExtensionChatHandlers(ctx: AIServiceContext): void {
       throw new Error('callerExtensionId is required for backend tool call');
     }
 
-    // Resolve the workspace: explicit arg wins, else the window's active
-    // project (honors the project rail selection in Multi-Project mode), else
-    // the offscreen mount's workspace when the sender is the hidden screenshot
-    // capture window, which WindowManager never registers.
-    let workspacePath = options?.workspacePath;
+    // The caller names the project. Only the hidden screenshot capture window
+    // may omit it, because its one mounted file fixes the project (#1299).
+    const workspacePath = resolveBackendToolCallWorkspacePath({
+      requested: options?.workspacePath,
+      webContentsId: event.sender?.id,
+    });
     if (!workspacePath) {
-      const browserWindow = BrowserWindow.fromWebContents(event.sender);
-      const windowId = browserWindow ? getWindowId(browserWindow) : null;
-      workspacePath = resolveSenderWorkspacePath({
-        windowId,
-        webContentsId: event.sender?.id,
-      });
-    }
-    if (!workspacePath) {
-      throw new Error('No workspace path available for backend tool call');
+      throw new Error(`Backend tool ${toolName} requires workspacePath: the project it acts on`);
     }
 
     // Resolve worktree paths to the project path the backend module was started
@@ -152,8 +161,15 @@ export function registerExtensionChatHandlers(ctx: AIServiceContext): void {
     const resolved = await resolveBackendWorkspacePath(workspacePath);
 
     // Enforce caller ownership of the tool. Fail closed: an unknown tool and a
-    // cross-extension call both reject without dispatching.
-    const entry = findOwnedBackendTool(resolved, toolName, callerExtensionId);
+    // cross-extension call both reject without dispatching. An editor that
+    // mounts while its module is still starting waits for it (#2074).
+    const entry = await waitForOwnedBackendTool(
+      resolved,
+      toolName,
+      callerExtensionId,
+      getPrivilegedExtensionHost(),
+      BACKEND_MODULE_START_WAIT_MS
+    );
     if (!entry) {
       throw new Error(`Backend tool not available to this extension: ${toolName}`);
     }

@@ -19,7 +19,9 @@ const {
   applyDockIconMock,
   setIslandDisplayMock,
   cursorRef,
+  allWindowsRef,
 } = vi.hoisted(() => {
+  const allWindowsRef = { list: [] as Array<Record<string, unknown>> };
   /** The primary at the origin, and a second display 2048pt to its right. */
   const displays = [
     {
@@ -63,6 +65,7 @@ const {
     webContents: {
       listeners: webContentsListeners,
       send: vi.fn(),
+      on: vi.fn((event: string, handler: CallableFunction) => { webContentsListeners.set(event, handler); }),
       once: vi.fn((event: string, handler: CallableFunction) => { webContentsListeners.set(event, handler); }),
       insertCSS: vi.fn(() => Promise.resolve('css-key')),
     },
@@ -70,12 +73,22 @@ const {
   return {
     browserWindowCtor: Object.assign(
       vi.fn(function (_options?: Record<string, unknown>) { return instance; }),
-      { instance },
+      {
+        instance,
+        getAllWindows: vi.fn(() => allWindowsRef.list),
+      },
     ),
-    appMock: { getAppPath: () => '/app', isPackaged: false, setActivationPolicy: vi.fn() },
+    appMock: {
+      getAppPath: () => '/app',
+      isPackaged: false,
+      setActivationPolicy: vi.fn(),
+      on: vi.fn(),
+      removeListener: vi.fn(),
+    },
     applyDockIconMock: vi.fn(),
     setIslandDisplayMock: vi.fn(),
     cursorRef,
+    allWindowsRef,
     screenMock: {
       // Two external displays, so a drag has somewhere to go and the island
       // centres on both. Notch placement is covered in islandGeometry.test.ts.
@@ -110,6 +123,8 @@ vi.mock('../../utils/store', () => ({
   // No saved choice, so placement follows the primary until a drag says otherwise.
   getIslandDisplay: () => null,
   setIslandDisplay: setIslandDisplayMock,
+  getIslandPanelSize: () => ({ width: 420, listHeight: 340 }),
+  setIslandPanelSize: vi.fn(),
 }));
 vi.mock('../../utils/logger', () => ({ logger: { main: { warn: vi.fn(), error: vi.fn(), info: vi.fn() } } }));
 vi.mock('../../utils/dockIcon', () => ({ applyDockIcon: applyDockIconMock }));
@@ -119,6 +134,7 @@ import {
   closeMenuBarIsland,
   setupMenuBarIslandHandlers,
   showMenuBarIsland,
+  temporarilyHideMenuBarIslandForSpaceSwitch,
 } from '../MenuBarIslandWindow';
 import { MENU_BAR_ISLAND_CHANNELS } from '../../../shared/menuBarIsland';
 import { ISLAND_WINDOW_WIDTH } from '../islandGeometry';
@@ -177,6 +193,7 @@ describe('MenuBarIslandWindow', () => {
     // Back on the primary, far from the island, so nothing hovers or drags by
     // accident and each drag test starts its gesture from a known point.
     cursorRef.current = { x: 5, y: 800 };
+    allWindowsRef.list = [];
     win.visible = false;
     win.listeners.clear();
     win.webContents.listeners.clear();
@@ -231,6 +248,21 @@ describe('MenuBarIslandWindow', () => {
     expect(win.hide).not.toHaveBeenCalled();
     expect(win.isVisible()).toBe(true);
     expect(browserWindowCtor).toHaveBeenCalledTimes(1);
+  });
+
+  // The BrowserWindow outlives its renderer. After a sleep/wake the frame can be
+  // gone while `isDestroyed()` is still false, so without this the island stays
+  // blank and every repaint sends into a disposed frame.
+  it('rebuilds the window on the next repaint after its renderer is gone', () => {
+    showMenuBarIsland(frame(1));
+    expect(browserWindowCtor).toHaveBeenCalledTimes(1);
+
+    win.webContents.listeners.get('render-process-gone')?.({}, { reason: 'killed' });
+    win.webContents.send.mockClear();
+    showMenuBarIsland(frame(2));
+
+    expect(win.destroy).toHaveBeenCalled();
+    expect(browserWindowCtor).toHaveBeenCalledTimes(2);
   });
 
   it("hides Vite's error overlay before showing the development island", async () => {
@@ -349,5 +381,67 @@ describe('MenuBarIslandWindow', () => {
     ipcHandlers.get(MENU_BAR_ISLAND_CHANNELS.dragEnd)!(event);
 
     expect(setIslandDisplayMock).not.toHaveBeenCalled();
+  });
+
+  it('hides the island while a macOS app window is in fullscreen and restores after leaving', () => {
+    // Outside development the load shows the island synchronously; a shell's NODE_ENV must not leak in.
+    vi.stubEnv('NODE_ENV', 'test');
+    const projectListeners = new Map<string, CallableFunction>();
+    let fullScreen = false;
+    const projectWin = {
+      isDestroyed: () => false,
+      isFullScreen: () => fullScreen,
+      on: vi.fn((ev: string, fn: CallableFunction) => { projectListeners.set(ev, fn); }),
+    };
+    allWindowsRef.list = [projectWin];
+
+    showMenuBarIsland(frame(1));
+    finishLoad();
+    expect(win.isVisible()).toBe(true);
+
+    // Entering fullscreen hides the island and keeps repaints from showing it back on Desktop 1.
+    fullScreen = true;
+    projectListeners.get('enter-full-screen')?.();
+    expect(win.hide).toHaveBeenCalledTimes(1);
+    expect(win.isVisible()).toBe(false);
+
+    win.showInactive.mockClear();
+    showMenuBarIsland(frame(2));
+    expect(win.showInactive).not.toHaveBeenCalled();
+
+    // Leaving fullscreen restores the island after the transition debounce.
+    fullScreen = false;
+    projectListeners.get('leave-full-screen')?.();
+    expect(win.showInactive).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(750);
+    expect(win.showInactive).toHaveBeenCalledTimes(1);
+  });
+
+  it('temporarily hides the island during Space switching unless the user is interacting', () => {
+    vi.stubEnv('NODE_ENV', 'test');
+    setupMenuBarIslandHandlers(handlers());
+    const event = { sender: win.webContents };
+
+    showMenuBarIsland(frame(1));
+    finishLoad();
+    win.hide.mockClear();
+    win.showInactive.mockClear();
+
+    expect(temporarilyHideMenuBarIslandForSpaceSwitch(950)).toBe(true);
+    expect(win.hide).toHaveBeenCalledTimes(1);
+    expect(win.isVisible()).toBe(false);
+
+    // Repaints during the Space-switch window must not call showInactive().
+    showMenuBarIsland(frame(2));
+    expect(win.showInactive).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(950);
+    expect(win.showInactive).toHaveBeenCalledTimes(1);
+
+    // While pinned/interacting, Space-switch hide refuses to dismiss the panel.
+    ipcHandlers.get(MENU_BAR_ISLAND_CHANNELS.setPinned)!(event, { pinned: true });
+    win.hide.mockClear();
+    expect(temporarilyHideMenuBarIslandForSpaceSwitch(950)).toBe(false);
+    expect(win.hide).not.toHaveBeenCalled();
   });
 });

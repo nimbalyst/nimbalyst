@@ -446,6 +446,10 @@ data class SyncedSettings(
     val defaultModel: String? = null,
     /** Whether the desktop meta-agent feature is on; gates the mobile Meta Agent UI. */
     val metaAgentEnabled: Boolean? = null,
+    /** Provider labels, picker grouping and badge accent, from the desktop's model picker. */
+    val providers: List<SyncedProviderInfo>? = null,
+    /** "provider:model" to short label, for models the desktop no longer offers in [availableModels]. */
+    val modelLabels: Map<String, String>? = null,
     val version: Long,
 )
 
@@ -453,6 +457,21 @@ data class SyncedAvailableModel(
     val id: String,
     val name: String,
     val provider: String,
+    /** Badge label such as "Opus 5.5". */
+    val shortName: String? = null,
+)
+
+/**
+ * A provider the desktop offers. [kind] ("agent" | "chat") and [accent]
+ * ("primary" | "green" | "purple" | "neutral") are kept as strings so a value a
+ * newer desktop adds decodes instead of failing; consumers treat unknown values
+ * as absent.
+ */
+data class SyncedProviderInfo(
+    val id: String,
+    val label: String,
+    val kind: String? = null,
+    val accent: String? = null,
 )
 
 data class DevicesListMessage(

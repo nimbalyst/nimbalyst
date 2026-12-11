@@ -21,6 +21,7 @@ import { BaseAgentProvider } from './BaseAgentProvider';
 import { buildUserMessageAddition } from './documentContextUtils';
 import { describeUnusableWorkspacePath } from './workspacePreconditions';
 import { buildClaudeCodeSystemPrompt } from '../../prompt';
+import type { ClaudeInstructionPreference } from '../../claudeInstructions';
 import { DEFAULT_MODELS } from '../../modelConstants';
 import {
   ProviderConfig,
@@ -234,9 +235,7 @@ export class CopilotCLIProvider extends BaseAgentProvider {
       return;
     }
 
-    const systemPrompt = this.buildSystemPrompt(
-      documentContext, await this.getSessionDirective(sessionId), this.isNamedOutOfBand(sessionId, documentContext),
-    );
+    const systemPrompt = await this.buildTurnSystemPrompt(documentContext, sessionId);
     const { userMessageAddition, messageWithContext } = buildUserMessageAddition(message, documentContext);
 
     if (sessionId && (systemPrompt || userMessageAddition)) {
@@ -427,10 +426,21 @@ export class CopilotCLIProvider extends BaseAgentProvider {
     super.destroy();
   }
 
+  /** System prompt for one turn, from the session's frozen prompt inputs. */
+  protected async buildTurnSystemPrompt(documentContext: DocumentContext | undefined, sessionId?: string): Promise<string> {
+    return this.buildSystemPrompt(
+      documentContext,
+      await this.getSessionDirective(sessionId),
+      this.isNamedOutOfBand(sessionId, documentContext),
+      await this.getSessionCoreInstructions(sessionId),
+    );
+  }
+
   protected buildSystemPrompt(
     documentContext?: DocumentContext,
     sessionDirective?: string,
     hasOutOfBandNaming: boolean = false,
+    coreInstructions?: ClaudeInstructionPreference,
   ): string {
     const hasSessionNaming = isInternalMcpServerEnabled();
     const worktreePath = documentContext?.worktreePath;
@@ -444,7 +454,7 @@ export class CopilotCLIProvider extends BaseAgentProvider {
       isVoiceMode: false,
       enableAgentTeams: false,
       trackersEnabled: areTrackerToolsEnabled(resolveTrackersWorkspacePath(documentContext)),
-    });
+    }, coreInstructions);
   }
 
   private static isCopilotInstalled(): boolean {

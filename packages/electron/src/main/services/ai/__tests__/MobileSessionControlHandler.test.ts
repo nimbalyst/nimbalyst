@@ -53,10 +53,12 @@ vi.mock('@nimbalyst/runtime/ai/server', () => ({
     typeof (candidate as { resolveToolPermission?: unknown }).resolveToolPermission === 'function',
 }));
 
-vi.mock('@nimbalyst/runtime', () => ({
+vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
   AISessionsRepository: {
     get: mocks.getSession,
   },
+}));
+vi.mock('@nimbalyst/runtime/storage/repositories/AgentMessagesRepository', () => ({
   AgentMessagesRepository: {
     create: mocks.createMessage,
   },
@@ -106,7 +108,7 @@ vi.mock('../../WorktreeStore', () => ({
   createWorktreeStore: mocks.createWorktreeStore,
 }));
 
-import { resolveExactVoicePromptResponse, resolveGitCommitWorkspacePath, resolveVoicePromptResponse } from '../MobileSessionControlHandler';
+import { initMobileSessionControlHandler, resolveExactVoicePromptResponse, resolveGitCommitWorkspacePath, resolveVoicePromptResponse } from '../MobileSessionControlHandler';
 
 describe('MobileSessionControlHandler', () => {
   it('does not claim acceptance when neither persistence nor a provider or waiter accepts it', async () => {
@@ -461,5 +463,30 @@ describe('MobileSessionControlHandler', () => {
       cancelled: true,
       respondedBy: 'mobile',
     });
+  });
+});
+
+// #1744: Stop from the phone is the same user Stop as the desktop button. It
+// used to abort the provider itself and roll the in-flight prompt back to
+// pending, so the queue ran on as soon as the aborted turn went idle.
+describe('mobile Stop', () => {
+  it('goes through the shared Stop path instead of aborting and re-queueing on its own', async () => {
+    const abort = vi.fn();
+    mocks.getSession.mockResolvedValue({ provider: 'claude-code' });
+    mocks.getProvider.mockReturnValue({ abort });
+    let receive: ((message: unknown) => void) | undefined;
+    const callbacks = {
+      cancelSessionTurn: vi.fn(async () => ({ success: true })),
+      triggerQueuedPromptProcessing: vi.fn(async () => true),
+    };
+    initMobileSessionControlHandler(
+      { onSessionControlMessage: (fn: (message: unknown) => void) => { receive = fn; return () => {}; } } as never,
+      () => null,
+      callbacks as never,
+    );
+
+    receive!({ type: 'cancel', sessionId: 'session-1' });
+    await vi.waitFor(() => expect(callbacks.cancelSessionTurn).toHaveBeenCalledWith('session-1'));
+    expect(abort).not.toHaveBeenCalled();
   });
 });

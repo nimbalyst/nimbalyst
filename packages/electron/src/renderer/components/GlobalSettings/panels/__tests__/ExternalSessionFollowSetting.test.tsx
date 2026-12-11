@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { Provider } from 'jotai';
 import { store } from '@nimbalyst/runtime/store';
 
-vi.mock('posthog-js/react', () => ({ usePostHog: () => null }));
+vi.mock('../../../../analytics/track', () => ({ track: vi.fn(), setTraits: vi.fn(), analyticsClient: { capture: vi.fn(), people: { set: vi.fn() } } }));
 vi.mock('@nimbalyst/runtime/ui/icons/MaterialSymbol', () => ({ MaterialSymbol: () => null }));
 vi.mock('../../../../help', () => ({ HelpTooltip: () => null }));
 vi.mock('../../../../store/atoms/appSettings', async () => {

@@ -380,6 +380,18 @@ describe('drainPendingTrackerItems on an aborted plan', () => {
     );
   });
 
+  it('loads a missing workspace layer once for never-shared items and keeps personal rows local', async () => {
+    const port = makePort([makeRow({ sync_status: 'local' }), makeRow({ id: 'bug-2', sync_status: 'local' })]);
+    let loaded = false;
+    port.reloadSchemas = vi.fn(async () => { loaded = true; });
+    port.resolvePolicy = () => loaded ? known('personal') : { ...unresolved(), reason: 'no-layer' };
+    const result = await drainPendingTrackerItems(WORKSPACE, port);
+    expect(port.reloadSchemas).toHaveBeenCalledTimes(1);
+    expect(result.skippedByCause).toEqual({ routine: 2, 'unresolved-policy': 0 });
+    expect(port.upsertItem).not.toHaveBeenCalled();
+    expect(port.deleteItem).not.toHaveBeenCalled();
+  });
+
   it('reloads schemas and proceeds when the second resolve succeeds', async () => {
     // "Retry before you destroy": an unresolved read is usually a race with
     // schema load. Without the reload the re-resolve would be theatre --

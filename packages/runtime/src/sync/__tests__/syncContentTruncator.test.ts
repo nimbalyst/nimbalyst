@@ -2,6 +2,10 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { AgentMessage } from '../../ai/server/types';
+import type { ParseContext } from '../../ai/server/transcript/parsers/IRawMessageParser';
+import { OpenCodeRawParser } from '../../ai/server/transcript/parsers/OpenCodeRawParser';
+import type { RawMessage } from '../../ai/server/transcript/TranscriptTransformer';
+import { coalesceOpenCodeTextForSync, createOpenCodeTextCoalescer } from '../openCodeTextCoalescer';
 import { decrypt } from '../collabV3Crypto';
 import { encryptSessionMessage } from '../encryptSessionMessage';
 import { setSyncLocalImageLoader } from '../syncDisplayImages';
@@ -698,5 +702,94 @@ describe('truncateContentForSync', () => {
     expect(JSON.stringify(parsed).length).toBeLessThan(16 * 1024);
     expect(parsed.message.content[0].type).toBe('tool_result');
     expect(JSON.stringify(parsed.message.content[0].content)).toContain('elided from mobile sync');
+  });
+});
+
+describe('OpenCode text parts in session-room sync', () => {
+  // Shaped like a recorded session: each part starts with an empty snapshot,
+  // streams deltas, and ends with a snapshot carrying the text and time.end.
+  const at = Date.parse('2026-12-01T10:00:00Z');
+  const ids = { sessionID: 'ses_1', messageID: 'msg_a' };
+  function recorded() {
+    let n = 0;
+    const row = (eventType: string, properties: Record<string, unknown>, direction: 'input' | 'output' = 'output'): AgentMessage => ({
+      id: ++n, sessionId: 's1', createdAt: new Date(at + n * 10), source: 'opencode', direction,
+      content: direction === 'input' ? String(properties.prompt) : JSON.stringify({ id: `evt_${n}`, type: eventType, properties }),
+      metadata: direction === 'input' ? undefined : { eventType, openCodeProvider: true },
+      hidden: direction === 'output',
+    });
+    const snapshot = (partID: string, type: string, text: string, ended = false) =>
+      row('message.part.updated', { sessionID: ids.sessionID, part: { id: partID, ...ids, type, text, time: ended ? { start: 1, end: 2 } : { start: 1 } } });
+    const deltas = (partID: string, ...texts: string[]) => texts.map(delta => row('message.part.delta', { ...ids, partID, field: 'text', delta }));
+    return [
+      row('', { prompt: 'Create the file' }, 'input'),
+      row('message.updated', { info: { id: 'msg_a', role: 'assistant' } }),
+      snapshot('prt_think', 'reasoning', ''),
+      ...deltas('prt_think', 'The', ' user wants', ' a file'),
+      snapshot('prt_think', 'reasoning', 'The user wants a file', true),
+      row('message.part.updated', { sessionID: ids.sessionID, part: { id: 'prt_tool', ...ids, type: 'tool', tool: 'bash', callID: 'call_1', state: { status: 'completed', input: { command: 'touch f' }, output: 'ok' } } }),
+      snapshot('prt_text', 'text', ''),
+      ...deltas('prt_text', 'Done', '. Created', ' \u{1F4C4} f'),
+      snapshot('prt_text', 'text', 'Done. Created \u{1F4C4} f', true),
+      // The user interrupts: this part never gets its finishing snapshot.
+      snapshot('prt_cut', 'text', ''),
+      ...deltas('prt_cut', 'Next I', ' will'),
+      row('session.idle', { sessionID: ids.sessionID }),
+    ];
+  }
+  const synced = (rows: AgentMessage[]) => rows.filter(r => shouldSyncMessageForSessionRoom(r.source, r.metadata, r.content, r.hidden));
+  const context: ParseContext = {
+    sessionId: 's1', hasToolCall: () => false, hasSubagent: () => false,
+    findByProviderToolCallId: async () => null, findActiveToolCallByRawProviderId: async () => null,
+  };
+  /** What the phone's parser shows for the rows it received, adjacent text joined as the transcript joins it. */
+  async function rendered(rows: AgentMessage[]): Promise<string[]> {
+    const parser = new OpenCodeRawParser();
+    const out: string[] = [];
+    for (const row of rows) {
+      for (const d of await parser.parseMessage(row as unknown as RawMessage, context)) {
+        const text = d.type === 'assistant_message' || d.type === 'user_message' ? d.text : undefined;
+        if (d.type === 'assistant_message' && out.at(-1)?.startsWith('assistant:')) out[out.length - 1] += text;
+        else out.push(text === undefined ? d.type : `${d.type === 'user_message' ? 'user' : 'assistant'}:${text}`);
+      }
+    }
+    return out;
+  }
+
+  it('sends one row per text part instead of one per delta, and the phone renders the same transcript', async () => {
+    const before = synced(recorded());
+    const after = synced(coalesceOpenCodeTextForSync(recorded(), 0));
+    // 8 delta rows become 3 text rows; the prompt, role map, tool call and nothing else are unchanged.
+    expect(before.filter(r => r.content.includes('"message.part.delta"'))).toHaveLength(8);
+    expect(after.filter(r => r.content.includes('"message.part.delta"'))).toHaveLength(3);
+    expect(after.length).toBe(before.length - 5);
+
+    expect(await rendered(after)).toEqual(await rendered(before));
+    expect((await rendered(after)).filter(line => line.startsWith('assistant:'))).toEqual([
+      'assistant:The user wants a file', 'assistant:Done. Created \u{1F4C4} fNext I will',
+    ]);
+
+    // A part keeps one identity, so a resend lands on the stored row. Its
+    // bytes are the same whether it was sent live or read back later.
+    const live = createOpenCodeTextCoalescer({ since: 0 });
+    const liveRows = synced(recorded().flatMap(row => live.accept(row)));
+    expect(liveRows).toEqual(after);
+    const textRows = after.filter(r => r.content.includes('"message.part.delta"')) as Array<AgentMessage & { providerMessageId?: string }>;
+    expect(textRows.map(r => r.providerMessageId)).toEqual(['opencode-part:prt_think', 'opencode-part:prt_text', 'opencode-part:prt_cut']);
+  });
+
+  it('leaves rows from before coalescing began as they were, and never builds a part from its tail', () => {
+    // Deltas already stored one by one would show twice beside a full-text row.
+    const rows = recorded();
+    expect(coalesceOpenCodeTextForSync(rows, at + 1_000_000)).toEqual(rows);
+    expect(coalesceOpenCodeTextForSync(rows)).toEqual(rows);
+
+    // A reconcile window that opens in the middle of the interrupted part
+    // holds only its tail. Sending that would replace the text already stored.
+    const cutTail = rows.slice(rows.findIndex(r => r.content.includes('"Next I"')) + 1);
+    expect(coalesceOpenCodeTextForSync(cutTail, 0).some(r => r.content.includes('"message.part.delta"'))).toBe(false);
+    // One that opens in the middle of a finished part still has its finishing snapshot.
+    const finishedTail = rows.slice(rows.findIndex(r => r.content.includes('"Done"')) + 1);
+    expect(coalesceOpenCodeTextForSync(finishedTail, 0)[0].content).toContain('"delta":"Done. Created');
   });
 });

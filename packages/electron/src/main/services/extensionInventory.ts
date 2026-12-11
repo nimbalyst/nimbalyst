@@ -70,6 +70,7 @@ export async function scanInstalledExtensions(): Promise<InstalledExtensionInfo[
           name?: string;
           version?: string;
           description?: string;
+          defaultEnabled?: boolean;
           contributions?: { claudePlugin?: { enabledByDefault?: boolean } };
         };
 
@@ -83,7 +84,7 @@ export async function scanInstalledExtensions(): Promise<InstalledExtensionInfo[
           version: manifest.version || 'unknown',
           description: manifest.description || '',
           isBuiltin: isBuiltinDir,
-          enabled: getExtensionEnabled(id),
+          enabled: getExtensionEnabled(id, manifest.defaultEnabled),
         });
       } catch {
         // Directory without a readable manifest -- not an extension.

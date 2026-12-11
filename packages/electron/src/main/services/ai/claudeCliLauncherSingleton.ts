@@ -15,6 +15,9 @@ import { claimExternalSessionForLocalExecution } from '../externalSessions/Exter
  */
 
 import os from 'os';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { getSessionClaudeInstructions, type ClaudeInstructionPreference } from '@nimbalyst/runtime/ai/claudeInstructions';
+import { readClaudeInstructionPreferences } from './claudeInstructionSettings';
 import { existsSync, mkdirSync } from 'fs';
 import { McpConfigService, getMcpConfigService } from '@nimbalyst/runtime/ai/server';
 import { ClaudeCodeDeps } from '@nimbalyst/runtime/ai/server/providers/claudeCode/dependencyInjection';
@@ -35,6 +38,7 @@ import { startClaudeCliProxyObservation, fireClaudeCliTurnCompletion } from './c
 import { flushNextClaudeCliQueuedPromptForSession } from './claudeCliQueueFlushSingleton';
 import { maybeAutoNameClaudeCliSessionProduction } from './claudeCliSessionAutoNameSingleton';
 import type { ClaudeTurnState } from './claudeCliPidState';
+import { forgetClaudeCliSession, noteClaudeCliTurnState } from './claudeCliTurnTracker';
 
 interface ClaudeCliLauncherConfig {
   // Internal MCP-server enablement (ports, kill-switches, loaders, auth token)
@@ -140,25 +144,20 @@ function prepareAttachmentsAllowDir(workspacePath: string): string[] | undefined
 }
 
 /**
- * Wire the pure effort resolver to the real session store and app settings.
- * `AISessionsRepository` and the settings store are imported lazily here to match
- * how the neighbouring worktree lookup in this file already loads them.
+ * Combine the saved session effort with the default for the session's model.
  */
 async function resolveClaudeCliEffortLevel(
   input: EnsureClaudeCliSessionInput,
+  sessionEffort: unknown,
+  sessionModel: string | null | undefined,
 ): Promise<string | undefined> {
   const { resolveEffortLevel } = await import('@nimbalyst/runtime/ai/server/effortLevels');
-  const { getDefaultEffortLevel } = await import('../../utils/store');
+  const { getDefaultEffortLevelForModel } = await import('../../utils/store');
+  const getDefaultEffortLevel = () => getDefaultEffortLevelForModel(sessionModel ?? input.model, 'claude-code-cli');
   return resolveClaudeCliEffort(
     { explicit: input.effortLevel, sessionId: input.sessionId },
     {
-      getSessionEffortLevel: async (sessionId) => {
-        const { AISessionsRepository } = await import(
-          '@nimbalyst/runtime/storage/repositories/AISessionsRepository'
-        );
-        const session = await AISessionsRepository.get(sessionId);
-        return (session?.metadata as { effortLevel?: string } | undefined)?.effortLevel;
-      },
+      getSessionEffortLevel: async () => sessionEffort,
       getDefaultEffortLevel,
       resolveEffortLevel,
       logWarn: (message, err) => console.warn(message, err),
@@ -238,7 +237,7 @@ export interface EnsureClaudeCliSessionResult {
   claudeNotInstalled?: boolean;
 }
 
-const launchInFlight = new Map<string, Promise<EnsureClaudeCliSessionResult>>();
+const launchInFlight = new Map<string, { result: Promise<EnsureClaudeCliSessionResult>; ordinaryCallerJoined(): void }>();
 
 /**
  * Dedicated hookless file watcher for the CLI path. The SDK path runs its own
@@ -258,9 +257,11 @@ const cliFileWatcher = new HooklessAgentFileWatcher();
  * `SessionStateManager`.
  */
 export async function ensureClaudeCliSession(
-  input: EnsureClaudeCliSessionInput
+  input: EnsureClaudeCliSessionInput,
+  signal?: AbortSignal,
 ): Promise<EnsureClaudeCliSessionResult> {
   await claimExternalSessionForLocalExecution(input.sessionId);
+  signal?.throwIfAborted();
   const manager = getTerminalSessionManager();
   if (manager.isTerminalActive(input.sessionId)) {
     return { success: true, alreadyActive: true };
@@ -279,11 +280,13 @@ export async function ensureClaudeCliSession(
 
   const existingLaunch = launchInFlight.get(input.sessionId);
   if (existingLaunch) {
-    return existingLaunch;
+    if (!signal) existingLaunch.ordinaryCallerJoined();
+    return existingLaunch.result;
   }
 
   const stateManager = getSessionStateManager();
 
+  let firstIdleReportSignal = signal;
   const launchPromise = (async (): Promise<EnsureClaudeCliSessionResult> => {
     try {
       // Track the session so the PID watcher's updateActivity has in-memory state.
@@ -309,14 +312,20 @@ export async function ensureClaudeCliSession(
       // (MessageStreamingHandler `effectiveWorkspacePath`) and the queued CLI
       // path (AIService.dispatchQueuedPromptToClaudeCliSession). Falls back to
       // `input.cwd` for non-worktree sessions / stale records / lookup errors.
+      // One read serves the worktree, effort and instructions. A failed read is
+      // best-effort like before: the requested cwd, the default effort, and the
+      // user's current instruction settings (the closest thing to the snapshot).
+      let session: Awaited<ReturnType<typeof AISessionsRepository.get>> | null = null;
+      let instructions: ClaudeInstructionPreference;
+      try {
+        session = await AISessionsRepository.get(input.sessionId);
+        instructions = getSessionClaudeInstructions(session?.metadata, 'claude-code-cli');
+      } catch (err) {
+        console.warn('[ClaudeCliLauncher] session lookup failed; using the requested cwd and current instruction settings', err);
+        instructions = readClaudeInstructionPreferences()['claude-code-cli'] ?? { enabled: true };
+      }
       const resolvedCwd = await resolveClaudeCliWorktreeCwd(input.sessionId, input.cwd, {
-        getSessionWorktreeId: async (sessionId) => {
-          const { AISessionsRepository } = await import(
-            '@nimbalyst/runtime/storage/repositories/AISessionsRepository'
-          );
-          const session = await AISessionsRepository.get(sessionId);
-          return session?.worktreeId ?? null;
-        },
+        getSessionWorktreeId: async () => session?.worktreeId,
         getWorktreePath: async (worktreeId) => {
           const { createWorktreeStore } = await import('../WorktreeStore');
           const { getDatabase } = await import('../../database/initialize');
@@ -330,21 +339,24 @@ export async function ensureClaudeCliSession(
       // #844: the Agent SDK path forwards the selected effort as
       // CLAUDE_CODE_EFFORT_LEVEL; the CLI path never did, so the selector had no
       // effect here. Resolve the same way the SDK path does (session selection,
-      // then app default). Best-effort: a lookup failure just leaves the CLI on
-      // its own default rather than blocking the launch.
-      const effortLevel = await resolveClaudeCliEffortLevel(input);
+      // then app default). Best-effort: a failed lookup leaves the app default.
+      const effortLevel = await resolveClaudeCliEffortLevel(input, session?.metadata?.effortLevel, session?.model);
 
+      firstIdleReportSignal?.throwIfAborted();
       await launcher.launch({
         sessionId: input.sessionId,
         workspacePath: input.workspacePath,
         cwd: resolvedCwd,
         model: input.model,
         resumeSessionId: input.resumeSessionId,
+        instructions,
         effortLevel,
         cols: input.cols,
         rows: input.rows,
         additionalDirectories,
         onTurnState: (state: ClaudeTurnState) => {
+          // First, so a flush this triggers sees the state it reacts to (#1744).
+          noteClaudeCliTurnState(input.sessionId, state);
           // idle is the terminal turn boundary; running/waiting are mid-turn.
           // Root the file watcher at the spawn cwd (the worktree for worktree
           // sessions), where edits actually land.
@@ -363,7 +375,9 @@ export async function ensureClaudeCliSession(
             void maybeAutoNameClaudeCliSessionProduction(input.sessionId);
             // Flush the next queued prompt (if any) into the now-idle CLI. The
             // write restarts the CLI, so the following idle drains the next one.
-            void flushNextClaudeCliQueuedPromptForSession(input.sessionId, input.workspacePath);
+            const reportSignal = firstIdleReportSignal;
+            firstIdleReportSignal = undefined;
+            void flushNextClaudeCliQueuedPromptForSession(input.sessionId, input.workspacePath, reportSignal);
           } else if (state === 'running') {
             void stateManager.updateActivity({ sessionId: input.sessionId, status: 'running', isStreaming: true });
             // Idempotent; cancels any pending scheduled-stop from a prior turn.
@@ -375,6 +389,7 @@ export async function ensureClaudeCliSession(
           }
         },
         onExit: (exitCode) => {
+          forgetClaudeCliSession(input.sessionId);
           console.log(`[ClaudeCliLauncher] Claude CLI exited for ${input.sessionId} with code ${exitCode}; ending AI session state`);
           void cliFileWatcher.stopForSession(input.sessionId).catch(() => {});
           void stateManager.endSession(input.sessionId).catch((err) => {
@@ -394,6 +409,9 @@ export async function ensureClaudeCliSession(
     }
   })();
 
-  launchInFlight.set(input.sessionId, launchPromise);
+  launchInFlight.set(input.sessionId, {
+    result: launchPromise,
+    ordinaryCallerJoined: () => { firstIdleReportSignal = undefined; },
+  });
   return launchPromise;
 }

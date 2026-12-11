@@ -31,6 +31,7 @@ import type {
 
 import {
   $getFrontmatter,
+  $getFrontmatterSource,
   serializeWithFrontmatter,
   type FrontmatterData
 } from './FrontmatterUtils';
@@ -147,7 +148,7 @@ export function $buildMarkdownLineMap(
   let offset = 0;
   if (includeFrontmatter) {
     const frontmatter = $resolveExportFrontmatter();
-    offset = countLines(serializeWithFrontmatter(body, frontmatter)) - countLines(body);
+    offset = countLines(serializeWithFrontmatter(body, frontmatter, $getFrontmatterSource())) - countLines(body);
   }
 
   // Joining N pieces with a separator of K newlines puts each piece K-1 lines
@@ -201,7 +202,7 @@ export function $convertToEnhancedMarkdownString(
 
   // Add frontmatter if requested and available
   if (includeFrontmatter) {
-    return serializeWithFrontmatter(markdownContent, $resolveExportFrontmatter());
+    return serializeWithFrontmatter(markdownContent, $resolveExportFrontmatter(), $getFrontmatterSource());
   }
 
   return markdownContent;

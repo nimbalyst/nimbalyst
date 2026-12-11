@@ -28,6 +28,8 @@ import type { TeammateInfo } from '../../components/AgentMode/TeammatePanel';
 // Types
 // ============================================================
 
+export type SessionListSortOrder = 'updated' | 'created' | 'manual';
+
 /**
  * Layout state for agent mode session history panel.
  * This shape is used both at runtime and for persistence.
@@ -37,7 +39,12 @@ export interface SessionHistoryLayout {
   collapsed: boolean;
   preCollapseWidth?: number;
   collapsedGroups: string[];
-  sortOrder: 'updated' | 'created';
+  sortOrder: SessionListSortOrder;
+  /**
+   * Row keys in the order the user dragged them while sorted by Manual (#2028).
+   * Kept when switching back to a date sort so choosing Manual again restores it.
+   */
+  manualOrder: string[];
   viewMode: 'list' | 'kanban';
   /** One line per session row instead of title plus a metadata line. */
   compactRows: boolean;
@@ -87,6 +94,7 @@ const DEFAULT_SESSION_HISTORY_LAYOUT: SessionHistoryLayout = {
   preCollapseWidth: undefined,
   collapsedGroups: [],
   sortOrder: 'updated',
+  manualOrder: [],
   viewMode: 'list',
   compactRows: false,
   showContextUsage: false,
@@ -115,8 +123,13 @@ export function mergeWithDefaults(persisted: Partial<AgentModeLayout> | undefine
     viewMode: persisted?.sessionHistoryLayout?.viewMode === 'kanban' ? 'kanban' : 'list',
     // Escape hatch (#924): a persisted sortOrder that crashes the panel would
     // otherwise brick the workspace on every launch with no in-app recovery.
-    // Coerce any value other than the two known ones back to 'updated'.
-    sortOrder: persisted?.sessionHistoryLayout?.sortOrder === 'created' ? 'created' : 'updated',
+    // Coerce any value other than the known ones back to 'updated'.
+    sortOrder: persisted?.sessionHistoryLayout?.sortOrder === 'created' || persisted?.sessionHistoryLayout?.sortOrder === 'manual'
+      ? persisted.sessionHistoryLayout.sortOrder
+      : 'updated',
+    manualOrder: Array.isArray(persisted?.sessionHistoryLayout?.manualOrder)
+      ? persisted.sessionHistoryLayout.manualOrder.filter((id): id is string => typeof id === 'string')
+      : [],
     compactRows: persisted?.sessionHistoryLayout?.compactRows === true,
     showContextUsage: persisted?.sessionHistoryLayout?.showContextUsage === true,
   };
@@ -197,6 +210,11 @@ export const collapsedGroupsAtom = atom(
 /** Sort order for sessions */
 export const sortOrderAtom = atom(
   (get) => get(agentModeLayoutAtom).sessionHistoryLayout.sortOrder
+);
+
+/** Saved manual row order for the session list (#2028) */
+export const manualSessionOrderAtom = atom(
+  (get) => get(agentModeLayoutAtom).sessionHistoryLayout.manualOrder
 );
 
 /** Whether session rows render on a single line */
@@ -319,7 +337,26 @@ export const requestOpenSessionAtom = atom<string | null>(null);
 // the user switches to project B before the debounce fires.
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-function schedulePersist(workspacePath: string, layout: AgentModeLayout): void {
+/** Keys changed since the last write, per workspace. */
+type LayoutPatch = Partial<Omit<AgentModeLayout, 'sessionHistoryLayout'>> & {
+  sessionHistoryLayout?: Partial<SessionHistoryLayout>;
+};
+const pendingPatches = new Map<string, LayoutPatch>();
+
+/**
+ * Persist only the keys a user action changed. Writing the whole cached layout
+ * let a second window on the same workspace overwrite values the first one had
+ * saved since, such as the manual order (#2028). Main deep-merges the patch.
+ */
+function schedulePersist(workspacePath: string, patch: LayoutPatch): void {
+  const pending = pendingPatches.get(workspacePath) ?? {};
+  pendingPatches.set(workspacePath, {
+    ...pending,
+    ...patch,
+    ...(patch.sessionHistoryLayout || pending.sessionHistoryLayout
+      ? { sessionHistoryLayout: { ...pending.sessionHistoryLayout, ...patch.sessionHistoryLayout } }
+      : {}),
+  });
   const existing = persistTimers.get(workspacePath);
   if (existing) {
     clearTimeout(existing);
@@ -327,8 +364,11 @@ function schedulePersist(workspacePath: string, layout: AgentModeLayout): void {
 
   const timer = setTimeout(async () => {
     persistTimers.delete(workspacePath);
+    const layoutPatch = pendingPatches.get(workspacePath);
+    pendingPatches.delete(workspacePath);
+    if (!layoutPatch) return;
     try {
-      const state = { agenticCodingWindowState: layout };
+      const state = { agenticCodingWindowState: layoutPatch };
       await window.electronAPI.invoke('workspace:update-state', workspacePath, state);
     } catch (err) {
       console.error('[agentMode] Failed to persist layout:', err);
@@ -347,7 +387,9 @@ function schedulePersist(workspacePath: string, layout: AgentModeLayout): void {
  */
 export const setSessionHistoryLayoutAtom = atom(
   null,
-  (get, set, updates: Partial<SessionHistoryLayout>) => {
+  // The manual order is written only through updateManualSessionOrderAtom,
+  // which starts from the saved order instead of this window's copy.
+  (get, set, updates: Partial<Omit<SessionHistoryLayout, 'manualOrder'>>) => {
     const workspacePath = get(activeWorkspacePathAtom);
     const current = get(agentModeLayoutAtom);
     const newLayout: AgentModeLayout = {
@@ -361,7 +403,7 @@ export const setSessionHistoryLayoutAtom = atom(
       console.warn('[agentMode] Cannot persist layout - no active workspace');
       return;
     }
-    schedulePersist(workspacePath, newLayout);
+    schedulePersist(workspacePath, { sessionHistoryLayout: updates });
   }
 );
 
@@ -382,7 +424,7 @@ export const setAgentModeLayoutAtom = atom(
       console.warn('[agentMode] Cannot persist layout - no active workspace');
       return;
     }
-    schedulePersist(workspacePath, newLayout);
+    schedulePersist(workspacePath, updates);
   }
 );
 
@@ -440,8 +482,73 @@ export const setCollapsedGroupsAtom = atom(
  */
 export const setSortOrderAtom = atom(
   null,
-  (get, set, sortOrder: 'updated' | 'created') => {
+  (get, set, sortOrder: SessionListSortOrder) => {
     set(setSessionHistoryLayoutAtom, { sortOrder });
+  }
+);
+
+// Manual order writes for one workspace run one at a time, each starting from
+// the order main has saved, so a window never writes back a stale copy (#2028).
+const manualOrderQueues = new Map<string, Promise<void>>();
+
+/**
+ * Change the saved manual row order (#2028). `update` receives the order main
+ * has saved now (another window may have changed it) and returns the new one,
+ * which is written at once and becomes this window's copy. Stored in workspace
+ * state with the layout; not in the database, and it does not sync.
+ */
+export const updateManualSessionOrderAtom = atom(
+  null,
+  (
+    get,
+    set,
+    update: (saved: string[]) => string[],
+    // The workspace whose order changes. Defaults to the active one; a caller
+    // that awaited something first passes the path it started with, because
+    // the active workspace may have changed in the meantime.
+    forWorkspacePath?: string,
+  ): Promise<void> => {
+    const workspacePath = forWorkspacePath ?? get(activeWorkspacePathAtom);
+    if (!workspacePath) {
+      console.warn('[agentMode] Cannot save manual order - no active workspace');
+      return Promise.resolve();
+    }
+    const run = async () => {
+      const state = await window.electronAPI.invoke('workspace:get-state', workspacePath);
+      const saved = mergeWithDefaults(state?.agenticCodingWindowState).sessionHistoryLayout.manualOrder;
+      const manualOrder = update(saved);
+      const unchanged = manualOrder.length === saved.length && manualOrder.every((id, i) => id === saved[i]);
+      const current = get(agentModeLayoutAtomFamily(workspacePath));
+      set(agentModeLayoutAtomFamily(workspacePath), {
+        ...current,
+        sessionHistoryLayout: { ...current.sessionHistoryLayout, manualOrder },
+      });
+      if (unchanged) return;
+      await window.electronAPI.invoke('workspace:update-state', workspacePath, {
+        agenticCodingWindowState: { sessionHistoryLayout: { manualOrder } },
+      });
+    };
+    const queued = (manualOrderQueues.get(workspacePath) ?? Promise.resolve())
+      .then(run)
+      .catch((err) => {
+        // Nothing is written when the saved order cannot be read.
+        console.error('[agentMode] Failed to save manual order:', err);
+      });
+    manualOrderQueues.set(workspacePath, queued);
+    return queued;
+  }
+);
+
+/**
+ * Drop deleted sessions from the saved manual order so it does not grow
+ * without bound. Only ids this window deleted are known to be gone: a session
+ * missing from the registry may be archived or not loaded, so it is kept.
+ */
+export const forgetDeletedSessionsInManualOrderAtom = atom(
+  null,
+  (_get, set, deletedIds: string[], workspacePath?: string): Promise<void> => {
+    const deleted = new Set(deletedIds);
+    return set(updateManualSessionOrderAtom, (saved) => saved.filter((id) => !deleted.has(id)), workspacePath);
   }
 );
 
@@ -484,6 +591,7 @@ export const toggleTodoPanelCollapsedAtom = atom(
     const workspacePath = get(activeWorkspacePathAtom);
     const current = get(agentModeLayoutAtom);
     const newLayout = { ...current, todoPanelCollapsed: !current.todoPanelCollapsed };
+    const patch: LayoutPatch = { todoPanelCollapsed: newLayout.todoPanelCollapsed };
 
     set(agentModeLayoutAtom, newLayout);
 
@@ -491,7 +599,7 @@ export const toggleTodoPanelCollapsedAtom = atom(
       console.warn('[agentMode] Cannot persist layout - no active workspace');
       return;
     }
-    schedulePersist(workspacePath, newLayout);
+    schedulePersist(workspacePath, patch);
   }
 );
 
@@ -507,6 +615,7 @@ export const toggleMetaAgentDashboardCollapsedAtom = atom(
       ...current,
       metaAgentDashboardCollapsed: !current.metaAgentDashboardCollapsed,
     };
+    const patch: LayoutPatch = { metaAgentDashboardCollapsed: newLayout.metaAgentDashboardCollapsed };
 
     set(agentModeLayoutAtom, newLayout);
 
@@ -514,7 +623,7 @@ export const toggleMetaAgentDashboardCollapsedAtom = atom(
       console.warn('[agentMode] Cannot persist layout - no active workspace');
       return;
     }
-    schedulePersist(workspacePath, newLayout);
+    schedulePersist(workspacePath, patch);
   }
 );
 
@@ -527,6 +636,7 @@ export const toggleTaskListPanelCollapsedAtom = atom(
     const workspacePath = get(activeWorkspacePathAtom);
     const current = get(agentModeLayoutAtom);
     const newLayout = { ...current, taskListPanelCollapsed: !current.taskListPanelCollapsed };
+    const patch: LayoutPatch = { taskListPanelCollapsed: newLayout.taskListPanelCollapsed };
 
     set(agentModeLayoutAtom, newLayout);
 
@@ -534,7 +644,7 @@ export const toggleTaskListPanelCollapsedAtom = atom(
       console.warn('[agentMode] Cannot persist layout - no active workspace');
       return;
     }
-    schedulePersist(workspacePath, newLayout);
+    schedulePersist(workspacePath, patch);
   }
 );
 
@@ -547,6 +657,7 @@ export const toggleTeammatePanelCollapsedAtom = atom(
     const workspacePath = get(activeWorkspacePathAtom);
     const current = get(agentModeLayoutAtom);
     const newLayout = { ...current, teammatePanelCollapsed: !current.teammatePanelCollapsed };
+    const patch: LayoutPatch = { teammatePanelCollapsed: newLayout.teammatePanelCollapsed };
 
     set(agentModeLayoutAtom, newLayout);
 
@@ -554,7 +665,7 @@ export const toggleTeammatePanelCollapsedAtom = atom(
       console.warn('[agentMode] Cannot persist layout - no active workspace');
       return;
     }
-    schedulePersist(workspacePath, newLayout);
+    schedulePersist(workspacePath, patch);
   }
 );
 
@@ -567,6 +678,7 @@ export const toggleAgentPanelCollapsedAtom = atom(
     const workspacePath = get(activeWorkspacePathAtom);
     const current = get(agentModeLayoutAtom);
     const newLayout = { ...current, agentPanelCollapsed: !current.agentPanelCollapsed };
+    const patch: LayoutPatch = { agentPanelCollapsed: newLayout.agentPanelCollapsed };
 
     set(agentModeLayoutAtom, newLayout);
 
@@ -574,7 +686,7 @@ export const toggleAgentPanelCollapsedAtom = atom(
       console.warn('[agentMode] Cannot persist layout - no active workspace');
       return;
     }
-    schedulePersist(workspacePath, newLayout);
+    schedulePersist(workspacePath, patch);
   }
 );
 
@@ -587,6 +699,7 @@ export const toggleTrackerPanelCollapsedAtom = atom(
     const workspacePath = get(activeWorkspacePathAtom);
     const current = get(agentModeLayoutAtom);
     const newLayout = { ...current, trackerPanelCollapsed: !current.trackerPanelCollapsed };
+    const patch: LayoutPatch = { trackerPanelCollapsed: newLayout.trackerPanelCollapsed };
 
     set(agentModeLayoutAtom, newLayout);
 
@@ -594,7 +707,7 @@ export const toggleTrackerPanelCollapsedAtom = atom(
       console.warn('[agentMode] Cannot persist layout - no active workspace');
       return;
     }
-    schedulePersist(workspacePath, newLayout);
+    schedulePersist(workspacePath, patch);
   }
 );
 

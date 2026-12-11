@@ -183,7 +183,10 @@ export function FileGutter({ sessionId, workspacePath, type, onFileClick, pendin
       return;
     }
 
-    const fetchGitStatus = async () => {
+    // `fresh` only when the edited-file list changed: that follows an edit,
+    // which no git change event announced, so main must not answer from a
+    // snapshot taken before it. A focus refetch may share the snapshot (#1729).
+    const fetchGitStatus = async (fresh: boolean) => {
       try {
         const filePaths = groupedFiles.map(f => getRelativePath(f.filePath));
 
@@ -191,7 +194,8 @@ export function FileGutter({ sessionId, workspacePath, type, onFileClick, pendin
           const result = await (window as any).electronAPI.invoke(
             'git:get-file-status',
             workspacePath,
-            filePaths
+            filePaths,
+            { fresh }
           );
           if (result.success && result.status) {
             setGitStatus(result.status);
@@ -202,11 +206,11 @@ export function FileGutter({ sessionId, workspacePath, type, onFileClick, pendin
       }
     };
 
-    fetchGitStatus();
+    fetchGitStatus(true);
 
     // Refresh on window focus
     const handleFocus = () => {
-      fetchGitStatus();
+      fetchGitStatus(false);
     };
 
     window.addEventListener('focus', handleFocus);

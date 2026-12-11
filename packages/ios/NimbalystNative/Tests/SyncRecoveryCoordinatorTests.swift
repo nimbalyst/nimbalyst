@@ -15,6 +15,25 @@ final class SyncRecoveryCoordinatorTests: XCTestCase {
         XCTAssertTrue(result)
     }
 
+    func testRecoveryRetriesLockedDatabaseAndReusesManagerAfterUnlock() throws {
+        let account = MobileAccount(id: "test-account", email: "test@example.com",
+                                    personalOrgId: "org", stytchUserId: "user",
+                                    e2eSeed: "seed", serverUrl: "https://localhost")
+        let state = AppState(databaseManager: try DatabaseManager(), registerDeviceCallbacks: false)
+        var opens = 0
+        let open: (MobileAccount) throws -> DatabaseManager = { _ in
+            opens += 1
+            if opens == 1 { throw CocoaError(.fileReadNoPermission) }
+            return try DatabaseManager()
+        }
+
+        state.setupManagers(account: account, openDatabase: open)
+        XCTAssertNil(state.syncManager)
+        let recovered = try XCTUnwrap(state.managerForRecovery(account: account, openDatabase: open))
+        XCTAssertTrue(state.managerForRecovery(account: account, openDatabase: open) === recovered)
+        XCTAssertEqual(opens, 2)
+    }
+
     func testOverlappingWakeNetworkAndTimerWaitForOneCredentialRefresh() async {
         var jwt = token(expiresIn: -300)
         let fresh = token(expiresIn: 300)
@@ -140,6 +159,24 @@ final class SyncRecoveryCoordinatorTests: XCTestCase {
         coordinator.setForeground(true)
         await Task.yield()
         XCTAssertEqual(attempts, 3, "Repeated active notifications do not reconnect")
+    }
+
+    /// A Live Activity push can launch the app in the background. SwiftUI does
+    /// not report the initial `.background` phase, so the first lifecycle event
+    /// is `.active` when the user opens the app. That open must connect.
+    func testBackgroundLaunchConnectsWhenFirstOpened() async {
+        var attempts = 0
+        let coordinator = SyncRecoveryCoordinator(isForeground: false) {
+            attempts += 1
+            return true
+        }
+        defer { coordinator.cancel() }
+        coordinator.configure(identity: "account")
+        coordinator.request(reason: "credentials")
+        await Task.yield()
+        XCTAssertEqual(attempts, 0, "No socket is opened during a background launch")
+        coordinator.setForeground(true)
+        await eventually { attempts == 1 }
     }
 }
 

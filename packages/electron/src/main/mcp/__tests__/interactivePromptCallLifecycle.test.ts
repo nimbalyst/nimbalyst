@@ -18,14 +18,14 @@ import { attachInteractivePromptCall } from '../tools/interactivePromptKeepalive
 import { settleReasonFromResponse, shouldTerminalizePrompt } from '../tools/interactivePromptAbandonment';
 
 type FakeWindow = { isDestroyed: () => boolean; webContents: { send: (channel: string, data: unknown) => void } };
-const seams = vi.hoisted(() => ({ persistResult: vi.fn(), pending: vi.fn(), activity: vi.fn(), cli: true, windows: [] as FakeWindow[] }));
+const seams = vi.hoisted(() => ({ persistResult: vi.fn(), pending: vi.fn(), activity: vi.fn(), cli: true, active: true, windows: [] as FakeWindow[] }));
 vi.mock('electron', async () => {
   const { EventEmitter } = await import('node:events');
   return { ipcMain: new EventEmitter(), BrowserWindow: { getAllWindows: () => seams.windows } };
 });
 vi.mock('@nimbalyst/runtime/storage/repositories/AgentMessagesRepository', () => ({ AgentMessagesRepository: { listTail: async () => [] } }));
 vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({ AISessionsRepository: { get: async () => ({ provider: seams.cli ? 'claude-code-cli' : 'claude-code' }) } }));
-vi.mock('@nimbalyst/runtime/ai/server/SessionStateManager', () => ({ getSessionStateManager: () => ({ updateActivity: async (...args: unknown[]) => { seams.activity(...args); }, isSessionActive: () => true }) }));
+vi.mock('@nimbalyst/runtime/ai/server/SessionStateManager', () => ({ getSessionStateManager: () => ({ updateActivity: async (...args: unknown[]) => { seams.activity(...args); }, isSessionActive: () => seams.active }) }));
 vi.mock('../../services/ai/pendingPromptPersistence', () => ({ setSessionPendingPrompt: async (...args: unknown[]) => { seams.pending(...args); } }));
 vi.mock('../tools/interactivePromptTranscript', () => ({ isClaudeCliSession: async () => seams.cli, persistInteractivePromptToolResult: seams.persistResult }));
 vi.mock('../tools/codexToolCallResolver', () => ({ resolveToolUseIdFromMcpRequest: async (req: { params: { _meta: { toolUseId: string } } }) => req.params._meta.toolUseId }));
@@ -228,6 +228,70 @@ describe('connected AskUserQuestion lifecycle', () => {
 // waiting_for_input status this handler sets, and only a terminal session event
 // lowers it. A turn kept alive by background tasks can run for an hour after
 // the answer, so the settle has to tell the renderer itself.
+it('cancels an ended CLI question without creating a waiting state or listener', async () => {
+  vi.clearAllMocks();
+  const sessionId = 'ended-cli-question';
+  const questionId = 'ended-original-question';
+  const controller = new AbortController();
+  const ipc = ipcMain as unknown as EventEmitter;
+  const send = vi.fn();
+  seams.cli = true;
+  seams.active = false;
+  seams.windows = [{ isDestroyed: () => false, webContents: { send } }];
+  let settled: Awaited<ReturnType<typeof handleAskUserQuestion>> | undefined;
+  const result = handleAskUserQuestion(
+    { questions: [{ header: 'Choice', question: 'Select', options: [{ label: 'A', description: 'Option A' }] }] },
+    sessionId,
+    { params: { _meta: { toolUseId: questionId } } },
+    { signal: controller.signal, sendNotification: vi.fn(async () => {}) },
+  ).then(value => { settled = value; return value; });
+  try {
+    await vi.waitFor(() => expect(settled).toBeDefined(), { timeout: 1000 });
+    expect(settled).toEqual({ content: [{ type: 'text', text: 'The owning turn ended before the question could wait for an answer.' }], isError: true });
+    expect(seams.activity).not.toHaveBeenCalled();
+    expect(seams.pending).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(countLiveInteractivePrompts(sessionId)).toBe(0);
+    expect(ipc.listenerCount('ask-user-question-response:' + sessionId + ':' + questionId)).toBe(0);
+    expect(ipc.listenerCount('ask-user-question:' + sessionId)).toBe(0);
+  } finally {
+    controller.abort();
+    await result;
+    seams.active = true;
+    seams.windows = [];
+  }
+});
+
+// #2118: an idle CLI between turns stays in the state manager's active set
+// (only process exit ends it), so a question asked there must keep waiting
+// instead of taking the ended-turn early return above.
+it('keeps waiting on a question in a CLI session that is idle but still running', async () => {
+  vi.clearAllMocks();
+  const sessionId = 'idle-running-cli-question';
+  const questionId = 'idle-running-question';
+  const controller = new AbortController();
+  const ipc = ipcMain as unknown as EventEmitter;
+  seams.cli = true;
+  seams.active = true;
+  seams.windows = [];
+  let settled = false;
+  const result = handleAskUserQuestion(
+    { questions: [{ header: 'Choice', question: 'Select', options: [{ label: 'A', description: 'Option A' }] }] },
+    sessionId,
+    { params: { _meta: { toolUseId: questionId } } },
+    { signal: controller.signal, sendNotification: vi.fn(async () => {}) },
+  ).then(value => { settled = true; return value; });
+  try {
+    await vi.waitFor(() => expect(ipc.listenerCount('ask-user-question-response:' + sessionId + ':' + questionId)).toBe(1), { timeout: 1000 });
+    expect(settled).toBe(false);
+    expect(countLiveInteractivePrompts(sessionId)).toBe(1);
+    expect(seams.activity).toHaveBeenCalledWith(expect.objectContaining({ sessionId, status: 'waiting_for_input' }));
+  } finally {
+    controller.abort();
+    await result;
+  }
+});
+
 describe('AskUserQuestion in an SDK session', () => {
   it('tells every window once no question is left waiting', async () => {
     vi.clearAllMocks();

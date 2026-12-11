@@ -35,7 +35,7 @@ const PERSONAL_SCOPE: CollabScope = {
 // No item here is a Local wiki file.
 vi.mock('../../../services/localWikiTrackerRecords', () => ({ localWikiFilePathForItem: () => null }));
 vi.mock('@nimbalyst/runtime/store', () => ({
-  store: { get: vi.fn(() => []), set: vi.fn() },
+  store: { get: vi.fn(() => []), set: vi.fn(), sub: vi.fn(() => () => {}) },
 }));
 
 vi.mock('../../../utils/collabOpenDocsPersistence', () => ({
@@ -275,6 +275,27 @@ describe('CollabMode pinned tab persistence', () => {
     await waitFor(() => expect(openerMocks.open).toHaveBeenCalledWith(expect.objectContaining({
       documentId: 'their-mockup', title: 'Their mockup', documentType: 'mockup',
     })));
+  });
+
+  it('holds foreign tabs without opening their rooms and restores the current Home', async () => {
+    const scope = { ...SCOPE, indexConfig: { ...SCOPE.indexConfig, teamProjectId: 'project-a' } };
+    persistenceMocks.load.mockResolvedValue([
+      { documentId: 'home:project-b', documentType: 'markdown', isPinned: true },
+      { documentId: 'old-doc', documentType: 'markdown', orgId: 'other-org' },
+      { documentId: 'home:project-a', documentType: 'markdown' },
+    ]);
+    render(
+      <TabsProvider workspacePath="/workspace" disablePersistence>
+        <CollabModeInner workspacePath="/workspace" teamScope={scope} teamUnavailable={null} onRetryTeamScope={() => {}} personalScope={PERSONAL_SCOPE} isActive onFileOpen={() => {}} />
+      </TabsProvider>,
+    );
+    await waitFor(() => expect(persistenceMocks.persist).toHaveBeenCalled());
+    expect(openerMocks.open.mock.calls.map(([options]) => options.documentId)).toEqual(['home:project-a']);
+    await waitFor(() => expect(persistenceMocks.persist).toHaveBeenCalledWith(scope, expect.arrayContaining([
+      expect.objectContaining({ documentId: 'home:project-b', isPinned: true }),
+      expect.objectContaining({ documentId: 'old-doc', orgId: 'other-org' }),
+      expect.objectContaining({ documentId: 'home:project-a', orgId: SCOPE.orgId }),
+    ])));
   });
 
   it('holds a deep link until the index names the page, then opens it in its own editor; a missing page is an error', async () => {

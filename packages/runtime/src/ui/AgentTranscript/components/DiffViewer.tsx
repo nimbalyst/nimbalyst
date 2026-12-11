@@ -1,5 +1,5 @@
 import React from 'react';
-import { stripCommonContext } from '../utils/stripCommonContext';
+import { diffLines } from 'diff';
 
 // Diff line styles - use color-mix for subtle backgrounds
 const diffLineStyles = {
@@ -101,37 +101,23 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({ edit, filePath: contextF
     <DiffLine key={key} type={type} marker={marker} content={content} />
   );
 
-  // Handle single edit with old_string/new_string (Claude Code Edit tool format)
-  if (!replacements.length && (edit.old_string || edit.new_string)) {
-    const oldTextRaw = edit.old_string || edit.oldText || '';
-    const newTextRaw = edit.new_string || edit.newText || '';
-
-    // TODO: Re-evaluate context stripping - for now show full context from LLM
-    // Strip common prefix and suffix to show only what changed
-    // const { oldText, newText } = stripCommonContext(oldTextRaw, newTextRaw);
-    const oldText = oldTextRaw;
-    const newText = newTextRaw;
-
-    const oldLines = oldText.split('\n');
-    const newLines = newText.split('\n');
+  // Single edits use snake case in Claude tool calls and camel case in ACP diffs.
+  const oldText = edit.old_string || edit.oldText || '';
+  const newText = edit.new_string || edit.newText || '';
+  if (!replacements.length && (oldText || newText)) {
+    const changes = diffLines(oldText, newText, { stripTrailingCr: true });
 
     return (
       <div className="diff-viewer font-mono text-xs leading-normal bg-[var(--nim-bg-secondary)] rounded-md border border-[var(--nim-border)] flex flex-col" style={{ maxHeight }}>
         {renderFileHeader(filePath)}
         <div className="diff-content overflow-auto py-1 flex-1 min-h-0"><div className="diff-content-inner inline-block min-w-full">
-          {/* Show removed lines */}
-          {oldLines.length > 0 && oldLines.some((line: string) => line.trim()) && (
-            <>
-              {oldLines.map((line: string, i: number) => renderDiffLine('removed', '-', line, `old-${i}`))}
-            </>
-          )}
-
-          {/* Show added lines */}
-          {newLines.length > 0 && newLines.some((line: string) => line.trim()) && (
-            <>
-              {newLines.map((line: string, i: number) => renderDiffLine('added', '+', line, `new-${i}`))}
-            </>
-          )}
+          {changes.map((change, index) => {
+            if (!change.added && !change.removed) return null;
+            const lines = change.value.replace(/\n$/, '').split('\n');
+            return lines.map((line, i) => renderDiffLine(
+              change.added ? 'added' : 'removed', change.added ? '+' : '-', line, `${index}-${i}`
+            ));
+          })}
         </div></div>
       </div>
     );

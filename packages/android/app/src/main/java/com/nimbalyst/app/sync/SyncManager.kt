@@ -125,6 +125,7 @@ class SyncManager internal constructor(
     val state: StateFlow<SyncConnectionState> = _state.asStateFlow()
     val connectedDevices: StateFlow<List<DeviceInfo>> = _connectedDevices.asStateFlow()
     val availableModels: StateFlow<List<SyncedAvailableModel>> = settings.availableModels
+    val modelCatalog: StateFlow<ModelCatalog> = settings.modelCatalog
     val desktopDefaultModel: StateFlow<String?> = settings.defaultModel
     val metaAgentEnabled: StateFlow<Boolean> = settings.metaAgentEnabled
     val syncError: StateFlow<SyncError?> = errors.current

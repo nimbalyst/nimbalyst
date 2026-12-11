@@ -80,7 +80,7 @@ vi.mock('../StytchAuthService', () => ({
   getPersonalUserId: vi.fn(() => 'user-1'),
 }));
 
-vi.mock('@nimbalyst/runtime', () => ({
+vi.mock('@nimbalyst/runtime/auth/jwtScopes', () => ({
   asPersonalJwt: (jwt: string) => jwt,
   asPersonalMemberId: (id: string) => id,
   asTeamJwt: (jwt: string) => jwt,

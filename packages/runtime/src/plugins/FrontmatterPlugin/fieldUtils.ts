@@ -4,6 +4,7 @@
  */
 
 import jsyaml from 'js-yaml';
+import { applyFrontmatterOps, FrontmatterWriteError } from '../TrackerPlugin/documentHeader/frontmatterSource';
 
 export type InferredFieldType =
   | 'string'
@@ -339,6 +340,17 @@ export function updateFieldInFrontmatter(
 
   // Use setNestedValue to handle dot-notation keys
   const updated = setNestedValue(frontmatter, fieldKey, newValue);
+
+  // Splice only the edited top-level key so every other line keeps its bytes
+  // (#1971). The re-dump below stays as the fallback for headers the splicer
+  // refuses (anchors, unparsable YAML), which is what this did before.
+  const topKey = fieldKey.split('.')[0];
+  try {
+    return applyFrontmatterOps(content, [{ kind: 'set', key: topKey, value: updated[topKey] }]);
+  } catch (error) {
+    if (!(error instanceof FrontmatterWriteError)) throw error;
+    // console.warn('[fieldUtils] cannot splice frontmatter; re-serializing:', error.message);
+  }
 
   const yamlContent = jsyaml.dump(updated, {
     indent: 2,

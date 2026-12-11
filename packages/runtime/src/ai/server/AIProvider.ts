@@ -112,16 +112,32 @@ export function isToolPermissionProvider(
 export interface SlashCommandCatalogProvider {
   getSlashCommands?(): string[];
   getSkills?(): string[];
+  /** The provider's own description per command name, when it reports one. */
+  getSlashCommandDescriptions?(): Record<string, string>;
+  /**
+   * True while the provider's catalog is learned from a live agent session
+   * that has not reported one yet (Gemini before agy publishes
+   * `available_commands_update`). The host may then show its per-workspace
+   * cache instead. A reported catalog, including an empty one, is never
+   * pending.
+   */
+  isSlashCommandCatalogPending?(): boolean;
 }
 
 export function readProviderWorkflowCatalog(
   provider: AIProvider | null | undefined
-): { commands: string[]; skills: string[] } {
+): { commands: string[]; skills: string[]; descriptions: Record<string, string> } {
   const catalog = provider as (SlashCommandCatalogProvider | null | undefined);
   return {
     commands: catalog?.getSlashCommands?.() ?? [],
     skills: catalog?.getSkills?.() ?? [],
+    descriptions: catalog?.getSlashCommandDescriptions?.() ?? {},
   };
+}
+
+export interface SteerTurnResult {
+  /** `false` means nothing was sent; the caller still owns the message. */
+  delivered: boolean;
 }
 
 export interface InterruptTurnResult {
@@ -181,6 +197,13 @@ export interface AIProvider extends EventEmitter {
    * next queued prompt. The return value lets the caller distinguish the two.
    */
   interruptCurrentTurn(): Promise<InterruptTurnResult>;
+
+  /**
+   * Hand a user message to the running turn without interrupting it (#1978).
+   * Only providers declaring `midTurnInput` implement it; callers check the
+   * capability first and treat a missing method as `delivered: false`.
+   */
+  steerCurrentTurn?(sessionId: string, message: string): Promise<SteerTurnResult>;
 
   /**
    * Get the transport-shape capabilities of this provider (does it stream, does
@@ -566,7 +589,27 @@ export abstract class BaseAIProvider extends EventEmitter implements AIProvider 
    */
   protected async flushPendingWrites(): Promise<void> {
     if (this.pendingWritePromises.size > 0) {
-      await Promise.all(this.pendingWritePromises);
+      // If the database is down, rows are held in the queue for retry and
+      // their promises stay pending for up to the retention window. Stop
+      // waiting once the queue reports it is stalled (the original failure
+      // plus one retry) so the turn can finish; the held rows keep retrying.
+      const queue = getSharedAgentMessageQueue();
+      const stall = queue.whenStalled();
+      let stalled = false;
+      try {
+        await Promise.race([
+          Promise.all(this.pendingWritePromises),
+          stall.promise.then(() => { stalled = true; }),
+        ]);
+      } finally {
+        stall.cancel();
+      }
+      if (stalled && this.pendingWritePromises.size > 0) {
+        console.warn(
+          `[BaseAIProvider] database unavailable; ${this.pendingWritePromises.size} message write(s) `
+          + `still held for retry at turn end (${queue.retainedCount()} row(s) retained in total)`,
+        );
+      }
     }
   }
 

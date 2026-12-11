@@ -1,3 +1,5 @@
+import { track } from '../../analytics/track';
+import { isShortcutOff } from '../../keyboard/isShortcut';
  /**
  * TabEditor - Fully encapsulated editor component for a single file
  *
@@ -12,7 +14,6 @@
  */
 
 import React, { useCallback, useEffect, useRef, useState, useMemo } from 'react';
-import { usePostHog } from 'posthog-js/react';
 import type { ConfigTheme } from '@nimbalyst/runtime';
 import { DocumentPathProvider, MarkdownEditor, MonacoEditor, MonacoCodeEditor } from '@nimbalyst/runtime';
 import { useTheme } from '../../hooks/useTheme';
@@ -60,6 +61,7 @@ import { SearchReplaceStateManager, isLexicalSearchEditor } from '@nimbalyst/run
 import { hasEditorFind, registerEditorFindHandler } from './editorFindCommand';
 import { hasEditorReveal, registerEditorRevealHandler } from './editorRevealCommand';
 import { revealMarkdownLine } from '@nimbalyst/runtime/editor/markdown/revealMarkdownLine';
+import { markdownHeadingLine, revealMarkdownHeading } from '@nimbalyst/runtime/editor/markdown/revealMarkdownHeading';
 import { useSuppressedDocumentHeaderProviderIds } from './DocumentHeaderSuppressionContext';
 import { createCollectionItem } from '../TrackerMode/createCollectionItem';
 import { loadTrackerTeamMembers } from '../TrackerMode/useTrackerTeamMembers';
@@ -185,7 +187,6 @@ export const TabEditor: React.FC<TabEditorProps> = ({
   // Debug: log every render to verify isDirty changes don't cause re-renders
   // console.log('[TabEditor] render', fileName);
 
-  const posthog = usePostHog();
 
   // Acquire a DocumentModel for this file (shared across all editors of the same file).
   // The model owns the autosave timer, file-watcher coordination, and diff state.
@@ -358,7 +359,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
         editorCategory = 'monaco';
       }
 
-      posthog?.capture('editor_type_opened', {
+      track('editor_type_opened', {
         editorCategory,
         fileExtension,
         hasMermaid,
@@ -367,7 +368,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
     }, 500);
 
     return () => clearTimeout(timer);
-  }, [isActive, isEditorReady, filePath, registryVersion, posthog, initialContent]);
+  }, [isActive, isEditorReady, filePath, registryVersion, initialContent]);
 
   // Track current file path to abort operations when switching files
   const currentFilePathRef = useRef(filePath);
@@ -532,9 +533,40 @@ export const TabEditor: React.FC<TabEditorProps> = ({
   useEffect(() => {
     if (!isEditorReady) return;
 
-    return registerEditorRevealHandler(filePath, ({ line, column }) => {
+    return registerEditorRevealHandler(filePath, ({ line, column, anchor }) => {
       const editor = editorRef.current;
       if (!editor) return;
+
+      // A `#heading` link names a heading, not a line (#2084). The anchor
+      // wins over a line when both are present; when it cannot be resolved
+      // the request falls through to the line, else the file stays at the
+      // top, which is today's degraded state for a stale link.
+      if (anchor) {
+        // The rich markdown view has slug ids on its headings.
+        if (isMarkdown && !sourceModeRef.current) {
+          if (revealMarkdownHeading({ editor, anchor })) return;
+          const headingLine = markdownHeadingLine(contentRef.current ?? '', anchor);
+          if (headingLine !== null) {
+            revealMarkdownLine({
+              editor,
+              transformers: getEditorTransformers(),
+              line: headingLine,
+              sourceText: contentRef.current,
+            });
+            return;
+          }
+        } else if (hasEditorReveal(editor)) {
+          // Monaco, and markdown in source mode: resolve the heading to its
+          // source line and reveal that.
+          const headingLine = markdownHeadingLine(contentRef.current ?? '', anchor);
+          if (headingLine !== null) {
+            editor.revealPosition(headingLine, column);
+            return;
+          }
+        }
+      }
+
+      if (line === undefined) return;
 
       // Monaco (code files, and markdown in source mode) reveals the exact line.
       if (hasEditorReveal(editor)) {
@@ -2913,6 +2945,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
 
       ...(workspaceId && !filePath.startsWith('virtual://') ? {
         fs: createProjectFileSystemHost({
+          workspacePath: workspaceId,
           onAfterWrite: refreshCurrentFileAfterProjectWrite,
         }) satisfies EditorHostFileSystem,
       } : {}),
@@ -3210,7 +3243,8 @@ export const TabEditor: React.FC<TabEditorProps> = ({
   }, []);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 's') {
+    // file.save turned off in the Keyboard Shortcuts dialog leaves Cmd+S to the editor (#1677).
+    if ((e.metaKey || e.ctrlKey) && e.key === 's' && !isShortcutOff('file.save')) {
       e.preventDefault();
       e.stopPropagation();
       handleManualSaveRef.current();

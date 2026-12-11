@@ -12,6 +12,7 @@ import { LOCAL_WIKI_CONFIG_FILE, localWikiFolderWithin, resolveLocalWikiLocation
 import type { SyncedWikiType } from '@nimbalyst/runtime/sync/types';
 import { resolveClaudeConfigDir } from '@nimbalyst/runtime/ai/server/providers/claudeCode/claudeConfigDir';
 import type { ProjectConfigSyncDependencies } from './projectConfigSync';
+import type { FileWatchHealth } from '../../../shared/fileWatchHealth';
 
 interface SourceWatch {
   active: boolean;
@@ -22,6 +23,18 @@ interface SourceWatch {
 }
 const watches = new Map<string, SourceWatch>();
 let nextWatchId = 0;
+
+/**
+ * How long a config root must stay `watching` after an outage before the
+ * project republishes. Each republish rebuilds the workflow snapshot on main
+ * and sends the phone the whole project config (about 66 KB encrypted), and a
+ * storm (`pnpm install`, a build, a checkout) overflows the event queue again
+ * as soon as it refills. Waiting as long as doc sync does
+ * (PROJECT_SYNC_RESYNC_SETTLE_MS) makes one republish per storm, not one per
+ * episode. The desktop's workflow cache is still cleared when each episode
+ * ends; that only drops the snapshot, which the next lookup rebuilds.
+ */
+export const PROJECT_CONFIG_REPUBLISH_SETTLE_MS = 5_000;
 
 function watchCommandFiles(files: Array<string | undefined>, watch: SourceWatch | undefined): void {
   if (!watch?.active) return;
@@ -91,8 +104,12 @@ export const projectConfigSources: Pick<ProjectConfigSyncDependencies, 'discover
     const roots = new Set<string>();
     const watch: SourceWatch = { active: true, subscriberId, roots, files: new Map([[actionFile, workspacePath], [wikiConfigFile, workspacePath]]), refresh: refreshRoots };
     watches.set(workspacePath, watch);
+    /** Per root: the republish waiting for the root to settle after an outage. */
+    const settleTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const dispose = () => {
       watch.active = false;
+      for (const timer of settleTimers.values()) clearTimeout(timer);
+      settleTimers.clear();
       if (watches.get(workspacePath) === watch) watches.delete(workspacePath);
       for (const [file, root] of watch.files) workspaceEventBus.removeGitignoreBypass(root, file, subscriberId);
       for (const root of watch.roots) workspaceEventBus.unsubscribe(root, subscriberId);
@@ -115,9 +132,28 @@ export const projectConfigSources: Pick<ProjectConfigSyncDependencies, 'discover
           } else if (root === workspacePath && (filePath === actionFile || filePath === wikiConfigFile || path.basename(filePath) === MARKER_FILE
             || (path.dirname(filePath) === typesDir && filePath.endsWith('.yaml')))) changed();
         };
+        // Each root keeps its own outage: `recovering` marks it, and the `watching`
+        // that ends it reloads, since any watched file may have changed unseen.
+        // The republish waits for the root to settle; a new outage restarts the wait.
+        let recovering = false;
+        const healthChanged = (health: FileWatchHealth) => {
+          if (!watch.active) return;
+          if (health.state === 'recovering') {
+            recovering = true;
+            clearTimeout(settleTimers.get(root));
+            settleTimers.delete(root);
+          } else if (health.state === 'watching' && recovering) {
+            recovering = false;
+            getAgentWorkflowService(workspacePath).clearCache();
+            settleTimers.set(root, setTimeout(() => {
+              settleTimers.delete(root);
+              changed();
+            }, PROJECT_CONFIG_REPUBLISH_SETTLE_MS));
+          }
+        };
         try {
           await workspaceEventBus.subscribe(root, subscriberId, {
-            onChange: handle, onAdd: handle, onUnlink: handle, receiveGitignoredStructureEvents: true,
+            onHealthChanged: healthChanged, onChange: handle, onAdd: handle, onUnlink: handle, receiveGitignoredStructureEvents: true,
           });
         } catch (error) {
           roots.delete(root);

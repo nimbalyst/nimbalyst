@@ -51,8 +51,8 @@ export interface TrackerItemBackfillPort {
   emitEvent: (event: TrackerDrainAbort) => void;
   /**
    * Give the schemas one more chance to load before an unresolved policy is
-   * treated as final. Called only on the abort path, so the happy path pays
-   * nothing for it.
+   * treated as final. Only a missing workspace layer or a potential delete
+   * needs a retry.
    */
   reloadSchemas: (workspacePath: string) => Promise<void>;
   toItem: (row: any) => TrackerItem;
@@ -304,11 +304,15 @@ async function runDrain(
   // is usually a race with schema load rather than a real absence, so reload
   // the schemas and re-resolve once. Re-resolving without the reload would be
   // theatre: `resolvePolicy` is synchronous and nothing would have changed.
-  if (plan.abort?.reason === 'unresolved-policy-would-delete') {
+  // A background workspace can connect before its custom schemas load.
+  // A missing type in an already-loaded layer will not benefit from a rescan.
+  const missingLayer = facts.candidates.some(({ resolution }) =>
+    !resolution.known && resolution.reason === 'no-layer');
+  if (plan.abort?.reason === 'unresolved-policy-would-delete' || (!plan.abort && missingLayer)) {
     try {
       await port.reloadSchemas(workspacePath);
     } catch (err) {
-      port.log.warn('[TrackerItemBackfill] schema reload before abort failed', err);
+      port.log.warn('[TrackerItemBackfill] schema reload failed', err);
     }
     plan = planTrackerDrain(await collectFacts(workspacePath, rows, port));
   }

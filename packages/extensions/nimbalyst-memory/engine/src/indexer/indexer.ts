@@ -19,7 +19,7 @@ import type {
   VirtualRecord,
 } from '../types.js';
 import { PAGE_VECTOR_BYTES } from '../types.js';
-import { chunkMarkdown } from '../chunker.js';
+import { chunkMarkdown, foldSmallChunks } from '../chunker.js';
 import { sha256 } from '../hash.js';
 import { termFrequencies } from '../retrieval/bm25.js';
 import type { SqliteStore } from '../store/sqliteStore.js';
@@ -66,6 +66,38 @@ function sameChunk(next: Chunk, prev: StoredChunk): boolean {
   return Object.keys(a).every((k) => JSON.stringify(a[k] ?? null) === JSON.stringify(b[k] ?? null));
 }
 
+/**
+ * True when `chunks` is exactly the stored chunk set for the source (ignoring
+ * the page row), each with a reusable vector from the current embedder.
+ */
+function storedAsIs(
+  chunks: Chunk[],
+  existing: Map<string, StoredChunk>,
+  info: { id: string; model: string; dims: number }
+): boolean {
+  const storedChunks = Array.from(existing.values()).filter((c) => c.granularity !== 'page');
+  if (storedChunks.length !== chunks.length) return false;
+  return chunks.every((c) => {
+    const prev = existing.get(c.id);
+    return (
+      !!prev &&
+      prev.contentHash === c.contentHash &&
+      prev.embedderId === info.id &&
+      prev.model === info.model &&
+      prev.dims === info.dims &&
+      (info.dims === 0 || !!prev.denseEmbedding?.length)
+    );
+  });
+}
+
+/** True when two term-frequency maps hold the same terms and counts. */
+function sameTerms(a: Record<string, number>, b: Record<string, number> | undefined): boolean {
+  if (!b) return false;
+  const ak = Object.keys(a);
+  if (ak.length !== Object.keys(b).length) return false;
+  return ak.every((k) => Object.prototype.hasOwnProperty.call(b, k) && b[k] === a[k]);
+}
+
 /** Embed input includes the heading breadcrumb for extra context. */
 function embedInput(headingPath: string[], text: string): string {
   const crumb = headingPath.join(' > ');
@@ -109,7 +141,8 @@ function pageRowFor(
   };
 }
 
-const BASE_IGNORE = ['**/node_modules/**', '**/.git/**', '**/dist/**', '**/.vite/**'];
+// `.claude/worktrees` holds full copies of the repo; indexing them duplicates every doc.
+const BASE_IGNORE = ['**/node_modules/**', '**/.git/**', '**/dist/**', '**/.vite/**', '**/.claude/worktrees/**'];
 
 export class Indexer {
   private roots: ResolvedRoot[];
@@ -326,13 +359,46 @@ export class Indexer {
     raw: string,
     ref?: { refType?: string; refId?: string }
   ): PreparedSource {
-    const chunks = chunkMarkdown(sourcePath, sourceClass, raw, this.config.chunk, ref);
+    const existing = new Map(this.store.chunksForSource(sourcePath).map((c) => [c.id, c]));
+    const info = this.embedder.info;
+    let chunks = chunkMarkdown(sourcePath, sourceClass, raw, this.config.chunk, ref);
+    // #1977 moved chunk boundaries. Re-chunking a source whose content has NOT
+    // changed would re-embed it, so the next backfill would silently pay to
+    // re-embed the whole catalog. Keeping the old rows as-is is not an option
+    // either: their tiny tail rows (`static vis`) are what outranked real
+    // content, and a completed session never changes again.
+    //
+    // So an unchanged source stored under the old boundaries is rewritten as
+    // the old boundaries with tiny rows folded into their section neighbour.
+    // Each folded row reuses the stored vector of its longest part; the tail
+    // it absorbed (under MIN_PIECE_TOKENS) stays searchable through the
+    // keyword terms, which are computed from the full merged text. No
+    // embedding call is made. Later passes recognise the folded rows as
+    // stored. Current boundaries apply when the content changes, which
+    // re-embeds that source anyway.
+    const inherited = new Map<string, number[] | null>();
+    if (existing.size > 0 && !storedAsIs(chunks, existing, info)) {
+      const legacy = chunkMarkdown(
+        sourcePath,
+        sourceClass,
+        raw,
+        { ...this.config.chunk, legacyBoundaries: true },
+        ref
+      );
+      const folded = foldSmallChunks(legacy);
+      if (storedAsIs(folded.chunks, existing, info)) {
+        chunks = folded.chunks;
+      } else if (storedAsIs(legacy, existing, info)) {
+        chunks = folded.chunks;
+        folded.chunks.forEach((c, i) => {
+          inherited.set(c.id, existing.get(folded.dominant[i])?.denseEmbedding ?? null);
+        });
+      }
+    }
     // A2: the page-level vector rides the same dirty-check and prune path as
     // the chunks, so it stays consistent with them for free.
     const page = pageRowFor(sourcePath, sourceClass, raw, chunks.length, ref);
     const rows = page ? [...chunks, page] : chunks;
-    const existing = new Map(this.store.chunksForSource(sourcePath).map((c) => [c.id, c]));
-    const info = this.embedder.info;
 
     const pending: { idx: number; input: string }[] = [];
     const stored: StoredChunk[] = rows.map((c, idx) => {
@@ -344,10 +410,12 @@ export class Indexer {
         prev.model === info.model &&
         prev.dims === info.dims &&
         (info.dims === 0 || prev.denseEmbedding);
-      if (!reusable) pending.push({ idx, input: embedInput(c.headingPath, c.text) });
+      const inheritedVector = inherited.get(c.id);
+      const inherits = !reusable && c.granularity !== 'page' && (info.dims === 0 || !!inheritedVector?.length);
+      if (!reusable && !inherits) pending.push({ idx, input: embedInput(c.headingPath, c.text) });
       return {
         ...c,
-        denseEmbedding: reusable ? prev!.denseEmbedding : null,
+        denseEmbedding: reusable ? prev!.denseEmbedding : inherits ? inheritedVector ?? null : null,
         // Page rows stay out of BM25 entirely: giving one terms would both
         // double-count the document's vocabulary in the IDF statistics and let
         // the same source surface twice in the keyword arm.
@@ -361,7 +429,10 @@ export class Indexer {
     const unchanged =
       pending.length === 0 &&
       existing.size === rows.length &&
-      rows.every((c) => sameChunk(c, existing.get(c.id)!));
+      rows.every((c) => sameChunk(c, existing.get(c.id)!)) &&
+      // A tokenizer change alters terms without altering text (#1977); compare
+      // them too so a stored record picks up the new terms on the next pass.
+      stored.every((c) => sameTerms(c.sparseTerms, existing.get(c.id)!.sparseTerms));
     return { sourcePath, stored, pending, unchanged };
   }
 

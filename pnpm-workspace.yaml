@@ -37,21 +37,21 @@ engineStrict: true
 # Release cooldown: never resolve a version published less than 72 hours ago.
 minimumReleaseAge: 4320
 minimumReleaseAgeExclude:
-  # 2026-10-30: claude-agent-sdk 0.3.314 (settings-source permission leak fix,
-  # transcript ordering on resume) and codex 0.166.0 (resume keeps approval
-  # settings and reasoning-token accounting). Remove once they clear the
-  # cooldown (2026-11-02).
-  - '@anthropic-ai/claude-agent-sdk@0.3.314'
-  - '@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.314'
-  - '@anthropic-ai/claude-agent-sdk-darwin-x64@0.3.314'
-  - '@anthropic-ai/claude-agent-sdk-linux-arm64@0.3.314'
-  - '@anthropic-ai/claude-agent-sdk-linux-arm64-musl@0.3.314'
-  - '@anthropic-ai/claude-agent-sdk-linux-x64@0.3.314'
-  - '@anthropic-ai/claude-agent-sdk-linux-x64-musl@0.3.314'
-  - '@anthropic-ai/claude-agent-sdk-win32-arm64@0.3.314'
-  - '@anthropic-ai/claude-agent-sdk-win32-x64@0.3.314'
-  - '@openai/codex-sdk@0.166.0'
-  - '@openai/codex@0.166.0 || 0.166.0-darwin-arm64 || 0.166.0-darwin-x64 || 0.166.0-linux-arm64 || 0.166.0-linux-x64 || 0.166.0-win32-arm64 || 0.166.0-win32-x64'
+  # ChatGPT sign-in requires Codex 0.177.1 for GPT-6.3 Astra (released 2026-12-11).
+  - '@openai/codex-sdk@0.177.1'
+  - '@openai/codex@0.177.1'
+  - '@openai/codex@0.177.1-darwin-arm64'
+  - '@openai/codex@0.177.1-darwin-x64'
+  - '@openai/codex@0.177.1-linux-arm64'
+  - '@openai/codex@0.177.1-linux-x64'
+  - '@openai/codex@0.177.1-win32-arm64'
+  - '@openai/codex@0.177.1-win32-x64'
+  # 2026-11-29: our own UserCurrent SDKs, published today (NIM-7819). Remove once they clear the cooldown (2026-12-02).
+  - '@usercurrent/sdk-electron@0.1.1'
+  - '@usercurrent/sdk-web@1.0.2'
+  # 2026-11-20: Electron 45.4.1 (desktop runtime upgrade, published 2026-11-19 02:04 UTC).
+  # Remove once it clears the cooldown (2026-11-22).
+  - 'electron@45.4.1'
 
 # `pnpm run` should not silently start an install: parallel agent sessions share
 # a checkout, and two concurrent installs corrupt node_modules.
@@ -85,19 +85,26 @@ ignoredOptionalDependencies:
   - y-leveldb
 
 overrides:
-  '@anthropic-ai/claude-agent-sdk': 0.3.314
+  # Transformers 3.8.1 declares Sharp 0.34, which bundles vulnerable native image libraries.
+  # Remove when a Transformers release supports patched Sharp and our Intel Mac target.
+  '@huggingface/transformers@3.8.1>sharp': 0.35.5
+  '@anthropic-ai/claude-agent-sdk': 0.3.336
   prismjs: ^1.30.0
-  vite: ^7.3.6
-  zod: ^4.0.0
-  concurrently>shell-quote: ^1.8.4
+  vite: 7.3.7
+  zod: 4.6.7
+  concurrently>shell-quote: 1.12.0
   minimatch@^10.0.0: ^10.2.5
-  dompurify: ^3.4.14
+  dompurify: 3.4.17
   # GHSA-238p-pmpm-9mq7 (fixed in 0.18.2). mermaid 11, rehype-katex and
   # micromark-extension-math still declare ^0.16; mermaid 12 moved to ^0.18.
   katex: ^0.18.11
   lodash-es: ^4.18.1
   '@excalidraw/excalidraw>nanoid': ^3.3.18
   '@excalidraw/mermaid-to-excalidraw>nanoid': ^5.1.16
+  # @electron/rebuild 4.2.0 resolves node-abi 4.33.0, which has no ABI entry for
+  # Electron 45 and throws during the native rebuild. 4.36.0 is the first release
+  # that maps Electron 45 to ABI 150. Remove when @electron/rebuild pulls it in.
+  '@electron/rebuild>node-abi': 4.36.0
 
 patchedDependencies:
   '@lexical/yjs@0.53.0': patches/@lexical__yjs@0.53.0.patch

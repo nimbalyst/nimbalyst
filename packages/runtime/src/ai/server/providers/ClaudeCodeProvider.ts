@@ -28,6 +28,7 @@ export interface McpServerStatusInfo {
   tools?: { name: string; description?: string }[];
 }
 import { parse as parseShellCommand } from 'shell-quote';
+import { randomUUID } from 'crypto';
 
 import { BaseAgentProvider } from './BaseAgentProvider';
 import {
@@ -51,12 +52,13 @@ import {
   baseContextWindowForVariant,
 } from '../../modelConstants';
 import { withClaudeCustomModels } from '../../claudeCustomModels';
-import type { InterruptTurnResult } from '../AIProvider';
+import type { InterruptTurnResult, SteerTurnResult } from '../AIProvider';
 import { isBedrockToolSearchError } from '../utils/errorDetection';
 import { AgentMessagesRepository } from '../../../storage/repositories/AgentMessagesRepository';
 import { TranscriptMigrationRepository } from '../../../storage/repositories/TranscriptMigrationRepository';
 import { TeammateManager, type TeammateToLeadMessage } from './TeammateManager';
 import path from 'path';
+import type { ClaudeInstructionPreference } from '../../claudeInstructions';
 import { buildClaudeCodeSystemPrompt, buildMetaAgentSystemPrompt, type MetaAgentWorkflowPreset } from '../../prompt';
 
 import { SessionManager } from '../SessionManager';
@@ -103,12 +105,11 @@ import {
   handleToolPermissionWithService as handleToolPermissionWithServiceHelper,
   type ToolPermissionOptions,
 } from './claudeCode/toolAuthorization';
-import { ClaudeCodeDeps, type HistoryManagerPort } from './claudeCode/dependencyInjection';
+import { ClaudeCodeDeps, type HistoryManagerPort, type LateAnswerLoader } from './claudeCode/dependencyInjection';
 import { resolvePermissionMode, type PromptStreamController } from './claudeCode/sdkOptionsBuilder';
 import { resolveEffectiveSessionMode } from './claudeCode/resolveEffectiveSessionMode';
 import { resolveClaudeConfigDir } from './claudeCode/claudeConfigDir';
 import {
-  hasRunningTasks as computeHasRunningTasks,
   countRunningTasks,
   reapRunningTasks,
   resolvePromptEndDelay,
@@ -118,7 +119,8 @@ import {
   classifyDrainOutcome,
   shouldSettleTaskFromToolResult,
   isBackgroundLaunchAcknowledgement,
-  shouldFinalizeForSettledBackgroundTasks,
+  backgroundShellIdFromAcknowledgement,
+  isLeadToolResultChunk,
   extractToolResultText,
   isNotificationFlushResult,
   shouldArmGraceTimerForResult,
@@ -128,7 +130,18 @@ import {
   type DrainExitCause,
   type TaskTerminalNotification,
 } from './claudeCode/subagentDrain';
-import { awaitDrainHandoff, canAdoptDrainingQuery, DrainHandoff, type AdoptedQuery } from './claudeCode/drainHandoff';
+import {
+  answersPushedMessage,
+  awaitDrainHandoff,
+  canAdoptDrainingQuery,
+  DrainHandoff,
+  LIVE_WAKE_TIMEOUT_MS,
+  CLI_TURN_START_MS,
+  CLI_STATE_EVIDENCE_MS,
+  startsCliTurn,
+  parkedUntilAborted,
+  type AdoptedQuery,
+} from './claudeCode/drainHandoff';
 import {
   PROMPT_SUGGESTION_WAIT_MS,
   canAdoptAwaitingSuggestionQuery,
@@ -139,7 +152,7 @@ import {
 } from './claudeCode/promptSuggestionWait';
 import { injectPendingTeammateMessages } from './claudeCode/teammateInjection';
 import { hydrateTaskListItems, persistCurrentTasks, persistCurrentTodos, stopStaleRunningTasks } from './claudeCode/sessionMetadataWrites';
-import { applySystemTaskChunk, recordBackgroundEvidence, type TrackedSystemTask } from './claudeCode/systemTaskChunks';
+import { adoptAcknowledgedLaunch, applySystemTaskChunk, recordBackgroundEvidence, type TrackedSystemTask } from './claudeCode/systemTaskChunks';
 import {
   raceNextChunkWithStallWatchdog,
   resolveStreamStallMs,
@@ -157,6 +170,7 @@ import { buildTurnQuery, prepareTurnAttachments, resolveTurnPaths } from './clau
 import { buildTurnCompleteUsage, finishTurn, handleTurnError, type TurnEpilogueHost } from './claudeCode/turnEpilogue';
 import { fromDbBoolean } from '../../../core/dbBoolean';
 import { agentToolActivity } from '../agentToolActivity';
+import { claudeShellEndTurn, claudeShellPost, takeClaudeShellAttributedFiles } from '../claudeShellTracking';
 import { applyTaskListMutation, sortTaskList, type TaskListItem } from './claudeCode/taskListReconstruct';
 import { exitPlanModeDenialReason, type ExitPlanModeResponse } from '../../exitPlanModeDeferral';
 
@@ -177,6 +191,9 @@ export interface ScheduleWakeupRequest {
   reason: string;
 }
 
+
+/** How long the SDK may take to pick up a steered message before it is withdrawn (#1978). */
+const STEER_DELIVERY_TIMEOUT_MS = 2_000;
 
 export class ClaudeCodeProvider extends BaseAgentProvider {
   private currentMode?: 'planning' | 'agent' | 'auto'; // Track session mode for prompt customization and tool filtering
@@ -219,9 +236,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
   // turn 2, because adding the section later is the same cache miss.
   private gitContextFrozen = false;
   private frozenGitContext: string | undefined = undefined;
-  // `metadata.sessionDirective`, frozen by BaseAgentProvider.getSessionDirective
-  // and copied here because buildSystemPrompt is synchronous.
+  // Read together from session metadata before the synchronous prompt build.
   private frozenSessionDirective: string | undefined = undefined;
+  private frozenInstructions?: ClaudeInstructionPreference;
 
   private markMessagesAsHidden: boolean = false; // Flag to mark next messages as hidden
   private helperMethod: 'native' | 'custom' = 'native';
@@ -231,6 +248,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
   // Flag: set when a teammate:messageWhileIdle has been emitted but sendMessage hasn't
   // started yet. Prevents interruptWithMessage from emitting duplicate events.
   private teammateIdleMessagePending: boolean = false;
+  // Set when a draining turn hands its live query to a follow-up, cleared when
+  // the follow-up starts streaming it. leadQuery is null in between.
+  private adoptionPending: boolean = false;
   // Flag: set when streamInput fails due to dead transport, used in finally block
   private transportDied: boolean = false;
   // Flag: set when interrupt() is called on the lead query. After interrupt(),
@@ -270,6 +290,13 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
   // is still iterating to drain background sub-agents that outlived the turn.
   // See subagentDrain.ts and NIM-1344 / GitHub #732.
   private drainingBackgroundTasks: boolean = false;
+  // True from the start of a fresh lead turn until its `result` is read: the
+  // window in which a steered message joins the running turn (#1978).
+  private leadReplyPending: boolean = false;
+  // Steered messages the CLI has not yet stamped a reply to. A turn whose
+  // `result` leaves one unanswered is not complete: the CLI answers it in a
+  // turn of its own, which is read as part of this one (#1978).
+  private readonly steeredUnanswered = new Set<string>();
   // The turn answered and only waits for the SDK's `prompt_suggestion` frame; a follow-up may adopt the live query (promptSuggestionWait.ts).
   private awaitingPromptSuggestion: boolean = false;
   // Absolute end of that wait, set before `complete` is yielded so the host can read it (willAwaitPromptSuggestion).
@@ -285,6 +312,21 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
   private drainHandoff: DrainHandoff<Query, AgentToolHooks | null> | null = null;
   // Model the live query was spawned with; a follow-up on another model needs its own process.
   private liveQueryModelVariant: string | null = null;
+  // The last background task settled during a drain and its result went out as a
+  // wake that takes this live query (drainHandoff.ts). `cold` is the same report
+  // for a fresh query, used when the wake cannot take this one. Any turn consumes it.
+  private stopCount = 0;
+  // Shells the CLI acknowledged as launched in the background whose
+  // task_started has not arrived yet. They are running in the CLI all the same,
+  // so closing it would kill them (V1-20).
+  private launchedShellsAwaitingStart = new Set<string>();
+  private abortIsTurnlessInterrupt = false;
+  // The live CLI's own report of whether it is working (session_state_changed,
+  // emitted because sdkOptionsBuilder sets CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS).
+  // `seen` stays false for a CLI that does not send it. `afterNotification` is
+  // the last state reported since the last task notification.
+  private cliSessionState: { seen: boolean; afterNotification: 'idle' | 'running' | 'requires_action' | null } = { seen: false, afterNotification: null };
+  private liveWake: { live: string; cold: string; timer: ReturnType<typeof setTimeout> | null; expired: boolean; discarded?: boolean } | null = null;
 
   // Teammate management: spawning, messaging, lifecycle, config I/O
   private teammateManager: TeammateManager;
@@ -299,14 +341,6 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
   // task settles DURING the turn (#1410). Consumed by finalizeBackgroundDrain to
   // wake the session with a visible continuation turn carrying the results.
   private drainTerminalNotifications: TaskTerminalNotification[] = [];
-
-  // A backgrounded task reported terminally during this turn, so the turn ended
-  // without ever draining. The CLI has a continuation turn queued for that
-  // notification which would run against the control channel we are about to
-  // tear down — every permission-requiring tool call in it denied before
-  // canUseTool is reached. Makes the finally close the subprocess and deliver
-  // the results as a visible turn instead. See #1410.
-  private settledBackgroundTasksThisTurn = false;
 
   // The drain grace timer expired while background tasks were still running, so
   // we closed the prompt stream and the CLI killed them along with its process.
@@ -493,6 +527,14 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       trustChecker: BaseAgentProvider.trustChecker || undefined,
       patternSaver: ClaudeCodeDeps.claudeSettingsPatternSaver || undefined,
       localAllowRuleChecker: ClaudeCodeDeps.claudeLocalAllowRuleChecker || undefined,
+      // `priority: 'next'` lets the CLI fold the message into the running turn
+      // beside the blocked call's result instead of waiting for the turn to end.
+      sendApprovalToModel: (text) => this.promptController?.push({
+        type: 'user',
+        message: { role: 'user', content: text },
+        parent_tool_use_id: null,
+        priority: 'next',
+      }) ?? false,
       getCurrentMode: () => this.currentMode,
       setCurrentMode: (mode) => { this.currentMode = mode; },
       getPendingExitPlanModeConfirmations: () => this.pendingExitPlanModeConfirmations,
@@ -535,6 +577,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
   public static setEnhancedPathLoader(loader: (() => string) | null): void { ClaudeCodeDeps.setEnhancedPathLoader(loader); }
   public static setAdditionalDirectoriesLoader(loader: ((workspacePath: string) => string[]) | null): void { ClaudeCodeDeps.setAdditionalDirectoriesLoader(loader); }
   public static setGitContextLoader(loader: ((workspacePath: string) => Promise<string | null>) | null): void { ClaudeCodeDeps.setGitContextLoader(loader); }
+  public static setLateAnswerLoader(loader: LateAnswerLoader | null): void { ClaudeCodeDeps.setLateAnswerLoader(loader); }
   public static setAttachmentStagingLoader(loader: ((workspacePath: string) => { root: string; mode: 'temp' | 'workspace' | 'custom' }) | null): void { ClaudeCodeDeps.setAttachmentStagingLoader(loader); }
   public static setAttachmentDenyRulesLoader(loader: ((workspacePath: string) => Promise<string[]>) | null): void { ClaudeCodeDeps.setAttachmentDenyRulesLoader(loader); }
   public static setSecurityLogger(logger: ((message: string, data?: any) => void) | null): void { BaseAgentProvider.setSecurityLogger(logger); }
@@ -686,9 +729,29 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
 
     // A follow-up while a background task keeps the previous turn draining
     // adopts that live query; aborting it would kill the task with the process.
-    const adopted = this.canAcceptFollowUpDuringDrain() && this.liveQueryModelVariant === this.resolveModelVariant()
+    // So does the live wake carrying the last task's result.
+    const pendingWake = this.liveWake;
+    // The host releases a held live wake on its own, never joined with other
+    // messages (idleWakeGating.ts), so only the exact text is the live wake.
+    const liveWake = pendingWake?.live === message ? pendingWake : null;
+    const canAdopt = liveWake ? this.canAdoptLiveQuery(!liveWake.expired) : this.canAcceptFollowUpDuringDrain();
+    const adopted = canAdopt && this.liveQueryModelVariant === this.resolveModelVariant()
       ? await this.takeOverDrainingQuery()
       : null;
+    if (pendingWake) {
+      if (pendingWake.timer) clearTimeout(pendingWake.timer);
+      if (this.liveWake === pendingWake) this.liveWake = null;
+    }
+    if (liveWake && !adopted) {
+      // A fresh query resumes the conversation from a closed process: send the report that says so.
+      console.log('[CLAUDE-CODE] SUBAGENT_DRAIN: the live wake could not take the live query; delivering it on a new query');
+      state.message = liveWake.cold;
+    }
+    // The live CLI already has the results and answers them in a turn of its own;
+    // the wake turn is that turn. Sending the wake too would get a second answer.
+    const takesCliTurn = liveWake !== null && adopted !== null;
+    // Delivered on a new query if this turn has to close the CLI (closeCliAndDeliverCold).
+    const coldWakeText = takesCliTurn ? liveWake!.cold : null;
 
     if (adopted) {
       // The live process was spawned with this controller and these hooks.
@@ -698,6 +761,12 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     } else {
       // Abort any existing request before starting a new one
       if (this.abortController) {
+        if (this.drainingBackgroundTasks) {
+          this.reportLostShells(this.currentSessionId);
+          reapRunningTasks(this.activeTasks.values());
+          this.emitTaskUpdate(this.currentSessionId).catch(() => {});
+        }
+        this.launchedShellsAwaitingStart.clear();
         this.abortController.abort();
       }
 
@@ -713,6 +782,15 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         false
       );
     }
+
+    // A newer sendMessage replaces this controller, which is how this turn knows
+    // it no longer owns the provider's live fields.
+    const turnController = this.abortController;
+    let turnQuery: Query | null = null;
+    // The grace timer belongs to this turn too: once superseded it must neither
+    // outlive the turn nor end the newer turn's prompt stream.
+    let turnPromptController: PromptStreamController | null = null;
+    let turnPromptEndTimer: ReturnType<typeof setTimeout> | null = null;
 
     // Clear edited files tracker for new turn
     this.toolHooksService.clearEditedFiles();
@@ -740,7 +818,15 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           getAgentRole: (sid) => this.getAgentRole(sid),
           getWorkflowPreset: (sid) => this.getWorkflowPreset(sid),
           ensureGitContext: (wp) => this.ensureGitContext(wp),
-          ensureSessionDirective: async (sid) => { this.frozenSessionDirective = await this.getSessionDirective(sid); },
+          ensureSessionPromptInputs: async (sid, meta) => {
+            if (meta) {
+              this.frozenSessionDirective = await this.getSessionDirective(sid);
+              return;
+            }
+            const inputs = await this.sessionDirectives.getPromptInputs(sid);
+            this.frozenSessionDirective = inputs.directive;
+            this.frozenInstructions = inputs.claudeInstructions;
+          },
           buildSystemPrompt: (dc, teams, meta, preset) => this.buildSystemPrompt(dc, teams, meta, preset),
           emit: (event, payload) => { this.emit(event, payload); },
           withPromptProvenanceMetadata: (dc) => this.withPromptProvenanceMetadata(dc),
@@ -756,6 +842,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           currentMode: this.currentMode,
           metaAgentAllowedTools: BaseAgentProvider.META_AGENT_ALLOWED_TOOLS,
           publishSdkResult: (result) => {
+            // A turn superseded while its prompt was being built must not replace
+            // the newer turn's prompt stream.
+            if (this.abortController !== turnController) return;
             this.helperMethod = result.helperMethod;
             this.promptController = adopted ? adopted.promptController : result.promptController;
           },
@@ -764,10 +853,32 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         { documentContext, sessionId, workspacePath, attachments, paths, prepared },
       );
 
+      // Superseded or stopped while the prompt was being built. Starting now would
+      // spawn a subprocess nothing can stop.
+      if (this.abortController !== turnController) {
+        builtPromptController.end('superseded');
+        return;
+      }
+      turnPromptController = adopted ? adopted.promptController : builtPromptController;
+
       const queryCallStart = Date.now();
 
-      const leadQuery: AsyncIterable<any> = adopted
-        ? await this.deliverToAdoptedQuery(adopted, promptInput, builtPromptController)
+      // A task settled during the drain, so the CLI may be mid-way through its own
+      // turn about it: this turn starts at the CLI's reply to its message.
+      let bindUuid: string | null = adopted?.bindToOwnTurn && !takesCliTurn ? randomUUID() : null;
+      let foreignChunkCount = 0;
+      let foreignResultSeen = false;
+      if (bindUuid) console.log(`[CLAUDE-CODE] DRAIN_HANDOFF: a background task settled during the drain; this turn starts at the CLI's reply to message ${bindUuid}`);
+      if (takesCliTurn) console.log(`[CLAUDE-CODE] DRAIN_HANDOFF: the wake turn reads the CLI's own turn about the settled task(s); it sends the wake only if the CLI reports idle without starting one${this.cliSessionState.seen ? '' : ` (this CLI sends no state reports: falling back to ${CLI_TURN_START_MS}ms of silence)`}`);
+      const delivered = adopted
+        ? await this.deliverToAdoptedQuery(adopted, promptInput, builtPromptController, bindUuid, !takesCliTurn)
+        : null;
+      // Held back until the CLI shows it starts no turn of its own.
+      let unsentWake: Parameters<PromptStreamController['push']>[0] | null = delivered?.unsent ?? null;
+      // A fresh CLI process has reported nothing yet.
+      if (!adopted) this.cliSessionState = { seen: false, afterNotification: null };
+      const leadQuery: AsyncIterable<any> = delivered
+        ? delivered.query
         : query({
           prompt: promptInput as any,
           options
@@ -775,8 +886,14 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       if (!adopted) this.liveQueryModelVariant = this.resolveModelVariant();
 
       this.leadQuery = leadQuery as unknown as Query;
+      turnQuery = this.leadQuery;
+      this.adoptionPending = false;
       ClaudeCodeProvider.streamingInstances.add(this);
       this.teammateIdleMessagePending = false;
+      // Only a fresh turn takes steered messages: an adopted one may be reading
+      // the CLI's own turn about a settled task (#1978).
+      this.leadReplyPending = !adopted;
+      this.steeredUnanswered.clear();
       // Reset per-turn background-drain state (defensive; also reset in finally).
       this.drainingBackgroundTasks = false;
       this.awaitingPromptSuggestion = false;
@@ -784,7 +901,6 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       this.drainExitCause = 'resolved';
       this.drainTerminalNotifications = [];
       this.drainGraceExpired = false;
-      this.settledBackgroundTasksThisTurn = false;
       const queryIterator = leadQuery as AsyncIterable<any>;
       const queryCallDuration = Date.now() - queryCallStart;
       if (queryCallDuration > 5000) {
@@ -855,26 +971,34 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       // every one that outran it. Silence from a shell is not a stall. See #1355.
       const shellDrainMs = resolveShellDrainMs();
       const armPromptEndTimer = (reason: string) => {
-        if (this.promptEndTimer) {
-          clearTimeout(this.promptEndTimer);
+        if (turnPromptEndTimer) {
+          clearTimeout(turnPromptEndTimer);
         }
-        const delay = resolvePromptEndDelay(this.activeTasks.values(), {
+        const delay = resolvePromptEndDelay(this.workRunningInCli(), {
           idle: PROMPT_GRACE_MS,
           subagent: SUBAGENT_DRAIN_GRACE_MS,
           shell: shellDrainMs,
         });
-        this.promptEndTimer = setTimeout(() => {
-          this.promptEndTimer = null;
+        if (delay === null) {
+          if (this.promptEndTimer === turnPromptEndTimer) this.promptEndTimer = null;
+          turnPromptEndTimer = null;
+          return;
+        }
+        const timer = setTimeout(() => {
+          if (this.promptEndTimer === timer) this.promptEndTimer = null;
+          turnPromptEndTimer = null;
           // Record that WE ended the stream on a still-running task. Ending it
           // closes the CLI's stdin, which kills every live background task with
           // the process — they then report 'stopped', indistinguishable from a
           // user stop unless we remember that we caused it. See #1355.
-          if (this.hasRunningTasks()) {
+          if (this.hasWorkRunningInCli()) {
             this.drainGraceExpired = true;
-            console.warn(`[CLAUDE-CODE] SUBAGENT_DRAIN: grace window (${delay}ms) expired with ${countRunningTasks(this.activeTasks.values())} task(s) still running; ending stream will kill them`);
+            console.warn(`[CLAUDE-CODE] SUBAGENT_DRAIN: grace window (${delay}ms) expired with ${countRunningTasks(this.workRunningInCli())} task(s) still running; ending stream will kill them`);
           }
-          this.promptController?.end(reason);
+          turnPromptController?.end(reason);
         }, delay);
+        turnPromptEndTimer = timer;
+        this.promptEndTimer = timer;
       };
 
       // Stream the response
@@ -885,6 +1009,38 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           ? adopted.iterator as AsyncIterator<any>
           : (queryIterator as AsyncIterable<any>)[Symbol.asyncIterator]();
         let carriedNext = adopted?.pendingNext ?? null;
+        const sendUnsentWake = (pending: Promise<IteratorResult<any>> | null): void => {
+          const wake: Parameters<PromptStreamController['push']>[0] = unsentWake!;
+          unsentWake = null;
+          if (!turnPromptController?.push(wake)) {
+            void pending?.catch(() => {});
+            throw new Error('Claude Code closed its input before the background results could be delivered. Send a message to continue.');
+          }
+        };
+        // No evidence either way within the window: close the CLI (its own turn
+        // about the results can then never arrive) and hand the results to the
+        // host as an ordinary wake, which runs on a new query once this turn ends.
+        const closeCliAndDeliverCold = (pending: Promise<IteratorResult<any>>): void => {
+          void pending.catch(() => {});
+          unsentWake = null;
+          try {
+            (turnQuery as { close?: () => void } | null)?.close?.();
+          } catch {
+            // Best effort: the process may already have exited.
+          }
+          this.reapWorkThatDiedWithCli(sessionId);
+          this.drainExitCause = 'resolved';
+          if (sessionId && coldWakeText) {
+            console.log(`[CLAUDE-CODE] TASK_RESULT_OWNER: cold-wake -- the live CLI was closed before it showed whether it answered the settled task(s)`);
+            this.teammateIdleMessagePending = true;
+            this.emit('teammate:messageWhileIdle', { sessionId, message: coldWakeText });
+          }
+        };
+        // Already reported idle since the last notification: no turn is coming.
+        if (unsentWake !== null && this.cliSessionState.afterNotification === 'idle') {
+          console.log('[CLAUDE-CODE] DRAIN_HANDOFF: the CLI had already reported idle after the settled task(s); sending the wake');
+          sendUnsentWake(null);
+        }
         let interruptPromise = new Promise<'interrupted'>(resolve => {
           this.interruptResolve = () => resolve('interrupted');
         });
@@ -915,23 +1071,48 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           const suggestionWaitMs = awaitingSuggestion
             ? promptSuggestionWaitRemainingMs(this.promptSuggestionDeadline!, Date.now())
             : 0;
-          const watchdogActive = awaitingSuggestion || shouldArmStreamStallWatchdog({
+          // Before the reply to an adopted turn's message, the CLI's own turn may run
+          // tools for any length of time; only silence right after that turn ended
+          // means the message was lost.
+          // Behind its live wake, this turn stops reading: the CLI's turn about the
+          // results stays queued in the iterator for the wake turn that adopts it.
+          // A turn that replaces it without adopting aborts it, which still ends it.
+          const parked = this.liveWake !== null && carriedNext === null;
+          const awaitingCliTurn = unsentWake !== null;
+          // Silence alone is not evidence the CLI started no turn: an API delay or
+          // retry is silent too. A CLI that reports its state is waited on until it
+          // starts a turn or reports idle; only one that never reports falls back
+          // to the silence window (with the duplicate-prompt risk that carries).
+          const cliTurnTimerArmed = awaitingCliTurn && !this.cliSessionState.seen;
+          // A reporting CLI still gets a bound: silence past CLI_STATE_EVIDENCE_MS
+          // with neither idle nor a turn start closes it (V1-19).
+          const cliEvidenceTimerArmed = awaitingCliTurn && this.cliSessionState.seen;
+          const watchdogActive = !parked && (awaitingSuggestion || awaitingCliTurn || (bindUuid !== null ? foreignResultSeen : shouldArmStreamStallWatchdog({
             resultReceivedTime: state.resultReceivedTime,
             outstandingToolCalls: state.outstandingToolCalls,
-            hasRunningTasks: this.hasRunningTasks(),
+            hasRunningTasks: this.hasWorkRunningInCli(),
             hasPendingUserInteraction: this.hasPendingUserInteraction(),
-          });
-          const nextPromise = carriedNext ?? iterator.next();
+          })));
+          const nextPromise: Promise<IteratorResult<any>> = parked
+            ? parkedUntilAborted(turnController?.signal)
+            : carriedNext ?? iterator.next();
           carriedNext = null;
           const raceResult = await raceNextChunkWithStallWatchdog<any>({
             nextPromise,
             interruptPromise,
             watchdogActive,
-            stallMs: awaitingSuggestion ? suggestionWaitMs : streamStallMs,
+            stallMs: awaitingSuggestion ? suggestionWaitMs : cliTurnTimerArmed ? CLI_TURN_START_MS : cliEvidenceTimerArmed ? CLI_STATE_EVIDENCE_MS : streamStallMs,
           });
 
           if (raceResult.kind === 'interrupted') {
-            if (this.handOffIfRequested(state.completeEmitted, iterator, nextPromise)) break;
+            if (this.handOffIfRequested(state.completeEmitted, iterator, parked ? null : nextPromise)) break;
+            if (this.liveWake?.expired) {
+              // No turn came for the live wake: end the drain the old way. The wake
+              // still runs, on a fresh query (finalizeBackgroundDrain).
+              void nextPromise.catch(() => {});
+              this.drainExitCause = 'resolved';
+              break;
+            }
             console.log('[CLAUDE-CODE] Interrupt signal received, breaking streaming loop');
             this.drainExitCause = 'interrupted';
             break;
@@ -942,6 +1123,34 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
             void nextPromise.catch(() => {});
             console.log(`[CLAUDE-CODE] PROMPT_SUGGESTION: none within ${PROMPT_SUGGESTION_WAIT_MS}ms of result; ending turn`);
             this.drainExitCause = 'resolved';
+            break;
+          }
+
+          if (raceResult.kind === 'stalled' && awaitingCliTurn && this.hasWorkRunningInCli()) {
+            // Closing the CLI now would kill background work still running in
+            // it. Push the wake into it instead: the result is delivered and
+            // nothing is killed, at the cost that a CLI which showed no evidence
+            // either way may answer its own notification as well (V1-20).
+            console.warn(`[CLAUDE-CODE] DRAIN_HANDOFF: no evidence whether the CLI answers the settled task(s), but background work is still running in it; sending the wake into it instead of closing it`);
+            sendUnsentWake(nextPromise);
+            carriedNext = nextPromise;
+            continue;
+          }
+
+          if (raceResult.kind === 'stalled' && cliTurnTimerArmed) {
+            // This CLI sends no state reports, so silence cannot show it started
+            // no turn: an API delay is silent too, and a wake pushed into it now
+            // could be answered alongside its own notification turn (V1-05).
+            // Close it, so that turn can no longer come, and deliver the results
+            // once on a new query.
+            console.warn(`[CLAUDE-CODE] DRAIN_HANDOFF: the CLI started no turn about the settled task(s) within ${CLI_TURN_START_MS}ms and reports no state; closing it and delivering the results on a new query`);
+            closeCliAndDeliverCold(nextPromise);
+            break;
+          }
+
+          if (raceResult.kind === 'stalled' && cliEvidenceTimerArmed) {
+            console.warn(`[CLAUDE-CODE] DRAIN_HANDOFF: the CLI reported neither idle nor a turn about the settled task(s) within ${CLI_STATE_EVIDENCE_MS}ms of silence; closing it and delivering the results on a new query`);
+            closeCliAndDeliverCold(nextPromise);
             break;
           }
 
@@ -970,12 +1179,40 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           const iterResult = raceResult.result;
           if (iterResult.done) {
             this.drainExitCause = 'iterator-done';
+            if (unsentWake !== null && sessionId && coldWakeText) {
+              // The CLI went away before showing whether it answered the
+              // settled task(s); it can no longer, so the result goes out once
+              // on a new query rather than being lost.
+              unsentWake = null;
+              console.warn('[CLAUDE-CODE] TASK_RESULT_OWNER: cold-wake -- the live CLI ended before it answered the settled task(s)');
+              this.teammateIdleMessagePending = true;
+              this.emit('teammate:messageWhileIdle', { sessionId, message: coldWakeText });
+            }
             break;
           }
           const rawChunk = iterResult.value;
 
           const chunk = rawChunk as any;
           state.chunkCount++;
+          if (chunk?.type === 'system' && chunk.subtype === 'task_notification') {
+            this.cliSessionState.afterNotification = null;
+          }
+          // The CLI's state report: never part of the transcript, never persisted.
+          if (chunk?.type === 'system' && chunk.subtype === 'session_state_changed') {
+            this.cliSessionState.seen = true;
+            this.cliSessionState.afterNotification = chunk.state ?? null;
+            if (unsentWake !== null && chunk.state === 'idle') {
+              // The CLI went idle without a turn about the results: it had taken
+              // them in, so the wake goes in now and this turn reads the reply.
+              console.log('[CLAUDE-CODE] DRAIN_HANDOFF: the CLI reported idle without a turn about the settled task(s); sending the wake');
+              sendUnsentWake(null);
+            }
+            continue;
+          }
+          if (unsentWake !== null && startsCliTurn(chunk)) {
+            // The CLI started its turn about the results: the wake turn is that turn.
+            unsentWake = null;
+          }
 
           // Never part of the transcript (see CLAUDE_CODE_TRANSIENT_CHUNK_TYPES). Only the turn that
           // answered and is waiting for it hands it on; a frame carried into an adopting turn is stale.
@@ -992,6 +1229,34 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
             continue;
           }
 
+          // Until the CLI answers an adopted turn's message, its frames belong to the
+          // CLI's own turn about a settled task: only task lifecycle counts (drainHandoff.ts).
+          if (bindUuid !== null) {
+            if (answersPushedMessage(chunk, bindUuid)) {
+              console.log(`[CLAUDE-CODE] DRAIN_HANDOFF: the CLI answered this turn's message (${chunk.type} frame) after ${foreignChunkCount} frame(s) of its own turn`);
+              bindUuid = null;
+            } else {
+              foreignChunkCount++;
+              if (chunk?.type === 'result') foreignResultSeen = true;
+              else if (chunk?.type === 'assistant') foreignResultSeen = false;
+            }
+          }
+          const beforeOwnReply = bindUuid !== null;
+
+          // #1978: a steered message the turn's last model request missed is
+          // answered by the CLI in a turn of its own right after this result.
+          // Keep reading it as this turn, so the session neither goes idle in
+          // between nor answers the message on a second query.
+          if (this.steeredUnanswered.size > 0 && !beforeOwnReply && !state.completeEmitted) {
+            for (const uuid of [...this.steeredUnanswered]) {
+              if (answersPushedMessage(chunk, uuid)) this.steeredUnanswered.delete(uuid);
+            }
+            if (chunk?.type === 'result' && this.steeredUnanswered.size > 0) {
+              console.log(`[CLAUDE-CODE] STEER: the turn ended before taking in ${this.steeredUnanswered.size} steered message(s); reading the CLI's own turn for them (#1978)`);
+              continue;
+            }
+          }
+
           // Grace-period stdin-close logic. The SDK's `isSingleUserTurn` is
           // false because we always pass an AsyncIterable prompt -- so the
           // SDK does NOT close stdin on `type: 'result'` for us. Instead, we
@@ -1001,7 +1266,8 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           // can_use_tool requests (the original "Stream closed" trigger)
           // complete on the still-open stdin while still letting the turn
           // finish in a bounded amount of time.
-          if (typeof chunk === 'object' && chunk !== null) {
+          // Neither the CLI's own turn nor a pending live wake ends stdin on a timer.
+          if (typeof chunk === 'object' && chunk !== null && !beforeOwnReply && !this.liveWake) {
             // A notification-flush result (num_turns=0, no output, emitted on
             // resume before the real turn runs) is NOT end-of-turn. Arming the
             // grace timer on it starts a 5s-silence countdown while the CLI is
@@ -1130,7 +1396,22 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
             // here — sub-agent assistant text, tool calls, usage — must NOT be
             // yielded: the consumer already received isComplete:true and any further
             // text would mutate the finished parent response. See NIM-1344 / #732 (Medium).
-            if (state.completeEmitted && (this.drainingBackgroundTasks || this.awaitingPromptSuggestion) && item.kind !== 'system_task') {
+            // A shell the CLI acknowledged as launched runs in it from now on,
+            // even when the frame is not shown (a CLI turn read while draining
+            // or before the wake's own turn starts). Tracked until its
+            // task_started or task_notification (V1-20).
+            if (item.kind === 'tool_result' && !item.isError && isLeadToolResultChunk(chunk)) {
+              const launchedShell = backgroundShellIdFromAcknowledgement(item.content);
+              const tracked = launchedShell ? this.activeTasks.get(launchedShell) : undefined;
+              if (launchedShell && !tracked) this.launchedShellsAwaitingStart.add(launchedShell);
+              // Already tracked (it may even have ended before its acknowledgement
+              // arrived): the acknowledgement is its background evidence, which
+              // releases a result held for lack of it (V1-21).
+              if (tracked && recordBackgroundEvidence(tracked, this.drainTerminalNotifications)) {
+                this.emitTaskUpdate(sessionId).catch(() => {});
+              }
+            }
+            if ((beforeOwnReply || (state.completeEmitted && (this.drainingBackgroundTasks || this.awaitingPromptSuggestion))) && item.kind !== 'system_task') {
               continue;
             }
             switch (item.kind) {
@@ -1238,6 +1519,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
               case 'tool_result': {
                 // A failed or denied call may never reach PostToolUse.
                 if (sessionId) agentToolActivity.finished(sessionId, item.toolUseId);
+                claudeShellPost(sessionId, item.toolUseId, { failed: item.isError === true });
                 const toolCall = state.toolCallsById.get(item.toolUseId);
                 if (toolCall) {
                   const { isDuplicate, isBackgroundAck } = applyToolResultToToolCall(toolCall, item.content, item.isError);
@@ -1310,7 +1592,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
                       // it. Keyed off the content, not off a declined settle:
                       // a terminal task declines for that reason alone and says
                       // nothing about how it was launched. #1410 / #1470.
-                      if (isBackgroundLaunchAcknowledgement(item.content)) {
+                      if (!toolCall.isError && isBackgroundLaunchAcknowledgement(item.content, task.taskType === 'local_bash' ? task.taskId : undefined)) {
                         if (recordBackgroundEvidence(task, this.drainTerminalNotifications)) {
                           this.emitTaskUpdate(sessionId).catch(() => {});
                         }
@@ -1391,12 +1673,35 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
                 yield* this.handleSystemInit(item.chunk, sessionId, hideMessages);
                 break;
 
-              case 'system_task':
+              case 'system_task': {
                 if (item.subtype === 'task_notification') {
                   state.sawTaskNotificationThisTurn = true;
                 }
-                this.handleSystemTask(item.subtype, item.chunk, sessionId);
+                // An acknowledged launch becomes a tracked task on its first event,
+                // whatever that event is (state table in systemTaskChunks.ts).
+                const adoption = adoptAcknowledgedLaunch({
+                  subtype: item.subtype,
+                  chunk: item.chunk,
+                  tasks: this.activeTasks,
+                  acknowledged: this.launchedShellsAwaitingStart,
+                });
+                let taskChunk = adoption.chunk;
+                if (item.subtype === 'task_started' && taskChunk.task_type === 'local_bash' && !taskChunk.is_backgrounded) {
+                  const launch = state.toolCallsById.get(taskChunk.tool_use_id);
+                  if (launch?.name === 'Bash' && !launch.isError && isBackgroundLaunchAcknowledgement(launch.result, taskChunk.task_id)) {
+                    taskChunk = { ...taskChunk, is_backgrounded: true };
+                  }
+                }
+                const taskChanged = this.handleSystemTask(item.subtype, taskChunk, sessionId);
+                if (adoption.changed && !taskChanged) {
+                  this.emitTaskUpdate(sessionId).catch(() => {});
+                  this.publishBackgroundWait(sessionId);
+                }
+                if ((taskChanged || adoption.changed) && state.resultReceivedTime !== null) {
+                  armPromptEndTimer('grace-period-task-state-changed');
+                }
                 break;
+              }
 
               case 'system_compact':
                 state.receivedCompactBoundary = true;
@@ -1447,6 +1752,11 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
                 break;
               }
 
+              case 'api_retry':
+                // Live waiting-indicator state only (#1911); main forwards it, never stores it.
+                yield { type: 'api_retry', apiRetry: item.retry };
+                break;
+
               case 'tool_progress':
               case 'tool_use_summary':
                 // Informational only -- handled visually through transcript
@@ -1461,6 +1771,13 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           }
           if (breakOuter) break;
 
+          // The CLI reads queued task notifications into its next model request, and
+          // every request after the first follows a lead tool result. So whatever was
+          // recorded by now reaches the model within this turn (#1410).
+          if (!state.completeEmitted && isLeadToolResultChunk(chunk)) {
+            state.notificationsTakenIn = this.drainTerminalNotifications.length;
+          }
+
           // Yield `complete` as soon as the SDK reports the turn is done (`result`
           // chunk). state.usageData / state.lastAssistantUsage / state.modelUsageData were populated
           // by the parsed items above (via `usage` items from the result chunk).
@@ -1474,17 +1791,21 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           // result completes the turn, and the post-loop fallback covers the
           // case where it never arrives. See NIM-1470.
           if (
-            typeof chunk === 'object' && chunk !== null && !state.completeEmitted
+            typeof chunk === 'object' && chunk !== null && !state.completeEmitted && !beforeOwnReply
             && isNotificationFlushResult(chunk, state.sawTaskNotificationThisTurn, state.sawAssistantOutputThisTurn)
           ) {
             console.log('[CLAUDE-CODE] Ignoring notification-flush result (num_turns=0, no output) — awaiting the real turn result');
             continue;
           }
 
-          if (typeof chunk === 'object' && chunk !== null && chunk.type === 'result' && !state.completeEmitted) {
+          if (typeof chunk === 'object' && chunk !== null && chunk.type === 'result' && !state.completeEmitted && !beforeOwnReply) {
+            this.leadReplyPending = false;
             await this.flushPendingWrites();
             if (sessionId) await this.processTranscriptMessages(sessionId);
 
+            if (this.toolHooksService) {
+              for (const file of await takeClaudeShellAttributedFiles(sessionId)) this.toolHooksService.getEditedFiles().add(file);
+            }
             if (this.toolHooksService && this.toolHooksService.getEditedFiles().size > 0) {
               await this.toolHooksService.createTurnEndSnapshots();
             }
@@ -1504,26 +1825,29 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
             // synchronously while handling `complete` to decide whether to end the
             // session; the flag must already be set or the deferral (and any later
             // continuation) is lost. See NIM-1344 / GitHub #732 (High).
-            const willDrainSubagents = shouldDeferTeardownForSubagents(this.hasRunningTasks());
+            const willDrainSubagents = shouldDeferTeardownForSubagents(this.hasWorkRunningInCli());
             if (willDrainSubagents) {
               this.drainingBackgroundTasks = true;
               this.publishBackgroundWait(sessionId);
             }
-            // Same ordering constraint for the "settled during the turn" trigger:
-            // willResumeAfterCompletion() reads it while the consumer handles the
-            // `complete` yielded just below, and prepareStreamClosedContinuation
-            // bails on it so the two paths can't both emit a continuation. #1410.
-            this.settledBackgroundTasksThisTurn = shouldFinalizeForSettledBackgroundTasks({
-              willDrainSubagents,
-              terminalNotificationCount: this.drainTerminalNotifications.length,
-            });
+            // Results the model took in during this turn are answered; only the rest
+            // are still owed. A task that settled after the model's last tool result
+            // gets a CLI turn of its own after this `result`: the turn drains, as if
+            // the task were still running, and its live wake takes that CLI turn
+            // over (#1410). Decided before `complete` for the same reason as above.
+            if (state.notificationsTakenIn > 0) {
+              this.logTaskResultOwner('cli-notification-in-turn', this.drainTerminalNotifications.slice(0, state.notificationsTakenIn));
+            }
+            this.drainTerminalNotifications = this.drainTerminalNotifications.slice(state.notificationsTakenIn);
+            const settledUnseen = !willDrainSubagents && this.drainTerminalNotifications.length > 0;
+            if (settledUnseen) this.drainingBackgroundTasks = true;
             this.prepareStreamClosedContinuation(sessionId, hideMessages);
             // Decided before `complete` too, so the consumer can tell mobile the turn is done while we
             // wait (willAwaitPromptSuggestion). The adopt flag itself is only raised after the yield.
             this.promptSuggestionDeadline = shouldAwaitPromptSuggestion({
               enabled: promptSuggestionsEnabled,
               hasSessionId: !!sessionId,
-              willDrainSubagents,
+              willDrainSubagents: willDrainSubagents || settledUnseen,
               resultIsError: chunk.is_error === true,
               planMode: this.currentMode === 'planning',
               firstTurn: !resumedConversation,
@@ -1572,6 +1896,14 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
               console.log(`[CLAUDE-CODE] SUBAGENT_DRAIN: lead turn complete but ${countRunningTasks(this.activeTasks.values())} sub-agent task(s) still running; deferring teardown to drain`);
               continue;
             }
+            // The CLI is about to answer those results in a turn of its own; the live
+            // wake hands it to the session instead of closing the CLI under it.
+            if (settledUnseen) {
+              console.log(`[CLAUDE-CODE] SUBAGENT_DRAIN: ${this.drainTerminalNotifications.length} background result(s) settled after the last tool result; the CLI answers them in its own turn`);
+              if (this.startLiveWake(sessionId)) continue;
+              this.drainExitCause = 'resolved';
+              break;
+            }
             // The SDK sends the suggestion after `result`; keep reading briefly for it. A follow-up
             // prompt adopts the live query meanwhile (promptSuggestionWait.ts).
             if (this.promptSuggestionDeadline !== null) {
@@ -1583,7 +1915,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
 
           // While draining background sub-agents after `complete` was emitted,
           // exit as soon as every task has reported a terminal status.
-          if (shouldExitDrain(state.completeEmitted, this.drainingBackgroundTasks, this.hasRunningTasks())) {
+          if (!this.liveWake && shouldExitDrain(state.completeEmitted, this.drainingBackgroundTasks, this.hasWorkRunningInCli())) {
+            // Keep the CLI open for the wake carrying the results, so its own turn about them is not cut off.
+            if (this.startLiveWake(sessionId)) continue;
             this.drainExitCause = 'resolved';
             console.log('[CLAUDE-CODE] SUBAGENT_DRAIN: all background sub-agent task(s) resolved; ending drain loop');
             break;
@@ -1651,6 +1985,19 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     } finally {
       if (this.drainExitCause === 'handoff' && this.drainHandoff && !this.drainHandoff.cancelled) {
         this.releaseToFollowUpTurn(this.drainHandoff, sessionId);
+      } else if (this.abortController !== null && this.abortController !== turnController) {
+        // A newer turn owns the live fields. Clearing them here would orphan its
+        // subprocess, so only this turn's own subprocess is stopped.
+        if (turnPromptEndTimer) {
+          clearTimeout(turnPromptEndTimer);
+          if (this.promptEndTimer === turnPromptEndTimer) this.promptEndTimer = null;
+          turnPromptEndTimer = null;
+        }
+        try {
+          turnQuery?.close();
+        } catch (error) {
+          console.warn('[CLAUDE-CODE] Closing superseded query failed:', error);
+        }
       } else {
         // A handoff the follow-up gave up on is a supersede: the follow-up
         // starts its own query and aborts this one.
@@ -1670,9 +2017,19 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     // against the torn-down control channel and leaks. NIM-1470.
     const queryForDrainCleanup = this.leadQuery;
     this.leadQuery = null;
+    this.adoptionPending = false;
     // Background commands drained with the turn; nothing it started is still running.
     if (sessionId) agentToolActivity.endTurn(sessionId);
+    // Backgrounded commands close here, after the result's snapshot pass; their
+    // links persist once the windows reconcile, so snapshot those files then.
+    const hooksForShellSnapshots = this.toolHooksService;
+    void claudeShellEndTurn(sessionId)
+      .then(() => takeClaudeShellAttributedFiles(sessionId))
+      .then((files) => files.length > 0 ? hooksForShellSnapshots?.createSnapshotsForFiles(files) : undefined)
+      .catch((error) => console.warn('[CLAUDE-CODE] Turn-end shell snapshots failed:', error));
     ClaudeCodeProvider.streamingInstances.delete(this);
+    this.leadReplyPending = false;
+    this.steeredUnanswered.clear();
     this.abortController = null;
     this.wasInterrupted = false;
     this.interruptResolve = null;
@@ -1697,6 +2054,10 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     // actually release the deferred session. Reads drainExitCause /
     // drainingBackgroundTasks, so reset those only afterward. NIM-1344 / #732.
     this.finalizeBackgroundDrain(sessionId, queryForDrainCleanup);
+    // The prompt stream just ended, so the CLI exits and takes its background
+    // work with it, whether or not this turn was flagged as draining (an
+    // adopted wake turn is not). Nothing later may wait on it (V1-20).
+    this.reapWorkThatDiedWithCli(sessionId);
     this.drainingBackgroundTasks = false;
     this.awaitingPromptSuggestion = false;
     this.promptSuggestionDeadline = null;
@@ -1704,7 +2065,6 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     this.drainExitCause = 'resolved';
     this.drainTerminalNotifications = [];
     this.drainGraceExpired = false;
-    this.settledBackgroundTasksThisTurn = false;
 
     // Note: markMessagesAsHidden is reset at the START of sendMessage to prevent race conditions
 
@@ -1715,7 +2075,47 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     this.transportDied = false;
   }
 
+  /**
+   * Everything running in the CLI: tracked tasks still running, and shells the
+   * CLI acknowledged as launched whose task_started has not arrived yet. An
+   * acknowledged launch is a backgrounded shell already, so it gets a shell's
+   * silence window and keeps the CLI open exactly as a started one does (V1-20).
+   */
+  private *workRunningInCli(): Iterable<{ status: string; taskType?: string; isBackgrounded?: boolean; description?: string; taskId?: string }> {
+    for (const task of this.activeTasks.values()) {
+      if (task.status === 'running') yield task;
+    }
+    for (const taskId of this.launchedShellsAwaitingStart) {
+      yield { status: 'running', taskType: 'local_bash', isBackgrounded: true, taskId };
+    }
+  }
+
+  /** The one answer to "is anything still running in this CLI"; every teardown and drain decision asks it. */
+  private hasWorkRunningInCli(): boolean {
+    return !this.workRunningInCli()[Symbol.iterator]().next().done;
+  }
+
+  /** The CLI is gone: what ran in it is stopped, and nothing waits on it any more. */
+  private reapWorkThatDiedWithCli(sessionId: string | undefined): void {
+    this.launchedShellsAwaitingStart.clear();
+    const dead = reapRunningTasks(this.activeTasks.values());
+    if (dead.length > 0) {
+      console.warn(`[CLAUDE-CODE] SUBAGENT_TASK: the CLI closed with ${dead.length} task(s) still running; marking stopped. tasks=[${dead.join(', ')}]`);
+      this.emitTaskUpdate(sessionId).catch(() => {});
+    }
+  }
+
+  /**
+   * How many times this session was stopped (abort()), not counting the abort
+   * Send now falls back to on a session with no turn. The host cancels
+   * in-flight background-result wakes when it changes (#2079).
+   */
+  public getStopCount(): number {
+    return this.stopCount;
+  }
+
   abort(): void {
+    if (!this.abortIsTurnlessInterrupt) this.stopCount++;
     console.log('[CLAUDE-CODE] Abort called, abortController:', this.abortController ? 'exists' : 'NULL');
     this.streamClosedRetryCount = 0;
     this.abnormalExitRetryCount = 0;
@@ -1740,6 +2140,8 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     if (this.promptController) {
       this.promptController.end('abort');
     }
+    this.leadReplyPending = false;
+    this.steeredUnanswered.clear();
 
     // Call base class abort (handles abortController and rejectAllPendingPermissions)
     super.abort();
@@ -1756,6 +2158,10 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     // make the NEXT turn's `result` defer teardown and burn the whole drain
     // grace on work nobody is waiting for -- the session sits 'running' and
     // its queued prompts stall behind it. NIM-2458.
+    if (this.drainingBackgroundTasks && !this.drainGraceExpired) {
+      this.reportLostShells(this.currentSessionId);
+    }
+    this.launchedShellsAwaitingStart.clear();
     const orphanedTasks = reapRunningTasks(this.activeTasks.values());
     if (orphanedTasks.length > 0) {
       console.warn(`[CLAUDE-CODE] SUBAGENT_TASK: abort orphaned ${orphanedTasks.length} running task(s); marking stopped. tasks=[${orphanedTasks.join(', ')}]`);
@@ -1860,27 +2266,71 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
    * that abort is a no-op, so the caller has to clear the session's live state
    * itself or a stuck-running session strands its queue forever (NIM-2434).
    */
+  /** How long interruptCurrentTurn waits for the SDK to acknowledge before ending the turn locally. */
+  protected interruptAckTimeoutMs = 5_000;
+
   async interruptCurrentTurn(): Promise<InterruptTurnResult> {
-    if (!this.leadQuery) {
+    const query = this.leadQuery;
+    const controller = this.abortController;
+    if (!query) {
       console.log('[CLAUDE-CODE] interruptCurrentTurn: no active lead query, falling back to abort');
-      const outcome = await super.interruptCurrentTurn();
-      return { ...outcome, hadActiveTurn: false };
+      // A reset of a session with no turn, not a Stop (getStopCount).
+      this.abortIsTurnlessInterrupt = true;
+      try {
+        const outcome = await super.interruptCurrentTurn();
+        return { ...outcome, hadActiveTurn: false };
+      } finally {
+        this.abortIsTurnlessInterrupt = false;
+      }
     }
 
     console.log('[CLAUDE-CODE] interruptCurrentTurn: interrupting active lead query');
     this.wasInterrupted = true;
 
-    // Resolve the interrupt promise so the Promise.race in the streaming loop
-    // settles immediately without waiting for the SDK subprocess.
+    // The SDK's control request has no timeout of its own. If the CLI never
+    // acknowledges, fall back to the pre-#2119 behaviour of ending the turn
+    // locally so Send now does not wait for a hard Stop.
+    const deadline = Date.now() + this.interruptAckTimeoutMs;
+    let ackTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const acknowledged = await Promise.race([
+        query.interrupt().then(() => true),
+        new Promise<false>(resolve => { ackTimer = setTimeout(() => resolve(false), this.interruptAckTimeoutMs); }),
+      ]);
+      if (!acknowledged) {
+        console.warn(`[CLAUDE-CODE] interruptCurrentTurn: no interrupt acknowledgement after ${this.interruptAckTimeoutMs}ms; ending the turn locally`);
+      }
+    } catch (err) {
+      console.warn('[CLAUDE-CODE] interruptCurrentTurn: interrupt() failed (transport may be closed):', err);
+      // An attempted interrupt is not an acknowledgement: the original iterator
+      // may still finish normally. If it has not by the same deadline an
+      // unacknowledged interrupt gets, end the turn locally, so Send now never
+      // waits without limit behind an iterator that stays pending.
+      const fallback = setTimeout(() => {
+        if (this.releaseInterruptedTurn(query, controller)) {
+          console.warn('[CLAUDE-CODE] interruptCurrentTurn: the turn did not end after a rejected interrupt; ending it locally');
+        }
+      }, Math.max(0, deadline - Date.now()));
+      fallback.unref?.();
+      return { method: 'interrupt' };
+    } finally {
+      if (ackTimer) clearTimeout(ackTimer);
+    }
+
+    this.releaseInterruptedTurn(query, controller);
+    return { method: 'interrupt' };
+  }
+
+  /**
+   * Break the streaming loop of the turn `query` owns and reap its tasks.
+   * False when terminal settlement or another turn replaced that owner
+   * meanwhile: a successor's waiter and tasks are never released.
+   */
+  private releaseInterruptedTurn(query: Query, controller: AbortController | null): boolean {
+    if (this.leadQuery !== query || this.abortController !== controller) return false;
     if (this.interruptResolve) {
       this.interruptResolve();
       this.interruptResolve = null;
-    }
-
-    try {
-      await this.leadQuery.interrupt();
-    } catch (err) {
-      console.warn('[CLAUDE-CODE] interruptCurrentTurn: interrupt() failed (transport may be closed):', err);
     }
 
     // Background sub-agent tasks stream their task_notification on the query we
@@ -1890,13 +2340,74 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     // defer teardown to the drain loop: the session sits 'running' with its
     // queued prompts stalled behind it, and a silent drain then tells the
     // session a sub-agent was interrupted when none was. #1269.
+    if (this.drainingBackgroundTasks) this.reportLostShells(this.currentSessionId);
+    this.launchedShellsAwaitingStart.clear();
     const orphanedTasks = reapRunningTasks(this.activeTasks.values());
     if (orphanedTasks.length > 0) {
       console.warn(`[CLAUDE-CODE] SUBAGENT_TASK: interrupt orphaned ${orphanedTasks.length} running task(s); marking stopped. tasks=[${orphanedTasks.join(', ')}]`);
       this.emitTaskUpdate(this.currentSessionId).catch(() => {});
     }
+    return true;
+  }
 
-    return { method: 'interrupt' };
+  /**
+   * Hand a user message to the running turn without interrupting it (#1978).
+   * It goes onto the open prompt stream with priority 'next', which the CLI
+   * reads at the turn's next model request, and with a uuid the CLI stamps
+   * on its reply: a turn whose result arrives first keeps reading until the
+   * CLI has answered it (see `steeredUnanswered`).
+   *
+   * `delivered: false` means nothing was sent and the caller still owns the
+   * message: no turn is running, the turn already has its result, it was
+   * interrupted, or it is draining background work or reading the CLI's own
+   * turn. Not `leadQuery.streamInput()`: that waits for the turn's result and
+   * then closes stdin, the "Stream closed" failure the persistent prompt
+   * stream exists to avoid.
+   */
+  async steerCurrentTurn(sessionId: string, message: string): Promise<SteerTurnResult> {
+    const text = message.trim();
+    const controller = this.promptController;
+    if (
+      !text
+      || !this.leadQuery
+      || !this.leadReplyPending
+      || !controller || controller.isEnded()
+      || this.wasInterrupted
+      || this.drainingBackgroundTasks
+      || this.awaitingPromptSuggestion
+      || this.liveWake
+      || this.drainHandoff
+      || this.promptEndTimer !== null
+    ) {
+      return { delivered: false };
+    }
+
+    const uuid = randomUUID();
+    // Registered before the write: the reply can arrive before deliver() resolves.
+    this.steeredUnanswered.add(uuid);
+    const delivered = await controller.deliver({
+      type: 'user',
+      message: { role: 'user', content: text },
+      parent_tool_use_id: null,
+      priority: 'next',
+      origin: { kind: 'human' },
+      uuid,
+    }, STEER_DELIVERY_TIMEOUT_MS);
+    if (!delivered) {
+      this.steeredUnanswered.delete(uuid);
+      return { delivered: false };
+    }
+    console.log(`[CLAUDE-CODE] STEER: handed a message to the running turn of ${sessionId} (#1978)`);
+
+    if (sessionId) {
+      await this.logAgentMessage(
+        sessionId, 'claude-code', 'input',
+        JSON.stringify({ prompt: text }),
+        { deliveredMidTurn: true },
+        false, undefined, true /* searchable */
+      ).catch(err => console.warn('[CLAUDE-CODE] steerCurrentTurn: failed to log message:', err));
+    }
+    return { delivered: true };
   }
 
   /**
@@ -2089,8 +2600,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       || this.teammateManager.hasPendingTeammateMessages()
       || this.teammateManager.hasActiveTeammates()
       || this.drainingBackgroundTasks
-      || this.settledBackgroundTasksThisTurn
-      || this.hasRunningTasks()
+      || this.hasWorkRunningInCli()
     ) {
       return;
     }
@@ -2178,13 +2688,14 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
 
   /**
    * Check if the lead is currently processing or about to process a message.
-   * True when leadQuery is set (actively streaming) or when a
-   * teammate:messageWhileIdle event was emitted but sendMessage hasn't started yet.
+   * True when leadQuery is set (actively streaming), when a
+   * teammate:messageWhileIdle event was emitted but sendMessage hasn't started yet,
+   * or when a follow-up took over the live query and has not started streaming it.
    * Used by the teammates:allCompleted handler to avoid ending the session
    * while the lead is mid-turn.
    */
   public isLeadBusy(): boolean {
-    return this.leadQuery !== null || this.teammateIdleMessagePending;
+    return this.leadQuery !== null || this.teammateIdleMessagePending || this.adoptionPending;
   }
 
   /**
@@ -2204,11 +2715,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       // turn ended. endSession must be deferred so finalizeBackgroundDrain()'s later
       // continuation / settle isn't dropped for an inactive session. NIM-1344 / #732.
       || this.drainingBackgroundTasks
-      // A backgrounded task settled during the turn: finalizeBackgroundDrain will
-      // deliver its result as a continuation from the finally block, which runs
-      // after this is read. #1410.
-      || this.settledBackgroundTasksThisTurn
-      || this.hasRunningTasks();
+      || this.hasWorkRunningInCli();
   }
 
   /** The answered turn keeps its stream open only to read the next-prompt suggestion (promptSuggestionWait.ts). */
@@ -2218,34 +2725,137 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
 
   /** A follow-up can go onto this draining turn's live query (drainHandoff.ts); the host dispatches on it. */
   public canAcceptFollowUpDuringDrain(): boolean {
+    // The live wake takes the query first; queued prompts follow its turn.
+    if (this.liveWake) return false;
+    return this.canAdoptLiveQuery(false);
+  }
+
+  private canAdoptLiveQuery(liveWakePending: boolean): boolean {
+    const hasTeammateWork = this.teammateIdleMessagePending
+      || this.teammateManager.hasPendingTeammateMessages()
+      || this.teammateManager.hasActiveTeammates();
     return canAdoptAwaitingSuggestionQuery({
       awaiting: this.awaitingPromptSuggestion,
       hasLeadQuery: this.leadQuery !== null,
       promptStreamOpen: !!this.promptController && !this.promptController.isEnded(),
       wasInterrupted: this.wasInterrupted,
       hasPendingUserInteraction: this.hasPendingUserInteraction(),
-      hasTeammateWork: this.teammateIdleMessagePending
-        || this.teammateManager.hasPendingTeammateMessages()
-        || this.teammateManager.hasActiveTeammates(),
+      hasTeammateWork,
       hasPendingContinuation: this.streamClosedContinuationMessagePending !== null,
       handoffInProgress: this.drainHandoff !== null,
     }) || canAdoptDrainingQuery({
       hasLeadQuery: this.leadQuery !== null,
       draining: this.drainingBackgroundTasks,
       promptStreamOpen: !!this.promptController && !this.promptController.isEnded(),
-      hasRunningTasks: this.hasRunningTasks(),
-      terminalNotificationCount: this.drainTerminalNotifications.length,
-      settledThisTurn: this.settledBackgroundTasksThisTurn,
+      hasRunningTasks: this.hasWorkRunningInCli(),
+      liveWakePending,
       graceExpired: this.drainGraceExpired,
       wasInterrupted: this.wasInterrupted,
-      hasPendingUserInteraction: this.hasPendingUserInteraction(),
-      hasTeammateWork: this.teammateIdleMessagePending
-        || this.teammateManager.hasPendingTeammateMessages()
-        || this.teammateManager.hasActiveTeammates(),
+      // The CLI's own turn about the settled task may be asking the user something;
+      // the live wake takes that turn over, question included.
+      hasPendingUserInteraction: !liveWakePending && this.hasPendingUserInteraction(),
+      hasTeammateWork,
       // `streamClosedContinuationPrepared` only records that the check ran.
       hasPendingContinuation: this.streamClosedContinuationMessagePending !== null,
       handoffInProgress: this.drainHandoff !== null,
     });
+  }
+
+  /**
+   * The last background task settled while the turn drained. The live CLI
+   * answers it in a turn of its own; instead of closing the CLI mid-way through
+   * that turn, this emits a wake whose turn takes over this live query
+   * (drainHandoff.ts) and reads the CLI's turn. The draining turn stops reading
+   * meanwhile. False leaves the old path: end the drain, close the CLI, and
+   * wake on a fresh query.
+   */
+  private startLiveWake(sessionId: string | undefined): boolean {
+    if (
+      !sessionId
+      || !shouldContinueWithTaskResults('resolved', this.drainTerminalNotifications)
+      || !this.promptController || this.promptController.isEnded()
+      || this.wasInterrupted || this.drainGraceExpired || this.drainHandoff
+      || this.teammateIdleMessagePending
+      || this.teammateManager.hasPendingTeammateMessages() || this.teammateManager.hasActiveTeammates()
+      || this.streamClosedContinuationMessagePending !== null
+    ) return false;
+    if (this.promptEndTimer) {
+      clearTimeout(this.promptEndTimer);
+      this.promptEndTimer = null;
+    }
+    const liveWake = {
+      live: buildTaskResultContinuationMessage(this.drainTerminalNotifications, { processClosed: false }),
+      cold: buildTaskResultContinuationMessage(this.drainTerminalNotifications),
+      timer: null as ReturnType<typeof setTimeout> | null,
+      expired: false,
+    };
+    liveWake.timer = setTimeout(() => {
+      liveWake.timer = null;
+      liveWake.expired = true;
+      console.warn(`[CLAUDE-CODE] SUBAGENT_DRAIN: no turn took the live wake within ${LIVE_WAKE_TIMEOUT_MS}ms; ending the drain`);
+      const resolve = this.interruptResolve;
+      this.interruptResolve = null;
+      resolve?.();
+    }, LIVE_WAKE_TIMEOUT_MS);
+    this.liveWake = liveWake;
+    console.log(`[CLAUDE-CODE] SUBAGENT_DRAIN: waking session ${sessionId} with ${this.drainTerminalNotifications.length} background task result(s) on the live query`);
+    this.logTaskResultOwner('live-wake', this.drainTerminalNotifications);
+    // The kind keeps the host from joining it with other held messages (#2079).
+    this.emit('teammate:messageWhileIdle', { sessionId, message: liveWake.live, kind: 'live-task-wake' });
+    return true;
+  }
+
+  /**
+   * The host held this session's idle wake: an open prompt blocks the session
+   * (possibly a question the CLI's own turn asked) or a turn is running. A
+   * pending live wake keeps the CLI open while it waits: its fallback timer
+   * would otherwise close the CLI under that open prompt.
+   */
+  public onIdleWakeHeld(): void {
+    const wake = this.liveWake;
+    if (!wake?.timer) return;
+    clearTimeout(wake.timer);
+    wake.timer = null;
+    console.log('[CLAUDE-CODE] SUBAGENT_DRAIN: the host is holding the live wake; keeping the CLI open until it is released');
+  }
+
+  /**
+   * A wake sent now would go into the live query instead of replacing the turn
+   * that holds it: the live wake it is waiting for, or a follow-up a draining
+   * turn can adopt. The host releases held wakes early only when this is true.
+   */
+  public canTakeIdleWakeNow(): boolean {
+    return (this.liveWake !== null && !this.liveWake.expired) || this.canAcceptFollowUpDuringDrain();
+  }
+
+  /**
+   * The host dropped this session's idle wake (the session ended), so no turn
+   * will start for it. Stop reading as busy, and end a drain parked behind a
+   * live wake without waking again.
+   */
+  public onIdleWakeDropped(): void {
+    this.teammateIdleMessagePending = false;
+    const wake = this.liveWake;
+    if (!wake) return;
+    if (wake.timer) clearTimeout(wake.timer);
+    wake.timer = null;
+    wake.expired = true;
+    wake.discarded = true;
+    console.log('[CLAUDE-CODE] TASK_RESULT_OWNER: dropped -- the host dropped the live wake for an ended session');
+    const resolve = this.interruptResolve;
+    this.interruptResolve = null;
+    resolve?.();
+  }
+
+  /**
+   * One line per settled background task naming the single path that answers
+   * it, so main.log shows one owner per result (#2079): the CLI's notification
+   * read into the running turn, the live wake that takes the CLI's own turn, or
+   * a wake on a fresh query after the CLI was closed.
+   */
+  private logTaskResultOwner(path: 'cli-notification-in-turn' | 'live-wake' | 'cold-wake', notifications: TaskTerminalNotification[]): void {
+    if (notifications.length === 0) return;
+    console.log(`[CLAUDE-CODE] TASK_RESULT_OWNER: ${path} -- task(s) [${notifications.map(n => `${n.taskId}:${n.status}`).join(', ')}]`);
   }
 
   /** Asks the draining turn to stop iterating and waits for its live query. */
@@ -2292,8 +2902,11 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       promptController: this.promptController!,
       abortController: this.abortController,
       toolHooksService: this.toolHooksService,
+      // The live CLI holds the settled tasks' notifications and answers them in a turn of its own.
+      bindToOwnTurn: this.drainTerminalNotifications.length > 0,
     };
     this.leadQuery = null;
+    this.adoptionPending = true;
     ClaudeCodeProvider.streamingInstances.delete(this);
     this.wasInterrupted = false;
     this.interruptResolve = null;
@@ -2303,21 +2916,28 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     this.publishBackgroundWait(sessionId);
     this.drainExitCause = 'resolved';
     this.drainGraceExpired = false;
-    this.settledBackgroundTasksThisTurn = false;
     this.transportDied = false;
     handoff.release(adopted);
   }
 
-  /** Pushes onto the open prompt stream: a finite streamInput() closes stdin when it ends, killing the tasks. */
+  /**
+   * Pushes onto the open prompt stream: a finite streamInput() closes stdin when it ends, killing the tasks.
+   * `send` false (the live wake) pushes nothing and returns the message as `unsent`: the turn reads the CLI's own turn.
+   */
   private async deliverToAdoptedQuery(
     adopted: AdoptedQuery<Query, AgentToolHooks | null>,
     promptInput: AsyncIterable<any>,
     builtPromptController: PromptStreamController,
-  ): Promise<AsyncIterable<any>> {
+    uuid: string | null,
+    send: boolean,
+  ): Promise<{ query: AsyncIterable<any>; unsent: Parameters<PromptStreamController['push']>[0] | null }> {
     const { value: followUp } = await promptInput[Symbol.asyncIterator]().next();
     builtPromptController.end('adopted-live-query');
-    if (!followUp || !adopted.promptController.push(followUp)) {
-      throw new Error('Claude Code closed its input before the follow-up could be delivered. Send it again.');
+    if (send) {
+      if (followUp && uuid) followUp.uuid = uuid;
+      if (!followUp || !adopted.promptController.push(followUp)) {
+        throw new Error('Claude Code closed its input before the follow-up could be delivered. Send it again.');
+      }
     }
     if (typeof adopted.query.setPermissionMode === 'function') {
       try {
@@ -2326,7 +2946,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         console.warn('[CLAUDE-CODE] DRAIN_HANDOFF: could not apply the follow-up turn\'s permission mode:', error);
       }
     }
-    return adopted.query as unknown as AsyncIterable<any>;
+    return { query: adopted.query as unknown as AsyncIterable<any>, unsent: send ? null : followUp ?? null };
   }
 
   /**
@@ -2392,11 +3012,6 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     }
   }
 
-  /** True if any tracked SDK-native sub-agent task is still running. */
-  private hasRunningTasks(): boolean {
-    return computeHasRunningTasks(this.activeTasks.values());
-  }
-
   private hasPendingUserInteraction(): boolean {
     return this.pendingExitPlanModeConfirmations.size > 0
       || this.pendingAskUserQuestions.size > 0
@@ -2416,11 +3031,10 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     sessionId: string | undefined,
     query?: { close?: () => void } | null,
   ): void {
-    // Two triggers: we deferred teardown to drain sub-agents, or a backgrounded
-    // task reported terminally during the turn (#1410) — that one never drains,
-    // but it leaves the CLI holding a queued continuation turn just the same.
-    // Turns with neither never enter this branch (zero behavior change).
-    if (!this.drainingBackgroundTasks && !this.settledBackgroundTasksThisTurn) return;
+    // Only a turn that drained: background tasks were still running at `result`,
+    // or one settled during the turn after the model's last tool result (#1410).
+    // Other turns never enter this branch.
+    if (!this.drainingBackgroundTasks) return;
 
     // Close the drained subprocess outright. Ending stdin is not enough: the
     // CLI queues its own task-notification continuation turn, which would run
@@ -2441,14 +3055,31 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
 
     const outcome = classifyDrainOutcome({
       wasDraining: this.drainingBackgroundTasks,
-      hasRunningTasks: this.hasRunningTasks(),
+      hasRunningTasks: this.hasWorkRunningInCli(),
       cause: this.drainExitCause,
     });
 
+    const lostShells = outcome.autoContinue ? this.lostShellMessage() : undefined;
     if (outcome.markStopped) {
       const stranded = reapRunningTasks(this.activeTasks.values());
       console.warn(`[CLAUDE-CODE] SUBAGENT_DRAIN: loop exited (cause=${this.drainExitCause}) with ${stranded.length} unresolved sub-agent task(s); marking stopped. autoContinue=${outcome.autoContinue}. tasks=[${stranded.join(', ')}]`);
       this.emitTaskUpdate(sessionId).catch(() => {});
+    }
+
+    // The live wake already went out and now runs on a fresh query. Keep the
+    // session for it, as after any wake, and send no second one.
+    if (this.liveWake) {
+      if (this.liveWake.timer) {
+        clearTimeout(this.liveWake.timer);
+        this.liveWake.timer = null;
+      }
+      // Dropped by the host: no turn will consume it.
+      if (this.liveWake.discarded) {
+        this.liveWake = null;
+        return;
+      }
+      this.teammateIdleMessagePending = true;
+      return;
     }
 
     if (outcome.autoContinue && sessionId) {
@@ -2459,7 +3090,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       this.teammateIdleMessagePending = true;
       this.emit('teammate:messageWhileIdle', {
         sessionId,
-        message:
+        message: lostShells ??
           '[System: A sub-agent you launched did not finish — its process was interrupted before returning results. Do not keep waiting for it; continue without it, or retry the delegation if the work still matters.]',
       });
       return;
@@ -2477,6 +3108,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     ) {
       const message = buildTaskResultContinuationMessage(this.drainTerminalNotifications);
       console.log(`[CLAUDE-CODE] SUBAGENT_DRAIN: waking session ${sessionId} with ${this.drainTerminalNotifications.length} background task result(s)`);
+      this.logTaskResultOwner('cold-wake', this.drainTerminalNotifications);
       this.teammateIdleMessagePending = true;
       this.emit('teammate:messageWhileIdle', { sessionId, message });
       return;
@@ -2498,8 +3130,21 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     }
   }
 
-  /** Handle system task chunks (task_started, task_progress, task_notification). */
-  private handleSystemTask(subtype: string, chunk: any, sessionId: string | undefined): void {
+  private lostShellMessage(): string | undefined {
+    const shells = [...this.workRunningInCli()].filter(task =>
+      task.status === 'running' && task.taskType === 'local_bash' && task.isBackgrounded);
+    if (!shells.length) return undefined;
+    const names = shells.map(task => task.description || task.taskId).join(', ');
+    return `Stopped waiting for background commands: ${names}. Their outcome is unknown. Check the process or its result before retrying.`;
+  }
+
+  private reportLostShells(sessionId: string | undefined): void {
+    const message = this.lostShellMessage();
+    if (sessionId && message) this.logError(sessionId, 'claude-code', new Error(message), 'background_drain', 'background_shell_disconnected', false);
+  }
+
+  /** Apply the SDK event before choosing the remaining tasks' silence window. */
+  private handleSystemTask(subtype: string, chunk: any, sessionId: string | undefined): boolean {
     const changed = applySystemTaskChunk({
       subtype,
       chunk,
@@ -2513,6 +3158,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       this.emitTaskUpdate(sessionId).catch(() => {});
       this.publishBackgroundWait(sessionId);
     }
+    return changed;
   }
 
   /**
@@ -3193,8 +3839,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       }
 
       try {
-        // Get recent messages for this session
-        const messages = await AgentMessagesRepository.list(sessionId, { limit: 50 });
+        // Get the newest messages for this session. `list` reads from the oldest row,
+        // so in a long session it would never reach an answer written late.
+        const messages = await AgentMessagesRepository.listTail(sessionId, 50);
 
         // Look for a nimbalyst_tool_result that matches our requestId
         for (const msg of messages) {
@@ -3268,8 +3915,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     return pollForAskUserQuestionResponse(
       {
         pendingAskUserQuestions: this.pendingAskUserQuestions,
+        // Newest rows, oldest-first. `list` would return the oldest rows and miss a late answer.
         listRecentMessages: async (resolvedSessionId, limit) =>
-          AgentMessagesRepository.list(resolvedSessionId, { limit }),
+          AgentMessagesRepository.listTail(resolvedSessionId, limit),
         logTimeout: (resolvedQuestionId) =>
           this.logSecurity('[pollForAskUserQuestionResponse] Polling timed out:', { questionId: resolvedQuestionId }),
         logResolved: (resolvedQuestionId, answersCount, respondedBy) =>
@@ -3625,7 +4273,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       voiceModeCodingAgentPrompt,
       enableAgentTeams,
       trackersEnabled: areTrackerToolsEnabled(resolveTrackersWorkspacePath(documentContext)),
-    });
+    }, this.frozenInstructions);
 
     // console.log('[CLAUDE-CODE] Built system prompt - length:', prompt.length, 'characters');
     return prompt;

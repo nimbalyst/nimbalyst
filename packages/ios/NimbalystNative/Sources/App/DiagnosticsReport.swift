@@ -18,6 +18,7 @@ public enum DiagnosticsReport {
         var signedIn: Bool
         var sessionCount: Int?
         var errors: [DiagnosticEntry]
+        var liveActivity: String = "not collected"
     }
 
     public static func render(_ facts: Facts, now: Date = Date()) -> String {
@@ -30,6 +31,7 @@ public enum DiagnosticsReport {
             "SQLite: \(facts.sqliteVersion)",
             "Connected: \(facts.connected ? "yes" : "no"), signed in: \(facts.signedIn ? "yes" : "no")",
             "Local sessions: \(facts.sessionCount.map(String.init) ?? "unreadable")",
+            "Live Activity: \(facts.liveActivity)",
             "Migrations (\(facts.migrations.count)): latest \(facts.migrations.last ?? "none")",
             "",
             "Recent errors (newest first):",
@@ -71,7 +73,8 @@ public enum DiagnosticsReport {
             appVersion: "\(version) (\(build))", osVersion: os, device: device,
             sqliteVersion: sqlite, migrations: migrations,
             connected: appState.isConnected, signedIn: appState.authManager.isAuthenticated,
-            sessionCount: sessionCount, errors: log.entries
+            sessionCount: sessionCount, errors: log.entries,
+            liveActivity: FleetActivityController.shared.diagnosticsSummary
         )
     }
 

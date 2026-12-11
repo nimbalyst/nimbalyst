@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PGlite } from "@electric-sql/pglite";
+import { openPGliteWithSchema } from "../testSupport/pgliteTemplate";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
@@ -77,8 +77,8 @@ describe.each(["pglite", "sqlite"] as const)(
     beforeEach(async () => {
       deleteKey.mockClear();
       if (backend === "pglite") {
-        const pglite = new PGlite();
-        await pglite.exec(POSTGRES_SCHEMA);
+        // Same state as `new PGlite()` + exec(POSTGRES_SCHEMA), built once per worker.
+        const pglite = await openPGliteWithSchema(POSTGRES_SCHEMA);
         db = {
           query: (sql, params) => pglite.query(sql, params),
           runTransaction: async (statements) => {

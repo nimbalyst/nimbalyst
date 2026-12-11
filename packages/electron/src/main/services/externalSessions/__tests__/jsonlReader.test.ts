@@ -1,9 +1,18 @@
 // @vitest-environment node
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { readJsonl, validateSourcePath, contentMarkerAt } from "../jsonlReader";
+import { readJsonl, validateSourcePath, contentMarkerAt, BoundedDiscovery } from "../jsonlReader";
+
+// Windows crash dumps fault in the completion callback of fs.opendir (#2124);
+// discovery must list folders without ever opening a Dir handle.
+vi.mock("node:fs/promises", async importOriginal => ({
+  ...(await importOriginal<typeof import("node:fs/promises")>()),
+  opendir: vi.fn(async () => {
+    throw new Error("fs.opendir must not be used in the main process (#2124)");
+  }),
+}));
 import type { ExternalCursor } from "../types";
 let dir: string;
 beforeEach(async () => {
@@ -11,6 +20,29 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await fs.rm(dir, { recursive: true, force: true });
+});
+
+it("resumes and detects rewrites when a Windows file ID exceeds integer precision", async () => {
+  const file = path.join(dir, "windows.jsonl");
+  await fs.writeFile(file, '{"uuid":"a"}\n');
+  const handle = await fs.open(file, "r");
+  const proto = Object.getPrototypeOf(handle);
+  await handle.close();
+  const original = proto.stat;
+  const stat = vi.spyOn(proto, "stat").mockImplementation(async function (this: fs.FileHandle) {
+    return Object.assign(await original.call(this), { ino: Number(32932572275167771n) });
+  });
+  try {
+    const first = await readJsonl(file, null);
+    expect(first.cursor.inode).toBeNull();
+    await fs.appendFile(file, '{"uuid":"b"}\n');
+    const next = await readJsonl(file, first.cursor);
+    expect(next.entries.map(entry => entry.entryId)).toEqual(["b"]);
+    await fs.writeFile(file, '{"uuid":"c"}\n{"uuid":"b"}\n');
+    expect((await readJsonl(file, next.cursor)).reset).toBe(true);
+  } finally {
+    stat.mockRestore();
+  }
 });
 
 it("commits only complete lines, retaining partial UTF8 and bounded unread data", async () => {
@@ -55,8 +87,9 @@ it("resets for truncation and inode replacement and preserves stable entry ident
   await fs.rename(file, file + ".old");
   await fs.writeFile(file, line);
   const c = await readJsonl(file, b.cursor);
-  expect(c.reset).toBe(true);
-  expect(c.entries[0].entryId).toBe(a.entries[0].entryId);
+  // Identical replacement bytes are distinguishable only with a usable prior file ID.
+  expect(c.reset).toBe(b.cursor.inode !== null);
+  expect(c.entries.map(entry => entry.entryId)).toEqual(c.reset ? [a.entries[0].entryId] : []);
 });
 
 it("bounds lines and batches without advancing past oversized or incomplete records", async () => {
@@ -171,4 +204,39 @@ it("markers cover malformed committed lines, exclude manual EOF tails and reject
     prefix.replace("malformed", "different") + '{"uuid":"tail"}\n'
   );
   expect((await readJsonl(file, manual.cursor)).reset).toBe(true);
+});
+
+it("discovers jsonl files by page, honoring depth and the folder filter, without a Dir handle", async () => {
+  await fs.mkdir(path.join(dir, "a", "deep", "deeper"), { recursive: true });
+  await fs.mkdir(path.join(dir, "skip"), { recursive: true });
+  await fs.writeFile(path.join(dir, "root.jsonl"), "");
+  await fs.writeFile(path.join(dir, "notes.txt"), "");
+  await fs.writeFile(path.join(dir, "a", "one.jsonl"), "");
+  await fs.writeFile(path.join(dir, "a", "deep", "two.jsonl"), "");
+  await fs.writeFile(path.join(dir, "a", "deep", "deeper", "three.jsonl"), "");
+  await fs.writeFile(path.join(dir, "skip", "hidden.jsonl"), "");
+  const discovery = new BoundedDiscovery();
+  const include = (relative: string) => relative !== "skip";
+  const roots = [path.join(dir, "missing"), dir];
+  const found: string[] = [];
+  let pages = 0;
+  for (;;) {
+    const page = await discovery.page("k", roots, 2, 2, include);
+    pages++;
+    found.push(...page.paths);
+    if (!page.hasMore) break;
+  }
+  expect(found.sort()).toEqual(
+    [path.join(dir, "a", "deep", "two.jsonl"), path.join(dir, "a", "one.jsonl"), path.join(dir, "root.jsonl")].sort()
+  );
+  // Every visited entry costs one slot, so a limit of 2 needs several pages.
+  expect(pages).toBeGreaterThan(2);
+  await discovery.dispose();
+});
+
+it("propagates a listing error other than a missing folder", async () => {
+  const file = path.join(dir, "not-a-folder");
+  await fs.writeFile(file, "");
+  const discovery = new BoundedDiscovery();
+  await expect(discovery.page("k", file, 1, 10, () => true)).rejects.toMatchObject({ code: "ENOTDIR" });
 });

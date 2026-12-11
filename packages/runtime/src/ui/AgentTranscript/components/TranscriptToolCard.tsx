@@ -1,3 +1,4 @@
+import { geminiMcpResult, geminiMcpCall } from '../../../ai/server/transcript/geminiMcpTool';
 import type { JSX } from 'react';
 import React, { useCallback, useMemo } from 'react';
 import type { TranscriptViewMessage } from '../../../ai/server/types';
@@ -8,7 +9,15 @@ import { JSONViewer } from './JSONViewer';
 import { formatToolArguments, extractFilePathFromArgs } from '../utils/pathResolver';
 import { EditToolResultCard } from './EditToolResultCard';
 import { formatToolDisplayName } from '../utils/toolNameFormatter';
-import { getCustomToolWidget, ToolWidgetErrorBoundary } from './CustomToolWidgets';
+import {
+  BashWidget,
+  getCustomToolWidget,
+  SuperProgressSnapshotWidget,
+  ToolWidgetErrorBoundary,
+  UpdateSessionMetaWidget,
+  type CustomToolWidgetComponent,
+} from './CustomToolWidgets';
+import { InheritedToolCard } from './InheritedToolCard';
 import { useTranscriptToolWidgetRegistryVersion } from '../contributions';
 import { ToolCallChanges } from './ToolCallChanges';
 
@@ -24,6 +33,7 @@ export type TranscriptTeammateStatus = { agentId: string; status: 'running' | 'c
 
 /** Values shared by every tool card. The parent memoizes this object once. */
 export interface TranscriptToolShared {
+  provider?: string;
   sessionId: string;
   workspacePath?: string;
   readFile?: (filePath: string) => Promise<{ success: boolean; content?: string; error?: string }>;
@@ -33,7 +43,26 @@ export interface TranscriptToolShared {
   canEmbedFile?: (filePath: string) => boolean;
   loadToolCallDiffs?: (toolCallItemId: string, toolCallTimestamp?: number) => Promise<ToolCallDiffLoadResult>;
   onToggleTool: (toolId: string) => void;
+  /**
+   * The row was read from an ancestor into a fork (#2117). Its tool calls
+   * carry the ancestor's tool call ids, so a live widget would share drafts,
+   * submission state and the mounted-question registry with the ancestor's
+   * own row. Only widgets in INHERITED_LIVE_WIDGETS render live; every other
+   * widget, extension widgets included, renders as InheritedToolCard.
+   */
+  inherited?: boolean;
 }
+
+/**
+ * Widgets with no state outside the component and no action that reaches a
+ * session or a store (#2117). A widget joins this list only after checking
+ * both; a keyed cache counts as shared state.
+ */
+const INHERITED_LIVE_WIDGETS: ReadonlySet<CustomToolWidgetComponent> = new Set<CustomToolWidgetComponent>([
+  BashWidget,
+  SuperProgressSnapshotWidget,
+  UpdateSessionMetaWidget,
+]);
 
 /**
  * State a sub-agent card needs for its child cards and its live status.
@@ -585,7 +614,16 @@ export const TranscriptToolCard = React.memo(function TranscriptToolCard({
   useTranscriptToolWidgetRegistryVersion();
 
   const { sessionId, workspacePath, readFile, onOpenFile, onOpenSession, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, onToggleTool } = shared;
-  const tool = toolMsg.toolCall;
+  // Already-projected Gemini sessions can still contain the original ACP envelope.
+  const widgetMsg = useMemo(() => {
+    const call = toolMsg.toolCall;
+    if (shared.provider !== 'antigravity-gemini-agent' || !call?.toolName) return toolMsg;
+    const { name, args } = geminiMcpCall(call.toolName, call.arguments);
+    const result = geminiMcpResult(name, call.result);
+    if (result === undefined && name === call.toolName) return toolMsg;
+    return { ...toolMsg, toolCall: { ...call, toolName: name, arguments: args, result: result ?? call.result } };
+  }, [toolMsg, shared.provider]);
+  const tool = widgetMsg.toolCall;
   const toolId = getToolExpandId(toolMsg, toolIndex);
   const onToggle = useCallback(() => onToggleTool(toolId), [onToggleTool, toolId]);
 
@@ -628,6 +666,14 @@ export const TranscriptToolCard = React.memo(function TranscriptToolCard({
   const isTeammate = isSubAgent && !!(toolMsg.subagent?.teammateName || toolMsg.subagent?.teamName);
   const hasChildren = isSubAgent && toolMsg.subagent?.childEvents && toolMsg.subagent.childEvents.length > 0;
 
+  if (CustomWidget && shared.inherited && !INHERITED_LIVE_WIDGETS.has(CustomWidget)) {
+    return (
+      <div className={`rich-transcript-tool-container mb-2 ${depth > 0 ? 'nested ml-0' : ''}`} style={{ marginLeft: depth > 0 ? '1rem' : '0' }}>
+        <InheritedToolCard toolMsg={widgetMsg} />
+      </div>
+    );
+  }
+
   if (CustomWidget) {
     return (
       <div
@@ -637,7 +683,7 @@ export const TranscriptToolCard = React.memo(function TranscriptToolCard({
       >
         <ToolWidgetErrorBoundary toolName={tool.toolName}>
           <CustomWidget
-            message={toolMsg}
+            message={widgetMsg}
             isExpanded={isExpanded}
             onToggle={onToggle}
             workspacePath={workspacePath}

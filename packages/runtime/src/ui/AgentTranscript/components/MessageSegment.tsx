@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import type { TranscriptViewMessage, ChatAttachment } from '../../../ai/server/types';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { ChildSessionUpdateCard } from './ChildSessionUpdateCard';
+import type { ChildUpdateDisplay } from '../utils/parseChildSessionUpdate';
 import { JSONViewer } from './JSONViewer';
 import { DiffViewer } from './DiffViewer';
 import { LoginRequiredWidget } from './LoginRequiredWidget';
@@ -14,11 +16,11 @@ import { FullscreenModal } from './FullscreenModal';
 import { MaterialSymbol } from '../../icons/MaterialSymbol';
 import { formatToolDisplayName } from '../utils/toolNameFormatter';
 import { isCommitRequestMessage, parseCommitRequest, CommitRequestCard } from './CommitRequestCard';
-import { localAssetUrl } from '../../../utils/localAssetUrl';
 import { useTranscriptImageGallery } from './transcriptImageGalleryContext';
-import { attachmentImageKey, attachmentImageSrc } from '../utils/transcriptImages';
+import { attachmentImageKey, attachmentImageSrc, hasViewableImage, isExpiredImageAttachment } from '../utils/transcriptImages';
 
 interface MessageSegmentProps {
+  childUpdate?: ChildUpdateDisplay | null;
   message: TranscriptViewMessage;
   isUser: boolean;
   isCollapsed?: boolean;
@@ -44,6 +46,7 @@ interface MessageSegmentProps {
 
 export const MessageSegment = React.memo(function MessageSegment({
   message,
+  childUpdate,
   isUser,
   isCollapsed = false,
   showToolCalls,
@@ -234,6 +237,14 @@ export const MessageSegment = React.memo(function MessageSegment({
     // If it's a login-required message but we shouldn't show the widget, render nothing
     if (isLoginRequired && !isUser && !shouldShowLoginWidget) {
       return null;
+    }
+
+    if (isUser && childUpdate) {
+      return (
+        <div className={isCollapsed ? 'max-h-20 overflow-hidden relative' : ''}>
+          <ChildSessionUpdateCard key={message.id} messageId={message.id} display={childUpdate} onOpenFile={onOpenFile} onOpenSession={onOpenSession} />
+        </div>
+      );
     }
 
     // Render commit request user messages as a collapsible card
@@ -459,6 +470,7 @@ export const MessageSegment = React.memo(function MessageSegment({
 
     const handleAttachmentClick = (attachment: ChatAttachment) => {
       if (attachment.type === 'image') {
+        if (!hasViewableImage(attachment)) return;
         if (!gallery?.openImage(attachmentImageKey(message.id, attachment.id))) setEnlargedImage(attachment);
       } else {
         setEnlargedText(attachment);
@@ -467,16 +479,47 @@ export const MessageSegment = React.memo(function MessageSegment({
 
     return (
       <div className="message-attachments flex flex-wrap gap-2 mb-2">
-        {message.attachments.map((attachment) => (
+        {message.attachments.map((raw) => {
+          const attachment = raw as ChatAttachment;
+          const expired = attachment.type === 'image' && isExpiredImageAttachment(attachment);
+          if (expired) {
+            const viewable = hasViewableImage(attachment);
+            return (
+              <div
+                key={attachment.id}
+                className={`message-attachment-item message-attachment-expired flex items-center gap-2 px-2.5 py-1.5 border border-dashed border-[var(--nim-border)] rounded-md bg-[var(--nim-bg-secondary)] max-w-[220px] ${
+                  viewable ? 'cursor-pointer hover:bg-[var(--nim-bg-hover)]' : 'cursor-default'
+                }`}
+                onClick={viewable ? () => handleAttachmentClick(attachment) : undefined}
+                role={viewable ? 'button' : undefined}
+                title={
+                  viewable
+                    ? 'The copy saved in Nimbalyst was removed. Click to open the attached file, if it still exists.'
+                    : 'The image data saved in Nimbalyst was removed by storage cleanup.'
+                }
+              >
+                <div className="message-attachment-icon w-12 h-12 flex items-center justify-center bg-[var(--nim-bg-tertiary)] rounded shrink-0 text-[var(--nim-text-faint)]">
+                  <MaterialSymbol icon="hide_image" size={24} />
+                </div>
+                <div className="message-attachment-info flex flex-col gap-0.5 min-w-0 flex-1">
+                  <span className="message-attachment-filename text-xs font-medium text-[var(--nim-text)] whitespace-nowrap overflow-hidden text-ellipsis">{attachment.filename}</span>
+                  <span className="message-attachment-expired-label text-[10px] text-[var(--nim-text-faint)]">
+                    {viewable ? 'Saved copy removed · Open attached file' : 'Image data removed'}
+                  </span>
+                </div>
+              </div>
+            );
+          }
+          return (
           <div
             key={attachment.id}
             className="message-attachment-item flex items-center gap-2 px-2.5 py-1.5 border border-[var(--nim-border)] rounded-md bg-[var(--nim-bg-secondary)] cursor-pointer transition-colors duration-150 max-w-[200px] hover:bg-[var(--nim-bg-hover)]"
-            onClick={() => handleAttachmentClick(attachment as ChatAttachment)}
+            onClick={() => handleAttachmentClick(attachment)}
             title="Click to preview"
           >
             {attachment.type === 'image' ? (
               <img
-                src={(attachment as any).thumbnail || localAssetUrl(attachment.filepath)}
+                src={attachment.thumbnail || attachmentImageSrc(attachment)}
                 alt={attachment.filename}
                 className="message-attachment-thumbnail w-12 h-12 object-cover rounded shrink-0"
               />
@@ -490,7 +533,8 @@ export const MessageSegment = React.memo(function MessageSegment({
               <span className="message-attachment-size text-[10px] text-[var(--nim-text-faint)]">{formatFileSize(attachment.size)}</span>
             </div>
           </div>
-        ))}
+          );
+        })}
       </div>
     );
   };

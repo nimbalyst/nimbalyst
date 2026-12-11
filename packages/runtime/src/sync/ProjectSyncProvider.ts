@@ -37,6 +37,7 @@ import { appendSyncClientParams } from './syncClientInfo';
 import { UnconfirmedPushes, type PushedFileRef } from './projectSyncPushConfirmations';
 import { planProjectSyncPushBatches, projectSyncPushEntryBytes, type ProjectSyncPushFile } from './projectSyncPushBatches';
 import type { PersonalJwt, PersonalMemberId } from '../auth/jwtScopes';
+import { aesGcmDecrypt, aesGcmEncrypt } from './aesGcm';
 
 
 export interface ProjectSyncConfig {
@@ -98,6 +99,19 @@ export interface ProjectFilePushOutcome {
   stored: string[];
   rejected: ProjectSyncFileRejection[];
   unconfirmed: string[];
+  /** Not sent or queued: the caller's `stillValid` returned false once the doc was encrypted. */
+  cancelled?: string[];
+}
+
+/** Options for a push whose docs may stop being worth sending while they are hashed and encrypted. */
+export interface ProjectFilePushOptions {
+  /**
+   * Asked per doc after it is hashed and encrypted, immediately before it is
+   * sent or queued. A doc it returns false for is not sent and is reported in
+   * `cancelled`. A message already queued for an offline socket is not asked
+   * again when the queue is replayed.
+   */
+  stillValid?: (syncId: string) => boolean;
 }
 
 const PUSH_ACK_TIMEOUT_MS = 30_000;
@@ -120,11 +134,7 @@ async function encrypt(
 ): Promise<{ encrypted: string; iv: string }> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const encoded = new TextEncoder().encode(plaintext);
-  const encrypted = await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv },
-    key,
-    encoded
-  );
+  const encrypted = await aesGcmEncrypt(key, iv, encoded);
   return {
     encrypted: Buffer.from(encrypted).toString('base64'),
     iv: Buffer.from(iv).toString('base64'),
@@ -138,13 +148,52 @@ async function decrypt(
 ): Promise<string> {
   const encrypted = Buffer.from(encryptedBase64, 'base64');
   const iv = Buffer.from(ivBase64, 'base64');
-  const decrypted = await crypto.subtle.decrypt(
-    { name: 'AES-GCM', iv },
-    key,
-    encrypted
-  );
+  const decrypted = await aesGcmDecrypt(key, iv, encrypted);
   return new TextDecoder().decode(decrypted);
 }
+
+/** One decrypted field, or the name of the error that stopped it. */
+type DecryptedField = { value: string } | { failed: string };
+
+async function tryDecrypt(encryptedBase64: string, ivBase64: string, key: CryptoKey): Promise<DecryptedField> {
+  try {
+    return { value: await decrypt(encryptedBase64, ivBase64, key) };
+  } catch (err) {
+    // Not rethrown: the caller skips the doc and logs it (readOfferedDoc), the
+    // rest of the message still applies, and the next sync offers the doc again.
+    return { failed: errorName(err) };
+  }
+}
+
+/** Only the error's name is logged: its message can quote the input. */
+function errorName(err: unknown): string {
+  const name = (err as { name?: unknown } | null)?.name;
+  return typeof name === 'string' && name !== '' ? name : typeof err;
+}
+
+/** A title from a path, as the desktop builds it: the file name without its extension. */
+function fileNameTitle(relativePath: string): string {
+  const name = relativePath.slice(Math.max(relativePath.lastIndexOf('/'), relativePath.lastIndexOf('\\')) + 1);
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? name.slice(0, dot) : name;
+}
+
+/** The fields a sync response entry and a content broadcast share. */
+type OfferedDocEntry = Omit<ProjectSyncFileEntry, 'hasYjs'>;
+
+/** An offered doc whose path or content could not be decrypted, with each failed field and its error name. */
+interface UnreadableDoc {
+  syncId: string;
+  failures: Array<{ field: 'path' | 'title' | 'content'; error: string }>;
+}
+
+const isUnreadable = (doc: ProjectSyncFileUpdate | UnreadableDoc): doc is UnreadableDoc => 'failures' in doc;
+
+/**
+ * How many skipped docs a sync response lists one by one when none of its docs
+ * could be decrypted (most likely the wrong key); one line sums up the rest.
+ */
+const UNREADABLE_DOCS_LISTED_PER_RESPONSE = 3;
 
 // ============================================================================
 // ProjectSyncProvider
@@ -167,10 +216,16 @@ export class ProjectSyncProvider {
   private unconfirmedPushes = new UnconfirmedPushes();
   // Sockets whose sync response asked for files; only a push ack proves them healthy.
   private socketsOwingPushes = new WeakSet<WebSocket>();
+  // Decrypt failures already logged, by project, syncId and kind, so each doc
+  // is logged once while this provider lives (the app run, or until sync is
+  // set up again, for example with another key). Only logging reads it: a doc
+  // in it is still decrypted, and applied when readable, each time it is offered.
+  private loggedDecryptFailures = new Set<string>();
 
   // Event callbacks
   private onFileUpdateCallbacks = new Set<(projectId: string, file: ProjectSyncFileUpdate) => void>();
   private onFileDeleteCallbacks = new Set<(projectId: string, syncId: string) => void>();
+  private onUnreadableFileCallbacks = new Set<(projectId: string, syncId: string) => void>();
   private onSyncResponseCallbacks = new Set<(projectId: string, response: ProjectSyncResponse) => void>();
   private onStatusCallbacks = new Set<(projectId: string, connected: boolean) => void>();
 
@@ -357,33 +412,15 @@ export class ProjectSyncProvider {
   }
 
   private async handleSyncResponse(projectId: string, msg: ProjectSyncResponseMessage, confirmedPushes: PushedFileRef[]): Promise<void> {
-    const key = this.config.encryptionKey;
-
-    const decryptFile = async (entry: ProjectSyncFileEntry): Promise<ProjectSyncFileUpdate> => {
-      const [relativePath, title, content] = await Promise.all([
-        decrypt(entry.encryptedPath, entry.pathIv, key).catch(() => 'unknown.md'),
-        decrypt(entry.encryptedTitle, entry.titleIv, key).catch(() => 'unknown'),
-        decrypt(entry.encryptedContent, entry.contentIv, key).catch(() => ''),
-      ]);
-      return {
-        syncId: entry.syncId,
-        relativePath,
-        title,
-        content,
-        contentHash: entry.contentHash,
-        lastModifiedAt: entry.lastModifiedAt,
-        hasYjs: entry.hasYjs,
-      };
-    };
-
-    const [updatedFiles, newFiles] = await Promise.all([
-      Promise.all(msg.updatedFiles.map(decryptFile)),
-      Promise.all(msg.newFiles.map(decryptFile)),
+    const [updated, added] = await Promise.all([
+      Promise.all(msg.updatedFiles.map((entry) => this.readOfferedDoc(projectId, entry, entry.hasYjs))),
+      Promise.all(msg.newFiles.map((entry) => this.readOfferedDoc(projectId, entry, entry.hasYjs))),
     ]);
+    this.skipUnreadable(projectId, [...updated, ...added].filter(isUnreadable), msg.updatedFiles.length + msg.newFiles.length);
 
     const response: ProjectSyncResponse = {
-      updatedFiles,
-      newFiles,
+      updatedFiles: updated.filter((doc): doc is ProjectSyncFileUpdate => !isUnreadable(doc)),
+      newFiles: added.filter((doc): doc is ProjectSyncFileUpdate => !isUnreadable(doc)),
       deletedSyncIds: msg.deletedSyncIds,
       needFromClient: msg.needFromClient,
       yjsUpdates: msg.yjsUpdates,
@@ -398,26 +435,92 @@ export class ProjectSyncProvider {
   }
 
   private async handleFileContentBroadcast(projectId: string, msg: FileContentBroadcastMessage): Promise<void> {
-    const key = this.config.encryptionKey;
-    const [relativePath, title, content] = await Promise.all([
-      decrypt(msg.encryptedPath, msg.pathIv, key).catch(() => 'unknown.md'),
-      decrypt(msg.encryptedTitle, msg.titleIv, key).catch(() => 'unknown'),
-      decrypt(msg.encryptedContent, msg.contentIv, key).catch(() => ''),
-    ]);
-
-    const file: ProjectSyncFileUpdate = {
-      syncId: msg.syncId,
-      relativePath,
-      title,
-      content,
-      contentHash: msg.contentHash,
-      lastModifiedAt: msg.lastModifiedAt,
-      hasYjs: false,
-    };
+    const file = await this.readOfferedDoc(projectId, msg, false);
+    if (isUnreadable(file)) {
+      this.skipUnreadable(projectId, [file], 1);
+      return;
+    }
 
     for (const cb of this.onFileUpdateCallbacks) {
       cb(projectId, file);
     }
+  }
+
+  /**
+   * Decrypt an offered doc. When its path or content cannot be decrypted (the
+   * wrong key, a corrupt or malformed entry) the doc is unreadable: no stand-in
+   * path or content is made up, because the service would write, delete or push
+   * on it. A title that cannot be decrypted is replaced by the file name and
+   * logged; the desktop builds titles from paths and does not read this one.
+   */
+  private async readOfferedDoc(projectId: string, entry: OfferedDocEntry, hasYjs: boolean): Promise<ProjectSyncFileUpdate | UnreadableDoc> {
+    const key = this.config.encryptionKey;
+    const [relativePath, title, content] = await Promise.all([
+      tryDecrypt(entry.encryptedPath, entry.pathIv, key),
+      tryDecrypt(entry.encryptedTitle, entry.titleIv, key),
+      tryDecrypt(entry.encryptedContent, entry.contentIv, key),
+    ]);
+    if ('failed' in relativePath || 'failed' in content) {
+      const fields = { path: relativePath, title, content };
+      const failures = (Object.keys(fields) as Array<keyof typeof fields>).flatMap((field) => {
+        const result = fields[field];
+        return 'failed' in result ? [{ field, error: result.failed }] : [];
+      });
+      return { syncId: entry.syncId, failures };
+    }
+    if ('failed' in title) {
+      this.logDecryptFailureOnce(projectId, entry.syncId, 'title',
+        `[ProjectSync] Doc ${entry.syncId} in ${projectId}: could not decrypt title (${title.failed}); using its file name`);
+    }
+    return {
+      syncId: entry.syncId,
+      relativePath: relativePath.value,
+      title: 'value' in title ? title.value : fileNameTitle(relativePath.value),
+      content: content.value,
+      contentHash: entry.contentHash,
+      lastModifiedAt: entry.lastModifiedAt,
+      hasYjs,
+    };
+  }
+
+  /**
+   * Skip docs that could not be decrypted. They are not handed on as updates, so
+   * nothing is written, deleted or pushed for them and their baseline stays; the
+   * next sync offers them again, since this device still announces its old copy.
+   * onUnreadableFile listeners learn that a message about each doc arrived.
+   * Each doc is logged once. When none of the `offered` docs of a sync response
+   * could be decrypted, which is most likely the wrong key, a few are listed and
+   * one line sums up the response.
+   */
+  private skipUnreadable(projectId: string, docs: UnreadableDoc[], offered: number): void {
+    if (docs.length === 0) return;
+    const noneReadable = offered > 1 && docs.length === offered;
+    let listed = 0;
+    for (const doc of docs) {
+      if (noneReadable && listed >= UNREADABLE_DOCS_LISTED_PER_RESPONSE) break;
+      const failures = doc.failures.map(({ field, error }) => `${field} (${error})`).join(', ');
+      if (this.logDecryptFailureOnce(projectId, doc.syncId, 'skipped',
+        `[ProjectSync] Skipped doc ${doc.syncId} in ${projectId}: could not decrypt ${failures}; the next sync offers it again`)) {
+        listed++;
+      }
+    }
+    if (noneReadable) {
+      console.warn(`[ProjectSync] Skipped all ${offered} docs of a sync response for ${projectId}: none could be decrypted (likely the wrong key)`);
+    }
+    for (const doc of docs) {
+      for (const cb of this.onUnreadableFileCallbacks) {
+        cb(projectId, doc.syncId);
+      }
+    }
+  }
+
+  /** Log a decrypt failure unless this doc's failure of this kind was logged before; true when logged. */
+  private logDecryptFailureOnce(projectId: string, syncId: string, kind: 'skipped' | 'title', line: string): boolean {
+    const logKey = `${projectId}\0${syncId}\0${kind}`;
+    if (this.loggedDecryptFailures.has(logKey)) return false;
+    this.loggedDecryptFailures.add(logKey);
+    console.warn(line);
+    return true;
   }
 
   private handleFileDeleteBroadcast(projectId: string, msg: FileDeleteBroadcastMessage): void {
@@ -434,7 +537,8 @@ export class ProjectSyncProvider {
     content: string,
     relativePath: string,
     title: string,
-    lastModifiedAt: number
+    lastModifiedAt: number,
+    opts: ProjectFilePushOptions = {},
   ): Promise<ProjectFilePushOutcome> {
     const key = this.config.encryptionKey;
     const contentHash = await this.sha256(content);
@@ -458,6 +562,8 @@ export class ProjectSyncProvider {
       lastModifiedAt,
       requestId: crypto.randomUUID(),
     };
+    // No await between this check and the send (or queue).
+    if (opts.stillValid && !opts.stillValid(syncId)) return { stored: [], rejected: [], unconfirmed: [], cancelled: [syncId] };
     return this.sendAwaitingAck(projectId, msg, [{ syncId, contentHash, lastModifiedAt }]);
   }
 
@@ -468,16 +574,25 @@ export class ProjectSyncProvider {
    * sent are reported unconfirmed and are not queued: the next sync request
    * asks for whatever the server still lacks.
    */
-  async pushFileBatch(projectId: string, files: ProjectSyncPushFile[]): Promise<ProjectFilePushOutcome> {
+  async pushFileBatch(projectId: string, files: ProjectSyncPushFile[], opts: ProjectFilePushOptions = {}): Promise<ProjectFilePushOutcome> {
     const outcome: ProjectFilePushOutcome = { stored: [], rejected: [], unconfirmed: [] };
     const ws = this.connections.get(projectId);
     const stillOpen = () => ws !== undefined && this.connections.get(projectId) === ws && ws.readyState === WebSocket.OPEN;
     const batches = planProjectSyncPushBatches(files, projectSyncPushEntryBytes);
     for (let i = 0; i < batches.length; i++) {
-      const msg = stillOpen() ? await this.encryptBatch(batches[i]) : undefined;
+      let msg = stillOpen() ? await this.encryptBatch(batches[i]) : undefined;
       if (!msg || !stillOpen()) {
         for (const rest of batches.slice(i)) outcome.unconfirmed.push(...rest.map(f => f.syncId));
         break;
+      }
+      // No await between this filter and the send.
+      if (opts.stillValid) {
+        const dropped = msg.files.filter(f => !opts.stillValid!(f.syncId));
+        if (dropped.length > 0) {
+          (outcome.cancelled ??= []).push(...dropped.map(f => f.syncId));
+          msg = { ...msg, files: msg.files.filter(f => !dropped.includes(f)) };
+          if (msg.files.length === 0) continue;
+        }
       }
       const result = await this.sendAwaitingAck(projectId, msg, msg.files.map(({ syncId, contentHash, lastModifiedAt }) => ({ syncId, contentHash, lastModifiedAt })));
       outcome.stored.push(...result.stored);
@@ -523,7 +638,7 @@ export class ProjectSyncProvider {
   async initYjs(projectId: string, syncId: string, snapshot: Uint8Array): Promise<void> {
     const key = this.config.encryptionKey;
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, snapshot as BufferSource);
+    const encrypted = await aesGcmEncrypt(key, iv, snapshot);
 
     const msg: FileYjsInitMessage = {
       type: 'fileYjsInit',
@@ -537,7 +652,7 @@ export class ProjectSyncProvider {
   async pushYjsUpdate(projectId: string, syncId: string, update: Uint8Array): Promise<void> {
     const key = this.config.encryptionKey;
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, update as BufferSource);
+    const encrypted = await aesGcmEncrypt(key, iv, update);
 
     const msg: FileYjsUpdateMessage = {
       type: 'fileYjsUpdate',
@@ -551,7 +666,7 @@ export class ProjectSyncProvider {
   async compactYjs(projectId: string, syncId: string, snapshot: Uint8Array, replacesUpTo: number): Promise<void> {
     const key = this.config.encryptionKey;
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, snapshot as BufferSource);
+    const encrypted = await aesGcmEncrypt(key, iv, snapshot);
 
     const msg: FileYjsCompactMessage = {
       type: 'fileYjsCompact',
@@ -573,6 +688,16 @@ export class ProjectSyncProvider {
   onFileDelete(callback: (projectId: string, syncId: string) => void): () => void {
     this.onFileDeleteCallbacks.add(callback);
     return () => this.onFileDeleteCallbacks.delete(callback);
+  }
+
+  /**
+   * A message about a doc arrived that could not be decrypted, so it was not
+   * handed on as an update or in a sync response. Nothing about the doc is
+   * known but that a newer message about it exists.
+   */
+  onUnreadableFile(callback: (projectId: string, syncId: string) => void): () => void {
+    this.onUnreadableFileCallbacks.add(callback);
+    return () => this.onUnreadableFileCallbacks.delete(callback);
   }
 
   onSyncResponse(callback: (projectId: string, response: ProjectSyncResponse) => void): () => void {

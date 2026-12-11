@@ -8,7 +8,8 @@
  * Internal actions (copy ID, export, share, set phase) are always available.
  */
 import React, { useState, useRef, useMemo, useCallback } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { atom, useAtomValue, useSetAtom } from 'jotai';
+import { markSessionsReadAtom, markSessionsUnreadAtom, sessionRegistryAtom, sessionUnreadAtom } from '../../store/atoms/sessions';
 import { MaterialSymbol, copyToClipboard } from '@nimbalyst/runtime';
 import { sessionShareAtom, shareKeysAtom, removeSessionShareAtom, buildShareUrl } from '../../store';
 import { setSessionPhaseAtom, SESSION_PHASE_COLUMNS } from '../../store/atoms/sessionKanban';
@@ -26,6 +27,10 @@ export interface SessionContextMenuProps {
   // Session metadata for conditional menu items
   isArchived?: boolean;
   isPinned?: boolean;
+  /**
+   * Row groups other sessions (a container or a session with children). Labels
+   * do not use it: "Workstream" names only the container type, read from the registry.
+   */
   isWorkstream?: boolean;
   isWorktreeSession?: boolean;
   parentSessionId?: string | null;
@@ -36,12 +41,20 @@ export interface SessionContextMenuProps {
   onPinToggle?: (isPinned: boolean) => void;
   onBranch?: () => void;
   onMoveUnder?: () => void;
+  onMoveToWorkstream?: () => void;
   onRemoveFromWorkstream?: () => void;
   onArchive?: () => void;
   onUnarchive?: () => void;
   onDelete?: () => void;
   /** When part of a multiselect, how many items the action applies to */
   selectedCount?: number;
+  /** How many sessions "Move to workstream..." moves (the multi-selection, or this row). */
+  moveCount?: number;
+  /**
+   * Sessions "Mark as unread" / "Mark as read" applies to (the multi-selection,
+   * or this row). The item is shown only when provided (#1201).
+   */
+  unreadToggleIds?: readonly string[];
 }
 
 export const SessionContextMenu: React.FC<SessionContextMenuProps> = ({
@@ -51,7 +64,6 @@ export const SessionContextMenu: React.FC<SessionContextMenuProps> = ({
   onClose,
   isArchived = false,
   isPinned = false,
-  isWorkstream = false,
   isWorktreeSession = false,
   parentSessionId = null,
   phase,
@@ -60,15 +72,25 @@ export const SessionContextMenu: React.FC<SessionContextMenuProps> = ({
   onBranch,
   onRemoveFromWorkstream,
   onMoveUnder,
+  onMoveToWorkstream,
   onArchive,
   onUnarchive,
   onDelete,
   selectedCount = 1,
+  moveCount = 1,
+  unreadToggleIds,
 }) => {
   const [showPhaseSubmenu, setShowPhaseSubmenu] = useState(false);
   const [submenuFlipped, setSubmenuFlipped] = useState(false);
   const submenuParentRef = useRef<HTMLDivElement>(null);
   const setSessionPhase = useSetAtom(setSessionPhaseAtom);
+  const isContainer = useAtomValue(
+    useMemo(() => atom((get) => get(sessionRegistryAtom).get(sessionId)?.sessionType === 'workstream'), [sessionId])
+  );
+  const rowNoun = isContainer ? 'Workstream' : isWorktreeSession ? 'Worktree' : 'Session';
+  const isUnread = useAtomValue(sessionUnreadAtom(sessionId));
+  const markUnread = useSetAtom(markSessionsUnreadAtom);
+  const markRead = useSetAtom(markSessionsReadAtom);
 
   // Share state
   const shareInfo = useAtomValue(sessionShareAtom(sessionId));
@@ -198,6 +220,22 @@ export const SessionContextMenu: React.FC<SessionContextMenuProps> = ({
             {isPinned ? 'Unpin' : 'Pin'}
           </button>
         )}
+        {unreadToggleIds && unreadToggleIds.length > 0 && !isContainer && (
+          <button
+            className={menuItemClass}
+            data-testid="session-context-menu-toggle-unread"
+            onClick={(e) => handleAction(e, () => (isUnread ? markRead : markUnread)([...unreadToggleIds]))}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" style={{ color: isUnread ? 'var(--nim-text-muted)' : 'var(--nim-primary)' }}>
+              {isUnread
+                ? <circle cx="8" cy="8" r="4" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                : <circle cx="8" cy="8" r="4" fill="currentColor" />}
+            </svg>
+            {unreadToggleIds.length > 1
+              ? `Mark ${unreadToggleIds.length} Sessions as ${isUnread ? 'read' : 'unread'}`
+              : `Mark as ${isUnread ? 'read' : 'unread'}`}
+          </button>
+        )}
         {/* Set Phase submenu */}
         <div
           ref={submenuParentRef}
@@ -278,6 +316,12 @@ export const SessionContextMenu: React.FC<SessionContextMenuProps> = ({
           </button>
         )}
 
+        {onMoveToWorkstream && (
+          <button className={menuItemClass} onClick={(e) => handleAction(e, onMoveToWorkstream)}>
+            <MaterialSymbol icon="folder" size={14} />
+            {moveCount > 1 ? `Move ${moveCount} sessions to workstream...` : 'Move to workstream...'}
+          </button>
+        )}
         {onMoveUnder && <button className={menuItemClass} onClick={(e) => handleAction(e, onMoveUnder)}><MaterialSymbol icon="drive_file_move" size={14} />Move under...</button>}
 
         {/* Group 3: Copy to clipboard */}
@@ -340,12 +384,12 @@ export const SessionContextMenu: React.FC<SessionContextMenuProps> = ({
             {isArchived ? (
               <>
                 <MaterialSymbol icon="unarchive" size={14} />
-                Unarchive {selectedCount > 1 ? `${selectedCount} Sessions` : isWorkstream ? 'Workstream' : isWorktreeSession ? 'Worktree' : 'Session'}
+                Unarchive {selectedCount > 1 ? `${selectedCount} Sessions` : rowNoun}
               </>
             ) : (
               <>
                 <MaterialSymbol icon="archive" size={14} />
-                Archive {selectedCount > 1 ? `${selectedCount} Sessions` : isWorkstream ? 'Workstream' : isWorktreeSession ? 'Worktree' : 'Session'}
+                Archive {selectedCount > 1 ? `${selectedCount} Sessions` : rowNoun}
               </>
             )}
           </button>

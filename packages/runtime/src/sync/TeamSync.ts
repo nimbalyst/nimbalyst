@@ -999,7 +999,7 @@ export class TeamSyncProvider {
     opts?: { quietLockedWarnings?: boolean },
   ): Promise<DocIndexEntry[]> {
     const emptyIv = encrypted.filter(e => !e.titleIv).length;
-    if (emptyIv !== encrypted.length) {
+    if (!opts?.quietLockedWarnings && emptyIv !== encrypted.length) {
       console.warn('[TeamSync] doc-index sync:', encrypted.length, 'entries,',
         encrypted.length - emptyIv, 'unreadable pre-cutover ciphertext titles');
     }

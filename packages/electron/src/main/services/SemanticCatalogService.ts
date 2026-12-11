@@ -28,6 +28,21 @@ const MODULE_ID = 'memory-engine';
 /** App-setting key gating session indexing (opt-in, off by default). */
 const SESSIONS_SETTING_KEY = 'memoryIndexSessions';
 
+/**
+ * App-setting key holding, per workspace, when each record class last finished
+ * a backfill: `{ [workspacePath]: { trackers?: epochMs, sessions?: epochMs } }`.
+ *
+ * Without it every launch re-sent every tracker and up to 400 sessions to the
+ * engine, reading each session's messages with its own query: 1,023 queries and
+ * 9.8s of SQLite worker time on one 7-project launch, repeated identically each
+ * restart (NIM-7868). The engine already skips unchanged content, so all of that
+ * was host-side cost. A relaunch now sends only what changed since the mark.
+ */
+const BACKFILL_WATERMARK_KEY = 'memoryCatalogBackfill';
+
+type RecordClass = 'trackers' | 'sessions';
+type BackfillWatermarks = Record<string, Partial<Record<RecordClass, number>>>;
+
 /** Coalesce live tracker changes before flushing them to the engine. */
 const FLUSH_DEBOUNCE_MS = 800;
 
@@ -161,6 +176,18 @@ function buildTrackerRecord(item: TrackerItem): VirtualRecord {
     title: item.title || item.issueKey || 'Untitled',
     text,
   };
+}
+
+/** True when an item's `updated` stamp is after `since`, or unknown. Full pass when `since` is null. */
+function changedSince(updated: string | undefined, since: number | null): boolean {
+  if (since === null) return true;
+  const at = updated ? Date.parse(updated) : NaN;
+  return Number.isNaN(at) || at > since;
+}
+
+function readWatermarks(): BackfillWatermarks {
+  const value = getAppSetting<BackfillWatermarks>(BACKFILL_WATERMARK_KEY);
+  return value && typeof value === 'object' ? value : {};
 }
 
 /** Heuristic: skip assistant messages whose content is raw tool/structured JSON. */
@@ -371,18 +398,66 @@ export class SemanticCatalogService {
     const docService = documentServices.get(workspacePath);
     if (!docService) return;
     try {
+      const startedAt = Date.now();
+      const since = await this.backfillSince(workspacePath, 'trackers');
       const items = await docService.listTrackerItems();
-      const records = items.filter((i) => !i.archived).map(buildTrackerRecord);
+      const records = items
+        .filter((i) => !i.archived && changedSince(i.updated, since))
+        .map(buildTrackerRecord);
       for (let i = 0; i < records.length; i += INGEST_BATCH) {
         const batch = records.slice(i, i + INGEST_BATCH);
         await this.ingest(workspacePath, batch);
       }
+      this.recordBackfill(workspacePath, 'trackers', startedAt);
       console.log(
-        `[SemanticCatalog] backfilled ${records.length} tracker(s) for ${workspacePath}`,
+        `[SemanticCatalog] backfilled ${records.length} tracker(s) for ${workspacePath}${since === null ? '' : ' (changed since last backfill)'}`,
       );
     } catch (err) {
       console.error('[SemanticCatalog] tracker backfill failed:', (err as Error).message);
     }
+  }
+
+  /**
+   * The time from which a backfill of `recordClass` must resend records, or
+   * null for a full pass. Full when this workspace has never completed one, or
+   * when the engine holds no records of the class: its store was reset
+   * (embedder change, key-format bump, manual rebuild) and the mark no longer
+   * describes what is indexed. Unknown engine state also means a full pass.
+   */
+  private async backfillSince(workspacePath: string, recordClass: RecordClass): Promise<number | null> {
+    const mark = readWatermarks()[workspacePath]?.[recordClass];
+    if (typeof mark !== 'number') return null;
+    try {
+      const status = await getPrivilegedExtensionHost().request<{ bySourceClass?: Record<string, number> }>({
+        extensionId: EXT_ID,
+        moduleId: MODULE_ID,
+        workspacePath,
+        method: 'status',
+        requiredPermission: null,
+      });
+      return (status?.bySourceClass?.[recordClass] ?? 0) > 0 ? mark : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Stamp the pass with its START time, so anything that changed while it ran
+   * is resent next launch rather than missed.
+   */
+  private recordBackfill(workspacePath: string, recordClass: RecordClass, startedAt: number): void {
+    const all = readWatermarks();
+    setAppSetting(BACKFILL_WATERMARK_KEY, {
+      ...all,
+      [workspacePath]: { ...all[workspacePath], [recordClass]: startedAt },
+    });
+  }
+
+  private clearBackfill(workspacePath: string, recordClass: RecordClass): void {
+    const all = readWatermarks();
+    if (all[workspacePath]?.[recordClass] === undefined) return;
+    const { [recordClass]: _dropped, ...rest } = all[workspacePath];
+    setAppSetting(BACKFILL_WATERMARK_KEY, { ...all, [workspacePath]: rest });
   }
 
   private enqueueChange(workspacePath: string, change: TrackerItemChangeEvent): void {
@@ -518,8 +593,15 @@ export class SemanticCatalogService {
 
   private async backfillSessions(workspacePath: string): Promise<void> {
     try {
+      const startedAt = Date.now();
+      const since = await this.backfillSince(workspacePath, 'sessions');
       const metas = await AISessionsRepository.list(workspacePath);
-      const active = metas.filter((m) => !m.isArchived).slice(0, MAX_SESSIONS);
+      // The cap bounds the most recent sessions considered, as before; the mark
+      // then drops the ones the index already holds unchanged.
+      const active = metas
+        .filter((m) => !m.isArchived)
+        .slice(0, MAX_SESSIONS)
+        .filter((m) => since === null || !(m.updatedAt <= since));
       let batch: VirtualRecord[] = [];
       let count = 0;
       for (const meta of active) {
@@ -533,13 +615,19 @@ export class SemanticCatalogService {
         }
       }
       if (batch.length) await this.ingest(workspacePath, batch);
-      console.log(`[SemanticCatalog] backfilled ${count} session(s) for ${workspacePath}`);
+      this.recordBackfill(workspacePath, 'sessions', startedAt);
+      console.log(
+        `[SemanticCatalog] backfilled ${count} session(s) for ${workspacePath}${since === null ? '' : ' (changed since last backfill)'}`,
+      );
     } catch (err) {
       console.error('[SemanticCatalog] session backfill failed:', (err as Error).message);
     }
   }
 
   private async clearSessions(workspacePath: string): Promise<void> {
+    // Re-enabling must re-send every session, not only ones changed since the
+    // last pass before indexing was turned off.
+    this.clearBackfill(workspacePath, 'sessions');
     try {
       const metas = await AISessionsRepository.list(workspacePath);
       const ids = metas.map((m) => `session:${m.id}`);

@@ -57,6 +57,24 @@ describe('console links', () => {
       .toEqual({ kind: 'item', scope: { orgId: 'o', projectId: 'p' }, itemRef: 'NIM-1' });
   });
 
+  it('keeps a #heading fragment on page links (#2084), and drops it elsewhere', () => {
+    expect(parseConsoleLink('https://console.nimbalyst.com/app/page/p-9#install-steps'))
+      .toEqual({ kind: 'page', scope: 'local', pageId: 'p-9', anchor: 'install-steps' });
+    expect(parseConsoleLink('https://console.nimbalyst.com/org/o/project/p/document/d#install-steps'))
+      .toEqual({ kind: 'page', scope: { orgId: 'o', projectId: 'p' }, pageId: 'd', anchor: 'install-steps' });
+    // An empty fragment carries no anchor.
+    expect(parseConsoleLink('https://console.nimbalyst.com/app/page/p-9#'))
+      .toEqual({ kind: 'page', scope: 'local', pageId: 'p-9' });
+    // A fragment on an item link is still ignored, as before.
+    expect(parseConsoleLink('https://console.nimbalyst.com/org/o/project/p/page/item/NIM-1?type=bug#x'))
+      .toEqual({ kind: 'item', scope: { orgId: 'o', projectId: 'p' }, itemRef: 'NIM-1' });
+    // Building a page target with an anchor round-trips, including the deep link.
+    const url = buildConsoleLink({ kind: 'page', scope: 'local', pageId: 'p-9', anchor: 'install-steps' });
+    expect(url).toBe('https://console.nimbalyst.com/app/page/p-9#install-steps');
+    expect(parseConsoleLink(url)).toEqual({ kind: 'page', scope: 'local', pageId: 'p-9', anchor: 'install-steps' });
+    expect(consoleLinkFromDeepLink(consoleLinkDeepLink(url)!)).toBe(url);
+  });
+
   it('still reads typed-page and type links written in the older trackers shape', () => {
     const scope = { orgId: 'o', projectId: 'p' };
     expect(parseConsoleLink('https://console.nimbalyst.com/org/o/project/p/trackers/item/NIM-1'))

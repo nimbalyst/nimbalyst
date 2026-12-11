@@ -551,7 +551,7 @@ export async function checkWorktreeArchiveConsistency(
       return results;
     }
 
-    logger.warn('Found worktree archive inconsistencies', {
+    logger.debug('Checking worktree archive candidates', {
       count: inconsistentWorktrees.length + archivedWorktreesWithVisibleSessions.length,
       worktreeIds: inconsistentWorktrees.map(w => w.worktree_id),
       archivedWithVisibleSessions: archivedWorktreesWithVisibleSessions.map(w => w.worktree_id),
@@ -579,21 +579,36 @@ export async function checkWorktreeArchiveConsistency(
         const directoryExists = fs.existsSync(worktree.worktree_path);
 
         if (directoryExists) {
-          // Directory still exists - revert session archiving since cleanup didn't complete
-          logger.warn('Worktree directory still exists, reverting session archiving', {
-            worktreeId: worktree.worktree_id,
-            path: worktree.worktree_path,
-          });
-
-          await db.query(
-            `UPDATE ai_sessions SET is_archived = false WHERE worktree_id = $1`,
+          // A live checkout can belong entirely to an archived workstream.
+          // Do not undo the parent cascade on every launch. Only an archived
+          // parent outside this checkout stays archived during this repair.
+          const { rows: reverted } = await db.query<{ id: string }>(
+            `UPDATE ai_sessions SET is_archived = false
+             WHERE worktree_id = $1 AND is_archived = true AND id NOT IN (
+               WITH RECURSIVE held(id, workspace_id) AS (
+                 SELECT c.id, c.workspace_id FROM ai_sessions c
+                 JOIN ai_sessions p ON p.id = c.parent_session_id AND p.workspace_id = c.workspace_id
+                 WHERE c.worktree_id = $1 AND p.is_archived = true
+                   AND (p.worktree_id IS NULL OR p.worktree_id <> $1)
+                 UNION
+                 SELECT c.id, c.workspace_id FROM ai_sessions c
+                 JOIN held p ON p.id = c.parent_session_id AND p.workspace_id = c.workspace_id
+                 WHERE c.worktree_id = $1
+               ) SELECT id FROM held
+             ) RETURNING id`,
             [worktree.worktree_id]
           );
+          if (!reverted.length) continue;
+          logger.warn('Worktree directory still exists, reverted session archiving', {
+            worktreeId: worktree.worktree_id,
+            path: worktree.worktree_path,
+            count: reverted.length,
+          });
 
           results.push({
             worktreeId: worktree.worktree_id,
             action: 'reverted',
-            details: `Directory still exists at ${worktree.worktree_path}, reverted ${worktree.session_count} sessions to non-archived`,
+            details: `Directory still exists at ${worktree.worktree_path}, reverted ${reverted.length} sessions to non-archived`,
           });
         } else {
           // Directory doesn't exist - complete the archive by marking worktree as archived

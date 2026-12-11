@@ -76,3 +76,32 @@ describe('FileEditsSidebar file browser label', () => {
     screen.getByText(expectedLabel);
   });
 });
+
+describe('FileEditsSidebar git status requests (#1729)', () => {
+  afterEach(() => {
+    delete (window as any).electronAPI;
+  });
+
+  it('asks for a fresh status after an edit, and shares the snapshot on a git:status-changed refetch', async () => {
+    const invoke = vi.fn().mockResolvedValue({ success: true, status: {} });
+    let onStatusChanged: ((data: { workspacePath: string; repoPath?: string }) => void) | undefined;
+    (window as any).electronAPI = {
+      invoke,
+      on: vi.fn((channel: string, handler: typeof onStatusChanged) => {
+        if (channel === 'git:status-changed') onStatusChanged = handler;
+        return () => {};
+      }),
+    };
+
+    renderSidebar();
+    expect(invoke).toHaveBeenCalledWith(
+      'git:get-file-status', '/workspace', ['/workspace/src/app.ts'], { fresh: true },
+    );
+
+    invoke.mockClear();
+    onStatusChanged!({ workspacePath: '/workspace', repoPath: '/workspace' });
+    expect(invoke).toHaveBeenCalledWith(
+      'git:get-file-status', '/workspace', ['/workspace/src/app.ts'], { fresh: false },
+    );
+  });
+});

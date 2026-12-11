@@ -3,7 +3,8 @@ import { remoteSessions } from '../services/ai/remoteSessions';
 import { database } from '../database/PGLiteDatabaseWorker';
 import { projectSessionList, readSessionLaunchCounts } from './sessionListProjection';
 import { SessionManager, ProviderFactory } from '@nimbalyst/runtime/ai/server';
-import { AISessionsRepository, TranscriptMigrationRepository } from '@nimbalyst/runtime';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { TranscriptMigrationRepository } from '@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository';
 import { TranscriptProjector } from '@nimbalyst/runtime/ai/server/transcript';
 import {
     ModelIdentifier,
@@ -30,6 +31,8 @@ import { recordDeletedExternalSession } from '../services/externalSessions/delet
 import { externalIdentityForSession } from '../services/externalSessions/ExternalSessionPersistence';
 import { isLocalWikiItemId } from '../services/localWiki/localWikiItemIds';
 import { createTrailingSingleFlight } from '../utils/asyncCache';
+import { createUncommittedSessionLookup } from './uncommittedSessionLookup';
+import { forkClaudeProviderSession, forkSessionFromMessage } from '../services/ai/forkFromMessage';
 
 // Several listeners refresh the list on one event; eight identical calls in the
 // same millisecond each materialized every session row before the OOM abort.
@@ -42,21 +45,13 @@ const analyticsService = AnalyticsService.getInstance();
 // Track if handlers are registered to prevent double registration
 let handlersRegistered = false;
 
-// ============================================================
-// Session Files Cache
-// Caches the (uncommitted-file -> last-editing-session) mapping. The query is
-// bounded to currently-uncommitted file paths (typically tens) so the result
-// set is small. In-flight dedup keyed by (workspace + file set) collapses
-// concurrent callers from session list refreshes onto a single query.
-// ============================================================
-interface SessionFilesCache {
-    /** Map of file_path -> session_id (most recent editor of each uncommitted file) */
-    fileToSession: Map<string, string>;
-    timestamp: number;
-}
+// Uncommitted-file -> last-editing-session lookup, capped for huge workspaces
+// (#1936). See uncommittedSessionLookup.ts.
+const uncommittedSessionLookup = createUncommittedSessionLookup(
+    (sql, params) => database.query<{ session_id: string; file_path: string }>(sql, params)
+);
+const getSessionsForUncommittedFiles = uncommittedSessionLookup.lookup;
 
-const sessionFilesCache = new Map<string, SessionFilesCache>();
-const sessionFilesInFlight = new Map<string, Promise<Map<string, string>>>();
 const SESSION_FILES_CACHE_TTL_MS = 5000; // 5 second cache
 
 // Sessions that have ever edited any file in a workspace -- bounded by session
@@ -73,87 +68,6 @@ function trackCreateAISession(provider: AIProviderType, options?: {
     hadPrefilledPrompt?: boolean;
 }): void {
     trackCreateAiSession({ provider, ...options });
-}
-
-function makeSessionFilesCacheKey(workspacePath: string, uncommittedFiles: Set<string>): string {
-    if (uncommittedFiles.size === 0) return `${workspacePath}::__empty__`;
-    return `${workspacePath}::${Array.from(uncommittedFiles).sort().join('|')}`;
-}
-
-/**
- * For each currently-uncommitted file, find the most recent session that edited it.
- * Returns a Map<file_path-as-stored-in-session_files, session_id>.
- *
- * The query is bounded to `uncommittedFiles.size` candidate paths instead of
- * scanning the entire per-file edit history of the workspace. Previously this
- * returned thousands of rows on every session-list refresh and saturated the
- * single-threaded PGLite queue.
- *
- * In-flight dedup is keyed by (workspace + file set) so concurrent callers
- * from sessions:list, sessions:list-children, and sessions:get-uncommitted-counts
- * share one query.
- */
-async function getSessionsForUncommittedFiles(
-    workspacePath: string,
-    uncommittedFiles: Set<string>
-): Promise<Map<string, string>> {
-    if (uncommittedFiles.size === 0) {
-        return new Map();
-    }
-
-    const cacheKey = makeSessionFilesCacheKey(workspacePath, uncommittedFiles);
-
-    const cached = sessionFilesCache.get(cacheKey);
-    if (cached && Date.now() - cached.timestamp < SESSION_FILES_CACHE_TTL_MS) {
-        return cached.fileToSession;
-    }
-
-    const inFlight = sessionFilesInFlight.get(cacheKey);
-    if (inFlight) return inFlight;
-
-    const queryPromise = (async () => {
-        const { database } = await import('../database/PGLiteDatabaseWorker');
-
-        // session_files historically stored paths in two forms (relative for
-        // older Edit/Write rows, absolute for Bash watcher and ApplyPatch).
-        // Look up by both so legacy rows still match. New rows are normalized
-        // by SessionFileTracker.
-        const candidatePaths: string[] = [];
-        for (const relativePath of uncommittedFiles) {
-            candidatePaths.push(relativePath);
-            candidatePaths.push(`${workspacePath}/${relativePath}`);
-        }
-
-        // Pick the most recent session per file_path. Rewritten from PG's
-        // `SELECT DISTINCT ON (file_path) ... ORDER BY file_path, timestamp DESC`
-        // to a window-function form that works under both PGLite and SQLite.
-        const { rows } = await database.query<{ session_id: string; file_path: string }>(
-            `SELECT session_id, file_path FROM (
-               SELECT session_id, file_path,
-                      ROW_NUMBER() OVER (PARTITION BY file_path ORDER BY timestamp DESC) AS rn
-               FROM session_files
-               WHERE workspace_id = $1
-                 AND link_type = 'edited'
-                 AND file_path = ANY($2::text[])
-             ) ranked WHERE rn = 1`,
-            [workspacePath, candidatePaths]
-        );
-
-        const fileToSession = new Map<string, string>();
-        rows.forEach(row => {
-            fileToSession.set(row.file_path, row.session_id);
-        });
-
-        sessionFilesCache.set(cacheKey, { fileToSession, timestamp: Date.now() });
-        return fileToSession;
-    })();
-
-    sessionFilesInFlight.set(cacheKey, queryPromise);
-    try {
-        return await queryPromise;
-    } finally {
-        sessionFilesInFlight.delete(cacheKey);
-    }
 }
 
 /**
@@ -199,12 +113,7 @@ async function getSessionIdsWithEdits(workspacePath: string): Promise<Set<string
  * Call this when files are edited to ensure fresh data on next query.
  */
 export function invalidateSessionFilesCache(workspacePath: string): void {
-    const prefix = `${workspacePath}::`;
-    for (const key of sessionFilesCache.keys()) {
-        if (key.startsWith(prefix)) {
-            sessionFilesCache.delete(key);
-        }
-    }
+    uncommittedSessionLookup.invalidate(workspacePath);
     sessionEditorsCache.delete(workspacePath);
 }
 
@@ -254,6 +163,10 @@ export async function registerSessionHandlers() {
                 providerSessionId: session.providerSessionId,
                 worktreeId: session.worktreeId || null,
                 parentSessionId: session.parentSessionId ?? null,
+                // Only the user-created grouping container is typed here; the
+                // store rejects it in a worktree or under a parent. Blitz and
+                // other typed rows have their own creation paths.
+                ...(session.sessionType === 'workstream' ? { sessionType: 'workstream' as const } : {}),
                 agentRole: session.agentRole || 'standard',
                 createdBySessionId: session.createdBySessionId || null,
                 // Written with the row, so a directive or notifyParent is never
@@ -456,11 +369,21 @@ export async function registerSessionHandlers() {
     }) => {
         try {
             const { parentSessionId, branchPointMessageId, workspacePath } = payload;
-            const branchedSession = await sessionManager.branchSession(
-                parentSessionId,
-                branchPointMessageId,
-                workspacePath
-            );
+            // With a branch point this is "Fork from here" on a message (#2117):
+            // the provider conversation is forked now, at the clicked message.
+            const branchedSession = branchPointMessageId != null
+                ? await forkSessionFromMessage({
+                    db: database,
+                    getSession: (id) => AISessionsRepository.get(id),
+                    forkProviderSession: forkClaudeProviderSession,
+                    branchSession: (parentId, pointId, workspace, options) =>
+                        sessionManager.branchSession(parentId, pointId, workspace, options),
+                }, { parentSessionId, branchPointMessageId, workspacePath })
+                : await sessionManager.branchSession(
+                    parentSessionId,
+                    undefined,
+                    workspacePath
+                );
 
             // Notify all windows about the new branch
             const { BrowserWindow } = await import('electron');
@@ -473,7 +396,7 @@ export async function registerSessionHandlers() {
             return { success: true, session: branchedSession };
         } catch (error) {
             console.error('[SessionHandlers] Failed to branch session:', error);
-            return { success: false, error: String(error) };
+            return { success: false, error: error instanceof Error ? error.message : String(error) };
         }
     });
 
@@ -502,10 +425,11 @@ export async function registerSessionHandlers() {
     });
 
     // List sessions for workspace
-    safeHandle('sessions:list', (event, workspacePath: string, options?: { includeArchived?: boolean }) =>
-        sessionListFlight(`${workspacePath}\u0000${options?.includeArchived ? 1 : 0}`, () => listSessions(workspacePath, options)));
+    type ListOptions = { includeArchived?: boolean; includeUncommittedCounts?: boolean };
+    safeHandle('sessions:list', (event, workspacePath: string, options?: ListOptions) =>
+        sessionListFlight(`${workspacePath}\u0000${options?.includeArchived ? 1 : 0}\u0000${options?.includeUncommittedCounts !== false}`, () => listSessions(workspacePath, options)));
 
-    async function listSessions(workspacePath: string, options?: { includeArchived?: boolean }) {
+    async function listSessions(workspacePath: string, options?: ListOptions) {
         try {
             const startTime = performance.now();
             const entries = await AISessionsRepository.list(workspacePath, options);
@@ -517,9 +441,10 @@ export async function registerSessionHandlers() {
             // Uses cached git status and a query bounded to currently-uncommitted paths
             const uncommittedMap = new Map<string, number>();
             try {
-                const uncommittedFiles = await getCachedUncommittedFiles(workspacePath);
+                const uncommittedFiles = options?.includeUncommittedCounts === false
+                    ? undefined : await getCachedUncommittedFiles(workspacePath);
 
-                if (uncommittedFiles.size > 0) {
+                if (uncommittedFiles?.size) {
                     const fileToSession = await getSessionsForUncommittedFiles(workspacePath, uncommittedFiles);
                     // Every entry is, by construction, a currently-uncommitted file
                     fileToSession.forEach((sessionId) => {
@@ -544,7 +469,7 @@ export async function registerSessionHandlers() {
         event,
         parentSessionId: string,
         workspacePath: string,
-        options?: { includeArchived?: boolean }
+        options?: ListOptions
     ) => {
         try {
             if (await remoteSessions.get(parentSessionId, workspacePath)) {
@@ -572,9 +497,10 @@ export async function registerSessionHandlers() {
             // Uses cached git status and a query bounded to currently-uncommitted paths
             const uncommittedMap = new Map<string, number>();
             try {
-                const uncommittedFiles = await getCachedUncommittedFiles(workspacePath);
+                const uncommittedFiles = options?.includeUncommittedCounts === false
+                    ? undefined : await getCachedUncommittedFiles(workspacePath);
 
-                if (uncommittedFiles.size > 0) {
+                if (uncommittedFiles?.size) {
                     // Get the session IDs we care about (children of this parent)
                     const childSessionIds = new Set(rows.map((r: any) => r.id));
 
@@ -729,12 +655,15 @@ export async function registerSessionHandlers() {
                 }
 
             }
-            const managerId = payload.restoreManagerId !== undefined ? payload.restoreManagerId : newParentId;
+            // A move is organizational (#1858): the store keeps the manager only
+            // while it stays an ancestor. Only an undo names a manager explicitly.
+            const managerId = payload.restoreManagerId;
             if (managerId) {
                 const manager = await AISessionsRepository.get(managerId);
                 if (managerId === sessionId || !manager || manager.workspacePath !== workspacePath) throw new Error('Invalid session manager');
             }
-            await AISessionsRepository.updateMetadata(sessionId, { parentSessionId: newParentId, createdBySessionId: managerId,
+            await AISessionsRepository.updateMetadata(sessionId, { parentSessionId: newParentId,
+                ...(managerId !== undefined ? { createdBySessionId: managerId } : {}),
                 expectedParentSessionId: session.parentSessionId ?? null, expectedCreatedBySessionId: session.createdBySessionId ?? null });
             for (const window of BrowserWindow.getAllWindows()) {
                 if (!window.isDestroyed()) window.webContents.send('sessions:refresh-list', { workspacePath, sessionId });

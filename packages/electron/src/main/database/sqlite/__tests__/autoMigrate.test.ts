@@ -38,6 +38,7 @@ import {
 import { MigrationOrchestrator, type LivePgliteReader } from '../MigrationOrchestrator';
 import type { PGLiteHandle } from '../PGLiteToSQLiteMigrator';
 import { SQLiteDatabase } from '../SQLiteDatabase';
+import { copyPGliteTemplate } from '../../../services/testSupport/pgliteTemplate';
 
 const SCHEMA_DIR = path.resolve(__dirname, '..', 'schemas');
 
@@ -59,7 +60,8 @@ afterEach(() => {
  * runtime.
  */
 async function seedPglite(): Promise<void> {
-  fs.mkdirSync(pgliteDir, { recursive: true });
+  // A copy of an initialized dataDir: this file tests the migration trigger, not initdb.
+  await copyPGliteTemplate(pgliteDir);
   const db = new PGlite({ dataDir: pgliteDir });
   await (db as unknown as { waitReady: Promise<void> }).waitReady;
   await db.exec(`

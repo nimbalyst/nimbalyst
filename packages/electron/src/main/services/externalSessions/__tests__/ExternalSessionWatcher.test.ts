@@ -205,7 +205,9 @@ describe("ExternalSessionWatcher", () => {
       // if its workspace closes before the continuation.
       await vi.advanceTimersToNextTimerAsync();
       expect(h.ingest).toHaveBeenCalledTimes(164);
+      // Closing a project removes it from the open list both signals read.
       h.routes.mockResolvedValue([]);
+      h.scopeIsCurrent.mockReturnValue(false);
       const beforeClose = h.ingest.mock.calls.length;
       await vi.advanceTimersByTimeAsync(100);
       expect(h.ingest).toHaveBeenCalledTimes(beforeClose);
@@ -281,6 +283,32 @@ describe("ExternalSessionWatcher", () => {
     await h.watcher.stop();
     vi.useRealTimers();
     expect(h.handle.close).toHaveBeenCalledTimes(4);
+  });
+  // An active transcript changes constantly, so event ticks run every 100ms.
+  // Re-reading routes on each one listed every open project's worktrees about
+  // twice a second; routes only change when a project or worktree does.
+  it("re-reads routes on the periodic interval, not on every event tick", async () => {
+    vi.useFakeTimers();
+    const h = harness(5000);
+    try {
+      h.source.identify.mockResolvedValue({ providerId: "claude-code", externalId: "active",
+        workspacePath: "/workspace", filePath: "/logs/active.jsonl", updatedAt: 1 });
+      // A transcript still being written: each ingest leaves more to read.
+      h.ingest.mockResolvedValue({ messagesAdded: 1, hasMore: true });
+      await h.watcher.start();
+      h.emit("/logs", "active.jsonl");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(h.routes).toHaveBeenCalledTimes(2);
+      const ingests = h.ingest.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(h.ingest.mock.calls.length).toBeGreaterThan(ingests + 5);
+      expect(h.routes).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(4100);
+      expect(h.routes).toHaveBeenCalledTimes(3);
+    } finally {
+      await h.watcher.stop();
+      vi.useRealTimers();
+    }
   });
   it("retries a root that does not exist yet on the next scan", async () => {
     vi.useFakeTimers();

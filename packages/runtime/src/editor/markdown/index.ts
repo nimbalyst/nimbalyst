@@ -72,6 +72,7 @@ export {
   $setFrontmatter,
   parseFrontmatter,
   serializeWithFrontmatter,
+  buildFrontmatterReplacement,
   hasFrontmatter,
   isValidFrontmatter,
   type FrontmatterData,

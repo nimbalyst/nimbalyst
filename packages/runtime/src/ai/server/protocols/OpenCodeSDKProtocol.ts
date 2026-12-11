@@ -16,11 +16,12 @@
  * - Custom Nimbalyst plugin integration for file edit tracking
  */
 
-import { ChildProcess, spawn } from 'child_process';
+import { ChildProcess, execFile, spawn } from 'child_process';
 import { promises as fs } from 'fs';
 import type { Command } from '@opencode-ai/sdk';
 import type { ChatAttachment } from '../types';
 import { loadOpenCodeSdkClientModule } from '../providers/openCode/OpenCodeSdkClient';
+import { createOpenCodeV2Client, parseOpenCodeServerPassword } from '../providers/openCode/OpenCodeV2Client';
 import {
   AgentProtocol,
   ProtocolSession,
@@ -113,6 +114,37 @@ const DEFAULT_STARTUP_TIMEOUT_MS = 30000;
  */
 const HEALTH_PROBE_TIMEOUT_MS = 2000;
 
+/**
+ * Newest OpenCode CLI major version this client speaks. 1.x uses the
+ * `@opencode-ai/sdk` client; 2.x changed its server routes, auth and event
+ * stream (#2029) and is spoken through `OpenCodeV2Client`. A later major is
+ * refused up front rather than producing sessions that never reply.
+ */
+export const SUPPORTED_OPENCODE_MAJOR = 2;
+
+/** Human-readable list of supported majors, for error messages. */
+export const SUPPORTED_OPENCODE_VERSIONS_LABEL = '1.x and 2.x';
+
+const CLI_VERSION_PROBE_TIMEOUT_MS = 5000;
+
+/** Pull a semver-looking version out of `opencode --version` or a health body. */
+export function parseOpenCodeVersion(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const match = raw.match(/\d+\.\d+(?:\.\d+)?(?:[-+][\w.]+)?/);
+  return match ? match[0] : null;
+}
+
+export function unsupportedOpenCodeVersionMessage(version: string): string {
+  return `OpenCode CLI ${version} is not supported yet. Nimbalyst supports OpenCode CLI ${SUPPORTED_OPENCODE_VERSIONS_LABEL}. ` +
+    `Install a supported OpenCode CLI to use OpenCode sessions.`;
+}
+
+/** True when `version` is a newer major than this client supports. */
+export function isUnsupportedOpenCodeVersion(version: string): boolean {
+  const major = parseInt(version.split('.')[0], 10);
+  return Number.isFinite(major) && major > SUPPORTED_OPENCODE_MAJOR;
+}
+
 /** True when a fetch rejected because its AbortSignal fired (timeout), not a network error. */
 function isAbortError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
@@ -131,6 +163,20 @@ export class OpenCodeServerManager {
    * production so the env var / default is used.
    */
   static startupTimeoutOverrideMs: number | null = null;
+
+  /** Test hook: replaces the `opencode --version` probe. */
+  static cliVersionProbeOverride: ((env: Record<string, string>) => Promise<string | null>) | null = null;
+
+  /** Version of the running server's CLI, when it could be determined. */
+  private detectedVersion: string | null = null;
+  /** Server API generation: 2 for an OpenCode 2.x CLI, else 1. */
+  private detectedApiMajor: 1 | 2 = 1;
+  /** Basic-auth password of a 2.x server (set in its env or printed on stdout). */
+  private v2Password: string | null = null;
+  /** Rolling stdout of the current server, read for a 2.x server's password. */
+  private stdoutText = '';
+  /** Last ok health response, read for the server's reported version. */
+  private lastHealthResponse: Response | null = null;
 
   private serverProcess: ChildProcess | null = null;
   private port: number = 0;
@@ -199,6 +245,21 @@ export class OpenCodeServerManager {
     return this.generation;
   }
 
+  /** Installed OpenCode CLI version detected at the last server start, if known. */
+  get cliVersion(): string | null {
+    return this.detectedVersion;
+  }
+
+  /** API generation of the running server; 1 unless a 2.x CLI was detected. */
+  get apiMajor(): 1 | 2 {
+    return this.detectedApiMajor;
+  }
+
+  /** Basic-auth password of a running 2.x server. */
+  get serverPassword(): string | null {
+    return this.v2Password;
+  }
+
   get isRunning(): boolean {
     return this.serverProcess !== null && this.ready;
   }
@@ -249,6 +310,11 @@ export class OpenCodeServerManager {
 
     this.lastSpawnError = null;
     this.stderrTail = [];
+    this.lastHealthResponse = null;
+    this.detectedVersion = null;
+    this.detectedApiMajor = 1;
+    this.v2Password = null;
+    this.stdoutText = '';
 
     this.serverProcess = spawn('opencode', [
       'serve',
@@ -276,6 +342,11 @@ export class OpenCodeServerManager {
       this.readyPromise = null;
     });
 
+    // A 2.x server with no configured password prints a generated one.
+    this.serverProcess.stdout?.on('data', (data: Buffer) => {
+      if (this.stdoutText.length < 8192) this.stdoutText += data.toString();
+    });
+
     // Capture stderr so startup failures can report the real reason.
     this.serverProcess.stderr?.on('data', (data: Buffer) => {
       this.recordStderr(data.toString());
@@ -284,23 +355,93 @@ export class OpenCodeServerManager {
     // Wait for the server to be ready by polling the health endpoint.
     try {
       await this.waitForReady();
-      this.ready = true;
-      this.readyPromise = null;
     } catch (startError) {
       // The server may have finished booting right at/after the deadline;
       // adopt the healthy process instead of orphaning it.
       if (this.serverProcess && (await this.probeHealthOnce())) {
         console.log(`[OPENCODE-PROTOCOL] Adopting late-ready OpenCode server on port ${this.port}`);
-        this.ready = true;
-        this.readyPromise = null;
-        return;
+      } else {
+        // Otherwise kill the still-booting child and clear all state so the next
+        // message retries cleanly rather than re-failing on a cached rejection.
+        const failure = this.buildStartupError(startError);
+        this.killServerProcess();
+        throw failure;
       }
-      // Otherwise kill the still-booting child and clear all state so the next
-      // message retries cleanly rather than re-failing on a cached rejection.
-      const failure = this.buildStartupError(startError);
-      this.killServerProcess();
-      throw failure;
     }
+
+    // A 2.x server answers its health check but not the 1.x API (#2029).
+    // Refuse it with the installed version instead of creating sessions that
+    // never reply. An undetectable version is let through unchanged.
+    const version = await this.detectVersion(serverEnv);
+    this.detectedVersion = version;
+    if (version && isUnsupportedOpenCodeVersion(version)) {
+      console.warn(`[OPENCODE-PROTOCOL] Unsupported OpenCode CLI version ${version}; stopping server`);
+      this.killServerProcess();
+      throw new Error(unsupportedOpenCodeVersionMessage(version));
+    }
+
+    if (version && parseInt(version.split('.')[0], 10) === 2) {
+      const password = serverEnv.OPENCODE_SERVER_PASSWORD || (await this.waitForPrintedPassword());
+      if (!password) {
+        this.killServerProcess();
+        throw new Error(`OpenCode CLI ${version} started without reporting its server password.`);
+      }
+      this.detectedApiMajor = 2;
+      this.v2Password = password;
+    }
+
+    this.ready = true;
+    this.readyPromise = null;
+  }
+
+  /** The password line is printed with the listening line; allow a short grace for stdout to arrive. */
+  private async waitForPrintedPassword(timeoutMs = 2000): Promise<string | null> {
+    const deadline = Date.now() + timeoutMs;
+    while (true) {
+      const password = parseOpenCodeServerPassword(this.stdoutText);
+      if (password || Date.now() >= deadline) return password;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  }
+
+  /**
+   * Version of the CLI behind the server: the health endpoint's `version`
+   * field when it reports one, else `opencode --version`. Null when neither
+   * answers.
+   */
+  private async detectVersion(env: Record<string, string>): Promise<string | null> {
+    const health = this.lastHealthResponse;
+    if (health && typeof (health as any).json === 'function') {
+      try {
+        const body = await health.json();
+        const fromHealth = parseOpenCodeVersion(body?.version);
+        if (fromHealth) return fromHealth;
+      } catch {
+        // Not JSON (a 2.x server can answer with its web UI); ask the CLI.
+      }
+    }
+    try {
+      const raw = OpenCodeServerManager.cliVersionProbeOverride
+        ? await OpenCodeServerManager.cliVersionProbeOverride(env)
+        : await this.probeCliVersion(env);
+      return parseOpenCodeVersion(raw);
+    } catch (error) {
+      console.warn('[OPENCODE-PROTOCOL] Could not determine OpenCode CLI version:', error instanceof Error ? error.message : String(error));
+      return null;
+    }
+  }
+
+  private probeCliVersion(env: Record<string, string>): Promise<string | null> {
+    // Explicit promise rather than promisify(execFile) so the call stays
+    // mockable in tests.
+    return new Promise((resolve) => {
+      execFile(
+        'opencode',
+        ['--version'],
+        { cwd: this.workspacePath || undefined, env, timeout: CLI_VERSION_PROBE_TIMEOUT_MS, windowsHide: true },
+        (error, stdout) => resolve(error ? null : String(stdout).trim() || null),
+      );
+    });
   }
 
   private async waitForReady(timeoutMs = this.getStartupTimeoutMs()): Promise<void> {
@@ -319,6 +460,7 @@ export class OpenCodeServerManager {
       try {
         const response = await this.fetchHealth();
         if (response.ok) {
+          this.lastHealthResponse = response;
           console.log(`[OPENCODE-PROTOCOL] Server ready on port ${this.port}`);
           return;
         }
@@ -402,6 +544,7 @@ export class OpenCodeServerManager {
   private async probeHealthOnce(): Promise<boolean> {
     try {
       const response = await this.fetchHealth();
+      if (response.ok) this.lastHealthResponse = response;
       return !!response.ok;
     } catch {
       return false;
@@ -634,6 +777,14 @@ export class OpenCodeSDKProtocol implements AgentProtocol {
 
       const sessionId = result.data?.id ?? (result as any).id;
       console.log('[OPENCODE-PROTOCOL] Session created:', sessionId);
+      if (typeof sessionId !== 'string' || sessionId === '') {
+        // Continuing with an undefined id sends prompts nowhere (#2029).
+        const version = serverManager.cliVersion;
+        throw new Error(
+          `OpenCode server returned no session id${version ? ` (OpenCode CLI ${version})` : ''}. ` +
+          `Nimbalyst supports OpenCode CLI ${SUPPORTED_OPENCODE_VERSIONS_LABEL}.`
+        );
+      }
       this.retainServerReference(sessionId);
       acquisitionOutstanding = false;
 
@@ -1329,13 +1480,21 @@ export class OpenCodeSDKProtocol implements AgentProtocol {
    * Get or create the SDK client
    */
   private async getClient(baseUrl: string): Promise<OpenCodeClientLike> {
-    if (this.client && this.clientBaseUrl === baseUrl) {
+    const manager = OpenCodeServerManager.getInstance();
+    // The key includes the server generation: a restarted server may be a
+    // different CLI major or have a new password.
+    const key = `${baseUrl}#${manager.serverGeneration}`;
+    if (this.client && this.clientBaseUrl === key) {
       return this.client;
     }
 
-    const sdkModule = await this.loadSdkModule();
-    this.client = sdkModule.createOpencodeClient({ baseUrl });
-    this.clientBaseUrl = baseUrl;
+    if (manager.apiMajor === 2) {
+      this.client = createOpenCodeV2Client({ baseUrl, password: manager.serverPassword ?? '' });
+    } else {
+      const sdkModule = await this.loadSdkModule();
+      this.client = sdkModule.createOpencodeClient({ baseUrl });
+    }
+    this.clientBaseUrl = key;
     return this.client;
   }
 

@@ -20,6 +20,10 @@ import {
   $setFrontmatter,
   $getFrontmatter,
   parseFrontmatter,
+  createFrontmatterSource,
+  splitFrontmatterBlock,
+  $setFrontmatterSource,
+  $setLoadedLineEnding,
   type FrontmatterData
 } from './FrontmatterUtils';
 
@@ -140,6 +144,11 @@ export function $convertFromEnhancedMarkdownString(
   // multiline transformers (e.g. mermaid, code blocks) because `$` in
   // regexes doesn't match before `\r`.
   const normalizedMarkdown = markdown.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  // A whole-document load remembers whether the file was CRLF throughout so
+  // the disk save can write it back that way (#1971).
+  if (!node) {
+    $setLoadedLineEnding(markdown);
+  }
   let content = normalizedMarkdown;
   let frontmatter: FrontmatterData | null = null;
   let originalContent: string | undefined;
@@ -154,6 +163,19 @@ export function $convertFromEnhancedMarkdownString(
     // Store frontmatter in the root node
     if (frontmatter) {
       $setFrontmatter(frontmatter);
+    }
+    // Keep the loaded text so save writes it back unchanged unless a field
+    // is edited, and never drops a block that failed to parse (#1971).
+    // Captured from the raw text, before line endings are normalised, so a
+    // CRLF block is written back with CRLF (#1971).
+    const source = createFrontmatterSource(markdown, frontmatter);
+    const rawBody = splitFrontmatterBlock(markdown)?.body.replace(/\r\n?/g, '\n');
+    if (source && rawBody?.replace(/^\s+/, '') !== content.replace(/^\s+/, '')) {
+      // The parser saw a different block boundary than the splitter; do not
+      // trust the source in that case.
+      $setFrontmatterSource(null);
+    } else {
+      $setFrontmatterSource(source);
     }
   }
 

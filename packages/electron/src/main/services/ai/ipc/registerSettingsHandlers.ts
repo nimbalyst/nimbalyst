@@ -1,4 +1,5 @@
 import { SAVED_CREDENTIAL } from '../../../../shared/providerCredentials';
+import { OpenAICompatibleProvider } from '@nimbalyst/runtime/ai/server/providers/OpenAICompatibleProvider';
 import { getProviderCredentials } from '../../credentials/providerCredentials';
 import { safeHandle } from '../../../utils/ipcRegistry';
 import { logger } from '../../../utils/logger';
@@ -11,7 +12,7 @@ import { scheduleMobileSettingsSync } from '.././mobileSettingsSync';
 import { resolveProviderEnabled } from '.././modelEnablementFilter';
 import { isExtensionAgentProvider } from '.././providerResolution';
 import { type AIServiceContext } from './AIServiceContext';
-import { GeminiAntigravityProvider, ModelRegistry, OpenAICodexProvider } from '@nimbalyst/runtime/ai/server';
+import { GeminiAntigravityProvider, GeminiCodingAgentProvider, ModelRegistry, OpenAICodexProvider } from '@nimbalyst/runtime/ai/server';
 import { BrowserWindow } from 'electron';
 
 /**
@@ -64,7 +65,7 @@ export function registerSettingsHandlers(ctx: AIServiceContext): void {
     const showToolCalls = ctx.getSettingsStore().get('showToolCalls', false) as boolean;
     const chatShowToolCalls = ctx.getSettingsStore().get('chatShowToolCalls', true) as boolean;
     const aiDebugLogging = ctx.getSettingsStore().get('aiDebugLogging', false) as boolean;
-    const showPromptAdditions = ctx.getSettingsStore().get('showPromptAdditions', false) as boolean;
+    const showPromptAdditions = ctx.getSettingsStore().get('showPromptAdditionsInChat', false) as boolean;
     const showUsageIndicator = ctx.getSettingsStore().get('showUsageIndicator', true) as boolean;
     const showCodexUsageIndicator = ctx.getSettingsStore().get('showCodexUsageIndicator', true) as boolean;
     const showGeminiUsageIndicator = ctx.getSettingsStore().get('showGeminiUsageIndicator', true) as boolean;
@@ -272,6 +273,10 @@ export function registerSettingsHandlers(ctx: AIServiceContext): void {
           // LMStudio doesn't need an API key, just test the connection
           apiKey = 'not-required';
           break;
+        case 'openai-compatible':
+          // Endpoint keys are read from the vault by the provider.
+          apiKey = 'not-required';
+          break;
         default:
           return { success: false, error: `Unknown provider: ${provider}` };
       }
@@ -284,11 +289,11 @@ export function registerSettingsHandlers(ctx: AIServiceContext): void {
     // without a keychain prompt (see headlessAgentAvailability.ts). So the
     // check answers exactly what it can, and says so when it fails.
     if (provider === 'antigravity-gemini-agent') {
-      return GeminiAntigravityProvider.isInstalled()
+      return GeminiCodingAgentProvider.cliPath() || GeminiAntigravityProvider.isInstalled()
         ? { success: true, provider }
         : {
           success: false,
-          error: GeminiAntigravityProvider.NOT_INSTALLED_MESSAGE,
+          error: 'Install Antigravity CLI or the Antigravity desktop app to use Gemini.',
         };
     }
 
@@ -302,6 +307,15 @@ export function registerSettingsHandlers(ctx: AIServiceContext): void {
     }
 
     try {
+      // OpenAI-compatible: at least one configured endpoint lists a model.
+      // Each endpoint also has its own Test action in its settings panel.
+      if (provider === 'openai-compatible') {
+        const models = await OpenAICompatibleProvider.listModels();
+        return models.length > 0
+          ? { success: true, provider }
+          : { success: false, error: 'No endpoint returned a model. Test each endpoint in its settings.' };
+      }
+
       // For OpenAI, just try to list models as a connection test
       if (provider === 'openai') {
         // OpenAI's model list is account-scoped, not project-scoped.

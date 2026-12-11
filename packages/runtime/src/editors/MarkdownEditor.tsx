@@ -26,8 +26,10 @@ import {
   getEditorTransformers,
 } from '../editor';
 import { applyExternalMarkdown } from '../editor/applyExternalMarkdown';
+import { $restoreLoadedLineEndings } from '../editor/markdown/FrontmatterUtils';
 import type { EditorHost } from '../extensions/editorHost';
 import { $getRoot, $setSelection } from 'lexical';
+import { createLexicalDictationTarget } from './lexicalDictationTarget';
 
 export interface MarkdownEditorConfig {
   /**
@@ -264,7 +266,13 @@ export function MarkdownEditor({
       }
 
       try {
-        const content = getContentFnRef.current();
+        const exported = getContentFnRef.current();
+        // A file loaded with CRLF throughout is saved with CRLF throughout
+        // (#1971); the in-memory export stays LF for diffs and agent reads.
+        const editor = editorRef.current;
+        const content = editor
+          ? editor.getEditorState().read(() => $restoreLoadedLineEndings(exported))
+          : exported;
         lastWrittenContentRef.current = content;
         await host.saveContent(content);
       } catch (error) {
@@ -307,6 +315,15 @@ export function MarkdownEditor({
       },
     });
   }, [editorInstance, onContentController]);
+
+  // Accept dictated text at the cursor. The host paints the pending partial
+  // next to the caret; only committed finals touch the document.
+  useEffect(() => {
+    if (!editorInstance || !host.registerDictationTarget) return;
+    if (config.editable === false || host.readOnly) return;
+    host.registerDictationTarget(createLexicalDictationTarget(editorInstance));
+    return () => host.registerDictationTarget?.(null);
+  }, [editorInstance, host, config.editable]);
 
   // NOTE: We intentionally do NOT subscribe to diff requests here.
   // Markdown diff handling is fully implemented in TabEditor.tsx using Lexical's

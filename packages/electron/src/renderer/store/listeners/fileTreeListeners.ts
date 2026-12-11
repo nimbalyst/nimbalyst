@@ -24,6 +24,8 @@ import {
   buildFileTreeForest,
   normalizeTreePath,
   replaceFolderChildren,
+  findTreeFolder,
+  mergeFolderListing,
   keepLoadedTruncatedChildren,
   findExpandedTruncatedFolders,
   expandedDirsAtom,
@@ -164,6 +166,25 @@ export function initFileTreeListeners(workspacePath: string): () => void {
     cleanups.push(cleanup);
   }
 
+  // An add or delete names the folders whose entries changed. Each is relisted
+  // one level deep and folded into the tree it already holds, instead of the
+  // whole root being re-walked and resent (HomeScanner: 389,492 items and a
+  // 68.1MB reply per rebuild; NIM-7871). Batches run one at a time so two
+  // relists of the same folder cannot interleave.
+  let relistChain: Promise<void> = Promise.resolve();
+  if (window.electronAPI.on) {
+    const cleanup = window.electronAPI.on(
+      'workspace-file-tree-folders-changed',
+      (data: { rootPath: string; folders: string[] }) => {
+        if (disposed || !data?.rootPath || !Array.isArray(data.folders)) return;
+        relistChain = relistChain
+          .then(() => relistChangedFolders(data.rootPath, data.folders, () => disposed))
+          .catch((error) => console.error('[fileTreeListeners] Folder relist failed:', error));
+      }
+    );
+    cleanups.push(cleanup);
+  }
+
   // Attach/detach: reload the affected root and republish.
   if (window.electronAPI.on) {
     // `electronAPI.on` strips Electron's event argument, so the payload is the
@@ -210,6 +231,62 @@ export function initFileTreeListeners(workspacePath: string): () => void {
     treesByRoot = {};
     cleanups.forEach(cleanup => cleanup?.());
   };
+}
+
+/**
+ * Relist each changed folder against the loaded tree. A folder the tree does
+ * not show (created, or its own event was missed) is handled by relisting the
+ * nearest ancestor it does show; a folder that no longer exists, by relisting
+ * its parent. Folders whose contents were never loaded are skipped: nothing
+ * there is on screen or visible to the filters. Shallow folders go first, so
+ * a new folder is read in full once and its descendants then relist cheaply.
+ */
+async function relistChangedFolders(
+  rootPath: string,
+  folders: string[],
+  isDisposed: () => boolean,
+): Promise<void> {
+  const root = normalizeTreePath(rootPath);
+  const parentOf = (p: string) => p.slice(0, Math.max(p.lastIndexOf('/'), 0)) || '/';
+  const ordered = [...new Set(folders.map(normalizeTreePath))]
+    .filter((f) => f === root || f.startsWith(`${root}/`))
+    .sort((a, b) => a.split('/').length - b.split('/').length);
+
+  for (const folder of ordered) {
+    let target = folder;
+    for (;;) {
+      if (isDisposed() || !treesByRoot[rootPath]) return;
+      const atRoot = target === root;
+      const node = atRoot ? undefined : findTreeFolder(treesByRoot[rootPath], target);
+      if (!atRoot && !node) {
+        target = parentOf(target);
+        continue;
+      }
+      if (node?.childrenTruncated && !node.children?.length) break;
+
+      const listing = (await window.electronAPI.invoke('get-folder-listing', target)) as RendererFileTreeItem[] | null;
+      if (isDisposed() || !treesByRoot[rootPath]) return;
+      if (listing === null) {
+        if (atRoot) break;
+        target = parentOf(target);
+        continue;
+      }
+
+      const previous = atRoot ? treesByRoot[rootPath] : findTreeFolder(treesByRoot[rootPath], target)?.children;
+      const { children, newDirs } = mergeFolderListing(previous, listing);
+      for (const newDir of newDirs) {
+        const contents = await window.electronAPI.getFolderContents(newDir);
+        if (isDisposed()) return;
+        const index = children.findIndex((c) => c.path === newDir);
+        if (index >= 0) {
+          const { childrenTruncated: _unread, ...rest } = children[index];
+          children[index] = { ...rest, children: Array.isArray(contents) ? contents : [] };
+        }
+      }
+      applyLoadedFolderContents(atRoot ? rootPath : target, children);
+      break;
+    }
+  }
 }
 
 /** The workspace root that owns `path`, or null when no root contains it. */

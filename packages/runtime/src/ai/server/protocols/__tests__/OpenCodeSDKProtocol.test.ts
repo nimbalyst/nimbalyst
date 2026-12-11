@@ -935,6 +935,126 @@ describe('OpenCodeSDKProtocol', () => {
       }
     });
 
+    describe('OpenCode CLI versions (#2029)', () => {
+      afterEach(() => {
+        OpenCodeServerManager.cliVersionProbeOverride = null;
+      });
+
+      it('fails session start naming the installed version when the server reports an unknown major', async () => {
+        mockFetch.mockResolvedValue({
+          ok: true,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({ healthy: true, version: '3.0.0' }),
+        } as any);
+        const { loadSdkModule, createFn } = createMockSdkModule([]);
+        const protocol = new OpenCodeSDKProtocol(loadSdkModule);
+
+        await expect(protocol.createSession({ workspacePath: '/tmp/test' })).rejects.toThrow(
+          /OpenCode CLI 3\.0\.0.*supports OpenCode CLI 1\.x and 2\.x/s,
+        );
+        expect(createFn).not.toHaveBeenCalled();
+        expect(OpenCodeServerManager.getInstance().isRunning).toBe(false);
+      });
+
+      it('falls back to the CLI version when the health endpoint has no version', async () => {
+        mockFetch.mockResolvedValue({ ok: true });
+        OpenCodeServerManager.cliVersionProbeOverride = async () => 'opencode v3.1.0';
+        const { loadSdkModule } = createMockSdkModule([]);
+        const protocol = new OpenCodeSDKProtocol(loadSdkModule);
+
+        await expect(protocol.createSession({ workspacePath: '/tmp/test' })).rejects.toThrow(/3\.1\.0/);
+      });
+
+      it('runs a 2.x session through the 2.x API using the password the server printed', async () => {
+        // Responses and events recorded from a real `opencode serve` 2.5.1.
+        const fixture = (await import('../../providers/openCode/__tests__/fixtures/opencode-2.5.1.json')).default as any;
+        const sessionId = fixture.toolTurn.find((e: any) => e.data?.sessionID).data.sessionID;
+        const childProcess = await import('child_process');
+        (childProcess.spawn as unknown as ReturnType<typeof vi.fn>).mockImplementationOnce(() => {
+          const proc = new EventEmitter() as any;
+          proc.kill = vi.fn();
+          proc.stdin = null;
+          proc.stdout = new EventEmitter();
+          proc.stderr = new EventEmitter();
+          proc.pid = 12345;
+          queueMicrotask(() => {
+            proc.stdout.emit('data', Buffer.from('server listening on http://127.0.0.1:19999\nserver password printed-pw\n'));
+          });
+          return proc;
+        });
+        OpenCodeServerManager.cliVersionProbeOverride = async () => 'opencode v2.5.1';
+
+        const requests: Array<{ method: string; path: string; auth?: string; body?: any }> = [];
+        mockFetch.mockImplementation((async (url: string, init?: RequestInit) => {
+          const path = new URL(url).pathname;
+          const method = init?.method ?? 'GET';
+          const headers = (init?.headers ?? {}) as Record<string, string>;
+          requests.push({ method, path, auth: headers.authorization, ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) });
+          if (path === '/global/health') {
+            return new Response('<html></html>', { status: 200, headers: { 'content-type': 'text/html' } });
+          }
+          if (method === 'POST' && path === '/api/session') {
+            return new Response(JSON.stringify({ data: { ...fixture.sessionCreate.data, id: sessionId } }), { status: 200 });
+          }
+          if (path === '/api/event') {
+            const sse = fixture.toolTurn.map((e: any) => `data: ${JSON.stringify(e)}\n\n`).join('');
+            return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+          }
+          if (path.endsWith('/prompt')) {
+            return new Response(JSON.stringify({ data: { id: 'msg_1' } }), { status: 200 });
+          }
+          return new Response(null, { status: 204 });
+        }) as any);
+
+        const { loadSdkModule, createFn } = createMockSdkModule([]);
+        const protocol = new OpenCodeSDKProtocol(loadSdkModule);
+
+        const session = await protocol.createSession({ workspacePath: '/tmp/test', model: 'opencode:opencode/big-pickle' });
+        expect(session.id).toBe(sessionId);
+        expect(createFn).not.toHaveBeenCalled();
+        expect(OpenCodeServerManager.getInstance().cliVersion).toBe('2.5.1');
+
+        const events: any[] = [];
+        for await (const event of protocol.sendMessage(session, { content: 'run echo hello' } as any)) {
+          events.push(event);
+        }
+
+        const toolResult = events.find((e) => e.type === 'tool_result');
+        expect(toolResult.toolResult).toMatchObject({ name: 'shell', result: { success: true, result: 'hello\n' } });
+        const complete = events.find((e) => e.type === 'complete');
+        expect(complete.content).toBe('done');
+        expect(complete.metadata.openCodeModelId).toBe('opencode:opencode/big-pickle');
+        expect(events.some((e) => e.type === 'error')).toBe(false);
+
+        const auth = `Basic ${Buffer.from('opencode:printed-pw').toString('base64')}`;
+        const apiRequests = requests.filter((r) => r.path.startsWith('/api/'));
+        expect(apiRequests.every((r) => r.auth === auth)).toBe(true);
+        expect(apiRequests.find((r) => r.path === '/api/session')!.body).toEqual({ location: { directory: '/tmp/test' } });
+        expect(apiRequests.find((r) => r.path.endsWith('/model'))!.body).toEqual({
+          model: { id: 'big-pickle', providerID: 'opencode' },
+        });
+        expect(apiRequests.find((r) => r.path.endsWith('/prompt'))!.body).toEqual({ text: 'run echo hello' });
+      });
+
+      it('starts normally when the installed CLI is 1.x', async () => {
+        mockFetch.mockResolvedValue({ ok: true });
+        OpenCodeServerManager.cliVersionProbeOverride = async () => '1.19.6';
+        const { loadSdkModule } = createMockSdkModule([]);
+        const protocol = new OpenCodeSDKProtocol(loadSdkModule);
+
+        const session = await protocol.createSession({ workspacePath: '/tmp/test' });
+        expect(session.id).toBe('oc-session-1');
+      });
+
+      it('fails session start instead of continuing with an undefined session id', async () => {
+        const { loadSdkModule, createFn } = createMockSdkModule([]);
+        createFn.mockResolvedValueOnce({} as any);
+        const protocol = new OpenCodeSDKProtocol(loadSdkModule);
+
+        await expect(protocol.createSession({ workspacePath: '/tmp/test' })).rejects.toThrow(/no session id/i);
+      });
+    });
+
     it('surfaces a missing-CLI spawn error instead of a generic timeout', async () => {
       const childProcess = await import('child_process');
       (childProcess.spawn as unknown as ReturnType<typeof vi.fn>).mockImplementationOnce(() => {

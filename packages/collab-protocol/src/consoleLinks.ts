@@ -64,7 +64,8 @@ export type ConsoleCitationInputKind = 'prompt' | 'answer' | 'comment';
 export type ConsoleCitationAgent = 'claude-code';
 
 export type ConsoleLinkTarget =
-  | { kind: 'page'; scope: ConsoleLinkScope; pageId: string }
+  /** `anchor`: the `#heading` fragment, when the link had one (#2084). */
+  | { kind: 'page'; scope: ConsoleLinkScope; pageId: string; anchor?: string }
   /** A typed page; `itemRef` is the issue key when the item has one, else its id. */
   | { kind: 'item'; scope: ConsoleLinkScope; itemRef: string }
   | { kind: 'type'; scope: ConsoleLinkScope; typeId: string }
@@ -109,7 +110,8 @@ function viewTail(view: ConsoleViewTarget): string {
   return view.marks === 'all' ? '/view/marks' : `/view/marks?kind=${view.marks}`;
 }
 
-/** The path and query of a console link, without the origin. */
+/** The path and query of a console link, without the origin. A page target's
+ * `#heading` fragment is kept, so a built link round-trips through the parser. */
 export function consoleLinkPath(target: ConsoleLinkTarget): string {
   if (target.kind === 'citation') {
     const segments = [...(target.agent ? [target.agent] : []), target.sessionId, target.inputKind, target.key];
@@ -122,7 +124,7 @@ export function consoleLinkPath(target: ConsoleLinkTarget): string {
   const local = target.scope === 'local';
   switch (target.kind) {
     case 'page':
-      return `${prefix}/${local ? 'page' : 'document'}/${enc(target.pageId)}`;
+      return `${prefix}/${local ? 'page' : 'document'}/${enc(target.pageId)}${target.anchor ? `#${enc(target.anchor)}` : ''}`;
     case 'item':
       return `${prefix}/${local ? 'item' : 'page/item'}/${enc(target.itemRef)}`;
     case 'type':
@@ -219,6 +221,11 @@ function parsePath(pathname: string, search: URLSearchParams): ConsoleLinkTarget
  * The target a console link points at, or null for any other URL, including
  * console routes that are not link targets (docs home, admin). The only place
  * one is read.
+ *
+ * A `#heading` fragment on a page link is kept on the target as `anchor`
+ * (#2084): the fragment names the heading the page should scroll to once it
+ * opens. Other targets have no heading to scroll to, so a fragment there is
+ * ignored rather than failing the parse.
  */
 export function parseConsoleLink(href: string | null | undefined, options: ConsoleLinkParseOptions = {}): ConsoleLinkTarget | null {
   if (!href) return null;
@@ -230,7 +237,11 @@ export function parseConsoleLink(href: string | null | undefined, options: Conso
   }
   const origins = [CONSOLE_LINK_ORIGIN, ...(options.origins ?? [])];
   if (!origins.includes(url.origin)) return null;
-  return parsePath(url.pathname, url.searchParams);
+  const target = parsePath(url.pathname, url.searchParams);
+  if (!target || target.kind !== 'page') return target;
+  // `dec` returns null for an absent, empty, or malformed fragment.
+  const anchor = url.hash ? dec(url.hash.slice(1)) : null;
+  return anchor ? { ...target, anchor } : target;
 }
 
 export function isConsoleLink(href: string | null | undefined, options?: ConsoleLinkParseOptions): boolean {
@@ -278,7 +289,8 @@ export function parseConsoleFeedbackRequestLink(
  * The app deep link for a console link: same path and query under
  * `nimbalyst://console`. The console's "Open in Nimbalyst" page navigates to
  * it; the desktop maps it back with `consoleLinkFromDeepLink` and opens it
- * exactly as it opens a clicked console link.
+ * exactly as it opens a clicked console link. The `#heading` fragment is kept
+ * so the anchor survives the handoff (#2084).
  */
 export function consoleLinkDeepLink(href: string): string | null {
   let url: URL;
@@ -288,7 +300,7 @@ export function consoleLinkDeepLink(href: string): string | null {
     return null;
   }
   if (!parsePath(url.pathname, url.searchParams)) return null;
-  return `${DEEP_LINK_PREFIX}${url.pathname}${url.search}`;
+  return `${DEEP_LINK_PREFIX}${url.pathname}${url.search}${url.hash}`;
 }
 
 /** The console link a `nimbalyst://console/...` deep link carries, or null. */

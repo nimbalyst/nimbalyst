@@ -1,8 +1,17 @@
 import { describe, it, expect } from "vitest";
-import { sep } from "path";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join, resolve, sep } from "path";
 import {
+  addNimAssetFile,
+  addNimAssetRoot,
+  clearNimAssetFiles,
+  clearNimAssetRoots,
   encodeNimAssetUrl,
+  resolveAuthorizedNimAssetPath,
+  normalizeNimAssetRequestedPath,
   parseRangeHeader,
+  serveMediaWithRange,
   validateNimAssetPath,
   NIM_ASSET_SCHEME,
   NIM_ASSET_HOST,
@@ -34,16 +43,16 @@ describe("nimAssetProtocol", () => {
     const roots = [ROOT, OTHER];
 
     it("accepts a PNG inside the first allowlisted root", () => {
-      expect(validateNimAssetPath(`${ROOT}/img.png`, roots)).toBe(`${ROOT}/img.png`);
+      expect(validateNimAssetPath(`${ROOT}/img.png`, roots)).toBe(resolve(`${ROOT}/img.png`));
     });
 
     it("accepts a JPG inside another allowlisted root", () => {
-      expect(validateNimAssetPath(`${OTHER}/sub/x.jpg`, roots)).toBe(`${OTHER}/sub/x.jpg`);
+      expect(validateNimAssetPath(`${OTHER}/sub/x.jpg`, roots)).toBe(resolve(`${OTHER}/sub/x.jpg`));
     });
 
     it("accepts each image extension in the allowlist", () => {
       for (const ext of [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico"]) {
-        expect(validateNimAssetPath(`${ROOT}/x${ext}`, roots)).toBe(`${ROOT}/x${ext}`);
+        expect(validateNimAssetPath(`${ROOT}/x${ext}`, roots)).toBe(resolve(`${ROOT}/x${ext}`));
       }
     });
 
@@ -89,7 +98,7 @@ describe("nimAssetProtocol", () => {
     });
 
     it("normalizes the file extension comparison case-insensitively", () => {
-      expect(validateNimAssetPath(`${ROOT}/IMG.PNG`, roots)).toBe(`${ROOT}/IMG.PNG`);
+      expect(validateNimAssetPath(`${ROOT}/IMG.PNG`, roots)).toBe(resolve(`${ROOT}/IMG.PNG`));
     });
 
     it("requires the root prefix match to be a directory boundary, not a substring prefix", () => {
@@ -103,13 +112,38 @@ describe("nimAssetProtocol", () => {
       // Documenting current behavior: if requestedAbsPath === root and the
       // root has an image extension, it passes. Realistic roots are
       // directories so this never triggers in production.
-      expect(validateNimAssetPath(`${ROOT}.png`, [`${ROOT}.png`])).toBe(`${ROOT}.png`);
+      expect(validateNimAssetPath(`${ROOT}.png`, [`${ROOT}.png`])).toBe(resolve(`${ROOT}.png`));
     });
 
-    it("serves .mp4 so video can be opened, but still rejects other binaries", () => {
-      expect(validateNimAssetPath(`${ROOT}/clip.mp4`, [ROOT])).toBe(`${ROOT}/clip.mp4`);
+    it("serves .mp4 and additional video formats, but still rejects other binaries", () => {
+      for (const ext of [".mp4", ".webm", ".mov", ".m4v", ".ogv"]) {
+        expect(validateNimAssetPath(`${ROOT}/clip${ext}`, [ROOT])).toBe(resolve(`${ROOT}/clip${ext}`));
+      }
       expect(validateNimAssetPath(`${ROOT}/archive.zip`, [ROOT])).toBeNull();
       expect(validateNimAssetPath(`${ROOT}/secrets.env`, [ROOT])).toBeNull();
+    });
+
+    it("accepts explicitly allowlisted external image/video files while keeping other external paths blocked", () => {
+      const externalClip = `${sep}external${sep}renders${sep}demo.mp4`;
+      const externalImage = `${sep}external${sep}renders${sep}thumb.png`;
+      const otherExternal = `${sep}external${sep}renders${sep}other.png`;
+      const allowedFiles = [externalClip, externalImage];
+
+      expect(validateNimAssetPath(externalClip, [ROOT], allowedFiles)).toBe(resolve(externalClip));
+      expect(validateNimAssetPath(externalImage, [ROOT], allowedFiles)).toBe(resolve(externalImage));
+      expect(validateNimAssetPath(otherExternal, [ROOT], allowedFiles)).toBeNull();
+      expect(validateNimAssetPath(`${sep}external${sep}renders${sep}secret.txt`, [ROOT], [`${sep}external${sep}renders${sep}secret.txt`])).toBeNull();
+    });
+
+    it("compares roots case-insensitively on win32", () => {
+      const upperCandidate = `${ROOT.toUpperCase()}${sep}img.png`;
+      expect(validateNimAssetPath(upperCandidate, [ROOT], undefined, "win32")).toBe(resolve(upperCandidate));
+    });
+
+    it("normalizes leading-slash Windows drive paths on win32 only", () => {
+      expect(normalizeNimAssetRequestedPath("/C:/Users/me/demo.mp4", "win32")).toBe("C:/Users/me/demo.mp4");
+      expect(normalizeNimAssetRequestedPath("///D:\\Media\\clip.webm", "win32")).toBe("D:\\Media\\clip.webm");
+      expect(normalizeNimAssetRequestedPath("/C:/Users/me/demo.mp4", "darwin")).toBe("/C:/Users/me/demo.mp4");
     });
   });
 
@@ -153,6 +187,81 @@ describe("nimAssetProtocol", () => {
       expect(parseRangeHeader("bytes=1500-1600", SIZE)).toBe("unsatisfiable");
       expect(parseRangeHeader("bytes=-0", SIZE)).toBe("unsatisfiable");
       expect(parseRangeHeader("bytes=0-", 0)).toBe("unsatisfiable");
+    });
+  });
+
+  describe("serveMediaWithRange", () => {
+    it("streams byte ranges, handles HEAD and 0-byte files, and cancels cleanly", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "nim-asset-media-"));
+      try {
+        const videoPath = join(dir, "sample.webm");
+        const payload = Buffer.from("0123456789abcdef");
+        writeFileSync(videoPath, payload);
+
+        const partial = await serveMediaWithRange(videoPath, ".webm", "bytes=4-9", "GET");
+        expect(partial.status).toBe(206);
+        expect(partial.headers.get("Content-Type")).toBe("video/webm");
+        expect(partial.headers.get("Content-Range")).toBe("bytes 4-9/16");
+        expect(partial.headers.get("Content-Length")).toBe("6");
+        expect(await partial.text()).toBe("456789");
+
+        const head = await serveMediaWithRange(videoPath, ".webm", null, "HEAD");
+        expect(head.status).toBe(200);
+        expect(head.headers.get("Content-Length")).toBe("16");
+        expect(head.body).toBeNull();
+
+        const full = await serveMediaWithRange(videoPath, ".webm", null, "GET");
+        expect(full.status).toBe(200);
+        await full.body?.cancel();
+
+        const emptyPath = join(dir, "empty.mp4");
+        writeFileSync(emptyPath, Buffer.alloc(0));
+        const emptyResp = await serveMediaWithRange(emptyPath, ".mp4", null, "GET");
+        expect(emptyResp.status).toBe(200);
+        expect(emptyResp.headers.get("Content-Length")).toBe("0");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe("resolveAuthorizedNimAssetPath", () => {
+    it("authorizes an opened file by its real target, so retargeting it with a symlink cannot reach outside files", async () => {
+      const base = realpathSync(mkdtempSync(join(tmpdir(), "nim-asset-auth-")));
+      try {
+        const workspace = join(base, "workspace");
+        const outside = join(base, "outside");
+        const opened = join(base, "opened");
+        for (const d of [workspace, outside, opened]) mkdirSync(d);
+        clearNimAssetFiles();
+        clearNimAssetRoots();
+        addNimAssetRoot(workspace);
+
+        // A file opened from outside the workspace is served.
+        const preview = join(opened, "preview.png");
+        writeFileSync(preview, "png");
+        addNimAssetFile(preview);
+        expect(await resolveAuthorizedNimAssetPath(preview)).toBe(preview);
+
+        // Swapped for a symlink to another outside file: the opened path no longer authorizes it.
+        const secret = join(outside, "private.png");
+        writeFileSync(secret, "secret");
+        unlinkSync(preview);
+        symlinkSync(secret, preview);
+        expect(await resolveAuthorizedNimAssetPath(preview)).toBeNull();
+
+        // An opened symlink is authorized for the target it pointed at when opened.
+        const linkTarget = join(outside, "clip.mp4");
+        writeFileSync(linkTarget, "mp4");
+        const link = join(opened, "clip.mp4");
+        symlinkSync(linkTarget, link);
+        addNimAssetFile(link);
+        expect(await resolveAuthorizedNimAssetPath(link)).toBe(linkTarget);
+      } finally {
+        clearNimAssetFiles();
+        clearNimAssetRoots();
+        rmSync(base, { recursive: true, force: true });
+      }
     });
   });
 });

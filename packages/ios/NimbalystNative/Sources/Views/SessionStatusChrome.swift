@@ -10,11 +10,11 @@ struct SessionStatusIndicator: View {
         session.isExecuting || session.hasQueuedPrompts || session.contextUsagePercent != nil
     }
 
-    static func modelLabel(for session: Session) -> String? {
-        ModelLabel.shortLabel(provider: session.provider, model: session.model)
+    static func modelLabel(for session: Session, catalog: ModelCatalog) -> String? {
+        ModelLabel.shortLabel(provider: session.provider, model: session.model, catalog: catalog)
     }
 
-    static func subtitle(for session: Session) -> String {
+    static func subtitle(for session: Session, catalog: ModelCatalog) -> String {
         let status: String?
         if session.hasQueuedPrompts {
             status = "Waiting for response"
@@ -23,7 +23,7 @@ struct SessionStatusIndicator: View {
         } else {
             status = nil
         }
-        return [modelLabel(for: session), status].compactMap { $0 }.joined(separator: " · ")
+        return [modelLabel(for: session, catalog: catalog), status].compactMap { $0 }.joined(separator: " · ")
     }
 
     var body: some View {
@@ -36,7 +36,7 @@ struct SessionStatusIndicator: View {
             } else if session.isExecuting {
                 ProgressView()
                     .controlSize(.small)
-                    .tint(NimbalystColors.primary)
+                    .tint(NimbalystColors.success)
                     .accessibilityLabel("Executing")
             }
 

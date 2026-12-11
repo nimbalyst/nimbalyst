@@ -1,4 +1,6 @@
 import { BrowserWindow } from "electron";
+import { readFileSync } from "fs";
+import * as path from "path";
 import { findWindowByWorkspace } from "../window/WindowManager";
 import { notifyWorkspaceWindowAvailable } from "../window/workspaceWindowAvailability";
 import {
@@ -332,7 +334,84 @@ function resolveExtensionToolsWorkspacePathSync(
     return projectPath;
   }
 
+  // Cold cache (#2081): a session's MCP config is built synchronously before
+  // any MCP connection has run the async worktree lookup, so the first session
+  // in a worktree got no extension servers. Read the project from the
+  // worktree's own .git file, and warm the database cache for later calls.
+  // The .git answer is consulted whenever the database has no project for the
+  // path, including when it answered null (a worktree it never recorded), so
+  // tools advertised by the first lookup stay resolvable at dispatch.
+  if (!projectPath) {
+    if (!worktreeToProjectPathCache.has(workspacePath)) warmWorktreeProjectPathCache(workspacePath);
+    const gitProjectPath = projectPathFromGitWorktreeFile(workspacePath);
+    if (
+      gitProjectPath &&
+      (extensionToolsByWorkspace.has(gitProjectPath) || registryGetBackendTools(gitProjectPath).length > 0)
+    ) {
+      return gitProjectPath;
+    }
+  }
+
   return workspacePath;
+}
+
+const worktreeLookupsInFlight = new Set<string>();
+
+/** Fire-and-forget database lookup that fills worktreeToProjectPathCache. */
+function warmWorktreeProjectPathCache(workspacePath: string): void {
+  if (worktreeLookupsInFlight.has(workspacePath)) return;
+  worktreeLookupsInFlight.add(workspacePath);
+  void (async () => {
+    try {
+      const { getDatabase } = await import("../database/initialize");
+      const { createWorktreeStore } = await import("../services/WorktreeStore");
+      const worktree = await createWorktreeStore(getDatabase()).getByPath(workspacePath);
+      if (!worktreeToProjectPathCache.has(workspacePath)) {
+        worktreeToProjectPathCache.set(workspacePath, worktree ? worktree.projectPath : null);
+      }
+    } catch {
+      // Transient database errors are not cached; the next call tries again.
+    } finally {
+      worktreeLookupsInFlight.delete(workspacePath);
+    }
+  })();
+}
+
+// Worktree path -> main checkout path read from the worktree's .git file, or
+// null when the path is not a linked git worktree. Kept apart from
+// worktreeToProjectPathCache, which holds only the database's answer.
+const gitWorktreeProjectPathCache = new Map<string, string | null>();
+
+/**
+ * The main checkout of a linked git worktree, read from files only: the
+ * worktree's `.git` file names `<repo>/.git/worktrees/<name>`, whose
+ * `commondir` names the shared `.git` folder. No git process, and the answer
+ * (including "not a worktree") is cached, so the two small synchronous reads
+ * happen at most once per path for the life of the process (#2081). They are
+ * synchronous because the MCP config loader that needs them is synchronous.
+ */
+function projectPathFromGitWorktreeFile(workspacePath: string): string | null {
+  if (gitWorktreeProjectPathCache.has(workspacePath)) {
+    return gitWorktreeProjectPathCache.get(workspacePath) ?? null;
+  }
+  let projectPath: string | null = null;
+  try {
+    const match = /^gitdir:\s*(.+)$/m.exec(readFileSync(path.join(workspacePath, ".git"), "utf8"));
+    if (match) {
+      const gitDir = path.resolve(workspacePath, match[1].trim());
+      let commonDir = path.dirname(path.dirname(gitDir));
+      try {
+        commonDir = path.resolve(gitDir, readFileSync(path.join(gitDir, "commondir"), "utf8").trim());
+      } catch {
+        // Older layouts have no commondir file; <common>/worktrees/<name> is the default.
+      }
+      if (path.basename(commonDir) === ".git") projectPath = path.dirname(commonDir);
+    }
+  } catch {
+    // No .git file (a plain folder, or the main checkout with a .git folder).
+  }
+  gitWorktreeProjectPathCache.set(workspacePath, projectPath);
+  return projectPath;
 }
 
 /**

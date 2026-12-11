@@ -13,6 +13,8 @@ import {
   type SharedDocument,
 } from '../../store/atoms/collabDocuments';
 import { windowModeAtom } from '../../store/atoms/windowMode';
+import { store as globalStore } from '@nimbalyst/runtime/store';
+import { settingAtom } from '../../store/atoms/settingAtomFamily';
 import { openNavigationDialogRequestAtom } from '../../store/atoms/appCommands';
 
 const { openUnifiedQuickOpenMock } = vi.hoisted(() => ({
@@ -39,9 +41,7 @@ vi.mock('@nimbalyst/runtime/ui/icons/ProviderIcons', async (importOriginal) => (
   ProviderIcon: () => null,
 }));
 
-vi.mock('posthog-js/react', () => ({
-  usePostHog: () => undefined,
-}));
+vi.mock('../../analytics/track', () => ({ track: vi.fn(), setTraits: vi.fn(), analyticsClient: { capture: vi.fn(), people: { set: vi.fn() } } }));
 
 import { UnifiedQuickOpen } from '../UnifiedQuickOpen';
 import { NavigationDialogKeyboardHandler } from '../NavigationDialogKeyboardHandler';
@@ -647,6 +647,22 @@ describe('UnifiedQuickOpen — Team tab', () => {
     fireEvent.keyDown(window, { key: 'd', code: 'KeyD', ctrlKey: true, shiftKey: true });
 
     expect(screen.getByRole('tab', { name: /Team/ }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('leaves Cmd+Shift+D alone in the open palette while Team Quick Open is turned off', async () => {
+    const store = createStore();
+    store.set(activeWorkspacePathAtom, WORKSPACE);
+    activateTeam(store);
+    await globalStore.set(settingAtom('keyboard.disabledShortcuts'), ['window.teamQuickOpen']);
+    try {
+      renderQuickOpen({ initialTab: 'files' }, store);
+      const event = new KeyboardEvent('keydown', { key: 'd', code: 'KeyD', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true });
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(screen.getByRole('tab', { name: /Team/ }).getAttribute('aria-selected')).toBe('false');
+    } finally {
+      await globalStore.set(settingAtom('keyboard.disabledShortcuts'), []);
+    }
   });
 
   it('opens on Team with Cmd+Shift+D only when the workspace has a team', async () => {

@@ -2,6 +2,8 @@
  * Registry of available AI models with dynamic fetching
  */
 
+import { LMSTUDIO_DEFAULT_BASE_URL } from './providers/lmStudioDefaults';
+import { registerModelEffortLevels } from './effortLevels';
 import {
   AIModel,
   AIProviderType,
@@ -41,6 +43,8 @@ const PROVIDER_API_KEY_SOURCE: Readonly<Record<AIProviderType, string | null>> =
 
   // Its base URL travels separately, as the fourth argument.
   lmstudio: null,
+  // Each endpoint's optional key is read by the provider's endpoint source.
+  'openai-compatible': null,
 
   'claude-code': null,
   'claude-code-cli': null,
@@ -140,6 +144,7 @@ export class ModelRegistry {
             refreshedAt: Date.now(),
           });
           this.cachedModels.set(provider, models);
+          if (provider === 'openai-codex') registerModelEffortLevels(models);
         }
         return models;
       })
@@ -195,7 +200,10 @@ export class ModelRegistry {
         return OpenCodeProvider.getModels(workspacePath);
       case 'lmstudio':
         const { LMStudioProvider } = await import('./providers/LMStudioProvider');
-        return LMStudioProvider.getModels(baseUrl || 'http://127.0.0.1:1234');
+        return LMStudioProvider.getModels(baseUrl || LMSTUDIO_DEFAULT_BASE_URL);
+      case 'openai-compatible':
+        const { OpenAICompatibleProvider } = await import('./providers/OpenAICompatibleProvider');
+        return OpenAICompatibleProvider.listModels();
       case 'copilot-cli':
         const { CopilotCLIProvider } = await import('./providers/CopilotCLIProvider');
         return CopilotCLIProvider.getModels();
@@ -206,8 +214,8 @@ export class ModelRegistry {
         const { CursorAgentProvider } = await import('./providers/CursorAgentProvider');
         return CursorAgentProvider.getModels();
       case 'antigravity-gemini-agent':
-        const { GeminiAntigravityProvider } = await import('./providers/GeminiAntigravityProvider');
-        return GeminiAntigravityProvider.getModels();
+        const { GeminiCodingAgentProvider } = await import('./providers/GeminiCodingAgentProvider');
+        return GeminiCodingAgentProvider.getModels();
       default:
         return assertExhaustiveProvider(provider);
     }
@@ -223,7 +231,7 @@ export class ModelRegistry {
       return JSON.stringify([provider, workspacePath ?? null]);
     }
     if (provider === 'lmstudio') {
-      return JSON.stringify([provider, baseUrl ?? 'http://127.0.0.1:1234']);
+      return JSON.stringify([provider, baseUrl ?? LMSTUDIO_DEFAULT_BASE_URL]);
     }
     return JSON.stringify([provider]);
   }
@@ -307,6 +315,9 @@ export class ModelRegistry {
       case 'lmstudio':
         const { LMStudioProvider } = await import('./providers/LMStudioProvider');
         return LMStudioProvider.getDefaultModel();
+      case 'openai-compatible':
+        const { OpenAICompatibleProvider: OACP } = await import('./providers/OpenAICompatibleProvider');
+        return OACP.getDefaultModel();
       case 'copilot-cli':
         const { CopilotCLIProvider: CLP } = await import('./providers/CopilotCLIProvider');
         return CLP.getDefaultModel();
@@ -317,7 +328,7 @@ export class ModelRegistry {
         const { CursorAgentProvider: CAP } = await import('./providers/CursorAgentProvider');
         return CAP.getDefaultModel();
       case 'antigravity-gemini-agent':
-        const { GeminiAntigravityProvider: GAP } = await import('./providers/GeminiAntigravityProvider');
+        const { GeminiCodingAgentProvider: GAP } = await import('./providers/GeminiCodingAgentProvider');
         return GAP.getDefaultModel();
       default:
         assertExhaustiveProvider(provider);
@@ -335,6 +346,30 @@ export class ModelRegistry {
    */
   static getCachedModels(provider: AIProviderType): AIModel[] | undefined {
     return this.cachedModels.get(provider);
+  }
+
+  private static catalogListeners = new Set<(provider: AIProviderType) => void>();
+
+  /**
+   * Run `listener` when a provider learns that its catalog changed outside a
+   * read (the Gemini language server came up, a Codex ACP session reported
+   * its models). The host uses it to tell open model menus to re-read (#1895).
+   */
+  static onCatalogChanged(listener: (provider: AIProviderType) => void): () => void {
+    this.catalogListeners.add(listener);
+    return () => this.catalogListeners.delete(listener);
+  }
+
+  /** Drop the provider's cached catalog and announce the change. */
+  static notifyCatalogChanged(provider: AIProviderType): void {
+    this.clearCache(provider);
+    for (const listener of this.catalogListeners) {
+      try {
+        listener(provider);
+      } catch (error) {
+        console.error('[ModelRegistry] catalog listener failed:', error);
+      }
+    }
   }
 
   /**

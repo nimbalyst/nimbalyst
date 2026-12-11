@@ -1,6 +1,14 @@
 import React, { useState, useEffect } from 'react';
-import { useAtomValue } from 'jotai';
+import { useAtomValue, useSetAtom } from 'jotai';
 import { KeyboardShortcuts, getShortcutDisplay } from '../../../shared/KeyboardShortcuts';
+import {
+  SHORTCUT_INFO,
+  getShortcutChord,
+  isShortcutConfigurable,
+  type ShortcutId,
+} from '../../../shared/shortcutRegistry';
+import { settingAtom } from '../../store/atoms/settingAtomFamily';
+import { restoreShortcutDefaultsAtom, setShortcutEnabledAtom } from '../../keyboard/shortcutToggles';
 import {
   getRegisteredKeybindings,
   subscribeToCommandRegistry,
@@ -8,19 +16,29 @@ import {
 } from '../../extensions/commands/ExtensionCommandRegistry';
 import { getExtensionLoader } from '@nimbalyst/runtime';
 import { CANVAS_SHORTCUT_TABLE } from '@nimbalyst/runtime/canvas/canvasKeymap';
-import { developerModeAtom } from '../../store/atoms/appSettings';
+import { chatSendKeyAtom, developerModeAtom } from '../../store/atoms/appSettings';
+import { dictationEnabledAtom } from '../../store/atoms/dictation';
 
 interface KeyboardShortcutsDialogProps {
   isOpen: boolean;
   onClose: () => void;
 }
 
+interface ShortcutRow {
+  label: string;
+  shortcut: string;
+  /** Registry id; rows with one that can be turned off get an on/off switch. */
+  id?: ShortcutId;
+}
+
 interface ShortcutGroup {
   title: string;
-  shortcuts: Array<{
-    label: string;
-    shortcut: string;
-  }>;
+  shortcuts: ShortcutRow[];
+}
+
+/** A row for an application shortcut, labelled and bound from the registry. */
+function row(id: ShortcutId): ShortcutRow {
+  return { id, label: SHORTCUT_INFO[id].label, shortcut: getShortcutChord(id) };
 }
 
 type TabId = 'general' | 'editor' | 'extensions';
@@ -105,6 +123,11 @@ export function KeyboardShortcutsDialog({ isOpen, onClose }: KeyboardShortcutsDi
   const [activeTab, setActiveTab] = useState<TabId>('general');
   const [extensionGroups, setExtensionGroups] = useState<ShortcutGroup[]>([]);
   const developerMode = useAtomValue(developerModeAtom);
+  const dictationEnabled = useAtomValue(dictationEnabledAtom);
+  const chatSendKey = useAtomValue(chatSendKeyAtom);
+  const disabledShortcuts = useAtomValue(settingAtom('keyboard.disabledShortcuts'));
+  const setShortcutEnabled = useSetAtom(setShortcutEnabledAtom);
+  const restoreShortcutDefaults = useSetAtom(restoreShortcutDefaultsAtom);
 
   // Handle Escape key to close dialog
   useEffect(() => {
@@ -138,80 +161,98 @@ export function KeyboardShortcutsDialog({ isOpen, onClose }: KeyboardShortcutsDi
     {
       title: 'File',
       shortcuts: [
-        { label: 'New File / New Session', shortcut: KeyboardShortcuts.file.newFile }, // shared/KeyboardShortcuts.ts:9 - Cmd+N
-        { label: 'Launch Session Popup', shortcut: KeyboardShortcuts.file.sessionLaunchPopup }, // shared/KeyboardShortcuts.ts:11 - Cmd+Shift+N
-        { label: 'New Tracker Item', shortcut: KeyboardShortcuts.file.trackerQuickCreate },
-        { label: 'New Browser Tab', shortcut: KeyboardShortcuts.file.newBrowserTab }, // shared/KeyboardShortcuts.ts:12 - Cmd+Shift+B
-        { label: 'Open File', shortcut: KeyboardShortcuts.file.open }, // shared/KeyboardShortcuts.ts:13 - Cmd+O
-        { label: 'Save', shortcut: KeyboardShortcuts.file.save }, // shared/KeyboardShortcuts.ts:14 - Cmd+S
-        { label: 'Close Tab', shortcut: KeyboardShortcuts.file.closeTab }, // shared/KeyboardShortcuts.ts:15 - Cmd+W
-        { label: 'Reopen Closed Tab', shortcut: KeyboardShortcuts.file.reopenClosedTab }, // shared/KeyboardShortcuts.ts:16 - Cmd+Shift+T
-        { label: 'Close Project', shortcut: KeyboardShortcuts.file.closeProject }, // shared/KeyboardShortcuts.ts:17 - Cmd+Shift+W
-        { label: 'Quit', shortcut: KeyboardShortcuts.file.quit }, // shared/KeyboardShortcuts.ts:18 - Cmd+Q
+        row('file.newFile'),
+        row('file.newSession'),
+        row('file.sessionLaunchPopup'),
+        row('file.trackerQuickCreate'),
+        row('file.newBrowserTab'),
+        row('file.open'),
+        row('file.save'),
+        row('file.closeTab'),
+        row('file.reopenClosedTab'),
+        row('file.closeProject'),
+        row('file.quit'),
       ],
     },
     {
       title: 'Edit',
       shortcuts: [
-        { label: 'Undo', shortcut: KeyboardShortcuts.edit.undo }, // shared/KeyboardShortcuts.ts:23 - Cmd+Z
-        { label: 'Redo', shortcut: KeyboardShortcuts.edit.redo }, // shared/KeyboardShortcuts.ts:24 - Cmd+Shift+Z
-        { label: 'Cut', shortcut: KeyboardShortcuts.edit.cut }, // shared/KeyboardShortcuts.ts:25 - Cmd+X
-        { label: 'Copy', shortcut: KeyboardShortcuts.edit.copy }, // shared/KeyboardShortcuts.ts:26 - Cmd+C
-        { label: 'Paste', shortcut: KeyboardShortcuts.edit.paste }, // shared/KeyboardShortcuts.ts:28 - Cmd+V
-        { label: 'Paste as Text', shortcut: KeyboardShortcuts.edit.pasteAsText }, // shared/KeyboardShortcuts.ts:29 - Cmd+Shift+V
-        { label: 'Select All', shortcut: KeyboardShortcuts.edit.selectAll }, // shared/KeyboardShortcuts.ts:29 - Cmd+A
-        { label: 'Find', shortcut: KeyboardShortcuts.edit.find }, // shared/KeyboardShortcuts.ts:30 - Cmd+F
-        { label: 'Find Next', shortcut: KeyboardShortcuts.edit.findNext }, // shared/KeyboardShortcuts.ts:31 - Cmd+G
-        { label: 'Find Previous', shortcut: KeyboardShortcuts.edit.findPrevious }, // shared/KeyboardShortcuts.ts:32 - Cmd+Shift+G
-        { label: 'View Local History', shortcut: KeyboardShortcuts.edit.viewHistory }, // shared/KeyboardShortcuts.ts:34 - Cmd+Y
-        { label: 'Approve Current Action', shortcut: KeyboardShortcuts.edit.approve }, // shared/KeyboardShortcuts.ts:35 - Cmd+Enter
-        { label: 'Reject Current Action', shortcut: KeyboardShortcuts.edit.reject }, // shared/KeyboardShortcuts.ts:36 - Cmd+Shift+Backspace
+        row('edit.undo'),
+        row('edit.redo'),
+        row('edit.cut'),
+        row('edit.copy'),
+        row('edit.copyMarkdown'),
+        row('edit.paste'),
+        row('edit.pasteAsText'),
+        row('edit.selectAll'),
+        row('edit.find'),
+        row('edit.findNext'),
+        row('edit.findPrevious'),
+        row('edit.viewHistory'),
+        row('edit.viewFolderHistory'),
+        row('edit.approve'),
+        row('edit.reject'),
+        // Follows Settings > Advanced > Send AI Messages With (chatSendKey.ts).
+        { label: 'Send AI Message', shortcut: chatSendKey === 'mod-enter' ? 'Cmd+Enter' : 'Enter' },
+        { label: 'New Line in AI Message', shortcut: chatSendKey === 'mod-enter' ? 'Enter' : 'Shift+Enter' },
+        { label: 'Queue AI Message (while running)', shortcut: 'Cmd+Shift+Enter' }, // AIInput.tsx
         { label: 'Toggle Plan Mode (Claude Code)', shortcut: 'Shift+Tab' }, // AIInput.tsx - toggle between Plan/Agent mode
         { label: 'Fill in suggested next prompt (empty input)', shortcut: 'Tab' }, // AIInput.tsx - promptSuggestionKeys.ts
         { label: 'Choose AI Model (AI input focused)', shortcut: 'Cmd+Shift+M' }, // AIInput.tsx
         { label: 'Next / Previous AI menu (model, effort, actions)', shortcut: 'Tab / Shift+Tab' }, // AIInputControls.tsx
+        // Hidden when Dictation is off in Settings: no hints for a disabled feature.
+        ...(dictationEnabled
+          ? [row('dictation.holdToTalk')] // dictation/dictationShortcut.ts
+          : []),
       ],
     },
     {
       title: 'View',
       shortcuts: [
-        { label: 'Files Mode', shortcut: KeyboardShortcuts.view.filesMode }, // shared/KeyboardShortcuts.ts:42 - Cmd+E
-        { label: 'Agent Mode', shortcut: KeyboardShortcuts.view.agentMode }, // shared/KeyboardShortcuts.ts:43 - Cmd+K
-        { label: 'Session Kanban View', shortcut: KeyboardShortcuts.window.kanbanView }, // shared/KeyboardShortcuts.ts:81 - Cmd+Shift+K
-        { label: 'Toggle AI Chat Panel', shortcut: KeyboardShortcuts.view.toggleAIChat }, // shared/KeyboardShortcuts.ts:46 - Cmd+Shift+A
-        { label: 'Toggle Bottom Panel', shortcut: KeyboardShortcuts.view.toggleBottomPanel }, // shared/KeyboardShortcuts.ts:47 - Cmd+J
-        { label: 'Toggle Terminal Panel', shortcut: KeyboardShortcuts.view.toggleTerminalPanel }, // shared/KeyboardShortcuts.ts:48 - Ctrl+`
-        { label: 'Toggle Claude CLI Terminal Drawer', shortcut: KeyboardShortcuts.view.toggleCliTerminalDrawer }, // Ctrl+Shift+` — active claude-code-cli session only
-        { label: 'Tracker Mode', shortcut: KeyboardShortcuts.view.trackerMode }, // shared/KeyboardShortcuts.ts:49 - Cmd+T
-        { label: 'Wiki', shortcut: KeyboardShortcuts.view.collabMode }, // shared/KeyboardShortcuts.ts:50 - Cmd+D
-        { label: 'Organization', shortcut: KeyboardShortcuts.view.orgMode }, // Cmd+Alt+M — only when the project belongs to an organization
-        { label: 'Toggle Sidebar', shortcut: KeyboardShortcuts.view.toggleSidebar }, // shared/KeyboardShortcuts.ts:51 - Cmd+B
-        { label: 'Toggle Expanded Tab', shortcut: KeyboardShortcuts.view.toggleExpandedTab }, // Shift+Escape — same as double-clicking a tab
-        { label: 'Navigate Back', shortcut: KeyboardShortcuts.view.navigateBack }, // shared/KeyboardShortcuts.ts:52 - Cmd+[
-        { label: 'Navigate Forward', shortcut: KeyboardShortcuts.view.navigateForward }, // shared/KeyboardShortcuts.ts:53 - Cmd+]
-        { label: 'Next Tab', shortcut: KeyboardShortcuts.view.nextTab }, // shared/KeyboardShortcuts.ts:56 - Cmd+Option+Right
-        { label: 'Previous Tab', shortcut: KeyboardShortcuts.view.prevTab }, // shared/KeyboardShortcuts.ts:57 - Cmd+Option+Left
-        { label: 'Actual Size', shortcut: KeyboardShortcuts.view.actualSize }, // shared/KeyboardShortcuts.ts:60 - Cmd+0
-        { label: 'Zoom In', shortcut: KeyboardShortcuts.view.zoomIn }, // shared/KeyboardShortcuts.ts:61 - Cmd+Plus
-        { label: 'Zoom Out', shortcut: KeyboardShortcuts.view.zoomOut }, // shared/KeyboardShortcuts.ts:62 - Cmd+-
-        { label: 'Toggle Full Screen', shortcut: KeyboardShortcuts.view.toggleFullScreen }, // shared/KeyboardShortcuts.ts:70 - Ctrl+Cmd+F
+        row('view.filesMode'),
+        row('view.agentMode'),
+        row('window.kanbanView'),
+        row('view.toggleAIChat'),
+        row('view.toggleBottomPanel'),
+        row('view.toggleTerminalPanel'),
+        row('view.toggleCliTerminalDrawer'),
+        { label: 'Clear Terminal (while the terminal has focus, macOS)', shortcut: 'Cmd+K' }, // Terminal/terminalKeys.ts; Agent Mode everywhere else
+        row('view.trackerMode'),
+        row('view.collabMode'),
+        row('view.orgMode'),
+        row('view.toggleSidebar'),
+        row('view.toggleExpandedTab'),
+        row('view.navigateBack'),
+        row('view.navigateForward'),
+        row('view.nextTab'),
+        row('view.prevTab'),
+        row('tabs.jumpToTab'),
+        row('tabs.previousTab'),
+        row('tabs.nextTab'),
+        row('view.actualSize'),
+        row('view.zoomIn'),
+        row('view.zoomOut'),
+        row('view.toggleFullScreen'),
       ],
     },
     {
       title: 'Window',
       shortcuts: [
         { label: 'Project menu (focused rail icon)', shortcut: 'Shift+F10' },
-        { label: 'Project Manager', shortcut: KeyboardShortcuts.window.workspaceManager }, // shared/KeyboardShortcuts.ts:75 - Cmd+P
-        { label: 'Switch Project', shortcut: KeyboardShortcuts.window.projectQuickOpen }, // shared/KeyboardShortcuts.ts - Cmd+Shift+P
-        { label: 'Session Quick Open', shortcut: KeyboardShortcuts.window.sessionQuickOpen }, // shared/KeyboardShortcuts.ts:77 - Cmd+L
-        { label: 'Prompt Quick Open', shortcut: KeyboardShortcuts.window.promptQuickOpen }, // shared/KeyboardShortcuts.ts:78 - Cmd+Shift+L
-        { label: 'Content Search', shortcut: KeyboardShortcuts.window.contentSearch }, // shared/KeyboardShortcuts.ts:79 - Cmd+Shift+F
-        { label: 'Memory Search', shortcut: KeyboardShortcuts.window.globalSearch }, // shared/KeyboardShortcuts.ts - Cmd+Shift+O
-        { label: 'Team Quick Open', shortcut: KeyboardShortcuts.window.teamQuickOpen }, // shared/KeyboardShortcuts.ts - Cmd+Shift+D
-        { label: 'Organization Messages', shortcut: KeyboardShortcuts.window.organizationManager },
-        { label: 'New Worktree', shortcut: KeyboardShortcuts.window.newWorktree }, // shared/KeyboardShortcuts.ts:81 - Cmd+Alt+W
-        { label: 'Settings', shortcut: KeyboardShortcuts.window.aiModels }, // shared/KeyboardShortcuts.ts:82 - Cmd+,
-        { label: 'Minimize', shortcut: KeyboardShortcuts.window.minimize }, // shared/KeyboardShortcuts.ts:83 - Cmd+M
+        row('window.workspaceManager'),
+        row('window.projectQuickOpen'),
+        row('window.switchProject'),
+        row('window.closeRailProject'),
+        row('window.sessionQuickOpen'),
+        row('window.promptQuickOpen'),
+        row('window.contentSearch'),
+        row('window.globalSearch'),
+        row('window.teamQuickOpen'),
+        row('window.organizationManager'),
+        row('window.newWorktree'),
+        row('window.aiModels'),
+        row('window.minimize'),
+        row('help.keyboardShortcuts'),
       ],
     },
     {
@@ -220,12 +261,12 @@ export function KeyboardShortcutsDialog({ isOpen, onClose }: KeyboardShortcutsDi
       // project-window meanings everywhere else.
       title: 'Organization Window — Messages',
       shortcuts: [
-        { label: 'New Message', shortcut: KeyboardShortcuts.orgWindow.newMessage }, // shared/KeyboardShortcuts.ts - Cmd+K
-        { label: 'Go to Inbox', shortcut: KeyboardShortcuts.orgWindow.goToInbox }, // shared/KeyboardShortcuts.ts - Cmd+I
-        { label: 'Search Messages', shortcut: KeyboardShortcuts.orgWindow.searchMessages }, // shared/KeyboardShortcuts.ts - Cmd+F
-        { label: 'Next Conversation', shortcut: KeyboardShortcuts.orgWindow.nextConversation }, // shared/KeyboardShortcuts.ts - Cmd+Shift+]
-        { label: 'Previous Conversation', shortcut: KeyboardShortcuts.orgWindow.previousConversation }, // shared/KeyboardShortcuts.ts - Cmd+Shift+[
-        { label: 'Mark All as Read', shortcut: KeyboardShortcuts.orgWindow.markAllRead }, // shared/KeyboardShortcuts.ts - Cmd+Shift+U
+        row('orgWindow.newMessage'),
+        row('orgWindow.goToInbox'),
+        row('orgWindow.searchMessages'),
+        row('orgWindow.nextConversation'),
+        row('orgWindow.previousConversation'),
+        row('orgWindow.markAllRead'),
       ],
     },
     {
@@ -306,9 +347,15 @@ export function KeyboardShortcutsDialog({ isOpen, onClose }: KeyboardShortcutsDi
 
   if (developerMode) {
     const viewGroup = generalShortcuts.find((group) => group.title === 'View');
-    viewGroup?.shortcuts.splice(8, 0, {
-      label: 'GitHub',
-      shortcut: KeyboardShortcuts.view.prReviewMode,
+    viewGroup?.shortcuts.splice(8, 0, row('view.prReviewMode'));
+    generalShortcuts.push({
+      title: 'Developer',
+      shortcuts: [
+        row('view.toggleDevTools'),
+        row('view.reload'),
+        row('view.forceReload'),
+        row('developer.refreshFileTree'),
+      ],
     });
   }
 
@@ -369,27 +416,59 @@ export function KeyboardShortcutsDialog({ isOpen, onClose }: KeyboardShortcutsDi
                   {group.title}
                 </h3>
                 <div className="keyboard-shortcuts-list flex flex-col gap-1">
-                  {group.shortcuts.map((item) => (
-                    <div
-                      key={item.label}
-                      className="keyboard-shortcut-item flex items-center justify-between py-1.5 gap-4"
-                    >
-                      <span className="keyboard-shortcut-label text-[var(--nim-text)] text-sm flex-1">
-                        {item.label}
-                      </span>
-                      <kbd className="keyboard-shortcut-key bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] rounded px-2.5 py-1 font-sans text-[13px] font-medium text-[var(--nim-text)] whitespace-nowrap shadow-[0_1px_2px_rgba(0,0,0,0.1)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.3)] min-w-[60px] text-center">
-                        {getShortcutDisplay(item.shortcut)}
-                      </kbd>
-                    </div>
-                  ))}
+                  {group.shortcuts.map((item) => {
+                    const configurable = item.id !== undefined && isShortcutConfigurable(item.id);
+                    const isOff = configurable && disabledShortcuts.includes(item.id!);
+                    return (
+                      <div
+                        key={item.id ?? item.label}
+                        className={`keyboard-shortcut-item flex items-center justify-between py-1.5 gap-4 ${isOff ? 'opacity-50' : ''}`}
+                      >
+                        <span className="keyboard-shortcut-label text-[var(--nim-text)] text-sm flex-1">
+                          {item.label}
+                        </span>
+                        <kbd className={`keyboard-shortcut-key bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] rounded px-2.5 py-1 font-sans text-[13px] font-medium text-[var(--nim-text)] whitespace-nowrap shadow-[0_1px_2px_rgba(0,0,0,0.1)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.3)] min-w-[60px] text-center ${isOff ? 'line-through' : ''}`}>
+                          {getShortcutDisplay(item.shortcut)}
+                        </kbd>
+                        {configurable ? (
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={!isOff}
+                            aria-label={`${item.label} shortcut ${isOff ? 'off' : 'on'}`}
+                            title={isOff ? 'Turn this shortcut on' : 'Turn this shortcut off'}
+                            onClick={() => void setShortcutEnabled({ id: item.id!, enabled: isOff })}
+                            className={`keyboard-shortcut-toggle relative shrink-0 w-8 h-[18px] rounded-full border-none p-0 cursor-pointer transition-colors ${isOff ? 'bg-[var(--nim-bg-tertiary)]' : 'bg-[var(--nim-primary)]'}`}
+                          >
+                            <span
+                              className={`absolute top-[2px] w-[14px] h-[14px] rounded-full bg-[var(--nim-bg)] transition-[left] ${isOff ? 'left-[2px]' : 'left-[16px]'}`}
+                            />
+                          </button>
+                        ) : (
+                          <span className="keyboard-shortcut-toggle-placeholder shrink-0 w-8" aria-hidden="true" />
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             ))
           )}
         </div>
 
-        <div className="px-6 py-3 border-t border-[var(--nim-border)] text-[var(--nim-text-muted)] text-xs">
-          Press <kbd className="bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] rounded px-1.5 py-0.5 mx-1">Esc</kbd> to close
+        <div className="keyboard-shortcuts-dialog-footer flex items-center justify-between gap-4 px-6 py-3 border-t border-[var(--nim-border)] text-[var(--nim-text-muted)] text-xs">
+          <span>
+            Press <kbd className="bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] rounded px-1.5 py-0.5 mx-1">Esc</kbd> to close.
+            {' '}A shortcut turned off here leaves its key to the focused editor. This dialog stays in the Help menu.
+          </span>
+          <button
+            type="button"
+            className="keyboard-shortcuts-restore-defaults shrink-0 px-3 py-1 rounded border border-[var(--nim-border)] bg-transparent text-[var(--nim-text)] text-xs cursor-pointer hover:bg-[var(--nim-bg-hover)] disabled:opacity-50 disabled:cursor-default"
+            disabled={disabledShortcuts.length === 0}
+            onClick={() => void restoreShortcutDefaults()}
+          >
+            Restore defaults
+          </button>
         </div>
       </div>
     </div>

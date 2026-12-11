@@ -55,6 +55,8 @@ export interface SessionWakeupsStore {
   listPending(): Promise<SessionWakeup[]>;
 
   /** Active rows (pending / overdue / waiting_for_workspace) for a session. */
+  /** Cancel a wakeup that is 'firing': its session was stopped mid-fire (#1744). */
+  cancelFiring(id: string): Promise<SessionWakeup | null>;
   listActiveForSession(sessionId: string): Promise<SessionWakeup[]>;
 
   /** Active rows for a workspace, ordered by fire_at ASC. */
@@ -212,6 +214,18 @@ export function createPGLiteSessionWakeupsStore(
       return rows.length > 0 ? rowToWakeup(rows[0]) : null;
     },
 
+    async cancelFiring(id: string): Promise<SessionWakeup | null> {
+      await ensureReady();
+      const { rows } = await db.query<any>(
+        `UPDATE ai_session_wakeups
+            SET status = 'cancelled'
+          WHERE id = $1 AND status = 'firing'
+          RETURNING *`,
+        [id],
+      );
+      return rows[0] ? rowToWakeup(rows[0]) : null;
+    },
+
     async markOverdue(id: string): Promise<SessionWakeup | null> {
       await ensureReady();
       const { rows } = await db.query<any>(
@@ -251,12 +265,16 @@ export function createPGLiteSessionWakeupsStore(
 
     async markWaitingForWorkspace(id: string): Promise<SessionWakeup | null> {
       await ensureReady();
+      // Only a wakeup that can still fire. A user Stop may have cancelled it
+      // after the scheduler read it as due; this write must not undo that and
+      // let it fire when the workspace opens (#1744).
       const { rows } = await db.query<any>(
         `UPDATE ai_session_wakeups
             SET status = 'waiting_for_workspace'
           WHERE id = $1
+            AND status = ANY($2::text[])
           RETURNING *`,
-        [id],
+        [id, [...ACTIVE_STATUSES, 'firing']],
       );
       return rows.length > 0 ? rowToWakeup(rows[0]) : null;
     },

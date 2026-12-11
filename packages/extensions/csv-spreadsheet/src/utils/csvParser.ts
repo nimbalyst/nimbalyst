@@ -97,11 +97,31 @@ export function quoteCsvField(value: string, delimiter: ',' | '\t'): string {
 /**
  * Detect the delimiter used in a CSV file
  */
-export function detectDelimiter(content: string): ',' | '\t' {
-  const firstLine = content.split('\n')[0] || '';
-  const tabCount = (firstLine.match(/\t/g) || []).length;
-  const commaCount = (firstLine.match(/,/g) || []).length;
-  return tabCount > commaCount ? '\t' : ',';
+export function detectDelimiter(content: string, fallback: ',' | '\t' = ','): ',' | '\t' {
+  let tabs = 0;
+  let commas = 0;
+  let quoted = false;
+  let fieldStart = true;
+  for (let i = content.charCodeAt(0) === 0xfeff ? 1 : 0; i < content.length; i++) {
+    const ch = content[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (content[i + 1] === '"') i++;
+        else quoted = false;
+      }
+    } else if (ch === ',' || ch === '\t') {
+      if (ch === ',') commas++;
+      else tabs++;
+      fieldStart = true;
+    } else if (ch === '\n' || ch === '\r') {
+      break;
+    } else {
+      quoted = fieldStart && ch === '"';
+      fieldStart = false;
+    }
+  }
+  if (tabs === 0 && commas === 0) return fallback;
+  return tabs > commas ? '\t' : ',';
 }
 
 /**
@@ -112,11 +132,7 @@ export function detectDelimiter(content: string): ',' | '\t' {
  */
 export function resolveFileDelimiter(content: string, filePath: string): ',' | '\t' {
   const { contentWithoutMetadata } = parseMetadata(content);
-  const firstLine = contentWithoutMetadata.split('\n')[0] || '';
-  if (firstLine.includes('\t') || firstLine.includes(',')) {
-    return detectDelimiter(contentWithoutMetadata);
-  }
-  return filePath.toLowerCase().endsWith('.tsv') ? '\t' : ',';
+  return detectDelimiter(contentWithoutMetadata, filePath.toLowerCase().endsWith('.tsv') ? '\t' : ',');
 }
 
 /** How a file's bytes are laid out beyond its cells, so a save can write them back the same way. */
@@ -150,7 +166,7 @@ export function autoDetectHeaderRowCount(firstRow: readonly string[], rowCount: 
   let width = firstRow.length;
   while (width > 0 && firstRow[width - 1] === '') width -= 1;
   if (rowCount <= 1 || width === 0) return 0;
-  return firstRow.slice(0, width).every((value) => value !== '' && isNaN(parseFloat(value))) ? 1 : 0;
+  return firstRow.slice(0, width).every((value) => value !== '' && !FULLY_NUMERIC_PATTERN.test(value.trim())) ? 1 : 0;
 }
 
 /**
@@ -186,7 +202,7 @@ export function parseCSV(content: string): { data: SpreadsheetData; delimiter: '
   }
 
   // Find the maximum column count
-  const columnCount = Math.max(...rawRows.map(row => row.length), 1);
+  const columnCount = rawRows.reduce((width, row) => Math.max(width, row.length), 1);
 
   // Normalize all rows to have the same number of columns
   const normalizedRows = rawRows.map(row => {

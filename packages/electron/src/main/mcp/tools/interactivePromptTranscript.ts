@@ -32,7 +32,9 @@
  * gating keeps the change strictly additive for the heavily-used paths.
  */
 
-import { AgentMessagesRepository, AISessionsRepository } from "@nimbalyst/runtime";
+import { AgentMessagesRepository } from "@nimbalyst/runtime/storage/repositories/AgentMessagesRepository";
+import { TranscriptMigrationRepository } from "@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository";
+import { AISessionsRepository } from "@nimbalyst/runtime/storage/repositories/AISessionsRepository";
 import { markToolResultPersisted } from "../../services/ai/claudeCliToolResultSeen";
 
 /** JSON content for a synthetic `nimbalyst_tool_use` row (see contract above). */
@@ -83,6 +85,14 @@ export async function isClaudeCliSession(
   }
 }
 
+// Gemini is blocked waiting on this prompt. No subsequent provider chunk can
+// drive the transcript transformer until the user has already seen the card.
+async function publishGeminiPrompt(sessionId: string, source?: string): Promise<void> {
+  if (source === "antigravity-gemini-agent") {
+    await TranscriptMigrationRepository.getService().processNewMessages(sessionId, source);
+  }
+}
+
 /**
  * Persist the synthetic `tool_use` row so the interactive-prompt widget renders
  * for a CLI session. Best-effort; logs and continues on failure.
@@ -105,11 +115,13 @@ export async function persistInteractivePromptToolUse(args: {
       hidden: false,
       createdAt: args.createdAt ?? new Date(),
     });
+    await publishGeminiPrompt(args.sessionId, args.source);
   } catch (err) {
     console.warn(
       "[MCP Server] Failed to persist synthetic interactive-prompt tool_use:",
       err,
     );
+    if (args.source === "antigravity-gemini-agent") throw err;
   }
 }
 
@@ -139,6 +151,7 @@ export async function persistInteractivePromptToolResult(args: {
       hidden: false,
       createdAt: args.createdAt ?? new Date(),
     });
+    await publishGeminiPrompt(args.sessionId, args.source);
   } catch (err) {
     console.warn(
       "[MCP Server] Failed to persist synthetic interactive-prompt tool_result:",

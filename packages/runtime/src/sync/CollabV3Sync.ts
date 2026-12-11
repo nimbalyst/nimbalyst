@@ -2,9 +2,10 @@ import { encryptSessionMessage as encryptMessage } from './encryptSessionMessage
 import { applyReplicatedSessionRows, createIndexChangeSubscriptions, createHierarchySnapshotDispatch, dispatchIndexChange, reconcileFetchedIndex } from './indexChangeDispatch';
 import { createPendingIndexPublications } from './pendingIndexPublications';
 import { warnIfUnpublished } from './pushOutcome';
+import { createPendingSessionDeletes, sendIndexDelete } from './pendingSessionDeletes';
 import { describeSocketClose, socketErrorMessage, type SocketCloseNext } from './socketCloseLog';
 import { createSessionQueueReconciler, mergeSessionIndexMetadata, type CachedSessionIndex } from './sessionIndexMetadata';
-import { buildClientMetadataFromCacheEntry, buildClientMetadataFromRaw, buildSessionRoomClientMetadata, changeCarriesClientMetadata, decryptClientMetadata, encryptClientMetadata, mergeBulkClientMetadata, mergePendingMetadataUpdate, resolveTranscriptSyncFlag } from './sessionClientMetadata';
+import { buildClientMetadataFromCacheEntry, buildClientMetadataFromRaw, buildSessionRoomClientMetadata, changeCarriesClientMetadata, decryptClientMetadata, encryptClientMetadata, indexPatchSignatureForEntry, mergeBulkClientMetadata, mergePendingMetadataUpdate, resolveTranscriptSyncFlag } from './sessionClientMetadata';
 import { isRetainedSession, sessionActivityAt, SESSION_TRANSCRIPT_TTL_MS } from '@nimbalyst/collab-protocol';
 /**
  * CollabV3 Sync Provider
@@ -39,13 +40,13 @@ import {
 } from './collabV3Crypto';
 import { buildSyncedSessionIndexFields } from './sessionIndexEntryFields';
 import { encryptStable } from './stableCiphertext';
+import { coalesceOpenCodeTextForSync } from './openCodeTextCoalescer';
 import { createLiveContextPublisher } from './liveSessionContext';
 import { resolveIndexSortTimestamp } from './sessionSortTimestamp';
 import {
   createIndexPublicationGate,
   createKeyedSerialQueue,
   createPublishSequencer,
-  indexPatchSignature,
 } from './indexPublication';
 import {
   bootstrapIndexMirror,
@@ -140,6 +141,7 @@ import type {
 import { filterSessionsForPersonalSync } from './types';
 import type { FleetActivitySnapshot, PushRejectionCause } from '@nimbalyst/collab-protocol';
 import type { SyncedReadReceipt } from '../readReceipts/readReceipts';
+import { aesGcmEncrypt } from './aesGcm';
 
 /**
  * `readyState` values, spelled out rather than read off the global
@@ -261,20 +263,6 @@ function isIndexClientMetadataOnlyUpdate(metadata: Partial<SyncedSessionMetadata
 export { isIndexClientMetadataOnlyUpdate as isIndexClientMetadataOnlyUpdateForTest };
 
 /**
- * Signature of everything an `indexClientMetadataPatch` would actually put on
- * the wire for this entry. Computed from plaintext, before encryption: AES-GCM
- * uses a fresh nonce per call, so comparing ciphertext would report a change
- * every single time. See `indexPublication.ts`.
- */
-function indexPatchSignatureForEntry(entry: CachedSessionIndex): string {
-  return indexPatchSignature({
-    isExecuting: entry.isExecuting,
-    lastReadAt: entry.lastReadAt,
-    clientMetadata: buildClientMetadataFromCacheEntry(entry) as Record<string, unknown> | undefined,
-  });
-}
-
-/**
  * Fixed IV for projectId encryption.
  * Using a fixed IV makes encryption deterministic so the same projectId always
  * produces the same ciphertext, allowing the server to deduplicate by encrypted value.
@@ -297,14 +285,10 @@ async function encryptProjectId(
   const encoder = new TextEncoder();
   const data = encoder.encode(projectId);
 
-  const encrypted = await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv: PROJECT_ID_FIXED_IV },
-    key,
-    data
-  );
+  const encrypted = await aesGcmEncrypt(key, PROJECT_ID_FIXED_IV, data);
 
   return {
-    encryptedProjectId: btoa(String.fromCharCode(...new Uint8Array(encrypted))),
+    encryptedProjectId: btoa(String.fromCharCode(...encrypted)),
     projectIdIv: btoa(String.fromCharCode(...PROJECT_ID_FIXED_IV)),
   };
 }
@@ -1113,6 +1097,9 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
   // Queue for partial metadata updates waiting for the session to be cached
   // Key: sessionId, Value: partial metadata to merge when session is cached
   const pendingMetadataUpdates = new Map<string, Partial<SyncedSessionMetadata>>();
+  // Deletes the server has not heard about yet. Sent by the same drain that
+  // resends deferred metadata, and saved by the host when it gives storage.
+  const pendingDeletes = createPendingSessionDeletes(config.pendingSessionDeletes);
 
   async function attachQueuedPromptsToIndexEntry(
     indexEntry: SessionIndexEntry,
@@ -1319,6 +1306,8 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
   }
 
   function deferMetadataUpdate(sessionId: string, meta: Partial<SyncedSessionMetadata>): void {
+    // A waiting delete wins over an update built before it; a create stamped after it is the id made again.
+    if (pendingDeletes.has(sessionId) && !(meta.title && meta.provider && pendingDeletes.allowsUpload(sessionId, meta.updatedAt))) return;
     const next = mergePendingMetadataUpdate(pendingMetadataUpdates.get(sessionId), meta);
     if (next) pendingMetadataUpdates.set(sessionId, next);
   }
@@ -1329,6 +1318,11 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
    * write-gate change; uncached sessions wait for their first bulk publish.
    */
   function drainPendingMetadataUpdates(): void {
+    for (const sessionId of pendingDeletes.ids()) {
+      void Promise.resolve(provider.pushChange(sessionId, { type: 'session_deleted' }))
+        .then(outcome => warnIfUnpublished(message => console.warn(message), sessionId, '[CollabV3] Deferred session delete still unpublished', outcome))
+        .catch(err => console.error('[CollabV3] Error sending pending session delete:', err));
+    }
     for (const sessionId of [...pendingMetadataUpdates.keys()]) {
       if (!sessionIndexCache.has(sessionId)) continue;
       applyPendingMetadataUpdates(sessionId)
@@ -1755,8 +1749,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
   async function runIndexReplicationWithPersonalState(options: { notifyListeners: boolean }): Promise<void> {
     const bootstrapped = await runIndexReplication(options);
     personalSyncWriteGate.markVerified(indexMirror.skippedRowCount());
-    hierarchySnapshots.replace(indexMirror.snapshot().sessions);
-    await hierarchySnapshots.notify();
+    if (hierarchySnapshots.replace(indexMirror.snapshot().sessions)) await hierarchySnapshots.notify();
     if (bootstrapped && options.notifyListeners) await reconcileFetchedIndex(sessionIndexCache.values(), sessionIndexCache, indexChangeListeners, indexHierarchyListeners);
     if (indexMirror.skippedRowCount() > 0) console.info('[CollabV3] Index read completed; skipped unreadable rows:', indexMirror.skippedRowCount());
     // A hint that arrived while the mirror was incomplete (or mid-drain) is
@@ -2276,8 +2269,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
                 legacyUnreadableRows = new Set(snapshot.unreadableRowKeys);
                 personalSyncWriteGate.markVerified(snapshot.skippedRowCount);
                 if (snapshot.skippedRowCount > 0) console.info('[CollabV3] Index read completed; skipped unreadable rows:', snapshot.skippedRowCount);
-                hierarchySnapshots.replace(snapshot.rows.map(row => row.cacheEntry));
-                await hierarchySnapshots.notify();
+                if (hierarchySnapshots.replace(snapshot.rows.map(row => row.cacheEntry))) await hierarchySnapshots.notify();
                 await reconcileFetchedIndex(snapshot.rows.map(row => row.decrypted), sessionIndexCache, indexChangeListeners, indexHierarchyListeners);
                 pending.resolve({
                   // The legacy response IS the complete snapshot -- that has
@@ -2336,8 +2328,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
               console.error('[CollabV3] Error applying pending metadata updates:', err);
             });
 
-            hierarchySnapshots.update(decryptedEntry);
-            await hierarchySnapshots.notify();
+            if (hierarchySnapshots.update(decryptedEntry)) await hierarchySnapshots.notify();
             await dispatchIndexChange(indexChangeListeners, decryptedEntry);
             break;
           }
@@ -2877,7 +2868,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
 
         // Sync each session's messages
         await Promise.all(batchIds.map(async sessionId => {
-          const msgs = messagesBySession.get(sessionId);
+          const msgs = coalesceOpenCodeTextForSync(messagesBySession.get(sessionId) ?? []);
           const session = sessionMap.get(sessionId);
           // Nothing stored locally past the requested point: nothing to deliver.
           if (!msgs || msgs.length === 0 || !session) return onTranscriptSynced(sessionId, { published: true });
@@ -2936,7 +2927,8 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
       return { published: false, reason: 'personal-sync writes withheld', retryable: true, publishedSessionIds: [] };
     }
 
-    sessionsData = sessionsData.filter(session => isRetainedSession(session.updatedAt) && !wasIndexActivityRejected(session.id, session.updatedAt));
+    // A row built before a waiting delete must not republish the session.
+    sessionsData = sessionsData.filter(session => isRetainedSession(session.updatedAt) && !wasIndexActivityRejected(session.id, session.updatedAt) && pendingDeletes.allowsUpload(session.id, session.updatedAt));
     if (!sessionsData.length) {
       return { published: false, reason: 'no session in the batch is inside index retention', retryable: false, publishedSessionIds: [] };
     }
@@ -3175,6 +3167,17 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
     throwIfUnsent(label, await indexSendChannel.send(label, build));
   }
 
+  /**
+   * The delete cannot reach the index now. Wait for it: the local delete goes
+   * ahead, and the index drain sends this one when the connection is ready.
+   */
+  function deferSessionDelete(sessionId: string): PushChangeOutcome {
+    pendingDeletes.add(sessionId);
+    pendingMetadataUpdates.delete(sessionId);
+    sessionIndexCache.delete(sessionId);
+    return { published: false, reason: 'index delete deferred', retryable: true };
+  }
+
   // Runs inside the per-session queue for metadata and deletions.
   async function pushChange(sessionId: string, change: SessionChange, options?: PushChangeOptions): Promise<PushChangeOutcome> {
     const generation = indexConnectionGeneration;
@@ -3188,8 +3191,12 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
     // index room even without a session room connection. The session room is only opened
     // when a user enters a session to sync messages - but index metadata updates should
     // always go through as long as the index WebSocket is connected.
-    const canPushIndexOnly = change.type === 'metadata_updated' && indexWs && indexConnected && config.encryptionKey;
+    // A delete needs no encryption key and no session room: after an app
+    // restart no room is open, and the delete must still reach the index.
+    const canPushIndexOnly = (change.type === 'metadata_updated' && indexWs && indexConnected && config.encryptionKey)
+      || (change.type === 'session_deleted' && indexWs && indexConnected);
 
+    if (change.type === 'session_deleted' && !sessionConnected && !canPushIndexOnly) return deferSessionDelete(sessionId);
     if (!sessionConnected && !canPushIndexOnly) {
       console.warn('[CollabV3] Cannot push change - not connected:', sessionId, 'sessionExists:', !!session, 'indexConnected:', indexConnected, 'hasKey:', !!config.encryptionKey);
       return { published: false, reason: 'not connected', retryable: true };
@@ -3325,9 +3332,13 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
     }
 
     // Handle index updates based on change type
-    if (indexWs && indexConnected && !withholdPersonalSyncWrite('index change')) {
+    const indexWritable = !!indexWs && indexConnected && !withholdPersonalSyncWrite('index change');
+    if (change.type === 'session_deleted' && !indexWritable) return deferSessionDelete(sessionId);
+    if (indexWs && indexWritable) {
       if (change.type === 'session_deleted') {
-        // Delete from index and cache
+        // Forget the waiting delete only once the socket took it.
+        if (!sendIndexDelete(indexWs, sessionId)) return deferSessionDelete(sessionId);
+        pendingDeletes.remove(sessionId);
         sessionIndexCache.delete(sessionId);
         sessionQueueReconciler.delete(sessionId);
         pendingMetadataUpdates.delete(sessionId);
@@ -3335,12 +3346,12 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
         // row must publish in full, never be suppressed against the deleted
         // row's projection.
         indexPublicationGate.invalidate(sessionId);
-        const indexDeleteMsg: ClientMessage = { type: 'indexDelete', sessionId: sessionId };
-        // console.log('[CollabV3] Sending index_delete for session:', sessionId);
-        indexWs.send(JSON.stringify(indexDeleteMsg));
       } else if (change.type === 'metadata_updated') {
         const pending = pendingMetadataUpdates.get(sessionId);
         const meta = pending ? { ...pending, ...change.metadata } : change.metadata;
+        if (!pendingDeletes.allowsUpload(sessionId, meta.title && meta.provider ? meta.updatedAt : undefined)) {
+          return { published: false, reason: 'a delete for this session is waiting', retryable: false };
+        }
         const cached = sessionIndexCache.get(sessionId);
         // Only use a fresh timestamp if the caller explicitly set updatedAt.
         // For read-status-only updates (lastReadAt), we must NOT bump updatedAt

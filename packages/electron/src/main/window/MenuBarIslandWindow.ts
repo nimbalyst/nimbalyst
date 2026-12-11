@@ -2,12 +2,20 @@ import { app, BrowserWindow, screen } from 'electron';
 import { join } from 'path';
 import { safeHandle, safeOn } from '../utils/ipcRegistry';
 import { getPreloadPath } from '../utils/appPaths';
-import { getIslandDisplay, getTheme, setIslandDisplay } from '../utils/store';
+import {
+  getIslandDisplay,
+  getIslandPanelSize,
+  getTheme,
+  setIslandDisplay,
+  setIslandPanelSize,
+} from '../utils/store';
 import { logger } from '../utils/logger';
 import { applyDockIcon } from '../utils/dockIcon';
 import { loadTrayGlyphDataUri } from '../tray/trayGlyph';
 import {
   MENU_BAR_ISLAND_CHANNELS,
+  clampIslandPanelSize,
+  type IslandPanelSize,
   type IslandRect,
   type MenuBarIslandSettingChange,
   type MenuBarIslandState,
@@ -24,6 +32,7 @@ import {
   type IslandPlacement,
 } from './islandGeometry';
 import { markWindowTransparent } from './transparentWindows';
+import { isTrayPanelWindow } from './TrayPanelWindow';
 
 /**
  * The menu bar island: the second render style for the fleet strip.
@@ -47,6 +56,11 @@ const HIDE_VITE_ERROR_OVERLAY_CSS = 'vite-error-overlay { display: none !importa
 let islandWindow: BrowserWindow | null = null;
 let islandRendererReady = false;
 let pollTimer: NodeJS.Timeout | null = null;
+let spaceSwitchTimer: NodeJS.Timeout | null = null;
+let fullscreenLeaveTimer: NodeJS.Timeout | null = null;
+let fullscreenWatcherInstalled = false;
+let onBrowserWindowCreated: ((_event: Electron.Event, window: BrowserWindow) => void) | null = null;
+const watchedFullscreenWindows = new WeakSet<BrowserWindow>();
 let islandRect: IslandRect = { left: 0, top: 0, width: 0, height: 0 };
 let hover: HoverState = { hovered: false, outsideSince: 0 };
 let pinned = false;
@@ -59,8 +73,10 @@ let pinned = false;
  */
 let dragging: { origin: { x: number; y: number }; displayId: number } | null = null;
 let ignoringMouse = true;
+/** True while the user is dragging a resize grip; holds the panel open like `dragging`. */
+let resizing = false;
 /** The fleet's half of the frame. `expanded` and `anchor` are main's, added on push. */
-let latestState: Omit<MenuBarIslandState, 'expanded' | 'anchor'> | null = null;
+let latestState: Omit<MenuBarIslandState, 'expanded' | 'anchor' | 'panelSize'> | null = null;
 /** Set once the app is quitting; never cleared, the process is on its way out. */
 let shutDown = false;
 let onSelectSession: ((sessionId: string, workspacePath: string) => void) | null = null;
@@ -126,13 +142,13 @@ function targetDisplay(): Electron.Display {
  * out from behind a notch that was not there before.
  */
 function targetPlacement(): IslandPlacement {
-  return islandPlacement(targetDisplay());
+  return islandPlacement(targetDisplay(), getIslandPanelSize(), resizing);
 }
 
 /** Move the window onto a display, and tell the renderer which edge to hug. */
 function applyPlacement(display: Electron.Display): void {
   if (!islandWindow || islandWindow.isDestroyed()) return;
-  const { anchor: _anchor, ...bounds } = islandPlacement(display);
+  const { anchor: _anchor, ...bounds } = islandPlacement(display, getIslandPanelSize(), resizing);
   islandWindow.setBounds(bounds);
   // The anchor rides on the frame, and crossing onto a notched display changes
   // it -- so this push is not merely cosmetic, it is what stops the island
@@ -205,6 +221,24 @@ function createIslandWindow(): BrowserWindow {
     if (pinned) setPinned(false);
   });
 
+  // The BrowserWindow outlives its renderer: after a sleep/wake the frame can be
+  // gone while `isDestroyed()` stays false, so `showMenuBarIsland` would keep
+  // pushing into it and never rebuild. Drop the window; the next repaint
+  // recreates it lazily.
+  window.webContents.on('render-process-gone', (_event, details) => {
+    if (islandWindow !== window) return;
+    logger.main.warn(`[MenuBarIsland] Renderer gone (${details?.reason}); rebuilding on next repaint`);
+    stopPolling();
+    hover = { hovered: false, outsideSince: 0 };
+    pinned = false;
+    dragging = null;
+    resizing = false;
+    ignoringMouse = true;
+    islandRendererReady = false;
+    window.destroy();
+    islandWindow = null;
+  });
+
   loadIslandRenderer(window);
 
   window.webContents.once('did-finish-load', () => {
@@ -229,7 +263,9 @@ function createIslandWindow(): BrowserWindow {
     // Re-assert the bounds now that the level is above the menu bar.
     const { anchor: _anchor, ...bounds } = targetPlacement();
     loadedWindow.setBounds(bounds);
-    loadedWindow.showInactive();
+    if (canShowMenuBarIsland()) {
+      loadedWindow.showInactive();
+    }
     // The renderer pulls the glyph and its first frame itself once mounted --
     // see `requestInit`. Pushing here would land before React subscribes.
   }
@@ -260,7 +296,7 @@ function pollCursor(): void {
   // cursor leaves the island the instant it starts moving, the poll collapses
   // it and makes the window click-through again, and the press the user is
   // still holding stops being delivered -- the drag dies a few pixels in.
-  const next = nextHoverState(hover, { inside, pinned: pinned || !!dragging, now: Date.now() });
+  const next = nextHoverState(hover, { inside, pinned: pinned || !!dragging || resizing, now: Date.now() });
   const changed = next.hovered !== hover.hovered;
   hover = next;
   if (!changed) return;
@@ -338,7 +374,12 @@ function pushState(): void {
 /** The frame as the renderer should see it: the fleet, plus what main owns. */
 function currentFrame(): MenuBarIslandState | null {
   if (!latestState) return null;
-  return { ...latestState, expanded: hover.hovered, anchor: targetPlacement().anchor };
+  return {
+    ...latestState,
+    expanded: hover.hovered,
+    anchor: targetPlacement().anchor,
+    panelSize: getIslandPanelSize(),
+  };
 }
 
 /**
@@ -358,6 +399,139 @@ function handleDisplayChange(): void {
   pushState();
 }
 
+// ─── Fullscreen & Space-switch coordination (macOS) ──────────────────────────
+
+function hasFullscreenAppWindow(): boolean {
+  if (process.platform !== 'darwin') return false;
+  if (typeof BrowserWindow.getAllWindows !== 'function') return false;
+  try {
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (!w || w.isDestroyed()) continue;
+      if (w === islandWindow || isTrayPanelWindow(w)) continue;
+      if (typeof w.isFullScreen === 'function' && w.isFullScreen()) return true;
+    }
+  } catch {
+    // Ignore transient Electron teardown errors.
+  }
+  return false;
+}
+
+function canShowMenuBarIsland(): boolean {
+  if (shutDown || !islandWindow || islandWindow.isDestroyed() || !islandRendererReady) return false;
+  if (spaceSwitchTimer) return false;
+  if (hasFullscreenAppWindow()) return false;
+  return true;
+}
+
+function hideIslandForFullscreen(): void {
+  if (spaceSwitchTimer) {
+    clearTimeout(spaceSwitchTimer);
+    spaceSwitchTimer = null;
+  }
+  if (fullscreenLeaveTimer) {
+    clearTimeout(fullscreenLeaveTimer);
+    fullscreenLeaveTimer = null;
+  }
+  if (islandWindow && !islandWindow.isDestroyed() && islandWindow.isVisible()) {
+    try {
+      islandWindow.hide();
+    } catch {
+      // Ignore transient hide failure.
+    }
+  }
+}
+
+function watchWindowFullscreen(win: BrowserWindow): void {
+  if (!win || win.isDestroyed() || watchedFullscreenWindows.has(win)) return;
+  if (win === islandWindow || isTrayPanelWindow(win)) return;
+  if (typeof win.on !== 'function') return;
+  watchedFullscreenWindows.add(win);
+  win.on('enter-full-screen', hideIslandForFullscreen);
+  win.on('leave-full-screen', () => {
+    if (fullscreenLeaveTimer) clearTimeout(fullscreenLeaveTimer);
+    fullscreenLeaveTimer = setTimeout(() => {
+      fullscreenLeaveTimer = null;
+      if (canShowMenuBarIsland() && islandWindow && !islandWindow.isVisible()) {
+        try {
+          islandWindow.showInactive();
+        } catch {
+          // Ignore transient show failure.
+        }
+      }
+    }, 750);
+    fullscreenLeaveTimer.unref?.();
+  });
+}
+
+function ensureFullscreenIslandWatcher(): void {
+  if (fullscreenWatcherInstalled || process.platform !== 'darwin') return;
+  fullscreenWatcherInstalled = true;
+  if (typeof BrowserWindow.getAllWindows === 'function') {
+    try {
+      for (const w of BrowserWindow.getAllWindows()) {
+        watchWindowFullscreen(w);
+      }
+    } catch {
+      // Ignore.
+    }
+  }
+  if (typeof app.on === 'function') {
+    onBrowserWindowCreated = (_event, win) => watchWindowFullscreen(win);
+    app.on('browser-window-created', onBrowserWindowCreated);
+  }
+}
+
+export function isMenuBarIslandVisible(): boolean {
+  return !!islandWindow && !islandWindow.isDestroyed() && islandWindow.isVisible();
+}
+
+export function isMenuBarIslandInteracting(): boolean {
+  try {
+    if (hover.hovered || pinned || !!dragging || resizing || !ignoringMouse) return true;
+    if (islandWindow && !islandWindow.isDestroyed() && islandWindow.isVisible()) {
+      const pt = screen.getCursorScreenPoint();
+      if (isCursorOverIsland(pt, islandWindow.getBounds(), islandRect)) return true;
+    }
+  } catch {
+    // Ignore transient bounds/screen queries.
+  }
+  return false;
+}
+
+/**
+ * Temporarily hide the Menu Bar Island while macOS switches Spaces (e.g. via
+ * Cmd+Tab or Dock click). Because `islandWindow` is a regular NSWindow ordered
+ * on Desktop 1, leaving it visible during activation can prevent WindowServer
+ * from transitioning to a main window on another Space or bounce back to Desktop.
+ */
+export function temporarilyHideMenuBarIslandForSpaceSwitch(durationMs = 950): boolean {
+  if (!islandWindow || islandWindow.isDestroyed()) return false;
+  const wasVisible = islandWindow.isVisible();
+  if (!wasVisible && !spaceSwitchTimer) return false;
+  if (wasVisible && isMenuBarIslandInteracting()) return false;
+  if (wasVisible) {
+    try {
+      islandWindow.hide();
+    } catch {
+      return false;
+    }
+  }
+  if (spaceSwitchTimer) clearTimeout(spaceSwitchTimer);
+  spaceSwitchTimer = setTimeout(() => {
+    spaceSwitchTimer = null;
+    if (!canShowMenuBarIsland()) return;
+    if (islandWindow && !islandWindow.isVisible()) {
+      try {
+        islandWindow.showInactive();
+      } catch {
+        // Ignore transient show failure.
+      }
+    }
+  }, durationMs);
+  spaceSwitchTimer.unref?.();
+  return wasVisible;
+}
+
 // ─── Public surface ──────────────────────────────────────────────────────────
 
 /**
@@ -372,19 +546,25 @@ function handleDisplayChange(): void {
  * fleet collapses the strip to a bare glyph instead, which is the same one small
  * mark the tray item was, in the place the user is now looking.
  */
-export function showMenuBarIsland(state: Omit<MenuBarIslandState, 'expanded' | 'anchor'>): void {
+export function showMenuBarIsland(state: Omit<MenuBarIslandState, 'expanded' | 'anchor' | 'panelSize'>): void {
   if (!isMenuBarIslandSupported()) return;
 
   // A window built mid-quit keeps Electron from ever finishing the quit.
   if (shutDown) return;
+  ensureFullscreenIslandWatcher();
   latestState = state;
 
   if (!islandWindow || islandWindow.isDestroyed()) {
+    if (hasFullscreenAppWindow()) return;
     islandWindow = createIslandWindow();
     startPolling();
     return;
   }
-  if (islandRendererReady && !islandWindow.isVisible()) islandWindow.showInactive();
+  if (hasFullscreenAppWindow()) {
+    hideIslandForFullscreen();
+    return;
+  }
+  if (canShowMenuBarIsland() && !islandWindow.isVisible()) islandWindow.showInactive();
   startPolling();
   pushState();
 }
@@ -398,9 +578,23 @@ export function shutdownMenuBarIsland(): void {
 /** Tear the island down -- style switched away, or fleet status turned off. */
 export function closeMenuBarIsland(): void {
   stopPolling();
+  if (spaceSwitchTimer) {
+    clearTimeout(spaceSwitchTimer);
+    spaceSwitchTimer = null;
+  }
+  if (fullscreenLeaveTimer) {
+    clearTimeout(fullscreenLeaveTimer);
+    fullscreenLeaveTimer = null;
+  }
+  if (onBrowserWindowCreated && typeof app.removeListener === 'function') {
+    app.removeListener('browser-window-created', onBrowserWindowCreated);
+    onBrowserWindowCreated = null;
+  }
+  fullscreenWatcherInstalled = false;
   hover = { hovered: false, outsideSince: 0 };
   pinned = false;
   dragging = null;
+  resizing = false;
   ignoringMouse = true;
   islandRendererReady = false;
   islandRect = { left: 0, top: 0, width: 0, height: 0 };
@@ -504,6 +698,33 @@ export function setupMenuBarIslandHandlers(dependencies: {
     // rather than forcing either state: the cursor may have been released on
     // the island or well away from it.
     hover = { hovered: true, outsideSince: Date.now() };
+  });
+
+  safeOn(MENU_BAR_ISLAND_CHANNELS.resizeStart, (event) => {
+    if (!isIslandSender(event) || !islandWindow || islandWindow.isDestroyed()) return;
+    resizing = true;
+    hover = { hovered: true, outsideSince: 0 };
+    setIgnoreMouse(false);
+    // Grow the transparent canvas to its largest size so the panel has room to
+    // follow the cursor. The island is positioned against the canvas centre (or
+    // its right edge by the notch), and the placement keeps both where they
+    // were, so the visible panel does not move.
+    const { anchor: _anchor, ...bounds } = targetPlacement();
+    islandWindow.setBounds(bounds);
+  });
+
+  safeOn(MENU_BAR_ISLAND_CHANNELS.resizeEnd, (event, size: Partial<IslandPanelSize>) => {
+    if (!isIslandSender(event) || !resizing) return;
+    resizing = false;
+    setIslandPanelSize(clampIslandPanelSize(size));
+    if (islandWindow && !islandWindow.isDestroyed()) {
+      const { anchor: _anchor, ...bounds } = targetPlacement();
+      islandWindow.setBounds(bounds);
+    }
+    // Same hand-back as the end of a move: the poll decides whether the cursor
+    // is still on the island.
+    hover = { hovered: true, outsideSince: Date.now() };
+    pushState();
   });
 
   safeOn(MENU_BAR_ISLAND_CHANNELS.dismiss, (event) => {

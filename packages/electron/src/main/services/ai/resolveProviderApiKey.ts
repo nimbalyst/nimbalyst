@@ -13,6 +13,7 @@ export function resolveProviderApiKey(
   if (
     extensionOwnsAuth ||
     provider === "lmstudio" ||
+    provider === "openai-compatible" ||
     provider === "antigravity-gemini-agent"
   )
     return "not-required";

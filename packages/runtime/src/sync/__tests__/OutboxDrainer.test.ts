@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { OUTBOX_STUCK_ATTEMPTS } from "../OutboxDrainer";
+import {
+  isConfirmedOutboxRevocationCode,
+  OUTBOX_STUCK_ATTEMPTS,
+} from "../OutboxDrainer";
 import {
   HarnessClient,
   HarnessDocumentServer,
@@ -178,6 +181,21 @@ describe("OutboxDrainer — a document that never converges", () => {
     );
   });
 
+  it("keeps a repeatedly missing room on backoff across unrelated reconnects without losing its batch", async () => {
+    server = new HarnessDocumentServer();
+    server.failEveryDrainWith = "Outbox drain WebSocket rejected with HTTP 404";
+    client = new HarnessClient("user-a", server);
+    client.edit("stranded", "unsent work");
+    await waitFor(() => client?.persistedOutboxStates()[0] === "queued", "queued durable outbox");
+    client.closeEditor({ autoDrain: false });
+    for (let i = 0; i < OUTBOX_STUCK_ATTEMPTS; i++) await client.drainOutboxOnce();
+    const result = await client.drainOutboxOnce();
+    expect(result.documentsDeferred).toBe(1);
+    expect(result.stuck).toHaveLength(1);
+    expect(client.persistedOutboxStates()).toEqual(["inflight"]);
+    expect(client.outboxAttemptCounts()).toEqual([OUTBOX_STUCK_ATTEMPTS]);
+  });
+
   // The periodic tick is what fired 2,880 times a day. An event-driven trigger
   // is new information and must still retry at once.
   it("defers the periodic retry but never an event-driven one", async () => {
@@ -220,5 +238,15 @@ describe("OutboxDrainer — a document that never converges", () => {
     expect(result.documentsExamined).toBe(0);
     // The row itself is untouched — not enumerating it is not discarding it.
     expect(client.persistedOutboxStates()).toEqual(["rejected"]);
+  });
+});
+
+describe("OutboxDrainer revocation codes", () => {
+  it("never retries a commenter update the room refused", () => {
+    // The room refuses every later update from that client's Y.Doc too, so a
+    // retry cannot succeed; it would only replay the refusal on each reconnect.
+    expect(isConfirmedOutboxRevocationCode("document_comment_update_refused")).toBe(true);
+    expect(isConfirmedOutboxRevocationCode("document_comment_forbidden")).toBe(true);
+    expect(isConfirmedOutboxRevocationCode("write_barrier")).toBe(false);
   });
 });

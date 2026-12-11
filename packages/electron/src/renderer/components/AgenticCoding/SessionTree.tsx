@@ -1,18 +1,21 @@
 import React, { useMemo } from 'react';
-import { atom, useAtom, useAtomValue, type Getter } from 'jotai';
+import { atom, useAtom, useAtomValue, useStore, type Getter } from 'jotai';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import {
   sessionRegistryAtom,
   sessionProcessingAtom,
   sessionUnreadAtom,
   sessionHasPendingInteractivePromptAtom,
+  selectedWorkstreamAtom,
   type SessionMeta,
 } from '../../store/atoms/sessions';
 import { workspaceSessionTurnActivityAtom } from '../../store/atoms/sessionActivity';
 import { workstreamStateAtom } from '../../store/atoms/workstreamState';
 import { compactRowsAtom } from '../../store/atoms/agentMode';
 import { SessionListItem } from './SessionListItem';
-import { buildSessionTree, mergedTreeHeader, treeIndent, type SessionTreeNode } from './sessionTreeModel';
+import { manualSessionOrderAtom, sortOrderAtom } from '../../store/atoms/agentMode';
+import { manualOrderRanks } from './sessionHistoryOrder';
+import { buildSessionTree, isWorkstreamContainer, mergedTreeHeader, treeIndent, type SessionTreeNode } from './sessionTreeModel';
 
 export interface SessionTreeProps {
   sessions: SessionMeta[];
@@ -26,6 +29,8 @@ export interface SessionTreeProps {
   onSessionPinToggle?: (id: string, pinned: boolean) => void;
   onSessionRename?: (id: string, title: string) => void;
   onSessionBranch?: (id: string) => void;
+  /** The sidebar's multi-selection; move and archive actions on a selected row apply to all of it. */
+  selectedSessionIds?: ReadonlySet<string>;
 }
 
 export type SessionTreeRowHandlers = Omit<SessionTreeProps, 'sessions' | 'root'>;
@@ -38,8 +43,17 @@ export interface VisibleSessionTreeRow {
   pinSession?: SessionMeta;
 }
 
-/** Explicit toggle wins; otherwise a node opens while any member needs attention or is active. */
-function readTreeExpanded(get: Getter, node: { id: string; ids: readonly string[] }, activeSessionId: string | null): boolean {
+/**
+ * Title search opens the ancestors of nested matches without writing the saved
+ * expansion. A chevron click during search flips only this entry, so clearing the
+ * query restores each tree as the user left it.
+ */
+export const sessionTreeSearchExpandAtom = atom<ReadonlyMap<string, boolean>>(new Map());
+
+/** Search reveal wins, then the explicit toggle; otherwise a node opens while any member needs attention or is active. */
+export function readTreeExpanded(get: Getter, node: { id: string; ids: readonly string[] }, activeSessionId: string | null): boolean {
+  const searchOverride = get(sessionTreeSearchExpandAtom).get(node.id);
+  if (searchOverride !== undefined) return searchOverride;
   const explicit = get(workstreamStateAtom(node.id)).treeExpanded;
   if (explicit !== undefined && explicit !== null) return explicit;
   return node.ids.some(
@@ -63,6 +77,9 @@ export function useVisibleSessionTreeRows(
 ): Map<string, VisibleSessionTreeRow[]> {
   const registry = useAtomValue(sessionRegistryAtom);
   const activity = useAtomValue(workspaceSessionTurnActivityAtom(projectPath));
+  const manual = useAtomValue(sortOrderAtom) === 'manual';
+  const manualOrder = useAtomValue(manualSessionOrderAtom);
+  const manualRanks = useMemo(() => (manual ? manualOrderRanks(manualOrder) : undefined), [manual, manualOrder]);
   const forests = useMemo(
     () =>
       trees.map(({ key, rows }) => ({
@@ -71,10 +88,11 @@ export function useVisibleSessionTreeRows(
           rows.map((row) => {
             const current = registry.get(row.id) ?? row;
             return { ...current, updatedAt: Math.max(current.updatedAt, activity.get(row.id) ?? 0) };
-          })
+          }),
+          manualRanks
         ),
       })),
-    [trees, registry, activity]
+    [trees, registry, activity, manualRanks]
   );
   // The atom must keep its identity across renders: useAtomValue re-subscribes and
   // re-renders on every new atom, so keying on object identity loops. Key on the
@@ -136,6 +154,7 @@ export function SessionTreeRow(props: SessionTreeRowHandlers & VisibleSessionTre
   const row = node.session;
   const pinSession = props.pinSession ?? row;
   const [, setState] = useAtom(workstreamStateAtom(row.id));
+  const store = useStore();
   const compact = useAtomValue(compactRowsAtom);
   const status = useAtomValue(
     useMemo(
@@ -158,6 +177,21 @@ export function SessionTreeRow(props: SessionTreeRowHandlers & VisibleSessionTre
   const indent = treeIndent(node.depth - baseDepth);
   const hasChildren = node.children.length > 0;
   const hiddenCount = node.ids.length - 1;
+  const isSelected = !!props.selectedSessionIds?.has(row.id);
+  const selectedIds = useMemo(
+    () => (isSelected && props.selectedSessionIds ? [...props.selectedSessionIds] : undefined),
+    [isSelected, props.selectedSessionIds]
+  );
+  const isContainer = isWorkstreamContainer(row);
+  // A container is never the active session; it shows as active while it is the
+  // selection and none of its sessions is open (the empty-workstream state).
+  const isSelectedContainer = useAtomValue(
+    useMemo(
+      () => atom((get) => isContainer && get(selectedWorkstreamAtom(props.projectPath || row.workspaceId || ''))?.id === row.id),
+      [isContainer, props.projectPath, row.workspaceId, row.id]
+    )
+  );
+  const isActive = row.id === activeSessionId || (isSelectedContainer && !node.ids.includes(activeSessionId ?? ''));
   // SessionListItem's memo compares these by reference; build them only when
   // their inputs change so an unrelated list render does not repaint every row.
   // Inline on the metadata line; a separate row per parent cost a line of height each.
@@ -179,7 +213,9 @@ export function SessionTreeRow(props: SessionTreeRowHandlers & VisibleSessionTre
         className={`session-tree-chevron shrink-0 flex items-center p-0 leading-none ${compact ? "" : "mt-1"}`}
         onClick={(e) => {
           e.stopPropagation();
-          setState({ treeExpanded: !expanded });
+          const overrides = store.get(sessionTreeSearchExpandAtom);
+          if (overrides.has(row.id)) store.set(sessionTreeSearchExpandAtom, new Map(overrides).set(row.id, !expanded));
+          else setState({ treeExpanded: !expanded });
         }}
       >
         <MaterialSymbol icon={expanded ? 'expand_more' : 'chevron_right'} size={14} />
@@ -187,7 +223,7 @@ export function SessionTreeRow(props: SessionTreeRowHandlers & VisibleSessionTre
     ) : (
       <span className="w-3.5 shrink-0" />
     )
-  ), [hasChildren, expanded, row.title, compact, setState]);
+  ), [hasChildren, expanded, row.id, row.title, compact, setState, store]);
   return (
     <div
       className="session-tree-row"
@@ -203,10 +239,13 @@ export function SessionTreeRow(props: SessionTreeRowHandlers & VisibleSessionTre
         {...row}
         isPinned={pinSession.isPinned}
         title={row.title || 'Untitled Session'}
-        isActive={row.id === activeSessionId}
+        isActive={isActive}
         treeContext
         projectPath={props.projectPath || row.workspaceId}
-        isWorkstream={hasChildren}
+        isWorkstream={isContainer || hasChildren}
+        isExpanded={hasChildren && expanded}
+        isSelected={isSelected}
+        selectedSessionIds={selectedIds}
         treeLeading={leading}
         treeDetails={details}
         compact={compact}
@@ -217,7 +256,7 @@ export function SessionTreeRow(props: SessionTreeRowHandlers & VisibleSessionTre
         onUnarchive={props.onSessionUnarchive && (() => props.onSessionUnarchive!(row.id))}
         onPinToggle={props.onSessionPinToggle && ((pinned) => props.onSessionPinToggle!(pinSession.id, pinned))}
         onRename={props.onSessionRename && ((title) => props.onSessionRename!(row.id, title))}
-        onBranch={props.onSessionBranch && (() => props.onSessionBranch!(row.id))}
+        onBranch={props.onSessionBranch && !isContainer ? () => props.onSessionBranch!(row.id) : undefined}
       />
     </div>
   );

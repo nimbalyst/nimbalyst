@@ -31,6 +31,10 @@ export function createHierarchySnapshotDispatch(isAvailable: () => boolean) {
   const rows = new Map<string, Row>();
   const listeners = new Set<Listener>();
   let generation = 0;
+  // Set by invalidate/clear: the next full snapshot is delivered even if identical.
+  let mustDeliver = true;
+  const sameHierarchy = (a: Row | undefined, b: Row) => !!a && a.parentSessionId === b.parentSessionId
+    && a.createdBySessionId === b.createdBySessionId && a.hostDeviceId === b.hostDeviceId;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   const cancelRetry = () => { clearTimeout(retryTimer); retryTimer = undefined; };
   const retry = () => {
@@ -52,14 +56,37 @@ export function createHierarchySnapshotDispatch(isAvailable: () => boolean) {
     }));
   }
   return {
-    replace(entries: Iterable<Row>) {
+    /**
+     * Returns false when no row's hierarchy changed and the stream was not
+     * invalidated since the last delivery. Every index delta drain hands over the
+     * whole mirror, and re-delivering it re-read every hosted session row.
+     */
+    replace(entries: Iterable<Row>): boolean {
+      const previous = new Map(rows);
       rows.clear();
       for (const row of entries) rows.set(row.sessionId, row);
+      const changed = mustDeliver || previous.size !== rows.size
+        || [...rows.values()].some(row => !sameHierarchy(previous.get(row.sessionId), row));
+      if (!changed) return false;
+      mustDeliver = false;
       generation++;
+      return true;
     },
-    update(row: Row) { rows.set(row.sessionId, row); generation++; },
-    invalidate() { generation++; cancelRetry(); },
-    clear() { rows.clear(); generation++; cancelRetry(); },
+    /**
+     * Returns false when the row's hierarchy is unchanged. Most index broadcasts
+     * are status-only (executing, title, queue), and re-delivering the whole
+     * snapshot for them re-read every hosted session row and superseded any
+     * reconciliation in flight.
+     */
+    update(row: Row): boolean {
+      const previous = rows.get(row.sessionId);
+      rows.set(row.sessionId, row);
+      if (sameHierarchy(previous, row)) return false;
+      generation++;
+      return true;
+    },
+    invalidate() { generation++; mustDeliver = true; cancelRetry(); },
+    clear() { rows.clear(); generation++; mustDeliver = true; cancelRetry(); },
     notify,
     subscribe(listener: Listener) {
       listeners.add(listener);

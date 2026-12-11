@@ -27,6 +27,24 @@ function createProvider(overrides: Partial<TeamSyncConfig> = {}): TeamSyncProvid
 }
 
 describe('TeamSyncProvider pre-cutover content', () => {
+  it('only warns on ciphertext in the authoritative index, not the preceding raw snapshot', async () => {
+    const provider = createProvider();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const decoder = provider as unknown as {
+        decryptDocuments: (docs: unknown[], options?: { quietLockedWarnings: boolean }) => Promise<unknown>;
+      };
+      const docs = [{ documentId: 'doc', titleIv: 'iv', encryptedTitle: 'ciphertext' }];
+      await decoder.decryptDocuments(docs, { quietLockedWarnings: true });
+      expect(warn).not.toHaveBeenCalled();
+      await decoder.decryptDocuments(docs);
+      expect(warn).toHaveBeenCalledWith('[TeamSync] doc-index sync:', 1, 'entries,', 1, 'unreadable pre-cutover ciphertext titles');
+    } finally {
+      warn.mockRestore();
+      provider.destroy();
+    }
+  });
+
   it('marks a doc-index title with a non-empty iv as decryptFailed instead of showing ciphertext', async () => {
     const onDocumentsLoaded = vi.fn();
     const provider = createProvider({ onDocumentsLoaded });

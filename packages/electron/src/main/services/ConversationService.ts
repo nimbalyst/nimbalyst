@@ -1,11 +1,5 @@
-import {
-  ConversationSync,
-  type ConversationAppendInput,
-  type ConversationHistoryPage,
-  type ConversationSyncEvent,
-  type ConversationTarget,
-  type TeamJwt,
-} from "@nimbalyst/runtime";
+import type { ConversationAppendInput, ConversationHistoryPage, ConversationSyncEvent, ConversationTarget, TeamJwt } from "@nimbalyst/runtime";
+import { ConversationSync } from "@nimbalyst/runtime/sync/ConversationSync";
 import type { ConversationSubscription } from "@nimbalyst/collab-protocol";
 
 import { getCollabSyncHttpUrl } from "../utils/collabSyncUrl";

@@ -45,6 +45,28 @@ export function attachmentImageSrc(attachment: ChatAttachment): string {
   return attachment.thumbnail || '';
 }
 
+/** Prompt image retention removed this attachment's stored bytes. */
+export function isExpiredImageAttachment(attachment: Pick<ChatAttachment, 'imageBytesRemovedAt'>): boolean {
+  return typeof attachment.imageBytesRemovedAt === 'string' && attachment.imageBytesRemovedAt.length > 0;
+}
+
+/**
+ * Whether an image attachment still has something to show. A live attachment
+ * always does. An expired one only if `filepath` points at a file outside the
+ * database (or is a data URL that still carries bytes); the file may still
+ * fail to load, which the viewer reports.
+ */
+export function hasViewableImage(attachment: Pick<ChatAttachment, 'filepath' | 'imageBytesRemovedAt'>): boolean {
+  if (!isExpiredImageAttachment(attachment)) return true;
+  const filepath = attachment.filepath;
+  if (!filepath) return false;
+  if (filepath.startsWith('data:')) {
+    const comma = filepath.indexOf(',');
+    return comma >= 0 && comma < filepath.length - 1;
+  }
+  return true;
+}
+
 export function screenshotFileName(message: TranscriptViewMessage): string {
   const args = message.toolCall?.arguments as Record<string, unknown> | undefined;
   const filePath = (args?.file_path || args?.filePath || '') as string;
@@ -61,6 +83,7 @@ function collectFromMessage(message: TranscriptViewMessage, out: TranscriptImage
   if (message.type === 'user_message') {
     for (const attachment of message.attachments ?? []) {
       if (attachment.type !== 'image') continue;
+      if (!hasViewableImage(attachment as ChatAttachment)) continue;
       out.push({
         key: attachmentImageKey(message.id, attachment.id),
         label: attachment.filename,

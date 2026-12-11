@@ -84,6 +84,57 @@ describe('isModelEnabled', () => {
       expect(isModelEnabled({ id: 'claude-code:haiku', provider: 'claude-code' }, entry)).toBe(true);
     });
   });
+
+  describe('antigravity-gemini-agent dynamic catalog', () => {
+    it('ignores stale models allowlists from older ai-settings.json files', () => {
+      const staleEntry = {
+        enabled: true,
+        models: [
+          'antigravity-gemini-agent:gemini-3-flash-agent',
+          'antigravity-gemini-agent:gemini-3.5-flash-low',
+        ],
+      };
+      expect(
+        isModelEnabled(
+          { id: 'antigravity-gemini-agent:gemini-3.7-flash-medium', provider: 'antigravity-gemini-agent' },
+          staleEntry,
+        ),
+      ).toBe(true);
+      expect(
+        isModelEnabled(
+          { id: 'antigravity-gemini-agent:gemini-4-neon-high', provider: 'antigravity-gemini-agent' },
+          staleEntry,
+        ),
+      ).toBe(true);
+    });
+
+    it('still respects enabled: false and hiddenModels for antigravity-gemini-agent', () => {
+      expect(
+        isModelEnabled(
+          { id: 'antigravity-gemini-agent:gemini-3.7-flash-medium', provider: 'antigravity-gemini-agent' },
+          { enabled: false, models: ['antigravity-gemini-agent:gemini-3.7-flash-medium'] },
+        ),
+      ).toBe(false);
+      expect(
+        isModelEnabled(
+          { id: 'antigravity-gemini-agent:gemini-3.7-flash-low', provider: 'antigravity-gemini-agent' },
+          { enabled: true, hiddenModels: ['antigravity-gemini-agent:gemini-3.7-flash-low'] },
+        ),
+      ).toBe(false);
+    });
+  });
+
+  // #1895: the Codex menus list what the CLI reports, including ids no
+  // built-in list knows. Hiding must work on those ids the same way.
+  describe('discovered Codex models', () => {
+    it('hides a hidden discovered model and shows the rest under an empty allow-list', () => {
+      const entry = { enabled: true, hiddenModels: ['openai-codex:gpt-6.2-nova', 'openai-codex-acp:gpt-5.3-codex'] };
+      expect(isModelEnabled({ id: 'openai-codex:gpt-6.2-nova', provider: 'openai-codex' }, entry)).toBe(false);
+      expect(isModelEnabled({ id: 'openai-codex:gpt-6.3-orbit', provider: 'openai-codex' }, entry)).toBe(true);
+      expect(isModelEnabled({ id: 'openai-codex-acp:gpt-5.3-codex', provider: 'openai-codex-acp' }, entry)).toBe(false);
+      expect(isModelEnabled({ id: 'openai-codex-acp:gpt-5.4', provider: 'openai-codex-acp' }, entry)).toBe(true);
+    });
+  });
 });
 
 /**

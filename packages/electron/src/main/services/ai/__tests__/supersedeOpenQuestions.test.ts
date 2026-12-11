@@ -165,7 +165,7 @@ describe('supersedeOpenQuestions', () => {
     const answer = h.handlers.get('claude-code:answer-question')!;
 
     const late = await answer({}, { questionId: 'toolu_q1', answers: { Q: 'A' }, sessionId: sid });
-    expect(late).toEqual({ success: false, error: 'Question already answered' });
+    expect(late).toEqual({ success: false, alreadyAnswered: true, error: 'Question already answered' });
     // A question with no terminal row still takes the #1116 resume path.
     const open = await answer({}, { questionId: 'toolu_q2', answers: { Q: 'A' }, sessionId: sid });
     expect(open).toEqual({ success: true });
@@ -256,7 +256,7 @@ describe('supersedeOpenQuestions', () => {
       respondedBy: 'mobile',
     });
 
-    expect(result).toEqual({ success: false, error: 'This form is already closed.' });
+    expect(result).toEqual({ success: false, alreadyAnswered: true, error: 'This form is already closed.' });
     expect(newForm).not.toHaveBeenCalled();
   });
 
@@ -290,7 +290,7 @@ describe('supersedeOpenQuestions', () => {
       message: expect.stringContaining('thirty minutes of typing'),
     }));
 
-    expect(await respondToForm('form_orphan', { answers })).toEqual({ success: false, error: 'This form is already closed.' });
+    expect(await respondToForm('form_orphan', { answers })).toEqual({ success: false, alreadyAnswered: true, error: 'This form is already closed.' });
     expect(resume).toHaveBeenCalledTimes(1);
   });
 

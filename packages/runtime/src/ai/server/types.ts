@@ -18,12 +18,14 @@ import {
   normalizeClaudeCodeVariant,
 } from '../modelConstants';
 import type { TranscriptViewMessage } from './transcript/TranscriptProjector';
+import type { ApiRetryInfo } from './providers/claudeCode/apiRetry';
 export type { ToolDefinition } from '../tools/definitions';
 export { ModelIdentifier } from './ModelIdentifier';
 export type { ToolResult } from './protocols/ProtocolInterface';
 export type { TranscriptViewMessage } from './transcript/TranscriptProjector';
 
 export interface DocumentContext {
+  agentToolScope?: 'read' | 'write' | 'full';
   filePath?: string;
   fileType?: string;
   content?: string;  // Optional: omitted when documentTransition is 'none' (content unchanged)
@@ -67,6 +69,8 @@ export interface DocumentContext {
   attachments?: ChatAttachment[];
   branchedFromSessionId?: string;  // For session forking
   branchedFromProviderSessionId?: string;
+  /** Set on a fork from a message (#2117): its provider fork was made when the user clicked. */
+  branchPointMessageId?: number;
 
   // Pre-built prompts from DocumentContextService (for user message additions)
   documentContextPrompt?: string;  // File path, cursor, selection, content/diff, transitions
@@ -80,6 +84,17 @@ export interface DocumentContext {
 
   /** Durable reciprocal links for work dispatched from a team conversation. */
   agentWakeOrigin?: AgentWakePromptOrigin;
+
+  /**
+   * A workspace or extension workflow the host resolved for this turn's
+   * leading `/name` (Gemini only). The provider sends `prompt` to the model
+   * unless the agent itself services `/name`, and always records the typed
+   * message in the transcript. See `providers/explicitWorkflowInvocation.ts`.
+   */
+  workflowInvocation?: {
+    name: string;
+    prompt: string;
+  };
 }
 
 export type PromptActor = 'human' | 'agent' | 'system';
@@ -121,6 +136,8 @@ export interface ChatAttachment {
   type: 'image' | 'pdf' | 'document';
   thumbnail?: string;
   addedAt: number;
+  /** Set when prompt image retention removed this image's bytes from the session database. */
+  imageBytesRemovedAt?: string;
 }
 
 export interface ToolCall {
@@ -198,7 +215,7 @@ export interface Message {
  * Add new providers here -- the type, runtime array, and exhaustiveness
  * checks all derive from this one definition.
  */
-export const AI_PROVIDER_TYPES = ['claude', 'claude-code', 'claude-code-cli', 'openai', 'openai-codex', 'openai-codex-acp', 'lmstudio', 'opencode', 'copilot-cli', 'grok-build', 'cursor-agent', 'antigravity-gemini-agent'] as const;
+export const AI_PROVIDER_TYPES = ['claude', 'claude-code', 'claude-code-cli', 'openai', 'openai-codex', 'openai-codex-acp', 'lmstudio', 'opencode', 'copilot-cli', 'grok-build', 'cursor-agent', 'antigravity-gemini-agent', 'openai-compatible'] as const;
 
 export type AIProviderType = typeof AI_PROVIDER_TYPES[number];
 
@@ -290,12 +307,12 @@ export function shouldBlockStartedSessionProviderSwitch(
  * still choose previous generations. See CLAUDE_CODE_PINNED_SDK_MODELS in
  * modelConstants.ts.
  *
- * `fable` is the Fable tier above Opus (currently Fable 5.1). `fable-5` is the
- * pinned previous-generation Fable. Both run a 1M window natively.
+ * `fable` is the Fable tier above Opus (currently Fable 5.2). `fable-5-1` and `fable-5` are the
+ * pinned previous generations. All run a 1M window natively.
  *
  * `haiku` is Haiku 5.5; `haiku-4-5` keeps Haiku 4.5 selectable.
  */
-export const CLAUDE_CODE_VARIANTS = ['fable', 'fable-5', 'opus', 'opus-5', 'opus-4-8', 'opus-4-7', 'opus-4-6', 'sonnet', 'sonnet-5', 'sonnet-4-6', 'haiku', 'haiku-4-5'] as const;
+export const CLAUDE_CODE_VARIANTS = ['fable', 'fable-5-1', 'fable-5', 'opus', 'opus-5', 'opus-4-8', 'opus-4-7', 'opus-4-6', 'sonnet', 'sonnet-5', 'sonnet-4-6', 'haiku', 'haiku-4-5'] as const;
 
 /**
  * Resolves a configured model string to the SDK model value.
@@ -373,6 +390,12 @@ export interface AIModel {
    * capabilities this model shares (from Claude settings `modelPicker`).
    */
   behavesAs?: string;
+  /**
+   * Effort levels the provider's catalog reports for this model, in ascending
+   * order (Gemini CLI families). Absent when the catalog reports none; the
+   * effort selector then follows `effortLevels.ts`' static rules.
+   */
+  effortLevels?: EffortLevel[];
 }
 
 export interface AIModelCost {
@@ -439,6 +462,11 @@ export interface SessionData {
   agentRole?: AgentRole;
   createdBySessionId?: string | null;
   messages: TranscriptViewMessage[];
+  /**
+   * Display only (#2117): a fork's ancestors' rows up to each fork point,
+   * read from those sessions, never copied. Only the transcript view reads it.
+   */
+  forkHistory?: TranscriptViewMessage[];
   /** Renderer-only: messages were dropped from memory; metadata is still current. */
   messagesEvicted?: boolean;
   documentContext?: DocumentContext;
@@ -597,11 +625,13 @@ export interface StreamChunk {
   // liveness -- the Git journal behind the menu-bar indicator -- can see the
   // call end. It carries the same `toolCall` object as that earlier chunk, so it
   // is a completion signal only, never a second tool call.
-  type: 'text' | 'tool_call' | 'tool_result' | 'tool_error' | 'error' | 'complete' | 'context_usage' | 'prompt_suggestion' | 'stream_edit_start' | 'stream_edit_content' | 'stream_edit_end' | 'pre_edit_snapshot' | 'post_edit_snapshot';
+  type: 'text' | 'tool_call' | 'tool_result' | 'tool_error' | 'error' | 'complete' | 'context_usage' | 'prompt_suggestion' | 'api_retry' | 'stream_edit_start' | 'stream_edit_content' | 'stream_edit_end' | 'pre_edit_snapshot' | 'post_edit_snapshot';
   content?: string;
   isSystem?: boolean; // For system messages like slash command output
   /** Predicted next user prompt, for `prompt_suggestion` chunks. Ephemeral UI state, never transcript content. */
   suggestion?: string;
+  /** For `api_retry` chunks: the SDK is retrying a failed API request (#1911). Ephemeral, never transcript content. */
+  apiRetry?: ApiRetryInfo;
   toolCall?: {
     id?: string;
     name: string;

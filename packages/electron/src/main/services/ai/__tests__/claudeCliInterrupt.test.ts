@@ -1,5 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { escalateClaudeCliInterrupt, CLAUDE_CLI_INTERRUPT } from '../claudeCliInterrupt';
+import {
+  claudeCliUserEnteredSince,
+  forgetClaudeCliSession,
+  noteClaudeCliUserTerminalInput,
+} from '../claudeCliTurnTracker';
 import type { ClaudeTurnState } from '../claudeCliPidState';
 
 /**
@@ -8,7 +13,7 @@ import type { ClaudeTurnState } from '../claudeCliPidState';
  * Ctrl-C → Ctrl-C → SIGINT, re-checking the PID-file turn state between steps.
  */
 
-function harness(stateSequence: Array<ClaudeTurnState | null>) {
+function harness(stateSequence: Array<ClaudeTurnState | null>, justSubmitted?: boolean, abandonedAfterReads?: number) {
   const writes: string[] = [];
   const kills: Array<string | undefined> = [];
   const delays: number[] = [];
@@ -24,6 +29,8 @@ function harness(stateSequence: Array<ClaudeTurnState | null>) {
     delay: async (ms) => {
       delays.push(ms);
     },
+    justSubmitted,
+    abandoned: abandonedAfterReads === undefined ? undefined : () => readIndex >= abandonedAfterReads,
   });
   return { writes, kills, delays, result };
 }
@@ -96,5 +103,105 @@ describe('escalateClaudeCliInterrupt', () => {
     expect(h.writes).toEqual([CLAUDE_CLI_INTERRUPT, CLAUDE_CLI_INTERRUPT]);
     expect(h.kills).toEqual(['SIGINT']);
     expect(outcome.resolvedAfter).toBe('sigint');
+  });
+});
+
+// #1744: Stop waited for a queued prompt our flush was typing, and that
+// prompt's Enter was just written. The PID file can still read idle; the
+// interrupt waits for the turn instead of skipping, and writes Ctrl-C only to
+// a turn it saw running.
+describe('escalateClaudeCliInterrupt after our own Enter (#1744)', () => {
+  it('waits through a stale idle read and interrupts the turn once it shows running', async () => {
+    const h = harness(['idle', 'idle', 'running', 'idle'], true);
+    const outcome = await h.result;
+    expect(h.writes).toEqual([CLAUDE_CLI_INTERRUPT]);
+    expect(h.kills).toEqual([]);
+    expect(outcome.resolvedAfter).toBe('first-interrupt');
+  });
+
+  it('writes nothing when the submitted prompt never starts a turn (a local command)', async () => {
+    const h = harness(['idle'], true);
+    const outcome = await h.result;
+    expect(h.writes).toEqual([]);
+    expect(outcome.resolvedAfter).toBe('not-started');
+  });
+
+  // Review round 4: an unknown reading (the PID file unreadable or unparsable)
+  // is "not yet known", never permission to write.
+  it('writes nothing for idle, then unknown, then idle (a local command)', async () => {
+    const h = harness(['idle', null, 'idle'], true);
+    const outcome = await h.result;
+    expect(h.writes).toEqual([]);
+    expect(h.kills).toEqual([]);
+    expect(outcome.resolvedAfter).toBe('not-started');
+  });
+
+  it('writes exactly one Ctrl-C for idle, then unknown, then running', async () => {
+    const h = harness(['idle', null, 'running', 'idle'], true);
+    const outcome = await h.result;
+    expect(h.writes).toEqual([CLAUDE_CLI_INTERRUPT]);
+    expect(h.kills).toEqual([]);
+    expect(outcome.resolvedAfter).toBe('first-interrupt');
+  });
+
+  it('writes nothing and sends no SIGINT when the state stays unknown to the bound', async () => {
+    const h = harness([null], true);
+    const outcome = await h.result;
+    expect(h.writes).toEqual([]);
+    expect(h.kills).toEqual([]);
+    expect(outcome.resolvedAfter).toBe('not-started');
+  });
+
+  // Unchanged from before #1744: without a just-submitted prompt, an initial
+  // unknown reading escalates (an unobservable turn is not a resolved one).
+  it('without a just-submitted prompt, an initial unknown reading still writes Ctrl-C', async () => {
+    const h = harness([null, 'idle']);
+    const outcome = await h.result;
+    expect(h.writes).toEqual([CLAUDE_CLI_INTERRUPT]);
+    expect(h.kills).toEqual([]);
+    expect(outcome.resolvedAfter).toBe('first-interrupt');
+  });
+});
+
+
+// The wait above is for the turn our own Enter started. Once the user presses
+// Enter in the CLI terminal themselves, a turn that shows running may be
+// theirs, so the wait gives up without writing anything.
+describe('just-submitted wait and the user typing in the CLI terminal (#1744)', () => {
+  it('writes nothing when the user pressed Enter before the turn showed running', async () => {
+    const h = harness(['idle', 'idle', 'running', 'running'], true, 2);
+    const outcome = await h.result;
+    expect(h.writes).toEqual([]);
+    expect(h.kills).toEqual([]);
+    expect(outcome.resolvedAfter).toBe('not-started');
+  });
+
+  it('writes nothing when the user pressed Enter in the same poll the turn showed running', async () => {
+    const h = harness(['idle', 'running', 'running'], true, 2);
+    const outcome = await h.result;
+    expect(h.writes).toEqual([]);
+    expect(outcome.resolvedAfter).toBe('not-started');
+  });
+
+  it('knows whether the user pressed Enter since a given moment, and ignores input that submits nothing', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const id = 's-user-enter';
+      const stopBeganAt = Date.now();
+      expect(claudeCliUserEnteredSince(id, stopBeganAt)).toBe(false);
+      vi.advanceTimersByTime(50);
+      noteClaudeCliUserTerminalInput(id, '\x1b[I');
+      noteClaudeCliUserTerminalInput(id, 'half a thought');
+      expect(claudeCliUserEnteredSince(id, stopBeganAt)).toBe(false);
+      noteClaudeCliUserTerminalInput(id, 'do something else\r');
+      expect(claudeCliUserEnteredSince(id, stopBeganAt)).toBe(true);
+      // A Stop that begins later is not affected by that earlier Enter.
+      vi.advanceTimersByTime(50);
+      expect(claudeCliUserEnteredSince(id, Date.now())).toBe(false);
+      forgetClaudeCliSession(id);
+      expect(claudeCliUserEnteredSince(id, stopBeganAt)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

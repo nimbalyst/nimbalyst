@@ -11,6 +11,7 @@ import type { AgentMessage } from '../ai/server/types';
 import type { PersonalJwt, PersonalMemberId } from '../auth/jwtScopes';
 import type { SyncedReadReceipt } from '../readReceipts/readReceipts';
 import type { PersonalSyncWriteGateSnapshot } from './personalSyncWriteGate';
+import type { PendingSessionDeleteStorage } from './pendingSessionDeletes';
 
 /** Caller-side knobs for {@link SyncProvider.requestMobilePush}. */
 export interface MobilePushOptions {
@@ -90,6 +91,14 @@ export interface SyncConfig {
    * Omitted by hosts that never withhold transcripts.
    */
   isTranscriptSyncDisabled?: (projectId: string, sessionId: string) => boolean;
+
+  /**
+   * Where to save session deletes the server has not heard about yet, so a
+   * delete made while sync was down is still sent after an app restart
+   * (GitHub #1901). Omitted by hosts that do not restart in between: the
+   * list then lives in memory only.
+   */
+  pendingSessionDeletes?: PendingSessionDeleteStorage;
 }
 
 /**
@@ -1099,8 +1108,33 @@ export interface SyncedSettings {
    * no preference -> the voice agent falls back to English.
    */
   preferredAgentLanguage?: string;
+  /**
+   * Every provider the desktop picker offers, with its display label, picker
+   * group and badge accent, so the phone needs no hardcoded provider table.
+   */
+  providers?: SyncedProviderInfo[];
+  /**
+   * Model id ("provider:model") to short badge label, for ids NOT in
+   * availableModels: hidden models, pinned older versions, and the static
+   * tables of enabled providers. Built from static tables only.
+   */
+  modelLabels?: Record<string, string>;
   /** Version for handling future upgrades */
   version: number;
+}
+
+/**
+ * A provider the desktop offers, synced so the phone can label and group it.
+ */
+export interface SyncedProviderInfo {
+  /** Provider identifier (e.g., "claude-code") */
+  id: string;
+  /** Display label (e.g., "Claude Agent") */
+  label: string;
+  /** Picker grouping: agent/CLI providers vs API chat providers */
+  kind: 'agent' | 'chat';
+  /** Semantic badge colour token; the phone maps it to its own palette */
+  accent?: 'primary' | 'green' | 'purple' | 'neutral';
 }
 
 /**
@@ -1113,6 +1147,8 @@ export interface SyncedAvailableModel {
   name: string;
   /** Provider identifier (e.g., "claude-code", "claude", "openai") */
   provider: string;
+  /** Short badge label carrying the version (e.g., "Opus 5.5") */
+  shortName?: string;
 }
 
 /**

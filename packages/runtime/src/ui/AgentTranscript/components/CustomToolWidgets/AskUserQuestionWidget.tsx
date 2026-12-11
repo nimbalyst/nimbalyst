@@ -9,7 +9,8 @@
  */
 
 import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react';
-import { useAtom, useAtomValue } from 'jotai';
+import { useAtom, useAtomValue, useStore } from 'jotai';
+import { questionSubmissionAtom, retireQuestionSubmission, runQuestionSubmission, settledQuestionSubmissionAtom } from './questionSubmission';
 import type { CustomToolWidgetProps } from './index';
 import { interactiveWidgetHostAtom } from '../../../../store/atoms/interactiveWidgetHost';
 import {
@@ -29,6 +30,8 @@ import {
   WidgetOptionRow,
   WidgetStatusPill,
 } from './shared/InteractiveWidgetChrome';
+import { erroredQuestionOutcome, parseAnswers, parseCancelledResult } from './askUserQuestionResult';
+import { useRegisterQuestionWidget } from './questionWidgetMounts';
 
 // Shared with the feedback surfaces via InteractiveWidgetChrome; the glyph
 // itself stays local because it is this widget's identity.
@@ -98,139 +101,6 @@ function parseQuestions(args: any): Question[] {
   return valid;
 }
 
-function parseAnswers(args: any, result: any): Record<string, string> {
-  // Check arguments first
-  if (args?.answers && typeof args.answers === 'object') {
-    return args.answers;
-  }
-
-  const parseFromUnknown = (value: unknown): Record<string, string> => {
-    if (!value) return {};
-
-    if (typeof value === 'string') {
-      try {
-        return parseFromUnknown(JSON.parse(value));
-      } catch {
-        // Try SDK string format: "question"="answer"
-        const answers: Record<string, string> = {};
-        const regex = /"([^"]+)"="([^"]+)"/g;
-        let match;
-        while ((match = regex.exec(value)) !== null) {
-          answers[match[1]] = match[2];
-        }
-        return answers;
-      }
-    }
-
-    // Handle MCP content arrays: [{ type: "text", text: "..." }]
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        if (item && typeof item === 'object' && (item as any).type === 'text' && typeof (item as any).text === 'string') {
-          const nested = parseFromUnknown((item as any).text);
-          if (Object.keys(nested).length > 0) return nested;
-        }
-      }
-      return {};
-    }
-
-    if (typeof value !== 'object') {
-      return {};
-    }
-
-    const record = value as Record<string, unknown>;
-    if (record.answers && typeof record.answers === 'object' && !Array.isArray(record.answers)) {
-      const answers: Record<string, string> = {};
-      for (const [key, rawValue] of Object.entries(record.answers as Record<string, unknown>)) {
-        if (typeof rawValue === 'string') {
-          answers[key] = rawValue;
-        }
-      }
-      if (Object.keys(answers).length > 0) {
-        return answers;
-      }
-    }
-
-    if (record.result !== undefined) {
-      const nested = parseFromUnknown(record.result);
-      if (Object.keys(nested).length > 0) {
-        return nested;
-      }
-    }
-
-    if (record.content !== undefined) {
-      const nested = parseFromUnknown(record.content);
-      if (Object.keys(nested).length > 0) {
-        return nested;
-      }
-    }
-
-    if (record.text !== undefined) {
-      const nested = parseFromUnknown(record.text);
-      if (Object.keys(nested).length > 0) {
-        return nested;
-      }
-    }
-
-    return {};
-  };
-
-  const parsed = parseFromUnknown(result);
-  if (Object.keys(parsed).length > 0) {
-    return parsed;
-  }
-
-  return {};
-}
-
-interface CancelledState {
-  cancelled: boolean;
-  /** Why the prompt closed, e.g. `superseded` when the user sent a new message instead. */
-  reason?: string;
-}
-
-const NOT_CANCELLED: CancelledState = { cancelled: false };
-
-function parseCancelledResult(result: unknown): CancelledState {
-  if (!result) return NOT_CANCELLED;
-
-  if (typeof result === 'string') {
-    try {
-      return parseCancelledResult(JSON.parse(result));
-    } catch {
-      const lower = result.toLowerCase();
-      return { cancelled: lower.includes('cancelled') || lower.includes('canceled') };
-    }
-  }
-
-  // Handle MCP content arrays: [{ type: "text", text: "..." }]
-  if (Array.isArray(result)) {
-    for (const item of result) {
-      if (item && typeof item === 'object' && (item as any).type === 'text' && typeof (item as any).text === 'string') {
-        const nested = parseCancelledResult((item as any).text);
-        if (nested.cancelled) return nested;
-      }
-    }
-    return NOT_CANCELLED;
-  }
-
-  if (typeof result !== 'object') {
-    return NOT_CANCELLED;
-  }
-
-  const record = result as Record<string, unknown>;
-  if (record.cancelled === true || record.canceled === true) {
-    return { cancelled: true, reason: typeof record.reason === 'string' ? record.reason : undefined };
-  }
-
-  for (const nestedValue of [record.result, record.content, record.text]) {
-    if (nestedValue === undefined) continue;
-    const nested = parseCancelledResult(nestedValue);
-    if (nested.cancelled) return nested;
-  }
-
-  return NOT_CANCELLED;
-}
-
 // ============================================================
 // Widget Component
 // ============================================================
@@ -241,36 +111,50 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
   superseded,
 }) => {
   const toolCall = message.toolCall;
-  const questionId = toolCall?.providerToolCallId || '';
-
-  // A question without a stable ID can't be submitted (host.askUserQuestionSubmit
-  // keys off it) and draft state would collide with other no-ID widgets. Fail loud
-  // rather than rendering a widget that can't do anything useful.
-  if (!toolCall || !questionId) {
-    if (toolCall && !questionId) {
-      console.warn('[AskUserQuestionWidget] missing providerToolCallId on tool call; skipping render');
-    }
-    return null;
-  }
+  // Every hook below runs on every render, with or without an id (#2126). The
+  // early return used to sit above the hooks, so a row whose id dropped out for
+  // a render lost the widget's local state: a submitted answer went back to an
+  // answerable form. Keep the last id this widget saw for the gap.
+  const lastQuestionIdRef = useRef('');
+  if (toolCall?.providerToolCallId) lastQuestionIdRef.current = toolCall.providerToolCallId;
+  const questionId = toolCall?.providerToolCallId || lastQuestionIdRef.current;
+  useRegisterQuestionWidget(questionId);
 
   // Get host from atom (set by SessionTranscript)
   const host = useAtomValue(interactiveWidgetHostAtom(sessionId));
 
-  const questions = parseQuestions(toolCall.arguments);
+  const questions = useMemo(() => parseQuestions(toolCall?.arguments), [toolCall?.arguments]);
 
   // Parse result to determine completion state
-  const rawResult = toolCall.result;
-  const parsedAnswers = useMemo(() => parseAnswers(toolCall.arguments, rawResult), [toolCall.arguments, rawResult]);
+  const rawResult = toolCall?.result;
+  // An errored result is never read for answers (#1577); see erroredQuestionOutcome.
+  const errored = useMemo(
+    () => (toolCall ? erroredQuestionOutcome(toolCall) : null),
+    [toolCall?.isError, toolCall?.status, rawResult],
+  );
+  const parsedAnswers = useMemo(
+    () => (errored || !toolCall ? {} : parseAnswers(toolCall.arguments, rawResult)),
+    [errored, toolCall?.arguments, rawResult],
+  );
   const hasResult = rawResult !== undefined && rawResult !== null && rawResult !== '';
 
   // Check if cancelled
-  const cancelledState = useMemo(() => parseCancelledResult(rawResult), [rawResult]);
+  const cancelledState = useMemo(
+    () => (errored
+      ? { cancelled: errored.kind === 'cancelled', reason: errored.kind === 'cancelled' ? errored.reason : undefined }
+      : parseCancelledResult(rawResult)),
+    [errored, rawResult],
+  );
   const isCancelled = cancelledState.cancelled;
   // The user sent a new message instead of answering. Older transcripts have
   // no durable result for this, so the transcript also passes `superseded`.
   const isSkipped = cancelledState.reason === 'superseded' || (!hasResult && superseded === true);
 
-  const isCompleted = hasResult || isSkipped;
+  // The call failed before reaching the user (e.g. a PreToolUse hook denied
+  // it, #1577). Its error text is not an answer, and no prompt is pending.
+  const isBlocked = errored?.kind === 'blocked';
+
+  const isCompleted = hasResult || isSkipped || isBlocked;
   const isPending = !isCompleted;
 
   // Draft state lives in a jotai atomFamily keyed by questionId so it survives
@@ -308,9 +192,15 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
     primedRef.current = true;
   }, [questions, parsedAnswers, draft, setDraft]);
 
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [hasResponded, setHasResponded] = useState(false);
-  const [localResult, setLocalResult] = useState<{ answers: Record<string, string>; cancelled?: boolean } | null>(null);
+  // Shared per tool call id, so every instance of this form agrees (#2126).
+  const jotaiStore = useStore();
+  const submission = useAtomValue(hasResult ? settledQuestionSubmissionAtom : questionSubmissionAtom(questionId));
+  useEffect(() => {
+    if (hasResult && questionId) retireQuestionSubmission(questionId);
+  }, [hasResult, questionId]);
+  const isSubmitting = submission.isSubmitting;
+  const localResult = submission.localResult as { answers: Record<string, string>; cancelled?: boolean } | null;
+  const hasResponded = localResult !== null;
   const otherInputRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
 
   // Handle option toggle
@@ -401,44 +291,65 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
       return;
     }
 
-    setIsSubmitting(true);
-    setLocalResult({ answers });
-    setHasResponded(true);
-
-    try {
-      await host.askUserQuestionSubmit(questionId, answers);
-      // Resolved: drop the draft atom so we don't leak memory for completed questions.
-      clearAskUserQuestionDraft(questionId);
-    } catch (error) {
-      console.error('[AskUserQuestionWidget] Failed to submit:', error);
-      setLocalResult(null);
-      setHasResponded(false);
-    } finally {
-      setIsSubmitting(false);
-    }
-  }, [host, questionId, questions, selections, otherSelected, otherText, hasResponded, isPending]);
+    // Recorded as submitted only after main accepted it (#2126).
+    await runQuestionSubmission(jotaiStore, questionId, { answers }, () => host.askUserQuestionSubmit(questionId, answers), () => clearAskUserQuestionDraft(questionId));
+  }, [host, questionId, questions, selections, otherSelected, otherText, hasResponded, isPending, jotaiStore]);
 
   // Handle cancel
   const handleCancel = useCallback(async () => {
     if (!host || hasResponded || !isPending) return;
 
-    setIsSubmitting(true);
-    setLocalResult({ answers: {}, cancelled: true });
-    setHasResponded(true);
+    await runQuestionSubmission(jotaiStore, questionId, { answers: {}, cancelled: true }, () => host.askUserQuestionCancel(questionId), () => clearAskUserQuestionDraft(questionId));
+  }, [host, questionId, hasResponded, isPending, jotaiStore]);
 
-    try {
-      await host.askUserQuestionCancel(questionId);
-      clearAskUserQuestionDraft(questionId);
-    } catch (error) {
-      console.error('[AskUserQuestionWidget] Failed to cancel:', error);
-    } finally {
-      setIsSubmitting(false);
+  // A question without a stable ID can't be submitted (host.askUserQuestionSubmit
+  // keys off it) and draft state would collide with other no-ID widgets.
+  if (!toolCall || !questionId) {
+    if (toolCall) {
+      console.warn('[AskUserQuestionWidget] missing providerToolCallId on tool call; skipping render');
     }
-  }, [host, questionId, hasResponded, isPending]);
+    return null;
+  }
 
   // If no questions, show nothing
   if (questions.length === 0) {
     return null;
+  }
+
+  if (isBlocked) {
+    const reason = errored?.kind === 'blocked' ? errored.reason : '';
+    return (
+      <InteractiveWidgetCard
+        rootClassName="ask-user-question-widget"
+        testId="ask-user-question-widget"
+        state="blocked"
+        tone="resolved"
+      >
+        <InteractiveWidgetHeader
+          icon={<QuestionMarkIcon />}
+          title="Question Blocked"
+          trailing={
+            <WidgetStatusPill tone="muted" testId="ask-user-question-blocked">
+              Blocked
+            </WidgetStatusPill>
+          }
+        />
+        <InteractiveWidgetBody>
+          {reason && (
+            <WidgetNoteRow rootClassName="ask-user-question-blocked-reason" testId="ask-user-question-blocked-reason">
+              {reason}
+            </WidgetNoteRow>
+          )}
+          {questions.map((question, qIndex) => (
+            <WidgetBlock
+              key={qIndex}
+              tag={question.header}
+              question={question.question}
+            />
+          ))}
+        </InteractiveWidgetBody>
+      </InteractiveWidgetCard>
+    );
   }
 
   // Determine display result (local takes precedence while waiting)
@@ -554,7 +465,7 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
     >
       <InteractiveWidgetHeader
         icon={<QuestionMarkIcon />}
-        title="Questions from Claude"
+        title="Questions"
         trailing={
           !host ? (
             <span data-testid="ask-user-question-pending" className="text-xs text-nim-muted">Waiting...</span>
@@ -647,6 +558,12 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
             </WidgetBlock>
           );
         })}
+
+        {submission.error && (
+          <WidgetNoteRow rootClassName="ask-user-question-error text-[var(--nim-error)]" testId="ask-user-question-error">
+            {submission.error}
+          </WidgetNoteRow>
+        )}
 
         {/* Action buttons */}
         <WidgetFooter>

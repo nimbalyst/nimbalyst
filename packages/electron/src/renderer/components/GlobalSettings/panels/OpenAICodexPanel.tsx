@@ -1,15 +1,14 @@
 import { CodexWindowsSandboxSection } from './CodexWindowsSandboxSection';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { ProviderConfig, Model } from '../../Settings/SettingsView';
 import { SettingsToggle } from '../SettingsToggle';
 import {
-  getProviderConfigAtom,
-  setProviderConfigAtom,
   hiddenGutterItemsAtom,
   toggleGutterItemHiddenAtom,
 } from '../../../store/atoms/appSettings';
 import { openAICodexAuthVersionAtom } from '../../../store/atoms/openAICodexAuth';
+import { AvailableModelsSection, type ModelEffortDefaultsProps } from './AvailableModelsSection';
 
 interface OpenAICodexPanelProps {
   config: ProviderConfig;
@@ -22,6 +21,11 @@ interface OpenAICodexPanelProps {
   onSelectAllModels: (selectAll: boolean) => void;
   onTestConnection: () => Promise<void>;
   onConfigChange: (updates: Partial<ProviderConfig>) => void;
+  /** Hidden-set (denylist) handlers. `visible` = not hidden. */
+  onModelVisibilityToggle: (modelId: string, visible: boolean) => void;
+  onSetAllVisible: (visible: boolean) => void;
+  /** Per-model default effort; absent in project scope. */
+  effort?: ModelEffortDefaultsProps;
 }
 
 type AuthMethod = 'chatgpt' | 'api-key';
@@ -39,6 +43,11 @@ interface CodexAuthStatus {
 export function OpenAICodexPanel({
   config,
   onToggle,
+  availableModels,
+  loading,
+  onModelVisibilityToggle,
+  onSetAllVisible,
+  effort,
 }: OpenAICodexPanelProps) {
   // Usage indicator visibility (rail gutter is the single source of truth --
   // see NavigationGutter's "Show Codex Usage" / "Customize Gutter…" restore
@@ -48,17 +57,6 @@ export function OpenAICodexPanel({
   const usageIndicatorEnabled = !hiddenGutterItems.includes('codex-usage');
   const setUsageIndicatorEnabled = (checked: boolean) =>
     toggleGutterItemHidden({ id: 'codex-usage', hidden: !checked });
-
-  const acpConfigAtom = useMemo(() => getProviderConfigAtom('openai-codex-acp'), []);
-  const acpConfig = useAtomValue(acpConfigAtom);
-  const setProviderConfig = useSetAtom(setProviderConfigAtom);
-  const acpEnabled = acpConfig?.enabled === true;
-  const handleAcpToggle = (enabled: boolean) => {
-    setProviderConfig({
-      providerId: 'openai-codex-acp',
-      config: { enabled },
-    });
-  };
 
   const [authStatus, setAuthStatus] = useState<CodexAuthStatus | null>(null);
   const [authBusy, setAuthBusy] = useState<'checking' | 'chatgpt' | 'apikey' | 'logout' | null>(null);
@@ -175,23 +173,15 @@ export function OpenAICodexPanel({
 
       {config.enabled && process.platform === 'win32' && <CodexWindowsSandboxSection />}
 
-      {acpEnabled && (
-        <div className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)]">
-          <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">
-            ACP Transport <span className="text-xs font-normal text-[var(--nim-text-muted)]">(legacy)</span>
-          </h4>
-          <p className="text-[13px] text-[var(--nim-text-muted)] mb-3 leading-relaxed">
-            <strong>OpenAI Codex (ACP)</strong> is already enabled for this installation, but new Codex
-            sessions now use the app-server transport through the main <strong>OpenAI Codex</strong> provider.
-          </p>
-          <SettingsToggle
-            variant="enable"
-            name="Enable ACP transport"
-            description="Keeps the separate 'OpenAI Codex (ACP)' legacy provider available"
-            checked={acpEnabled}
-            onChange={handleAcpToggle}
-          />
-        </div>
+      {config.enabled && (
+        <AvailableModelsSection
+          models={availableModels}
+          hiddenModels={config.hiddenModels || []}
+          loading={loading}
+          onVisibilityToggle={onModelVisibilityToggle}
+          onSetAllVisible={onSetAllVisible}
+          effort={effort}
+        />
       )}
 
       {config.enabled && (

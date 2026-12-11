@@ -12,10 +12,10 @@ import { getTerminalSessionManager } from '../TerminalSessionManager';
 import { AnalyticsService } from '../analytics/AnalyticsService';
 import { bucketMessageLength } from './aiServiceUtils';
 import { broadcastMessageLogged, logClaudeCliUserPrompt } from './claudeCliUserPromptLog';
-import { submitClaudeCliPrompt, type SubmitClaudeCliPromptInput } from './claudeCliSubmit';
+import { ptyWriteDelay, submitClaudeCliPrompt, type SubmitClaudeCliPromptInput } from './claudeCliSubmit';
 import { detectInteractiveCliCommand } from './claudeCliInteractiveCommands';
 import { broadcastClaudeCliRevealTerminal } from './claudeCliRevealTerminal';
-import { AgentMessagesRepository } from '@nimbalyst/runtime';
+import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
 import { findAttachmentDenyRule } from '@nimbalyst/runtime/ai/server';
 import { ClaudeSettingsManager } from '../ClaudeSettingsManager';
 import { getAttachmentStagingConfig } from '../../utils/store';
@@ -24,7 +24,7 @@ import { closeSupersededQuestions, snapshotQuestionsToSupersede } from './supers
 /** Submit a CLI prompt using the real terminal/log/analytics deps. */
 export async function submitClaudeCliPromptProduction(
   input: SubmitClaudeCliPromptInput,
-): Promise<{ submitted: boolean }> {
+): Promise<{ submitted: boolean; stopped?: boolean }> {
   await claimExternalSessionForLocalExecution(input.sessionId);
   const manager = getTerminalSessionManager();
   const supersedeSnapshot = await snapshotQuestionsToSupersede({
@@ -58,7 +58,7 @@ export async function submitClaudeCliPromptProduction(
         // analytics is best-effort; never block the send
       }
     },
-    delay: (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
+    delay: ptyWriteDelay,
   });
 
   // The CLI never runs through MessageStreamingHandler, so its human turns

@@ -11,6 +11,7 @@
  *     unanswered ACP request forever.
  */
 
+import { presentAgyQuestion } from '@nimbalyst/runtime/ai/server/providers/geminiAntigravity/agyQuestion';
 import { describe, it, expect, vi } from 'vitest';
 import type { GrokAskUserQuestionRequest } from '@nimbalyst/runtime/ai/server/protocols/GrokACPProtocol';
 import {
@@ -100,6 +101,27 @@ describe('grok ask_user_question prompt', () => {
       answers: { 'Pick some': ['Alpha', 'Gamma'] },
       partial_answers: false,
     });
+  });
+
+  it('persists a Gemini widget and sends its selections and free text back to agy', async () => {
+    const harness = createHarness();
+    const pending = presentAgyQuestion({
+      sessionId: 'agy', mode: 'form', message: 'Questions', toolCallId: 'call',
+      requestedSchema: { properties: {
+        q1: { type: 'array', title: 'Which colors?', items: { anyOf: [
+          { const: '1', title: 'Red, white' }, { const: '2', title: 'Blue' },
+        ] } },
+        q1_other: { type: 'string', title: 'Other' },
+      } },
+    }, 'host', undefined, req => presentGrokAskUserQuestion(req, harness.runtime, 'antigravity-gemini-agent'));
+    await vi.waitFor(() =>
+      expect(harness.answer('ask-user-question-response:host:call-question', {
+        answers: { 'Which colors?': '1, 2, Yellow' },
+      })).toBe(true));
+    await expect(pending).resolves.toEqual({ action: 'accept', content: { q1: ['1', '2'], q1_other: 'Yellow' } });
+    const identity = { sessionId: 'host', toolUseId: 'call-question', source: 'antigravity-gemini-agent' };
+    expect(harness.runtime.persistToolUse).toHaveBeenCalledWith(expect.objectContaining({ ...identity, toolName: 'AskUserQuestion' }));
+    expect(harness.runtime.persistToolResult).toHaveBeenCalledWith(expect.objectContaining(identity));
   });
 
   it('settles only the session that asked when two sessions have questions open', async () => {

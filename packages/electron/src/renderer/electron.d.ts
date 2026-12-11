@@ -24,6 +24,8 @@ interface FileTreeItem {
   type: 'file' | 'directory';
   children?: FileTreeItem[];
   childrenTruncated?: boolean;
+  omittedChildCount?: number;
+  omittedChildCountIsMinimum?: boolean;
 }
 
 interface ClaudeForWindowsInstallation {
@@ -53,6 +55,15 @@ interface ArchiveTask {
   status: 'queued' | 'pending' | 'removing-worktree' | 'completed' | 'failed';
   startTime: Date;
   error?: string;
+}
+
+interface ProjectMoveJob {
+  oldPath: string;
+  newPath: string;
+  status: 'running' | 'succeeded' | 'failed';
+  phase: 'backup' | 'moving' | 'moving-worktrees' | 'database' | 'repairing-worktrees' | null;
+  error?: string;
+  warnings?: string[];
 }
 
 interface GhCliStatus {
@@ -230,7 +241,7 @@ interface ElectronAPI {
       /** Projects beyond the org's primary one; keyed by `teamProjectId`. */
       projectGrants?: Array<{
         teamProjectId: string;
-        projectRole: 'project-admin' | 'project-editor' | 'project-viewer';
+        projectRole: 'project-admin' | 'project-editor' | 'project-commenter' | 'project-viewer';
       }>,
     ) => Promise<any>;
     removeMember: (orgId: string, memberId: string) => Promise<any>;
@@ -428,7 +439,7 @@ interface ElectronAPI {
   createFile: (filePath: string, content: string) => Promise<{ success: boolean; filePath?: string; error?: string }>;
   createFolder: (folderPath: string) => Promise<{ success: boolean; error?: string }>;
   switchWorkspaceFile: (filePath: string) => Promise<{ filePath: string; content: string } | { error: string } | null>;
-  readFileContent: (filePath: string, options?: { binary?: boolean }) => Promise<
+  readFileContent: (filePath: string, options?: { binary?: boolean; skipVideoContent?: boolean }) => Promise<
     | { success: true; content: string; isBinary: true }
     | { success: true; content: string; isBinary: false; detectedEncoding?: BufferEncoding }
     | { success: false; error: string }
@@ -548,8 +559,8 @@ interface ElectronAPI {
   }>>;
   aiSaveSettings: (settings: any) => Promise<void>;
   aiTestConnection: (provider: string, workspacePath?: string) => Promise<any>;
-  aiGetModels: () => Promise<{ success: boolean; models: any[]; grouped: Record<string, any[]> }>;
-  aiGetAllModels: () => Promise<any>;
+  aiGetModels: (options?: { startGeminiServer?: boolean }) => Promise<{ success: boolean; models: any[]; grouped: Record<string, any[]> }>;
+  aiGetAllModels: (options?: { startGeminiServer?: boolean }) => Promise<any>;
   aiClearModelCache: () => Promise<void>;
   aiRefreshSessionProvider: (sessionId: string) => Promise<void>;
   openCodeModelCatalogGet: (
@@ -650,7 +661,7 @@ interface ElectronAPI {
   onMcpRenameSharedItem: (callback: (data: { itemId: string, kind: 'doc' | 'folder', newName: string, resultChannel: string }) => void) => () => void;
   onMcpDeleteSharedItem: (callback: (data: { itemId: string, kind: 'doc' | 'folder', resultChannel: string }) => void) => () => void;
   sendMcpCollabIndexResult: (resultChannel: string, result: { success: boolean; error?: string; [key: string]: unknown }) => void;
-  onMcpGetResourceSharingStatus: (callback: (data: { sourceId: string; resultChannel: string }) => void) => () => void;
+  onMcpGetResourceSharingStatus: (callback: (data: { sourceId: string; workspacePath?: string; resultChannel: string }) => void) => () => void;
   sendMcpCollabReadResult: (resultChannel: string, result: { success: boolean; result?: unknown; error?: string }) => void;
   updateMcpDocumentState: (state: any) => void;
   clearMcpDocumentState: () => Promise<void>;
@@ -722,8 +733,11 @@ interface ElectronAPI {
   // Project Migration (move/rename)
   projectMigration: {
     canMove: (oldPath: string) => Promise<{ canMove: boolean; reason?: string }>;
-    move: (oldPath: string, newPath: string) => Promise<{ success: boolean; error?: string; newPath?: string }>;
-    rename: (oldPath: string, newName: string) => Promise<{ success: boolean; error?: string; newPath?: string }>;
+    /** Starts a background move; progress arrives through onMoveProgress */
+    move: (oldPath: string, newPath: string) => Promise<{ started: boolean; error?: string }>;
+    getMoveJobs: () => Promise<ProjectMoveJob[]>;
+    onMoveProgress: (callback: (job: ProjectMoveJob) => void) => () => void;
+    rename: (oldPath: string, newName: string) => Promise<{ success: boolean; error?: string; newPath?: string; warnings?: string[] }>;
   };
 
   // Tracker lifecycle: personal -> team promotion (one-way) and archive.
@@ -853,12 +867,15 @@ interface ElectronAPI {
 
   // analytics
   analytics: {
+    rendererLoaded: () => void;
+    track: (name: string, props?: Record<string, unknown>) => void;
+    setTraits: (set: Record<string, unknown>, setOnce?: Record<string, unknown>) => void;
+
     allowedToSendAnalytics: () => Promise<boolean>;
     getDistinctId: () => Promise<string>;
     getReleaseAttribution: () => Promise<{ release_channel: string; build_type: string }>;
     optIn: () => Promise<void>;
     optOut: () => Promise<void>;
-    setSessionId: (sessionId: string) => Promise<void>;
   };
 
   // Feature usage tracking (local UX decisions)

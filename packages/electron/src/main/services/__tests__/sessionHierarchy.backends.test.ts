@@ -6,7 +6,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { SQLiteDatabase } from '../../database/sqlite/SQLiteDatabase';
 import { createPGLiteSessionStore } from '../PGLiteSessionStore';
-import { readSessionSubtree, findSessionTreeRoot, type HierarchyDatabase } from '../sessionHierarchy';
+import { readSessionSubtree, findSessionTreeRoot, SESSION_SUBTREE_SQL, SESSION_DESCENDANTS_CTE, type HierarchyDatabase } from '../sessionHierarchy';
 import { migrateSessionTrees } from '../sessionTreeMigration';
 import { healArchivedWorkstreamChildren } from '../healArchivedWorkstreamChildren';
 import { assertChildSpawnCapacity, reserveChildSpawnCapacity, getSpawnedSessionRows } from '../metaAgentSessionQueries';
@@ -14,6 +14,14 @@ import { QueueDriveService } from '../ai/QueueDriveService';
 import { LEGACY_SESSION_TYPES_SQL } from '../../database/legacySessionTypes';
 
 vi.mock('../../database/PGLiteDatabaseWorker', () => ({ database: { query: vi.fn() } }));
+
+// Spawn limits are app settings read at enforcement time (#1931, #2102).
+const spawnLimitSettings = vi.hoisted(() => ({ values: {} as Record<string, number> }));
+vi.mock('../SettingsService', () => ({
+  getSettingsService: () => ({
+    get: (key: string) => spawnLimitSettings.values[key] ?? ({ 'agent.maxConcurrentChildSessions': 4, 'agent.maxLifetimeChildSessions': 50 } as Record<string, number>)[key],
+  }),
+}));
 
 // Isolated in-memory PostgreSQL fixture; never opens the user's live database.
 const PG_SCHEMA = `CREATE TABLE worktrees (id TEXT PRIMARY KEY, name TEXT, branch TEXT, path TEXT, workspace_id TEXT, is_archived BOOLEAN DEFAULT FALSE);
@@ -258,4 +266,66 @@ it.each(['pglite', 'sqlite'] as const)('%s keeps deferred launches charged throu
     await raw.query("UPDATE queued_prompts SET status='completed' WHERE session_id='queued0'");
     await expect(assertChildSpawnCapacity('/p', 'manager', raw)).resolves.toBeUndefined();
   } finally { driver.dispose(); await raw.close(); fs.rmSync(temporary, { recursive: true, force: true }); }
+});
+
+it.each(['pglite', 'sqlite'] as const)('%s never stores a workstream container as a manager, on create or move', async backend => {
+  const { db, close } = await openBackend(backend);
+  try {
+    const store = createPGLiteSessionStore(db);
+    const manager = async (id: string) => (await db.query<{ created_by_session_id: string | null }>('SELECT created_by_session_id FROM ai_sessions WHERE id = $1', [id])).rows[0].created_by_session_id;
+    await store.create({ id: 'ws', provider: 'claude-code', workspaceId: '/p', sessionType: 'workstream' });
+    await store.create({ id: 'spawner', provider: 'claude-code', workspaceId: '/p' });
+    // A phone or any caller creating a child in the container names it as manager.
+    await store.create({ id: 'inside', provider: 'claude-code', workspaceId: '/p', parentSessionId: 'ws', createdBySessionId: 'ws' });
+    expect(await manager('inside')).toBeNull();
+    await store.create({ id: 'moved', provider: 'claude-code', workspaceId: '/p', createdBySessionId: 'spawner' });
+    await store.updateMetadata('moved', { parentSessionId: 'ws', createdBySessionId: 'ws' });
+    expect(await manager('moved')).toBeNull();
+    // Without an explicit manager, the move rule drops a manager that is no longer an ancestor.
+    await store.create({ id: 'plain', provider: 'claude-code', workspaceId: '/p', createdBySessionId: 'spawner' });
+    await store.updateMetadata('plain', { parentSessionId: 'ws' });
+    expect(await manager('plain')).toBeNull();
+  } finally { await close(); }
+});
+
+// Each recursion step filters on parent and workspace. With a constant
+// workspace filter SQLite drove the step from idx_ai_sessions_workspace and
+// walked every session in the project per level: 93ms for a 51-session
+// workstream on an 11,000-session database, versus 1ms by parent.
+it('walks session subtrees by parent, not by scanning the workspace, on SQLite', async () => {
+  const { db, close } = await openBackend('sqlite');
+  try {
+    for (const [sql, params] of [[SESSION_SUBTREE_SQL, ['root', '/p']], [`${SESSION_DESCENDANTS_CTE} SELECT id FROM session_subtree`, ['root']]] as const) {
+      const { rows } = await db.query<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, [...params]);
+      const step = rows.map(row => row.detail).join(' | ').split('RECURSIVE STEP')[1];
+      expect(step).toMatch(/^ \| SCAN p \| SEARCH c USING INDEX idx_ai_sessions_parent \(parent_session_id=\?\)/);
+    }
+  } finally { await close(); }
+});
+
+it.each(['pglite', 'sqlite'] as const)('%s reads the spawn limits from settings and names them when refusing (#1931, #2102)', async backend => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'nim-spawn-limits-'));
+  const raw = backend === 'pglite' ? new PGlite() : new SQLiteDatabase({ dbDir: temporary,
+    schemaDir: path.resolve(__dirname, '../../database/sqlite/schemas'), sampleRate: 0 });
+  try {
+    if (raw instanceof PGlite) { await raw.waitReady; await raw.exec(PG_SCHEMA); }
+    else await raw.initialize();
+    await raw.query("INSERT INTO ai_sessions (id, workspace_id, provider) VALUES ('mgr', '/p', 'claude-code')");
+    for (let i = 0; i < 5; i++) await raw.query("INSERT INTO ai_sessions (id, workspace_id, provider, created_by_session_id, status) VALUES ($1, '/p', 'claude-code', 'mgr', 'running')", [`c${i}`]);
+
+    // Defaults keep today's limits: 5 running children is over 4.
+    spawnLimitSettings.values = {};
+    await expect(assertChildSpawnCapacity('/p', 'mgr', raw)).rejects.toThrow(/Max concurrent child sessions/);
+
+    // A raised concurrent limit is honored without a restart.
+    spawnLimitSettings.values = { 'agent.maxConcurrentChildSessions': 8 };
+    await expect(assertChildSpawnCapacity('/p', 'mgr', raw)).resolves.toBeUndefined();
+
+    // A lowered lifetime limit refuses and names its setting.
+    spawnLimitSettings.values = { 'agent.maxConcurrentChildSessions': 8, 'agent.maxLifetimeChildSessions': 5 };
+    await expect(assertChildSpawnCapacity('/p', 'mgr', raw)).rejects.toThrow(/Max child sessions per agent/);
+  } finally {
+    spawnLimitSettings.values = {};
+    await raw.close(); fs.rmSync(temporary, { recursive: true, force: true });
+  }
 });

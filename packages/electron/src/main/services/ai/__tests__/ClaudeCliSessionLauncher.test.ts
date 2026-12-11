@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect, vi } from 'vitest';
 import { ClaudeCliSessionLauncher, type ClaudeCliSessionLauncherDeps } from '../ClaudeCliSessionLauncher';
 
@@ -11,6 +12,7 @@ type CreateClaudeCliTerminalArgs = Parameters<CreateClaudeCliTerminal>;
  */
 describe('ClaudeCliSessionLauncher', () => {
   function makeHarness(opts: {
+    removeFile?: (file: string) => Promise<void>;
     startObservation?: ClaudeCliSessionLauncherDeps['startObservation'];
     createClaudeCliTerminal?: ReturnType<typeof vi.fn<CreateClaudeCliTerminal>>;
     pathExists?: (p: string) => boolean;
@@ -41,6 +43,7 @@ describe('ClaudeCliSessionLauncher', () => {
       writeFile: vi.fn(async (file: string, data: string) => {
         writes.push({ file, data });
       }),
+      removeFile: opts.removeFile,
       startObservation: opts.startObservation,
       // Default: jsonl absent → fresh `--session-id`. Tests override to simulate a relaunch.
       pathExists: opts.pathExists ?? (() => false),
@@ -129,6 +132,73 @@ describe('ClaudeCliSessionLauncher', () => {
     expect(args).not.toContain('--allowedTools');
     // The built-in question tool is the only one left — do not deny it.
     expect(args).not.toContain('--disallowedTools');
+  });
+
+  it('keeps the custom text out of argv and preserves it across a CLI resume', async () => {
+    const removeFile = vi.fn(async () => {});
+    const { launcher, writes, createClaudeCliTerminal } = makeHarness({ removeFile });
+    const customText = 'Please use "natural language".\r\n' + 'Text & punctuation | % ^ '.repeat(1000);
+    await launcher.launch({
+      ...baseInput, resumeSessionId: 'previous-cli-id', instructions: { enabled: true, customText },
+    });
+    const [, { spawnConfig: { args }, onExit }] = createClaudeCliTerminal.mock.calls[0];
+    expect(args).toContain('--append-system-prompt-file');
+    const promptFile = args[args.indexOf('--append-system-prompt-file') + 1];
+    // Session naming (name, tags, phase) is appended outside the editable text.
+    const written = writes.find(w => w.file === promptFile)?.data ?? '';
+    expect(written.startsWith(`${customText}\n\n`)).toBe(true);
+    expect(written).toContain('mcp__nimbalyst__update_session_meta');
+    expect(args).not.toContain('--append-system-prompt');
+    expect(args).not.toContain(customText);
+    expect(args[args.indexOf('--resume') + 1]).toBe('previous-cli-id');
+    onExit?.(0);
+    expect(removeFile).toHaveBeenCalledWith(promptFile);
+  });
+
+  it.each([false, true])('turns off the guidance but keeps session naming unless MCP is locked down (%s)', async (lockdown) => {
+    const { launcher, writes, createClaudeCliTerminal } = makeHarness({ hasEnterpriseMcpLockdown: () => lockdown });
+    await launcher.launch({ ...baseInput, instructions: { enabled: false, customText: 'Saved text' } });
+    const args = createClaudeCliTerminal.mock.calls[0][1].spawnConfig.args;
+    expect(args).not.toContain('--append-system-prompt-file');
+    expect(writes.some(w => w.file.endsWith('.instructions.txt'))).toBe(false);
+    const append = args.includes('--append-system-prompt') ? args[args.indexOf('--append-system-prompt') + 1] : undefined;
+    if (lockdown) {
+      expect(append).toBeUndefined();
+    } else {
+      expect(append).toContain('mcp__nimbalyst__update_session_meta');
+      expect(append).not.toContain('AskUserQuestion');
+    }
+    expect(args.includes('--mcp-config')).toBe(!lockdown);
+    expect(args.includes('--disallowedTools')).toBe(!lockdown);
+    expect(args).toContain('--permission-mode');
+  });
+
+  it('passes the default instructions inline on Windows without writing a file', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      const createClaudeCliTerminal = vi.fn<CreateClaudeCliTerminal>(async (..._args: CreateClaudeCliTerminalArgs): Promise<void> => {});
+      const writeFile = vi.fn(async (_file: string, _data: string) => undefined);
+      const launcher = new ClaudeCliSessionLauncher({
+        getMcpServersConfig: vi.fn(async () => ({})),
+        resolveClaudeExecutable: () => 'C:\\npm\\claude.cmd',
+        getEnhancedPath: () => 'C:\\npm',
+        terminalManager: { createClaudeCliTerminal },
+        baseEnv: {},
+        tempDir: '/tmp/claude-cli-test',
+        mkdir: vi.fn(async () => undefined),
+        writeFile,
+        pathExists: () => false,
+        homedir: () => 'C:\\Users\\me',
+        hasEnterpriseMcpLockdown: () => false,
+      });
+      await launcher.launch(baseInput);
+      const args = createClaudeCliTerminal.mock.calls[0][1].spawnConfig.args;
+      expect(args).not.toContain('--append-system-prompt-file');
+      expect(writeFile.mock.calls.some(([file]) => String(file).endsWith('.instructions.txt'))).toBe(false);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
   });
 
   it('pre-allows the injected MCP servers by name (--allowedTools mcp__<server>) — NIM-806 BUG 2', async () => {
@@ -281,14 +351,15 @@ describe('ClaudeCliSessionLauncher', () => {
     expect(onExit).toHaveBeenCalledWith(0);
   });
 
-  it('deletes the settings file if the terminal spawn throws (#1905)', async () => {
+  it('deletes both per-launch files if the terminal spawn throws', async () => {
     const createClaudeCliTerminal = vi.fn<CreateClaudeCliTerminal>(async () => {
       throw new Error('spawn failed');
     });
     const { launcher, files, removeFile } = makeSettingsFileHarness({ createClaudeCliTerminal });
-    await expect(launcher.launch(baseInput)).rejects.toThrow(/spawn failed/);
-    expect(removeFile).toHaveBeenCalledTimes(1);
-    expect([...files.keys()].some((f) => f.endsWith('.settings.json'))).toBe(false);
+    await expect(launcher.launch({ ...baseInput, instructions: { enabled: true, customText: 'Custom' } }))
+      .rejects.toThrow(/spawn failed/);
+    expect(removeFile).toHaveBeenCalledTimes(2);
+    expect([...files.keys()].some(f => f.endsWith('.settings.json') || f.endsWith('.instructions.txt'))).toBe(false);
   });
 
   it('deletes the settings file if launch preparation throws after it was written (#1905)', async () => {
@@ -314,12 +385,14 @@ describe('ClaudeCliSessionLauncher', () => {
     expect(args[args.indexOf('--permission-mode') + 1]).toBe('default');
   });
 
-  it('removes only settings files older than a day from the temp folder', async () => {
+  it('sweeps stale settings and instruction files while retaining recent launch files', async () => {
     const now = Date.parse('2026-11-03T12:00:00Z');
     const dir = '/tmp/claude-cli-sweep';
     const mtimes: Record<string, number> = {
       'old.abcd1234.settings.json': now - 2 * 86_400_000,
       'fresh.abcd1234.settings.json': now - 60_000,
+      'old.abcd1234.instructions.txt': now - 2 * 86_400_000,
+      'fresh.abcd1234.instructions.txt': now - 60_000,
       'old.mcp.json': now - 5 * 86_400_000,
     };
     const removeFile = vi.fn(async (_file: string) => undefined);
@@ -335,7 +408,9 @@ describe('ClaudeCliSessionLauncher', () => {
       now: () => now,
     });
     await launcher.sweepStaleSettingsFiles();
-    expect(removeFile.mock.calls.map(([f]) => f)).toEqual([`${dir}/old.abcd1234.settings.json`]);
+    expect(removeFile.mock.calls.map(([f]) => f)).toEqual([
+      `${dir}/old.abcd1234.settings.json`, `${dir}/old.abcd1234.instructions.txt`,
+    ]);
   });
 
   it('omits the permission hook when no hook script path is provided (keeps native gate)', async () => {

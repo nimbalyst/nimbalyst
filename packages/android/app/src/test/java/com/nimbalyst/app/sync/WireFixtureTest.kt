@@ -117,6 +117,27 @@ class WireFixtureTest {
         }
     }
 
+    @Test
+    fun `the settings fixture carries short names, providers and model labels`() {
+        val settings = gson.fromJson(File(fixtures, "settingsPayload.desktop.json").readText(), SyncedSettings::class.java)
+        assertTrue(settings.availableModels.orEmpty().isNotEmpty())
+        settings.availableModels.orEmpty().forEach { assertTrue("${it.id} has a shortName", !it.shortName.isNullOrBlank()) }
+        assertEquals(
+            listOf(
+                SyncedProviderInfo("claude-code", "Claude Agent", "agent", "primary"),
+                SyncedProviderInfo("openai", "OpenAI", "chat", "green"),
+            ),
+            settings.providers,
+        )
+        assertEquals(mapOf("claude-code:opus-4-6" to "Opus 4.6"), settings.modelLabels)
+        // A kind or accent this build does not know still decodes.
+        val future = gson.fromJson(
+            """{"providers":[{"id":"x","label":"X","kind":"robot","accent":"teal"}],"version":1}""",
+            SyncedSettings::class.java,
+        )
+        assertEquals("robot", future.providers?.single()?.kind)
+    }
+
     /** Every leaf path, with array indices collapsed to `[]`. */
     private fun paths(element: JsonElement, prefix: String = ""): Set<String> = when {
         element.isJsonObject -> element.asJsonObject.entrySet()

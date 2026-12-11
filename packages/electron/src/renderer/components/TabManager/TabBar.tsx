@@ -2,7 +2,7 @@ import React, { useCallback, useContext, useEffect, useRef, useState, memo } fro
 import { TrackerTabIssueKeyContext } from './trackerTabIssueKey';
 import { useSetAtom, useAtomValue } from 'jotai';
 import { Tab } from './TabManager';
-import { isTabJumpShortcut } from './tabShortcuts';
+import { isTabJumpShortcut, shortcutDigit, tabBarStepTarget } from './tabShortcuts';
 import {
   useTabDirty,
   useTabHasCollabUnsyncedChanges,
@@ -661,23 +661,17 @@ export const TabBar: React.FC<TabBarProps> = ({
       // Don't handle shortcuts if menu is open
       if (showTabMenu) return;
 
-      // Cmd/Ctrl + Shift + [ or ] to navigate tabs
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey) {
-        const currentIndex = tabs.findIndex(tab => tab.id === activeTabId);
-
-        if (e.key === '[' && currentIndex > 0) {
-          e.preventDefault();
-          onTabSelect(tabs[currentIndex - 1].id);
-        } else if (e.key === ']' && currentIndex < tabs.length - 1) {
-          e.preventDefault();
-          onTabSelect(tabs[currentIndex + 1].id);
-        }
+      // Cmd/Ctrl + Shift + [ or ] to navigate tabs (tabs.previousTab / tabs.nextTab)
+      const stepTarget = tabBarStepTarget(e, tabs.map(tab => tab.id), activeTabId);
+      if (stepTarget) {
+        e.preventDefault();
+        onTabSelect(stepTarget);
       }
 
       // Cmd/Ctrl + 1-9 to jump to tab
       if (isTabJumpShortcut(e)) {
         e.preventDefault();
-        const index = parseInt(e.key) - 1;
+        const index = shortcutDigit(e)! - 1;
         if (index < tabs.length) {
           onTabSelect(tabs[index].id);
         }

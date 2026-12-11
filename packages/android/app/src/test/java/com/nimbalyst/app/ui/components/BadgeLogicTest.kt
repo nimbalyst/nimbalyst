@@ -1,39 +1,84 @@
 package com.nimbalyst.app.ui.components
 
+import com.nimbalyst.app.sync.ModelCatalog
+import com.nimbalyst.app.sync.SyncedAvailableModel
+import com.nimbalyst.app.sync.SyncedProviderInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class BadgeLogicTest {
+    private val catalog = ModelCatalog(
+        availableModels = listOf(
+            SyncedAvailableModel("claude-code:opus", "Claude Agent · Opus 5.5", "claude-code", shortName = "Opus 5.5"),
+            SyncedAvailableModel("openai-codex:gpt-6-sol", "Codex · GPT-6 Sol", "openai-codex", shortName = "Codex GPT-6 Sol"),
+            // Extension ids need not carry a "provider:" prefix.
+            SyncedAvailableModel("m1", "Acme · Fast", "acme-agent", shortName = "Acme Fast"),
+            SyncedAvailableModel("other:m1", "Other · M1", "other", shortName = "Other M1"),
+        ),
+        providers = listOf(
+            SyncedProviderInfo("claude-code", "Claude Agent", "agent", "primary"),
+            SyncedProviderInfo("copilot", "Copilot", "agent", "teal"),
+        ),
+        modelLabels = mapOf("claude-code:opus-4-6" to "Opus 4.6"),
+    )
+
     @Test
-    fun `model labels match the iOS ModelLabel tables`() {
+    fun `labels come from the synced catalog, with or without the provider prefix and context suffix`() {
         val cases = listOf(
+            Triple("claude-code", "claude-code:opus", "Opus 5.5"),
+            Triple("claude-code", "opus", "Opus 5.5"),
             Triple("claude-code", "claude-code:opus-1m", "Opus 5.5"),
-            Triple("claude-code", "claude-opus-4-7", "Opus 4.7"),
+            Triple("claude-code", "opus-200k", "Opus 5.5"),
             Triple("claude-code", "opus-4-6", "Opus 4.6"),
-            Triple("claude-code", "claude-opus-5", "Opus 5"),
-            Triple("claude-code", null, "Claude Agent"),
-            Triple("claude-code", "mystery", "Claude Agent"),
-            Triple("claude-code-cli", "sonnet", "Sonnet 5.5"),
-            Triple("claude-code-cli", null, "Claude Code CLI"),
-            Triple("claude", "claude-sonnet-4-5-20250929", "Sonnet 4.5"),
-            Triple("claude", "claude-haiku-4-5", "Haiku 4.5"),
-            Triple("claude", "claude-haiku-5-5", "Haiku 5.5"),
-            Triple("claude-code", "haiku", "Haiku 5.5"),
-            Triple("claude-code", "haiku-4-5", "Haiku 4.5"),
-            Triple("claude", "something-else", "Claude"),
-            Triple("openai", "openai:gpt-5.4", "GPT-5.4"),
-            Triple("openai", "gpt-5-turbo", "GPT-5 Turbo"),
-            Triple("openai", "o3", "OpenAI"),
-            Triple("openai-codex", "gpt-5.6-sol", "Codex GPT-5.6 Sol"),
-            Triple("openai-codex", "", "Codex"),
-            Triple("LM-Studio", "whatever", "Local"),
+            Triple("claude-code", "claude-code:opus-4-6-1m", "Opus 4.6"),
+            Triple("openai-codex", "gpt-6-sol", "Codex GPT-6 Sol"),
+            Triple("acme-agent", "m1", "Acme Fast"),
+            Triple("acme-agent", "acme-agent:m1-1m", "Acme Fast"),
+            Triple("other", "m1", "Other M1"),
+            Triple(null, "gpt-6-sol", "Codex GPT-6 Sol"),
         )
         for ((provider, model, expected) in cases) {
-            assertEquals("$provider / $model", expected, ModelLabel.shortLabel(provider, model))
+            assertEquals("$provider / $model", expected, ModelLabel.shortLabel(provider, model, catalog))
         }
-        assertNull(ModelLabel.shortLabel("unknown-provider", "opus"))
-        assertNull(ModelLabel.shortLabel(null, null))
+    }
+
+    @Test
+    fun `every exact form is tried before the context-window suffix is stripped`() {
+        val withSuffixLabel = catalog.copy(modelLabels = catalog.modelLabels + ("claude-code:opus-1m" to "Opus 5.5 (1M)"))
+        assertEquals("Opus 5.5 (1M)", ModelLabel.shortLabel("claude-code", "opus-1m", withSuffixLabel))
+        assertEquals("Opus 5.5", ModelLabel.shortLabel("claude-code", "opus-200k", withSuffixLabel))
+        // No provider, only a prefixed base entry: the stripped tail still resolves to it.
+        assertEquals("Opus 5.5", ModelLabel.shortLabel(null, "opus-200k", withSuffixLabel))
+    }
+
+    @Test
+    fun `without a synced label the id is prettified, including two-digit versions`() {
+        val cases = listOf(
+            Triple("claude-code", "claude-code:opus-5-10", "Opus 5.10"),
+            Triple("claude-code", "claude-opus-4-7", "Opus 4.7"),
+            Triple("claude", "claude-sonnet-4-5-20250929", "Sonnet 4.5"),
+            Triple("claude-code", "opus-10-1", "Opus 10.1"),
+            Triple("openai-codex", "gpt-5.6-sol", "GPT-5.6 Sol"),
+            Triple("openai", "openai:gpt-5-mini", "GPT-5 Mini"),
+        )
+        for ((provider, model, expected) in cases) {
+            assertEquals("$provider / $model", expected, ModelLabel.shortLabel(provider, model, catalog))
+        }
+        // Fresh install before any desktop broadcast: an alias has no version to show.
+        assertEquals("Opus", ModelLabel.shortLabel("claude-code", "opus", ModelCatalog.EMPTY))
+    }
+
+    @Test
+    fun `a session with a provider always gets a label, and the accent comes from the catalog`() {
+        assertEquals("Copilot", ModelLabel.shortLabel("copilot", null, catalog))
+        assertEquals("brand-new-provider", ModelLabel.shortLabel("brand-new-provider", "", catalog))
+        assertEquals("Mystery Model", ModelLabel.shortLabel("brand-new-provider", "mystery-model", ModelCatalog.EMPTY))
+        assertNull(ModelLabel.shortLabel(null, null, catalog))
+
+        assertEquals(ProviderAccent.PRIMARY, providerAccent("claude-code", catalog))
+        assertEquals("unknown accent token", ProviderAccent.NEUTRAL, providerAccent("copilot", catalog))
+        assertEquals("provider not in the catalog", ProviderAccent.NEUTRAL, providerAccent("openai", catalog))
     }
 
     @Test

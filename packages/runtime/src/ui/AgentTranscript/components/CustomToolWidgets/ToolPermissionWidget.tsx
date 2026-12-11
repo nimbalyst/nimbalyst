@@ -16,6 +16,7 @@
  *     requestId: 'tool-session-12345-abc',
  *     toolName: 'Bash',
  *     rawCommand: 'git status',
+ *     description: 'Show working tree status',   // Bash only, optional
  *     pattern: 'Bash(git status:*)',
  *     patternDisplayName: 'git status commands',
  *     isDestructive: false,
@@ -112,6 +113,8 @@ export const ToolPermissionWidget: React.FC<CustomToolWidgetProps> = ({
   const requestId = (args.requestId || toolCall.providerToolCallId || '') as string;
   const toolName = (args.toolName || '') as string;
   const rawCommand = unwrapShellCommand((args.rawCommand || '') as string);
+  // Model-written, so clamp it (line-clamp-3 below) to keep the command in view; the full text is in the title.
+  const description = (args.description || '') as string;
   const pattern = (args.pattern || toolName) as string;
   const patternDisplayName = (args.patternDisplayName || getPatternDisplayName(pattern)) as string;
   const isDestructive = (args.isDestructive || false) as boolean;
@@ -139,6 +142,8 @@ export const ToolPermissionWidget: React.FC<CustomToolWidgetProps> = ({
           decision: parsed.decision as 'allow' | 'deny',
           scope: parsed.scope as PermissionScope,
           cancelled: parsed.cancelled || false,
+          // Timed out or the turn ended before anyone answered (#1987).
+          expired: parsed.expired === true,
         };
       } catch {
         // Try to infer from string
@@ -269,22 +274,27 @@ export const ToolPermissionWidget: React.FC<CustomToolWidgetProps> = ({
   // Determine display state
   const displayResult = localResult || completedState;
   const displayCancelled = displayResult?.cancelled || false;
+  const displayExpired = (displayResult && 'expired' in displayResult && displayResult.expired === true) || false;
 
   // Show completed state
   if (displayResult || hasResponded) {
-    const statusText = displayCancelled
+    const statusText = displayExpired
+      ? 'Permission Request Expired'
+      : displayCancelled
       ? 'Permission Cancelled'
       : displayResult?.decision === 'allow'
         ? 'Permission Granted'
         : 'Permission Denied';
 
-    const statusColor = displayCancelled
+    const statusColor = displayCancelled || displayExpired
       ? 'text-nim-muted'
       : displayResult?.decision === 'allow'
         ? 'text-nim-success'
         : 'text-nim-error';
 
-    const scopeText = displayResult?.scope === 'always-all'
+    const scopeText = displayExpired
+      ? 'Expired'
+      : displayResult?.scope === 'always-all'
       ? 'All Domains'
       : displayResult?.scope === 'always'
         ? 'Always'
@@ -295,7 +305,7 @@ export const ToolPermissionWidget: React.FC<CustomToolWidgetProps> = ({
     return (
       <div
         data-testid="tool-permission-widget"
-        data-state={displayResult?.decision === 'allow' ? 'granted' : 'denied'}
+        data-state={displayExpired ? 'expired' : displayResult?.decision === 'allow' ? 'granted' : 'denied'}
         className="tool-permission-widget rounded-lg bg-nim-secondary border border-nim overflow-hidden opacity-85"
       >
         <div className="flex items-center gap-2 py-3 px-4 bg-nim-tertiary">
@@ -330,7 +340,12 @@ export const ToolPermissionWidget: React.FC<CustomToolWidgetProps> = ({
           </span>
         </div>
 
-        <div className="p-3">
+        <div className="p-3 flex flex-col gap-2">
+          {description && (
+            <div data-testid="tool-permission-description" className="text-sm text-nim select-text break-words line-clamp-3" title={description}>
+              {description}
+            </div>
+          )}
           <div className="bg-nim-tertiary rounded p-2 max-h-[200px] overflow-x-auto">
             <code className="font-mono text-xs text-nim whitespace-pre-wrap break-all">
               {rawCommand || toolName}
@@ -453,6 +468,12 @@ export const ToolPermissionWidget: React.FC<CustomToolWidgetProps> = ({
                 <span>{warning}</span>
               </div>
             ))}
+          </div>
+        )}
+
+        {description && (
+          <div data-testid="tool-permission-description" className="text-sm text-nim select-text break-words line-clamp-3" title={description}>
+            {description}
           </div>
         )}
 

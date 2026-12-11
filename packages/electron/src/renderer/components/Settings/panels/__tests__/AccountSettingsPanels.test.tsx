@@ -1,27 +1,11 @@
-// @vitest-environment jsdom
-import React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+// @vitest-environment node
+import { describe, expect, it } from 'vitest';
 
 /**
- * Every Account sub-nav item used to render the same stacked panel, so the
- * screen opened with an "Account" title immediately followed by an
- * "Account & Sync" section header. Each route now renders exactly one section.
+ * Account settings routing: each Account nav item is its own page, and old
+ * links land on the page that now owns their content.
  */
 
-vi.mock('../../../GlobalSettings/panels/SyncPanel', () => ({
-  SyncPanel: ({ section }: { section: string }) => <div data-testid="sync-panel" data-section={section} />,
-}));
-vi.mock('../../../GlobalSettings/panels/SharedLinksPanel', () => ({
-  SharedLinksPanel: () => <div data-testid="shared-links-panel" />,
-}));
-
-import {
-  AccountDevicesSettingsPanel,
-  AccountSettingsPanel,
-  AccountSharedLinksSettingsPanel,
-  MobileAppSettingsPanel,
-} from '../AccountSettingsPanel';
 import {
   getSettingsRoutesForScope,
   normalizeSettingsDestination,
@@ -30,47 +14,13 @@ import {
 
 const context = { developerMode: false, showDirectChatProviders: false, teamsConfigured: false };
 
-describe('Account settings panels', () => {
-  afterEach(() => cleanup());
-
-  it('renders only the accounts section, with no stacked shared-links panel', () => {
-    render(<AccountSettingsPanel />);
-
-    expect(screen.getAllByTestId('sync-panel')).toHaveLength(1);
-    expect(screen.getByTestId('sync-panel').getAttribute('data-section')).toBe('accounts');
-    expect(screen.queryByTestId('shared-links-panel')).toBeNull();
-  });
-
-  it('renders only the mobile section for the Mobile App route', () => {
-    render(<MobileAppSettingsPanel />);
-
-    expect(screen.getAllByTestId('sync-panel')).toHaveLength(1);
-    expect(screen.getByTestId('sync-panel').getAttribute('data-section')).toBe('mobile');
-  });
-
-  it('renders only the devices section for the Devices route', () => {
-    render(<AccountDevicesSettingsPanel />);
-
-    expect(screen.getAllByTestId('sync-panel')).toHaveLength(1);
-    expect(screen.getByTestId('sync-panel').getAttribute('data-section')).toBe('devices');
-  });
-
-  it('renders shared links on their own, with no sync sections', () => {
-    render(<AccountSharedLinksSettingsPanel />);
-
-    screen.getByTestId('shared-links-panel');
-    expect(screen.queryByTestId('sync-panel')).toBeNull();
-  });
-});
-
 describe('Account settings routes', () => {
-  it('lists Accounts, Mobile App, Devices and Shared Links as separate nav items', () => {
+  it('lists Accounts, Mobile App and Shared Links as separate nav items, with Devices merged into Mobile App', () => {
     const routes = getSettingsRoutesForScope('account', context);
 
     expect(routes.map((route) => [route.id, route.label])).toEqual([
       ['account', 'Accounts'],
       ['account-mobile', 'Mobile App'],
-      ['account-devices', 'Devices'],
       ['account-shared-links', 'Shared Links'],
     ]);
     expect(routes.every((route) => validateSettingsDestination({ scope: 'account', category: route.id as any })))
@@ -83,7 +33,9 @@ describe('Account settings routes', () => {
       // The mobile tips deep-link with 'sync' to reach pairing / prevent-sleep.
       ['sync', 'account-mobile'],
       ['personal-mobile', 'account-mobile'],
-      ['personal-devices', 'account-devices'],
+      // Devices merged into Mobile App.
+      ['personal-devices', 'account-mobile'],
+      ['account-devices', 'account-mobile'],
       ['personal-shared-links', 'account-shared-links'],
       ['shared-links', 'account-shared-links'],
     ];
@@ -92,5 +44,8 @@ describe('Account settings routes', () => {
       expect(normalizeSettingsDestination({ category: legacy, scope: 'personal' }))
         .toEqual({ scope: 'account', category: expected });
     }
+    // A persisted link to the removed Devices route carries no scope.
+    expect(normalizeSettingsDestination({ category: 'account-devices' }))
+      .toEqual({ scope: 'account', category: 'account-mobile' });
   });
 });

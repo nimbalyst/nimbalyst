@@ -11,6 +11,54 @@ describe('tokenize', () => {
     expect(tokenize('open VoiceModeService.ts in src/main')).toContain('voicemodeservice.ts');
     expect(tokenize('open VoiceModeService.ts in src/main')).toContain('src/main');
   });
+
+  // #1977: non-ASCII letters used to act as separators (`zamówiona` -> `zam`,
+  // `wiona`), and Hangul runs produced no token at all.
+  it('keeps words with non-ASCII letters whole', () => {
+    expect(tokenize('Walizka zamówiona, miękka torba, bagaż podręczny')).toEqual([
+      'walizka',
+      'zamówiona',
+      'miękka',
+      'torba',
+      'bagaż',
+      'podręczny',
+    ]);
+  });
+
+  it('indexes Hangul so a Korean query matches a word with an attached particle', () => {
+    expect(tokenize('문서 상태를 확인해요 objectState')).toEqual(
+      expect.arrayContaining(['문서', '상태를', '확인해요', 'objectstate'])
+    );
+    const idx = new Bm25Index([
+      { id: 'ko', tf: termFrequencies('문서 상태를 확인해요') },
+      { id: 'en', tf: termFrequencies('document state check') },
+    ]);
+    expect(idx.search('상태').map((h) => h.id)).toEqual(['ko']);
+  });
+
+  it('builds CJK bigrams from whole code points, including supplementary Han', () => {
+    // U+20BB7 is one character stored as a UTF-16 surrogate pair.
+    const terms = tokenize('𠮷野家に行く');
+    const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    expect(terms.filter((t) => loneSurrogate.test(t))).toEqual([]);
+    expect(terms).toEqual(expect.arrayContaining(['𠮷野', '野家', '家に']));
+    const idx = new Bm25Index([
+      { id: 'ja', tf: termFrequencies('𠮷野家に行く') },
+      { id: 'other', tf: termFrequencies('野菜を買う') },
+    ]);
+    expect(idx.search('𠮷野').map((h) => h.id)).toEqual(['ja']);
+  });
+
+  it('matches a number written at the end of a sentence', () => {
+    const idx = new Bm25Index([
+      { id: 'booking', tf: termFrequencies('Rezerwacja 12345678. Lot VJ310.') },
+      { id: 'other', tf: termFrequencies('nothing numeric here') },
+    ]);
+    expect(idx.search('12345678').map((h) => h.id)).toEqual(['booking']);
+    expect(idx.search('vj310').map((h) => h.id)).toEqual(['booking']);
+    // Inner joiners still bind identifiers.
+    expect(tokenize('see foo.ts.')).toContain('foo.ts');
+  });
 });
 
 describe('cosineSimilarity', () => {
@@ -283,5 +331,32 @@ describe('Retriever (hybrid + expand)', () => {
     expect(scoped.length).toBeGreaterThan(0);
     expect(scoped.every((h) => h.sourceClass === 'sessions')).toBe(true);
     expect(scoped.map((h) => h.refId)).toContain('sess-abc');
+  });
+
+  // #1977: a bare number has no meaning to an embedder, so the dense arm ranks
+  // noise. With sparseWeight 0.5 at k=8 a hit found ONLY by BM25 scores
+  // 0.5/9 and lost to dense ranks 1..9, so the one chunk holding the number
+  // never reached a top-5 or top-10 result list.
+  it('returns the chunk holding a number for a digit-only query', async () => {
+    const rows = Array.from({ length: 12 }, (_, i) => ({
+      id: `n${i}#0`,
+      sourcePath: `n${i}.md`,
+      ordinal: 0,
+      headingPath: [] as string[],
+      text: `travel note ${i} about packing lists`,
+    }));
+    rows.push({ id: 'booking#0', sourcePath: 'booking.md', ordinal: 0, headingPath: [], text: 'Rezerwacja 12345678, kod 4321' });
+    const chunks = await buildChunks(rows);
+    // Dense arm: every note sits nearer the query vector than the booking does.
+    const near = [1, ...new Array(31).fill(0)];
+    const far = [0, 1, ...new Array(30).fill(0)];
+    for (const c of chunks) c.denseEmbedding = c.id === 'booking#0' ? far : near;
+    const r = new Retriever(chunks);
+
+    for (const q of ['12345678', '4321']) {
+      const hits = r.search(q, near, 5);
+      expect(hits[0]?.sourcePath).toBe('booking.md');
+      expect(hits[0]?.signals?.sparse).toBe(true);
+    }
   });
 });

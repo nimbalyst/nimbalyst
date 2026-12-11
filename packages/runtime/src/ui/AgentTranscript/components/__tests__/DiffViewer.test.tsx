@@ -5,6 +5,31 @@ import { describe, expect, it } from 'vitest';
 import { DiffViewer } from '../DiffViewer';
 
 describe('DiffViewer', () => {
+  it('shows only changed lines for separated edits in Gemini file snapshots', () => {
+    const edit = {
+      type: 'diff',
+      oldText: 'header\nfirst\nunchanged middle\nsecond\nfooter\n',
+      newText: 'header\nFIRST\nunchanged middle\nSECOND\nfooter\n',
+    };
+    const { container } = render(<DiffViewer edit={edit} />);
+    const lines = Array.from(container.querySelectorAll('.diff-line'), line => line.textContent);
+    expect(lines).toEqual(['-first', '+FIRST', '-second', '+SECOND']);
+  });
+
+  it.each([
+    { oldText: null, newText: 'created line' },
+    { oldText: 'original line', newText: 'updated line' },
+    { oldText: 'deleted line', newText: '' },
+  ])('renders ACP diff lines for $oldText → $newText', ({ oldText, newText }) => {
+    const edit = { type: 'diff', path: 'Package.swift', oldText, newText };
+    const { container } = render(<DiffViewer edit={edit} filePath={edit.path} />);
+    const lines = Array.from(container.querySelectorAll('.diff-line'), line => line.textContent);
+    expect(lines).toEqual([
+      ...(oldText ? [`-${oldText}`] : []),
+      ...(newText ? [`+${newText}`] : []),
+    ]);
+  });
+
   // Regression for NIM-1672: rendering diff lines via a helper that called
   // React.useState broke the Rules of Hooks. When a re-render produced a
   // different number of diff lines than the previous render, React threw

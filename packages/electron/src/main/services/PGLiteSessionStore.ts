@@ -3,6 +3,7 @@ import { sessionMetadataMergeSql } from './sessionMetadataMerge';
  * PGLite implementation of SessionStore interface from runtime package
  */
 
+import type { ClaudeInstructionPreferences } from '@nimbalyst/runtime/ai/claudeInstructions';
 import { toMillis } from '../utils/timestampUtils';
 import { parseJsonObjectColumn } from '../utils/jsonColumn';
 import { assertSessionCreation, SESSION_DESCENDANTS_CTE, computeDescendantStats, publishSubtreeArchive, wrapSessionHierarchyWrites, deleteSessionAndLiftChildren, type HierarchyStatement } from './sessionHierarchy';
@@ -75,7 +76,7 @@ const normalizeJsonObject = parseJsonObjectColumn;
  */
 const SESSION_LIST_METADATA_KEYS = [
   'hasUnread', 'hasPendingPrompt', 'externalSource', 'externalLastActivityAt',
-  'phase', 'tags', 'linkedTrackerItemIds', 'tokenUsage',
+  'phase', 'tags', 'linkedTrackerItemIds', 'tokenUsage', 'userWorkstream',
 ] as const;
 function sessionListMetadataSql(): string {
   return `${buildMetadataProjectionSql('s.metadata', SESSION_LIST_METADATA_KEYS, [`'nestedHasUnread', s.metadata->'metadata'->'hasUnread'`])} AS metadata`;
@@ -434,7 +435,7 @@ export async function getSessionMessagesForSyncBatch(
     `SELECT id, session_id, created_at, source, direction, content, metadata, hidden
      FROM ai_agent_messages
      WHERE session_id IN (${placeholders}) AND created_at > $1
-     ORDER BY created_at ASC`,
+     ORDER BY created_at ASC, id ASC`,
     [sinceDate, ...sessionIds]
   );
 
@@ -498,7 +499,11 @@ export async function resolveProviderSessionId(
   return rows[0]?.id ?? null;
 }
 
-export function createPGLiteSessionStore(db: PGliteLike, ensureDbReady?: EnsureReadyFn): SessionStore {
+export function createPGLiteSessionStore(
+  db: PGliteLike,
+  ensureDbReady?: EnsureReadyFn,
+  readClaudePreferences?: () => ClaudeInstructionPreferences,
+): SessionStore {
   // Store db reference for module-level functions
   moduleDb = db;
   moduleEnsureReady = ensureDbReady ?? null;
@@ -534,8 +539,28 @@ export function createPGLiteSessionStore(db: PGliteLike, ensureDbReady?: EnsureR
         `SELECT metadata, workspace_id FROM ai_sessions WHERE id = $1`,
         [payload.id],
       );
-      await assertSessionCreation(db, payload, existingRows[0]);
+      const createdBySessionId = await assertSessionCreation(db, payload, existingRows[0]);
       const existingMetadata = existingRows[0] ? normalizeJsonObject(existingRows[0].metadata) : null;
+      // A retried create must reuse the original choice, including the implicit default on older rows.
+      // Keep unsent custom text from a disabled preference out of the session.
+      createMetadata = { ...createMetadata };
+      delete createMetadata.claudeInstructionPreferences;
+      if (existingMetadata) {
+        if (existingMetadata.claudeInstructionPreferences) {
+          createMetadata.claudeInstructionPreferences = existingMetadata.claudeInstructionPreferences;
+        }
+      } else if (payload.agentRole !== 'meta-agent' && readClaudePreferences) {
+        // Empty chats can switch agents before their first send, even when created with another provider.
+        const preferences = readClaudePreferences();
+        const snapshot: ClaudeInstructionPreferences = {};
+        for (const provider of ['claude-code', 'claude-code-cli'] as const) {
+          const preference = preferences[provider];
+          if (preference && (!preference.enabled || preference.customText !== undefined)) {
+            snapshot[provider] = preference.enabled ? preference : { enabled: false };
+          }
+        }
+        if (Object.keys(snapshot).length) createMetadata.claudeInstructionPreferences = snapshot;
+      }
       if (existingMetadata && readSessionOwner(existingMetadata)) {
         createMetadata = {
           ...stripOwnerControlledMetadata(createMetadata),
@@ -593,7 +618,7 @@ export function createPGLiteSessionStore(db: PGliteLike, ensureDbReady?: EnsureR
           payload.sessionType ?? 'session',
           payload.mode ?? 'agent',
           payload.agentRole ?? 'standard',
-          payload.createdBySessionId ?? null,
+          createdBySessionId,
           payload.documentContext ?? null,
           payload.providerConfig ?? null,
           payload.providerSessionId ?? null,
@@ -678,6 +703,7 @@ export function createPGLiteSessionStore(db: PGliteLike, ensureDbReady?: EnsureR
           // blob read above let two overlapping updates each drop the other's keys: a
           // question's `hasPendingPrompt` vanished when a token-usage write raced it.
           const patch: Record<string, any> = { ...normalizedIncoming };
+          delete patch.claudeInstructionPreferences;
           // Record workflow-phase transitions into metadata.activity[] so the
           // session's lifecycle history is self-contained and renderable on the
           // project-graph timeline (see session/sessionPhaseTransition.ts). This
@@ -944,6 +970,7 @@ export function createPGLiteSessionStore(db: PGliteLike, ensureDbReady?: EnsureR
             ? metadata.externalSource : undefined,
           externalLastActivityAt: typeof metadata.externalLastActivityAt === 'number' && Number.isFinite(metadata.externalLastActivityAt)
             ? metadata.externalLastActivityAt : undefined,
+          ...(metadata.userWorkstream === true && { userWorkstream: true }),
           // Kanban board phase and tags from metadata JSONB
           phase: metadata.phase ?? undefined,
           tags: Array.isArray(metadata.tags) ? metadata.tags : undefined,

@@ -1,28 +1,3 @@
-/**
- * Model catalog for the `antigravity-gemini-agent` provider.
- *
- * The language server DOES enumerate models -- `GetAvailableModels` returns the
- * full catalog and `GetUserStatus.cascadeModelConfigData.clientModelConfigs`
- * returns the subset the signed-in account may actually use. When the extension
- * owned this provider its manifest hardcoded three model ids, and by the time
- * this moved in-tree that list was already stale: the live catalog carried a
- * Gemini 3.6 Flash family the picker never offered. That drift is exactly
- * NIM-1486, so discovery is the primary source and the seed list below is only
- * a fallback.
- *
- * Discovery never spawns the server. Enumerating models is a passive act (the
- * user opened a picker), and starting a ~120MB language server for it would be
- * a surprising side effect -- so when no endpoint is live the seed list is
- * returned and discovery fills in after the first real turn. Same posture as
- * `GrokBuildProvider.listModelIds()`, which falls back to its default when the
- * CLI cannot be reached.
- *
- * The catalog spans several vendors (Antigravity also fronts Anthropic and
- * OpenAI models). This is the *Gemini* provider, so only Google-served entries
- * are offered; surfacing the others here would put the same model behind two
- * unrelated Nimbalyst providers with different billing stories.
- */
-
 import type { AntigravityModelInfo, AntigravityServerManager } from './AntigravityServerManager';
 
 /** `apiProvider` value the language server reports for Google-served models. */
@@ -53,7 +28,11 @@ const MIN_FLASH_GENERATION: readonly [major: number, minor: number] = [3, 7];
  * Flash Lite" and "Gemini 3.1 Flash Image", which are different products that
  * happen to share the prefix -- an unanchored match would drag them in.
  */
-const FLASH_LABEL = /^Gemini (\d+)(?:\.(\d+))? Flash(?: \((?:High|Medium|Low)\))?$/;
+const FLASH_LABEL = /^Gemini (\d+)(?:\.(\d+))? Flash(?: \((?:High|Medium|Low|XHigh)\))?$/;
+
+/** Non-agent Google products that can appear in `GetAvailableModels`. */
+const NON_AGENT_MODEL_LABEL = /\b(?:Image|Imagen|Lite|Embedding|Audio|TTS|Speech|Video|Veo|Live)\b/i;
+const NON_AGENT_MODEL_KEY = /(?:^|[-_])(?:image|imagen|lite|embedding|audio|tts|speech|video|veo|live|tab)(?:$|[-_])/i;
 
 /**
  * Generation of a Flash agent label as `[major, minor]`, or null when the
@@ -80,23 +59,26 @@ export function isOfferedFlashModel(displayName: string): boolean {
 }
 
 /**
- * Fallback catalog, used only until the language server has been reached once.
+ * True when a Google catalog model should be offered in the picker.
  *
- * Seeded with 3.7 rather than the newer 3.8 on purpose: this list is what a
- * user sees before discovery has run, so it has to be a generation every
- * entitled account can actually serve, and 3.7 Flash is the one the backend
- * itself names in the #1519 error. Discovery adds 3.8 as soon as the server is
- * reachable.
+ * Accepts current/future Flash agent tiers (`>= MIN_FLASH_GENERATION`) as well
+ * as top-tier non-Flash Gemini models (e.g. Gemini 4 Hydrogen/Carbon/Neon,
+ * Gemini Pro), while still rejecting retired Flash tiers (#1519), unlabelled
+ * internal slots, and non-agent products such as Image/Lite/Embedding models.
  */
-export const SEED_GEMINI_MODELS: ReadonlyArray<{ key: string; displayName: string }> =
-  Object.freeze([
-    { key: 'gemini-3.7-flash-high', displayName: 'Gemini 3.7 Flash (High)' },
-    { key: 'gemini-3.7-flash-low', displayName: 'Gemini 3.7 Flash (Low)' },
-    { key: 'gemini-3.7-flash-medium', displayName: 'Gemini 3.7 Flash (Medium)' },
-  ]);
+export function isOfferedGeminiModel(displayName: string, key = ''): boolean {
+  const trimmed = displayName.trim();
+  if (!trimmed) return false;
+  if (/\bFlash\b/i.test(trimmed)) return isOfferedFlashModel(trimmed);
+  if (!/^Gemini\s+\S/i.test(trimmed)) return false;
+  if (NON_AGENT_MODEL_LABEL.test(trimmed) || NON_AGENT_MODEL_KEY.test(key)) return false;
+  return true;
+}
 
-/** Default model key for a new Gemini session. */
-export const DEFAULT_GEMINI_MODEL_KEY = 'gemini-3.7-flash-medium';
+// A picker opened before the server starts cannot know a concrete model ID.
+export const DEFAULT_GEMINI_MODEL_KEY = 'flash-auto';
+const desktopDefault = { key: DEFAULT_GEMINI_MODEL_KEY, displayName: 'Gemini (Desktop default)' };
+const SAVED_FLASH_KEY = /^gemini-(\d+(?:\.\d+)?)-flash-(high|medium|low)$/;
 
 /**
  * Strip the `antigravity-gemini-agent:` namespace off a stored model id.
@@ -109,73 +91,179 @@ export function bareGeminiModelKey(raw: string | undefined | null): string {
   return raw.includes(':') ? raw.split(':').slice(1).join(':') : raw;
 }
 
+interface GeminiAccountModels {
+  configured: ReadonlySet<string>;
+  disabled: ReadonlySet<string>;
+  labels: ReadonlyMap<string, string>;
+}
+
 /**
- * Google-served models the signed-in account may use, newest-looking first.
- *
- * `entitledEnums` is the set of model enums from `clientModelConfigs`. It is
- * the account's entitlement, not the build's catalog: a model present in
- * `GetAvailableModels` but absent here will fail at request time, so offering
- * it would only produce a confusing error after the user picked it. When the
- * entitlement set is empty (an older server that does not report it) the
- * catalog is used unfiltered rather than showing nothing.
- *
- * Also restricted to Flash agents at or above `MIN_FLASH_GENERATION`. Retired
- * tiers stay in the live catalog and stay entitled long after the backend
- * stops serving them, so neither signal can be relied on -- see #1519.
- *
- * Existing sessions are not rewritten. A session row that persisted a retired
- * key keeps resolving, because resolution reads the stored key and never
- * consults this list; such a session will keep failing at request time until
- * the user picks a current model.
+ * Filter the language server's model catalog down to pickable Google Gemini
+ * agent models. Newer servers advertise a unified Flash slot via `tieredFlash`;
+ * all other models are gated on account entitlement (`clientModelConfigs`),
+ * enabled status, and `isOfferedGeminiModel`.
  */
 export function selectGeminiModels(
   catalog: Map<string, AntigravityModelInfo>,
   entitledEnums: ReadonlySet<string>,
+  disabledEnums: ReadonlySet<string> = new Set(),
+  entitledLabels: ReadonlyMap<string, string> = new Map(),
 ): Array<{ key: string; displayName: string }> {
+  const enumsWithOwnLabel = new Set<string>();
+  for (const info of catalog.values()) {
+    if (info.enum && (info.tieredFlash || info.displayName.trim())) {
+      enumsWithOwnLabel.add(info.enum);
+    }
+  }
+
   const out: Array<{ key: string; displayName: string }> = [];
   for (const info of catalog.values()) {
-    if (info.apiProvider !== GOOGLE_API_PROVIDER) continue;
-    if (entitledEnums.size > 0 && !entitledEnums.has(info.enum)) continue;
-    // An unlabelled entry is an internal/experimental slot (the server returns
-    // several with no displayName). Nothing useful to show the user.
-    if (!info.displayName) continue;
-    if (!isOfferedFlashModel(info.displayName)) continue;
-    out.push({ key: info.key, displayName: info.displayName });
+    if (info.apiProvider !== GOOGLE_API_PROVIDER || !info.enum || info.disabled || disabledEnums.has(info.enum)) continue;
+    const ownName = info.displayName.trim();
+    if (info.tieredFlash) {
+      const version = /^gemini-(\d+(?:\.\d+)?)-flash-tiered$/.exec(info.key)?.[1];
+      const displayName = ownName || entitledLabels.get(info.enum) || (version ? `Gemini ${version} Flash` : 'Gemini Flash');
+      if (version && !isOfferedFlashModel(`Gemini ${version} Flash`)) continue;
+      out.push({ key: info.key, displayName });
+    } else if (!entitledEnums.size) {
+      // Entitlement unknown (GetUserStatus failed or listed nothing): nothing
+      // says which non-Flash models this account may use, so offer only the
+      // current Flash agent, as before #2068.
+      if (isOfferedFlashModel(ownName)) out.push({ key: info.key, displayName: ownName });
+    } else if (entitledEnums.has(info.enum)) {
+      const displayName = ownName || (enumsWithOwnLabel.has(info.enum) ? '' : (entitledLabels.get(info.enum) ?? ''));
+      if (!isOfferedGeminiModel(displayName, info.key)) continue;
+      out.push({ key: info.key, displayName });
+    }
   }
-  return out.sort((a, b) => a.displayName.localeCompare(b.displayName));
+  return out.sort((a, b) => a.displayName.localeCompare(b.displayName, 'en', { numeric: true }));
 }
 
-/** Read the account's entitled model enums out of a raw GetUserStatus payload. */
-export function entitledModelEnums(userStatus: unknown): Set<string> {
-  const enums = new Set<string>();
+function accountModels(userStatus: unknown): GeminiAccountModels {
+  const configured = new Set<string>();
+  const disabled = new Set<string>();
+  const labels = new Map<string, string>();
   const configs = (userStatus as {
-    cascadeModelConfigData?: { clientModelConfigs?: Array<{ modelOrAlias?: { model?: unknown } }> };
-  } | null | undefined)?.cascadeModelConfigData?.clientModelConfigs;
-  if (!Array.isArray(configs)) return enums;
-  for (const config of configs) {
-    const name = config?.modelOrAlias?.model;
-    if (typeof name === 'string' && name) enums.add(name);
+    cascadeModelConfigData?: {
+      clientModelConfigs?: Array<{
+        modelOrAlias?: { model?: string };
+        label?: string;
+        disabled?: boolean;
+      }>;
+    };
+  } | null)?.cascadeModelConfigData?.clientModelConfigs;
+  for (const config of Array.isArray(configs) ? configs : []) {
+    const model = config?.modelOrAlias?.model;
+    if (!model) continue;
+    configured.add(model);
+    if (config.disabled) disabled.add(model);
+    const label = typeof config.label === 'string' ? config.label.trim() : '';
+    if (label) labels.set(model, label);
   }
-  return enums;
+  return { configured, disabled, labels };
+}
+
+export function isDesktopFlashSelection(key: string): boolean {
+  return key === DEFAULT_GEMINI_MODEL_KEY || SAVED_FLASH_KEY.test(key);
 }
 
 /**
- * Discover the model list, falling back to the seed when the server is not
- * already running or either RPC fails.
+ * Resolve a cold-start default or a missing saved Flash tier against today's
+ * account catalog.
+ *
+ * A saved Flash tier only upgrades to an equal-or-newer Flash generation.
+ * The cold-start default prefers Flash when available. When the account
+ * entitles only non-Flash models it takes the first offered model in the
+ * account's own `clientModelConfigs` order, the order Antigravity lists them
+ * in, rather than guessing from names or effort suffixes.
  */
-export async function discoverGeminiModels(
-  server: AntigravityServerManager,
-): Promise<Array<{ key: string; displayName: string }>> {
-  const endpoint = server.currentEndpoint();
-  if (!endpoint) return [...SEED_GEMINI_MODELS];
+export function resolveDesktopFlashSelection(key: string, catalog: Map<string, AntigravityModelInfo>, userStatus: unknown): string | undefined {
+  const { configured, disabled, labels } = accountModels(userStatus);
+  const saved = SAVED_FLASH_KEY.exec(key);
+  const allChoices = selectGeminiModels(catalog, configured, disabled, labels)
+    .sort((a, b) => b.displayName.localeCompare(a.displayName, 'en', { numeric: true }));
+
+  const flashChoices = allChoices.filter(({ key: modelKey, displayName }) => {
+    const isFlash = catalog.get(modelKey)?.tieredFlash || isOfferedFlashModel(displayName);
+    if (!isFlash) return false;
+    if (!saved) return true;
+    const version = FLASH_LABEL.exec(displayName);
+    if (!version) return false;
+    const generation = version[2] ? version[1] + '.' + version[2] : version[1];
+    return generation.localeCompare(saved[1], 'en', { numeric: true }) >= 0;
+  });
+
+  // Preserve the selected effort on older servers. A unified slot lets Google select the effort.
+  const effort = saved?.[2] ?? 'medium';
+  const pickPreferred = (choices: Array<{ key: string; displayName: string }>) =>
+    choices.find(m => m.key.endsWith('-' + effort))
+    ?? choices.find(m => catalog.get(m.key)?.tieredFlash)
+    ?? (saved ? undefined : choices[0]);
+
+  const flash = pickPreferred(flashChoices);
+  if (flash) return catalog.get(flash.key)?.enum;
+  if (saved) return undefined;
+  const offeredEnums = new Set(allChoices.map(m => catalog.get(m.key)?.enum));
+  for (const model of configured) {
+    if (!disabled.has(model) && offeredEnums.has(model)) return model;
+  }
+  return undefined;
+}
+
+type GeminiModelChoice = { key: string; displayName: string };
+
+/** The last list a server answered with, per server manager. */
+const lastDiscovered = new WeakMap<AntigravityServerManager, GeminiModelChoice[]>();
+/** When a discovery-triggered start last failed, per server manager. */
+const lastFailedStart = new WeakMap<AntigravityServerManager, number>();
+/** A failed start (not installed, not signed in, version gate) is not retried on every request. */
+const FAILED_START_RETRY_MS = 5 * 60_000;
+
+/**
+ * The account's pickable Gemini models.
+ *
+ * Asks the running language server when there is one; never starts one (D14,
+ * #1895). Without a server, or when the server fails to answer, it returns
+ * the last list a server gave, and the version-independent desktop default
+ * before any server has answered. A successful but empty catalog has no
+ * pickable desktop model.
+ */
+export async function discoverGeminiModels(server: AntigravityServerManager): Promise<GeminiModelChoice[]> {
+  const fallback = () => lastDiscovered.get(server) ?? [desktopDefault];
   try {
+    const endpoint = await server.findRunningEndpoint();
+    if (!endpoint) return fallback();
     const [catalog, userStatus] = await Promise.all([
       server.getAvailableModels(endpoint),
       server.getUserStatus(endpoint).catch(() => null),
     ]);
-    const models = selectGeminiModels(catalog, entitledModelEnums(userStatus));
-    return models.length > 0 ? models : [...SEED_GEMINI_MODELS];
+    const { configured, disabled, labels } = accountModels(userStatus);
+    const models = selectGeminiModels(catalog, configured, disabled, labels);
+    lastDiscovered.set(server, models);
+    return models;
   } catch {
-    return [...SEED_GEMINI_MODELS];
+    return fallback();
   }
+}
+
+/**
+ * Start the language server in the background so the next catalog read lists
+ * the account's models. Only for an explicit request that shows interest in
+ * Gemini's models: opening the model menu or the Gemini settings page (D14,
+ * #1895). The model list only comes from the language server, so this is the
+ * only way to show it before a session has started.
+ *
+ * Goes through ensureRunning(), exactly as a session does (attach to an IDE
+ * hub, else spawn the shared standalone server, which registers its own exit
+ * cleanup there). Single-flight through ensureRunning; a failed start is not
+ * retried for FAILED_START_RETRY_MS. Never waits.
+ */
+export function startGeminiServerForDiscovery(server: AntigravityServerManager): void {
+  if (server.currentEndpoint()) return;
+  const failedAt = lastFailedStart.get(server);
+  if (failedAt !== undefined && Date.now() - failedAt < FAILED_START_RETRY_MS) return;
+  server.ensureRunning().then(
+    () => lastFailedStart.delete(server),
+    () => lastFailedStart.set(server, Date.now()),
+  );
 }

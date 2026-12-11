@@ -11,11 +11,12 @@ import { act, render } from '@testing-library/react';
 import { store } from '@nimbalyst/runtime/store';
 import { isShortcutClaimedByTarget, useKeyboardShortcuts } from '../useKeyboardShortcuts';
 import { viewModeAtom } from '../../store/atoms/agentMode';
-import { activeWorkspacePathAtom } from '../../store/atoms/openProjects';
+import { activeWorkspacePathAtom, multiProjectModeAtom, openProjectsAtom } from '../../store/atoms/openProjects';
 import { titleBarCreateMenusAtom } from '../../store/atoms/titleBarCreate';
 import type { ContentMode } from '../../types/WindowModeTypes';
+import { settingAtom } from '../../store/atoms/settingAtomFamily';
 
-vi.mock('posthog-js', () => ({ default: { capture: vi.fn() } }));
+vi.mock('../../analytics/track', () => ({ track: vi.fn(), setTraits: vi.fn(), analyticsClient: { capture: vi.fn(), people: { set: vi.fn() } } }));
 
 const setActiveMode = vi.fn();
 const toggleActiveLeftPane = vi.fn();
@@ -181,6 +182,31 @@ describe('shortcuts an editor claims', () => {
   });
 });
 
+describe('Cmd+D inside a drawing (#1677)', () => {
+  // The drawing editor duplicates the selection on Cmd+D; the capture-phase
+  // Collab switch used to consume it before the canvas saw it.
+  it('leaves Cmd+D to a surface that claims mod+d', () => {
+    const { container } = render(
+      <>
+        <Harness activeMode="files" />
+        <div data-claims-shortcuts="mod+d"><canvas /></div>
+      </>,
+    );
+    const isMac = navigator.platform.startsWith('Mac');
+    const event = new KeyboardEvent('keydown', { key: 'd', metaKey: isMac, ctrlKey: !isMac, bubbles: true, cancelable: true });
+    container.querySelector('canvas')!.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(setActiveMode).not.toHaveBeenCalled();
+  });
+
+  it('still switches to Collab mode everywhere else', () => {
+    render(<Harness activeMode="files" />);
+    pressAppModifier('d');
+    expect(setActiveMode).toHaveBeenCalledWith('collab');
+  });
+});
+
 describe('Cmd+Alt+M', () => {
   // Option rewrites the character on macOS (Option+M is "µ"), so the chord is
   // matched on `code` as well — a `key`-only match silently never fires.
@@ -264,6 +290,78 @@ describe('Cmd+Shift+K', () => {
       expect(store.get(viewModeAtom)).toBe('kanban');
     } finally {
       store.set(activeWorkspacePathAtom, null);
+    }
+  });
+});
+
+describe('project rail Cmd+1..9 (#1431)', () => {
+  // AZERTY types '&' on the unshifted Digit1 key, and needs Shift for the
+  // digit itself, so a `key`-only match with `!shiftKey` never fired there.
+  beforeEach(() => {
+    store.set(multiProjectModeAtom, true);
+    store.set(openProjectsAtom, [{ path: '/tmp/rail-a' }, { path: '/tmp/rail-b' }] as never);
+    store.set(activeWorkspacePathAtom, '/tmp/rail-a');
+  });
+
+  it('switches to the second project on AZERTY (key "é", code Digit2)', () => {
+    render(<Harness activeMode="files" />);
+    pressAppModifier('é', { code: 'Digit2' });
+    expect(store.get(activeWorkspacePathAtom)).toBe('/tmp/rail-b');
+  });
+
+  it('switches on a US layout as before', () => {
+    render(<Harness activeMode="files" />);
+    pressAppModifier('2', { code: 'Digit2' });
+    expect(store.get(activeWorkspacePathAtom)).toBe('/tmp/rail-b');
+  });
+
+  it('does not switch with Shift held', () => {
+    render(<Harness activeMode="files" />);
+    pressAppModifier('2', { code: 'Digit2', shiftKey: true });
+    expect(store.get(activeWorkspacePathAtom)).toBe('/tmp/rail-a');
+  });
+});
+
+describe('a shortcut turned off in the Keyboard Shortcuts dialog', () => {
+  // The key must reach the focused element as if the app had no such shortcut.
+  const turnOff = (ids: string[]) => store.set(settingAtom('keyboard.disabledShortcuts'), ids);
+
+  it('neither runs nor consumes Cmd+D while view.collabMode is off', () => {
+    turnOff(['view.collabMode']);
+    try {
+      render(<Harness activeMode="files" />);
+      const isMac = navigator.platform.startsWith('Mac');
+      const event = new KeyboardEvent('keydown', { key: 'd', metaKey: isMac, ctrlKey: !isMac, bubbles: true, cancelable: true });
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(setActiveMode).not.toHaveBeenCalled();
+    } finally {
+      turnOff([]);
+    }
+  });
+
+  it('leaves the other shortcuts working', () => {
+    turnOff(['view.collabMode']);
+    try {
+      render(<Harness activeMode="files" />);
+      pressAppModifier('t');
+      expect(setActiveMode).toHaveBeenCalledWith('tracker');
+    } finally {
+      turnOff([]);
+    }
+  });
+
+  it('turns off the project rail switch by its own id', () => {
+    store.set(multiProjectModeAtom, true);
+    store.set(openProjectsAtom, [{ path: '/tmp/rail-a' }, { path: '/tmp/rail-b' }] as never);
+    store.set(activeWorkspacePathAtom, '/tmp/rail-a');
+    turnOff(['window.switchProject']);
+    try {
+      render(<Harness activeMode="files" />);
+      pressAppModifier('2', { code: 'Digit2' });
+      expect(store.get(activeWorkspacePathAtom)).toBe('/tmp/rail-a');
+    } finally {
+      turnOff([]);
     }
   });
 });

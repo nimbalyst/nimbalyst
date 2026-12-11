@@ -17,6 +17,9 @@
  */
 
 import type { PersonalMemberId } from '../auth/jwtScopes';
+import { registerIvKeySource } from './deterministicIv';
+
+const PBKDF2_ITERATIONS = 100000;
 
 /**
  * Derive an encryption key from a passphrase using PBKDF2.
@@ -29,14 +32,14 @@ export async function deriveEncryptionKey(passphrase: string, salt: string): Pro
     encoder.encode(passphrase),
     'PBKDF2',
     false,
-    ['deriveKey']
+    ['deriveKey', 'deriveBits']
   );
 
-  return crypto.subtle.deriveKey(
+  const key = await crypto.subtle.deriveKey(
     {
       name: 'PBKDF2',
       salt: encoder.encode(salt),
-      iterations: 100000,
+      iterations: PBKDF2_ITERATIONS,
       hash: 'SHA-256',
     },
     keyMaterial,
@@ -44,6 +47,23 @@ export async function deriveEncryptionKey(passphrase: string, salt: string): Pro
     false,
     ['encrypt', 'decrypt']
   );
+
+  // A second key from the same seed, used only to derive IVs for payloads that
+  // are sent more than once (deterministicIv.ts). Its own salt keeps it
+  // independent of the AES key above; that key's parameters are unchanged.
+  // Desktop-only state: phones decrypt with the IV on the wire and need none of
+  // this. Derived on first use.
+  registerIvKeySource(key, async () => new Uint8Array(await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: encoder.encode(`${salt}|stable-iv-v1`),
+      iterations: PBKDF2_ITERATIONS,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256,
+  )));
+  return key;
 }
 
 /**

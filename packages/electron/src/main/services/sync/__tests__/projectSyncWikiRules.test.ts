@@ -10,7 +10,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as os from 'os';
 import * as path from 'path';
 import { createHash } from 'crypto';
-import { mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'fs/promises';
+import { chmod, mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'fs/promises';
+
+// readFile passes through, so a test can fail one path with the EACCES Node gives where chmod cannot (root, Windows).
+const { fsMock, buildFsMock } = vi.hoisted(() => {
+  const fsMock = { real: null as any, readFile: null as any, module: null as Record<string, unknown> | null };
+  const buildFsMock = async (importOriginal: () => Promise<Record<string, any>>) => {
+    if (fsMock.module) return fsMock.module;
+    const real = await importOriginal();
+    fsMock.real = real.readFile;
+    fsMock.readFile = vi.fn(real.readFile);
+    fsMock.module = { ...real, readFile: fsMock.readFile, default: { ...real.default, readFile: fsMock.readFile } };
+    return fsMock.module;
+  };
+  return { fsMock, buildFsMock };
+});
+vi.mock('fs/promises', (importOriginal) => buildFsMock(importOriginal as () => Promise<Record<string, any>>));
+vi.mock('node:fs/promises', (importOriginal) => buildFsMock(importOriginal as () => Promise<Record<string, any>>));
 
 vi.mock('../../SyncManager', () => ({ getPersonalDocSyncConfig: () => null }));
 vi.mock('../../../database/PGLiteDatabaseWorker', () => ({ database: { query: vi.fn(async () => ({ rows: [] })) } }));
@@ -18,6 +34,9 @@ vi.mock('../../../database/PGLiteDatabaseWorker', () => ({ database: { query: vi
 import { ProjectFileSyncService } from '../../ProjectFileSyncService';
 import { dirtyEditorRegistry } from '../../DirtyEditorRegistry';
 import { acquireWriteLock, openWiki } from '@nimbalyst/local-wiki';
+import { ProjectSyncProvider } from '@nimbalyst/runtime/sync/ProjectSyncProvider';
+import type { PersonalJwt, PersonalMemberId } from '@nimbalyst/runtime/auth/jwtScopes';
+import type { FileWatchHealth } from '../../../../shared/fileWatchHealth';
 
 const WIKI = 'nimbalyst-local/wiki';
 const ID = '01J9Z3K6V4C2W8N5QX7R1T0BHM';
@@ -26,6 +45,37 @@ const syncIdOf = (rel: string) => sha256(rel);
 const page = (id: string, body = '# Zebra\n\nNotes.\n') => `---\nid: ${id}\n---\n${body}`;
 const ack = async (_p: string, syncId: string) => ({ stored: [syncId], rejected: [], unconfirmed: [] });
 const ackBatch = async (_p: string, files: Array<{ syncId: string }>) => ({ stored: files.map((f) => f.syncId), rejected: [], unconfirmed: [] });
+
+// Health in the shapes RecoveringFileWatcher publishes: an overflow episode keeps the generation.
+const starting = (generation: number): FileWatchHealth => ({ state: 'starting', generation });
+const watching = (generation: number): FileWatchHealth => ({ state: 'watching', generation });
+const overflow = (generation: number): FileWatchHealth => ({ state: 'recovering', generation, reason: 'event_queue_overflow' });
+const failed = (generation: number, reason = 'ENOSPC'): FileWatchHealth => ({ state: 'recovering', generation, reason, nextRetryAt: 60_000 });
+const stopped = (generation: number): FileWatchHealth => ({ state: 'stopped', generation });
+const flushImmediate = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/** The project room's socket, as ProjectSyncProvider sees it (copied from the runtime's provider tests). */
+class FakeSocket {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static last: FakeSocket | undefined;
+  readyState = FakeSocket.OPEN;
+  sent: any[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((e: { data: string }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  constructor() { FakeSocket.last = this; }
+  send(data: string) { this.sent.push(JSON.parse(data)); }
+  close() { this.readyState = 3; }
+}
+
+/** A manifest builder whose builds finish only when the test says so. */
+function deferredBuilder() {
+  const pending: Array<() => void> = [];
+  const builder = vi.fn(() => new Promise<[]>((resolve) => { pending.push(() => resolve([])); }));
+  return { builder, finishNext: () => pending.shift()!() };
+}
 
 describe('project file sync inside a Local wiki', () => {
   let ws: string;
@@ -51,9 +101,33 @@ describe('project file sync inside a Local wiki', () => {
   });
 
   afterEach(async () => {
+    fsMock.readFile.mockImplementation(fsMock.real);
+    for (const p of locked.splice(0)) await chmod(p, 0o644).catch(() => undefined);
     service.shutdown();
     await rm(ws, { recursive: true, force: true });
   });
+
+  const noChmod = process.getuid?.() === 0 || process.platform === 'win32';
+  const locked: string[] = [];
+  /** chmod `mode`, or (where chmod cannot, e.g. as root) the EACCES Node gives when opening such a file. Returns the injected hits. */
+  async function cannotRead(abs: string, how: 'chmod' | 'injected', mode: number): Promise<string[]> {
+    const hits: string[] = [];
+    if (how === 'chmod') {
+      locked.push(abs);
+      await chmod(abs, mode);
+      return hits;
+    }
+    fsMock.readFile.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+      if (String(p) !== abs) return fsMock.real(p, ...rest);
+      hits.push(abs);
+      throw Object.assign(new Error(`EACCES: permission denied, open '${abs}'`), { code: 'EACCES', errno: -13, syscall: 'open', path: abs });
+    });
+    return hits;
+  }
+  const readable = async (abs: string) => {
+    fsMock.readFile.mockImplementation(fsMock.real);
+    await chmod(abs, 0o644);
+  };
 
   /** A file this desktop already synced: on disk, with a baseline and a file-map entry. */
   async function seedSynced(rel: string, content: string) {
@@ -526,5 +600,320 @@ describe('project file sync inside a Local wiki', () => {
 
     expect((await readdir(wiki)).filter((n) => n.endsWith('.md'))).toEqual(['Apple.md']);
     expect(deleteFile).toHaveBeenCalledWith('proj', old.syncId);
+  });
+
+  for (const [how, skip] of [['chmod', noChmod], ['injected', false]] as const) {
+    it.skipIf(skip)(`PM-8 (${how}): an unreadable page whose id also lives at another path is not sent as moved away`, async () => {
+      // Copy.md carries the same id: duplicated by hand, or a cross-volume move whose delete failed on a locked file.
+      const old = await seedSynced(`${WIKI}/Old.md`, page(ID));
+      await writeFile(path.join(wiki, 'Copy.md'), page(ID), 'utf-8');
+      const hits = await cannotRead(old.abs, how, 0o000);
+
+      await (service as any).handleSyncResponse('proj', {
+        updatedFiles: [], newFiles: [remoteFile(`${WIKI}/Old.md`, page(ID))], deletedSyncIds: [], needFromClient: [], yjsUpdates: [],
+      });
+
+      expect(deleteFile).not.toHaveBeenCalled();
+      await readable(old.abs);
+      expect(await readFile(old.abs, 'utf-8')).toBe(page(ID));
+      expect(await readFile(path.join(wiki, 'Copy.md'), 'utf-8')).toBe(page(ID));
+      expect(await trashEntries()).toEqual([]);
+      if (how === 'injected') expect(hits).toContain(old.abs);
+    });
+
+    it.skipIf(skip)(`PM-9 (${how}): a write-only wiki marker is not overwritten and does not start a resync, sync after sync`, async () => {
+      const marker = path.join(wiki, '.nimbalyst-wiki.yaml');
+      const hits = await cannotRead(marker, how, 0o200);
+      const resync = (service as any).provider.resync as ReturnType<typeof vi.fn>;
+
+      for (let round = 0; round < 2; round++) {
+        await (service as any).handleSyncResponse('proj', {
+          updatedFiles: [], newFiles: [remoteFile(`${WIKI}/.nimbalyst-wiki.yaml`, 'formatVersion: 1\ntables: {}\n')], deletedSyncIds: [], needFromClient: [], yjsUpdates: [],
+        });
+      }
+
+      expect(resync).not.toHaveBeenCalled();
+      await readable(marker);
+      expect(await readFile(marker, 'utf-8')).toBe('formatVersion: 1\n');
+      if (how === 'injected') expect(hits).toContain(marker);
+    });
+
+    it.skipIf(skip)(`PM-6 (${how}, wiki): a write-only page offered with a newer phone edit is not overwritten`, async () => {
+      const p = await seedSynced(`${WIKI}/Notes.md`, page(ID, '# local\n'));
+      const hits = await cannotRead(p.abs, how, 0o200);
+      await (service as any).handleSyncResponse('proj', {
+        updatedFiles: [remoteFile(`${WIKI}/Notes.md`, page(ID, '# phone\n'))], newFiles: [], deletedSyncIds: [], needFromClient: [], yjsUpdates: [],
+      });
+      await readable(p.abs);
+      expect(await readFile(p.abs, 'utf-8')).toBe(page(ID, '# local\n'));
+      expect(deleteFile).not.toHaveBeenCalled();
+      if (how === 'injected') expect(hits).toContain(p.abs);
+    });
+  }
+  describe('resync after a watcher outage (D slice 0)', () => {
+    const bus = () => ({ addGitignoreBypass: vi.fn(), removeGitignoreBypass: vi.fn() });
+    const handlers = (resync: () => Promise<void> | void) => ({ saved: vi.fn(), deleted: vi.fn(), isOwnWrite: () => false, wikiCreated: vi.fn(), resync });
+
+    // Only timers are faked, for the settle wait; builds and sends finish on real turns.
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); });
+    afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); FakeSocket.last = undefined; });
+    /** The root stays `watching` for the whole settle period. */
+    async function settle() {
+      const { PROJECT_SYNC_RESYNC_SETTLE_MS } = await import('../projectSyncWatch');
+      vi.advanceTimersByTime(PROJECT_SYNC_RESYNC_SETTLE_MS);
+    }
+    /** One outage: an overflow episode, then the root stays `watching` long enough. */
+    async function episode(watch: { listener: { onHealthChanged?: (health: FileWatchHealth) => void } }) {
+      watch.listener.onHealthChanged!(overflow(1));
+      watch.listener.onHealthChanged!(watching(1));
+      await settle();
+    }
+
+    /** A real provider whose room is open, with the builder the service registers at connect. */
+    async function connectRoom(getJwt: () => Promise<PersonalJwt> = async () => 'jwt' as PersonalJwt) {
+      vi.stubGlobal('WebSocket', FakeSocket);
+      const encryptionKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+      const provider = new ProjectSyncProvider({ serverUrl: 'https://sync.test', orgId: 'org', personalMemberId: 'member' as PersonalMemberId, encryptionKey, getJwt });
+      (service as any).provider = provider;
+      const { builder, finishNext } = deferredBuilder();
+      await provider.connect('proj', builder);
+      return { provider, builder, finishNext, socket: FakeSocket.last };
+    }
+    const syncRequests = (socket: FakeSocket | undefined) => (socket?.sent ?? []).filter((m) => m.type === 'projectSyncRequest');
+
+    // The first element is what the bus hands over inside subscribe; the rest arrive later.
+    it.each<[string, FileWatchHealth[], number]>([
+      ['(a) a first start does not resync', [starting(1), watching(1)], 0],
+      ['(b) a failed first create resyncs once', [starting(1), failed(2), starting(2), watching(2)], 1],
+      ['(c) an overflow episode resyncs once', [starting(1), watching(1), overflow(1), watching(1)], 1],
+      ['(d) an overflow during the first crawl resyncs once', [starting(1), overflow(1), watching(1)], 1],
+      ['(e) an overflow, then a native failure in the same episode, resyncs once', [starting(1), watching(1), overflow(1), failed(2), starting(2), watching(2)], 1],
+      ['(f) recovering then stopped does not resync', [starting(1), watching(1), overflow(1), stopped(1)], 0],
+      ['(g) two episodes resync twice', [starting(1), watching(1), overflow(1), watching(1), overflow(1), watching(1)], 2],
+      ['(PM0-2) subscribing during an episode resyncs when it ends', [overflow(1), watching(1)], 1],
+    ])('PM0-1 %s', async (_name, sequence, resyncs) => {
+      const { createProjectSyncWatch } = await import('../projectSyncWatch');
+      const resync = vi.fn();
+      const watch = createProjectSyncWatch(ws, 'sub', bus(), handlers(resync));
+      for (const health of sequence) {
+        watch.listener.onHealthChanged!(health);
+        if (health.state === 'watching') await settle();
+      }
+      await flushImmediate();
+      expect(resync).toHaveBeenCalledTimes(resyncs);
+      watch.dispose();
+    });
+
+    it('PM0-9 resyncs nothing once disposed, even through a stale listener', async () => {
+      const { createProjectSyncWatch } = await import('../projectSyncWatch');
+      const resync = vi.fn();
+      const watch = createProjectSyncWatch(ws, 'sub', bus(), handlers(resync));
+      watch.listener.onHealthChanged!(overflow(1));
+      watch.dispose();
+      watch.listener.onHealthChanged!(watching(1));
+      await settle();
+      await flushImmediate();
+      expect(resync).not.toHaveBeenCalled();
+    });
+
+    it('PM0-9 drops the follow-up of a resync still running when the watch is disposed', async () => {
+      const { createProjectSyncWatch } = await import('../projectSyncWatch');
+      let finish!: () => void;
+      const resync = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+      const watch = createProjectSyncWatch(ws, 'sub', bus(), handlers(resync));
+      await episode(watch);
+      await episode(watch);
+      expect(resync).toHaveBeenCalledTimes(1);
+      watch.dispose();
+      finish();
+      await flushImmediate();
+      expect(resync).toHaveBeenCalledTimes(1);
+    });
+
+    it('PM0-10 wires the recovery to service.resync for the project, not syncProject', async () => {
+      const { createProjectSyncWatch, createProjectFileSyncHandlers } = await import('../projectSyncWatch');
+      (service as any).provider.isConnected = () => true;
+      const resync = vi.spyOn(service, 'resync');
+      const syncProject = vi.spyOn(service, 'syncProject');
+      const watch = createProjectSyncWatch(ws, 'sub', bus(), createProjectFileSyncHandlers(service, ws, 'proj'));
+      await episode(watch);
+      await flushImmediate();
+      expect(resync).toHaveBeenCalledTimes(1);
+      expect(resync).toHaveBeenCalledWith('proj');
+      expect(syncProject).not.toHaveBeenCalled();
+      watch.dispose();
+    });
+
+    it('PM0-7 builds no manifest for a room that is not open, and one for an open room', async () => {
+      const { createProjectSyncWatch, createProjectFileSyncHandlers } = await import('../projectSyncWatch');
+      const { builder, finishNext, socket } = await connectRoom();
+      socket!.readyState = FakeSocket.CONNECTING;
+      const watch = createProjectSyncWatch(ws, 'sub', bus(), createProjectFileSyncHandlers(service, ws, 'proj'));
+      await episode(watch);
+      await flushImmediate();
+      expect(builder).not.toHaveBeenCalled();
+      expect(syncRequests(socket)).toHaveLength(0);
+
+      socket!.readyState = FakeSocket.OPEN;
+      await episode(watch);
+      expect(builder).toHaveBeenCalledTimes(1);
+      finishNext();
+      await flushImmediate();
+      expect(syncRequests(socket)).toHaveLength(1);
+      watch.dispose();
+    });
+
+    it('PM0-7 builds no manifest after a failed connect (an expired session leaves no socket)', async () => {
+      const { createProjectSyncWatch, createProjectFileSyncHandlers } = await import('../projectSyncWatch');
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { builder, socket } = await connectRoom(async () => { throw new Error('session expired'); });
+      expect(socket).toBeUndefined();
+      const watch = createProjectSyncWatch(ws, 'sub', bus(), createProjectFileSyncHandlers(service, ws, 'proj'));
+      await episode(watch);
+      await flushImmediate();
+      expect(builder).not.toHaveBeenCalled();
+      consoleError.mockRestore();
+      watch.dispose();
+    });
+
+    it('PM0-8 runs one resync at a time: episodes that end during a build get one follow-up', async () => {
+      const { createProjectSyncWatch, createProjectFileSyncHandlers } = await import('../projectSyncWatch');
+      const { builder, finishNext, socket } = await connectRoom();
+      const watch = createProjectSyncWatch(ws, 'sub', bus(), createProjectFileSyncHandlers(service, ws, 'proj'));
+      // Three storms, each settled, end while build 1 is pending.
+      for (let storm = 0; storm < 3; storm++) await episode(watch);
+      await flushImmediate();
+      expect(builder).toHaveBeenCalledTimes(1);
+      finishNext();
+      await flushImmediate();
+      expect(syncRequests(socket)).toHaveLength(1);
+      expect(builder).toHaveBeenCalledTimes(2);
+      finishNext();
+      await flushImmediate();
+      expect(builder).toHaveBeenCalledTimes(2);
+      expect(syncRequests(socket)).toHaveLength(2);
+
+      // The next storm after things settle resyncs again.
+      await episode(watch);
+      expect(builder).toHaveBeenCalledTimes(3);
+      finishNext();
+      await flushImmediate();
+      expect(syncRequests(socket)).toHaveLength(3);
+      watch.dispose();
+    });
+
+    it('PM0-9 sends nothing for a resync whose build finishes after doc sync stopped', async () => {
+      const { createProjectSyncWatch, createProjectFileSyncHandlers } = await import('../projectSyncWatch');
+      const { builder, finishNext, socket } = await connectRoom();
+      const watch = createProjectSyncWatch(ws, 'sub', bus(), createProjectFileSyncHandlers(service, ws, 'proj'));
+      await episode(watch);
+      await episode(watch);
+      expect(builder).toHaveBeenCalledTimes(1);
+      // stopProjectFileSync: the unsubscribe's `stopped`, dispose, then disconnectProject.
+      watch.listener.onHealthChanged!(stopped(1));
+      watch.dispose();
+      service.disconnectProject('proj');
+      finishNext();
+      await flushImmediate();
+      expect(syncRequests(socket)).toHaveLength(0);
+      // No follow-up for the episode that ended during the build.
+      expect(builder).toHaveBeenCalledTimes(1);
+    });
+
+    // Q-2 (owner, 2026-11-28): one resync per storm, once the root has stayed `watching` for the settle period.
+    it('PM0-8 Q-2 a storm of episodes inside the settle period resyncs once, after the last one ends', async () => {
+      const { createProjectSyncWatch, PROJECT_SYNC_RESYNC_SETTLE_MS } = await import('../projectSyncWatch');
+      const resync = vi.fn();
+      const watch = createProjectSyncWatch(ws, 'sub', bus(), handlers(resync));
+      const almost = () => vi.advanceTimersByTime(PROJECT_SYNC_RESYNC_SETTLE_MS - 1);
+      for (let n = 0; n < 4; n++) {
+        watch.listener.onHealthChanged!(overflow(1));
+        almost();
+        watch.listener.onHealthChanged!(watching(1));
+        almost();
+      }
+      // A native failure in the same storm: its retry's `starting` does not end the wait.
+      watch.listener.onHealthChanged!(failed(2));
+      watch.listener.onHealthChanged!(starting(2));
+      almost();
+      watch.listener.onHealthChanged!(watching(2));
+      almost();
+      expect(resync).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(resync).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(10 * PROJECT_SYNC_RESYNC_SETTLE_MS);
+      expect(resync).toHaveBeenCalledTimes(1);
+
+      // A second storm after the first has settled resyncs again.
+      await episode(watch);
+      await flushImmediate();
+      expect(resync).toHaveBeenCalledTimes(2);
+      watch.dispose();
+    });
+
+    it('PM0-9 Q-2 a watch disposed during the settle wait resyncs nothing', async () => {
+      const { createProjectSyncWatch } = await import('../projectSyncWatch');
+      const resync = vi.fn();
+      const watch = createProjectSyncWatch(ws, 'sub', bus(), handlers(resync));
+      watch.listener.onHealthChanged!(overflow(1));
+      watch.listener.onHealthChanged!(watching(1));
+      // stopProjectFileSync: the unsubscribe's `stopped`, then dispose.
+      watch.listener.onHealthChanged!(stopped(1));
+      watch.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+      await settle();
+      await flushImmediate();
+      expect(resync).not.toHaveBeenCalled();
+    });
+
+    // #2089 notes T-1/S-N1: a follow-up owed to a settled storm must not run inside the next storm.
+    describe('T-1 a new outage drops the queued follow-up', () => {
+      async function slowResyncs() {
+        const { createProjectSyncWatch } = await import('../projectSyncWatch');
+        const finishes: Array<() => void> = [];
+        let outage = false;
+        const startedDuringOutage: boolean[] = [];
+        const resync = vi.fn(() => { startedDuringOutage.push(outage); return new Promise<void>((resolve) => finishes.push(resolve)); });
+        const watch = createProjectSyncWatch(ws, 'sub', bus(), handlers(resync));
+        const health = (next: FileWatchHealth) => { outage = next.state === 'recovering'; watch.listener.onHealthChanged!(next); };
+        // Storm 1 settles: build A starts and stays pending (a slow build). Storm 2 settles during it: a follow-up is owed.
+        for (let storm = 0; storm < 2; storm++) { health(overflow(1)); health(watching(1)); await settle(); }
+        expect(resync).toHaveBeenCalledTimes(1);
+        // Storm 3 begins.
+        health(overflow(1));
+        return { watch, resync, health, startedDuringOutage, finish: () => finishes.shift()!() };
+      }
+
+      it('T-1 a build that finishes inside the next storm runs no follow-up there; that storm resyncs once it settles', async () => {
+        const { watch, resync, health, startedDuringOutage, finish } = await slowResyncs();
+        finish();
+        await flushImmediate();
+        expect(resync).toHaveBeenCalledTimes(1);
+        health(watching(1));
+        await settle();
+        await flushImmediate();
+        expect(resync).toHaveBeenCalledTimes(2);
+        expect(startedDuringOutage).toEqual([false, false]);
+        finish();
+        await flushImmediate();
+        expect(resync).toHaveBeenCalledTimes(2);
+        watch.dispose();
+      });
+
+      it('T-1 a storm that settles while the build still runs queues the follow-up again', async () => {
+        const { watch, resync, health, startedDuringOutage, finish } = await slowResyncs();
+        health(watching(1));
+        await settle();
+        expect(resync).toHaveBeenCalledTimes(1);
+        finish();
+        await flushImmediate();
+        expect(resync).toHaveBeenCalledTimes(2);
+        expect(startedDuringOutage).toEqual([false, false]);
+        finish();
+        await flushImmediate();
+        expect(resync).toHaveBeenCalledTimes(2);
+        watch.dispose();
+      });
+    });
   });
 });

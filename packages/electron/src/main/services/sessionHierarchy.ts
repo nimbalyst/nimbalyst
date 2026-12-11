@@ -55,7 +55,16 @@ export async function readHierarchy(db: HierarchyDatabase, workspaceId: string, 
   )).rows;
 }
 
-export async function assertSessionCreation(db: HierarchyDatabase, payload: CreateSessionPayload, existing?: { workspace_id?: string }): Promise<void> {
+/**
+ * A workstream container only groups peers. It never runs, so it can never
+ * receive completion reports; any caller naming one as manager gets none.
+ */
+function containerFreeManager(rows: HierarchyRow[], managerId: string | null): string | null {
+  return managerId && rows.some(row => row.id === managerId && row.session_type === 'workstream') ? null : managerId;
+}
+
+/** Validates placement and returns the manager to store (never a workstream container). */
+export async function assertSessionCreation(db: HierarchyDatabase, payload: CreateSessionPayload, existing?: { workspace_id?: string }): Promise<string | null> {
   if (existing?.workspace_id && existing.workspace_id !== payload.workspaceId) throw new Error('Cannot recreate a session in a different workspace');
   const node: HierarchyRow = { id: payload.id, workspace_id: payload.workspaceId,
     worktree_id: payload.worktreeId ?? null, parent_session_id: payload.parentSessionId ?? null,
@@ -63,6 +72,7 @@ export async function assertSessionCreation(db: HierarchyDatabase, payload: Crea
   const hierarchy = node.parent_session_id || node.created_by_session_id || existing ? await readHierarchy(db, payload.workspaceId) : [];
   assertHierarchyPlacement(hierarchy, node, node.parent_session_id);
   if (node.created_by_session_id && (node.created_by_session_id === node.id || !hierarchy.some(row => row.id === node.created_by_session_id && row.workspace_id === node.workspace_id))) throw new Error('Invalid session manager in this workspace');
+  return containerFreeManager(hierarchy, node.created_by_session_id ?? null);
 }
 
 /** Validate the proposed edge against the entire moved subtree, not just its root. */
@@ -127,24 +137,30 @@ export async function createUnderParentOrBeside(create: (parentId: string | null
 }
 
 // UNION, rather than UNION ALL, terminates even on pre-existing corrupt cycles.
-export const SESSION_DESCENDANTS_CTE = `WITH RECURSIVE session_subtree(id) AS (
-  SELECT id FROM ai_sessions WHERE id = $1
+// Both subtree walks carry workspace_id on the recursive row and compare the
+// child against it. A constant workspace filter let SQLite drive each step from
+// idx_ai_sessions_workspace, walking every session in the project per level
+// (93ms vs 1ms for a 51-session workstream on an 11,000-session database).
+export const SESSION_DESCENDANTS_CTE = `WITH RECURSIVE session_subtree(id, workspace_id) AS (
+  SELECT id, workspace_id FROM ai_sessions WHERE id = $1
   UNION
-  SELECT c.id FROM ai_sessions c JOIN session_subtree p ON c.parent_session_id = p.id
-  WHERE c.workspace_id = (SELECT workspace_id FROM ai_sessions WHERE id = $1)
+  SELECT c.id, c.workspace_id FROM session_subtree p JOIN ai_sessions c ON c.parent_session_id = p.id
+  WHERE c.workspace_id = p.workspace_id
 )`;
 
-export async function readSessionSubtree(db: HierarchyDatabase, sessionId: string, workspaceId: string) {
-  const rows = (await db.query<any>(`WITH RECURSIVE subtree(id, depth) AS (
-    SELECT id, 0 FROM ai_sessions WHERE id = $1 AND workspace_id = $2
+export const SESSION_SUBTREE_SQL = `WITH RECURSIVE subtree(id, depth, workspace_id) AS (
+    SELECT id, 0, workspace_id FROM ai_sessions WHERE id = $1 AND workspace_id = $2
     UNION
-    SELECT c.id, p.depth + 1 FROM ai_sessions c JOIN subtree p ON c.parent_session_id = p.id
-    WHERE c.workspace_id = $2 AND p.depth < ${MAX_SESSION_DEPTH}
+    SELECT c.id, p.depth + 1, c.workspace_id FROM subtree p JOIN ai_sessions c ON c.parent_session_id = p.id
+    WHERE c.workspace_id = p.workspace_id AND p.depth < ${MAX_SESSION_DEPTH}
   ) SELECT s.*, t.depth,
     (SELECT COUNT(*) FROM ai_sessions c WHERE c.parent_session_id = s.id) AS child_count,
     (SELECT COUNT(*) FROM ai_agent_messages m WHERE m.session_id = s.id AND m.direction = 'input' AND (m.hidden = FALSE OR m.hidden IS NULL)) AS message_count
     FROM (SELECT id, MIN(depth) AS depth FROM subtree GROUP BY id) t JOIN ai_sessions s ON s.id = t.id
-    ORDER BY t.depth, s.created_at`, [sessionId, workspaceId])).rows;
+    ORDER BY t.depth, s.created_at`;
+
+export async function readSessionSubtree(db: HierarchyDatabase, sessionId: string, workspaceId: string) {
+  const rows = (await db.query<any>(SESSION_SUBTREE_SQL, [sessionId, workspaceId])).rows;
   // Every descendant of a subtree member is itself in the subtree, so count here.
   const counts = computeDescendantStats(rows.map(row => ({ id: row.id, parentId: row.parent_session_id, updatedAt: 0 })));
   return rows.map(row => ({ ...row, descendant_count: counts.get(row.id)?.count ?? 0 }));
@@ -256,7 +272,7 @@ export function wrapSessionHierarchyWrites(store: SessionStore, db: HierarchyDat
         assertHierarchyPlacement(hierarchy, proposed, parentId);
         const moved = patch.parentSessionId !== undefined && (current.parent_session_id ?? null) !== parentId;
         const currentManagerId = current.created_by_session_id ?? null;
-        const managerId = patch.createdBySessionId !== undefined ? patch.createdBySessionId : moved ? managerAfterMove(hierarchy, currentManagerId, parentId) : currentManagerId;
+        const managerId = containerFreeManager(hierarchy, patch.createdBySessionId !== undefined ? patch.createdBySessionId : moved ? managerAfterMove(hierarchy, currentManagerId, parentId) : currentManagerId);
         if (managerId && (managerId === sessionId || !hierarchy.some(row => row.id === managerId && row.workspace_id === current.workspace_id))) throw new Error('Invalid session manager in this workspace');
         const managerChanged = (current.created_by_session_id ?? null) !== managerId;
         const authoritativePatch = moved || managerChanged ? { ...patch, createdBySessionId: managerId,

@@ -158,7 +158,54 @@ describe('database maintenance settings', () => {
       backupCopiesKept: 2,
       backupIntervalHours: 24,
       toolOutputRetentionDays: 0,
+      promptImageRetentionDays: 0,
     });
+  });
+
+  it('keeps prompt images forever unless the user picks a window', async () => {
+    // Background expiration is opt-in: an install with stored settings from an
+    // older build, and a fresh one, both read Forever (0).
+    backing.databaseMaintenance = { backupCopiesKept: 1, backupIntervalHours: 12, toolOutputRetentionDays: 30 };
+    const { getDatabaseMaintenanceSettings, setDatabaseMaintenanceSettings } = await import('../store');
+    expect(getDatabaseMaintenanceSettings().promptImageRetentionDays).toBe(0);
+
+    setDatabaseMaintenanceSettings({ promptImageRetentionDays: 90 });
+    setDatabaseMaintenanceSettings({ backupCopiesKept: 3 });
+    expect(getDatabaseMaintenanceSettings().promptImageRetentionDays).toBe(90);
+  });
+
+  it('rejects a prompt image window outside 0/30/90/180 without writing anything', async () => {
+    const { getDatabaseMaintenanceSettings, setDatabaseMaintenanceSettings } = await import('../store');
+    setDatabaseMaintenanceSettings({ promptImageRetentionDays: 30 });
+    expect(() => setDatabaseMaintenanceSettings({ promptImageRetentionDays: 45 })).toThrow(/promptImageRetentionDays/);
+    expect(() => setDatabaseMaintenanceSettings({ promptImageRetentionDays: -1 })).toThrow(/promptImageRetentionDays/);
+    expect(getDatabaseMaintenanceSettings().promptImageRetentionDays).toBe(30);
+  });
+
+  it('keeps the scheduled prompt image cursor and deferred rows across settings writes', async () => {
+    const { getPromptImageRetentionProgress, setPromptImageRetentionProgress, setDatabaseMaintenanceSettings } =
+      await import('../store');
+    expect(getPromptImageRetentionProgress()).toEqual({ cursor: 0, deferred: [], anchor: null, pending: null });
+    const progress = {
+      cursor: 900,
+      deferred: [12, 40],
+      anchor: { id: 900, createdAt: '2026-01-01T00:00:00.000Z', sessionId: 's' },
+      pending: { scopeFixedAt: 1_765_000_000_000, maxId: 1200 },
+    };
+    setPromptImageRetentionProgress(progress);
+    setDatabaseMaintenanceSettings({ promptImageRetentionDays: 90 });
+    expect(getPromptImageRetentionProgress()).toEqual(progress);
+  });
+
+  it('stores the backup count the backup service will actually keep', async () => {
+    // The service clamps to 1-3; storing the raw value made get report a count
+    // that was never in effect.
+    const { getDatabaseMaintenanceSettings, setDatabaseMaintenanceSettings } = await import('../store');
+    expect(setDatabaseMaintenanceSettings({ backupCopiesKept: 9 }).backupCopiesKept).toBe(3);
+    expect(getDatabaseMaintenanceSettings().backupCopiesKept).toBe(3);
+    expect(setDatabaseMaintenanceSettings({ backupCopiesKept: 0 }).backupCopiesKept).toBe(1);
+    expect(() => setDatabaseMaintenanceSettings({ backupCopiesKept: Number.NaN })).toThrow(/backupCopiesKept/);
+    expect(getDatabaseMaintenanceSettings().backupCopiesKept).toBe(1);
   });
 
   it('persists the retention cursor without disturbing settings', async () => {
@@ -170,6 +217,13 @@ describe('database maintenance settings', () => {
     setDatabaseMaintenanceSettings({ backupCopiesKept: 1 });
     expect(getToolOutputRetentionCursor()).toBe(4242);
     expect(getDatabaseMaintenanceSettings().toolOutputRetentionDays).toBe(14);
+  });
+
+  it('ignores a cursor an older build stored, so the pass walks once from the start', async () => {
+    // Older builds could leave this far past rows the pass never examined.
+    backing.databaseMaintenance = { toolOutputRetentionCursor: 3712306 };
+    const { getToolOutputRetentionCursor } = await import('../store');
+    expect(getToolOutputRetentionCursor()).toBe(0);
   });
 });
 

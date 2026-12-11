@@ -12,7 +12,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { promisify } from 'util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { assertGitSandbox, gitSandboxEnv } from '../testSupport/gitTestSandbox';
+import { assertGitSandbox, gitSandboxEnv, writeLocalGitConfig } from '../testSupport/gitTestSandbox';
 
 const execFileAsync = promisify(execFile);
 const testTempRoot = process.env.NIMBALYST_TEST_TEMP_DIR ?? os.tmpdir();
@@ -43,9 +43,11 @@ async function gitOutput(args: string[], cwd: string): Promise<string> {
 async function initScratchRepo(cwd: string): Promise<void> {
   await fs.mkdir(cwd, { recursive: true });
   await git(['init', '-q'], cwd);
-  await git(['config', 'user.email', 'test@example.com'], cwd);
-  await git(['config', 'user.name', 'Test User'], cwd);
-  await git(['config', 'commit.gpgsign', 'false'], cwd);
+  writeLocalGitConfig(cwd, [
+    ['user.email', 'test@example.com'],
+    ['user.name', 'Test User'],
+    ['commit.gpgsign', 'false'],
+  ]);
   assertGitSandbox(cwd, testTempRoot);
 }
 

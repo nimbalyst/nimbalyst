@@ -12,7 +12,8 @@ import {
   isExitPlanModeProvider,
   isToolPermissionProvider,
 } from '@nimbalyst/runtime/ai/server';
-import { AISessionsRepository, type PermissionScope } from '@nimbalyst/runtime';
+import type { PermissionScope } from '@nimbalyst/runtime';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { ipcMain, BrowserWindow } from 'electron';
 import { logger } from '../../utils/logger';
 import { TrayManager } from '../../tray/TrayManager';
@@ -22,7 +23,7 @@ import {
   getRequestUserInputFallbackResponseChannel,
   getToolPermissionResponseChannel,
 } from '../../mcp/tools/interactiveToolHandlers';
-import { deliverMobilePromptResponse, resolveSessionProvider } from './MobilePromptDelivery';
+import { deliverMobilePromptResponse } from './MobilePromptDelivery';
 import { isInteractivePromptClosed } from './questionTerminalResultLookup';
 import { handleGitCommitResponse } from './MobileGitCommitResponse';
 import { buildToolPermissionResponseRecord } from './claudeCliToolPermission';
@@ -112,11 +113,11 @@ export interface MobileSessionControlCallbacks {
   triggerQueuedPromptProcessing(sessionId: string, workspacePath: string): Promise<boolean>;
 
   /**
-   * Reset any prompts stuck in 'executing' back to 'pending' for the given
-   * session. Used by `case 'cancel'` so a queued prompt in-flight when
-   * mobile cancels isn't left permanently wedged.
+   * The user's Stop, shared with the desktop button (`cancelSessionRequest`):
+   * aborts the turn, settles its in-flight queue row, marks the session's
+   * queued prompts stopped and cancels its scheduled wakeups (#1744).
    */
-  rollbackExecutingPrompts(sessionId: string): Promise<number>;
+  cancelSessionTurn(sessionId: string): Promise<{ success: boolean; error?: string }>;
 }
 
 /**
@@ -390,53 +391,26 @@ async function handleRequestUserInputResponse(
 }
 
 /**
- * Handle a cancel command
+ * Handle a cancel command. A Stop from the phone is the same user Stop as the
+ * desktop button, so it runs the same path (#1744). It used to abort the
+ * provider here and roll the in-flight prompt back to pending, so the queue
+ * started again as soon as the aborted turn went idle.
  */
 async function handleCancel(
   sessionId: string,
   callbacks: MobileSessionControlCallbacks
 ): Promise<void> {
-  // Defensive cleanup (provider-agnostic): if a queued prompt was in-flight when
-  // mobile cancelled, the DB row would otherwise stay 'executing' and be invisible
-  // to listPending. Rollback so the queue isn't wedged after this cancel.
-  const rollbackQueuedPrompts = async () => {
-    try {
-      const rolledBack = await callbacks.rollbackExecutingPrompts(sessionId);
-      if (rolledBack > 0) {
-        log.info(`Mobile cancel: rolled back ${rolledBack} executing prompt(s) for session ${sessionId}`);
-      }
-    } catch (rollbackErr) {
-      log.error('Mobile cancel: rollbackExecutingPrompts failed:', rollbackErr);
-    }
-  };
-
-  // claude-code-cli is an external CLI process with NO in-process provider —
-  // abort it by sending Ctrl-C to the terminal PTY, mirroring the desktop
-  // `ai:cancelRequest` handler (AIService.ts).
-  const { providerType, provider } = await resolveSessionProvider(sessionId);
-  if (providerType === 'claude-code-cli') {
-    const { getTerminalSessionManager } = await import('../TerminalSessionManager');
-    const terminalManager = getTerminalSessionManager();
-    if (!terminalManager.isTerminalActive(sessionId)) {
-      log.warn('Mobile cancel: no active claude-code-cli terminal for session:', sessionId);
+  try {
+    const result = await callbacks.cancelSessionTurn(sessionId);
+    if (!result.success) {
+      log.warn('Mobile cancel: Stop did not complete for session:', sessionId, result.error);
       return;
     }
-    await rollbackQueuedPrompts();
-    terminalManager.writeToTerminal(sessionId, '\x03');
-    log.info('Mobile cancel: sent Ctrl+C to CLI session', sessionId);
-    notifyAllWindows('ai:sessionCancelled', { sessionId });
-    return;
-  }
-
-  if (provider && 'abort' in provider) {
-    log.info('Aborting session:', sessionId);
-    await rollbackQueuedPrompts();
-    (provider as { abort: () => void }).abort();
-
+    log.info('Mobile cancel: stopped session', sessionId);
     // Notify renderer to update UI
     notifyAllWindows('ai:sessionCancelled', { sessionId });
-  } else {
-    log.warn('No provider found or provider does not support abort:', sessionId);
+  } catch (error) {
+    log.error('Mobile cancel: Stop failed for session:', sessionId, error);
   }
 }
 

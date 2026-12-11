@@ -13,6 +13,7 @@ function makeDeps(overrides: Partial<Parameters<typeof ingestMobileQueuedPrompts
         return input;
       }),
       publishQueueState: vi.fn(async () => {}),
+      publishSessionDeleted: vi.fn(async () => ({ published: true })),
       getSession: vi.fn(async () => ({ provider: 'claude-code', workspacePath: '/w' })),
       trackQueued: vi.fn(),
       notifyWindow: vi.fn(),
@@ -90,17 +91,54 @@ describe('ingestMobileQueuedPrompts', () => {
     expect(deps.requestDrive).toHaveBeenCalledOnce();
   });
 
-  it('still confirms the queue to the phone when the session row is missing', async () => {
-    const { deps } = makeDeps({ getSession: vi.fn(async () => null) });
+  it('leaves a prompt alone when this desktop has no row for its session', async () => {
+    // #2064: queued_prompts.session_id references ai_sessions, so this insert
+    // can only fail. The failure was swallowed and nothing was published, so
+    // the same prompt came back on every index fetch. The index carries every
+    // device's sessions; an unstamped one may belong to another desktop.
+    const { deps } = makeDeps({
+      getSession: vi.fn(async () => null),
+      createPrompt: vi.fn(async () => { throw new Error('FOREIGN KEY constraint failed'); }),
+    });
 
     const inserted = await ingestMobileQueuedPrompts(deps, 'session-1', [
       { id: 'mobile-1', prompt: 'from the phone' },
     ]);
 
-    expect(inserted).toBe(1);
-    expect(deps.publishQueueState).toHaveBeenCalledWith('session-1');
+    expect(inserted).toBe(0);
+    expect(deps.createPrompt).not.toHaveBeenCalled();
+    expect(deps.logError).not.toHaveBeenCalled();
+    expect(deps.publishSessionDeleted).not.toHaveBeenCalled();
+    expect(deps.publishQueueState).not.toHaveBeenCalled();
     expect(deps.requestDrive).not.toHaveBeenCalled();
-    expect(deps.logWarn).toHaveBeenCalledWith(expect.stringContaining('Session not found'));
+  });
+
+  it('sends the delete again when the index names this desktop as host of a session it no longer has', async () => {
+    // #2064: the session was deleted here but the index still has it, so the
+    // phone keeps showing it with a prompt that can never run. A delete removes
+    // both from the phone; the index stops dispatching the prompt.
+    const { deps } = makeDeps({ getSession: vi.fn(async () => null) });
+    const prompts = [{ id: 'mobile-1', prompt: 'from the phone' }];
+
+    expect(await ingestMobileQueuedPrompts(deps, 'hosted-gone', prompts, { hostStampedHere: true })).toBe(0);
+    // A delete that is still waiting is asked for again, but reported once.
+    deps.publishSessionDeleted = vi.fn(async () => ({ published: false, reason: 'index delete deferred' }));
+    expect(await ingestMobileQueuedPrompts(deps, 'hosted-gone', prompts, { hostStampedHere: true })).toBe(0);
+
+    expect(deps.publishSessionDeleted).toHaveBeenCalledWith('hosted-gone');
+    expect(deps.createPrompt).not.toHaveBeenCalled();
+    expect(deps.publishQueueState).not.toHaveBeenCalled();
+    expect(deps.logWarn).toHaveBeenCalledOnce();
+    expect(deps.logWarn).toHaveBeenCalledWith(expect.stringContaining('sent its delete to sync'));
+    expect(deps.logError).not.toHaveBeenCalled();
+  });
+
+  it('inserts a prompt once when one delivery lists it twice', async () => {
+    const { deps } = makeDeps();
+    const prompt = { id: 'mobile-1', prompt: 'from the phone' };
+
+    expect(await ingestMobileQueuedPrompts(deps, 'session-1', [prompt, prompt])).toBe(1);
+    expect(deps.createPrompt).toHaveBeenCalledOnce();
   });
 
   it('refuses to route a session with no workspacePath rather than guessing a window', async () => {

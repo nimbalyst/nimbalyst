@@ -7,12 +7,12 @@ import { getProviderCredentials, subscribeProviderCredentialChanges } from './cr
 /** Manages optional personal sync, provider lifecycle, and session-store wrapping. */
 
 import type { SessionStore } from '@nimbalyst/runtime';
-import { asPersonalMemberId } from '@nimbalyst/runtime';
+import { asPersonalMemberId } from '@nimbalyst/runtime/auth/jwtScopes';
 import type { PersonalJwt, PersonalMemberId } from '@nimbalyst/runtime/auth/jwtScopes';
 import type { DeviceInfo } from '@nimbalyst/runtime/sync';
 import * as syncModule from '@nimbalyst/runtime/sync';
 import { deriveEncryptionKey, personalSyncEncryptionSalt } from '@nimbalyst/runtime/sync';
-import { getSessionSyncConfig, setSessionSyncConfig, getReleaseChannel, getDefaultAIModel, getAlphaFeatures, getPreferredAgentLanguage, getAttachmentStagingConfig, store, type SessionSyncConfig } from '../utils/store';
+import { getSessionSyncConfig, setSessionSyncConfig, getReleaseChannel, getAlphaFeatures, getPreferredAgentLanguage, getAttachmentStagingConfig, store, type SessionSyncConfig } from '../utils/store';
 import { logger } from '../utils/logger';
 import { getCredentials } from './CredentialService';
 import { getStytchUserId, isAuthenticated, getPersonalOrgId, getPersonalUserId, resolvePersonalUserId, getPersonalSessionJwt, refreshPersonalSessionDetailed } from './StytchAuthService';
@@ -21,10 +21,12 @@ import { app } from 'electron';
 import * as os from 'os';
 import { getProjectFileSyncService } from './ProjectFileSyncService';
 import { startProjectFileSync, stopAllProjectFileSync } from '../file/WorkspaceWatcher';
-import { windowStates } from '../window/WindowManager';
+import { listOpenWorkspacePaths } from '../window/windowState';
 import { createProjectConfigSync } from './sync/projectConfigSync';
+import { createPendingSessionDeletesStorage } from './sync/pendingSessionDeletesStorage';
 import { projectConfigSources } from './sync/projectConfigSources';
 import { nextMobileSettingsVersion } from './sync/mobileSettingsVersion';
+import { getMobileModelCatalog } from './sync/mobileModelCatalog';
 import { createMobileJoinDetector } from './sync/mobileJoinDetector';
 import { createEnabledProjectFilter, createLiveSessionSyncFilter, createTranscriptSyncDisabledPredicate, isSessionMidTurn } from './sync/projectSyncFilter';
 import { transcriptBackfill } from './sync/transcriptBackfill';
@@ -36,6 +38,7 @@ import { timeStartupPhase } from '../utils/startupTiming';
 import { resolveWorkspaceAttachmentStagingDirectory } from './attachments/attachmentStagingRoot';
 // Side effect: registers the mobile-sync image compressor and display_to_user image loader.
 import './sync/mobileSyncImages';
+import { aesGcmDecrypt } from '@nimbalyst/runtime/sync/aesGcm';
 
 function loadSyncModule() {
   return syncModule;
@@ -510,6 +513,9 @@ export async function initializeSync(baseStore: SessionStore): Promise<SessionSt
       getDeviceInfo: () => getDeviceInfo(personalUserId),
       // Opted-out projects stay listed on the phone, marked as not syncing their transcript (NIM-7545).
       isTranscriptSyncDisabled: createTranscriptSyncDisabledPredicate(),
+      // A delete made while sync was down is saved here and sent after the next start (GitHub #1901).
+      // Scoped to this server and account: another account must not send or clear these.
+      pendingSessionDeletes: createPendingSessionDeletesStorage({ serverUrl, orgId: personalOrgId, personalMemberId: personalUserId }),
     });
     logger.main.info('[SyncManager] Created CollabV3 sync provider with device:', initialDeviceInfo.name);
 
@@ -706,12 +712,11 @@ export async function initializeSync(baseStore: SessionStore): Promise<SessionSt
         // The workspace watcher's startProjectFileSync call at window-open time
         // likely ran before sync was ready (isSyncEnabled() was false), so we
         // need to retry now that sync is fully initialized.
-        for (const ws of windowStates.values()) {
-          if (ws.workspacePath) {
-            startProjectFileSync(ws.workspacePath).catch(err => {
-              logger.main.warn('[SyncManager] Failed to start project file sync for workspace:', err);
-            });
-          }
+        // Every rail project, not only each window's first one.
+        for (const workspacePath of listOpenWorkspacePaths()) {
+          startProjectFileSync(workspacePath).catch(err => {
+            logger.main.warn('[SyncManager] Failed to start project file sync for workspace:', err);
+          });
         }
       } catch (err) {
         logger.main.warn('[SyncManager] ProjectFileSyncService failed to initialize (non-fatal):', err);
@@ -972,55 +977,6 @@ async function getVoiceModeSettings(): Promise<{ voice?: string; submitDelayMs?:
 }
 
 /**
- * Get available AI models for syncing to mobile.
- * Uses the same filtering logic as the ai:getModels IPC handler.
- */
-async function getAvailableModelsForMobile(): Promise<{ models: Array<{ id: string; name: string; provider: string }>; defaultModel?: string }> {
-  try {
-    const { ModelRegistry } = await import('@nimbalyst/runtime/ai/server/ModelRegistry');
-
-    const aiStore = new Store<Record<string, unknown>>({ name: 'ai-settings' });
-    const apiKeys = getProviderCredentials().availableKeys();
-    const providerSettings = aiStore.get('providerSettings', {}) as Record<string, { enabled?: boolean; models?: string[]; baseUrl?: string }>;
-
-    // Build enabled provider set to avoid fetching from disabled providers (e.g., LMStudio network call)
-    const enabledSet = new Set<string>();
-    if (providerSettings['claude']?.enabled === true && !!apiKeys['anthropic']) enabledSet.add('claude');
-    if (providerSettings['claude-code']?.enabled !== false) enabledSet.add('claude-code');
-    if (providerSettings['openai']?.enabled === true && !!apiKeys['openai']) enabledSet.add('openai');
-    if (providerSettings['openai-codex']?.enabled === true) enabledSet.add('openai-codex');
-    if (providerSettings['openai-codex-acp']?.enabled === true) enabledSet.add('openai-codex-acp');
-    if (providerSettings['lmstudio']?.enabled === true) enabledSet.add('lmstudio');
-
-    const modelsConfig = {
-      ...apiKeys,
-      lmstudio_url: providerSettings['lmstudio']?.baseUrl || 'http://127.0.0.1:8234'
-    };
-    // Mobile syncs one account-wide model list, not a per-project one, and
-    // `enabledSet` above never includes opencode -- the only project-scoped lane.
-    const allModels = await ModelRegistry.getAllModels(modelsConfig, undefined, enabledSet as Set<any>);
-    // Filter to enabled models (model-level filtering for specific model selection)
-    const enabledModels = allModels.filter(model => {
-      const ps = providerSettings[model.provider] as { enabled?: boolean; models?: string[]; hiddenModels?: string[] } | undefined;
-      // Denylist wins: a hidden model never syncs to mobile, even if allow-listed.
-      if (ps?.hiddenModels?.includes(model.id)) return false;
-      // If specific models are selected for this provider, filter
-      if (ps?.models && ps.models.length > 0) {
-        return ps.models.includes(model.id);
-      }
-      return true;
-    });
-
-    const models = enabledModels.map(m => ({ id: m.id, name: m.name, provider: m.provider }));
-    const defaultModel = getDefaultAIModel() || 'claude-code:opus-1m';
-    return { models, defaultModel };
-  } catch (err) {
-    logger.main.warn('[SyncManager] Failed to fetch models for mobile sync:', err);
-    return { models: [] };
-  }
-}
-
-/**
  * Sync sensitive settings to mobile devices.
  * Syncs the OpenAI API key, voice mode settings, and available AI models.
  *
@@ -1043,8 +999,8 @@ export async function syncSettingsToMobile(_legacyOpenaiApiKey?: string): Promis
   // Get voice mode settings
   const voiceModeSettings = await getVoiceModeSettings();
 
-  // Get available AI models for the mobile model picker
-  const { models: availableModels, defaultModel } = await getAvailableModelsForMobile();
+  // Model catalog: picker models with short labels, provider labels, and labels for unoffered ids.
+  const { availableModels, defaultModel, providers, modelLabels } = await getMobileModelCatalog();
 
   // Whether the desktop "meta-agent" alpha feature is enabled (gates the mobile Meta Agent UI)
   const metaAgentEnabled = getAlphaFeatures()['meta-agent'] ?? false;
@@ -1068,6 +1024,8 @@ export async function syncSettingsToMobile(_legacyOpenaiApiKey?: string): Promis
       } : undefined,
       availableModels,
       defaultModel,
+      providers,
+      modelLabels,
       metaAgentEnabled,
       preferredAgentLanguage,
       version: settingsVersion,
@@ -1129,11 +1087,7 @@ export async function decryptMobileAttachments(
       const iv = Buffer.from(att.iv, 'base64');
 
       // Decrypt using AES-GCM (same format as iOS CryptoManager: ciphertext + tag concatenated)
-      const decrypted = await crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv },
-        key,
-        ciphertext,
-      );
+      const decrypted = await aesGcmDecrypt(key, iv, ciphertext);
 
       const imageBuffer = Buffer.from(decrypted);
       const result = await attachmentService.saveAttachment(

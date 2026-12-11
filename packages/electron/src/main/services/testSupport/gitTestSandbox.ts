@@ -96,3 +96,109 @@ export function assertGitSandbox(repo: string, ceilingDir?: string): void {
     );
   }
 }
+
+/**
+ * Build-once fixture support. Building a repo with real commits, pushes,
+ * clones and worktrees costs dozens of git spawns; restoring a byte copy of the
+ * finished tree costs one directory copy.
+ *
+ * The copy is always restored to the SAME absolute path it was taken from,
+ * because git stores absolute paths in clone remotes (`remote.origin.url`) and
+ * in worktree links (`.git/worktrees/<name>/gitdir`, `<wt>/.git`). A copy at a
+ * different path would point back at the original. The snapshot lives in a
+ * sibling directory, outside `dir`, so restoring `dir` never touches it.
+ *
+ * Restoring does not replace the per-mutation `assertGitSandbox` calls; callers
+ * should re-assert the repos they mutate after `restore()`.
+ */
+export interface GitFixtureSnapshot {
+  /** Replace `dir` with the snapshot taken at creation time. */
+  restore(): void;
+  /** Delete both `dir` and the snapshot. */
+  dispose(): void;
+}
+
+export function snapshotGitFixture(dir: string): GitFixtureSnapshot {
+  const snapshot = `${dir}.snapshot`;
+  fs.rmSync(snapshot, { recursive: true, force: true });
+  fs.cpSync(dir, snapshot, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
+  return {
+    restore() {
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.cpSync(snapshot, dir, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
+    },
+    dispose() {
+      for (const target of [dir, snapshot]) {
+        try {
+          fs.rmSync(target, { recursive: true, force: true });
+        } catch {
+          // ignore Windows file-lock noise during teardown
+        }
+      }
+    },
+  };
+}
+
+/**
+ * Append `section.key = value` entries to `<repo>/.git/config` with one file
+ * write instead of one `git config` spawn per key. The result is the same file
+ * `git config --local` would write, and the write cannot land outside `repo`
+ * because no repository discovery is involved. Keys with a subsection
+ * (`remote.origin.url`) are not supported; use `git config` for those.
+ */
+export function writeLocalGitConfig(repo: string, entries: ReadonlyArray<readonly [string, string]>): void {
+  const configPath = path.join(repo, '.git', 'config');
+  if (!fs.statSync(configPath).isFile()) {
+    throw new Error(`[gitTestSandbox] ${configPath} is not a repository config file`);
+  }
+  let text = '';
+  for (const [key, value] of entries) {
+    const parts = key.split('.');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) {
+      throw new Error(`[gitTestSandbox] writeLocalGitConfig supports "section.key" only, got "${key}"`);
+    }
+    const quoted = value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    text += `[${parts[0]}]\n\t${parts[1]} = "${quoted}"\n`;
+  }
+  fs.appendFileSync(configPath, text);
+}
+
+/** The only config a sandboxed process env carries through GIT_CONFIG_*. */
+const SIGNING_OFF: ReadonlyArray<readonly [string, string]> = [
+  ['commit.gpgsign', 'false'],
+  ['tag.gpgsign', 'false'],
+];
+
+/**
+ * Strip every inherited GIT_* from `process.env`, cap repo discovery at
+ * `ceilingDir`, and turn commit/tag signing off, for tests whose code under
+ * test spawns git with `process.env` (a hook's GIT_DIR would otherwise
+ * redirect it at the real checkout). Returns a restore function; call it from
+ * afterAll.
+ */
+export function sandboxProcessGitEnv(ceilingDir: string = os.tmpdir()): () => void {
+  const saved = new Map<string, string | undefined>();
+  const set = (key: string, value: string | undefined) => {
+    if (!saved.has(key)) saved.set(key, process.env[key]);
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  };
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith('GIT_')) set(key, undefined);
+  }
+  set('GIT_CEILING_DIRECTORIES', fs.realpathSync(ceilingDir));
+  // Inherited GIT_CONFIG_COUNT/KEY_n/VALUE_n and GIT_CONFIG_PARAMETERS can inject
+  // any config (core.fsmonitor runs a command on every `git status`), so they
+  // were stripped above with the rest; only signing-off is added back.
+  SIGNING_OFF.forEach(([key, value], i) => {
+    set(`GIT_CONFIG_KEY_${i}`, key);
+    set(`GIT_CONFIG_VALUE_${i}`, value);
+  });
+  set('GIT_CONFIG_COUNT', String(SIGNING_OFF.length));
+  return () => {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  };
+}

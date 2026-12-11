@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
 
 // mcpWorkspaceResolver imports electron + WindowManager at the top. Mock them so
@@ -14,8 +15,12 @@ vi.mock('../../services/WorktreeStore', () => ({
   createWorktreeStore: () => ({ getByPath: async () => null }),
 }));
 
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import {
   registerExtensionTools,
+  getActiveExtensionShortNames,
   getVoiceEnabledExtensionTools,
   getAvailableExtensionTools,
   type ExtensionToolDefinition,
@@ -63,5 +68,43 @@ describe('getAvailableExtensionTools filePath injection', () => {
     expect(global.inputSchema.required).toEqual(['url']);
     expect(global.inputSchema.properties.filePath).toBeDefined();
     expect(editor.inputSchema.required).toEqual(['filePath']);
+  });
+});
+
+// #2081: a session's MCP config is built synchronously before any MCP
+// connection has warmed the worktree -> project cache, so the first session in
+// a worktree got no extension servers.
+describe('getActiveExtensionShortNames for a worktree nobody has resolved yet', () => {
+  it('maps the worktree to its project from the worktree\'s .git file', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ext-worktree-')));
+    try {
+      const project = path.join(root, 'repo');
+      const worktree = path.join(root, 'repo_worktrees', 'first');
+      fs.mkdirSync(path.join(project, '.git', 'worktrees', 'first'), { recursive: true });
+      fs.mkdirSync(worktree, { recursive: true });
+      fs.writeFileSync(path.join(worktree, '.git'), `gitdir: ${path.join(project, '.git', 'worktrees', 'first')}\n`);
+      fs.writeFileSync(path.join(project, '.git', 'worktrees', 'first', 'commondir'), '../..\n');
+      registerExtensionTools(project, [{ ...tool('excalidraw.draw', undefined), extensionId: 'com.nimbalyst.excalidraw' }], new Map());
+
+      expect(getActiveExtensionShortNames(worktree)).toEqual(['excalidraw']);
+      // The worktree store does not know this worktree (its lookup answers null).
+      // Once that answer lands, later lookups must still advertise the same tools
+      // the first one did, sync and async alike.
+      await vi.waitFor(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(getActiveExtensionShortNames(worktree)).toEqual(['excalidraw']);
+        expect((await getAvailableExtensionTools(worktree, undefined)).map((t) => t.name)).toEqual(['excalidraw.draw']);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(getActiveExtensionShortNames(worktree)).toEqual(['excalidraw']);
+      // The .git answer is cached: removing the file does not change it, so the
+      // synchronous reads happened once for this path.
+      fs.rmSync(path.join(worktree, '.git'));
+      expect(getActiveExtensionShortNames(worktree)).toEqual(['excalidraw']);
+      // A folder that is not a worktree still gets nothing, and does not throw.
+      expect(getActiveExtensionShortNames(path.join(root, 'plain'))).toEqual([]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

@@ -2,11 +2,16 @@ import { readDeployment } from '../cloudflareSandbox/deploymentStore';
 import { getAgentWorkflowService } from '../AgentWorkflowService';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { findWindowByWorkspace } from '../../window/WindowManager';
+import { database } from '../../database/PGLiteDatabaseWorker';
 import { encryptRemoteAttachments } from './remoteAttachments';
 import { RemoteSessionMirror } from './RemoteSessionMirror';
 
 export const remoteSessions = new RemoteSessionMirror({
-  localSessionIds: async workspace => new Set((await AISessionsRepository.list(workspace, {includeArchived: true})).map(s => s.id)),
+  localSessionIdsAmong: async ids => {
+    if (ids.length === 0) return new Set();
+    const { rows } = await database.query<{ id: string }>('SELECT id FROM ai_sessions WHERE id = ANY($1)', [ids]);
+    return new Set(rows.map(row => row.id));
+  },
   configuredHostIds: () => { const id = readDeployment()?.node?.deviceId; return new Set(id ? [id] : []); },
   encryptAttachments: encryptRemoteAttachments,
   preparePrompt: async (prompt, workspace) => {

@@ -1,4 +1,5 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
+import { isStandaloneChildSessionUpdate, parseChildSessionUpdate } from '../utils/parseChildSessionUpdate';
 import type { TranscriptViewMessage } from '../../../ai/server/types';
 import { isInteractiveWidgetTool } from '../../../ai/server/interactivePromptTools';
 import { MessageSegment } from './MessageSegment';
@@ -387,9 +388,13 @@ export function computeTranscriptRowInfos(
 
   for (let i = 0; i < n; i++) {
     const message = messages[i];
+    const prior = messages[prevNonToolIdx];
+    const changedUserAuthor = message.type === 'user_message' && prior?.type === 'user_message'
+      && isStandaloneChildSessionUpdate(message.text ?? '', message.promptActor)
+        !== isStandaloneChildSessionUpdate(prior.text ?? '', prior.promptActor);
     const info: TranscriptRowInfo = {
       kind: 'message',
-      isNewGroup: prevNonToolIdx < 0 || messages[prevNonToolIdx].type !== message.type,
+      isNewGroup: prevNonToolIdx < 0 || messages[prevNonToolIdx].type !== message.type || changedUserAuthor,
       toolEntries: null,
       priorUserMessage: null,
       turn: null,
@@ -560,6 +565,8 @@ export interface TranscriptMessageRowProps {
   isCopied: boolean;
   showThinking: boolean;
   compactMode: boolean;
+  /** Show this row's time in the right margin even when it continues a group (#1911). */
+  showMessageTime?: boolean;
   provider?: string;
   documentContext?: { filePath?: string };
   appStartTime?: number;
@@ -568,7 +575,23 @@ export interface TranscriptMessageRowProps {
   toolShared: TranscriptToolShared;
   onToggleCollapse: (index: number) => void;
   onCopy: (message: TranscriptViewMessage, index: number) => void;
+  /** Stable; set only for providers that can fork from a message (#2117). */
+  onForkFromMessage?: (message: TranscriptViewMessage) => void;
   registerMessageRef: (index: number, el: HTMLDivElement | null) => void;
+}
+
+/**
+ * A row read from an ancestor into a fork (#2117) renders its tool calls
+ * through InheritedToolCard (see TranscriptToolShared.inherited): no live
+ * question, permission, plan or commit widget mounts, because those key their
+ * drafts, submission state and mount registry by the tool call id the
+ * ancestor's own row shares. The session key it hands the rest of the row
+ * (the message segment and the few widgets that stay live) has no
+ * interactive-widget host registered under it, so nothing there can act on
+ * any session either.
+ */
+export function inheritedRowSessionKey(ownerSessionId: string): string {
+  return `inherited:${ownerSessionId}`;
 }
 
 function renderToolEntry(entry: TranscriptToolEntry, shared: TranscriptToolShared) {
@@ -595,6 +618,7 @@ export const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
   isCopied,
   showThinking,
   compactMode,
+  showMessageTime = false,
   provider,
   documentContext,
   appStartTime,
@@ -602,15 +626,42 @@ export const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
   toolShared,
   onToggleCollapse,
   onCopy,
+  onForkFromMessage,
   registerMessageRef,
 }: TranscriptMessageRowProps) {
   const setRef = useCallback(
     (el: HTMLDivElement | null) => registerMessageRef(index, el),
     [registerMessageRef, index]
   );
-  const { sessionId, workspacePath, onOpenFile, onOpenSession } = toolShared;
+  const inheritedFrom = message.inheritedFrom;
+  const rowShared = useMemo<TranscriptToolShared>(() => inheritedFrom
+    ? { ...toolShared, sessionId: inheritedRowSessionKey(inheritedFrom), loadToolCallDiffs: undefined, inherited: true }
+    : toolShared, [toolShared, inheritedFrom]);
+  const { sessionId, workspacePath, onOpenFile, onOpenSession } = rowShared;
   const isUser = message.type === 'user_message';
+  const childUpdate = useMemo(() => isUser
+    ? parseChildSessionUpdate(message.text ?? '', message.promptActor)
+    : null, [isUser, message.text, message.promptActor]);
   const { isNewGroup } = info;
+
+  if (message.forkDivider) {
+    const { sessionId: forkedFromId, title } = message.forkDivider;
+    return (
+      <div ref={setRef} data-message-index={index} className="rich-transcript-fork-divider flex items-center gap-2 my-3 text-xs text-[var(--nim-text-faint)]" data-testid="transcript-fork-divider">
+        <div className="flex-1 border-t border-[var(--nim-border)]" />
+        <MaterialSymbol icon="call_split" size={14} />
+        <span>Forked from</span>
+        <button
+          type="button"
+          onClick={() => onOpenSession?.(forkedFromId)}
+          className="p-0 bg-transparent border-none text-[var(--nim-primary)] cursor-pointer hover:underline"
+        >
+          {title || 'the original session'}
+        </button>
+        <div className="flex-1 border-t border-[var(--nim-border)]" />
+      </div>
+    );
+  }
 
   switch (info.kind) {
     case 'hidden':
@@ -620,7 +671,7 @@ export const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
     case 'orphanTool':
       return (
         <div className="rich-transcript-tool-container orphan ml-6 mb-2">
-          {info.toolEntries?.map(entry => renderToolEntry(entry, toolShared))}
+          {info.toolEntries?.map(entry => renderToolEntry(entry, rowShared))}
         </div>
       );
 
@@ -696,7 +747,7 @@ export const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
     <div
       data-message-index={index}
       ref={setRef}
-      className={`rich-transcript-message rounded-md relative max-w-full overflow-x-hidden break-words mb-2 ${isUser ? 'user bg-[var(--nim-bg-secondary)]' : 'assistant bg-[var(--nim-bg)]'} ${compactMode ? 'compact p-2' : 'normal p-3'} ${!isNewGroup ? 'continuation -mt-1' : ''}`}
+      className={`rich-transcript-message group rounded-md relative max-w-full overflow-x-hidden break-words mb-2 ${isUser ? 'user bg-[var(--nim-bg-secondary)]' : 'assistant bg-[var(--nim-bg)]'} ${compactMode ? 'compact p-2' : 'normal p-3'} ${!isNewGroup ? 'continuation -mt-1' : ''}`}
     >
       {/* Restart indicator line (dev mode only) - rendered before the first message after restart */}
       {info.showRestartLine && (
@@ -712,14 +763,14 @@ export const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
         <div className="rich-transcript-message-header flex items-center gap-2 mb-1.5">
           <div className={`rich-transcript-message-avatar w-7 h-7 rounded-full shrink-0 flex items-center justify-center ${isUser ? 'user' : 'assistant'}`}>
             {isUser ? (
-              <MaterialSymbol icon="person" size={18} />
+              <MaterialSymbol icon={childUpdate?.kind === 'single' ? 'account_tree' : 'person'} size={18} />
             ) : (
               <ProviderIcon provider={provider || 'claude-code'} size={18} />
             )}
           </div>
           <div className="rich-transcript-message-meta flex-1 flex items-baseline gap-2">
             <span className="rich-transcript-message-sender font-medium text-[var(--nim-text)] text-sm">
-              {isUser ? 'You' : getProviderDisplayName(provider)}
+              {childUpdate?.kind === 'single' ? 'Child session update' : isUser ? 'You' : getProviderDisplayName(provider)}
             </span>
             {isUser && message.mode === 'planning' && (
               <span
@@ -751,15 +802,35 @@ export const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
         </div>
       )}
 
+      {showMessageTime && !isNewGroup && message.createdAt && (
+        // The group's first row already shows its time in the header.
+        <span
+          className="rich-transcript-message-row-time absolute bottom-1 right-2 text-[10px] tabular-nums text-[var(--nim-text-faint)] opacity-40 transition-opacity group-hover:opacity-100 pointer-events-none"
+          data-testid="transcript-row-time"
+        >
+          {formatMessageTime(message.createdAt.getTime())}
+        </span>
+      )}
+
       {info.toolEntries && (
         <div className={`rich-transcript-tool-messages flex flex-col gap-2 mb-1.5 ${isNewGroup ? 'indented ml-6' : ''}`}>
-          {info.toolEntries.map(entry => renderToolEntry(entry, toolShared))}
+          {info.toolEntries.map(entry => renderToolEntry(entry, rowShared))}
         </div>
       )}
 
       <div className={`rich-transcript-message-content relative ${isNewGroup ? 'ml-6' : 'no-indent ml-0'}`}>
         {/* Copy button - shows on hover */}
-        <div className="rich-transcript-message-copy-action absolute -top-1 right-0 z-[1]">
+        <div className="rich-transcript-message-copy-action absolute -top-1 right-0 z-[1] flex gap-1">
+          {onForkFromMessage && isUser && message.rawMessageId != null && (
+            <button
+              onClick={() => onForkFromMessage(message)}
+              className="rich-transcript-fork-button p-1.5 rounded-md bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] cursor-pointer transition-all flex items-center justify-center hover:bg-[var(--nim-bg-hover)]"
+              title="Fork from here: new session with the history before this message, and this message in its composer"
+              data-testid="transcript-fork-from-message"
+            >
+              <MaterialSymbol icon="call_split" size={16} className="text-[var(--nim-text-faint)]" />
+            </button>
+          )}
           <button
             onClick={() => onCopy(message, index)}
             className={`rich-transcript-copy-button p-1.5 rounded-md bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] cursor-pointer transition-all flex items-center justify-center hover:bg-[var(--nim-bg-hover)] ${isCopied ? 'copied' : ''}`}
@@ -774,6 +845,7 @@ export const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
         </div>
         <MessageSegment
           message={message}
+          childUpdate={childUpdate}
           isUser={isUser}
           isCollapsed={isCollapsed}
           showToolCalls={false}

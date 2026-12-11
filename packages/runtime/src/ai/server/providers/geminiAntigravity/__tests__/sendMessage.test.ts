@@ -80,6 +80,46 @@ describe('GeminiAntigravityProvider.sendMessage', () => {
     expect(executor).not.toHaveBeenCalled();
   });
 
+  it('sends an expanded host workflow to the model and records what the user typed', async () => {
+    getModelResponse.mockResolvedValue('done');
+    const log = vi.spyOn(provider as never as { logAgentMessageBestEffort: (...args: unknown[]) => Promise<void> }, 'logAgentMessageBestEffort');
+
+    await collect(provider.sendMessage('/review src', {
+      workflowInvocation: { name: 'review', prompt: 'EXPANDED review body: src' },
+    }, 's-workflow', [{ role: 'user', content: '/review src', timestamp: 1 }]));
+
+    const sent = String(getModelResponse.mock.calls[0][0]);
+    expect(sent).toContain('EXPANDED review body: src');
+    expect(sent).not.toContain('/review src');
+    expect(log.mock.calls.find(call => call[1] === 'input')?.[2]).toBe('/review src');
+  });
+
+  it('records attachments on the logged input message metadata', async () => {
+    getModelResponse.mockResolvedValue('looks good');
+    const log = vi.spyOn(provider as never as { logAgentMessageBestEffort: (...args: unknown[]) => Promise<void> }, 'logAgentMessageBestEffort');
+    const attachments = [
+      {
+        id: 'att-img',
+        type: 'image' as const,
+        filename: 'pasted-image.png',
+        filepath: '/tmp/pasted-image.png',
+        mimeType: 'image/png',
+        size: 2048,
+        addedAt: 1796679680549,
+      },
+    ];
+
+    await collect(provider.sendMessage('describe @pasted-image.png', undefined, 's-att', [], undefined, attachments));
+
+    const inputCall = log.mock.calls.find(call => call[1] === 'input');
+    expect(inputCall?.[3]).toMatchObject({
+      metadata: {
+        role: 'user',
+        attachments,
+      },
+    });
+  });
+
   it('yields a tool_call with its result before text+complete when the model requests a tool', async () => {
     getModelResponse
       .mockResolvedValueOnce('{"tool_call":{"name":"echo","arguments":{"x":1}}}')

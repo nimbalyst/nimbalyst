@@ -18,6 +18,8 @@
 import type { CollabScope } from '@nimbalyst/collab-client/core';
 
 export interface PersistedCollabEntry {
+  /** Absent on older builds, which saved only the document half of the URI. */
+  orgId?: string;
   documentId: string;
   documentType: string;
   /** Tab-strip presentation state; entry order is the persisted tab order. */
@@ -177,6 +179,7 @@ export function readTabEntriesFromState(
         return [];
       }
       return [{
+        ...(typeof entry.orgId === 'string' && entry.orgId ? { orgId: entry.orgId } : {}),
         documentId: entry.documentId,
         documentType: entry.documentType,
         ...(typeof entry.isPinned === 'boolean' ? { isPinned: entry.isPinned } : {}),

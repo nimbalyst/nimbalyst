@@ -21,6 +21,9 @@ describe('planConsoleLinkOpen', () => {
     [`${ORIGIN}/app/cite/s-1/answer/toolu_1`, { action: 'session', sessionId: 's-1' }],
     // A Claude Code session is not a Nimbalyst session; the console page explains where it lives.
     [`${ORIGIN}/app/cite/claude-code/cc-1/prompt/u-1`, { action: 'browser' }],
+    // A #heading fragment rides along so the opened page can scroll to it (#2084).
+    [`${ORIGIN}/org/org-1/project/tp-1/document/doc-1#install-steps`, { action: 'team-document', documentId: 'doc-1', anchor: 'install-steps' }],
+    [`${ORIGIN}/app/page/p-1#install-steps`, { action: 'personal-page', pageId: 'p-1', anchor: 'install-steps' }],
   ])('opens %s in the app', (url, plan) => {
     expect(planConsoleLinkOpen(url, ctx)).toEqual(plan);
   });

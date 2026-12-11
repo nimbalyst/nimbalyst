@@ -20,6 +20,7 @@ import { BaseAgentProvider } from './BaseAgentProvider';
 import { buildUserMessageAddition } from './documentContextUtils';
 import { describeUnusableWorkspacePath } from './workspacePreconditions';
 import { buildClaudeCodeSystemPrompt, buildMetaAgentSystemPrompt, type MetaAgentWorkflowPreset } from '../../prompt';
+import type { ClaudeInstructionPreference } from '../../claudeInstructions';
 import { DEFAULT_MODELS } from '../../modelConstants';
 import { AIToolCall, AIToolResult } from '../../types';
 import {
@@ -48,6 +49,14 @@ interface OpenAICodexACPProviderDeps {
   permissionService?: ToolPermissionService;
 }
 
+/**
+ * @deprecated Codex sessions run on the app-server transport through
+ * `OpenAICodexProvider`. This provider cannot be turned on and gets no new
+ * sessions (see `ai/retiredProviders.ts`); it stays so sessions already stored
+ * as `openai-codex-acp` keep running, and is to be deleted in a later release.
+ * Do not add features to it. `CodexACPProtocol` is shared with the Gemini
+ * provider and is not deprecated.
+ */
 export class OpenAICodexACPProvider extends BaseAgentProvider {
   static readonly DEFAULT_MODEL = DEFAULT_MODELS['openai-codex-acp'];
   // Reuse the same fallback model catalog as the SDK provider; the underlying
@@ -224,17 +233,67 @@ export class OpenAICodexACPProvider extends BaseAgentProvider {
     return OpenAICodexACPProvider.DEFAULT_MODEL;
   }
 
+  /**
+   * The models codex-acp reported in its last session/new or session/load
+   * answer (#1895), or null before any session has reported. In memory only.
+   */
+  private static reportedModels: Array<{ id: string; name: string }> | null = null;
+
+  /**
+   * Remember the adapter's `SessionModelState`. A missing or empty report
+   * keeps the last list. Returns true when the menu's list changed.
+   */
+  static recordReportedModels(state: unknown): boolean {
+    const available = (state as { availableModels?: unknown } | null | undefined)?.availableModels;
+    if (!Array.isArray(available)) return false;
+    const models: Array<{ id: string; name: string }> = [];
+    const seen = new Set<string>();
+    for (const entry of available) {
+      const id = typeof entry?.modelId === 'string' ? entry.modelId.trim() : '';
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const name = typeof entry?.name === 'string' && entry.name.trim() ? entry.name.trim() : id;
+      models.push({ id, name });
+    }
+    if (models.length === 0) return false;
+    const previous = OpenAICodexACPProvider.reportedModels;
+    if (previous && JSON.stringify(previous) === JSON.stringify(models)) return false;
+    OpenAICodexACPProvider.reportedModels = models;
+    return true;
+  }
+
+  /**
+   * Forget what the adapter reported, so the menu shows the built-in list
+   * until the next session reports. Called when a setting that can change the
+   * adapter's answer changes. Returns true when there was a list to drop.
+   */
+  static resetReportedModels(): boolean {
+    const had = OpenAICodexACPProvider.reportedModels !== null;
+    OpenAICodexACPProvider.reportedModels = null;
+    return had;
+  }
+
+  /**
+   * The ACP menu is what the codex-acp adapter reports for this account
+   * (#1895). The adapter only reports models in a session answer, and it
+   * embeds its own codex core (older than the bundled codex binary), so the
+   * binary's model/list is not a substitute. Until a session has reported,
+   * and if none ever does, the built-in list is used. Built-in context limits
+   * stay as metadata on reported models the list knows; a reported model it
+   * does not know is listed with the adapter's name and no limits.
+   */
   static async getModels(_apiKey?: string): Promise<AIModel[]> {
-    // ACP transport uses the same Codex CLI under the hood, so the model
-    // catalog is identical to OpenAICodexProvider's. Models are reported under
-    // the 'openai-codex-acp' provider id so the picker shows them as a peer.
-    return OpenAICodexACPProvider.FALLBACK_MODELS.map((model) => ({
-      id: ModelIdentifier.create('openai-codex-acp', model.id).combined,
-      name: model.name,
-      provider: 'openai-codex-acp' as AIProviderType,
-      contextWindow: model.contextWindow,
-      maxTokens: model.maxTokens,
-    }));
+    const builtInById = new Map(OpenAICodexACPProvider.FALLBACK_MODELS.map((model) => [model.id, model]));
+    const source = OpenAICodexACPProvider.reportedModels ?? OpenAICodexACPProvider.FALLBACK_MODELS;
+    return source.map((model) => {
+      const builtIn = builtInById.get(model.id);
+      return {
+        id: ModelIdentifier.create('openai-codex-acp', model.id).combined,
+        name: model.name,
+        provider: 'openai-codex-acp' as AIProviderType,
+        ...(builtIn ? { contextWindow: builtIn.contextWindow, maxTokens: builtIn.maxTokens } : {}),
+      };
+    });
   }
 
   async handleToolCall(
@@ -278,10 +337,7 @@ export class OpenAICodexACPProvider extends BaseAgentProvider {
     const agentRole = await this.getAgentRole(sessionId);
     const isMetaAgent = agentRole === 'meta-agent';
     const workflowPreset = isMetaAgent ? await this.getWorkflowPreset(sessionId) : 'default';
-    const sessionDirective = await this.getSessionDirective(sessionId);
-    const systemPrompt = this.buildSystemPrompt(
-      documentContext, isMetaAgent, workflowPreset, sessionDirective, this.isNamedOutOfBand(sessionId, documentContext),
-    );
+    const systemPrompt = await this.buildTurnSystemPrompt(documentContext, sessionId, isMetaAgent, workflowPreset);
     const { userMessageAddition, messageWithContext } = buildUserMessageAddition(message, documentContext);
     const unsupportedAttachmentHints = attachments?.filter(
       (attachment) => attachment.type !== 'image' && attachment.type !== 'document'
@@ -371,6 +427,9 @@ export class OpenAICodexACPProvider extends BaseAgentProvider {
       const session = isResumedSession
         ? await this.protocol.resumeSession(existingSessionId, sessionOptions)
         : await this.protocol.createSession(sessionOptions);
+      if (OpenAICodexACPProvider.recordReportedModels((session.raw as { models?: unknown } | undefined)?.models)) {
+        void import('../ModelRegistry').then(({ ModelRegistry }) => ModelRegistry.notifyCatalogChanged('openai-codex-acp'));
+      }
 
       this._initData = {
         model: resolvedModel,
@@ -505,6 +564,7 @@ export class OpenAICodexACPProvider extends BaseAgentProvider {
     workflowPreset: MetaAgentWorkflowPreset = 'default',
     sessionDirective?: string,
     hasOutOfBandNaming: boolean = false,
+    coreInstructions?: ClaudeInstructionPreference,
   ): string {
     if (isMetaAgent) {
       return buildMetaAgentSystemPrompt('codex', workflowPreset, {
@@ -529,7 +589,26 @@ export class OpenAICodexACPProvider extends BaseAgentProvider {
       voiceModeCodingAgentPrompt,
       enableAgentTeams: false,
       trackersEnabled: areTrackerToolsEnabled(resolveTrackersWorkspacePath(documentContext)),
-    });
+    }, coreInstructions);
+  }
+
+  /** System prompt for one turn, from the session's frozen prompt inputs. */
+  protected async buildTurnSystemPrompt(
+    documentContext: DocumentContext | undefined,
+    sessionId?: string,
+    isMetaAgent?: boolean,
+    workflowPreset?: MetaAgentWorkflowPreset,
+  ): Promise<string> {
+    const metaAgent = isMetaAgent ?? (await this.getAgentRole(sessionId)) === 'meta-agent';
+    const preset = workflowPreset ?? (metaAgent ? await this.getWorkflowPreset(sessionId) : 'default');
+    return this.buildSystemPrompt(
+      documentContext,
+      metaAgent,
+      preset,
+      await this.getSessionDirective(sessionId),
+      this.isNamedOutOfBand(sessionId, documentContext),
+      await this.getSessionCoreInstructions(sessionId),
+    );
   }
 
   private async getConfiguredModel(): Promise<string> {

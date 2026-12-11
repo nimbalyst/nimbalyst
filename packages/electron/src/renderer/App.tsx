@@ -9,7 +9,6 @@ import { revealWorkstreamEditorAtom } from './store/atoms/agentFileViewer';
 
 import React, { Activity, useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { usePostHog } from 'posthog-js/react';
 import { logger } from './utils/logger';
 import type { LexicalCommand } from '@nimbalyst/runtime';
 // aiChatBridge has been replaced by editorRegistry
@@ -57,6 +56,7 @@ import { errorNotificationService } from './services/ErrorNotificationService';
 // NOTE: Project-window UnifiedOnboarding is managed by DialogProvider.
 import { WorkspaceManagerOnboarding } from './components/WorkspaceManager/WorkspaceManagerOnboarding';
 import { AIUsageReport } from './components/AIUsageReport';
+import { YearInReview } from './components/YearInReview';
 import { DatabaseBrowser } from './components/DatabaseBrowser/DatabaseBrowser';
 import { DeveloperDashboard } from './components/DeveloperDashboard/DeveloperDashboard';
 import {
@@ -78,7 +78,14 @@ import {
   setSelectedWorkstreamAtom,
   initSessionList,
 } from './store/atoms/sessions';
-import { dispatchCreateNewSession } from './store/actions/sessionHistoryActions';
+import { sessionTreeRootId } from './components/AgenticCoding/sessionTreeModel';
+import {
+  initAgentBrowserTabListeners,
+  parseAgentBrowserTabPath,
+  routeAgentBrowserTab,
+} from './utils/agentBrowserTab';
+import { dispatchCreateNewSession, openWorktreeSessionActionAtom } from './store/actions/sessionHistoryActions';
+import { openSessionInOwningProject } from './store/actions/sessionNotificationNavigation';
 import { NavigationGutter } from './components/NavigationGutter';
 // NOTE: useTabs and useTabNavigation removed - EditorMode manages tabs now
 import type { ContentMode } from './types/WindowModeTypes';
@@ -121,10 +128,14 @@ import { initAiCommandListeners } from './store/listeners/aiCommandListeners';
 import { initAppCommandListeners } from './store/listeners/appCommandListeners';
 import { initClaudeUsageListeners } from './store/listeners/claudeUsageListeners';
 import { initPromptSuggestionListeners } from './store/listeners/promptSuggestionListeners';
+import { initApiRetryListeners } from './store/listeners/apiRetryListeners';
 import { initClaudeCliTerminalListeners } from './store/listeners/claudeCliTerminalListeners';
 import { initWindowFocusListeners } from './store/listeners/windowFocusListeners';
+import { initRailProjectListeners } from './store/listeners/railProjectListeners';
+import { initProjectMoveListeners } from './store/listeners/projectMoveListeners';
 import { initCodexUsageListeners } from './store/listeners/codexUsageListeners';
 import { initGeminiUsageListeners } from './store/listeners/geminiUsageListeners';
+import { initModelCatalogListeners } from './store/listeners/modelCatalogListeners';
 import { initFileOpenListeners } from './store/listeners/fileOpenListeners';
 import { initFileChangeListeners } from './store/listeners/fileChangeListeners';
 import { initMcpListeners } from './store/listeners/mcpListeners';
@@ -143,6 +154,7 @@ import { initCollabConversionListeners } from './store/listeners/collabConversio
 import { initNotificationListeners } from './store/listeners/notificationListeners';
 import { initExtensionPermissionListeners } from './store/listeners/extensionPermissionListeners';
 import { initPanelGutterBadgeListeners } from './store/listeners/panelGutterBadgeListeners';
+import { initTerminalRevealListeners } from './store/listeners/terminalRevealListeners';
 import { initPermissionListeners } from './store/listeners/permissionListeners';
 import { initSoundListeners } from './store/listeners/soundListeners';
 import { initStytchAuthListeners } from './store/listeners/stytchAuthListeners';
@@ -167,6 +179,10 @@ import { initBlitzListeners } from './store/listeners/blitzListeners';
 import { initUpdateListeners } from './store/listeners/updateListeners';
 import { initWalkthroughListeners } from './store/listeners/walkthroughListeners';
 import { initWakeupListeners } from './store/listeners/wakeupListener';
+import { initDictationListeners } from './store/listeners/dictationListeners';
+import { installDictationShortcut } from './dictation/dictationShortcut';
+import { getDictationController } from './dictation/dictationController';
+import { DictationPendingOverlay } from './dictation/DictationPendingOverlay';
 import { TrackerMode } from './components/TrackerMode';
 import { PullRequestMode, type PullRequestModeRef } from './components/PullRequestMode';
 import { CollabMode, type CollabModeRef } from './components/CollabMode';
@@ -310,7 +326,6 @@ import {
   closeTerminalPanelAtom,
   openTerminalPanelAtom,
   loadTerminalPanelState,
-  resetTerminalPanelHydration,
 } from './store/atoms/terminals';
 
 interface TitleBarGitActionState {
@@ -428,17 +443,23 @@ export default function App() {
     const cleanupAppCommands = initAppCommandListeners();
     const cleanupClaude = initClaudeUsageListeners();
     const cleanupPromptSuggestion = initPromptSuggestionListeners();
+    const cleanupApiRetry = initApiRetryListeners();
     const cleanupClaudeCliTerminal = initClaudeCliTerminalListeners();
     const cleanupWindowFocus = initWindowFocusListeners();
+    const cleanupRailProjects = initRailProjectListeners();
+    const cleanupProjectMoves = initProjectMoveListeners();
     const cleanupCodex = initCodexUsageListeners();
     const cleanupGemini = initGeminiUsageListeners();
+    const cleanupModelCatalog = initModelCatalogListeners();
     const cleanupFileOpen = initFileOpenListeners();
     const cleanupFileChange = initFileChangeListeners();
+    const cleanupAgentBrowserTabs = initAgentBrowserTabListeners();
     const cleanupMcp = initMcpListeners();
     const cleanupMenuCommand = initMenuCommandListeners();
     const cleanupNotification = initNotificationListeners();
     const cleanupExtensionPermission = initExtensionPermissionListeners();
     const cleanupPanelGutterBadges = initPanelGutterBadgeListeners();
+    const cleanupTerminalReveal = initTerminalRevealListeners();
     const cleanupPermission = initPermissionListeners();
     const cleanupSound = initSoundListeners();
     const cleanupStytchAuth = initStytchAuthListeners();
@@ -457,6 +478,8 @@ export default function App() {
     const cleanupUpdate = initUpdateListeners();
     const cleanupWalkthrough = initWalkthroughListeners();
     const cleanupWakeup = initWakeupListeners();
+    const cleanupDictation = initDictationListeners();
+    const cleanupDictationShortcut = installDictationShortcut(getDictationController);
     const cleanupNetworkAvailability = initNetworkAvailabilityListeners();
     const cleanupTeamInbox = initTeamInboxListeners();
     const cleanupConversations = initConversationListeners();
@@ -482,17 +505,23 @@ export default function App() {
       cleanupAppCommands?.();
       cleanupClaude?.();
       cleanupPromptSuggestion?.();
+      cleanupApiRetry?.();
       cleanupClaudeCliTerminal?.();
       cleanupWindowFocus?.();
+      cleanupRailProjects?.();
+      cleanupProjectMoves?.();
       cleanupCodex?.();
       cleanupGemini?.();
+      cleanupModelCatalog?.();
       cleanupFileOpen();
       cleanupFileChange?.();
+      cleanupAgentBrowserTabs();
       cleanupMcp?.();
       cleanupMenuCommand?.();
       cleanupNotification?.();
       cleanupExtensionPermission?.();
       cleanupPanelGutterBadges();
+      cleanupTerminalReveal();
       cleanupPermission?.();
       cleanupSound?.();
       cleanupStytchAuth?.();
@@ -511,6 +540,8 @@ export default function App() {
       cleanupUpdate?.();
       cleanupWalkthrough?.();
       cleanupWakeup?.();
+      cleanupDictation();
+      cleanupDictationShortcut();
       cleanupNetworkAvailability?.();
       cleanupTeamInbox?.();
       cleanupConversations?.();
@@ -526,7 +557,6 @@ export default function App() {
   }, []);
 
   // PostHog for analytics
-  const posthog = usePostHog();
 
   // Track user activity for sync presence awareness
   useEffect(() => {
@@ -592,6 +622,15 @@ export default function App() {
       }
     }, []);
     return <AIUsageReport onClose={() => window.close()} />;
+  }
+
+  if (windowMode === 'year-in-review') {
+    React.useEffect(() => {
+      if (window.electronAPI) {
+        window.electronAPI.setTitle('Year in Review - Nimbalyst');
+      }
+    }, []);
+    return <YearInReview onClose={() => window.close()} />;
   }
 
   if (windowMode === 'database-browser') {
@@ -1065,7 +1104,6 @@ export default function App() {
   // Load terminal panel state from terminal store into Jotai atoms
   useEffect(() => {
     if (!workspacePath) return;
-    resetTerminalPanelHydration();
     void loadTerminalPanelState(workspacePath);
   }, [workspacePath]);
 
@@ -1713,6 +1751,31 @@ export default function App() {
       return;
     }
 
+    // Agent-opened browser tabs (issue #1728) route to the calling agent's own
+    // workstream tab strip (when a session id is attached) or open in the
+    // background in Files without stealing the user's mode or active tab.
+    const agentBrowserTab = parseAgentBrowserTabPath(filePath);
+    if (agentBrowserTab) {
+      if (agentBrowserTab.agentSessionId) {
+        const registry = store.get(sessionRegistryAtom);
+        const workstreamId = registry.has(agentBrowserTab.agentSessionId)
+          ? sessionTreeRootId(agentBrowserTab.agentSessionId, registry)
+          : agentBrowserTab.agentSessionId;
+        // Main names the owning workstream and project; this is the fallback.
+        await routeAgentBrowserTab(filePath, workstreamId);
+        return;
+      }
+      if (agentBrowserTab.foreground) {
+        setActiveMode('files');
+      }
+      if (editorModeRef.current) {
+        await editorModeRef.current.selectFile(filePath, {
+          switchToTab: agentBrowserTab.foreground,
+        });
+      }
+      return;
+    }
+
     // Reveal Files even when it was already selected behind an extension panel.
     setActiveMode('files');
 
@@ -2314,6 +2377,14 @@ export default function App() {
         });
       }
 
+      // A session from another project must open in that project, not under
+      // whichever project is active: in another rail project, or with the
+      // rail off, in that project's own window.
+      if (eventWorkspacePath && eventWorkspacePath !== store.get(activeWorkspacePathAtom)) {
+        await openSessionInOwningProject({ sessionId, workspacePath: eventWorkspacePath, sourceLabel: '' });
+        return;
+      }
+
       setActiveMode('agent');
 
       // Open the session using the AgentMode ref
@@ -2324,6 +2395,23 @@ export default function App() {
 
     window.addEventListener('open-ai-session', handleOpenAiSession as unknown as EventListener);
     return () => window.removeEventListener('open-ai-session', handleOpenAiSession as unknown as EventListener);
+  }, [setActiveMode]);
+
+  // #1959: the Git panel's branch switcher asks to open the worktree session
+  // that already has a branch checked out, instead of switching to it.
+  useEffect(() => {
+    const handleOpenWorktreeSession = async (event: CustomEvent<{ worktreeId?: string }>) => {
+      const worktreeId = event.detail?.worktreeId;
+      if (!worktreeId) return;
+      try {
+        const sessionId = await store.set(openWorktreeSessionActionAtom, worktreeId);
+        if (sessionId) setActiveMode('agent');
+      } catch (error) {
+        console.error('[App] Failed to open worktree session:', error);
+      }
+    };
+    window.addEventListener('nimbalyst:open-worktree-session', handleOpenWorktreeSession as unknown as EventListener);
+    return () => window.removeEventListener('nimbalyst:open-worktree-session', handleOpenWorktreeSession as unknown as EventListener);
   }, [setActiveMode]);
 
   // Receive explicit git-extension selections and seed a new standalone commit session.
@@ -3308,6 +3396,7 @@ export default function App() {
       {/* UnifiedOnboarding is now managed by DialogProvider via useOnboarding hook */}
       {/* ClaudeCommandsToast removed - commands now via extension-based plugins */}
       <ErrorToastContainer />
+      <DictationPendingOverlay />
       <ExtensionHostComponents />
       <ExtensionPermissionPrompt />
       <UpdateToast />

@@ -5,6 +5,7 @@ import type { PersonalAccountSummary } from '../store/atoms/settingsDomains';
 import { registerDialog } from '../contexts/DialogContext';
 import type { DialogConfig } from '../contexts/DialogContext.types';
 import { DIALOG_IDS } from './registry';
+import { MobilePairingDialog, type MobilePairingDialogData } from './mobilePairingDialog';
 
 export interface AccountLoginData {
   mode: AccountLoginMode;
@@ -29,5 +30,11 @@ export function registerAccountDialogs() {
     group: 'system',
     component: AccountLoginDialog as DialogConfig<AccountLoginData>['component'],
     priority: 275,
+  });
+  registerDialog<MobilePairingDialogData>({
+    id: DIALOG_IDS.MOBILE_PAIRING,
+    group: 'system',
+    component: MobilePairingDialog as DialogConfig<MobilePairingDialogData>['component'],
+    priority: 270,
   });
 }

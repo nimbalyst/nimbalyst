@@ -1,6 +1,6 @@
+import { track } from '../../analytics/track';
 import React, { useCallback } from 'react';
 import { useAtom } from 'jotai';
-import { usePostHog } from 'posthog-js/react';
 import { UpdateAvailableToast } from './UpdateAvailableToast';
 import { ReleaseNotesDialog } from './ReleaseNotesDialog';
 import { DownloadProgressToast } from './DownloadProgressToast';
@@ -13,31 +13,30 @@ export type { UpdateState, UpdateInfo, DownloadProgress } from '../../store/atom
 export function UpdateToast(): React.ReactElement | null {
   const [updateState, setUpdateState] = useAtom(updateStateAtom);
   const { state, updateInfo, currentVersion, downloadProgress, errorMessage } = updateState;
-  const posthog = usePostHog();
 
   // Action handlers
   const handleUpdateNow = useCallback(() => {
     console.log('[UpdateToast] Update now clicked');
-    posthog?.capture('update_toast_action', {
+    track('update_toast_action', {
       action: 'download_clicked',
       new_version: updateInfo?.version || 'unknown'
     });
     setUpdateState((prev) => ({ ...prev, state: 'downloading' }));
     window.electronAPI.send('update-toast:download');
-  }, [posthog, updateInfo?.version, setUpdateState]);
+  }, [updateInfo?.version, setUpdateState]);
 
   const handleViewReleaseNotes = useCallback(() => {
     console.log('[UpdateToast] View release notes clicked');
-    posthog?.capture('update_toast_action', {
+    track('update_toast_action', {
       action: 'release_notes_clicked',
       new_version: updateInfo?.version || 'unknown'
     });
     setUpdateState((prev) => ({ ...prev, state: 'viewing-notes' }));
-  }, [posthog, updateInfo?.version, setUpdateState]);
+  }, [updateInfo?.version, setUpdateState]);
 
   const handleRemindLater = useCallback(async () => {
     console.log('[UpdateToast] Remind later clicked');
-    posthog?.capture('update_toast_action', {
+    track('update_toast_action', {
       action: 'remind_later_clicked',
       new_version: updateInfo?.version || 'unknown'
     });
@@ -49,7 +48,7 @@ export function UpdateToast(): React.ReactElement | null {
       }
     }
     setUpdateState((prev) => ({ ...prev, state: 'idle', updateInfo: null }));
-  }, [posthog, updateInfo, setUpdateState]);
+  }, [updateInfo, setUpdateState]);
 
   const handleDismiss = useCallback(() => {
     console.log('[UpdateToast] Dismiss clicked');
@@ -80,7 +79,7 @@ export function UpdateToast(): React.ReactElement | null {
       const result = await window.electronAPI.invoke('update:has-active-sessions');
       if (result.hasActiveSessions) {
         console.log('[UpdateToast] Active AI sessions detected, deferring install');
-        posthog?.capture('update_toast_action', {
+        track('update_toast_action', {
           action: 'install_deferred',
           reason: 'active_ai_sessions',
           new_version: updateInfo?.version || 'unknown'
@@ -93,16 +92,16 @@ export function UpdateToast(): React.ReactElement | null {
       console.error('[UpdateToast] Failed to check active sessions, proceeding with install:', error);
     }
     window.electronAPI.send('update-toast:install');
-  }, [posthog, updateInfo?.version, setUpdateState]);
+  }, [updateInfo?.version, setUpdateState]);
 
   const handleForceRestart = useCallback(() => {
     console.log('[UpdateToast] Force restart clicked');
-    posthog?.capture('update_toast_action', {
+    track('update_toast_action', {
       action: 'force_restart_clicked',
       new_version: updateInfo?.version || 'unknown'
     });
     window.electronAPI.send('update-toast:install');
-  }, [posthog, updateInfo?.version]);
+  }, [updateInfo?.version]);
 
   const handleDoItLater = useCallback(() => {
     console.log('[UpdateToast] Do it later clicked');
@@ -180,6 +179,8 @@ export function UpdateToast(): React.ReactElement | null {
           {(state === 'ready' || state === 'waiting-for-sessions') && updateInfo && (
             <UpdateReadyToast
               version={updateInfo.version}
+              previousInstallFailed={updateInfo.previousInstallFailed}
+              installerWillBeVisible={updateInfo.installerWillBeVisible}
               waitingForSessions={state === 'waiting-for-sessions'}
               onRelaunch={handleRelaunch}
               onForceRestart={handleForceRestart}

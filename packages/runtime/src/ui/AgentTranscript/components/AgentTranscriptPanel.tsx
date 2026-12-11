@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import type { SessionData } from '../../../ai/server/types';
+import type { SessionData, TranscriptViewMessage } from '../../../ai/server/types';
 import type { ToolCallDiffLoadResult } from '../../../ai/server/transcript';
 import type { TranscriptSettings, PromptMarker, FileEditSummary } from '../types';
 import { RichTranscriptView } from './RichTranscriptView';
@@ -7,8 +7,10 @@ import type { TranscriptFileLocation } from './MarkdownRenderer';
 import { TranscriptSidebar } from './TranscriptSidebar';
 import { FileEditsSidebar } from './FileEditsSidebar';
 import { FloatingTranscriptActions } from './FloatingTranscriptActions';
-import { formatISO } from '../../../utils/dateUtils';
+import { buildPromptMarkers } from '../utils/promptMarkers';
 import { MaterialSymbol } from '../../icons/MaterialSymbol';
+import type { PendingQuestionPrompt } from './CustomToolWidgets/PendingQuestionFallback';
+import type { ApiRetryInfo } from '../../../ai/server/providers/claudeCode/apiRetry';
 
 interface Todo {
   status: 'pending' | 'in_progress' | 'completed';
@@ -43,6 +45,10 @@ interface AgentTranscriptPanelProps {
   isProcessing?: boolean; // Whether the session is currently processing a request
   /** When true, session is waiting for user input — suppresses the "Thinking..." indicator */
   hasPendingInteractivePrompt?: boolean;
+  /** Prompts main is waiting on; see RichTranscriptView (#2126). */
+  pendingQuestionPrompts?: readonly PendingQuestionPrompt[];
+  /** An API retry the current turn is waiting on (#1911). */
+  apiRetry?: ApiRetryInfo | null;
   onSettingsChange?: (settings: TranscriptSettings) => void;
   showSettings?: boolean;
   initialSettings?: TranscriptSettings;
@@ -50,6 +56,8 @@ interface AgentTranscriptPanelProps {
   onFileClick?: (filePath: string, location?: TranscriptFileLocation) => void;
   /** Optional: Navigate to a session by ID (for @@session reference links) */
   onOpenSession?: (sessionId: string) => void;
+  /** Stable; "Fork from here" on user messages, for providers that support it (#2117). */
+  onForkFromMessage?: (message: TranscriptViewMessage) => void;
   hideSidebar?: boolean;  // Hide the prompts/files sidebar
   /** Show floating actions (prompts menu, archive) even when sidebar is hidden. Defaults to !hideSidebar */
   showFloatingActions?: boolean;
@@ -106,7 +114,6 @@ interface AgentTranscriptPanelProps {
     userMessageAddition: string | null;
     attachments?: Array<{ type: string; filename: string; mimeType?: string; filepath?: string }>;
     timestamp: number;
-    messageIndex: number; // Index of user message this belongs to (for stable positioning)
   } | null;
   /** Optional: App start time (epoch ms) for rendering restart indicator line (dev mode only) */
   appStartTime?: number;
@@ -134,6 +141,12 @@ interface AgentTranscriptPanelProps {
 /** Stable default so an omitted `fileEdits` prop doesn't churn memo identities. */
 const EMPTY_FILE_EDITS: FileEditSummary[] = [];
 
+function forkHistorySignature(history: TranscriptViewMessage[] | undefined): string {
+  if (!history || history.length === 0) return '';
+  const divider = history.filter(message => message.forkDivider).map(message => `${message.forkDivider!.sessionId}:${message.forkDivider!.title ?? ''}`);
+  return `${history.length}:${history[0].id}:${history[history.length - 1].id}:${divider.join('|')}`;
+}
+
 const AgentTranscriptPanelComponent = React.forwardRef<
   { scrollToMessage: (index: number) => void; scrollToTop: () => void },
   AgentTranscriptPanelProps
@@ -143,11 +156,14 @@ const AgentTranscriptPanelComponent = React.forwardRef<
   todos = [],
   isProcessing,
   hasPendingInteractivePrompt,
+  pendingQuestionPrompts,
+  apiRetry,
   onSettingsChange,
   showSettings,
   initialSettings,
   onFileClick,
   onOpenSession,
+  onForkFromMessage,
   hideSidebar = false,
   showFloatingActions,
   workspacePath: workspacePathProp,
@@ -195,7 +211,7 @@ const AgentTranscriptPanelComponent = React.forwardRef<
   // Removed activeTab state - sidebar now only shows Files tab
 
   const [prompts, setPrompts] = useState<PromptMarker[]>([]);
-  const transcriptRef = useRef<{ scrollToMessage: (index: number) => void; scrollToTop: () => void }>(null);
+  const transcriptRef = useRef<{ scrollToMessage: (index: number, toolCallId?: string) => void; scrollToTop: () => void }>(null);
 
   // Resize logic
   const [isDragging, setIsDragging] = useState(false);
@@ -225,47 +241,13 @@ const AgentTranscriptPanelComponent = React.forwardRef<
     setPrompts([]);
   }, [sessionId]);
 
-  // Extract prompts from messages
+  // Extract prompts and question answers from messages
   useEffect(() => {
-    const userMessages = sessionData.messages
-      .map((msg, index) => ({ msg, index }))
-      .filter(({ msg }) => msg.type === 'user_message');
-
-    const allMessages = sessionData.messages;
-    const markers: PromptMarker[] = userMessages.map(({ msg, index }, promptIndex) => {
-      // Find the next user-input message to bound this turn
-      const nextUserMsg = userMessages[promptIndex + 1];
-      const endBound = nextUserMsg ? nextUserMsg.index : allMessages.length;
-
-      // Walk backward from endBound to find the last assistant/tool message in this turn
-      let completionTimestamp: string | undefined;
-      for (let i = endBound - 1; i > index; i--) {
-        if (allMessages[i].type !== 'user_message') {
-          completionTimestamp = formatISO(allMessages[i].createdAt.getTime()) || undefined;
-          break;
-        }
-      }
-
-      // Don't show completion for the last prompt if session is still processing
-      if (promptIndex === userMessages.length - 1 && isProcessing) {
-        completionTimestamp = undefined;
-      }
-
-      return {
-        id: promptIndex + 1,
-        sessionId,
-        promptText: msg.text ?? '',
-        outputIndex: index,
-        timestamp: formatISO(msg.createdAt.getTime()) || new Date().toISOString(),
-        completionTimestamp
-      };
-    });
-
-    setPrompts(markers);
+    setPrompts(buildPromptMarkers(sessionData.messages, sessionId, !!isProcessing));
   }, [sessionData.messages, sessionId, isProcessing]);
 
   const handleNavigateToPrompt = useCallback((marker: PromptMarker) => {
-    transcriptRef.current?.scrollToMessage(marker.outputIndex);
+    transcriptRef.current?.scrollToMessage(marker.outputIndex, marker.toolCallId);
   }, []);
 
   // Expose methods to parent via ref
@@ -322,7 +304,11 @@ const AgentTranscriptPanelComponent = React.forwardRef<
           sessionStatus={sessionData.metadata?.sessionStatus as string}
           isProcessing={isProcessing}
           hasPendingInteractivePrompt={hasPendingInteractivePrompt}
+          pendingQuestionPrompts={pendingQuestionPrompts}
+          apiRetry={apiRetry}
           messages={sessionData.messages}
+          forkHistory={sessionData.forkHistory}
+          onForkFromMessage={onForkFromMessage}
           provider={sessionData.provider}
           settings={initialSettings}
           onSettingsChange={onSettingsChange}
@@ -485,6 +471,22 @@ export const AgentTranscriptPanel = React.memo(
       });
       return false;
     }
+    // Display options from settings: the object is rebuilt every render, so compare fields.
+    if (
+      prevProps.initialSettings?.showToolCalls !== nextProps.initialSettings?.showToolCalls ||
+      prevProps.initialSettings?.showMessageTimes !== nextProps.initialSettings?.showMessageTimes
+    ) {
+      logPanelMemoDiff(nextProps.sessionId, 'initialSettings');
+      return false;
+    }
+    if (prevProps.apiRetry !== nextProps.apiRetry) {
+      logPanelMemoDiff(nextProps.sessionId, 'apiRetry');
+      return false;
+    }
+    if (prevProps.pendingQuestionPrompts !== nextProps.pendingQuestionPrompts) {
+      logPanelMemoDiff(nextProps.sessionId, 'pendingQuestionPrompts');
+      return false;
+    }
 
     // Archived state changed - must re-render
     if (prevProps.isArchived !== nextProps.isArchived) {
@@ -557,6 +559,17 @@ export const AgentTranscriptPanel = React.memo(
         prevUpdatedAt: prevData.updatedAt,
         nextUpdatedAt: nextData.updatedAt,
       });
+      return false;
+    }
+
+    // A fork's ancestor rows arrive as a new array on every reload; they only
+    // change when the ancestry or a fork point does (#2117).
+    if (forkHistorySignature(prevData.forkHistory) !== forkHistorySignature(nextData.forkHistory)) {
+      logPanelMemoDiff(nextProps.sessionId, 'sessionData.forkHistory');
+      return false;
+    }
+    if (prevProps.onForkFromMessage !== nextProps.onForkFromMessage) {
+      logPanelMemoDiff(nextProps.sessionId, 'onForkFromMessage');
       return false;
     }
 

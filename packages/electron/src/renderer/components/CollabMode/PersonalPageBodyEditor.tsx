@@ -15,8 +15,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { LexicalEditor } from 'lexical';
 import { NimbalystEditor, type EditorConfig } from '@nimbalyst/runtime/editor';
 import type { UploadedEditorAsset } from '@nimbalyst/runtime/editor/EditorConfig';
+import { revealMarkdownHeading } from '@nimbalyst/runtime/editor/markdown/revealMarkdownHeading';
 import { DocumentPathProvider } from '@nimbalyst/runtime/DocumentPathContext';
 import { store } from '@nimbalyst/runtime/store';
+import { registerHeadingRevealHandler } from '../TabEditor/editorRevealCommand';
 import { historyDialogFileAtom } from '../../store/atoms/historyDialog';
 import { nimAssetUrl } from '../../utils/assetUrl';
 import { usePersonalPageBody } from './usePersonalPageBody';
@@ -83,6 +85,17 @@ export const PersonalPageBodyEditor: React.FC<PersonalPageBodyEditorProps> = ({ 
   const getContentRef = useRef<(() => string) | null>(null);
   const [editor, setEditor] = useState<LexicalEditor | null>(null);
   useLexicalSelectionContext({ editor, filePath: `personal://${documentId}`, isActive: true, enabled: !!onGetContentReady });
+
+  // A `#heading` link to this page (#2084): scroll to the heading once the
+  // editor has it. The body loads asynchronously, so the heading element may
+  // not exist yet when the request drains; the handler polls briefly and
+  // stops when this editor unmounts.
+  useEffect(() => {
+    if (!editor) return;
+    return registerHeadingRevealHandler(`personal://${documentId}`, (anchor) =>
+      revealMarkdownHeading({ editor, anchor }),
+    );
+  }, [editor, documentId]);
   useEffect(() => {
     onGetContentReady?.(() => getContentRef.current?.() ?? '');
     return () => { getContentRef.current = null; };

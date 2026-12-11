@@ -8,12 +8,17 @@
 import type { AutomationStatus, ExecutionRecord } from '../frontmatter/types';
 import { parseAutomation, parseAutomationStatus, extractPromptBody, updateAutomationStatus } from '../frontmatter/parser';
 import { calculateNextRun, msUntilNextRun } from './scheduleUtils';
+import { inProject, projectRootOf } from '../paths';
+
+const AUTOMATIONS_GLOB = 'nimbalyst-local/automations/*.md';
 
 interface ExtensionFileSystem {
   readFile: (path: string) => Promise<string>;
   writeFile: (path: string, content: string) => Promise<void>;
   fileExists: (path: string) => Promise<boolean>;
-  findFiles: (pattern: string) => Promise<string[]>;
+  findFiles: (pattern: string, rootDir?: string) => Promise<string[]>;
+  /** Projects this window schedules for; absent on hosts without multi-project support. */
+  listProjectPaths?: () => Promise<string[]>;
 }
 
 interface ExtensionUI {
@@ -59,6 +64,9 @@ export type OnAutomationFire = (
   prompt: string,
 ) => Promise<AutomationFireResult>;
 
+/** How early a timer may fire and still count as due. */
+const TIMER_SLACK_MS = 1000;
+
 export class AutomationScheduler {
   private automations = new Map<string, ScheduledAutomation>();
   private fs: ExtensionFileSystem;
@@ -88,13 +96,8 @@ export class AutomationScheduler {
   async rescan(): Promise<void> {
     if (this.disposed) return;
 
-    let files: string[];
-    try {
-      files = await this.fs.findFiles('nimbalyst-local/automations/*.md');
-    } catch {
-      // Directory might not exist yet
-      return;
-    }
+    const files = await this.discoverFiles();
+    if (!files) return;
 
     const currentPaths = new Set(files);
 
@@ -155,9 +158,12 @@ export class AutomationScheduler {
             this.clearTimer(existing);
             existing.nextRunAt = null;
             this.scheduleNext(existing);
+          } else {
+            // Otherwise keep the existing timer and nextRunAt untouched so the
+            // interval clock is not reset by the 30s poll, unless the target
+            // already passed on the wall clock while the computer slept.
+            this.fireIfOverslept(existing);
           }
-          // Otherwise keep the existing timer and nextRunAt untouched so the
-          // interval clock is not reset by the 30s poll.
         } else {
           const automation: ScheduledAutomation = {
             filePath,
@@ -244,6 +250,55 @@ export class AutomationScheduler {
     );
   }
 
+  /**
+   * Automation files in every project this window schedules for (#1299), or
+   * only the window's first project on a host that can't list them. Returns
+   * null when discovery failed outright, so a transient error doesn't
+   * unschedule everything.
+   */
+  private async discoverFiles(): Promise<string[] | null> {
+    let roots: string[] | null = null;
+    if (this.fs.listProjectPaths) {
+      try {
+        roots = await this.fs.listProjectPaths();
+      } catch (err) {
+        console.error('[Automations] Could not list open projects:', err);
+        return null;
+      }
+    }
+    if (!roots || roots.length === 0) {
+      try {
+        return await this.fs.findFiles(AUTOMATIONS_GLOB);
+      } catch {
+        // Directory might not exist yet
+        return null;
+      }
+    }
+    const files: string[] = [];
+    for (const root of roots) {
+      try {
+        files.push(...await this.fs.findFiles(AUTOMATIONS_GLOB, root));
+      } catch {
+        // This project has no automations directory yet
+      }
+    }
+    return files;
+  }
+
+  /**
+   * Find a tracked automation by id. With `projectRoot`, only that project's
+   * automation matches; ids are unique per project, not per window.
+   */
+  findById(automationId: string, projectRoot?: string): { filePath: string; status: AutomationStatus } | undefined {
+    for (const automation of this.automations.values()) {
+      if (automation.status.id !== automationId) continue;
+      const root = projectRootOf(automation.filePath);
+      if (projectRoot && root && root !== projectRoot) continue;
+      return { filePath: automation.filePath, status: automation.status };
+    }
+    return undefined;
+  }
+
   /** Manually run an automation immediately. */
   async runNow(filePath: string): Promise<AutomationFireResult> {
     const activeRun = this.activeRuns.get(filePath);
@@ -298,6 +353,22 @@ export class AutomationScheduler {
     this.automations.clear();
   }
 
+  /**
+   * Timers run on a clock that stops while the computer sleeps, so after
+   * wake the wall clock can be past `nextRunAt` while the armed timer is still
+   * hours away (#2114, #1645). The 30s rescan compares wall-clock time with the
+   * target and re-arms a due automation at zero delay, so it fires within one
+   * rescan after wake. Only an armed timer that has not fired is touched: a
+   * timer whose callback is running has already cleared `timerId`, so a run
+   * in flight is never started twice.
+   */
+  private fireIfOverslept(automation: ScheduledAutomation): void {
+    if (automation.timerId === null || automation.nextRunAt === null) return;
+    if (Date.now() < automation.nextRunAt - TIMER_SLACK_MS) return;
+    // console.log(`[Automations] ${automation.filePath} came due while the timer clock was stopped; firing now`);
+    this.armTimer(automation);
+  }
+
   private scheduleNext(automation: ScheduledAutomation): void {
     if (this.disposed || !automation.status.enabled) return;
 
@@ -321,7 +392,9 @@ export class AutomationScheduler {
   private armTimer(automation: ScheduledAutomation): void {
     if (this.disposed || automation.nextRunAt === null) return;
 
-    const SLACK_MS = 1000;
+    // One timer per automation: re-arming replaces any timer still pending.
+    this.clearTimer(automation);
+    const SLACK_MS = TIMER_SLACK_MS;
     const delay = Math.max(0, automation.nextRunAt - Date.now());
     const cappedMs = Math.min(delay, 86_400_000);
 
@@ -330,6 +403,8 @@ export class AutomationScheduler {
       // app-level "Unhandled Promise Rejection" toast and takes this
       // automation's timer chain down with it (#1374). One automation's
       // failure must stay that automation's failure.
+      // This timer has fired; a rescan must not treat it as still armed.
+      automation.timerId = null;
       try {
         if (this.disposed) return;
 
@@ -501,7 +576,7 @@ export class AutomationScheduler {
       await this.fs.writeFile(filePath, updated);
 
       // Record execution history
-      await this.appendHistory(status, {
+      await this.appendHistory(filePath, status, {
         id: `run_${Date.now()}`,
         timestamp: now,
         durationMs,
@@ -561,7 +636,7 @@ export class AutomationScheduler {
       // History first: it is the durable record of the failure and it swallows
       // its own errors, so a subsequent unreadable/unwritable definition file
       // can no longer erase the evidence that the run happened.
-      await this.appendHistory(status, {
+      await this.appendHistory(filePath, status, {
         id: `run_${Date.now()}`,
         timestamp: now,
         durationMs,
@@ -595,25 +670,21 @@ export class AutomationScheduler {
   }
 
   /** Read execution history for an automation. */
-  async getHistory(automationId: string, limit?: number): Promise<ExecutionRecord[]> {
-    // Find the automation by ID to get its output location
-    for (const automation of this.automations.values()) {
-      if (automation.status.id === automationId) {
-        return this.readHistory(automation.status, limit);
-      }
-    }
-    return [];
+  async getHistory(automationId: string, limit?: number, projectRoot?: string): Promise<ExecutionRecord[]> {
+    const automation = this.findById(automationId, projectRoot);
+    return automation ? this.readHistory(automation.filePath, automation.status, limit) : [];
   }
 
-  private getHistoryPath(status: AutomationStatus): string {
+  /** history.json sits in the output location, in the project that owns the automation. */
+  private getHistoryPath(filePath: string, status: AutomationStatus): string {
     const location = status.output.location.endsWith('/')
       ? status.output.location
       : status.output.location + '/';
-    return location + 'history.json';
+    return inProject(projectRootOf(filePath), location + 'history.json');
   }
 
-  private async readHistory(status: AutomationStatus, limit?: number): Promise<ExecutionRecord[]> {
-    const historyPath = this.getHistoryPath(status);
+  private async readHistory(filePath: string, status: AutomationStatus, limit?: number): Promise<ExecutionRecord[]> {
+    const historyPath = this.getHistoryPath(filePath, status);
     try {
       if (await this.fs.fileExists(historyPath)) {
         const raw = await this.fs.readFile(historyPath);
@@ -628,8 +699,8 @@ export class AutomationScheduler {
     return [];
   }
 
-  private async appendHistory(status: AutomationStatus, record: ExecutionRecord): Promise<void> {
-    const historyPath = this.getHistoryPath(status);
+  private async appendHistory(filePath: string, status: AutomationStatus, record: ExecutionRecord): Promise<void> {
+    const historyPath = this.getHistoryPath(filePath, status);
     // console.log('[Automations] Writing history to:', historyPath);
     try {
       let records: ExecutionRecord[] = [];

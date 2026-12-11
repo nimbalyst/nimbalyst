@@ -1,6 +1,6 @@
 import { LexicalEditor } from "lexical";
 import { ReplacementLike, resolveReplacementTexts } from "../../DiffPlugin/core/diffUtils";
-import { $setFrontmatter, FrontmatterData, parseFrontmatter } from "../../../markdown/FrontmatterUtils";
+import { $setFrontmatter, $setFrontmatterSource, createFrontmatterSource, FrontmatterData, parseFrontmatter } from "../../../markdown/FrontmatterUtils";
 
 // `\r?\n` tolerates Windows CRLF (nimbalyst#68).
 const FRONTMATTER_BLOCK_REGEX = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/;
@@ -146,9 +146,16 @@ export function applyFrontmatterUpdateIfNeeded(
   const frontmatterChanged = !deepEqual(originalData, newData);
   const bodyChanged = originalParsed.content !== newParsed.content;
 
-  if (frontmatterChanged) {
+  // The new text becomes the baseline save preserves, so an agent's own
+  // frontmatter formatting is kept rather than re-serialized (#1971).
+  const originalBlock = extractFrontmatterBlock(originalMarkdown)?.block ?? null;
+  const newBlock = extractFrontmatterBlock(newMarkdown)?.block ?? null;
+  if (frontmatterChanged || originalBlock !== newBlock) {
     editor.update(() => {
-      $setFrontmatter(newData as FrontmatterData | null);
+      if (frontmatterChanged) {
+        $setFrontmatter(newData as FrontmatterData | null);
+      }
+      $setFrontmatterSource(createFrontmatterSource(newMarkdown, newData));
     }, { discrete: true });
   }
 

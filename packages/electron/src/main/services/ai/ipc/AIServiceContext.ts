@@ -61,6 +61,10 @@ export interface AIServiceContext {
   getProviderWorkflowCatalog(request: {
     sessionId?: string;
     provider?: string | null;
+    /** The session's model, when the provider's transports differ (Gemini). */
+    model?: string | null;
+    /** Workspace for a per-workspace cached catalog. */
+    workspacePath?: string;
   }): ProviderWorkflowCatalog;
   maskApiKey(key: string): string;
   maskApiKeys(keys: Record<string, string>): Record<string, string>;

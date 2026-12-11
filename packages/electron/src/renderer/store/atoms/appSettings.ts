@@ -1,3 +1,4 @@
+import { track } from '../../analytics/track';
 import { changeProviderCredential } from '../providerCredentials';
 import { SAVED_CREDENTIAL } from '../../../shared/providerCredentials';
 /**
@@ -18,15 +19,15 @@ import { SAVED_CREDENTIAL } from '../../../shared/providerCredentials';
  */
 
 import { atom, type Atom } from 'jotai';
-import posthog from 'posthog-js';
 import { copyToClipboard } from '@nimbalyst/runtime/utils/clipboard';
 import { store } from '@nimbalyst/runtime/store';
-import { type EffortLevel, type ThinkingMode, DEFAULT_EFFORT_LEVEL, DEFAULT_THINKING_MODE, parseEffortLevel, parseThinkingMode } from '@nimbalyst/runtime/ai/server/effortLevels';
+import { type EffortDefaults, type EffortLevel, type ThinkingMode, DEFAULT_EFFORT_LEVEL, DEFAULT_THINKING_MODE, collectModelEffortDefaults, parseEffortLevel, parseThinkingMode } from '@nimbalyst/runtime/ai/server/effortLevels';
 import { AlphaFeatureTag, getDefaultAlphaFeatures } from '../../../shared/alphaFeatures';
 import { BetaFeatureTag } from '../../../shared/betaFeatures';
 import { DeveloperFeatureTag, DEVELOPER_FEATURES, getDefaultDeveloperFeatures, enableAllDeveloperFeatures, disableAllDeveloperFeatures, areAllDeveloperFeaturesEnabled } from '../../../shared/developerFeatures';
 import { normalizeCodexProviderConfig, stripTransientProviderFields } from '@nimbalyst/runtime/ai/server/utils/modelConfigUtils';
 import { onSettingChanged } from './settingAtomFamily';
+import { type ChatSendKey, DEFAULT_CHAT_SEND_KEY, normalizeChatSendKey } from '../../components/UnifiedAI/chatSendKey';
 import {
   type GutterCustomizationState,
   type GutterSection,
@@ -187,7 +188,7 @@ export const setVoiceModeSettingsAtom = atom(
 
     // Track when voice mode is enabled/disabled
     if (updates.enabled !== undefined && updates.enabled !== current.enabled) {
-      posthog.capture(updates.enabled ? 'voice_mode_enabled' : 'voice_mode_disabled');
+      track(updates.enabled ? 'voice_mode_enabled' : 'voice_mode_disabled');
     }
 
     set(voiceModeSettingsAtom, newSettings);
@@ -462,6 +463,8 @@ export interface AdvancedSettings {
   historyMaxSnapshots: number; // Max snapshots per file (default: 250)
   // Preferred terminal shell on Windows. 'auto' follows the detection priority.
   preferredTerminalShell: PreferredTerminalShell;
+  // Key that sends an AI chat message: Enter, or Cmd/Ctrl+Enter.
+  chatSendKey: ChatSendKey;
 }
 
 /**
@@ -487,6 +490,7 @@ const defaultAdvancedSettings: AdvancedSettings = {
   historyMaxAgeDays: 30,
   historyMaxSnapshots: 250,
   preferredTerminalShell: 'auto',
+  chatSendKey: DEFAULT_CHAT_SEND_KEY,
 };
 
 /**
@@ -576,6 +580,9 @@ function scheduleAdvancedPersist(
           break;
         case 'showDirectChatProviders':
           await window.electronAPI.invoke('app-settings:set', 'showDirectChatProviders', settingsToPersist.showDirectChatProviders);
+          break;
+        case 'chatSendKey':
+          await window.electronAPI.invoke('app-settings:set', 'chatSendKey', settingsToPersist.chatSendKey);
           break;
         // walkthroughsViewedCount and walkthroughsTotalCount are read-only from main process
       }
@@ -694,6 +701,13 @@ export const spellcheckEnabledAtom = atom(
 );
 
 /**
+ * Key that sends an AI chat message.
+ */
+export const chatSendKeyAtom = atom(
+  (get) => get(advancedSettingsAtom).chatSendKey
+);
+
+/**
  * Custom PATH directories.
  */
 export const customPathDirsAtom = atom(
@@ -744,7 +758,7 @@ export async function initAdvancedSettings(): Promise<AdvancedSettings> {
   }
 
   try {
-    const [channel, analyticsEnabled, extensionDevToolsEnabled, walkthroughState, maxHeapSizeMB, alphaFeatures, betaFeatures, enableAllBetaFeatures, customPathDirs, spellcheckEnabled, showDirectChatProviders, historyMaxAgeDays, historyMaxSnapshots, preferredTerminalShell] =
+    const [channel, analyticsEnabled, extensionDevToolsEnabled, walkthroughState, maxHeapSizeMB, alphaFeatures, betaFeatures, enableAllBetaFeatures, customPathDirs, spellcheckEnabled, showDirectChatProviders, historyMaxAgeDays, historyMaxSnapshots, preferredTerminalShell, chatSendKey] =
       await Promise.all([
         window.electronAPI.invoke('release-channel:get'),
         window.electronAPI.invoke('analytics:is-enabled'),
@@ -760,6 +774,7 @@ export async function initAdvancedSettings(): Promise<AdvancedSettings> {
         window.electronAPI.invoke('app-settings:get', 'historyMaxAgeDays'),
         window.electronAPI.invoke('app-settings:get', 'historyMaxSnapshots'),
         window.electronAPI.invoke('app-settings:get', 'preferredTerminalShell'),
+        window.electronAPI.invoke('app-settings:get', 'chatSendKey'),
       ]);
 
     // Calculate viewed count (completed + dismissed)
@@ -784,6 +799,7 @@ export async function initAdvancedSettings(): Promise<AdvancedSettings> {
       historyMaxAgeDays: historyMaxAgeDays ?? 30,
       historyMaxSnapshots: historyMaxSnapshots ?? 250,
       preferredTerminalShell: preferredTerminalShell ?? 'auto',
+      chatSendKey: normalizeChatSendKey(chatSendKey),
     };
   } catch (error) {
     console.error('[appSettings] Failed to load advanced settings:', error);
@@ -812,6 +828,7 @@ export interface SyncConfig {
   }>;
   preventSleepWhenSyncing?: boolean; // DEPRECATED: migrated to preventSleepMode
   preventSleepMode?: 'off' | 'always' | 'pluggedIn'; // prevent system sleep while sync is active
+  mobileProjectPreselectDone?: boolean; // install-wide: Mobile App setup already made its one-time project pre-select (owned by main)
 }
 
 /**
@@ -1068,8 +1085,10 @@ export async function initAIDebugSettings(): Promise<AIDebugSettings> {
 export interface AgentModeSettings {
   /** The last model selected by the user in agent mode, used as default for new sessions */
   defaultModel: string;
-  /** The effort level for Opus 4.6 adaptive reasoning (low/medium/high/max) */
+  /** The effort last chosen for any model; the fallback for models never used */
   defaultEffortLevel: EffortLevel;
+  /** The effort last chosen per model id (provider-qualified) */
+  lastEffortByModel: Record<string, EffortLevel>;
   /** The last extended-thinking mode the user picked, used as default for new sessions */
   defaultThinkingMode: ThinkingMode;
 }
@@ -1080,6 +1099,7 @@ export interface AgentModeSettings {
 const defaultAgentModeSettings: AgentModeSettings = {
   defaultModel: 'claude-code:opus-1m',
   defaultEffortLevel: DEFAULT_EFFORT_LEVEL,
+  lastEffortByModel: {},
   defaultThinkingMode: DEFAULT_THINKING_MODE,
 };
 
@@ -1125,6 +1145,20 @@ export const defaultAgentModelAtom = atom((get) => get(agentModeSettingsAtom).de
 export const defaultEffortLevelAtom = atom((get) => get(agentModeSettingsAtom).defaultEffortLevel);
 
 /**
+ * Every source a session with no explicit effort draws from: pinned per-model
+ * defaults from each provider's settings, the per-model last-used efforts, and
+ * the global last-used effort. Resolve with `resolveDefaultEffortForModel`.
+ */
+export const effortDefaultsAtom = atom<EffortDefaults>((get) => {
+  const { defaultEffortLevel, lastEffortByModel } = get(agentModeSettingsAtom);
+  return {
+    pinned: collectModelEffortDefaults(get(aiProviderSettingsAtom).providers),
+    lastByModel: lastEffortByModel,
+    globalLast: defaultEffortLevel,
+  };
+});
+
+/**
  * Default extended-thinking mode for new agent sessions.
  */
 export const defaultThinkingModeAtom = atom((get) => get(agentModeSettingsAtom).defaultThinkingMode);
@@ -1146,6 +1180,27 @@ export const setAgentModeSettingsAtom = atom(
 );
 
 /**
+ * Record the user choosing an effort for a model in a selector: it becomes the
+ * effort last used with that model. Written straight through (not debounced)
+ * because main merges one entry at a time, so windows never clobber each
+ * other's entries. Callers still set `defaultEffortLevel` as before.
+ */
+export const recordEffortChoiceAtom = atom(
+  null,
+  (get, set, { level, model }: { level: EffortLevel; model: string | null | undefined }) => {
+    if (!model) return;
+    const current = get(agentModeSettingsAtom);
+    if (current.lastEffortByModel[model] === level) return;
+    set(agentModeSettingsAtom, { ...current, lastEffortByModel: { ...current.lastEffortByModel, [model]: level } });
+    if (typeof window !== 'undefined' && window.electronAPI) {
+      void window.electronAPI.invoke('settings:record-effort-choice', level, model).catch((error: unknown) => {
+        console.error('[appSettings] Failed to record effort choice:', error);
+      });
+    }
+  }
+);
+
+/**
  * Initialize agent mode settings from IPC.
  * Call this once at app startup.
  */
@@ -1159,9 +1214,11 @@ export async function initAgentModeSettings(): Promise<AgentModeSettings> {
     const defaultModel = await window.electronAPI.invoke('settings:get-default-ai-model');
     const defaultEffortLevel = await window.electronAPI.invoke('settings:get-default-effort-level');
     const defaultThinkingMode = await window.electronAPI.invoke('settings:get-default-thinking-mode');
+    const lastEffortByModel = await window.electronAPI.invoke('settings:get-last-effort-by-model');
     const result = {
       defaultModel: defaultModel ?? defaultAgentModeSettings.defaultModel,
       defaultEffortLevel: parseEffortLevel(defaultEffortLevel),
+      lastEffortByModel: (lastEffortByModel && typeof lastEffortByModel === 'object' ? lastEffortByModel : {}) as Record<string, EffortLevel>,
       defaultThinkingMode: parseThinkingMode(defaultThinkingMode),
     };
     return result;
@@ -1188,6 +1245,8 @@ export interface ProviderConfig {
   models?: string[];
   /** Model IDs hidden from the session picker (denylist; wins over `models`). */
   hiddenModels?: string[];
+  /** Pinned default effort per model id (provider-qualified). Absent = use the model's last-used effort. */
+  modelEffortDefaults?: Record<string, EffortLevel>;
   testStatus?: 'idle' | 'testing' | 'success' | 'error';
   testMessage?: string;
   installed?: boolean;
@@ -1234,6 +1293,8 @@ const defaultProviders: Record<string, ProviderConfig> = {
   'cursor-agent': { enabled: false, testStatus: 'idle', installStatus: 'not-installed' },
   'antigravity-gemini-agent': { enabled: false, testStatus: 'idle', installStatus: 'not-installed' },
   lmstudio: { enabled: false, baseUrl: 'http://127.0.0.1:8234', testStatus: 'idle' },
+  // Endpoints are stored separately and managed by the main process (#1568).
+  'openai-compatible': { enabled: false, testStatus: 'idle' },
 };
 
 /**

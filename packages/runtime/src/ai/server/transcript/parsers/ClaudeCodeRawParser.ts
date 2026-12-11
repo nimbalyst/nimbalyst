@@ -11,6 +11,9 @@
  * the transformer via ParseContext.
  */
 
+import { readRemovedImageBlock } from '../../../../storage/promptImageRetention';
+import type { UserMessagePayload } from '../types';
+import { parseGitCommitProposalResponse, parseQuestionResponse } from './interactivePromptRows';
 import type { RawMessage } from '../TranscriptTransformer';
 import { parseMcpToolName } from '../utils';
 import type {
@@ -19,7 +22,7 @@ import type {
   CanonicalEventDescriptor,
 } from './IRawMessageParser';
 import { stagedAttachmentRegistry } from '../../attachments/stagedAttachmentRegistry';
-import { isBackgroundedToolAck, isInteractiveWidgetTool, stripMcpPrefix } from '../../interactivePromptTools';
+import { isBackgroundedToolAck, isInteractiveWidgetTool } from '../../interactivePromptTools';
 
 const ATTACHMENT_DENY_MESSAGE = 'File is in a directory that is denied by your permission settings.';
 
@@ -137,6 +140,21 @@ export class ClaudeCodeRawParser implements IRawMessageParser {
             createdAt: msg.createdAt,
           });
         }
+      } else if (
+        parsed.prompt === ''
+        && Array.isArray(msg.metadata?.attachments)
+        && (msg.metadata.attachments as unknown[]).length > 0
+      ) {
+        // An attachment-only turn, such as a pasted image sent with no text.
+        // The `parsed.prompt` truthiness test above skipped it, so the turn
+        // rendered nothing; render the user message with its attachment chips.
+        descriptors.push({
+          type: 'user_message',
+          text: '',
+          mode: (msg.metadata?.mode as 'agent' | 'planning' | 'auto') ?? 'agent',
+          attachments: msg.metadata.attachments as any,
+          createdAt: msg.createdAt,
+        });
       } else if (parsed.type === 'user' && parsed.message) {
         const content = parsed.message.content;
 
@@ -398,13 +416,13 @@ export class ClaudeCodeRawParser implements IRawMessageParser {
         const nimbalystDescriptors = await this.parseNimbalystToolUse(msg, parsed, context);
         descriptors.push(...nimbalystDescriptors);
       } else if (parsed.type === 'git_commit_proposal_response' && parsed.proposalId) {
-        const responseDescriptors = await this.parseGitCommitProposalResponse(parsed, context);
+        const responseDescriptors = await parseGitCommitProposalResponse(parsed, context);
         descriptors.push(...responseDescriptors);
       } else if (
         (parsed.type === 'ask_user_question_response' && typeof parsed.questionId === 'string')
         || (parsed.type === 'request_user_input_response' && typeof parsed.promptId === 'string')
       ) {
-        descriptors.push(...await this.parseQuestionResponse(parsed, context));
+        descriptors.push(...await parseQuestionResponse(parsed, context));
       } else if (parsed.type === 'nimbalyst_tool_result') {
         const results = await this.parseToolResult({
           tool_use_id: parsed.tool_use_id || parsed.id,
@@ -418,6 +436,16 @@ export class ClaudeCodeRawParser implements IRawMessageParser {
             if (block.type === 'tool_result') {
               descriptors.push(...await this.parseToolResult(block, context));
             }
+          }
+          const prompt = imagePromptFromUserRow(parsed, msg.id);
+          if (prompt) {
+            descriptors.push({
+              type: 'user_message',
+              text: prompt.text,
+              mode: 'agent',
+              attachments: prompt.attachments,
+              createdAt: msg.createdAt,
+            });
           }
         } else if (typeof parsed.message.content === 'string' && parsed.message.content.trim()) {
           descriptors.push({
@@ -676,96 +704,6 @@ export class ClaudeCodeRawParser implements IRawMessageParser {
     }];
   }
 
-  // Persisted by SessionHandlers when the user resolves the commit proposal
-  // widget. Without this branch the canonical tool_call event for
-  // developer_git_commit_proposal never receives a completion descriptor, so
-  // the widget keeps rendering "pending" after a successful commit. A later
-  // error response (e.g. duplicate click after the file is already committed)
-  // must not clobber the prior "committed" outcome.
-  private async parseGitCommitProposalResponse(
-    parsed: any,
-    context: ParseContext,
-  ): Promise<CanonicalEventDescriptor[]> {
-    const proposalId: string = parsed.proposalId;
-    const isCommitted = parsed.action === 'committed';
-
-    if (!isCommitted) {
-      const existing = await context.findByProviderToolCallId(proposalId);
-      const existingResult = (existing?.payload as any)?.result;
-      if (typeof existingResult === 'string') {
-        try {
-          const parsedExisting = JSON.parse(existingResult);
-          if (parsedExisting && parsedExisting.action === 'committed') {
-            return [];
-          }
-        } catch {
-          // existing result not JSON -- fall through and overwrite
-        }
-      }
-    }
-
-    const resultPayload = {
-      action: parsed.action,
-      ...(parsed.commitHash ? { commitHash: parsed.commitHash } : {}),
-      ...(parsed.commitDate ? { commitDate: parsed.commitDate } : {}),
-      ...(parsed.commitMessage ? { commitMessage: parsed.commitMessage } : {}),
-      ...(parsed.filesCommitted ? { filesCommitted: parsed.filesCommitted } : {}),
-      ...(parsed.error ? { error: parsed.error } : {}),
-    };
-
-    return [{
-      type: 'tool_call_completed',
-      providerToolCallId: proposalId,
-      status: isCommitted ? 'completed' : 'error',
-      result: JSON.stringify(resultPayload),
-      isError: !isCommitted,
-    }];
-  }
-
-  // Persisted when the user answers an AskUserQuestion / PromptForUserInput
-  // card, keyed by that card's own id. Normally the waiting MCP call also
-  // writes a tool_result, but when no live waiter took the answer (stale card,
-  // interrupted turn, app restart) the response row is the only record and the
-  // answered card would reopen on every reload. Complete only the card the row
-  // names, only if it is the matching question tool, and only while it has no
-  // result yet: a real tool_result always wins, whichever arrives first.
-  private async parseQuestionResponse(
-    parsed: any,
-    context: ParseContext,
-  ): Promise<CanonicalEventDescriptor[]> {
-    const isForm = parsed.type === 'request_user_input_response';
-    const cardId: string = isForm ? parsed.promptId : parsed.questionId;
-    const existing = await context.findByProviderToolCallId(cardId);
-    const payload = existing?.payload as Record<string, any> | undefined;
-    if (!payload) return [];
-
-    const bareName = typeof payload.toolName === 'string' ? stripMcpPrefix(payload.toolName) : '';
-    const matchesTool = isForm
-      ? bareName === 'PromptForUserInput' || bareName === 'RequestUserInput'
-      : bareName === 'AskUserQuestion';
-    if (!matchesTool) return [];
-    // A backgrounded (#1341) acknowledgement is not a result: the projector
-    // blanks it and the card stays answerable, so the answer still closes it.
-    const hasResult = payload.result !== undefined && payload.result !== null && payload.result !== '';
-    if (hasResult && !isBackgroundedToolAck(payload.result)) return [];
-
-    const cancelled = parsed.cancelled === true;
-    const answers = parsed.answers && typeof parsed.answers === 'object' ? parsed.answers : {};
-    return [{
-      type: 'tool_call_completed',
-      providerToolCallId: cardId,
-      status: cancelled ? 'error' : 'completed',
-      result: JSON.stringify({
-        answers: cancelled ? {} : answers,
-        cancelled,
-        ...(typeof parsed.reason === 'string' ? { reason: parsed.reason } : {}),
-        ...(typeof parsed.respondedBy === 'string' ? { respondedBy: parsed.respondedBy } : {}),
-        ...(typeof parsed.respondedAt === 'number' ? { respondedAt: parsed.respondedAt } : {}),
-      }),
-      isError: cancelled,
-    }];
-  }
-
   // ---------------------------------------------------------------------------
   // Helpers
   // ---------------------------------------------------------------------------
@@ -811,4 +749,70 @@ function summariseAttachment(attachment: any): string | null {
     default:
       return null;
   }
+}
+
+const IMAGE_EXTENSIONS: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+};
+
+type PromptAttachment = NonNullable<UserMessagePayload['attachments']>[number];
+
+/**
+ * A user prompt that carried pictures, stored as an output `type:'user'` row.
+ * The Claude Code session importer writes a prompt this way whenever it is not
+ * plain text, so without this the whole turn (its text included) rendered
+ * nothing. Each base64 image block becomes an attachment whose `filepath` is a
+ * data URL; each block prompt image retention replaced becomes a removed-image
+ * attachment.
+ *
+ * Only rows that carry such a block qualify. Text-only arrays stay suppressed:
+ * those are SDK echoes and CLI notices such as "[Request interrupted by user]",
+ * and the live prompt is already rendered from its input row. Rows with a
+ * tool_result, and rows the CLI marks synthetic, replayed or meta, never
+ * qualify.
+ */
+function imagePromptFromUserRow(
+  parsed: { message: { content: unknown[] }; isSynthetic?: unknown; isReplay?: unknown; isMeta?: unknown },
+  rowId: number | undefined,
+): { text: string; attachments: PromptAttachment[] } | null {
+  if (parsed.isSynthetic === true || parsed.isReplay === true || parsed.isMeta === true) return null;
+  const blocks = parsed.message.content;
+  if (blocks.some((b) => (b as { type?: unknown } | null)?.type === 'tool_result')) return null;
+
+  const texts: string[] = [];
+  const attachments: PromptAttachment[] = [];
+  blocks.forEach((raw, index) => {
+    const block = raw as { type?: unknown; text?: unknown; source?: { type?: unknown; media_type?: unknown; data?: unknown } } | null;
+    if (!block) return;
+    const removed = readRemovedImageBlock(block);
+    const id = `${rowId ?? 'row'}-image-${index}`;
+    if (removed) {
+      attachments.push({
+        id,
+        filename: `image-${attachments.length + 1}.${IMAGE_EXTENSIONS[removed.mediaType] ?? 'png'}`,
+        filepath: '',
+        mimeType: removed.mediaType,
+        size: removed.size,
+        type: 'image',
+        imageBytesRemovedAt: removed.removedAt,
+      });
+    } else if (block.type === 'image' && block.source?.type === 'base64' && typeof block.source.data === 'string') {
+      const mediaType = typeof block.source.media_type === 'string' ? block.source.media_type : 'image/png';
+      attachments.push({
+        id,
+        filename: `image-${attachments.length + 1}.${IMAGE_EXTENSIONS[mediaType] ?? 'png'}`,
+        filepath: `data:${mediaType};base64,${block.source.data}`,
+        mimeType: mediaType,
+        size: Math.floor((block.source.data.length * 3) / 4),
+        type: 'image',
+      });
+    } else if (block.type === 'text' && typeof block.text === 'string') {
+      texts.push(block.text);
+    }
+  });
+  if (attachments.length === 0) return null;
+  return { text: texts.join('\n\n'), attachments };
 }

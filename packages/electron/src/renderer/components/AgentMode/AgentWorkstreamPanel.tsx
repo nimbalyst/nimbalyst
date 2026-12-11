@@ -48,6 +48,7 @@ import { usePushRepresentedFile } from '../../hooks/useRepresentedFileSync';
 import { resolveRepresentedFile } from '../../utils/representedFile';
 import { saveSessionArchived } from '../../utils/saveSessionArchived';
 import { WorkstreamSessionTabs } from './WorkstreamSessionTabs';
+import { stepWorkstreamSessionTabAtom } from '../../store/actions/workstreamSessionTabNavigation';
 import { FilesEditedSidebar } from './FilesEditedSidebar';
 import { AgentReviewPanel } from './AgentReviewPanel';
 import { ChatSidebar } from '../ChatSidebar/ChatSidebar';
@@ -119,6 +120,8 @@ import { defaultAgentModelAtom } from '../../store/atoms/appSettings';
 
 export interface AgentWorkstreamPanelRef {
   closeActiveTab: () => void;
+  /** View > Next/Previous Tab: the session tabs, unless the editor tabs have focus (#1671). */
+  stepTab: (offset: -1 | 1) => void;
   toggleEditorMaximized: () => void;
 }
 
@@ -1554,8 +1557,21 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
     };
   }, [isActive, activeSessionId, showEditorTabs, triggerEditorFind, dispatchEditorKeyEvent]);
 
+  // The editor tabs take View > Next/Previous Tab only after the editor panel
+  // was last clicked, the same rule Cmd+W and find use; otherwise the session
+  // tabs do (#1671).
+  const editorOwnsTabNavigation = useCallback(
+    () => showEditorTabs && lastFocusedPanelRef.current === 'editor',
+    [showEditorTabs],
+  );
+  const stepSessionTab = useSetAtom(stepWorkstreamSessionTabAtom);
+
   // Expose ref methods
   useImperativeHandle(ref, () => ({
+    stepTab: (offset: -1 | 1) => {
+      if (editorOwnsTabNavigation()) return;
+      stepSessionTab({ workstreamId, offset });
+    },
     closeActiveTab: () => {
       // Only close editor tabs if the editor panel was last focused
       if (showEditorTabs && lastFocusedPanelRef.current === 'editor' && editorTabsRef.current) {
@@ -1570,7 +1586,7 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
     toggleEditorMaximized: () => {
       if (isEditorMaximized || hasTabs) toggleEditorMaximized();
     },
-  }), [isEditorMaximized, hasTabs, showEditorTabs, toggleEditorMaximized]);
+  }), [isEditorMaximized, hasTabs, showEditorTabs, toggleEditorMaximized, editorOwnsTabNavigation, stepSessionTab, workstreamId]);
 
   return (
     <>
@@ -1601,6 +1617,7 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
             workspacePath={workspacePath}
             basePath={worktreePath || workspacePath}
             isActive={isActive && showEditorTabs}
+            ownsTabNavigation={editorOwnsTabNavigation}
             onSwitchToAgentMode={onSwitchToAgentMode}
             onOpenSessionInChat={onOpenSessionInChat}
             onTabDoubleClick={toggleEditorMaximized}

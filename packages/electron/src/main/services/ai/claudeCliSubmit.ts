@@ -17,6 +17,7 @@
  */
 
 import type { ChatAttachment, PromptProvenance } from '@nimbalyst/runtime/ai/server/types';
+import { beginClaudeCliTyping } from './claudeCliTurnTracker';
 import {
   composeClaudeCliPtySubmission,
   type ClaudeCliDocumentContext,
@@ -62,6 +63,9 @@ export function submitWriteGapMs(payloadByteLength: number): number {
   );
 }
 
+/** The real gap between PTY writes, used by the production submit. */
+export const ptyWriteDelay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
 export interface SubmitClaudeCliPromptInput {
   sessionId: string;
   workspacePath: string;
@@ -69,6 +73,14 @@ export interface SubmitClaudeCliPromptInput {
   attachments?: ChatAttachment[];
   /** Active document / selection context (NIM-818) — appended to the PTY line. */
   documentContext?: ClaudeCliDocumentContext | null;
+  /**
+   * The queue flush passes this (#1744). Asked once, synchronously and
+   * immediately before the first byte: 'stopped' (a user Stop covers the
+   * prompt) and 'busy' (the CLI is not idle) write nothing. Once the first
+   * byte is written the prompt is one unit: the rest and Enter follow, and a
+   * Stop that began meanwhile interrupts the turn it starts.
+   */
+  beforeFirstByte?: () => 'go' | 'stopped' | 'busy';
 }
 
 export interface SubmitClaudeCliPromptDeps {
@@ -96,64 +108,80 @@ export interface SubmitClaudeCliPromptDeps {
 export async function submitClaudeCliPrompt(
   input: SubmitClaudeCliPromptInput,
   deps: SubmitClaudeCliPromptDeps,
-): Promise<{ submitted: boolean }> {
+): Promise<{ submitted: boolean; stopped?: boolean; busy?: boolean }> {
   const prompt = (input.prompt ?? '').trim();
   const attachments = input.attachments ?? [];
+  // #1744: the one decision point, with no await between it and the first byte.
+  let finishTyping: ((entered: boolean) => void) | null = null;
+  let entered = false;
+  const startTyping = (): 'go' | 'stopped' | 'busy' => {
+    const answer = input.beforeFirstByte?.() ?? 'go';
+    if (answer === 'go') finishTyping = beginClaudeCliTyping(input.sessionId);
+    return answer;
+  };
+  const write = (data: string) => deps.writeToTerminal(input.sessionId, data);
+  const declined = (answer: 'stopped' | 'busy') => ({ submitted: false, [answer]: true } as { submitted: false; stopped?: true; busy?: true });
+  try {
+    // NIM-819: the claude TUI only opens its slash-command/memory mode when
+    // / or # arrives as the FIRST interactive keystroke on an empty prompt — a
+    // bulk-pasted "/clear" is treated as literal text. Write the trigger char as
+    // its own keystroke, then the remainder, then Enter. Skips the document
+    // context block (it would corrupt the command line) and only applies to
+    // attachment-free prompts (paths after a command make no sense).
+    const isTuiTrigger =
+      (prompt.startsWith('/') || prompt.startsWith('#')) && attachments.length === 0;
 
-  // NIM-819: the claude TUI only opens its slash-command/memory mode when
-  // / or # arrives as the FIRST interactive keystroke on an empty prompt — a
-  // bulk-pasted "/clear" is treated as literal text. Write the trigger char as
-  // its own keystroke, then the remainder, then Enter. Skips the document
-  // context block (it would corrupt the command line) and only applies to
-  // attachment-free prompts (paths after a command make no sense).
-  const isTuiTrigger =
-    (prompt.startsWith('/') || prompt.startsWith('#')) && attachments.length === 0;
-
-  if (isTuiTrigger) {
-    deps.writeToTerminal(input.sessionId, prompt[0]);
-    await deps.delay(SUBMIT_WRITE_GAP_MS);
-    if (prompt.length > 1) {
-      deps.writeToTerminal(input.sessionId, prompt.slice(1));
+    if (isTuiTrigger) {
+      const answer = startTyping();
+      if (answer !== 'go') return declined(answer);
+      write(prompt[0]);
       await deps.delay(SUBMIT_WRITE_GAP_MS);
-    }
-    // NIM-851: writing `/` first opens the claude TUI's slash-command
-    // autocomplete menu, and that menu (a) fuzzy-matches command DESCRIPTIONS
-    // not just names — typing "implement" surfaces `/investigate` ("...before
-    // implementing") and `/session-cleanup` ("...implementing -> validating") —
-    // and (b) hijacks Enter to run the HIGHLIGHTED row instead of the literal
-    // typed text. For a bare command (no args) the menu stays open through
-    // Enter, so a stale/recency-shifted highlight runs the wrong command (real
-    // incident: typed `/implement`, ran `/investigate` with empty args). Type a
-    // trailing space first: it ends the command token and dismisses the menu
-    // (verified on claude 2.1.177), so Enter submits the literal command.
-    // Commands WITH args already closed the menu via their separating space;
-    // bare `/` and `#` memory mode are different UIs and left untouched.
-    const isBareSlashCommand =
-      prompt.startsWith('/') && prompt.length > 1 && !/\s/.test(prompt);
-    if (isBareSlashCommand) {
-      deps.writeToTerminal(input.sessionId, ' ');
-      await deps.delay(SUBMIT_WRITE_GAP_MS);
-    }
-    deps.writeToTerminal(input.sessionId, SUBMIT_TERMINATOR);
-  } else {
-    const ptyText = composeClaudeCliPtySubmission({
-      prompt,
-      attachments,
-      documentContext: input.documentContext,
-    });
-    if (!ptyText) {
-      return { submitted: false };
-    }
+      if (prompt.length > 1) {
+        write(prompt.slice(1));
+        await deps.delay(SUBMIT_WRITE_GAP_MS);
+      }
+      // NIM-851: writing `/` first opens the claude TUI's slash-command
+      // autocomplete menu, and that menu (a) fuzzy-matches command DESCRIPTIONS
+      // not just names — typing "implement" surfaces `/investigate` ("...before
+      // implementing") and `/session-cleanup` ("...implementing -> validating") —
+      // and (b) hijacks Enter to run the HIGHLIGHTED row instead of the literal
+      // typed text. For a bare command (no args) the menu stays open through
+      // Enter, so a stale/recency-shifted highlight runs the wrong command (real
+      // incident: typed `/implement`, ran `/investigate` with empty args). Type a
+      // trailing space first: it ends the command token and dismisses the menu
+      // (verified on claude 2.1.177), so Enter submits the literal command.
+      // Commands WITH args already closed the menu via their separating space;
+      // bare `/` and `#` memory mode are different UIs and left untouched.
+      const isBareSlashCommand =
+        prompt.startsWith('/') && prompt.length > 1 && !/\s/.test(prompt);
+      if (isBareSlashCommand) {
+        write(' ');
+        await deps.delay(SUBMIT_WRITE_GAP_MS);
+      }
+      write(SUBMIT_TERMINATOR);
+      entered = true;
+    } else {
+      const ptyText = composeClaudeCliPtySubmission({
+        prompt,
+        attachments,
+        documentContext: input.documentContext,
+      });
+      if (!ptyText) {
+        return { submitted: false };
+      }
 
-    // Wrapped, so the CLI sees one paste instead of one per PTY fragment.
-    // The slash/# branch above is deliberately NOT wrapped: the trigger char
-    // has to land as a real keystroke to open the TUI's command menu.
-    deps.writeToTerminal(
-      input.sessionId,
-      BRACKETED_PASTE_START + ptyText + BRACKETED_PASTE_END,
-    );
-    await deps.delay(submitWriteGapMs(Buffer.byteLength(ptyText, 'utf8')));
-    deps.writeToTerminal(input.sessionId, SUBMIT_TERMINATOR);
+      // Wrapped, so the CLI sees one paste instead of one per PTY fragment.
+      // The slash/# branch above is deliberately NOT wrapped: the trigger char
+      // has to land as a real keystroke to open the TUI's command menu.
+      const answer = startTyping();
+      if (answer !== 'go') return declined(answer);
+      write(BRACKETED_PASTE_START + ptyText + BRACKETED_PASTE_END);
+      await deps.delay(submitWriteGapMs(Buffer.byteLength(ptyText, 'utf8')));
+      write(SUBMIT_TERMINATOR);
+      entered = true;
+    }
+  } finally {
+    (finishTyping as ((entered: boolean) => void) | null)?.(entered);
   }
 
   // Log the CLEAN typed prompt (+ attachment chips), NOT the path-augmented PTY

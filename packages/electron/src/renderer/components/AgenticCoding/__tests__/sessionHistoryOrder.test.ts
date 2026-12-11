@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { createCommittedRankBuilder, createSessionOrder, getLiveSessionOrderTimestamp } from '../sessionHistoryOrder';
+import { compareManualOrder, createCommittedRankBuilder, createSessionOrder, getLiveSessionOrderTimestamp, manualOrderRanks, moveInManualOrder, seedManualOrder } from '../sessionHistoryOrder';
 
 const a = { id: 'a', createdAt: 10, updatedAt: 30 };
 const b = { id: 'b', createdAt: 20, updatedAt: 25 };
@@ -38,5 +38,35 @@ describe('session history ordering', () => {
     expect([...build(new Map([['a', 1], ['b', 1], ['c', 2]])).keys()]).toEqual(['c', 'a', 'b']);
     const fresh = createCommittedRankBuilder(registry, new Map());
     expect([...fresh(new Map()).keys()]).toEqual(['b', 'c', 'a']);
+  });
+});
+
+describe('manual session order (#2028)', () => {
+  it('lists sessions missing from the saved order first, newest first, then the saved order', () => {
+    const ranks = manualOrderRanks(['b', 'a']);
+    const rows = [
+      { id: 'a', createdAt: 30 },
+      { id: 'b', createdAt: 10 },
+      { id: 'new-old', createdAt: 40 },
+      { id: 'new-newest', createdAt: 50 },
+    ];
+    const sorted = [...rows].sort((x, y) => compareManualOrder(ranks, x, y));
+    expect(sorted.map(r => r.id)).toEqual(['new-newest', 'new-old', 'b', 'a']);
+  });
+
+  it('lands a dropped session before or after the row it was dropped on', () => {
+    expect(moveInManualOrder(['a', 'b', 'c', 'd'], [], 'd', 'b', 'before')).toEqual(['a', 'd', 'b', 'c']);
+    expect(moveInManualOrder(['a', 'b', 'c', 'd'], [], 'a', 'c', 'after')).toEqual(['b', 'c', 'a', 'd']);
+  });
+
+  it('fixes sessions not yet in the order at their shown place before moving, keeping other ids', () => {
+    // Shown: new1, new2 (not saved yet, so on top), then a, b. 'x' is a worktree group key elsewhere.
+    expect(moveInManualOrder(['a', 'x', 'b'], ['new1', 'new2', 'a', 'b'], 'b', 'new2', 'before'))
+      .toEqual(['new1', 'b', 'new2', 'a', 'x']);
+  });
+
+  it('keeps a saved order when Manual is chosen again, and seeds it from the shown order only when empty', () => {
+    expect(seedManualOrder([], ['p', 'a', 'b'])).toEqual(['p', 'a', 'b']);
+    expect(seedManualOrder(['b', 'a'], ['p', 'a', 'b'])).toEqual(['b', 'a']);
   });
 });

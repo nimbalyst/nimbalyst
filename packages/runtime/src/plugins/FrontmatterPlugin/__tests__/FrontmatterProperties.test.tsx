@@ -38,7 +38,8 @@ describe('FrontmatterProperties', () => {
     const input = screen.getByPlaceholderText('Property name');
     fireEvent.change(input, { target: { value: 'owner' } });
     fireEvent.keyDown(input, { key: 'Enter' });
-    expect(content()).toMatch(/owner: ''/);
+    // Either quoting is the empty string; the splicing writer emits "".
+    expect(content()).toMatch(/owner: (''|"")/);
     screen.getByText('owner');
   });
 

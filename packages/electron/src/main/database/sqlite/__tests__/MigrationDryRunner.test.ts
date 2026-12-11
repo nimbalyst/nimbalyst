@@ -9,6 +9,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
+import { copyPGliteTemplate } from '../../../services/testSupport/pgliteTemplate';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -38,7 +39,8 @@ describe('MigrationDryRunner', () => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nim-dryrun-'));
     userDataPath = tmp;
     pgliteDir = path.join(userDataPath, 'pglite-db');
-    fs.mkdirSync(pgliteDir, { recursive: true });
+    // A copy of an initialized dataDir: this file tests the dry run, not initdb.
+    await copyPGliteTemplate(pgliteDir);
 
     pglite = new PGlite({ dataDir: pgliteDir });
     await (pglite as unknown as { waitReady: Promise<void> }).waitReady;

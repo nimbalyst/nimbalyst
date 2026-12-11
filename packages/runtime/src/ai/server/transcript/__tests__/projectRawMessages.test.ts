@@ -518,6 +518,19 @@ describe('projectRawMessagesToViewMessages', () => {
     ]);
   });
 
+  it('carries the raw input row id onto user messages so a click can name its fork point (#2117)', async () => {
+    const vms = await projectRawMessagesToViewMessages([
+      raw({ id: 41, direction: 'input', content: JSON.stringify({ prompt: 'first' }) }),
+      raw({ id: 42, content: JSON.stringify({ type: 'assistant', uuid: 'a1', message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] } }) }),
+      raw({ id: 43, direction: 'input', content: JSON.stringify({ prompt: 'second' }) }),
+    ], 'claude-code');
+    expect(vms.map(vm => [vm.type, vm.rawMessageId])).toEqual([
+      ['user_message', 41],
+      ['assistant_message', undefined],
+      ['user_message', 43],
+    ]);
+  });
+
   it('rawMessagesToCanonicalEvents assigns sequential ids and sequences', async () => {
     const messages: RawMessage[] = [
       raw({ id: 1, direction: 'input', content: JSON.stringify({ prompt: 'first' }) }),

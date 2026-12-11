@@ -12,6 +12,7 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 
 import { ModelRegistry } from '../ModelRegistry';
+import { LMStudioProvider } from '../providers/LMStudioProvider';
 import { AI_PROVIDER_TYPES, type AIModel, type AIProviderType } from '../types';
 
 type ModelRegistryInternals = {
@@ -184,5 +185,63 @@ describe('ModelRegistry catalog cache', () => {
     expect(await ModelRegistry.getModelsForProvider('openai', undefined, 'new-key'))
       .toEqual([model('openai', 'new')]);
     expect(fetchFresh).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('ModelRegistry LM Studio default URL', () => {
+  // Model discovery must probe the same server the provider connects to when
+  // the user never edited the URL (the provider defaults to 8234).
+  it('discovers models at the provider default URL when no URL is saved', async () => {
+    const getModels = vi.spyOn(LMStudioProvider, 'getModels').mockResolvedValue([]);
+
+    await ModelRegistry.getModelsForProvider('lmstudio', undefined, undefined, undefined);
+
+    expect(getModels).toHaveBeenCalledWith('http://127.0.0.1:8234');
+  });
+});
+
+describe('Gemini catalog and the language server (#1895)', () => {
+  it('a catalog read never starts the server, even with Antigravity installed', async () => {
+    const { GeminiAntigravityProvider } = await import('../providers/GeminiAntigravityProvider');
+    const { AntigravityServerManager } = await import('../providers/geminiAntigravity/AntigravityServerManager');
+    const server = AntigravityServerManager.shared();
+    vi.spyOn(AntigravityServerManager, 'isInstalled').mockReturnValue(true);
+    vi.spyOn(server, 'findRunningEndpoint').mockResolvedValue(null);
+    const start = vi.spyOn(server, 'ensureRunning');
+
+    await GeminiAntigravityProvider.getModels();
+
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('announces a catalog change and drops the cached placeholder when a server comes up', async () => {
+    const { GeminiAntigravityProvider } = await import('../providers/GeminiAntigravityProvider');
+    const { AntigravityServerManager } = await import('../providers/geminiAntigravity/AntigravityServerManager');
+    const server = AntigravityServerManager.shared();
+    vi.spyOn(AntigravityServerManager, 'isInstalled').mockReturnValue(false);
+    vi.spyOn(server, 'findRunningEndpoint').mockResolvedValue(null);
+    // Registers the catalog hook; answers with the placeholder.
+    await GeminiAntigravityProvider.getModels();
+    const changed = vi.fn();
+    const unsubscribe = ModelRegistry.onCatalogChanged(changed);
+
+    const fetch = vi.spyOn(registryInternals, 'fetchFreshModels')
+      .mockResolvedValueOnce([{ id: 'antigravity-gemini-agent:flash-auto', name: 'Gemini (Desktop default)', provider: 'antigravity-gemini-agent' }])
+      .mockResolvedValueOnce([{ id: 'antigravity-gemini-agent:gemini-4-carbon', name: 'Gemini 4 Carbon', provider: 'antigravity-gemini-agent' }]);
+    expect((await ModelRegistry.getModelsForProvider('antigravity-gemini-agent', undefined)).map(m => m.name))
+      .toEqual(['Gemini (Desktop default)']);
+
+    // A session (or an explicit menu-open start) brings the server up.
+    vi.spyOn(server as unknown as { discoverRunningHub: () => Promise<unknown> }, 'discoverRunningHub')
+      .mockResolvedValue({ httpsPort: 1, csrf: 'x', owned: false });
+    await server.ensureRunning();
+
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledWith('antigravity-gemini-agent'));
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect((await ModelRegistry.getModelsForProvider('antigravity-gemini-agent', undefined)).map(m => m.name))
+      .toEqual(['Gemini 4 Carbon']);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    unsubscribe();
+    server.clearEndpoint();
   });
 });

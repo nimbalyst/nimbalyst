@@ -12,7 +12,7 @@
  */
 
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TranscriptViewMessage } from '../../../../ai/server/transcript/TranscriptProjector';
 import { RichTranscriptView } from '../RichTranscriptView';
@@ -110,4 +110,16 @@ describe('live turn elapsed counter', () => {
     screen.getByText('Waiting on background task: Run the gates');
     screen.getByTestId('turn-elapsed');
   });
+});
+
+it('lets the reader expand the exact latest addition and clears it for a turn without additions', () => {
+  const props = { sessionId: 'inspector', sessionStatus: 'idle', messages: [userTurn], provider: 'claude-code' };
+  const { rerender } = render(
+    <RichTranscriptView {...props} promptAdditions={{ systemPromptAddition: 'Private preview\nsecond line', userMessageAddition: null, timestamp: 12 }} />
+  );
+  const control = screen.getByText('System Prompt Addition', { selector: 'button' });
+  fireEvent.click(control);
+  expect(screen.getByText('Private preview second line').textContent).toBe('Private preview\nsecond line');
+  rerender(<RichTranscriptView {...props} promptAdditions={{ systemPromptAddition: null, userMessageAddition: null, timestamp: 13 }} />);
+  expect(screen.queryByText('Latest prompt additions')).toBeNull();
 });

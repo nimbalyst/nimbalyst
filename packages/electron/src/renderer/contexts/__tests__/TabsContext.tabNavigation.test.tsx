@@ -4,8 +4,10 @@ import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   TabsProvider,
+  useActiveTabFileInfo,
   useTabNavigationShortcuts,
   useTabs,
+  useTabsActions,
 } from '../TabsContext';
 
 const nextTabListeners = new Set<() => void>();
@@ -39,7 +41,7 @@ function wrapper({ children }: { children: React.ReactNode }) {
 }
 
 describe('useTabNavigationShortcuts', () => {
-  it('lets only the active mode own the menu listeners and navigate its tabs', () => {
+  it('moves only the active mode\'s tabs, through one central menu listener', () => {
     const { result, rerender } = renderHook(
       ({ isActive }: { isActive: boolean }) => {
         const tabs = useTabs();
@@ -69,8 +71,36 @@ describe('useTabNavigationShortcuts', () => {
     act(() => previousTabListeners.forEach((listener) => listener()));
     expect(result.current.activeTab?.filePath).toBe('collab://documents/first');
 
+    // One central listener stays installed; an inactive mode stops reacting.
     rerender({ isActive: false });
-    expect(nextTabListeners.size).toBe(0);
-    expect(previousTabListeners.size).toBe(0);
+    act(() => nextTabListeners.forEach((listener) => listener()));
+    expect(result.current.activeTab?.filePath).toBe('collab://documents/first');
+    expect(onNextTab).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('useActiveTabFileInfo', () => {
+  // The Files-mode chat shows "Context: <file>" from this value. It must follow
+  // tab close without the caller re-rendering for some other reason.
+  it('follows the active tab and clears when the last tab closes', () => {
+    const { result } = renderHook(
+      () => ({ actions: useTabsActions(), info: useActiveTabFileInfo() }),
+      { wrapper },
+    );
+    expect(result.current.info.filePath).toBeNull();
+
+    let firstId: string | null = null;
+    let secondId: string | null = null;
+    act(() => {
+      firstId = result.current.actions.addTab('collab://documents/first');
+      secondId = result.current.actions.addTab('collab://documents/second');
+    });
+    expect(result.current.info.filePath).toBe('collab://documents/second');
+
+    act(() => result.current.actions.removeTab(secondId!));
+    expect(result.current.info.filePath).toBe('collab://documents/first');
+
+    act(() => result.current.actions.removeTab(firstId!));
+    expect(result.current.info).toEqual({ filePath: null, fileName: null });
   });
 });

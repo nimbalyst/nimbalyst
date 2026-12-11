@@ -4,6 +4,7 @@ import {
   PENDING_REVEAL_TTL_MS,
   hasEditorReveal,
   registerEditorRevealHandler,
+  registerHeadingRevealHandler,
   resetEditorRevealCommand,
   revealEditorPosition,
 } from '../editorRevealCommand';
@@ -110,5 +111,48 @@ describe('editorRevealCommand', () => {
     expect(hasEditorReveal({ openFind: vi.fn() })).toBe(false);
     expect(hasEditorReveal(null)).toBe(false);
     expect(hasEditorReveal(undefined)).toBe(false);
+  });
+
+  // Team documents and personal pages load their content after the handler
+  // registers, so a heading reveal polls. Closing the tab must stop the poll
+  // instead of running callbacks against a detached editor.
+  it('polls for a heading until it appears and stops polling once unregistered', () => {
+    vi.useFakeTimers();
+    let headingExists = false;
+    const tryReveal = vi.fn(() => headingExists);
+    const unregister = registerHeadingRevealHandler('/workspace/d.md', tryReveal);
+
+    revealEditorPosition('/workspace/d.md', { anchor: 'install' });
+    expect(tryReveal).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(250);
+    expect(tryReveal).toHaveBeenCalledTimes(3);
+
+    headingExists = true;
+    vi.advanceTimersByTime(100);
+    expect(tryReveal).toHaveBeenCalledTimes(4);
+    expect(tryReveal).toHaveBeenLastCalledWith('install');
+    vi.advanceTimersByTime(1000);
+    expect(tryReveal).toHaveBeenCalledTimes(4);
+
+    headingExists = false;
+    revealEditorPosition('/workspace/d.md', { anchor: 'usage' });
+    expect(tryReveal).toHaveBeenCalledTimes(5);
+    unregister();
+    vi.advanceTimersByTime(5000);
+    expect(tryReveal).toHaveBeenCalledTimes(5);
+  });
+
+  it('ignores line-only requests in the heading handler and gives up after the poll budget', () => {
+    vi.useFakeTimers();
+    const tryReveal = vi.fn(() => false);
+    const unregister = registerHeadingRevealHandler('/workspace/e.md', tryReveal);
+
+    revealEditorPosition('/workspace/e.md', { line: 4 });
+    expect(tryReveal).not.toHaveBeenCalled();
+
+    revealEditorPosition('/workspace/e.md', { anchor: 'missing' });
+    vi.advanceTimersByTime(10_000);
+    expect(tryReveal).toHaveBeenCalledTimes(21);
+    unregister();
   });
 });

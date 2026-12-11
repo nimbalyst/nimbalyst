@@ -32,18 +32,24 @@ function deferred() {
 let update: (data: { fileTree: Tree; rootPath?: string }) => void;
 let cleanup: () => void;
 const refresh = vi.fn<(path: string) => Promise<Tree>>();
+const fullRead = vi.fn<(path: string) => Promise<Tree>>();
+const listing = vi.fn<(path: string) => Promise<Tree | null>>();
+const handlers: Record<string, (data: any) => void> = {};
 
 beforeEach(async () => {
   refresh.mockReset();
+  fullRead.mockReset().mockImplementation(async () => chain(1, 20, leaf('old.ts')));
+  listing.mockReset();
   store.set(workspaceRootPathsAtom, []);
   store.set(fileTreeLoadedAtom, false);
   store.set(expandedDirsAtom, new Set(paths));
   vi.stubGlobal('window', { electronAPI: {
-    invoke: async () => ({ success: true, folders: ['/proj'] }),
-    getFolderContents: async () => chain(1, 20, leaf('old.ts')),
+    invoke: async (channel: string, arg: unknown) =>
+      channel === 'get-folder-listing' ? listing(arg as string) : { success: true, folders: ['/proj'] },
+    getFolderContents: fullRead,
     refreshFolderContents: refresh,
     onWorkspaceFileTreeUpdated: (callback: typeof update) => { update = callback; return () => {}; },
-    on: () => () => {},
+    on: (channel: string, callback: (data: any) => void) => { handlers[channel] = callback; return () => {}; },
   } });
   cleanup = initFileTreeListeners('/proj');
   await vi.waitFor(() => expect(store.get(fileTreeLoadedAtom)).toBe(true));
@@ -88,4 +94,43 @@ it('ignores an older refresh that finishes after a newer watcher refresh', async
   older.resolve(chain(10, 20, leaf('deleted.ts')));
   await older.promise;
   expect(visibleFiles()).toEqual(['new.ts']);
+});
+
+// A changed folder is re-listed one level deep and keeps the subtrees it
+// already holds; only a new subfolder is read in full. A root rebuild instead
+// re-walked the whole project (HomeScanner: 389,492 items, 68.1MB).
+const dir = (path: string): RendererFileTreeItem => ({
+  name: path.split('/').pop()!, path, type: 'directory', children: [], childrenTruncated: true,
+});
+const file = (path: string): RendererFileTreeItem => ({ name: path.split('/').pop()!, path, type: 'file' });
+
+it('a file added in a folder relists that folder and keeps its loaded subfolders', async () => {
+  fullRead.mockClear();
+  listing.mockImplementation(async (folder) =>
+    folder === paths[4] ? [dir(paths[5]), file(`${paths[4]}/new.md`)] : null);
+  handlers['workspace-file-tree-folders-changed']({ rootPath: '/proj', folders: [paths[4]] });
+
+  await vi.waitFor(() => expect(visibleFiles()).toEqual(['old.ts', 'new.md']));
+  expect(fullRead).not.toHaveBeenCalled();
+  expect(listing.mock.calls.map(([folder]) => folder)).toEqual([paths[4]]);
+});
+
+it('a new subfolder is read in full', async () => {
+  fullRead.mockClear();
+  const fresh = `${paths[4]}/fresh`;
+  store.set(expandedDirsAtom, new Set([...paths, fresh]));
+  listing.mockImplementation(async (folder) => folder === paths[4] ? [dir(paths[5]), dir(fresh)] : null);
+  fullRead.mockImplementation(async (folder) => folder === fresh ? [file(`${fresh}/inside.md`)] : []);
+  handlers['workspace-file-tree-folders-changed']({ rootPath: '/proj', folders: [paths[4]] });
+
+  await vi.waitFor(() => expect(visibleFiles()).toEqual(['old.ts', 'inside.md']));
+  expect(fullRead.mock.calls.map(([folder]) => folder)).toEqual([fresh]);
+});
+
+it('a folder that no longer exists is removed by relisting the nearest one that does', async () => {
+  listing.mockImplementation(async (folder) => folder === paths[18] ? [] : null);
+  handlers['workspace-file-tree-folders-changed']({ rootPath: '/proj', folders: [paths[19]] });
+
+  await vi.waitFor(() => expect(visibleFiles()).toEqual([]));
+  expect(listing.mock.calls.map(([folder]) => folder)).toEqual([paths[19], paths[18]]);
 });

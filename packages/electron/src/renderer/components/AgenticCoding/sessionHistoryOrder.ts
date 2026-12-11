@@ -101,3 +101,53 @@ export function createSessionOrder({
 
 function compareNumbersDesc(a: number, b: number): number { return b - a; }
 function compareNumbersAsc(a: number, b: number): number { return a - b; }
+
+// Manual order (#2028). The saved order is a list of row keys (session ids, and
+// worktree, blitz or loop ids for group rows). Rows not in it yet are new since
+// it was saved, and sit above it, newest first, so activity never moves a row.
+
+export function manualOrderRanks(order: readonly string[]): Map<string, number> {
+  return new Map(order.map((id, index) => [id, index]));
+}
+
+export function compareManualOrder(
+  ranks: ReadonlyMap<string, number>,
+  a: { id: string; createdAt: number },
+  b: { id: string; createdAt: number },
+): number {
+  const rankA = ranks.get(a.id);
+  const rankB = ranks.get(b.id);
+  if (rankA === undefined && rankB === undefined) {
+    return compareNumbersDesc(a.createdAt, b.createdAt) || a.id.localeCompare(b.id);
+  }
+  if (rankA === undefined) return -1;
+  if (rankB === undefined) return 1;
+  return rankA - rankB;
+}
+
+/**
+ * Move `sourceId` to just before or after `targetId`. `shownSiblings` is the
+ * order the target's siblings are shown in; any of them missing from the saved
+ * order are first written at the top in that shown order, so the drop lands
+ * where the user saw it. Every other saved id keeps its place.
+ */
+export function moveInManualOrder(
+  order: readonly string[],
+  shownSiblings: readonly string[],
+  sourceId: string,
+  targetId: string,
+  placement: 'before' | 'after',
+): string[] {
+  const saved = new Set(order);
+  const next = [...shownSiblings.filter((id) => !saved.has(id)), ...order];
+  if (!next.includes(targetId)) next.unshift(targetId);
+  const without = next.filter((id) => id !== sourceId);
+  const targetIndex = without.indexOf(targetId);
+  without.splice(placement === 'before' ? targetIndex : targetIndex + 1, 0, sourceId);
+  return without;
+}
+
+/** Choosing Manual restores a saved order; with none saved, the order on screen becomes it. */
+export function seedManualOrder(saved: readonly string[], shown: readonly string[]): string[] {
+  return saved.length > 0 ? [...saved] : [...shown];
+}

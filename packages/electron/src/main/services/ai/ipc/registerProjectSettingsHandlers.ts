@@ -74,7 +74,7 @@ export function registerProjectSettingsHandlers(ctx: AIServiceContext): void {
     const showToolCalls = ctx.getSettingsStore().get('showToolCalls', false) as boolean;
     const chatShowToolCalls = ctx.getSettingsStore().get('chatShowToolCalls', true) as boolean;
     const aiDebugLogging = ctx.getSettingsStore().get('aiDebugLogging', false) as boolean;
-    const showPromptAdditions = ctx.getSettingsStore().get('showPromptAdditions', false) as boolean;
+    const showPromptAdditions = ctx.getSettingsStore().get('showPromptAdditionsInChat', false) as boolean;
     const defaultProvider = ctx.getSettingsStore().get('defaultProvider', 'claude-code') as string;
 
     const globalSettings = {

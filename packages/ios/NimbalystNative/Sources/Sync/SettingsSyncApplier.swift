@@ -40,6 +40,37 @@ enum SettingsSyncApplier {
         return .success(Accepted(payload: payload, settings: settings))
     }
 
+    /// Decodes a broadcast, rejects one older than what this desktop last had
+    /// applied, records the new watermark, and persists the model catalog
+    /// (models, providers, model labels). Everything persisted here is behind
+    /// the freshness guard, so a replayed broadcast cannot rewind the catalog.
+    static func receive(
+        _ data: Data,
+        crypto: CryptoManager,
+        versions: AppliedSettingsVersionStore,
+        defaults: UserDefaults = .standard
+    ) -> Result<Accepted, Failure> {
+        let accepted: Accepted
+        switch decode(data, crypto: crypto) {
+        case .failure(let failure): return .failure(failure)
+        case .success(let value): accepted = value
+        }
+        let payload = accepted.payload
+        // #NIM-5921: the desktop's counter restarts at zero on every desktop
+        // launch, so a rejoin used to replay an old payload -- including the
+        // OpenAI credential -- over newer state.
+        guard isFresh(
+            version: payload.version,
+            timestamp: payload.timestamp,
+            lastApplied: versions.lastApplied(deviceId: payload.deviceId)
+        ) else {
+            return .failure(.stale)
+        }
+        versions.record(deviceId: payload.deviceId, version: payload.version, timestamp: payload.timestamp)
+        ModelPreferences.saveSyncedCatalog(from: accepted.settings, defaults: defaults)
+        return .success(accepted)
+    }
+
     /// Whether a broadcast describes newer state than what we last applied.
     ///
     /// Older desktops reset `version` on launch. Order by timestamp first so
@@ -54,7 +85,8 @@ enum SettingsSyncApplier {
         return version > lastApplied.version
     }
 
-    /// Applies everything that is not `SyncManager` published state.
+    /// Applies everything that is not `SyncManager` published state or the
+    /// model catalog (persisted by `receive`).
     static func apply(_ settings: SyncedSettings) {
         do {
             if try applySyncedOpenAIKey(
@@ -89,10 +121,6 @@ enum SettingsSyncApplier {
             currentSettings.save()
         }
         #endif
-
-        if let models = settings.availableModels {
-            ModelPreferences.saveAvailableModels(models, defaultModel: settings.defaultModel)
-        }
 
         let metaAgentEnabled = settings.metaAgentEnabled ?? false
         FeaturePreferences.setMetaAgentEnabled(metaAgentEnabled)

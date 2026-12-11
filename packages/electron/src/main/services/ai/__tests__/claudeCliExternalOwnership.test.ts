@@ -18,6 +18,7 @@ vi.mock("../supersedeOpenQuestions", () => ({
 }));
 vi.mock("../claudeCliSubmit", () => ({
   submitClaudeCliPrompt: ownership.submit,
+  ptyWriteDelay: async () => {},
 }));
 vi.mock("../claudeCliUserPromptLog", () => ({
   logClaudeCliUserPrompt: ownership.raw,
@@ -31,7 +32,9 @@ vi.mock("../claudeCliRevealTerminal", () => ({
   broadcastClaudeCliRevealTerminal: vi.fn(),
 }));
 vi.mock("../../ClaudeSettingsManager", () => ({ ClaudeSettingsManager: {} }));
-vi.mock("@nimbalyst/runtime", () => ({ AgentMessagesRepository: {} }));
+vi.mock("@nimbalyst/runtime/storage/repositories/AgentMessagesRepository", () => ({
+  AgentMessagesRepository: {},
+}));
 
 // Test singleton coordination without initializing the host's file, auth,
 // extension, or auto-naming services through their runtime barrel imports.
@@ -55,6 +58,7 @@ vi.mock("../../PermissionService", () => ({
 }));
 vi.mock("../../../utils/store", () => ({
   getDefaultEffortLevel: () => undefined,
+  getDefaultEffortLevelForModel: () => undefined,
 }));
 vi.mock("../../attachments/attachmentStagingRoot", () => ({
   resolveAttachmentStagingAllowDirectories: () => [],

@@ -1,6 +1,7 @@
 import { getPatternDisplayName } from '../../types';
-import { buildToolDescription, generateToolPattern } from '../../permissions/toolPermissionHelpers';
+import { buildToolDescription, generateToolPattern, getCommandDescription } from '../../permissions/toolPermissionHelpers';
 import { constrainPermissionResponse, isHookAsk, permissionPromptHints, type PermissionPromptHints, type UserDecisionRequirement } from '../../permissions/permissionPromptPolicy';
+import { createPermissionExpiredMessage, permissionExpiryReason } from '../../permissions/permissionExpiry';
 import { hasShellChainingOperators, splitOnShellOperators, stripHeredocs } from '../../permissions/BashCommandAnalyzer';
 
 export type ToolAuthorizationDecision = {
@@ -147,6 +148,8 @@ export async function handleToolPermissionWithService(
     requiresUserDecision,
   } = params;
 
+  // Set once the prompt card is in the transcript, so an expiry can close it.
+  let loggedRequestId: string | undefined;
   try {
     const requestId = `tool-${sessionId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const pattern = generateToolPattern(toolName, input);
@@ -173,6 +176,7 @@ export async function handleToolPermissionWithService(
           requestId,
           toolName,
           rawCommand: toolName === 'Bash' ? input?.command || '' : toolDescription,
+          description: getCommandDescription(toolName, input),
           pattern,
           patternDisplayName: patternDisplay,
           isDestructive,
@@ -182,6 +186,7 @@ export async function handleToolPermissionWithService(
         }
       })
     );
+    loggedRequestId = requestId;
 
     const response = await deps.requestToolPermission({
       ...permissionPromptHints(options),
@@ -214,6 +219,7 @@ export async function handleToolPermissionWithService(
       toolName,
       error: error instanceof Error ? error.message : 'Unknown error',
     });
+    await persistExpiredPermission(deps, sessionId, loggedRequestId, error);
     return {
       behavior: 'deny',
       message: error instanceof Error ? error.message : 'Permission request cancelled'
@@ -291,6 +297,7 @@ export async function handleToolPermissionFallback(
           requestId,
           toolName,
           rawCommand,
+          description: getCommandDescription(toolName, input),
           pattern,
           patternDisplayName: patternDisplay,
           isDestructive,
@@ -412,9 +419,34 @@ export async function handleToolPermissionFallback(
       toolName,
       error: error instanceof Error ? error.message : 'Unknown error',
     });
+    await persistExpiredPermission(deps, sessionId, sessionId ? requestId : undefined, error);
     return {
       behavior: 'deny',
       message: error instanceof Error ? error.message : 'Permission request cancelled'
     };
+  }
+}
+
+/**
+ * Close the prompt card of a request that timed out or whose turn was aborted
+ * with a terminal "expired" result, so after reload or resume it is not shown
+ * as answerable and does not count as pending (#1987). Best effort: the tool
+ * call is already denied either way.
+ */
+async function persistExpiredPermission(
+  deps: { logAgentMessage: (sessionId: string, content: string) => Promise<void>; logSecurity: (message: string, data?: Record<string, unknown>) => void },
+  sessionId: string | undefined,
+  requestId: string | undefined,
+  error: unknown,
+): Promise<void> {
+  const reason = permissionExpiryReason(error);
+  if (!sessionId || !requestId || !reason) return;
+  try {
+    await deps.logAgentMessage(sessionId, createPermissionExpiredMessage(requestId, reason));
+  } catch (persistError) {
+    deps.logSecurity('[canUseTool] Failed to persist expired permission result:', {
+      requestId,
+      error: persistError instanceof Error ? persistError.message : 'Unknown error',
+    });
   }
 }

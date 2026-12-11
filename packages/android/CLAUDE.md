@@ -14,28 +14,6 @@ The Android app is:
 
 Voice agent features are intentionally out of scope for Android.
 
-## Package Structure
-
-```text
-packages/android/
-  app/
-    src/main/java/com/nimbalyst/app/
-      attachments/    # Image attachment preparation/compression
-      auth/           # Auth callback parsing
-      crypto/         # AES-GCM + PBKDF2 key derivation
-      data/           # Room entities, DAOs, repository
-      notifications/  # Android notification + FCM token plumbing
-      pairing/        # QR payload parsing and persistent pairing state
-      sync/           # WebSocket sync manager and wire protocol
-      transcript/     # WebView host and JS bridge
-      ui/             # Compose screens and app shell
-        theme/        # NimbalystColors, typography, shapes (dark only)
-        components/   # Shared badges, buttons, connection indicator
-    src/test/         # Unit tests
-  src/transcript/     # Shared React transcript bundle entrypoint/assets
-  scripts/            # Transcript asset sync helpers
-```
-
 ## Key Architecture Rules
 
 ### Transcript
@@ -59,7 +37,7 @@ packages/android/
 ### Styling
 
 - The app is dark only, like iOS. Colors come from `ui/theme/NimbalystColors.kt`, which mirrors iOS `NimbalystColors.swift` and the runtime's `darkThemeColors`; keep them in sync. `MaterialTheme.colorScheme` is mapped onto the same palette, so prefer it over hard-coded hex values.
-- Reuse `ui/components` (`PhaseBadge`, `ProviderBadge`, `ContextUsageBadge`, `ContextUsageBar`, `ConnectionIndicator`, `NimbalystPrimaryButton`) instead of restyling per screen. `ModelLabel` mirrors iOS `ModelLabel.swift`; update both when model tables change.
+- Reuse `ui/components` (`PhaseBadge`, `ProviderBadge`, `ContextUsageBadge`, `ContextUsageBar`, `ConnectionIndicator`, `NimbalystPrimaryButton`) instead of restyling per screen. `ModelLabel` mirrors iOS `ModelLabel.swift`: labels come from the desktop-synced `ModelCatalog`, with a generic fallback and no per-model tables.
 - User-facing copy goes in `res/values/strings.xml`. Refer to "the desktop app", never "your Mac".
 
 ### Deep links
@@ -121,25 +99,6 @@ Open `packages/android/` in Android Studio, not the repo root.
 
 - Read the root `CLAUDE.md` before changing this package.
 - Prefer following iOS behavior and naming when implementing cross-platform mobile features.
-- Do not commit secrets or local machine config such as:
-  - `app/google-services.json`
-  - `local.properties`
-  - build outputs
 - If Android Studio reports AGP incompatibility, the correct fix is usually to update Android Studio rather than downgrade AGP/Kotlin.
 - When changing sync protocol behavior, inspect the matching iOS code paths in this repo and the collab server code paths in the sibling `nimbalyst-collab` repository before editing.
 - When changing transcript bridge behavior, update or add Android tests in `app/src/test/` where possible.
-
-## Important Files
-
-| File | Purpose |
-| --- | --- |
-| `app/src/main/java/com/nimbalyst/app/NimbalystApplication.kt` | App-level dependency setup and startup wiring |
-| `app/src/main/java/com/nimbalyst/app/MainActivity.kt` | Activity entry point and deep-link handling |
-| `app/src/main/java/com/nimbalyst/app/ui/NimbalystAndroidApp.kt` | Root Compose app shell and navigation |
-| `app/src/main/java/com/nimbalyst/app/sync/SyncManager.kt` | Core mobile sync lifecycle and message handling |
-| `app/src/main/java/com/nimbalyst/app/sync/SyncProtocol.kt` | Android wire protocol types |
-| `app/src/main/java/com/nimbalyst/app/crypto/CryptoManager.kt` | Encryption and key derivation |
-| `app/src/main/java/com/nimbalyst/app/data/NimbalystDatabase.kt` | Room database definition |
-| `app/src/main/java/com/nimbalyst/app/transcript/TranscriptWebView.kt` | WebView transcript host |
-| `app/src/main/java/com/nimbalyst/app/transcript/TranscriptBridge.kt` | JS/native bridge handler |
-| `src/transcript/main.tsx` | Shared transcript app entry point for Android |

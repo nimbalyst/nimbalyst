@@ -39,10 +39,12 @@ export function trackTrackerMutation(params: {
   view: 'service' | 'detail' | 'agent_tool';
   client?: { sendEvent(eventName: string, properties?: Record<string | number, unknown>): void };
 }): void {
-  if (params.action === 'field_changed' && !fieldChangeThrottle.shouldEmit(`${params.itemId}:field_changed`)) {
-    return;
-  }
-  sendTeamAnalyticsEvent(params.client ?? AnalyticsService.getInstance(), 'tracker_item_mutated', {
+  const posthog = params.action !== 'field_changed' || fieldChangeThrottle.shouldEmit(`${params.itemId}:field_changed`);
+  // Existing injected clients represent the PostHog path. The real router also
+  // delivers suppressed volume events to UserCurrent; the item id stays local.
+  if (params.client && !posthog) return;
+  const client = params.client ?? { sendEvent: (name: string, props?: Record<string, unknown>) => AnalyticsService.getInstance().sendEvent(name, props, { posthog }) };
+  sendTeamAnalyticsEvent(client, 'tracker_item_mutated', {
     surface: 'desktop',
     actorType: params.actorType,
     action: params.action,

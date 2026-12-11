@@ -23,11 +23,12 @@ import { ModelIdentifier, type ChatAttachment, type SessionData } from '@nimbaly
 import { stripMcpPrefix } from '@nimbalyst/runtime/ai/server/interactivePromptTools';
 import type { SessionMeta } from '@nimbalyst/runtime';
 import deepEqual from 'fast-deep-equal';
-import { captureTranscriptMessages, preserveTranscriptMessageIdentity, reconcileTranscriptMessages } from '../transcriptReconciliation';
+import { captureTranscriptMessages, preserveTranscriptMessageIdentity, reconcileTranscriptMessages, warnOnDuplicateUserPrompt } from '../transcriptReconciliation';
 import { sessionLaunchCountsAtom } from './sessionLaunchCounts';
 import { sessionListMetadata } from './sessionListMetadata';
+import { isWorkstreamContainer, unreadSessionIdsInScope, type SessionListScope } from './sessionListFilter';
 import { workstreamStateAtom, setWorkstreamActiveChildAtom } from './workstreamState';
-import { clearSessionUnreadAtom } from './sessionActivity';
+import { clearSessionUnreadAtom, markSessionUnreadAtom } from './sessionActivity';
 import { aiInputHistoryAtom } from './aiInputUndo';
 
 // SessionMeta is imported from @nimbalyst/runtime (canonical type).
@@ -107,9 +108,22 @@ export const activeSessionIdAtom = atom<string | null>(null);
  * Set when AI is actively generating a response.
  * SessionListItem subscribes to show processing indicator.
  */
-export const sessionProcessingAtom = atomFamily((_sessionId: string) =>
-  atom(false)
+// Each write gets a fresh identity, including same-value lifecycle writes.
+// Async reconciliation uses it to avoid overwriting newer turn/composer state.
+export const sessionProcessingStateAtom = atomFamily((_sessionId: string) =>
+  atom<Readonly<{ processing: boolean; hasLocalWrite: boolean }>>({ processing: false, hasLocalWrite: false })
 );
+
+export const sessionProcessingAtom = atomFamily((sessionId: string) => {
+  const state = sessionProcessingStateAtom(sessionId);
+  return atom(
+    get => get(state).processing,
+    (get, set, update: boolean | ((previous: boolean) => boolean)) => {
+      const processing = typeof update === 'function' ? update(get(state).processing) : update;
+      set(state, { processing, hasLocalWrite: true });
+    },
+  );
+});
 
 /**
  * Per-session unread state.
@@ -256,7 +270,7 @@ export const sessionLastReadAtom = atomFamily((_sessionId: string) =>
 );
 
 /**
- * Prompt additions data for debugging (dev mode).
+ * Latest prompt additions reported by the provider.
  * Shows what was added to the prompt: system additions, user message additions,
  * and attachments.
  * Persists across navigation so the widget remains visible.
@@ -266,7 +280,6 @@ export interface PromptAdditionsData {
   userMessageAddition: string | null;
   attachments?: Array<{ type: string; filename: string; mimeType?: string; filepath?: string }>;
   timestamp: number;
-  messageIndex: number; // Index of user message this belongs to
 }
 
 export const sessionPromptAdditionsAtom = atomFamily((_sessionId: string) =>
@@ -726,6 +739,7 @@ export const updateSessionStoreAtom = atom(
       if (updates.tokenUsage !== undefined && deepEqual(current.tokenUsage, updates.tokenUsage)) {
         normalizedUpdates.tokenUsage = current.tokenUsage;
       }
+      if (updates.messages) warnOnDuplicateUserPrompt(sessionId, 'update', updates.messages);
       set(sessionStoreAtom(sessionId), { ...current, ...normalizedUpdates });
     }
 
@@ -1187,7 +1201,7 @@ export const loadSessionChildrenAtom = atom(
         'sessions:list-children',
         parentSessionId,
         workspacePath,
-        { includeArchived: false }
+        { includeArchived: false, includeUncommittedCounts: false }
       );
       // console.log('[loadSessionChildrenAtom] IPC result:', result);
       // The window may have switched projects while this was in flight.
@@ -1202,7 +1216,9 @@ export const loadSessionChildrenAtom = atom(
         const registry = new Map(get(sessionRegistryAtom));
         for (const child of result.children) {
           set(sessionParentIdAtom(child.id), child.parentSessionId ?? null);
-          registry.set(child.id, { ...registry.get(child.id), ...sessionListMetadata(child, workspacePath) });
+          const metadata = sessionListMetadata(child, workspacePath);
+          if (!metadata.remoteHostDeviceId) metadata.uncommittedCount = registry.get(child.id)?.uncommittedCount ?? 0;
+          registry.set(child.id, { ...registry.get(child.id), ...metadata });
         }
         set(sessionRegistryAtom, registry);
 
@@ -1218,11 +1234,12 @@ export const loadSessionChildrenAtom = atom(
         // - If no children (single session): use the parent session itself
         const isWrapper = registry.get(parentSessionId)?.sessionType === 'workstream';
         const tabIds = isWrapper ? childIds : [parentSessionId, ...childIds];
-        const newActiveChild = currentActive && tabIds.includes(currentActive) ? currentActive : tabIds[0] ?? parentSessionId;
+        // A workstream container is never a transcript: with no visible sessions it has no active tab.
+        const newActiveChild = currentActive && tabIds.includes(currentActive) ? currentActive : tabIds[0] ?? (isWrapper ? null : parentSessionId);
         // console.log('[loadSessionChildrenAtom] Setting activeChildId to:', newActiveChild);
 
         set(workstreamStateAtom(parentSessionId), {
-          type: childIds.length > 0 ? 'workstream' : registry.get(parentSessionId)?.worktreeId ? 'worktree' : 'single',
+          type: childIds.length > 0 || isWrapper ? 'workstream' : registry.get(parentSessionId)?.worktreeId ? 'worktree' : 'single',
           worktreeId: registry.get(parentSessionId)?.worktreeId ?? null,
           childSessionIds: childIds,
           activeChildId: newActiveChild,
@@ -1403,7 +1420,16 @@ export const reparentSessionAtom = atom(
       const selection = get(selectedWorkstreamAtom(workspacePath));
       const activeId = selection && get(workstreamStateAtom(selection.id)).activeChildId;
       set(sessionParentIdAtom(sessionId), newParentId);
-      set(updateSessionStoreAtom, { sessionId, updates: { parentSessionId: newParentId, createdBySessionId: restoreManagerId !== undefined ? restoreManagerId : newParentId } });
+      // Mirrors the store's move rule (#1858): the manager survives only while it is
+      // still an ancestor at the new position; an undo restores it explicitly.
+      const currentManagerId = registry.get(sessionId)?.createdBySessionId ?? null;
+      let keepsManager = false;
+      for (let id = newParentId, seen = new Set<string>(); id && !seen.has(id); id = registry.get(id)?.parentSessionId ?? null) {
+        seen.add(id);
+        if (id === currentManagerId) keepsManager = true;
+      }
+      const managerId = restoreManagerId !== undefined ? restoreManagerId : keepsManager ? currentManagerId : null;
+      set(updateSessionStoreAtom, { sessionId, updates: { parentSessionId: newParentId, createdBySessionId: managerId } });
       const updatedRegistry = get(sessionRegistryAtom);
       const nodes = buildSessionTree([...updatedRegistry.values()]);
       const reconcile = (node: typeof nodes[number]) => {
@@ -1445,284 +1471,68 @@ export const reparentSessionAtom = atom(
 );
 
 /**
- * Convert a single session into a workstream by:
- * 1. Creating a new parent session (the workstream root)
- * 2. Making the current session a child of the new parent
- * 3. Creating a new sibling session
- * Returns the new parent session ID.
- *
- * IMPORTANT: This operation is guarded against:
- * - Converting a session that already has a parent (is already a child)
- * - Converting a session that is already a workstream root (has children)
- * - Partial failures (rolls back parent creation if subsequent steps fail)
+ * Row that should open its inline title editor once it renders. Set when the
+ * user creates a workstream from the + menu so the default name is easy to change.
  */
-export const convertToWorkstreamAtom = atom(
+export const pendingSessionRenameAtom = atom<string | null>(null);
+
+/**
+ * Create a user-made workstream: an empty `workstream` container row marked
+ * `userWorkstream` so the sidebar never merges it into a single session, then
+ * move `sessionIds` into it. Moves go through `reparentSessionAtom`, which never
+ * assigns a manager, so the sessions inside stay peers.
+ *
+ * Returns the new workstream id, or null when the row could not be created.
+ * Sessions that fail to move stay where they were and are counted in `failed`.
+ */
+export const createWorkstreamAtom = atom(
   null,
-  async (get, set, { sessionId, workspacePath, model, skipSiblingCreation }: {
-    sessionId: string;
+  async (get, set, { workspacePath, title, sessionIds = [], select = false, rename = false }: {
     workspacePath: string;
-    model?: string;
-    /** When true, skip creating a new sibling session (used for drag-drop where another session takes that role) */
-    skipSiblingCreation?: boolean;
-  }) => {
-    if (!sessionId || !workspacePath || !window.electronAPI) {
-      return null;
-    }
-
-    try {
-      // Get current session data
-      const sessionData = get(sessionStoreAtom(sessionId));
-      if (!sessionData) {
-        console.error(`[sessions] Cannot convert to workstream: session ${sessionId} not found`);
-        return null;
-      }
-
-      // Don't convert if already has a parent (is already a child session)
-      if (sessionData.parentSessionId) {
-        console.error(`[sessions] Cannot convert to workstream: session ${sessionId} already has a parent`);
-        return null;
-      }
-
-      // Don't convert if the session is in a worktree. A worktree IS the workstream —
-      // wrapping a worktree-resident session in a workstream container produces a
-      // forbidden third layer (worktree → workstream → session). New sessions in a
-      // worktree should just be created as flat siblings, never via this conversion path.
-      if (sessionData.worktreeId) {
-        console.error(`[sessions] Cannot convert to workstream: session ${sessionId} is in worktree ${sessionData.worktreeId} (the worktree is already the workstream)`);
-        return null;
-      }
-
-      // Don't convert if already a workstream root (has children or isWorkstreamRoot flag)
-      // Check children in the atom first
-      const existingChildren = get(sessionChildrenAtom(sessionId));
-      if (existingChildren.length > 0) {
-        console.error(`[sessions] Cannot convert to workstream: session ${sessionId} already has children`);
-        return null;
-      }
-
-      // Also check database via registry for childCount
-      const registry = get(sessionRegistryAtom);
-      const sessionMeta = registry.get(sessionId);
-      if (sessionMeta?.childCount && sessionMeta.childCount > 0) {
-        console.error(`[sessions] Cannot convert to workstream: session ${sessionId} already has ${sessionMeta.childCount} children in database`);
-        return null;
-      }
-
-      // Check isWorkstreamRoot metadata flag
-      if (sessionData.metadata?.isWorkstreamRoot) {
-        console.error(`[sessions] Cannot convert to workstream: session ${sessionId} is already marked as workstream root`);
-        return null;
-      }
-
-      // Check if the original session is pinned - we'll transfer the pin to the parent workstream
-      const originalWasPinned = sessionMeta?.isPinned ?? false;
-
-      // Create a new parent session (the workstream root)
-      const parentId = crypto.randomUUID();
-      const createResult = await window.electronAPI.invoke('sessions:create', {
-        session: {
-          id: parentId,
-          provider: sessionData.provider || 'claude-code',
-          model: sessionData.model,
-          title: sessionData.title || 'Workstream',
-          sessionType: 'workstream',
-          metadata: {
-            isWorkstreamRoot: true,
-          },
-        },
-        workspaceId: workspacePath,
-        // The app manufactures this root to hold sessions the user already
-        // made; nobody asked for a new session, so it must not read as one.
-        launchSource: 'workstream_convert',
-      });
-
-      if (!createResult.success || !createResult.id) {
-        console.error('[sessions] Failed to create workstream parent session');
-        return null;
-      }
-
-      const parentSessionId = createResult.id;
-
-      // If the original session was pinned, transfer the pin to the new parent workstream
-      if (originalWasPinned) {
-        try {
-          await window.electronAPI.invoke('sessions:update-pinned', parentSessionId, true);
-        } catch (error) {
-          console.error('[sessions] Failed to pin parent workstream (non-fatal):', error);
-          // Continue anyway - pinning is not critical to the conversion
-        }
-      }
-
-      // Helper to clean up parent on failure
-      const rollbackParent = async () => {
-        try {
-          await window.electronAPI.invoke('sessions:delete', parentSessionId);
-          console.log(`[sessions] Rolled back parent session ${parentSessionId}`);
-        } catch (rollbackError) {
-          console.error(`[sessions] Failed to rollback parent session ${parentSessionId}:`, rollbackError);
-        }
-      };
-
-      // Update current session to be a child of the new parent
-      // Also unpin the original session if it was pinned (pin transfers to parent workstream)
-      try {
-        await window.electronAPI.invoke('sessions:update-metadata', sessionId, {
-          parentSessionId,
-          ...(originalWasPinned && { isPinned: false }),
-        });
-      } catch (error) {
-        console.error('[sessions] Failed to set parent on original session, rolling back:', error);
-        await rollbackParent();
-        return null;
-      }
-
-      // Create a new sibling session (unless skipSiblingCreation is set, e.g. for drag-drop)
-      let siblingResult: { success: boolean; sessionId?: string; error?: string } = { success: false };
-      if (!skipSiblingCreation) {
-        try {
-          // Derive provider from model ID to prevent provider/model mismatches
-          let siblingProvider = sessionData.provider || 'claude-code';
-          if (model) {
-            const modelId = ModelIdentifier.tryParse(model);
-            if (modelId) {
-              siblingProvider = modelId.provider;
-            }
-          }
-          siblingResult = await window.electronAPI.invoke('sessions:create-child', {
-            parentSessionId,
-            workspacePath,
-            worktreeId: sessionData.worktreeId,
-            provider: siblingProvider,
-            model,
-          });
-        } catch (error) {
-          // Sibling creation failed - rollback: remove parentSessionId from original, delete parent
-          console.error('[sessions] Failed to create sibling session (exception), rolling back:', error);
-          try {
-            await window.electronAPI.invoke('sessions:update-metadata', sessionId, {
-              parentSessionId: null,
-            });
-          } catch (revertError) {
-            console.error('[sessions] Failed to revert parentSessionId on original session:', revertError);
-          }
-          await rollbackParent();
-          return null;
-        }
-
-        // Check if IPC returned an error (didn't throw but returned { success: false })
-        if (!siblingResult.success) {
-          console.error('[sessions] Failed to create sibling session (IPC error), rolling back:', siblingResult.error);
-          try {
-            await window.electronAPI.invoke('sessions:update-metadata', sessionId, {
-              parentSessionId: null,
-            });
-          } catch (revertError) {
-            console.error('[sessions] Failed to revert parentSessionId on original session:', revertError);
-          }
-          await rollbackParent();
-          return null;
-        }
-      }
-
-      // All database operations succeeded - now update atoms
-      // Set parent ID for the original session
-      set(sessionParentIdAtom(sessionId), parentSessionId);
-
-      // Initialize children list with both sessions
-      const children = [sessionId];
-      if (siblingResult.success && siblingResult.sessionId) {
-        children.push(siblingResult.sessionId);
-        set(sessionParentIdAtom(siblingResult.sessionId), parentSessionId);
-        // Initialize sessionStoreAtom for the sibling so derived atoms (mode, model) work
-        // This prevents showing default values before loadSessionDataAtom runs
-        set(sessionStoreAtom(siblingResult.sessionId), {
-          id: siblingResult.sessionId,
-          title: 'New Session',
-          provider: sessionData.provider || 'claude-code',
-          model: model || sessionData.model || 'claude-code:sonnet',
-          mode: 'agent',
-          messages: [],
-          parentSessionId,
-          worktreeId: sessionData.worktreeId || undefined,
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        } as SessionData);
-      }
-      set(sessionChildrenAtom(parentSessionId), children);
-
-      // Set the active child and mark as read
-      if (siblingResult.success && siblingResult.sessionId) {
-        // Normal conversion: set the new sibling as active (user wants to work in the new session)
-        set(sessionActiveChildAtom(parentSessionId), siblingResult.sessionId);
-        set(setWorkstreamActiveChildAtom, { workstreamId: parentSessionId, childId: siblingResult.sessionId });
-        set(markSessionReadAtom, siblingResult.sessionId);
-      } else {
-        // Drag-drop (no sibling): set the original session as active child
-        set(sessionActiveChildAtom(parentSessionId), sessionId);
-        set(setWorkstreamActiveChildAtom, { workstreamId: parentSessionId, childId: sessionId });
-      }
-
-      // Update unified workstream state. Always runs so drag-drop conversions
-      // (skipSiblingCreation=true) initialize childSessionIds; otherwise subsequent
-      // reparentSession calls operate on uninitialized state and the workstream's
-      // child list never reflects further drops.
-      const { transferSessionStateToWrapperAtom } = await import('./workstreamState');
-      set(transferSessionStateToWrapperAtom, {
-        sessionId,
-        parentId: parentSessionId,
-        ...(siblingResult.success && siblingResult.sessionId
-          ? { siblingId: siblingResult.sessionId }
-          : {}),
-      });
-
-      // Add the new parent session to the session list so it appears in the sidebar
-      // If original was pinned, transfer pin to the parent workstream
-      const now = Date.now();
-      set(addSessionFullAtom, {
-        id: parentSessionId,
-        title: sessionData.title || 'Workstream',
-        provider: sessionData.provider || 'claude-code',
-        model: sessionData.model,
+    title?: string;
+    sessionIds?: readonly string[];
+    /** Select the new workstream in Agent mode (shows its empty state when it has no sessions). */
+    select?: boolean;
+    /** Open the inline title editor on the new row. */
+    rename?: boolean;
+  }): Promise<{ id: string; failed: number } | null> => {
+    if (!workspacePath) throw new Error('createWorkstreamAtom requires workspacePath');
+    if (!window.electronAPI) return null;
+    const id = crypto.randomUUID();
+    const name = title?.trim() || 'New Workstream';
+    const result = await window.electronAPI.invoke('sessions:create', {
+      session: {
+        id,
+        provider: 'claude-code',
+        title: name,
         sessionType: 'workstream',
-        createdAt: now,
-        updatedAt: now,
-        workspaceId: workspacePath,
-        messageCount: 0,
-        isArchived: false,
-        isPinned: originalWasPinned,
-        // Workstreams never carry a worktreeId — the worktree IS the workstream,
-        // and the early-return above already blocks this path for worktree sessions.
-        worktreeId: null,
-        parentSessionId: null, // This is the root
-        childCount: children.length,
-        uncommittedCount: 0,
-      });
-
-      // Update the original session in the list to show it now has a parent
-      // Also update isPinned to false if it was pinned (pin transferred to parent)
-      set(updateSessionFullAtom, {
-        id: sessionId,
-        parentSessionId: parentSessionId,
-        ...(originalWasPinned && { isPinned: false }),
-      });
-
-      // Update the selected workstream to point to the new parent
-      // This is critical - without it, the sidebar still shows the old session
-      // IMPORTANT: Use setSelectedWorkstreamAtom (not selectedWorkstreamAtom directly)
-      // to ensure the selection is persisted to workspace state
-      set(setSelectedWorkstreamAtom, {
-        workspacePath,
-        selection: {
-          type: 'workstream' as WorkstreamType,
-          id: parentSessionId,
-        },
-      });
-
-      return { parentId: parentSessionId, siblingId: siblingResult.sessionId ?? null };
-    } catch (error) {
-      console.error(`[sessions] Failed to convert session ${sessionId} to workstream:`, error);
+        metadata: { isWorkstreamRoot: true, userWorkstream: true },
+      },
+      workspaceId: workspacePath,
+      // A container is not a session anybody asked to run; count it as app-made.
+      launchSource: 'workstream_convert',
+    });
+    if (!result?.success) {
+      console.error('[sessions] Failed to create workstream:', result?.error);
       return null;
     }
+    // Show the row now; the list refresh below replaces it with the stored one.
+    const now = Date.now();
+    set(sessionRegistryAtom, new Map(get(sessionRegistryAtom)).set(id, {
+      id, title: name, provider: 'claude-code', sessionType: 'workstream', userWorkstream: true,
+      workspaceId: workspacePath, worktreeId: null, parentSessionId: null, childCount: 0, uncommittedCount: 0,
+      createdAt: now, updatedAt: now, messageCount: 0, isArchived: false, isPinned: false,
+    }));
+    await set(refreshSessionListAtom);
+    let failed = 0;
+    for (const sessionId of sessionIds) {
+      const oldParentId = get(sessionRegistryAtom).get(sessionId)?.parentSessionId ?? null;
+      const moved = await set(reparentSessionAtom, { sessionId, oldParentId, newParentId: id, workspacePath });
+      if (!moved) failed++;
+    }
+    if (rename) set(pendingSessionRenameAtom, id);
+    if (select) set(setSelectedWorkstreamAtom, { workspacePath, selection: { type: 'workstream', id } });
+    return { id, failed };
   }
 );
 
@@ -1797,6 +1607,7 @@ export const setSessionWorkspaceOpenAtom = atom(
       closed.delete(workspacePath);
     } else {
       closed.add(workspacePath);
+      sessionListCache.delete(workspacePath);
       const generations = new Map(get(sessionWorkspaceGenerationsAtom));
       generations.set(workspacePath, {});
       set(sessionWorkspaceGenerationsAtom, generations);
@@ -1870,6 +1681,7 @@ export const loadSessionDataAtom = atom(
           get(sessionStoreAtom(sessionId))?.messages ?? [], sessionData.messages ?? [],
           { startedWith: messagesAtStart },
         );
+        warnOnDuplicateUserPrompt(sessionId, 'load', sessionData.messages);
         // Set sessionStoreAtom - derived atoms (mode, model, archived) will automatically sync
         set(sessionStoreAtom(sessionId), sessionData);
 
@@ -2039,6 +1851,7 @@ export const reloadSessionDataAtom = atom(
         sessionData.messages = reconcileTranscriptMessages(
           current?.messages ?? [], sessionData.messages ?? [], { startedWith: messagesAtStart },
         );
+        warnOnDuplicateUserPrompt(sessionId, 'reload', sessionData.messages);
         if (current) {
           // Preserve read state
           const preservedTimestamp = current.lastReadMessageTimestamp || 0;
@@ -2086,6 +1899,7 @@ export const cleanupSessionAtom = atom(null, (get, set, sessionId: string) => {
   sessionModelAtom.remove(sessionId);
   sessionArchivedAtom.remove(sessionId);
   sessionProcessingAtom.remove(sessionId);
+  sessionProcessingStateAtom.remove(sessionId);
   sessionUnreadAtom.remove(sessionId);
   sessionPendingPromptAtom.remove(sessionId);
   sessionHasPendingInteractivePromptAtom.remove(sessionId);
@@ -2109,6 +1923,22 @@ export const cleanupSessionAtom = atom(null, (get, set, sessionId: string) => {
 export const totalUnreadCountAtom = atom((get) => {
   const sessions = get(sessionListAtom);
   return sessions.filter((s) => get(sessionUnreadAtom(s.id))).length;
+});
+
+/**
+ * Derived: unread session ids in one session list's scope (#1307). The key is a
+ * JSON-encoded `SessionListScope`. Returns the previous array while the set is
+ * unchanged, so the list re-renders only when an unread flag in scope flips.
+ */
+export const sessionListUnreadIdsAtom = atomFamily((scopeKey: string) => {
+  const scope = JSON.parse(scopeKey) as SessionListScope;
+  let previous: string[] = [];
+  return atom((get) => {
+    const next = unreadSessionIdsInScope(get(sessionRegistryAtom), scope, (id) => get(sessionUnreadAtom(id)));
+    if (next.length === previous.length && next.every((id, i) => id === previous[i])) return previous;
+    previous = next;
+    return next;
+  });
 });
 
 /**
@@ -2169,6 +1999,28 @@ export const markSessionsReadAtom = atom(null, (get, set, sessionIds: string[]) 
 });
 
 /**
+ * Mark sessions as unread by hand (#1201). Sets the same state new output sets
+ * in the background (sessionStateListeners `markBackgroundSessionUnread`), so the
+ * dot, the workspace activity and the phone all show it; opening clears it.
+ */
+export const markSessionsUnreadAtom = atom(null, (get, set, sessionIds: string[]) => {
+  const registry = get(sessionRegistryAtom);
+  for (const sessionId of new Set(sessionIds)) {
+    const sessionType = registry.get(sessionId)?.sessionType;
+    // Containers have no conversation of their own to read.
+    if (sessionType === 'workstream' || sessionType === 'blitz') continue;
+    set(sessionUnreadAtom(sessionId), true);
+    const workspacePath = registry.get(sessionId)?.workspaceId;
+    if (workspacePath) set(markSessionUnreadAtom, { sessionId, workspacePath });
+    window.electronAPI?.invoke('ai:updateSessionMetadata', sessionId, {
+      metadata: { hasUnread: true },
+    }).catch((err: Error) => {
+      console.error('[sessions] Failed to persist unread state:', err);
+    });
+  }
+});
+
+/**
  * Set session as active.
  * Also marks it as read.
  */
@@ -2225,7 +2077,7 @@ export const sessionListRootAtom = atom<SessionListItem[]>((get) => {
 /**
  * Derived: Sessions for chat mode dropdown.
  * Includes standalone sessions and workstream children, but excludes:
- * - Workstream parent sessions (they're just containers)
+ * - Workstream containers (parents with no conversation of their own)
  * - Worktree sessions (they're against different directories)
  * Now derives from sessionRegistryAtom instead of sessionListFullAtom.
  */
@@ -2237,8 +2089,7 @@ export const sessionListChatAtom = atom<SessionMeta[]>((get) => {
       if (s.agentRole === 'meta-agent') return false;
       // Exclude worktree sessions
       if (s.worktreeId) return false;
-      // Exclude workstream parents (childCount > 0 means it's a parent)
-      if (s.childCount && s.childCount > 0) return false;
+      if (isWorkstreamContainer(s)) return false;
       return true;
     })
     .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -2268,6 +2119,28 @@ export const showArchivedSessionsAtom = atom<boolean>(false);
  *   This avoids race conditions when the atom is updated but not yet committed.
  */
 let sessionListRefreshVersion = 0;
+let countsRequestVersion = 0;
+
+export const refreshSessionCountsAtom = atom(null, async (get, set, workspacePath: string) => {
+  if (get(sessionListWorkspaceAtom) !== workspacePath) return;
+  const version = ++countsRequestVersion;
+  try {
+    const result = await window.electronAPI.invoke('sessions:get-uncommitted-counts', workspacePath);
+    if (!result?.success || !result.counts || version !== countsRequestVersion ||
+        get(sessionListWorkspaceAtom) !== workspacePath) return;
+    const current = get(sessionRegistryAtom);
+    let updated: Map<string, SessionMeta> | undefined;
+    for (const [id, session] of current) {
+      const count = result.counts[id] ?? 0;
+      if (session.remoteHostDeviceId || session.uncommittedCount === count) continue;
+      updated ??= new Map(current);
+      updated.set(id, { ...session, uncommittedCount: count });
+    }
+    if (updated) set(sessionRegistryAtom, updated);
+  } catch (error) {
+    console.error('[sessions] Failed to refresh uncommitted counts:', error);
+  }
+});
 
 export const refreshSessionListAtom = atom(
   null,
@@ -2284,6 +2157,7 @@ export const refreshSessionListAtom = atom(
       set(sessionListLoadingAtom, true);
       const result = await window.electronAPI.invoke('sessions:list', workspacePath, {
         includeArchived: showArchived,
+        includeUncommittedCounts: false,
       });
 
       if (get(sessionListWorkspaceAtom) !== workspacePath || refreshVersion !== sessionListRefreshVersion) return;
@@ -2291,8 +2165,11 @@ export const refreshSessionListAtom = atom(
       if (result.success && Array.isArray(result.sessions)) {
         // Map IPC results directly into registry (single pass, no intermediate type)
         const registry = new Map<string, SessionMeta>();
+        const previous = get(sessionRegistryAtom);
         for (const s of result.sessions) {
-          registry.set(s.id, sessionListMetadata(s, workspacePath));
+          const metadata = sessionListMetadata(s, workspacePath);
+          if (!metadata.remoteHostDeviceId) metadata.uncommittedCount = previous.get(s.id)?.uncommittedCount ?? 0;
+          registry.set(s.id, metadata);
 
           // Initialize unread state from database metadata (for cross-device sync)
           if (s.hasUnread) {
@@ -2308,6 +2185,9 @@ export const refreshSessionListAtom = atom(
 
         set(sessionRegistryAtom, registry);
         set(sessionLaunchCountsAtom, result.launchedSessionCounts ?? {});
+
+        // Navigation only needs the hierarchy. Update badges once Git finishes.
+        void set(refreshSessionCountsAtom, workspacePath);
       }
     } catch (error) {
       console.error('[sessions] Failed to refresh session list:', error);
@@ -2328,11 +2208,16 @@ export const refreshSessionListAtom = atom(
  */
 let initInProgress: Promise<void> | null = null;
 let lastInitWorkspacePath: string | null = null;
+/** Session list of each project this window switched away from, by workspace path. */
+const sessionListCache = new Map<string, { registry: Map<string, SessionMeta>; launchCounts: Record<string, number> }>();
 let initializedWorkspacePath: string | null = null;
 
 export async function initSessionList(workspacePath: string): Promise<void> {
-  // If already initialized for this workspace, return immediately
-  if (initializedWorkspacePath === workspacePath) {
+  // If already initialized for this workspace, return immediately. A rail
+  // switch away and back before the other project's load finished leaves
+  // initializedWorkspacePath on this project while the list points at the
+  // other one, so the list's workspace must match too.
+  if (initializedWorkspacePath === workspacePath && store.get(sessionListWorkspaceAtom) === workspacePath) {
     return;
   }
 
@@ -2342,17 +2227,36 @@ export async function initSessionList(workspacePath: string): Promise<void> {
   }
 
   lastInitWorkspacePath = workspacePath;
-  if (store.get(sessionListWorkspaceAtom) !== workspacePath) store.set(sessionLaunchCountsAtom, {});
+  const previousWorkspacePath = store.get(sessionListWorkspaceAtom);
+  if (previousWorkspacePath !== workspacePath) {
+    // The registry holds one project's sessions. Keep the outgoing project's
+    // list and show the incoming one's cached list while it refetches, so a
+    // rail switch back to a project does not blank the list for the round trip.
+    // A switch can land before the outgoing project's first refresh did, when
+    // the registry still holds an older project; cache only matching rows.
+    const outgoing = [...store.get(sessionRegistryAtom)].filter(([, s]) => s.workspaceId === previousWorkspacePath);
+    if (previousWorkspacePath && outgoing.length > 0) {
+      sessionListCache.set(previousWorkspacePath, {
+        registry: new Map(outgoing),
+        launchCounts: store.get(sessionLaunchCountsAtom),
+      });
+    }
+    const cached = sessionListCache.get(workspacePath);
+    store.set(sessionLaunchCountsAtom, cached?.launchCounts ?? {});
+    if (cached) store.set(sessionRegistryAtom, cached.registry);
+  }
   store.set(sessionListWorkspaceAtom, workspacePath);
 
   // Trigger initial load and track the promise
-  initInProgress = store.set(refreshSessionListAtom);
+  const load = store.set(refreshSessionListAtom);
+  initInProgress = load;
   try {
-    await initInProgress;
-    // Mark as initialized only after successful completion
-    initializedWorkspacePath = workspacePath;
+    await load;
+    // Mark as initialized only after successful completion, and only if the
+    // list still shows this project: a switch during the load discards it.
+    if (store.get(sessionListWorkspaceAtom) === workspacePath) initializedWorkspacePath = workspacePath;
   } finally {
-    initInProgress = null;
+    if (initInProgress === load) initInProgress = null;
   }
 }
 
@@ -2561,11 +2465,11 @@ export const setSelectedWorkstreamAtom = atom(
  */
 export const workstreamSessionsAtom = atomFamily((workstreamId: string) =>
   atom((get) => {
-    // Helper to filter out archived sessions
-    const filterArchived = (sessionIds: string[]) =>
-      sessionIds.filter(id => !get(sessionArchivedAtom(id)));
-
     const registry = get(sessionRegistryAtom);
+    // Archived per the loaded transcript or the list row; an unloaded child only has the row.
+    const filterArchived = (sessionIds: string[]) =>
+      sessionIds.filter(id => !get(sessionArchivedAtom(id)) && !registry.get(id)?.isArchived);
+
     const meta = registry.get(workstreamId);
     const subtree = buildSessionTree([...registry.values()]).find(node => node.session.id === workstreamId);
     const loadedChildren = get(sessionChildrenAtom(workstreamId));
@@ -2573,6 +2477,8 @@ export const workstreamSessionsAtom = atomFamily((workstreamId: string) =>
       return filterArchived(meta?.sessionType === 'workstream' ? subtree.ids.slice(1) : subtree.ids);
     }
     if (loadedChildren.length) return filterArchived(meta?.sessionType === 'workstream' ? loadedChildren : [workstreamId, ...loadedChildren]);
+    // A container with no visible sessions has no tabs; it is never its own tab.
+    if (meta?.sessionType === 'workstream') return [];
     const worktreeId = meta?.worktreeId ?? get(sessionStoreAtom(workstreamId))?.worktreeId;
     if (worktreeId && registry.get(meta?.parentSessionId ?? '')?.sessionType === 'blitz') {
       const sessions = [...registry.values()].filter(row => row.worktreeId === worktreeId).sort((a,b) => a.createdAt-b.createdAt).map(row=>row.id);
@@ -2590,12 +2496,27 @@ export const workstreamSessionsAtom = atomFamily((workstreamId: string) =>
 export const setActiveSessionInWorkstreamAtom = atom(
   null,
   (get, set, { workstreamId, sessionId }: { workstreamId: string; sessionId: string }) => {
+    // A workstream container has no transcript and must never be the active session.
+    if (get(sessionRegistryAtom).get(sessionId)?.sessionType === 'workstream') return;
     set(setWorkstreamActiveChildAtom, { workstreamId, childId: sessionId });
     set(markSessionReadAtom, sessionId);
     // Also set the global active session so components like VoiceModeButton
     // (which live outside of the workstream context) can read it.
     set(activeSessionIdAtom, sessionId);
   }
+);
+
+/**
+ * The session Agent mode publishes as active for a selection: its active tab,
+ * else the selected row itself. A workstream container is never the answer, so
+ * voice and other global consumers cannot address a prompt to it.
+ */
+export const selectedActiveSessionIdAtom = atomFamily((selectedId: string) =>
+  atom((get) => {
+    const registry = get(sessionRegistryAtom);
+    const candidate = get(workstreamStateAtom(selectedId)).activeChildId || selectedId;
+    return registry.get(candidate)?.sessionType === 'workstream' ? null : candidate;
+  })
 );
 
 /**

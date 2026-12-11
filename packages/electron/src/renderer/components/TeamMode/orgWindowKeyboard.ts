@@ -1,5 +1,6 @@
 import type { OrgWindowCommand } from '../../../shared/orgWindowCommands';
 import type { OrgModeChrome } from './orgModeTypes';
+import { isShortcutDisabled, type ShortcutId } from '../../../shared/shortcutRegistry';
 
 /**
  * The org window's local resolution of the Messages accelerators.
@@ -36,16 +37,33 @@ const PROJECT_WINDOW_OWNED_COMMANDS: ReadonlySet<OrgWindowCommand> = new Set([
   'goToInbox',
 ]);
 
+/** The registry id whose on/off switch governs each command's keys. */
+const COMMAND_SHORTCUT_IDS: Record<OrgWindowCommand, ShortcutId> = {
+  newMessage: 'orgWindow.newMessage',
+  searchMessages: 'orgWindow.searchMessages',
+  markAllRead: 'orgWindow.markAllRead',
+  nextConversation: 'orgWindow.nextConversation',
+  previousConversation: 'orgWindow.previousConversation',
+  goToInbox: 'orgWindow.goToInbox',
+};
+
+/**
+ * `disabled` is the Keyboard Shortcuts dialog's turned-off list: a command
+ * whose id is off resolves to null, so the key is left to the focused element
+ * exactly as the menu leaves it once its accelerator is gone.
+ */
 export function resolveOrgWindowCommand(
   event: OrgWindowKeyEvent,
   isMac: boolean = typeof navigator !== 'undefined'
     && navigator.platform.startsWith('Mac'),
   chrome: OrgModeChrome = 'window',
+  disabled?: Iterable<string>,
 ): OrgWindowCommand | null {
   const command = resolveChord(event, isMac);
   if (command && chrome === 'mode' && PROJECT_WINDOW_OWNED_COMMANDS.has(command)) {
     return null;
   }
+  if (command && isShortcutDisabled(COMMAND_SHORTCUT_IDS[command], disabled)) return null;
   return command;
 }
 

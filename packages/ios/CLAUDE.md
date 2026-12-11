@@ -4,43 +4,6 @@ This package contains the native SwiftUI iOS/iPadOS app for Nimbalyst. It provid
 
 The app is **pure Swift/SwiftUI** with no Capacitor or web framework dependency. The only web view is `TranscriptWebView` (WKWebView) which renders the rich chat transcript using the same React components as the desktop app.
 
-## Package Structure
-
-```
-packages/ios/
-  NimbalystNative/          # Swift Package - all business logic and UI
-    Sources/
-      App/                  # AppState (root observable), ContentView, navigation
-      Auth/                 # AuthManager (Stytch OAuth via ASWebAuthenticationSession)
-      Crypto/               # CryptoManager (AES-256-GCM, PBKDF2), KeychainManager
-      Database/             # DatabaseManager (GRDB migrations, queries)
-      LiveActivity/         # FleetActivityAttributes/Formatting/Controller (ActivityKit tokens)
-      Models/               # GRDB record types: Project, Session, Message, QueuedPrompt, SyncState
-      Notifications/        # NotificationManager (push notification registration)
-      Sync/                 # SyncManager, WebSocketClient, SyncProtocol types
-      Utils/                # RelativeTimestamp, NimbalystColors
-      Views/                # All SwiftUI views
-    Tests/                  # Unit and integration tests
-    Package.swift           # Swift Package Manager manifest (GRDB dependency)
-
-  NimbalystApp/             # Xcode app target
-    Sources/                # App entry point (@main), DebugMenu
-    Resources/              # Assets.xcassets (AppIcon, Splash), transcript-dist bundle
-    NimbalystWidgets/       # Widget extension: Live Activity lock screen + Dynamic Island
-    project.yml             # XcodeGen project definition
-
-  CryptoCompatibility/      # CommonCrypto bridging header for PBKDF2 key derivation
-
-  src/transcript/           # React transcript web bundle (loaded in WKWebView)
-    main.tsx                # Entry point with Swift <-> JS bridge
-    styles.css              # Styles with bundled Material Symbols font
-    fonts/                  # Locally bundled Material Symbols TTF
-
-  vite.config.transcript.ts # Vite config for transcript bundle (IIFE format for file://)
-  transcript.html           # HTML entry point for Vite build
-  dist-transcript/          # Build output (not committed)
-```
-
 ## Key Architecture Decisions
 
 ### Authentication Flow
@@ -64,7 +27,7 @@ packages/ios/
 
 The Lock Screen card and Dynamic Island render the same derived fleet snapshot as the macOS menu bar strip (`packages/electron/src/main/tray/fleetActivity.ts`). Four rules that are easy to break by accident:
 
-1. **The app never calls `Activity.request`.** The card is started, updated and ended by the server through APNs. `FleetActivityController` only observes ActivityKit and hands tokens to `SyncManager`. If you add a local start for convenience, the server will believe a card it did not start is its own.
+1. **The app never calls `Activity.request`.** The card is started, updated and ended by the server through APNs. `FleetActivityController` only observes ActivityKit and hands tokens to `SyncManager`, which sends them over the index socket when connected and otherwise over HTTP via `LiveActivityTokenUploader` (`POST /api/live-activity/token`). The HTTP path matters: ActivityKit delivers a new card's update token on a background wake with no socket, and a server that never receives it keeps starting new cards. If you add a local start for convenience, the server will believe a card it did not start is its own.
 2. **Push-to-start and update tokens are different things.** A push-to-start token belongs to the app; an update token belongs to one activity and dies with it. They travel as separate `LiveActivityTokenKind` values all the way to the server's storage, because sending an update to a push-to-start token fails at APNs with an error indistinguishable from a bad token.
 3. **The widget extension shares source files by target membership, not by linking `NimbalystNative`** (GRDB + PostHog have no business in an extension memory budget). ActivityKit matches an activity to its attributes by the *unqualified* type name, so both targets must compile the same `FleetActivityAttributes` declaration. The server also sends that name as a string (`LIVE_ACTIVITY_ATTRIBUTES_TYPE` in `collabv3/src/liveActivity.ts`) — renaming the Swift type without moving that constant breaks push-to-start with an APNs rejection and no client-side symptom.
 4. **The widget's `Info.plist` version must match the app's.** `scripts/ios-release.sh` bumps both; App Store Connect rejects a drifted embedded extension.
@@ -115,25 +78,6 @@ Rules for editing `TranscriptApp` in `main.tsx`:
 - **The `TranscriptErrorBoundary` wraps the app** to catch render errors and display them on screen + report to the native bridge. Do not remove it.
 - **The `postErrorToNative` helper** sends error details through `webkit.messageHandlers.bridge` so they appear in Xcode console logs with full stack traces. Use it in any new try-catch blocks.
 - **Test after any change**: Always rebuild the transcript (`pnpm run ios:build:transcript`), copy to Xcode resources, and rebuild in Xcode. Vite build success does NOT mean React will render correctly at runtime.
-
-## Key Files
-
-| File | Purpose |
-|------|---------|
-| `Sources/App/AppState.swift` | Root observable object; owns database, crypto, and sync managers |
-| `Sources/Sync/SyncManager.swift` | WebSocket sync with CollabV3; processes index responses and broadcasts |
-| `Sources/Sync/SyncProtocol.swift` | All wire protocol types (Codable structs with CodingKeys) |
-| `Sources/Database/DatabaseManager.swift` | GRDB schema migrations, queries, and project stats refresh |
-| `Sources/Crypto/CryptoManager.swift` | AES-256-GCM encrypt/decrypt, deterministic project ID encryption |
-| `Sources/Views/TranscriptWebView.swift` | WKWebView + Coordinator with JS bridge, TranscriptController |
-| `Sources/Views/SessionDetailView.swift` | Session detail with transcript, scroll-to-top, jump-to-prompt |
-| `Sources/Views/SessionListView.swift` | Time-grouped session list with search and swipe-to-delete |
-| `Sources/Views/ProjectListView.swift` | Project list sorted by last activity with desktop connection indicator |
-| `Sources/LiveActivity/FleetActivityAttributes.swift` | Wire shape of the Live Activity; shared with the widget target by membership |
-| `Sources/LiveActivity/FleetActivityController.swift` | ActivityKit token observation and activity lifecycle; never starts an activity |
-| `Sources/LiveActivity/FleetActivityFormatting.swift` | Pure, testable card text (counts, elapsed time, row labels) |
-| `../NimbalystApp/NimbalystWidgets/FleetActivityWidget.swift` | Widget configuration: lock screen + Dynamic Island minimal/compact/expanded |
-| `src/transcript/main.tsx` | React transcript app with `scrollToTop`, `scrollToMessage`, `getPromptList` JS bridge |
 
 ## Testing
 - Swift tests cover database, crypto, sync integration, web view, and the Live Activity formatting/attributes layer

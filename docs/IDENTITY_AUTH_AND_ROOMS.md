@@ -158,6 +158,8 @@ The client holds **no** team key. It sends plaintext; the server encrypts at res
 
 **The retired client-managed ("legacy-e2e") lane is gone.** The ECDH identity key pairs, per-org AES keys, wrapped key envelopes, per-member trust verification, org-key rotation, and the client-driven migration have all been deleted from both repos. Personal sync is unaffected and stays zero-knowledge.
 
+One thing the personal-sync server can observe that it could not before: transcript rows and index fields (title, client metadata, queued prompts) are encrypted with an IV derived from the sync seed, the field's scope and its plaintext (`packages/runtime/src/sync/deterministicIv.ts`), so the same value in the same session and field always produces the same bytes. The server can therefore tell when a field returns to a value it held earlier in that session and field (a title renamed back), and that a resent row is unchanged. It learns nothing about the value, and equal values in different sessions or fields still produce different bytes.
+
 ### The custody marker, and what happens without it
 
 `key_custody_mode` survives as a one-way marker, not a branch. An organization that does not carry `server-managed` was never migrated; it has no usable team key, and **every team content operation for it is refused**:

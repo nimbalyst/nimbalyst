@@ -176,6 +176,26 @@ describe('SessionManager (runtime server)', () => {
     expect((await manager.loadSession(unnamed.id, 'ws'))?.hasBeenNamed).toBe(false);
   });
 
+  it('stores the provider session forked at click on a fork from a message and never forks the parent at send (#2117)', async () => {
+    vi.spyOn(manager as unknown as { loadCanonicalTranscript: () => Promise<unknown[]> }, 'loadCanonicalTranscript')
+      .mockResolvedValue([]);
+    const parent = await manager.createSession('claude-code', { content: 'text' }, 'ws');
+    await manager.updateProviderSessionData(parent.id, 'sdk-parent');
+    const insert = vi.spyOn(store, 'create');
+
+    const fork = await manager.branchSession(parent.id, 41, 'ws', { providerSessionId: 'sdk-forked-at-click' });
+    expect(insert).toHaveBeenLastCalledWith(expect.objectContaining({
+      branchedFromSessionId: parent.id, branchPointMessageId: 41, providerSessionId: 'sdk-forked-at-click',
+    }));
+    expect(fork).toMatchObject({ providerSessionId: 'sdk-forked-at-click', branchedFromProviderSessionId: undefined });
+
+    // Branch conversation keeps today's behaviour: no point, fork the parent at the first send.
+    const branch = await manager.branchSession(parent.id, undefined, 'ws', { providerSessionId: 'ignored' });
+    expect(insert.mock.calls.at(-1)?.[0]).not.toHaveProperty('providerSessionId');
+    expect(branch).toMatchObject({ branchedFromProviderSessionId: 'sdk-parent' });
+    expect(branch.providerSessionId).toBeUndefined();
+  });
+
   it('blocks switching a started Claude Agent session to OpenAI Codex', async () => {
     const session = await manager.createSession('claude-code', { content: 'text' }, 'ws');
     await manager.addMessage({ role: 'user', content: 'hello', timestamp: Date.now() }, session.id);

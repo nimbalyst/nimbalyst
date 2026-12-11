@@ -201,16 +201,7 @@ export function getCollabIndexToolSchemas() {
         properties: {
           section: SECTION,
           itemId: { type: "string", description: "The page id." },
-          fields: {
-            type: "object",
-            description: "The fields to change. Null clears one.",
-            properties: {
-              owner: { type: ["string", "null"], description: "The owner's email." },
-              status: { type: ["string", "null"], enum: ["draft", "current", "outdated", null] },
-              summary: { type: ["string", "null"], description: "One line: what the page is for." },
-              tags: { type: ["array", "null"], items: { type: "string" } },
-            },
-          },
+          fields: PAGE_TOOL_CONTRACT.find((tool) => tool.name === "setPageFields")!.inputSchema.properties.fields,
         },
         required: ["itemId", "fields"],
       },

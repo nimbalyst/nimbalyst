@@ -11,6 +11,37 @@ describe('checkWorktreeArchiveConsistency', () => {
     vi.clearAllMocks();
   });
 
+  it('leaves children of archived workstreams archived across launches while recovering independent sessions', async () => {
+    const { default: Database } = await import('better-sqlite3');
+    const db = new Database(':memory:');
+    vi.mocked(fs.existsSync).mockReturnValue(true);
+    try {
+      db.exec(`
+        CREATE TABLE worktrees (id TEXT PRIMARY KEY, path TEXT, is_archived INTEGER);
+        CREATE TABLE ai_sessions (id TEXT PRIMARY KEY, parent_session_id TEXT, workspace_id TEXT, worktree_id TEXT, is_archived INTEGER);
+        INSERT INTO worktrees VALUES ('a', '/a', 0), ('b', '/b', 0);
+        INSERT INTO ai_sessions VALUES
+          ('parent', NULL, 'ws', NULL, 1), ('child', 'parent', 'ws', 'a', 1),
+          ('grandchild', 'child', 'ws', 'a', 1), ('other', NULL, 'ws', 'b', 1);
+      `);
+      const adapter = {
+        async query<T>(sql: string, params: string[] = []) {
+          const statement = db.prepare(sql);
+          const bindings = params.length ? [{ 1: params[0] }] : [];
+          if (statement.reader) return { rows: statement.all(...bindings) as T[] };
+          statement.run(...bindings);
+          return { rows: [] as T[] };
+        },
+      };
+      const first = await checkWorktreeArchiveConsistency(adapter);
+      expect(first.map(r => r.worktreeId)).toEqual(['b']);
+      expect(await checkWorktreeArchiveConsistency(adapter)).toEqual([]);
+      expect(db.prepare('SELECT id FROM ai_sessions WHERE is_archived = 0').all()).toEqual([{ id: 'other' }]);
+    } finally {
+      db.close();
+    }
+  });
+
   it('archives lingering visible sessions for an already-archived worktree', async () => {
     const db = {
       query: vi.fn(async (sql: string, params?: any[]) => {
@@ -67,6 +98,7 @@ describe('checkWorktreeArchiveConsistency', () => {
             })),
           };
         }
+        if (sql.includes('RETURNING id')) return { rows: [{ id: 'restored' }] };
         return { rows: [] };
       }),
     };

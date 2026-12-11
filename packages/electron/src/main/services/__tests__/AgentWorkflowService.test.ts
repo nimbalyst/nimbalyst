@@ -910,6 +910,81 @@ Inspect the target issue, patch the code, and explain the fix.
     expect(codexReview.description).toBe(CODEX_REVIEW_DESCRIPTION);
   });
 
+  it('expands an explicit Gemini workflow invocation from workspace and extension sources without writing agent exports', async () => {
+    fs.mkdirSync(path.join(workspacePath, '.claude', 'commands'), { recursive: true });
+    fs.writeFileSync(
+      path.join(workspacePath, '.claude', 'commands', 'review.md'),
+      '---\ndescription: Review code\nargument-hint: <target>\n---\n\nReview $ARGUMENTS carefully and report findings.\n',
+      'utf-8',
+    );
+    const skillDir = path.join(workspacePath, '.claude', 'skills', 'triage');
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(skillDir, 'SKILL.md'),
+      '---\nname: triage\ndescription: Triage a bug\n---\n\nIsolate the root cause using checklist.md.\n',
+      'utf-8',
+    );
+    const extensionPath = path.join(extensionsDir, 'repair-tools');
+    fs.mkdirSync(path.join(extensionPath, 'agent-workflows', 'commands'), { recursive: true });
+    fs.writeFileSync(path.join(extensionPath, 'manifest.json'), JSON.stringify({
+      id: 'repair-tools', name: 'Repair Tools', version: '0.1.0', main: 'dist/index.mjs', apiVersion: '1.0.0',
+      contributions: { agentWorkflows: { path: 'agent-workflows' } },
+    }), 'utf-8');
+    fs.writeFileSync(
+      path.join(extensionPath, 'agent-workflows', 'commands', 'repair.md'),
+      '---\ndescription: Repair\n---\n\nInspect the target issue and patch it.\n',
+      'utf-8',
+    );
+
+    const service = new AgentWorkflowService(workspacePath, {
+      userHomePath,
+      extensionDirectoriesLoader: async () => [extensionsDir],
+      nativeClaudePluginPathsLoader: async () => [],
+      claudePluginInjectionLoader: async () => [],
+      releaseChannelLoader: () => 'stable',
+    });
+    const provider = 'antigravity-gemini-agent';
+
+    const review = await service.resolveExplicitInvocation('/review the parser', provider);
+    expect(review?.name).toBe('review');
+    expect(review?.prompt).toContain('Review the parser carefully and report findings.');
+    expect(review?.prompt).not.toContain('ARGUMENTS:');
+    // A command's relative references resolve from its own file, like a skill's.
+    const commandFile = path.join(workspacePath, '.claude', 'commands', 'review.md');
+    expect(review?.prompt).toContain(`Source file: ${commandFile}`);
+    expect(review?.prompt).toContain(`Base directory for this command: ${path.dirname(commandFile)}`);
+    expect(review?.prompt).toContain('Project paths such as docs/... still refer to the workspace, and shell commands still run from the current working directory.');
+
+    const triage = await service.resolveExplicitInvocation('/triage bug 12', provider);
+    expect(triage?.prompt).toContain('Isolate the root cause using checklist.md.');
+    expect(triage?.prompt).toContain(`Base directory for this skill: ${skillDir}`);
+    expect(triage?.prompt).toContain('ARGUMENTS: bug 12');
+
+    const repair = await service.resolveExplicitInvocation('/repair-tools:repair now', provider);
+    expect(repair?.prompt).toContain('Inspect the target issue and patch it.');
+
+    // Not host workflows: an agent-native name, a path, and ordinary prose stay untouched.
+    expect(await service.resolveExplicitInvocation('/goal ship it', provider)).toBeNull();
+    expect(await service.resolveExplicitInvocation('/usr/bin is missing', provider)).toBeNull();
+    expect(await service.resolveExplicitInvocation('please /review this', provider)).toBeNull();
+
+    // Replacement patterns in what the user typed are text, not regex syntax.
+    const literal = await service.resolveExplicitInvocation("/review $& and $' and $$ cost", provider);
+    expect(literal?.prompt).toContain("Review $& and $' and $$ cost carefully");
+
+    // When agy itself lists a name, the picker shows agy's entry: the send
+    // path leaves that `/name` for agy, so the workspace file is not what runs.
+    const entries = await service.listEntries({
+      provider,
+      nativeCommands: [{ name: 'review', description: 'Review with agy' }, { name: 'goal', description: 'Run until done.' }],
+    });
+    expect(entries.find(entry => entry.name === 'review')).toMatchObject({ sourceType: 'provider-native', description: 'Review with agy' });
+    expect(entries.find(entry => entry.name === 'triage')?.sourceType).toBe('workspace-claude-skill');
+
+    // Explicit expansion only: nothing is exported for agy to discover on its own.
+    expect(fs.existsSync(path.join(workspacePath, '.agents'))).toBe(false);
+  });
+
   it('collapses N concurrent listEntries() calls into a single filesystem scan (startup burst)', async () => {
     // Regression test for the startup-contention investigation: multiple AI
     // tabs/panes each call ai:getAgentWorkflows on mount with no shared cache.

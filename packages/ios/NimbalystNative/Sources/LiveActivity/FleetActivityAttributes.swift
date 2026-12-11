@@ -26,11 +26,26 @@ public struct FleetActivityRow: Codable, Hashable, Identifiable, Sendable {
         case decision
         case failed
         case stalled
+        case running
+        case completed
         case unknown
 
         public init(from decoder: Decoder) throws {
             let raw = try decoder.singleValueContainer().decode(String.self)
             self = State(rawValue: raw) ?? .unknown
+        }
+
+        /// Whether this row needs the user's attention rather than being ambient.
+        public var isUrgent: Bool {
+            switch self {
+            case .approval, .decision, .failed: return true
+            case .stalled, .running, .completed, .unknown: return false
+            }
+        }
+
+        /// Failures and completions read as "when" ("2m ago"), not a ticking duration.
+        public var usesRelativeTime: Bool {
+            self == .failed || self == .completed
         }
     }
 
@@ -64,6 +79,8 @@ public struct FleetActivityRow: Codable, Hashable, Identifiable, Sendable {
         case .decision: return "needs a decision"
         case .failed: return "failed"
         case .stalled: return "gone quiet"
+        case .running: return "running"
+        case .completed: return "finished"
         case .unknown: return "waiting"
         }
     }
@@ -173,18 +190,49 @@ public struct FleetActivityAttributes: Codable, Hashable, Sendable {
         /// The top-ranked row, which the card body links to.
         public var headline: FleetActivityRow? { rows.first }
 
-        /// One line summarising everything that did not earn a row.
+        /// One line summarising only sessions omitted beyond the visible `rows`.
         ///
-        /// Running sessions collapse to the footer by design: ambient, not
-        /// actionable. A row that says "still working" costs the space of a row
-        /// that says "waiting on you".
+        /// Empty when every active session already has its own row, avoiding
+        /// repeating the same counts in the header, rows, and footer.
         public var footerSummary: String {
+            var shownWaiting = 0
+            var shownFailed = 0
+            var shownStalled = 0
+            var shownRunning = 0
+            var shownCompleted = 0
+            for row in rows {
+                switch row.state {
+                case .approval, .decision: shownWaiting += 1
+                case .failed: shownFailed += 1
+                case .stalled: shownStalled += 1
+                case .running: shownRunning += 1
+                case .completed: shownCompleted += 1
+                case .unknown: break
+                }
+            }
+
+            let hiddenWaiting = max(0, needsYou - shownWaiting)
+            let hiddenFailed = max(0, failed - shownFailed)
+            let hiddenStalled = max(0, stalled - shownStalled)
+            let hiddenRunning = max(0, running - shownRunning)
+            let hiddenUnread = max(0, unread - shownCompleted)
+
             var parts: [String] = []
-            if running > 0 { parts.append("\(running) running") }
-            if stalled > 0 { parts.append("\(stalled) gone quiet") }
-            if failed > 0 { parts.append("\(failed) failed") }
-            if unread > 0 { parts.append("\(unread) unread") }
-            if overflow > 0 { parts.append("\(overflow) more waiting") }
+            if hiddenWaiting > 0 {
+                parts.append(shownWaiting > 0 ? "+\(hiddenWaiting) more waiting" : "\(hiddenWaiting) waiting")
+            }
+            if hiddenFailed > 0 {
+                parts.append(shownFailed > 0 ? "+\(hiddenFailed) more failed" : "\(hiddenFailed) failed")
+            }
+            if hiddenStalled > 0 {
+                parts.append(shownStalled > 0 ? "+\(hiddenStalled) more gone quiet" : "\(hiddenStalled) gone quiet")
+            }
+            if hiddenRunning > 0 {
+                parts.append(shownRunning > 0 ? "+\(hiddenRunning) more running" : "\(hiddenRunning) running")
+            }
+            if hiddenUnread > 0 {
+                parts.append(shownCompleted > 0 ? "+\(hiddenUnread) more done" : "\(hiddenUnread) done")
+            }
             return parts.joined(separator: " · ")
         }
     }
@@ -199,16 +247,31 @@ import ActivityKit
 extension FleetActivityAttributes: ActivityAttributes {}
 #endif
 
+/// Semantic status palette shared with the desktop menu bar strip
+/// (`packages/electron/src/shared/fleetStripColors.ts`):
+/// green = running, amber = waiting on you, blue = finished / unread.
+public enum FleetActivityPalette {
+    public static let approval = Color(hex: 0xFBBF24)
+    public static let decision = Color(hex: 0xF0ABFC)
+    public static let failed = Color(hex: 0xEF4444)
+    public static let stalled = Color(hex: 0x94A3B8)
+    public static let running = Color(hex: 0x4ADE80)
+    public static let completed = Color(hex: 0x60A5FA)
+    public static let unknown = Color(hex: 0xB3B3B3)
+}
+
 public extension FleetActivityRow.State {
-    /// Palette shared with the desktop strip (`stripMarkup.ts`), so a colour
+    /// Palette shared with the desktop strip (`fleetStripColors.ts`), so a colour
     /// means the same thing in the menu bar and on the lock screen.
     var color: Color {
         switch self {
-        case .approval: return Color(hex: 0xFBBF24)
-        case .decision: return Color(hex: 0xF0ABFC)
-        case .failed: return Color(hex: 0xEF4444)
-        case .stalled: return Color(hex: 0x94A3B8)
-        case .unknown: return Color(hex: 0xB3B3B3)
+        case .approval: return FleetActivityPalette.approval
+        case .decision: return FleetActivityPalette.decision
+        case .failed: return FleetActivityPalette.failed
+        case .stalled: return FleetActivityPalette.stalled
+        case .running: return FleetActivityPalette.running
+        case .completed: return FleetActivityPalette.completed
+        case .unknown: return FleetActivityPalette.unknown
         }
     }
 }

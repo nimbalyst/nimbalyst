@@ -15,15 +15,73 @@ import {
   ModelIdentifier
 } from '../types';
 import { buildUserMessageAddition } from './documentContextUtils';
+import { LMSTUDIO_DEFAULT_BASE_URL } from './lmStudioDefaults';
 
 interface LMStudioConfig extends ProviderConfig {
-  baseUrl?: string;  // Default: http://127.0.0.1:1234
+  baseUrl?: string;  // Default: LMSTUDIO_DEFAULT_BASE_URL
+}
+
+/** One executed tool call, in the shape needed to send it back to the model. */
+interface CompletedToolCall {
+  id: string;
+  name: string;
+  argumentsJson: string;
+  resultContent: string;
+}
+
+/** A tool call being assembled from streamed fragments. */
+interface PendingToolCall {
+  index: number;
+  id: string;
+  name: string;
+  args: string;
+  /** Live editor streaming state, for streamContent only. */
+  stream?: { started: boolean; ended: boolean; sent: string; config: any; rawContent?: string };
+}
+
+interface CompletionRoundResult {
+  content: string;
+  toolCalls: CompletedToolCall[];
+  usage?: { input_tokens?: number; output_tokens?: number };
+  /** An error chunk was already yielded; the turn ends. */
+  errored: boolean;
+}
+
+function stringifyToolValue(value: unknown): string {
+  if (typeof value === 'string') return value;
+  try {
+    return JSON.stringify(value) ?? '';
+  } catch {
+    return String(value);
+  }
+}
+
+function unescapeJsonFragment(fragment: string): string {
+  return fragment
+    .replace(/\\n/g, '\n')
+    .replace(/\\r/g, '\r')
+    .replace(/\\t/g, '\t')
+    .replace(/\\"/g, '"')
+    .replace(/\\\\/g, '\\');
 }
 
 export class LMStudioProvider extends BaseAIProvider {
-  private baseUrl: string = 'http://127.0.0.1:8234';
+  protected baseUrl: string = LMSTUDIO_DEFAULT_BASE_URL;
   private abortController: AbortController | null = null;
-  private resolvedModel: string | null = null;
+  protected resolvedModel: string | null = null;
+
+  /** Name used in user-facing errors and console logs. */
+  protected displayName: string = 'LMStudio';
+  /** `source` written with agent messages and errors. */
+  protected logSource: string = 'lmstudio';
+
+  protected getRequestHeaders(): Record<string, string> {
+    return { 'Content-Type': 'application/json' };
+  }
+
+  protected chatCompletionsUrl(): string {
+    return `${this.baseUrl}/v1/chat/completions`;
+  }
 
   // DEFAULT_MODEL is a UI placeholder — the actual model is resolved from
   // LM Studio's /v1/models endpoint during initialize() and stored in resolvedModel.
@@ -31,7 +89,7 @@ export class LMStudioProvider extends BaseAIProvider {
 
   async initialize(config: LMStudioConfig): Promise<void> {
     this.config = config;
-    this.baseUrl = config.baseUrl || 'http://127.0.0.1:8234';
+    this.baseUrl = config.baseUrl || LMSTUDIO_DEFAULT_BASE_URL;
 
     // Test connection and discover the actual loaded model
     try {
@@ -95,6 +153,7 @@ export class LMStudioProvider extends BaseAIProvider {
 
     // Create abort controller for this request
     this.abortController = new AbortController();
+    const abortSignal = this.abortController.signal;
 
     // Build messages array for OpenAI-compatible API
     const apiMessages: any[] = [
@@ -103,69 +162,12 @@ export class LMStudioProvider extends BaseAIProvider {
 
     // Add existing messages if provided
     if (messages && messages.length > 0) {
-      for (const msg of messages) {
-        // Skip messages with empty content
-        if (!msg.content || msg.content.trim() === '') {
-          continue;
-        }
-
-        // Handle tool/function messages
-        if (msg.role === 'tool') {
-          // LMStudio expects tool results in a specific format
-          apiMessages.push({
-            role: 'tool',
-            tool_call_id: msg.toolCall?.id || 'tool_' + Date.now(),
-            content: msg.content || JSON.stringify(msg.toolCall?.result || {})
-          });
-        } else {
-          // Check if message has attachments (images)
-          if (msg.attachments && msg.attachments.length > 0) {
-            // Build content array with images and text
-            const content: any[] = [];
-
-            // Add images first
-            for (const attachment of msg.attachments) {
-              if (attachment.type === 'image') {
-                try {
-                  const fileBuffer = await fs.readFile(attachment.filepath);
-                  const base64Data = fileBuffer.toString('base64');
-
-                  content.push({
-                    type: 'image_url',
-                    image_url: {
-                      url: `data:${attachment.mimeType};base64,${base64Data}`
-                    }
-                  });
-                } catch (error) {
-                  console.error('[LMStudioProvider] Failed to read attachment:', error);
-                }
-              }
-            }
-
-            // Add text content
-            content.push({
-              type: 'text',
-              text: msg.content
-            });
-
-            apiMessages.push({
-              role: msg.role === 'user' ? 'user' : 'assistant',
-              content
-            });
-          } else {
-            // No attachments, use simple text content
-            apiMessages.push({
-              role: msg.role === 'user' ? 'user' : 'assistant',
-              content: msg.content
-            });
-          }
-        }
-      }
+      await this.appendHistoryMessages(apiMessages, messages);
     }
 
     // Add the new user message (check for attachments)
     if (!message || message.trim() === '') {
-      throw new Error('Cannot send empty message to LMStudio');
+      throw new Error(`Cannot send empty message to ${this.displayName}`);
     }
 
     // Check if current message has attachments (images)
@@ -208,7 +210,7 @@ export class LMStudioProvider extends BaseAIProvider {
     if (sessionId) {
       await this.logAgentMessage(
         sessionId,
-        'lmstudio',
+        this.logSource,
         'input',
         message,
         this.withPromptProvenanceMetadata(documentContext),
@@ -218,10 +220,8 @@ export class LMStudioProvider extends BaseAIProvider {
     // Use the centralized tool system (OpenAI-compatible format)
     const tools = this.getToolsInOpenAIFormat();
 
-    // Log the request for debugging
-    const requestBody: any = {
+    const baseRequest: any = {
       model: this.resolvedModel || this.config.model || 'local-model',
-      messages: apiMessages,
       max_tokens: this.config.maxTokens || 4096,
       temperature: this.config.temperature || 0.7,
       tools: tools,
@@ -235,9 +235,9 @@ export class LMStudioProvider extends BaseAIProvider {
     // LM Studio uses OpenAI-compatible format
     if (this.config.responseFormat && this.config.responseFormat.type !== 'text') {
       if (this.config.responseFormat.type === 'json_object') {
-        requestBody.response_format = { type: 'json_object' };
+        baseRequest.response_format = { type: 'json_object' };
       } else if (this.config.responseFormat.type === 'json_schema' && this.config.responseFormat.schema) {
-        requestBody.response_format = {
+        baseRequest.response_format = {
           type: 'json_schema',
           json_schema: {
             name: this.config.responseFormat.name || 'response',
@@ -247,482 +247,57 @@ export class LMStudioProvider extends BaseAIProvider {
         };
       }
     }
-    
-    console.log('[LMStudio] Sending request with tools:', {
-      model: requestBody.model,
-      messagesCount: requestBody.messages.length,
-      toolsCount: requestBody.tools.length,
-      firstMessage: apiMessages[0],
-      lastMessage: apiMessages[apiMessages.length - 1]
-    });
+
+    let fullContent = '';
+    let usageTotals: { input_tokens: number; output_tokens: number } | undefined;
 
     try {
-      // Make streaming request to LMStudio with tools
-      const response = await fetch(`${this.baseUrl}/v1/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(requestBody),
-        signal: this.abortController.signal
-      });
-      
-      console.log('[LMStudio] Response status:', response.status, response.statusText);
+      // Tool loop (#1951): keep requesting completions, feeding tool results
+      // back, until the model answers without calling a tool or the user
+      // stops the turn. There is deliberately no round cap.
+      for (let round = 0; ; round++) {
 
-      if (!response.ok) {
-        throw new Error(`LMStudio returned ${response.status}: ${response.statusText}`);
-      }
+        console.log(`[${this.displayName}] Sending request with tools:`, {
+          model: baseRequest.model,
+          round,
+          messagesCount: apiMessages.length,
+          toolsCount: tools.length,
+        });
 
-      const reader = response.body?.getReader();
-      if (!reader) {
-        throw new Error('No response body from LMStudio');
-      }
+        const roundResult: CompletionRoundResult = yield* this.streamCompletionRound(
+          { ...baseRequest, messages: apiMessages },
+          sessionId,
+          abortSignal,
+        );
 
-      const decoder = new TextDecoder();
-      let fullContent = '';
-      let buffer = '';
-      let currentToolCall: any = null;
-      let toolCallBuffer = '';
-      let isStreamingContent = false;
-      let streamContentBuffer = '';
-      let streamConfig: any = null;
-      let chunkCount = 0;
-      let usageData: { input_tokens?: number; output_tokens?: number } | undefined;
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) {
-          console.log('[LMStudio] Stream done, total chunks:', chunkCount);
+        if (roundResult.usage) {
+          usageTotals = {
+            input_tokens: (usageTotals?.input_tokens || 0) + (roundResult.usage.input_tokens || 0),
+            output_tokens: (usageTotals?.output_tokens || 0) + (roundResult.usage.output_tokens || 0),
+          };
+        }
+        if (roundResult.content) {
+          fullContent += (fullContent ? '\n\n' : '') + roundResult.content;
+        }
+        if (roundResult.errored) {
+          return;
+        }
+        if (roundResult.toolCalls.length === 0 || abortSignal.aborted) {
           break;
         }
 
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-
-        for (const line of lines) {
-          if (line.trim() === '') continue;
-          if (line.trim() === 'data: [DONE]') {
-            console.log('[LMStudio] Received [DONE] marker');
-            // Log the output message - await to ensure it's saved before signaling completion
-            if (sessionId && fullContent) {
-              await this.logAgentMessage(sessionId, 'lmstudio', 'output', fullContent);
-            }
-            yield {
-              type: 'complete',
-              content: fullContent,
-              isComplete: true,
-              ...(usageData && {
-                usage: {
-                  input_tokens: usageData.input_tokens || 0,
-                  output_tokens: usageData.output_tokens || 0,
-                  total_tokens: (usageData.input_tokens || 0) + (usageData.output_tokens || 0)
-                }
-              })
-            };
-            return;
-          }
-
-          if (line.startsWith('data: ')) {
-            try {
-              const json = JSON.parse(line.slice(6));
-              chunkCount++;
-
-              // Check for error in the response (LMStudio/OpenAI format)
-              if (json.error) {
-                const errorMessage = json.error.message || json.error.type || JSON.stringify(json.error);
-                console.error('[LMStudio] Error in streaming response:', errorMessage);
-
-                // Log error to database
-                this.logError(sessionId, 'lmstudio', new Error(errorMessage), 'streaming_response');
-
-                yield {
-                  type: 'error',
-                  error: errorMessage
-                };
-                return;
-              }
-
-              const delta = json.choices?.[0]?.delta;
-
-              // Capture usage data if provided (OpenAI stream_options.include_usage)
-              if (json.usage) {
-                usageData = {
-                  input_tokens: json.usage.prompt_tokens,
-                  output_tokens: json.usage.completion_tokens
-                };
-              }
-
-              // Log if this is the first chunk or if it's empty
-              if (chunkCount === 1) {
-                console.log('[LMStudio] First chunk from API:', JSON.stringify(json, null, 2));
-              }
-
-              // Log if we get an empty response
-              if (!delta?.content && !delta?.tool_calls && json.choices?.[0]?.finish_reason) {
-                console.log('[LMStudio] Empty response with finish_reason:', json.choices[0].finish_reason);
-              }
-
-              // Handle text content
-              if (delta?.content) {
-                fullContent += delta.content;
-                yield {
-                  type: 'text',
-                  content: delta.content
-                };
-              }
-              
-              // Handle tool calls (OpenAI format)
-              if (delta?.tool_calls) {
-                console.log('[LMStudio] Tool calls detected:', delta.tool_calls);
-                for (const toolCall of delta.tool_calls) {
-                  if (toolCall.id) {
-                    // New tool call starting
-                    console.log('[LMStudio] Starting new tool call:', toolCall.function?.name);
-                    currentToolCall = {
-                      id: toolCall.id,
-                      type: toolCall.type,
-                      function: {
-                        name: toolCall.function?.name || '',
-                        arguments: ''
-                      }
-                    };
-                    toolCallBuffer = '';
-                  }
-                  
-                  if (toolCall.function?.arguments) {
-                    // Accumulate function arguments
-                    const chunk = toolCall.function.arguments;
-                    toolCallBuffer += chunk;
-                    console.log('[LMStudio] Tool call chunk received:', {
-                      toolName: currentToolCall?.function?.name,
-                      chunkLength: chunk.length,
-                      chunkPreview: chunk.substring(0, 50),
-                      totalBufferLength: toolCallBuffer.length,
-                      isStreamingContent: isStreamingContent
-                    });
-                    
-                    // Special handling for streamContent to enable true streaming
-                    if (currentToolCall?.function?.name === 'streamContent') {
-                      if (!isStreamingContent) {
-                        // Check if we have enough info to start streaming
-                        const positionMatch = toolCallBuffer.match(/"position"\s*:\s*"([^"]+)"/);
-                        const insertAfterMatch = toolCallBuffer.match(/"insertAfter"\s*:\s*"([^"]+)"/);
-                        
-                        // Start streaming as soon as we see the content field starting
-                        if (toolCallBuffer.includes('"content"')) {
-                          // Default to cursor if position not found yet
-                          const position = positionMatch ? positionMatch[1] : 'cursor';
-                          
-                          isStreamingContent = true;
-                          streamConfig = {
-                            position: position,
-                            insertAfter: insertAfterMatch ? insertAfterMatch[1] : undefined,
-                            insertAtEnd: position === 'end',
-                            mode: 'after'
-                          };
-                          
-                          console.log('[LMStudio] Starting streaming with config:', streamConfig);
-                          
-                          yield {
-                            type: 'stream_edit_start',
-                            config: streamConfig
-                          };
-                          
-                          // Initialize stream content buffer to track what we've sent
-                          streamContentBuffer = '';
-                        }
-                      }
-                    }
-                    
-                    // If we're streaming content, extract and stream it incrementally
-                    if (isStreamingContent && currentToolCall?.function?.name === 'streamContent') {
-                      // Extract content from the accumulated buffer
-                      // Look for the content field in the JSON
-                      const contentMatch = toolCallBuffer.match(/"content"\s*:\s*"/);
-                      
-                      if (contentMatch && contentMatch.index !== undefined) {
-                        // Find where content value starts (after the matched pattern)
-                        const contentStartIndex = contentMatch.index + contentMatch[0].length;
-                        
-                        // Find potential end of content (look for ", but handle escaped quotes)
-                        let contentEndIndex = -1;
-                        let escaped = false;
-                        for (let i = contentStartIndex; i < toolCallBuffer.length; i++) {
-                          if (toolCallBuffer[i] === '\\' && !escaped) {
-                            escaped = true;
-                            continue;
-                          }
-                          if (toolCallBuffer[i] === '"' && !escaped) {
-                            contentEndIndex = i;
-                            break;
-                          }
-                          escaped = false;
-                        }
-                        
-                        if (contentEndIndex > 0) {
-                          // We have complete content
-                          const rawContent = toolCallBuffer.substring(contentStartIndex, contentEndIndex);
-                          
-                          // Only send new content that hasn't been streamed yet
-                          if (rawContent.length > streamContentBuffer.length) {
-                            const newContent = rawContent.substring(streamContentBuffer.length);
-                            
-                            // Unescape the JSON string content
-                            const unescaped = newContent
-                              .replace(/\\n/g, '\n')
-                              .replace(/\\r/g, '\r')
-                              .replace(/\\t/g, '\t')
-                              .replace(/\\"/g, '"')
-                              .replace(/\\\\/g, '\\');
-                            
-                            if (unescaped.length > 0) {
-                              console.log('[LMStudio] 📝 Emitting stream_edit_content (complete):', {
-                                length: unescaped.length,
-                                preview: unescaped.substring(0, 30) + (unescaped.length > 30 ? '...' : '')
-                              });
-                              
-                              yield {
-                                type: 'stream_edit_content',
-                                content: unescaped
-                              };
-                            }
-                            
-                            streamContentBuffer = rawContent;
-                          }
-                          
-                          // End streaming since content is complete
-                          yield {
-                            type: 'stream_edit_end'
-                          };
-
-                          // Log streamContent tool call to database
-                          const toolId = currentToolCall?.id || `tool-${Date.now()}`;
-                          if (sessionId) {
-                            // Parse full args for logging
-                            let fullArgs: any = {};
-                            try {
-                              fullArgs = JSON.parse(toolCallBuffer);
-                            } catch (e) {
-                              fullArgs = { content: rawContent, position: streamConfig?.position || 'cursor' };
-                            }
-
-                            // Log the tool_use block
-                            this.logAgentMessage(sessionId, 'lmstudio', 'output', JSON.stringify({
-                              type: 'assistant',
-                              message: {
-                                content: [{
-                                  type: 'tool_use',
-                                  id: toolId,
-                                  name: 'streamContent',
-                                  input: fullArgs
-                                }]
-                              }
-                            }));
-
-                            // Log the tool_result block
-                            this.logAgentMessage(sessionId, 'lmstudio', 'output', JSON.stringify({
-                              type: 'assistant',
-                              message: {
-                                content: [{
-                                  type: 'tool_result',
-                                  tool_use_id: toolId,
-                                  content: JSON.stringify({ success: true, message: 'Content streamed to editor' }),
-                                  is_error: false
-                                }]
-                              }
-                            }));
-                          }
-
-                          // Yield tool_call event so AIService can track it
-                          yield {
-                            type: 'tool_call',
-                            toolCall: {
-                              id: toolId,
-                              name: 'streamContent',
-                              arguments: { content: rawContent, position: streamConfig?.position || 'cursor' },
-                              result: { success: true, output: 'Content streamed to editor' }
-                            }
-                          };
-
-                          isStreamingContent = false;
-                          streamContentBuffer = '';
-                          streamConfig = null;
-                          currentToolCall = null;
-                          toolCallBuffer = '';
-                        } else {
-                          // Content not complete yet, but we can stream what we have so far
-                          const partialContent = toolCallBuffer.substring(contentStartIndex);
-                          
-                          // Only send new content
-                          if (partialContent.length > streamContentBuffer.length) {
-                            const newContent = partialContent.substring(streamContentBuffer.length);
-                            
-                            // Don't send incomplete escape sequences
-                            let safeEndIndex = newContent.length;
-                            
-                            // Check for incomplete escape sequence at the end
-                            if (newContent.endsWith('\\')) {
-                              // Don't include the trailing backslash as it might be part of an escape
-                              safeEndIndex = newContent.length - 1;
-                            }
-                            
-                            if (safeEndIndex > 0) {
-                              const safeContent = newContent.substring(0, safeEndIndex);
-                              
-                              // Unescape the JSON string content
-                              const unescaped = safeContent
-                                .replace(/\\n/g, '\n')
-                                .replace(/\\r/g, '\r')
-                                .replace(/\\t/g, '\t')
-                                .replace(/\\"/g, '"')
-                                .replace(/\\\\/g, '\\');
-                              
-                              if (unescaped.length > 0) {
-                                console.log('[LMStudio] 📝 Emitting stream_edit_content (partial):', {
-                                  length: unescaped.length,
-                                  preview: unescaped.substring(0, 30) + (unescaped.length > 30 ? '...' : ''),
-                                  totalBuffered: streamContentBuffer.length + safeEndIndex
-                                });
-                                
-                                yield {
-                                  type: 'stream_edit_content',
-                                  content: unescaped
-                                };
-                              }
-                              
-                              streamContentBuffer = partialContent.substring(0, streamContentBuffer.length + safeEndIndex);
-                            }
-                          }
-                        }
-                      }
-                    } else if (!isStreamingContent) {
-                      // Not streaming, try to parse complete arguments for other tools
-                      try {
-                        const args = JSON.parse(toolCallBuffer);
-                        
-                        // Emit as regular tool call
-                        const toolName = currentToolCall.function.name;
-                        let executionResult: any | undefined;
-                        let executionError: string | undefined;
-
-                        if (this.toolHandler) {
-                          const toolStartTime = Date.now();
-                          try {
-                            executionResult = await this.executeToolCall(toolName, args);
-                            console.log(`[LMStudio] ${toolName} execution completed in ${Date.now() - toolStartTime}ms`);
-                            if (executionResult !== undefined) {
-                              try {
-                                console.log(`[LMStudio] ${toolName} result:`, JSON.stringify(executionResult, null, 2));
-                              } catch (stringifyError) {
-                                console.log(`[LMStudio] ${toolName} result could not be stringified`, stringifyError);
-                              }
-                            }
-                          } catch (error) {
-                            executionError = error instanceof Error ? error.message : 'Tool execution failed';
-                            const errorResult = (error as any)?.toolResult ?? { success: false, error: executionError };
-                            executionResult = errorResult;
-                            console.error(`[LMStudio] ${toolName} execution failed:`, error);
-                            yield {
-                              type: 'tool_error',
-                              toolError: {
-                                name: toolName,
-                                arguments: args,
-                                error: executionError,
-                                result: errorResult
-                              }
-                            };
-                          }
-                        } else {
-                          console.warn(`[LMStudio] No tool handler registered - skipping execution for ${toolName}`);
-                        }
-
-                        const toolId = currentToolCall.id || `tool-${Date.now()}`;
-
-                        // Log tool call to database in format that UI can reconstruct
-                        if (sessionId) {
-                          // Log the tool_use block
-                          this.logAgentMessage(sessionId, 'lmstudio', 'output', JSON.stringify({
-                            type: 'assistant',
-                            message: {
-                              content: [{
-                                type: 'tool_use',
-                                id: toolId,
-                                name: toolName,
-                                input: args
-                              }]
-                            }
-                          }));
-
-                          // Log the tool_result block
-                          const resultContent = executionResult !== undefined
-                            ? (typeof executionResult === 'string' ? executionResult : JSON.stringify(executionResult))
-                            : 'Tool executed';
-                          this.logAgentMessage(sessionId, 'lmstudio', 'output', JSON.stringify({
-                            type: 'assistant',
-                            message: {
-                              content: [{
-                                type: 'tool_result',
-                                tool_use_id: toolId,
-                                content: resultContent,
-                                is_error: executionError !== undefined
-                              }]
-                            }
-                          }));
-                        }
-
-                        yield {
-                          type: 'tool_call',
-                          toolCall: {
-                            id: toolId,
-                            name: toolName,
-                            arguments: args,
-                            ...(executionResult !== undefined ? { result: executionResult } : {})
-                          }
-                        };
-
-                        // Reset for next tool call
-                        currentToolCall = null;
-                        toolCallBuffer = '';
-                      } catch (e) {
-                        // Arguments not complete yet, continue accumulating
-                      }
-                    }
-                  }
-                }
-              }
-              
-              // Note: Don't yield 'complete' here on finish_reason='stop'
-              // The [DONE] marker will handle the final completion to avoid duplicates
-            } catch (error) {
-              console.error('Error parsing SSE data from LMStudio:', error, 'Line:', line);
-            }
-          }
+        apiMessages.push({
+          role: 'assistant',
+          content: roundResult.content || null,
+          tool_calls: roundResult.toolCalls.map((tc) => ({
+            id: tc.id,
+            type: 'function',
+            function: { name: tc.name, arguments: tc.argumentsJson },
+          })),
+        });
+        for (const tc of roundResult.toolCalls) {
+          apiMessages.push({ role: 'tool', tool_call_id: tc.id, content: tc.resultContent });
         }
-      }
-
-      // Handle any remaining buffer
-      if (buffer.trim() && buffer.trim() !== 'data: [DONE]') {
-        if (buffer.startsWith('data: ')) {
-          try {
-            const json = JSON.parse(buffer.slice(6));
-            const delta = json.choices?.[0]?.delta;
-            if (delta?.content) {
-              fullContent += delta.content;
-              yield {
-                type: 'text',
-                content: delta.content
-              };
-            }
-          } catch (error) {
-            console.error('Error parsing final SSE data:', error);
-          }
-        }
-      }
-
-      // Log the output message - await to ensure it's saved before signaling completion
-      if (sessionId && fullContent) {
-        await this.logAgentMessage(sessionId, 'lmstudio', 'output', fullContent);
       }
 
       // Ensure we send a complete event
@@ -730,11 +305,11 @@ export class LMStudioProvider extends BaseAIProvider {
         type: 'complete',
         content: fullContent,
         isComplete: true,
-        ...(usageData && {
+        ...(usageTotals && {
           usage: {
-            input_tokens: usageData.input_tokens || 0,
-            output_tokens: usageData.output_tokens || 0,
-            total_tokens: (usageData.input_tokens || 0) + (usageData.output_tokens || 0)
+            input_tokens: usageTotals.input_tokens,
+            output_tokens: usageTotals.output_tokens,
+            total_tokens: usageTotals.input_tokens + usageTotals.output_tokens
           }
         })
       };
@@ -747,10 +322,10 @@ export class LMStudioProvider extends BaseAIProvider {
           isComplete: true
         };
       } else {
-        console.error('LMStudio error:', error);
+        console.error(`${this.displayName} error:`, error);
 
         // Log error to database
-        this.logError(sessionId, 'lmstudio', error, 'catch_block');
+        this.logError(sessionId, this.logSource, error, 'catch_block');
 
         yield {
           type: 'error',
@@ -760,6 +335,514 @@ export class LMStudioProvider extends BaseAIProvider {
     } finally {
       this.abortController = null;
     }
+  }
+
+  /**
+   * Rebuild prior session messages in chat-completions format. Tool messages
+   * carry their call in `toolCall` with empty `content`; they become an
+   * assistant `tool_calls` entry followed by a `tool` result so the model sees
+   * what it already did (#1951).
+   */
+  protected async appendHistoryMessages(apiMessages: any[], messages: any[]): Promise<void> {
+    // Assistant message that owns the current run of consecutive tool results.
+    let toolOwner: any | null = null;
+
+    for (const msg of messages) {
+      if (msg.role === 'tool') {
+        const toolCall = msg.toolCall;
+        if (!toolCall?.name) {
+          continue;
+        }
+        if (!toolOwner) {
+          const last = apiMessages[apiMessages.length - 1];
+          if (last && last.role === 'assistant' && typeof last.content === 'string' && !last.tool_calls) {
+            toolOwner = last;
+          } else {
+            toolOwner = { role: 'assistant', content: null };
+            apiMessages.push(toolOwner);
+          }
+          toolOwner.tool_calls = [];
+        }
+        const id = toolCall.id || `tool_${apiMessages.length}`;
+        toolOwner.tool_calls.push({
+          id,
+          type: 'function',
+          function: { name: toolCall.name, arguments: stringifyToolValue(toolCall.arguments ?? {}) },
+        });
+        const resultContent = msg.content && msg.content.trim() !== ''
+          ? msg.content
+          : (toolCall.result !== undefined ? stringifyToolValue(toolCall.result) : 'Tool executed');
+        apiMessages.push({ role: 'tool', tool_call_id: id, content: resultContent });
+        continue;
+      }
+
+      // Skip messages with empty content
+      if (!msg.content || msg.content.trim() === '') {
+        continue;
+      }
+      toolOwner = null;
+
+      // Check if message has attachments (images)
+      if (msg.attachments && msg.attachments.length > 0) {
+        // Build content array with images and text
+        const content: any[] = [];
+
+        // Add images first
+        for (const attachment of msg.attachments) {
+          if (attachment.type === 'image') {
+            try {
+              const fileBuffer = await fs.readFile(attachment.filepath);
+              const base64Data = fileBuffer.toString('base64');
+
+              content.push({
+                type: 'image_url',
+                image_url: {
+                  url: `data:${attachment.mimeType};base64,${base64Data}`
+                }
+              });
+            } catch (error) {
+              console.error('[LMStudioProvider] Failed to read attachment:', error);
+            }
+          }
+        }
+
+        // Add text content
+        content.push({
+          type: 'text',
+          text: msg.content
+        });
+
+        apiMessages.push({
+          role: msg.role === 'user' ? 'user' : 'assistant',
+          content
+        });
+      } else {
+        // No attachments, use simple text content
+        apiMessages.push({
+          role: msg.role === 'user' ? 'user' : 'assistant',
+          content: msg.content
+        });
+      }
+    }
+  }
+
+  /**
+   * Run one streamed /v1/chat/completions request. Text and streamed edits
+   * are yielded as they arrive; tool calls run in index order once the
+   * round's calls are final (finish_reason or end of stream). Returns the round's text and executed tool calls
+   * so the caller can decide whether to continue the loop.
+   */
+  private async *streamCompletionRound(
+    requestBody: any,
+    sessionId: string | undefined,
+    abortSignal: AbortSignal,
+  ): AsyncGenerator<StreamChunk, CompletionRoundResult> {
+    const result: CompletionRoundResult = { content: '', toolCalls: [], errored: false };
+
+    // Make streaming request with tools
+    const response = await fetch(this.chatCompletionsUrl(), {
+      method: 'POST',
+      headers: this.getRequestHeaders(),
+      body: JSON.stringify(requestBody),
+      signal: abortSignal
+    });
+
+    console.log(`[${this.displayName}] Response status:`, response.status, response.statusText);
+
+    if (!response.ok) {
+      throw new Error(`${this.displayName} returned ${response.status}: ${response.statusText}`);
+    }
+
+    const reader = response.body?.getReader();
+    if (!reader) {
+      throw new Error(`No response body from ${this.displayName}`);
+    }
+
+    const decoder = new TextDecoder();
+    let buffer = '';
+    // Text received this round that has not been persisted yet. Flushed
+    // before the first tool call is logged so the transcript keeps the order
+    // the model produced.
+    let unloggedText = '';
+    // Tool calls in this round, keyed by tool_calls[].index. Fragments of
+    // different calls can interleave, so each call accumulates on its own and
+    // runs only once the round's tool calls are final (#1951 review).
+    const pendingCalls = new Map<number, PendingToolCall>();
+    let lastIndex = -1;
+    let chunkCount = 0;
+    let streamDone = false;
+
+    const flushText = async () => {
+      if (sessionId && unloggedText) {
+        const text = unloggedText;
+        unloggedText = '';
+        await this.logAgentMessage(sessionId, this.logSource, 'output', text);
+      }
+    };
+
+    while (!streamDone) {
+      const { done, value } = await reader.read();
+      if (done) {
+        console.log(`[${this.displayName}] Stream done, total chunks:`, chunkCount);
+        break;
+      }
+
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+
+      for (const line of lines) {
+        if (line.trim() === '') continue;
+        if (line.trim() === 'data: [DONE]') {
+          streamDone = true;
+          break;
+        }
+
+        if (!line.startsWith('data: ')) continue;
+
+        let json: any;
+        try {
+          json = JSON.parse(line.slice(6));
+        } catch (error) {
+          console.error(`Error parsing SSE data from ${this.displayName}:`, error, 'Line:', line);
+          continue;
+        }
+        chunkCount++;
+
+        // Check for error in the response (OpenAI format)
+        if (json.error) {
+          const errorMessage = json.error.message || json.error.type || JSON.stringify(json.error);
+          console.error(`[${this.displayName}] Error in streaming response:`, errorMessage);
+          this.logError(sessionId, this.logSource, new Error(errorMessage), 'streaming_response');
+          await flushText();
+          yield {
+            type: 'error',
+            error: errorMessage
+          };
+          result.errored = true;
+          return result;
+        }
+
+        const delta = json.choices?.[0]?.delta;
+
+        // Capture usage data if provided (OpenAI stream_options.include_usage)
+        if (json.usage) {
+          result.usage = {
+            input_tokens: json.usage.prompt_tokens,
+            output_tokens: json.usage.completion_tokens
+          };
+        }
+
+        // Handle text content
+        if (delta?.content) {
+          result.content += delta.content;
+          unloggedText += delta.content;
+          yield {
+            type: 'text',
+            content: delta.content
+          };
+        }
+
+        // Handle tool calls (OpenAI format)
+        if (delta?.tool_calls) {
+          for (const toolCall of delta.tool_calls) {
+            let index: number;
+            if (typeof toolCall.index === 'number') {
+              index = toolCall.index;
+            } else if (toolCall.id && ![...pendingCalls.values()].some((c) => c.id === toolCall.id)) {
+              // Servers that omit index: a new id starts the next call.
+              index = pendingCalls.size === 0 ? 0 : Math.max(...pendingCalls.keys()) + 1;
+            } else {
+              index = lastIndex;
+            }
+            if (index < 0) continue;
+            lastIndex = index;
+
+            let call = pendingCalls.get(index);
+            if (!call) {
+              call = { index, id: '', name: '', args: '' };
+              pendingCalls.set(index, call);
+            }
+            if (toolCall.id) call.id = toolCall.id;
+            if (toolCall.function?.name) call.name = toolCall.function.name;
+            if (toolCall.function?.arguments) call.args += toolCall.function.arguments;
+
+            // streamContent streams its content into the editor while the
+            // arguments arrive; the tool call itself is recorded at finalise.
+            if (call.name === 'streamContent' && toolCall.function?.arguments) {
+              yield* this.streamContentProgress(call);
+            }
+          }
+        }
+
+        // The model finished this choice: its tool calls are final.
+        if (json.choices?.[0]?.finish_reason && pendingCalls.size > 0) {
+          yield* this.finalizeToolCalls(pendingCalls, sessionId, result, flushText);
+        }
+      }
+    }
+
+    // Calls still pending when the stream ends (no finish_reason sent).
+    if (pendingCalls.size > 0) {
+      yield* this.finalizeToolCalls(pendingCalls, sessionId, result, flushText);
+    }
+
+    await flushText();
+    return result;
+  }
+
+  /** Run every pending call in index order, then clear them. */
+  private async *finalizeToolCalls(
+    pendingCalls: Map<number, PendingToolCall>,
+    sessionId: string | undefined,
+    result: CompletionRoundResult,
+    flushText: () => Promise<void>,
+  ): AsyncGenerator<StreamChunk, void> {
+    const calls = [...pendingCalls.values()].sort((a, b) => a.index - b.index);
+    pendingCalls.clear();
+    for (const call of calls) {
+      if (!call.id) call.id = `tool-${Date.now()}-${call.index}`;
+      if (call.name === 'streamContent' && call.stream?.started) {
+        yield* this.recordStreamedContent(call, sessionId, result, flushText);
+        continue;
+      }
+      const trimmed = call.args.trim();
+      let args: any = {};
+      if (trimmed) {
+        try {
+          args = JSON.parse(trimmed);
+        } catch {
+          // Never run a tool with arguments we could not read.
+          const error = `The model sent arguments for ${call.name || 'a tool'} that are not valid JSON.`;
+          yield { type: 'tool_error', toolError: { name: call.name, arguments: { raw: trimmed }, error, result: { success: false, error } } };
+          const resultContent = JSON.stringify({ success: false, error });
+          if (sessionId) {
+            await flushText();
+            this.logToolUseAndResult(sessionId, call.id, call.name, { raw: trimmed }, resultContent, true);
+          }
+          result.toolCalls.push({ id: call.id, name: call.name, argumentsJson: trimmed, resultContent });
+          continue;
+        }
+      }
+      yield* this.runToolCall(
+        { id: call.id, function: { name: call.name } },
+        args,
+        trimmed || '{}',
+        sessionId,
+        result,
+        flushText,
+      );
+    }
+  }
+
+  /** Stream the `content` argument of a streamContent call as it arrives. */
+  private async *streamContentProgress(call: PendingToolCall): AsyncGenerator<StreamChunk, void> {
+    const buffer = call.args;
+    if (!call.stream) {
+      if (!buffer.includes('"content"')) return;
+      const positionMatch = buffer.match(/"position"\s*:\s*"([^"]+)"/);
+      const insertAfterMatch = buffer.match(/"insertAfter"\s*:\s*"([^"]+)"/);
+      // Default to cursor if position not found yet
+      const position = positionMatch ? positionMatch[1] : 'cursor';
+      call.stream = {
+        started: true,
+        ended: false,
+        sent: '',
+        config: {
+          position,
+          insertAfter: insertAfterMatch ? insertAfterMatch[1] : undefined,
+          insertAtEnd: position === 'end',
+          mode: 'after',
+        },
+      };
+      yield { type: 'stream_edit_start', config: call.stream.config };
+    }
+    const stream = call.stream;
+    if (stream.ended) return;
+
+    const contentMatch = buffer.match(/"content"\s*:\s*"/);
+    if (!contentMatch || contentMatch.index === undefined) return;
+    const contentStartIndex = contentMatch.index + contentMatch[0].length;
+
+    // Find the closing quote of the content value, skipping escaped quotes
+    let contentEndIndex = -1;
+    let escaped = false;
+    for (let i = contentStartIndex; i < buffer.length; i++) {
+      if (buffer[i] === '\\' && !escaped) {
+        escaped = true;
+        continue;
+      }
+      if (buffer[i] === '"' && !escaped) {
+        contentEndIndex = i;
+        break;
+      }
+      escaped = false;
+    }
+
+    if (contentEndIndex > 0) {
+      const rawContent = buffer.substring(contentStartIndex, contentEndIndex);
+      if (rawContent.length > stream.sent.length) {
+        const unescaped = unescapeJsonFragment(rawContent.substring(stream.sent.length));
+        if (unescaped.length > 0) yield { type: 'stream_edit_content', content: unescaped };
+        stream.sent = rawContent;
+      }
+      stream.rawContent = rawContent;
+      stream.ended = true;
+      yield { type: 'stream_edit_end' };
+      return;
+    }
+
+    // Content not complete yet: stream what is safe so far
+    const partialContent = buffer.substring(contentStartIndex);
+    if (partialContent.length > stream.sent.length) {
+      const newContent = partialContent.substring(stream.sent.length);
+      // Don't send an incomplete escape sequence
+      const safeEndIndex = newContent.endsWith('\\') ? newContent.length - 1 : newContent.length;
+      if (safeEndIndex > 0) {
+        const unescaped = unescapeJsonFragment(newContent.substring(0, safeEndIndex));
+        if (unescaped.length > 0) yield { type: 'stream_edit_content', content: unescaped };
+        stream.sent = partialContent.substring(0, stream.sent.length + safeEndIndex);
+      }
+    }
+  }
+
+  /** Record a finished streamContent call as a tool call with its result. */
+  private async *recordStreamedContent(
+    call: PendingToolCall,
+    sessionId: string | undefined,
+    result: CompletionRoundResult,
+    flushText: () => Promise<void>,
+  ): AsyncGenerator<StreamChunk, void> {
+    const stream = call.stream!;
+    if (!stream.ended) {
+      stream.ended = true;
+      yield { type: 'stream_edit_end' };
+    }
+    const rawContent = stream.rawContent ?? stream.sent;
+    const position = stream.config?.position || 'cursor';
+    const toolResult = { success: true, message: 'Content streamed to editor' };
+
+    if (sessionId) {
+      await flushText();
+      let fullArgs: any;
+      try {
+        fullArgs = JSON.parse(call.args);
+      } catch {
+        fullArgs = { content: rawContent, position };
+      }
+      this.logToolUseAndResult(sessionId, call.id, 'streamContent', fullArgs, JSON.stringify(toolResult), false);
+    }
+
+    // Yield tool_call event so AIService can track it
+    yield {
+      type: 'tool_call',
+      toolCall: {
+        id: call.id,
+        name: 'streamContent',
+        arguments: { content: rawContent, position },
+        result: { success: true, output: 'Content streamed to editor' },
+      },
+    };
+
+    result.toolCalls.push({
+      id: call.id,
+      name: 'streamContent',
+      argumentsJson: call.args,
+      resultContent: JSON.stringify(toolResult),
+    });
+  }
+
+  private async *runToolCall(
+    toolCall: any,
+    args: any,
+    argumentsJson: string,
+    sessionId: string | undefined,
+    result: CompletionRoundResult,
+    flushText: () => Promise<void>,
+  ): AsyncGenerator<StreamChunk, void> {
+    const toolName = toolCall.function.name;
+    let executionResult: any | undefined;
+    let executionError: string | undefined;
+
+    if (this.toolHandler) {
+      const toolStartTime = Date.now();
+      try {
+        executionResult = await this.executeToolCall(toolName, args);
+        console.log(`[${this.displayName}] ${toolName} execution completed in ${Date.now() - toolStartTime}ms`);
+      } catch (error) {
+        executionError = error instanceof Error ? error.message : 'Tool execution failed';
+        const errorResult = (error as any)?.toolResult ?? { success: false, error: executionError };
+        executionResult = errorResult;
+        console.error(`[${this.displayName}] ${toolName} execution failed:`, error);
+        yield {
+          type: 'tool_error',
+          toolError: {
+            name: toolName,
+            arguments: args,
+            error: executionError,
+            result: errorResult
+          }
+        };
+      }
+    } else {
+      console.warn(`[${this.displayName}] No tool handler registered - skipping execution for ${toolName}`);
+      executionError = 'Tool execution is not available in this session';
+    }
+
+    const toolId = toolCall.id || `tool-${Date.now()}`;
+    const resultContent = executionResult !== undefined
+      ? stringifyToolValue(executionResult)
+      : (executionError ? JSON.stringify({ success: false, error: executionError }) : 'Tool executed');
+
+    // Log tool call to database in format that UI can reconstruct
+    if (sessionId) {
+      await flushText();
+      this.logToolUseAndResult(sessionId, toolId, toolName, args, resultContent, executionError !== undefined);
+    }
+
+    yield {
+      type: 'tool_call',
+      toolCall: {
+        id: toolId,
+        name: toolName,
+        arguments: args,
+        ...(executionResult !== undefined ? { result: executionResult } : {})
+      }
+    };
+
+    result.toolCalls.push({ id: toolId, name: toolName, argumentsJson, resultContent });
+  }
+
+  private logToolUseAndResult(
+    sessionId: string,
+    toolId: string,
+    toolName: string,
+    input: any,
+    resultContent: string,
+    isError: boolean,
+  ): void {
+    this.logAgentMessage(sessionId, this.logSource, 'output', JSON.stringify({
+      type: 'assistant',
+      message: {
+        content: [{
+          type: 'tool_use',
+          id: toolId,
+          name: toolName,
+          input
+        }]
+      }
+    }));
+    this.logAgentMessage(sessionId, this.logSource, 'output', JSON.stringify({
+      type: 'assistant',
+      message: {
+        content: [{
+          type: 'tool_result',
+          tool_use_id: toolId,
+          content: resultContent,
+          is_error: isError
+        }]
+      }
+    }));
   }
 
   abort(): void {
@@ -796,7 +879,7 @@ export class LMStudioProvider extends BaseAIProvider {
   /**
    * Get available models from LMStudio
    */
-  static async getModels(baseUrl: string = 'http://127.0.0.1:8234'): Promise<AIModel[]> {
+  static async getModels(baseUrl: string = LMSTUDIO_DEFAULT_BASE_URL): Promise<AIModel[]> {
     try {
       const response = await fetch(`${baseUrl}/v1/models`);
       

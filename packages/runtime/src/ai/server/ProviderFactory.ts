@@ -10,11 +10,12 @@ import { OpenAIProvider } from './providers/OpenAIProvider';
 import { OpenAICodexProvider } from './providers/OpenAICodexProvider';
 import { OpenAICodexACPProvider } from './providers/OpenAICodexACPProvider';
 import { LMStudioProvider } from './providers/LMStudioProvider';
+import { OpenAICompatibleProvider } from './providers/OpenAICompatibleProvider';
 import { OpenCodeProvider } from './providers/OpenCodeProvider';
 import { CopilotCLIProvider } from './providers/CopilotCLIProvider';
 import { GrokBuildProvider } from './providers/GrokBuildProvider';
 import { CursorAgentProvider } from './providers/CursorAgentProvider';
-import { GeminiAntigravityProvider } from './providers/GeminiAntigravityProvider';
+import { GeminiCodingAgentProvider } from './providers/GeminiCodingAgentProvider';
 import { ExtensionAgentProvider } from './providers/ExtensionAgentProvider';
 import { ProviderConfig, AIProviderType, assertExhaustiveProvider } from './types';
 
@@ -82,6 +83,9 @@ export class ProviderFactory {
       case 'lmstudio':
         provider = new LMStudioProvider();
         break;
+      case 'openai-compatible':
+        provider = new OpenAICompatibleProvider();
+        break;
       case 'copilot-cli':
         provider = new CopilotCLIProvider();
         break;
@@ -92,7 +96,7 @@ export class ProviderFactory {
         provider = new CursorAgentProvider();
         break;
       case 'antigravity-gemini-agent':
-        provider = new GeminiAntigravityProvider();
+        provider = new GeminiCodingAgentProvider();
         break;
       default:
         assertExhaustiveProvider(type);

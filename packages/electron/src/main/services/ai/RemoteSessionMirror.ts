@@ -10,6 +10,7 @@ import { isSessionConnectionRefused } from '@nimbalyst/runtime/sync/SyncedSessio
 
 type IndexEntry = NonNullable<Awaited<ReturnType<NonNullable<SyncProvider['fetchIndex']>>>>['sessions'][number];
 import type { RemoteSessionSnapshot } from '../../../shared/remoteSessions';
+import { aesGcmDecrypt } from '@nimbalyst/runtime/sync/aesGcm';
 export type { RemoteSessionSnapshot } from '../../../shared/remoteSessions';
 interface Observation {
   entry: IndexEntry;
@@ -40,7 +41,8 @@ export class RemoteSessionMirror {
   constructor(private readonly deps: {
     preparePrompt?(prompt: string, workspace: string): Promise<string>;
     encryptAttachments?(attachments: ChatAttachment[], workspace: string, key: CryptoKey): Promise<import("@nimbalyst/runtime/sync/types").EncryptedAttachment[]>;
-    localSessionIds(workspace: string): Promise<Set<string>>;
+    /** Which of `ids` exist as local sessions. Called with a project's remote-history ids only. */
+    localSessionIdsAmong(ids: string[]): Promise<Set<string>>;
     configuredHostIds?(): Set<string>;
     hasLocalSession(id: string): Promise<boolean>;
     listChanged(workspacePath: string, sessionId: string): void;
@@ -326,11 +328,16 @@ export class RemoteSessionMirror {
         if (provider !== this.provider) return reject(new Error('Session sync changed.'));
         const payload = message.payload;
         if (typeof payload.encrypted !== 'string' || payload.encrypted.length > 1024 * 1024 || typeof payload.iv !== 'string') return reject(new Error('Invalid remote workspace response.'));
-        void crypto.subtle.decrypt({name: 'AES-GCM', iv: Buffer.from(payload.iv, 'base64')}, key, Buffer.from(payload.encrypted, 'base64'))
+        void aesGcmDecrypt(key, Buffer.from(payload.iv, 'base64'), Buffer.from(payload.encrypted, 'base64'))
           .then(data => { if (provider !== this.provider) throw new Error('Session sync changed.'); return JSON.parse(new TextDecoder().decode(data)); }).then(resolve, reject);
       });
       void provider.sendSessionControlMessage!({sessionId: id, type: 'workspace-context-request', targetDeviceId: entry.hostDeviceId, sentByDeviceId: provider.getLocalDeviceInfo?.()?.deviceId, sentBy: 'desktop', timestamp: Date.now(), payload: {requestId}}).catch(error => {clearTimeout(timer); off(); reject(error);});
     });
+  }
+
+  /** The name other devices see for this machine in session sync, or null when sync is off or the name is blank. */
+  localDeviceName(): string | null {
+    return this.provider?.getLocalDeviceInfo?.()?.name?.trim() || null;
   }
 
   async hosts(workspace: string): Promise<DeviceInfo[]> {
@@ -338,12 +345,16 @@ export class RemoteSessionMirror {
     try { await this.refresh(); } catch { /* Retain offline history. */ }
     const provider = this.provider;
     if (!provider) return [];
-    const localIds = await this.deps.localSessionIds(workspace);
+    // Only this project's remote-history ids need a local check. The selector
+    // polls this every 15s per window, and reading the whole session list for
+    // it was the largest query cost (322 polls, 88s in 40 minutes).
+    const history = [...this.entries.values()].filter(e => e.projectId === workspace);
+    const localIds = history.length > 0 ? await this.deps.localSessionIdsAmong(history.map(e => e.sessionId)) : new Set<string>();
     if (provider !== this.provider) return [];
     return projectRemoteHosts({
       devices: provider.getConnectedDevices?.() ?? [],
       localDeviceId: provider.getLocalDeviceInfo?.()?.deviceId,
-      historyHostIds: new Set([...this.entries.values()].filter(e => e.projectId === workspace && !localIds.has(e.sessionId)).map(e => e.hostDeviceId).filter((id): id is string => !!id)),
+      historyHostIds: new Set(history.filter(e => !localIds.has(e.sessionId)).map(e => e.hostDeviceId).filter((id): id is string => !!id)),
       configuredHostIds: this.deps.configuredHostIds?.() ?? new Set(),
     });
   }

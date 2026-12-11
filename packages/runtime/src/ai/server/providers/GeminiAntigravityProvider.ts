@@ -47,7 +47,9 @@ import {
   DEFAULT_GEMINI_MODEL_KEY,
   bareGeminiModelKey,
   discoverGeminiModels,
+  startGeminiServerForDiscovery,
 } from './geminiAntigravity/geminiAntigravityModels';
+import { workflowPromptForMessage } from './explicitWorkflowInvocation';
 import type { ProviderSessionData } from './ProviderSessionManager';
 import type {
   AgentToolDefinition,
@@ -126,6 +128,7 @@ export class GeminiAntigravityProvider extends BaseAgentProvider {
   constructor(deps?: { server?: AntigravityServerManager }) {
     super();
     this.server = deps?.server ?? AntigravityServerManager.shared();
+    if (!deps?.server) GeminiAntigravityProvider.ensureCatalogInvalidation(this.server);
   }
 
   getProviderName(): AIProviderType {
@@ -175,7 +178,7 @@ export class GeminiAntigravityProvider extends BaseAgentProvider {
     sessionId?: string,
     messages?: Message[],
     workspacePath?: string,
-    _attachments?: ChatAttachment[],
+    attachments?: ChatAttachment[],
     tools?: AgentToolDefinition[],
     systemPrompt?: string,
   ): AsyncIterableIterator<StreamChunk> {
@@ -189,6 +192,10 @@ export class GeminiAntigravityProvider extends BaseAgentProvider {
     const turnSystemPrompt = appendSessionDirective(systemPrompt ?? '', await this.getSessionDirective(sessionId));
 
     const state = this.resolveSession(sessionId, workspacePath, documentContext);
+    // A workspace or extension workflow invoked as `/name args`: the model
+    // gets the expanded instructions, the transcript keeps what was typed.
+    // This transport has no native commands, so nothing outranks it.
+    const modelMessage = workflowPromptForMessage(message, documentContext?.workflowInvocation) ?? message;
     const abortController = new AbortController();
     state.abortController = abortController;
     this.abortController = abortController;
@@ -212,6 +219,7 @@ export class GeminiAntigravityProvider extends BaseAgentProvider {
         timestamp: Date.now(),
         model: state.modelKey,
         documentContext,
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
       },
     });
 
@@ -226,7 +234,7 @@ export class GeminiAntigravityProvider extends BaseAgentProvider {
 
     try {
       for await (const step of state.toolLoop.run(
-        message,
+        modelMessage,
         turnSystemPrompt,
         (tools ?? []) as Array<{ type: 'function'; function: { name: string } }>,
         (name, args) => this.executeTool(state, name, args),
@@ -524,13 +532,42 @@ export class GeminiAntigravityProvider extends BaseAgentProvider {
     return `${GEMINI_ANTIGRAVITY_PROVIDER}:${DEFAULT_GEMINI_MODEL_KEY}`;
   }
 
+  private static catalogInvalidationRegistered = false;
+
   /**
-   * The model catalog, discovered from the language server when it is already
-   * running and falling back to a short seed list otherwise. See
-   * `geminiAntigravityModels.ts` for why discovery never spawns the server.
+   * Whenever the shared language server comes up (a session, the sign-in
+   * flow, or a model-menu start), drop the registry's cached Gemini list and
+   * announce it so an open menu re-reads (#1895).
+   */
+  private static ensureCatalogInvalidation(server: AntigravityServerManager): void {
+    if (GeminiAntigravityProvider.catalogInvalidationRegistered) return;
+    GeminiAntigravityProvider.catalogInvalidationRegistered = true;
+    server.onEndpointEstablished(() => {
+      void import('../ModelRegistry').then(({ ModelRegistry }) => ModelRegistry.notifyCatalogChanged(GEMINI_ANTIGRAVITY_PROVIDER));
+    });
+  }
+
+  /**
+   * Start the language server so the menu can list the account's models.
+   * Only for opening the model menu or the Gemini settings page (D14,
+   * #1895); every other path reads the catalog without starting anything.
+   */
+  static startServerForModelMenu(): void {
+    if (!AntigravityServerManager.isInstalled()) return;
+    const server = AntigravityServerManager.shared();
+    GeminiAntigravityProvider.ensureCatalogInvalidation(server);
+    startGeminiServerForDiscovery(server);
+  }
+
+  /**
+   * The model catalog from the running language server. Never starts the
+   * server: without one it answers with the last known list or the desktop
+   * default. See startServerForModelMenu.
    */
   static async getModels(): Promise<AIModel[]> {
-    const models = await discoverGeminiModels(AntigravityServerManager.shared());
+    const server = AntigravityServerManager.shared();
+    GeminiAntigravityProvider.ensureCatalogInvalidation(server);
+    const models = await discoverGeminiModels(server);
     return models.map((m) => ({
       id: `${GEMINI_ANTIGRAVITY_PROVIDER}:${m.key}`,
       name: m.displayName,

@@ -9,6 +9,7 @@ import { handleWorkspaceFileSelect } from '../../utils/workspaceFileOperations';
 import { usePendingFileOpen } from '../../hooks/usePendingFileOpen';
 import { initFileOpenListeners, pendingFileOpensAtom } from '../../store/listeners/fileOpenListeners';
 import { errorNotificationService } from '../../services/ErrorNotificationService';
+import { registerEditorRevealHandler, resetEditorRevealCommand } from '../../components/TabEditor/editorRevealCommand';
 
 vi.mock('../../services/ErrorNotificationService', () => ({ errorNotificationService: { showError: vi.fn(), showWarning: vi.fn() } }));
 
@@ -42,7 +43,7 @@ function Editor({ workspacePath = '/ws', ready = true }: { workspacePath?: strin
   return <Provider store={store}>{ready && <TabsProvider workspacePath={workspacePath}><Files workspacePath={workspacePath} /></TabsProvider>}</Provider>;
 }
 
-function mockTransport(pending: Array<{ requestId: number; path: string; workspacePath: string }>, restore: Promise<any> = Promise.resolve(null)) {
+function mockTransport(pending: Array<{ requestId: number; path: string; workspacePath: string; line?: number }>, restore: Promise<any> = Promise.resolve(null)) {
   const handlers = new Set<(data: any) => void>();
   const invoke = vi.fn(async (channel: string, workspacePath: string, id?: number) => {
     if (channel === 'workspace:get-state') return workspacePath === '/ws' ? restore : null;
@@ -264,5 +265,22 @@ describe('file opens during tab initialization', () => {
     read.resolve({ filePath: '/ws/new.md', content: 'new' });
     await opening;
     expect(tabs.addTab).not.toHaveBeenCalled();
+  });
+
+  // `nimbalyst://open?path=...&line=N`: main queues the line with the open,
+  // and the editor that mounts for the file scrolls to it.
+  it('arms a line reveal for the file a queued open carries a line for', async () => {
+    const pending = [{ requestId: 9, path: '/ws/code.ts', workspacePath: '/ws', line: 12 }];
+    mockTransport(pending);
+    disposeListener = initFileOpenListeners();
+    render(<Editor />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(pending).toEqual([]);
+
+    const reveal = vi.fn();
+    const unregister = registerEditorRevealHandler('/ws/code.ts', reveal);
+    expect(reveal).toHaveBeenCalledWith({ line: 12 });
+    unregister();
+    resetEditorRevealCommand();
   });
 });

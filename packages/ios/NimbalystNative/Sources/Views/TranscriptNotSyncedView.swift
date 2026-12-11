@@ -6,7 +6,7 @@ import SwiftUI
 /// row that never resolves. The header keeps the real running/idle status.
 struct TranscriptNotSyncedView: View {
     static let title = "Transcript not synced"
-    static let message = "This session's project isn't synced to this device. To see the transcript, open Settings > Mobile App in the Nimbalyst desktop app and add the project under Projects accessible on mobile."
+    static let message = "This session's project isn't synced to this device. To see the transcript, open Settings > Account > Mobile App in the Nimbalyst desktop app and add the project under Projects on your phone."
 
     var body: some View {
         VStack(spacing: 12) {

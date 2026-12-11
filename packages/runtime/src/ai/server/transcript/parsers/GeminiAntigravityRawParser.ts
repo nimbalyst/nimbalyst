@@ -28,7 +28,10 @@
  * the row id is.
  */
 
+import { geminiMcpResult, geminiMcpCall } from "../geminiMcpTool";
+import { parseGitCommitProposalResponse, parseQuestionResponse, parseNimbalystToolResult, parseNimbalystToolUse } from './interactivePromptRows';
 import type { RawMessage } from '../TranscriptTransformer';
+import type { UserMessagePayload } from '../types';
 import type {
   IRawMessageParser,
   ParseContext,
@@ -41,19 +44,51 @@ const FILE_PATH_KEYS = ['path', 'file_path'] as const;
 export class GeminiAntigravityRawParser implements IRawMessageParser {
   async parseMessage(
     msg: RawMessage,
-    _context: ParseContext,
+    context: ParseContext,
   ): Promise<CanonicalEventDescriptor[]> {
     if (msg.hidden) return [];
-    return msg.direction === 'input' ? this.parseInput(msg) : this.parseOutput(msg);
+    // Host-owned requests and answers also arrive between ACP updates.
+    if (!msg.metadata?.role && (msg.source === 'mcp' || msg.source === 'nimbalyst')) {
+      let record;
+      try { record = JSON.parse(msg.content); } catch { /* plain chat text */ }
+      if (record?.type === 'git_commit_proposal' && typeof record.proposalId === 'string') {
+        return parseNimbalystToolUse({
+          id: record.proposalId, name: 'developer_git_commit_proposal', input: record,
+        }, msg, context);
+      }
+      if (record?.type === 'git_commit_proposal_response' && typeof record.proposalId === 'string') {
+        return parseGitCommitProposalResponse(record, context);
+      }
+      if ((record?.type === 'request_user_input_response' && typeof record.promptId === 'string')
+          || (record?.type === 'ask_user_question_response' && typeof record.questionId === 'string')) {
+        return parseQuestionResponse(record, context);
+      }
+    }
+    if (msg.direction === 'input') return this.parseInput(msg);
+    if (!msg.metadata?.role && msg.content.includes('nimbalyst_tool_')) {
+      let record: Record<string, unknown> | null = null;
+      try {
+        record = JSON.parse(msg.content);
+      } catch {
+        // An untagged historical text row can mention a tool record.
+      }
+      if (record?.type === 'nimbalyst_tool_use') return parseNimbalystToolUse(record, msg, context);
+      if (record?.type === 'nimbalyst_tool_result') return parseNimbalystToolResult(record);
+    }
+    return this.parseOutput(msg);
   }
 
   private parseInput(msg: RawMessage): CanonicalEventDescriptor[] {
     const text = String(msg.content ?? '').trim();
-    if (!text) return [];
+    const attachments = Array.isArray(msg.metadata?.attachments) && msg.metadata.attachments.length > 0
+      ? (msg.metadata.attachments as UserMessagePayload['attachments'])
+      : undefined;
+    if (!text && !attachments) return [];
     return [{
       type: 'user_message',
       text,
       mode: (msg.metadata?.mode as 'agent' | 'planning' | undefined) ?? 'agent',
+      ...(attachments ? { attachments } : {}),
       createdAt: msg.createdAt,
     }];
   }
@@ -80,13 +115,16 @@ export class GeminiAntigravityRawParser implements IRawMessageParser {
       // as an assistant message would put raw tool output in the conversation.
       return [];
     }
-    const toolName = typeof row.name === 'string' && row.name ? row.name : 'unknown';
-    const args = (row.args && typeof row.args === 'object' ? row.args : {}) as Record<string, unknown>;
+    const { name: toolName, args } = geminiMcpCall(
+      typeof row.name === 'string' && row.name ? row.name : 'unknown',
+      (row.args && typeof row.args === 'object' ? row.args : {}) as Record<string, unknown>,
+    );
     const providerToolCallId = typeof msg.metadata?.toolUseId === 'string'
       ? msg.metadata.toolUseId
       : `gemini-tool-${msg.id}`;
 
-    const resultText = typeof row.result === 'string' ? row.result : safeStringify(row.result);
+    const normalized = geminiMcpResult(toolName, row.result);
+    const resultText = normalized ?? (typeof row.result === 'string' ? row.result : safeStringify(row.result));
     // The tool loop reports failures as text, not as a status: an unavailable
     // tool and a failed write both come back as a JSON body carrying `isError`.
     // Anything else is a success, including an empty result.
@@ -116,7 +154,8 @@ export class GeminiAntigravityRawParser implements IRawMessageParser {
 function looksLikeErrorResult(result: unknown): boolean {
   if (typeof result === 'string') return false;
   if (!result || typeof result !== 'object') return false;
-  return (result as { isError?: unknown }).isError === true;
+  const envelope = result as { isError?: boolean; success?: boolean; output?: { isError?: boolean } };
+  return envelope.isError === true || envelope.success === false || envelope.output?.isError === true;
 }
 
 function readTargetFilePath(args: Record<string, unknown>): string | null {

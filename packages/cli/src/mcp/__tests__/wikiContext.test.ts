@@ -6,7 +6,6 @@
  */
 import assert from 'node:assert/strict';
 import { afterEach, describe, expect, it } from 'vitest';
-import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
@@ -15,6 +14,10 @@ import { initLocalWiki } from '../../localWiki/open.js';
 import { buildWikiContext, CONTEXT_MAX_CHARS } from '../wikiContext.js';
 import { coveredPages } from '../pluginHooks.js';
 import { runHook } from '../../commands/hook.js';
+import { fixtureGit, initSandboxRepo, useSandboxedProcessGitEnv } from '../../../testSupport/gitTestSandbox.js';
+
+// The context builder and hooks spawn git with process.env; keep a hook's GIT_DIR out of them.
+useSandboxedProcessGitEnv();
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -24,9 +27,8 @@ afterEach(() => {
 async function project(): Promise<{ root: string; wiki: string }> {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'nim-context-')));
   dirs.push(root);
-  execFileSync('git', ['init', '-q'], { cwd: root });
   // Sandboxed: git runs in the temp repository, never this checkout.
-  expect(realpathSync(execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, encoding: 'utf8' }).trim())).toBe(root);
+  initSandboxRepo(root);
   (await initLocalWiki(root)).wiki.close();
   const wiki = path.join(root, 'nimbalyst-local', 'wiki');
   return { root, wiki };
@@ -66,20 +68,26 @@ describe('buildWikiContext', () => {
 
   it('answers within its time bound on a large wiki whose pages all cover the changed files, and gives up past the deadline', { timeout: 60_000 }, async () => {
     const { root, wiki } = await project();
-    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
-    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: root });
+    fixtureGit(root, ['config', 'user.email', 'test@example.com']);
+    fixtureGit(root, ['config', 'user.name', 'Test']);
     for (let i = 0; i < 150; i++) page(wiki, `Area ${String(i).padStart(3, '0')}`, `id: area-${i}\npaths: [src/**]`);
     mkdirSync(path.join(root, 'src'), { recursive: true });
     for (let i = 0; i < 20; i++) writeFileSync(path.join(root, 'src', `f${i}.ts`), `${i}\n`);
-    execFileSync('git', ['add', 'src'], { cwd: root });
-    execFileSync('git', ['commit', '-q', '-m', 'one'], { cwd: root });
+    fixtureGit(root, ['add', 'src']);
+    fixtureGit(root, ['commit', '-q', '-m', 'one']);
     for (let i = 0; i < 20; i++) writeFileSync(path.join(root, 'src', `f${i}.ts`), `${i} changed\n`);
 
+    // Wall time under the full suite's 11 workers measured 4.7s for work that
+    // takes 0.4s alone, so the budget is this process's CPU time (about 0.13s
+    // alone, 0.2s with every core busy). The wall bound is the hook host's 10s
+    // timeout and only catches a run-away scan or spawn loop.
     const started = Date.now();
+    const cpuBefore = process.cpuUsage();
     const text = (await buildWikiContext(root))!;
-    const elapsed = Date.now() - started;
+    const cpu = process.cpuUsage(cpuBefore);
     expect(text).toMatch(/cover files changed in the working tree: Area 000/);
-    expect(elapsed).toBeLessThan(3000);
+    expect((cpu.user + cpu.system) / 1000).toBeLessThan(1500);
+    expect(Date.now() - started).toBeLessThan(10_000);
     // Past its deadline the hook says nothing rather than run on.
     expect(await buildWikiContext(root, CONTEXT_MAX_CHARS, { deadline: Date.now() })).toBeNull();
   });
@@ -182,20 +190,20 @@ describe('nim hook, the plugin hooks', () => {
     const commit = transcript(root, 'commit', [toolUse('Bash', { command: 'git commit -m x' })]);
     const noRemote = path.join(root, 'no-remote');
     mkdirSync(noRemote);
-    spawnSync('git', ['init', '-q'], { cwd: noRemote });
+    initSandboxRepo(noRemote);
     assert.equal(await runNudge(root, { session_id: 'r1', transcript_path: commit, cwd: noRemote }), null);
     assert.equal(await runNudge(root, { session_id: 'r2', transcript_path: commit, cwd: path.join(root, 'not-a-repo') }), null);
 
     const withRemote = path.join(root, 'with-remote');
     mkdirSync(withRemote);
-    spawnSync('git', ['init', '-q'], { cwd: withRemote });
-    spawnSync('git', ['remote', 'add', 'origin', 'git@github.com:acme/widgets.git'], { cwd: withRemote });
+    initSandboxRepo(withRemote);
+    fixtureGit(withRemote, ['remote', 'add', 'origin', 'git@github.com:acme/widgets.git']);
     assert.equal((await runNudge(root, { session_id: 'r3', transcript_path: commit, cwd: withRemote })).decision, 'block');
 
     // A local wiki is somewhere to record, remote or not.
     const localWiki = path.join(root, 'local-wiki');
     mkdirSync(path.join(localWiki, 'nimbalyst-local', 'wiki'), { recursive: true });
-    spawnSync('git', ['init', '-q'], { cwd: localWiki });
+    initSandboxRepo(localWiki);
     writeFileSync(path.join(localWiki, 'nimbalyst-local', 'wiki', '.nimbalyst-wiki.yaml'), 'formatVersion: 1\n');
     assert.equal((await runNudge(root, { session_id: 'r4', transcript_path: commit, cwd: localWiki })).decision, 'block');
   });
@@ -227,9 +235,8 @@ describe('nim hook, the plugin hooks', () => {
 
   function gitRepo(dir: string): string {
     mkdirSync(dir, { recursive: true });
-    spawnSync('git', ['init', '-q'], { cwd: dir });
     // Sandboxed: git runs in the temp repository, never this checkout.
-    assert.equal(realpathSync(spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: dir, encoding: 'utf8' }).stdout.trim()), realpathSync(dir));
+    initSandboxRepo(dir);
     return dir;
   }
 

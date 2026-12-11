@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { codexQuestionTurns } from "../../services/ai/codexQuestionTurns";
 import { BrowserWindow, ipcMain } from "electron";
 import { AgentMessagesRepository } from "@nimbalyst/runtime/storage/repositories/AgentMessagesRepository";
@@ -6,6 +7,7 @@ import { getSessionStateManager } from "@nimbalyst/runtime/ai/server/SessionStat
 import { setSessionPendingPrompt } from "../../services/ai/pendingPromptPersistence";
 import { resolveToolUseIdFromMcpRequest } from "./codexToolCallResolver";
 import {
+  persistInteractivePromptToolUse,
   isClaudeCliSession,
   persistInteractivePromptToolResult,
 } from "./interactivePromptTranscript";
@@ -131,12 +133,14 @@ export async function handleAskUserQuestion(
     };
   }
 
-  const questionId =
-    (await resolveToolUseIdFromMcpRequest(
-      request,
-      sessionId,
-      "AskUserQuestion"
-    )) || `ask-${sessionId || "unknown"}-${Date.now()}`;
+  const provider = sessionId ? (await AISessionsRepository.get(sessionId))?.provider : undefined;
+  const isGemini = provider === "antigravity-gemini-agent";
+  // Gemini MCP request IDs can repeat across connections. The handler owns
+  // both transcript rows and the listener, so give every question a fresh ID.
+  const questionId = isGemini
+    ? `ask-${sessionId}-${randomUUID()}`
+    : (await resolveToolUseIdFromMcpRequest(request, sessionId, "AskUserQuestion"))
+      || `ask-${sessionId || "unknown"}-${Date.now()}`;
   const questionIdAliasSet = new Set([questionId]);
   const responseNotBefore = Date.now();
   const questionResponseChannel = `ask-user-question-response:${
@@ -160,10 +164,11 @@ export async function handleAskUserQuestion(
   // synthetic tool_result (below) to flip the widget to answered. `isCliSession`
   // is still needed by the settle path (CLI defers turn-state to the PID watcher).
   const isCliSession = await isClaudeCliSession(sessionId);
-  const isCodex = sessionId
-    ? (await AISessionsRepository.get(sessionId))?.provider === "openai-codex"
-    : false;
-  if (isCodex && !questionTurn?.active) {
+  const isCodex = provider === "openai-codex";
+  // An already-ended CLI turn has no answerable prompt to wait on.
+  // Active CLI turns still use the observed transcript and normal answer path.
+  if ((isCodex && !questionTurn?.active) ||
+      (isCliSession && sessionId && !getSessionStateManager().isSessionActive(sessionId))) {
     return {
       content: [
         {
@@ -225,7 +230,7 @@ export async function handleAskUserQuestion(
   // this handler is genuinely blocked.
   if (sessionId) noteLiveInteractivePrompt(sessionId);
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     let settled = false;
     let unregisterTurn: (() => void) | undefined;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -316,7 +321,7 @@ export async function handleAskUserQuestion(
         // above, not per question, so it comes down only once no prompt is left.
         if (!isCliSession) broadcastResolved();
       }
-      if (isCliSession && sessionId) {
+      if ((isCliSession || isGemini) && sessionId) {
         // Only a real response closes the widget out. An abandoned call leaves
         // the tool call pending on purpose, so the question can still be
         // answered (and resume the session) later.
@@ -324,6 +329,7 @@ export async function handleAskUserQuestion(
           void persistInteractivePromptToolResult({
             sessionId,
             toolUseId: questionId,
+            ...(isGemini && { source: provider }),
             result: {
               answers: cancelled ? {} : answers,
               cancelled,
@@ -337,7 +343,7 @@ export async function handleAskUserQuestion(
 
         // The CLI renderer was told about each question (ai:askUserQuestion
         // above), so it takes this one down and keeps any other still open.
-        broadcastResolved();
+        if (isCliSession) broadcastResolved();
       }
 
       if (cancelled) {
@@ -441,6 +447,20 @@ export async function handleAskUserQuestion(
       onAbort: () =>
         settle({ cancelled: true }, "client-abort", "client-abandoned"),
     });
+
+    if (settled) return;
+    // Gemini emits its ACP tool result only after this MCP call returns. Publish
+    // the widget under the waiter's own ID once its answer listener is ready.
+    if (isGemini && sessionId) {
+      void persistInteractivePromptToolUse({
+        sessionId, source: provider, toolUseId: questionId,
+        toolName: "AskUserQuestion", input: { questions: normalizedQuestions },
+      }).catch(error => {
+        if (settled) return;
+        reject(error);
+        settle({ cancelled: true }, "publish-error", "client-abandoned");
+      });
+    }
 
     // Database polling fallback: if the IPC path fails (e.g., transport issues),
     // poll for a response message written by the AIService answer handler.

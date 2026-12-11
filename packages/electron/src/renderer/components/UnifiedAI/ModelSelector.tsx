@@ -16,10 +16,13 @@ import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { getProviderIcon } from '@nimbalyst/runtime/ui/icons/ProviderIcons';
 import { isAgentProvider, shouldBlockStartedSessionProviderSwitch, type AIModel } from '@nimbalyst/runtime/ai/server/types';
 import { registerClaudeCustomModelsFromCatalog } from '@nimbalyst/runtime/ai/claudeCustomModels';
+import { registerModelEffortLevels } from '@nimbalyst/runtime/ai/server/effortLevels';
 import { getClaudeCodeModelLabel } from '../../utils/modelUtils';
 import { advancedSettingsAtom, aiProviderSettingsAtom } from '../../store/atoms/appSettings';
+import { settingAtom } from '../../store/atoms/settingAtomFamily';
 import { setWindowModeAtom } from '../../store/atoms/windowMode';
 import { navigateToSettingsAtom } from '../../store/atoms/settingsNavigation';
+import { modelCatalogChangeAtom } from '../../store/atoms/modelCatalogAtoms';
 import type { SettingsCategory } from '../Settings/SettingsSidebar';
 import { AlphaBadge } from '../common/AlphaBadge';
 import { HelpTooltip } from '../../help';
@@ -85,6 +88,10 @@ export function ModelSelector({
   const aiProviderSettings = useAtomValue(aiProviderSettingsAtom);
   const advancedSettings = useAtomValue(advancedSettingsAtom);
   const { providers } = aiProviderSettings;
+  // OpenAI-compatible endpoints are their own setting, written by the main
+  // process and broadcast to every window. A change must reload the catalog
+  // like a provider-setting change does (#1568).
+  const openAICompatibleEndpoints = useAtomValue(settingAtom('ai.openAICompatible.endpoints'));
   const setWindowMode = useSetAtom(setWindowModeAtom);
   const navigateToSettings = useSetAtom(navigateToSettingsAtom);
   const menuRef = React.useRef<HTMLDivElement>(null);
@@ -111,14 +118,30 @@ export function ModelSelector({
   const role = useRole(context, { role: 'menu' });
   const { getReferenceProps, getFloatingProps } = useInteractions([dismiss, role]);
 
-  const loadModels = React.useCallback(async () => {
-    setLoading(true);
+  const loadRequestRef = React.useRef(0);
+  /**
+   * `background` keeps the current list on screen (no loading row) so an open
+   * menu updates in place. `startGeminiServer` is passed only when the menu
+   * opens: that is one of the two explicit actions that may start the Gemini
+   * language server (D14, #1895).
+   */
+  const loadModels = React.useCallback(async (
+    options: { background?: boolean; startGeminiServer?: boolean } = {},
+  ) => {
+    const requestId = ++loadRequestRef.current;
+    if (!options.background) setLoading(true);
     try {
-      const response = await window.electronAPI.aiGetModels();
+      const response = options.startGeminiServer
+        ? await window.electronAPI.aiGetModels({ startGeminiServer: true })
+        : await window.electronAPI.aiGetModels();
+      // A later read (open, announced change) supersedes this one.
+      if (requestId !== loadRequestRef.current) return;
       if (response.success && response.grouped) {
         setModels(response.grouped);
         // Labels and effort/thinking support for custom Claude gateway models.
         registerClaudeCustomModelsFromCatalog(Object.values(response.grouped).flat() as AIModel[]);
+        // Levels a provider's catalog reports per model (Gemini CLI families).
+        registerModelEffortLevels(Object.values(response.grouped).flat() as AIModel[]);
         const meta = response as {
           providerLabels?: Record<string, string>;
           providerIcons?: Record<string, string>;
@@ -129,7 +152,7 @@ export function ModelSelector({
     } catch (error) {
       console.error('Failed to load models:', error);
     } finally {
-      setLoading(false);
+      if (requestId === loadRequestRef.current) setLoading(false);
     }
   }, []);
 
@@ -146,7 +169,25 @@ export function ModelSelector({
   useEffect(() => {
     setModels({});
     void loadModels();
-  }, [providers, loadModels]);
+  }, [providers, openAICompatibleEndpoints, loadModels]);
+
+  // #1895: the preload above can be stale by the time the user looks (a
+  // discovered catalog arrives later). Re-read once per open, keeping the
+  // current list on screen, and re-read when main announces a change.
+  const wasOpenRef = React.useRef(isOpen);
+  useEffect(() => {
+    const opened = isOpen && !wasOpenRef.current;
+    wasOpenRef.current = isOpen;
+    if (opened) void loadModels({ background: true, startGeminiServer: true });
+  }, [isOpen, loadModels]);
+
+  const catalogChange = useAtomValue(modelCatalogChangeAtom);
+  const seenCatalogChangeRef = React.useRef(catalogChange);
+  useEffect(() => {
+    if (catalogChange === seenCatalogChangeRef.current) return;
+    seenCatalogChangeRef.current = catalogChange;
+    void loadModels({ background: true });
+  }, [catalogChange, loadModels]);
 
   const handleModelSelect = (modelId: string) => {
     resetTypeahead();
@@ -230,6 +271,7 @@ export function ModelSelector({
       case 'cursor-agent':
       case 'antigravity-gemini-agent':
       case 'lmstudio':
+      case 'openai-compatible':
         return provider;
       case 'openai-codex-acp':
         // Settings still live under the OpenAI Codex panel.
@@ -290,6 +332,7 @@ export function ModelSelector({
       case 'cursor-agent': return 'Cursor Agent';
       case 'antigravity-gemini-agent': return 'Gemini';
       case 'lmstudio': return 'LMStudio';
+      case 'openai-compatible': return 'OpenAI-compatible';
       default: {
         // Extension-contributed providers carry their contribution id here
         // (e.g. "antigravity-gemini-agent"). Prettify it for the group header
@@ -352,9 +395,13 @@ export function ModelSelector({
   // Capture focus as soon as the popup opens, including while models are still
   // loading. Once options exist, move focus to the active model (or the first
   // available one) so Arrow keys work immediately.
+  // A list that refreshes while open (#1895) keeps the option the user has
+  // highlighted, as long as that option is still in the list.
   React.useLayoutEffect(() => {
-    if (!isOpen) return;
-    if (menuRef.current) focusMenu(menuRef.current);
+    if (!isOpen || !menuRef.current) return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.classList.contains('model-selector-option') && menuRef.current.contains(active)) return;
+    focusMenu(menuRef.current);
   }, [isOpen, loading, models, focusMenu]);
 
   // Read-only chip: show the running provider/model without a dropdown. Used by

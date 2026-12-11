@@ -51,6 +51,17 @@ export const sessionQueuedPromptsAtom = atomFamily((_sessionId: string) =>
 );
 
 /**
+ * Prompts a Stop took out of a session's queue (#1744). Kept apart from
+ * `sessionQueuedPromptsAtom` because everything that reads the queue (the
+ * idle drain trigger, the input's queue count) means "still going to run".
+ * Shown in the queue list until the user dismisses them; the rows stay in
+ * the database as stopped either way.
+ */
+export const sessionStoppedPromptsAtom = atomFamily((_sessionId: string) =>
+  atom<QueuedPrompt[]>([])
+);
+
+/**
  * Per-session stream completion signal.
  * Incremented when ai:streamResponse fires with isComplete:true or ai:error fires.
  * Used by code that needs to await stream completion without subscribing to IPC.

@@ -33,6 +33,7 @@ import { AIService } from './ai/AIService';
 import { setMetaAgentToolFns } from '../mcp/metaAgentServer';
 import { computeNotificationSignature } from './metaAgentNotificationSignature';
 import { deletePendingChildUpdates } from './ai/pendingChildUpdates';
+import { unreadReportGuidance } from './ai/reportFolding';
 import { inheritedOwnership, isParentNotificationSuppressed } from './extensionSessions/sessionOwnership';
 import { childReportingMetadata, resolveChildReporting, type ChildReporting } from './childReporting';
 import { startExtensionSessionService } from './extensionSessions/extensionSessionsService';
@@ -41,6 +42,7 @@ import { extractMessageText, extractUserPrompts } from './metaAgentMessageText';
 import type { NotificationOptions, NotificationResult } from './NotificationService';
 import type { MobilePushResult } from '@nimbalyst/runtime/sync/types';
 import { composeNotificationTitle } from '../../shared/notificationTitle';
+import { replaceDeprecatedSelection } from '@nimbalyst/runtime/ai/retiredProviders';
 
 type SessionStatusValue = 'idle' | 'running' | 'waiting_for_input' | 'error' | 'interrupted';
 type PromptType = 'permission_request' | 'ask_user_question_request' | 'exit_plan_mode_request';
@@ -557,7 +559,7 @@ export class MetaAgentService {
     const explicitModel = normalizeStoredChildModelIdentifier(explicitModelProvider, args.model ?? null);
     const model = explicitModel || defaultModel;
     const parsed = ModelIdentifier.tryParse(model);
-    const provider = (args.provider ||
+    const resolvedProvider = (args.provider ||
       parsed?.provider ||
       parentProvider ||
       'claude-code') as AIProviderType;
@@ -569,10 +571,14 @@ export class MetaAgentService {
     const parentModelProvider = parentModel
       ? (ModelIdentifier.tryParse(parentModel)?.provider ?? parentProvider)
       : null;
-    const normalizedModel =
+    const resolvedModel =
       explicitModel
-      || (parentModel && parentModelProvider === provider ? parentModel : null)
-      || ModelIdentifier.getDefaultModelId(provider);
+      || (parentModel && parentModelProvider === resolvedProvider ? parentModel : null)
+      || ModelIdentifier.getDefaultModelId(resolvedProvider);
+    // A new child never runs on a deprecated provider, whatever its parent runs on.
+    const replacedSelection = replaceDeprecatedSelection(resolvedProvider, resolvedModel);
+    const provider = replacedSelection.provider as AIProviderType;
+    const normalizedModel = replacedSelection.model;
 
     const callerProvidedTitle = !!args.title?.trim() && !args.provisionalTitle;
     const title = (args.title || this.deriveTitleFromPrompt(args.prompt) || 'Meta Task').trim();
@@ -695,6 +701,12 @@ export class MetaAgentService {
         hasBeenNamed: callerProvidedTitle,
         metadata: childMetadata,
       }), preferredParentId, besideCallerParentId);
+
+      // A successor started beside its caller takes over the caller's slot in
+      // the session list, so it keeps the caller's pin (#1898).
+      if (args.besideCaller === true && parentSession?.isPinned) {
+        await AISessionsRepository.updateMetadata(sessionId, { isPinned: true } as any);
+      }
 
       const initialPrompt = args.prompt?.trim();
       const shouldBypassExecution = this.shouldBypassChildAgentExecutionForTests();
@@ -977,16 +989,27 @@ export class MetaAgentService {
     // Queue before interrupting: the drive that follows the interrupt has to
     // find this row, and an interrupt that lands first would just idle the
     // session with nothing waiting for it.
-    const queued = await this.aiService.queuePromptForSession(
-      sessionId,
-      normalizedPrompt,
-      undefined,
-      { promptProvenance },
-    );
+    //
+    // A report or status joins the sender's own still-pending report row when
+    // there is one, so a backlog from one sender stays one row and the sender
+    // learns it is unread (NIM-7822). Never for an interrupt: that caller wants
+    // this message to drive the queue now.
+    const isReport = messageKind === 'report' || messageKind === 'status';
+    const folded = isReport && !interrupt
+      ? await this.aiService.foldReportIntoPending(sessionId, originSessionId, normalizedPrompt)
+      : null;
+    const queued = folded
+      ? { id: folded.id, prompt: normalizedPrompt }
+      : await this.aiService.queuePromptForSession(
+        sessionId,
+        normalizedPrompt,
+        undefined,
+        { promptProvenance },
+      );
+    const unreadGuidance = folded ? unreadReportGuidance(folded.parts) : null;
     const status = (statusRow?.status || 'idle') as SessionStatusValue;
     const workspaceForDrive = session.worktreePath || session.workspacePath || workspaceId;
-    // A report never wakes an idle recipient: it waits for that session's next
-    // turn, where drain-time coalescing folds it in with whatever else arrived.
+    // Batch informational arrivals without depending on a mounted transcript.
     const idle = status === 'idle' || status === 'interrupted' || status === 'error';
     const heldForNextTurn = idle && !interrupt && (messageKind === 'report' || messageKind === 'status');
     const idleEnoughToDrive = idle && !heldForNextTurn;
@@ -1000,6 +1023,9 @@ export class MetaAgentService {
     let interruptMethod: string | null = null;
     let interruptDeferred: string | null = null;
     let driveOutcome: string | null = null;
+    const deferredDrive = heldForNextTurn
+      ? this.aiService.requestDeferredReportDrive(sessionId, workspaceForDrive)
+      : null;
 
     if (shouldInterrupt) {
       const result = await this.aiService.interruptCurrentTurn(sessionId);
@@ -1032,7 +1058,16 @@ export class MetaAgentService {
       statusBeforeQueue: status,
       processingTriggered,
       interrupted,
+      ...(folded ? { foldedIntoPendingReport: true, unreadReportsFromYou: folded.parts } : {}),
+      ...(unreadGuidance ? { guidance: unreadGuidance } : {}),
       ...(heldForNextTurn ? { heldForNextTurn } : {}),
+      ...(deferredDrive ? {
+        deferredDriveScheduled: deferredDrive.scheduled,
+        ...(deferredDrive.scheduled
+          ? { deferredDriveCoalesced: deferredDrive.coalesced,
+            ...(!deferredDrive.coalesced ? { deferredDriveDelayMs: deferredDrive.delayMs } : {}) }
+          : { deferredDriveHeldReason: deferredDrive.reason }),
+      } : {}),
       ...(interruptMethod ? { interruptMethod } : {}),
       ...(interruptSkippedReason ? { interruptSkippedReason } : {}),
       ...(interruptDeferred ? { interruptDeferred } : {}),

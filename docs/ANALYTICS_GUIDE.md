@@ -1,15 +1,21 @@
 # Analytics Guide for Nimbalyst
 
-This document explains how to use the analytics tracking service in the Electron application. The service is built on PostHog and designed to collect anonymous usage data while respecting user privacy.
+Desktop events pass through one Electron main-process router, `AnalyticsService`, regardless of where the event originates.
 
 ## Architecture Overview
 
-The analytics service is a singleton that runs exclusively in the main process:
-- **Main process**: `AnalyticsService` class in `packages/electron/src/main/services/analytics/AnalyticsService.ts`
-- **Renderer process**: Use the `usePostHog` hook from `posthog-js/react` for client-side tracking
-- **Separation of concerns**: Server-side events use `AnalyticsService`, client-side events use the PostHog React SDK
+- Main callers keep using `AnalyticsService.getInstance().sendEvent(name, properties)`.
+- Renderer callers import `track` and `setTraits` from `renderer/analytics/track`. The preload forwards `analytics:track` and `analytics:set-traits` to main using fire-and-forget IPC.
+- Runtime components use a host-injected `track` function from `analytics/analyticsHost`; desktop registers it during renderer startup. Other hosts can supply their own adapter.
+- The router owns consent, environment suppression, install identity, session identity and super-properties. `PostHogSink` retains posthog-node and its separate session-start client. `UserCurrentSink` uses the statically imported, vendored `@usercurrent/sdk-electron` artifact with a disk queue under `userData/usercurrent`.
 
-This separation ensures that Electron-specific events (window management, file operations, system interactions) are tracked server-side, while UI interactions can be tracked client-side.
+### Provider selection
+
+Development and release builds send enabled analytics exclusively to UserCurrent Production.
+
+Every build sends UserCurrent events to the Nimbalyst Production environment. UserCurrent uses the existing `nimbalyst_<ulid>` install ID. The router translates `$set` and `$set_once` to UserCurrent traits, sending only values that changed since the last trait update this process, strips `email` from UserCurrent traits and event properties, and maps the main session ID to the SDK session field.
+
+PostHog's server-side allow-list and sampling remain unchanged, including in `both` mode. UserCurrent receives every emitted event without that allow-list or sampling. Only the volume caps for `app_foregrounded` (30 minutes) and tracker `field_changed` (10 minutes per item) are PostHog-only. Database-error signature throttling, file-save incident deduplication and once-per-day `daily_active` remain shared.
 
 ## Critical Privacy Requirements
 
@@ -26,7 +32,7 @@ This separation ensures that Electron-specific events (window management, file o
   - API keys or tokens
   - Any personally identifiable information (PII)
 
-3. **Opt-out retention ping**: Even when users opt out of analytics, the service sends a single `nimbalyst_session_start` event on application start. This allows us to track retention statistics (how many active unique installations exist) without tracking individual user behavior. This is the only event sent for opted-out users.
+3. **Consent applies to every usage event**, including session start. Environment suppression also blocks analytics in test launches. Opt-out updates both sinks; UserCurrent discards queued usage and retains its withdrawal marker.
 
 ### Dev User Tracking
 
@@ -39,7 +45,7 @@ Users are automatically marked with the `is_dev_user` person property if they ha
 - The `is_dev_user` property is set using PostHog's `$set_once`, meaning once a user is marked as a dev user, they remain marked forever
 - This allows you to filter out dev users in PostHog queries while still collecting their analytics
 - Official GitHub release builds have `OFFICIAL_BUILD=true` environment variable set by the CI/CD workflow
-- Dev users are tracked in both the main process (via `AnalyticsService`) and renderer process (via PostHog React SDK)
+- Every event carries main-owned `nimbalyst_version`, `release_channel`, `build_type` and `is_dev_user` super-properties
 
 **Filtering dev users in PostHog:**
 ```
@@ -100,44 +106,25 @@ analyticsService.sendEvent('event_name', {
 });
 ```
 
-Events are sent from all builds (both dev and official) if:
-1. A valid analytics ID exists
-2. The PostHog client is initialized
+Events are sent only when the main consent gate allows them. Do not write `analyticsEnabled` directly; both the settings UI and MCP toggle use `applyAnalyticsEnabled` to persist consent and notify the selected sinks.
 
-Dev users are automatically marked with the `is_dev_user` property, allowing you to filter them out in PostHog queries while still collecting their analytics data. If these conditions aren't met, the event is logged but not sent.
-
-### In the Render process, use the React hook
-
-For UI interactions that don't involve the main process, use the PostHog React SDK:
+### Renderer events and traits
 
 ```typescript
-import { usePostHog } from 'posthog-js/react';
+import { track, setTraits } from './analytics/track';
 
-function MyComponent() {
-  const posthog = usePostHog();
-
-  const handleClick = () => {
-    posthog?.capture('button_clicked', {
-      buttonType: 'primary',
-      location: 'toolbar',
-    });
-  };
-
-  return <button onClick={handleClick}>Click me</button>;
-}
+track('button_clicked', { buttonType: 'primary', location: 'toolbar' });
+setTraits({ developer_mode: true });
 ```
 
-The renderer-side PostHog instance communicates with the main service over the electron IPC bridge during initialization and shares the same `distinctId` , `sessionId` , and opt-in status as the main process service, ensuring consistent tracking in both contexts.
+There is no browser PostHog SDK, provider, per-window identity or renderer consent mirror. Every window shares main's consent gate and sender. Keep the typed Teams and send-wall wrappers for schema validation; their adapters forward to this same seam.
 
-### How the opt-out actually reaches the renderer
+### How to add an event
 
-Sharing opt-in status is not automatic — it is wired explicitly, and it is easy to break:
-
-- Both toggle paths (the `analytics:set-enabled` IPC from the settings UI and the `analytics_set_enabled` MCP tool) go through `applyAnalyticsEnabled` in `packages/electron/src/main/services/analytics/applyAnalyticsEnabled.ts`. It persists the setting, opts the posthog-node client in or out, and broadcasts `analytics:enabled-changed` to every window.
-- The renderer holds the resolved answer in `packages/electron/src/renderer/utils/analyticsConsent.ts`. It **fails closed**: until the bootstrap resolves the setting from main, consent is denied.
-- `posthog.init`'s `before_send` in `src/renderer/index.tsx` consults that gate, so no `posthog.capture(...)` call site anywhere in the renderer can leak an event while analytics are off — including call sites written later that know nothing about this.
-
-Never write `analyticsEnabled` to the store directly. Doing so used to stop main-process events while leaving every renderer `posthog.capture(...)` firing, because nothing told the renderer the setting had changed. The broadcast is per-window on purpose: the renderer PostHog client is per-window, so toggling in the settings window has to reach the others.
+1. Emit through main `sendEvent`, renderer `track`, or the appropriate typed wrapper. Use categorical properties without paths, emails or identifiers.
+2. Document the event in `POSTHOG_EVENTS.md`.
+3. Classify the name in `posthogIngestAllowList.ts` and arrange any intended PostHog ingestion change on the server. Run `pnpm check:analytics-allowlist`; it scans the `track(` seam too. UserCurrent does not use this list.
+4. Keep shared runaway guards. Apply a volume-only cap to the PostHog path without dropping the corresponding UserCurrent event.
 
 ### Event Naming Conventions
 
@@ -160,14 +147,7 @@ Properties should be:
 
 ### Session Tracking
 
-The service automatically includes a `$session_id` property in all events. Sessions are synchronized with the renderer-side PostHog client:
-
-```typescript
-// Renderer sends session ID to main process
-analyticsService.setSessionId(sessionId);
-```
-
-This happens automatically through IPC—you shouldn't need to call this yourself.
+Main generates a UUIDv7 session ID on first activity and rotates it after 30 minutes without an emitted event. Every renderer window reports its load over IPC; PostHog receives one session-start event per load and again on idle rotation. All windows and both sinks share it. PostHog receives `$session_id`; UserCurrent receives its native session ID. Callers do not set or synchronize session IDs.
 
 ## Opt-In and Opt-Out
 
@@ -188,7 +168,7 @@ When opting out, the service:
 2. Calls the opt-out functions on both the main and renderer services' posthog clients.
 3. Updates settings to disable analytics
 
-**Retention Ping**: Even after opt-out, a single `nimbalyst_session_start` event is sent on each application start via the `sessionTracker` PostHog instance (which is force-opted-in). This allows counting unique installations without tracking individual behavior. The `sessionTracker` client must never be modified to send normal events because it ignores the user's tracking preferences.
+The retired PostHog session tracker is disabled, including its opt-out retention ping.
 
 ### Checking Analytics Status
 
@@ -275,7 +255,7 @@ posthog?.people.set({
 For API-type surveys (programmatic submission), use the `survey sent` event:
 
 ```typescript
-posthog?.capture('survey sent', {
+track('survey sent', {
   $survey_id: 'your-survey-id',
   $survey_name: 'Survey Name',
   $survey_response: 'Answer to first question',
@@ -317,22 +297,11 @@ analyticsService.init();
 await analyticsService.destroy();
 ```
 
-The `destroy()` method ensures all pending events are flushed to PostHog before the application exits. It logs the shutdown duration for monitoring.
+Normal quit, restart and update-install await sink shutdown with a five-second bound, inside the normal 15-second force-quit budget. A rejected or timed-out analytics flush does not stop update installation. UserCurrent attempts delivery and retains pending events on disk if the network is unavailable.
 
 ## Logging
 
-All analytics operations are logged to the analytics logger:
-
-```typescript
-this.log.info(`event: ${eventName}`, eventProperties);
-```
-
-This helps with debugging and provides visibility into what events are being sent. Logs include:
-- Service initialization with analytics ID and consent status
-- Each event with its properties
-- Session ID changes
-- Opt-in/opt-out actions
-- Service shutdown timing
+Initialization and shutdown failures use the analytics logger. Event payload logging is disabled; do not log private properties while diagnosing delivery.
 
 ## Nimbalyst Teams Analytics
 
@@ -358,7 +327,7 @@ Connection telemetry represents one coalesced attempt. `connecting`, `syncing`, 
 Several authoritative seams are reached by a debounced autosave or a retrying transport, not by a discrete user action. Instrumenting them naively produces one event per typing pause and makes both the metric and the bill unusable. Before adding a Teams event, ask what drives the seam:
 
 - **Discrete user decision** (create, status change, assign, comment, delete, invite, share) — emit every time.
-- **Debounced autosave** (tracker field saves, tracker body saves) — either do not instrument it, or route it through `AnalyticsEmissionThrottle` (`packages/electron/src/shared/analytics/analyticsThrottle.ts`). The tracker path does this in `trackerMutationAnalytics.ts`: `field_changed` collapses to one event per item per 10 minutes and body content saves are not instrumented at all.
+- **Debounced autosave** (tracker field saves, tracker body saves) — either do not instrument it, or route it through `AnalyticsEmissionThrottle` (`packages/electron/src/shared/analytics/analyticsThrottle.ts`). The tracker path does this in `trackerMutationAnalytics.ts`: `field_changed` collapses to one event per item per 10 minutes for PostHog only; UserCurrent receives each mutation and body content saves are not instrumented at all.
 - **Transport lifecycle** (connection attempts, outbox cycles) — cap per resource. `CollaborationHealthAttemptTracker` reports at most one attempt per resource per 60 seconds.
 
 Apply a cap to **every outcome equally**. Throttling successes but not failures silently biases the failure-rate alerts upward. `docs/POSTHOG_EVENTS.md` records the caps currently in force; keep it in sync when you change one.
@@ -424,7 +393,7 @@ analyticsService.sendEvent('onboarding_completed', {
 - **Minimal data**: Only send the minimum data needed to understand feature usage
 - **No sensitive content**: Never include document content, file names, or file paths in events
 - **User control**: Always respect the user's opt-out choice
-- **Transparent retention ping**: The opt-out retention ping is documented and necessary for business metrics
+- **Consent**: Opted-out installs emit no usage events
 
 ## Debugging
 
@@ -442,10 +411,10 @@ To verify analytics are working:
 The analytics service provides anonymous usage tracking that respects user privacy. Remember:
 
 - All tracking is anonymous—never include PII
-- Opted-out users only send a retention ping on app start
+- Opted-out users send no usage events
 - Use categorical properties instead of exact values
 - Follow naming conventions for consistency
-- Client-side events use the PostHog React SDK
+- Renderer events use `track()` over IPC
 - Server-side events use `AnalyticsService.getInstance().sendEvent()`
 
 Following these guidelines ensures we can understand how users interact with Nimbalyst while maintaining their privacy and trust.

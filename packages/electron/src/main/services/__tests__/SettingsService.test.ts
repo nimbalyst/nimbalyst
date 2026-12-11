@@ -251,6 +251,18 @@ describe('SettingsService', () => {
     );
   });
 
+  it('ignores a value saved by the retired developer prompt-additions toggle', async () => {
+    // The old toggle stopped rendering anything in February; a stale `true`
+    // must not turn the revived chat inspector on for those users.
+    const { default: Store } = await import('../../utils/privateSettingsStore');
+    new Store<Record<string, unknown>>({ name: 'ai-settings' }).set('showPromptAdditions', true);
+    const { getSettingsService } = await import('../SettingsService');
+    const svc = getSettingsService();
+    expect(svc.get('ai.showPromptAdditions')).toBe(false);
+    svc.set('ai.showPromptAdditions', true);
+    expect(svc.get('ai.showPromptAdditions')).toBe(true);
+  });
+
   it('notifies in-process subscribers on set', async () => {
     const { getSettingsService } = await import('../SettingsService');
     const svc = getSettingsService();

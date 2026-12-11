@@ -300,6 +300,7 @@ struct AggregatedStatusIndicator: View {
         case .processing:
             ProgressView()
                 .controlSize(.small)
+                .tint(NimbalystColors.success)
         case .pendingPrompt:
             Image(systemName: "clock.fill")
                 .font(.caption)
@@ -354,6 +355,7 @@ struct SessionRow: View {
                     } else if session.isExecuting {
                         ProgressView()
                             .controlSize(.small)
+                            .tint(NimbalystColors.success)
                     }
                 }
 
@@ -448,6 +450,7 @@ struct TagPill: View {
 struct ProviderBadge: View {
     let provider: String?
     let model: String?
+    @Environment(\.modelCatalog) private var catalog
 
     var body: some View {
         if let name = displayName {
@@ -462,20 +465,17 @@ struct ProviderBadge: View {
         }
     }
 
+    /// Labels come from what the desktop synced (see `ModelLabel`), so a new
+    /// model or provider labels correctly without an app release.
     private var displayName: String? {
-        // Delegate to the shared model label helper so iOS stays in sync with
-        // the Electron-side tables in `packages/runtime/src/ai/modelConstants.ts`.
-        // Returns nil for unknown provider/model combos so the badge is hidden
-        // rather than showing a guessed label.
-        ModelLabel.shortLabel(provider: provider, model: model)
+        ModelLabel.shortLabel(provider: provider, model: model, catalog: catalog)
     }
 
     private var badgeColor: Color {
-        let prov = provider?.lowercased() ?? ""
-        switch prov {
-        case "claude-code", "claude": return NimbalystColors.primary
-        case "openai": return .green
-        case "lm-studio": return .purple
+        switch catalog.accent(forProvider: provider) {
+        case .primary: return NimbalystColors.primary
+        case .green: return .green
+        case .purple: return .purple
         default: return .gray
         }
     }

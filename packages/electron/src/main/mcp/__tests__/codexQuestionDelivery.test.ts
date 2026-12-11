@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: any[]) => any>(),
   rows: [] as any[],
+  processNewMessages: vi.fn(async () => []),
   create: vi.fn(async (row: any) => {
     mocks.rows.push(row);
     return row;
@@ -28,6 +29,9 @@ vi.mock("electron", async () => ({
   app: (await import('../../../../test-stubs/privateUserData')).testApp,
   ipcMain: new EventEmitter(),
   BrowserWindow: { getAllWindows: () => [] },
+}));
+vi.mock("@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository", () => ({
+  TranscriptMigrationRepository: { getService: () => ({ processNewMessages: mocks.processNewMessages }) },
 }));
 vi.mock("../../utils/ipcRegistry", () => ({
   safeHandle: (name: string, fn: any) => mocks.handlers.set(name, fn),
@@ -153,6 +157,32 @@ const submit = () =>
   );
 afterEach(async () => {
   await codexQuestionTurns.end(codexQuestionTurns.current("session"));
+});
+
+it("publishes a Gemini MCP question before answering and delivers the widget reply to the waiting call", async () => {
+  mocks.get.mockResolvedValue({ id: "session", provider: "antigravity-gemini-agent", workspacePath: "/workspace" });
+  registerInteractivePromptHandlers({} as any);
+  const controller = new AbortController();
+  const pending = handleAskUserQuestion({ questions: [question] }, "session", {}, { signal: controller.signal });
+  try {
+    await vi.waitFor(() => expect(mocks.rows.some(row => JSON.parse(row.content).type === "nimbalyst_tool_use")).toBe(true));
+    const row = mocks.rows.find(row => JSON.parse(row.content).type === "nimbalyst_tool_use");
+    const card = JSON.parse(row.content);
+    expect(mocks.processNewMessages).toHaveBeenCalledWith("session", "antigravity-gemini-agent");
+    expect(row.source).toBe("antigravity-gemini-agent");
+    expect(card).toMatchObject({ name: "AskUserQuestion", input: { questions: [expect.objectContaining(question)] } });
+    await mocks.handlers.get("claude-code:answer-question")!({}, {
+      sessionId: "session", questionId: card.id, answers: { "Proceed?": "Design" },
+    });
+    const reply = await pending;
+    expect(JSON.parse(reply.content[0].text).answers).toEqual({ "Proceed?": "Design" });
+    expect(mocks.rows.some(row => row.source === "antigravity-gemini-agent"
+      && JSON.parse(row.content).tool_use_id === card.id)).toBe(true);
+  } finally {
+    controller.abort();
+    await pending;
+    mocks.get.mockResolvedValue({ id: "session", provider: "openai-codex", workspacePath: "/workspace" });
+  }
 });
 
 describe("Codex first answer delivery", () => {

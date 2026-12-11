@@ -1,5 +1,7 @@
+// @vitest-environment node
 import { describe, it, expect, beforeEach } from 'vitest';
 import { ClaudeCodeTranscriptAdapter, type ParsedItem } from '../../providers/claudeCode/ClaudeCodeTranscriptAdapter';
+import { ApiRetryTracker } from '../../providers/claudeCode/apiRetry';
 
 /**
  * Tests for ClaudeCodeTranscriptAdapter as a pure chunk parser (no bus).
@@ -201,6 +203,39 @@ describe('ClaudeCodeTranscriptAdapter', () => {
       // SDK 0.3.283+ emits these; ClaudeCodeRawParser renders them from the raw log.
       const items = adapter.processChunk({ type: 'system', subtype: 'informational', level: 'notice', content: 'UserPromptSubmit says: blocked' });
       expect(items).toEqual([]);
+    });
+
+    // #1911: shape from the installed SDK's SDKAPIRetryMessage. Before, this fell
+    // through to the default branch and was dropped, so an overloaded API
+    // looked like plain "Thinking...".
+    const apiRetryChunk = {
+      type: 'system',
+      subtype: 'api_retry',
+      attempt: 2,
+      max_retries: 10,
+      retry_delay_ms: 8000,
+      error_status: 529,
+      error: 'server_error',
+      uuid: '00000000-0000-4000-8000-000000000000',
+      session_id: 'lead-session-abc',
+    };
+
+    it('maps a system/api_retry chunk to retry state, and nothing for the transcript', () => {
+      expect(adapter.processChunk(apiRetryChunk)).toEqual([
+        { kind: 'api_retry', retry: { attempt: 2, maxRetries: 10, retryDelayMs: 8000, errorStatus: 529 } },
+      ]);
+    });
+
+    it('tracks the retry until the next chunk or the end of the turn', () => {
+      const tracker = new ApiRetryTracker();
+      const [item] = adapter.processChunk(apiRetryChunk) as any[];
+      expect(tracker.onRetry(item.retry, 1000)).toEqual({ attempt: 2, maxRetries: 10, retryDelayMs: 8000, errorStatus: 529, receivedAt: 1000 });
+      expect(tracker.onOtherChunk()).toBe(null);
+      // Already clear: nothing to send.
+      expect(tracker.onOtherChunk()).toBe(undefined);
+      tracker.onRetry(item.retry, 2000);
+      expect(tracker.onEnd()).toBe(null);
+      expect(tracker.onEnd()).toBe(undefined);
     });
   });
 

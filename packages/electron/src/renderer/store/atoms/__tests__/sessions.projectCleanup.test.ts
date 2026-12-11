@@ -77,3 +77,58 @@ describe('closed project conversation cache', () => {
     expect(store.get(sessionStoreAtom('late'))?.title).toBe('fresh');
   });
 });
+
+describe('rail project switch session list', () => {
+  it('shows the cached list for a project the window already loaded while it refetches', async () => {
+    const { store } = await import('@nimbalyst/runtime/store');
+    const { initSessionList, sessionListRootAtom, sessionListLoadingAtom } = await import('../sessions');
+    const row = (id: string, workspaceId: string) => ({ id, workspaceId, title: id, createdAt: 1, updatedAt: 1, sessionType: 'session' });
+    const pending = deferred();
+    // Each list refresh also asks for uncommitted counts, so answer by channel.
+    const lists: unknown[] = [
+      { success: true, sessions: [row('a1', '/a')] },
+      { success: true, sessions: [row('b1', '/b')] },
+      pending.promise,
+    ];
+    const invoke = vi.fn(async (channel: string) =>
+      channel === 'sessions:list' ? lists.shift() : { success: true, counts: {} });
+    const listCalls = () => invoke.mock.calls.filter(([channel]) => channel === 'sessions:list');
+    vi.stubGlobal('window', { electronAPI: { invoke } });
+
+    await initSessionList('/a');
+    await initSessionList('/b');
+    const back = initSessionList('/a');
+    expect(store.get(sessionListRootAtom).map(s => s.id)).toEqual(['a1']);
+    expect(store.get(sessionListLoadingAtom)).toBe(true);
+    pending.resolve({ success: true, sessions: [row('a1', '/a'), row('a2', '/a')] });
+    await back;
+    expect(store.get(sessionListRootAtom).map(s => s.id).sort()).toEqual(['a1', 'a2']);
+    expect(listCalls()).toHaveLength(3);
+  });
+
+  it('keeps the visible project list when the user switches back before the other project loads', async () => {
+    const { store } = await import('@nimbalyst/runtime/store');
+    const { initSessionList, sessionListRootAtom, sessionListWorkspaceAtom } = await import('../sessions');
+    const row = (id: string, workspaceId: string) => ({ id, workspaceId, title: id, createdAt: 1, updatedAt: 1, sessionType: 'session' });
+    const slow = deferred();
+    let listsOfD = 0;
+    const invoke = vi.fn(async (channel: string, workspacePath: string) => {
+      if (channel !== 'sessions:list') return { success: true, counts: {} };
+      return workspacePath === '/d' && ++listsOfD === 1 ? slow.promise : { success: true, sessions: [row(`${workspacePath}1`, workspacePath)] };
+    });
+    vi.stubGlobal('window', { electronAPI: { invoke } });
+
+    await initSessionList('/c');
+    const toD = initSessionList('/d');
+    await initSessionList('/c');
+    slow.resolve({ success: true, sessions: [row('/d1', '/d')] });
+    await toD;
+    expect(store.get(sessionListWorkspaceAtom)).toBe('/c');
+    expect(store.get(sessionListRootAtom).map(s => s.id)).toEqual(['/c1']);
+
+    // The abandoned /d load must not count as initialized, or the next switch skips the fetch.
+    await initSessionList('/d');
+    expect(store.get(sessionListWorkspaceAtom)).toBe('/d');
+    expect(store.get(sessionListRootAtom).map(s => s.id)).toEqual(['/d1']);
+  });
+});

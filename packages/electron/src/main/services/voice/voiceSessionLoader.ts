@@ -8,7 +8,7 @@
  */
 
 import type { BrowserWindow } from 'electron';
-import { AISessionsRepository } from '@nimbalyst/runtime';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { findWindowByWorkspace } from '../../window/WindowManager';
 
 export interface LoadedVoiceSession {

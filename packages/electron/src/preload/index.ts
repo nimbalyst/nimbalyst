@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { createIpcSubscriber } from './ipcSubscriptions.ts';
 import {ClaudeForWindowsInstallation} from "../main/services/CLIManager.ts";
 import type { GhCliStatus } from '../main/services/GhCliDetector.ts';
+import type { ProjectMoveJob } from '../main/ipc/ProjectMigrationHandlers.ts';
 import type { GitStatusChangedPayload } from '../main/services/GitStatusRefreshCoordinator.ts';
 import type {
   AppendLocalReplicaUpdateInput,
@@ -395,7 +396,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   createFile: (filePath: string, content: string) => ipcRenderer.invoke('create-file', filePath, content),
   createFolder: (folderPath: string) => ipcRenderer.invoke('create-folder', folderPath),
   switchWorkspaceFile: (filePath: string) => ipcRenderer.invoke('switch-workspace-file', filePath),
-  readFileContent: (filePath: string, options?: { binary?: boolean }) => ipcRenderer.invoke('read-file-content', filePath, options),
+  readFileContent: (filePath: string, options?: { binary?: boolean; skipVideoContent?: boolean }) => ipcRenderer.invoke('read-file-content', filePath, options),
 
   // File context menu operations
   renameFile: (oldPath: string, newName: string) => ipcRenderer.invoke('rename-file', oldPath, newName),
@@ -614,8 +615,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   aiSaveSettings: (settings: any) => ipcRenderer.invoke('ai:saveSettings', settings),
   aiTestConnection: (provider: string, workspacePath?: string) =>
     ipcRenderer.invoke('ai:testConnection', provider, workspacePath),
-  aiGetModels: () => ipcRenderer.invoke('ai:getModels'),
-  aiGetAllModels: () => ipcRenderer.invoke('ai:getAllModels'),
+  aiGetModels: (options?: { startGeminiServer?: boolean }) => ipcRenderer.invoke('ai:getModels', options),
+  aiGetAllModels: (options?: { startGeminiServer?: boolean }) => ipcRenderer.invoke('ai:getAllModels', options),
   aiClearModelCache: () => ipcRenderer.invoke('ai:clearModelCache'),
   aiRefreshSessionProvider: (sessionId: string) => ipcRenderer.invoke('ai:refreshSessionProvider', sessionId),
   openCodeModelCatalogGet: (
@@ -815,8 +816,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   sendMcpCollabIndexResult: (resultChannel: string, result: { success: boolean; error?: string; [key: string]: unknown }) => {
     ipcRenderer.send(resultChannel, result);
   },
-  onMcpGetResourceSharingStatus: (callback: (data: { sourceId: string; resultChannel: string }) => void) => {
-    const handler = (_event: any, data: { sourceId: string; resultChannel: string }) => callback(data);
+  onMcpGetResourceSharingStatus: (callback: (data: { sourceId: string; workspacePath?: string; resultChannel: string }) => void) => {
+    const handler = (_event: any, data: { sourceId: string; workspacePath?: string; resultChannel: string }) => callback(data);
     ipcRenderer.on('mcp:getResourceSharingStatus', handler);
     return () => ipcRenderer.removeListener('mcp:getResourceSharingStatus', handler);
   },
@@ -928,8 +929,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Project Migration (move/rename)
   projectMigration: {
     canMove: (oldPath: string) => ipcRenderer.invoke('project:can-move', oldPath) as Promise<{ canMove: boolean; reason?: string }>,
-    move: (oldPath: string, newPath: string) => ipcRenderer.invoke('project:move', oldPath, newPath) as Promise<{ success: boolean; error?: string; newPath?: string }>,
-    rename: (oldPath: string, newName: string) => ipcRenderer.invoke('project:rename', oldPath, newName) as Promise<{ success: boolean; error?: string; newPath?: string }>,
+    move: (oldPath: string, newPath: string) => ipcRenderer.invoke('project:move', oldPath, newPath) as Promise<{ started: boolean; error?: string }>,
+    getMoveJobs: () => ipcRenderer.invoke('project:move-jobs') as Promise<ProjectMoveJob[]>,
+    onMoveProgress: (callback: (job: ProjectMoveJob) => void) => subscribeToIpcChannel('project:move-progress', callback),
+    rename: (oldPath: string, newName: string) => ipcRenderer.invoke('project:rename', oldPath, newName) as Promise<{ success: boolean; error?: string; newPath?: string; warnings?: string[] }>,
   },
 
 
@@ -1713,12 +1716,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // analytics
   analytics: {
+    rendererLoaded: () => ipcRenderer.send('analytics:renderer-loaded'),
+    track: (name: string, props?: Record<string, unknown>) => ipcRenderer.send('analytics:track', name, props),
+    setTraits: (set: Record<string, unknown>, setOnce?: Record<string, unknown>) => ipcRenderer.send('analytics:set-traits', set, setOnce),
+
     allowedToSendAnalytics: () => ipcRenderer.invoke('analytics:allowed'),
     getDistinctId: () => ipcRenderer.invoke('analytics:get-distinct-id'),
     getReleaseAttribution: () => ipcRenderer.invoke('analytics:get-release-attribution'),
     optIn: () => ipcRenderer.invoke('analytics:opt-in'),
     optOut: () => ipcRenderer.invoke('analytics:opt-out'),
-    setSessionId: (sessionId: string) => ipcRenderer.invoke('analytics:set-session-id', sessionId),
   },
 
   // Feature usage tracking (local UX decisions -- tips, walkthroughs, onboarding)
@@ -1936,7 +1942,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // projection from the server; project-access grant/revoke/list manage the
   // per-project member set.
   org: {
-    canAccess: (input: { orgId?: string | null; projectId?: string | null; action: 'view' | 'edit' | 'admin' }) =>
+    canAccess: (input: { orgId?: string | null; projectId?: string | null; action: 'view' | 'comment' | 'edit' | 'admin' }) =>
       ipcRenderer.invoke('org:can-access', input),
     syncProjection: () => ipcRenderer.invoke('org:sync-projection'),
     grantProjectAccess: (orgId: string, projectId: string, userId: string, projectRole: string) =>

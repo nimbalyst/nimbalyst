@@ -345,6 +345,39 @@ describe('owned-session query on both live backends', () => {
     expect(out.map((r: any) => r.id).sort()).toEqual(['elsewhere', 'owned']);
   });
 
+  // Without an index on the owner path every call parsed the metadata of every
+  // session: 365 calls, 20.1s of SQLite worker time in 27 minutes (NIM-7870).
+  it('seeks the owner index on SQLite, created by the shipping migration', async () => {
+    const { readFileSync } = await import('fs');
+    const Database = (await import('better-sqlite3')).default;
+    const db = new Database(':memory:');
+    try {
+      db.exec(ddl('TEXT', 'INTEGER', 'TEXT'));
+      db.exec(readFileSync(join(__dirname, '../../../database/sqlite/schemas/0056_ai_sessions_owner_extension_index.sql'), 'utf8'));
+      const { sql, binds } = translateAndBind(OWNED_SESSIONS_SQL, [ME]);
+      const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(binds) as Array<{ detail: string }>)
+        .map((r) => r.detail).join(' | ');
+      expect(plan).toMatch(/SEARCH s USING INDEX idx_ai_sessions_owner_extension\b/);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('seeks the owner index on PGLite, created by the worker.js mirror', async () => {
+    const { readFileSync } = await import('fs');
+    const worker = readFileSync(join(__dirname, '../../../database/worker.js'), 'utf8');
+    const create = /CREATE INDEX IF NOT EXISTS idx_ai_sessions_owner_extension[^;]*;/.exec(worker)?.[0];
+    expect(create).toBeDefined();
+    await pglite.query(create!);
+    await pglite.query('SET enable_seqscan = off');
+    try {
+      const { rows: plan } = await pglite.query(`EXPLAIN ${OWNED_SESSIONS_SQL}`, [ME]);
+      expect(plan.map((r: any) => r['QUERY PLAN']).join('\n')).toMatch(/idx_ai_sessions_owner_extension/);
+    } finally {
+      await pglite.query('RESET enable_seqscan');
+    }
+  });
+
   it('selects only this extension\'s sessions on SQLite', async () => {
     const Database = (await import('better-sqlite3')).default;
     const db = new Database(':memory:');

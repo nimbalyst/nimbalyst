@@ -1,8 +1,14 @@
 import type { ProviderListResponses } from '@opencode-ai/sdk/client';
 import { OPENCODE_PRESET_MODELS } from '../../../modelConstants';
 import type { AIModel, AIProviderType } from '../../types';
-import { OpenCodeServerManager } from '../../protocols/OpenCodeSDKProtocol';
+import {
+  OpenCodeServerManager,
+  SUPPORTED_OPENCODE_VERSIONS_LABEL,
+  isUnsupportedOpenCodeVersion,
+  unsupportedOpenCodeVersionMessage,
+} from '../../protocols/OpenCodeSDKProtocol';
 import { loadOpenCodeSdkClientModule } from './OpenCodeSdkClient';
+import { createOpenCodeV2Client } from './OpenCodeV2Client';
 
 const CATALOG_CACHE_VERSION = 2 as const;
 const CATALOG_STALE_AFTER_MS = 24 * 60 * 60 * 1000;
@@ -23,6 +29,8 @@ interface OpenCodeCatalogClient {
 interface OpenCodeCatalogServerManager {
   readonly isRunning: boolean;
   readonly baseUrl: string;
+  /** Installed CLI version detected at server start, when known. */
+  readonly cliVersion?: string | null;
   ensureRunning(
     workspacePath: string,
     env?: Record<string, string>
@@ -79,6 +87,10 @@ const defaultDependencies: Required<OpenCodeModelCatalogDependencies> = {
   getRetainedModelIds: () => [],
   getEnvironment: () => undefined,
   createClient: async (baseUrl) => {
+    const manager = OpenCodeServerManager.getInstance();
+    if (manager.apiMajor === 2) {
+      return createOpenCodeV2Client({ baseUrl, password: manager.serverPassword ?? '' });
+    }
     const sdk = await loadOpenCodeSdkClientModule();
     return sdk.createOpencodeClient({ baseUrl });
   },
@@ -216,6 +228,17 @@ async function refreshFromServer(
   const response = await client.provider.list({ query: { directory: workspacePath } });
   if (!response.data) {
     throw new Error('OpenCode provider.list returned no catalog data');
+  }
+  if (!Array.isArray((response.data as Partial<ProviderListPayload>).all)) {
+    // A 2.x server answers this route with its web UI instead of the 1.x
+    // catalog (#2029); say which version is installed instead of a TypeError.
+    const version = manager.cliVersion ?? null;
+    throw new Error(
+      version && isUnsupportedOpenCodeVersion(version)
+        ? unsupportedOpenCodeVersionMessage(version)
+        : `OpenCode provider.list returned an unrecognized catalog${version ? ` (OpenCode CLI ${version})` : ''}. ` +
+          `Nimbalyst supports OpenCode CLI ${SUPPORTED_OPENCODE_VERSIONS_LABEL}.`
+    );
   }
 
   const discovered = mapProviderList(response.data);

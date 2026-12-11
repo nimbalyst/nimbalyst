@@ -18,6 +18,14 @@ interface SignInAttempt {
 export interface AccountLoginFormProps {
   mode: AccountLoginMode;
   account?: PersonalAccountSummary;
+  /**
+   * `inline` renders only the controls inside a host that already supplies the
+   * heading (the Mobile App setup step): no card, brand, title or security
+   * footer, and `reason` replaces the mode's description.
+   */
+  variant?: 'card' | 'inline';
+  /** Why the host needs a sign-in. Replaces the mode description when set. */
+  reason?: React.ReactNode;
 }
 
 const COPY: Record<AccountLoginMode, { title: string; description: string }> = {
@@ -70,14 +78,15 @@ async function resolveFlowOptions(
   return { intent: accounts?.length ? 'add-account' : 'sign-in' };
 }
 
-export function AccountLoginForm({ mode, account }: AccountLoginFormProps) {
+export function AccountLoginForm({ mode, account, variant = 'card', reason }: AccountLoginFormProps) {
   /**
    * The org wizard renders this inside its own dialog, which already carries the
    * card, the product identity and its own scale. Standing alone the form is the
    * whole surface — nested in the wizard the same chrome reads as a box in a box,
    * and panel-width controls balloon at dialog width.
    */
-  const embedded = mode === 'org-onboarding';
+  const inline = variant === 'inline';
+  const embedded = mode === 'org-onboarding' || inline;
   const scopedEmail = mode === 'reauth' ? account?.email ?? '' : '';
   const [email, setEmail] = useState(scopedEmail);
   const [loading, setLoading] = useState(false);
@@ -168,6 +177,7 @@ export function AccountLoginForm({ mode, account }: AccountLoginFormProps) {
       }`}
       data-component="AccountLoginForm"
       data-testid={`account-login-${mode}`}
+      data-variant={variant}
       data-waiting={waiting}
     >
       {!embedded && (
@@ -257,13 +267,15 @@ export function AccountLoginForm({ mode, account }: AccountLoginFormProps) {
         </div>
       ) : (
         <>
-          <h2 className={`m-0 font-semibold ${embedded ? 'text-base' : 'text-lg'}`}>{copy.title}</h2>
+          {!inline && (
+            <h2 className={`m-0 font-semibold ${embedded ? 'text-base' : 'text-lg'}`}>{copy.title}</h2>
+          )}
           <p
-            className={`mt-1 leading-relaxed text-[var(--nim-text-muted)] ${
-              embedded ? 'mb-4 text-[12px]' : 'mb-5 text-xs'
+            className={`leading-relaxed text-[var(--nim-text-muted)] ${
+              inline ? 'mb-3.5 mt-0 max-w-[560px] text-[13px]' : embedded ? 'mb-4 mt-1 text-[12px]' : 'mb-5 mt-1 text-xs'
             }`}
           >
-            {copy.description}
+            {reason ?? copy.description}
           </p>
 
           <div className={`account-login-methods ${embedded ? 'max-w-[320px]' : ''}`}>

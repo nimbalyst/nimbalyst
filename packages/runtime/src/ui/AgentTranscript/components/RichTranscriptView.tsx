@@ -12,11 +12,14 @@ import { TranscriptSearchBar } from './TranscriptSearchBar';
 import { setSessionIsAtBottom, getSessionIsAtBottom } from '../../../store/atoms/transcriptScroll';
 import { isAppleMobileWebKit } from '../../../utils/platform';
 import { usePendingPermissionNavigation } from './usePendingPermissionNavigation';
-import { usePendingQuestionNavigation } from './usePendingQuestionNavigation';
+import { newestPendingQuestion, usePendingQuestionNavigation } from './usePendingQuestionNavigation';
 import { useElapsedTimeRef } from './CustomToolWidgets/useElapsedTime';
 import type { SubagentChildContext, TranscriptToolShared } from './TranscriptToolCard';
 import { TranscriptMessageRow, computeTranscriptRowInfos, type TranscriptRowInfo } from './TranscriptMessageRow';
 import { TranscriptImageGalleryProvider } from './TranscriptImageGallery';
+import { PendingQuestionFallback, type PendingQuestionPrompt } from './CustomToolWidgets/PendingQuestionFallback';
+import { formatApiRetryText } from '../utils/apiRetryText';
+import type { ApiRetryInfo } from '../../../ai/server/providers/claudeCode/apiRetry';
 
 // Edit/diff extraction moved with the tool card; re-exported for existing importers.
 export {
@@ -187,7 +190,8 @@ const injectRichTranscriptStyles = () => {
       0%, 100% { background-color: inherit; }
       50% { background-color: var(--nim-bg-hover); }
     }
-    .rich-transcript-message.highlight-message {
+    .rich-transcript-message.highlight-message,
+    [data-transcript-tool-id].highlight-message {
       animation: highlight 2s ease-in-out;
     }
 
@@ -219,7 +223,7 @@ if (typeof document !== 'undefined') {
 /**
  * Inline component for displaying prompt additions (system prompt, user message, and attachments)
  * Shows as collapsible sections after user messages when the developer option is enabled
- * Persists across messages so users can reference additions from previous prompts
+ * Shows the latest prompt additions reported by the provider in this session.
  */
 const PromptAdditionsInline: React.FC<{
   systemPromptAddition: string | null;
@@ -282,20 +286,11 @@ const PromptAdditionsInline: React.FC<{
 
   return (
     <div
-      className="ml-6 mt-2 rounded-md border border-[var(--nim-border)] bg-[var(--nim-bg-tertiary)] text-xs"
+      className="prompt-additions-inline ml-6 mt-2 rounded-md border border-[var(--nim-border)] bg-[var(--nim-bg-tertiary)] text-xs"
       style={{ maxHeight: '400px', overflowY: 'auto' }}
     >
       <div className="flex items-center gap-2 px-3 py-2 border-b border-[var(--nim-border)]">
-        <span
-          className="px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase"
-          style={{
-            backgroundColor: 'var(--nim-warning)',
-            color: 'var(--nim-bg)',
-          }}
-        >
-          Dev
-        </span>
-        <span className="text-[var(--nim-text-muted)]">Prompt Additions</span>
+        <span className="text-[var(--nim-text-muted)]">Latest prompt additions</span>
         <span className="ml-auto text-[11px] text-[var(--nim-text-faint)]">
           {formatTimestamp(timestamp)}
         </span>
@@ -374,6 +369,14 @@ interface RichTranscriptViewProps {
   isProcessing?: boolean; // Whether the session is currently processing a request
   /** When true, session is waiting for user input — suppresses the "Thinking..." indicator */
   hasPendingInteractivePrompt?: boolean;
+  /**
+   * Optional: prompts main is waiting on, from the host's pending-prompt state.
+   * A question among them with no transcript row yet is drawn from this data
+   * so the form does not depend on the row having loaded (#2126).
+   */
+  pendingQuestionPrompts?: readonly PendingQuestionPrompt[];
+  /** Optional: an API retry the current turn is waiting on; replaces "Thinking..." (#1911). */
+  apiRetry?: ApiRetryInfo | null;
   messages: TranscriptViewMessage[];
   provider?: string;
   settings?: TranscriptSettings;
@@ -394,6 +397,10 @@ interface RichTranscriptViewProps {
   onOpenFile?: (filePath: string, location?: TranscriptFileLocation) => void;
   /** Optional: Navigate to a session by ID (for @@session reference links) */
   onOpenSession?: (sessionId: string) => void;
+  /** A fork's ancestors' rows, shown before `messages` (#2117). Display only. */
+  forkHistory?: TranscriptViewMessage[];
+  /** Stable; "Fork from here" on user messages, for providers that support it (#2117). */
+  onForkFromMessage?: (message: TranscriptViewMessage) => void;
   /** Optional: Callback to trigger /compact command */
   onCompact?: () => void | Promise<void>;
   /** Optional: Prompt additions for debugging (system prompt, user message, and attachments) */
@@ -402,7 +409,6 @@ interface RichTranscriptViewProps {
     userMessageAddition: string | null;
     attachments?: Array<{ type: string; filename: string; mimeType?: string; filepath?: string }>;
     timestamp: number;
-    messageIndex: number; // Index of user message this belongs to (for stable positioning)
   } | null;
   /** Optional: Current teammates/agents from session metadata, used to show status on spawn cards */
   currentTeammates?: Array<{ agentId: string; status: 'running' | 'completed' | 'errored' | 'idle' }>;
@@ -458,16 +464,39 @@ export function isTranscriptAtBottom(distanceFromBottom: number): boolean {
   return distanceFromBottom < TRANSCRIPT_BOTTOM_THRESHOLD_PX;
 }
 
-export function shouldAutoScrollTranscript(
-  wasAtBottom: boolean,
+/** Quiet time after a touch lifts before its momentum scroll counts as over. */
+const TOUCH_SCROLL_SETTLE_MS = 150;
+
+/** Keys that scroll a focused transcript up. */
+const SCROLL_UP_KEYS = new Set(['ArrowUp', 'PageUp', 'Home']);
+
+/**
+ * Follow mode after a scroll event. Reaching the end, or heading down into the
+ * bottom band, turns it on. Only the reader turns it off: dragging upward with
+ * the pointer held here (scrollbar, selection, touch), or the wheel and keys,
+ * which leave before their scroll lands. Scrolls the list makes on its own while
+ * rows measure must not end it, or the end is lost as rows settle.
+ */
+export function nextTranscriptFollowState(
+  isFollowing: boolean,
   distanceFromBottom: number,
+  movedUp: boolean,
+  pointerHeld: boolean
+): boolean {
+  if (distanceFromBottom <= 1) return true;
+  if (movedUp && pointerHeld) return false;
+  return isFollowing || (!movedUp && isTranscriptAtBottom(distanceFromBottom));
+}
+
+export function shouldAutoScrollTranscript(
+  isFollowing: boolean,
   hasActiveSelection = false
 ): boolean {
   // Never yank the viewport while the user is dragging a text selection in the
   // transcript — the jump collapses the highlight they are making, which is the
   // single most common "I can't copy from the chat" complaint during streaming.
   if (hasActiveSelection) return false;
-  return wasAtBottom || isTranscriptAtBottom(distanceFromBottom);
+  return isFollowing;
 }
 
 /**
@@ -520,9 +549,14 @@ const getTranscriptMessageKey = (
 
 
 export const RichTranscriptView = React.forwardRef<
-  { scrollToMessage: (index: number) => void; scrollToTop: () => void },
+  { scrollToMessage: (index: number, toolCallId?: string) => void; scrollToTop: () => void },
   RichTranscriptViewProps
->(({ sessionId, sessionStatus, isProcessing, hasPendingInteractivePrompt, messages, provider, settings: propsSettings, onSettingsChange, showSettings, documentContext, workspacePath, renderEmptyExtra, hideEmptyHelp, readFile, onOpenFile, onOpenSession, onCompact, promptAdditions, currentTeammates, waitingForNoun, backgroundTasks, appStartTime, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, onSearchBarVisibilityChange, persistScrollState = true }, ref) => {
+>(({ sessionId, sessionStatus, isProcessing, hasPendingInteractivePrompt, pendingQuestionPrompts, apiRetry, messages: ownMessages, forkHistory, onForkFromMessage, provider, settings: propsSettings, onSettingsChange, showSettings, documentContext, workspacePath, renderEmptyExtra, hideEmptyHelp, readFile, onOpenFile, onOpenSession, onCompact, promptAdditions, currentTeammates, waitingForNoun, backgroundTasks, appStartTime, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, onSearchBarVisibilityChange, persistScrollState = true }, ref) => {
+  // A fork shows its ancestors' rows first; they are never part of `ownMessages` (#2117).
+  const messages = useMemo(
+    () => (forkHistory && forkHistory.length > 0 ? [...forkHistory, ...ownMessages] : ownMessages),
+    [forkHistory, ownMessages]
+  );
   const [collapsedMessages, setCollapsedMessages] = useState<Set<number>>(new Set());
   const [expandedTools, setExpandedTools] = useState<Set<string>>(new Set());
   const scrollButtonRef = useRef<HTMLDivElement>(null);
@@ -551,6 +585,8 @@ export const RichTranscriptView = React.forwardRef<
   const isAtBottomRef = useRef(
     persistScrollState ? getSessionIsAtBottom(sessionId) : true
   );
+  const lastScrollOffsetRef = useRef(0);
+  const pointerHeldRef = useRef(false);
 
   // Desktop gets a wider buffer to reduce row churn near selection;
   // iOS WKWebView uses a smaller buffer for memory pressure.
@@ -559,9 +595,17 @@ export const RichTranscriptView = React.forwardRef<
 
   const { pendingPermissionIndices, pendingPermissionsVisibleRef, showPermissionBanner, setShowPermissionBanner } =
     usePendingPermissionNavigation({ messages, sessionId, sessionStatus, isProcessing, currentTeammates, vlistRef });
-  const { pendingQuestions, jumpToQuestion } = usePendingQuestionNavigation({
+  const { pendingQuestions, jumpToNewestQuestion, hasQuestionToReveal } = usePendingQuestionNavigation({
     messages, sessionId, vlistRef, scrollContainerRef, ready: isScrollReady && isContainerVisible,
   });
+  // Following holds while a question waits above, except past the newest one
+  // when that question was already shown as the view pinned to the end (pane
+  // shown again, session returned to) or as it became the newest. A newer
+  // question or a jump to it holds again.
+  const newestQuestionId = newestPendingQuestion(pendingQuestions)?.id;
+  const newestQuestionIdRef = useRef(newestQuestionId);
+  newestQuestionIdRef.current = newestQuestionId;
+  const followPastQuestionIdRef = useRef<string | undefined>(undefined);
 
   const settings = propsSettings || defaultSettings;
   const previousRenderRef = useRef<{
@@ -592,6 +636,86 @@ export const RichTranscriptView = React.forwardRef<
   const getAtBottomState = useCallback(() => {
     return isAtBottomRef.current;
   }, []);
+
+  // Pin to the last pixel instead of scrollToIndex(last, 'end'): virtua re-aims
+  // an in-flight scrollToIndex at that row on every row resize and the reader's
+  // own scrolling does not cancel it, so while a turn streamed it kept dragging
+  // readers back to a row end that was no longer the end.
+  const scrollToEnd = useCallback(() => {
+    const scroller = scrollContainerRef.current?.querySelector<HTMLElement>('.rich-transcript-vlist');
+    if (!scroller) return;
+    scroller.scrollTop = scroller.scrollHeight;
+    lastScrollOffsetRef.current = scroller.scrollTop;
+  }, []);
+
+  // Keep the end in view while following, except while the reader holds the
+  // pointer here (scrollbar, selection, touch) or a question waits above.
+  const followEnd = useCallback(() => {
+    const questionWaits = newestQuestionIdRef.current !== undefined &&
+      newestQuestionIdRef.current !== followPastQuestionIdRef.current;
+    if (questionWaits || pointerHeldRef.current) return;
+    if (shouldAutoScrollTranscript(getAtBottomState(), hasActiveTranscriptSelection(viewRootRef.current))) {
+      scrollToEnd();
+    }
+  }, [getAtBottomState, scrollToEnd]);
+
+  // virtua 0.51.3 cannot cancel a scrollToIndex: a jump (search hit, message
+  // link, permission or question prompt) keeps re-aiming at its row on every
+  // resize until 150ms pass without one, which never happens while a reply
+  // streams. Any newer imperative scroll supersedes it, and a smooth one aims
+  // once its rows are measured and then lets go, so resuming follow replaces
+  // the jump with a single smooth aim at the end, where the reader already is.
+  const releaseNavigationScroll = useCallback(() => {
+    const scroller = scrollContainerRef.current?.querySelector<HTMLElement>('.rich-transcript-vlist');
+    vlistRef.current?.scrollToIndex(Number.MAX_SAFE_INTEGER, {
+      align: 'end', offset: scroller?.scrollHeight ?? 0, smooth: true,
+    });
+  }, []);
+
+  // Finger lifted: momentum keeps scrolling without a pointer. Count the reader
+  // as holding the list until it has been quiet this long.
+  const touchSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const settleTouchScroll = useCallback(() => {
+    if (touchSettleTimerRef.current) clearTimeout(touchSettleTimerRef.current);
+    touchSettleTimerRef.current = setTimeout(() => {
+      touchSettleTimerRef.current = null;
+      pointerHeldRef.current = false;
+    }, TOUCH_SCROLL_SETTLE_MS);
+  }, []);
+  useEffect(() => () => {
+    if (touchSettleTimerRef.current) clearTimeout(touchSettleTimerRef.current);
+  }, []);
+
+  // The wheel and keys leave follow mode before their scroll lands, so a row
+  // resizing in the same frame cannot pin the reader back to the end.
+  const handleScrollIntent = useCallback((event: React.WheelEvent<HTMLDivElement> | React.KeyboardEvent<HTMLDivElement> | React.PointerEvent<HTMLDivElement>) => {
+    if (event.type === 'pointerdown') {
+      pointerHeldRef.current = true;
+      if (touchSettleTimerRef.current) {
+        clearTimeout(touchSettleTimerRef.current);
+        touchSettleTimerRef.current = null;
+      }
+      const pointerType = (event as React.PointerEvent<HTMLDivElement>).pointerType;
+      // Native panning fires pointercancel as soon as it takes over a touch, then
+      // the drag and its momentum scroll on without the pointer. Hold until the
+      // finger lifts and the scroll settles, or a streamed resize re-pins them.
+      const isTouch = pointerType === 'touch' || pointerType === 'pen';
+      const endEvents = isTouch ? ['pointerup', 'touchend', 'touchcancel'] : ['pointerup', 'pointercancel'];
+      const end = () => {
+        endEvents.forEach(type => window.removeEventListener(type, end));
+        if (isTouch) settleTouchScroll();
+        else pointerHeldRef.current = false;
+      };
+      endEvents.forEach(type => window.addEventListener(type, end));
+      return;
+    }
+    const scrollsUp = 'deltaY' in event
+      ? event.deltaY < 0 && !event.ctrlKey
+      : 'key' in event && (SCROLL_UP_KEYS.has(event.key) || (event.key === ' ' && event.shiftKey)) &&
+        !(event.target as HTMLElement).closest('input, textarea, select, [contenteditable="true"]');
+    const scroller = event.currentTarget.querySelector<HTMLElement>('.rich-transcript-vlist');
+    if (scrollsUp && scroller && scroller.scrollTop > 0) setAtBottomState(false);
+  }, [setAtBottomState]);
 
   // Save VList cache when switching sessions or unmounting.
   // This lets returning to a session skip expensive re-measurement of all item sizes.
@@ -745,26 +869,9 @@ export const RichTranscriptView = React.forwardRef<
       const label = runningTeammates.length === 1 ? singular : plural;
       return `Waiting for ${runningTeammates.length} ${label} to complete...`;
     }
+    if (apiRetry) return formatApiRetryText(apiRetry);
     return 'Thinking...';
-  }, [isProcessing, isWaitingForResponse, runningTeammates, sessionStatus, waitingForNoun, backgroundTasks]);
-
-  // Compute effective target index for prompt additions display
-  // Use the stored messageIndex if valid, otherwise find the last user message
-  const promptAdditionsTargetIndex = useMemo(() => {
-    if (!promptAdditions) return -1;
-    const storedIndex = promptAdditions.messageIndex;
-    // Check if stored index is valid and points to a user message
-    if (storedIndex >= 0 && storedIndex < messages.length && messages[storedIndex]?.type === 'user_message') {
-      return storedIndex;
-    }
-    // Fallback: find the last user message
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].type === 'user_message') {
-        return i;
-      }
-    }
-    return -1;
-  }, [messages, promptAdditions]);
+  }, [isProcessing, isWaitingForResponse, runningTeammates, sessionStatus, waitingForNoun, backgroundTasks, apiRetry]);
 
   // Compute restart line position: find the first visible message after appStartTime
   // The red restart indicator line renders before this message, or at the bottom if all messages precede the restart
@@ -808,14 +915,25 @@ export const RichTranscriptView = React.forwardRef<
     return indices;
   }, [messages]);
 
-  // Expose scroll method via ref
+  // Expose scroll method via ref. Jumping elsewhere leaves follow mode.
   React.useImperativeHandle(ref, () => ({
-    scrollToMessage: (index: number) => {
+    scrollToMessage: (index: number, toolCallId?: string) => {
       if (!vlistRef.current) return;
-      vlistRef.current.scrollToIndex(index, { align: 'center' });
+      setAtBottomState(false);
+      vlistRef.current.scrollToIndex(index, { align: toolCallId ? 'start' : 'center' });
       // Highlight after scroll settles
       setTimeout(() => {
-        const messageDiv = messageRefs.current.get(index);
+        // A question card can sit deep inside a long tool group; bring the
+        // card itself into view rather than the top of its row.
+        const container = scrollContainerRef.current;
+        const card = toolCallId
+          ? Array.from(container?.querySelectorAll<HTMLElement>('[data-transcript-tool-id]') ?? [])
+            .find(element => element.dataset.transcriptToolId === toolCallId)
+          : undefined;
+        if (card && container && vlistRef.current) {
+          vlistRef.current.scrollBy(card.getBoundingClientRect().top - container.getBoundingClientRect().top - 8);
+        }
+        const messageDiv = card ?? messageRefs.current.get(index);
         if (messageDiv) {
           messageDiv.classList.add('highlight-message');
           setTimeout(() => {
@@ -825,9 +943,10 @@ export const RichTranscriptView = React.forwardRef<
       }, 100);
     },
     scrollToTop: () => {
+      setAtBottomState(false);
       vlistRef.current?.scrollToIndex(0, { align: 'start' });
     }
-  }), []);
+  }), [setAtBottomState]);
 
   // Reset scroll-ready state when session changes or container hides
   useEffect(() => {
@@ -845,11 +964,14 @@ export const RichTranscriptView = React.forwardRef<
     }
 
     // Single RAF: wrapper is opacity:0 until scroll-ready, so intermediate state is invisible.
-    // With itemSize hint + cache, VList can estimate scroll position accurately on first try.
+    // Rows measured after this pin are followed by the resize observer below.
     let frame: number;
     frame = requestAnimationFrame(() => {
-      if (pendingQuestions.length === 0) {
-        vlistRef.current?.scrollToIndex(messages.length - 1, { align: 'end' });
+      // A question not yet shown positions the list itself once ready.
+      if (!hasQuestionToReveal()) {
+        followPastQuestionIdRef.current = newestQuestionIdRef.current;
+        setAtBottomState(true);
+        scrollToEnd();
       }
       frame = requestAnimationFrame(() => {
         setIsScrollReady(true);
@@ -858,28 +980,47 @@ export const RichTranscriptView = React.forwardRef<
     return () => cancelAnimationFrame(frame);
   }, [sessionId, isContainerVisible]); // Re-run when session changes or container becomes visible
 
+  // Hosts that load messages after mounting (the mobile SessionView, remote
+  // session views) mount with none, so the pin above has nothing to pin and the
+  // list mounts at its top when they arrive. Then follow from the end past a
+  // question already shown, as the pin does; the follow below scrolls there.
+  // A question not yet shown keeps the jump the hook issued in this commit: its
+  // reveal frame has not run, so it still counts as one to reveal.
+  const hasMessages = messages.length > 0;
+  useEffect(() => {
+    if (!hasMessages || hasQuestionToReveal()) return;
+    followPastQuestionIdRef.current = newestQuestionIdRef.current;
+    setAtBottomState(true);
+  }, [hasMessages]); // On mount or while hidden, the pin above makes the same choice
+
+  // Nor does a question already shown hold the follow when it becomes the
+  // newest later: a returning replay can bring it in a later snapshot, and an
+  // abandoned card is left when the newer one closes. A new question still
+  // holds for its jump, which the hook issued in this commit and has not yet
+  // revealed. Whether to scroll stays with the follow's own checks.
+  useEffect(() => {
+    if (!hasQuestionToReveal()) followPastQuestionIdRef.current = newestQuestionId;
+  }, [newestQuestionId]);
+
   // Auto-scroll to bottom when messages change (if user was at bottom)
   useEffect(() => {
-    if (pendingQuestions.length > 0) return;
-    const wasAtBottom = getAtBottomState();
-
-    const frame = requestAnimationFrame(() => {
-      if (!vlistRef.current) return;
-      const scrollSize = vlistRef.current.scrollSize;
-      const viewportSize = vlistRef.current.viewportSize;
-      const scrollOffset = vlistRef.current.scrollOffset;
-      const distanceFromBottom = scrollSize - scrollOffset - viewportSize;
-
-      const hasActiveSelection = hasActiveTranscriptSelection(viewRootRef.current);
-      if (shouldAutoScrollTranscript(wasAtBottom, distanceFromBottom, hasActiveSelection)) {
-        // Account for the "Thinking..." indicator which is an extra item after messages
-        const lastIndex = isWaitingForResponse ? messages.length : messages.length - 1;
-        vlistRef.current.scrollToIndex(lastIndex, { align: 'end' });
-        setAtBottomState(true);
-      }
-    });
+    const frame = requestAnimationFrame(followEnd);
     return () => cancelAnimationFrame(frame);
-  }, [getAtBottomState, messages, isWaitingForResponse, setAtBottomState, pendingQuestions.length]);
+  }, [followEnd, messages, isWaitingForResponse, pendingQuestions.length]);
+
+  // Rows keep growing after their message lands (streamed text, tool output,
+  // images decoding) without `messages` changing; keep the end in view while
+  // following. Observing the list content covers rows, the viewport covers the
+  // composer resizing the pane.
+  const hasTranscriptRows = messages.length > 0 || isWaitingForResponse;
+  useEffect(() => {
+    const scroller = scrollContainerRef.current?.querySelector<HTMLElement>('.rich-transcript-vlist');
+    if (!scroller) return;
+    const observer = new ResizeObserver(followEnd);
+    observer.observe(scroller);
+    if (scroller.firstElementChild) observer.observe(scroller.firstElementChild);
+    return () => observer.disconnect();
+  }, [sessionId, isContainerVisible, hasTranscriptRows, followEnd]);
 
   // Listen for routed search events from AgentWorkstreamPanel
   // Only respond if this session is the active one
@@ -917,11 +1058,10 @@ export const RichTranscriptView = React.forwardRef<
   }, [sessionId, showSearchBar]);
 
   const scrollToBottom = useCallback(() => {
-    if (!vlistRef.current) return;
-    // Account for the "Thinking..." indicator which is an extra item after messages
-    const lastIndex = isWaitingForResponse ? messages.length : messages.length - 1;
-    vlistRef.current.scrollToIndex(lastIndex, { align: 'end' });
-  }, [messages.length, isWaitingForResponse]);
+    setAtBottomState(true);
+    scrollToEnd();
+    releaseNavigationScroll();
+  }, [releaseNavigationScroll, scrollToEnd, setAtBottomState]);
 
   const toggleMessageCollapse = useCallback((index: number) => {
     setCollapsedMessages(prev => {
@@ -988,6 +1128,7 @@ export const RichTranscriptView = React.forwardRef<
   const toolShared = useMemo<TranscriptToolShared>(
     () => ({
       sessionId,
+      provider,
       workspacePath,
       readFile,
       onOpenFile,
@@ -997,7 +1138,7 @@ export const RichTranscriptView = React.forwardRef<
       loadToolCallDiffs,
       onToggleTool: toggleToolExpand,
     }),
-    [sessionId, workspacePath, readFile, onOpenFile, onOpenSession, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, toggleToolExpand]
+    [sessionId, provider, workspacePath, readFile, onOpenFile, onOpenSession, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, toggleToolExpand]
   );
 
   // Neighbour-derived row state in one pass. Unchanged infos keep their
@@ -1021,6 +1162,17 @@ export const RichTranscriptView = React.forwardRef<
     return next;
   }, [messages, settings.showToolCalls, expandedTools, supersededToolIndices, skippedQuestionIds, subagentContext, isWaitingForResponse, restartAfterIndex]);
 
+  // Forms for questions main is waiting on that no row widget is showing
+  // (#2126). Rendered in both the empty state and the message list.
+  const pendingQuestionFallback = pendingQuestionPrompts && pendingQuestionPrompts.length > 0 ? (
+    <PendingQuestionFallback
+      key="pending-question-fallback"
+      sessionId={sessionId}
+      prompts={pendingQuestionPrompts}
+      messages={messages}
+    />
+  ) : null;
+
   // Rendered message rows. Each row's outer div carries `data-message-index`
   // and registers its DOM node in `messageRefs` so imperative scroll and
   // selection helpers can find them.
@@ -1034,6 +1186,7 @@ export const RichTranscriptView = React.forwardRef<
       isCopied={copiedMessageIndex === index}
       showThinking={settings.showThinking}
       compactMode={settings.compactMode}
+      showMessageTime={settings.showMessageTimes === true}
       provider={provider}
       documentContext={documentContext}
       appStartTime={appStartTime}
@@ -1041,6 +1194,7 @@ export const RichTranscriptView = React.forwardRef<
       toolShared={toolShared}
       onToggleCollapse={toggleMessageCollapse}
       onCopy={copyTranscriptViewMessageContent}
+      onForkFromMessage={onForkFromMessage}
       registerMessageRef={registerMessageRef}
     />
   ));
@@ -1055,6 +1209,7 @@ export const RichTranscriptView = React.forwardRef<
           containerRef={scrollContainerRef}
           onClose={() => setShowSearchBar(false)}
           onScrollToMessage={(index) => {
+            setAtBottomState(false);
             vlistRef.current?.scrollToIndex(index, { align: 'center' });
           }}
         />
@@ -1102,6 +1257,8 @@ export const RichTranscriptView = React.forwardRef<
           <div className={`rich-transcript-content mx-auto py-1 h-full ${settings.compactMode ? 'compact' : 'normal'}`}>
             {messages.length === 0 && !isWaitingForResponse ? (
               <div className="rich-transcript-empty flex flex-col items-center p-8 px-4 h-full max-w-4xl mx-auto">
+                {/* A question published before any message loaded still needs a form (#2126). */}
+                {pendingQuestionFallback && <div className="w-full">{pendingQuestionFallback}</div>}
 
                 {hideEmptyHelp ? (
                   <div className="rich-transcript-empty-extras-wrap flex-1 flex flex-col items-center justify-center w-full">
@@ -1117,7 +1274,12 @@ export const RichTranscriptView = React.forwardRef<
                  causing massive DOM bloat and style recalculation. */
               null
             ) : (
-              <div className={`rich-transcript-messages rich-transcript-messages-wrapper flex flex-col max-w-full overflow-x-hidden h-full ${isScrollReady ? 'scroll-ready' : ''}`}>
+              <div
+                className={`rich-transcript-messages rich-transcript-messages-wrapper flex flex-col max-w-full overflow-x-hidden h-full ${isScrollReady ? 'scroll-ready' : ''}`}
+                onWheel={handleScrollIntent}
+                onKeyDown={handleScrollIntent}
+                onPointerDown={handleScrollIntent}
+              >
                 <VList
                     ref={vlistRef}
                     className="rich-transcript-vlist !h-full !w-full"
@@ -1144,9 +1306,15 @@ export const RichTranscriptView = React.forwardRef<
                         const scrollSize = vlistRef.current.scrollSize;
                         const viewportSize = vlistRef.current.viewportSize;
                         const distanceFromBottom = scrollSize - offset - viewportSize;
-                        const isAtBottom = isTranscriptAtBottom(distanceFromBottom);
+                        const movedUp = offset < lastScrollOffsetRef.current;
+                        lastScrollOffsetRef.current = offset;
+                        // Momentum after a lifted touch is still the reader's scroll.
+                        if (touchSettleTimerRef.current) settleTouchScroll();
+                        const wasFollowing = isAtBottomRef.current;
+                        const following = nextTranscriptFollowState(wasFollowing, distanceFromBottom, movedUp, pointerHeldRef.current);
                         // Update the per-session atom - this persists across component remounts
-                        setAtBottomState(isAtBottom);
+                        setAtBottomState(following);
+                        if (following && !wasFollowing) releaseNavigationScroll();
                         if (scrollButtonRef.current) {
                           const show = distanceFromBottom > viewportSize;
                           scrollButtonRef.current.style.opacity = show ? '1' : '0';
@@ -1174,6 +1342,8 @@ export const RichTranscriptView = React.forwardRef<
                     }}
                   >
                     {renderedMessages}
+                    {pendingQuestionFallback}
+                    {promptAdditions && <PromptAdditionsInline key="prompt-additions" {...promptAdditions} />}
                     {/* Restart indicator at bottom when all messages precede the restart (dev mode only) */}
                     {restartAtBottom && (
                       <div key="restart-bottom" className="flex items-center gap-3 my-2 px-3">
@@ -1212,6 +1382,7 @@ export const RichTranscriptView = React.forwardRef<
               <button
                 onClick={() => {
                   const targetIdx = pendingPermissionIndices[0];
+                  setAtBottomState(false);
                   vlistRef.current?.scrollToIndex(targetIdx, { align: 'center' });
                 }}
                 className="pointer-events-auto flex items-center gap-2 px-4 py-2 bg-[var(--nim-primary)] text-white rounded-full shadow-lg text-sm font-medium cursor-pointer border-none transition-all hover:brightness-110"
@@ -1239,7 +1410,10 @@ export const RichTranscriptView = React.forwardRef<
         {pendingQuestions.length > 0 && (
           <div className="rich-transcript-question-navigation shrink-0 flex justify-end border-t border-[var(--nim-border)] bg-[var(--nim-bg)] px-3 py-2">
             <button
-              onClick={() => jumpToQuestion(pendingQuestions[0])}
+              onClick={() => {
+                followPastQuestionIdRef.current = undefined;
+                jumpToNewestQuestion();
+              }}
               aria-label="Jump to question"
               className="rich-transcript-question-button flex items-center gap-1.5 px-3 py-1.5 bg-[var(--nim-primary)] text-[var(--nim-on-primary)] rounded-md text-xs font-medium cursor-pointer border-none hover:brightness-110"
             >

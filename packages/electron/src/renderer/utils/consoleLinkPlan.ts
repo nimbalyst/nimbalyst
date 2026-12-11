@@ -21,10 +21,10 @@ export interface ConsoleLinkOpenContext {
 }
 
 export type ConsoleLinkPlan =
-  | { action: 'team-document'; documentId: string }
+  | { action: 'team-document'; documentId: string; anchor?: string }
   | { action: 'item'; itemId: string }
   | { action: 'type'; typeId: string; personal: boolean }
-  | { action: 'personal-page'; pageId: string }
+  | { action: 'personal-page'; pageId: string; anchor?: string }
   | { action: 'session'; sessionId: string }
   | { action: 'missing'; what: 'page' | 'view' }
   | { action: 'browser' };
@@ -49,7 +49,11 @@ export function planConsoleLinkOpen(href: string, context: ConsoleLinkOpenContex
 
   switch (target.kind) {
     case 'page':
-      return local ? { action: 'personal-page', pageId: target.pageId } : { action: 'team-document', documentId: target.pageId };
+      // The `#heading` fragment rides along so the opened page can scroll to
+      // it once its editor mounts (#2084).
+      return local
+        ? { action: 'personal-page', pageId: target.pageId, ...(target.anchor ? { anchor: target.anchor } : {}) }
+        : { action: 'team-document', documentId: target.pageId, ...(target.anchor ? { anchor: target.anchor } : {}) };
     case 'commentCitation':
       return { action: 'team-document', documentId: target.pageId };
     case 'item': {

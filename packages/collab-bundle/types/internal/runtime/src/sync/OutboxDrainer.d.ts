@@ -79,7 +79,7 @@ export declare class OutboxDrainer {
      * `respectBackoff` is for the unconditional periodic cadence only. An
      * event-driven trigger — network restored, auth restored, a live provider
      * detaching — is new information that the previous failure may no longer
-     * apply, so it always retries immediately.
+     * apply. A repeatedly missing room keeps its own backoff on those events.
      */
     drainOnce(accountId?: string, options?: {
         respectBackoff?: boolean;

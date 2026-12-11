@@ -4,9 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createStore, Provider } from 'jotai';
 
-vi.mock('posthog-js/react', () => ({
-  usePostHog: () => undefined,
-}));
+vi.mock('../../../../analytics/track', () => ({ track: vi.fn(), setTraits: vi.fn(), analyticsClient: { capture: vi.fn(), people: { set: vi.fn() } } }));
 vi.mock('@nimbalyst/runtime/ui/icons/MaterialSymbol', () => ({
   MaterialSymbol: ({ icon }: { icon: string }) => <span data-icon={icon} />,
 }));
@@ -28,9 +26,6 @@ function renderedOrgGroups(): Array<{ personalOrgId: string; indented?: boolean 
 vi.mock('../../../../contexts/DialogContext', () => ({
   dialogRef: mocks.dialogRef,
   useDialog: () => ({ confirm: vi.fn() }),
-}));
-vi.mock('../QRPairingModal', () => ({
-  QRPairingModal: () => null,
 }));
 vi.mock('../../../Accounts/AccountLoginForm', () => ({
   AccountLoginForm: () => null,
@@ -76,7 +71,7 @@ function renderAccounts(accounts: PersonalAccountSummary[], configOverrides: Rec
   store.set(personalAccountsAtom, accounts);
   render(
     <Provider store={store}>
-      <SyncPanel section="accounts" />
+      <SyncPanel />
     </Provider>,
   );
   return store;

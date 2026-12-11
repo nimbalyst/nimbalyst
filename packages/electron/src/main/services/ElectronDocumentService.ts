@@ -52,12 +52,8 @@ import { workspaceLocalKeyStore } from './tracker/workspaceLocalKeyStore';
 import { extractFrontmatter, extractCommonFields } from '../utils/frontmatterReader';
 import { frontmatterHashChanged } from './documentMetadataChange';
 import { resolveWorkspaceFileForOpen } from './workspaceFileForOpen';
-import {
-  PLAN_INVALID_STATUS_SIGNAL_KIND,
-  VIRTUAL_DOCS,
-  isVirtualPath,
-  normalizePlanStatusForProjection,
-} from '@nimbalyst/runtime';
+import { PLAN_INVALID_STATUS_SIGNAL_KIND, normalizePlanStatusForProjection } from '@nimbalyst/runtime/plugins/TrackerPlugin/models/planStatusIntegrity';
+import { VIRTUAL_DOCS, isVirtualPath } from '@nimbalyst/runtime/constants/virtualDocs';
 import {
   updateTrackerInFrontmatter,
   updateInlineTrackerItem,
@@ -627,6 +623,10 @@ export class ElectronDocumentService implements DocumentService {
     const added: DocumentMetadataEntry[] = [];
     const updated: DocumentMetadataEntry[] = [];
     const removed: string[] = [];
+    // One lookup per pass of which files own inline tracker rows, fetched on
+    // first use. See updateTrackerItemsCache's `pathsWithRows`.
+    let pathsWithRows: Promise<Set<string> | undefined> | undefined;
+    const getPathsWithRows = () => (pathsWithRows ??= this.loadTrackerRowPaths());
 
     // Create maps for easier lookup
     const oldDocsMap = new Map(oldDocs.map(d => [d.id, d]));
@@ -737,7 +737,7 @@ export class ElectronDocumentService implements DocumentService {
 
           // Update tracker items cache whenever file content changes (mtime changed)
           // This only runs for files that actually changed, not all files
-          await this.updateTrackerItemsCache(newDoc.path);
+          await this.updateTrackerItemsCache(newDoc.path, { pathsWithRows: getPathsWithRows });
         } catch (error) {
           console.error(`[DocumentService] Failed to extract metadata for ${newDoc.path}:`, error);
         }
@@ -3160,10 +3160,37 @@ export class ElectronDocumentService implements DocumentService {
   }
 
   /**
+   * Paths in this workspace that own at least one tracker_items row, or
+   * undefined when the lookup fails (callers then query per file, as before).
+   */
+  private async loadTrackerRowPaths(): Promise<Set<string> | undefined> {
+    try {
+      const result = await database.query<{ document_path: string }>(
+        `SELECT DISTINCT document_path FROM tracker_items
+          WHERE workspace = $1 AND document_path IS NOT NULL AND document_path != ''`,
+        [this.workspacePath]
+      );
+      return new Set(result.rows.map(row => row.document_path));
+    } catch (error) {
+      console.error('[DocumentService] Failed to list tracker row paths; checking files one by one:', error);
+      return undefined;
+    }
+  }
+
+  /**
    * Update tracker items cache for a file
    * Only processes markdown files - tracker items are not parsed from code files
+   *
+   * @param opts.pathsWithRows a scan pass's lookup of which files own rows. A
+   *   cold open treats every file as changed, and the per-file lookup scans
+   *   every workspace row (no document_path index): 3,665 lookups, 7.8s of
+   *   SQLite worker time on one launch, with 14 files owning rows (NIM-7868).
+   *   A file with no markers that owns no rows needs no query at all.
    */
-  private async updateTrackerItemsCache(relativePath: string): Promise<void> {
+  private async updateTrackerItemsCache(
+    relativePath: string,
+    opts: { pathsWithRows?: () => Promise<Set<string> | undefined> } = {},
+  ): Promise<void> {
     // Only parse tracker items from markdown files
     const ext = path.extname(relativePath).toLowerCase();
     if (ext !== '.md' && ext !== '.markdown') {
@@ -3201,6 +3228,16 @@ export class ElectronDocumentService implements DocumentService {
     try {
       // Parse tracker items from the file
       const parsedItems = this.parseTrackerItems(content, relativePath);
+      if (parsedItems.length === 0 && opts.pathsWithRows) {
+        const owners = await opts.pathsWithRows();
+        if (owners && !owners.has(relativePath)) {
+          this.trackerItemsEmptyCache.set(relativePath, {
+            hash: contentHash,
+            expiresAt: nowMs + this.TRACKER_ITEMS_EMPTY_TTL_MS,
+          });
+          return;
+        }
+      }
       // TODO: Debug logging - uncomment if needed for troubleshooting
       // console.log(`[DocumentService] Found ${items.length} tracker items in ${relativePath}`);
       // if (items.length > 0) {
@@ -4316,6 +4353,9 @@ export function setupDocumentServiceHandlers(resolver: DocumentServiceResolver) 
     itemId: string;
     body: string;
   }) => {
+    if (typeof payload?.body !== 'string' || !payload.body.trim()) {
+      return { success: false, error: 'A non-empty comment body is required.' };
+    }
     try {
       const row = await database.query<any>(`SELECT * FROM tracker_items WHERE id = $1`, [payload.itemId]);
       if (row.rows.length === 0) return { success: false, error: 'Item not found' };

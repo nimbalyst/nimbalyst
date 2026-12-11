@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { access, chmod, mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
@@ -254,6 +254,25 @@ describe('names', () => {
     await rm(path.join(root, 'acme (2).md'));
     await wiki!.rescan();
     expect((await wiki!.snapshot()).pages.find((p) => p.id === lower)!.title).toBe('Renamed');
+  });
+
+  it('merges frontmatter written in the body into the one block it creates', async () => {
+    await open();
+    const { id } = await wiki!.command({
+      type: 'register-document',
+      title: 'Pricing',
+      parentFolderId: null,
+      fields: { owner: 'greg' },
+      body: '---\nid: ignored\ntype: decision\nstatus: open\nowner: someone\n---\n# Pricing\n',
+    });
+    const text = await read('Pricing.md');
+    expect(text.match(/^---$/gm)).toHaveLength(2);
+    expect(text).toMatch(new RegExp(`^---\\nid: ${id}\\ntype: decision\\norder: [\\d.]+\\nstatus: open\\nowner: greg\\n---\\n# Pricing\\n$`));
+    const page = (await wiki!.snapshot()).pages.find((p) => p.id === id)!;
+    expect(page.type).toBe('decision');
+
+    await expect(wiki!.command({ type: 'register-document', title: 'Bad', parentFolderId: null, body: '---\n: [\n---\n' })).rejects.toMatchObject({ code: 'invalid' });
+    expect(await exists(path.join(root, 'Bad.md'))).toBe(false);
   });
 });
 
@@ -631,15 +650,16 @@ describe('watch', () => {
       expect([...watched.keys()]).toEqual([root]);
       await mkdir(typesDir);
       await writeFile(path.join(typesDir, 'partner.yaml'), 'type: partner\nstorage: table\n');
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      // Wait for the notification instead of a fixed sleep: the poll and debounce timers
+      // slip past a short sleep when the full suite loads the machine.
+      await vi.waitFor(() => expect(changes).toHaveLength(1));
       expect([...watched.keys()].sort()).toEqual([root, typesDir].sort());
       expect(wiki!.typeDefs().map((def) => def.typeId)).toEqual(['partner']);
       expect(changes).toEqual([{ changedIds: [], removedIds: [], tableTypes: [], typesChanged: true }]);
 
       await writeFile(path.join(typesDir, 'partner.yaml'), 'type: partner\nstorage: pages\n');
       watched.get(typesDir)!();
-      await new Promise((resolve) => setTimeout(resolve, 40));
-      expect(changes).toHaveLength(2);
+      await vi.waitFor(() => expect(changes).toHaveLength(2));
       expect(wiki!.typeDefs()[0].storage).toBe('pages');
     } finally {
       stop();
@@ -654,7 +674,7 @@ describe('watch', () => {
     const changes: unknown[] = [];
     const stop = wiki!.watch((change) => changes.push(change));
     await put('A.md', '---\nid: A\n---\nedited right after the watch began\n');
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await vi.waitFor(() => expect(changes).toHaveLength(1));
     expect(changes).toEqual([{ changedIds: ['A'], removedIds: [], tableTypes: [] }]);
     stop();
   });

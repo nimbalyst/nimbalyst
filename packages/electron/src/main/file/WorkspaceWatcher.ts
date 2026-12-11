@@ -13,7 +13,7 @@ import path from "path";
 import { createHash } from 'crypto';
 import { getProjectFileSyncService } from '../services/ProjectFileSyncService';
 import { isProjectSyncPath } from '../services/sync/projectSyncWikiRules';
-import { createProjectSyncWatch } from '../services/sync/projectSyncWatch';
+import { createProjectFileSyncHandlers, createProjectSyncWatch } from '../services/sync/projectSyncWatch';
 import { isSyncEnabled } from '../services/SyncManager';
 import { getReleaseChannel, getSessionSyncConfig, getWorkspaceRoots } from '../utils/store';
 import { anyWindowReferencesWorkspace } from '../window/windowState';
@@ -166,11 +166,14 @@ export function stopRootWatcher(windowId: number, rootPath: string) {
 }
 
 // Stop watching a workspace
-export function stopWorkspaceWatcher(windowId: number) {
+// keepProjectFileSync: a rail switch keeps doc sync for the window's projects
+// connected. Restarting it rescans every synced file of the project on each
+// switch; a closed rail project is stopped by its own path instead.
+export function stopWorkspaceWatcher(windowId: number, opts: { keepProjectFileSync?: boolean } = {}) {
     // Stop project file sync for any workspace this window referenced
     // (primary or rail-warm additional paths) when no other window still
     // references it.
-    const state = windowStates.get(windowId);
+    const state = opts.keepProjectFileSync ? undefined : windowStates.get(windowId);
     if (state) {
         const referencedPaths = new Set<string>();
         if (state.workspacePath) referencedPaths.add(state.workspacePath);
@@ -281,16 +284,8 @@ export async function startProjectFileSync(workspacePath: string): Promise<void>
 
   const service = getProjectFileSyncService();
 
-  const watch = createProjectSyncWatch(workspacePath, subscriberId, workspaceEventBus, {
-    isOwnWrite: filePath => service.isRecentlyWrittenFromRemote(filePath),
-    saved: (filePath, kind) => {
-      service.handleFileSaved(filePath, workspacePath, projectId).catch(err => {
-        logger.main.error(`[ProjectFileSync] handleFileSaved (${kind}) failed:`, err);
-      });
-    },
-    deleted: filePath => service.handleFileDeletedByPath(filePath, workspacePath, projectId),
-    wikiCreated: () => service.resync(projectId),
-  });
+  const watch = createProjectSyncWatch(workspacePath, subscriberId, workspaceEventBus,
+    createProjectFileSyncHandlers(service, workspacePath, projectId));
   // Every sweep (startup and each reconnect) registers what it found, which produced no add event.
   const offSwept = service.onSwept((sweptProjectId, filePaths) => {
     if (sweptProjectId === projectId) for (const filePath of filePaths) watch.track(filePath);
@@ -331,7 +326,7 @@ export function pushNewDocumentToSync(filePath: string, workspacePath: string): 
 /**
  * Stop project file sync for a workspace.
  */
-function stopProjectFileSync(workspacePath: string): void {
+export function stopProjectFileSync(workspacePath: string): void {
   const subscriberId = projectSyncSubscriptions.get(workspacePath);
   if (!subscriberId) return;
 

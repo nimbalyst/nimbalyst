@@ -117,7 +117,10 @@ export function BrowserSessionEditor({ host }: EditorHostProps): JSX.Element {
     const sessionId = sessionIdRef.current;
     let cancelled = false;
 
-    createBrowserSession(sessionId, docRef.current.url || 'about:blank')
+    createBrowserSession(sessionId, docRef.current.url || 'about:blank', {
+      workspacePath: host.workspacePath,
+      agentOwned: virtualRef.current?.isAgent === true,
+    })
       .then((state) => {
         if (cancelled) return;
         setNavState(state);
@@ -149,7 +152,13 @@ export function BrowserSessionEditor({ host }: EditorHostProps): JSX.Element {
       cancelled = true;
       unsubscribe();
       unsubscribeExternal();
-      void destroyBrowserSession(sessionId);
+      // Agent-opened tabs detach via BrowserSurface and stay parked off-screen
+      // so switching sessions preserves forms, logins, and captchas; the idle
+      // reaper or browser.close_session destroys them. User tabs still tear
+      // down immediately on unmount.
+      if (!virtualRef.current?.isAgent) {
+        void destroyBrowserSession(sessionId);
+      }
     };
   }, [docLoaded]);
 

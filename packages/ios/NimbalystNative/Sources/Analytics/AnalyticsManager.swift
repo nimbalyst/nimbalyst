@@ -1,7 +1,7 @@
 import Foundation
 import PostHog
 
-/// Mobile analytics service using PostHog, matching the Capacitor AnalyticsService.ts implementation.
+/// Routes mobile analytics according to the build default or local provider override.
 ///
 /// Privacy approach:
 /// - Anonymous distinctId (or shared with desktop via QR pairing)
@@ -16,54 +16,108 @@ public final class AnalyticsManager: Sendable {
     private static let posthogHost = "https://us.i.posthog.com"
     private static let analyticsEnabledKey = "analytics_enabled"
 
+    private let defaults: UserDefaults
+    private let posthog: any PostHogAnalyticsSink
+    private let readIdentity: () -> String?
+    private let writeIdentity: (String) -> Void
+    private let deleteIdentity: () -> Void
+    private let makeUserCurrent: () -> UserCurrentSink
+    private let hasUserCurrentState: () -> Bool
+
     private var initialized = false
+    private var posthogInitialized = false
+    private var distinctId = ""
+    private var mobileId: String {
+        if let id = defaults.string(forKey: "analytics_mobile_id") { return id }
+        let existing = readIdentity()
+        let id = existing?.hasPrefix("nimbalyst_mobile_") == true ? existing! : "nimbalyst_mobile_\(UUID().uuidString.lowercased())"
+        defaults.set(id, forKey: "analytics_mobile_id")
+        return id
+    }
+    private var usercurrent: UserCurrentSink?
+    private lazy var router = AnalyticsRouter(provider: provider, posthog: posthog, usercurrent: DeferredSink { [weak self] event, properties in
+        self?.usercurrent?.capture(event, properties: properties)
+    })
+    public static let providerOverrideKey = "analytics_provider"
+    public var provider: AnalyticsProvider {
+        .buildDefault
+    }
+
+    private func configureProviders() {
+        if provider != .usercurrent {
+            if !posthogInitialized { setupPostHog() }
+            posthog.identify(distinctId)
+            if isEnabled { posthog.optIn() } else { posthog.optOut() }
+        } else if posthogInitialized {
+            posthog.optOut()
+        }
+        // Apply denial even in PostHog-only mode so a queue from an earlier
+        // UserCurrent launch cannot survive an opt-out and replay on re-enable.
+        if usercurrent == nil && (provider != .posthog || hasUserCurrentState()) {
+            usercurrent = makeUserCurrent()
+        }
+        usercurrent?.setUsageConsent(isEnabled && provider != .posthog, anonymousId: distinctId)
+    }
+
+    public func flush() {
+        if provider != .usercurrent && posthogInitialized { posthog.flush() }
+        usercurrent?.flush()
+    }
 
     /// Whether analytics is currently enabled.
     public private(set) var isEnabled: Bool = true
 
-    private init() {}
+    private convenience init() {
+        self.init(defaults: .standard, posthog: PostHogSink(),
+                  readIdentity: { KeychainManager.getAnalyticsId() },
+                  writeIdentity: { try? KeychainManager.storeAnalyticsId($0) },
+                  deleteIdentity: { KeychainManager.deleteAnalyticsId() },
+                  makeUserCurrent: { UserCurrentSink() }, hasUserCurrentState: { UserCurrentSink.hasStoredUsageState() })
+    }
 
-    /// Initialize PostHog with privacy settings.
+    init(defaults: UserDefaults, posthog: any PostHogAnalyticsSink,
+         readIdentity: @escaping () -> String?, writeIdentity: @escaping (String) -> Void,
+         deleteIdentity: @escaping () -> Void, makeUserCurrent: @escaping () -> UserCurrentSink,
+         hasUserCurrentState: @escaping () -> Bool) {
+        self.defaults = defaults
+        self.posthog = posthog
+        self.readIdentity = readIdentity
+        self.writeIdentity = writeIdentity
+        self.deleteIdentity = deleteIdentity
+        self.makeUserCurrent = makeUserCurrent
+        self.hasUserCurrentState = hasUserCurrentState
+    }
+
+    /// Initialize the selected providers with the persisted consent setting.
     /// Called from AppState.init() on app launch.
     public func initialize() {
         guard !initialized else { return }
 
         // Load or generate distinct ID
-        var distinctId = KeychainManager.getAnalyticsId()
+        var distinctId = readIdentity()
         if distinctId == nil {
-            let newId = "nimbalyst_mobile_\(UUID().uuidString.lowercased())"
-            try? KeychainManager.storeAnalyticsId(newId)
+            let newId = mobileId
+            writeIdentity(newId)
             distinctId = newId
         }
 
+        _ = mobileId // Preserve the mobile identity before a later pairing replaces it.
+
         // Load opt-out preference
-        isEnabled = UserDefaults.standard.object(forKey: Self.analyticsEnabledKey) as? Bool ?? true
+        isEnabled = defaults.object(forKey: Self.analyticsEnabledKey) as? Bool ?? true
 
-        // Configure PostHog with privacy settings
-        // sessionReplay defaults to false and is iOS-only, so no need to set it
-        let config = PostHogConfig(apiKey: Self.posthogKey, host: Self.posthogHost)
-        config.captureScreenViews = false
-        config.captureApplicationLifecycleEvents = false
-        // The app reads no feature flags; preloading bills a /flags request per launch.
-        config.preloadFeatureFlags = false
-
-        PostHogSDK.shared.setup(config)
-
-        // Set the distinct ID
-        if let id = distinctId {
-            PostHogSDK.shared.identify(id)
-        }
-
-        // Mark dev users
-        #if DEBUG
-        PostHogSDK.shared.capture("$set", properties: ["$set_once": ["is_dev_user": true]])
-        #endif
-
-        if !isEnabled {
-            PostHogSDK.shared.optOut()
-        }
-
+        self.distinctId = distinctId ?? "nimbalyst_mobile_\(UUID().uuidString.lowercased())"
+        router.enabled = isEnabled
+        configureProviders()
         initialized = true
+        #if DEBUG
+        capture("$set", properties: ["$set_once": ["is_dev_user": true]])
+        #endif
+    }
+
+    private func setupPostHog() {
+        posthog.setup(apiKey: Self.posthogKey, host: Self.posthogHost)
+        posthogInitialized = true
     }
 
     /// Called after QR pairing to adopt desktop's analytics ID.
@@ -75,14 +129,16 @@ public final class AnalyticsManager: Sendable {
     public func setDistinctIdFromPairing(_ analyticsId: String?) {
         guard let analyticsId, !analyticsId.isEmpty else { return }
 
-        if initialized {
+        if initialized && provider != .usercurrent {
             // Alias merges the current mobile identity with the desktop identity
-            PostHogSDK.shared.alias(analyticsId)
+            posthog.alias(analyticsId)
         }
 
-        try? KeychainManager.storeAnalyticsId(analyticsId)
+        writeIdentity(analyticsId)
+        distinctId = analyticsId
         if initialized {
-            PostHogSDK.shared.identify(analyticsId)
+            if provider != .usercurrent { posthog.identify(analyticsId) }
+            usercurrent?.setUsageConsent(isEnabled && provider != .posthog, anonymousId: analyticsId)
         }
     }
 
@@ -90,35 +146,84 @@ public final class AnalyticsManager: Sendable {
     /// This provides secondary correlation between devices.
     public func setEmail(_ email: String) {
         guard !email.isEmpty, initialized else { return }
-        PostHogSDK.shared.capture("$set", properties: ["$set": ["email": email]])
+        capture("$set", properties: ["$set": ["email": email]])
     }
 
     /// Capture an analytics event.
     public func capture(_ event: String, properties: [String: Any]? = nil) {
         guard initialized, isEnabled else { return }
-        PostHogSDK.shared.capture(event, properties: properties)
+        router.capture(event, properties: properties ?? [:])
     }
 
     /// Opt out of analytics tracking.
     public func optOut() {
         // Send opt-out event before disabling
-        capture("mobile_analytics_opt_out")
-        PostHogSDK.shared.optOut()
+        if initialized && isEnabled && provider != .usercurrent {
+            router.captureOptOut()
+            posthog.optOut()
+        }
+        router.enabled = false
+        usercurrent?.setUsageConsent(false, anonymousId: distinctId)
         isEnabled = false
-        UserDefaults.standard.set(false, forKey: Self.analyticsEnabledKey)
+        defaults.set(false, forKey: Self.analyticsEnabledKey)
     }
 
     /// Opt back in to analytics tracking.
     public func optIn() {
-        PostHogSDK.shared.optIn()
+        if provider != .usercurrent && posthogInitialized { posthog.optIn() }
         isEnabled = true
-        UserDefaults.standard.set(true, forKey: Self.analyticsEnabledKey)
+        router.enabled = true
+        usercurrent?.setUsageConsent(provider != .posthog, anonymousId: distinctId)
+        defaults.set(true, forKey: Self.analyticsEnabledKey)
     }
 
     /// Reset analytics state (called on unpair).
     public func reset() {
-        PostHogSDK.shared.reset()
-        KeychainManager.deleteAnalyticsId()
+        if provider != .usercurrent && posthogInitialized { posthog.reset() }
+        deleteIdentity()
+        defaults.removeObject(forKey: "analytics_mobile_id")
+        // The old mobile id was aliased to the desktop person. Never reuse it.
+        // Match the original lifecycle: captures resume at the next initialize().
+        usercurrent?.setUsageConsent(false, anonymousId: distinctId)
+        distinctId = ""
         initialized = false
     }
+}
+
+@MainActor
+protocol PostHogAnalyticsSink: AnalyticsSink {
+    func setup(apiKey: String, host: String)
+    func identify(_ id: String)
+    func alias(_ id: String)
+    func optIn()
+    func optOut()
+    func reset()
+    func flush()
+}
+
+@MainActor
+private final class PostHogSink: PostHogAnalyticsSink {
+    func setup(apiKey: String, host: String) {
+        let config = PostHogConfig(apiKey: apiKey, host: host)
+        config.captureScreenViews = false
+        config.captureApplicationLifecycleEvents = false
+        config.preloadFeatureFlags = false
+        PostHogSDK.shared.setup(config)
+    }
+    func identify(_ id: String) { PostHogSDK.shared.identify(id) }
+    func alias(_ id: String) { PostHogSDK.shared.alias(id) }
+    func optIn() { PostHogSDK.shared.optIn() }
+    func optOut() { PostHogSDK.shared.optOut() }
+    func reset() { PostHogSDK.shared.reset() }
+    func flush() { PostHogSDK.shared.flush() }
+    func capture(_ event: String, properties: [String: Any]) {
+        PostHogSDK.shared.capture(event, properties: properties)
+    }
+}
+
+@MainActor
+private final class DeferredSink: AnalyticsSink {
+    let send: (String, [String: Any]) -> Void
+    init(_ send: @escaping (String, [String: Any]) -> Void) { self.send = send }
+    func capture(_ event: String, properties: [String: Any]) { send(event, properties) }
 }

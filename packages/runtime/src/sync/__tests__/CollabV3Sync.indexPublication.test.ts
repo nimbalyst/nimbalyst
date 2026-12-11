@@ -282,6 +282,47 @@ describe('CollabV3 index publication gate', () => {
     provider.disconnectAll();
   });
 
+  it('stores no index row for live context during a turn, and stores the last value when the turn ends', async () => {
+    const { provider, indexSocket, encryptionKey } = await createConnectedProvider();
+    const context = (tokens: number) => ({ tokens, contextWindow: 200_000 });
+    const storedContext = async (packet: Record<string, any>) => {
+      const row = packet.session ?? packet.patch;
+      return JSON.parse(await decrypt(row.encryptedClientMetadata, row.clientMetadataIv, encryptionKey)).currentContext;
+    };
+
+    provider.syncSessionsToIndex?.([baseSession()]);
+    await vi.waitFor(() => expect(indexPackets(indexSocket)).toHaveLength(1));
+    await provider.pushChange('session-1', { type: 'metadata_updated', metadata: { isExecuting: true, updatedAt: 1_010 } });
+    const atTurnStart = indexPackets(indexSocket).length;
+
+    // Each assistant step relays a context value (no stored write), then every
+    // message it persists pushes a timestamp. The relayed value sits in the
+    // index cache, and the timestamp push used to see it as a changed row and
+    // store it: one billed index write per step for a display-only number.
+    for (let step = 1; step <= 5; step++) {
+      await provider.publishLiveContext!('session-1', context(step * 1_000));
+      await provider.pushChange('session-1', { type: 'metadata_updated', metadata: { updatedAt: 1_010 + step * 10 } });
+    }
+    expect(indexPackets(indexSocket).slice(atTurnStart)).toEqual([]);
+
+    // A real change during the turn still goes out, carrying the current value.
+    await provider.pushChange('session-1', { type: 'metadata_updated', metadata: { draftInput: 'next', draftUpdatedAt: 1_070 } });
+    expect(indexPackets(indexSocket)).toHaveLength(atTurnStart + 1);
+    expect(await storedContext(indexPackets(indexSocket).at(-1)!)).toEqual(context(5_000));
+
+    await provider.publishLiveContext!('session-1', context(6_000));
+    await provider.pushChange('session-1', { type: 'metadata_updated', metadata: { isExecuting: false, updatedAt: 2_000 } });
+    const turnEnd = indexPackets(indexSocket).at(-1)!;
+    expect(turnEnd.type).toBe('indexUpdate');
+    expect(await storedContext(turnEnd)).toEqual(context(6_000));
+
+    // Outside a turn nothing else will store it, so the next push does.
+    await provider.publishLiveContext!('session-1', context(7_000));
+    await provider.pushChange('session-1', { type: 'metadata_updated', metadata: { updatedAt: 2_010 } });
+    expect(await storedContext(indexPackets(indexSocket).at(-1)!)).toEqual(context(7_000));
+    provider.disconnectAll();
+  });
+
   it('still publishes meaningful metadata, including an explicit clear', async () => {
     const { provider, indexSocket } = await createConnectedProvider();
 
@@ -719,5 +760,157 @@ describe('CollabV3 index publication gate', () => {
     } finally {
       provider.disconnectAll();
     }
+  });
+
+  /**
+   * GitHub #1901: a deleted session came back after an app restart. After a
+   * restart no session room is open, and the delete was dropped before it
+   * reached the index. These tests pin that a delete always reaches the server,
+   * or waits and is sent later, and is never reported as published when it was not.
+   */
+  describe('session delete (GitHub #1901)', () => {
+    const indexDeletes = (socket: FakeWebSocket) => socket.send.mock.calls
+      .map(([payload]) => JSON.parse(payload as string))
+      .filter((message) => message.type === 'indexDelete');
+
+    /** Close the index socket as a dropped connection, then bring up a fresh one. */
+    async function reconnectIndexSocket(provider: ReturnType<typeof createCollabV3Sync>): Promise<FakeWebSocket> {
+      const before = FakeWebSocket.instances.length;
+      await provider.reconnectIndex!();
+      await vi.waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(before));
+      const fresh = FakeWebSocket.instances.at(-1)!;
+      fresh.open();
+      return fresh;
+    }
+
+    function dropIndexSocket(socket: FakeWebSocket): void {
+      socket.readyState = 3;
+      socket.onclose?.({ code: 1006, reason: '', wasClean: false } as CloseEvent);
+    }
+
+    it('sends the index delete for a session whose room was never opened (the state after a restart)', async () => {
+      const { provider, indexSocket } = await createConnectedProvider();
+      try {
+        const outcome = await provider.pushChange('old-session', { type: 'session_deleted' });
+        expect(outcome).toMatchObject({ published: true });
+        expect(indexDeletes(indexSocket)).toEqual([{ type: 'indexDelete', sessionId: 'old-session' }]);
+      } finally { provider.disconnectAll(); }
+    });
+
+    it('does not call a delete published while the index is down, and sends it once the index is back', async () => {
+      const { provider, indexSocket } = await createConnectedProvider();
+      try {
+        // An open session room, so the old code reached its silent drop.
+        const connecting = provider.connect('session-1');
+        await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2));
+        FakeWebSocket.instances[1].open();
+        await connecting;
+
+        dropIndexSocket(indexSocket);
+        const outcome = await provider.pushChange('session-1', { type: 'session_deleted' });
+        expect(outcome).toMatchObject({ published: false, retryable: true });
+
+        const fresh = await reconnectIndexSocket(provider);
+        await vi.waitFor(() => expect(indexDeletes(fresh)).toEqual([{ type: 'indexDelete', sessionId: 'session-1' }]), { timeout: 2_000 });
+      } finally { provider.disconnectAll(); }
+    });
+
+    it('keeps a delete made while the index was down across an app restart', async () => {
+      let saved: Record<string, number> = {};
+      const pendingSessionDeletes = { load: () => saved, save: (next: Record<string, number>) => { saved = { ...next }; } };
+
+      const first = await createConnectedProvider({ pendingSessionDeletes });
+      dropIndexSocket(first.indexSocket);
+      const outcome = await first.provider.pushChange('old-session', { type: 'session_deleted' });
+      expect(outcome).toMatchObject({ published: false, retryable: true });
+      expect(Object.keys(saved)).toEqual(['old-session']);
+      first.provider.disconnectAll();
+
+      // "Restart": a new provider, a new socket, the same saved list.
+      FakeWebSocket.instances = [];
+      const second = await createConnectedProvider({ pendingSessionDeletes });
+      try {
+        await vi.waitFor(() => expect(indexDeletes(second.indexSocket)).toEqual([{ type: 'indexDelete', sessionId: 'old-session' }]), { timeout: 2_000 });
+        await vi.waitFor(() => expect(saved).toEqual({}));
+      } finally { second.provider.disconnectAll(); }
+    });
+
+    it('does not delete a session that was created again with the same id after the delete was queued', async () => {
+      let saved: Record<string, number> = {};
+      const pendingSessionDeletes = { load: () => saved, save: (next: Record<string, number>) => { saved = { ...next }; } };
+      const { provider, indexSocket } = await createConnectedProvider({ pendingSessionDeletes });
+      try {
+        dropIndexSocket(indexSocket);
+        await provider.pushChange('session-1', { type: 'session_deleted' });
+        expect(Object.keys(saved)).toEqual(['session-1']);
+        // The delete was queued at fake time 10000. A create-shaped update stamped later is a new session.
+        await provider.pushChange('session-1', {
+          type: 'metadata_updated',
+          metadata: { title: 'Back again', provider: 'claude-code', updatedAt: 20_000 },
+        });
+        expect(saved).toEqual({});
+
+        const fresh = await reconnectIndexSocket(provider);
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        expect(indexDeletes(fresh)).toEqual([]);
+      } finally { provider.disconnectAll(); }
+    });
+
+    it('keeps a waiting delete when an upload built before the delete arrives later', async () => {
+      let saved: Record<string, number> = {};
+      const pendingSessionDeletes = { load: () => saved, save: (next: Record<string, number>) => { saved = { ...next }; } };
+      const { provider, indexSocket } = await createConnectedProvider({ pendingSessionDeletes });
+      try {
+        dropIndexSocket(indexSocket);
+        await provider.pushChange('session-1', { type: 'session_deleted' });
+        // Delete queued at fake time 10000; this create-shaped update was stamped before it.
+        await provider.pushChange('session-1', {
+          type: 'metadata_updated',
+          metadata: { title: 'Stale copy', provider: 'claude-code', updatedAt: 5_000 },
+        });
+        expect(Object.keys(saved)).toEqual(['session-1']);
+
+        const fresh = await reconnectIndexSocket(provider);
+        await vi.waitFor(() => expect(indexDeletes(fresh)).toEqual([{ type: 'indexDelete', sessionId: 'session-1' }]), { timeout: 2_000 });
+        expect(indexPackets(fresh).filter((packet) => packet.session?.sessionId === 'session-1')).toEqual([]);
+      } finally { provider.disconnectAll(); }
+    });
+
+    it('keeps a waiting delete when the socket refuses the send, and clears it once a send succeeds', async () => {
+      let saved: Record<string, number> = {};
+      const pendingSessionDeletes = { load: () => saved, save: (next: Record<string, number>) => { saved = { ...next }; } };
+      const { provider, indexSocket } = await createConnectedProvider({ pendingSessionDeletes });
+      try {
+        dropIndexSocket(indexSocket);
+        await provider.pushChange('session-1', { type: 'session_deleted' });
+        expect(Object.keys(saved)).toEqual(['session-1']);
+
+        // The reconnect drain hits a socket that throws on send.
+        const before = FakeWebSocket.instances.length;
+        await provider.reconnectIndex!();
+        await vi.waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(before));
+        const failing = FakeWebSocket.instances.at(-1)!;
+        failing.send.mockImplementation((payload: string) => {
+          if (JSON.parse(payload).type === 'indexDelete') throw new Error('socket is closing');
+        });
+        failing.open();
+        await vi.waitFor(() => expect(failing.send.mock.calls.some(([p]) => JSON.parse(p as string).type === 'indexDelete')).toBe(true), { timeout: 2_000 });
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(Object.keys(saved)).toEqual(['session-1']);
+
+        // A socket that has started closing must not count as a send either.
+        failing.send.mockReset();
+        failing.readyState = 2;
+        const closing = await provider.pushChange('session-1', { type: 'session_deleted' });
+        expect(closing).toMatchObject({ published: false, retryable: true });
+        expect(indexDeletes(failing)).toEqual([]);
+        expect(Object.keys(saved)).toEqual(['session-1']);
+
+        dropIndexSocket(failing);
+        const healthy = await reconnectIndexSocket(provider);
+        await vi.waitFor(() => expect(indexDeletes(healthy)).toEqual([{ type: 'indexDelete', sessionId: 'session-1' }]), { timeout: 2_000 });
+        await vi.waitFor(() => expect(saved).toEqual({}));
+      } finally { provider.disconnectAll(); }
+    });
   });
 });

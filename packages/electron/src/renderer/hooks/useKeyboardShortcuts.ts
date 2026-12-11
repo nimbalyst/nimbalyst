@@ -1,3 +1,4 @@
+import { track } from '../analytics/track';
 import { useEffect, useRef } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import type { ContentMode } from '../types/WindowModeTypes';
@@ -19,7 +20,8 @@ import { prRemoteAtom } from '../store/atoms/pullRequests';
 import { developerModeAtom } from '../store/atoms/appSettings';
 import { sessionLaunchPopupRequestAtom, trackerQuickCreateRequestAtom } from '../store/atoms/appCommands';
 import { titleBarCreateMenusAtom, type TitleBarCreateMenuItem } from '../store/atoms/titleBarCreate';
-import posthog from 'posthog-js';
+import { shortcutDigit } from '../../shared/shortcutRegistry';
+import { isShortcut } from '../keyboard/isShortcut';
 
 interface KeyboardShortcutsOptions {
   // Mode state
@@ -85,31 +87,22 @@ function findNewWorktreeMenuItem(): TitleBarCreateMenuItem | undefined {
   return store.get(titleBarCreateMenusAtom).agent?.items.find(item => item.id === 'worktree');
 }
 
-export function isSessionLaunchPopupShortcut(
-  event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'>,
-  macPlatform = isMac,
-): boolean {
-  const isAppModifier = macPlatform ? event.metaKey : event.ctrlKey;
-  return isAppModifier && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'n';
+type ChordEvent = Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'> & Partial<Pick<KeyboardEvent, 'code'>>;
+// A real KeyboardEvent keeps its fields on the prototype, so it is passed as is;
+// only a plain object without `code` gets one.
+const withCode = (event: ChordEvent): ChordEvent & { code: string } =>
+  typeof event.code === 'string' ? event as ChordEvent & { code: string } : { ...event, code: '' };
+
+export function isSessionLaunchPopupShortcut(event: ChordEvent, macPlatform = isMac): boolean {
+  return isShortcut(withCode(event), 'file.sessionLaunchPopup', macPlatform);
 }
 
-export function isTrackerQuickCreateShortcut(
-  event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'>,
-  macPlatform = isMac,
-): boolean {
-  const isAppModifier = macPlatform ? event.metaKey : event.ctrlKey;
-  return isAppModifier && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'i';
+export function isTrackerQuickCreateShortcut(event: ChordEvent, macPlatform = isMac): boolean {
+  return isShortcut(withCode(event), 'file.trackerQuickCreate', macPlatform);
 }
 
-export function isToggleSidebarShortcut(
-  event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'>,
-  macPlatform = isMac,
-): boolean {
-  const isAppModifier = macPlatform ? event.metaKey : event.ctrlKey;
-  return isAppModifier
-    && !event.shiftKey
-    && !event.altKey
-    && event.key.toLowerCase() === 'b';
+export function isToggleSidebarShortcut(event: ChordEvent, macPlatform = isMac): boolean {
+  return isShortcut(withCode(event), 'view.toggleSidebar', macPlatform);
 }
 
 /**
@@ -134,9 +127,10 @@ export function isRichTextEditingTarget(target: EventTarget | null): boolean {
 /**
  * True when the keystroke landed inside a surface that claims `chord` for
  * itself with `data-claims-shortcuts="mod+k mod+b"` (the CSV grid uses Cmd+K
- * for links and Cmd+B for bold). Opt-in per element; nothing else changes.
+ * for links and Cmd+B for bold; the drawing editor uses Cmd+D to duplicate,
+ * #1677). Opt-in per element; nothing else changes.
  */
-export function isShortcutClaimedByTarget(target: EventTarget | null, chord: 'mod+k' | 'mod+b'): boolean {
+export function isShortcutClaimedByTarget(target: EventTarget | null, chord: 'mod+k' | 'mod+b' | 'mod+d'): boolean {
   if (!(target instanceof Element)) return false;
   return target.closest(`[data-claims-shortcuts~="${chord}"]`) !== null;
 }
@@ -178,9 +172,8 @@ export function useKeyboardShortcuts({
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent): void => {
-      // On macOS, app shortcuts use Command (metaKey). On Windows/Linux, they use Ctrl.
-      const isAppModifier = isMac ? e.metaKey : e.ctrlKey;
-
+      // Chords come from shared/shortcutRegistry.ts; `isShortcut` is false for
+      // an id the user turned off, so its key then reaches the focused element.
       // Cmd/Ctrl+Shift+N opens (or toggles) the new-session composer without
       // changing the active content mode. Electron's menu accelerator owns the
       // normal desktop path; this renderer handler keeps the shortcut working
@@ -212,7 +205,7 @@ export function useKeyboardShortcuts({
       }
 
       // Cmd+E for Files mode (toggle sidebar if already in files mode)
-      if (isAppModifier && e.key === 'e') {
+      if (isShortcut(e, 'view.filesMode')) {
         e.preventDefault();
         e.stopPropagation();
 
@@ -232,7 +225,7 @@ export function useKeyboardShortcuts({
 
       // Cmd+K for Agent mode (toggle session history if already in agent mode)
       // This is a global shortcut, but should be preempted if another component handles it
-      if (isAppModifier && e.key === 'k' && !e.shiftKey && !isShortcutClaimedByTarget(e.target, 'mod+k')) {
+      if (isShortcut(e, 'view.agentMode') && !isShortcutClaimedByTarget(e.target, 'mod+k')) {
         e.preventDefault();
         e.stopPropagation();
 
@@ -249,7 +242,7 @@ export function useKeyboardShortcuts({
       }
 
       // Cmd+Y for history dialog (works in any mode that has an active file)
-      if (isAppModifier && e.key === 'y') {
+      if (isShortcut(e, 'edit.viewHistory')) {
         e.preventDefault();
         if (workspaceMode) {
           openHistoryForCurrentDocument();
@@ -257,7 +250,7 @@ export function useKeyboardShortcuts({
       }
 
       // Cmd+T for Tracker mode (toggle the sidebar if already in tracker mode)
-      if (workspaceMode && isAppModifier && !e.shiftKey && !e.altKey && e.key === 't') {
+      if (workspaceMode && isShortcut(e, 'view.trackerMode')) {
         // Quick Track owns Cmd+T while it is open. This listener runs in the
         // capture phase, before the popup's React handler can preventDefault,
         // so arbitrate on the popup marker instead of the event state.
@@ -274,7 +267,8 @@ export function useKeyboardShortcuts({
       }
 
       // Cmd+D to switch to Shared Documents (Collab) mode
-      if (workspaceMode && isAppModifier && !e.shiftKey && !e.altKey && e.key === 'd') {
+      if (workspaceMode && isShortcut(e, 'view.collabMode')
+          && !isShortcutClaimedByTarget(e.target, 'mod+d')) {
         e.preventDefault();
         e.stopPropagation();
         if (isFullscreenPanelActive) exitFullscreenPanel();
@@ -284,8 +278,7 @@ export function useKeyboardShortcuts({
       // only when the project belongs to an organization.
       // `code` as well as `key`: with Option held, macOS rewrites the character
       // (Option+M is "µ"), so the letter alone is not enough to match on.
-      if (workspaceMode && orgModeAvailable && isAppModifier && e.altKey && !e.shiftKey
-          && (e.key.toLowerCase() === 'm' || e.code === 'KeyM')) {
+      if (workspaceMode && orgModeAvailable && isShortcut(e, 'view.orgMode')) {
         e.preventDefault();
         e.stopPropagation();
         if (isFullscreenPanelActive) {
@@ -299,7 +292,7 @@ export function useKeyboardShortcuts({
       }
       // Cmd+U to switch to PR Review mode (only when the active workspace has a
       // GitHub remote, mirroring the gutter button's visibility).
-      if (workspaceMode && developerMode && isAppModifier && !e.shiftKey && !e.altKey && e.key === 'u') {
+      if (workspaceMode && developerMode && isShortcut(e, 'view.prReviewMode')) {
         const prRemote = store.get(prRemoteAtom);
         if (prRemote && prRemote.workspacePath === store.get(activeWorkspacePathAtom)) {
           e.preventDefault();
@@ -309,16 +302,14 @@ export function useKeyboardShortcuts({
         }
       }
       // Ctrl+` for Terminal panel (Ctrl on all platforms, matching VS Code)
-      if (workspaceMode && e.code === 'Backquote' && !e.shiftKey && !e.altKey &&
-          e.ctrlKey && !e.metaKey) {
+      if (workspaceMode && isShortcut(e, 'view.toggleTerminalPanel')) {
         e.preventDefault();
         e.stopPropagation();
         toggleTerminalPanel();
       }
       // Ctrl+Shift+` toggles the CLI raw-terminal drawer for the active
       // claude-code-cli session (NIM-820).
-      if (workspaceMode && e.code === 'Backquote' && e.shiftKey && !e.altKey &&
-          e.ctrlKey && !e.metaKey) {
+      if (workspaceMode && isShortcut(e, 'view.toggleCliTerminalDrawer')) {
         const activeSessionId = store.get(activeSessionIdAtom);
         if (activeSessionId && store.get(sessionProviderAtom(activeSessionId)) === 'claude-code-cli') {
           e.preventDefault();
@@ -329,8 +320,7 @@ export function useKeyboardShortcuts({
       // Cmd+Shift+K for Kanban view (switch to agent mode + kanban, or toggle if already there).
       // With Shift held the browser reports the uppercase letter, so a lowercase
       // `key` match never fires (#1415).
-      if (workspaceMode && isAppModifier && e.shiftKey
-          && (e.code === 'KeyK' || e.key.toLowerCase() === 'k')) {
+      if (workspaceMode && isShortcut(e, 'window.kanbanView')) {
         e.preventDefault();
         e.stopPropagation();
 
@@ -340,20 +330,20 @@ export function useKeyboardShortcuts({
         if (isFullscreenPanelActive) {
           // Exit the fullscreen panel and surface the agent kanban view.
           exitFullscreenPanel();
-          posthog.capture('session_view_mode_switched', { fromMode: currentViewMode, toMode: 'kanban' });
+          track('session_view_mode_switched', { fromMode: currentViewMode, toMode: 'kanban' });
           setViewMode('kanban');
           setActiveMode('agent');
         } else if (activeMode === 'agent') {
           // Toggle kanban on/off
           const newMode = currentViewMode === 'kanban' ? 'list' : 'kanban';
-          posthog.capture('session_view_mode_switched', {
+          track('session_view_mode_switched', {
             fromMode: currentViewMode,
             toMode: newMode,
           });
           setViewMode(newMode);
         } else {
           // Switch to agent mode and set kanban view
-          posthog.capture('session_view_mode_switched', {
+          track('session_view_mode_switched', {
             fromMode: currentViewMode,
             toMode: 'kanban',
           });
@@ -366,8 +356,7 @@ export function useKeyboardShortcuts({
       // dialog, like the "New Worktree" item it is shown next to.
       // `code` as well as `key`: with Option held, macOS rewrites the character
       // (Option+W is "∑"), so the letter alone is not enough to match on.
-      if (workspaceMode && isAppModifier && e.altKey
-          && (e.key.toLowerCase() === 'w' || e.code === 'KeyW')) {
+      if (workspaceMode && isShortcut(e, 'window.newWorktree')) {
         e.preventDefault();
         e.stopPropagation();
 
@@ -386,11 +375,13 @@ export function useKeyboardShortcuts({
       // Cmd/Ctrl+1..9 activates the Nth open project (1-indexed).
       // Cmd/Ctrl+Shift+W closes the active project from the rail.
       const isMultiProject = store.get(multiProjectModeAtom);
-      if (workspaceMode && isMultiProject && isAppModifier && !e.altKey) {
-        if (!e.shiftKey && /^[1-9]$/.test(e.key)) {
+      if (workspaceMode && isMultiProject) {
+        // Matched on the physical key: AZERTY needs Shift to type a digit (#1431).
+        const railDigit = isShortcut(e, 'window.switchProject') ? shortcutDigit(e) : null;
+        if (railDigit !== null) {
           e.preventDefault();
           e.stopPropagation();
-          const idx = parseInt(e.key, 10) - 1;
+          const idx = railDigit - 1;
           const projects = store.get(openProjectsAtom);
           const target = projects[idx];
           if (target) {
@@ -403,7 +394,7 @@ export function useKeyboardShortcuts({
           }
         }
 
-        if (e.shiftKey && e.key === 'W') {
+        if (isShortcut(e, 'window.closeRailProject')) {
           e.preventDefault();
           e.stopPropagation();
           const activePath = store.get(activeWorkspacePathAtom);

@@ -145,6 +145,16 @@ extension SyncManager {
     public func registerLiveActivityToken(_ token: String, kind: LiveActivityTokenKind) {
         guard registersDeviceTokens else { return }
         guard FleetActivityController.shared.shouldRegister else { return }
+        // Background wakes, where ActivityKit hands over a new card's update
+        // token, have no index socket. Without this the server never learns
+        // the card exists and starts another one (NIM-7836).
+        guard indexClient.isConnected else {
+            Task { @MainActor in
+                await LiveActivityTokenUploader.shared.register(
+                    token: token, kind: kind, deviceId: WebSocketClient.deviceId)
+            }
+            return
+        }
         let message = RegisterLiveActivityTokenMessage(
             token: token,
             kind: kind.rawValue,
@@ -161,6 +171,13 @@ extension SyncManager {
 
     public func unregisterLiveActivityToken(kind: LiveActivityTokenKind?, token: String? = nil) {
         guard registersDeviceTokens else { return }
+        guard indexClient.isConnected else {
+            Task { @MainActor in
+                await LiveActivityTokenUploader.shared.unregister(
+                    kind: kind, token: token, deviceId: WebSocketClient.deviceId)
+            }
+            return
+        }
         let message = UnregisterLiveActivityTokenMessage(
             deviceId: WebSocketClient.deviceId,
             kind: kind?.rawValue,

@@ -21,8 +21,11 @@ const PROMPT_ACTORS = new Set(['human', 'agent', 'system']);
  * the transcript uses it to tell a human turn from an agent send or the answer
  * auto-resume, which must not close open questions.
  */
-export function stampPromptSource(desc: CanonicalEventDescriptor, msg: Pick<RawMessage, 'metadata'>): CanonicalEventDescriptor {
-  if (desc.type !== 'user_message' || !msg.metadata) return desc;
+export function stampPromptSource(desc: CanonicalEventDescriptor, msg: Pick<RawMessage, 'metadata'> & { id?: number }): CanonicalEventDescriptor {
+  if (desc.type !== 'user_message') return desc;
+  // The input row's id is the fork point when the user forks from this prompt (#2117).
+  if (typeof msg.id === 'number' && msg.id > 0) desc.rawMessageId = msg.id;
+  if (!msg.metadata) return desc;
   const actor = (msg.metadata.promptProvenance as { actor?: unknown } | undefined)?.actor;
   if (typeof actor === 'string' && PROMPT_ACTORS.has(actor)) {
     desc.promptActor = actor as 'human' | 'agent' | 'system';
@@ -77,6 +80,7 @@ export async function processDescriptor(
         createdAt: desc.createdAt,
         promptActor: desc.promptActor,
         promptOrigin: desc.promptOrigin,
+        rawMessageId: desc.rawMessageId,
       });
     }
 

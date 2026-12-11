@@ -406,6 +406,14 @@ export interface InteractiveWidgetHost {
   openPage?(uri: string): Promise<void>;
 
   /**
+   * Open the terminal panel on the command terminal an extension owns under
+   * `key` (for a run target, its id): the tab that is its log. Resolves false
+   * when this project has no such tab. Optional: a host without a terminal
+   * panel (mobile) shows no "Show logs" link.
+   */
+  revealCommandTerminal?(owner: { extensionId: string; key: string }): Promise<boolean>;
+
+  /**
    * Track an analytics event
    */
   trackEvent(eventName: string, properties?: Record<string, unknown>): void;
@@ -479,3 +487,16 @@ export const noopInteractiveWidgetHost: InteractiveWidgetHost = {
     console.warn('[InteractiveWidgetHost] No host available for trackEvent');
   },
 };
+
+/**
+ * What a host does with main's answer result (#2126). A host method resolves
+ * only when main accepted the answer, or when the prompt was already answered
+ * elsewhere (the form then shows as answered). Any other failure throws, so
+ * the widget returns to answerable with the user's draft and shows the error.
+ */
+export function throwUnlessAnswerAccepted(result: unknown): void {
+  const r = result as { success?: boolean; alreadyAnswered?: boolean; error?: string } | null | undefined;
+  if (r && r.success === false && r.alreadyAnswered !== true) {
+    throw new Error(r.error || 'The answer could not be saved.');
+  }
+}

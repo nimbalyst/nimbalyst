@@ -1,12 +1,14 @@
 import type { ShellCoverageSummary } from '@nimbalyst/runtime/ai/shellTrackingCoverage';
 import { getShellTrackingCoverage } from '../services/ai/codexShellTrackingHost';
 import { resolve, relative, isAbsolute } from 'path';
-import { SessionFilesRepository } from '@nimbalyst/runtime';
-import { GitStatusService } from '../services/GitStatusService';
+import { SessionFilesRepository } from '@nimbalyst/runtime/storage/repositories/SessionFilesRepository';
+import { getSharedGitStatusService, type GetFileStatusOptions } from '../services/GitStatusService';
 import { groupFilesByRoot, listRepoScanPaths, listWorkspaceRepos, resolveRepoForFile } from '../services/workspaceRepos';
 import { safeHandle } from '../utils/ipcRegistry';
 
-const gitStatusService = new GitStatusService();
+// One instance per process: its per-repository snapshot is what every session
+// and every window share (#1729).
+const gitStatusService = getSharedGitStatusService();
 
 export function registerGitStatusHandlers(): void {
   /**
@@ -58,9 +60,17 @@ export function registerGitStatusHandlers(): void {
    *
    * @param workspacePath The workspace/repository path
    * @param filePaths Array of file paths to check
+   * @param options `fresh` when the caller is reacting to a working-tree edit
+   *   rather than a git change event, so it must not get an older snapshot
    * @returns Git status for each file
    */
-  safeHandle('git:get-file-status', async (_event, workspacePath: string, filePaths: string[]) => {
+  safeHandle('git:get-file-status', async (
+    _event,
+    workspacePath: string,
+    filePaths: string[],
+    options?: GetFileStatusOptions,
+  ) => {
+    const statusOptions: GetFileStatusOptions = { fresh: options?.fresh === true };
     try {
       // `getFileStatus` bounds its repo walk to the path it is given, so a file
       // in an attached folder resolves to no repo when asked against the
@@ -69,7 +79,7 @@ export function registerGitStatusHandlers(): void {
       // plain spread.
       const perRoot = await Promise.all(
         [...groupFilesByRoot(workspacePath, filePaths)].map(([rootPath, rootFiles]) =>
-          gitStatusService.getFileStatus(rootPath, rootFiles),
+          gitStatusService.getFileStatus(rootPath, rootFiles, statusOptions),
         ),
       );
       return { success: true, status: Object.assign({}, ...perRoot) };

@@ -48,6 +48,7 @@ import com.nimbalyst.app.R
 import com.nimbalyst.app.data.QueuedPromptEntity
 import com.nimbalyst.app.data.SessionEntity
 import com.nimbalyst.app.ui.components.ContextUsageBar
+import com.nimbalyst.app.ui.components.LocalModelCatalog
 import com.nimbalyst.app.ui.components.ModelLabel
 import com.nimbalyst.app.ui.theme.NimbalystColors
 
@@ -93,7 +94,7 @@ fun SessionStatusBar(session: SessionEntity, modifier: Modifier = Modifier) {
 
         Spacer(Modifier.weight(1f))
 
-        ModelLabel.shortLabel(session.provider, session.model)?.let { label ->
+        ModelLabel.shortLabel(session.provider, session.model, LocalModelCatalog.current)?.let { label ->
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,

@@ -1,4 +1,6 @@
-import { BrowserWindow, shell, clipboard, nativeImage } from 'electron';
+import { BrowserWindow, shell } from 'electron';
+import { appendResourceToWorkstreamEntry } from '../../shared/workstreamResourceAppend';
+import { copyImageToClipboard, copyTextToClipboard, readTextFromClipboard } from '../utils/systemClipboard';
 import { systemShell } from '../utils/systemShell';
 import { readWindowsClipboardImage } from '../utils/windowsClipboard';
 import { readFileSync, readdirSync, statSync, existsSync, promises as fsPromises } from 'fs';
@@ -8,7 +10,7 @@ import { exec, spawn } from 'child_process';
 import { promisify } from 'util';
 import { AnalyticsService } from '../services/analytics/AnalyticsService';
 import { openWorkspaceFile, openFile } from '../file/FileOpener';
-import { fuzzyMatchPath } from '@nimbalyst/runtime';
+import { fuzzyMatchPath } from '@nimbalyst/runtime/utils/fuzzyMatch';
 import { parseFileMask, matchesFileMask } from '@nimbalyst/extension-sdk/file-mask';
 import { getSyncId, removeFileFromIndex } from '../services/DocSyncService';
 
@@ -17,10 +19,19 @@ const { writeFile, mkdir, rename, unlink, rmdir, copyFile, readFile, rm, stat, c
 const execAsync = promisify(exec);
 import { windowStates, getWindowId, createWindow, markRecentlyDeleted, clearRecentlyDeleted } from '../window/WindowManager';
 // Aliased: this module has a local `windows` (BrowserWindow[]) further down.
-import { syncRepresentedFilename, windows as windowsById } from '../window/windowState';
+import {
+    syncRepresentedFilename,
+    windows as windowsById,
+    getWindowProjectPaths,
+    resolveActiveWorkspacePath,
+    resolveProjectForFile,
+} from '../window/windowState';
+import { WORKSPACE_ACTIVATE_CHANNEL } from '../window/workspaceWindowMatch';
 import { startFileWatcher, stopFileWatcher } from '../file/FileWatcher';
-import { getFolderContents, listFolderFilesRecursive } from '../utils/FileTree';
+import { getFolderContents, getFolderListing, listFolderFilesRecursive } from '../utils/FileTree';
 import { decodeTextFileBuffer } from '../utils/textEncoding';
+import { isStreamedVideo } from '../utils/fileFilters';
+import { addNimAssetFile } from '../protocols/nimAssetProtocol';
 import {
     getWorkspaceRecentFiles,
     addWorkspaceRecentFile,
@@ -40,6 +51,7 @@ import { workspaceLocalKeyStore } from '../services/tracker/workspaceLocalKeySto
 import { database } from '../database/PGLiteDatabaseWorker';
 import { findWorkspaceFiles, listContentSearchRoots, searchFileContent } from '../file/QuickOpenFileScanner';
 import { quickOpenFileNameCache } from '../file/QuickOpenFileNameCache';
+import { notifyContentModeChanged } from '../menu/menuShortcuts';
 
 /**
  * Deep merge utility for workspace state updates.
@@ -114,6 +126,12 @@ export function registerWorkspaceHandlers() {
         return await getFolderContents(folderPath);
     });
 
+    // One level of a folder, or null when it is gone (watcher folder updates).
+    safeHandle('get-folder-listing', async (event, folderPath: string) => {
+        if (typeof folderPath !== 'string' || !folderPath) throw new Error('get-folder-listing requires a folderPath');
+        return await getFolderListing(folderPath);
+    });
+
     // Every file under a folder, uncapped per-directory, for "Share Folder to Team".
     safeHandle('get-folder-files-recursive', async (event, folderPath: string) => {
         return await listFolderFilesRecursive(folderPath);
@@ -152,7 +170,7 @@ export function registerWorkspaceHandlers() {
     // Options:
     //   - encoding: 'utf-8' (default), 'latin1', 'ascii', etc., or 'binary' for base64, or 'auto' to auto-detect
     //   - binary: true to force binary/base64 reading (auto-detected by extension if not specified)
-    safeHandle('read-file-content', async (event, filePath: string, options?: { encoding?: BufferEncoding | 'binary' | 'auto'; binary?: boolean }) => {
+    safeHandle('read-file-content', async (event, filePath: string, options?: { encoding?: BufferEncoding | 'binary' | 'auto'; binary?: boolean; skipVideoContent?: boolean }) => {
         // Skip virtual files - they don't exist on disk
         if (filePath.startsWith('virtual://')) {
             return null;
@@ -166,11 +184,18 @@ export function registerWorkspaceHandlers() {
         try {
             const forceBinary = options?.binary || options?.encoding === 'binary';
 
+            addNimAssetFile(filePath);
+
+            // Opening or reconciling a video tab only needs a live file. The player requests byte ranges separately.
+            if (options?.skipVideoContent && !forceBinary && isStreamedVideo(filePath)) {
+                return { success: true, content: '', isBinary: true };
+            }
+
             // Auto-detect binary files by extension if not explicitly specified
             let isBinary = forceBinary;
             if (!forceBinary) {
                 const ext = extname(filePath).toLowerCase();
-                const binaryExtensions = ['.pdf', '.png', '.jpg', '.jpeg', '.gif', '.bmp', '.ico', '.zip', '.tar', '.gz', '.woff', '.woff2', '.ttf', '.eot', '.mp4', '.mov', '.m4v', '.webm', '.mkv', '.mp3', '.wav', '.m4a', '.aac', '.ogg', '.webp', '.avif', '.heic'];
+                const binaryExtensions = ['.pdf', '.png', '.jpg', '.jpeg', '.gif', '.bmp', '.ico', '.zip', '.tar', '.gz', '.woff', '.woff2', '.ttf', '.eot', '.mp4', '.mov', '.m4v', '.webm', '.ogv', '.mkv', '.mp3', '.wav', '.m4a', '.aac', '.ogg', '.webp', '.avif', '.heic'];
                 isBinary = binaryExtensions.includes(ext);
             }
 
@@ -224,9 +249,13 @@ export function registerWorkspaceHandlers() {
             // Use unified FileOpener API with skipFileWatcher=true
             // File watchers are managed separately by start-watching-file/stop-watching-file
             // when tabs are opened/closed, not when switching between them
+            // The file's own rail project, which need not be the window's
+            // first one; openFile records the recent file under it.
+            const fileWorkspacePath = resolveProjectForFile(state ?? undefined, filePath)
+                ?? resolveActiveWorkspacePath(state ?? undefined);
             const result = await openFile({
                 filePath,
-                workspacePath: state?.workspacePath || undefined,
+                workspacePath: fileWorkspacePath || undefined,
                 source: 'tab_switch',
                 targetWindow: window,
                 skipFileWatcher: true,  // Tabs manage their own watchers
@@ -445,9 +474,9 @@ export function registerWorkspaceHandlers() {
             const windowId = getWindowId(window);
             if (windowId === null) return [];
 
-            const state = windowStates.get(windowId);
-            if (!state || !state.workspacePath) return [];
-            scope = state.workspacePath;
+            const activeWorkspacePath = resolveActiveWorkspacePath(windowStates.get(windowId));
+            if (!activeWorkspacePath) return [];
+            scope = activeWorkspacePath;
         }
 
         // Get recent files for this workspace from store
@@ -459,8 +488,9 @@ export function registerWorkspaceHandlers() {
             return [];
         }
 
-        // Filter to only existing files
-        return workspaceRecentFiles.filter(filePath => existsSync(filePath)).slice(0, 20);
+        // Filter to only existing files. No extra cut here: the store already
+        // caps the list, and the @-mention picker should show all of it (#303).
+        return workspaceRecentFiles.filter(filePath => existsSync(filePath));
     });
 
     // Add to workspace recent files
@@ -472,9 +502,10 @@ export function registerWorkspaceHandlers() {
         if (windowId === null) return;
 
         const state = windowStates.get(windowId);
-        if (!state || !state.workspacePath) return;
+        const workspacePath = resolveProjectForFile(state, filePath) ?? resolveActiveWorkspacePath(state);
+        if (!workspacePath) return;
 
-        addWorkspaceRecentFile(state.workspacePath, filePath);
+        addWorkspaceRecentFile(workspacePath, filePath);
     });
 
     // Get entire workspace state - no routing, no BS
@@ -514,6 +545,52 @@ export function registerWorkspaceHandlers() {
             state.workstreamStates = next;
         });
         return { success: true };
+    });
+
+    /**
+     * Append one tab to a workstream's saved state in a single step (#1728).
+     * Agent browser tabs for a project not loaded in the calling window land
+     * here; doing the read-modify-write in main keeps concurrent appends and
+     * a racing save of the entry from dropping each other. Windows that have
+     * the project loaded are told, so their next save of the entry keeps it.
+     */
+    safeHandle('workspace:append-workstream-resource', async (
+        _event,
+        payload: { workspacePath: string; workstreamId: string; resourceId: string; matchBaseUri?: string },
+    ) => {
+        if (!payload || typeof payload.workspacePath !== 'string' || payload.workspacePath.trim().length === 0) {
+            throw new Error('workspace:append-workstream-resource requires workspacePath');
+        }
+        if (typeof payload.workstreamId !== 'string' || payload.workstreamId.trim().length === 0) {
+            throw new Error('workspace:append-workstream-resource requires workstreamId');
+        }
+        if (typeof payload.resourceId !== 'string' || payload.resourceId.length === 0) {
+            throw new Error('workspace:append-workstream-resource requires resourceId');
+        }
+        let appended = false;
+        updateWorkspaceState(payload.workspacePath, (state) => {
+            const current = (state.workstreamStates ?? {}) as Record<string, Record<string, unknown> | undefined>;
+            const result = appendResourceToWorkstreamEntry(
+                current[payload.workstreamId],
+                payload.workstreamId,
+                payload.resourceId,
+                payload.matchBaseUri,
+            );
+            appended = result.appended;
+            state.workstreamStates = { ...current, [payload.workstreamId]: result.entry } as typeof state.workstreamStates;
+        });
+        if (appended) {
+            for (const win of BrowserWindow.getAllWindows()) {
+                if (win.isDestroyed()) continue;
+                win.webContents.send('workspace:workstream-resource-appended', {
+                    workspacePath: payload.workspacePath,
+                    workstreamId: payload.workstreamId,
+                    resourceId: payload.resourceId,
+                    matchBaseUri: payload.matchBaseUri,
+                });
+            }
+        }
+        return { success: true, appended };
     });
 
     safeHandle('tracker-local-key:get-prefix-config', async (_event, workspacePath: string) => {
@@ -569,6 +646,8 @@ export function registerWorkspaceHandlers() {
             }
             deepMerge(state, updates);
         });
+        // Cmd+N's accelerator follows the mode's own switch (New File or New Session).
+        if (updates && Object.prototype.hasOwnProperty.call(updates, 'activeMode')) notifyContentModeChanged();
         for (const config of Object.values(updated.aiProviderOverrides?.providers ?? {})) delete config.apiKey;
         return updated;
     });
@@ -657,9 +736,9 @@ export function registerWorkspaceHandlers() {
             if (!isDirectory && filePath.endsWith('.md')) {
               const window = BrowserWindow.fromWebContents(event.sender);
               const wId = window ? getWindowId(window) : null;
-              const wState = wId !== null ? windowStates.get(wId) : null;
-              if (wState?.workspacePath) {
-                deletedSyncId = getSyncId(filePath, wState.workspacePath);
+              const ownerPath = wId !== null ? resolveProjectForFile(windowStates.get(wId), filePath) : null;
+              if (ownerPath) {
+                deletedSyncId = getSyncId(filePath, ownerPath);
               }
             }
 
@@ -861,7 +940,21 @@ export function registerWorkspaceHandlers() {
             if (!window) {
                 throw new Error('No window found for event sender');
             }
-            window.webContents.send('open-document', { path: absoluteFilePath });
+            // Name the rail project so the open lands in that project's
+            // editor, not whichever one is on screen. A root outside the rail
+            // (an attached folder) has no editor of its own, so it is omitted.
+            const windowId = getWindowId(window);
+            const state = windowId !== null ? windowStates.get(windowId) : undefined;
+            const railWorkspacePath = workspacePath && state && getWindowProjectPaths(state).includes(workspacePath)
+                ? workspacePath
+                : undefined;
+            if (railWorkspacePath && railWorkspacePath !== resolveActiveWorkspacePath(state)) {
+                // The open waits for that project's editor, so bring it on screen.
+                window.webContents.send(WORKSPACE_ACTIVATE_CHANNEL, { workspacePath: railWorkspacePath });
+            }
+            window.webContents.send('open-document', railWorkspacePath
+                ? { path: absoluteFilePath, workspacePath: railWorkspacePath }
+                : { path: absoluteFilePath });
 
             return { success: true };
         } catch (error: any) {
@@ -886,37 +979,12 @@ export function registerWorkspaceHandlers() {
     });
 
 
-    safeHandle('copy-to-clipboard', async (_event, text: string) => {
-        clipboard.writeText(text);
-        return { success: true };
-    });
+    safeHandle('copy-to-clipboard', async (_event, text: string) => copyTextToClipboard(text));
 
-    safeHandle('copy-image-to-clipboard', async (_event, payload: { filePath?: string; dataUrl?: string }) => {
-        try {
-            let image;
-            if (payload.filePath) {
-                image = nativeImage.createFromPath(payload.filePath);
-            } else if (payload.dataUrl) {
-                image = nativeImage.createFromDataURL(payload.dataUrl);
-            } else {
-                return { success: false, error: 'No image source provided' };
-            }
+    safeHandle('copy-image-to-clipboard', async (_event, payload: { filePath?: string; dataUrl?: string }) =>
+        copyImageToClipboard(payload));
 
-            if (image.isEmpty()) {
-                return { success: false, error: 'Failed to decode image for clipboard' };
-            }
-
-            clipboard.writeImage(image);
-            return { success: true };
-        } catch (error: any) {
-            console.error('Error copying image to clipboard:', error);
-            return { success: false, error: error.message };
-        }
-    });
-
-    safeHandle('read-from-clipboard', async () => {
-        return { success: true, text: clipboard.readText() };
-    });
+    safeHandle('read-from-clipboard', async () => readTextFromClipboard());
 
     safeHandle('read-image-from-windows-clipboard', async () => {
         return readWindowsClipboardImage();

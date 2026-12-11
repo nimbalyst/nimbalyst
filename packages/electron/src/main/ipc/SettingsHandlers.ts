@@ -1,4 +1,5 @@
 import { registerProviderCredentialHandlers } from './ProviderCredentialHandlers';
+import { registerOpenAICompatibleHandlers } from './OpenAICompatibleHandlers';
 import { registerCloudflareSandboxHandlers } from './CloudflareSandboxHandlers';
 import { BrowserWindow, safeStorage, session, dialog } from 'electron';
 import { getWindowIdForWindow, windowStates } from '../window/windowState';
@@ -19,7 +20,7 @@ import {
     getReleaseChannel, setReleaseChannel, ReleaseChannel,
     getRecentItems,
     getDefaultAIModel, setDefaultAIModel,
-    getDefaultEffortLevel, setDefaultEffortLevel,
+    getDefaultEffortLevel, setDefaultEffortLevel, getLastEffortByModel, recordEffortChoice,
     getDefaultThinkingMode, setDefaultThinkingMode,
     isAnalyticsEnabled,
     getSessionSyncConfig, setSessionSyncConfig, SessionSyncConfig,
@@ -50,6 +51,7 @@ import {
 import { getEnhancedPath } from '../services/shellEnvironment';
 import { logger } from '../utils/logger';
 import { getSettingsService, isSettingKey } from '../services/SettingsService';
+import { assertRendererMayWriteSetting } from '../../shared/settings/keys';
 import { SessionNamingService } from '../services/SessionNamingService';
 import { getDialogDefaultPath, rememberDialogSelection } from '../utils/dialogPaths';
 import { SoundNotificationService } from '../services/SoundNotificationService';
@@ -67,7 +69,7 @@ import { transcriptBackfill } from '../services/sync/transcriptBackfill';
 import * as StytchAuth from '../services/StytchAuthService';
 import { getRestartSignalPath } from '../utils/appPaths';
 import { TrayManager } from '../tray/TrayManager';
-import { STYTCH_CONFIG } from '@nimbalyst/runtime';
+import { STYTCH_CONFIG } from '@nimbalyst/runtime/config/stytch';
 import { type EffortLevel, parseEffortLevel, parseThinkingMode } from '@nimbalyst/runtime/ai/server/effortLevels';
 import { repositoryManager } from '../services/RepositoryManager';
 import {
@@ -77,7 +79,12 @@ import {
 } from '../services/PersonalSyncProfiles';
 import { purgeOfflineCollabAccounts } from '../services/CollabOfflineAccountLifecycle';
 import { listPersonalSyncDevices, updatePersonalSyncDevices } from '../services/PersonalSyncDevicesService';
+import { decideMobileProjectPreselect } from '../services/MobileProjectPreselect';
 import { recordProjectWalkOriginator } from '../services/ProjectWalkClaim';
+import {
+  getDefaultBackendModuleLifecycleDeps,
+  syncDeveloperModeBackendModules,
+} from '../extensions/backendModuleLifecycle';
 
 // Track if we've subscribed to sync status changes
 let syncStatusListenerSetup = false;
@@ -162,6 +169,7 @@ function getLocalNetworkIP(): string | null {
 
 export function registerSettingsHandlers() {
     registerProviderCredentialHandlers();
+    registerOpenAICompatibleHandlers();
     registerCloudflareSandboxHandlers();
     // ============================================================
     // Flat-key SettingsService (per-key reads/writes + broadcast)
@@ -186,6 +194,7 @@ export function registerSettingsHandlers() {
             // registry/key mismatch we want to catch in dev, not paper over.
             throw new Error(`[settings:set] Unknown setting key: ${key}`);
         }
+        assertRendererMayWriteSetting(key);
         settingsService.set(key, value as any);
         return { ok: true };
     });
@@ -194,6 +203,7 @@ export function registerSettingsHandlers() {
         if (!isSettingKey(key)) {
             throw new Error(`[settings:delete] Unknown setting key: ${key}`);
         }
+        assertRendererMayWriteSetting(key);
         settingsService.delete(key);
         return { ok: true };
     });
@@ -637,7 +647,11 @@ export function registerSettingsHandlers() {
         const order = Array.isArray(paths) ? paths.filter(path => typeof path === 'string') : [];
         const windowId = getWindowIdForWindow(BrowserWindow.fromWebContents(event.sender));
         const state = windowId === null ? undefined : windowStates.get(windowId);
-        if (state) state.projectRailOrder = order;
+        if (state) {
+            state.projectRailOrder = order;
+            // The renderer now owns the rail; a reload must not resurrect the saved one.
+            state.restoredRail = undefined;
+        }
         setOpenProjectPaths(order);
     });
 
@@ -711,6 +725,13 @@ export function registerSettingsHandlers() {
             if (win.isDestroyed() || win.webContents.id === event.sender.id) continue;
             win.webContents.send('app-settings:changed', { key: 'developerMode', value: enabled });
         }
+        // Extensions that declare `requiresDeveloperMode` run their backend
+        // modules only while it is on. Fire-and-forget, like extension enable.
+        if (before !== enabled) {
+            void syncDeveloperModeBackendModules(getDefaultBackendModuleLifecycleDeps()).catch((err) =>
+                logger.main.error('[SettingsHandlers] backend-module sync for Developer Mode failed:', err)
+            );
+        }
     });
 
     // Feature walkthrough state (shown on first launch)
@@ -747,6 +768,16 @@ export function registerSettingsHandlers() {
 
     safeHandle('settings:set-default-effort-level', (_event, level: string) => {
         setDefaultEffortLevel(parseEffortLevel(level));
+    });
+
+    // Effort last chosen per model, so a session with no explicit effort uses
+    // the level last picked for its own model rather than for any model.
+    safeHandle('settings:get-last-effort-by-model', () => {
+        return getLastEffortByModel();
+    });
+
+    safeHandle('settings:record-effort-choice', (_event, level: string, modelId?: string | null) => {
+        recordEffortChoice(parseEffortLevel(level), typeof modelId === 'string' && modelId ? modelId : null);
     });
 
     // Default extended-thinking mode (composer "Extended" selector)
@@ -953,7 +984,18 @@ export function registerSettingsHandlers() {
     });
 
     safeHandle('sync:set-config', async (_event, config: SessionSyncConfig | null) => {
-        setSessionSyncConfig(config ? persistActivePersonalSyncProfile(config) : undefined);
+        // The renderer persists its whole atom, which can predate the one-time
+        // pre-select marker, and saves null when sync is off. Neither may undo
+        // the marker, or an unchecked project would be selected again.
+        const preselectDone = getSessionSyncConfig()?.mobileProjectPreselectDone === true;
+        if (config) {
+            const next = persistActivePersonalSyncProfile(config);
+            setSessionSyncConfig(preselectDone ? { ...next, mobileProjectPreselectDone: true } : next);
+        } else {
+            setSessionSyncConfig(preselectDone
+                ? { enabled: false, serverUrl: '', enabledProjects: [], mobileProjectPreselectDone: true }
+                : undefined);
+        }
         logger.store.info(`[SettingsHandlers] Session sync ${config?.enabled ? 'enabled' : 'disabled'}`);
 
         // Reinitialize sync with the new configuration
@@ -1161,8 +1203,9 @@ export function registerSettingsHandlers() {
     // Apply a whole project selection at once. The multi-select UI can change
     // every project in one interaction; routing that through per-project
     // toggles meant N read-modify-writes and up to N sync triggers.
-    safeHandle('sync:set-project-selection', async (
-        _event,
+    // Shared by the Mobile App checklist and the one-time pre-select below,
+    // so a pre-selected project starts syncing exactly as if it were ticked.
+    const applyProjectSelection = async (
         selection: { enabledProjects?: string[]; docSyncEnabledProjects?: string[] },
     ) => {
         const config = getSessionSyncConfig() ?? { enabled: false, serverUrl: '', enabledProjects: [] };
@@ -1209,6 +1252,40 @@ export function registerSettingsHandlers() {
         }
 
         return { success: true, enabledProjects, docSyncEnabledProjects };
+    };
+
+    safeHandle('sync:set-project-selection', async (
+        _event,
+        selection: { enabledProjects?: string[]; docSyncEnabledProjects?: string[] },
+    ) => applyProjectSelection(selection));
+
+    // Mobile App setup: select the current project for the phone at most once
+    // per install. The marker is written synchronously before any await, so two
+    // calls (React StrictMode, two windows) cannot both select. Idempotent; the
+    // renderer calls it every time the setup steps mount signed in.
+    safeHandle('sync:preselect-mobile-project-once', async (_event, workspacePath: string) => {
+        if (typeof workspacePath !== 'string') {
+            throw new Error('sync:preselect-mobile-project-once requires a workspacePath');
+        }
+        const current = getSessionSyncConfig();
+        const decision = decideMobileProjectPreselect(current, workspacePath);
+        if (decision.markDone) {
+            setSessionSyncConfig({
+                ...(current ?? { enabled: false, serverUrl: '', enabledProjects: [] }),
+                mobileProjectPreselectDone: true,
+            });
+        }
+        if (decision.enable) {
+            const result = await applyProjectSelection({
+                enabledProjects: [workspacePath],
+                docSyncEnabledProjects: current?.docSyncEnabledProjects ?? [],
+            });
+            if (!result.success) {
+                return { success: false, selected: false, error: result.error, config: getSessionSyncConfig() ?? null };
+            }
+        }
+        logger.store.info(`[sync:preselect-mobile-project-once] markDone=${decision.markDone} selected=${decision.enable}`);
+        return { success: true, selected: decision.enable, config: getSessionSyncConfig() ?? null };
     });
 
     // Toggle sync for a specific project

@@ -28,7 +28,12 @@
  * truth. The heartbeat is what keeps "dimmed" meaning "your Mac is gone".
  */
 
-import { isFleetActive, type FleetActivityPayload, type FleetActivityRow } from './fleetActivity';
+import {
+  isFleetActive,
+  type FleetActivityPayload,
+  type FleetActivityRow,
+  type FleetActivityRowState,
+} from './fleetActivity';
 
 /** Coalescing window for an ordinary transition -- a session starting or finishing. */
 export const FLEET_PUBLISH_DEBOUNCE_MS = 8_000;
@@ -95,6 +100,10 @@ export function fleetActivityChanged(
  * starting, a session finishing, a count going down -- is ambient, and ambient
  * news can wait out the long window.
  */
+function isUrgentRowState(state: FleetActivityRowState): boolean {
+  return state === 'approval' || state === 'decision' || state === 'failed';
+}
+
 export function isUrgentFleetChange(
   prev: FleetActivityPayload | null,
   next: FleetActivityPayload,
@@ -103,9 +112,9 @@ export function isUrgentFleetChange(
   if (!prev || !isFleetActive(prev)) return true;
 
   const before = new Set(
-    prev.rows.filter((row) => row.state !== 'stalled').map((row) => row.sessionId),
+    prev.rows.filter((row) => isUrgentRowState(row.state)).map((row) => row.sessionId),
   );
-  return next.rows.some((row) => row.state !== 'stalled' && !before.has(row.sessionId));
+  return next.rows.some((row) => isUrgentRowState(row.state) && !before.has(row.sessionId));
 }
 
 /**

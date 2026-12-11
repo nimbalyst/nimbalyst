@@ -16,6 +16,12 @@ export interface JsonlEntry {
   endByteOffset: number;
 }
 
+// Some Windows file IDs are rounded by numeric stat(). In that case the
+// durable cursor relies on file size and the sampled content marker.
+export function cursorInode(ino: number): number | null {
+  return Number.isSafeInteger(ino) && ino >= 0 ? ino : null;
+}
+
 export const DEFAULT_READ_BYTES = 256 * 1024;
 export const DEFAULT_LINE_BYTES = 8 * 1024 * 1024;
 export function positiveLimit(
@@ -87,7 +93,7 @@ export async function readJsonl(
     const stat = await handle.stat();
     if (!stat.isFile())
       throw new Error("External session source is not a file");
-    const inode = stat.ino;
+    const inode = cursorInode(stat.ino);
     if (
       cursor?.contentMarker !== undefined &&
       (typeof cursor.contentMarker !== "string" ||
@@ -250,36 +256,32 @@ export function validWorkspace(cwd: unknown, expected: string): cwd is string {
   );
 }
 
-/** One yield per visited directory entry lets callers cap IO, including irrelevant files. */
+/**
+ * One yield per visited directory entry lets callers cap IO, including irrelevant files.
+ * Lists one folder at a time with readdir instead of opening a Dir handle:
+ * Windows crash dumps fault in the completion callback of fs.opendir (#2124).
+ * Only the folders on the current descent path are held in memory.
+ */
 async function* walk(
   root: string,
   depth: number,
   includeDirectory: (relative: string) => boolean,
   prefix = ""
 ): AsyncGenerator<string | null> {
-  let dir;
+  let entries;
   try {
-    dir = await fs.opendir(path.join(root, prefix));
+    entries = await fs.readdir(path.join(root, prefix), { withFileTypes: true });
   } catch (error: any) {
     if (error?.code === "ENOENT") return;
     throw error;
   }
-  try {
-    for await (const entry of dir) {
-      const relative = path.join(prefix, entry.name);
-      yield entry.isFile() && entry.name.endsWith(".jsonl")
-        ? path.join(root, relative)
-        : null;
-      if (depth > 0 && entry.isDirectory() && includeDirectory(relative))
-        yield* walk(root, depth - 1, includeDirectory, relative);
-    }
-  } finally {
-    // for-await closes normally; return() while paused must also close it.
-    try {
-      await dir.close();
-    } catch (error: any) {
-      if (error?.code !== "ERR_DIR_CLOSED") throw error;
-    }
+  for (const entry of entries) {
+    const relative = path.join(prefix, entry.name);
+    yield entry.isFile() && entry.name.endsWith(".jsonl")
+      ? path.join(root, relative)
+      : null;
+    if (depth > 0 && entry.isDirectory() && includeDirectory(relative))
+      yield* walk(root, depth - 1, includeDirectory, relative);
   }
 }
 
@@ -362,7 +364,7 @@ export class AcceptedHeaderCache {
     }
     if (
       !stat?.isFile() ||
-      stat.ino !== cached.cursor.inode ||
+      cursorInode(stat.ino) !== cached.cursor.inode ||
       stat.size < cached.cursor.fileSize ||
       (stat.size === cached.cursor.fileSize &&
         stat.mtimeMs !== cached.mtimeMs) ||

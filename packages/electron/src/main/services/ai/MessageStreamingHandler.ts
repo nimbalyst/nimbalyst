@@ -4,7 +4,8 @@ import type { SessionChange } from '@nimbalyst/runtime/sync/types';
 import { sessionInbox } from './sessionInboxService';
 import { codexQuestionTurns } from './codexQuestionTurns';
 import { supersedeOpenQuestions } from './supersedeOpenQuestions';
-import { beginTurnSetup, TurnSetupCancelledError } from './turnSetupStages';
+import { beginTurnSetup, cancelTurnSetup, TurnSetupCancelledError } from './turnSetupStages';
+import { sessionStopGeneration, stoppedSince } from './sessionStopGeneration';
 import { canDispatchIntoDrain } from './drainFollowUp';
 import { publishTurnNotExecuting } from './turnExecutingSync';
 import { cancelUsageLimitResume, maybeScheduleUsageLimitResume } from './usageLimitAutoResume';
@@ -45,11 +46,12 @@ import { getSessionStateManager } from '@nimbalyst/runtime/ai/server/SessionStat
 import { startTurnLivenessTicker } from './turnLivenessTicker';
 import { agentCapabilitiesForProviderType } from '@nimbalyst/runtime/ai/server/agentCapabilities';
 import { isBedrockToolSearchError } from '@nimbalyst/runtime/ai/server/utils/errorDetection';
-import { resolveEffortLevel, resolveThinkingMode } from '@nimbalyst/runtime/ai/server/effortLevels';
+import { resolveSessionEffortLevel, resolveThinkingMode } from '@nimbalyst/runtime/ai/server/effortLevels';
 import type { RawDocumentContext } from '@nimbalyst/runtime/ai/services/types';
 import type { DocumentContextService } from '@nimbalyst/runtime/ai/services/DocumentContextService';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { resolveClaudeCodeParentContextWindow } from '@nimbalyst/runtime/ai/modelConstants';
+import { ApiRetryTracker } from '@nimbalyst/runtime/ai/server/providers/claudeCode/apiRetry';
 import { accumulateClaudeCodeTurnUsage, accumulateProviderTurnUsage } from './tokenUsageAccumulation';
 import { provisionalTitleForFirstMessage } from './provisionalSessionTitle';
 import { sessionNotFoundMessage } from './sessionNotFoundMessage';
@@ -98,11 +100,13 @@ import { getSyncProvider, isDesktopTrulyAway } from '../SyncManager';
 import { publishContextUsage } from './publishContextUsage';
 import { requestMobilePush } from './mobilePushRequest';
 import { createAskUserQuestionListeners } from './askUserQuestionListeners';
-import { createTeammateIdleWakeListener } from './teammateIdleWake';
+import { createTeammateIdleWakeListener, heldWakeReleaseOutcome, type TeammateIdleWakeDeps } from './teammateIdleWake';
 // The per-session pending-prompt bit is derived from the set of prompts still
 // open, so one prompt settling cannot clear the indicator for another that is
 // still waiting on the user. Refs #1549.
 import { openPrompt, resolvePrompt, hasOpenPrompts } from './openPromptRegistry';
+import { isSessionBlockedOnUser, onSessionUnblocked } from './idleWakeSignals';
+import { createHeldIdleWakeRelease, deferIdleWakeMessage, peekDeferredIdleWakeMessages } from './idleWakeGating';
 import { getAgentWorkflowService } from '../AgentWorkflowService';
 import { repairOrphanedSessionMetaCall } from './repairOrphanedSessionMetaCall';
 import {
@@ -110,7 +114,7 @@ import {
   markCommunityPopupShown,
   wasCommunityPopupShownThisLaunch,
   incrementCompletedSessionsWithTools,
-  getDefaultEffortLevel,
+  getDefaultEffortLevelForModel,
   getDefaultThinkingMode,
   getAppSetting,
 } from '../../utils/store';
@@ -141,8 +145,9 @@ import type Store from 'electron-store';
 import type { AIService } from './AIService';
 import type { HooklessAgentFileWatcher } from './HooklessAgentFileWatcher';
 import type { WorkspaceFileAttributionMode } from '../WorkspaceFileAttributionPolicy';
+import { isShellWindowLifecycleConfigured } from './HooklessAgentFileWatcher';
 import {
-  attributionModeForFileChangeFidelity,
+  attributionModeForProvider,
   fileChangeFidelityForProviderType,
   isProviderEditTool,
   type FileChangeFidelity,
@@ -164,8 +169,9 @@ function resolveWorkspaceFileAttributionMode(
   const liveProvider = provider as (AIProvider & {
     getFileChangeFidelity?: () => FileChangeFidelity;
   }) | null | undefined;
+  const shellWindow = isShellWindowLifecycleConfigured();
   const live = liveProvider?.getFileChangeFidelity?.();
-  if (live) return attributionModeForFileChangeFidelity(live);
+  if (live) return attributionModeForProvider(providerName, live, shellWindow);
 
   // Codex is the only provider whose fidelity is a user-selected setting: the
   // legacy SDK transport has no `fileChange` item. Without a live instance to
@@ -178,7 +184,7 @@ function resolveWorkspaceFileAttributionMode(
     return 'fuzzy';
   }
 
-  return attributionModeForFileChangeFidelity(fileChangeFidelityForProviderType(providerName));
+  return attributionModeForProvider(providerName, fileChangeFidelityForProviderType(providerName), shellWindow);
 }
 
 export type SendMessageHandler = (
@@ -187,7 +193,9 @@ export type SendMessageHandler = (
   documentContext?: DocumentContext,
   sessionId?: string,
   workspacePath?: string,
-) => Promise<{ content: string }>;
+  // `stopped`: a queued prompt was not sent because a user Stop covered it
+  // (#1744); the caller marks it stopped instead of completed.
+) => Promise<{ content: string; stopped?: boolean }>;
 
 /**
  * Structural view of the AIService members this handler needs. Keeping it
@@ -223,6 +231,12 @@ interface AIServiceInternal {
     source: string,
   ): Promise<boolean>;
   requestQueueDrive(sessionId: string, workspacePath: string, reason: DriveReason): void;
+  queuePromptForSession(
+    sessionId: string,
+    prompt: string,
+    attachments?: any[],
+    documentContext?: any,
+  ): Promise<{ id: string; prompt: string; createdAt: number }>;
   runAutoContextCommand(
     session: SessionData,
     workspacePath: string,
@@ -294,9 +308,50 @@ async function getWorkspacePathForSession(sessionId: string): Promise<string | n
   return null;
 }
 
+/** The Claude Code provider's idle-wake hooks, when the session has one (#2079). */
+function idleWakeProvider(sessionId: string): {
+  onIdleWakeHeld?: () => void;
+  onIdleWakeDropped?: () => void;
+  canTakeIdleWakeNow?: () => boolean;
+  getStopCount?: () => number;
+} | null {
+  return ProviderFactory.getProvider('claude-code', sessionId) as never;
+}
+
+/**
+ * Changes when the session is stopped (the provider's Stop count) or its
+ * provider is destroyed (deleted, archived). Send now's reset of a stuck
+ * session changes neither, so it cancels no wake (V1-18).
+ */
+function idleWakeStopEpoch(sessionId: string): number {
+  const provider = idleWakeProvider(sessionId);
+  return provider ? (provider.getStopCount?.() ?? 0) * 2 : -1;
+}
+
 export class MessageStreamingHandler {
   private readonly svc: AIServiceInternal;
   private readonly unsubscribeBatchListener: () => void;
+  // Releases wakes held while a lead was waiting on the user (#1557). One
+  // subscription for the handler's lifetime, not one per handle() call, so the
+  // per-session release ordering is shared by every turn.
+  private readonly unsubscribePromptCleared: () => void;
+  // Sessions with a handle() turn between its in-flight point and its finally.
+  // Counted, not a set: an idle wake can overlap a turn that is still unwinding.
+  // A held wake released while a completed turn is still in flight goes only
+  // into that turn's live query; otherwise its end releases it again.
+  private readonly turnsInFlight = new Map<string, number>();
+  // Sessions with a handle() turn between its in-flight point and its
+  // `complete` chunk (or its finally, if it never completes). An idle wake that
+  // arrives meanwhile is held, not sent: a send would replace the running
+  // request and its in-flight tool calls would read as the user declining
+  // them (#2079). A turn draining background tasks after `complete` is not
+  // counted; its wakes go into the live query.
+  private readonly turnsBeforeComplete = new Map<string, number>();
+  private readonly releaseHeldWakes: (sessionId: string) => Promise<void>;
+  // A started idle wake counts as a running turn until the turn its send starts
+  // takes the reservation in handle() (V1-02).
+  private readonly wakeReservations = new Map<string, Array<{ consumed: boolean; cancelled: boolean }>>();
+
   // Per-provider map of event -> currently-installed listener. Used by
   // installListener so handle() can re-wire its own subscriptions on every
   // ai:sendMessage call without nuking listeners owned by other modules.
@@ -308,6 +363,47 @@ export class MessageStreamingHandler {
 
   constructor(service: AIService) {
     this.svc = service as unknown as AIServiceInternal;
+
+    // Release what the idle-wake listener held once the prompt clears (#1557).
+    // With no turn in flight, wake the lead the same way an unheld wake would:
+    // its end was deferred for exactly that send, so its status still reads
+    // running and the queue driver would wait for an end that never comes. If
+    // the answer (or a message that superseded the question) already started a
+    // turn, keep holding: that turn's completion releases them (#2079).
+    const releaseHeldWakes = createHeldIdleWakeRelease({
+      isBlockedOnUser: (id) => isSessionBlockedOnUser(id),
+      // Released again when that turn completes (#2079).
+      isTurnRunning: (id) => this.isTurnRunning(id),
+      isSessionActive: (id) => getSessionStateManager().isSessionActive(id),
+      stopEpoch: (id) => idleWakeStopEpoch(id),
+      onDropped: (id) => idleWakeProvider(id)?.onIdleWakeDropped?.(),
+      deliver: async (id, message, kind) => {
+        // The release dropped items held before a Stop just now; the rest were
+        // held under this count. Read before the await below (V1-18).
+        const stopEpochAtHold = idleWakeStopEpoch(id);
+        const workspacePath = await getWorkspacePathForSession(id);
+        if (!workspacePath) return false;
+        // A completed turn still unwinding, or draining background tasks: send
+        // only into its live query. Otherwise the send would replace it; its
+        // own end releases again.
+        if (this.turnsInFlight.has(id) && !idleWakeProvider(id)?.canTakeIdleWakeNow?.()) return false;
+        const wake = this.createIdleWakeListener(() => workspacePath, {
+          // The release already checked the prompt. A Stop or a turn that lands
+          // during the hand-off is re-checked by the listener, which holds the
+          // message again itself ('held').
+          isBlockedOnUser: () => false,
+          holdForUser: (heldId, heldMessage, heldKind) => deferIdleWakeMessage(heldId, heldMessage, heldKind, idleWakeStopEpoch(heldId)),
+        });
+        return heldWakeReleaseOutcome(await wake({ sessionId: id, message, kind, stopEpochAtHold }));
+      },
+      logInfo: (message) => logger.main.info(message),
+      logWarn: (message, error) => logger.main.warn(message, error),
+    });
+    this.releaseHeldWakes = releaseHeldWakes;
+
+    this.unsubscribePromptCleared = onSessionUnblocked((sessionId) => {
+      void releaseHeldWakes(sessionId);
+    });
 
     // The shared AgentMessageWriteQueue (in BaseAIProvider) coalesces streaming
     // chunk writes to relieve PGLite writer-lock contention. Per-row
@@ -343,9 +439,75 @@ export class MessageStreamingHandler {
     });
   }
 
+  /** A handle() turn on the session has started and not yet completed, or a started wake is about to begin one. */
+  private isTurnRunning(sessionId: string): boolean {
+    return (this.turnsBeforeComplete.get(sessionId) ?? 0) > 0
+      || (this.wakeReservations.get(sessionId) ?? []).some((r) => !r.consumed && !r.cancelled);
+  }
+
+  private reserveWakeTurn(sessionId: string) {
+    const reservation = { consumed: false, cancelled: false };
+    const list = this.wakeReservations.get(sessionId) ?? [];
+    list.push(reservation);
+    this.wakeReservations.set(sessionId, list);
+    const forget = () => {
+      const current = (this.wakeReservations.get(sessionId) ?? []).filter((r) => r !== reservation);
+      if (current.length) this.wakeReservations.set(sessionId, current);
+      else this.wakeReservations.delete(sessionId);
+    };
+    return {
+      // Another turn began: it took this reservation, or is counted on its own.
+      superseded: () => reservation.consumed || (this.turnsBeforeComplete.get(sessionId) ?? 0) > 0,
+      cancel: () => { reservation.cancelled = true; forget(); },
+    };
+  }
+
+  /** The turn handle() is starting takes the oldest open wake reservation. */
+  private consumeWakeReservation(sessionId: string): void {
+    const open = (this.wakeReservations.get(sessionId) ?? []).find((r) => !r.consumed && !r.cancelled);
+    if (open) open.consumed = true;
+  }
+
+  /** The teammate idle-wake listener, bound to this service. See teammateIdleWake.ts. */
+  private createIdleWakeListener(
+    turnWorkspacePath: () => string,
+    gate: Pick<TeammateIdleWakeDeps, 'isBlockedOnUser' | 'holdForUser'>,
+  ) {
+    const sessionStateManagerForWake = getSessionStateManager();
+    return createTeammateIdleWakeListener({
+      isSessionActive: (id) => sessionStateManagerForWake.isSessionActive(id),
+      startSession: (options) => sessionStateManagerForWake.startSession(options),
+      endSession: (id) => sessionStateManagerForWake.endSession(id),
+      isTurnRunning: (id) => this.isTurnRunning(id),
+      reserveTurn: (id) => this.reserveWakeTurn(id),
+      stopEpoch: (id) => idleWakeStopEpoch(id),
+      onHeld: (id) => idleWakeProvider(id)?.onIdleWakeHeld?.(),
+      onDropped: (id) => idleWakeProvider(id)?.onIdleWakeDropped?.(),
+      ...gate,
+      turnWorkspacePath,
+      resolveOwnerWorkspacePath: getWorkspacePathForSession,
+      findWindow: (wakePath) => findWindowByWorkspace(wakePath),
+      sendMessage: async (targetWindow, message, wakeSessionId, wakePath) => {
+        if (!this.svc.sendMessageHandler) {
+          throw new Error('sendMessageHandler is not registered');
+        }
+        const mockEvent = {
+          sender: targetWindow.webContents,
+          senderFrame: targetWindow.webContents.mainFrame,
+        } as Electron.IpcMainInvokeEvent;
+        return this.svc.sendMessageHandler(mockEvent, message, {} as any, wakeSessionId, wakePath);
+      },
+      defer: (fn) => { setImmediate(fn); },
+      logInfo: (message) => logger.main.info(message),
+      logWarn: (message) => logger.main.warn(message),
+      logError: (message, error) => logger.main.error(`${message}:`, error),
+    });
+  }
+
   /** Used by AIService teardown to unwire the singleton batch listener. */
   destroy(): void {
     this.unsubscribeBatchListener();
+    this.unsubscribePromptCleared();
   }
 
   /**
@@ -371,6 +533,9 @@ export class MessageStreamingHandler {
     sessionId?: string,
     workspacePath?: string,
   ) => {
+    // #1744: a Stop that begins after this send started stops it. Read before
+    // any await; a queued prompt uses the count from when it was claimed.
+    const stopGenerationAtSend = sessionStopGeneration(sessionId ?? '');
     // Check for queued prompt deduplication - prevents duplicate execution from multiple renderer panels
     const queuedPromptId = (documentContext as any)?.queuedPromptId as string | undefined;
     if (queuedPromptId) {
@@ -447,6 +612,11 @@ export class MessageStreamingHandler {
       throw new Error(`Session mismatch: requested ${sessionId} but got ${session.id}`);
     }
 
+    // A workstream container only groups sessions; it has no agent of its own.
+    if (session.sessionType === 'workstream') {
+      throw new Error(`Cannot send a message to workstream ${sessionId}; start a session inside it instead`);
+    }
+
     if (session.providerConfig && 'imported' in session.providerConfig && session.providerConfig.imported === true) {
       await claimExternalSessionForLocalExecution(session.id);
     }
@@ -512,6 +682,18 @@ export class MessageStreamingHandler {
       mode: documentContext?.mode,
     };
     // logger.main.info(`[AIService] Adding user message to session ${session.id}: "${message.substring(0, 50)}..." (queuedPromptId: ${queuedPromptId || 'none'}, mode: ${documentContext?.mode})`);
+    // #1744: a user Stop after the queue claimed this prompt marked it
+    // stopped. Checked here, before the message is recorded, and again once
+    // turn setup is tracked, so a Stop at any point before the provider starts
+    // keeps the prompt from running.
+    const queuedStopGeneration = (documentContext as any)?.queuedStopGeneration as number | undefined;
+    const stoppedSinceQueued = () =>
+      queuedStopGeneration !== undefined && stoppedSince(session.id, queuedStopGeneration);
+    if (stoppedSinceQueued()) {
+      if (queuedPromptId) this.svc.processingQueuedPromptIds.delete(queuedPromptId);
+      logger.main.info(`[AIService] Not sending queued prompt ${queuedPromptId ?? ''} for session ${session.id}: stopped after it was claimed (#1744)`);
+      return { content: '', stopped: true };
+    }
     await this.svc.sessionManager.addMessage(userMessage, session.id);
     // logger.main.info(`[AIService] User message added successfully to session ${session.id}`);
 
@@ -617,7 +799,7 @@ export class MessageStreamingHandler {
       if (isProviderClaudeCode) {
       }
 
-      const reinitEffortLevel = resolveEffortLevel((session.metadata as any)?.effortLevel, getDefaultEffortLevel());
+      const reinitEffortLevel = resolveSessionEffortLevel((session.metadata as any)?.effortLevel, session.model || session.providerConfig?.model, getDefaultEffortLevelForModel(session.model || session.providerConfig?.model, session.provider));
       const reinitConfig: any = {
         apiKey,
         maxTokens: (session.providerConfig as any)?.maxTokens,
@@ -711,8 +893,9 @@ export class MessageStreamingHandler {
           this.svc.processingQueuedPromptIds.delete(queuedPromptId);
         }
 
-        // Return empty response instead of throwing - the error message is now in the conversation
-        return { content: '' };
+        // Return empty response instead of throwing - the error message is now in the conversation.
+        // A Stop during initialization: the prompt was never sent (#1744).
+        return stoppedSinceQueued() ? { content: '', stopped: true } : { content: '' };
       }
 
       // CRITICAL: Restore provider session data from database
@@ -762,7 +945,7 @@ export class MessageStreamingHandler {
     // their runtime config from the persisted session before each send so a
     // cached provider cannot keep an empty or stale model after the picker
     // updates session.model and invalidates the prior instance.
-    if (['claude', 'openai', 'lmstudio'].includes(session.provider)) {
+    if (['claude', 'openai', 'lmstudio', 'openai-compatible'].includes(session.provider)) {
       let expectedModel: string | undefined;
       const fullModel = session.model || session.providerConfig?.model;
       if (fullModel) {
@@ -783,10 +966,13 @@ export class MessageStreamingHandler {
       const currentModel = ((provider as any).config as ProviderConfig | undefined)?.model;
       if (expectedModel && currentModel !== expectedModel) {
         const effectiveWorkspacePath = session.workspacePath || workspacePath;
-        const apiKey = session.provider === 'lmstudio'
+        // LM Studio needs no key; an OpenAI-compatible endpoint's key is read
+        // by the provider itself from the credential vault.
+        const keylessProvider = session.provider === 'lmstudio' || session.provider === 'openai-compatible';
+        const apiKey = keylessProvider
           ? 'not-required'
           : this.svc.getApiKeyForProvider(session.provider, effectiveWorkspacePath);
-        if (!apiKey && session.provider !== 'lmstudio') {
+        if (!apiKey && !keylessProvider) {
           throw new Error(session.provider === 'openai' ? 'OpenAI API key not configured' : 'Anthropic API key not configured');
         }
 
@@ -1084,31 +1270,17 @@ export class MessageStreamingHandler {
     this.installListener(provider, 'session:providerSessionReceived', onProviderSessionReceived);
 
     // Wake the lead when a teammate message or finished background task
-    // arrives after its turn ended. See teammateIdleWake.ts.
-    const sessionStateManagerForWake = getSessionStateManager();
-    const onTeammateMessageWhileIdle = createTeammateIdleWakeListener({
-      isSessionActive: (id) => sessionStateManagerForWake.isSessionActive(id),
-      startSession: (options) => sessionStateManagerForWake.startSession(options),
-      endSession: (id) => sessionStateManagerForWake.endSession(id),
-      turnWorkspacePath: () => effectiveWorkspacePath,
-      resolveOwnerWorkspacePath: getWorkspacePathForSession,
-      findWindow: (wakePath) => findWindowByWorkspace(wakePath),
-      sendMessage: async (targetWindow, message, wakeSessionId, wakePath) => {
-        if (!this.svc.sendMessageHandler) {
-          throw new Error('sendMessageHandler is not registered');
-        }
-        const mockEvent = {
-          sender: targetWindow.webContents,
-          senderFrame: targetWindow.webContents.mainFrame,
-        } as Electron.IpcMainInvokeEvent;
-        return this.svc.sendMessageHandler(mockEvent, message, {} as any, wakeSessionId, wakePath);
-      },
-      defer: (fn) => { setImmediate(fn); },
-      logInfo: (message) => logger.main.info(message),
-      logWarn: (message) => logger.main.warn(message),
-      logError: (message, error) => logger.main.error(`${message}:`, error),
+    // arrives after its turn ended. See teammateIdleWake.ts. A lead parked on
+    // an interactive prompt is blocked on the user, not idle, so its wake is
+    // held until the prompt clears (#1557).
+    const onTeammateMessageWhileIdle = this.createIdleWakeListener(() => effectiveWorkspacePath, {
+      isBlockedOnUser: (id) => isSessionBlockedOnUser(id),
+      holdForUser: (id, message, kind) => deferIdleWakeMessage(id, message, kind, idleWakeStopEpoch(id)),
     });
     this.installListener(provider, 'teammate:messageWhileIdle', onTeammateMessageWhileIdle);
+
+    // What the listener holds is released from the constructor's
+    // onSessionUnblocked subscription once the user has answered.
 
     // Listen for all teammates completing. When the lead finished but teammates
     // were still active, endSession was deferred. Now that all teammates are
@@ -1268,7 +1440,24 @@ export class MessageStreamingHandler {
     let inboxTurn: ReturnType<typeof sessionInbox.current>;
     let questionTurn: ReturnType<typeof codexQuestionTurns.current>;
     const setup = beginTurnSetup(session.id, { submissionId: (documentContext as any)?.submissionId });
+    // Stopped between recording the message and here: the next setup stage
+    // throws TurnSetupCancelledError, as for a Stop during setup (#1744).
+    if (stoppedSinceQueued()) cancelTurnSetup(session.id);
+    // Counted in turnsBeforeComplete until `complete` (or the finally) ends it.
+    let turnCountedBeforeComplete = false;
+    const endTurnBeforeComplete = (): void => {
+      if (!turnCountedBeforeComplete) return;
+      turnCountedBeforeComplete = false;
+      const left = (this.turnsBeforeComplete.get(session.id) ?? 1) - 1;
+      if (left > 0) this.turnsBeforeComplete.set(session.id, left);
+      else this.turnsBeforeComplete.delete(session.id);
+    };
+    const apiRetryTracker = new ApiRetryTracker();
     try {
+      this.turnsInFlight.set(session.id, (this.turnsInFlight.get(session.id) ?? 0) + 1);
+      this.turnsBeforeComplete.set(session.id, (this.turnsBeforeComplete.get(session.id) ?? 0) + 1);
+      turnCountedBeforeComplete = true;
+      this.consumeWakeReservation(session.id);
       inboxTurn = ['claude-code', 'openai-codex'].includes(session.provider)
         ? await setup.stage('inbox', () => sessionInbox.begin(session.id, session.workspacePath ?? workspacePath)) : undefined;
       questionTurn = session.provider === 'openai-codex' ? codexQuestionTurns.begin(session.id) : undefined;
@@ -1328,7 +1517,7 @@ export class MessageStreamingHandler {
       } else {
         // Refresh credentials every turn for all providers so key changes in settings apply immediately.
         const freshApiKey = this.svc.getApiKeyForProvider(session.provider, effectiveWorkspacePath);
-        const turnEffortLevel = resolveEffortLevel((session.metadata as any)?.effortLevel, getDefaultEffortLevel());
+        const turnEffortLevel = resolveSessionEffortLevel((session.metadata as any)?.effortLevel, session.model || session.providerConfig?.model, getDefaultEffortLevelForModel(session.model || session.providerConfig?.model, session.provider));
         const turnConfig: any = {
           apiKey: freshApiKey,
           maxTokens: (session.providerConfig as any)?.maxTokens,
@@ -1389,6 +1578,7 @@ export class MessageStreamingHandler {
       const effectiveMode = documentContext?.mode ?? session.mode;
 
       const contextWithSession: DocumentContext = {
+        agentToolScope: session.metadata?.toolScope === 'read' || session.metadata?.toolScope === 'write' ? session.metadata.toolScope : undefined,
         // Document fields from prepared context
         filePath: preparedContext.filePath,
         fileType: preparedContext.fileType,
@@ -1428,6 +1618,7 @@ export class MessageStreamingHandler {
         // Branch tracking for session forking
         branchedFromSessionId: session.branchedFromSessionId,
         branchedFromProviderSessionId: session.branchedFromProviderSessionId,
+        branchPointMessageId: session.branchPointMessageId,
 
         // Pre-built prompts from DocumentContextService (for user message additions)
         documentContextPrompt: userMessageAdditions.documentContextPrompt,
@@ -1493,11 +1684,35 @@ export class MessageStreamingHandler {
         }
       }
 
+      // Gemini loads no workspace or extension workflows itself. An explicit
+      // leading `/name` that one of them backs is expanded here and carried on
+      // the context; the provider sends the expansion to the model (unless agy
+      // services `/name` natively) and keeps the typed text in the transcript.
+      if (session.provider === 'antigravity-gemini-agent' && effectiveWorkspacePath) {
+        try {
+          const invocation = await setup.stage('gemini-workflow', () =>
+            getAgentWorkflowService(effectiveWorkspacePath).resolveExplicitInvocation(messageToSend, session.provider));
+          if (invocation) contextWithSession.workflowInvocation = invocation;
+        } catch (workflowError) {
+          if (workflowError instanceof TurnSetupCancelledError) throw workflowError;
+          logger.main.error('[AIService] Failed to resolve Gemini workflow invocation:', workflowError);
+        }
+      }
+
       const { isToolLoopSession, toolLoopTools, toolLoopSystemPrompt } = resolveToolLoopTurnConfig(session, effectiveWorkspacePath);
 
       setup.finish();
       // Awaited so it can never cancel the resume this same turn schedules on its own limit error.
       await cancelUsageLimitResume(session.id).catch(error => logger.main.error('[AIService] Failed to cancel usage-limit resume:', error));
+      // #1744: the guarantee that nothing starts after a Stop. Synchronous and
+      // immediately before the provider call, with no await in between, so
+      // every await above is covered, including ones added later. The earlier
+      // checks only save work. A provider may create a fresh abort controller
+      // when the call starts, so an abort that came earlier would not stop it.
+      const stoppedBeforeSend = queuedStopGeneration !== undefined
+        ? stoppedSinceQueued()
+        : sessionStopGeneration(session.id) !== stopGenerationAtSend;
+      if (stoppedBeforeSend) throw new TurnSetupCancelledError();
       for await (const chunk of provider.sendMessage(messageToSend, contextWithSession, session.id, sessionMessages, effectiveWorkspacePath, attachments, toolLoopTools, toolLoopSystemPrompt)) {
         if (!chunk) continue;
         chunkCount++;
@@ -1511,6 +1726,14 @@ export class MessageStreamingHandler {
             phase: 'firstChunk',
             timeToFirstChunk: perfLog.timeToFirstChunk
           });
+        }
+        // #1911: show an API retry in the waiting indicator until the next chunk.
+        if (chunk.type === 'api_retry') {
+          if (chunk.apiRetry) {
+            safeSend(event, 'ai:apiRetry', { sessionId: session.id, retry: apiRetryTracker.onRetry(chunk.apiRetry, Date.now()) });
+          }
+        } else if (apiRetryTracker.onOtherChunk() === null) {
+          safeSend(event, 'ai:apiRetry', { sessionId: session.id, retry: null });
         }
         switch (chunk.type) {
           case 'prompt_suggestion': {
@@ -2266,7 +2489,13 @@ export class MessageStreamingHandler {
             }
             break;
 
-          case 'complete':
+          case 'complete': {
+            // #2079: wakes held while this turn ran go out now, into the live
+            // query if it drains, otherwise when the turn ends. Held results
+            // keep the session from ending under them.
+            endTurnBeforeComplete();
+            const heldWakesAtComplete = peekDeferredIdleWakeMessages(session.id).length > 0;
+            if (heldWakesAtComplete) void this.releaseHeldWakes(session.id);
             await sessionInbox.end(inboxTurn, !hadError);
             await codexQuestionTurns.end(questionTurn);
             // if (isClaudeCode) {
@@ -2385,7 +2614,7 @@ export class MessageStreamingHandler {
               // For non-claude-code providers, use tokenUsage from chunk
               const isCodexProvider = session.provider === 'openai-codex';
               const reportsCurrentContext = agentCapabilitiesForProviderType(
-                session.provider,
+                session.provider, session.model,
               ).contextReporting === 'context-window';
               const codexInitData = isCodexProvider ? (provider as any).getInitData?.() : null;
 
@@ -2548,9 +2777,9 @@ export class MessageStreamingHandler {
             const hasTeammates = session.provider === 'claude-code'
               && typeof (provider as any).hasActiveTeammates === 'function'
               && (provider as any).hasActiveTeammates();
-            const willResume = session.provider === 'claude-code'
+            const willResume = heldWakesAtComplete || (session.provider === 'claude-code'
               && typeof (provider as any).willResumeAfterCompletion === 'function'
-              && (provider as any).willResumeAfterCompletion();
+              && (provider as any).willResumeAfterCompletion());
             const queuedChainAlreadyActive = this.svc.sessionsProcessingQueue.has(session.id);
             let queuedContinuationScheduled = false;
             if (!hasTeammates && !willResume && !queuedChainAlreadyActive) {
@@ -2738,6 +2967,7 @@ export class MessageStreamingHandler {
             }
 
             break;
+          }
         }
       }
 
@@ -2957,6 +3187,13 @@ export class MessageStreamingHandler {
       // parked-generator case reaches neither exit and is covered by the
       // ticker's own expiry.
       stopTurnLiveness();
+      if (apiRetryTracker.onEnd() === null) safeSend(event, 'ai:apiRetry', { sessionId: session.id, retry: null });
+      const turnsLeft = (this.turnsInFlight.get(session.id) ?? 1) - 1;
+      if (turnsLeft > 0) this.turnsInFlight.set(session.id, turnsLeft);
+      else this.turnsInFlight.delete(session.id);
+      endTurnBeforeComplete();
+      // Wakes held behind this turn that did not go into its live query.
+      if (peekDeferredIdleWakeMessages(session.id).length > 0) void this.releaseHeldWakes(session.id);
       await Promise.all([questionRetirement, inboxRetirement]);
 
       // A cancelled turn or a provider that disconnected mid-command never sends

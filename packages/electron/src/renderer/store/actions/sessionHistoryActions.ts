@@ -26,6 +26,7 @@ import { atom, type Getter, type Setter } from 'jotai';
 import { atomFamily } from '../debug/atomFamilyRegistry';
 import { resolveProviderFromModel } from '../../utils/modelUtils';
 import type { SessionLaunchSource } from '../../../shared/analytics/sessionLaunch';
+import type { TranscriptViewMessage } from '@nimbalyst/runtime/ai/server/transcript/TranscriptProjector';
 import { errorNotificationService } from '../../services/ErrorNotificationService';
 import { saveSessionArchived } from '../../utils/saveSessionArchived';
 import {
@@ -45,6 +46,9 @@ import {
   type SessionMeta,
 } from '../index';
 import { activeWorkspacePathAtom } from '../atoms/openProjects';
+import { forgetDeletedSessionsInManualOrderAtom } from '../atoms/agentMode';
+import { refreshSessionCountsAtom } from '../atoms/sessions';
+import { openSessionInOwningProject } from './sessionNotificationNavigation';
 import { activeFileRepoPathAtom } from '../atoms/workspaceRepos';
 import { defaultAgentModelAtom, worktreesFeatureAvailableAtom, alphaFeatureEnabledAtom } from '../atoms/appSettings';
 import {
@@ -117,6 +121,29 @@ export interface CreateNewSessionOptions {
    * guessed at, because a wrong attribution is worse than a missing one here.
    */
   launchSource?: SessionLaunchSource;
+  /**
+   * Create the session inside the selected workstream when the selection is in
+   * one. Only the user's own "new session" commands set this; launches from
+   * trackers, PRs or canvases stay at top level.
+   */
+  intoSelectedWorkstream?: boolean;
+}
+
+/**
+ * The workstream container the current selection sits in, if the user can see
+ * it as a row. A legacy wrapper merged into its only session is invisible, so a
+ * new session must not land in it and make it reappear.
+ */
+export function selectedWorkstreamContainerId(get: Getter, workspacePath: string): string | null {
+  const selection = get(selectedWorkstreamAtom(workspacePath));
+  if (!selection) return null;
+  const registry = get(sessionRegistryAtom);
+  const rootId = sessionTreeRootId(selection.id, registry);
+  const root = registry.get(rootId);
+  if (!root || root.sessionType !== 'workstream' || root.isArchived) return null;
+  let children = 0;
+  for (const row of registry.values()) if (row.parentSessionId === rootId) children++;
+  return root.userWorkstream || children !== 1 ? rootId : null;
 }
 
 // ============================================================
@@ -125,6 +152,18 @@ export interface CreateNewSessionOptions {
 
 function getWorkspacePath(get: (a: any) => any): string | null {
   return get(activeWorkspacePathAtom);
+}
+
+/** The project a session belongs to, or null when it cannot be read. */
+async function owningWorkspacePath(sessionId: string): Promise<string | null> {
+  try {
+    const result = await window.electronAPI.invoke('sessions:get', sessionId) as
+      { success?: boolean; session?: { workspacePath?: string | null } | null } | null;
+    return result?.session?.workspacePath?.trim() || null;
+  } catch (error) {
+    console.error('[sessionHistoryActions] Failed to resolve the project of session', sessionId, error);
+    return null;
+  }
 }
 
 /**
@@ -140,12 +179,35 @@ export const openSessionInTabActionAtom = atom(null, async (get, set, sessionId:
   if (!workspacePath || typeof window === 'undefined' || !window.electronAPI) return;
 
   try {
-    const result = await window.electronAPI.invoke('sessions:list', workspacePath, { includeArchived: false });
+    const result = await window.electronAPI.invoke('sessions:list', workspacePath, { includeArchived: false, includeUncommittedCounts: false });
     if (!result.success) throw new Error('Failed to load session list');
 
+    // Callers name only a session id (a session chip, a comment's agent link,
+    // a quick-open pick made before the rail switched). A session from another
+    // rail project opens in that project, never under the active one.
+    if (!result.sessions.some((row: { id: string }) => row.id === sessionId)) {
+      const owner = await owningWorkspacePath(sessionId);
+      if (owner && owner !== workspacePath) {
+        await openSessionInOwningProject({ sessionId, workspacePath: owner, sourceLabel: '' });
+        return;
+      }
+    }
+
+    // `selectSessionActionAtom` selects under the active project. If the user
+    // switched projects while the lookups above ran, selecting now would put
+    // this project's session into the other one.
+    if (get(activeWorkspacePathAtom) !== workspacePath) return;
+
     const registry = new Map(get(sessionRegistryAtom));
-    for (const row of result.sessions) registry.set(row.id, sessionListMetadata(row, workspacePath));
+    for (const row of result.sessions) {
+      const metadata = sessionListMetadata(row, workspacePath);
+      // This list skipped the Git query, so its rows carry no counts. Keep the
+      // badge already shown instead of zeroing it; the refresh below corrects it.
+      if (!metadata.remoteHostDeviceId) metadata.uncommittedCount = registry.get(row.id)?.uncommittedCount ?? 0;
+      registry.set(row.id, metadata);
+    }
     set(sessionRegistryAtom, registry);
+    void set(refreshSessionCountsAtom, workspacePath);
     await set(selectSessionActionAtom, sessionId);
   } catch (error) {
     console.error('[sessionHistoryActions] Failed to open session:', error);
@@ -214,7 +276,9 @@ async function openSession(get: Getter, set: Setter, sessionId: string) {
   }
 
   const state = get(workstreamStateAtom(sessionId));
-  const type = state.type === 'worktree' ? 'worktree'
+  // A workstream container is never a transcript, even with no sessions in it yet.
+  const type = sessionMeta?.sessionType === 'workstream' ? 'workstream'
+    : state.type === 'worktree' ? 'worktree'
     : state.type === 'workstream' ? 'workstream'
     : 'session';
 
@@ -278,6 +342,9 @@ export const deleteSessionActionAtom = atom(null, async (get, set, sessionId: st
     const result = await window.electronAPI.invoke('sessions:delete', sessionId);
     if (result.success) {
       set(removeSessionFullAtom, sessionId);
+      // A deleted session never comes back, so its place in the manual order goes too (#2028).
+      // The workspace is the one the delete started in; the user may have switched since.
+      void set(forgetDeletedSessionsInManualOrderAtom, [sessionId], workspacePath);
       const selected = get(selectedWorkstreamAtom(workspacePath));
       if (selected?.id === sessionId) {
         set(setSelectedWorkstreamAtom, { workspacePath, selection: null });
@@ -384,6 +451,61 @@ export const branchSessionActionAtom = atom(null, async (get, set, sessionId: st
 });
 
 /**
+ * "Fork from here" on a user message (#2117): a new session whose history ends
+ * just before `message`, opened with the message's text in its composer to
+ * edit and send. `sessionId` is the session showing the message; a row read
+ * from an ancestor into a fork forks that ancestor at that row.
+ */
+/** Forks in flight, by source session and message row: a double click makes one fork (#2117). */
+const forksInFlight = new Set<string>();
+
+export const forkSessionFromMessageActionAtom = atom(
+  null,
+  async (get, set, { sessionId, message }: {
+    sessionId: string;
+    message: Pick<TranscriptViewMessage, 'rawMessageId' | 'inheritedFrom' | 'text'>;
+  }) => {
+    const workspacePath = getWorkspacePath(get);
+    if (!workspacePath || typeof window === 'undefined' || !window.electronAPI) return;
+    if (message.rawMessageId == null) {
+      errorNotificationService.showError('Could not fork from this message', 'This message has not been saved yet.');
+      return;
+    }
+    const inFlightKey = `${message.inheritedFrom ?? sessionId}\u0000${message.rawMessageId}`;
+    if (forksInFlight.has(inFlightKey)) return;
+    forksInFlight.add(inFlightKey);
+
+    try {
+      const result = await window.electronAPI.invoke('sessions:branch', {
+        parentSessionId: message.inheritedFrom ?? sessionId,
+        branchPointMessageId: message.rawMessageId,
+        workspacePath,
+      });
+
+      if (result.success && result.session) {
+        // Set (and persist) the draft before the tab mounts so hydration keeps it.
+        await set(setSessionDraftInputAtom, {
+          sessionId: result.session.id,
+          draftInput: message.text ?? '',
+          workspacePath,
+          persist: true,
+        });
+        set(refreshSessionListAtom);
+        await set(openSessionInTabActionAtom, result.session.id);
+      } else {
+        console.error('[sessionHistoryActions] Failed to fork from message:', result.error);
+        errorNotificationService.showError('Could not fork from this message', result.error || 'Unknown error');
+      }
+    } catch (err) {
+      console.error('[sessionHistoryActions] Error forking from message:', err);
+      errorNotificationService.showError('Could not fork from this message', String(err));
+    } finally {
+      forksInFlight.delete(inFlightKey);
+    }
+  },
+);
+
+/**
  * Create a new (non-worktree) session.
  *
  * Returns the new session id (or undefined). The legacy string argument is
@@ -420,6 +542,8 @@ export const createNewSessionActionAtom = atom(
     try {
       const sessionId = options.sessionId ?? crypto.randomUUID();
       const provider = resolveProviderFromModel(model);
+      // A peer inside the workstream: a parent but no manager, like a moved session.
+      const parentSessionId = options.intoSelectedWorkstream ? selectedWorkstreamContainerId(get, workspacePath) : null;
       const result = await window.electronAPI.invoke('sessions:create', {
         session: {
           id: sessionId,
@@ -428,6 +552,7 @@ export const createNewSessionActionAtom = atom(
           title,
           mode: options.mode,
           metadata: options.metadata,
+          ...(parentSessionId ? { parentSessionId } : {}),
         },
         workspaceId: workspacePath,
         launchSource: options.launchSource,
@@ -449,7 +574,7 @@ export const createNewSessionActionAtom = atom(
           workspaceId: workspacePath,
           isArchived: false,
           isPinned: false,
-          parentSessionId: null,
+          parentSessionId,
           worktreeId: null,
           childCount: 0,
           uncommittedCount: 0,
@@ -465,7 +590,8 @@ export const createNewSessionActionAtom = atom(
         }
 
         if (options.selectSession !== false) {
-          set(setSelectedWorkstreamAtom, {
+          if (parentSessionId) await openUnderRoot(set, workspacePath, result.id, parentSessionId);
+          else set(setSelectedWorkstreamAtom, {
             workspacePath,
             selection: { type: 'session', id: result.id },
           });

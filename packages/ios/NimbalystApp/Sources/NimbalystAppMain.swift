@@ -12,6 +12,11 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         // Must happen here: iOS delivers the notification tap that launched the
         // app only to a delegate claimed before launch finishes.
         NotificationManager.registerAsNotificationCenterDelegate()
+        // A push-to-start can launch the app in the background without ever
+        // building the scene that creates SyncManager. Claim the ActivityKit
+        // token callbacks now so the new card's update token still reaches
+        // the server; SyncManager takes them over once it exists.
+        LiveActivityTokenUploader.installFallbackForwardingIfUnclaimed()
         return true
     }
 
@@ -110,6 +115,7 @@ struct NimbalystAppMain: App {
             case .active:
                 appState.setAppInForeground(true)
             case .background:
+                AnalyticsManager.shared.flush()
                 appState.setAppInForeground(false)
             case .inactive:
                 break

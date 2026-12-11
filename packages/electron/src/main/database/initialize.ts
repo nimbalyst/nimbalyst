@@ -24,6 +24,7 @@ import { AnalyticsService } from '../services/analytics/AnalyticsService';
 import type { SessionStore } from '@nimbalyst/runtime';
 import { repositoryManager } from '../services/RepositoryManager';
 import { scheduleDatabaseRetention } from '../services/databaseRetentionMaintenance';
+import { configurePromptImageRetention } from '../services/promptImageRetention';
 import { DatabaseBackupService } from '../services/database/DatabaseBackupService';
 import { SQLiteBackupService } from '../services/database/SQLiteBackupService';
 import { createWorktreeStore } from '../services/WorktreeStore';
@@ -427,6 +428,9 @@ export async function initializeDatabase(): Promise<SessionStore> {
     const sessionStore = repositoryManager.getSessionStore();
     logger.main.info('[Database] All repositories initialized');
     acknowledgeCutover();
+    // Prompt image retention runs only against SQLite; null leaves it answering
+    // `unsupported` on PGLite.
+    configurePromptImageRetention(sqliteDatabase);
     // Daily tool-output and queued-prompt retention, deferred past first-usable.
     scheduleDatabaseRetention({
       getToolRetentionRunner: () => sqliteDatabase,

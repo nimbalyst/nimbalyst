@@ -28,8 +28,10 @@
 
 import { BrowserWindow, dialog } from 'electron';
 import { basename } from 'path';
+import { notifyContentModeChanged } from '../menu/menuShortcuts';
 import { existsSync, statSync } from 'fs';
 import { safeHandle } from '../utils/ipcRegistry';
+import { registerRailProjectDragHandlers } from './RailProjectDragHandlers';
 import {
     getWindowId,
     windowStates,
@@ -38,6 +40,7 @@ import {
 import {
   startRootWatcher,
   startWorkspaceWatcher,
+  stopProjectFileSync,
   stopRootWatcher,
   stopWorkspaceWatcher,
 } from '../file/WorkspaceWatcher.ts';
@@ -57,12 +60,7 @@ import {
   MAX_ATTACHED_FOLDERS,
 } from '../utils/store';
 import { navigationHistoryService } from '../services/NavigationHistoryService';
-import {
-  setFileSystemService,
-  clearFileSystemService,
-  setFileSystemServiceFor,
-  clearFileSystemServiceFor,
-} from '@nimbalyst/runtime';
+import { setFileSystemService, clearFileSystemService, setFileSystemServiceFor, clearFileSystemServiceFor } from '@nimbalyst/runtime/core/FileSystemService';
 import { logger } from '../utils/logger';
 import { notifyWorkspaceUsageChanged, pruneUnusedGitWatchers, releaseWhenWorkspaceUnused } from '../file/GitWatcherLifecycle';
 
@@ -154,6 +152,8 @@ function windowsShowingWorkspace(workspacePath: string): Array<[number, BrowserW
 }
 
 export function registerMultiProjectRailHandlers(): void {
+    registerRailProjectDragHandlers();
+
     safeHandle('workspace:register-additional', async (event, data: { workspacePath: string }) => {
         const { workspacePath } = data;
         if (!workspacePath || typeof workspacePath !== 'string') {
@@ -215,15 +215,19 @@ export function registerMultiProjectRailHandlers(): void {
         // watcher and flip the FS global to the new active project.
         const wasActive = state.activeWorkspacePath === workspacePath;
         if (wasActive) {
-            stopWorkspaceWatcher(windowId);
+            stopWorkspaceWatcher(windowId, { keepProjectFileSync: true });
             state.activeWorkspacePath = null;
             clearFileSystemService();
+            // Cmd+N's accelerator follows the mode of the project on screen (#1677).
+            notifyContentModeChanged();
         }
 
         await pruneUnusedGitWatchers();
 
         // Free services only if no other window references the path.
         releaseWhenWorkspaceUnused(workspacePath, () => {
+            stopProjectFileSync(workspacePath);
+
             const docService = documentServices.get(workspacePath);
             if (docService) {
                 docService.destroy();
@@ -288,9 +292,11 @@ export function registerMultiProjectRailHandlers(): void {
         // every flip. Watcher is the only "active-only" main-process
         // resource (services in `documentServices`/`fileSystemServices`
         // remain warm for inactive rail projects).
-        stopWorkspaceWatcher(windowId);
+        stopWorkspaceWatcher(windowId, { keepProjectFileSync: true });
         state.activeWorkspacePath = workspacePath;
         startWorkspaceWatcher(window, workspacePath);
+        // Cmd+N's accelerator follows the mode of the project on screen (#1677).
+        notifyContentModeChanged();
 
         // Flip the runtime-global FileSystemService so AI tools that resolve
         // via `getFileSystemService()` (no-arg) read from the visible

@@ -42,6 +42,7 @@ export const DIALOG_IDS = {
   FEATURE_WALKTHROUGH: 'feature-walkthrough',
   WINDOWS_CLAUDE_CODE_WARNING: 'windows-claude-code-warning',
   ROSETTA_WARNING: 'rosetta-warning',
+  MIGRATION_CONSENT: 'migration-consent',
   EXTENSION_PROJECT_INTRO: 'extension-project-intro',
 
   // Developer group
@@ -53,6 +54,8 @@ export const DIALOG_IDS = {
   // Share group
   SHARE: 'share',
   ACCOUNT_LOGIN: 'account-login',
+  // "Connect your phone": Mobile App setup steps outside Settings.
+  MOBILE_PAIRING: 'mobile-pairing',
 
   // Collaboration group
   SHARE_TO_TEAM: 'share-to-team',

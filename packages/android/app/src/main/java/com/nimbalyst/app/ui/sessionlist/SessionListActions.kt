@@ -1,6 +1,7 @@
 package com.nimbalyst.app.ui.sessionlist
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -15,6 +16,7 @@ import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -34,6 +36,7 @@ import com.nimbalyst.app.R
 import com.nimbalyst.app.analytics.AnalyticsManager
 import com.nimbalyst.app.data.SessionEntity
 import com.nimbalyst.app.sync.SessionCreationOptions
+import com.nimbalyst.app.sync.SyncedAvailableModel
 import com.nimbalyst.app.ui.navigation.WorkspaceNavigation
 import kotlinx.coroutines.launch
 
@@ -46,11 +49,12 @@ internal fun creationOptions(
     modelId: String?,
     targetDeviceId: String?,
     parentSessionId: String? = null,
+    available: List<SyncedAvailableModel> = emptyList(),
 ) = SessionCreationOptions(
     projectId = projectId,
     sessionType = if (kind == CreateKind.WORKSTREAM) SessionListGrouping.WORKSTREAM_TYPE else null,
     parentSessionId = parentSessionId,
-    provider = providerFromModelId(modelId),
+    provider = providerForModel(modelId, available),
     model = modelId,
     agentRole = if (kind == CreateKind.META_AGENT) SessionListGrouping.META_AGENT_ROLE else null,
     targetDeviceId = targetDeviceId,
@@ -75,7 +79,10 @@ internal class SessionListActions(
         navigate: Boolean = true,
         onCreated: suspend (String) -> Unit = {},
     ) {
-        val options = creationOptions(kind, projectId, modelId, targetDeviceId, parentSessionId)
+        val options = creationOptions(
+            kind, projectId, modelId, targetDeviceId, parentSessionId,
+            available = app.syncManager.availableModels.value,
+        )
         app.syncManager.createSession(options).fold(
             onSuccess = { requestId ->
                 AnalyticsManager.capture(
@@ -181,19 +188,35 @@ internal fun RowActionsMenu(
 internal fun CreateMenu(
     expanded: Boolean,
     metaAgentEnabled: Boolean,
+    currentModelLabel: String?,
+    offersModelChoice: Boolean,
     onDismiss: () -> Unit,
     onCreate: (CreateKind) -> Unit,
+    onCreateWithModel: () -> Unit,
     onCreateWorktree: () -> Unit,
 ) {
     @Composable
-    fun Item(label: Int, icon: ImageVector, onClick: () -> Unit) = DropdownMenuItem(
-        text = { Text(stringResource(label)) },
+    fun Item(label: Int, icon: ImageVector, subtitle: String? = null, onClick: () -> Unit) = DropdownMenuItem(
+        text = {
+            Column {
+                Text(stringResource(label))
+                if (subtitle != null) {
+                    Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        },
         leadingIcon = { Icon(icon, contentDescription = null) },
         onClick = { onDismiss(); onClick() }
     )
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-        Item(R.string.session_list_new_session, Icons.AutoMirrored.Outlined.Chat) { onCreate(CreateKind.SESSION) }
-        Item(R.string.session_list_new_worktree, Icons.AutoMirrored.Filled.CallSplit, onCreateWorktree)
+        // Creates immediately in the current model; the subtitle names it.
+        Item(R.string.session_list_new_session, Icons.AutoMirrored.Outlined.Chat, subtitle = currentModelLabel) {
+            onCreate(CreateKind.SESSION)
+        }
+        if (offersModelChoice) {
+            Item(R.string.session_list_new_session_with_model, Icons.Outlined.Tune, onClick = onCreateWithModel)
+        }
+        Item(R.string.session_list_new_worktree, Icons.AutoMirrored.Filled.CallSplit, onClick = onCreateWorktree)
         Item(R.string.session_list_new_workstream, Icons.Outlined.CreateNewFolder) { onCreate(CreateKind.WORKSTREAM) }
         if (metaAgentEnabled) {
             Item(R.string.session_list_new_meta_agent, Icons.Outlined.Hub) { onCreate(CreateKind.META_AGENT) }

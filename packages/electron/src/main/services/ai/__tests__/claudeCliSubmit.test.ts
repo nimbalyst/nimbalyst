@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
+import { beginSessionStop } from '../sessionStopGeneration';
 import {
+  ptyWriteDelay,
   submitClaudeCliPrompt,
   submitWriteGapMs,
   SUBMIT_WRITE_GAP_MS,
@@ -271,5 +273,55 @@ describe('submitClaudeCliPrompt', () => {
       );
       expect(large.delays[0]).toBeGreaterThan(small.delays[0]);
     });
+  });
+});
+
+// #1744: typing a queued prompt is one unit. The flush decides, synchronously
+// and immediately before the first byte, whether to type at all; once the
+// first byte is written the rest and Enter follow, whatever happens. A Stop
+// that lands meanwhile interrupts the turn afterwards (see the CLI schedules
+// in ipc/__tests__/registerTurnControlHandlers.stop.test.ts). The delays are
+// the production ones, under fake timers.
+describe('submitClaudeCliPrompt as one typing unit (#1744)', () => {
+  it.each([
+    ['plain', 'summarize the diff', [pasted('summarize the diff'), '\r']],
+    ['slash', '/compact', ['/', 'compact', ' ', '\r']],
+    ['memory', '# remember this', ['#', ' remember this', '\r']],
+  ])('%s: a Stop after the first byte does not cut the prompt short', async (_form, prompt, expected) => {
+    vi.useFakeTimers();
+    try {
+      const sessionId = `typing-unit-${prompt}`;
+      const writes: string[] = [];
+      const gate = vi.fn(() => 'go' as const);
+      const submitting = submitClaudeCliPrompt(
+        { sessionId, workspacePath: '/w', prompt, beforeFirstByte: gate },
+        {
+          writeToTerminal: (_id, data) => { writes.push(data); },
+          logUserPrompt: vi.fn(async () => undefined),
+          sendAnalytics: vi.fn(),
+          delay: ptyWriteDelay,
+        },
+      );
+      expect(writes.length).toBe(1);
+      const end = beginSessionStop(sessionId);
+      await vi.runAllTimersAsync();
+      end();
+      await expect(submitting).resolves.toEqual({ submitted: true });
+      expect(writes).toEqual(expected);
+      // Asked once, before the first byte, never again.
+      expect(gate).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['stopped', 'busy'] as const)('writes nothing when the flush says %s before the first byte', async (answer) => {
+    const writes: string[] = [];
+    const result = await submitClaudeCliPrompt(
+      { sessionId: `gate-${answer}`, workspacePath: '/w', prompt: 'hello', beforeFirstByte: () => answer },
+      { writeToTerminal: (_id, data) => { writes.push(data); }, logUserPrompt: vi.fn(async () => undefined), sendAnalytics: vi.fn(), delay: ptyWriteDelay },
+    );
+    expect(result).toEqual({ submitted: false, [answer]: true });
+    expect(writes).toEqual([]);
   });
 });

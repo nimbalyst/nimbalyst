@@ -1,6 +1,10 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('../SettingsService', () => ({
+  // Spawn limits at their defaults (#1931, #2102).
+  getSettingsService: () => ({ get: (key: string) => (key === 'agent.maxConcurrentChildSessions' ? 4 : key === 'agent.maxLifetimeChildSessions' ? 50 : undefined) }),
+}));
 vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
   AISessionsRepository: {
     create: vi.fn(),

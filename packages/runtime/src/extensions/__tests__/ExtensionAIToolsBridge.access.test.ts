@@ -46,6 +46,42 @@ describe('ExtensionAIToolsBridge access modes', () => {
     setEnsureEditorCallback(async () => {}, () => {});
   });
 
+  it('executes a qualified renderer tool only for the requested extension', async () => {
+    let calls = 0;
+    registerExtensionTools(makeExtension([{
+      name: 'check_owner', description: 'Count calls', scope: 'global', access: { kind: 'filesystem' },
+      handler: async () => { calls++; return { success: true }; },
+    }]));
+    const run = (expectedExtensionId: string) =>
+      executeExtensionTool('fixture.check_owner', {}, { workspacePath: '/workspace', expectedExtensionId });
+    expect((await run('com.test.other')).success).toBe(false);
+    expect(calls).toBe(0);
+    expect((await run('com.test.fixture')).success).toBe(true);
+    expect(calls).toBe(1);
+  });
+
+  it('keeps identically named tools callable by owner through extension unload', async () => {
+    const visits: string[] = [];
+    for (const id of ['com.test.fixture', 'com.test.other']) {
+      const extension = makeExtension([{
+        name: 'shared.check', description: 'Record owner', scope: 'global', access: { kind: 'filesystem' },
+        handler: async () => { visits.push(id); return { success: true }; },
+      }]);
+      extension.manifest.id = id;
+      registerExtensionTools(extension);
+    }
+    try {
+      for (const expectedExtensionId of ['com.test.fixture', 'com.test.other']) {
+        await executeExtensionTool('shared.check', {}, { expectedExtensionId });
+      }
+      unregisterExtensionTools('com.test.other');
+      await executeExtensionTool('shared.check', {}, {});
+      expect(visits).toEqual(['com.test.fixture', 'com.test.other', 'com.test.fixture']);
+    } finally {
+      unregisterExtensionTools('com.test.other');
+    }
+  });
+
   it('does not mount or flush editors for filesystem tools with a filePath', async () => {
     let ensureCalls = 0;
     let releaseCalls = 0;
@@ -255,5 +291,46 @@ describe('ExtensionEditorAPIRegistry ownership', () => {
 
     unregisterEditorAPI(filePath, visibleOwner);
     expect(getEditorAPI(filePath)).toBe(hiddenAPI);
+  });
+
+  it('resolves a tool\'s relative paths and backend calls against the calling session\'s project', async () => {
+    // #1299: a tool ran with the session's project in its context, but its
+    // filesystem resolved relative paths against the window's first project.
+    const reads: string[] = [];
+    const backendCalls: Array<string | undefined> = [];
+    const extension = makeExtension([
+      {
+        name: 'read_relative',
+        description: 'Read a relative path',
+        access: { kind: 'filesystem' },
+        handler: async (_params, context) => {
+          await context.extensionContext.services.filesystem.readFile('notes/a.md');
+          await context.extensionContext.services.filesystem.readFile('/abs/b.md');
+          await context.extensionContext.services.ai!.callBackendTool('fixture.status', {});
+          return { success: true };
+        },
+      },
+    ]);
+    extension.context.services = {
+      filesystem: {
+        readFile: async (path: string) => { reads.push(path); return ''; },
+        writeFile: async () => {},
+        fileExists: async () => true,
+        findFiles: async () => [],
+      },
+      ai: {
+        callBackendTool: async (_name: string, _args?: Record<string, unknown>, workspacePath?: string) => {
+          backendCalls.push(workspacePath);
+          return {};
+        },
+      },
+    } as unknown as LoadedExtension['context']['services'];
+    registerExtensionTools(extension);
+
+    const result = await executeExtensionTool('fixture.read_relative', {}, { workspacePath: '/ws/b' });
+
+    expect(result).toEqual(expect.objectContaining({ success: true }));
+    expect(reads).toEqual(['/ws/b/notes/a.md', '/abs/b.md']);
+    expect(backendCalls).toEqual(['/ws/b']);
   });
 });

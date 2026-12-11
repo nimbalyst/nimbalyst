@@ -68,6 +68,13 @@ export interface AgentCapabilities {
   compaction: CompactionSupport;
 
   contextReporting: ContextReportingSupport;
+
+  /**
+   * The provider takes a user message while a turn is running, through
+   * `steerCurrentTurn()`, without the host queueing it or interrupting the
+   * turn first (#1978). Absent means false: the composer queues instead.
+   */
+  midTurnInput?: boolean;
 }
 
 /**
@@ -102,14 +109,17 @@ export const BUILTIN_AGENT_CAPABILITIES: Readonly<Record<AIProviderType, AgentCa
   claude: TOKEN_COUNT_ONLY_CAPABILITIES,
   openai: TOKEN_COUNT_ONLY_CAPABILITIES,
   lmstudio: TOKEN_COUNT_ONLY_CAPABILITIES,
+  'openai-compatible': TOKEN_COUNT_ONLY_CAPABILITIES,
 
   // The Claude Agent SDK reports its own commands and skills in the init
-  // payload and interprets `/compact` as a real command.
+  // payload and interprets `/compact` as a real command. Its streaming input
+  // takes a user message into a running turn.
   'claude-code': {
     slashCommands: true,
     skills: true,
     compaction: 'slash-command',
     contextReporting: 'context-window',
+    midTurnInput: true,
   },
 
   // The genuine CLI is driven by its PTY, not by this provider class:
@@ -184,6 +194,9 @@ export const BUILTIN_AGENT_CAPABILITIES: Readonly<Record<AIProviderType, AgentCa
   // reports a remaining *fraction* per model, which is a rate-limit signal
   // rather than a context measurement, so it belongs in the usage chip and not
   // here. There is likewise no command catalog and no compaction call.
+  // Native `agy/*` models run over `agy acp` instead and are narrowed in
+  // `agentCapabilitiesForProviderType`. Workspace and extension workflows are
+  // expanded by the host for both transports, so they need no flag here.
   'antigravity-gemini-agent': {
     slashCommands: false,
     skills: false,
@@ -198,7 +211,45 @@ export const BUILTIN_AGENT_CAPABILITIES: Readonly<Record<AIProviderType, AgentCa
  * decided in the renderer). Unknown ids — extension-contributed agents, which
  * declare from their manifest via the extension bridge — fail closed.
  */
-export function agentCapabilitiesForProviderType(providerType?: string | null): AgentCapabilities {
+export function isAntigravityCliModel(model?: string | null): boolean {
+  return /^(?:antigravity-gemini-agent:)?agy\//.test(model ?? '');
+}
+
+/** Effort suffixes `agy models` appends to a family id (`gemini-4-neon-xhigh`). */
+export const AGY_EFFORT_SUFFIX = /^(.+)-(low|medium|high|xhigh)$/;
+
+/**
+ * The effort a saved combined agy id carries (`agy/gemini-4-neon-high` ->
+ * `high`), for sessions saved before the picker collapsed effort families.
+ * Only `agy/*` ids; desktop language-server keys are a different catalog.
+ * Pure, so the renderer can use it as well as the main process.
+ */
+export function agyInlineEffortLevel(modelId?: string | null): 'low' | 'medium' | 'high' | 'xhigh' | undefined {
+  const match = /^(?:antigravity-gemini-agent:)?agy\/(gemini-[\w.-]+)$/.exec(modelId ?? '');
+  const suffix = match ? AGY_EFFORT_SUFFIX.exec(match[1]) : null;
+  return suffix ? suffix[2] as 'low' | 'medium' | 'high' | 'xhigh' : undefined;
+}
+
+/**
+ * The family id for a saved combined agy id (`...agy/gemini-4-neon-low` ->
+ * `...agy/gemini-4-neon`), or undefined when the id carries no effort. An
+ * explicit effort change saves this as the session's model so the chosen
+ * effort, not the old suffix, applies from then on.
+ */
+export function agyEffortFamilyModelId(modelId?: string | null): string | undefined {
+  const level = agyInlineEffortLevel(modelId);
+  return level ? modelId!.slice(0, -(level.length + 1)) : undefined;
+}
+
+export function agentCapabilitiesForProviderType(providerType?: string | null, model?: string | null): AgentCapabilities {
+  if (providerType === 'antigravity-gemini-agent' && isAntigravityCliModel(model)) {
+    // `agy acp` publishes its commands (builtins such as /goal and the skills
+    // it discovered) through ACP `available_commands_update` and services
+    // them as a leading `/name` prompt; skills arrive in that same list, so
+    // `skills` stays false. `/compact` is in the list but its ACP behavior has
+    // not been verified, so compaction stays unsupported.
+    return { ...BUILTIN_AGENT_CAPABILITIES[providerType], slashCommands: true, contextReporting: 'context-window' };
+  }
   if (!providerType) {
     return NO_AGENT_CAPABILITIES;
   }
@@ -220,6 +271,7 @@ const BUILTIN_SESSION_DIRECTIVE_SUPPORT: Readonly<Record<AIProviderType, boolean
   claude: false,
   openai: false,
   lmstudio: false,
+  'openai-compatible': false,
   'claude-code-cli': false,
   'claude-code': true,
   'openai-codex': true,

@@ -166,22 +166,22 @@ Do **not** merge with old `PUBLIC_RELEASE_NOTES.md` content. Always rebuild it f
    - Show the release URL
    - State that the alpha prerelease is now the public stable release
 
-## PHASE 5: ANNOTATE POSTHOG
+## PHASE 5: ANNOTATE USERCURRENT
 
-Only public stable releases get an annotation. Interim alpha prereleases never do, so this phase belongs here and nowhere else — do not add it to `/release-alpha`.
+After Phase 4 verifies the stable release, record it in the Nimbalyst project's Production environment in UserCurrent.
 
 1. **Get the release timestamp**:
    ```bash
    gh release view [VERSION] --json publishedAt
    ```
 
-2. **Create the annotation** via the PostHog MCP `exec` tool, matching the existing convention exactly — content is `v[X.Y.Z] released`, nothing more, and no emoji:
-   ```text
-   call annotation-create {"content": "[VERSION] released", "date_marker": "[PUBLISHED_AT]", "scope": "project"}
+2. Confirm the UserCurrent MCP connection is scoped to Nimbalyst Production with `get_install`. Call `list_annotations` for the release timestamp. If a Production release annotation already has the title `[VERSION] released` at that instant, reuse its ID. Otherwise call `annotate` with the following arguments, substituting the actual tag (including its leading `v`) and UTC timestamp:
+   ```json
+   {"title": "[VERSION] released", "kind": "release", "at": "[PUBLISHED_AT]"}
    ```
-   Keep the tag's leading `v` — the annotation text reads `v0.75.5 released`.
+   Omit chart filters so the marker applies across Production charts.
 
-3. **Confirm to the user** that the release marker is on the charts, with the annotation id.
+3. Read the marker back with `list_annotations` and report its ID. If a write times out, check for the marker before retrying.
 
 ## Example Usage
 
@@ -195,5 +195,5 @@ Assistant:
 - Commits the final file
 - Updates the GitHub release notes
 - Clears the prerelease flag
-- Adds the "vX.Y.Z released" PostHog annotation
+- Records the "vX.Y.Z released" annotation in UserCurrent
 ```

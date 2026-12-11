@@ -120,7 +120,9 @@ Each provider also uses a chunk parser adapter that converts SDK-specific stream
 
 ## Real-time updates
 
-`processNewMessages` is called after each raw write. It reads everything past the in-memory watermark, runs the parser, writes canonical events into the session's `InMemoryTranscriptEventStore`, and fires `onEventWritten` once per event. The Electron main process forwards those events to renderer windows over `transcript:event` IPC.
+`processNewMessages` is called after each raw write. It reads everything past the in-memory watermark, runs the parser, writes canonical events into the session's `InMemoryTranscriptEventStore`, and, when the pass ends, fires `onEventWritten` once per event it wrote. The Electron main process forwards those events to renderer windows over `transcript:event` IPC.
+
+A pass that writes more than `LIVE_EVENT_NOTIFY_LIMIT` (200) events is a bulk rebuild, not a streaming turn, and sends none of them. The usual cause is the first new row after the session was evicted from the runtime's cache: the watermark is gone, so the pass replays the whole raw log in a new generation. That history used to be sent event by event to every window, which kept the main process in IPC sends while other sessions streamed (#2063). Instead the transformer fires `onSessionRebuilt` once, main sends `transcript:session-reparsed` with the session id and generation, and each window reloads the session if it holds it. A first read of an uncached session (`getViewMessages`, `getTailEvents`) over the limit fires neither callback: the caller is handed the result, and a window still holding the older generation reloads when the next live event arrives.
 
 ## Mobile sync
 

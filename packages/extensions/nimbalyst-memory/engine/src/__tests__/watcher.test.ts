@@ -1,7 +1,9 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import path from 'node:path';
-import { globBaseDir, computeWatchScope, computeWatchScopes } from '../indexer/watcher.js';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { globBaseDir, computeWatchScope, computeWatchScopes, resolveWatchTargets } from '../indexer/watcher.js';
 import { resolveRoots } from '../roots.js';
 import type { SourceSet } from '../types.js';
 
@@ -50,6 +52,35 @@ describe('computeWatchScope', () => {
       { sourceClass: 'b', include: ['nimbalyst-local/plans/**/*.md'] },
     ]);
     expect(dirs).toEqual(['nimbalyst-local']);
+  });
+});
+
+describe('resolveWatchTargets', () => {
+  it('never watches copies of rule files inside git worktrees', () => {
+    const repo = mkdtempSync(path.join(tmpdir(), 'mem-watch-'));
+    try {
+      for (const rel of [
+        'CLAUDE.md',
+        'packages/app/CLAUDE.md',
+        '.claude/rules/a.md',
+        '.claude/worktrees/wt1/CLAUDE.md',
+        '.claude/worktrees/wt1/.claude/rules/a.md',
+        '.claude/worktrees/wt1/packages/app/AGENTS.md',
+      ]) {
+        mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+        writeFileSync(path.join(repo, rel), '# x');
+      }
+      const sources: SourceSet[] = [
+        { sourceClass: 'claude', include: ['CLAUDE.md', '**/CLAUDE.md'] },
+        { sourceClass: 'rules', include: ['**/.claude/rules/**/*.md', 'AGENTS.md', '**/AGENTS.md'] },
+      ];
+      const targets = resolveWatchTargets(sources, resolveRoots(repo, sources))
+        .map((t) => path.relative(repo, t).split(path.sep).join('/'))
+        .sort();
+      expect(targets).toEqual(['.claude/rules/a.md', 'CLAUDE.md', 'packages/app/CLAUDE.md']);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
   });
 });
 

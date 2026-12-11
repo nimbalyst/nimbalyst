@@ -1,8 +1,10 @@
 /**
- * Routes "scroll to this line" requests to whichever editor is mounted for a
+ * Routes "scroll to this spot" requests to whichever editor is mounted for a
  * file. Line links (a transcript reference like `/abs/path.md:653`, or a Quick
  * Open grep hit) usually target a file that has no tab yet, so the request
- * almost always arrives before there is an editor to service it.
+ * almost always arrives before there is an editor to service it. Heading
+ * links (`guide.md#install-steps`, #2084) are the same shape: the request
+ * carries an `anchor` instead of (or as well as) a line.
  *
  * A request with no handler is therefore held as *pending* and replayed when a
  * handler registers. TabEditor registers only once its editor is mounted and
@@ -16,10 +18,12 @@
  */
 
 export interface EditorRevealPosition {
-  /** 1-based line in the file's on-disk text. */
-  line: number;
+  /** 1-based line in the file's on-disk text. Absent for anchor-only requests. */
+  line?: number;
   /** 1-based column. Honored by Monaco; the rich markdown view is block-granular. */
   column?: number;
+  /** Heading slug after `#` (`guide.md#install-steps`), when the link had one. */
+  anchor?: string;
 }
 
 type EditorRevealHandler = (position: EditorRevealPosition) => void;
@@ -81,6 +85,44 @@ export function registerEditorRevealHandler(
     if (handlersByFilePath.get(filePath) === handler) {
       handlersByFilePath.delete(filePath);
     }
+  };
+}
+
+/** How often, and how many times, a heading reveal retries while the editor's content loads. */
+export const HEADING_REVEAL_POLL_MS = 100;
+export const HEADING_REVEAL_POLL_ATTEMPTS = 20;
+
+/**
+ * Register a handler for `#heading` requests on an editor whose content loads
+ * after it mounts (team documents, personal pages). `tryReveal` returns true
+ * once it scrolled to the heading; until then it is retried every
+ * HEADING_REVEAL_POLL_MS, up to HEADING_REVEAL_POLL_ATTEMPTS more times. A new
+ * request replaces the running poll, and unregistering cancels it, so a tab
+ * closed mid-poll runs nothing against its detached editor.
+ */
+export function registerHeadingRevealHandler(
+  filePath: string,
+  tryReveal: (anchor: string) => boolean,
+): () => void {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const cancel = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+  };
+  const unregister = registerEditorRevealHandler(filePath, ({ anchor }) => {
+    cancel();
+    if (!anchor) return;
+    let attempts = 0;
+    const attempt = () => {
+      timer = null;
+      if (tryReveal(anchor)) return;
+      if (attempts++ < HEADING_REVEAL_POLL_ATTEMPTS) timer = setTimeout(attempt, HEADING_REVEAL_POLL_MS);
+    };
+    attempt();
+  });
+  return () => {
+    cancel();
+    unregister();
   };
 }
 

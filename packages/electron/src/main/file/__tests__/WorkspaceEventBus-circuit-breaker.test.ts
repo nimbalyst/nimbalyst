@@ -1,13 +1,17 @@
 // @vitest-environment node
 /**
- * Tests for the WorkspaceEventBus circuit breaker teardown (issue #629).
+ * Tests for the WorkspaceEventBus native handle teardown (issue #629) and
+ * event storms.
  *
  * On macOS, `fs.watch(recursive:true)` is FSEvents-backed and closing the
- * watcher synchronously from inside its own delivery callback can abort Electron
- * (SIGABRT/SIGTRAP). When an event storm trips the circuit breaker we must:
+ * watcher synchronously from inside its own callback can abort Electron
+ * (SIGABRT/SIGTRAP). When a native failure retires the handle we must:
  *  - NOT close the watcher synchronously inside the watch callback,
  *  - close it on a later tick (setImmediate), and
  *  - close it exactly once no matter how many events arrive in the burst.
+ *
+ * An event storm that overflows the event backlog loses events, not the
+ * handle: it is never closed, and subscribers resync through watch health.
  *
  * These mock fs.watch so we can drive the burst and observe the close timing.
  */
@@ -130,13 +134,20 @@ vi.mock('ignore', () => {
   return { default: createMatcher };
 });
 
+// SessionFileWatcher notifies windows through electron; none exist here.
+vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => [] } }));
+
 // ---------------------------------------------------------------------------
 // Import after mocks are set up
 // ---------------------------------------------------------------------------
 
-import { subscribe, unsubscribe, resetBus, getBusEntryCount } from '../WorkspaceEventBus';
+import { subscribe, unsubscribe, resetBus, getBusEntryCount, addGitignoreBypass, removeGitignoreBypass } from '../WorkspaceEventBus';
 import type { WorkspaceEventListener } from '../WorkspaceEventBus';
 import { logger } from '../../utils/logger';
+import type { FileWatchHealth } from '../../../shared/fileWatchHealth';
+import { SessionFileWatcher } from '../SessionFileWatcher';
+import type { FileSnapshotCache } from '../FileSnapshotCache';
+import { createProjectSyncWatch, PROJECT_SYNC_RESYNC_SETTLE_MS } from '../../services/sync/projectSyncWatch';
 
 // Mirrors the private constant in WorkspaceEventBus. The breaker trips when the
 // oldest entry in the ring buffer (size THRESHOLD) is still within the window,
@@ -161,10 +172,24 @@ function fireWatchEvent(eventType: string, filename: string) {
 }
 
 /** Fire `count` change events in one synchronous burst. */
-function fireBurst(count: number) {
+function fireBurst(count: number, name = 'file') {
   for (let i = 0; i < count; i++) {
-    fireWatchEvent('change', `src/file-${i}.ts`);
+    fireWatchEvent('change', `src/${name}-${i}.ts`);
   }
+}
+
+/** Report a native error from the most recently created watcher. */
+function nativeError(code: string) {
+  const handle = mockFsWatch.mock.results[mockFsWatch.mock.results.length - 1].value;
+  const onError = handle.on.mock.calls.find(([event]: [string]) => event === 'error')[1];
+  onError(Object.assign(new Error(code), { code }));
+}
+
+/** A listener that records every health change it is sent. */
+function recordingListener() {
+  const states: FileWatchHealth[] = [];
+  const listener = { ...createListener(), onHealthChanged: (health: FileWatchHealth) => { states.push(health); } };
+  return { states, listener, changed: () => vi.mocked(listener.onChange).mock.calls.map(([file]) => file) };
 }
 
 /** Resolve after the next setImmediate, flushing deferred teardown. */
@@ -201,15 +226,15 @@ describe('WorkspaceEventBus circuit breaker teardown (#629)', () => {
     Object.defineProperty(process, 'platform', { value: originalPlatform, writable: true });
   });
 
-  it('does NOT close the watcher synchronously inside the burst callback', async () => {
+  it('does NOT close the watcher synchronously inside its failure callback', async () => {
     await subscribe(WORKSPACE, 'sub', createListener());
     const close = latestCloseMock();
 
-    // Enough events to trip the breaker (THRESHOLD + buffer wrap + 1).
-    fireBurst(CIRCUIT_BREAKER_THRESHOLD + 130);
+    fireBurst(100);
+    nativeError('EMFILE');
 
     // The close must be deferred — calling it synchronously from inside the
-    // FSEvents delivery callback is what crashes Electron.
+    // FSEvents callback is what crashes Electron.
     expect(close).not.toHaveBeenCalled();
   });
 
@@ -221,7 +246,7 @@ describe('WorkspaceEventBus circuit breaker teardown (#629)', () => {
     expect(logger.main.info).not.toHaveBeenCalled();
     expect(logger.main.warn).not.toHaveBeenCalled();
 
-    fireBurst(CIRCUIT_BREAKER_THRESHOLD + 130);
+    nativeError('EMFILE');
     expect(logger.main.warn).toHaveBeenCalledWith(
       '[WorkspaceEventBus] Watcher health:',
       expect.objectContaining({ state: 'recovering', workspacePath: WORKSPACE }),
@@ -234,12 +259,43 @@ describe('WorkspaceEventBus circuit breaker teardown (#629)', () => {
     );
   });
 
-  it('recovers delivery to the original subscriber after a storm (#1499)', async () => {
+  it('names the watch limit once per run of ENOSPC failures', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    mockGitignoreReadFileSync.mockImplementation((file: string) => {
+      if (file === '/proc/sys/fs/inotify/max_user_watches') return '524288\n';
+      throw new Error('no .gitignore');
+    });
+    vi.mocked(logger.main.warn).mockClear();
+    await subscribe(WORKSPACE, 'limit', createListener());
+    // The fs.watch mock stands in for chokidar here; only the platform check reads Linux.
+    const failLatest = (code: string) => {
+      const handle = mockFsWatch.mock.results[mockFsWatch.mock.results.length - 1].value;
+      const onError = handle.on.mock.calls.find(([event]: [string]) => event === 'error')[1];
+      Object.defineProperty(process, 'platform', { value: 'linux', writable: true });
+      try { onError(Object.assign(new Error(code), { code })); }
+      finally { Object.defineProperty(process, 'platform', { value: 'darwin', writable: true }); }
+    };
+    const limitWarnings = () => vi.mocked(logger.main.warn).mock.calls
+      .filter(([message]) => String(message).includes('watch limit'));
+
+    failLatest('ENOSPC');
+    expect(limitWarnings()).toEqual([[
+      `[WorkspaceEventBus] inotify watch limit (524288) reached for ${WORKSPACE}; add large folders to .gitignore or raise fs.inotify.max_user_watches. Next retry in 60s.`,
+    ]]);
+    await flushImmediate();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(mockFsWatch).toHaveBeenCalledTimes(2);
+    failLatest('ENOSPC');
+    expect(limitWarnings()).toHaveLength(1);
+  });
+
+  it('recovers delivery to the original subscriber after a native failure (#1499)', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const listener = createListener();
     await subscribe(WORKSPACE, 'window', listener);
     const staleCallback = mockWatcherCallbacks[0];
-    fireBurst(CIRCUIT_BREAKER_THRESHOLD + 130);
+    fireBurst(100);
+    nativeError('EMFILE');
     await flushImmediate();
     vi.mocked(listener.onChange).mockClear();
 
@@ -265,11 +321,12 @@ describe('WorkspaceEventBus circuit breaker teardown (#629)', () => {
     expect(getBusEntryCount()).toBe(0);
   });
 
-  it('closes the watcher on the next tick after tripping', async () => {
+  it('closes the watcher on the next tick after a native failure', async () => {
     await subscribe(WORKSPACE, 'sub', createListener());
     const close = latestCloseMock();
 
-    fireBurst(CIRCUIT_BREAKER_THRESHOLD + 130);
+    fireBurst(100);
+    nativeError('EMFILE');
     expect(close).not.toHaveBeenCalled();
 
     await flushImmediate();
@@ -279,13 +336,15 @@ describe('WorkspaceEventBus circuit breaker teardown (#629)', () => {
     expect(getBusEntryCount()).toBe(1);
   });
 
-  it('closes exactly once even when the burst keeps delivering after the trip', async () => {
+  it('closes exactly once even when the burst keeps delivering after a native failure', async () => {
     await subscribe(WORKSPACE, 'sub', createListener());
     const close = latestCloseMock();
 
-    // Trip, then keep hammering events in the same synchronous burst.
+    // Fail, then keep hammering events and errors in the same synchronous burst.
+    fireBurst(100);
+    nativeError('EMFILE');
     fireBurst(CIRCUIT_BREAKER_THRESHOLD + 130);
-    fireBurst(2000);
+    nativeError('EMFILE');
 
     expect(close).not.toHaveBeenCalled();
     await flushImmediate();
@@ -304,6 +363,165 @@ describe('WorkspaceEventBus circuit breaker teardown (#629)', () => {
     expect(getBusEntryCount()).toBe(1);
 
     unsubscribe(WORKSPACE, 'sub');
+  });
+
+  it('C2: keeps the native handle through a backlog overflow and resyncs its subscribers', async () => {
+    const { states, listener, changed } = recordingListener();
+    await subscribe(WORKSPACE, 'overflow', listener);
+    const close = latestCloseMock();
+
+    fireBurst(CIRCUIT_BREAKER_THRESHOLD + 130);
+    fireWatchEvent('change', 'after-drop.md');
+    await vi.waitFor(() => expect(states).toHaveLength(4));
+
+    expect(states).toEqual([
+      expect.objectContaining({ state: 'starting' }),
+      expect.objectContaining({ state: 'watching' }),
+      expect.objectContaining({ state: 'recovering', reason: 'event_queue_overflow' }),
+      expect.objectContaining({ state: 'watching' }),
+    ]);
+    // The dropped backlog is gone; everything after it arrived, in order.
+    const files = changed();
+    // The burst and the event after it, less the 16,384 dropped.
+    expect(files).toHaveLength(CIRCUIT_BREAKER_THRESHOLD + 130 + 1 - CIRCUIT_BREAKER_THRESHOLD);
+    expect(files.at(-1)).toBe(`${WORKSPACE}/after-drop.md`);
+    const indices = files.slice(0, -1).map(file => Number(/file-(\d+)/.exec(file)![1]));
+    expect(indices).toEqual([...indices].sort((a, b) => a - b));
+    await flushImmediate();
+    expect(mockFsWatch).toHaveBeenCalledTimes(1);
+    expect(close).not.toHaveBeenCalled();
+    fireWatchEvent('change', 'later.md');
+    expect(listener.onChange).toHaveBeenLastCalledWith(`${WORKSPACE}/later.md`, undefined);
+    expect(states).toHaveLength(4);
+  });
+
+  it('C3: publishes one recovering and one watching for repeated overflows, after the last backlog is delivered', async () => {
+    vi.mocked(logger.main.warn).mockClear();
+    vi.mocked(logger.main.info).mockClear();
+    const { states, listener, changed } = recordingListener();
+    let deliveredAtWatching = -1;
+    listener.onHealthChanged = (health) => {
+      states.push(health);
+      if (health.state === 'watching') deliveredAtWatching = changed().length;
+    };
+    await subscribe(WORKSPACE, 'storm', listener);
+
+    fireBurst(CIRCUIT_BREAKER_THRESHOLD + 130);
+    fireBurst(CIRCUIT_BREAKER_THRESHOLD + 130, 'second');
+    await vi.waitFor(() => expect(states).toHaveLength(4));
+    for (let i = 0; i < 5; i++) await flushImmediate();
+
+    expect(states.map(health => health.state)).toEqual(['starting', 'watching', 'recovering', 'watching']);
+    expect(deliveredAtWatching).toBe(changed().length);
+    expect(changed().at(-1)).toBe(`${WORKSPACE}/src/second-${CIRCUIT_BREAKER_THRESHOLD + 129}.ts`);
+    expect(mockFsWatch).toHaveBeenCalledTimes(1);
+    // One warn when the episode starts and one info when it ends; nothing per event or per drop.
+    expect(vi.mocked(logger.main.warn).mock.calls).toEqual([[
+      '[WorkspaceEventBus] Watcher health:',
+      expect.objectContaining({ state: 'recovering', reason: 'event_queue_overflow', dropped: CIRCUIT_BREAKER_THRESHOLD }),
+    ]]);
+    expect(vi.mocked(logger.main.info).mock.calls).toEqual([[
+      '[WorkspaceEventBus] Watcher health:',
+      expect.objectContaining({ state: 'watching', dropped: 2 * CIRCUIT_BREAKER_THRESHOLD, durationMs: expect.any(Number) }),
+    ]]);
+  });
+
+  it('C4: a native error during an overflow episode closes the handle and retries on the normal schedule', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const { states, listener, changed } = recordingListener();
+    await subscribe(WORKSPACE, 'episode-error', listener);
+    const close = latestCloseMock();
+
+    fireBurst(CIRCUIT_BREAKER_THRESHOLD + 130);
+    const delivered = changed().length;
+    nativeError('EMFILE');
+    expect(states.at(-1)).toMatchObject({ state: 'recovering', reason: 'EMFILE', nextRetryAt: Date.now() + 1000 });
+    expect(close).not.toHaveBeenCalled();
+    await flushImmediate();
+    expect(close).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(mockFsWatch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mockFsWatch).toHaveBeenCalledTimes(2);
+    // The retired handle's backlog and resync never reach subscribers.
+    expect(changed()).toHaveLength(delivered);
+    expect(states.map(health => health.state)).toEqual(['starting', 'watching', 'recovering', 'recovering', 'starting', 'watching']);
+
+    // The replacement starts clean: its own overflow opens a new episode.
+    fireBurst(CIRCUIT_BREAKER_THRESHOLD + 130, 'replacement');
+    await vi.waitFor(() => expect(states).toHaveLength(8));
+    expect(states.slice(6)).toEqual([
+      expect.objectContaining({ state: 'recovering', reason: 'event_queue_overflow' }),
+      expect.objectContaining({ state: 'watching' }),
+    ]);
+  });
+
+  it('C4: stopping during an overflow episode closes the kept handle and publishes nothing more', async () => {
+    vi.mocked(logger.main.debug).mockClear();
+    const { states, listener, changed } = recordingListener();
+    await subscribe(WORKSPACE, 'episode-stop', listener);
+    const close = latestCloseMock();
+
+    fireBurst(CIRCUIT_BREAKER_THRESHOLD + 130);
+    fireBurst(1000, 'late');
+    await flushImmediate();
+    // One batch of the backlog after the drop is out; the handle is still open.
+    expect(close).not.toHaveBeenCalled();
+    expect(states.at(-1)).toMatchObject({ state: 'recovering', reason: 'event_queue_overflow' });
+
+    const delivered = changed().length;
+    unsubscribe(WORKSPACE, 'episode-stop');
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(logger.main.debug).toHaveBeenCalledWith(
+      '[WorkspaceEventBus] Watcher health:',
+      expect.objectContaining({ state: 'stopped', workspacePath: WORKSPACE }),
+    );
+    for (let i = 0; i < 10; i++) await flushImmediate();
+    expect(changed()).toHaveLength(delivered);
+    expect(states.map(health => health.state)).toEqual(['starting', 'watching', 'recovering', 'stopped']);
+    expect(mockFsWatch).toHaveBeenCalledTimes(1);
+    expect(getBusEntryCount()).toBe(0);
+  });
+
+  it('PM0-2: subscribers that join during an overflow episode mark it at once and resync once after it ends', async () => {
+    // Faked for doc sync's settle wait; the queue drains on real turns.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { states, listener } = recordingListener();
+    await subscribe(WORKSPACE, 'first', listener);
+    fireBurst(CIRCUIT_BREAKER_THRESHOLD + 130);
+    expect(states.at(-1)).toMatchObject({ state: 'recovering', reason: 'event_queue_overflow' });
+
+    // Both join mid-episode; the bus hands each `recovering` inside subscribe.
+    const resync = vi.fn();
+    const watch = createProjectSyncWatch(WORKSPACE, 'project-sync', { addGitignoreBypass, removeGitignoreBypass }, {
+      saved: vi.fn(), deleted: vi.fn(), isOwnWrite: () => false, wikiCreated: vi.fn(), resync,
+    });
+    await subscribe(WORKSPACE, 'project-sync', watch.listener);
+    const onWatcherLoss = vi.fn();
+    const session = new SessionFileWatcher();
+    const cache = { getBeforeState: vi.fn(async () => null), updateSnapshot: vi.fn() } as unknown as FileSnapshotCache;
+    await session.start(WORKSPACE, 'session', cache, undefined, onWatcherLoss);
+    expect(onWatcherLoss).toHaveBeenCalledTimes(1);
+    expect(onWatcherLoss).toHaveBeenCalledWith(expect.objectContaining({ state: 'recovering', reason: 'event_queue_overflow' }));
+    expect(resync).not.toHaveBeenCalled();
+
+    // The episode ends once the backlog after the drop is delivered: count turns, not time.
+    for (let turns = 0; states.at(-1)?.state !== 'watching'; turns++) {
+      if (turns > 100_000) throw new Error('the overflow episode never ended');
+      await flushImmediate();
+    }
+    await flushImmediate();
+    expect(resync).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(PROJECT_SYNC_RESYNC_SETTLE_MS);
+    await flushImmediate();
+    expect(resync).toHaveBeenCalledTimes(1);
+    expect(onWatcherLoss).toHaveBeenCalledTimes(1);
+    expect(states.map(health => health.state)).toEqual(['starting', 'watching', 'recovering', 'watching']);
+
+    await session.stop();
+    unsubscribe(WORKSPACE, 'project-sync');
+    watch.dispose();
   });
 });
 

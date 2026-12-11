@@ -108,6 +108,91 @@ export function persistedTasks(tasks: Iterable<TrackedSystemTask>): Array<Omit<T
   return Array.from(tasks, ({ pendingTerminalNotification: _held, ...task }) => task);
 }
 
+/**
+ * Move a shell the CLI acknowledged as launched into `tasks` on the first task
+ * event that names it, before that event is applied. The acknowledgement already
+ * proved it backgrounded; until then it lives only in `acknowledged`. Returns the
+ * chunk to apply (a task_started is marked backgrounded) and whether `tasks`
+ * changed. A shell that may still be running is never left in neither (V1-20).
+ *
+ * State after the event, for each task event the CLI sends (the adapter passes
+ * only these four subtypes) and each prior state. "running" and "terminal" are
+ * the tracked entry's status; draining means the lead's turn already ended.
+ *
+ * | Event                                   | Acknowledged only                 | Tracked running                  | Unknown                     |
+ * |-----------------------------------------|-----------------------------------|----------------------------------|-----------------------------|
+ * | task_started                            | tracked running (backgrounded)    | tracked running (entry replaced) | tracked running             |
+ * | task_progress                           | tracked running                   | tracked running                  | unknown (ignored)           |
+ * | task_updated pending/running/paused     | tracked running                   | tracked running                  | unknown (ignored)           |
+ * | task_updated completed/failed/killed    | tracked terminal; while draining  | same as acknowledged only        | unknown (ignored)           |
+ * |                                         | tracked running (only a           |                                  |                             |
+ * |                                         | notification ends it then)        |                                  |                             |
+ * | task_updated, no status or no patch     | tracked running                   | tracked running                  | unknown (ignored)           |
+ * | task_notification (any status)          | tracked terminal, result recorded | tracked terminal, result recorded| unknown (ignored)           |
+ *
+ * Unknown means the CLI never told us it launched the task, so there is nothing
+ * to keep open for it. Corrected and extended by V1-21: the Unknown column's
+ * notification row, and a fourth prior state, tracked terminal (completed,
+ * failed, stopped, killed, or reaped when its CLI ended). Terminal is absorbing:
+ *
+ * | Event                                   | Tracked terminal                                    | Unknown                                    |
+ * |-----------------------------------------|-----------------------------------------------------|--------------------------------------------|
+ * | task_started                            | unchanged (ignored); with is_backgrounded: true,    | tracked running                            |
+ * |                                         | a held result is released once                      |                                            |
+ * | task_progress                           | still terminal (usage counters only)                | unknown (ignored)                          |
+ * | task_updated pending/running/paused     | unchanged                                           | unknown (ignored)                          |
+ * | task_updated completed/failed/killed    | unchanged                                           | unknown (ignored)                          |
+ * | task_updated, no status or no patch     | still terminal (description, background flag only)  | unknown (ignored)                          |
+ * | task_updated is_backgrounded: true      | still terminal; a held result is released once      | unknown (ignored)                          |
+ * | (any status)                            |                                                     |                                            |
+ * | launch acknowledgement (tool_result)    | still terminal; a held result is released once      | acknowledged (adoptAcknowledgedLaunch)     |
+ * | task_notification, result not recorded  | terminal with the notification's status, recorded   | tracked terminal, result held until a      |
+ * |                                         | (or held without background evidence)               | launch acknowledgement for the id          |
+ * | task_notification, result recorded      | unchanged, not recorded again                       | n/a                                        |
+ *
+ * In every row the shell leaves `acknowledged` only into a tracked entry, which
+ * stays running until a terminal event, and an ended task never runs again. No
+ * row creates a running entry except task_started for a task not known to have
+ * ended. Task ids are treated as single use: the CLI generates a fresh id for
+ * each launch, and nothing we have seen reuses one for a new run.
+ *
+ * Every carrier of background evidence goes through recordBackgroundEvidence,
+ * which releases a held result exactly once (`terminalNotified`). A result held
+ * with no evidence ever arriving is kept with its ended entry until the entry is
+ * pruned (FINISHED_TASK_RETENTION) or the provider goes away; it is never
+ * released on a timer, because without evidence the task may have run in the
+ * foreground and its result is already part of the turn.
+ */
+export function adoptAcknowledgedLaunch(params: {
+  subtype: string;
+  chunk: any;
+  tasks: Map<string, TrackedSystemTask>;
+  acknowledged: Set<string>;
+}): { chunk: any; changed: boolean } {
+  const { subtype, chunk, tasks, acknowledged } = params;
+  const taskId = chunk?.task_id;
+  if (typeof taskId !== 'string' || !acknowledged.has(taskId)) return { chunk, changed: false };
+  acknowledged.delete(taskId);
+  if (subtype === 'task_started') {
+    return { chunk: chunk.is_backgrounded === true ? chunk : { ...chunk, is_backgrounded: true }, changed: false };
+  }
+  if (tasks.has(taskId)) return { chunk, changed: false };
+  const description = typeof chunk.description === 'string' ? chunk.description
+    : typeof chunk.patch?.description === 'string' ? chunk.patch.description : '';
+  tasks.set(taskId, {
+    taskId,
+    description,
+    taskType: 'local_bash',
+    status: 'running',
+    startedAt: Date.now(),
+    isBackgrounded: true,
+    toolCount: 0,
+    tokenCount: 0,
+    durationMs: 0,
+  });
+  return { chunk, changed: true };
+}
+
 export interface ApplySystemTaskChunkParams {
   subtype: string;
   chunk: any;
@@ -130,6 +215,18 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
   const log = params.log ?? (() => {});
 
   if (subtype === 'task_started') {
+    const prior = tasks.get(chunk.task_id);
+    // Terminal is absorbing: a start that arrives after the task ended (its
+    // notification overtook it, or it was reaped) must not make it running
+    // again, or the drain waits for a task that already finished (V1-21).
+    if (prior && prior.status !== 'running') {
+      log(`[CLAUDE-CODE] SUBAGENT_TASK start after end ignored: id=${chunk.task_id} status=${prior.status}`);
+      // Its background evidence still counts: it releases a result held for
+      // lack of it, once (V1-22).
+      return chunk.is_backgrounded === true && recordBackgroundEvidence(prior, notifications);
+    }
+    // Evidence already recorded for this id (its launch acknowledgement) is kept.
+    const wasBackgrounded = prior?.isBackgrounded === true;
     tasks.set(chunk.task_id, {
       taskId: chunk.task_id,
       description: chunk.description || '',
@@ -139,7 +236,7 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
       // The CLI reports foregroundness here for every task it tracks, ordinary
       // foreground Bash calls included. Preserve the absent case as undefined —
       // "no signal" is not "backgrounded". See #1493.
-      isBackgrounded: typeof chunk.is_backgrounded === 'boolean' ? chunk.is_backgrounded : undefined,
+      isBackgrounded: wasBackgrounded || (typeof chunk.is_backgrounded === 'boolean' ? chunk.is_backgrounded : undefined),
       toolUseId: chunk.tool_use_id,
       toolCount: 0,
       tokenCount: 0,
@@ -150,7 +247,36 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
   }
 
   const existing = tasks.get(chunk.task_id);
-  if (!existing) return false;
+  if (!existing) {
+    // A notification for a task we never saw start or acknowledged. Keep it as
+    // ended, so a start that arrives later cannot open a running entry for it,
+    // and hold its result: only a launch acknowledgement for the id can show it
+    // ran in the background and release it (recordBackgroundEvidence).
+    if (subtype !== 'task_notification' || typeof chunk.task_id !== 'string') return false;
+    const status = chunk.status === 'failed' || chunk.status === 'stopped' ? chunk.status : 'completed';
+    tasks.set(chunk.task_id, {
+      taskId: chunk.task_id,
+      description: typeof chunk.description === 'string' ? chunk.description : '',
+      status,
+      startedAt: Date.now(),
+      toolUseId: chunk.tool_use_id,
+      toolCount: 0,
+      tokenCount: 0,
+      durationMs: 0,
+      summary: chunk.summary,
+      pendingTerminalNotification: {
+        taskId: chunk.task_id,
+        description: typeof chunk.description === 'string' ? chunk.description : '',
+        status,
+        summary: chunk.summary,
+        outputFile: chunk.output_file,
+        killedByTeardown: false,
+        elapsedMs: 0,
+      },
+    });
+    log(`[CLAUDE-CODE] SUBAGENT_TASK notification for an unseen task: id=${chunk.task_id} status=${status}; result held`);
+    return true;
+  }
 
   if (subtype === 'task_progress') {
     existing.toolCount = chunk.usage?.tool_uses ?? existing.toolCount;
@@ -161,6 +287,8 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
   }
 
   if (subtype === 'task_notification') {
+    // Its result was already recorded: a repeat changes nothing (V1-21).
+    if (existing.terminalNotified) return false;
     existing.status = chunk.status || 'completed';
     existing.summary = chunk.summary;
     if (chunk.usage) {
@@ -189,6 +317,9 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
         // A 'stopped' that arrives after our grace timer closed the stream is
         // our own kill, not a user stop — report it as one. #1355.
         killedByTeardown: status === 'stopped' && graceExpired,
+        ...(status === 'stopped' && existing.taskType === 'local_bash'
+          && typeof chunk.summary === 'string' && chunk.summary.endsWith(' was stopped after reaching its background time limit')
+          && { backgroundDeadlineReached: true }),
         elapsedMs: Date.now() - existing.startedAt,
       };
       if (shouldRecordTerminalNotification(existing, draining)) {
@@ -211,16 +342,20 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
     if (!patch || typeof patch !== 'object') return false;
     // Promotion only. A patch never demotes a task the launch acknowledgement
     // already proved backgrounded.
-    if (patch.is_backgrounded === true) existing.isBackgrounded = true;
+    // The evidence also releases a result held for lack of it, once (V1-22).
+    if (patch.is_backgrounded === true) recordBackgroundEvidence(existing, notifications);
     if (typeof patch.description === 'string' && patch.description) existing.description = patch.description;
     // While draining, terminal status comes ONLY from task_notification —
     // settling on the (earlier) terminal patch exits the drain loop before the
     // notification is read, and the wake continuation never fires.
+    // Terminal is absorbing: a late patch neither revives an ended task nor
+    // rewrites how it ended (V1-21).
+    const ended = existing.status !== 'running';
     const mapped = mapTaskUpdatedPatchStatus(patch.status);
-    if (shouldApplyTaskUpdatedStatus(mapped, draining)) {
+    if (!ended && shouldApplyTaskUpdatedStatus(mapped, draining)) {
       existing.status = mapped!;
     }
-    if (typeof patch.error === 'string' && patch.error) existing.summary = patch.error;
+    if (!ended && typeof patch.error === 'string' && patch.error) existing.summary = patch.error;
     return true;
   }
 

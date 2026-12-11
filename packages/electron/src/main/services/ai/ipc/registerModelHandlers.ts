@@ -5,7 +5,9 @@ import { getWindowIdForWindow, resolveActiveWorkspacePathForWindowId } from '../
 import { getAgentWorkflowService } from '../../AgentWorkflowService';
 import { safeSend } from '.././aiServiceUtils';
 import { claudeCliSessionSupportsPlugins } from '.././claudeCliLauncherSingleton';
-import { isModelEnabled, resolveProviderEnabled } from '.././modelEnablementFilter';
+import { resolveProviderEnabled } from '.././modelEnablementFilter';
+import { listEnabledModels } from '../enabledModelCatalog';
+import { installModelCatalogBroadcast, startServersForModelMenu } from '../modelMenuDiscovery';
 import { type AIServiceContext } from './AIServiceContext';
 import { ModelRegistry, ProviderFactory } from '@nimbalyst/runtime/ai/server';
 import { type AIProviderType } from '@nimbalyst/runtime/ai/server/types';
@@ -18,10 +20,14 @@ import { BrowserWindow } from 'electron';
  * report); `ai:getModels` is the enabled subset the pickers actually offer.
  */
 export function registerModelHandlers(ctx: AIServiceContext): void {
-  // Get ALL available models for configuration UI
-  safeHandle('ai:getAllModels', async (event) => {
+  installModelCatalogBroadcast();
+
+  // Get ALL available models for configuration UI. `options.startGeminiServer`
+  // is passed only when the Gemini settings page opens (D14, #1895).
+  safeHandle('ai:getAllModels', async (event, options?: unknown) => {
     // Clear cache to get fresh models
     ModelRegistry.clearCache();
+    startServersForModelMenu(options, ctx.getNormalizedProviderSettings() as Record<string, any>);
 
     // Settings lists OpenCode's discovered models as checkboxes, so this read
     // is scoped to the sending window's project too -- see ai:getModels.
@@ -51,6 +57,7 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
       enabledSet.add('antigravity-gemini-agent');
     }
     if (providerSettings['lmstudio']?.enabled === true) enabledSet.add('lmstudio');
+    if (providerSettings['openai-compatible']?.enabled === true) enabledSet.add('openai-compatible');
 
     const modelsConfig = {
       ...apiKeys,
@@ -103,6 +110,13 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
       workspacePath?: string;
       sessionId?: string;
       provider?: string | null;
+      model?: string | null;
+      /**
+       * Where the session's agent actually runs (a worktree session's worktree).
+       * A per-workspace native catalog is read from here; workflows still come
+       * from `workspacePath`.
+       */
+      catalogWorkspacePath?: string | null;
     }
   ) => {
     try {
@@ -115,7 +129,10 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
       const nativeCatalog = ctx.getProviderWorkflowCatalog({
         sessionId: request.sessionId,
         provider: resolvedProvider,
+        model: request.model,
+        workspacePath: request.catalogWorkspacePath || request.workspacePath,
       });
+      const descriptions = nativeCatalog.commandDescriptions ?? {};
 
       // NIM-845: for a genuine claude-code-cli session, hide extension-plugin
       // (namespaced) commands when the resolved `claude` is too old to accept
@@ -126,7 +143,8 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
 
       const workflows = await getAgentWorkflowService(request.workspacePath).listEntries({
         provider: resolvedProvider,
-        nativeCommands: nativeCatalog.commands,
+        nativeCommands: nativeCatalog.commands.map(name =>
+          descriptions[name] ? { name, description: descriptions[name] } : name),
         nativeSkills: nativeCatalog.skills,
         excludePluginCommands,
       });
@@ -159,7 +177,10 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
   });
 
   // Get ENABLED models for actual use
-  safeHandle('ai:getModels', async (event) => {
+  // `options.startGeminiServer` is passed only when the model menu opens
+  // (D14, #1895); mounting a picker, mobile sync and refreshes pass nothing.
+  safeHandle('ai:getModels', async (event, options?: unknown) => {
+    startServersForModelMenu(options, ctx.getNormalizedProviderSettings() as Record<string, any>);
     // console.log('[AIService] ai:getModels called - fetching enabled models');
     // OpenCode resolves its provider set from project config, so this listing
     // is workspace-scoped even though every other provider is global. Resolve
@@ -168,137 +189,12 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
     const workspacePath = resolveActiveWorkspacePathForWindowId(
       getWindowIdForWindow(BrowserWindow.fromWebContents(event.sender)),
     ) ?? undefined;
-    const providerSettings = ctx.getNormalizedProviderSettings() as Record<AIProviderType, any>;
-    const apiKeys = getProviderCredentials().availableKeys();
-    const claudeCodeSettings = providerSettings['claude-code'] || {};
-
-    // console.log('[AIService] ai:getModels - claude-code settings:', {
-    //   enabled: claudeCodeSettings.enabled,
-    //   models: claudeCodeSettings.models
-    // });
-
-    // Build enabled providers map (needed before fetching to skip disabled providers)
-    const enabledProviders: Record<AIProviderType, { enabled: boolean; models?: string[]; hiddenModels?: string[] }> = {
-      'claude': {
-        enabled: providerSettings['claude']?.enabled === true && !!apiKeys['anthropic'],
-        models: providerSettings['claude']?.models,
-        hiddenModels: providerSettings['claude']?.hiddenModels
-      },
-      'claude-code': {
-        // Respect the user's toggle but don't require an API key—Claude Code uses CLI auth
-        enabled: claudeCodeSettings.enabled !== false,
-        models: claudeCodeSettings.models,
-        hiddenModels: claudeCodeSettings.hiddenModels
-      },
-      'claude-code-cli': {
-        // Genuine `claude` CLI in a terminal. Off by default — it's a workflow
-        // preference, not the way to use a Claude subscription. No API key
-        // required; the CLI uses its own login.
-        enabled: resolveProviderEnabled('claude-code-cli', providerSettings['claude-code-cli']),
-        models: providerSettings['claude-code-cli']?.models,
-        hiddenModels: providerSettings['claude-code-cli']?.hiddenModels
-      },
-      'openai': {
-        enabled: providerSettings['openai']?.enabled === true && !!apiKeys['openai'],
-        models: providerSettings['openai']?.models,
-        hiddenModels: providerSettings['openai']?.hiddenModels
-      },
-      // These four each authenticate through their own CLI or config, so no
-      // API key is required -- but they still need models/hiddenModels
-      // forwarded, or hiding a model in Settings does nothing to the session
-      // picker (#1382).
-      'openai-codex': {
-        enabled: providerSettings['openai-codex']?.enabled === true,
-        models: providerSettings['openai-codex']?.models,
-        hiddenModels: providerSettings['openai-codex']?.hiddenModels
-      },
-      'openai-codex-acp': {
-        enabled: providerSettings['openai-codex-acp']?.enabled === true,
-        models: providerSettings['openai-codex-acp']?.models,
-        hiddenModels: providerSettings['openai-codex-acp']?.hiddenModels
-      },
-      'opencode': {
-        enabled: providerSettings['opencode']?.enabled === true,
-        models: providerSettings['opencode']?.models,
-        hiddenModels: providerSettings['opencode']?.hiddenModels
-      },
-      'copilot-cli': {
-        enabled: providerSettings['copilot-cli']?.enabled === true,
-        models: providerSettings['copilot-cli']?.models,
-        hiddenModels: providerSettings['copilot-cli']?.hiddenModels
-      },
-      'grok-build': {
-        enabled: resolveProviderEnabled('grok-build', providerSettings['grok-build']),
-        models: providerSettings['grok-build']?.models,
-        hiddenModels: providerSettings['grok-build']?.hiddenModels
-      },
-      'cursor-agent': {
-        enabled: resolveProviderEnabled('cursor-agent', providerSettings['cursor-agent']),
-        models: providerSettings['cursor-agent']?.models,
-        hiddenModels: providerSettings['cursor-agent']?.hiddenModels
-      },
-      'antigravity-gemini-agent': {
-        enabled: resolveProviderEnabled(
-          'antigravity-gemini-agent',
-          providerSettings['antigravity-gemini-agent'],
-        ),
-        models: providerSettings['antigravity-gemini-agent']?.models,
-        hiddenModels: providerSettings['antigravity-gemini-agent']?.hiddenModels
-      },
-      'lmstudio': {
-        enabled: providerSettings['lmstudio']?.enabled === true,
-        models: providerSettings['lmstudio']?.models,
-        hiddenModels: providerSettings['lmstudio']?.hiddenModels
-      }
-    };
-
-    // Only fetch models from enabled providers (avoids network errors for disabled ones like LMStudio)
-    const enabledProviderSet = new Set(
-      (Object.entries(enabledProviders) as [AIProviderType, { enabled: boolean }][])
-        .filter(([, v]) => v.enabled)
-        .map(([k]) => k)
-    );
-    const modelsConfig = {
-      ...apiKeys,
-      lmstudio_url: providerSettings['lmstudio']?.baseUrl || 'http://127.0.0.1:8234'
-    };
-    const allModels = await ModelRegistry.getAllModels(modelsConfig, workspacePath, enabledProviderSet);
-
-    // const claudeCodeModels = allModels.filter(m => m.provider === 'claude-code');
-    // console.log('[AIService] ai:getModels - claude-code models from registry:',
-    //   claudeCodeModels.map(m => ({ id: m.id, name: m.name })));
-
-    // Filter to only enabled models. The gate is extracted to a pure,
-    // unit-tested function so the claude-code family (SDK + CLI) can't silently
-    // hide a shipped variant again (NIM-1486).
-    const enabledModels = allModels.filter(model =>
-      isModelEnabled(model, enabledProviders[model.provider as AIProviderType]),
-    );
-
-    // Surface extension-contributed agent providers (aiAgentProviders) in the
-    // picker. The built-in `enabledProviders` map is keyed on AIProviderType,
-    // so the filter above drops them; append after it. Each registered,
-    // non-denied entry contributes its manifest models under its flat
-    // contribution id -- the value session.provider carries and the host-side
-    // resolver (providerResolution.ts) looks up. Descriptor/affordance shape
-    // flagged for Greg's call in the seed PR.
-    const providerLabels: Record<string, string> = {};
-    const providerIcons: Record<string, string> = {};
-    for (const agentEntry of getAgentProviderRegistry().list()) {
-      if (agentEntry.status === 'denied') continue;
-      providerLabels[agentEntry.contributionId] =
-        agentEntry.contribution.displayName || agentEntry.contributionId;
-      if (agentEntry.contribution.icon) {
-        providerIcons[agentEntry.contributionId] = agentEntry.contribution.icon;
-      }
-      for (const m of agentEntry.contribution.models ?? []) {
-        enabledModels.push({
-          id: m.id,
-          name: m.name,
-          provider: agentEntry.contributionId as AIProviderType,
-        });
-      }
-    }
+    const { models: enabledModels, providers: enabledProviders, providerLabels, providerIcons } =
+      await listEnabledModels({
+        providerSettings: ctx.getNormalizedProviderSettings(),
+        apiKeys: getProviderCredentials().availableKeys(),
+        workspacePath,
+      });
 
     // Group ENABLED models by provider (not all models)
     const grouped: Record<string, any[]> = {};

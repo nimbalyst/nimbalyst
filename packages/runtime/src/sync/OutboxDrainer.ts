@@ -89,6 +89,13 @@ const CONFIRMED_REVOCATION_CODES = new Set([
   // transient one: retrying replays the same refused update on every
   // reconnect, forever, instead of telling the user the document is read-only.
   "document_read_only",
+  // A commenter's docUpdate that changed more than the comment threads. The
+  // room closes the socket (4009): later updates from that Y.Doc's client
+  // depend on the refused one, so a retry can only be refused again.
+  "document_comment_update_refused",
+  // A commenter's docCompact. Not terminal (the socket stays open), but a
+  // commenter can never compact, so retrying is pointless.
+  "document_comment_forbidden",
 ]);
 
 /** Unknown and write-barrier codes are retryable by design. */
@@ -137,7 +144,7 @@ export class OutboxDrainer {
    * `respectBackoff` is for the unconditional periodic cadence only. An
    * event-driven trigger — network restored, auth restored, a live provider
    * detaching — is new information that the previous failure may no longer
-   * apply, so it always retries immediately.
+   * apply. A repeatedly missing room keeps its own backoff on those events.
    */
   drainOnce(
     accountId?: string,
@@ -203,7 +210,11 @@ export class OutboxDrainer {
         });
       }
 
-      if (respectBackoff && document.lastAttemptAt !== null) {
+      // Detaching an unrelated tab or refreshing credentials cannot make a
+      // long-missing room appear. Keep its batches durable and retry when due.
+      const missingRoom = document.maxAttemptCount >= OUTBOX_STUCK_ATTEMPTS &&
+        document.lastErrorCode === "Outbox drain WebSocket rejected with HTTP 404";
+      if ((respectBackoff || missingRoom) && document.lastAttemptAt !== null) {
         const waitUntil =
           document.lastAttemptAt + outboxRetryDelayMs(document.maxAttemptCount);
         if (this.now() < waitUntil) {

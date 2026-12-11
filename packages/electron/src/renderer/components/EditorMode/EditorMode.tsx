@@ -3,10 +3,15 @@ import React, { useCallback, useEffect, useRef, useState, useImperativeHandle, f
 import { useSetAtom, useAtomValue, useAtom } from 'jotai';
 import type { ConfigTheme } from '@nimbalyst/runtime';
 import { asTeamJwt } from '@nimbalyst/runtime/auth/jwtScopes';
-import { useTabsActions, useTabNavigationShortcuts, type TabData } from '../../contexts/TabsContext';
+import { useActiveTabFileInfo, useTabsActions, useTabNavigationShortcuts, type TabData } from '../../contexts/TabsContext';
 import { useRepresentedFileSync } from '../../hooks/useRepresentedFileSync';
 import { store, editorDirtyAtom, makeEditorKey } from '@nimbalyst/runtime/store';
 import { fileDeletedAtomFamily } from '../../store/atoms/fileWatch';
+import {
+  AGENT_BROWSER_CLOSE_EVENT,
+  virtualBrowserTabBaseUri,
+  type AgentBrowserCloseEventDetail,
+} from '../../utils/agentBrowserTab';
 import { pushNavigationEntryAtom, isRestoringNavigationAtom, historyDialogFileAtom } from '../../store';
 import { newBrowserTabRequestAtom, newMockupRequestAtom } from '../../store/atoms/appCommands';
 import { useTabNavigation } from '../../hooks/useTabNavigation';
@@ -53,7 +58,7 @@ export interface EditorModeRef {
   reopenLastClosedTab: () => Promise<void>;
   handleOpen: () => Promise<void>;
   handleSaveAs: () => Promise<void>;
-  selectFile: (filePath: string) => Promise<void>;
+  selectFile: (filePath: string, options?: { switchToTab?: boolean }) => Promise<void>;
   openHistoryDialog: () => void;
   toggleSidebarCollapsed: () => void;
   toggleAIChatCollapsed: () => void;
@@ -268,6 +273,23 @@ const EditorMode = forwardRef<EditorModeRef, EditorModeProps>(function EditorMod
     return unsubscribe;
   }, [tabsActions]);
 
+  // Close the tab of a browser session that ended in main (agent
+  // close_session, idle reaper) so it does not recreate the page later.
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<AgentBrowserCloseEventDetail>).detail;
+      if (!detail?.baseUri) return;
+      for (const tab of tabsActions.getSnapshot().tabs.values()) {
+        if (tab.filePath && virtualBrowserTabBaseUri(tab.filePath) === detail.baseUri) {
+          e.preventDefault();
+          tabsActions.removeTab(tab.id);
+        }
+      }
+    };
+    window.addEventListener(AGENT_BROWSER_CLOSE_EVENT, handler);
+    return () => window.removeEventListener(AGENT_BROWSER_CLOSE_EVENT, handler);
+  }, [tabsActions]);
+
   // Subscribe to file-deleted atoms for every currently-open tab path so the
   // EditorMode tab is closed on delete. Routes through the central atom
   // (updated by store/listeners/fileChangeListeners.ts) to keep all tab
@@ -401,22 +423,11 @@ const EditorMode = forwardRef<EditorModeRef, EditorModeProps>(function EditorMod
   }, []); // No dependencies - uses refs for all mutable state
 
 
-  // Get current file info imperatively from tabsActions
-  // Note: This doesn't subscribe to changes - TabContent will subscribe and pass data down
-  const getCurrentFileInfo = useCallback(() => {
-    const store = tabsActions.getSnapshot();
-    if (!store.activeTabId) return { filePath: null, fileName: null };
-    const activeTab = store.tabs.get(store.activeTabId);
-    return {
-      filePath: activeTab?.filePath || null,
-      fileName: activeTab?.fileName || null
-    };
-  }, [tabsActions]);
-
-  // For effects that need current file path, we read it imperatively
-  const currentFileInfo = getCurrentFileInfo();
-  const currentFilePath = currentFileInfo.filePath;
-  const currentFileName = currentFileInfo.fileName;
+  // Subscribed, not read imperatively: the chat sidebar's "Context: <file>"
+  // indicator comes from this value, and an imperative read went stale after
+  // the last tab closed or the file was deleted (EditorMode did not re-render).
+  // Selects only path and name, so tab content and dirty changes don't re-render.
+  const { filePath: currentFilePath, fileName: currentFileName } = useActiveTabFileInfo();
 
   // Expose current document path and workspace path to window for image paste/rendering
   // __workspacePath is read by EmbedFrame, the document-link plugin and the
@@ -899,7 +910,7 @@ const EditorMode = forwardRef<EditorModeRef, EditorModeProps>(function EditorMod
   // CRITICAL: Use tabsRef.current to avoid stale closure bug
   // The tabs object changes on every render, so capturing it in a useCallback
   // leads to stale data when the callback is invoked from refs or async contexts
-  const handleWorkspaceFileSelect = useCallback(async (filePath: string) => {
+  const handleWorkspaceFileSelect = useCallback(async (filePath: string, options?: { switchToTab?: boolean }) => {
     const currentTabs = tabsRef.current;
     if (!currentTabs) {
       console.error('[EditorMode.handleWorkspaceFileSelect] tabsRef.current is null!');
@@ -911,7 +922,8 @@ const EditorMode = forwardRef<EditorModeRef, EditorModeProps>(function EditorMod
       filePath,
       currentFilePath: activeFilePath,
       tabs: currentTabs,
-      isInitializedRef
+      isInitializedRef,
+      switchToTab: options?.switchToTab,
     });
   }, []); // No dependencies - uses refs for all mutable state
 

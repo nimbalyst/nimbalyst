@@ -1,15 +1,20 @@
+import { v7 as uuidv7 } from 'uuid';
+import { isDeepStrictEqual } from 'node:util';
+import { boundedAnalyticsShutdown } from './boundedAnalyticsShutdown';
 import Store from "../../utils/privateSettingsStore";
-import {PostHog} from "posthog-node";
+import { PostHogSink } from './PostHogSink';
+import { UserCurrentSink } from './UserCurrentSink';
+import type { AnalyticsSink } from './AnalyticsSink';
 import {ulid} from "ulid";
 import {logger} from "../../utils/logger";
 import {app} from "electron";
-import {getReleaseChannel, isAnalyticsEnabled, setAnalyticsEnabled} from "../../utils/store";
+import {getAnalyticsProvider, getReleaseChannel, isAnalyticsEnabled, setAnalyticsEnabled} from "../../utils/store";
 import {isGitAvailable} from "../../utils/gitUtils";
 import {bucketDaysSinceInstall, bucketLaunchNumber, decideLaunch, type BuildType} from "./launchAttribution";
 import {dailyActiveProperties, decideDailyActive} from "./dailyActiveHeartbeat";
 import {isAnalyticsSuppressedByEnv} from "./analyticsSuppression";
 
-const POSTHOG_PROJECT_PUBLIC_ID = 'phc_s3lQIILexwlGHvxrMBqti355xUgkRocjMXW4LjV0ATw';
+
 
 type AnalyticsSettings = {
   analyticsEnabled: boolean;
@@ -40,9 +45,7 @@ type AnalyticsSettings = {
 export type { BuildType } from './launchAttribution';
 
 /**
- * Singleton analytics service for server side (electron) events. If you need to send events from the renderer on
- * the other side of the IPC boundary, use the usePostHog react hook from posthog-js/react to get the client-side
- * posthog instance.
+ * Main-process analytics router. Renderer callers use renderer/analytics/track over IPC.
  */
 export class AnalyticsService {
 
@@ -56,19 +59,23 @@ export class AnalyticsService {
       debug: () => {},
     } as const);
 
-  private static instance: AnalyticsService = new AnalyticsService();
+  private static instance?: AnalyticsService;
 
   public static getInstance(): AnalyticsService {
-    return this.instance;
+    return this.instance ??= new AnalyticsService();
   }
 
-  private constructor() {
-    this.init();
-  }
+  private constructor() {}
 
   private settingsStore?: Store<AnalyticsSettings>;
-  private postHogClient?: PostHog;
-  private sessionTracker?: PostHog; // only used to track session start times
+  private postHogSink?: AnalyticsSink;
+  private userCurrentSink?: AnalyticsSink;
+  private initialized = false;
+  private shuttingDown?: Promise<void>;
+  private lastActivityAt = 0;
+  private hasRendererLoaded = false;
+  private lastTraits = new Map<string, unknown>();
+  private lastOnceTraits = new Map<string, unknown>();
   private distinctId?: string;
   private sessionId?: string;
   private isDevInstallation: boolean = process.env.NODE_ENV?.toLowerCase() === 'development';
@@ -76,68 +83,97 @@ export class AnalyticsService {
   private launchAttribution?: { launchNumber: number; daysSinceInstall: number };
 
   public init(): void {
-    this.postHogClient ??= this.initPostHogClient();
-    this.sessionTracker ??= this.initPostHogClient();
-    this.healthCheck();
-    this.log.info(`Analytics service initialized (analytics ID: ${this.getDistinctId()}, official build: ${this.isOfficialBuild})`);
-  }
-
-  public sendEvent(eventName: string, properties?: Record<string | number, any>): void {
-    // Validate event name
-    if (!eventName) {
-      this.log.warn('[Analytics] Skipping event: empty eventName');
-      return;
-    }
-
-    // Check PostHog client initialization
-    if (!this.postHogClient) {
-      this.log.error('[Analytics] Skipping event: PostHog client not initialized', { eventName });
-      return;
-    }
-
-    // Check analytics enabled state
-    if (!this.allowedToSendAnalytics()) {
-      this.log.info('[Analytics] Skipping event: analytics disabled', {
-        eventName,
-        analyticsEnabled: isAnalyticsEnabled()
-      });
-      return;
-    }
-
-    // Send event
-    const eventProperties: Record<string | number, any> = {
-      '$session_id': this.sessionId,
-      'nimbalyst_version': app.getVersion(),
-      ...this.releaseAttribution(),
-      ...properties,
-    }
-
-    // Mark users as dev users if they've ever used a non-official build
-    // This ensures the property is set even if they missed the session start event
-    if (!this.isOfficialBuild) {
-      eventProperties.$set_once = {
-        'is_dev_user': true,
-        ...eventProperties.$set_once
+    if (this.initialized) return;
+    this.initialized = true;
+    const provider = getAnalyticsProvider();
+    if (provider !== 'usercurrent') this.postHogSink = new PostHogSink(this.getDistinctId());
+    if (provider !== 'posthog') {
+      try {
+        this.userCurrentSink = new UserCurrentSink(this.getDistinctId(), this.allowedToSendAnalytics());
+      } catch (error) {
+        this.log.warn('[Analytics] UserCurrent initialization failed; continuing without that sink', { error });
       }
     }
+  }
 
-    // this.log.info(`event: ${eventName}`, eventProperties);
-    this.postHogClient.capture({
-      distinctId: this.getDistinctId(),
-      event: eventName,
-      properties: eventProperties,
-    })
+  private ensureSession(emitStart = true): void {
+    const now = Date.now();
+    if (!this.sessionId || now - this.lastActivityAt >= 30 * 60 * 1000) this.setSessionId(uuidv7({ msecs: now }), emitStart && this.hasRendererLoaded);
+    this.lastActivityAt = now;
+  }
+
+  public sendEvent(eventName: string, properties?: Record<string | number, any>, options?: { posthog?: boolean; renderer?: boolean }): void {
+    this.init();
+    if (this.shuttingDown || !eventName || !this.allowedToSendAnalytics()) return;
+    this.ensureSession();
+    const props = {
+      '$session_id': this.sessionId,
+      nimbalyst_version: app.getVersion(),
+      ...this.releaseAttribution(),
+      is_dev_user: !this.isOfficialBuild,
+      ...properties,
+      ...(!this.isOfficialBuild ? { $set_once: { is_dev_user: true, ...properties?.$set_once } } : {}),
+    };
+    if (options?.posthog !== false) this.postHogSink?.track(eventName, props, { renderer: options?.renderer });
+    this.sendToUserCurrent(eventName, props);
+  }
+
+  private withoutEmail(props: Record<string, any> = {}): Record<string, any> {
+    const { email: _email, ...safe } = props;
+    return safe;
+  }
+
+  private sendToUserCurrent(name: string, props: Record<string, any>): void {
+    const { $set, $set_once, $session_id: _session, email: _email, ...eventProps } = props;
+    if (!this.userCurrentSink) return;
+    if (typeof _session === 'string') this.userCurrentSink.setSessionId(_session);
+    try {
+      if ($set || $set_once) this.sendUserCurrentTraits($set, $set_once);
+      this.userCurrentSink.track(name, eventProps);
+    } finally {
+      if (this.sessionId) this.userCurrentSink.setSessionId(this.sessionId);
+    }
+  }
+
+  public setTraits(set: Record<string, any>, setOnce?: Record<string, any>): void {
+    this.init();
+    if (!this.allowedToSendAnalytics()) return;
+    this.ensureSession();
+    this.postHogSink?.setTraits(set, setOnce);
+    this.sendUserCurrentTraits(set, setOnce);
+  }
+
+  private sendUserCurrentTraits(set?: Record<string, any>, setOnce?: Record<string, any>): void {
+    if (!this.userCurrentSink) return;
+    const changed = (values: Record<string, any> | undefined, previous: Map<string, unknown>) =>
+      Object.fromEntries(Object.entries(this.withoutEmail(values)).filter(([key, value]) => !previous.has(key) || !isDeepStrictEqual(previous.get(key), value)));
+    const nextSet = changed(set, this.lastTraits);
+    const nextOnce = changed(setOnce, this.lastOnceTraits);
+    if (!Object.keys(nextSet).length && !Object.keys(nextOnce).length) return;
+    this.userCurrentSink.setTraits(nextSet, Object.keys(nextOnce).length ? nextOnce : undefined);
+    for (const [key, value] of Object.entries(nextSet)) this.lastTraits.set(key, structuredClone(value));
+    for (const [key, value] of Object.entries(nextOnce)) this.lastOnceTraits.set(key, structuredClone(value));
+  }
+
+  /** One notification per renderer bootstrap, including reloads of a window. */
+  public rendererLoaded(): void {
+    this.init();
+    this.hasRendererLoaded = true;
+    if (this.shuttingDown || !this.allowedToSendAnalytics()) return;
+    // Suppress the rotation's emission here: this load itself is the one start.
+    this.ensureSession(false);
+    this.emitSessionStart();
   }
 
   /**
-   * Can this install receive remote configuration through PostHog at all?
+   * Does this install consent to remote-configuration telemetry?
    *
    * Deliberately stricter than `allowedToSendAnalytics`, which fails *open*
    * when the settings store cannot be read. Used to gate migration rollout
    * telemetry, where an unreadable setting must not be treated as consent.
    */
   public canEvaluateRemoteConfig(): boolean {
-    if (!this.postHogClient) return false;
+    if (isAnalyticsSuppressedByEnv()) return false;
     try {
       return isAnalyticsEnabled();
     } catch (error) {
@@ -147,48 +183,42 @@ export class AnalyticsService {
   }
 
   public async optIn(): Promise<void> {
+    this.init();
     this.log.info('Processing analytics opt-in');
 
-    this.postHogClient ??= this.initPostHogClient();
-    await this.postHogClient?.optIn()
-
     setAnalyticsEnabled(true);
-
-    // Keep analytics ID in the analytics-specific store
-    if (!this.getSettingsStore().get("analyticsId")) {
-      this.getSettingsStore().set({ analyticsId: `nimbalyst_${ulid()}` });
+    if (this.allowedToSendAnalytics()) {
+      await Promise.all([this.postHogSink?.setConsent(true), this.userCurrentSink?.setConsent(true)]);
+      this.ensureSession();
+      if (this.sessionId) this.userCurrentSink?.setSessionId(this.sessionId);
+      this.postHogSink?.track('$opt_in', { $session_id: this.sessionId, nimbalyst_version: app.getVersion(), ...this.releaseAttribution() }, { renderer: true });
     }
   }
 
   public async optOut(): Promise<void> {
-    this.log.info('Processing analytics opt-out');
-
-    if (this.postHogClient) {
-      await this.postHogClient.captureImmediate({ distinctId: this.getDistinctId(), event: 'analytics_opt_out' });
-      await this.postHogClient.optOut()
-    }
-
+    this.init();
     setAnalyticsEnabled(false);
+    this.lastTraits.clear();
+    this.lastOnceTraits.clear();
+    await Promise.all([this.postHogSink?.setConsent(false), this.userCurrentSink?.setConsent(false)]);
   }
 
   /**
-   * Invoked by the render-side tracker when PostHog generates a new session ID so the electron-side tracker can send
-   * the same session ID in its events too. You probably never need to call this yourself.
+   * Start a main-owned session shared by every renderer and sink.
    */
-  public setSessionId(sessionId: string): void {
+  public setSessionId(sessionId: string, emitStart = true): void {
     // this.log.info(`Setting analytics session ID: ${sessionId}, previous session ID: ${this.sessionId}, official build: ${this.isOfficialBuild}`);
     this.sessionId = sessionId;
+    this.lastActivityAt = Date.now();
+    this.postHogSink?.setSessionId(sessionId);
+    this.userCurrentSink?.setSessionId(sessionId);
 
-    if (!this.allowedToSendAnalytics()) {
-      this.log.info('Skipping session start event (analytics disabled)');
-      return;
-    }
+    if (emitStart) this.emitSessionStart();
+  }
 
-    // `nimbalyst_session_start` is the one event every install emits — it is
-    // even sent for opted-out users as the retention ping — and until now it
-    // was the one event that carried the version only as a person property
-    // ($set, latest wins), so no funnel built on it could be attributed to a
-    // release. Stamped on the event here as well as $set.
+  private emitSessionStart(): void {
+    if (!this.allowedToSendAnalytics()) return;
+    // Preserve a start on every window load and subsequent idle rotation.
     const { launchNumber, daysSinceInstall } = this.recordLaunch();
     const eventProperties: Record<string | number, any> = {
       '$session_id': this.sessionId,
@@ -220,11 +250,9 @@ export class AnalyticsService {
       }
     }
 
-    this.sessionTracker?.capture({
-      distinctId: this.getDistinctId(),
-      event: 'nimbalyst_session_start',
-      properties: eventProperties
-    })
+    eventProperties.is_dev_user = !this.isOfficialBuild;
+    this.postHogSink?.track('nimbalyst_session_start', eventProperties);
+    this.sendToUserCurrent('nimbalyst_session_start', eventProperties);
   }
 
   /**
@@ -254,30 +282,25 @@ export class AnalyticsService {
     store.set('lastDailyActiveDate', decision.next.lastDailyActiveDate);
 
     const { daysSinceInstall } = this.recordLaunch();
-    this.postHogClient?.capture({
-      distinctId: this.getDistinctId(),
-      event: 'daily_active',
-      properties: {
-        ...dailyActiveProperties({
-          version: app.getVersion(),
-          platform: process.platform,
-          cpuArch: process.arch,
-          daysSinceInstall,
-          localDate: decision.localDate,
-          nowIso: now.toISOString(),
-        }),
-        ...this.releaseAttribution(),
-      },
-    });
+    this.sendEvent('daily_active', dailyActiveProperties({
+      version: app.getVersion(), platform: process.platform, cpuArch: process.arch,
+      daysSinceInstall, localDate: decision.localDate, nowIso: now.toISOString(),
+    }));
   }
 
-  public async destroy(): Promise<void> {
-    const t0 = Date.now();
-    if (this.postHogClient) {
-      await this.postHogClient.shutdown();
-    }
-    const t1 = Date.now();
-    this.log.info(`Analytics service shut down in ${t1 - t0}ms`);
+  public async flush(): Promise<void> {
+    await Promise.all([this.postHogSink?.flush(), this.userCurrentSink?.flush()]);
+  }
+
+  public destroy(): Promise<void> {
+    return this.shuttingDown ??= boundedAnalyticsShutdown(() => Promise.allSettled([
+      Promise.resolve().then(() => this.postHogSink?.shutdown()),
+      Promise.resolve().then(() => this.userCurrentSink?.shutdown()),
+    ]).then(results => {
+      for (const result of results) if (result.status === 'rejected') throw result.reason;
+    })).then(outcome => {
+      if (outcome !== 'complete') this.log.warn('[Analytics] Shutdown did not complete', { outcome });
+    });
   }
 
   public allowedToSendAnalytics(): boolean {
@@ -293,41 +316,6 @@ export class AnalyticsService {
       // Fail open - if we can't read the setting, allow analytics
       // This ensures analytics works even if store initialization fails
       return true;
-    }
-  }
-
-  /**
-   * Health check for analytics system.
-   * Logs diagnostic information to help identify initialization failures.
-   */
-  private healthCheck(): void {
-    const checks = {
-      postHogClient: !!this.postHogClient,
-      sessionTracker: !!this.sessionTracker,
-      distinctId: this.getDistinctId(),
-      storeAccessible: true,
-      analyticsEnabled: false,
-    };
-
-    try {
-      checks.analyticsEnabled = this.allowedToSendAnalytics();
-    } catch (error) {
-      checks.storeAccessible = false;
-      this.log.error('[Analytics] Store access failed during health check', { error });
-    }
-
-    this.log.info('[Analytics] Health check', checks);
-
-    if (!checks.postHogClient) {
-      this.log.error('[Analytics] CRITICAL: PostHog client not initialized');
-    }
-
-    if (!checks.storeAccessible) {
-      this.log.error('[Analytics] CRITICAL: Cannot access analytics settings store');
-    }
-
-    if (!checks.analyticsEnabled) {
-      this.log.info('[Analytics] Analytics disabled by user preference');
     }
   }
 
@@ -371,9 +359,7 @@ export class AnalyticsService {
   /**
    * Increment and read this install's launch attribution.
    *
-   * Memoized per process because `setSessionId` is driven by
-   * `posthog.onSessionId`, which fires once per WINDOW and again on session
-   * rotation — incrementing there would count windows, not launches.
+   * Memoized per process so idle session rotation does not count as a new launch.
    */
   private recordLaunch(): { launchNumber: number; daysSinceInstall: number } {
     if (this.launchAttribution) return this.launchAttribution;
@@ -413,21 +399,6 @@ export class AnalyticsService {
         analyticsId: `nimbalyst_${ulid()}`
       }
     });
-  }
-
-  private initPostHogClient(): PostHog {
-    return new PostHog(
-      POSTHOG_PROJECT_PUBLIC_ID,
-      {
-        privacyMode: true,
-        bootstrap: {
-          distinctId: this.getDistinctId()
-        },
-        disableGeoip: false,
-        enableExceptionAutocapture: false,
-        before_send: (event) => isAnalyticsSuppressedByEnv() ? null : event
-      }
-    );
   }
 
 }

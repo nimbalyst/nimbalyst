@@ -21,6 +21,7 @@ export interface SubagentTaskLike {
    * progress. Every other helper keys off status and `isBackgrounded`.
    */
   taskType?: string;
+  isBackgrounded?: boolean;
 }
 
 /** A tracked task as `activeTasks` holds it — status is written in place. */
@@ -37,6 +38,7 @@ export interface MutableSubagentTask extends SubagentTaskLike {
 // the background" and "Async agent launched successfully… The agent is
 // working in the background" (sub-agents) — so match all of them. NIM-1556.
 const BACKGROUND_LAUNCH_ACK = /running in (the )?background|working in the background|async agent launched/i;
+const SHELL_LAUNCH_ACK = /^Command (?:running in (?:the )?background with ID: ([\w-]+)\b|(?:did not complete within its \d+s timeout and )?was moved to the background \(ID: ([^\s)]+)\))/i;
 
 /**
  * Flatten tool_result content to searchable text. The SDK delivers it either
@@ -74,12 +76,21 @@ export function extractToolResultText(content: unknown): string {
  * flag that predates the command being moved to the background — the launch
  * acknowledgement text itself.
  */
-export function isBackgroundLaunchAcknowledgement(resultContent: unknown): boolean {
-  return BACKGROUND_LAUNCH_ACK.test(extractToolResultText(resultContent));
+export function isBackgroundLaunchAcknowledgement(resultContent: unknown, shellTaskId?: string): boolean {
+  const text = extractToolResultText(resultContent);
+  const shell = SHELL_LAUNCH_ACK.exec(text.trimStart());
+  if (shellTaskId !== undefined) return (shell?.[1] ?? shell?.[2]) === shellTaskId;
+  return !!shell || BACKGROUND_LAUNCH_ACK.test(text);
+}
+
+/** The shell id a Bash background-launch acknowledgement names, if it is one. */
+export function backgroundShellIdFromAcknowledgement(resultContent: unknown): string | null {
+  const shell = SHELL_LAUNCH_ACK.exec(extractToolResultText(resultContent).trimStart());
+  return shell?.[1] ?? shell?.[2] ?? null;
 }
 
 export function shouldSettleTaskFromToolResult(
-  task: { taskType?: string; isBackgrounded?: boolean; status: string },
+  task: { taskId?: string; taskType?: string; isBackgrounded?: boolean; status: string },
   resultContent: unknown,
 ): boolean {
   if (task.status !== 'running') return false;
@@ -90,7 +101,7 @@ export function shouldSettleTaskFromToolResult(
   // for. A stale `is_backgrounded: false` loses to the acknowledgement, which
   // is how a foreground-launched command that was auto-backgrounded still
   // reaches the drain without ever receiving a task_updated patch.
-  return !isBackgroundLaunchAcknowledgement(resultContent);
+  return !isBackgroundLaunchAcknowledgement(resultContent, task.taskType === 'local_bash' ? task.taskId : undefined);
 }
 
 /**
@@ -128,19 +139,17 @@ export function shouldRecordTerminalNotification(
 }
 
 /**
- * Decide whether the turn must run drain finalization even though it never
- * entered the drain (nothing was still running at the `result` chunk).
- *
- * True when a backgrounded task reported terminally during the turn: that fact
- * predicts the CLI has a continuation turn queued on a subprocess whose control
- * channel is about to die. Finalization closes it and delivers the results
- * visibly instead. See #1410.
+ * A tool result from the lead agent (not from inside a sub-agent). The CLI builds
+ * the lead's next model request right after one, reading in any task
+ * notifications queued by then; a notification that comes later is answered in
+ * a CLI turn of its own after `result` instead. See #1410.
  */
-export function shouldFinalizeForSettledBackgroundTasks(params: {
-  willDrainSubagents: boolean;
-  terminalNotificationCount: number;
-}): boolean {
-  return !params.willDrainSubagents && params.terminalNotificationCount > 0;
+export function isLeadToolResultChunk(chunk: unknown): boolean {
+  if (typeof chunk !== 'object' || chunk === null) return false;
+  const message = chunk as { type?: unknown; parent_tool_use_id?: unknown; message?: { content?: unknown } };
+  if (message.type !== 'user' || message.parent_tool_use_id) return false;
+  const content = message.message?.content;
+  return Array.isArray(content) && content.some((item) => (item as { type?: unknown } | null)?.type === 'tool_result');
 }
 
 /**
@@ -243,6 +252,7 @@ export interface TaskTerminalNotification {
    * fate on any run longer than the window. See GitHub #1355.
    */
   killedByTeardown?: boolean;
+  backgroundDeadlineReached?: boolean;
   /** How long the task had been running when it was killed, for the report. */
   elapsedMs?: number;
 }
@@ -254,7 +264,7 @@ function wasKilledByTeardown(n: TaskTerminalNotification): boolean {
 
 /** A notification worth telling the session about. */
 function isReportable(n: TaskTerminalNotification): boolean {
-  return n.status !== 'stopped' || wasKilledByTeardown(n);
+  return n.status !== 'stopped' || wasKilledByTeardown(n) || n.backgroundDeadlineReached === true;
 }
 
 /**
@@ -280,20 +290,59 @@ function formatElapsed(ms: number): string {
 }
 
 /**
+ * Sent with every wake that follows closing the CLI process. The CLI often starts its own continuation turn for a settled task
+ * before the close lands: it writes the notification or a sub-agent hand-back
+ * as a user turn and calls the model. On resume, Claude Code finds that turn
+ * unanswered and inserts a synthetic "No response requested." reply after it
+ * (checked against CLI 2.1.317), and it reports the task as not finished
+ * "before the previous session ended". Without this note the agent reads the
+ * placeholder as its own reply and apologises for work it never dropped.
+ */
+const CLOSED_PROCESS_NOTE =
+  'Nimbalyst closed the Claude Code process that held these results and is delivering them here.'
+  + ' If a task notification or hand-back just above was answered with "No response requested.",'
+  + ' Claude Code inserted that reply because the process closed before you could answer: you did not write it,'
+  + ' and that input is still unhandled.'
+  // #2079: the close also cancels that turn's in-flight tool calls, which the
+  // resumed CLI records as user interruptions or refusals.
+  + ' A tool call in that turn marked "[Request interrupted by user for tool use]", or answered with'
+  + ' "The user doesn\'t want to take this action right now", was cancelled by Nimbalyst closing the process:'
+  + ' the user did not decline it, so do not tell them they did; retry it if the work still needs it.'
+  + ' A notice that one of these tasks "didn\'t finish before the previous session ended" refers to the closed process;'
+  + ' the status listed here is the real outcome.';
+
+/**
  * Build the continuation prompt delivered (via the idle-message path) when
  * background tasks settled after the lead turn ended. Visible to the user, so
  * it reads as a system notification rather than an internal nudge.
  *
  * A teardown kill is named as a kill, not left as a bare "stopped": the agent
  * reads this to decide whether the work still needs doing. See #1355.
+ *
+ * `processClosed: false` is the live wake, which goes into the CLI that holds
+ * the results (drainHandoff.ts), so there is no closed process to explain.
  */
 export function buildTaskResultContinuationMessage(
   notifications: TaskTerminalNotification[],
+  { processClosed = true }: { processClosed?: boolean } = {},
 ): string {
   const reportable = notifications.filter(isReportable);
   const killed = reportable.filter(wasKilledByTeardown);
 
   const lines = reportable.map(n => {
+    if (n.backgroundDeadlineReached) {
+      // Facts only: what stopped it, and what output exists. The agent decides
+      // what to do next, tools included. Re-running starts from the beginning.
+      const parts = [
+        `- "${n.description || n.taskId}": Claude Code stopped it when it reached its background time limit`
+        + (n.elapsedMs !== undefined ? `, after ${formatElapsed(n.elapsedMs)}` : '')
+        + ', before it finished on its own. Running it again starts it from the beginning.',
+      ];
+      parts.push(n.outputFile
+        ? `  Output written before the stop: ${n.outputFile}`
+        : '  No output file was reported.');
+      return parts.join('\n');
+    }
     const parts = wasKilledByTeardown(n)
       ? [
           `- "${n.description || n.taskId}" was KILLED at process exit`
@@ -317,7 +366,7 @@ export function buildTaskResultContinuationMessage(
       + ' Continue the work that was waiting on the rest.]'
     : '\nContinue the work that was waiting on them.]';
 
-  return header + '\n' + lines.join('\n') + footer;
+  return header + '\n' + lines.join('\n') + (processClosed ? '\n' + CLOSED_PROCESS_NOTE : '') + footer;
 }
 
 /** True if any tracked sub-agent task is still running. */
@@ -400,7 +449,7 @@ export function shouldDeferTeardownForSubagents(hasRunning: boolean): boolean {
 }
 
 /**
- * Default bound on how long a backgrounded shell holds the prompt stream open
+ * Fallback bound on how long an unconfirmed shell holds the prompt stream open
  * after its turn ended.
  *
  * The grace timer this feeds is a NO-ACTIVITY stall detector: any SDK chunk
@@ -419,14 +468,14 @@ export const DEFAULT_SHELL_DRAIN_MS = 1_800_000;
 /**
  * Resolve the background-shell window, allowing an env override so tests can use
  * a short window instead of waiting out half an hour. Invalid / non-positive
- * values fall back to the default. Mirrors `resolveStreamStallMs`.
+ * values leave confirmed shells waiting for their terminal event.
  */
 export function resolveShellDrainMs(
   env: NodeJS.ProcessEnv = process.env,
-): number {
+): number | null {
   const raw = env.NIMBALYST_CC_SHELL_DRAIN_MS;
   const n = raw !== undefined ? Number(raw) : NaN;
-  return Number.isFinite(n) && n > 0 ? n : DEFAULT_SHELL_DRAIN_MS;
+  return Number.isFinite(n) && n > 0 ? n : null;
 }
 
 /**
@@ -441,12 +490,13 @@ export function resolveShellDrainMs(
  */
 export function resolvePromptEndDelay(
   tasks: Iterable<SubagentTaskLike>,
-  windows: { idle: number; subagent: number; shell: number },
-): number {
+  windows: { idle: number; subagent: number; shell: number | null },
+): number | null {
   let delay = windows.idle;
   for (const task of tasks) {
     if (task.status !== 'running') continue;
-    const window = task.taskType === 'local_bash' ? windows.shell : windows.subagent;
+    if (task.taskType === 'local_bash' && task.isBackgrounded && windows.shell === null) return null;
+    const window = task.taskType === 'local_bash' ? windows.shell ?? DEFAULT_SHELL_DRAIN_MS : windows.subagent;
     if (window > delay) delay = window;
   }
   return delay;

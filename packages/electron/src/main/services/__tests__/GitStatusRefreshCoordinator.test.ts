@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({
@@ -97,6 +98,19 @@ describe('GitStatusRefreshCoordinator', () => {
     // Publishing nothing leaves the real snapshot on screen; publishing zeros
     // would silently claim the branch is in sync when we do not know that.
     expect(broadcast).not.toHaveBeenCalled();
+  });
+
+  it('invalidates the shared per-file status before renderers refresh on the broadcast (#1729)', async () => {
+    const order: string[] = [];
+    const coordinator = new GitStatusRefreshCoordinator({
+      readStatus: async () => SNAPSHOT,
+      broadcast: () => order.push('broadcast'),
+      invalidateFileStatus: (workspacePath) => order.push(`invalidate ${workspacePath}`),
+    });
+
+    await coordinator.request('/repo');
+
+    expect(order).toEqual(['invalidate /repo', 'broadcast']);
   });
 
   it('publishes nothing for a path that is not a repository', async () => {

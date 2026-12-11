@@ -2,7 +2,13 @@
 name: review-contribution
 description: Review a community-contributed PR for safety, correctness, and adherence to Nimbalyst rules
 ---
-Review a community-contributed PR and answer one question: **is there anything that blocks merging?** Non-blocking improvements get a brief mention so the maintainer can clean them up post-merge -- they do not belong in the response to the contributor.
+Review a community-contributed PR and answer one question: **is there anything that blocks merging?** Non-blocking improvements get a brief mention so the maintainer can clean them up while landing or post-merge.
+
+## Maintainer-owned repair policy
+
+This project does **not** use contribution reviews to ask contributors for another revision. Do not draft, propose, or open a response to the contributor, and do not recommend `gh pr review --request-changes` or a PR comment asking them to fix, rebase, or rerun anything.
+
+When a worthwhile PR needs changes that the maintainer can make safely, recommend `/land-contribution <PR#>` and list the exact maintainer fixes to apply. This includes correctness bugs, missing regression coverage, cross-platform fixes, routine conflicts, lockfile cleanup, and CI repairs within the contribution's scope. If a finding cannot be repaired safely without a product decision, missing information, or unacceptable security/trust risk, report that as a maintainer decision or a reason not to land; still do not turn it into a contributor change request.
 
 ## CRITICAL: Do NOT touch the working directory
 
@@ -231,7 +237,7 @@ Only work this when step 2 hit a tier or the PR touches dependencies. It is a ch
 - New runtime dep: who publishes it, how old is it, weekly downloads, and does it run install scripts (`npm view <pkg> scripts`)? A dependency whose job could be twenty lines of local code is a finding on its own.
 - Name confusion: compare the exact spelling and scope against the popular package it resembles (`@types/x` vs `types-x`, hyphen/underscore swaps, `.js` suffixes).
 - Lockfile: every changed entry's resolution must point at the npm registry or an existing internal `workspace:` / `file:` link -- flag any git, tarball, or alternate-registry URL. An `integrity` change on an entry whose version did **not** change means the tarball was swapped: BLOCK.
-- Lockfile churn far larger than the `package.json` diff, or a `package-lock.json` reappearing, means the contributor used the wrong package manager or rewrote the tree. Ask them to redo it rather than merging it.
+- Lockfile churn far larger than the `package.json` diff, or a `package-lock.json` reappearing, means the wrong package manager rewrote the tree. Flag it as a maintainer landing fix: restore the expected lockfile and regenerate only the required entries before merging.
 - Version bumps: read the upstream diff for the bumped range, not just the number.
 
 **Workflow changes**
@@ -315,7 +321,7 @@ If no blockers, write a single line: **None.**
 
 ## Non-Blocking Notes (for post-merge cleanup)
 
-Pull everything tagged "non-blocking" out of the breakdown above into a short bullet list, maintainer-facing only. These do NOT go in the contributor response. Skip nits, style preferences, and "could be slightly nicer if" suggestions entirely -- only items worth the maintainer's time post-merge.
+Pull everything tagged "non-blocking" out of the breakdown above into a short bullet list, maintainer-facing only. Skip nits, style preferences, and "could be slightly nicer if" suggestions entirely -- only items worth the maintainer's time while landing or post-merge.
 
 - `path/to/file.ts:45` -- [issue + suggested follow-up]
 
@@ -335,18 +341,15 @@ Only include this section if updates are recommended or required. For "not neede
 - **Reason:** [what generalizes]
 - **Proposed addition:** [draft text, 1-3 sentences]
 
-## Recommended Response To Contributor
+## Recommended Next Action
 
-Draft a response the maintainer can paste with minor edits. **Tone: short, friendly, direct.** Rules:
+End with one maintainer-facing recommendation; never draft contributor-facing text and never open an editable response widget.
 
-- **No blockers + SAFE verdict:** one or two sentences. Thank them, say you'll merge after a quick look. That's it. Do not list everything you checked. Do not enumerate "non-blocking notes" -- those are the maintainer's problem post-merge, not the contributor's.
-- **Blockers exist:** thank them for the contribution, list the specific blockers they need to fix (with file:line references), and -- if applicable -- briefly acknowledge what landed cleanly. Skip pleasantries beyond a single opening line.
-- **Unrelated CI failure:** mention it in one sentence so the contributor isn't worried it's their fault.
-- **CHANGELOG-only conflict:** don't mention it and don't ask them to rebase -- the maintainer resolves it at merge.
-- **Supply-chain blockers:** state the required change mechanically -- "pin the action to a commit SHA", "drop the new dependency, we can do this with X" -- and never accuse. The overwhelming majority are honest mistakes, and a wrong accusation is unrecoverable. If the pattern looks deliberate, say that to the **maintainer** in Blockers and say nothing about it to the contributor.
-- **Never** include nit-level suggestions, style preferences, or "while you're here could you also..." asks. Those belong in non-blocking notes for the maintainer, not the contributor response.
-
-Target length: 2-5 sentences for SAFE PRs, up to ~10 lines if there are blockers to enumerate. Anything longer means you're including non-blocking commentary that doesn't belong here.
+- **SAFE:** recommend `/land-contribution <PR#>` after the maintainer's normal glance and required CI.
+- **Worthwhile but needs fixes:** recommend `/land-contribution <PR#>` with maintainer fixes, followed by a concise checklist drawn from Blockers and relevant manual tests.
+- **Needs a product decision or missing information:** state the decision or evidence the maintainer must resolve before using `/land-contribution`.
+- **Unsafe, untrusted, or out of scope:** recommend not landing it and state why.
+- **Unrelated CI failure or routine conflict:** treat it as maintainer-owned landing work; do not suggest contacting the contributor.
 
 ---
 

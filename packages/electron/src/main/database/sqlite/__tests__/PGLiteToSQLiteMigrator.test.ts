@@ -19,12 +19,14 @@ import { deserialize } from 'node:v8';
 import * as os from 'os';
 import * as path from 'path';
 import { SQLiteDatabase } from '../SQLiteDatabase';
+import { openPGliteFromTemplate } from '../../../services/testSupport/pgliteTemplate';
 import {
   PGLiteToSQLiteMigrator,
   __TEST_HOOKS,
   type MigrationProgress,
   type PGLiteHandle,
 } from '../PGLiteToSQLiteMigrator';
+import { CLEAN_DIFF, baseSnapshot, installLegacyTriggers, mirrorDiff, mirrorTriggerNames } from './messageFtsOracle';
 
 // Resolve to the shipping schema file.
 const SCHEMA_DIR = path.resolve(__dirname, '..', 'schemas');
@@ -71,8 +73,8 @@ describe('PGLiteToSQLiteMigrator', () => {
     fs.mkdirSync(pgliteDir, { recursive: true });
     fs.mkdirSync(sqliteDir, { recursive: true });
 
-    pglite = new PGlite({ dataDir: pgliteDir });
-    await (pglite as unknown as { waitReady: Promise<void> }).waitReady;
+    // A copy of an initialized dataDir: this file tests the copy, not initdb.
+    pglite = await openPGliteFromTemplate(pgliteDir);
 
     sqlite = new SQLiteDatabase({
       dbDir: sqliteDir,
@@ -1009,12 +1011,13 @@ describe('PGLiteToSQLiteMigrator', () => {
 
     const handle = sqlite.getRawHandle()!;
 
-    // The three triggers must reference searchable_text (the new column),
-    // not the legacy `content`. Inspect sqlite_master to confirm.
+    // Exactly the three canonical triggers, referencing searchable_text (not
+    // the legacy `content`). Every trigger on the table is selected so the
+    // 0008 split pair cannot hide next to them (#2110).
     const triggers = handle
       .prepare(
         `SELECT name, sql FROM sqlite_master
-         WHERE type = 'trigger' AND name IN ('ai_agent_messages_ai', 'ai_agent_messages_ad', 'ai_agent_messages_au')
+         WHERE type = 'trigger' AND tbl_name = 'ai_agent_messages'
          ORDER BY name`,
       )
       .all() as { name: string; sql: string }[];
@@ -1044,6 +1047,74 @@ describe('PGLiteToSQLiteMigrator', () => {
       .prepare(`SELECT rowid FROM ai_agent_messages_fts WHERE ai_agent_messages_fts MATCH ?`)
       .all('"post-migration-unique-token"') as { rowid: number }[];
     expect(hits.length).toBe(1);
+  });
+
+  it('leaves an exact sparse index after migrate and catch-up, and maintenance keeps it exact (#2110)', async () => {
+    await seedPgliteSchema();
+    await pglite.query(`INSERT INTO ai_sessions(id, provider, title) VALUES ('sess-fts', 'claude', 'fts')`);
+    const insertSource = (text: string | null) =>
+      pglite.query(
+        `INSERT INTO ai_agent_messages(session_id, source, direction, content, searchable, searchable_text, message_kind)
+         VALUES ('sess-fts', 'user', 'input', 'raw', true, $1, 'meta') RETURNING id`,
+        [text],
+      );
+    for (const text of ['alpha shared', null, '', 'beta shared']) await insertSource(text);
+
+    const migrator = new PGLiteToSQLiteMigrator();
+    const summary = await migrator.migrate({ pglite, sqlite, batchSize: 2 });
+    const handle = sqlite.getRawHandle()!;
+    expect(mirrorTriggerNames(handle)).toEqual(['ai_agent_messages_ad', 'ai_agent_messages_ai', 'ai_agent_messages_au']);
+    expect(mirrorDiff(handle)).toEqual(CLEAN_DIFF);
+
+    // Rows written to the source after the dry run arrive through catch-up,
+    // with the live triggers installed.
+    for (const text of [null, 'gamma shared', '']) await insertSource(text);
+    await migrator.catchUp({ pglite, sqlite, manifest: summary.manifest!, batchSize: 2 });
+    expect(handle.prepare('SELECT count(*) AS n FROM ai_agent_messages').get()).toEqual({ n: 7 });
+    expect(mirrorDiff(handle)).toEqual(CLEAN_DIFF);
+
+    // The maintenance writes that raised SQLITE_CORRUPT_VTAB or dropped
+    // documents after the old conversion.
+    const ids = (handle.prepare('SELECT id FROM ai_agent_messages ORDER BY id').all() as { id: number }[]).map((r) => r.id);
+    for (const id of ids) {
+      handle.prepare(`UPDATE ai_agent_messages SET message_kind = 'tool' WHERE id IN (?) AND message_kind = 'meta'`).run(id);
+      handle.prepare('UPDATE ai_agent_messages SET content = ? WHERE id = ?').run('tombstone', id);
+    }
+    handle.prepare(`UPDATE ai_agent_messages SET searchable_text = 'delta shared' WHERE id = ?`).run(ids[1]);
+    expect(mirrorDiff(handle)).toEqual(CLEAN_DIFF);
+  });
+
+  it('repairs a pre-#2110 dry-run file when it is reopened for adoption, before catch-up', async () => {
+    await seedPgliteSchema();
+    await pglite.query(`INSERT INTO ai_sessions(id, provider, title) VALUES ('sess-old', 'claude', 'old')`);
+    const insertSource = (text: string | null) =>
+      pglite.query(
+        `INSERT INTO ai_agent_messages(session_id, source, direction, content, searchable, searchable_text, message_kind)
+         VALUES ('sess-old', 'user', 'input', 'raw', true, $1, 'meta')`,
+        [text],
+      );
+    for (const text of ['alpha shared', null, 'beta shared']) await insertSource(text);
+    const migrator = new PGLiteToSQLiteMigrator();
+    const summary = await migrator.migrate({ pglite, sqlite });
+
+    // What the old migrator left behind: five triggers and lost documents.
+    const old = sqlite.getRawHandle()!;
+    installLegacyTriggers(old, 'mixed');
+    old.prepare(`UPDATE ai_agent_messages SET content = 'tombstone' WHERE searchable_text = 'alpha shared'`).run();
+    expect(mirrorDiff(old).missingDocs).toHaveLength(1);
+    const rows = baseSnapshot(old);
+    await sqlite.close();
+
+    sqlite = new SQLiteDatabase({ dbDir: sqliteDir, schemaDir: SCHEMA_DIR, slowQueryThresholdMs: 1000, sampleRate: 0 });
+    await sqlite.initialize();
+    const reopened = sqlite.getRawHandle()!;
+    expect(baseSnapshot(reopened)).toEqual(rows);
+    expect(mirrorDiff(reopened)).toEqual(CLEAN_DIFF);
+
+    for (const text of [null, 'gamma shared']) await insertSource(text);
+    await migrator.catchUp({ pglite, sqlite, manifest: summary.manifest! });
+    expect(mirrorTriggerNames(reopened)).toEqual(['ai_agent_messages_ad', 'ai_agent_messages_ai', 'ai_agent_messages_au']);
+    expect(mirrorDiff(reopened)).toEqual(CLEAN_DIFF);
   });
 
   it('drops transient codex app-server raw notifications during ai_agent_messages migration', async () => {

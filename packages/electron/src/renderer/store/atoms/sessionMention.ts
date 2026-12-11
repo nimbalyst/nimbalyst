@@ -74,7 +74,7 @@ const WORKTREE_ICON = React.createElement(
  */
 const PHASE_STYLES: Record<string, { label: string; color: string; bg: string }> = {
   backlog: { label: 'Backlog', color: 'var(--nim-text-faint)', bg: 'rgba(128,128,128,0.12)' },
-  planning: { label: 'Planning', color: 'var(--nim-primary)', bg: 'rgba(96,165,250,0.12)' },
+  planning: { label: 'Planning', color: '#60a5fa', bg: 'rgba(96,165,250,0.12)' },
   implementing: { label: 'Implementing', color: 'var(--nim-warning)', bg: 'rgba(251,191,36,0.12)' },
   validating: { label: 'Validating', color: '#a78bfa', bg: 'rgba(167,139,250,0.12)' },
   complete: { label: 'Complete', color: 'var(--nim-success)', bg: 'rgba(74,222,128,0.12)' },

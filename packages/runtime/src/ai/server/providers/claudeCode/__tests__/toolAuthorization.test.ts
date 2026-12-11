@@ -64,6 +64,13 @@ describe('handleToolPermissionWithService', () => {
       assertZodCompliantAllow(result);
     });
 
+    it('carries the Bash description to the durable message', async () => {
+      const deps = createDeps();
+      const input = { command: 'mkdir -p out && cp -R dist out/', description: 'Copy build output into out/' };
+      await handleToolPermissionWithService(deps, createParams({ input }));
+      expect(JSON.parse(deps.logAgentMessage.mock.calls[0][1]).input.description).toBe('Copy build output into out/');
+    });
+
     it('deny decision includes message', async () => {
       const deps = createDeps({ requestToolPermission: vi.fn().mockResolvedValue({ decision: 'deny' }) });
       const result = await handleToolPermissionWithService(deps, createParams());
@@ -77,6 +84,25 @@ describe('handleToolPermissionWithService', () => {
       const result = await handleToolPermissionWithService(deps, createParams());
       assertZodCompliantDeny(result);
       expect(result.message).toBe('Network timeout');
+    });
+
+    // #1987: a request that timed out or whose turn ended must not read as answerable after reload.
+    for (const [label, message, reason] of [['timed out', 'Permission request timed out', 'timeout'], ['aborted', 'Request aborted', 'aborted']] as const) {
+      it(`persists an expired result when the request ${label}`, async () => {
+        const deps = createDeps({ requestToolPermission: vi.fn().mockRejectedValue(new Error(message)) });
+        const result = await handleToolPermissionWithService(deps, createParams());
+        assertZodCompliantDeny(result);
+        const records = deps.logAgentMessage.mock.calls.map(([, content]: [string, string]) => JSON.parse(content));
+        const requestId = records[0].id;
+        expect(records[1]).toMatchObject({ type: 'nimbalyst_tool_result', tool_use_id: requestId });
+        expect(JSON.parse(records[1].result)).toMatchObject({ decision: 'deny', scope: 'once', expired: true, reason });
+      });
+    }
+
+    it('persists nothing extra for other failures', async () => {
+      const deps = createDeps({ requestToolPermission: vi.fn().mockRejectedValue(new Error('Network timeout')) });
+      await handleToolPermissionWithService(deps, createParams());
+      expect(deps.logAgentMessage).toHaveBeenCalledTimes(1);
     });
 
     it('non-Error thrown includes fallback message', async () => {
@@ -158,6 +184,20 @@ describe('handleToolPermissionFallback', () => {
       assertZodCompliantAllow(result);
     });
 
+    it('carries the Bash description to the durable message', async () => {
+      const deps = createDeps();
+      const input = { command: 'mkdir -p out && cp -R dist out/', description: 'Copy build output into out/' };
+      const resultPromise = handleToolPermissionFallback(deps, createParams({ input }));
+
+      await vi.waitFor(() => {
+        expect(deps.permissions.pendingToolPermissions.size).toBe(1);
+      });
+      expect(JSON.parse(deps.logAgentMessage.mock.calls[0][1]).input.description).toBe('Copy build output into out/');
+      const [, pending] = [...deps.permissions.pendingToolPermissions.entries()][0];
+      pending.resolve({ decision: 'deny', scope: 'once' });
+      await resultPromise;
+    });
+
     it('user deny response includes message', async () => {
       const deps = createDeps();
       const params = createParams();
@@ -186,6 +226,18 @@ describe('handleToolPermissionFallback', () => {
 
       const result = await resultPromise;
       assertZodCompliantDeny(result);
+    });
+
+    it('an abort persists an expired result for the prompt card (#1987)', async () => {
+      const controller = new AbortController();
+      const deps = createDeps();
+      const resultPromise = handleToolPermissionFallback(deps, createParams({ options: { signal: controller.signal } }));
+      await vi.waitFor(() => expect(deps.permissions.pendingToolPermissions.size).toBe(1));
+      controller.abort();
+      await resultPromise;
+      const records = deps.logAgentMessage.mock.calls.map(([, content]: [string, string]) => JSON.parse(content));
+      expect(records[1]).toMatchObject({ type: 'nimbalyst_tool_result', tool_use_id: records[0].id });
+      expect(JSON.parse(records[1].result)).toMatchObject({ decision: 'deny', expired: true, reason: 'aborted' });
     });
 
     it('rejected promise deny includes message', async () => {

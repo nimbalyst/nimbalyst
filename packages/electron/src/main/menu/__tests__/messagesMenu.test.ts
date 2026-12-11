@@ -27,7 +27,8 @@ vi.mock('../../services/analytics/AnalyticsService', () => ({
 describe('Messages menu', () => {
   it('exposes every messaging command with its documented accelerator', async () => {
     const { buildMessagesMenu } = await import('../messagesMenu');
-    const menu = buildMessagesMenu();
+    const { resolveMenuShortcuts } = await import('../menuShortcuts');
+    const [menu] = resolveMenuShortcuts([buildMessagesMenu()], []);
 
     expect(menu.label).toBe('Messages');
     const items = menu.submenu

@@ -1,3 +1,4 @@
+import { track } from '../../analytics/track';
 import { RemoteSessionTranscript } from './RemoteSessionTranscript';
 /**
  * SessionTranscript - Encapsulated transcript + input for a single session
@@ -16,6 +17,8 @@ import { RemoteSessionTranscript } from './RemoteSessionTranscript';
  */
 
 import React, { useCallback, useRef, useImperativeHandle, forwardRef, useEffect, useState, useMemo } from 'react';
+import { effortDefaultsAfterChange, getPinnedEffortForModel, resolveDefaultEffortForModel, resolveSessionEffortLevel, sessionEffortChange } from '@nimbalyst/runtime/ai/server/effortLevels';
+import { useModelEffortLevelsVersion } from '../../hooks/useModelEffortLevelsVersion';
 import { useAtom, useSetAtom, useAtomValue } from 'jotai';
 import { store, registerInteractiveWidgetHost, unregisterInteractiveWidgetHost } from '@nimbalyst/runtime/store';
 import type { SessionData, ChatAttachment, TranscriptViewMessage } from '@nimbalyst/runtime/ai/server/types';
@@ -27,6 +30,7 @@ import type { TranscriptFileLocation } from '@nimbalyst/runtime/ui/AgentTranscri
 import { ClaudeCliTerminalStrip } from './ClaudeCliTerminalStrip';
 import { ClaudeCliNotInstalledNotice } from './ClaudeCliNotInstalledNotice';
 import type { HunkSelection, InteractiveWidgetHost, PermissionScope } from '@nimbalyst/runtime/ui/AgentTranscript/components/CustomToolWidgets/InteractiveWidgetHost';
+import { throwUnlessAnswerAccepted } from '@nimbalyst/runtime/ui/AgentTranscript/components/CustomToolWidgets/InteractiveWidgetHost';
 import type { TodoItem } from '@nimbalyst/runtime/ui/AgentTranscript/types';
 import { isToolLikeMessage } from '@nimbalyst/runtime/ui/AgentTranscript/utils/messageTypeHelpers';
 import type { AIInputRef } from './AIInput';
@@ -43,6 +47,7 @@ import { useDialog } from '../../contexts/DialogContext';
 import { FileGutter } from '../AIChat/FileGutter';
 import { recordClaudeActivity } from '../../store/listeners/claudeUsageListeners';
 import { recordCodexActivity } from '../../store/listeners/codexUsageListeners';
+import { revealOwnedTerminal } from '../../store/listeners/terminalRevealListeners';
 import { PendingReviewBanner } from '../AIChat/PendingReviewBanner';
 import { WakeupBanner } from '../AIChat/WakeupBanner';
 import { McpLockdownBanner } from '../AIChat/McpLockdownBanner';
@@ -57,6 +62,7 @@ import { type SerializableDocumentContext } from '../../hooks/useDocumentContext
 import { serializeEditorContextItemsForIpc } from './editorContextSerialization';
 import { isClaudeCliTerminalSession } from './claudeCliInputRouting';
 import { expandSessionMentions } from './sessionMentions';
+import { BUSY_SEND_PLACEHOLDERS, resolveBusySendAction, submitWhileBusy } from './busySendRouting';
 import { diffTreeGroupByDirectoryAtom, setDiffTreeGroupByDirectoryAtom } from '../../store/atoms/projectState';
 import { openSettingsCommandAtom } from '../../store/atoms/settingsNavigation';
 import {
@@ -106,9 +112,10 @@ import {
   clearSessionError,
   loadInitialQueuedPrompts,
 } from '../../store';
-import { streamCompletionSignalAtom } from '../../store/atoms/sessionTranscript';
+import { streamCompletionSignalAtom, sessionStoppedPromptsAtom } from '../../store/atoms/sessionTranscript';
 import { sessionBackgroundTasksAtom } from '../../store/atoms/sessionBackgroundTasks';
 import { sessionPromptAdditionsAtom, sessionLastSubmitAtAtom, sessionDraftLocalModifiedAtAtom, nextOptimisticId } from '../../store/atoms/sessions';
+import { sessionApiRetryAtom } from '../../store/atoms/apiRetry';
 import { sessionViewRetention } from '../../store/sessionViewRetention';
 import { clearAIInputHistoryAtom } from '../../store/atoms/aiInputUndo';
 import {
@@ -122,7 +129,8 @@ import {
   MAX_CLI_TERMINAL_HEIGHT,
 } from '../../store/atoms/terminals';
 import { scrollToTeammateAtom, scrollToMessageAtom, requestOpenSessionAtom } from '../../store/atoms/agentMode';
-import { usePostHog } from 'posthog-js/react';
+import { forkSessionFromMessageActionAtom } from '../../store/actions/sessionHistoryActions';
+import { FORK_FROM_MESSAGE_PROVIDERS } from '@nimbalyst/runtime/ai/server/forkFromMessageProviders';
 import { trackSendWallEvent } from '../../utils/sendWallAnalytics';
 import {
   bucketPromptLength,
@@ -130,8 +138,8 @@ import {
   type ComposerDisabledReason,
   type SendBlockedReason,
 } from '../../../shared/analytics/sendOutcomes';
-import { setAgentModeSettingsAtom, showPromptAdditionsAtom, hasExternalEditorAtom, externalEditorNameAtom, openInExternalEditorAtom, defaultAgentModelAtom, defaultEffortLevelAtom, defaultThinkingModeAtom, chatShowToolCallsAtom, developerModeAtom } from '../../store/atoms/appSettings';
-import { supportsEffortLevel, supportsThinkingToggle, parseEffortLevel, resolveThinkingMode, type EffortLevel, type ThinkingMode } from '../../utils/modelUtils';
+import { setAgentModeSettingsAtom, showPromptAdditionsAtom, hasExternalEditorAtom, externalEditorNameAtom, openInExternalEditorAtom, defaultAgentModelAtom, effortDefaultsAtom, recordEffortChoiceAtom, defaultThinkingModeAtom, chatShowToolCallsAtom, developerModeAtom } from '../../store/atoms/appSettings';
+import { persistSessionMetadataUpdate, supportsEffortLevel, supportsThinkingToggle, parseEffortLevel, resolveThinkingMode, type EffortLevel, type ThinkingMode } from '../../utils/modelUtils';
 import { buildPlanImplementationPrompt, resolvePlanFilePath } from '../../utils/pathUtils';
 import { resolveTranscriptClickPath } from '../../utils/resolveTranscriptClickPath';
 import { openAgentEditedPage } from '../../utils/agentEditedPage';
@@ -375,7 +383,6 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   additionalTeammates,
   waitingForNoun,
 }, ref) => {
-  const posthog = usePostHog();
   const inputRef = useRef<AIInputRef>(null);
   // Guards the await between Enter and the composer clearing against a second send.
   const submittingRef = useRef(false);
@@ -410,10 +417,14 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   // Declared, not guessed: 'unsupported' hides the Compact affordance instead
   // of offering a button that silently does nothing (#1252).
   const compactionSupport = agentCapabilitiesForProviderType(provider).compaction;
+  // #1978: what Enter does while a turn runs. Defaults to queue.
+  const busySendBehavior = useAtomValue(settingAtom('ai.busySendBehavior'));
+  const providerTakesMidTurnInput = agentCapabilitiesForProviderType(provider).midTurnInput;
   const tokenUsage = useAtomValue(sessionTokenUsageAtom(sessionId));
   const isDataLoading = useAtomValue(sessionLoadingAtom(sessionId));
   const loadError = useAtomValue(sessionLoadErrorAtom(sessionId));
   const chatShowToolCalls = useAtomValue(chatShowToolCallsAtom);
+  const chatShowMessageTimes = useAtomValue(settingAtom('ai.chatShowMessageTimes')) as boolean;
   const [aiMode, setAiMode] = useAtom(sessionModeAtom(sessionId));
   const [currentModel, setCurrentModel] = useAtom(sessionModelAtom(sessionId));
   const [isArchived, setIsArchived] = useAtom(sessionArchivedAtom(sessionId));
@@ -444,7 +455,8 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   const sessionChildren = useAtomValue(sessionChildrenAtom(sessionId));
   const sessionParentId = useAtomValue(sessionParentIdAtom(sessionId));
   const defaultModel = useAtomValue(defaultAgentModelAtom);
-  const defaultEffortLevel = useAtomValue(defaultEffortLevelAtom);
+  const effortDefaults = useAtomValue(effortDefaultsAtom);
+  const recordEffortChoice = useSetAtom(recordEffortChoiceAtom);
   const defaultThinkingMode = useAtomValue(defaultThinkingModeAtom);
 
   const sessionData = useMemo(() => {
@@ -501,10 +513,19 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   ]);
 
   // Effort level: read from session metadata, fall back to global default
-  const showEffortLevel = useMemo(() => supportsEffortLevel(currentModel), [currentModel]);
+  // Gemini CLI families report their levels with the model catalog, which can
+  // load after this transcript mounts; the version makes the memo recompute.
+  const effortCatalogVersion = useModelEffortLevelsVersion();
+  const showEffortLevel = useMemo(() => supportsEffortLevel(currentModel), [currentModel, effortCatalogVersion]);
   const effortLevel = useMemo(() => {
-    return rawEffortLevel != null ? parseEffortLevel(rawEffortLevel) : defaultEffortLevel;
-  }, [rawEffortLevel, defaultEffortLevel]);
+    // The same rule the main process applies to the turn, so the selector
+    // shows what runs: a Gemini CLI session saved with a combined id
+    // (`agy/gemini-4-neon-low`) runs at that suffix until the user picks one.
+    // With no explicit effort, the model's own default applies: its pin from
+    // settings, else the effort last used with it, else the last used anywhere.
+    const modelDefault = resolveDefaultEffortForModel(currentModel, effortDefaults);
+    return resolveSessionEffortLevel(rawEffortLevel, currentModel, modelDefault) ?? parseEffortLevel(rawEffortLevel);
+  }, [rawEffortLevel, effortDefaults, currentModel]);
   // Extended-thinking is a power-user control: only surface the selector in
   // developer mode. When hidden, thinkingMode is never set, so the default
   // (adaptive/enabled) applies.
@@ -582,9 +603,8 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   const resetHistory = useSetAtom(resetSessionHistoryAtom);
 
   // Show prompt additions setting (dev mode only)
-  const showPromptAdditionsSetting = useAtomValue(showPromptAdditionsAtom);
+  const showPromptAdditions = useAtomValue(showPromptAdditionsAtom);
   const isDevelopment = import.meta.env.DEV;
-  const showPromptAdditions = isDevelopment && showPromptAdditionsSetting;
 
   // App start time for restart indicator (dev mode only)
   const [appStartTime, setAppStartTime] = useState<number | null>(null);
@@ -607,11 +627,15 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   const [promptAdditions, setPromptAdditions] = useAtom(sessionPromptAdditionsAtom(sessionId));
   // Queued prompts - centralized in atom, updated by sessionTranscriptListeners
   const [queuedPrompts, setQueuedPrompts] = useAtom(sessionQueuedPromptsAtom(sessionId));
+  // Prompts a Stop took out of the queue (#1744); listed, never run.
+  const [stoppedPrompts, setStoppedPrompts] = useAtom(sessionStoppedPromptsAtom(sessionId));
 
   // ============================================================
   // DB-derived pending prompts (durable across session switches/restarts)
   // ============================================================
   const pendingPrompts = useAtomValue(sessionPendingPromptsAtom(sessionId));
+  // #1911: an API retry in progress, for the waiting indicator.
+  const apiRetry = useAtomValue(sessionApiRetryAtom(sessionId));
   const refreshPendingPrompts = useSetAtom(refreshPendingPromptsAtom);
   const respondToPrompt = useSetAtom(respondToPromptAtom);
 
@@ -1045,8 +1069,8 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     setDraftAttachments(prev => prev.filter(a => a.id !== attachmentId));
   }, [setDraftAttachments]);
 
-  const handleQueue = useCallback(async (message: string) => {
-    if (!message.trim() || isQueueing) return;
+  const handleQueue = useCallback(async (message: string): Promise<boolean> => {
+    if (!message.trim() || isQueueing) return false;
     setIsQueueing(true);
 
     try {
@@ -1078,12 +1102,34 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       setDraftInput('');
       setDraftAttachments([]);
       clearAIInputHistory(sessionId);
+      return true;
     } catch (error) {
       console.error('[SessionTranscript] Failed to queue prompt:', error);
+      return false;
     } finally {
       setIsQueueing(false);
     }
   }, [sessionId, getEffectiveDocumentContext, setDraftInput, setDraftAttachments, setLastSubmitAt, isQueueing, clearAIInputHistory]);
+
+  // Send now: interrupt the running turn and run the queue. Shared by the
+  // queue list's Send now and the interrupt choice for Enter while busy (#1978).
+  const sendQueuedNow = useCallback(async () => {
+    try {
+      // Two-step send-now: (1) interrupt the current turn (graceful for
+      // Claude Code, hard abort for other providers via the BaseAIProvider
+      // default); (2) explicitly trigger queue processing. The natural
+      // completion-handler path also triggers it, and the server's
+      // sessionsProcessingQueue guard de-dupes, so this is safe to call.
+      // We don't rely on the isLoading auto-effect because session:completed
+      // may race or, in some edge cases, may not fire cleanly after abort.
+      await window.electronAPI.invoke('ai:interruptCurrentTurn', sessionId);
+      if (workspacePath) {
+        await window.electronAPI.invoke('ai:triggerQueueProcessing', sessionId, workspacePath, 'send-now');
+      }
+    } catch (error) {
+      console.error('[SessionTranscript] Failed to interrupt for send-now:', error);
+    }
+  }, [sessionId, workspacePath]);
 
   // What the composer looked like when this session opened. Once per session,
   // not per render: we are trying to explain why people do not act on a screen,
@@ -1203,8 +1249,36 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     }
 
     if (isLoading) {
-      handleQueue(currentDraftInput.trim());
-      blocked('queued_while_loading');
+      const busyMessage = currentDraftInput.trim();
+      // #1978: queue (default), interrupt and send, or steer into the running
+      // turn. Steering falls back to the queue whenever it cannot deliver.
+      const action = resolveBusySendAction(busySendBehavior, {
+        midTurnInput: providerTakesMidTurnInput,
+        hasAttachments: (store.get(sessionDraftAttachmentsAtom(sessionId)) ?? []).length > 0,
+      });
+      await submitWhileBusy({
+        action,
+        submitting: submittingRef,
+        steer: async () => {
+          const steerMessage = expandSessionMentions(busyMessage, store.get(sessionRegistryAtom));
+          const result = await window.electronAPI
+            .invoke('ai:steerCurrentTurn', sessionId, steerMessage)
+            .catch((error: unknown) => {
+              console.error('[SessionTranscript] Failed to steer the running turn:', error);
+              return null;
+            }) as { delivered: boolean } | null;
+          return result?.delivered === true;
+        },
+        queue: () => handleQueue(busyMessage),
+        sendQueuedNow,
+        onSteered: () => {
+          setLastSubmitAt(Date.now());
+          setDraftInput('');
+          clearAIInputHistory(sessionId);
+          resetHistory(sessionId);
+        },
+        blocked,
+      });
       return;
     }
 
@@ -1376,7 +1450,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       }
       setIsProcessing(false);
     }
-  }, [sessionId, sessionData, isLoading, getEffectiveDocumentContext, aiMode, workspacePath, setDraftInput, setDraftAttachments, setLastSubmitAt, resetHistory, updateSessionStore, handleQueue, setIsProcessing, messages, sessionHasMessages, startedCliSessionId, mode, onClearSession, onClearAgentSession, clearAIInputHistory, provider, recordClaudeActivity]);
+  }, [sessionId, sessionData, isLoading, getEffectiveDocumentContext, aiMode, workspacePath, setDraftInput, setDraftAttachments, setLastSubmitAt, resetHistory, updateSessionStore, handleQueue, setIsProcessing, messages, sessionHasMessages, startedCliSessionId, mode, onClearSession, onClearAgentSession, clearAIInputHistory, provider, recordClaudeActivity, busySendBehavior, providerTakesMidTurnInput, sendQueuedNow]);
 
   // Launch a sibling session from a `launch: new-session` action prompt.
   // Builds the originating-session mention prefix here (in the renderer) so the
@@ -1457,6 +1531,13 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   const handleOpenSession = useCallback((targetSessionId: string) => {
     setRequestOpenSession(targetSessionId);
   }, [setRequestOpenSession]);
+
+  // "Fork from here" on user messages: Claude Agent sessions only (#2117).
+  const forkFromMessage = useSetAtom(forkSessionFromMessageActionAtom);
+  const canForkFromMessage = !!provider && FORK_FROM_MESSAGE_PROVIDERS.has(provider);
+  const handleForkFromMessage = useCallback((message: TranscriptViewMessage) => {
+    void forkFromMessage({ sessionId, message });
+  }, [forkFromMessage, sessionId]);
 
   const handleOpenInExternalEditor = useCallback((filePath: string) => {
     openInExternalEditor(filePath);
@@ -1565,23 +1646,21 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     }
   }, [setDraftInput]);
 
+  // A stopped prompt's row stays in the database as stopped; dismissing only
+  // takes it off the list (#1744).
+  const handleDismissStoppedPrompt = useCallback((id: string) => {
+    setStoppedPrompts(prev => prev.filter(p => p.id !== id));
+  }, [setStoppedPrompts]);
+
+  const handleEditStoppedPrompt = useCallback((id: string, prompt: string) => {
+    setStoppedPrompts(prev => prev.filter(p => p.id !== id));
+    setDraftInput(prev => prev.trim().length > 0 ? `${prev}\n\n${prompt}` : prompt);
+    inputRef.current?.focus();
+  }, [setStoppedPrompts, setDraftInput]);
+
   const handleSendNowQueuedPrompt = useCallback(async (_id: string, _prompt: string) => {
-    try {
-      // Two-step send-now: (1) interrupt the current turn (graceful for
-      // Claude Code, hard abort for other providers via the BaseAIProvider
-      // default); (2) explicitly trigger queue processing. The natural
-      // completion-handler path also triggers it, and the server's
-      // sessionsProcessingQueue guard de-dupes, so this is safe to call.
-      // We don't rely on the isLoading auto-effect because session:completed
-      // may race or, in some edge cases, may not fire cleanly after abort.
-      await window.electronAPI.invoke('ai:interruptCurrentTurn', sessionId);
-      if (workspacePath) {
-        await window.electronAPI.invoke('ai:triggerQueueProcessing', sessionId, workspacePath, 'send-now');
-      }
-    } catch (error) {
-      console.error('[SessionTranscript] Failed to interrupt for send-now:', error);
-    }
-  }, [sessionId, workspacePath]);
+    await sendQueuedNow();
+  }, [sendQueuedNow]);
 
   const handleCloseAndArchive = useCallback(async () => {
     // The helper shows an error message itself if the save fails. Stop here so the screen never says "archived" when it was not saved.
@@ -1624,18 +1703,50 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       console.error('[SessionTranscript] Failed to update model:', error);
       setCurrentModel(previousModel);
       setAgentModeSettings({ defaultModel: previousModel });
+      return;
     }
-  }, [currentModel, sessionId, setCurrentModel, setAgentModeSettings, provider, cliSessionCommitted]);
+    // A model with a pinned default effort brings it along, even when the
+    // session already had an effort; a model without one keeps the current
+    // effort.
+    const pinned = getPinnedEffortForModel(modelId, effortDefaults.pinned);
+    if (pinned && pinned !== effortLevel) {
+      try {
+        await updateSessionMetadataField(sessionId, 'effortLevel', pinned, null, updateSessionStore);
+      } catch (error) {
+        console.error('[SessionTranscript] Failed to apply pinned effort for model:', error);
+      }
+    }
+  }, [currentModel, sessionId, setCurrentModel, setAgentModeSettings, provider, cliSessionCommitted, effortDefaults, effortLevel, updateSessionStore]);
 
   const handleEffortLevelChange = useCallback(async (level: EffortLevel) => {
     const previousLevel = effortLevel;
-    await updateSessionMetadataField(sessionId, 'effortLevel', level, null, updateSessionStore);
-    setAgentModeSettings({ defaultEffortLevel: level });
-    posthog?.capture('ai_effort_level_changed', {
+    const update = sessionEffortChange(currentModel, level);
+    if (update.model) {
+      // A Gemini CLI session saved with a combined id runs at the id's suffix.
+      // The family id and the chosen effort are written in one update, and the
+      // renderer follows only once it lands; a failure leaves the suffix in force.
+      if (!await persistSessionMetadataUpdate(window.electronAPI.invoke, sessionId, update)) {
+        console.error('[SessionTranscript] Failed to apply effort to legacy Gemini model', { sessionId, model: update.model });
+        return;
+      }
+      setCurrentModel(update.model);
+      const stored = store.get(sessionStoreAtom(sessionId));
+      if (stored) {
+        updateSessionStore({
+          sessionId,
+          updates: { metadata: { ...(stored.metadata as Record<string, unknown> || {}), ...update.metadata } },
+        });
+      }
+    } else {
+      await updateSessionMetadataField(sessionId, 'effortLevel', level, null, updateSessionStore);
+    }
+    setAgentModeSettings(effortDefaultsAfterChange(level, defaultModel));
+    recordEffortChoice({ level, model: update.model ?? currentModel });
+    track('ai_effort_level_changed', {
       effort_level: level,
       previous_level: previousLevel,
     });
-  }, [sessionId, updateSessionStore, setAgentModeSettings, effortLevel, posthog]);
+  }, [sessionId, updateSessionStore, setAgentModeSettings, recordEffortChoice, effortLevel, currentModel, setCurrentModel, defaultModel]);
 
   const handleThinkingModeChange = useCallback(async (mode: ThinkingMode) => {
     const previousMode = thinkingMode;
@@ -1643,12 +1754,12 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     // Sticky across sessions: without this the selector reset to "Extended: On"
     // at the start of every new session (GitHub #1034).
     setAgentModeSettings({ defaultThinkingMode: mode });
-    posthog?.capture('ai_thinking_mode_changed', {
+    track('ai_thinking_mode_changed', {
       thinking_mode: mode,
       previous_mode: previousMode,
       model: currentModel,
     });
-  }, [sessionId, updateSessionStore, thinkingMode, currentModel, posthog]);
+  }, [sessionId, updateSessionStore, thinkingMode, currentModel]);
 
   // OpenCode session role. Persisted per session under the metadata key PR #624
   // introduced, so a session that already carries one keeps it.
@@ -1676,14 +1787,14 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         setAiMode('agent');
 
         // Track exit plan mode response
-        posthog?.capture('exit_plan_mode_response', {
+        track('exit_plan_mode_response', {
           decision: 'approved',
         });
       }
     } catch (error) {
       console.error('[SessionTranscript] Failed to send ExitPlanMode approval:', error);
     }
-  }, [respondToPrompt, setAiMode, posthog]);
+  }, [respondToPrompt, setAiMode]);
 
   const handleExitPlanModeDeny = useCallback(async (requestId: string, confirmSessionId: string, feedback?: string) => {
     try {
@@ -1696,14 +1807,14 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       });
 
       // Track exit plan mode response
-      posthog?.capture('exit_plan_mode_response', {
+      track('exit_plan_mode_response', {
         decision: 'denied',
         has_feedback: !!feedback,
       });
     } catch (error) {
       console.error('[SessionTranscript] Failed to send ExitPlanMode denial:', error);
     }
-  }, [respondToPrompt, posthog]);
+  }, [respondToPrompt]);
 
   const openSessionWithDraft = useCallback((targetSessionId: string, draftInput: string) => {
     if (!workspacePath) {
@@ -1766,7 +1877,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       openSessionWithDraft(newSessionId, implementationPrompt);
       await stopExitPlanModeSession(requestId, confirmSessionId, { kind: 'session' });
 
-      posthog?.capture('exit_plan_mode_response', {
+      track('exit_plan_mode_response', {
         decision: 'start_new_session',
         is_worktree: !!worktreeId,
       });
@@ -1775,20 +1886,20 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     } catch (error) {
       console.error('[SessionTranscript] Failed to start new session for implementation:', error);
     }
-  }, [sessionChildren, sessionParentId, workspacePath, worktreeId, onCreateWorktreeSession, createChildSession, sessionWorktreePath, posthog, defaultModel, openSessionWithDraft, stopExitPlanModeSession]);
+  }, [sessionChildren, sessionParentId, workspacePath, worktreeId, onCreateWorktreeSession, createChildSession, sessionWorktreePath, defaultModel, openSessionWithDraft, stopExitPlanModeSession]);
 
   const handleExitPlanModeCancel = useCallback(async (requestId: string, confirmSessionId: string) => {
     try {
       await stopExitPlanModeSession(requestId, confirmSessionId);
 
       // Track cancellation
-      posthog?.capture('exit_plan_mode_response', {
+      track('exit_plan_mode_response', {
         decision: 'cancelled',
       });
     } catch (error) {
       console.error('[SessionTranscript] Failed to cancel ExitPlanMode:', error);
     }
-  }, [stopExitPlanModeSession, posthog]);
+  }, [stopExitPlanModeSession]);
 
   // Note: AskUserQuestion, ToolPermission handlers removed - now handled by inline widgets via InteractiveWidgetHost
 
@@ -1813,45 +1924,45 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
 
       // AskUserQuestion operations
       askUserQuestionSubmit: async (questionId: string, answers: Record<string, string>) => {
-        await window.electronAPI.invoke('claude-code:answer-question', { questionId, answers, sessionId });
-        posthog?.capture('ask_user_question_answered', {
+        throwUnlessAnswerAccepted(await window.electronAPI.invoke('claude-code:answer-question', { questionId, answers, sessionId }));
+        track('ask_user_question_answered', {
           numQuestions: Object.keys(answers).length,
         });
       },
       askUserQuestionCancel: async (questionId: string) => {
-        await window.electronAPI.invoke('claude-code:cancel-question', { questionId, sessionId });
-        posthog?.capture('ask_user_question_cancelled');
+        throwUnlessAnswerAccepted(await window.electronAPI.invoke('claude-code:cancel-question', { questionId, sessionId }));
+        track('ask_user_question_cancelled');
       },
 
       // RequestUserInput operations - durable prompt path
       requestUserInputSubmit: async (promptId: string, answers) => {
-        await window.electronAPI.invoke('messages:respond-to-prompt', {
+        throwUnlessAnswerAccepted(await window.electronAPI.invoke('messages:respond-to-prompt', {
           sessionId,
           promptId,
           promptType: 'request_user_input_request' as const,
           response: { answers, cancelled: false },
           respondedBy: 'desktop' as const,
-        });
+        }));
         // Counts of each field type, no PII.
         const fieldTypeCounts: Record<string, number> = {};
         for (const a of Object.values(answers)) {
           fieldTypeCounts[a.type] = (fieldTypeCounts[a.type] ?? 0) + 1;
         }
-        posthog?.capture('request_user_input_answered', {
+        track('request_user_input_answered', {
           numFields: Object.keys(answers).length,
           fieldTypeCounts,
         });
         refreshPendingPrompts(sessionId);
       },
       requestUserInputCancel: async (promptId: string) => {
-        await window.electronAPI.invoke('messages:respond-to-prompt', {
+        throwUnlessAnswerAccepted(await window.electronAPI.invoke('messages:respond-to-prompt', {
           sessionId,
           promptId,
           promptType: 'request_user_input_request' as const,
           response: { answers: {}, cancelled: true },
           respondedBy: 'desktop' as const,
-        });
-        posthog?.capture('request_user_input_cancelled');
+        }));
+        track('request_user_input_cancelled');
         refreshPendingPrompts(sessionId);
       },
 
@@ -1877,7 +1988,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
           response,
         });
 
-        posthog?.capture('tool_permission_responded', {
+        track('tool_permission_responded', {
           decision: response.decision,
           scope: response.scope,
         });
@@ -2135,7 +2246,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
             feedback
           );
 
-          posthog?.capture('super_loop_blocked_feedback_submitted', {
+          track('super_loop_blocked_feedback_submitted', {
             superLoopId,
             feedbackLength: feedback.length,
           });
@@ -2195,8 +2306,9 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         }
       },
       openPage: (uri: string) => openAgentEditedPage(uri, workspacePath || ''),
+      revealCommandTerminal: (owner) => revealOwnedTerminal({ workspacePath: workspacePath || '', ...owner }),
       trackEvent: (eventName: string, properties?: Record<string, unknown>) => {
-        posthog?.capture(eventName, properties);
+        track(eventName, properties);
       },
   };
   liveHostRef.current = liveHost;
@@ -2239,6 +2351,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       openAttachmentSettings: (...args) => liveHostRef.current!.openAttachmentSettings!(...args),
       openFile: (...args) => liveHostRef.current!.openFile(...args),
       openPage: (...args) => liveHostRef.current!.openPage!(...args),
+      revealCommandTerminal: (...args) => liveHostRef.current!.revealCommandTerminal!(...args),
       trackEvent: (...args) => liveHostRef.current!.trackEvent(...args),
     };
 
@@ -2588,13 +2701,17 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
             todos={todos}
             isProcessing={isLoading}
             hasPendingInteractivePrompt={hasPendingInteractivePrompt}
+            pendingQuestionPrompts={pendingPrompts}
+            apiRetry={apiRetry}
             onFileClick={handleFileClick}
             onOpenSession={handleOpenSession}
+            onForkFromMessage={canForkFromMessage ? handleForkFromMessage : undefined}
             hideSidebar={hideSidebar || mode === 'chat'}
             showFloatingActions={mode === 'agent'}
             workspacePath={workspacePath}
             initialSettings={{
               showToolCalls: chatShowToolCalls,
+              showMessageTimes: chatShowMessageTimes,
               compactMode: false,
               collapseTools: false,
               showThinking: true,
@@ -2773,6 +2890,9 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         onCancel={handleCancelQueuedPrompt}
         onEdit={handleEditQueuedPrompt}
         onSendNow={isLoading && !isClaudeCliTerminalSession(provider) ? handleSendNowQueuedPrompt : undefined}
+        stopped={stoppedPrompts}
+        onDismissStopped={handleDismissStoppedPrompt}
+        onEditStopped={handleEditStoppedPrompt}
       />
 
       {/* Note: All interactive prompts (ToolPermission, ExitPlanMode, AskUserQuestion) use inline widgets in transcript */}
@@ -2793,11 +2913,14 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         enableSlashCommands={enableSlashCommands}
         onNavigateHistory={enableHistoryNavigation ? handleNavigateHistory : undefined}
         placeholder={
+          // Undefined lets AIInput build the default, which names the configured send key.
           mode === 'chat'
             ? "Ask a question. @ for files, @@ for sessions, / for commands"
-            : enableSlashCommands
-              ? "Type your message... (Enter to send, Shift+Enter for new line, @ for files, @@ for sessions, / for commands)"
-              : "Type your message... (Enter to send, Shift+Enter for new line, @ for files, @@ for sessions, / for commands)"
+            : isLoading && !isClaudeCliTerminalSession(provider)
+              && resolveBusySendAction(busySendBehavior, { midTurnInput: providerTakesMidTurnInput, hasAttachments: false }) !== 'queue'
+              // #1978: name what Enter does when the user chose something other than queueing.
+              ? BUSY_SEND_PLACEHOLDERS[resolveBusySendAction(busySendBehavior, { midTurnInput: providerTakesMidTurnInput, hasAttachments: false })]
+              : undefined
         }
         mode={aiMode as AIMode}
         onModeChange={handleAIModeChange}

@@ -32,6 +32,12 @@ export const ProviderConfigSchema = z.object({
   baseUrl: z.string().optional(),
   models: z.array(z.string()).optional(),
   hiddenModels: z.array(z.string()).optional(),
+  /**
+   * Pinned default effort per model id; a model with no entry uses its
+   * last-used effort. Values stay plain strings so one unknown level can't fail
+   * the whole provider config's parse; `collectModelEffortDefaults` drops them.
+   */
+  modelEffortDefaults: z.record(z.string(), z.string()).optional(),
   testStatus: ProviderTestStatusSchema,
   testMessage: z.string().optional(),
   installed: z.boolean().optional(),
@@ -148,6 +154,24 @@ export const SETTINGS_REGISTRY = {
     { store: 'ai-settings', path: 'providerSettings.lmstudio' },
     { enabled: false, baseUrl: 'http://127.0.0.1:8234', testStatus: 'idle' },
   ),
+  'ai.provider.openai-compatible': setting(
+    ProviderConfigSchema,
+    { store: 'ai-settings', path: 'providerSettings.openai-compatible' },
+    { enabled: false, testStatus: 'idle' },
+  ),
+  // Named OpenAI-compatible endpoints (#1568). Written only by the main
+  // process (OpenAICompatibleHandlers), never with keys: each endpoint's
+  // optional key is in the provider credential vault.
+  'ai.openAICompatible.endpoints': setting(
+    z.array(z.object({
+      id: z.string(),
+      name: z.string(),
+      baseUrl: z.string(),
+      manualModelIds: z.array(z.string()).optional(),
+    })),
+    { store: 'ai-settings', path: 'openAICompatibleEndpoints' },
+    [],
+  ),
 
   // ---- API keys (per-key) ----
   'ai.apiKey.anthropic': setting(
@@ -200,6 +224,12 @@ export const SETTINGS_REGISTRY = {
     { store: 'ai-settings', path: 'chatShowToolCalls' },
     true,
   ),
+  // #1911: each transcript row's time in the right margin. Off by default.
+  'ai.chatShowMessageTimes': setting(
+    z.boolean(),
+    { store: 'ai-settings', path: 'chatShowMessageTimes' },
+    false,
+  ),
   'ai.aiDebugLogging': setting(
     z.boolean(),
     { store: 'ai-settings', path: 'aiDebugLogging' },
@@ -207,7 +237,10 @@ export const SETTINGS_REGISTRY = {
   ),
   'ai.showPromptAdditions': setting(
     z.boolean(),
-    { store: 'ai-settings', path: 'showPromptAdditions' },
+    // Not `showPromptAdditions`: that path belongs to a retired developer toggle
+    // that stopped rendering anything, and its stale `true` values must not turn
+    // on the chat inspector.
+    { store: 'ai-settings', path: 'showPromptAdditionsInChat' },
     false,
   ),
   'ai.customClaudeCodePath': setting(
@@ -253,6 +286,16 @@ export const SETTINGS_REGISTRY = {
     { store: 'ai-settings', path: 'diffPeekSize' },
     null,
   ),
+  /**
+   * What Enter does while a turn is running (#1978): queue the message for
+   * after the turn (the default), interrupt the turn and send it, or send it
+   * into the running turn where the provider takes mid-turn input.
+   */
+  'ai.busySendBehavior': setting(
+    z.enum(['queue', 'interrupt', 'steer']),
+    { store: 'ai-settings', path: 'busySendBehavior' },
+    'queue',
+  ),
   'ai.showUsageIndicator': setting(
     z.boolean(),
     { store: 'ai-settings', path: 'showUsageIndicator' },
@@ -274,6 +317,21 @@ export const SETTINGS_REGISTRY = {
     { store: 'app-settings', path: 'externalSessionFollowEnabled' },
     false,
   ),
+  /**
+   * Child sessions one agent may have running at once through spawn_session /
+   * create_session. Read at enforcement time (#1931, #2102).
+   */
+  'agent.maxConcurrentChildSessions': setting(
+    z.number().int().min(1),
+    { store: 'app-settings', path: 'metaAgent.maxConcurrentChildSessions' },
+    4,
+  ),
+  /** Child sessions one agent may create in total (non-archived). #1931, #2102. */
+  'agent.maxLifetimeChildSessions': setting(
+    z.number().int().min(1),
+    { store: 'app-settings', path: 'metaAgent.maxLifetimeChildSessions' },
+    50,
+  ),
   /** Width (px) of the gutter's agent sessions attention popover. */
   'agent.sessionsPopoverWidth': setting(
     z.number(),
@@ -294,6 +352,17 @@ export const SETTINGS_REGISTRY = {
     z.enum(['comfortable', 'compact']),
     { store: 'app-settings', path: 'teamMessages.density' },
     'comfortable',
+  ),
+  /**
+   * Ids from `shared/shortcutRegistry.ts` the user turned off in the Keyboard
+   * Shortcuts dialog. Their menu accelerators are omitted and the renderer
+   * handlers ignore their chords (#1677). Plain strings, so an id a later
+   * build drops does not fail the parse.
+   */
+  'keyboard.disabledShortcuts': setting(
+    z.array(z.string()),
+    { store: 'app-settings', path: 'keyboardShortcuts.disabled' },
+    [],
   ),
 } as const;
 
@@ -334,6 +403,19 @@ function dynamicDescriptor(key: string): SettingDescriptor<z.ZodTypeAny> | undef
     return setting(z.string(), { store: 'ai-settings', path: `apiKeys.${name}` }, '');
   }
   return undefined;
+}
+
+/**
+ * Keys only the main process writes. The generic settings IPC refuses them:
+ * the OpenAI-compatible endpoint list is validated and kept in step with
+ * vault keys by OpenAICompatibleHandlers (#1568).
+ */
+const MAIN_PROCESS_ONLY_SETTING_KEYS: ReadonlySet<string> = new Set(['ai.openAICompatible.endpoints']);
+
+export function assertRendererMayWriteSetting(key: string): void {
+  if (MAIN_PROCESS_ONLY_SETTING_KEYS.has(key)) {
+    throw new Error(`[settings] ${key} is written only by the main process`);
+  }
 }
 
 export function isSettingKey(key: string): key is SettingKey {

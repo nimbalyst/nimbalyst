@@ -10,6 +10,10 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import com.nimbalyst.app.ui.components.LocalModelCatalog
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.nimbalyst.app.analytics.AnalyticsManager
 import com.nimbalyst.app.auth.AuthCallbackParseResult
@@ -78,11 +82,14 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             NimbalystAndroidTheme {
-                if (screenshotScreen != null) {
-                    ScreenshotHost(screenshotScreen)
-                } else {
-                    PagesHost(onAppLink = ::openAppLink) {
-                        NimbalystAndroidApp(navigation)
+                val modelCatalog by (applicationContext as NimbalystApplication).syncManager.modelCatalog.collectAsState()
+                CompositionLocalProvider(LocalModelCatalog provides modelCatalog) {
+                    if (screenshotScreen != null) {
+                        ScreenshotHost(screenshotScreen)
+                    } else {
+                        PagesHost(onAppLink = ::openAppLink) {
+                            NimbalystAndroidApp(navigation)
+                        }
                     }
                 }
             }

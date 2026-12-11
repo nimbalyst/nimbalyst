@@ -5,8 +5,10 @@ export type ApplicationSettingsCategory =
   | 'notifications'
   | 'themes'
   | 'voice-mode'
+  | 'dictation'
   | 'advanced'
   | 'database'
+  | 'storage'
   | 'agent-features'
   | 'cloudflare-sandboxes'
   | 'beta-features'
@@ -20,6 +22,7 @@ export type ApplicationSettingsCategory =
   | 'cursor-agent'
   | 'antigravity-gemini-agent'
   | 'lmstudio'
+  | 'openai-compatible'
   | 'marketplace'
   | 'installed-extensions'
   | 'privileged-extensions'
@@ -35,7 +38,6 @@ export type ApplicationSettingsCategory =
 export type AccountSettingsCategory =
   | 'account'
   | 'account-mobile'
-  | 'account-devices'
   | 'account-shared-links';
 
 /** Old personal routes remain accepted only so persisted links can migrate. */
@@ -61,6 +63,7 @@ export type ProjectSettingsCategory =
   | 'project-ai-providers'
   | 'project-mcp-servers'
   | 'project-github'
+  | 'project-worktrees'
   | 'project-extensions';
 
 export type RegisteredSettingsCategory =
@@ -73,6 +76,8 @@ export type ExtensionSettingsRouteId = `ext:${string}`;
 
 export type LegacySettingsCategory =
   | PersonalSettingsCategory
+  // Devices merged into Mobile App; old links land there.
+  | 'account-devices'
   | OrganizationSettingsCategory
   | 'sync'
   | 'shared-links'
@@ -105,6 +110,11 @@ export interface SettingsAvailabilityContext {
   showDirectChatProviders: boolean;
   /** Teams beta gate — see `teamsConfiguredAtom`. Hides org/sharing routes. */
   teamsConfigured: boolean;
+  /**
+   * This install still runs PGLite, so Settings > Database is where it can
+   * migrate to SQLite. Absent means unknown, which hides the route.
+   */
+  pgliteActive?: boolean;
 }
 
 export interface BuiltinSettingsRoute {
@@ -135,16 +145,20 @@ export type SettingsRoute = BuiltinSettingsRoute | ExtensionSettingsRoute;
 const developerOnly = ({ developerMode }: SettingsAvailabilityContext) => developerMode;
 const directChatProvidersVisible = ({ showDirectChatProviders }: SettingsAvailabilityContext) =>
   showDirectChatProviders;
+const developerOrPglite = ({ developerMode, pgliteActive }: SettingsAvailabilityContext) =>
+  developerMode || pgliteActive === true;
 const teamsVisible = ({ teamsConfigured }: SettingsAvailabilityContext) => teamsConfigured;
 
 const builtinSettingsRouteDefinitions: readonly Omit<BuiltinSettingsRoute, 'source'>[] = [
   { id: 'notifications', scope: 'application', group: 'Application', label: 'Notifications', icon: 'notifications' },
   { id: 'themes', scope: 'application', group: 'Application', label: 'Themes', icon: 'palette' },
+  { id: 'dictation', scope: 'application', group: 'Application', label: 'Dictation', icon: 'keyboard_voice' },
   { id: 'voice-mode', scope: 'application', group: 'Application', label: 'Voice Mode', icon: 'mic', isAlpha: true },
   { id: 'agent-features', scope: 'application', group: 'Application', label: 'Agent Features', icon: 'science', isAlpha: true },
   { id: 'cloudflare-sandboxes', scope: 'application', group: 'Application', label: 'Cloudflare Sandboxes', icon: 'cloud', isAlpha: true, isAvailable: developerOnly },
   { id: 'advanced', scope: 'application', group: 'Application', label: 'Advanced', icon: 'settings' },
-  { id: 'database', scope: 'application', group: 'Application', label: 'Database', icon: 'database', isAlpha: true, isAvailable: developerOnly },
+  { id: 'storage', scope: 'application', group: 'Application', label: 'Storage', icon: 'hard_drive' },
+  { id: 'database', scope: 'application', group: 'Application', label: 'Database', icon: 'database', isAvailable: developerOrPglite },
   { id: 'beta-features', scope: 'application', group: 'Application', label: 'Beta Features', icon: 'biotech', isAvailable: () => false },
   { id: 'provider-credentials', scope: 'application', group: 'Agent Providers', label: 'Saved API keys', icon: 'key' },
   { id: 'claude-code', scope: 'application', group: 'Agent Providers', label: 'Claude Agent', icon: 'smart_toy' },
@@ -157,6 +171,7 @@ const builtinSettingsRouteDefinitions: readonly Omit<BuiltinSettingsRoute, 'sour
   { id: 'claude', scope: 'application', group: 'Chat Providers', label: 'Claude Chat', icon: 'chat', isAvailable: directChatProvidersVisible },
   { id: 'openai', scope: 'application', group: 'Chat Providers', label: 'OpenAI', icon: 'chat', isAvailable: directChatProvidersVisible },
   { id: 'lmstudio', scope: 'application', group: 'Chat Providers', label: 'LM Studio', icon: 'memory', isAvailable: directChatProvidersVisible },
+  { id: 'openai-compatible', scope: 'application', group: 'Chat Providers', label: 'OpenAI-compatible', icon: 'dns', isAvailable: directChatProvidersVisible },
   { id: 'marketplace', scope: 'application', group: 'Extensions', label: 'Marketplace', icon: 'storefront' },
   { id: 'installed-extensions', scope: 'application', group: 'Extensions', label: 'Installed', icon: 'extension' },
   { id: 'privileged-extensions', scope: 'application', group: 'Extensions', label: 'Privileged Capabilities', icon: 'shield_lock' },
@@ -166,7 +181,6 @@ const builtinSettingsRouteDefinitions: readonly Omit<BuiltinSettingsRoute, 'sour
 
   { id: 'account', scope: 'account', group: 'Account', label: 'Accounts', icon: 'account_circle' },
   { id: 'account-mobile', scope: 'account', group: 'Account', label: 'Mobile App', icon: 'smartphone' },
-  { id: 'account-devices', scope: 'account', group: 'Account', label: 'Devices', icon: 'devices' },
   { id: 'account-shared-links', scope: 'account', group: 'Account', label: 'Shared Links', icon: 'link' },
 
   { id: 'project-appearance', scope: 'project', group: 'Project', label: 'Appearance', icon: 'palette' },
@@ -175,6 +189,7 @@ const builtinSettingsRouteDefinitions: readonly Omit<BuiltinSettingsRoute, 'sour
   { id: 'project-trackers', scope: 'project', group: 'Project', label: 'Trackers', icon: 'assignment' },
   { id: 'project-ai-providers', scope: 'project', group: 'Project', label: 'AI Providers', icon: 'smart_toy' },
   { id: 'project-mcp-servers', scope: 'project', group: 'Project', label: 'MCP Servers', icon: 'dns' },
+  { id: 'project-worktrees', scope: 'project', group: 'Project', label: 'Worktrees', icon: 'account_tree' },
   { id: 'project-github', scope: 'project', group: 'Project', label: 'GitHub', icon: 'merge', isAvailable: developerOnly },
   { id: 'project-extensions', scope: 'project', group: 'Project', label: 'Extensions', icon: 'extension' },
 ] as const;
@@ -277,15 +292,15 @@ export function normalizeSettingsDestination(link: LegacySettingsLink): Settings
   ) {
     // Old personal-* links land on the account route that now owns that section.
     const category: AccountSettingsCategory =
-      // 'sync' is the tips' deep link to pairing / prevent-sleep, both of which
-      // live in the Mobile App panel.
+      // 'sync' is the tips' deep link to pairing / prevent-sleep, and the
+      // Devices page merged into Mobile App, so all of them land there.
       legacyCategory === 'personal-mobile'
       || legacyCategory === 'account-mobile'
       || legacyCategory === 'sync'
+      || legacyCategory === 'personal-devices'
+      || legacyCategory === 'account-devices'
         ? 'account-mobile'
-        : legacyCategory === 'personal-devices' || legacyCategory === 'account-devices'
-          ? 'account-devices'
-          : legacyCategory === 'personal-shared-links'
+        : legacyCategory === 'personal-shared-links'
             || legacyCategory === 'shared-links'
             || legacyCategory === 'account-shared-links'
             ? 'account-shared-links'

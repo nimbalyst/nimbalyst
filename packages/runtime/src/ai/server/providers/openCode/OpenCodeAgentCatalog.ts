@@ -1,6 +1,7 @@
 import type { AppAgentsResponses } from '@opencode-ai/sdk/client';
 import { OpenCodeServerManager } from '../../protocols/OpenCodeSDKProtocol';
 import { loadOpenCodeSdkClientModule } from './OpenCodeSdkClient';
+import { createOpenCodeV2Client } from './OpenCodeV2Client';
 
 type AgentListPayload = AppAgentsResponses[200];
 type OpenCodeAgent = AgentListPayload[number];
@@ -58,6 +59,10 @@ export interface OpenCodeAgentCatalogDependencies {
 
 const defaultDependencies: Required<OpenCodeAgentCatalogDependencies> = {
   createClient: async (baseUrl) => {
+    const manager = OpenCodeServerManager.getInstance();
+    if (manager.apiMajor === 2) {
+      return createOpenCodeV2Client({ baseUrl, password: manager.serverPassword ?? '' }) as unknown as OpenCodeAgentClient;
+    }
     const sdk = await loadOpenCodeSdkClientModule();
     return sdk.createOpencodeClient({ baseUrl });
   },

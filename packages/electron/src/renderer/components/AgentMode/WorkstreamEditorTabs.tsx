@@ -22,6 +22,7 @@ import {
   workstreamStateAtom,
   workstreamStatesLoadedAtom,
   setWorkstreamResourcesAtom,
+  setWorkstreamRightPanelModeAtom,
   trackerResourceId,
   isTrackerResourceId,
   fileResource,
@@ -35,6 +36,14 @@ import {
   feedbackRequestTabUri,
   isFeedbackRequestTab,
 } from '../FeedbackRequest/feedbackRequestTab';
+import {
+  AGENT_BROWSER_CLOSE_EVENT,
+  AGENT_BROWSER_OPEN_EVENT,
+  isSameVirtualBrowserTab,
+  virtualBrowserTabBaseUri,
+  type AgentBrowserCloseEventDetail,
+  type AgentBrowserOpenEventDetail,
+} from '../../utils/agentBrowserTab';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { FilePlacementControl, FilePlacementNotice } from './FilePlacementControl';
 import { agentFilePlacementAtom } from '../../store/atoms/agentFilePlacement';
@@ -62,6 +71,8 @@ interface WorkstreamEditorTabsProps {
   workspacePath: string;
   basePath?: string; // Optional base path for file operations (defaults to workspacePath). Used for worktrees.
   isActive?: boolean;
+  /** View > Next/Previous Tab move these tabs only while this returns true. */
+  ownsTabNavigation?: () => boolean;
   onSwitchToAgentMode?: (planDocumentPath?: string, sessionId?: string) => void;
   onOpenSessionInChat?: (sessionId: string) => void;
   onBeforeMove?: () => void;
@@ -77,6 +88,7 @@ interface WorkstreamEditorTabsInnerProps {
   workspacePath: string;
   basePath: string; // Base path for TabContent (workspacePath or worktreePath)
   isActive: boolean;
+  ownsTabNavigation?: () => boolean;
   onSwitchToAgentMode?: (planDocumentPath?: string, sessionId?: string) => void;
   onOpenSessionInChat?: (sessionId: string) => void;
   onBeforeMove?: () => void;
@@ -84,16 +96,17 @@ interface WorkstreamEditorTabsInnerProps {
 }
 
 const WorkstreamEditorTabsInner = forwardRef<WorkstreamEditorTabsRef, WorkstreamEditorTabsInnerProps>(
-  function WorkstreamEditorTabsInner({ workstreamId, workspacePath, basePath, isActive, onSwitchToAgentMode, onOpenSessionInChat, onTabDoubleClick, onBeforeMove }, ref) {
+  function WorkstreamEditorTabsInner({ workstreamId, workspacePath, basePath, isActive, ownsTabNavigation, onSwitchToAgentMode, onOpenSessionInChat, onTabDoubleClick, onBeforeMove }, ref) {
     const { tabs, activeTabId } = useTabs();
     const filePlacement = useAtomValue(agentFilePlacementAtom);
     const revealEditor = useSetAtom(revealWorkstreamEditorAtom);
     const { openQuickOpen } = useNavigationDialogs();
     const tabsActions = useTabsActions();
-    useTabNavigationShortcuts(isActive);
+    useTabNavigationShortcuts(isActive, ownsTabNavigation);
     const setTabCount = useSetAtom(setSessionTabCountAtom);
     const workstreamState = useAtomValue(workstreamStateAtom(workstreamId));
     const setWorkstreamResources = useSetAtom(setWorkstreamResourcesAtom);
+    const setRightPanelMode = useSetAtom(setWorkstreamRightPanelModeAtom);
     const workstreamStatesLoaded = useAtomValue(workstreamStatesLoadedAtom);
     const prevTabCountRef = useRef(tabs.length);
     // Track restore state: 'pending' -> 'restoring' -> 'done'
@@ -244,6 +257,52 @@ const WorkstreamEditorTabsInner = forwardRef<WorkstreamEditorTabsRef, Workstream
       window.addEventListener(FEEDBACK_REQUEST_OPEN_EVENT, handler);
       return () => window.removeEventListener(FEEDBACK_REQUEST_OPEN_EVENT, handler);
     }, [workstreamId, tabsActions, revealEditor]);
+
+    // Imperative open for an agent-opened browser tab (issue #1728). Background
+    // opens add the tab silently without switching tabs or revealing the pane;
+    // foreground opens activate the tab (deduped by virtual tab id) and reveal
+    // the editor pane for this workstream only.
+    useEffect(() => {
+      const handler = (e: Event) => {
+        const detail = (e as CustomEvent<AgentBrowserOpenEventDetail>).detail;
+        if (!detail || detail.workstreamId !== workstreamId) return;
+        if (typeof detail.filePath !== 'string' || !detail.filePath) return;
+        e.preventDefault();
+        const existing =
+          tabs.find((t) => isSameVirtualBrowserTab(t.filePath, detail.filePath)) ??
+          tabsActions.findTabByPath(detail.filePath);
+        if (existing) {
+          if (detail.foreground) {
+            tabsActions.switchTab(existing.id);
+            revealEditor(workstreamId);
+          }
+          return;
+        }
+        tabsActions.addTab(detail.filePath, '', detail.foreground);
+        if (detail.foreground) {
+          revealEditor(workstreamId);
+        }
+      };
+      window.addEventListener(AGENT_BROWSER_OPEN_EVENT, handler);
+      return () => window.removeEventListener(AGENT_BROWSER_OPEN_EVENT, handler);
+    }, [workstreamId, tabs, tabsActions, revealEditor]);
+
+    // Close the tab of a browser session that ended in main (agent
+    // close_session, idle reaper), so it does not recreate the page later.
+    useEffect(() => {
+      const handler = (e: Event) => {
+        const detail = (e as CustomEvent<AgentBrowserCloseEventDetail>).detail;
+        if (!detail?.baseUri) return;
+        for (const tab of tabs) {
+          if (tab.filePath && virtualBrowserTabBaseUri(tab.filePath) === detail.baseUri) {
+            e.preventDefault();
+            tabsActions.removeTab(tab.id);
+          }
+        }
+      };
+      window.addEventListener(AGENT_BROWSER_CLOSE_EVENT, handler);
+      return () => window.removeEventListener(AGENT_BROWSER_CLOSE_EVENT, handler);
+    }, [tabs, tabsActions]);
 
 
     // Subscribe to file-deletion atoms for every currently-open tab path so
@@ -398,6 +457,7 @@ const WorkstreamEditorTabsInner = forwardRef<WorkstreamEditorTabsRef, Workstream
         {tabs.length === 0 && <div className="workstream-file-viewer-empty flex-1 flex flex-col items-center justify-center gap-3 p-4 text-center text-sm text-nim-muted">
           <span>Open a file to view it here</span>
           <button type="button" className="rounded border border-nim px-3 py-1.5 cursor-pointer hover:bg-nim-hover text-nim" onClick={handleOpenFile}>Open file…</button>
+          {filePlacement === 'right' && <button type="button" className="workstream-file-viewer-show-edited rounded border border-nim px-3 py-1.5 cursor-pointer hover:bg-nim-hover text-nim" onClick={() => setRightPanelMode({ workstreamId, mode: 'edited-files' })}>Show edited files</button>}
         </div>}
         <FilePlacementNotice />
         <div className="workstream-editor-tabs-content flex-1 min-h-0 overflow-hidden" style={{ display: tabs.length ? undefined : 'none' }}>
@@ -424,7 +484,7 @@ const WorkstreamEditorTabsInner = forwardRef<WorkstreamEditorTabsRef, Workstream
  * the workstreamState atom (workstreamStates workspace-state key).
  */
 export const WorkstreamEditorTabs = forwardRef<WorkstreamEditorTabsRef, WorkstreamEditorTabsProps>(
-  function WorkstreamEditorTabs({ workstreamId, workspacePath, basePath, isActive = true, onSwitchToAgentMode, onOpenSessionInChat, onTabDoubleClick, onBeforeMove }, ref) {
+  function WorkstreamEditorTabs({ workstreamId, workspacePath, basePath, isActive = true, ownsTabNavigation, onSwitchToAgentMode, onOpenSessionInChat, onTabDoubleClick, onBeforeMove }, ref) {
     const innerRef = useRef<WorkstreamEditorTabsRef>(null);
     // Use basePath if provided, otherwise fall back to workspacePath
     const effectiveBasePath = basePath || workspacePath;
@@ -447,6 +507,7 @@ export const WorkstreamEditorTabs = forwardRef<WorkstreamEditorTabsRef, Workstre
           workspacePath={workspacePath}
           basePath={effectiveBasePath}
           isActive={isActive}
+          ownsTabNavigation={ownsTabNavigation}
           onSwitchToAgentMode={onSwitchToAgentMode}
           onOpenSessionInChat={onOpenSessionInChat}
           onTabDoubleClick={onTabDoubleClick}

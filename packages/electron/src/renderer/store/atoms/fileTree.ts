@@ -359,6 +359,10 @@ export interface RendererFileTreeItem {
   children?: RendererFileTreeItem[];
   /** The main-process walk stopped at its depth limit here; `children` was not read. */
   childrenTruncated?: boolean;
+  /** Entries the main-process per-folder cap hid from `children`. */
+  omittedChildCount?: number;
+  /** The cap also skipped symlinks it never resolved; the count is a minimum. */
+  omittedChildCountIsMinimum?: boolean;
 }
 
 // Special directories that should always appear first with distinct styling
@@ -533,6 +537,59 @@ export function replaceFolderChildren(
   return [mutated ? updatedItems : items, mutated];
 }
 
+/** The folder node at `normalizedFolderPath`, searching loaded children only. */
+export function findTreeFolder(
+  items: RendererFileTreeItem[],
+  normalizedFolderPath: string,
+): RendererFileTreeItem | undefined {
+  for (const item of items) {
+    if (item.type !== 'directory') continue;
+    const itemPath = normalizeTreePath(item.path);
+    if (itemPath === normalizedFolderPath) return item;
+    if (item.children?.length && normalizedFolderPath.startsWith(`${itemPath}/`)) {
+      const found = findTreeFolder(item.children, normalizedFolderPath);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Fold a one-level listing of a folder into what the tree already holds for
+ * it. A subfolder that was there before keeps its loaded subtree (and whether
+ * that subtree was cut short); a subfolder that was not is returned in
+ * `newDirs` for the caller to read in full. Files come from the listing as is.
+ *
+ * Pure and exported for testing.
+ */
+export function mergeFolderListing(
+  previous: RendererFileTreeItem[] | undefined,
+  listing: RendererFileTreeItem[],
+): { children: RendererFileTreeItem[]; newDirs: string[] } {
+  const previousDirs = new Map<string, RendererFileTreeItem>();
+  for (const item of previous ?? []) {
+    if (item.type === 'directory') previousDirs.set(normalizeTreePath(item.path), item);
+  }
+  const newDirs: string[] = [];
+  const children = listing.map((item) => {
+    if (item.type !== 'directory') return item;
+    const before = previousDirs.get(normalizeTreePath(item.path));
+    if (!before) {
+      newDirs.push(item.path);
+      return item;
+    }
+    const kept: RendererFileTreeItem = { ...item, children: before.children ?? [] };
+    if (before.childrenTruncated) kept.childrenTruncated = true;
+    else delete kept.childrenTruncated;
+    if (before.omittedChildCount) kept.omittedChildCount = before.omittedChildCount;
+    else delete kept.omittedChildCount;
+    if (before.omittedChildCountIsMinimum) kept.omittedChildCountIsMinimum = true;
+    else delete kept.omittedChildCountIsMinimum;
+    return kept;
+  });
+  return { children, newDirs };
+}
+
 /**
  * Whether the initial file tree load has completed.
  * Distinguishes "still loading" from "workspace is genuinely empty".
@@ -603,6 +660,44 @@ export interface FlatTreeNode {
    * header rows at all.
    */
   isWorkspaceRoot: boolean;
+  /**
+   * "N more items" notes to draw after this row, innermost folder first: one
+   * per expanded capped folder whose last visible descendant this row is.
+   * They are not nodes, so keyboard navigation, selection and drag/drop never
+   * see them; `buildTreeRenderRows` turns them into their own list items.
+   */
+  omittedAfter?: OmittedEntriesRow[];
+}
+
+export interface OmittedEntriesRow {
+  folderPath: string;
+  count: number;
+  depth: number;
+  /** Only set when true: the count is a lower bound. */
+  isMinimum?: true;
+}
+
+export type TreeRenderRow =
+  | { kind: 'node'; node: FlatTreeNode }
+  | ({ kind: 'omitted' } & OmittedEntriesRow);
+
+/**
+ * The rows the virtual list renders, one fixed-height item each: every node
+ * plus a note item after each capped folder's last visible descendant.
+ * `renderIndexOf[node.index]` is that node's item index, for scrolling a
+ * navigation index into view.
+ */
+export function buildTreeRenderRows(nodes: FlatTreeNode[]): { rows: TreeRenderRow[]; renderIndexOf: number[] } {
+  const rows: TreeRenderRow[] = [];
+  const renderIndexOf: number[] = [];
+  for (const node of nodes) {
+    renderIndexOf.push(rows.length);
+    rows.push({ kind: 'node', node });
+    for (const omitted of node.omittedAfter ?? []) {
+      rows.push({ kind: 'omitted', ...omitted });
+    }
+  }
+  return { rows, renderIndexOf };
 }
 
 /**
@@ -656,6 +751,19 @@ export function flattenTree(options: FlattenTreeOptions): FlatTreeNode[] {
       if (isExpanded && item.children) {
         walk(item.children, depth + 1, item.path);
       }
+
+      if (isExpanded && (item.omittedChildCount || item.omittedChildCountIsMinimum)) {
+        const last = result[result.length - 1];
+        last.omittedAfter = [
+          ...(last.omittedAfter ?? []),
+          {
+            folderPath: item.path,
+            count: item.omittedChildCount ?? 0,
+            depth: depth + 1,
+            ...(item.omittedChildCountIsMinimum ? { isMinimum: true as const } : {}),
+          },
+        ];
+      }
     }
   }
 
@@ -681,3 +789,6 @@ export const visibleNodesAtom = atom<FlatTreeNode[]>((get) => {
     workspaceRootPaths: new Set(get(workspaceRootPathsAtom)),
   });
 });
+
+/** The virtual list's rows: visible nodes plus omitted-entry notes. */
+export const treeRenderRowsAtom = atom((get) => buildTreeRenderRows(get(visibleNodesAtom)));

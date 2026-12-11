@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   PersonalSyncDevice,
   PersonalSyncDevicesResult,
@@ -10,7 +10,17 @@ function lastSeen(device: PersonalSyncDevice): string {
   return time ? new Date(time).toLocaleString() : "Unknown";
 }
 
-export function DeviceInventoryPanel({ enabled }: { enabled: boolean }) {
+export function DeviceInventoryPanel({
+  enabled,
+  headerAction,
+  beforeList,
+}: {
+  enabled: boolean;
+  /** Rendered at the right of the section header (Mobile App: "Pair another device"). */
+  headerAction?: ReactNode;
+  /** Rendered between the header and the device rows. */
+  beforeList?: ReactNode;
+}) {
   const [result, setResult] = useState<PersonalSyncDevicesResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -80,11 +90,11 @@ export function DeviceInventoryPanel({ enabled }: { enabled: boolean }) {
     )
     .map((d) => d.deviceId);
   return (
-    <section className="device-inventory-panel provider-panel-section py-4">
-      <div className="flex items-center gap-2 mb-3">
-        <h4 className="text-[15px] font-semibold text-nim">Paired devices</h4>
+    <section className="device-inventory-panel" data-testid="device-inventory-panel">
+      <div className="mb-2.5 flex items-center gap-2">
+        <h4 className="m-0 flex-1 text-[15px] font-semibold text-nim">Devices</h4>
         <button
-          className="px-2 py-1 border border-nim rounded text-nim-muted"
+          className="rounded border border-nim bg-transparent px-2 py-0.5 text-[11px] text-nim-muted hover:bg-nim-hover hover:text-nim"
           disabled={busy || !enabled}
           onClick={() => void load()}
         >
@@ -92,22 +102,16 @@ export function DeviceInventoryPanel({ enabled }: { enabled: boolean }) {
         </button>
         {canEdit && (
           <button
-            className="px-2 py-1 border border-nim rounded text-nim-muted"
+            className="rounded border border-nim bg-transparent px-2 py-0.5 text-[11px] text-nim-muted hover:bg-nim-hover hover:text-nim disabled:opacity-50"
             disabled={busy || !hideIds.length}
             onClick={() => void load({ deviceIds: hideIds, hidden: true })}
           >
             Hide selected
           </button>
         )}
+        {headerAction}
       </div>
-      <p className="text-[12px] text-nim-muted mb-3">
-        Offline computers without history in this project leave the execution
-        picker automatically. Hiding a computer keeps its sessions and
-        credentials. Older sessions stay associated with that computer; hiding
-        it does not move sessions or repair sync keys. It reappears if it reconnects.
-        Restoring app data from a backup or moving it to another volume registers
-        a new computer.
-      </p>
+      {beforeList}
       {error && (
         <p role="alert" className="text-nim-error text-[12px] select-text">
           {error}
@@ -115,7 +119,7 @@ export function DeviceInventoryPanel({ enabled }: { enabled: boolean }) {
       )}
       {!enabled && (
         <p className="text-nim-muted text-[12px]">
-          Enable personal sync to view paired devices.
+          Choose at least one project for your phone to see paired devices.
         </p>
       )}
       {enabled && !busy && !devices.length && (
@@ -146,6 +150,14 @@ export function DeviceInventoryPanel({ enabled }: { enabled: boolean }) {
           }
         />
       ))}
+      <p className="m-0 mt-2 text-[11px] text-nim-faint">
+        Offline computers without history in this project leave the execution
+        picker automatically. Hiding a computer keeps its sessions and
+        credentials. Older sessions stay associated with that computer; hiding
+        it does not move sessions or repair sync keys. It reappears if it reconnects.
+        Restoring app data from a backup or moving it to another volume registers
+        a new computer.
+      </p>
     </section>
   );
 }

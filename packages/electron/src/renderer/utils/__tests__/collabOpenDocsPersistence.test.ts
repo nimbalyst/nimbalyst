@@ -74,7 +74,7 @@ describe('collabOpenDocsPersistence', () => {
   it('round-trips excalidraw entries with documentType preserved', async () => {
     const harness = installMockElectronAPI();
     const entries = [
-      { documentId: 'doc-1', documentType: 'excalidraw' },
+      { orgId: 'org-1', documentId: 'doc-1', documentType: 'excalidraw' },
       { documentId: 'doc-2', documentType: 'mockup.html' },
     ];
 

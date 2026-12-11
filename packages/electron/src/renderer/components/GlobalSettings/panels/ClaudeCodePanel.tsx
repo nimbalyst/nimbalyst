@@ -7,6 +7,7 @@ import { hiddenGutterItemsAtom, toggleGutterItemHiddenAtom } from '../../../stor
 import { SettingsToggle, ToggleSwitch } from '../SettingsToggle';
 import { AlphaBadge, SETTINGS_ALPHA_TOOLTIP } from '../../common/AlphaBadge';
 import { errorNotificationService } from '../../../services/ErrorNotificationService';
+import { AvailableModelsSection, type ModelEffortDefaultsProps } from './AvailableModelsSection';
 
 /** Props for the sibling Claude Code CLI subsection. */
 interface ClaudeCliBundle {
@@ -16,6 +17,8 @@ interface ClaudeCliBundle {
   onToggle: (enabled: boolean) => void;
   onModelVisibilityToggle: (modelId: string, visible: boolean) => void;
   onSetAllVisible: (visible: boolean) => void;
+  /** Per-model default effort; absent in project scope. */
+  effort?: ModelEffortDefaultsProps;
 }
 
 interface ClaudeCodePanelProps {
@@ -28,6 +31,8 @@ interface ClaudeCodePanelProps {
   /** Hidden-set (denylist) handlers for the SDK provider. `visible` = not hidden. */
   onModelVisibilityToggle: (modelId: string, visible: boolean) => void;
   onSetAllVisible: (visible: boolean) => void;
+  /** Per-model default effort for the SDK provider; absent in project scope. */
+  effort?: ModelEffortDefaultsProps;
   onTestConnection: () => Promise<void>;
   onConfigChange: (updates: Partial<ProviderConfig>) => void;
   /** The terminal-CLI provider (`claude-code-cli`), toggled independently. */
@@ -40,74 +45,6 @@ interface ClaudeCodePanelProps {
 
 type AuthMethod = 'login' | 'api-key';
 
-/**
- * Checkbox list that trims which of a provider's models reach the session picker.
- * A model is checked when it is visible (i.e. NOT in the provider's `hiddenModels`
- * denylist). Unchecking hides it; future new variants appear checked by default.
- */
-function AvailableModelsSection({
-  models,
-  hiddenModels,
-  loading,
-  onVisibilityToggle,
-  onSetAllVisible,
-}: {
-  models: Model[];
-  hiddenModels: string[];
-  loading: boolean;
-  onVisibilityToggle: (modelId: string, visible: boolean) => void;
-  onSetAllVisible: (visible: boolean) => void;
-}) {
-  return (
-    <div className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
-      <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">Available models</h4>
-      {loading && (
-        <div className="models-loading text-sm text-[var(--nim-text-muted)] py-2">Loading models...</div>
-      )}
-      {!loading && models.length > 0 && (
-        <div className="models-section">
-          <div className="models-header flex items-center justify-between mb-3">
-            <span className="text-sm text-[var(--nim-text-muted)]">Uncheck models to hide them from the picker:</span>
-            <div className="models-actions flex gap-2">
-              <button
-                className="models-action-btn text-xs py-1 px-2 rounded bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text-muted)] hover:text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)] cursor-pointer transition-all"
-                onClick={() => onSetAllVisible(true)}
-              >
-                Show all
-              </button>
-              <button
-                className="models-action-btn text-xs py-1 px-2 rounded bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text-muted)] hover:text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)] cursor-pointer transition-all"
-                onClick={() => onSetAllVisible(false)}
-              >
-                Hide all
-              </button>
-            </div>
-          </div>
-          <div className="models-grid flex flex-col gap-2">
-            {models.map(model => (
-              <label key={model.id} className="model-checkbox flex items-center gap-3 py-2 px-3 rounded-md bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] cursor-pointer hover:bg-[var(--nim-bg-hover)]">
-                <input
-                  type="checkbox"
-                  checked={!hiddenModels.includes(model.id)}
-                  onChange={(e) => onVisibilityToggle(model.id, e.target.checked)}
-                  className="w-4 h-4 cursor-pointer accent-[var(--nim-primary)]"
-                />
-                <span className="text-sm text-[var(--nim-text)]">{model.name}</span>
-              </label>
-            ))}
-          </div>
-          <p className="text-[11px] text-[var(--nim-text-faint)] leading-relaxed mt-3">
-            Unchecked models are hidden from the session model picker. New models appear automatically.
-          </p>
-        </div>
-      )}
-      {!loading && models.length === 0 && (
-        <div className="models-loading text-sm text-[var(--nim-text-muted)] py-2">No models available.</div>
-      )}
-    </div>
-  );
-}
-
 export function ClaudeCodePanel({
   config,
   apiKeys,
@@ -117,6 +54,7 @@ export function ClaudeCodePanel({
   onApiKeyChange,
   onModelVisibilityToggle,
   onSetAllVisible,
+  effort,
   onTestConnection,
   onConfigChange,
   cli,
@@ -621,6 +559,7 @@ export function ClaudeCodePanel({
             loading={loading}
             onVisibilityToggle={onModelVisibilityToggle}
             onSetAllVisible={onSetAllVisible}
+            effort={effort}
           />
 
           <div className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
@@ -790,6 +729,7 @@ export function ClaudeCodePanel({
             loading={cli.loading}
             onVisibilityToggle={cli.onModelVisibilityToggle}
             onSetAllVisible={cli.onSetAllVisible}
+            effort={cli.effort}
           />
         )}
       </div>
