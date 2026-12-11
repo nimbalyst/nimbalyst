@@ -49,6 +49,7 @@ import {
   type PendingPrompt,
 } from './atoms/sessions';
 import { windowFocusedAtom } from './atoms/windowFocus';
+import { sessionApiRetryAtom } from './atoms/apiRetry';
 import { workstreamActiveChildAtom, workstreamStateAtom } from './atoms/workstreamState';
 import { triggerWorktreeRefreshAtom } from './atoms/gitOperations';
 import { activeWorkspacePathAtom, multiProjectModeAtom, openProjectsAtom } from './atoms/openProjects';
@@ -363,6 +364,14 @@ export function initSessionStateListeners(): () => void {
       scheduleProcessingReconcile?.();
       store.set(pruneClosedSessionDataAtom);
       sessionViewRetention.sweep();
+    }
+
+    // #1911: main clears an API retry on the next chunk and when its stream
+    // loop ends. A turn can also end without that (a parked generator, an
+    // independent terminal event), so a turn boundary clears it here too and
+    // retry text never carries into the next turn.
+    if (isTerminalEvent || type === 'session:started') {
+      store.set(sessionApiRetryAtom(sessionId), null);
     }
 
     if (!ownedWorkspacePath) {

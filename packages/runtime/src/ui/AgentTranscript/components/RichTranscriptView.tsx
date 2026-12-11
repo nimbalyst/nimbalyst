@@ -1153,6 +1153,17 @@ export const RichTranscriptView = React.forwardRef<
     return next;
   }, [messages, settings.showToolCalls, expandedTools, supersededToolIndices, skippedQuestionIds, subagentContext, isWaitingForResponse, restartAfterIndex]);
 
+  // Forms for questions main is waiting on that no row widget is showing
+  // (#2126). Rendered in both the empty state and the message list.
+  const pendingQuestionFallback = pendingQuestionPrompts && pendingQuestionPrompts.length > 0 ? (
+    <PendingQuestionFallback
+      key="pending-question-fallback"
+      sessionId={sessionId}
+      prompts={pendingQuestionPrompts}
+      messages={messages}
+    />
+  ) : null;
+
   // Rendered message rows. Each row's outer div carries `data-message-index`
   // and registers its DOM node in `messageRefs` so imperative scroll and
   // selection helpers can find them.
@@ -1236,6 +1247,8 @@ export const RichTranscriptView = React.forwardRef<
           <div className={`rich-transcript-content mx-auto py-1 h-full ${settings.compactMode ? 'compact' : 'normal'}`}>
             {messages.length === 0 && !isWaitingForResponse ? (
               <div className="rich-transcript-empty flex flex-col items-center p-8 px-4 h-full max-w-4xl mx-auto">
+                {/* A question published before any message loaded still needs a form (#2126). */}
+                {pendingQuestionFallback && <div className="w-full">{pendingQuestionFallback}</div>}
 
                 {hideEmptyHelp ? (
                   <div className="rich-transcript-empty-extras-wrap flex-1 flex flex-col items-center justify-center w-full">
@@ -1319,14 +1332,7 @@ export const RichTranscriptView = React.forwardRef<
                     }}
                   >
                     {renderedMessages}
-                    {pendingQuestionPrompts && pendingQuestionPrompts.length > 0 && (
-                      <PendingQuestionFallback
-                        key="pending-question-fallback"
-                        sessionId={sessionId}
-                        prompts={pendingQuestionPrompts}
-                        messages={messages}
-                      />
-                    )}
+                    {pendingQuestionFallback}
                     {promptAdditions && <PromptAdditionsInline key="prompt-additions" {...promptAdditions} />}
                     {/* Restart indicator at bottom when all messages precede the restart (dev mode only) */}
                     {restartAtBottom && (

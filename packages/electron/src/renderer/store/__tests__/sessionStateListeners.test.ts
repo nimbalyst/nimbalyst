@@ -37,6 +37,7 @@ import {
   markSessionUnreadAtom,
 } from '../atoms/sessionActivity';
 import { windowFocusedAtom } from '../atoms/windowFocus';
+import { sessionApiRetryAtom } from '../atoms/apiRetry';
 import { activeWorkspacePathAtom, multiProjectModeAtom, openProjectsAtom } from '../atoms/openProjects';
 import { activeExtensionPanelAtom, activeExtensionBottomPanelAtom } from '../atoms/extensionPanels';
 import { resetWindowMode, windowModeAtom } from '../atoms/windowMode';
@@ -730,6 +731,26 @@ describe('lifecycle: session:streaming', () => {
     handler!({ type: 'session:streaming', sessionId: sid, workspacePath: WS });
 
     expect(store.get(sessionProcessingAtom(sid))).toBe(true);
+  });
+});
+
+// #1911 review: a turn that ends without main's own clear (a parked generator,
+// an independent terminal event) must not carry retry text into the next turn.
+describe('lifecycle: API retry state', () => {
+  const retry = { attempt: 2, maxRetries: 10, retryDelayMs: 8000, errorStatus: 529, receivedAt: 1 };
+
+  it.each(['session:completed', 'session:error', 'session:interrupted'])('is cleared by %s', (type) => {
+    const sid = uniqueSessionId(`retry-${type}`);
+    store.set(sessionApiRetryAtom(sid), retry);
+    handlers.get('ai-session-state:event')!({ type, sessionId: sid, workspacePath: WS });
+    expect(store.get(sessionApiRetryAtom(sid))).toBeNull();
+  });
+
+  it('is cleared when a new turn starts', () => {
+    const sid = uniqueSessionId('retry-started');
+    store.set(sessionApiRetryAtom(sid), retry);
+    handlers.get('ai-session-state:event')!({ type: 'session:started', sessionId: sid, workspacePath: WS });
+    expect(store.get(sessionApiRetryAtom(sid))).toBeNull();
   });
 });
 

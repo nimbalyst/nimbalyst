@@ -186,10 +186,10 @@ describe('a prompt pending in main with no transcript row loaded', () => {
     createdAt: 2,
   };
 
-  it('only prompts without a matching row are orphaned, and other prompt kinds are ignored', () => {
+  it('only prompts no row widget is showing are orphaned, and other prompt kinds are ignored', () => {
     const permission: PendingQuestionPrompt = { promptId: 'perm', promptType: 'permission_request', data: {}, createdAt: 3 };
-    const rows = [toolMessage('AskUserQuestion', 'ask-orphan', ASK_ARGS)];
-    expect(orphanedQuestionPrompts([askPrompt, formPrompt, permission], rows).map(m => m.toolCall?.providerToolCallId))
+    const mounted = new Set(['ask-orphan']);
+    expect(orphanedQuestionPrompts([askPrompt, formPrompt, permission], id => mounted.has(id)).map(m => m.toolCall?.providerToolCallId))
       .toEqual(['form-orphan']);
   });
 

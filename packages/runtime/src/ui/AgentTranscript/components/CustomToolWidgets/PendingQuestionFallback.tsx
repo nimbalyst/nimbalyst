@@ -19,7 +19,11 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import type { TranscriptViewMessage } from '../../../../ai/server/transcript/TranscriptProjector';
 import { AskUserQuestionWidget } from './AskUserQuestionWidget';
 import { RequestUserInputWidget } from './RequestUserInputWidget';
-import { mountedQuestionWidgetCount } from './questionWidgetMounts';
+import {
+  QuestionWidgetSourceContext,
+  rowQuestionWidgetCount,
+  useQuestionWidgetMountsVersion,
+} from './questionWidgetMounts';
 
 /** The subset of the host's pending-prompt record this component reads. */
 export interface PendingQuestionPrompt {
@@ -83,20 +87,19 @@ function syntheticToolMessage(prompt: PendingQuestionPrompt): TranscriptViewMess
 }
 
 /**
- * Question prompts pending in main whose tool call has no row in `messages`
- * (including subagent children), as tool-call messages a widget can draw.
+ * Question prompts pending in main that no transcript row widget is showing,
+ * as tool-call messages a widget can draw. Whether a row for the id exists is
+ * not the test: a collapsed or virtualized row has no widget mounted (#2126).
  */
 export function orphanedQuestionPrompts(
   prompts: readonly PendingQuestionPrompt[],
-  messages: TranscriptViewMessage[],
+  isRowWidgetMounted: (id: string) => boolean,
 ): TranscriptViewMessage[] {
-  const questionPrompts = prompts.filter(p => isQuestionPrompt(p) && p.promptId);
-  if (questionPrompts.length === 0) return [];
-  const rowIds = collectToolCallIds(messages, new Set());
   const seen = new Set<string>();
   const orphans: TranscriptViewMessage[] = [];
-  for (const prompt of questionPrompts) {
-    if (rowIds.has(prompt.promptId) || seen.has(prompt.promptId)) continue;
+  for (const prompt of prompts) {
+    if (!isQuestionPrompt(prompt) || !prompt.promptId) continue;
+    if (isRowWidgetMounted(prompt.promptId) || seen.has(prompt.promptId)) continue;
     seen.add(prompt.promptId);
     orphans.push(syntheticToolMessage(prompt));
   }
@@ -116,10 +119,17 @@ interface PendingQuestionFallbackProps {
 const NOOP = () => {};
 
 export const PendingQuestionFallback: React.FC<PendingQuestionFallbackProps> = ({ sessionId, prompts, messages }) => {
-  const orphans = useMemo(() => orphanedQuestionPrompts(prompts ?? [], messages), [prompts, messages]);
+  const mountsVersion = useQuestionWidgetMountsVersion();
+  const orphans = useMemo(
+    () => orphanedQuestionPrompts(prompts ?? [], id => rowQuestionWidgetCount(id) > 0),
+    [prompts, mountsVersion],
+  );
+  const rowIds = useMemo(() => collectToolCallIds(messages, new Set()), [messages]);
 
   const orphanIdsRef = useRef<Set<string>>(new Set());
   orphanIdsRef.current = new Set(orphans.map(m => m.toolCall!.providerToolCallId!));
+  const rowIdsRef = useRef(rowIds);
+  rowIdsRef.current = rowIds;
   const messageCountRef = useRef(messages.length);
   messageCountRef.current = messages.length;
 
@@ -145,11 +155,10 @@ export const PendingQuestionFallback: React.FC<PendingQuestionFallbackProps> = (
       timers.set(id, setTimeout(() => {
         timers.delete(id);
         const fallbackShown = orphanIdsRef.current.has(id);
-        const rowWidgets = mountedQuestionWidgetCount(id) - (fallbackShown ? 1 : 0);
-        if (rowWidgets > 0 || loggedMissingPromptIds.has(id)) return;
+        if (rowQuestionWidgetCount(id) > 0 || loggedMissingPromptIds.has(id)) return;
         loggedMissingPromptIds.add(id);
         console.warn(
-          `[PendingQuestionFallback] no question widget mounted from the transcript for a pending prompt: session=${sessionId} toolCallId=${id} rowLoaded=${!fallbackShown} fallbackShown=${fallbackShown} messages=${messageCountRef.current}`,
+          `[PendingQuestionFallback] no question widget mounted from the transcript for a pending prompt: session=${sessionId} toolCallId=${id} rowLoaded=${rowIdsRef.current.has(id)} fallbackShown=${fallbackShown} messages=${messageCountRef.current}`,
         );
       }, MISSING_QUESTION_WIDGET_LOG_DELAY_MS));
     }
@@ -166,6 +175,7 @@ export const PendingQuestionFallback: React.FC<PendingQuestionFallbackProps> = (
   if (orphans.length === 0) return null;
 
   return (
+    <QuestionWidgetSourceContext.Provider value="fallback">
     <div className="pending-question-fallback flex flex-col gap-2 px-4 py-2" data-testid="pending-question-fallback">
       {orphans.map(message => {
         const id = message.toolCall!.providerToolCallId!;
@@ -177,5 +187,6 @@ export const PendingQuestionFallback: React.FC<PendingQuestionFallbackProps> = (
         );
       })}
     </div>
+    </QuestionWidgetSourceContext.Provider>
   );
 };
