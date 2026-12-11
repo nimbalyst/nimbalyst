@@ -18,22 +18,26 @@
  *
  * The rule applied here is pandoc's (#1385): a single-dollar span is inline
  * math only when the opening `$` is followed by a non-space and the closing
- * `$` is preceded by a non-space and not followed by a digit. Spans are paired
- * the way remark-math pairs them, anywhere within one paragraph and across
- * soft line breaks, and a span that fails the rule gets its opening `$`
- * escaped to `\$`. The scan then resumes after that `$`, so the old closing
- * `$` may open the next span, as it would for the parser.
+ * `$` is preceded by a non-space and not followed by a digit.
  *
- * So `costs $5 and $10`, `$5-$10`, `$HOME and $PATH`, and amounts on separate
- * lines of one paragraph render as text, while `$x^2$`, `$a+b$ and $c$`,
- * `$n$th`, and `$$...$$` (never touched) still render as math. An earlier
- * version escaped only pairs whose closing `$` was followed by a digit on at
- * most one soft break, which missed every other shape remark-math pairs.
+ * Spans are paired only within one line and one table cell (an unescaped `|`
+ * ends a cell), and every single `$` that is not part of a span satisfying the
+ * rule is escaped to `\$`. The parser is then left with no unpaired dollar,
+ * so it cannot pair across list items, table cells, blank lines (LF or CRLF)
+ * or any other block boundary, whatever the block structure is. Runs of two or
+ * more dollars (display math) are left alone; they never pair with a single.
+ *
+ * Costs, accepted on purpose: inline math whose span crosses a line break, or
+ * contains a `|` (such as `$|x|$`), renders as text. An earlier version paired
+ * across lines the way it guessed the parser would and missed list items,
+ * table cells and CRLF blank lines (review of #1385).
+ *
+ * The scan is linear: each opener's partner is the next run of the same
+ * length, precomputed in one pass.
  *
  * Cases preserved:
+ *   - `$x^2$`, `$a+b$ and $c$`, `$n$th`, and `$$...$$`
  *   - already-escaped currency `\$5 to \$10` (a backslash escape is skipped)
- *   - a lone unpaired `$` (remark-math renders it as text anyway)
- *   - dollars in different paragraphs (remark-math never pairs across them)
  *
  * Code is exempt (nimbalyst/nimbalyst#1373). A backslash is not an escape
  * character inside `code` / `inlineCode`, so escaping there is not invisible
@@ -57,92 +61,103 @@ const MAY_CONTAIN_CODE_RE = /[`~]|^(?: {4}|\t)/m;
 
 const codeScanProcessor = unified().use(remarkParse).use(remarkGfm);
 
-/** A blank (or whitespace-only) line starts at `index`: a paragraph boundary. */
-function isBlankLineAt(text: string, index: number): boolean {
-  if (text[index] !== '\n') return false;
-  for (let k = index + 1; k < text.length; k++) {
-    const ch = text[k];
-    if (ch === '\n') return true;
-    if (ch !== ' ' && ch !== '\t') return false;
-  }
-  return false;
-}
-
-/**
- * Index of the next `$` run of exactly `length`, as remark-math pairs them:
- * anywhere later in the same paragraph, with no backslash escapes inside the
- * span. -1 when the paragraph ends first.
- */
-function findClosingRun(text: string, from: number, length: number): number {
-  let k = from;
-  while (k < text.length) {
-    if (isBlankLineAt(text, k)) return -1;
-    if (text[k] !== '$') {
-      k++;
-      continue;
-    }
-    let end = k;
-    while (end < text.length && text[end] === '$') end++;
-    if (end - k === length) return k;
-    k = end;
-  }
-  return -1;
-}
-
 const WHITESPACE_RE = /\s/;
 const DIGIT_RE = /\d/;
 
-/** Pandoc's inline-math rule for a single-dollar span `$content$`. */
-function isPandocInlineMath(text: string, contentStart: number, closeIndex: number): boolean {
-  const after = text[closeIndex + 1] ?? '';
-  return (
-    !WHITESPACE_RE.test(text[contentStart] ?? ' ') &&
-    !WHITESPACE_RE.test(text[closeIndex - 1] ?? ' ') &&
-    !DIGIT_RE.test(after)
-  );
+interface DollarRun {
+  start: number;
+  length: number;
 }
 
 /**
- * Walk the text pairing `$` runs the way remark-math does. A single-dollar
- * span that fails the pandoc rule gets its opening `$` escaped, and the scan
- * resumes right after it, so its closing `$` can open the next span exactly as
- * it would for the parser once the opener is gone (`$5 and $x$` keeps `x`).
+ * Escape the dollars of one cell of one line. A single-dollar span is kept
+ * only when it satisfies the pandoc rule; every other single `$` is escaped,
+ * so the parser is left with nothing else to pair. Runs of two or more are
+ * display-math delimiters: a same-length pair keeps its content untouched,
+ * an unpaired run is left alone (it can never pair with a single `$`).
+ *
+ * Pairing follows the parser: an opener closes at the next run of the same
+ * length. `nextSameLength` is precomputed, so the scan is linear.
  */
-function escapeSegment(segment: string): string {
-  let out = '';
-  let i = 0;
-  while (i < segment.length) {
-    const ch = segment[i];
-    if (ch === '\\') {
-      out += segment.slice(i, i + 2);
-      i += 2;
-      continue;
-    }
-    if (ch !== '$') {
-      out += ch;
+function escapeCell(cell: string): string {
+  const runs: DollarRun[] = [];
+  for (let i = 0; i < cell.length; i++) {
+    if (cell[i] === '\\') {
       i++;
       continue;
     }
-    let runEnd = i;
-    while (runEnd < segment.length && segment[runEnd] === '$') runEnd++;
-    const length = runEnd - i;
-    const close = findClosingRun(segment, runEnd, length);
-    if (close < 0) {
-      out += segment.slice(i, runEnd);
-      i = runEnd;
-      continue;
-    }
-    // `$$` spans are display math to remark-math and are left alone, as is a
-    // single-dollar span that reads as math.
-    if (length !== 1 || isPandocInlineMath(segment, runEnd, close)) {
-      out += segment.slice(i, close + length);
-      i = close + length;
-      continue;
-    }
-    out += '\\$';
-    i = runEnd;
+    if (cell[i] !== '$') continue;
+    let end = i;
+    while (end < cell.length && cell[end] === '$') end++;
+    runs.push({ start: i, length: end - i });
+    i = end - 1;
   }
-  return out;
+  if (runs.length === 0) return cell;
+
+  const nextSameLength = new Array<number>(runs.length).fill(-1);
+  const lastSeen = new Map<number, number>();
+  for (let i = runs.length - 1; i >= 0; i--) {
+    nextSameLength[i] = lastSeen.get(runs[i].length) ?? -1;
+    lastSeen.set(runs[i].length, i);
+  }
+
+  const escapeAt = new Set<number>();
+  let i = 0;
+  while (i < runs.length) {
+    const run = runs[i];
+    const k = nextSameLength[i];
+    if (run.length !== 1) {
+      i = k >= 0 ? k + 1 : i + 1;
+      continue;
+    }
+    if (k >= 0) {
+      const close = runs[k].start;
+      const isMath =
+        !WHITESPACE_RE.test(cell[run.start + 1] ?? ' ') &&
+        !WHITESPACE_RE.test(cell[close - 1] ?? ' ') &&
+        !DIGIT_RE.test(cell[close + 1] ?? '');
+      if (isMath) {
+        i = k + 1;
+        continue;
+      }
+    }
+    escapeAt.add(run.start);
+    i++;
+  }
+  if (escapeAt.size === 0) return cell;
+  let out = '';
+  let last = 0;
+  for (const at of [...escapeAt].sort((x, y) => x - y)) {
+    out += cell.slice(last, at) + '\\';
+    last = at;
+  }
+  return out + cell.slice(last);
+}
+
+/** Split a line at unescaped `|`, the table-cell boundary the parser uses. */
+function escapeLine(line: string): string {
+  if (!line.includes('$')) return line;
+  let out = '';
+  let cellStart = 0;
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === '\\') {
+      i++;
+      continue;
+    }
+    if (line[i] === '|') {
+      out += escapeCell(line.slice(cellStart, i)) + '|';
+      cellStart = i + 1;
+    }
+  }
+  return out + escapeCell(line.slice(cellStart));
+}
+
+/** Lines end at LF, CRLF or CR; the separators are kept as they were. */
+function escapeSegment(segment: string): string {
+  if (!segment.includes('$')) return segment;
+  const parts = segment.split(/(\r\n|\r|\n)/);
+  for (let i = 0; i < parts.length; i += 2) parts[i] = escapeLine(parts[i]);
+  return parts.join('');
 }
 
 /** Source offsets of every `code` / `inlineCode` node, in document order. */
@@ -173,8 +188,7 @@ export function escapeCurrencyDollars(source: string): string {
 
   // Nothing to escape: skip the parse entirely. This is the common case, so
   // the code-range scan never runs for the vast majority of transcript text.
-  const first = source.indexOf('$');
-  if (first < 0 || first === source.lastIndexOf('$')) {
+  if (!source.includes('$')) {
     return source;
   }
   if (escapeSegment(source) === source) {

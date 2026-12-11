@@ -3,6 +3,7 @@ import { describe, it, expect } from 'vitest';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkMath from 'remark-math';
+import remarkGfm from 'remark-gfm';
 import type { Root, RootContent } from 'mdast';
 import { escapeCurrencyDollars } from '../escapeCurrencyDollars';
 
@@ -41,19 +42,19 @@ describe('escapeCurrencyDollars', () => {
       'solution that generated $7M in SaaS ARR within 24 months, and supported more than $40M in ARR';
     const out = escapeCurrencyDollars(input);
     expect(out).toBe(
-      'solution that generated \\$7M in SaaS ARR within 24 months, and supported more than $40M in ARR',
+      'solution that generated \\$7M in SaaS ARR within 24 months, and supported more than \\$40M in ARR',
     );
   });
 
   it('escapes $5 to $10 style pair', () => {
     expect(escapeCurrencyDollars('cost is $5 to $10 per unit')).toBe(
-      'cost is \\$5 to $10 per unit',
+      'cost is \\$5 to \\$10 per unit',
     );
   });
 
   it('escapes the typing-shortcut case from Greg s tests', () => {
     expect(escapeCurrencyDollars('we made $7M last year and $40M this year')).toBe(
-      'we made \\$7M last year and $40M this year',
+      'we made \\$7M last year and \\$40M this year',
     );
   });
 
@@ -92,13 +93,13 @@ describe('escapeCurrencyDollars', () => {
 
     it('escapes currency on the same line without touching the formula', () => {
       const out = escapeCurrencyDollars('costs $5 to $10 given $$2x = 4$$ today');
-      expect(out).toBe('costs \\$5 to $10 given $$2x = 4$$ today');
+      expect(out).toBe('costs \\$5 to \\$10 given $$2x = 4$$ today');
       expect(mathNodes(out)).toEqual([['inlineMath', '2x = 4']]);
     });
 
     it('escapes a currency pair that follows a numeric display block', () => {
       const out = escapeCurrencyDollars('$$3x$$ then $7M grew to $40M');
-      expect(out).toBe('$$3x$$ then \\$7M grew to $40M');
+      expect(out).toBe('$$3x$$ then \\$7M grew to \\$40M');
       expect(mathNodes(out)).toEqual([['inlineMath', '3x']]);
     });
 
@@ -125,24 +126,26 @@ describe('escapeCurrencyDollars', () => {
     it('escapes a pair split across a soft line break', () => {
       const input = 'the plan is $990/mo.\nand comes with a $1,500 freebie';
       expect(escapeCurrencyDollars(input)).toBe(
-        'the plan is \\$990/mo.\nand comes with a $1,500 freebie',
+        'the plan is \\$990/mo.\nand comes with a \\$1,500 freebie',
       );
     });
 
-    it('leaves a pair separated by a blank line alone', () => {
+    // Every single dollar that is not inline math is escaped, whatever the
+    // block structure; an escaped `$` renders the same as a lone one.
+    it('escapes amounts separated by a blank line', () => {
       const input = 'the plan is $990/mo.\n\nand comes with a $1,500 freebie';
-      expect(escapeCurrencyDollars(input)).toBe(input);
+      expect(escapeCurrencyDollars(input)).toBe('the plan is \\$990/mo.\n\nand comes with a \\$1,500 freebie');
     });
 
-    it('leaves a pair separated by a whitespace-only line alone', () => {
+    it('escapes amounts separated by a whitespace-only line', () => {
       const input = 'the plan is $990/mo.\n  \nand comes with a $1,500 freebie';
-      expect(escapeCurrencyDollars(input)).toBe(input);
+      expect(escapeCurrencyDollars(input)).toBe('the plan is \\$990/mo.\n  \nand comes with a \\$1,500 freebie');
     });
 
     // remark-math pairs across any number of soft breaks in one paragraph.
     it('spans more than one soft line break, as the parser does', () => {
       const input = 'costs $5\nper seat\nplus $10 setup';
-      expect(escapeCurrencyDollars(input)).toBe('costs \\$5\nper seat\nplus $10 setup');
+      expect(escapeCurrencyDollars(input)).toBe('costs \\$5\nper seat\nplus \\$10 setup');
       expect(mathNodes(escapeCurrencyDollars(input))).toEqual([]);
     });
 
@@ -164,8 +167,8 @@ describe('escapeCurrencyDollars', () => {
     expect(escapeCurrencyDollars('no money here')).toBe('no money here');
   });
 
-  it('preserves a lone unpaired $ (no closing pair on the line)', () => {
-    expect(escapeCurrencyDollars('the price is $5')).toBe('the price is $5');
+  it('escapes a lone unpaired $, which renders the same', () => {
+    expect(escapeCurrencyDollars('the price is $5')).toBe('the price is \\$5');
   });
 
   // #1373: a backslash is literal inside code, so escaping there is visible on
@@ -186,13 +189,13 @@ describe('escapeCurrencyDollars', () => {
     it('escapes prose but not the fence between it', () => {
       const input = 'prose $7 to $40 then\n```sh\necho $1 $2\n```\nand $3 to $50';
       expect(escapeCurrencyDollars(input)).toBe(
-        'prose \\$7 to $40 then\n```sh\necho $1 $2\n```\nand \\$3 to $50',
+        'prose \\$7 to \\$40 then\n```sh\necho $1 $2\n```\nand \\$3 to \\$50',
       );
     });
 
     it('escapes around an inline span on the same line', () => {
       expect(escapeCurrencyDollars('paid $5 to $10 running `echo $1 $2` daily')).toBe(
-        'paid \\$5 to $10 running `echo $1 $2` daily',
+        'paid \\$5 to \\$10 running `echo $1 $2` daily',
       );
     });
   });
@@ -202,7 +205,7 @@ describe('escapeCurrencyDollars', () => {
   // nodes after the fact would flatten this to literal asterisks.
   it('preserves markdown that crosses the currency span', () => {
     expect(escapeCurrencyDollars('grew from $7M to **$40M** total')).toBe(
-      'grew from \\$7M to **$40M** total',
+      'grew from \\$7M to **\\$40M** total',
     );
   });
 
@@ -229,6 +232,12 @@ describe('escapeCurrencyDollars', () => {
       ['$5 and $x$', [['inlineMath', 'x']]],
       ['the $n$th term', [['inlineMath', 'n']]],
       ['inline $$5x + 1$$ display', [['inlineMath', '5x + 1']]],
+      // Review V3-06: the parser does not pair across list items, table cells
+      // or a CRLF blank line, so the scanner must not either.
+      ['- $5\n- **$x$2**', []],
+      ['| a | b |\n| --- | --- |\n| $5 | **$x$2** |', []],
+      ['cost $5\r\n\r\n**$x$2**', []],
+      ['cost $5\r\nthen $x$ holds', [['inlineMath', 'x']]],
     ];
     for (const [input, expected] of table) {
       it(JSON.stringify(input), () => {
@@ -239,5 +248,51 @@ describe('escapeCurrencyDollars', () => {
     it('amounts still read as dollar amounts after escaping', () => {
       expect(escapeCurrencyDollars('costs $5 and $10')).toMatch(/^costs \\?\$5 and \\?\$10$/);
     });
+  });
+
+  // Review V3-06: whatever the scanner leaves, the parser must only find
+  // inline math that satisfies the rule. Every pair of fragments, joined by
+  // each block or line boundary, through the scanner and the real parser.
+  describe('differential check against the parser (#1385)', () => {
+    const gfmMathProcessor = unified().use(remarkParse).use(remarkGfm).use(remarkMath);
+    const fragments = [
+      'costs $5', '$10/mo', '$HOME', '$x^2$', '$a+b$ and $c$', '**$x$2**', '$5-$10', '$ 15', '\\$5', '$$y$$', '`$1 $2`',
+    ];
+    const joins = [' ', '\n', '\n\n', '\r\n', '\r\n\r\n', '\n- ', ' | '];
+    const inputs: string[] = [];
+    for (const a of fragments) for (const join of joins) for (const b of fragments) {
+      inputs.push(join === ' | ' ? `| ${a} | ${b} |\n| --- | --- |\n| ${b} | ${a} |` : join === '\n- ' ? `- ${a}${join}${b}` : `${a}${join}${b}`);
+    }
+
+    it(`every inline math node follows the rule (${inputs.length} inputs)`, () => {
+      const violations: string[] = [];
+      for (const input of inputs) {
+        const escaped = escapeCurrencyDollars(input);
+        const walk = (node: any): void => {
+          if (node.type === 'inlineMath' && node.position) {
+            const start = node.position.start.offset;
+            const end = node.position.end.offset;
+            const single = escaped[start + 1] !== '$';
+            if (single) {
+              const ok = !/\s/.test(escaped[start + 1]) && !/\s/.test(escaped[end - 2]) && !/\d/.test(escaped[end] ?? '');
+              if (!ok) violations.push(`${JSON.stringify(input)} -> ${JSON.stringify(escaped.slice(start, end + 1))}`);
+            }
+          }
+          for (const child of node.children ?? []) walk(child);
+        };
+        walk(gfmMathProcessor.runSync(gfmMathProcessor.parse(escaped)));
+      }
+      expect(violations).toEqual([]);
+    });
+  });
+
+  it('runs in linear time on many unmatched dollar runs', () => {
+    // Runs of distinct lengths never pair, so a scan that searched forward for
+    // each opener's partner was quadratic in the input length.
+    let input = '';
+    for (let length = 1; length <= 1500; length++) input += '$'.repeat(length) + 'x';
+    const started = performance.now();
+    escapeCurrencyDollars(input);
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 });
