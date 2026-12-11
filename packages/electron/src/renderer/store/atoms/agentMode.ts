@@ -28,6 +28,8 @@ import type { TeammateInfo } from '../../components/AgentMode/TeammatePanel';
 // Types
 // ============================================================
 
+export type SessionListSortOrder = 'updated' | 'created' | 'manual';
+
 /**
  * Layout state for agent mode session history panel.
  * This shape is used both at runtime and for persistence.
@@ -37,7 +39,12 @@ export interface SessionHistoryLayout {
   collapsed: boolean;
   preCollapseWidth?: number;
   collapsedGroups: string[];
-  sortOrder: 'updated' | 'created';
+  sortOrder: SessionListSortOrder;
+  /**
+   * Row keys in the order the user dragged them while sorted by Manual (#2028).
+   * Kept when switching back to a date sort so choosing Manual again restores it.
+   */
+  manualOrder: string[];
   viewMode: 'list' | 'kanban';
   /** One line per session row instead of title plus a metadata line. */
   compactRows: boolean;
@@ -87,6 +94,7 @@ const DEFAULT_SESSION_HISTORY_LAYOUT: SessionHistoryLayout = {
   preCollapseWidth: undefined,
   collapsedGroups: [],
   sortOrder: 'updated',
+  manualOrder: [],
   viewMode: 'list',
   compactRows: false,
   showContextUsage: false,
@@ -115,8 +123,13 @@ export function mergeWithDefaults(persisted: Partial<AgentModeLayout> | undefine
     viewMode: persisted?.sessionHistoryLayout?.viewMode === 'kanban' ? 'kanban' : 'list',
     // Escape hatch (#924): a persisted sortOrder that crashes the panel would
     // otherwise brick the workspace on every launch with no in-app recovery.
-    // Coerce any value other than the two known ones back to 'updated'.
-    sortOrder: persisted?.sessionHistoryLayout?.sortOrder === 'created' ? 'created' : 'updated',
+    // Coerce any value other than the known ones back to 'updated'.
+    sortOrder: persisted?.sessionHistoryLayout?.sortOrder === 'created' || persisted?.sessionHistoryLayout?.sortOrder === 'manual'
+      ? persisted.sessionHistoryLayout.sortOrder
+      : 'updated',
+    manualOrder: Array.isArray(persisted?.sessionHistoryLayout?.manualOrder)
+      ? persisted.sessionHistoryLayout.manualOrder.filter((id): id is string => typeof id === 'string')
+      : [],
     compactRows: persisted?.sessionHistoryLayout?.compactRows === true,
     showContextUsage: persisted?.sessionHistoryLayout?.showContextUsage === true,
   };
@@ -197,6 +210,11 @@ export const collapsedGroupsAtom = atom(
 /** Sort order for sessions */
 export const sortOrderAtom = atom(
   (get) => get(agentModeLayoutAtom).sessionHistoryLayout.sortOrder
+);
+
+/** Saved manual row order for the session list (#2028) */
+export const manualSessionOrderAtom = atom(
+  (get) => get(agentModeLayoutAtom).sessionHistoryLayout.manualOrder
 );
 
 /** Whether session rows render on a single line */
@@ -440,8 +458,19 @@ export const setCollapsedGroupsAtom = atom(
  */
 export const setSortOrderAtom = atom(
   null,
-  (get, set, sortOrder: 'updated' | 'created') => {
+  (get, set, sortOrder: SessionListSortOrder) => {
     set(setSessionHistoryLayoutAtom, { sortOrder });
+  }
+);
+
+/**
+ * Replace the saved manual row order (#2028). Persisted with the rest of the
+ * layout in workspace state; it is not stored in the database and does not sync.
+ */
+export const setManualSessionOrderAtom = atom(
+  null,
+  (_get, set, manualOrder: string[]) => {
+    set(setSessionHistoryLayoutAtom, { manualOrder });
   }
 );
 

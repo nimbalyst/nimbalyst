@@ -1,3 +1,4 @@
+import { compareManualOrder } from './sessionHistoryOrder';
 /** Tree projection shared by the sidebar, navigation, and move validation. */
 export interface TreeSession {
   id: string;
@@ -30,8 +31,12 @@ export function treeIndent(depth: number) {
   return { level: Math.min(Math.max(0, depth), 3), rail: depth > 3 };
 }
 
-/** Missing parents become visible roots; corrupt cycles are cut without losing rows. */
-export function buildSessionTree<T extends TreeSession>(rows: readonly T[]): SessionTreeNode<T>[] {
+/**
+ * Missing parents become visible roots; corrupt cycles are cut without losing rows.
+ * With `manualRanks` (the list is sorted by Manual, #2028) siblings follow the
+ * saved order instead of activity; pinned siblings still come first.
+ */
+export function buildSessionTree<T extends TreeSession>(rows: readonly T[], manualRanks?: ReadonlyMap<string, number>): SessionTreeNode<T>[] {
   const byId = new Map(rows.map((row) => [row.id, row]));
   const nodes = new Map<string, SessionTreeNode<T>>();
   const parentIds = new Map<string, string>();
@@ -68,10 +73,15 @@ export function buildSessionTree<T extends TreeSession>(rows: readonly T[]): Ses
       node.uncommittedCount += child.uncommittedCount;
       node.ids.push(...child.ids);
     }
-    node.children.sort(compareNodes);
+    node.children.sort(compare);
   };
+  const compare = manualRanks
+    ? (a: SessionTreeNode<T>, b: SessionTreeNode<T>) =>
+        Number(!!b.session.isPinned) - Number(!!a.session.isPinned) ||
+        compareManualOrder(manualRanks, a.session, b.session)
+    : compareNodes<T>;
   roots.forEach((node) => finish(node, 0));
-  return roots.sort(compareNodes);
+  return roots.sort(compare);
 }
 
 function compareNodes<T extends TreeSession>(a: SessionTreeNode<T>, b: SessionTreeNode<T>) {

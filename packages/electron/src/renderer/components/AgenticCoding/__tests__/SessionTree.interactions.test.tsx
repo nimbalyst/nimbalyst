@@ -31,6 +31,7 @@ import {
   loadWorkstreamStates,
 } from '../../../store/atoms/workstreamState';
 import { errorNotificationService } from '../../../services/ErrorNotificationService';
+import { agentModeLayoutAtomFamily, manualSessionOrderAtom, mergeWithDefaults } from '../../../store/atoms/agentMode';
 const row = (
   id: string,
   parentSessionId: string | null = null,
@@ -487,5 +488,44 @@ describe('tree interactions', () => {
         expect.objectContaining({ sessionId: 'target', newParentId: 'middle' })
       )
     );
+  });
+
+  it('sorted by Manual, an edge drop places the session there without moving it; sorted by date it does nothing (#2028)', async () => {
+    store.set(activeWorkspacePathAtom, '/project');
+    function DragRow({ id }: { id: string }) {
+      const drag = useSessionTreeMove(id, '/project');
+      return <div data-testid={`drag-${id}`} draggable onDragStart={drag.onDragStart} onDragOver={drag.onDragOver} onDrop={drag.onDrop}>{id}{drag.hint?.label}</div>;
+    }
+    render(
+      <Provider store={store}>
+        <DragRow id="root" />
+        <DragRow id="target" />
+      </Provider>
+    );
+    const payload = new Map<string, string>();
+    const dataTransfer = { types: ['application/x-nimbalyst-session'], setData: (k: string, v: string) => payload.set(k, v), getData: (k: string) => payload.get(k), dropEffect: 'move', effectAllowed: 'move' };
+    const dragEvent = (id: string, name: string, y: number) => {
+      const element = screen.getByTestId(`drag-${id}`);
+      vi.spyOn(element, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 40 } as DOMRect);
+      const event = new MouseEvent(name, { bubbles: true, cancelable: true, clientY: y });
+      Object.defineProperty(event, 'dataTransfer', { value: dataTransfer });
+      fireEvent(element, event);
+    };
+    const layout = (sortOrder: string) => store.set(agentModeLayoutAtomFamily('/project'), mergeWithDefaults({ sessionHistoryLayout: { sortOrder, manualOrder: ['target', 'root'] } as never }));
+
+    layout('updated');
+    dragEvent('target', 'dragstart', 20);
+    dragEvent('root', 'drop', 39);
+    await act(async () => {});
+    expect(store.get(manualSessionOrderAtom)).toEqual(['target', 'root']);
+
+    layout('manual');
+    dragEvent('target', 'dragstart', 20);
+    dragEvent('root', 'dragover', 39);
+    expect(screen.getByTestId('drag-root').textContent).toContain('move here');
+    dragEvent('root', 'drop', 39);
+    // 'foreign' was never placed, so it is fixed at the top where it was shown.
+    await waitFor(() => expect(store.get(manualSessionOrderAtom)).toEqual(['foreign', 'root', 'target']));
+    expect(invoke.mock.calls.some(([channel]) => channel === 'sessions:set-parent')).toBe(false);
   });
 });

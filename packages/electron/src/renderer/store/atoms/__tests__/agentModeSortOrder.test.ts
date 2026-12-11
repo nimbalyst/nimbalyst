@@ -47,3 +47,14 @@ describe('mergeWithDefaults - sessionHistoryLayout.showContextUsage', () => {
     expect(mergeWithDefaults({ sessionHistoryLayout: { compactRows: true } as never }).sessionHistoryLayout.showContextUsage).toBe(false);
   });
 });
+
+describe('mergeWithDefaults - manual order (#2028)', () => {
+  it('restores Manual and the saved order after a reload, and older layouts load with no order', () => {
+    const saved = mergeWithDefaults({ sessionHistoryLayout: { sortOrder: 'manual', manualOrder: ['b', 'a'] } as never });
+    const reloaded = mergeWithDefaults(JSON.parse(JSON.stringify(saved)));
+    expect(reloaded.sessionHistoryLayout.sortOrder).toBe('manual');
+    expect(reloaded.sessionHistoryLayout.manualOrder).toEqual(['b', 'a']);
+    expect(mergeWithDefaults({ sessionHistoryLayout: { sortOrder: 'updated' } as never }).sessionHistoryLayout.manualOrder).toEqual([]);
+    expect(mergeWithDefaults({ sessionHistoryLayout: { manualOrder: ['a', 3, null] } as never }).sessionHistoryLayout.manualOrder).toEqual(['a']);
+  });
+});

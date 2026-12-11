@@ -5,6 +5,8 @@ import { sessionRegistryAtom } from '../../store/atoms/sessions';
 import { reparentSessionAtom } from '../../store';
 import { errorNotificationService } from '../../services/ErrorNotificationService';
 import { sessionMoveError } from './sessionTreeModel';
+import { manualSessionOrderAtom, setManualSessionOrderAtom, sortOrderAtom } from '../../store/atoms/agentMode';
+import { compareManualOrder, manualOrderRanks, moveInManualOrder } from './sessionHistoryOrder';
 
 const MIME = 'application/x-nimbalyst-session';
 // Drag payloads are protected during dragover; keep the local identity for validation.
@@ -25,6 +27,7 @@ export function useSessionTreeMove(id: string, workspacePath?: string) {
     useMemo(() => atom((get) => !!get(sessionRegistryAtom).get(id)?.worktreeId), [id])
   );
   const reparent = useSetAtom(reparentSessionAtom);
+  const setManualOrder = useSetAtom(setManualSessionOrderAtom);
   const [isDragging, setDragging] = useState(false);
   const [hint, setHint] = useState<{ valid: boolean; label: string; between: boolean } | null>(null);
   const isDraggable = !!workspacePath && sessionType !== 'workstream' && sessionType !== 'blitz';
@@ -122,11 +125,32 @@ export function useSessionTreeMove(id: string, workspacePath?: string) {
 
   const target = (e: DragEvent) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    const between = e.clientY < rect.top + 5 || e.clientY > rect.bottom - 5;
+    const before = e.clientY < rect.top + 5;
+    const between = before || e.clientY > rect.bottom - 5;
     return {
       between,
+      placement: before ? 'before' as const : 'after' as const,
       parentId: between ? store.get(sessionRegistryAtom).get(id)?.parentSessionId ?? null : id,
     };
+  };
+
+  /**
+   * Sorted by Manual (#2028), an edge drop also sets the position: the dragged
+   * session lands before or after this row among this row's siblings.
+   */
+  const placeInManualOrder = (sourceId: string, placement: 'before' | 'after') => {
+    if (sourceId === id) return;
+    const registry = store.get(sessionRegistryAtom);
+    const targetRow = registry.get(id);
+    if (!targetRow) return;
+    const order = store.get(manualSessionOrderAtom);
+    const ranks = manualOrderRanks(order);
+    const parentId = targetRow.parentSessionId ?? null;
+    const shownSiblings = [...registry.values()]
+      .filter((s) => s.workspaceId === targetRow.workspaceId && (s.parentSessionId ?? null) === parentId)
+      .sort((a, b) => compareManualOrder(ranks, a, b))
+      .map((s) => s.id);
+    setManualOrder(moveInManualOrder(order, shownSiblings, sourceId, id, placement));
   };
   return {
     move,
@@ -157,6 +181,9 @@ export function useSessionTreeMove(id: string, workspacePath?: string) {
       e.stopPropagation();
       const { between, parentId } = target(e);
       const registry = store.get(sessionRegistryAtom);
+      const reorderOnly = between && store.get(sortOrderAtom) === 'manual'
+        && !!dragging && dragging.sessionId !== id
+        && (registry.get(dragging.sessionId)?.parentSessionId ?? null) === parentId;
       const error =
         !dragging || dragging.workspacePath !== workspacePath
           ? 'Sessions must stay in the same workspace'
@@ -165,7 +192,7 @@ export function useSessionTreeMove(id: string, workspacePath?: string) {
       setHint({
         valid: !error,
         between,
-        label: error || (parentId ? `${registry.get(parentId)?.sessionType === 'workstream' ? 'into' : 'under'} ${registry.get(parentId)?.title || 'session'}` : 'at top level'),
+        label: error || (reorderOnly ? 'move here' : parentId ? `${registry.get(parentId)?.sessionType === 'workstream' ? 'into' : 'under'} ${registry.get(parentId)?.title || 'session'}` : 'at top level'),
       });
     },
     onDragLeave(e: DragEvent) {
@@ -178,8 +205,13 @@ export function useSessionTreeMove(id: string, workspacePath?: string) {
       setHint(null);
       try {
         const data = JSON.parse(e.dataTransfer.getData(MIME));
-        if (data.workspacePath === workspacePath && typeof data.sessionId === 'string')
-          await move(data.sessionId, target(e).parentId);
+        if (data.workspacePath === workspacePath && typeof data.sessionId === 'string') {
+          const { between, placement, parentId } = target(e);
+          const manual = between && store.get(sortOrderAtom) === 'manual';
+          const sameParent = (store.get(sessionRegistryAtom).get(data.sessionId)?.parentSessionId ?? null) === parentId;
+          const moved = sameParent ? manual : await move(data.sessionId, parentId);
+          if (manual && moved) placeInManualOrder(data.sessionId, placement);
+        }
       } catch (error) {
         errorNotificationService.showError('Cannot move session', String(error));
       }

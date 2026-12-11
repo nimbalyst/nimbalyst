@@ -13,6 +13,8 @@ import { workspaceSessionTurnActivityAtom } from '../../store/atoms/sessionActiv
 import { workstreamStateAtom } from '../../store/atoms/workstreamState';
 import { compactRowsAtom } from '../../store/atoms/agentMode';
 import { SessionListItem } from './SessionListItem';
+import { manualSessionOrderAtom, sortOrderAtom } from '../../store/atoms/agentMode';
+import { manualOrderRanks } from './sessionHistoryOrder';
 import { buildSessionTree, isWorkstreamContainer, mergedTreeHeader, treeIndent, type SessionTreeNode } from './sessionTreeModel';
 
 export interface SessionTreeProps {
@@ -75,6 +77,9 @@ export function useVisibleSessionTreeRows(
 ): Map<string, VisibleSessionTreeRow[]> {
   const registry = useAtomValue(sessionRegistryAtom);
   const activity = useAtomValue(workspaceSessionTurnActivityAtom(projectPath));
+  const manual = useAtomValue(sortOrderAtom) === 'manual';
+  const manualOrder = useAtomValue(manualSessionOrderAtom);
+  const manualRanks = useMemo(() => (manual ? manualOrderRanks(manualOrder) : undefined), [manual, manualOrder]);
   const forests = useMemo(
     () =>
       trees.map(({ key, rows }) => ({
@@ -83,10 +88,11 @@ export function useVisibleSessionTreeRows(
           rows.map((row) => {
             const current = registry.get(row.id) ?? row;
             return { ...current, updatedAt: Math.max(current.updatedAt, activity.get(row.id) ?? 0) };
-          })
+          }),
+          manualRanks
         ),
       })),
-    [trees, registry, activity]
+    [trees, registry, activity, manualRanks]
   );
   // The atom must keep its identity across renders: useAtomValue re-subscribes and
   // re-renders on every new atom, so keying on object identity loops. Key on the

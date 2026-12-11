@@ -49,7 +49,8 @@ import { activeWorkspacePathAtom } from '../../store/atoms/openProjects';
 import { useGitRepoProbe } from '../../hooks/useGitRepoProbe';
 import { setTreeExpandedForAtom } from '../../store/atoms/workstreamState';
 import { refreshSessionCountsAtom, activeSessionIdAtom as globalActiveSessionIdAtom, sessionPinnedUpdateAtom, createWorkstreamAtom, sessionListUnreadIdsAtom } from '../../store/atoms/sessions';
-import { collapsedGroupsAtom, compactRowsAtom, setCompactRowsAtom, showContextUsageAtom, setShowContextUsageAtom, sortOrderAtom, setCollapsedGroupsAtom, setSortOrderAtom } from '../../store/atoms/agentMode';
+import { collapsedGroupsAtom, compactRowsAtom, setCompactRowsAtom, showContextUsageAtom, setShowContextUsageAtom, sortOrderAtom, setCollapsedGroupsAtom, setSortOrderAtom, manualSessionOrderAtom, setManualSessionOrderAtom, type SessionListSortOrder } from '../../store/atoms/agentMode';
+import { compareManualOrder, manualOrderRanks, seedManualOrder } from './sessionHistoryOrder';
 import {
   recentlyRenamedSessionAtom,
   selectSessionActionAtom,
@@ -135,6 +136,8 @@ interface WorktreeWithStatus extends WorktreeData {
   };
 }
 
+type SessionListGroupKey = TimeGroupKey | 'Pinned' | 'Meta Agent' | typeof MANUAL_GROUP_KEY;
+
 type UnifiedListItem =
   | { type: 'session'; session: SessionItem; timestamp: number; rank: number; isWorktreeSession?: boolean }
   | { type: 'workstream'; session: SessionItem; sessions: SessionItem[]; timestamp: number; rank: number }
@@ -168,6 +171,15 @@ interface SearchFilters {
 }
 
 const ORDER_THROTTLE_MS = 3000;
+
+const SORT_LABELS: Record<SessionListSortOrder, string> = {
+  updated: 'Last Updated',
+  created: 'Created',
+  manual: 'Manual',
+};
+
+/** The single group that replaces the date groups while sorted by Manual (#2028). */
+const MANUAL_GROUP_KEY = 'Sessions';
 
 const NO_UNREAD_IDS: string[] = [];
 const NO_UNREAD_IDS_ATOM = atom(NO_UNREAD_IDS);
@@ -442,9 +454,15 @@ const SessionHistoryComponent: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   // Use controlled sort order from props if provided, otherwise use internal state
-  const [internalSortOrder, setInternalSortOrder] = useState<'updated' | 'created'>('updated');
+  const [internalSortOrder, setInternalSortOrder] = useState<SessionListSortOrder>('updated');
   const sortBy = controlledSortOrder ?? internalSortOrder;
   const setSortBy = onSortOrderChange ?? setInternalSortOrder;
+  // Manual (#2028) orders rows by hand; anything that still needs a time (new
+  // rows above the saved order, child components) uses creation time, so
+  // activity never moves a row.
+  const timeSortBy: 'updated' | 'created' = sortBy === 'manual' ? 'created' : sortBy;
+  const manualOrder = useAtomValue(manualSessionOrderAtom);
+  const setManualOrder = useSetAtom(setManualSessionOrderAtom);
   const [sortDropdownOpen, setSortDropdownOpen] = useState(false);
   const newDropdownMenu = useFloatingMenu({ placement: 'bottom-end', offsetPx: 4 });
   const [worktreeBaseBranchPickerOpen, setWorktreeBaseBranchPickerOpen] = useState(false);
@@ -479,7 +497,7 @@ const SessionHistoryComponent: React.FC = () => {
   const orderThrottleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const orderLastCommittedAtRef = useRef(0);
   const orderPendingMapRef = useRef<Map<string, number> | null>(null);
-  const orderStrategyKeyRef = useRef(`${mode}:${sortBy}`);
+  const orderStrategyKeyRef = useRef(`${mode}:${timeSortBy}`);
   // Same pattern for the throttled display order map; the throttle effect
   // both writes this state and needs to read the latest value for an
   // equality check. Without the ref it re-fires every time it commits.
@@ -636,18 +654,18 @@ const SessionHistoryComponent: React.FC = () => {
   const workspaceName = getFileName(workspacePath) || 'Workspace';
   const projectAppearance = useAtomValue(projectAppearanceAtom(workspacePath)).snapshot?.appearance;
   const workspaceColor = projectAppearance?.color || generateWorkspaceAccentColor(workspacePath);
-  const useThrottledTurnOrdering = mode === 'agent' && sortBy === 'updated';
+  const useThrottledTurnOrdering = mode === 'agent' && timeSortBy === 'updated';
   const liveOrderTimestampMap = useMemo(() => {
     const timestamps = new Map<string, number>();
     for (const session of sessionRegistry.values()) {
       timestamps.set(session.id, getLiveSessionOrderTimestamp(session, {
-        sortBy,
+        sortBy: timeSortBy,
         mode,
         turnActivity: workspaceTurnActivity,
       }));
     }
     return timestamps;
-  }, [sessionRegistry, sortBy, mode, workspaceTurnActivity]);
+  }, [sessionRegistry, timeSortBy, mode, workspaceTurnActivity]);
   const [displayOrderTimestampMap, setDisplayOrderTimestampMapState] = useState<Map<string, number>>(() => {
     // Initialize ref to mirror state from the start so the throttle effect
     // can compare without an initial null window.
@@ -682,8 +700,8 @@ const SessionHistoryComponent: React.FC = () => {
     [sessionRegistry, displayOrderRankMap],
   );
   const { getDisplayedOrderTimestamp, getDisplayedOrderRank, compareSessionOrder } = useMemo(
-    () => createSessionOrder({ sortBy, mode, workspaceTurnActivity, useThrottledTurnOrdering, displayOrderTimestampMap, displayOrderRankMap }),
-    [sortBy, mode, workspaceTurnActivity, useThrottledTurnOrdering, displayOrderTimestampMap, displayOrderRankMap],
+    () => createSessionOrder({ sortBy: timeSortBy, mode, workspaceTurnActivity, useThrottledTurnOrdering, displayOrderTimestampMap, displayOrderRankMap }),
+    [timeSortBy, mode, workspaceTurnActivity, useThrottledTurnOrdering, displayOrderTimestampMap, displayOrderRankMap],
   );
 
   // Load all sessions - now just triggers atom refresh
@@ -872,7 +890,7 @@ const SessionHistoryComponent: React.FC = () => {
       setDisplayOrderTimestampMap(nextMap);
       setDisplayOrderRankMap(buildCommittedRankMap(nextMap));
     };
-    const strategyKey = `${mode}:${sortBy}`;
+    const strategyKey = `${mode}:${timeSortBy}`;
     const strategyChanged = orderStrategyKeyRef.current !== strategyKey;
     orderStrategyKeyRef.current = strategyKey;
 
@@ -946,7 +964,7 @@ const SessionHistoryComponent: React.FC = () => {
     // NOTE: deliberately omitting `displayOrderTimestampMap` from deps —
     // we read it via `displayOrderTimestampMapRef` and writing to state
     // would otherwise re-trigger this effect on every commit.
-  }, [buildCommittedRankMap, liveOrderTimestampMap, useThrottledTurnOrdering, mode, sortBy]);
+  }, [buildCommittedRankMap, liveOrderTimestampMap, useThrottledTurnOrdering, mode, timeSortBy]);
 
   useEffect(() => {
     return () => {
@@ -1927,10 +1945,43 @@ const SessionHistoryComponent: React.FC = () => {
     setSortDropdownOpen(!sortDropdownOpen);
   };
 
-  const selectSortOption = (option: 'updated' | 'created') => {
+  const selectSortOption = (option: SessionListSortOrder) => {
+    if (option === 'manual' && sortBy !== 'manual') {
+      // A saved order is restored; with none, the order on screen becomes it.
+      const shown: string[] = [];
+      for (const entry of flatVirtuosoItems) {
+        if (entry.kind === 'item') shown.push(unifiedItemId(entry.item));
+        else if (entry.kind === 'tree-row') shown.push(entry.row.node.session.id);
+      }
+      setManualOrder(seedManualOrder(manualOrder, shown));
+    }
     setSortBy(option);
     setSortDropdownOpen(false);
   };
+
+  const sortButtonIcon = sortBy === 'manual' ? (
+    <svg width="14" height="14" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <g fill="currentColor"><circle cx="5.5" cy="3.5" r="1.2"/><circle cx="10.5" cy="3.5" r="1.2"/><circle cx="5.5" cy="8" r="1.2"/><circle cx="10.5" cy="8" r="1.2"/><circle cx="5.5" cy="12.5" r="1.2"/><circle cx="10.5" cy="12.5" r="1.2"/></g>
+    </svg>
+  ) : (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <path d="M8 2V14M8 14L4 10M8 14L12 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+    </svg>
+  );
+  const manualSortOption = (
+    <button
+      className={`session-history-sort-option session-history-sort-manual flex items-center justify-between w-full px-3 py-2 text-[13px] border-none text-[var(--nim-text)] cursor-pointer transition-colors duration-150 text-left gap-2 hover:bg-[var(--nim-bg-hover)] [&>span]:flex-1 [&_svg]:shrink-0 [&_svg]:text-[var(--nim-primary)] ${sortBy === 'manual' ? 'bg-[var(--nim-bg-selected)] font-medium' : ''}`}
+      onClick={() => selectSortOption('manual')}
+      data-testid="session-list-sort-manual"
+    >
+      <span>Manual</span>
+      {sortBy === 'manual' && (
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <path d="M13 4L6 11L3 8" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+        </svg>
+      )}
+    </button>
+  );
 
   const toggleNewDropdown = () => {
     newDropdownMenu.setIsOpen(!newDropdownMenu.isOpen);
@@ -2123,20 +2174,20 @@ const SessionHistoryComponent: React.FC = () => {
         if (existing) {
           existing.sessions.push(session);
           // For 'updated', track the latest session update. For 'created', we'll use worktree.createdAt later
-          if (sortBy === 'updated') {
+          if (timeSortBy === 'updated') {
             const sessionTimestamp = getDisplayedOrderTimestamp(session);
             existing.timestamp = Math.max(existing.timestamp, sessionTimestamp);
           }
         } else {
           // Initial timestamp (will be replaced with worktree.createdAt for 'created' sort)
-          const initialTimestamp = sortBy === 'updated' ? getDisplayedOrderTimestamp(session) : 0;
+          const initialTimestamp = timeSortBy === 'updated' ? getDisplayedOrderTimestamp(session) : 0;
           groups.set(session.worktreeId, { sessions: [session], timestamp: initialTimestamp });
         }
       }
     }
 
     return groups;
-  }, [sessions, sortBy, sessionRegistry, sessionTreeIndex, showArchived, getDisplayedOrderTimestamp]);
+  }, [sessions, timeSortBy, sessionRegistry, sessionTreeIndex, showArchived, getDisplayedOrderTimestamp]);
 
   // Get all worktree IDs for batch fetching
   const sortedWorktreeIds = useMemo(() => {
@@ -2145,7 +2196,7 @@ const SessionHistoryComponent: React.FC = () => {
 
   // Build unified time-grouped data with both sessions and worktrees interleaved
   const groupedItems = useMemo(() => {
-    const timestampField = sortBy === 'updated' ? 'updatedAt' : 'createdAt';
+    const timestampField = timeSortBy === 'updated' ? 'updatedAt' : 'createdAt';
     const items: UnifiedListItem[] = [];
     const pinnedItems: UnifiedListItem[] = [];
     // Add regular sessions and workstreams (those without worktreeId)
@@ -2253,7 +2304,7 @@ const SessionHistoryComponent: React.FC = () => {
       let timestamp = Math.max(...allSessions.map(s =>
         timestampField === 'updatedAt' ? getDisplayedOrderTimestamp(s) : s.createdAt
       ));
-      if (sortBy === 'created' && blitzData?.createdAt) {
+      if (timeSortBy === 'created' && blitzData?.createdAt) {
         timestamp = blitzData.createdAt;
       }
 
@@ -2292,7 +2343,7 @@ const SessionHistoryComponent: React.FC = () => {
         // Multiple sessions in worktree - display as a worktree group hierarchy
         // For 'created' sort, use the worktree's actual creation time, not the latest session time
         let timestamp = data.timestamp;
-        if (sortBy === 'created') {
+        if (timeSortBy === 'created') {
           const worktreeData = worktreeCache.get(worktreeId);
           timestamp = worktreeData?.createdAt || 0;
         }
@@ -2334,6 +2385,19 @@ const SessionHistoryComponent: React.FC = () => {
       'Older': []
     };
 
+    if (sortBy === 'manual') {
+      // Pinned, then one group in the saved order; new rows (not saved yet) on top.
+      const ranks = manualOrderRanks(manualOrder);
+      const compareManual = (a: UnifiedListItem, b: UnifiedListItem) =>
+        compareManualOrder(ranks, { id: unifiedItemId(a), createdAt: a.timestamp }, { id: unifiedItemId(b), createdAt: b.timestamp });
+      pinnedItems.sort(compareManual);
+      items.sort(compareManual);
+      const manualResult: Record<string, UnifiedListItem[]> = {};
+      if (pinnedItems.length > 0) manualResult['Pinned'] = pinnedItems;
+      if (items.length > 0) manualResult[MANUAL_GROUP_KEY] = items;
+      return manualResult as Record<SessionListGroupKey, UnifiedListItem[]>;
+    }
+
     for (const item of items) {
       const groupKey = getTimeGroupKey(item.timestamp);
       groups[groupKey].push(item);
@@ -2365,11 +2429,11 @@ const SessionHistoryComponent: React.FC = () => {
       }
     }
 
-    return result as Record<TimeGroupKey | 'Pinned' | 'Meta Agent', UnifiedListItem[]>;
-  }, [sessions, worktreeGroupsData, sortBy, worktreeCache, workstreamChildrenCache, sessionTreeIndex, blitzCache, superLoops, showArchived, isMetaAgentEnabled, getDisplayedOrderRank, getDisplayedOrderTimestamp, compareSessionOrder, compareUnifiedItems]);
+    return result as Record<SessionListGroupKey, UnifiedListItem[]>;
+  }, [sessions, worktreeGroupsData, timeSortBy, sortBy, manualOrder, worktreeCache, workstreamChildrenCache, sessionTreeIndex, blitzCache, superLoops, showArchived, isMetaAgentEnabled, getDisplayedOrderRank, getDisplayedOrderTimestamp, compareSessionOrder, compareUnifiedItems]);
 
   const groupKeys = useMemo(
-    () => Object.keys(groupedItems) as (TimeGroupKey | 'Pinned' | 'Meta Agent')[],
+    () => Object.keys(groupedItems) as SessionListGroupKey[],
     [groupedItems],
   );
 
@@ -2771,14 +2835,12 @@ const SessionHistoryComponent: React.FC = () => {
         <div className="session-history-filters flex items-center px-3 py-2 border-b border-[var(--nim-border)] gap-1.5 shrink-0">
           <div className="session-history-sort-dropdown ml-auto relative">
             <button
-              className="session-history-sort-button flex items-center justify-center px-1.5 py-1 text-xs rounded border border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] text-[var(--nim-text-muted)] cursor-pointer transition-all duration-150 outline-none hover:bg-[var(--nim-bg-tertiary)] hover:border-[var(--nim-primary)] hover:text-[var(--nim-text)] [&_svg]:block"
+              className={`session-history-sort-button flex items-center justify-center px-1.5 py-1 text-xs rounded border bg-[var(--nim-bg-secondary)] cursor-pointer transition-all duration-150 outline-none hover:bg-[var(--nim-bg-tertiary)] hover:border-[var(--nim-primary)] hover:text-[var(--nim-text)] [&_svg]:block ${sortBy === 'manual' ? 'border-[var(--nim-primary)] text-[var(--nim-primary)]' : 'border-[var(--nim-border)] text-[var(--nim-text-muted)]'}`}
               onClick={toggleSortDropdown}
-              title={`Sorted by: ${sortBy === 'updated' ? 'Last Updated' : 'Created'}`}
+              title={`Sorted by: ${SORT_LABELS[sortBy]}`}
               aria-label="Sort sessions"
             >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <path d="M8 2V14M8 14L4 10M8 14L12 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
-              </svg>
+              {sortButtonIcon}
             </button>
             {sortDropdownOpen && (
               <div className="session-history-sort-menu absolute top-[calc(100%+4px)] right-0 min-w-[140px] bg-[var(--nim-bg)] border border-[var(--nim-border)] rounded overflow-hidden z-[100] shadow-[0_4px_12px_rgba(0,0,0,0.15)]">
@@ -2804,6 +2866,7 @@ const SessionHistoryComponent: React.FC = () => {
                     </svg>
                   )}
                 </button>
+                {manualSortOption}
               </div>
             )}
           </div>
@@ -3269,14 +3332,12 @@ const SessionHistoryComponent: React.FC = () => {
         })()}
         <div className="session-history-sort-dropdown ml-auto relative">
           <button
-            className="session-history-sort-button flex items-center justify-center px-1.5 py-1 text-xs rounded border border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] text-[var(--nim-text-muted)] cursor-pointer transition-all duration-150 outline-none hover:bg-[var(--nim-bg-tertiary)] hover:border-[var(--nim-primary)] hover:text-[var(--nim-text)] [&_svg]:block"
+            className={`session-history-sort-button flex items-center justify-center px-1.5 py-1 text-xs rounded border bg-[var(--nim-bg-secondary)] cursor-pointer transition-all duration-150 outline-none hover:bg-[var(--nim-bg-tertiary)] hover:border-[var(--nim-primary)] hover:text-[var(--nim-text)] [&_svg]:block ${sortBy === 'manual' ? 'border-[var(--nim-primary)] text-[var(--nim-primary)]' : 'border-[var(--nim-border)] text-[var(--nim-text-muted)]'}`}
             onClick={toggleSortDropdown}
-            title={`Sorted by: ${sortBy === 'updated' ? 'Last Updated' : 'Created'}`}
+            title={`Sorted by: ${SORT_LABELS[sortBy]}`}
             aria-label="Sort sessions"
           >
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-              <path d="M8 2V14M8 14L4 10M8 14L12 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
-            </svg>
+            {sortButtonIcon}
           </button>
           {sortDropdownOpen && (
             <div className="session-history-sort-menu absolute top-[calc(100%+4px)] right-0 min-w-[140px] bg-[var(--nim-bg)] border border-[var(--nim-border)] rounded overflow-hidden z-[100] shadow-[0_4px_12px_rgba(0,0,0,0.15)]">
@@ -3302,6 +3363,7 @@ const SessionHistoryComponent: React.FC = () => {
                   </svg>
                 )}
               </button>
+              {manualSortOption}
               <div className="session-history-sort-divider border-t border-[var(--nim-border)]" />
               <button
                 className={`session-history-compact-option flex items-center justify-between w-full px-3 py-2 text-[13px] border-none text-[var(--nim-text)] cursor-pointer transition-colors duration-150 text-left gap-2 hover:bg-[var(--nim-bg-hover)] [&>span]:flex-1 [&_svg]:shrink-0 [&_svg]:text-[var(--nim-primary)] ${compactRows ? 'bg-[var(--nim-bg-selected)] font-medium' : ''}`}
@@ -3550,7 +3612,7 @@ const SessionHistoryComponent: React.FC = () => {
                         }
                       }}
                       sessions={item.sessions}
-                      sortBy={sortBy}
+                      sortBy={timeSortBy}
                       activeSessionId={activeSessionId}
                       onSessionSelect={handleSessionClick}
                       onChildSessionSelect={onChildSessionSelect}
@@ -3591,7 +3653,7 @@ const SessionHistoryComponent: React.FC = () => {
                       onMultiSelect={() => handleGroupMultiSelect(`workstream:${session.id}`)}
                       onSelect={() => { clearSelection(); lastSelectedIdRef.current = session.id; onSessionSelect(session.id); }}
                       sessions={item.sessions}
-                      sortBy={sortBy}
+                      sortBy={timeSortBy}
                       activeSessionId={activeSessionId}
                       onSessionSelect={handleSessionClick}
                       onChildSessionSelect={onChildSessionSelect}
@@ -3650,7 +3712,7 @@ const SessionHistoryComponent: React.FC = () => {
                     isSelected={selectedSessionIds.has(session.id)}
                     selectedCount={selectedSessionIds.has(session.id) ? selectedSessionIds.size : 1}
                     selectedSessionIds={selectedSessionIds.has(session.id) ? selectedSessionIdList : undefined}
-                    sortBy={sortBy}
+                    sortBy={timeSortBy}
                     onClick={(e) => handleSessionClick(session.id, e)}
                     onDelete={() => handleDeleteSession(session.id)}
                     onArchive={selectedSessionIds.size > 1 && selectedSessionIds.has(session.id)
