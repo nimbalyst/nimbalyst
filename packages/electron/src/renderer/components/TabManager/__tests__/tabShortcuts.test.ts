@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { store } from '@nimbalyst/runtime/store';
 import { settingAtom } from '../../../store/atoms/settingAtomFamily';
-import { isTabJumpShortcut, shortcutDigit, type ShortcutEvent } from '../tabShortcuts';
+import { isTabJumpShortcut, shortcutDigit, tabBarStepTarget, type ShortcutEvent } from '../tabShortcuts';
 
 const event = (overrides: Partial<ShortcutEvent> = {}): ShortcutEvent => ({
   key: '1',
@@ -75,5 +75,24 @@ describe('either Cmd or Ctrl, on every platform', () => {
     expect(isTabJumpShortcut(event({ key: '3', code: 'Digit3', metaKey: true }), true)).toBe(true);
     expect(isTabJumpShortcut(event({ key: '#', code: 'Digit3', ctrlKey: true, shiftKey: true }), true)).toBe(false);
     expect(isTabJumpShortcut(event({ key: '3', code: 'Digit3', metaKey: true }), false)).toBe(true);
+  });
+});
+
+describe('tab bar Cmd+Shift+[ and ]', () => {
+  const next = event({ key: ']', code: 'BracketRight', metaKey: true, shiftKey: true });
+  const previous = event({ key: '[', code: 'BracketLeft', metaKey: true, shiftKey: true });
+  const tabs = ['a', 'b', 'c'];
+
+  it('steps within the bar and stops at the ends', () => {
+    expect(tabBarStepTarget(next, tabs, 'a', true)).toBe('b');
+    expect(tabBarStepTarget(previous, tabs, 'b', true)).toBe('a');
+    expect(tabBarStepTarget(next, tabs, 'c', true)).toBeNull();
+    expect(tabBarStepTarget(previous, tabs, 'a', true)).toBeNull();
+  });
+
+  it('] selects the first tab when the active tab is absent or stale, as before', () => {
+    expect(tabBarStepTarget(next, tabs, null, true)).toBe('a');
+    expect(tabBarStepTarget(next, tabs, 'closed-tab', true)).toBe('a');
+    expect(tabBarStepTarget(previous, tabs, 'closed-tab', true)).toBeNull();
   });
 });

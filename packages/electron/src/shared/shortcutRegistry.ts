@@ -43,12 +43,17 @@ export interface ShortcutInfo {
     eitherModifier?: true;
     /** Modifiers the old handler never checked, accepted when held. */
     ignore?: ReadonlyArray<'Alt' | 'Shift'>;
+    /** Like `ignore`, on macOS only (Option was never checked there). */
+    ignoreOnMac?: ReadonlyArray<'Alt'>;
     /** A letter also matches its physical key (`code`), on any layout. */
     physicalKey?: true;
   };
 }
 
 const IGNORE_ALT = { ignore: ['Alt'] } as const;
+// The old `key === 'e'` checks never looked at Option on macOS. Elsewhere
+// Ctrl+Alt is AltGr and stays refused, so AltGr characters can be typed.
+const IGNORE_OPTION_ON_MAC = { ignoreOnMac: ['Alt'] } as const;
 
 export const SHORTCUT_INFO: Record<ShortcutId, ShortcutInfo> = {
   'file.newFile': { label: 'New File' },
@@ -76,13 +81,13 @@ export const SHORTCUT_INFO: Record<ShortcutId, ShortcutInfo> = {
   'edit.findPrevious': { label: 'Find Previous' },
   // No route: shares Cmd+F with Find and is bound nowhere; shown only as data.
   'edit.findAndReplace': { label: 'Find and Replace', configurable: false },
-  'edit.viewHistory': { label: 'View Local History' },
+  'edit.viewHistory': { label: 'View Local History', match: IGNORE_OPTION_ON_MAC },
   'edit.viewFolderHistory': { label: 'View Folder History' },
   'edit.approve': { label: 'Approve Current Action' },
   'edit.reject': { label: 'Reject Current Action' },
 
-  'view.filesMode': { label: 'Files Mode' },
-  'view.agentMode': { label: 'Agent Mode' },
+  'view.filesMode': { label: 'Files Mode', match: IGNORE_OPTION_ON_MAC },
+  'view.agentMode': { label: 'Agent Mode', match: IGNORE_OPTION_ON_MAC },
   'view.toggleAIChat': { label: 'Toggle AI Chat Panel' },
   'view.toggleBottomPanel': { label: 'Toggle Bottom Panel' },
   'view.toggleTerminalPanel': { label: 'Toggle Terminal Panel' },
@@ -209,7 +214,7 @@ export function shortcutDigit(event: Pick<KeyboardEvent, 'key' | 'code'>): numbe
   return null;
 }
 
-function matchesKey(event: ShortcutKeyEvent, token: string, physicalKey: boolean): boolean {
+function matchesKey(event: ShortcutKeyEvent, token: string, physicalKey: boolean, wantAlt: boolean): boolean {
   if (token === '1-9') return shortcutDigit(event) !== null;
   // Physical keys: the backquote's character varies by layout, and Space is
   // matched the way the dictation chord always was.
@@ -218,9 +223,11 @@ function matchesKey(event: ShortcutKeyEvent, token: string, physicalKey: boolean
   if (/^[A-Za-z]$/.test(token)) {
     const letter = token.toLowerCase();
     if (event.key?.toLowerCase() === letter) return true;
-    // Option rewrites the character on macOS (Option+M is "µ"), so with Alt
-    // held the letter is matched on the physical key as well.
-    return (physicalKey || event.altKey) && event.code === `Key${letter.toUpperCase()}`;
+    // Option rewrites the character on macOS (Option+M is "µ"), so for a
+    // chord that includes Alt the letter is matched on the physical key as
+    // well. Where Alt is only tolerated, the character is still required, as
+    // the old handlers required it (Cmd+Option+O typing "ø" never opened).
+    return (physicalKey || (wantAlt && event.altKey)) && event.code === `Key${letter.toUpperCase()}`;
   }
   return event.key === token;
 }
@@ -237,8 +244,9 @@ function matchesKey(event: ShortcutKeyEvent, token: string, physicalKey: boolean
  * Two narrowings are deliberate. Cmd+Shift+E and Cmd+Shift+Y never reach
  * Files mode or History: the old `key === 'e'` check let them through only
  * when `key` stayed lower-case (Caps Lock on), and then swallowed the editor's
- * own Cmd+Shift+E. And Ctrl+Alt (AltGr on Windows) no longer matches Cmd+K,
- * Cmd+E or Cmd+Y, so AltGr characters can be typed.
+ * own Cmd+Shift+E. And Ctrl+Alt (AltGr on Windows and Linux) no longer
+ * matches Cmd+K, Cmd+E or Cmd+Y, so AltGr characters can be typed; on macOS
+ * Command+Option with those letters still matches, as before.
  */
 export function matchesShortcut(event: ShortcutKeyEvent, id: ShortcutId, { isMac, disabled }: MatchOptions): boolean {
   if (isShortcutDisabled(id, disabled, isMac)) return false;
@@ -249,7 +257,7 @@ export function matchesShortcut(event: ShortcutKeyEvent, id: ShortcutId, { isMac
   const wantCtrl = tokens.includes('Ctrl');
   const wantAlt = tokens.includes('Alt') || tokens.includes('Option');
   const wantShift = tokens.includes('Shift');
-  const ignoreAlt = options.ignore?.includes('Alt') ?? false;
+  const ignoreAlt = (options.ignore?.includes('Alt') ?? false) || (isMac && (options.ignoreOnMac?.includes('Alt') ?? false));
   const ignoreShift = options.ignore?.includes('Shift') ?? false;
 
   if (event.shiftKey !== wantShift && !(ignoreShift && !wantShift)) return false;
@@ -261,7 +269,9 @@ export function matchesShortcut(event: ShortcutKeyEvent, id: ShortcutId, { isMac
     if (wantCtrl ? !event.ctrlKey : (!wantApp && event.ctrlKey)) return false;
   } else {
     if (event.ctrlKey !== (wantApp || wantCtrl)) return false;
-    if (!wantApp && !wantCtrl && event.metaKey) return false;
+    // A Ctrl chord (the terminal's Ctrl+`, dictation) refuses the Windows /
+    // Super key, as its old handler did.
+    if (!wantApp && event.metaKey) return false;
   }
-  return matchesKey(event, key, options.physicalKey === true);
+  return matchesKey(event, key, options.physicalKey === true, wantAlt);
 }

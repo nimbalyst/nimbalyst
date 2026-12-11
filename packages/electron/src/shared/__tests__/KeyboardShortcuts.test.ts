@@ -219,4 +219,55 @@ describe('registry entries keep the inputs their old handlers accepted', () => {
     expect(matchesShortcut(press({ key: 'o', code: 'KeyO', ctrlKey: true, altKey: true }), 'file.open', { isMac: false })).toBe(true);
     expect(matchesShortcut(press({ key: 'P', code: 'KeyP', ctrlKey: true, altKey: true, shiftKey: true }), 'window.projectQuickOpen', { isMac: false })).toBe(true);
   });
+
+  // Restored (review V4-06): inputs the old handlers handled that the first
+  // registry matcher refused or accepted differently.
+  it.each([
+    ['view.filesMode', 'e', 'KeyE'],
+    ['view.agentMode', 'k', 'KeyK'],
+    ['edit.viewHistory', 'y', 'KeyY'],
+  ] as const)('%s takes Command+Option on macOS while key stays the letter', (id, key, code) => {
+    expect(matchesShortcut(press({ key, code, metaKey: true, altKey: true }), id, { isMac: true })).toBe(true);
+    // Option changed the character: the old `key === letter` check refused it.
+    expect(matchesShortcut(press({ key: '\u00b4', code, metaKey: true, altKey: true }), id, { isMac: true })).toBe(false);
+    // Ctrl+Alt (AltGr) elsewhere stays refused: the accepted narrowing.
+    expect(matchesShortcut(press({ key, code, ctrlKey: true, altKey: true }), id, { isMac: false })).toBe(false);
+  });
+
+  it.each([
+    ['file.open', 'o', 'KeyO', false],
+    ['window.sessionQuickOpen', 'l', 'KeyL', false],
+    ['window.projectQuickOpen', 'p', 'KeyP', true],
+    ['window.contentSearch', 'f', 'KeyF', true],
+    ['window.teamQuickOpen', 'd', 'KeyD', true],
+  ] as const)('%s with Alt held requires the character, as before', (id, key, code, shiftKey) => {
+    expect(matchesShortcut(press({ key: '\u00f8', code, metaKey: true, altKey: true, shiftKey }), id, { isMac: true })).toBe(false);
+    expect(matchesShortcut(press({ key: shiftKey ? key.toUpperCase() : key, code, metaKey: true, altKey: true, shiftKey }), id, { isMac: true })).toBe(true);
+  });
+
+  it('the terminal chords refuse the Windows key off macOS, as before', () => {
+    for (const shiftKey of [false, true]) {
+      const id = shiftKey ? 'view.toggleCliTerminalDrawer' : 'view.toggleTerminalPanel';
+      expect(matchesShortcut(press({ key: '`', code: 'Backquote', ctrlKey: true, metaKey: true, shiftKey }), id, { isMac: false })).toBe(false);
+      expect(matchesShortcut(press({ key: '`', code: 'Backquote', ctrlKey: true, shiftKey }), id, { isMac: false })).toBe(true);
+    }
+  });
+
+  // Kept (review V4-06): accepted although the old handlers refused them.
+  it.each([
+    ['view.filesMode', 'E'],
+    ['view.agentMode', 'K'],
+    ['edit.viewHistory', 'Y'],
+    ['view.trackerMode', 'T'],
+    ['view.collabMode', 'D'],
+    ['view.prReviewMode', 'U'],
+    ['file.open', 'O'],
+    ['window.sessionQuickOpen', 'L'],
+  ] as const)('%s takes an upper-case key without Shift (Caps Lock on)', (id, key) => {
+    expect(matchesShortcut(press({ key, code: `Key${key}`, metaKey: true }), id, { isMac: true })).toBe(true);
+  });
+
+  it('Close Project in the rail takes a lower-case w with Shift', () => {
+    expect(matchesShortcut(press({ key: 'w', code: 'KeyW', metaKey: true, shiftKey: true }), 'window.closeRailProject', { isMac: true })).toBe(true);
+  });
 });
