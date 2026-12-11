@@ -2202,3 +2202,53 @@ describe('OpenAICodexProvider', () => {
     });
   });
 });
+
+// #1895: the ACP Codex menu is what the codex-acp adapter reports in its
+// session/new answer (`models.availableModels`, ACP `SessionModelState`). The
+// adapter embeds its own codex core, older than the bundled codex binary, so
+// the bundled binary's model/list cannot stand in for it.
+describe('OpenAICodexACPProvider model menu (#1895)', () => {
+  beforeEach(() => {
+    OpenAICodexACPProvider.resetReportedModels();
+  });
+
+  it('lists the models the adapter reported, keeping built-in limits as metadata', async () => {
+    OpenAICodexACPProvider.recordReportedModels({
+      currentModelId: 'gpt-5.4',
+      availableModels: [
+        { modelId: 'gpt-5.4', name: 'gpt-5.4', description: 'Latest frontier model' },
+        { modelId: 'gpt-5.3-codex', name: 'gpt-5.3-codex' },
+      ],
+    });
+
+    const models = await OpenAICodexACPProvider.getModels();
+
+    expect(models).toEqual([
+      { id: 'openai-codex-acp:gpt-5.4', name: 'gpt-5.4', provider: 'openai-codex-acp', contextWindow: 400000, maxTokens: 128000 },
+      // Unknown to the built-in list: listed with the adapter's name and no
+      // invented limits.
+      { id: 'openai-codex-acp:gpt-5.3-codex', name: 'gpt-5.3-codex', provider: 'openai-codex-acp' },
+    ]);
+  });
+
+  it('keeps the last reported list when a later session reports nothing usable', async () => {
+    OpenAICodexACPProvider.recordReportedModels({ currentModelId: 'gpt-5.4', availableModels: [{ modelId: 'gpt-5.4', name: 'GPT-5.4' }] });
+    OpenAICodexACPProvider.recordReportedModels(null);
+    OpenAICodexACPProvider.recordReportedModels({ currentModelId: 'x', availableModels: [] });
+    OpenAICodexACPProvider.recordReportedModels({ availableModels: [{ name: 'no id' }] });
+
+    expect((await OpenAICodexACPProvider.getModels()).map((model) => model.id)).toEqual(['openai-codex-acp:gpt-5.4']);
+  });
+
+  it('falls back to the built-in list before any session has reported', async () => {
+    const ids = (await OpenAICodexACPProvider.getModels()).map((model) => model.id);
+    expect(ids).toContain('openai-codex-acp:gpt-5.6-sol');
+    expect(ids.length).toBeGreaterThan(1);
+  });
+
+  it('reports whether the list changed so the cached menu can be dropped', () => {
+    const report = { currentModelId: 'gpt-5.4', availableModels: [{ modelId: 'gpt-5.4', name: 'GPT-5.4' }] };
+    expect(OpenAICodexACPProvider.recordReportedModels(report)).toBe(true);
+    expect(OpenAICodexACPProvider.recordReportedModels(report)).toBe(false);
+  });
+});

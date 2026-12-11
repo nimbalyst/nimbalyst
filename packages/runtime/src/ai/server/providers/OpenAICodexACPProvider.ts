@@ -225,17 +225,61 @@ export class OpenAICodexACPProvider extends BaseAgentProvider {
     return OpenAICodexACPProvider.DEFAULT_MODEL;
   }
 
+  /**
+   * The models codex-acp reported in its last session/new or session/load
+   * answer (#1895), or null before any session has reported. In memory only.
+   */
+  private static reportedModels: Array<{ id: string; name: string }> | null = null;
+
+  /**
+   * Remember the adapter's `SessionModelState`. A missing or empty report
+   * keeps the last list. Returns true when the menu's list changed.
+   */
+  static recordReportedModels(state: unknown): boolean {
+    const available = (state as { availableModels?: unknown } | null | undefined)?.availableModels;
+    if (!Array.isArray(available)) return false;
+    const models: Array<{ id: string; name: string }> = [];
+    const seen = new Set<string>();
+    for (const entry of available) {
+      const id = typeof entry?.modelId === 'string' ? entry.modelId.trim() : '';
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const name = typeof entry?.name === 'string' && entry.name.trim() ? entry.name.trim() : id;
+      models.push({ id, name });
+    }
+    if (models.length === 0) return false;
+    const previous = OpenAICodexACPProvider.reportedModels;
+    if (previous && JSON.stringify(previous) === JSON.stringify(models)) return false;
+    OpenAICodexACPProvider.reportedModels = models;
+    return true;
+  }
+
+  /** Test seam: forget what the adapter reported. */
+  static resetReportedModels(): void {
+    OpenAICodexACPProvider.reportedModels = null;
+  }
+
+  /**
+   * The ACP menu is what the codex-acp adapter reports for this account
+   * (#1895). The adapter only reports models in a session answer, and it
+   * embeds its own codex core (older than the bundled codex binary), so the
+   * binary's model/list is not a substitute. Until a session has reported,
+   * and if none ever does, the built-in list is used. Built-in context limits
+   * stay as metadata on reported models the list knows; a reported model it
+   * does not know is listed with the adapter's name and no limits.
+   */
   static async getModels(_apiKey?: string): Promise<AIModel[]> {
-    // ACP transport uses the same Codex CLI under the hood, so the model
-    // catalog is identical to OpenAICodexProvider's. Models are reported under
-    // the 'openai-codex-acp' provider id so the picker shows them as a peer.
-    return OpenAICodexACPProvider.FALLBACK_MODELS.map((model) => ({
-      id: ModelIdentifier.create('openai-codex-acp', model.id).combined,
-      name: model.name,
-      provider: 'openai-codex-acp' as AIProviderType,
-      contextWindow: model.contextWindow,
-      maxTokens: model.maxTokens,
-    }));
+    const builtInById = new Map(OpenAICodexACPProvider.FALLBACK_MODELS.map((model) => [model.id, model]));
+    const source = OpenAICodexACPProvider.reportedModels ?? OpenAICodexACPProvider.FALLBACK_MODELS;
+    return source.map((model) => {
+      const builtIn = builtInById.get(model.id);
+      return {
+        id: ModelIdentifier.create('openai-codex-acp', model.id).combined,
+        name: model.name,
+        provider: 'openai-codex-acp' as AIProviderType,
+        ...(builtIn ? { contextWindow: builtIn.contextWindow, maxTokens: builtIn.maxTokens } : {}),
+      };
+    });
   }
 
   async handleToolCall(
@@ -369,6 +413,9 @@ export class OpenAICodexACPProvider extends BaseAgentProvider {
       const session = isResumedSession
         ? await this.protocol.resumeSession(existingSessionId, sessionOptions)
         : await this.protocol.createSession(sessionOptions);
+      if (OpenAICodexACPProvider.recordReportedModels((session.raw as { models?: unknown } | undefined)?.models)) {
+        void import('../ModelRegistry').then(({ ModelRegistry }) => ModelRegistry.clearCache('openai-codex-acp'));
+      }
 
       this._initData = {
         model: resolvedModel,

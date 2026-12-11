@@ -123,6 +123,18 @@ describe('isModelEnabled', () => {
       ).toBe(false);
     });
   });
+
+  // #1895: the Codex menus list what the CLI reports, including ids no
+  // built-in list knows. Hiding must work on those ids the same way.
+  describe('discovered Codex models', () => {
+    it('hides a hidden discovered model and shows the rest under an empty allow-list', () => {
+      const entry = { enabled: true, hiddenModels: ['openai-codex:gpt-6.2-nova', 'openai-codex-acp:gpt-5.3-codex'] };
+      expect(isModelEnabled({ id: 'openai-codex:gpt-6.2-nova', provider: 'openai-codex' }, entry)).toBe(false);
+      expect(isModelEnabled({ id: 'openai-codex:gpt-6.3-orbit', provider: 'openai-codex' }, entry)).toBe(true);
+      expect(isModelEnabled({ id: 'openai-codex-acp:gpt-5.3-codex', provider: 'openai-codex-acp' }, entry)).toBe(false);
+      expect(isModelEnabled({ id: 'openai-codex-acp:gpt-5.4', provider: 'openai-codex-acp' }, entry)).toBe(true);
+    });
+  });
 });
 
 /**
