@@ -8,6 +8,7 @@ import { store } from '@nimbalyst/runtime/store';
 import { settingAtom } from '../../store/atoms/settingAtomFamily';
 import { restoreShortcutDefaultsAtom, setShortcutEnabledAtom } from '../shortcutToggles';
 import { isShortcutOff } from '../isShortcut';
+import { isShortcutConfigurable } from '../../../shared/shortcutRegistry';
 
 const disabled = () => store.get(settingAtom('keyboard.disabledShortcuts'));
 
@@ -21,9 +22,12 @@ describe('shortcut on/off switches', () => {
     expect(disabled()).toEqual(['tabs.jumpToTab']);
   });
 
-  it('ignores ids that cannot be turned off', async () => {
+  it('ignores ids that cannot be turned off, including the two with no route', async () => {
     await store.set(restoreShortcutDefaultsAtom);
-    await store.set(setShortcutEnabledAtom, { id: 'edit.copy', enabled: false });
+    for (const id of ['edit.copy', 'edit.findAndReplace', 'window.sessionManager'] as const) {
+      expect(isShortcutConfigurable(id)).toBe(false);
+      await store.set(setShortcutEnabledAtom, { id, enabled: false });
+    }
     expect(disabled()).toEqual([]);
   });
 

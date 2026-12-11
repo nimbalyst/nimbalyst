@@ -67,3 +67,13 @@ describe('physical digit keys (#1431)', () => {
     expect(isTabJumpShortcut(event({ key: '0', code: 'Digit0', ctrlKey: true }))).toBe(false);
   });
 });
+
+describe('either Cmd or Ctrl, on every platform', () => {
+  // Tab jump always took Meta or Ctrl; the registry keeps that (both shapes macOS here).
+  it('jumps on Ctrl+Digit3 and Cmd+Digit3, not Ctrl+Shift+Digit3', () => {
+    expect(isTabJumpShortcut(event({ key: '3', code: 'Digit3', ctrlKey: true }), true)).toBe(true);
+    expect(isTabJumpShortcut(event({ key: '3', code: 'Digit3', metaKey: true }), true)).toBe(true);
+    expect(isTabJumpShortcut(event({ key: '#', code: 'Digit3', ctrlKey: true, shiftKey: true }), true)).toBe(false);
+    expect(isTabJumpShortcut(event({ key: '3', code: 'Digit3', metaKey: true }), false)).toBe(true);
+  });
+});

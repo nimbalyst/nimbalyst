@@ -181,3 +181,34 @@ describe('shortcut registry matcher', () => {
     expect(getShortcutAccelerator('edit.copy', ['edit.copy'])).toBe('CmdOrCtrl+C');
   });
 });
+
+describe('registry entries keep the inputs their old handlers accepted', () => {
+  const press = (over: Partial<ShortcutKeyEvent>): ShortcutKeyEvent => ({
+    key: '', code: '', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...over,
+  });
+
+  it('tab bar brackets take Cmd or Ctrl with Shift, on macOS too', () => {
+    expect(matchesShortcut(press({ key: ']', code: 'BracketRight', ctrlKey: true, shiftKey: true }), 'tabs.nextTab', { isMac: true })).toBe(true);
+    expect(matchesShortcut(press({ key: ']', code: 'BracketRight', metaKey: true, shiftKey: true }), 'tabs.nextTab', { isMac: true })).toBe(true);
+    expect(matchesShortcut(press({ key: ']', code: 'BracketRight', ctrlKey: true }), 'tabs.nextTab', { isMac: true })).toBe(false);
+    expect(matchesShortcut(press({ key: '[', code: 'BracketLeft', ctrlKey: true, shiftKey: true }), 'tabs.previousTab', { isMac: true })).toBe(true);
+    expect(matchesShortcut(press({ key: '[', code: 'BracketLeft', metaKey: true, shiftKey: true }), 'tabs.previousTab', { isMac: true })).toBe(true);
+    expect(matchesShortcut(press({ key: '[', code: 'BracketLeft', ctrlKey: true }), 'tabs.previousTab', { isMac: true })).toBe(false);
+    // Alt was never checked.
+    expect(matchesShortcut(press({ key: '[', ctrlKey: true, shiftKey: true, altKey: true }), 'tabs.previousTab', { isMac: false })).toBe(true);
+  });
+
+  it('kanban matches the physical K key and ignores Alt, as before', () => {
+    expect(matchesShortcut(press({ key: 'Л', code: 'KeyK', metaKey: true, shiftKey: true }), 'window.kanbanView', { isMac: true })).toBe(true);
+    expect(matchesShortcut(press({ key: '', code: 'KeyK', metaKey: true, shiftKey: true, altKey: true }), 'window.kanbanView', { isMac: true })).toBe(true);
+  });
+
+  it('new worktree ignores Shift, as before', () => {
+    expect(matchesShortcut(press({ key: 'W', code: 'KeyW', ctrlKey: true, altKey: true, shiftKey: true }), 'window.newWorktree', { isMac: false })).toBe(true);
+  });
+
+  it('quick-open chords ignore Alt, as before', () => {
+    expect(matchesShortcut(press({ key: 'o', code: 'KeyO', ctrlKey: true, altKey: true }), 'file.open', { isMac: false })).toBe(true);
+    expect(matchesShortcut(press({ key: 'P', code: 'KeyP', ctrlKey: true, altKey: true, shiftKey: true }), 'window.projectQuickOpen', { isMac: false })).toBe(true);
+  });
+});

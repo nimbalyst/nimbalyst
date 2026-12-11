@@ -24,11 +24,26 @@ export type ShortcutId = {
 
 export interface ShortcutInfo {
   label: string;
-  /** False for the system editing items, which are not Nimbalyst shortcuts. */
+  /** False for the system editing items and for entries with no route; they get no on/off control. */
   configurable?: false;
   /** A hidden alternate chord of another entry; it follows that entry's on/off state. */
   aliasOf?: ShortcutId;
+  /**
+   * Renderer matching kept as loose as the handler it replaced, so no key press
+   * that worked before stops working. The chord shown and the menu accelerator
+   * are unaffected.
+   */
+  match?: {
+    /** `Cmd` accepts Meta or Ctrl on every platform (tab bar shortcuts). */
+    eitherModifier?: true;
+    /** Modifiers the old handler never checked, accepted when held. */
+    ignore?: ReadonlyArray<'Alt' | 'Shift'>;
+    /** A letter also matches its physical key (`code`), on any layout. */
+    physicalKey?: true;
+  };
 }
+
+const IGNORE_ALT = { ignore: ['Alt'] } as const;
 
 export const SHORTCUT_INFO: Record<ShortcutId, ShortcutInfo> = {
   'file.newFile': { label: 'New File' },
@@ -36,7 +51,7 @@ export const SHORTCUT_INFO: Record<ShortcutId, ShortcutInfo> = {
   'file.sessionLaunchPopup': { label: 'Launch Session Popup' },
   'file.trackerQuickCreate': { label: 'New Tracker Item' },
   'file.newBrowserTab': { label: 'New Browser Tab' },
-  'file.open': { label: 'Open File' },
+  'file.open': { label: 'Open File', match: IGNORE_ALT },
   'file.save': { label: 'Save' },
   'file.closeTab': { label: 'Close Tab' },
   'file.reopenClosedTab': { label: 'Reopen Closed Tab' },
@@ -54,7 +69,8 @@ export const SHORTCUT_INFO: Record<ShortcutId, ShortcutInfo> = {
   'edit.find': { label: 'Find' },
   'edit.findNext': { label: 'Find Next' },
   'edit.findPrevious': { label: 'Find Previous' },
-  'edit.findAndReplace': { label: 'Find and Replace' },
+  // No route: shares Cmd+F with Find and is bound nowhere; shown only as data.
+  'edit.findAndReplace': { label: 'Find and Replace', configurable: false },
   'edit.viewHistory': { label: 'View Local History' },
   'edit.viewFolderHistory': { label: 'View Folder History' },
   'edit.approve': { label: 'Approve Current Action' },
@@ -89,25 +105,26 @@ export const SHORTCUT_INFO: Record<ShortcutId, ShortcutInfo> = {
   'view.toggleFullScreen': { label: 'Toggle Full Screen' },
 
   'window.workspaceManager': { label: 'Project Manager' },
-  'window.sessionManager': { label: 'Session Manager' },
-  'window.sessionQuickOpen': { label: 'Session Quick Open' },
-  'window.promptQuickOpen': { label: 'Prompt Quick Open' },
-  'window.contentSearch': { label: 'Content Search' },
-  'window.globalSearch': { label: 'Memory Search' },
-  'window.teamQuickOpen': { label: 'Team Quick Open' },
+  // No route: displayed by HelpContent only, with no accelerator or handler.
+  'window.sessionManager': { label: 'Session Manager', configurable: false },
+  'window.sessionQuickOpen': { label: 'Session Quick Open', match: IGNORE_ALT },
+  'window.promptQuickOpen': { label: 'Prompt Quick Open', match: IGNORE_ALT },
+  'window.contentSearch': { label: 'Content Search', match: IGNORE_ALT },
+  'window.globalSearch': { label: 'Memory Search', match: IGNORE_ALT },
+  'window.teamQuickOpen': { label: 'Team Quick Open', match: IGNORE_ALT },
   'window.organizationManager': { label: 'Organization Messages' },
-  'window.projectQuickOpen': { label: 'Switch Project' },
-  'window.kanbanView': { label: 'Session Kanban View' },
-  'window.newWorktree': { label: 'New Worktree' },
+  'window.projectQuickOpen': { label: 'Switch Project', match: IGNORE_ALT },
+  'window.kanbanView': { label: 'Session Kanban View', match: { physicalKey: true, ignore: ['Alt'] } },
+  'window.newWorktree': { label: 'New Worktree', match: { ignore: ['Shift'] } },
   'window.aiModels': { label: 'Settings' },
   // A role item: Electron falls back to the role's own accelerator when none is given.
   'window.minimize': { label: 'Minimize', configurable: false },
   'window.switchProject': { label: 'Go to Project 1-9 (project rail)' },
   'window.closeRailProject': { label: 'Close Project (project rail)' },
 
-  'tabs.jumpToTab': { label: 'Go to Tab 1-9' },
-  'tabs.previousTab': { label: 'Previous Tab in Tab Bar' },
-  'tabs.nextTab': { label: 'Next Tab in Tab Bar' },
+  'tabs.jumpToTab': { label: 'Go to Tab 1-9', match: { eitherModifier: true } },
+  'tabs.previousTab': { label: 'Previous Tab in Tab Bar', match: { eitherModifier: true, ignore: ['Alt'] } },
+  'tabs.nextTab': { label: 'Next Tab in Tab Bar', match: { eitherModifier: true, ignore: ['Alt'] } },
 
   'help.keyboardShortcuts': { label: 'Keyboard Shortcuts' },
 
@@ -175,7 +192,7 @@ export function shortcutDigit(event: Pick<KeyboardEvent, 'key' | 'code'>): numbe
   return null;
 }
 
-function matchesKey(event: ShortcutKeyEvent, token: string): boolean {
+function matchesKey(event: ShortcutKeyEvent, token: string, physicalKey: boolean): boolean {
   if (token === '1-9') return shortcutDigit(event) !== null;
   // Physical keys: the backquote's character varies by layout, and Space is
   // matched the way the dictation chord always was.
@@ -186,7 +203,7 @@ function matchesKey(event: ShortcutKeyEvent, token: string): boolean {
     if (event.key?.toLowerCase() === letter) return true;
     // Option rewrites the character on macOS (Option+M is "µ"), so with Alt
     // held the letter is matched on the physical key as well.
-    return event.altKey && event.code === `Key${letter.toUpperCase()}`;
+    return (physicalKey || event.altKey) && event.code === `Key${letter.toUpperCase()}`;
   }
   return event.key === token;
 }
@@ -195,26 +212,39 @@ function matchesKey(event: ShortcutKeyEvent, token: string): boolean {
  * True when `event` is the chord of `id` and `id` is not turned off.
  *
  * `Cmd` is the app modifier (Command on macOS, Ctrl elsewhere); `Ctrl` is the
- * Control key on every platform. Shift and Alt must match the chord exactly.
- * Matching ignores Control on macOS when the chord is a Command chord, and
- * the Windows key elsewhere, as the handlers this replaces did.
+ * Control key on every platform. Shift and Alt must match the chord exactly,
+ * unless the entry's `match.ignore` says its old handler never checked them.
+ * Control on macOS with a Command chord, and the Windows key elsewhere, are
+ * not checked, as the handlers this replaces did not check them.
+ *
+ * Two narrowings are deliberate. Cmd+Shift+E and Cmd+Shift+Y never reach
+ * Files mode or History: the old `key === 'e'` check let them through only
+ * when `key` stayed lower-case (Caps Lock on), and then swallowed the editor's
+ * own Cmd+Shift+E. And Ctrl+Alt (AltGr on Windows) no longer matches Cmd+K,
+ * Cmd+E or Cmd+Y, so AltGr characters can be typed.
  */
 export function matchesShortcut(event: ShortcutKeyEvent, id: ShortcutId, { isMac, disabled }: MatchOptions): boolean {
   if (isShortcutDisabled(id, disabled)) return false;
+  const options = SHORTCUT_INFO[id].match ?? {};
   const tokens = getShortcutChord(id).split('+');
   const key = tokens.pop() ?? '';
   const wantApp = tokens.includes('Cmd');
   const wantCtrl = tokens.includes('Ctrl');
   const wantAlt = tokens.includes('Alt') || tokens.includes('Option');
   const wantShift = tokens.includes('Shift');
+  const ignoreAlt = options.ignore?.includes('Alt') ?? false;
+  const ignoreShift = options.ignore?.includes('Shift') ?? false;
 
-  if (event.shiftKey !== wantShift || event.altKey !== wantAlt) return false;
-  if (isMac) {
+  if (event.shiftKey !== wantShift && !(ignoreShift && !wantShift)) return false;
+  if (event.altKey !== wantAlt && !(ignoreAlt && !wantAlt)) return false;
+  if (wantApp && options.eitherModifier) {
+    if (!event.metaKey && !event.ctrlKey) return false;
+  } else if (isMac) {
     if (event.metaKey !== wantApp) return false;
     if (wantCtrl ? !event.ctrlKey : (!wantApp && event.ctrlKey)) return false;
   } else {
     if (event.ctrlKey !== (wantApp || wantCtrl)) return false;
     if (!wantApp && !wantCtrl && event.metaKey) return false;
   }
-  return matchesKey(event, key);
+  return matchesKey(event, key, options.physicalKey === true);
 }
