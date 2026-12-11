@@ -2,7 +2,7 @@ import React, { useCallback, useContext, useEffect, useRef, useState, memo } fro
 import { TrackerTabIssueKeyContext } from './trackerTabIssueKey';
 import { useSetAtom, useAtomValue } from 'jotai';
 import { Tab } from './TabManager';
-import { isTabJumpShortcut } from './tabShortcuts';
+import { isTabJumpShortcut, shortcutDigit } from './tabShortcuts';
 import {
   useTabDirty,
   useTabHasCollabUnsyncedChanges,
@@ -677,7 +677,7 @@ export const TabBar: React.FC<TabBarProps> = ({
       // Cmd/Ctrl + 1-9 to jump to tab
       if (isTabJumpShortcut(e)) {
         e.preventDefault();
-        const index = parseInt(e.key) - 1;
+        const index = shortcutDigit(e)! - 1;
         if (index < tabs.length) {
           onTabSelect(tabs[index].id);
         }

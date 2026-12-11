@@ -1,9 +1,11 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { isTabJumpShortcut, type ShortcutEvent } from '../tabShortcuts';
+import { isTabJumpShortcut, shortcutDigit, type ShortcutEvent } from '../tabShortcuts';
 
 const event = (overrides: Partial<ShortcutEvent> = {}): ShortcutEvent => ({
   key: '1',
+  code: 'Digit1',
+  shiftKey: false,
   metaKey: false,
   ctrlKey: false,
   altKey: false,
@@ -24,7 +26,33 @@ describe('tab jump shortcut', () => {
 
   it('ignores digits without Cmd/Ctrl and non-digit keys', () => {
     expect(isTabJumpShortcut(event())).toBe(false);
-    expect(isTabJumpShortcut(event({ key: '0', ctrlKey: true }))).toBe(false);
-    expect(isTabJumpShortcut(event({ key: 'a', ctrlKey: true }))).toBe(false);
+    expect(isTabJumpShortcut(event({ key: '0', code: 'Digit0', ctrlKey: true }))).toBe(false);
+    expect(isTabJumpShortcut(event({ key: 'a', code: 'KeyA', ctrlKey: true }))).toBe(false);
+  });
+});
+
+describe('physical digit keys (#1431)', () => {
+  // On AZERTY the unshifted number row types '&', 'é', '"', ...; the digit
+  // itself needs Shift. The jump follows the physical key, as the editor's
+  // own list chords do.
+  it('matches Ctrl+Digit1 on AZERTY, where the key reports "&"', () => {
+    expect(isTabJumpShortcut(event({ key: '&', code: 'Digit1', ctrlKey: true }))).toBe(true);
+    expect(shortcutDigit(event({ key: '&', code: 'Digit1', ctrlKey: true }))).toBe(1);
+    expect(shortcutDigit(event({ key: 'è', code: 'Digit7', ctrlKey: true }))).toBe(7);
+  });
+
+  it('leaves Ctrl+Shift+digit to the editor list chords', () => {
+    // AZERTY Ctrl+Shift+7 reports key '7'; US reports '&'. Neither jumps.
+    expect(isTabJumpShortcut(event({ key: '7', code: 'Digit7', ctrlKey: true, shiftKey: true }))).toBe(false);
+    expect(isTabJumpShortcut(event({ key: '&', code: 'Digit7', ctrlKey: true, shiftKey: true }))).toBe(false);
+  });
+
+  it('keeps the numpad digits, but not with Num Lock off', () => {
+    expect(shortcutDigit(event({ key: '4', code: 'Numpad4', ctrlKey: true }))).toBe(4);
+    expect(isTabJumpShortcut(event({ key: 'End', code: 'Numpad1', ctrlKey: true }))).toBe(false);
+  });
+
+  it('ignores Digit0', () => {
+    expect(isTabJumpShortcut(event({ key: '0', code: 'Digit0', ctrlKey: true }))).toBe(false);
   });
 });

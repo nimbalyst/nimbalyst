@@ -20,6 +20,7 @@ import { prRemoteAtom } from '../store/atoms/pullRequests';
 import { developerModeAtom } from '../store/atoms/appSettings';
 import { sessionLaunchPopupRequestAtom, trackerQuickCreateRequestAtom } from '../store/atoms/appCommands';
 import { titleBarCreateMenusAtom, type TitleBarCreateMenuItem } from '../store/atoms/titleBarCreate';
+import { shortcutDigit } from '../components/TabManager/tabShortcuts';
 
 interface KeyboardShortcutsOptions {
   // Mode state
@@ -387,10 +388,12 @@ export function useKeyboardShortcuts({
       // Cmd/Ctrl+Shift+W closes the active project from the rail.
       const isMultiProject = store.get(multiProjectModeAtom);
       if (workspaceMode && isMultiProject && isAppModifier && !e.altKey) {
-        if (!e.shiftKey && /^[1-9]$/.test(e.key)) {
+        // Matched on the physical key: AZERTY needs Shift to type a digit (#1431).
+        const railDigit = e.shiftKey ? null : shortcutDigit(e);
+        if (railDigit !== null) {
           e.preventDefault();
           e.stopPropagation();
-          const idx = parseInt(e.key, 10) - 1;
+          const idx = railDigit - 1;
           const projects = store.get(openProjectsAtom);
           const target = projects[idx];
           if (target) {

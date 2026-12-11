@@ -11,7 +11,7 @@ import { act, render } from '@testing-library/react';
 import { store } from '@nimbalyst/runtime/store';
 import { isShortcutClaimedByTarget, useKeyboardShortcuts } from '../useKeyboardShortcuts';
 import { viewModeAtom } from '../../store/atoms/agentMode';
-import { activeWorkspacePathAtom } from '../../store/atoms/openProjects';
+import { activeWorkspacePathAtom, multiProjectModeAtom, openProjectsAtom } from '../../store/atoms/openProjects';
 import { titleBarCreateMenusAtom } from '../../store/atoms/titleBarCreate';
 import type { ContentMode } from '../../types/WindowModeTypes';
 
@@ -265,5 +265,33 @@ describe('Cmd+Shift+K', () => {
     } finally {
       store.set(activeWorkspacePathAtom, null);
     }
+  });
+});
+
+describe('project rail Cmd+1..9 (#1431)', () => {
+  // AZERTY types '&' on the unshifted Digit1 key, and needs Shift for the
+  // digit itself, so a `key`-only match with `!shiftKey` never fired there.
+  beforeEach(() => {
+    store.set(multiProjectModeAtom, true);
+    store.set(openProjectsAtom, [{ path: '/tmp/rail-a' }, { path: '/tmp/rail-b' }] as never);
+    store.set(activeWorkspacePathAtom, '/tmp/rail-a');
+  });
+
+  it('switches to the second project on AZERTY (key "é", code Digit2)', () => {
+    render(<Harness activeMode="files" />);
+    pressAppModifier('é', { code: 'Digit2' });
+    expect(store.get(activeWorkspacePathAtom)).toBe('/tmp/rail-b');
+  });
+
+  it('switches on a US layout as before', () => {
+    render(<Harness activeMode="files" />);
+    pressAppModifier('2', { code: 'Digit2' });
+    expect(store.get(activeWorkspacePathAtom)).toBe('/tmp/rail-b');
+  });
+
+  it('does not switch with Shift held', () => {
+    render(<Harness activeMode="files" />);
+    pressAppModifier('2', { code: 'Digit2', shiftKey: true });
+    expect(store.get(activeWorkspacePathAtom)).toBe('/tmp/rail-a');
   });
 });
