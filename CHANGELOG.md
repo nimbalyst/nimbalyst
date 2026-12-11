@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `nimbalyst://session/<id>` link opens that AI session in its project's window.
 - Agent browser sessions open as tabs in the agent session's editor tab strip, in the background unless the agent asks for the foreground. Closing the tab ends the page, and in-app browser logins persist across restarts with a separate cookie jar per project (#1728).
 - A setting under Agent Features chooses what Enter does while an agent is working: queue the message (default), interrupt and send, or send it into the running turn. Sending into the running turn works for Claude Agent sessions and text-only messages; otherwise the message is queued (#1978).
+- Mermaid diagrams in agent messages render as diagrams, with a toggle to the source and an "Open larger" view. Mermaid blocks in Markdown files also get "Open larger" (#1904, #1919).
+- Claude Agent sessions show when an API request is being retried, with the attempt number and the delay, instead of only "Thinking..." (#1911).
+- A "Show Time on Every Message" option under Settings -> Agent Features shows the time on each chat message, dim until hover. Off by default (#1911).
+- Session list: an Unread toggle next to Archived shows how many sessions are unread and filters to them, the session menu has Mark as unread, and a Manual sort keeps the order you set by dragging (#1307, #1201, #2028).
+- "Fork from here" on your own messages in a Claude Agent session opens a new session with the history before that message and the message in its composer to edit and send. The earlier history is shown from the original session, and files are not rewound (#2117).
+- Individual application shortcuts can be turned off in the Keyboard Shortcuts dialog (Help -> Keyboard Shortcuts), so the key reaches the focused editor, with Restore defaults to turn them back on. Editor, extension and terminal keys are not configurable (#1677).
 
 ### Changed
 <!-- Changes to existing functionality go here -->
@@ -27,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The mobile "+" menu has New Session, which starts in the current model, and New Session with Model, which asks for the model first and makes it the current model.
 - `tracker_create` and `tracker_update` refuse a status the item's type does not define and reply with the valid statuses, instead of saving it (#2099).
 - The Codex model menu lists the models the installed Codex CLI reports and uses the built-in list only when that lookup fails (#1895).
+- The Gemini model menu lists your account's models once you open the model menu or the Gemini settings page, without starting a session first. Opening either starts Antigravity's language server in the background. The Codex ACP model menu lists the models its adapter reports after a session has started (#1895).
 - Stop now also stops the session's queued prompts and cancels its scheduled wakeups, on desktop, from the phone, and for Claude Code CLI sessions. The stopped prompts are listed under the queue, where they can be put back into the composer, until the window reloads (#1744).
 
 ### Fixed
@@ -51,6 +58,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - OpenCode sessions, model discovery and roles work with the OpenCode 2.x CLI. Checked against 2.5.1: starting a session, a permission prompt, an MCP tool call, Stop and compaction. OpenCode 1.x is unchanged (#2029).
 - A file link in an agent transcript or a page link that ends in `#heading` now opens the document scrolled to that heading instead of at the top (#2084).
 - The Gemini model menu for Antigravity lists every Google model your account is entitled to, not only Flash. When Antigravity cannot report entitlements it lists only Flash models (#2068).
+- A question an agent asks is drawn as a form even when its transcript row has not loaded or is hidden inside a collapsed subagent, and a submission that fails leaves the form answerable with your draft. Whether this covers every report of a form never appearing is not yet confirmed (#2126).
+- Dollar amounts in chat replies, such as "$5 and $10", render as text instead of inline math. Inline math still renders when the dollar signs sit directly against the expression, as in `$x^2$` (#1385).
+- On AZERTY and other keyboard layouts that need Shift for digits, Cmd/Ctrl+1-9 switches tabs and projects, and Ctrl+Shift+7/8/9 only toggles the editor list (#1431).
+- Cmd+D duplicates the selection in an Excalidraw drawing instead of switching mode (#1677).
+- View -> Next Tab and Previous Tab switch session tabs in Agent mode (#1671).
 
 ### Removed
 <!-- Removed features go here -->

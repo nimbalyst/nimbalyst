@@ -88,6 +88,7 @@ Thirteen built-in provider lanes, plus any agent an extension contributes. Every
 - Session search with full-text index (Cmd+L)
 - Session pinning
 - Session branching / forking
+- Fork from here on a user message in a Claude Agent transcript: creates a session whose history ends before that message, shown from the parent session rather than copied, with the message in the new composer and a divider linking back to the parent
 - Session tags and phase tracking, with opt-in phase toggles in the session list that hide sessions by phase (all phases shown by default; applies to top-level sessions, children follow their parent)
 - Session HTML export and clipboard copy
 - Shareable session links (E2E encrypted, 1/7/30 day expiry)
@@ -95,6 +96,7 @@ Thirteen built-in provider lanes, plus any agent an extension contributes. Every
 - Manual import of earlier Claude Code and Codex CLI sessions remains available with live following OFF
 - Session draft persistence (unsent input preserved)
 - Read/unread indicators, with mark-all-read actions for a workstream and the macOS menu bar sessions panel
+- Session list Unread toggle with a count, Mark as unread / Mark as read in the session menu, and a Manual sort order set by dragging rows (per workspace, persisted)
 - Auto-continue sessions after app restart
 - AI auto-naming of sessions after first turn
 - Drag-and-drop session reparenting and searchable move actions, with Undo; moves are organizational only and never make a session another session's manager or message either session
@@ -132,6 +134,9 @@ Thirteen built-in provider lanes, plus any agent an extension contributes. Every
 - Files-edited sidebar with per-session scope
 - Pending review banner (approve/reject AI changes)
 - Red/green diff display per tool call
+- Mermaid fences in agent messages render as diagrams, with a source toggle and an Open larger view (also on Mermaid blocks in Markdown files)
+- Waiting indicator shows Claude Agent API retries with the attempt number and delay
+- Optional time on every chat message (**Settings → Agent Features**, **Show Time on Every Message**, off by default)
 - Approve all / reject all pending changes
 - Interactive prompts (durable, persist across restarts):
   - AskUserQuestion
@@ -601,7 +606,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Contextual tips system (targeted tip cards: floating, empty-transcript inline, and Files empty state; All Tips dialog)
 - Files-mode empty state with New file and Ask-the-agent action cards, example prompt chips, and rotating tips
 - Help tooltips (hover, keyed by data-testid)
-- Keyboard shortcuts dialog (Cmd+?)
+- Keyboard shortcuts dialog (Cmd+?), with an on/off switch per application shortcut and Restore defaults (covers menu accelerators and the global key handlers; editor, extension and terminal keys are not configurable)
 - Community channels popup (Discord, YouTube, LinkedIn, X, TikTok, Instagram)
 
 ## Feedback & Bug Reporting
