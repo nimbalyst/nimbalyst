@@ -9,6 +9,8 @@ import {
 } from '../contributions';
 import { useAtomValue } from 'jotai';
 import { escapeCurrencyDollars } from '../utils/escapeCurrencyDollars';
+import { isFenceClosed, isMermaidLanguage } from '../utils/mermaidFence';
+import { TranscriptMermaidBlock } from './TranscriptMermaidBlock';
 import { rehypeTextColorSpans } from '../markdown/rehypeTextColorSpans';
 import { rehypeAutolinkFilePaths } from '../markdown/rehypeAutolinkFilePaths';
 import { rehypeAutolinkTrackerRefs } from '../markdown/rehypeAutolinkTrackerRefs';
@@ -700,6 +702,10 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
   // Mirrors the pandoc rules from the Lexical-editor fix in commit baf60b4e9.
   // See nimbalyst/nimbalyst#462.
   const processedContent = useMemo(() => escapeCurrencyDollars(content), [content]);
+  // Read by the `code` override, which is built once per instance, to tell a
+  // closed mermaid fence from one still streaming (#1904).
+  const processedContentRef = useRef(processedContent);
+  processedContentRef.current = processedContent;
 
   // Built once per instance. A new override function per render is a new
   // component type to React, which remounts every element of the message.
@@ -756,6 +762,17 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
         lineHeight: isSingleLine ? '1.4' : '1.5',
         margin: isSingleLine ? 0 : '0.5rem 0'
       };
+
+      // Mermaid fence: a diagram once the fence is closed (#1904).
+      if (isFencedBlock && isMermaidLanguage(language)) {
+        const position = (node as { position?: { start?: { offset?: number }; end?: { offset?: number } } } | undefined)?.position;
+        return (
+          <TranscriptMermaidBlock
+            source={codeString}
+            closed={isFenceClosed(processedContentRef.current, position?.start?.offset, position?.end?.offset)}
+          />
+        );
+      }
 
       // Code block with language - use syntax highlighting
       if (language) {

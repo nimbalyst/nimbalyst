@@ -8,7 +8,8 @@ import { $getNodeByKey, NodeKey } from 'lexical';
 import { $isMermaidNode } from './MermaidNode';
 import { ErrorBoundary } from 'react-error-boundary';
 import { useTheme } from '../../context/ThemeContext';
-import { renderMermaid } from './mermaidRender';
+import { renderMermaid, mermaidErrorMessage } from './mermaidRender';
+import { MermaidDiagramModal } from './MermaidDiagramModal';
 import './mermaidGantt.css';
 
 interface MermaidComponentProps {
@@ -17,7 +18,7 @@ interface MermaidComponentProps {
   className?: string;
 }
 
-function MermaidDiagram({ content, id, renderKey }: { content: string; id: string; renderKey: number }) {
+function MermaidDiagram({ content, id, renderKey, onRendered }: { content: string; id: string; renderKey: number; onRendered?: (svg: string | null) => void }) {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -51,34 +52,13 @@ function MermaidDiagram({ content, id, renderKey }: { content: string; id: strin
             bindFunctions(containerRef.current);
           }
           setError(null);
+          onRendered?.(svg);
         }
       } catch (err: any) {
         if (mounted) {
           console.error('Mermaid render error:', err);
-          // Extract error message - mermaid errors can have various structures
-          let errorMessage = 'Failed to render diagram';
-          if (typeof err === 'string') {
-            errorMessage = err;
-          } else if (err?.message) {
-            errorMessage = err.message;
-          } else if (err?.str) {
-            // Mermaid parser errors often have a 'str' property
-            errorMessage = err.str;
-          } else if (err?.hash?.text) {
-            // Some mermaid errors have hash.text
-            errorMessage = `Parse error near: ${err.hash.text}`;
-          } else if (typeof err === 'object') {
-            // Last resort: try to stringify the object for debugging
-            try {
-              const jsonStr = JSON.stringify(err, null, 2);
-              if (jsonStr !== '{}') {
-                errorMessage = jsonStr;
-              }
-            } catch {
-              // If JSON.stringify fails, keep default message
-            }
-          }
-          setError(errorMessage);
+          onRendered?.(null);
+          setError(mermaidErrorMessage(err));
         }
       } finally {
         if (mounted) {
@@ -93,7 +73,7 @@ function MermaidDiagram({ content, id, renderKey }: { content: string; id: strin
         clearTimeout(renderTimeoutRef.current);
       }
     };
-  }, [content, id, isDarkTheme, renderKey]);
+  }, [content, id, isDarkTheme, renderKey, onRendered]);
 
   return (
     <div className="mermaid-diagram p-6 min-h-[200px] flex flex-col items-center justify-center">
@@ -115,6 +95,9 @@ function MermaidComponent({ content: initialContent, nodeKey, className }: Merma
   const [content, setContent] = useState(initialContent);
   const [editedContent, setEditedContent] = useState(initialContent);
   const [renderKey, setRenderKey] = useState(0);
+  // Last drawn SVG, for the larger view (#1919).
+  const [renderedSvg, setRenderedSvg] = useState<string | null>(null);
+  const [isLargeOpen, setIsLargeOpen] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const hasInitializedRef = useRef(false);
 
@@ -177,6 +160,14 @@ function MermaidComponent({ content: initialContent, nodeKey, className }: Merma
         <span className="mermaid-label font-medium text-[var(--nim-text)] text-sm flex items-center gap-2">Mermaid Diagram</span>
         <div className="mermaid-header-buttons flex gap-2">
           <button
+            className="mermaid-open-larger-button py-1 px-3 text-xs border border-[var(--nim-border)] rounded bg-[var(--nim-bg)] text-[var(--nim-text-muted)] cursor-pointer transition-colors hover:bg-[var(--nim-bg-hover)] hover:text-[var(--nim-text)] disabled:opacity-50 disabled:cursor-not-allowed"
+            onClick={() => setIsLargeOpen(true)}
+            disabled={!renderedSvg}
+            title="Open larger"
+          >
+            Open larger
+          </button>
+          <button
             className="mermaid-redraw-button py-1 px-3 text-xs border border-[var(--nim-border)] rounded bg-[var(--nim-bg)] text-[var(--nim-text-muted)] cursor-pointer transition-colors hover:bg-[var(--nim-bg-hover)] hover:text-[var(--nim-text)]"
             onClick={handleRedraw}
             title="Redraw diagram"
@@ -224,9 +215,10 @@ function MermaidComponent({ content: initialContent, nodeKey, className }: Merma
         }
       >
         <React.Suspense fallback={<div className="mermaid-loading text-[var(--nim-text-muted)] text-sm p-8 text-center">Loading...</div>}>
-          <MermaidDiagram content={content} id={nodeKey} renderKey={renderKey} />
+          <MermaidDiagram content={content} id={nodeKey} renderKey={renderKey} onRendered={setRenderedSvg} />
         </React.Suspense>
       </ErrorBoundary>
+      <MermaidDiagramModal svg={renderedSvg} isOpen={isLargeOpen} onClose={() => setIsLargeOpen(false)} />
     </div>
   );
 }

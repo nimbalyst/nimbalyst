@@ -99,3 +99,21 @@ export async function renderMermaid(
     host?.remove();
   }
 }
+
+/** A readable message from whatever mermaid threw; its errors vary in shape. */
+export function mermaidErrorMessage(err: any): string {
+  if (typeof err === 'string') return err;
+  if (err?.message) return err.message;
+  // Mermaid parser errors often have a 'str' property
+  if (err?.str) return err.str;
+  if (err?.hash?.text) return `Parse error near: ${err.hash.text}`;
+  if (err && typeof err === 'object') {
+    try {
+      const json = JSON.stringify(err, null, 2);
+      if (json !== '{}') return json;
+    } catch {
+      // keep the default below
+    }
+  }
+  return 'Failed to render diagram';
+}
