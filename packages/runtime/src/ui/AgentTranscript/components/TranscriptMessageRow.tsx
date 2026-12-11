@@ -581,10 +581,14 @@ export interface TranscriptMessageRowProps {
 }
 
 /**
- * A row read from an ancestor into a fork (#2117) hands its widgets a session
- * key no interactive-widget host is ever registered under, so every widget
- * action (answer, approve, cancel, commit) resolves no host and stays inert:
- * nothing in a fork can act on the session the row came from.
+ * A row read from an ancestor into a fork (#1904) renders its tool calls
+ * through InheritedToolCard (see TranscriptToolShared.inherited): no live
+ * question, permission, plan or commit widget mounts, because those key their
+ * drafts, submission state and mount registry by the tool call id the
+ * ancestor's own row shares. The session key it hands the rest of the row
+ * (the message segment and the few widgets that stay live) has no
+ * interactive-widget host registered under it, so nothing there can act on
+ * any session either.
  */
 export function inheritedRowSessionKey(ownerSessionId: string): string {
   return `inherited:${ownerSessionId}`;
@@ -631,7 +635,7 @@ export const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
   );
   const inheritedFrom = message.inheritedFrom;
   const rowShared = useMemo<TranscriptToolShared>(() => inheritedFrom
-    ? { ...toolShared, sessionId: inheritedRowSessionKey(inheritedFrom), loadToolCallDiffs: undefined }
+    ? { ...toolShared, sessionId: inheritedRowSessionKey(inheritedFrom), loadToolCallDiffs: undefined, inherited: true }
     : toolShared, [toolShared, inheritedFrom]);
   const { sessionId, workspacePath, onOpenFile, onOpenSession } = rowShared;
   const isUser = message.type === 'user_message';

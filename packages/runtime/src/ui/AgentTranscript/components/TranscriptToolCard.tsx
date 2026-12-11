@@ -9,7 +9,15 @@ import { JSONViewer } from './JSONViewer';
 import { formatToolArguments, extractFilePathFromArgs } from '../utils/pathResolver';
 import { EditToolResultCard } from './EditToolResultCard';
 import { formatToolDisplayName } from '../utils/toolNameFormatter';
-import { getCustomToolWidget, ToolWidgetErrorBoundary } from './CustomToolWidgets';
+import {
+  BashWidget,
+  getCustomToolWidget,
+  SuperProgressSnapshotWidget,
+  ToolWidgetErrorBoundary,
+  UpdateSessionMetaWidget,
+  type CustomToolWidgetComponent,
+} from './CustomToolWidgets';
+import { InheritedToolCard } from './InheritedToolCard';
 import { useTranscriptToolWidgetRegistryVersion } from '../contributions';
 import { ToolCallChanges } from './ToolCallChanges';
 
@@ -35,7 +43,26 @@ export interface TranscriptToolShared {
   canEmbedFile?: (filePath: string) => boolean;
   loadToolCallDiffs?: (toolCallItemId: string, toolCallTimestamp?: number) => Promise<ToolCallDiffLoadResult>;
   onToggleTool: (toolId: string) => void;
+  /**
+   * The row was read from an ancestor into a fork (#1904). Its tool calls
+   * carry the ancestor's tool call ids, so a live widget would share drafts,
+   * submission state and the mounted-question registry with the ancestor's
+   * own row. Only widgets in INHERITED_LIVE_WIDGETS render live; every other
+   * widget, extension widgets included, renders as InheritedToolCard.
+   */
+  inherited?: boolean;
 }
+
+/**
+ * Widgets with no state outside the component and no action that reaches a
+ * session or a store (#1904). A widget joins this list only after checking
+ * both; a keyed cache counts as shared state.
+ */
+const INHERITED_LIVE_WIDGETS: ReadonlySet<CustomToolWidgetComponent> = new Set<CustomToolWidgetComponent>([
+  BashWidget,
+  SuperProgressSnapshotWidget,
+  UpdateSessionMetaWidget,
+]);
 
 /**
  * State a sub-agent card needs for its child cards and its live status.
@@ -638,6 +665,14 @@ export const TranscriptToolCard = React.memo(function TranscriptToolCard({
   const isSubAgent = toolMsg.type === 'subagent';
   const isTeammate = isSubAgent && !!(toolMsg.subagent?.teammateName || toolMsg.subagent?.teamName);
   const hasChildren = isSubAgent && toolMsg.subagent?.childEvents && toolMsg.subagent.childEvents.length > 0;
+
+  if (CustomWidget && shared.inherited && !INHERITED_LIVE_WIDGETS.has(CustomWidget)) {
+    return (
+      <div className={`rich-transcript-tool-container mb-2 ${depth > 0 ? 'nested ml-0' : ''}`} style={{ marginLeft: depth > 0 ? '1rem' : '0' }}>
+        <InheritedToolCard toolMsg={widgetMsg} />
+      </div>
+    );
+  }
 
   if (CustomWidget) {
     return (
