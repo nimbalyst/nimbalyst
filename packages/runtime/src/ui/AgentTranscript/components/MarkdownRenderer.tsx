@@ -8,7 +8,6 @@ import {
   useTranscriptMarkdownStyles,
 } from '../contributions';
 import { useAtomValue } from 'jotai';
-import { escapeCurrencyDollars } from '../utils/escapeCurrencyDollars';
 import { isFenceClosed, isMermaidLanguage } from '../utils/mermaidFence';
 import { TranscriptMermaidBlock } from './TranscriptMermaidBlock';
 import { rehypeTextColorSpans } from '../markdown/rehypeTextColorSpans';
@@ -697,15 +696,10 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
     [contributions.rehypePlugins, onOpenFile, trackerPrefixKey, sessionIdKey],
   );
 
-  // Pre-escape currency-pattern dollar signs so `remark-math` does not
-  // collapse `$7M ... $40M`-style text as inline LaTeX in the transcript.
-  // Mirrors the pandoc rules from the Lexical-editor fix in commit baf60b4e9.
-  // See nimbalyst/nimbalyst#462.
-  const processedContent = useMemo(() => escapeCurrencyDollars(content), [content]);
   // Read by the `code` override, which is built once per instance, to tell a
   // closed mermaid fence from one still streaming (#1904).
-  const processedContentRef = useRef(processedContent);
-  processedContentRef.current = processedContent;
+  const contentRef = useRef(content);
+  contentRef.current = content;
 
   // Built once per instance. A new override function per render is a new
   // component type to React, which remounts every element of the message.
@@ -769,7 +763,7 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
         return (
           <TranscriptMermaidBlock
             source={codeString}
-            closed={isFenceClosed(processedContentRef.current, position?.start?.offset, position?.end?.offset)}
+            closed={isFenceClosed(contentRef.current, position?.start?.offset, position?.end?.offset)}
           />
         );
       }
@@ -1163,7 +1157,7 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
         urlTransform={transcriptUrlTransform}
         components={components}
       >
-        {processedContent}
+        {content}
       </ReactMarkdown>
     </div>
   );
