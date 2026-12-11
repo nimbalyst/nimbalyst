@@ -28,6 +28,7 @@
 
 import { BrowserWindow, dialog } from 'electron';
 import { basename } from 'path';
+import { notifyContentModeChanged } from '../menu/menuShortcuts';
 import { existsSync, statSync } from 'fs';
 import { safeHandle } from '../utils/ipcRegistry';
 import { registerRailProjectDragHandlers } from './RailProjectDragHandlers';
@@ -217,6 +218,8 @@ export function registerMultiProjectRailHandlers(): void {
             stopWorkspaceWatcher(windowId, { keepProjectFileSync: true });
             state.activeWorkspacePath = null;
             clearFileSystemService();
+            // Cmd+N's accelerator follows the mode of the project on screen (#1677).
+            notifyContentModeChanged();
         }
 
         await pruneUnusedGitWatchers();
@@ -292,6 +295,8 @@ export function registerMultiProjectRailHandlers(): void {
         stopWorkspaceWatcher(windowId, { keepProjectFileSync: true });
         state.activeWorkspacePath = workspacePath;
         startWorkspaceWatcher(window, workspacePath);
+        // Cmd+N's accelerator follows the mode of the project on screen (#1677).
+        notifyContentModeChanged();
 
         // Flip the runtime-global FileSystemService so AI tools that resolve
         // via `getFileSystemService()` (no-arg) read from the visible
