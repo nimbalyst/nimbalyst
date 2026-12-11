@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
-import { discoverGeminiModels, DEFAULT_GEMINI_MODEL_KEY } from '../geminiAntigravityModels';
+import { discoverGeminiModels, DEFAULT_GEMINI_MODEL_KEY, startGeminiServerForDiscovery } from '../geminiAntigravityModels';
 import { AntigravityServerManager } from '../AntigravityServerManager';
 
 // The server's `ModelDetails.maxTokens` is the CONTEXT WINDOW, while
@@ -187,9 +187,11 @@ describe('desktop Flash catalog changes', () => {
   });
 });
 
-// #1895: the Gemini menu used to show only the placeholder until a session had
-// started the language server, because discovery never started one itself.
-describe('Gemini discovery before any session has started (#1895)', () => {
+
+// #1895 and D14: a catalog read never starts the language server. Only an
+// explicit request (opening the model menu or the Gemini settings page) does,
+// and it starts the server exactly the way a session does.
+describe('Gemini discovery and the language server (#1895)', () => {
   const ep = { httpsPort: 1, csrf: 'test', owned: true };
   const google = 'API_PROVIDER_GOOGLE_GEMINI';
   const placeholder = [{ key: DEFAULT_GEMINI_MODEL_KEY, displayName: 'Gemini (Desktop default)' }];
@@ -213,24 +215,38 @@ describe('Gemini discovery before any session has started (#1895)', () => {
       .mockImplementation(async method => (method === 'GetUserStatus' ? accountStatus : accountCatalog));
   }
 
-  it('starts the language server the way a session does and then lists the account models', async () => {
+  function managerWithoutHub() {
     const manager = new AntigravityServerManager();
-    // No IDE hub is open and nothing has started a server yet.
     vi.spyOn(manager as unknown as { discoverRunningHub: () => Promise<unknown> }, 'discoverRunningHub').mockResolvedValue(null);
     const spawn = vi.spyOn(manager as unknown as { spawnStandaloneSerialized: () => Promise<unknown> }, 'spawnStandaloneSerialized')
       .mockResolvedValue(ep);
     vi.spyOn(manager as unknown as { isHealthy: () => Promise<boolean> }, 'isHealthy').mockResolvedValue(true);
+    return { manager, spawn };
+  }
+
+  it('a catalog read with no server running never starts one', async () => {
+    const { manager, spawn } = managerWithoutHub();
+    const start = vi.spyOn(manager, 'ensureRunning');
+    expect(await discoverGeminiModels(manager)).toEqual(placeholder);
+    expect(start).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('an explicit request starts the server once, then reads list the account models', async () => {
+    const { manager, spawn } = managerWithoutHub();
     rpcAnswering(manager);
     const established = vi.fn();
     manager.onEndpointEstablished(established);
 
-    // The menu is never held up by the start: the first answer is immediate.
-    expect(await discoverGeminiModels(manager, { startIfIdle: true })).toEqual(placeholder);
+    startGeminiServerForDiscovery(manager);
+    startGeminiServerForDiscovery(manager);
     await vi.waitFor(() => expect(established).toHaveBeenCalledTimes(1));
     expect(spawn).toHaveBeenCalledTimes(1);
 
-    expect(await discoverGeminiModels(manager, { startIfIdle: true })).toEqual(accountModels);
+    // Server up: a further request does nothing.
+    startGeminiServerForDiscovery(manager);
     expect(spawn).toHaveBeenCalledTimes(1);
+    expect(await discoverGeminiModels(manager)).toEqual(accountModels);
   });
 
   it('keeps the last discovered list when a later discovery fails', async () => {
@@ -242,19 +258,46 @@ describe('Gemini discovery before any session has started (#1895)', () => {
     rpc.mockRejectedValue(new Error('connect ECONNREFUSED'));
     expect(await discoverGeminiModels(manager)).toEqual(accountModels);
 
-    // The server went away entirely: still the last known list, not the placeholder.
     find.mockResolvedValue(null);
     expect(await discoverGeminiModels(manager)).toEqual(accountModels);
   });
 
-  it('does not retry a failed start on every menu read', async () => {
+  it('does not retry a failed start within the backoff window', async () => {
     const manager = new AntigravityServerManager();
-    vi.spyOn(manager, 'findRunningEndpoint').mockResolvedValue(null);
     const start = vi.spyOn(manager, 'ensureRunning').mockRejectedValue(new Error('not signed in'));
 
-    expect(await discoverGeminiModels(manager, { startIfIdle: true })).toEqual(placeholder);
+    startGeminiServerForDiscovery(manager);
     await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
-    expect(await discoverGeminiModels(manager, { startIfIdle: true })).toEqual(placeholder);
+    await Promise.resolve();
+    startGeminiServerForDiscovery(manager);
     expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it('a server this process spawned is stopped on process exit, whoever started it', async () => {
+    const once = vi.spyOn(process, 'once');
+    const { manager } = managerWithoutHub();
+    const stop = vi.spyOn(manager, 'stop');
+
+    await manager.ensureRunning();
+    manager.clearEndpoint();
+    await manager.ensureRunning();
+
+    const exitHooks = once.mock.calls.filter(([event]) => event === 'exit');
+    expect(exitHooks).toHaveLength(1);
+    (exitHooks[0][1] as () => void)();
+    expect(stop).toHaveBeenCalledTimes(1);
+    once.mockRestore();
+  });
+
+  it('attaching to an IDE hub registers no exit cleanup', async () => {
+    const once = vi.spyOn(process, 'once');
+    const manager = new AntigravityServerManager();
+    vi.spyOn(manager as unknown as { discoverRunningHub: () => Promise<unknown> }, 'discoverRunningHub')
+      .mockResolvedValue({ ...ep, owned: false });
+
+    await manager.ensureRunning();
+
+    expect(once.mock.calls.filter(([event]) => event === 'exit')).toHaveLength(0);
+    once.mockRestore();
   });
 });

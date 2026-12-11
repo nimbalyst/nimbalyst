@@ -216,41 +216,23 @@ type GeminiModelChoice = { key: string; displayName: string };
 const lastDiscovered = new WeakMap<AntigravityServerManager, GeminiModelChoice[]>();
 /** When a discovery-triggered start last failed, per server manager. */
 const lastFailedStart = new WeakMap<AntigravityServerManager, number>();
-/** A failed start (not installed, not signed in, version gate) is not retried on every menu read. */
+/** A failed start (not installed, not signed in, version gate) is not retried on every request. */
 const FAILED_START_RETRY_MS = 5 * 60_000;
-
-export interface DiscoverGeminiModelsOptions {
-  /**
-   * When no server is running, start one in the background the same way a
-   * session does (ensureRunning: attach to an IDE hub, else spawn the shared
-   * standalone server that later sessions reuse). The call never waits for
-   * it; the next read finds the server and lists the account's models.
-   * The catalog only comes from the language server, so this is the only way
-   * to show the account's models before a session has started (#1895).
-   */
-  startIfIdle?: boolean;
-}
 
 /**
  * The account's pickable Gemini models.
  *
- * Asks the running language server when there is one. Without one, or when
- * the server fails to answer, it returns the last list a server gave, and
- * the version-independent desktop default before any server has answered.
- * It never waits for a server to start. A successful but empty catalog has
- * no pickable desktop model.
+ * Asks the running language server when there is one; never starts one (D14,
+ * #1895). Without a server, or when the server fails to answer, it returns
+ * the last list a server gave, and the version-independent desktop default
+ * before any server has answered. A successful but empty catalog has no
+ * pickable desktop model.
  */
-export async function discoverGeminiModels(
-  server: AntigravityServerManager,
-  options: DiscoverGeminiModelsOptions = {},
-): Promise<GeminiModelChoice[]> {
+export async function discoverGeminiModels(server: AntigravityServerManager): Promise<GeminiModelChoice[]> {
   const fallback = () => lastDiscovered.get(server) ?? [desktopDefault];
   try {
     const endpoint = await server.findRunningEndpoint();
-    if (!endpoint) {
-      if (options.startIfIdle) startInBackground(server);
-      return fallback();
-    }
+    if (!endpoint) return fallback();
     const [catalog, userStatus] = await Promise.all([
       server.getAvailableModels(endpoint),
       server.getUserStatus(endpoint).catch(() => null),
@@ -264,10 +246,22 @@ export async function discoverGeminiModels(
   }
 }
 
-function startInBackground(server: AntigravityServerManager): void {
+/**
+ * Start the language server in the background so the next catalog read lists
+ * the account's models. Only for an explicit request that shows interest in
+ * Gemini's models: opening the model menu or the Gemini settings page (D14,
+ * #1895). The model list only comes from the language server, so this is the
+ * only way to show it before a session has started.
+ *
+ * Goes through ensureRunning(), exactly as a session does (attach to an IDE
+ * hub, else spawn the shared standalone server, which registers its own exit
+ * cleanup there). Single-flight through ensureRunning; a failed start is not
+ * retried for FAILED_START_RETRY_MS. Never waits.
+ */
+export function startGeminiServerForDiscovery(server: AntigravityServerManager): void {
+  if (server.currentEndpoint()) return;
   const failedAt = lastFailedStart.get(server);
   if (failedAt !== undefined && Date.now() - failedAt < FAILED_START_RETRY_MS) return;
-  // ensureRunning is single-flight, so concurrent menu reads share one start.
   server.ensureRunning().then(
     () => lastFailedStart.delete(server),
     () => lastFailedStart.set(server, Date.now()),

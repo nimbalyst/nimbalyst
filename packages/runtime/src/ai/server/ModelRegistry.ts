@@ -346,6 +346,30 @@ export class ModelRegistry {
     return this.cachedModels.get(provider);
   }
 
+  private static catalogListeners = new Set<(provider: AIProviderType) => void>();
+
+  /**
+   * Run `listener` when a provider learns that its catalog changed outside a
+   * read (the Gemini language server came up, a Codex ACP session reported
+   * its models). The host uses it to tell open model menus to re-read (#1895).
+   */
+  static onCatalogChanged(listener: (provider: AIProviderType) => void): () => void {
+    this.catalogListeners.add(listener);
+    return () => this.catalogListeners.delete(listener);
+  }
+
+  /** Drop the provider's cached catalog and announce the change. */
+  static notifyCatalogChanged(provider: AIProviderType): void {
+    this.clearCache(provider);
+    for (const listener of this.catalogListeners) {
+      try {
+        listener(provider);
+      } catch (error) {
+        console.error('[ModelRegistry] catalog listener failed:', error);
+      }
+    }
+  }
+
   /**
    * Clear the cache to force fresh fetch
    */

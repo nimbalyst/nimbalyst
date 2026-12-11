@@ -615,8 +615,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   aiSaveSettings: (settings: any) => ipcRenderer.invoke('ai:saveSettings', settings),
   aiTestConnection: (provider: string, workspacePath?: string) =>
     ipcRenderer.invoke('ai:testConnection', provider, workspacePath),
-  aiGetModels: () => ipcRenderer.invoke('ai:getModels'),
-  aiGetAllModels: () => ipcRenderer.invoke('ai:getAllModels'),
+  aiGetModels: (options?: { startGeminiServer?: boolean }) => ipcRenderer.invoke('ai:getModels', options),
+  aiGetAllModels: (options?: { startGeminiServer?: boolean }) => ipcRenderer.invoke('ai:getAllModels', options),
   aiClearModelCache: () => ipcRenderer.invoke('ai:clearModelCache'),
   aiRefreshSessionProvider: (sessionId: string) => ipcRenderer.invoke('ai:refreshSessionProvider', sessionId),
   openCodeModelCatalogGet: (

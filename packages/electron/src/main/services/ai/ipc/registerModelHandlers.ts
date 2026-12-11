@@ -7,6 +7,7 @@ import { safeSend } from '.././aiServiceUtils';
 import { claudeCliSessionSupportsPlugins } from '.././claudeCliLauncherSingleton';
 import { resolveProviderEnabled } from '.././modelEnablementFilter';
 import { listEnabledModels } from '../enabledModelCatalog';
+import { installModelCatalogBroadcast, startServersForModelMenu } from '../modelMenuDiscovery';
 import { type AIServiceContext } from './AIServiceContext';
 import { ModelRegistry, ProviderFactory } from '@nimbalyst/runtime/ai/server';
 import { type AIProviderType } from '@nimbalyst/runtime/ai/server/types';
@@ -19,10 +20,14 @@ import { BrowserWindow } from 'electron';
  * report); `ai:getModels` is the enabled subset the pickers actually offer.
  */
 export function registerModelHandlers(ctx: AIServiceContext): void {
-  // Get ALL available models for configuration UI
-  safeHandle('ai:getAllModels', async (event) => {
+  installModelCatalogBroadcast();
+
+  // Get ALL available models for configuration UI. `options.startGeminiServer`
+  // is passed only when the Gemini settings page opens (D14, #1895).
+  safeHandle('ai:getAllModels', async (event, options?: unknown) => {
     // Clear cache to get fresh models
     ModelRegistry.clearCache();
+    startServersForModelMenu(options, ctx.getNormalizedProviderSettings() as Record<string, any>);
 
     // Settings lists OpenCode's discovered models as checkboxes, so this read
     // is scoped to the sending window's project too -- see ai:getModels.
@@ -172,7 +177,10 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
   });
 
   // Get ENABLED models for actual use
-  safeHandle('ai:getModels', async (event) => {
+  // `options.startGeminiServer` is passed only when the model menu opens
+  // (D14, #1895); mounting a picker, mobile sync and refreshes pass nothing.
+  safeHandle('ai:getModels', async (event, options?: unknown) => {
+    startServersForModelMenu(options, ctx.getNormalizedProviderSettings() as Record<string, any>);
     // console.log('[AIService] ai:getModels called - fetching enabled models');
     // OpenCode resolves its provider set from project config, so this listing
     // is workspace-scoped even though every other provider is global. Resolve

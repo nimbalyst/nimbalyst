@@ -117,6 +117,7 @@ export class AntigravityServerManager {
   /** Cache of key -> enum, valid for the current endpoint only. */
   private enumCache = new Map<string, string>();
   private endpointListeners = new Set<(ep: AntigravityEndpoint) => void>();
+  private exitCleanupRegistered = false;
 
   // Injected configuration. Falls back to the hardcoded defaults when the
   // host hasn't called configure() (dev harness, unit tests).
@@ -186,6 +187,7 @@ export class AntigravityServerManager {
       const attached = await this.discoverRunningHub();
       const established = attached ?? (await this.spawnStandaloneSerialized());
       this.endpoint = established;
+      if (established.owned) this.registerExitCleanup();
       this.notifyEndpointEstablished(established);
       return established;
     })();
@@ -206,6 +208,26 @@ export class AntigravityServerManager {
   onEndpointEstablished(listener: (ep: AntigravityEndpoint) => void): () => void {
     this.endpointListeners.add(listener);
     return () => this.endpointListeners.delete(listener);
+  }
+
+  /**
+   * Stop a server this process spawned when the process exits. Registered
+   * here, where every start goes through, so a server started by a session,
+   * by model discovery or by the sign-in flow has the same owner and the same
+   * cleanup (#1895). Once per manager. stop() kills only a child this
+   * process spawned, so it does not depend on the cached endpoint, which the
+   * usage poller may have cleared while the child is still alive.
+   */
+  private registerExitCleanup(): void {
+    if (this.exitCleanupRegistered) return;
+    this.exitCleanupRegistered = true;
+    process.once('exit', () => {
+      try {
+        this.stop();
+      } catch {
+        /* best effort */
+      }
+    });
   }
 
   private notifyEndpointEstablished(ep: AntigravityEndpoint): void {

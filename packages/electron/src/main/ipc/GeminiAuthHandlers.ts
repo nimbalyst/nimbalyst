@@ -38,7 +38,6 @@ export interface GeminiAuthActionResult {
 
 let activeLoginPromise: Promise<unknown> | null = null;
 let activeLoginAuthUrl: string | null = null;
-let exitHookRegistered = false;
 let externalAccountUnsubscribe: (() => void) | null = null;
 
 function broadcastGeminiAuth(channel: string, payload: unknown): void {
@@ -59,16 +58,7 @@ async function ensureGeminiAuthEndpoint(): Promise<{
     return { server, ep: running };
   }
   if (AntigravityServerManager.isInstalled()) {
-    if (!exitHookRegistered) {
-      exitHookRegistered = true;
-      process.once('exit', () => {
-        try {
-          if (server.currentEndpoint()?.owned) server.stop();
-        } catch {
-          /* best effort */
-        }
-      });
-    }
+    // ensureRunning registers the exit cleanup for a server it spawns (#1895).
     const ep = await server.ensureRunning();
     return { server, ep };
   }

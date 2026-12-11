@@ -68,6 +68,7 @@ import {
   type ProviderConfig,
   type AIModel,
 } from '../../store/atoms/appSettings';
+import { modelCatalogChangeAtom } from '../../store/atoms/modelCatalogAtoms';
 import { shouldShowDirectChatProviderSettings } from '../../utils/chatProviderVisibility';
 import { teamsConfiguredAtom } from '../../store/atoms/settingsDomains';
 import { dbActiveBackendAtom } from '../../store/atoms/dbMigration';
@@ -458,6 +459,36 @@ export function SettingsView({
   useEffect(() => {
     loadSettings();
   }, []);
+
+  // #1895, D14: opening the Gemini page is one of the two actions that may
+  // start the Antigravity language server, so its models can be listed. While
+  // the page is open, a catalog change announced by main re-reads the list
+  // (without asking for a start again).
+  const modelCatalogChange = useAtomValue(modelCatalogChangeAtom);
+  const geminiPageOpen = scope === 'application' && selectedCategory === 'antigravity-gemini-agent';
+  useEffect(() => {
+    if (!geminiPageOpen) return;
+    void fetchProviderModels<Model>('antigravity-gemini-agent', {
+      background: true,
+      setLoading,
+      setAvailableModels,
+      getAllModels: () => window.electronAPI.aiGetAllModels({ startGeminiServer: true }),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [geminiPageOpen]);
+  const seenCatalogChangeRef = useRef(modelCatalogChange);
+  useEffect(() => {
+    if (modelCatalogChange === seenCatalogChangeRef.current) return;
+    seenCatalogChangeRef.current = modelCatalogChange;
+    if (!geminiPageOpen || modelCatalogChange?.provider !== 'antigravity-gemini-agent') return;
+    void fetchProviderModels<Model>('antigravity-gemini-agent', {
+      background: true,
+      setLoading,
+      setAvailableModels,
+      getAllModels: () => window.electronAPI.aiGetAllModels(),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modelCatalogChange]);
 
   // Check if workspace has MCP servers (for indicator on Project tab when in global scope)
   useEffect(() => {
