@@ -15,6 +15,7 @@
  * plain in-process `SQLiteDatabase`; the IPC layer below uses the proxy
  * exclusively.
  */
+import * as fs from 'fs';
 import { safeHandle } from '../utils/ipcRegistry';
 import type { SQLiteDatabase } from '../database/sqlite/SQLiteDatabase';
 import type { SQLiteDatabaseProxy } from '../database/sqlite/SQLiteDatabaseProxy';
@@ -24,6 +25,10 @@ import {
   setDatabaseMaintenanceSettings,
   type DatabaseMaintenanceSettings,
 } from '../utils/store';
+import {
+  previewPromptImageRetention,
+  runPromptImageRetention,
+} from '../services/promptImageRetention';
 
 /**
  * Backend deps for the IPC layer. Production passes a `SQLiteDatabaseProxy`;
@@ -111,13 +116,81 @@ function normalizeDashboardBackupStatus(status: unknown): DashboardBackupStatus 
  */
 export interface VacuumableDatabase {
   queryReadOnly<T = unknown>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
-  exec(sql: string): Promise<void>;
+  /** `timeoutMs` is the proxy's request timeout; an in-process database ignores it. */
+  exec(sql: string, timeoutMs?: number): Promise<void>;
+  /**
+   * The proxy's explicit `wal_checkpoint(TRUNCATE)`, which reports whether it
+   * completed. Without it the checkpoint runs through `exec` and its outcome
+   * is unknown.
+   */
+  walCheckpoint?(timeoutMs?: number): Promise<unknown>;
+}
+
+/**
+ * Request timeout for VACUUM and the checkpoint after it. The proxy's 60s
+ * default is shorter than a VACUUM of a large file (35s measured on 9.8GB), and
+ * a timed-out request does not stop the worker: the handler reported failure
+ * while the rewrite carried on under its exclusive lock.
+ */
+export const VACUUM_TIMEOUT_MS = 60 * 60_000;
+
+/**
+ * Share one in-flight run among concurrent callers; the next call after it
+ * settles starts a new run. Two compaction clicks must not queue two
+ * whole-file rewrites.
+ */
+export function createSingleFlight<T>(run: () => Promise<T>): () => Promise<T> {
+  let inFlight: Promise<T> | null = null;
+  return () => {
+    if (!inFlight) {
+      inFlight = run().finally(() => {
+        inFlight = null;
+      });
+    }
+    return inFlight;
+  };
 }
 
 export interface VacuumResult {
   durationMs: number;
   freelistPagesBefore: number;
+  /**
+   * Page-count difference times page size: what VACUUM removed from the
+   * database logically. Kept under this name for existing consumers; it can
+   * differ from what the disk gave back.
+   */
   bytesReclaimed: number;
+  /** Same figure as `bytesReclaimed`, under an unambiguous name. */
+  pageBytesReclaimed: number;
+  /**
+   * Bytes the disk actually gave back: database plus WAL file sizes before
+   * minus after. Signed: negative when the files grew (a reader kept the
+   * checkpoint from truncating the WAL VACUUM wrote into). Null when the files
+   * could not be measured.
+   */
+  diskBytesReclaimed: number | null;
+  diskBytesBefore?: number;
+  diskBytesAfter?: number;
+  /**
+   * True when the truncating checkpoint could not finish (a reader held an
+   * older snapshot), so the WAL still holds pages the disk will get back at a
+   * later checkpoint. Null when the outcome is unknown.
+   */
+  walCheckpointPending: boolean | null;
+}
+
+export interface VacuumOptions {
+  /** Current on-disk bytes of the database file plus its WAL. */
+  diskBytes?: () => number;
+}
+
+/** `PRAGMA wal_checkpoint` rows are `{ busy, log, checkpointed }`; busy=1 means it could not finish. */
+function checkpointPending(outcome: unknown): boolean | null {
+  const rows = (outcome as { result?: unknown } | null)?.result;
+  const row = Array.isArray(rows) ? rows[0] : undefined;
+  if (!row || typeof row !== 'object') return null;
+  const busy = (row as { busy?: unknown }).busy;
+  return typeof busy === 'number' ? busy !== 0 : null;
 }
 
 /**
@@ -128,31 +201,61 @@ export interface VacuumResult {
  * incremental option. After a pass that leaves gigabytes of freelist, this is
  * the only way to get the disk space back.
  *
+ * In WAL mode VACUUM writes the rebuilt database through the WAL, so right
+ * after it the -wal file can be as large as the database itself, and
+ * autocheckpoint copies pages back without truncating the WAL. The page-count
+ * difference then reports space the disk has not given back. An explicit
+ * TRUNCATE checkpoint follows the VACUUM, and `diskBytesReclaimed` is measured
+ * from the files.
+ *
  * VACUUM rewrites the whole database under an exclusive lock, so on a
  * multi-gigabyte file every other query blocks for the duration (35s on a 9.8GB
  * database). Strictly user-triggered; never run it as background maintenance.
  */
-export async function vacuumDatabase(db: VacuumableDatabase): Promise<VacuumResult> {
+export async function vacuumDatabase(db: VacuumableDatabase, opts: VacuumOptions = {}): Promise<VacuumResult> {
+  const measure = (): number | undefined => {
+    if (!opts.diskBytes) return undefined;
+    try {
+      const n = opts.diskBytes();
+      return Number.isFinite(n) ? n : undefined;
+    } catch {
+      return undefined;
+    }
+  };
   const before = await db.queryReadOnly<{ freelist: number; pages: number; page_size: number }>(
     `SELECT (SELECT freelist_count FROM pragma_freelist_count) AS freelist,
             (SELECT page_count FROM pragma_page_count) AS pages,
             (SELECT page_size FROM pragma_page_size) AS page_size`,
   );
+  const diskBytesBefore = measure();
 
   const startedAt = Date.now();
-  await db.exec('VACUUM');
+  await db.exec('VACUUM', VACUUM_TIMEOUT_MS);
+  let walCheckpointPending: boolean | null = null;
+  if (db.walCheckpoint) {
+    walCheckpointPending = checkpointPending(await db.walCheckpoint(VACUUM_TIMEOUT_MS));
+  } else {
+    await db.exec('PRAGMA wal_checkpoint(TRUNCATE)', VACUUM_TIMEOUT_MS);
+  }
   const durationMs = Date.now() - startedAt;
 
   const after = await db.queryReadOnly<{ pages: number }>(
     'SELECT (SELECT page_count FROM pragma_page_count) AS pages',
   );
+  const diskBytesAfter = measure();
 
   const b = before.rows[0];
   const a = after.rows[0];
+  const pageBytesReclaimed = b && a ? Math.max(0, (b.pages - a.pages) * b.page_size) : 0;
+  const measured = diskBytesBefore !== undefined && diskBytesAfter !== undefined;
   return {
     durationMs,
     freelistPagesBefore: b?.freelist ?? 0,
-    bytesReclaimed: b && a ? Math.max(0, (b.pages - a.pages) * b.page_size) : 0,
+    bytesReclaimed: pageBytesReclaimed,
+    pageBytesReclaimed,
+    diskBytesReclaimed: measured ? diskBytesBefore - diskBytesAfter : null,
+    ...(measured ? { diskBytesBefore, diskBytesAfter } : {}),
+    walCheckpointPending,
   };
 }
 
@@ -303,6 +406,19 @@ export function registerDatabaseBrowserSqliteHandlers(deps: SqliteBrowserHandler
     }
   });
 
+  // Prompt image retention: a read-only preview fixes the scope (cutoff and
+  // highest row id) and returns a single-use previewId; run applies exactly
+  // that scope after a verified backup. Counts: imageCount is distinct
+  // pictures, payloadCopies every inline copy, payloadBytes the bytes those
+  // copies occupied. See services/promptImageRetentionController.ts.
+  safeHandle('database:promptImageRetention:preview', async (_event, opts?: { retentionDays?: number }) => {
+    return previewPromptImageRetention({ retentionDays: Number(opts?.retentionDays) });
+  });
+
+  safeHandle('database:promptImageRetention:run', async (_event, opts?: { previewId?: string }) => {
+    return runPromptImageRetention({ previewId: String(opts?.previewId ?? '') });
+  });
+
   /**
    * Return free pages to the filesystem.
    *
@@ -315,9 +431,25 @@ export function registerDatabaseBrowserSqliteHandlers(deps: SqliteBrowserHandler
    * an exclusive lock for the duration, so on a multi-gigabyte file every other
    * query blocks behind it.
    */
+  // Concurrent requests (a double click, two windows) share one VACUUM.
+  const vacuumOnce = createSingleFlight(async () => {
+    // A missing database file throws, which vacuumDatabase reports as
+    // diskBytesReclaimed: null. A missing WAL is zero bytes of WAL.
+    const diskBytes = () => {
+      const main = fs.statSync(deps.sqliteFilePath).size;
+      let wal = 0;
+      try {
+        wal = fs.statSync(`${deps.sqliteFilePath}-wal`).size;
+      } catch {
+        wal = 0;
+      }
+      return main + wal;
+    };
+    return vacuumDatabase(proxy, { diskBytes });
+  });
   safeHandle('database:vacuum', async () => {
     try {
-      return { success: true, result: await vacuumDatabase(proxy) };
+      return { success: true, result: await vacuumOnce() };
     } catch (error) {
       return { success: false, error: String(error) };
     }

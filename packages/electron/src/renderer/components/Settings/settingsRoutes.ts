@@ -8,6 +8,7 @@ export type ApplicationSettingsCategory =
   | 'dictation'
   | 'advanced'
   | 'database'
+  | 'storage'
   | 'agent-features'
   | 'cloudflare-sandboxes'
   | 'beta-features'
@@ -156,6 +157,7 @@ const builtinSettingsRouteDefinitions: readonly Omit<BuiltinSettingsRoute, 'sour
   { id: 'agent-features', scope: 'application', group: 'Application', label: 'Agent Features', icon: 'science', isAlpha: true },
   { id: 'cloudflare-sandboxes', scope: 'application', group: 'Application', label: 'Cloudflare Sandboxes', icon: 'cloud', isAlpha: true, isAvailable: developerOnly },
   { id: 'advanced', scope: 'application', group: 'Application', label: 'Advanced', icon: 'settings' },
+  { id: 'storage', scope: 'application', group: 'Application', label: 'Storage', icon: 'hard_drive' },
   { id: 'database', scope: 'application', group: 'Application', label: 'Database', icon: 'database', isAvailable: developerOrPglite },
   { id: 'beta-features', scope: 'application', group: 'Application', label: 'Beta Features', icon: 'biotech', isAvailable: () => false },
   { id: 'provider-credentials', scope: 'application', group: 'Agent Providers', label: 'Saved API keys', icon: 'key' },

@@ -84,7 +84,22 @@ export interface DatabaseMaintenanceSettings {
    * entirely. User prompts and agent text are never affected at any setting.
    */
   toolOutputRetentionDays: number;
+  /**
+   * Age in days after which images pasted or attached to prompts have their
+   * saved bytes removed from the database by a daily background pass. One of
+   * `PROMPT_IMAGE_RETENTION_CHOICES`; 0 (the default) keeps them forever, so
+   * background expiration happens only once the user picks a window. Prompt
+   * text, PDFs and the original files on disk are never touched.
+   */
+  promptImageRetentionDays: number;
 }
+
+/** The only windows the prompt image policy accepts. 0 means Forever. */
+export const PROMPT_IMAGE_RETENTION_CHOICES: readonly number[] = [0, 30, 90, 180];
+
+/** Mirrors `SQLiteBackupService`'s clamp so the stored value is the one in effect. */
+const MIN_BACKUP_COPIES_KEPT = 1;
+const MAX_BACKUP_COPIES_KEPT_SETTING = 3;
 
 /**
  * What is actually persisted under `databaseMaintenance`. Internal fields stay
@@ -105,6 +120,14 @@ interface StoredDatabaseMaintenance extends Partial<DatabaseMaintenanceSettings>
    * examined, so that value is ignored and the pass walks once from the start.
    */
   toolOutputRetentionResumeId?: number;
+  /** Resume cursor for the scheduled prompt image pass: every id at or below it was examined. */
+  promptImageRetentionResumeId?: number;
+  /** Image rows the scheduled pass examined but could not remove yet; revisited each run. */
+  promptImageRetentionDeferredIds?: number[];
+  /** Identity of the row at the cursor; a mismatch means the database was replaced. */
+  promptImageRetentionAnchor?: { id: number; createdAt: string; sessionId: string } | null;
+  /** A scope the scheduled pass found work in and is waiting on a backup to cover. */
+  promptImageRetentionPending?: { scopeFixedAt: number; maxId: number } | null;
 }
 
 export const DEFAULT_DATABASE_MAINTENANCE: DatabaseMaintenanceSettings = {
@@ -113,6 +136,7 @@ export const DEFAULT_DATABASE_MAINTENANCE: DatabaseMaintenanceSettings = {
   // Without a default, tool output grew without bound (gigabytes on heavy
   // installs). VACUUM stays an explicit user step; this only frees pages.
   toolOutputRetentionDays: 30,
+  promptImageRetentionDays: 0,
 };
 
 /** How the macOS menu bar fleet strip is drawn. See `getTrayStripStyle`. */
@@ -1184,14 +1208,46 @@ export function getDatabaseMaintenanceSettings(): DatabaseMaintenanceSettings {
     toolOutputRetentionDays: stored?.toolOutputRetentionDaysUserSet
       ? stored.toolOutputRetentionDays ?? DEFAULT_DATABASE_MAINTENANCE.toolOutputRetentionDays
       : DEFAULT_DATABASE_MAINTENANCE.toolOutputRetentionDays,
+    promptImageRetentionDays: PROMPT_IMAGE_RETENTION_CHOICES.includes(stored?.promptImageRetentionDays as number)
+      ? (stored!.promptImageRetentionDays as number)
+      : DEFAULT_DATABASE_MAINTENANCE.promptImageRetentionDays,
   };
+}
+
+/**
+ * Validate a settings patch before anything is written. Throws on a value the
+ * IPC contract does not allow, so a bad request leaves the stored settings
+ * untouched. `backupCopiesKept` is clamped rather than rejected, matching what
+ * the backup service has always done with it, but the clamped value is what
+ * gets stored so `get` reports the count actually in effect.
+ */
+function normalizeMaintenancePatch(
+  patch: Partial<DatabaseMaintenanceSettings>,
+): Partial<DatabaseMaintenanceSettings> {
+  const out: Partial<DatabaseMaintenanceSettings> = { ...patch };
+  if (patch.promptImageRetentionDays !== undefined
+    && !PROMPT_IMAGE_RETENTION_CHOICES.includes(patch.promptImageRetentionDays)) {
+    throw new Error(
+      `promptImageRetentionDays must be one of ${PROMPT_IMAGE_RETENTION_CHOICES.join(', ')}; got ${String(patch.promptImageRetentionDays)}`,
+    );
+  }
+  if (patch.backupCopiesKept !== undefined) {
+    if (typeof patch.backupCopiesKept !== 'number' || !Number.isFinite(patch.backupCopiesKept)) {
+      throw new Error(`backupCopiesKept must be a number; got ${String(patch.backupCopiesKept)}`);
+    }
+    out.backupCopiesKept = Math.max(
+      MIN_BACKUP_COPIES_KEPT,
+      Math.min(MAX_BACKUP_COPIES_KEPT_SETTING, Math.floor(patch.backupCopiesKept)),
+    );
+  }
+  return out;
 }
 
 export function setDatabaseMaintenanceSettings(
   patch: Partial<DatabaseMaintenanceSettings>,
 ): DatabaseMaintenanceSettings {
   const stored = getStoredDatabaseMaintenance();
-  const next = { ...getDatabaseMaintenanceSettings(), ...patch };
+  const next = { ...getDatabaseMaintenanceSettings(), ...normalizeMaintenancePatch(patch) };
   getAppStore().set('databaseMaintenance', {
     ...stored,
     ...next,
@@ -1209,6 +1265,42 @@ export function setToolOutputRetentionCursor(lastId: number): void {
   getAppStore().set('databaseMaintenance', {
     ...getStoredDatabaseMaintenance(),
     toolOutputRetentionResumeId: lastId,
+  } satisfies StoredDatabaseMaintenance);
+}
+
+export interface PromptImageRetentionProgress {
+  cursor: number;
+  deferred: number[];
+  anchor: { id: number; createdAt: string; sessionId: string } | null;
+  pending: { scopeFixedAt: number; maxId: number } | null;
+}
+
+export function getPromptImageRetentionProgress(): PromptImageRetentionProgress {
+  const stored = getStoredDatabaseMaintenance();
+  const deferred = Array.isArray(stored?.promptImageRetentionDeferredIds)
+    ? stored.promptImageRetentionDeferredIds.filter((id): id is number => Number.isInteger(id) && id > 0)
+    : [];
+  const anchor = stored?.promptImageRetentionAnchor;
+  const pending = stored?.promptImageRetentionPending;
+  return {
+    cursor: stored?.promptImageRetentionResumeId ?? 0,
+    deferred,
+    anchor: anchor && Number.isInteger(anchor.id) && typeof anchor.createdAt === 'string' && typeof anchor.sessionId === 'string'
+      ? { id: anchor.id, createdAt: anchor.createdAt, sessionId: anchor.sessionId }
+      : null,
+    pending: pending && Number.isFinite(pending.scopeFixedAt) && Number.isInteger(pending.maxId)
+      ? { scopeFixedAt: pending.scopeFixedAt, maxId: pending.maxId }
+      : null,
+  };
+}
+
+export function setPromptImageRetentionProgress(progress: PromptImageRetentionProgress): void {
+  getAppStore().set('databaseMaintenance', {
+    ...getStoredDatabaseMaintenance(),
+    promptImageRetentionResumeId: progress.cursor,
+    promptImageRetentionDeferredIds: [...progress.deferred],
+    promptImageRetentionAnchor: progress.anchor,
+    promptImageRetentionPending: progress.pending,
   } satisfies StoredDatabaseMaintenance);
 }
 

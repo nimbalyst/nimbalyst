@@ -72,6 +72,11 @@ import {
   type InitDedupResult,
 } from '../../toolOutputRetentionPass';
 import type { PGLiteHandle } from '../PGLiteToSQLiteMigrator';
+import { createPromptImageRetentionWork } from '../../promptImageRetentionPass';
+import type {
+  PromptImageChunkRequest,
+  PromptImageChunkResult,
+} from '../../../services/promptImageRetentionController';
 
 if (!parentPort) {
   throw new Error('sqliteWorker must run as a worker_threads Worker');
@@ -566,6 +571,21 @@ async function handle(req: RequestEnvelope): Promise<unknown> {
         }),
       );
       return { prune, initDedup };
+    }
+
+    case 'promptImageRetentionChunk': {
+      // One bounded request of the prompt image pass, on the background lane
+      // like the other ai_agent_messages walks. `mode: 'preview'` never writes.
+      const chunkReq = req.payload as PromptImageChunkRequest;
+      const inst = ensureInitialized();
+      let result: PromptImageChunkResult | null = null;
+      await inst.runBackground(
+        createPromptImageRetentionWork({ ...chunkReq, log: workerLogger }, (r) => {
+          result = r;
+        }),
+      );
+      if (!result) throw new Error('prompt image retention chunk finished without a result');
+      return result;
     }
 
     // ----- Migration --------------------------------------------------------

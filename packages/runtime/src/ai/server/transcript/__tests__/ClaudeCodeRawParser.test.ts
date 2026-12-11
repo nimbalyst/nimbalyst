@@ -1227,4 +1227,67 @@ describe('ClaudeCodeRawParser', () => {
       });
     });
   });
+
+  describe('user prompts with images in output rows (Claude Code session import)', () => {
+    const PNG = 'iVBORw0KGgo' + 'A'.repeat(4000);
+    const STAMP = '2026-12-11T12:00:00.000Z';
+    const imageBlock = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: PNG } };
+    const userRow = (content: unknown[], extra: Record<string, unknown> = {}) => makeRawMessage({
+      id: 77,
+      content: JSON.stringify({ type: 'user', message: { role: 'user', content }, session_id: 'cli', uuid: 'u1', ...extra }),
+    });
+    const parse = async (msg: RawMessage) => new ClaudeCodeRawParser().parseMessage(msg, makeContext());
+    const stripped = async (content: unknown[]) => {
+      const { stripPromptImagesFromRow } = await import('../../../../storage/promptImageRetention');
+      const row = userRow(content);
+      const out = stripPromptImagesFromRow(
+        { source: 'claude-code', direction: 'output', content: row.content, metadata: null },
+        STAMP,
+      )!;
+      return { ...row, content: out.content };
+    };
+
+    it('shows a mixed prompt as a user message with its text and the image as an attachment', async () => {
+      const descriptors = await parse(userRow([{ type: 'text', text: 'what is wrong here?' }, imageBlock]));
+      expect(descriptors).toHaveLength(1);
+      expect(descriptors[0]).toMatchObject({ type: 'user_message', text: 'what is wrong here?' });
+      const [att] = (descriptors[0] as { attachments: Array<Record<string, unknown>> }).attachments;
+      expect(att).toMatchObject({ type: 'image', mimeType: 'image/png', filepath: `data:image/png;base64,${PNG}` });
+    });
+
+    it('shows an image-only prompt as a user message with one attachment', async () => {
+      const descriptors = await parse(userRow([imageBlock]));
+      expect(descriptors).toHaveLength(1);
+      expect(descriptors[0]).toMatchObject({ type: 'user_message', text: '' });
+      expect((descriptors[0] as { attachments: unknown[] }).attachments).toHaveLength(1);
+    });
+
+    it('after retention, keeps the text and shows each removed image as a removed-image attachment', async () => {
+      const mixed = await parse(await stripped([{ type: 'text', text: 'what is wrong here?' }, imageBlock]));
+      expect(mixed).toHaveLength(1);
+      expect(mixed[0]).toMatchObject({ type: 'user_message', text: 'what is wrong here?' });
+      const [att] = (mixed[0] as { attachments: Array<Record<string, unknown>> }).attachments;
+      expect(att).toMatchObject({ type: 'image', mimeType: 'image/png', filepath: '', imageBytesRemovedAt: STAMP });
+
+      const imageOnly = await parse(await stripped([imageBlock]));
+      expect(imageOnly).toHaveLength(1);
+      expect(imageOnly[0]).toMatchObject({ type: 'user_message', text: '' });
+      expect((imageOnly[0] as { attachments: Array<Record<string, unknown>> }).attachments[0]).toMatchObject({
+        imageBytesRemovedAt: STAMP,
+      });
+    });
+
+    it('still suppresses text-only user rows, synthetic rows and replays (SDK echoes)', async () => {
+      expect(await parse(userRow([{ type: 'text', text: '[Request interrupted by user]' }]))).toEqual([]);
+      expect(await parse(userRow([{ type: 'text', text: 'hello' }, imageBlock], { isSynthetic: true }))).toEqual([]);
+      expect(await parse(userRow([{ type: 'text', text: 'hello' }, imageBlock], { isReplay: true }))).toEqual([]);
+    });
+
+    it('never turns an image inside a tool result into a prompt', async () => {
+      const descriptors = await parse(userRow([
+        { type: 'tool_result', tool_use_id: 'toolu_x', content: [imageBlock] },
+      ]));
+      expect(descriptors.some((d) => d.type === 'user_message')).toBe(false);
+    });
+  });
 });

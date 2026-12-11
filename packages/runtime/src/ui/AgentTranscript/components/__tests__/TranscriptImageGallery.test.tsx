@@ -1,11 +1,12 @@
 import React from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import type { TranscriptViewMessage } from '../../../../ai/server/transcript/TranscriptProjector';
 import { TranscriptImageGalleryProvider } from '../TranscriptImageGallery';
 import { collectTranscriptImages } from '../../utils/transcriptImages';
 import { MessageSegment } from '../MessageSegment';
 import { EditorScreenshotWidget } from '../CustomToolWidgets/EditorScreenshotWidget';
+import * as assets from '../../../../utils/localAssetUrl';
 
 vi.mock('../../../../analytics/analyticsHost', () => ({ track: vi.fn() }));
 
@@ -91,5 +92,50 @@ describe('TranscriptImageGalleryProvider', () => {
     fireEvent.keyDown(window, { key: 'ArrowLeft' });
     expect(position()).toBe('1 / 3');
     expect(screen.getByTestId('zoomable-image').getAttribute('alt')).toBe('first.png');
+  });
+});
+
+describe('prompt images removed by storage cleanup', () => {
+  const STAMP = '2026-12-11T00:00:00.000Z';
+
+  it('marks removed images, opens only those with an original file, and leaves other attachments alone', async () => {
+    const convertPath = vi.spyOn(assets, 'localAssetUrl').mockReturnValue('nim-asset://local/test-image');
+    onTestFinished(() => convertPath.mockRestore());
+    const live = attachment('live', 'live.png');
+    // Inline-only picture: the thumbnail was the only copy and is gone.
+    const gone = { ...attachment('gone', 'pasted.png'), filepath: '', imageBytesRemovedAt: STAMP };
+    // A file on disk outside the database: the saved copy is gone, the original is not.
+    const onDisk = { ...attachment('disk', 'design.png'), filepath: '/Users/me/design.png', imageBytesRemovedAt: STAMP };
+    const pdf = { ...attachment('pdf', 'spec.pdf'), type: 'pdf' as const, mimeType: 'application/pdf' };
+    const user = makeMessage({ type: 'user_message', attachments: [live, gone, onDisk, pdf] });
+
+    // The gallery sequence skips the picture with nothing left to show.
+    expect(collectTranscriptImages([user]).map((i) => i.label)).toEqual(['live.png', 'design.png']);
+
+    render(
+      <TranscriptImageGalleryProvider messages={[user]}>
+        <MessageSegment message={user} isUser showToolCalls={false} showThinking={false} expandedTools={new Set()} onToggleToolExpand={() => {}} />
+      </TranscriptImageGalleryProvider>
+    );
+
+    // No <img> is attempted for either removed picture; the live one still renders.
+    expect(screen.queryByAltText('pasted.png')).toBeNull();
+    expect(screen.queryByAltText('design.png')).toBeNull();
+    expect(screen.getByAltText('live.png').getAttribute('src')).toBe(live.filepath);
+    expect(screen.getByText('spec.pdf').closest('.message-attachment-expired')).toBeNull();
+
+    // The inline-only one is inert.
+    fireEvent.click(screen.getByText('Image data removed'));
+    expect(screen.queryByTestId('transcript-image-position')).toBeNull();
+    expect(screen.queryByAltText('pasted.png')).toBeNull();
+
+    // The one with an original file opens it, as the second of two images.
+    // The remaining path may be a staged copy, so the chip offers the attached file, not "the original".
+    const open = screen.getByRole('button', { name: /Open attached file/ });
+    expect(open.textContent).not.toMatch(/original/i);
+    fireEvent.click(open);
+    expect(screen.getByTestId('transcript-image-position').textContent).toBe('2 / 2');
+    await waitFor(() => expect(screen.getByTestId('zoomable-image').getAttribute('src')).toBe('nim-asset://local/test-image'));
+    expect(convertPath).toHaveBeenCalledWith(onDisk.filepath);
   });
 });

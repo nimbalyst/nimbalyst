@@ -12,6 +12,19 @@ export function registerDatabaseBrowserHandlers() {
     // INSTEAD, so nothing here is reachable. Storage-maintenance handlers live
     // in that module; do not add new handlers here expecting them to run.
 
+    // Prompt image retention is SQLite-only. Answer with the same shape the
+    // SQLite handlers use so the Storage settings can say why, instead of
+    // surfacing a missing-handler error.
+    const unsupportedPromptImages = {
+        success: false,
+        unsupported: true,
+        imageCount: 0,
+        payloadBytes: 0,
+        error: 'Removing saved prompt images needs the SQLite database backend, which this install is not using.',
+    };
+    safeHandle('database:promptImageRetention:preview', async () => unsupportedPromptImages);
+    safeHandle('database:promptImageRetention:run', async () => unsupportedPromptImages);
+
     // Maintenance: preview how many claude-code rows still carry trimmable
     // tool_use_result / thinking-signature dead weight.
     safeHandle('database:reclaimRawLog:preview', async () => {

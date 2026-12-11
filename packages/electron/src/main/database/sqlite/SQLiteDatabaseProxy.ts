@@ -28,6 +28,7 @@
  * so try/catch in callers behaves the same as before.
  */
 
+import type { PromptImageChunkRequest, PromptImageChunkResult } from '../../services/promptImageRetentionController';
 import { serializeBridgeError } from './worker/migrationReadBridge';
 import type { CutoverVerification } from './cutoverVerification';
 import { Worker } from 'worker_threads';
@@ -378,8 +379,9 @@ export class SQLiteDatabaseProxy {
     )) as QueryResult<T>;
   }
 
-  async exec(sql: string): Promise<void> {
-    await this.send('exec', { sql });
+  /** `timeoutMs` overrides the request timeout, for statements such as VACUUM that legitimately run long. */
+  async exec(sql: string, timeoutMs?: number): Promise<void> {
+    await this.send('exec', { sql }, timeoutMs);
   }
 
   async runTransaction(statements: Array<{ sql: string; params?: unknown[]; expectedRows?: number }>): Promise<void> {
@@ -466,8 +468,8 @@ export class SQLiteDatabaseProxy {
     };
   }
 
-  async walCheckpoint(): Promise<unknown> {
-    return this.send('walCheckpoint');
+  async walCheckpoint(timeoutMs?: number): Promise<unknown> {
+    return this.send('walCheckpoint', undefined, timeoutMs);
   }
 
   /** Apply a new backup-retention setting to the live service. */
@@ -512,6 +514,15 @@ export class SQLiteDatabaseProxy {
     ignoreAge?: boolean,
   ): Promise<unknown> {
     return this.send('rawMessagePruneRun', { retentionDays, maxRows, ignoreAge });
+  }
+
+  /**
+   * One bounded request of the prompt image retention pass. The main-process
+   * controller (`promptImageRetentionController`) drives the walk, the preview
+   * scope and the backup gate; see that module.
+   */
+  async promptImageRetentionChunk(req: PromptImageChunkRequest): Promise<PromptImageChunkResult> {
+    return (await this.send('promptImageRetentionChunk', req)) as PromptImageChunkResult;
   }
 
   // --------------------------------------------------------------------------

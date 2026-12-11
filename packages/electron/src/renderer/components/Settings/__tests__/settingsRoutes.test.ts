@@ -96,6 +96,17 @@ describe('settings route registry', () => {
     expect(ids({ ...base, developerMode: true })).toContain('database');
   });
 
+  // Prompt image cleanup and compaction are for everyone who pastes
+  // screenshots, not only developers or PGLite installs.
+  it('shows the Storage route to every install', () => {
+    const ids = getSettingsRoutesForScope('application', {
+      developerMode: false,
+      showDirectChatProviders: false,
+      teamsConfigured: false,
+    }).map((route) => route.id);
+    expect(ids).toContain('storage');
+  });
+
   it('hides the project Sharing route until the account has a team (invite-only beta)', () => {
     const withoutTeams = getSettingsRoutesForScope('project', {
       developerMode: true,

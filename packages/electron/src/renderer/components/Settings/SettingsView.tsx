@@ -38,6 +38,7 @@ import { LMStudioPanel } from '../GlobalSettings/panels/LMStudioPanel';
 import { OpenAICompatiblePanel } from '../GlobalSettings/panels/OpenAICompatiblePanel';
 import { AdvancedPanel } from '../GlobalSettings/panels/AdvancedPanel';
 import { DatabasePanel } from '../GlobalSettings/panels/DatabasePanel';
+import { StoragePanel } from '../GlobalSettings/panels/StoragePanel';
 import { AgentFeaturesPanel } from './AgentFeaturesPanel';
 import { BetaFeaturesPanel } from '../GlobalSettings/panels/BetaFeaturesPanel';
 import { NotificationsPanel } from '../GlobalSettings/panels/NotificationsPanel';
@@ -1030,6 +1031,10 @@ export function SettingsView({
         // "Migrate now", rollback). Self-contained; talks to MigrationHandlers
         // IPC directly. See packages/electron/src/main/ipc/MigrationHandlers.ts.
         return <DatabasePanel />;
+      case 'storage':
+        // Prompt image cleanup, backup copies, and compaction. Talks to the
+        // database maintenance IPC directly; see StoragePanel's header.
+        return <StoragePanel />;
       case 'agent-features':
         return <AgentFeaturesPanel />;
       case 'cloudflare-sandboxes':

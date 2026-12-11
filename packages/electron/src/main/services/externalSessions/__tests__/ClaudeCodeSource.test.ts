@@ -7,6 +7,8 @@ import * as reader from "../jsonlReader";
 import { ClaudeCodeSource } from "../ClaudeCodeSource";
 import { encodeWorkspaceDir } from "../../ClaudeCodeSessionScanner";
 import { entryToMessage } from "../claudeCodeImportCodec";
+import { ClaudeCodeRawParser } from "@nimbalyst/runtime/ai/server/transcript/parsers/ClaudeCodeRawParser";
+import { stripPromptImagesFromRow } from "@nimbalyst/runtime/storage/promptImageRetention";
 vi.mock("node:fs/promises", { spy: true });
 let dir: string;
 let source: ClaudeCodeSource;
@@ -527,4 +529,46 @@ it("imports the conversation when /rename was the first command (#1826)", async 
   const bodies = read.messages.map((m) => JSON.parse(m.content));
   expect(bodies.some((b) => b.prompt === "real prompt")).toBe(true);
   expect(bodies.some((b) => b.type === "assistant")).toBe(true);
+});
+
+/** Import one JSONL entry and read it back through the transcript parser, as a session load does. */
+async function importAndRead(content: unknown, rewrite?: (row: { content: string; direction: string }) => string) {
+  const row = entryToMessage(entry("img", content) as any)!;
+  const stored = rewrite ? rewrite(row) : row.content;
+  return new ClaudeCodeRawParser().parseMessage(
+    { id: 9, sessionId: "s", source: "claude-code", direction: row.direction, content: stored, metadata: row.metadata ?? undefined, createdAt: new Date(timestamp) } as any,
+    { sessionId: "s", hasToolCall: () => false, hasSubagent: () => false, findByProviderToolCallId: async () => null, findActiveToolCallByRawProviderId: async () => null },
+  );
+}
+
+const PNG = "iVBORw0KGgo" + "A".repeat(4000);
+const image = { type: "image", source: { type: "base64", media_type: "image/png", data: PNG } };
+const strip = (row: { content: string; direction: string }) =>
+  stripPromptImagesFromRow({ source: "claude-code", direction: row.direction, content: row.content, metadata: null }, "2026-12-11T12:00:00.000Z")!.content;
+
+it("an imported prompt with a picture reads back as one user message with its text and the picture", async () => {
+  const mixed = await importAndRead([{ type: "text", text: "why does this fail?" }, image]);
+  expect(mixed.filter((d) => d.type === "user_message")).toHaveLength(1);
+  expect(mixed[0]).toMatchObject({ type: "user_message", text: "why does this fail?" });
+  expect((mixed[0] as any).attachments[0]).toMatchObject({ type: "image", filepath: `data:image/png;base64,${PNG}` });
+
+  const imageOnly = await importAndRead([image]);
+  expect(imageOnly).toHaveLength(1);
+  expect(imageOnly[0]).toMatchObject({ type: "user_message", text: "" });
+});
+
+it("after retention, the imported prompt keeps its text and shows the removed picture", async () => {
+  const mixed = await importAndRead([{ type: "text", text: "why does this fail?" }, image], strip);
+  expect(mixed).toHaveLength(1);
+  expect(mixed[0]).toMatchObject({ type: "user_message", text: "why does this fail?" });
+  expect((mixed[0] as any).attachments[0]).toMatchObject({ filepath: "", imageBytesRemovedAt: "2026-12-11T12:00:00.000Z" });
+
+  const imageOnly = await importAndRead([image], strip);
+  expect(imageOnly).toHaveLength(1);
+  expect((imageOnly[0] as any).attachments).toHaveLength(1);
+});
+
+it("a plain-text imported prompt still reads back exactly once", async () => {
+  const text = await importAndRead("just text");
+  expect(text.filter((d) => d.type === "user_message")).toHaveLength(1);
 });

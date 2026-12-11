@@ -24,6 +24,7 @@ import {
 import type { RetentionResult } from '../database/toolOutputRetentionPass';
 import { runMessageKindBackfill, type MessageKindBackfillDb } from './messageKindBackfill';
 import { runScheduledTrackerBodyCacheRetention } from './tracker/trackerBodyCacheRetention';
+import { runScheduledPromptImageRetention } from './promptImageRetention';
 
 export const DAILY_MS = 24 * 60 * 60 * 1000;
 
@@ -189,4 +190,6 @@ export function scheduleDatabaseRetention(
     deps,
   );
   scheduleDailyMaintenance('tracker-body-cache-retention', () => runScheduledTrackerBodyCacheRetention(opts.getToolRetentionRunner), deps);
+  // Opt-in: a no-op until the user picks a prompt image window (default Forever).
+  scheduleDailyMaintenance('prompt-image-retention', () => runScheduledPromptImageRetention(), deps);
 }

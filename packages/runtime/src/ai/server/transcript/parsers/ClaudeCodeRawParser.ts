@@ -11,6 +11,8 @@
  * the transformer via ParseContext.
  */
 
+import { readRemovedImageBlock } from '../../../../storage/promptImageRetention';
+import type { UserMessagePayload } from '../types';
 import { parseGitCommitProposalResponse, parseQuestionResponse } from './interactivePromptRows';
 import type { RawMessage } from '../TranscriptTransformer';
 import { parseMcpToolName } from '../utils';
@@ -138,6 +140,21 @@ export class ClaudeCodeRawParser implements IRawMessageParser {
             createdAt: msg.createdAt,
           });
         }
+      } else if (
+        parsed.prompt === ''
+        && Array.isArray(msg.metadata?.attachments)
+        && (msg.metadata.attachments as unknown[]).length > 0
+      ) {
+        // An attachment-only turn, such as a pasted image sent with no text.
+        // The `parsed.prompt` truthiness test above skipped it, so the turn
+        // rendered nothing; render the user message with its attachment chips.
+        descriptors.push({
+          type: 'user_message',
+          text: '',
+          mode: (msg.metadata?.mode as 'agent' | 'planning' | 'auto') ?? 'agent',
+          attachments: msg.metadata.attachments as any,
+          createdAt: msg.createdAt,
+        });
       } else if (parsed.type === 'user' && parsed.message) {
         const content = parsed.message.content;
 
@@ -419,6 +436,16 @@ export class ClaudeCodeRawParser implements IRawMessageParser {
             if (block.type === 'tool_result') {
               descriptors.push(...await this.parseToolResult(block, context));
             }
+          }
+          const prompt = imagePromptFromUserRow(parsed, msg.id);
+          if (prompt) {
+            descriptors.push({
+              type: 'user_message',
+              text: prompt.text,
+              mode: 'agent',
+              attachments: prompt.attachments,
+              createdAt: msg.createdAt,
+            });
           }
         } else if (typeof parsed.message.content === 'string' && parsed.message.content.trim()) {
           descriptors.push({
@@ -722,4 +749,70 @@ function summariseAttachment(attachment: any): string | null {
     default:
       return null;
   }
+}
+
+const IMAGE_EXTENSIONS: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+};
+
+type PromptAttachment = NonNullable<UserMessagePayload['attachments']>[number];
+
+/**
+ * A user prompt that carried pictures, stored as an output `type:'user'` row.
+ * The Claude Code session importer writes a prompt this way whenever it is not
+ * plain text, so without this the whole turn (its text included) rendered
+ * nothing. Each base64 image block becomes an attachment whose `filepath` is a
+ * data URL; each block prompt image retention replaced becomes a removed-image
+ * attachment.
+ *
+ * Only rows that carry such a block qualify. Text-only arrays stay suppressed:
+ * those are SDK echoes and CLI notices such as "[Request interrupted by user]",
+ * and the live prompt is already rendered from its input row. Rows with a
+ * tool_result, and rows the CLI marks synthetic, replayed or meta, never
+ * qualify.
+ */
+function imagePromptFromUserRow(
+  parsed: { message: { content: unknown[] }; isSynthetic?: unknown; isReplay?: unknown; isMeta?: unknown },
+  rowId: number | undefined,
+): { text: string; attachments: PromptAttachment[] } | null {
+  if (parsed.isSynthetic === true || parsed.isReplay === true || parsed.isMeta === true) return null;
+  const blocks = parsed.message.content;
+  if (blocks.some((b) => (b as { type?: unknown } | null)?.type === 'tool_result')) return null;
+
+  const texts: string[] = [];
+  const attachments: PromptAttachment[] = [];
+  blocks.forEach((raw, index) => {
+    const block = raw as { type?: unknown; text?: unknown; source?: { type?: unknown; media_type?: unknown; data?: unknown } } | null;
+    if (!block) return;
+    const removed = readRemovedImageBlock(block);
+    const id = `${rowId ?? 'row'}-image-${index}`;
+    if (removed) {
+      attachments.push({
+        id,
+        filename: `image-${attachments.length + 1}.${IMAGE_EXTENSIONS[removed.mediaType] ?? 'png'}`,
+        filepath: '',
+        mimeType: removed.mediaType,
+        size: removed.size,
+        type: 'image',
+        imageBytesRemovedAt: removed.removedAt,
+      });
+    } else if (block.type === 'image' && block.source?.type === 'base64' && typeof block.source.data === 'string') {
+      const mediaType = typeof block.source.media_type === 'string' ? block.source.media_type : 'image/png';
+      attachments.push({
+        id,
+        filename: `image-${attachments.length + 1}.${IMAGE_EXTENSIONS[mediaType] ?? 'png'}`,
+        filepath: `data:${mediaType};base64,${block.source.data}`,
+        mimeType: mediaType,
+        size: Math.floor((block.source.data.length * 3) / 4),
+        type: 'image',
+      });
+    } else if (block.type === 'text' && typeof block.text === 'string') {
+      texts.push(block.text);
+    }
+  });
+  if (attachments.length === 0) return null;
+  return { text: texts.join('\n\n'), attachments };
 }

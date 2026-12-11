@@ -337,6 +337,7 @@ export type WorkerRequestType =
   | 'toolRetentionEstimate'
   | 'toolRetentionRun'
   | 'rawMessagePruneRun'
+  | 'promptImageRetentionChunk'
   | 'setBackupCopiesKept';
 
 /** Payload for the tool-output retention estimate and pass. */

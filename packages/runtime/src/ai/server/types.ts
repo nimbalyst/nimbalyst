@@ -136,6 +136,8 @@ export interface ChatAttachment {
   type: 'image' | 'pdf' | 'document';
   thumbnail?: string;
   addedAt: number;
+  /** Set when prompt image retention removed this image's bytes from the session database. */
+  imageBytesRemovedAt?: string;
 }
 
 export interface ToolCall {

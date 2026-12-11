@@ -46,6 +46,8 @@ export interface UserMessagePayload {
     mimeType: string;
     size: number;
     type: string;
+    /** Set when prompt image retention removed this image's saved bytes. */
+    imageBytesRemovedAt?: string;
   }>;
 }
 
