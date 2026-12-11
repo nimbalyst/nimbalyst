@@ -21,7 +21,6 @@ import { SQLiteDatabase } from '../../../database/sqlite/SQLiteDatabase';
 import {
   forkClaudeProviderSession,
   forkSessionFromMessage,
-  resolveProviderForkPoint,
   ForkFromMessageError,
   type ForkQueryDb,
   type ForkSessionRecord,
@@ -108,6 +107,45 @@ const sessions: Record<string, ForkSessionRecord> = {
   f: { id: 'f', provider: 'claude-code', title: 'Fork', providerSessionId: 'sdk-f', workspacePath: '/ws', branchedFromSessionId: 'p', branchPointMessageId: 8 },
   codex: { id: 'codex', provider: 'openai-codex', workspacePath: '/ws' },
 };
+
+/**
+ * Histories for the boundary table (#1904), one session each. A clicked
+ * prompt is marked `CLICK`. Ids are fixed so both backends agree.
+ */
+const legacyAssistant = (uuid: string | null, text: string) => ({
+  direction: 'output',
+  content: JSON.stringify({ type: 'assistant', ...(uuid ? { uuid } : {}), session_id: 'sdk-t', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text }] } }),
+});
+const resultRow = () => ({ direction: 'output', content: JSON.stringify({ type: 'result', subtype: 'success', session_id: 'sdk-t' }) });
+const t = (uuid: string, opts: { toolUse?: string } = {}) => assistant(uuid, { sid: 'sdk-t', ...opts });
+const TABLE: Record<string, Array<[number, Row]>> = {
+  clean: [[201, prompt('A')], [202, t('ca1')], [203, resultRow()], [204, prompt('CLICK')]],
+  pendingTool: [[211, prompt('A')], [212, t('pa1')], [213, prompt('B')], [214, t('pb1', { toolUse: 'pt' })], [215, prompt('CLICK')]],
+  interrupted: [[221, prompt('A')], [222, t('ia1')], [223, prompt('B')], [224, prompt('CLICK')]],
+  steered: [[231, prompt('A')], [232, t('sa1', { toolUse: 'st' })], [233, prompt('CLICK')], [234, toolResult('su1', 'st', 'sdk-t')], [235, t('sa2')]],
+  noUuid: [[241, prompt('A')], [242, legacyAssistant(null, 'old reply')], [243, prompt('CLICK')]],
+  legacyUuid: [[251, prompt('A')], [252, legacyAssistant('la1', 'old reply')], [253, prompt('CLICK')]],
+  firstInterrupted: [[261, prompt('A')], [262, prompt('CLICK')]],
+  first: [[271, prompt('CLICK')]],
+  // Forks of `clean` cut where the new code would cut it (its boundary 204).
+  nestedEmpty: [[281, prompt('CLICK')]],
+  nestedOwnPrompt: [[291, prompt('A')], [292, prompt('CLICK')]],
+  // A fork of p stored at the clicked row 8, after interrupted prompt 7.
+  misaligned: [[301, prompt('CLICK')]],
+  orphan: [[311, prompt('CLICK')]],
+  ordinaryBranch: [[321, prompt('CLICK')]],
+  // A waiting tool call older than one 200-row page of entries.
+  pageSpanning: [[1001, prompt('A')], [1002, t('old', { toolUse: 'old-tool' })],
+    ...Array.from({ length: 210 }, (_, i) => [1003 + i, t(`e${i}`)] as [number, Row]), [1213, prompt('CLICK')]],
+};
+const tableSession = (id: string, extra: Partial<ForkSessionRecord> = {}): ForkSessionRecord =>
+  ({ id, provider: 'claude-code', title: id, providerSessionId: 'sdk-t', workspacePath: '/ws', ...extra });
+for (const id of Object.keys(TABLE)) sessions[id] = tableSession(id);
+Object.assign(sessions.nestedEmpty, { branchedFromSessionId: 'clean', branchPointMessageId: 204 });
+Object.assign(sessions.nestedOwnPrompt, { branchedFromSessionId: 'clean', branchPointMessageId: 204 });
+Object.assign(sessions.misaligned, { branchedFromSessionId: 'p', branchPointMessageId: 8 });
+Object.assign(sessions.orphan, { branchedFromSessionId: 'gone', branchPointMessageId: 5 });
+Object.assign(sessions.ordinaryBranch, { branchedFromSessionId: 'clean' });
 const getSession = async (id: string) => sessions[id] ?? null;
 
 describe.each(['pglite', 'sqlite'] as const)('fork point on %s', (backend) => {
@@ -117,12 +155,13 @@ describe.each(['pglite', 'sqlite'] as const)('fork point on %s', (backend) => {
   beforeEach(async () => {
     ({ db, close } = await openBackend(backend));
     if (backend === 'sqlite') {
-      for (const s of ['p', 'f', 'codex']) {
+      for (const s of Object.keys(sessions)) {
         await db.query('INSERT INTO ai_sessions (id, workspace_id, provider, title) VALUES ($1, $2, $3, $4)', [s, '/ws', sessions[s].provider, s]);
       }
     }
     await insertRows(db, 'p', PARENT_ROWS);
     await insertRows(db, 'f', FORK_ROWS);
+    for (const [id, rows] of Object.entries(TABLE)) await insertRows(db, id, rows);
     fixtureDb.current = db;
     clearForkHistoryCache();
   });
@@ -158,45 +197,98 @@ describe.each(['pglite', 'sqlite'] as const)('fork point on %s', (backend) => {
     expect(rows.map(r => r.id)).toEqual([101, 102, 103, 104]);
   });
 
-  const pointAt = (session: string, row: number) => resolveProviderForkPoint(db, getSession, sessions[session], row);
+  const clickedRow = (session: string) => TABLE[session].find(([, row]) => row.content === prompt('CLICK').content)![0];
 
-  it('cuts the provider conversation at the reply before the clicked prompt', async () => {
-    expect(await pointAt('p', 3)).toEqual({ providerSessionId: 'sdk-old', upToMessageId: 'a1', dir: '/wt' });
-    expect(await pointAt('p', 14)).toEqual({ providerSessionId: 'sdk-p', upToMessageId: 'a5', dir: '/wt' });
+  /**
+   * The newest conversation row the fork shows (a prompt or a chain entry's
+   * uuid), read the way the display reads ancestors: nearest ancestor first.
+   */
+  async function lastShownRow(start: { branchedFromSessionId?: string; branchPointMessageId?: number }): Promise<string | null> {
+    let current = start;
+    while (current.branchedFromSessionId && current.branchPointMessageId != null) {
+      const { rows } = await db.query<any>(
+        'SELECT id, direction, content, provider_message_id FROM ai_agent_messages WHERE session_id = $1 AND id < $2 ORDER BY id DESC',
+        [current.branchedFromSessionId, current.branchPointMessageId],
+      );
+      for (const row of rows) {
+        if (row.direction === 'input') return `prompt ${row.id}`;
+        const chunk = JSON.parse(row.content);
+        if ((chunk.type === 'assistant' || chunk.type === 'user') && !chunk.parent_tool_use_id) return row.provider_message_id ?? chunk.uuid ?? `entry ${row.id} with no id`;
+      }
+      current = sessions[current.branchedFromSessionId];
+    }
+    return null;
+  }
+
+  /** Fork at the session's CLICK row: the failure, or the provider cut next to the last shown row. */
+  async function forkAtClick(session: string) {
+    const forkProviderSession = vi.fn(async (_point: { upToMessageId: string }) => 'sdk-new');
+    const branchSession = vi.fn(async (..._args: unknown[]) => ({ id: 'new' }));
+    try {
+      await forkSessionFromMessage({ db, getSession, forkProviderSession, branchSession }, { parentSessionId: session, branchPointMessageId: clickedRow(session) });
+    } catch (error) {
+      expect(error).toBeInstanceOf(ForkFromMessageError);
+      expect(forkProviderSession).not.toHaveBeenCalled();
+      expect(branchSession).not.toHaveBeenCalled();
+      return 'fails visibly';
+    }
+    const [, branchPointMessageId, , options] = branchSession.mock.calls[0] as [string, number, string, { providerSessionId?: string }];
+    const cut = forkProviderSession.mock.calls[0]?.[0] as { upToMessageId: string } | undefined;
+    expect(options.providerSessionId).toBe(cut ? 'sdk-new' : undefined);
+    return { cut: cut?.upToMessageId ?? null, lastShown: await lastShownRow({ branchedFromSessionId: session, branchPointMessageId }) };
+  }
+
+  it.each([
+    ['a clean turn boundary', 'clean', { cut: 'ca1', lastShown: 'ca1' }],
+    ['a tool call still waiting before the click', 'pendingTool', { cut: 'pb1', lastShown: 'pb1' }],
+    ['an interrupted prompt with no output before the click', 'interrupted', { cut: 'ia1', lastShown: 'ia1' }],
+    ['a prompt steered into a running turn', 'steered', { cut: 'sa1', lastShown: 'sa1' }],
+    ['a waiting tool call older than the newest page', 'pageSpanning', { cut: 'e209', lastShown: 'e209' }],
+    ['a reply saved before uuids were stamped, with the uuid in its chunk', 'legacyUuid', { cut: 'la1', lastShown: 'la1' }],
+    ['a nested fork with no rows of its own', 'nestedEmpty', { cut: 'ca1', lastShown: 'ca1' }],
+    ['a nested fork whose own rows hold only an interrupted prompt', 'nestedOwnPrompt', { cut: 'ca1', lastShown: 'ca1' }],
+    ['the first message', 'first', { cut: null, lastShown: null }],
+    ['a reply with no provider message id', 'noUuid', 'fails visibly'],
+    ['only an interrupted prompt before the click', 'firstInterrupted', 'fails visibly'],
+    ['a fork whose stored boundary does not line up with its parent\'s conversation', 'misaligned', 'fails visibly'],
+    ['a fork whose parent was deleted', 'orphan', 'fails visibly'],
+    ['a Branch from the end with nothing of its own before the click', 'ordinaryBranch', 'fails visibly'],
+  ] as const)('%s: the provider cut is the last shown row, or the fork fails visibly', async (_name, session, expected) => {
+    expect(await forkAtClick(session)).toEqual(expected);
   });
 
-  it('has no history for the first message', async () => {
-    expect(await pointAt('p', 1)).toBeNull();
-  });
-
-  it('forks after an interrupted turn at the last complete entry before it', async () => {
-    expect((await pointAt('p', 7))?.upToMessageId).toBe('a3');
-    expect((await pointAt('p', 8))?.upToMessageId).toBe('a3');
-  });
-
-  it('never cuts between a tool call and its result for a prompt steered into a running turn', async () => {
-    expect((await pointAt('p', 10))?.upToMessageId).toBe('a3');
-  });
-
-  it('resolves a fork of a fork in the ancestor when the fork has nothing of its own before the click', async () => {
-    expect(await pointAt('f', 101)).toEqual({ providerSessionId: 'sdk-p', upToMessageId: 'a3', dir: '/wt' });
-    expect(await pointAt('f', 103)).toEqual({ providerSessionId: 'sdk-f', upToMessageId: 'fa1', dir: '/ws' });
-  });
-
-  it('forks the provider at the click and stores the new id on the new session', async () => {
+  it('forks the provider in the file and directory of the session that holds the cut', async () => {
     const forkProviderSession = vi.fn(async () => 'sdk-new');
     const branchSession = vi.fn(async () => ({ id: 'new' }));
-    await forkSessionFromMessage({ db, getSession, forkProviderSession, branchSession }, { parentSessionId: 'p', branchPointMessageId: 8, workspacePath: '/ws' });
-    expect(forkProviderSession).toHaveBeenCalledWith({ providerSessionId: 'sdk-p', upToMessageId: 'a3', dir: '/wt' });
-    expect(branchSession).toHaveBeenCalledWith('p', 8, '/ws', { providerSessionId: 'sdk-new' });
+    await forkSessionFromMessage({ db, getSession, forkProviderSession, branchSession }, { parentSessionId: 'p', branchPointMessageId: 3, workspacePath: '/ws' });
+    expect(forkProviderSession).toHaveBeenCalledWith({ providerSessionId: 'sdk-old', upToMessageId: 'a1', dir: '/wt' });
+    expect(branchSession).toHaveBeenCalledWith('p', 3, '/ws', { providerSessionId: 'sdk-new' });
   });
 
-  it('creates a fork with no provider session for the first message', async () => {
-    const forkProviderSession = vi.fn();
+  it('two quick requests for the same message make one fork and get the same session; a later one makes another', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const forkProviderSession = vi.fn(async () => { await gate; return 'sdk-new'; });
+    let created = 0;
+    const branchSession = vi.fn(async () => ({ id: `new-${++created}` }));
+    const deps = { db, getSession, forkProviderSession, branchSession };
+    const args = { parentSessionId: 'p', branchPointMessageId: 14 };
+    const first = forkSessionFromMessage(deps, args);
+    const second = forkSessionFromMessage(deps, args);
+    release();
+    expect(await Promise.all([first, second])).toEqual([{ id: 'new-1' }, { id: 'new-1' }]);
+    expect(forkProviderSession).toHaveBeenCalledTimes(1);
+    expect(branchSession).toHaveBeenCalledTimes(1);
+    expect(await forkSessionFromMessage(deps, args)).toEqual({ id: 'new-2' });
+  });
+
+  it('a failed request does not block a later one for the same message', async () => {
     const branchSession = vi.fn(async () => ({ id: 'new' }));
-    await forkSessionFromMessage({ db, getSession, forkProviderSession, branchSession }, { parentSessionId: 'p', branchPointMessageId: 1 });
-    expect(forkProviderSession).not.toHaveBeenCalled();
-    expect(branchSession).toHaveBeenCalledWith('p', 1, undefined, { providerSessionId: undefined });
+    const failing = vi.fn(async () => { throw new ForkFromMessageError('not found'); });
+    await expect(forkSessionFromMessage({ db, getSession, forkProviderSession: failing, branchSession }, { parentSessionId: 'p', branchPointMessageId: 14 }))
+      .rejects.toThrow('not found');
+    await expect(forkSessionFromMessage({ db, getSession, forkProviderSession: async () => 'sdk-new', branchSession }, { parentSessionId: 'p', branchPointMessageId: 14 }))
+      .resolves.toEqual({ id: 'new' });
   });
 
   it('refuses unsupported providers and rows outside the parent with a reason', async () => {

@@ -1,22 +1,29 @@
 /**
- * Fork from a message (#2117): the main-process half.
+ * Fork from a message (#2117, #1904): the main-process half.
  *
- * The user clicks one of their own prompts. The new session's history ends
- * just before it, on two sides:
+ * The user clicks one of their own prompts. One boundary is computed here,
+ * and both the provider conversation and the fork's shown history derive
+ * from it, so what the fork shows above the divider is what the forked
+ * provider conversation contains:
  *
- * - Display: the fork shows the parent's rows with `id < branchPointMessageId`
- *   (see forkTranscriptHistory.ts). `branchPointMessageId` is the clicked
- *   prompt's `ai_agent_messages` input row id.
- * - Provider: the agent's memory is the parent's Claude session up to the last
- *   complete chain entry before that prompt. That entry is found here from the
- *   parent's stored output rows (each stores its SDK uuid as
- *   `provider_message_id`), and the SDK's `forkSession` copies the conversation
- *   up to it into a new provider session when the user clicks. The fork stores
- *   that id as its own and resumes it; nothing is resolved later, so the
- *   parent can keep running without moving the fork point.
+ * - The cut is the newest main-chain entry (an assistant chunk or a user
+ *   tool-result echo, each stored with its SDK uuid) before the clicked
+ *   prompt. The SDK's `forkSession` copies the conversation up to it,
+ *   inclusive, when the user clicks; the fork stores the new id as its own.
+ * - The shown history ends at the first prompt row after that entry, or at
+ *   the clicked prompt when none sits between. `branchPointMessageId` stores
+ *   that row's id: the fork shows the parent's rows with a lower id. A prompt
+ *   that produced no entry (interrupted, or steered and not yet echoed) sits
+ *   after the cut, so it is not shown either.
  *
- * Any failure is thrown with a reason the user sees; nothing falls back to
- * forking from the end.
+ * A cut after a tool call whose result is not in the copy is kept as is: the
+ * Claude Code CLI fills such a call on resume with a "result not in this
+ * copy" tool result. That repair has not been exercised against a live
+ * session from here.
+ *
+ * Any case that cannot be resolved is thrown with a reason the user sees,
+ * before any session is created; nothing falls back to forking from the end
+ * or to a fresh conversation.
  */
 
 import { forkSession } from '@anthropic-ai/claude-agent-sdk';
@@ -44,8 +51,13 @@ export type GetForkSession = (sessionId: string) => Promise<ForkSessionRecord | 
 /** Bounds every ancestor walk: a fork of a fork of ... */
 export const MAX_FORK_DEPTH = 8;
 
-const POINT_PAGE_SIZE = 200;
-const POINT_MAX_PAGES = 10;
+const SCAN_PAGE_SIZE = 200;
+/**
+ * How many rows below the click the scan reads looking for the cut. Rows
+ * between the cut and the click are prompts and bookkeeping rows only, so a
+ * real conversation never comes near this; beyond it the fork fails.
+ */
+const SCAN_MAX_PAGES = 10;
 
 export class ForkFromMessageError extends Error {}
 
@@ -58,20 +70,30 @@ export interface ProviderForkPoint {
   dir: string;
 }
 
-interface OutputRow {
+/**
+ * Where a fork at a clicked prompt is cut. `empty`: no row at all precedes
+ * the prompt anywhere in the ancestry, so the fork starts a new provider
+ * conversation and shows no history. `cut`: the provider point, and the
+ * `branchPointMessageId` the fork stores so its shown history ends there too.
+ */
+export type ForkBoundary =
+  | { kind: 'empty' }
+  | { kind: 'cut'; point: ProviderForkPoint; branchPointMessageId: number };
+
+interface ScannedRow {
   id: number | string;
+  direction: string;
   content: string;
-  provider_message_id: string;
+  provider_message_id: string | null;
 }
 
 interface ChainEntry {
-  uuid: string;
+  uuid?: string;
   providerSessionId?: string;
-  toolUseIds: string[];
-  toolResultIds: string[];
 }
 
-function parseChainEntry(row: OutputRow): ChainEntry | null {
+/** A main-chain conversation entry, or null for any other output row. */
+function parseChainEntry(row: ScannedRow): ChainEntry | null {
   let chunk: any;
   try {
     chunk = JSON.parse(row.content);
@@ -80,95 +102,130 @@ function parseChainEntry(row: OutputRow): ChainEntry | null {
   }
   // Only main-chain entries: subagent messages live in their own files.
   if (!chunk || (chunk.type !== 'assistant' && chunk.type !== 'user') || chunk.parent_tool_use_id) return null;
-  const blocks: any[] = Array.isArray(chunk.message?.content) ? chunk.message.content : [];
+  // provider_message_id is the chunk's uuid; rows saved before it was stamped still carry it in the chunk.
+  const uuid = row.provider_message_id || (typeof chunk.uuid === 'string' && chunk.uuid ? chunk.uuid : undefined);
   return {
-    uuid: row.provider_message_id,
-    providerSessionId: typeof chunk.session_id === 'string' ? chunk.session_id : undefined,
-    toolUseIds: blocks.filter(b => b?.type === 'tool_use' && b.id).map(b => String(b.id)),
-    toolResultIds: blocks.filter(b => b?.type === 'tool_result' && b.tool_use_id).map(b => String(b.tool_use_id)),
+    uuid,
+    providerSessionId: typeof chunk.session_id === 'string' && chunk.session_id ? chunk.session_id : undefined,
   };
 }
 
-/**
- * The newest main-chain entry, in chronological `entries`, after which no
- * tool_use is waiting for its result. Forking at an assistant tool_use whose
- * result is missing would leave the API a dangling tool call, which is what a
- * prompt steered into a running turn or an interrupted tool would produce.
- */
-export function pickResolvedEntry(entries: ChainEntry[]): ChainEntry | null {
-  const pending = new Set<string>();
-  let point: ChainEntry | null = null;
-  for (const entry of entries) {
-    for (const id of entry.toolUseIds) pending.add(id);
-    for (const id of entry.toolResultIds) pending.delete(id);
-    if (pending.size === 0) point = entry;
-  }
-  return point;
-}
+type SessionScan =
+  /** `endBefore`: the first row of this session after the entry that is not shown. */
+  | { kind: 'entry'; entry: ChainEntry & { uuid: string }; endBefore: number }
+  /** No entry before `before`. `oldestRowId` is the session's first row there, if it has any. */
+  | { kind: 'none'; oldestRowId: number | null };
 
 /**
- * The provider point in one session: the last complete chain entry among its
- * rows below `beforeRowId`. Reads newest first through the (session_id, id)
- * index, a page at a time, and stops at the first page that yields a point.
+ * The newest main-chain entry of `sessionId` below `before`, read newest first
+ * through the (session_id, id) index, and the first prompt row after it.
  */
-export async function findProviderPointBefore(
-  db: ForkQueryDb,
-  sessionId: string,
-  beforeRowId: number,
-): Promise<{ uuid: string; providerSessionId?: string } | null> {
-  const newestFirst: ChainEntry[] = [];
-  let cursor = beforeRowId;
-  for (let page = 0; page < POINT_MAX_PAGES; page++) {
-    const { rows } = await db.query<OutputRow>(
-      `SELECT id, content, provider_message_id
+export async function scanSessionForCut(db: ForkQueryDb, sessionId: string, before: number): Promise<SessionScan> {
+  let cursor = before;
+  let firstPromptAfter: number | null = null;
+  let oldest: number | null = null;
+  for (let page = 0; page < SCAN_MAX_PAGES; page++) {
+    const { rows } = await db.query<ScannedRow>(
+      `SELECT id, direction, content, provider_message_id
          FROM ai_agent_messages
-        WHERE session_id = $1 AND id < $2 AND direction = 'output' AND provider_message_id IS NOT NULL
+        WHERE session_id = $1 AND id < $2
         ORDER BY id DESC
         LIMIT $3`,
-      [sessionId, cursor, POINT_PAGE_SIZE],
+      [sessionId, cursor, SCAN_PAGE_SIZE],
     );
     for (const row of rows) {
+      const id = Number(row.id);
+      oldest = id;
+      if (row.direction === 'input') {
+        firstPromptAfter = id;
+        continue;
+      }
+      if (row.direction !== 'output') continue;
       const entry = parseChainEntry(row);
-      if (entry) newestFirst.push(entry);
+      if (!entry) continue;
+      if (!entry.uuid) {
+        throw new ForkFromMessageError(
+          'The agent reply before this message was saved without the id needed to fork it. Fork from a later message.',
+        );
+      }
+      return { kind: 'entry', entry: { ...entry, uuid: entry.uuid }, endBefore: firstPromptAfter ?? before };
     }
-    const point = pickResolvedEntry([...newestFirst].reverse());
-    if (point) return { uuid: point.uuid, providerSessionId: point.providerSessionId };
-    if (rows.length < POINT_PAGE_SIZE) return null;
-    cursor = Number(rows[rows.length - 1].id);
+    if (rows.length < SCAN_PAGE_SIZE) return { kind: 'none', oldestRowId: oldest };
+    cursor = oldest!;
   }
-  return null;
+  throw new ForkFromMessageError(
+    'The agent reply before this message is too far back to find. Fork from a later message.',
+  );
 }
 
+const MISALIGNED =
+  'This conversation was forked at a point that does not line up with the agent\'s saved conversation, so it cannot be forked here. Fork from a later message.';
+
 /**
- * Resolve where the provider conversation is cut for a fork at
- * `boundaryRowId` in `parentSessionId`. Returns null when nothing comes before
- * the clicked prompt anywhere in the ancestry: the fork has no history.
+ * Resolve the one boundary for a fork at the prompt whose input row is
+ * `clickedRowId` in `parent`. Walks into the ancestry while nothing of a
+ * session's own conversation precedes the point. Throws ForkFromMessageError
+ * for every case it cannot resolve.
  */
-export async function resolveProviderForkPoint(
+export async function resolveForkBoundary(
   db: ForkQueryDb,
   getSession: GetForkSession,
   parent: ForkSessionRecord,
-  boundaryRowId: number,
-): Promise<ProviderForkPoint | null> {
-  let session: ForkSessionRecord | null | undefined = parent;
-  let before = boundaryRowId;
-  for (let depth = 0; session && depth <= MAX_FORK_DEPTH; depth++) {
-    const point = await findProviderPointBefore(db, session.id, before);
-    if (point) {
-      const providerSessionId = point.providerSessionId ?? session.providerSessionId;
+  clickedRowId: number,
+): Promise<ForkBoundary> {
+  let session: ForkSessionRecord = parent;
+  let before = clickedRowId;
+  // The new fork's stored boundary when the cut lands in an ancestor: the
+  // parent's first row, so nothing of the parent after the cut is shown.
+  let storedBoundary = clickedRowId;
+  let sawRows = false;
+  for (let depth = 0; depth <= MAX_FORK_DEPTH; depth++) {
+    const scan = await scanSessionForCut(db, session.id, before);
+    if (scan.kind === 'entry') {
+      // An ancestor's rows below its descendant's boundary are all shown, so
+      // the cut must be the last thing among them.
+      if (depth > 0 && scan.endBefore !== before) throw new ForkFromMessageError(MISALIGNED);
+      const providerSessionId = scan.entry.providerSessionId ?? session.providerSessionId;
       const dir = session.worktreePath || session.workspacePath;
       if (!providerSessionId || !dir) {
         throw new ForkFromMessageError('This conversation has no saved agent session to fork from.');
       }
-      return { providerSessionId, upToMessageId: point.uuid, dir };
+      return {
+        kind: 'cut',
+        point: { providerSessionId, upToMessageId: scan.entry.uuid, dir },
+        branchPointMessageId: depth === 0 ? scan.endBefore : storedBoundary,
+      };
     }
-    // Nothing of this session's own comes before the point. If it is itself
-    // a fork from a message, its history is its parent's up to its own point.
-    if (!session.branchedFromSessionId || session.branchPointMessageId == null) return null;
+    if (scan.oldestRowId != null) {
+      sawRows = true;
+      // Rows here would show after a cut in an ancestor. The new fork hides
+      // the parent's; an ancestor's are already fixed by its descendant.
+      if (depth === 0) storedBoundary = scan.oldestRowId;
+      else throw new ForkFromMessageError(MISALIGNED);
+    }
+    if (!session.branchedFromSessionId) {
+      if (sawRows) {
+        throw new ForkFromMessageError(
+          'The agent has no saved reply before this message, so its conversation cannot be cut here. Fork from a later message.',
+        );
+      }
+      return { kind: 'empty' };
+    }
+    if (session.branchPointMessageId == null) {
+      // A Branch from the end: its agent conversation carries its parent's
+      // history, which its own rows do not show.
+      throw new ForkFromMessageError(
+        'This conversation was branched from another one and has no agent reply of its own before this message. Fork from a later message.',
+      );
+    }
     before = session.branchPointMessageId;
-    session = await getSession(session.branchedFromSessionId);
+    const ancestor = await getSession(session.branchedFromSessionId);
+    if (!ancestor) {
+      throw new ForkFromMessageError('The conversation this one was forked from no longer exists, so it cannot be forked here.');
+    }
+    session = ancestor;
   }
-  return null;
+  throw new ForkFromMessageError('This conversation is forked too many times over to fork from this message.');
 }
 
 /** The SDK's fork, seamed for tests. */
@@ -197,11 +254,28 @@ export interface ForkFromMessageDeps {
   ) => Promise<{ id: string }>;
 }
 
+/** One operation per parent session and message while it runs (#1904). */
+const inFlightForks = new Map<string, Promise<unknown>>();
+
 /**
  * Create a session forked from `parentSessionId` just before the prompt whose
- * input row is `branchPointMessageId`.
+ * input row is `branchPointMessageId`. A second request for the same session
+ * and message while the first runs gets the first one's result, so a double
+ * click makes one fork. A later request, after it settled, makes a new one.
  */
-export async function forkSessionFromMessage<T extends { id: string }>(
+export function forkSessionFromMessage<T extends { id: string }>(
+  deps: Omit<ForkFromMessageDeps, 'branchSession'> & { branchSession: (...args: Parameters<ForkFromMessageDeps['branchSession']>) => Promise<T> },
+  args: { parentSessionId: string; branchPointMessageId: number; workspacePath?: string },
+): Promise<T> {
+  const key = `${args.parentSessionId}\u0000${args.branchPointMessageId}`;
+  const running = inFlightForks.get(key);
+  if (running) return running as Promise<T>;
+  const operation = runForkFromMessage(deps, args).finally(() => inFlightForks.delete(key));
+  inFlightForks.set(key, operation);
+  return operation;
+}
+
+async function runForkFromMessage<T extends { id: string }>(
   deps: Omit<ForkFromMessageDeps, 'branchSession'> & { branchSession: (...args: Parameters<ForkFromMessageDeps['branchSession']>) => Promise<T> },
   args: { parentSessionId: string; branchPointMessageId: number; workspacePath?: string },
 ): Promise<T> {
@@ -218,7 +292,10 @@ export async function forkSessionFromMessage<T extends { id: string }>(
   if (!row || row.session_id !== parent.id || row.direction !== 'input') {
     throw new ForkFromMessageError('That message is no longer part of this session.');
   }
-  const point = await resolveProviderForkPoint(deps.db, deps.getSession, parent, args.branchPointMessageId);
-  const providerSessionId = point ? await deps.forkProviderSession(point) : undefined;
-  return deps.branchSession(parent.id, args.branchPointMessageId, args.workspacePath, { providerSessionId });
+  const boundary = await resolveForkBoundary(deps.db, deps.getSession, parent, args.branchPointMessageId);
+  if (boundary.kind === 'empty') {
+    return deps.branchSession(parent.id, args.branchPointMessageId, args.workspacePath, { providerSessionId: undefined });
+  }
+  const providerSessionId = await deps.forkProviderSession(boundary.point);
+  return deps.branchSession(parent.id, boundary.branchPointMessageId, args.workspacePath, { providerSessionId });
 }
