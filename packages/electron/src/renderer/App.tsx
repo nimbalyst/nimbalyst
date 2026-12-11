@@ -135,6 +135,7 @@ import { initRailProjectListeners } from './store/listeners/railProjectListeners
 import { initProjectMoveListeners } from './store/listeners/projectMoveListeners';
 import { initCodexUsageListeners } from './store/listeners/codexUsageListeners';
 import { initGeminiUsageListeners } from './store/listeners/geminiUsageListeners';
+import { initModelCatalogListeners } from './store/listeners/modelCatalogListeners';
 import { initFileOpenListeners } from './store/listeners/fileOpenListeners';
 import { initFileChangeListeners } from './store/listeners/fileChangeListeners';
 import { initMcpListeners } from './store/listeners/mcpListeners';
@@ -449,6 +450,7 @@ export default function App() {
     const cleanupProjectMoves = initProjectMoveListeners();
     const cleanupCodex = initCodexUsageListeners();
     const cleanupGemini = initGeminiUsageListeners();
+    const cleanupModelCatalog = initModelCatalogListeners();
     const cleanupFileOpen = initFileOpenListeners();
     const cleanupFileChange = initFileChangeListeners();
     const cleanupAgentBrowserTabs = initAgentBrowserTabListeners();
@@ -510,6 +512,7 @@ export default function App() {
       cleanupProjectMoves?.();
       cleanupCodex?.();
       cleanupGemini?.();
+      cleanupModelCatalog?.();
       cleanupFileOpen();
       cleanupFileChange?.();
       cleanupAgentBrowserTabs();
