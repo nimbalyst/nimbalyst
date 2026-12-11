@@ -71,6 +71,8 @@ interface WorkstreamEditorTabsProps {
   workspacePath: string;
   basePath?: string; // Optional base path for file operations (defaults to workspacePath). Used for worktrees.
   isActive?: boolean;
+  /** View > Next/Previous Tab move these tabs only while this returns true. */
+  ownsTabNavigation?: () => boolean;
   onSwitchToAgentMode?: (planDocumentPath?: string, sessionId?: string) => void;
   onOpenSessionInChat?: (sessionId: string) => void;
   onBeforeMove?: () => void;
@@ -86,6 +88,7 @@ interface WorkstreamEditorTabsInnerProps {
   workspacePath: string;
   basePath: string; // Base path for TabContent (workspacePath or worktreePath)
   isActive: boolean;
+  ownsTabNavigation?: () => boolean;
   onSwitchToAgentMode?: (planDocumentPath?: string, sessionId?: string) => void;
   onOpenSessionInChat?: (sessionId: string) => void;
   onBeforeMove?: () => void;
@@ -93,13 +96,13 @@ interface WorkstreamEditorTabsInnerProps {
 }
 
 const WorkstreamEditorTabsInner = forwardRef<WorkstreamEditorTabsRef, WorkstreamEditorTabsInnerProps>(
-  function WorkstreamEditorTabsInner({ workstreamId, workspacePath, basePath, isActive, onSwitchToAgentMode, onOpenSessionInChat, onTabDoubleClick, onBeforeMove }, ref) {
+  function WorkstreamEditorTabsInner({ workstreamId, workspacePath, basePath, isActive, ownsTabNavigation, onSwitchToAgentMode, onOpenSessionInChat, onTabDoubleClick, onBeforeMove }, ref) {
     const { tabs, activeTabId } = useTabs();
     const filePlacement = useAtomValue(agentFilePlacementAtom);
     const revealEditor = useSetAtom(revealWorkstreamEditorAtom);
     const { openQuickOpen } = useNavigationDialogs();
     const tabsActions = useTabsActions();
-    useTabNavigationShortcuts(isActive);
+    useTabNavigationShortcuts(isActive, ownsTabNavigation);
     const setTabCount = useSetAtom(setSessionTabCountAtom);
     const workstreamState = useAtomValue(workstreamStateAtom(workstreamId));
     const setWorkstreamResources = useSetAtom(setWorkstreamResourcesAtom);
@@ -481,7 +484,7 @@ const WorkstreamEditorTabsInner = forwardRef<WorkstreamEditorTabsRef, Workstream
  * the workstreamState atom (workstreamStates workspace-state key).
  */
 export const WorkstreamEditorTabs = forwardRef<WorkstreamEditorTabsRef, WorkstreamEditorTabsProps>(
-  function WorkstreamEditorTabs({ workstreamId, workspacePath, basePath, isActive = true, onSwitchToAgentMode, onOpenSessionInChat, onTabDoubleClick, onBeforeMove }, ref) {
+  function WorkstreamEditorTabs({ workstreamId, workspacePath, basePath, isActive = true, ownsTabNavigation, onSwitchToAgentMode, onOpenSessionInChat, onTabDoubleClick, onBeforeMove }, ref) {
     const innerRef = useRef<WorkstreamEditorTabsRef>(null);
     // Use basePath if provided, otherwise fall back to workspacePath
     const effectiveBasePath = basePath || workspacePath;
@@ -504,6 +507,7 @@ export const WorkstreamEditorTabs = forwardRef<WorkstreamEditorTabsRef, Workstre
           workspacePath={workspacePath}
           basePath={effectiveBasePath}
           isActive={isActive}
+          ownsTabNavigation={ownsTabNavigation}
           onSwitchToAgentMode={onSwitchToAgentMode}
           onOpenSessionInChat={onOpenSessionInChat}
           onTabDoubleClick={onTabDoubleClick}

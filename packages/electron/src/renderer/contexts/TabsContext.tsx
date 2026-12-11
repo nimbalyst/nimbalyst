@@ -1001,8 +1001,12 @@ export function useTabsActions() {
  * Own the application-menu tab navigation events for one active tab context.
  * Modes stay mounted while hidden, so inactive contexts must not register.
  */
-export function useTabNavigationShortcuts(isActive: boolean): void {
+export function useTabNavigationShortcuts(isActive: boolean, ownsNavigation?: () => boolean): void {
   const context = useContext(TabsContext);
+  // Read at event time: a strip that shares a mode with another strip (Agent
+  // mode's editor and session tabs, #1671) only moves while it has focus.
+  const ownsNavigationRef = React.useRef(ownsNavigation);
+  ownsNavigationRef.current = ownsNavigation;
   if (!context) {
     throw new Error('useTabNavigationShortcuts must be used within a TabsProvider');
   }
@@ -1013,6 +1017,7 @@ export function useTabNavigationShortcuts(isActive: boolean): void {
     if (!isActive) return;
 
     const navigate = (offset: -1 | 1) => {
+      if (ownsNavigationRef.current && !ownsNavigationRef.current()) return;
       const snapshot = getSnapshot();
       if (!snapshot.activeTabId || snapshot.tabOrder.length < 2) return;
 

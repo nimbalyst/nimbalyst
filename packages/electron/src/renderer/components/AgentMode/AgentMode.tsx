@@ -502,6 +502,18 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
     }
   }, [requestedSessionId, setRequestedSessionId, dispatchOpenSessionInTab]);
 
+  // View > Next Tab / Previous Tab. Editor and Collab mode register the same
+  // menu events through useTabNavigationShortcuts; Agent mode had none (#1671).
+  useEffect(() => {
+    if (!isActive) return;
+    const cleanupNext = window.electronAPI?.onNextTab?.(() => workstreamPanelRef.current?.stepTab(1));
+    const cleanupPrevious = window.electronAPI?.onPreviousTab?.(() => workstreamPanelRef.current?.stepTab(-1));
+    return () => {
+      cleanupNext?.();
+      cleanupPrevious?.();
+    };
+  }, [isActive]);
+
   // Expose ref methods. All implementations dispatch to action atoms; the
   // setter identities returned by useSetAtom are stable, so the deps array
   // does not churn.
@@ -519,12 +531,8 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
     reopenLastClosedSession: () => {
       // TODO: Implement closed session stack
     },
-    nextTab: () => {
-      // TODO: Implement tab navigation
-    },
-    previousTab: () => {
-      // TODO: Implement tab navigation
-    },
+    nextTab: () => workstreamPanelRef.current?.stepTab(1),
+    previousTab: () => workstreamPanelRef.current?.stepTab(-1),
     toggleRightPanel: () => {
       if (selectedWorkstreamId && !isSelectedMetaAgent) {
         toggleFilesSidebar(selectedWorkstreamId);
