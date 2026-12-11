@@ -342,7 +342,8 @@ export const deleteSessionActionAtom = atom(null, async (get, set, sessionId: st
     if (result.success) {
       set(removeSessionFullAtom, sessionId);
       // A deleted session never comes back, so its place in the manual order goes too (#2028).
-      void set(forgetDeletedSessionsInManualOrderAtom, [sessionId]);
+      // The workspace is the one the delete started in; the user may have switched since.
+      void set(forgetDeletedSessionsInManualOrderAtom, [sessionId], workspacePath);
       const selected = get(selectedWorkstreamAtom(workspacePath));
       if (selected?.id === sessionId) {
         set(setSelectedWorkstreamAtom, { workspacePath, selection: null });

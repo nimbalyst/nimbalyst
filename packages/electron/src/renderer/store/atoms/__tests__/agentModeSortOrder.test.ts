@@ -137,4 +137,35 @@ describe('session history layout persistence across windows (#2028)', () => {
     await a.set(forgetDeletedSessionsInManualOrderAtom, []);
     expect(persisted.agenticCodingWindowState.sessionHistoryLayout.manualOrder).toEqual(['kept-archived', 'other']);
   });
+
+  it('a delete that finishes after the window switched workspace prunes the workspace it started in', async () => {
+    const OTHER = '/other-workspace';
+    const orders: Record<string, string[]> = { [WORKSPACE]: ['keep', 'deleted'], [OTHER]: ['deleted', 'theirs'] };
+    let finishDelete: () => void = () => {};
+    const invoke = vi.fn(async (channel: string, path: string, updates?: any) => {
+      if (channel === 'sessions:delete') {
+        await new Promise<void>((resolve) => { finishDelete = resolve; });
+        return { success: true };
+      }
+      if (channel === 'workspace:get-state') {
+        return { agenticCodingWindowState: { sessionHistoryLayout: { manualOrder: [...(orders[path] ?? [])] } } };
+      }
+      if (channel === 'workspace:update-state') {
+        const next = updates?.agenticCodingWindowState?.sessionHistoryLayout?.manualOrder;
+        if (next) orders[path] = next;
+      }
+      return { success: true };
+    });
+    vi.stubGlobal('window', { electronAPI: { invoke } });
+    const a = openWindow();
+
+    const deleting = a.set(deleteSessionActionAtom, 'deleted');
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('sessions:delete', 'deleted'));
+    a.set(activeWorkspacePathAtom, OTHER);
+    finishDelete();
+    await deleting;
+
+    await vi.waitFor(() => expect(orders[WORKSPACE]).toEqual(['keep']));
+    expect(orders[OTHER]).toEqual(['deleted', 'theirs']);
+  });
 });

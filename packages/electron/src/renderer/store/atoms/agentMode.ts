@@ -499,8 +499,16 @@ const manualOrderQueues = new Map<string, Promise<void>>();
  */
 export const updateManualSessionOrderAtom = atom(
   null,
-  (get, set, update: (saved: string[]) => string[]): Promise<void> => {
-    const workspacePath = get(activeWorkspacePathAtom);
+  (
+    get,
+    set,
+    update: (saved: string[]) => string[],
+    // The workspace whose order changes. Defaults to the active one; a caller
+    // that awaited something first passes the path it started with, because
+    // the active workspace may have changed in the meantime.
+    forWorkspacePath?: string,
+  ): Promise<void> => {
+    const workspacePath = forWorkspacePath ?? get(activeWorkspacePathAtom);
     if (!workspacePath) {
       console.warn('[agentMode] Cannot save manual order - no active workspace');
       return Promise.resolve();
@@ -538,9 +546,9 @@ export const updateManualSessionOrderAtom = atom(
  */
 export const forgetDeletedSessionsInManualOrderAtom = atom(
   null,
-  (_get, set, deletedIds: string[]): Promise<void> => {
+  (_get, set, deletedIds: string[], workspacePath?: string): Promise<void> => {
     const deleted = new Set(deletedIds);
-    return set(updateManualSessionOrderAtom, (saved) => saved.filter((id) => !deleted.has(id)));
+    return set(updateManualSessionOrderAtom, (saved) => saved.filter((id) => !deleted.has(id)), workspacePath);
   }
 );
 
