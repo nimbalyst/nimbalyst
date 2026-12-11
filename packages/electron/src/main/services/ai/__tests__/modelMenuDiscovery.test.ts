@@ -3,8 +3,19 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const { windows } = vi.hoisted(() => ({ windows: [] as Array<{ isDestroyed: () => boolean; webContents: { send: ReturnType<typeof vi.fn> } }> }));
 vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => windows } }));
+const { settingsSubscribers } = vi.hoisted(() => ({ settingsSubscribers: [] as Array<(key: string, value: unknown) => void> }));
+vi.mock('../../SettingsService', () => ({
+  getSettingsService: () => ({
+    subscribe: (fn: (key: string, value: unknown) => void) => {
+      settingsSubscribers.push(fn);
+      return () => {};
+    },
+  }),
+}));
+
 import { GeminiAntigravityProvider } from '@nimbalyst/runtime/ai/server/providers/GeminiAntigravityProvider';
 import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
+import { OpenAICodexACPProvider } from '@nimbalyst/runtime/ai/server/providers/OpenAICodexACPProvider';
 import {
   MODEL_CATALOG_CHANGED_CHANNEL,
   installModelCatalogBroadcast,
@@ -50,3 +61,27 @@ describe('installModelCatalogBroadcast', () => {
   });
 });
 
+// #1895: the Codex ACP menu lists what the adapter last reported. A change to
+// the provider's settings or its credential may change what it reports, so the
+// list falls back to the built-in one until the next session reports.
+describe('Codex ACP reported list and settings changes', () => {
+  it('drops the reported list and announces it when the ACP settings or OpenAI key change', async () => {
+    installModelCatalogBroadcast();
+    expect(settingsSubscribers).toHaveLength(1);
+    const notify = vi.spyOn(ModelRegistry, 'notifyCatalogChanged');
+    const report = { currentModelId: 'gpt-5.3-codex', availableModels: [{ modelId: 'gpt-5.3-codex', name: 'gpt-5.3-codex' }] };
+
+    OpenAICodexACPProvider.recordReportedModels(report);
+    settingsSubscribers[0]('ai.provider.claude-code', {});
+    expect((await OpenAICodexACPProvider.getModels()).map((m) => m.id)).toEqual(['openai-codex-acp:gpt-5.3-codex']);
+    expect(notify).not.toHaveBeenCalled();
+
+    settingsSubscribers[0]('ai.provider.openai-codex-acp', { enabled: true });
+    expect((await OpenAICodexACPProvider.getModels()).map((m) => m.id)).toContain('openai-codex-acp:gpt-5.6-sol');
+    expect(notify).toHaveBeenCalledWith('openai-codex-acp');
+
+    OpenAICodexACPProvider.recordReportedModels(report);
+    settingsSubscribers[0]('ai.apiKey.openai', 'sk-new');
+    expect((await OpenAICodexACPProvider.getModels()).map((m) => m.id)).toContain('openai-codex-acp:gpt-5.6-sol');
+  });
+});

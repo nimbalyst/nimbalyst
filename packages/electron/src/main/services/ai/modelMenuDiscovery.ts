@@ -1,6 +1,8 @@
 import { BrowserWindow } from 'electron';
 import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
 import { GeminiAntigravityProvider } from '@nimbalyst/runtime/ai/server/providers/GeminiAntigravityProvider';
+import { OpenAICodexACPProvider } from '@nimbalyst/runtime/ai/server/providers/OpenAICodexACPProvider';
+import { getSettingsService } from '../SettingsService';
 import { resolveProviderEnabled } from './modelEnablementFilter';
 
 /**
@@ -30,10 +32,25 @@ export function startServersForModelMenu(options: unknown, providerSettings: Rec
 
 let broadcastInstalled = false;
 
-/** Forward ModelRegistry catalog changes to every open window. Idempotent. */
+/**
+ * Settings that can change what the codex-acp adapter reports: its provider
+ * settings and the credential ModelRegistry hands it (the OpenAI key).
+ */
+const CODEX_ACP_CATALOG_SETTINGS = new Set(['ai.provider.openai-codex-acp', 'ai.apiKey.openai']);
+
+/**
+ * Forward ModelRegistry catalog changes to every open window, and drop the
+ * Codex ACP adapter's reported list when a setting that can change it does
+ * (the menu falls back to the built-in list until the next session reports).
+ * Idempotent.
+ */
 export function installModelCatalogBroadcast(): void {
   if (broadcastInstalled) return;
   broadcastInstalled = true;
+  getSettingsService().subscribe((key) => {
+    if (!CODEX_ACP_CATALOG_SETTINGS.has(key)) return;
+    if (OpenAICodexACPProvider.resetReportedModels()) ModelRegistry.notifyCatalogChanged('openai-codex-acp');
+  });
   ModelRegistry.onCatalogChanged((provider) => {
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) win.webContents.send(MODEL_CATALOG_CHANGED_CHANNEL, { provider });

@@ -254,9 +254,15 @@ export class OpenAICodexACPProvider extends BaseAgentProvider {
     return true;
   }
 
-  /** Test seam: forget what the adapter reported. */
-  static resetReportedModels(): void {
+  /**
+   * Forget what the adapter reported, so the menu shows the built-in list
+   * until the next session reports. Called when a setting that can change the
+   * adapter's answer changes. Returns true when there was a list to drop.
+   */
+  static resetReportedModels(): boolean {
+    const had = OpenAICodexACPProvider.reportedModels !== null;
     OpenAICodexACPProvider.reportedModels = null;
+    return had;
   }
 
   /**
@@ -414,7 +420,7 @@ export class OpenAICodexACPProvider extends BaseAgentProvider {
         ? await this.protocol.resumeSession(existingSessionId, sessionOptions)
         : await this.protocol.createSession(sessionOptions);
       if (OpenAICodexACPProvider.recordReportedModels((session.raw as { models?: unknown } | undefined)?.models)) {
-        void import('../ModelRegistry').then(({ ModelRegistry }) => ModelRegistry.clearCache('openai-codex-acp'));
+        void import('../ModelRegistry').then(({ ModelRegistry }) => ModelRegistry.notifyCatalogChanged('openai-codex-acp'));
       }
 
       this._initData = {
