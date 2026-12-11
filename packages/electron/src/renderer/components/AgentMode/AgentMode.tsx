@@ -59,6 +59,7 @@ import { initFileTreeListeners } from '../../store/listeners/fileTreeListeners';
 import { initSessionListListeners } from '../../store/listeners/sessionListListeners';
 import { initSessionTranscriptListeners } from '../../store/listeners/sessionTranscriptListeners';
 import { initTrayListeners, trayNewSessionRequestAtom } from '../../store/listeners/trayListeners';
+import { subscribeTabStepRequests } from '../../store/listeners/tabNavigationListeners';
 import { initDeepLinkListeners } from '../../store/listeners/deepLinkListeners';
 import {
   requestOpenSessionAtom,
@@ -504,14 +505,10 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
 
   // View > Next Tab / Previous Tab. Editor and Collab mode register the same
   // menu events through useTabNavigationShortcuts; Agent mode had none (#1671).
+  // The menu events arrive through one central listener (IPC_LISTENERS.md).
   useEffect(() => {
     if (!isActive) return;
-    const cleanupNext = window.electronAPI?.onNextTab?.(() => workstreamPanelRef.current?.stepTab(1));
-    const cleanupPrevious = window.electronAPI?.onPreviousTab?.(() => workstreamPanelRef.current?.stepTab(-1));
-    return () => {
-      cleanupNext?.();
-      cleanupPrevious?.();
-    };
+    return subscribeTabStepRequests((offset) => workstreamPanelRef.current?.stepTab(offset));
   }, [isActive]);
 
   // Expose ref methods. All implementations dispatch to action atoms; the

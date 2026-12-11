@@ -13,6 +13,7 @@
  * scoped to that instance.
  */
 
+import { subscribeTabStepRequests } from '../store/listeners/tabNavigationListeners';
 import React, { createContext, useContext, useRef, useCallback, useSyncExternalStore, useMemo } from 'react';
 import { getFileName } from '../utils/pathUtils';
 import { isCollabUri } from '@nimbalyst/collab-protocol';
@@ -1028,13 +1029,8 @@ export function useTabNavigationShortcuts(isActive: boolean, ownsNavigation?: ()
       }
     };
 
-    const cleanupNext = window.electronAPI?.onNextTab?.(() => navigate(1));
-    const cleanupPrevious = window.electronAPI?.onPreviousTab?.(() => navigate(-1));
-
-    return () => {
-      cleanupNext?.();
-      cleanupPrevious?.();
-    };
+    // The menu events arrive through one central listener (IPC_LISTENERS.md).
+    return subscribeTabStepRequests(navigate);
   }, [getSnapshot, isActive, switchTab]);
 }
 

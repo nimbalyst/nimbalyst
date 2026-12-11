@@ -41,7 +41,7 @@ function wrapper({ children }: { children: React.ReactNode }) {
 }
 
 describe('useTabNavigationShortcuts', () => {
-  it('lets only the active mode own the menu listeners and navigate its tabs', () => {
+  it('moves only the active mode\'s tabs, through one central menu listener', () => {
     const { result, rerender } = renderHook(
       ({ isActive }: { isActive: boolean }) => {
         const tabs = useTabs();
@@ -71,9 +71,11 @@ describe('useTabNavigationShortcuts', () => {
     act(() => previousTabListeners.forEach((listener) => listener()));
     expect(result.current.activeTab?.filePath).toBe('collab://documents/first');
 
+    // One central listener stays installed; an inactive mode stops reacting.
     rerender({ isActive: false });
-    expect(nextTabListeners.size).toBe(0);
-    expect(previousTabListeners.size).toBe(0);
+    act(() => nextTabListeners.forEach((listener) => listener()));
+    expect(result.current.activeTab?.filePath).toBe('collab://documents/first');
+    expect(onNextTab).toHaveBeenCalledTimes(1);
   });
 });
 
