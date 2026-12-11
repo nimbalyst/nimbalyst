@@ -87,3 +87,57 @@ export function matchesSessionListPhases(
   const phase = getEffectiveSessionPhase(session, registry);
   return !phase || !hiddenPhases.includes(phase as SessionPhase);
 }
+
+/** Show only unread sessions (#1307). Off by default, session-only like the phase toggles. */
+export const sessionListUnreadOnlyAtom = atom(false);
+
+/** The sessions one list shows: one workspace on one machine, with or without archived ones. */
+export interface SessionListScope {
+  workspacePath: string;
+  remoteHostDeviceId: string;
+  includeArchived: boolean;
+}
+
+/**
+ * Unread sessions in a list's scope, children of workstreams included. Workstream
+ * and blitz containers are never counted: they have no conversation of their own.
+ * Sorted so the result can be compared as a key.
+ */
+export function unreadSessionIdsInScope(
+  registry: ReadonlyMap<string, SessionMeta>,
+  scope: SessionListScope,
+  isUnread: (sessionId: string) => boolean,
+): string[] {
+  const ids: string[] = [];
+  for (const s of registry.values()) {
+    if (s.workspaceId !== scope.workspacePath) continue;
+    if ((s.remoteHostDeviceId ?? '') !== scope.remoteHostDeviceId) continue;
+    if (!scope.includeArchived && s.isArchived) continue;
+    if (s.sessionType === 'workstream' || s.sessionType === 'blitz') continue;
+    if (isUnread(s.id)) ids.push(s.id);
+  }
+  return ids.sort();
+}
+
+/**
+ * Root rows the Unread filter keeps: the root of every unread session, so a
+ * workstream whose own row is read still shows when one of its children is unread.
+ */
+export function unreadRootIds(
+  unreadIds: Iterable<string>,
+  registry: ReadonlyMap<string, SessionMeta>,
+): Set<string> {
+  const roots = new Set<string>();
+  for (const id of unreadIds) {
+    let current = id;
+    const seen = new Set<string>();
+    for (;;) {
+      seen.add(current);
+      const parentId = registry.get(current)?.parentSessionId;
+      if (!parentId || seen.has(parentId) || !registry.has(parentId)) break;
+      current = parentId;
+    }
+    roots.add(current);
+  }
+  return roots;
+}

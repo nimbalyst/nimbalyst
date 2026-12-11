@@ -26,7 +26,7 @@ import deepEqual from 'fast-deep-equal';
 import { captureTranscriptMessages, preserveTranscriptMessageIdentity, reconcileTranscriptMessages, warnOnDuplicateUserPrompt } from '../transcriptReconciliation';
 import { sessionLaunchCountsAtom } from './sessionLaunchCounts';
 import { sessionListMetadata } from './sessionListMetadata';
-import { isWorkstreamContainer } from './sessionListFilter';
+import { isWorkstreamContainer, unreadSessionIdsInScope, type SessionListScope } from './sessionListFilter';
 import { workstreamStateAtom, setWorkstreamActiveChildAtom } from './workstreamState';
 import { clearSessionUnreadAtom } from './sessionActivity';
 import { aiInputHistoryAtom } from './aiInputUndo';
@@ -1923,6 +1923,22 @@ export const cleanupSessionAtom = atom(null, (get, set, sessionId: string) => {
 export const totalUnreadCountAtom = atom((get) => {
   const sessions = get(sessionListAtom);
   return sessions.filter((s) => get(sessionUnreadAtom(s.id))).length;
+});
+
+/**
+ * Derived: unread session ids in one session list's scope (#1307). The key is a
+ * JSON-encoded `SessionListScope`. Returns the previous array while the set is
+ * unchanged, so the list re-renders only when an unread flag in scope flips.
+ */
+export const sessionListUnreadIdsAtom = atomFamily((scopeKey: string) => {
+  const scope = JSON.parse(scopeKey) as SessionListScope;
+  let previous: string[] = [];
+  return atom((get) => {
+    const next = unreadSessionIdsInScope(get(sessionRegistryAtom), scope, (id) => get(sessionUnreadAtom(id)));
+    if (next.length === previous.length && next.every((id, i) => id === previous[i])) return previous;
+    previous = next;
+    return next;
+  });
 });
 
 /**

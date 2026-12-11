@@ -8,6 +8,8 @@ import {
   matchesSessionListPhases,
   matchesSessionListTag,
   sessionListHiddenPhasesAtom,
+  unreadRootIds,
+  unreadSessionIdsInScope,
   VIRTUAL_TAG_WORKSTREAMS,
   VIRTUAL_TAG_WORKTREE,
 } from '../sessionListFilter';
@@ -102,5 +104,37 @@ describe('session list phase filter', () => {
   it('filters a workstream without its own phase by its most active child', () => {
     expect(matchesSessionListPhases(workstream, ['complete'], registry)).toBe(true);
     expect(matchesSessionListPhases(workstream, ['implementing'], registry)).toBe(false);
+  });
+});
+
+describe('session list unread filter (#1307)', () => {
+  const workstream = session({ id: 'ws', sessionType: 'workstream', childCount: 2 });
+  const readChild = session({ id: 'ws-read', parentSessionId: 'ws' });
+  const unreadChild = session({ id: 'ws-unread', parentSessionId: 'ws' });
+  const grandchild = session({ id: 'ws-unread-grandchild', parentSessionId: 'ws-unread' });
+  const pinnedUnread = session({ id: 'pinned', isPinned: true });
+  const read = session({ id: 'read' });
+  const archivedUnread = session({ id: 'archived', isArchived: true });
+  const otherWorkspace = session({ id: 'other', workspaceId: '/elsewhere' });
+  const remote = session({ id: 'remote', remoteHostDeviceId: 'phone' });
+  const registry = new Map(
+    [workstream, readChild, unreadChild, grandchild, pinnedUnread, read, archivedUnread, otherWorkspace, remote].map(s => [s.id, s]),
+  );
+  const unread = new Set(['ws', 'ws-unread', 'ws-unread-grandchild', 'pinned', 'archived', 'other', 'remote']);
+  const scope = { workspacePath: '/workspace', remoteHostDeviceId: '', includeArchived: false };
+
+  it('counts unread sessions in one workspace and machine, children included, containers and archived excluded', () => {
+    expect(unreadSessionIdsInScope(registry, scope, id => unread.has(id)))
+      .toEqual(['pinned', 'ws-unread', 'ws-unread-grandchild']);
+    expect(unreadSessionIdsInScope(registry, { ...scope, includeArchived: true }, id => unread.has(id)))
+      .toEqual(['archived', 'pinned', 'ws-unread', 'ws-unread-grandchild']);
+    expect(unreadSessionIdsInScope(registry, { ...scope, remoteHostDeviceId: 'phone' }, id => unread.has(id)))
+      .toEqual(['remote']);
+  });
+
+  it('keeps the root row of every unread session, so a read workstream with an unread child still shows', () => {
+    const roots = unreadRootIds(['pinned', 'ws-unread-grandchild'], registry);
+    expect([...roots].sort()).toEqual(['pinned', 'ws']);
+    expect(roots.has('read')).toBe(false);
   });
 });

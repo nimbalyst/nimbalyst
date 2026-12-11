@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { store } from '@nimbalyst/runtime/store';
-import { markSessionsReadAtom, sessionUnreadAtom } from '../sessions';
+import type { SessionMeta } from '@nimbalyst/runtime';
+import { markSessionsReadAtom, sessionListUnreadIdsAtom, sessionRegistryAtom, sessionUnreadAtom } from '../sessions';
 
 describe('markSessionsReadAtom', () => {
   afterEach(() => {
@@ -26,5 +27,24 @@ describe('markSessionsReadAtom', () => {
       .filter(([channel]) => channel === 'ai:updateSessionMetadata')
       .map(([, sessionId]) => sessionId);
     expect(persisted).toEqual([parent, ...children]);
+  });
+});
+
+describe('sessionListUnreadIdsAtom (#1307)', () => {
+  it('follows unread changes for the scope it was asked about', () => {
+    const base = { title: 't', provider: 'p', sessionType: 'session', worktreeId: null, parentSessionId: null, childCount: 0, uncommittedCount: 0, createdAt: 1, updatedAt: 1, messageCount: 1, isArchived: false, isPinned: false } as const;
+    const a = { ...base, id: 'unread-scope-a', workspaceId: '/unread-scope' } as SessionMeta;
+    const b = { ...base, id: 'unread-scope-b', workspaceId: '/unread-scope' } as SessionMeta;
+    const elsewhere = { ...base, id: 'unread-scope-c', workspaceId: '/other' } as SessionMeta;
+    store.set(sessionRegistryAtom, new Map([a, b, elsewhere].map(s => [s.id, s])));
+    const scoped = sessionListUnreadIdsAtom(JSON.stringify({ workspacePath: '/unread-scope', remoteHostDeviceId: '', includeArchived: false }));
+
+    expect(store.get(scoped)).toEqual([]);
+    store.set(sessionUnreadAtom('unread-scope-b'), true);
+    store.set(sessionUnreadAtom('unread-scope-c'), true);
+    expect(store.get(scoped)).toEqual(['unread-scope-b']);
+    const first = store.get(scoped);
+    store.set(sessionUnreadAtom('unread-scope-c'), false);
+    expect(store.get(scoped)).toBe(first);
   });
 });

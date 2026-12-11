@@ -3,7 +3,7 @@ import { useSessionSelectionFallback } from '../../hooks/useSessionSelectionFall
 import { createCommittedRankBuilder, createSessionOrder, getLiveSessionOrderTimestamp } from './sessionHistoryOrder';
 import {selectedMachineAtom} from '../../store/atoms/remoteMachines';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { atom, useAtomValue, useSetAtom } from 'jotai';
 import { activeFileRepoPathAtom } from '../../store/atoms/workspaceRepos';
 import {
   setTitleBarCreateMenuAtom,
@@ -48,7 +48,7 @@ import { alphaFeatureEnabledAtom, worktreesFeatureAvailableAtom } from '../../st
 import { activeWorkspacePathAtom } from '../../store/atoms/openProjects';
 import { useGitRepoProbe } from '../../hooks/useGitRepoProbe';
 import { setTreeExpandedForAtom } from '../../store/atoms/workstreamState';
-import { refreshSessionCountsAtom, activeSessionIdAtom as globalActiveSessionIdAtom, sessionPinnedUpdateAtom, createWorkstreamAtom } from '../../store/atoms/sessions';
+import { refreshSessionCountsAtom, activeSessionIdAtom as globalActiveSessionIdAtom, sessionPinnedUpdateAtom, createWorkstreamAtom, sessionListUnreadIdsAtom } from '../../store/atoms/sessions';
 import { collapsedGroupsAtom, compactRowsAtom, setCompactRowsAtom, showContextUsageAtom, setShowContextUsageAtom, sortOrderAtom, setCollapsedGroupsAtom, setSortOrderAtom } from '../../store/atoms/agentMode';
 import {
   recentlyRenamedSessionAtom,
@@ -78,9 +78,12 @@ import {
   SESSION_LIST_VIRTUAL_TAGS,
   sessionListHiddenPhasesAtom,
   sessionListTagFilterAtom,
+  sessionListUnreadOnlyAtom,
+  unreadRootIds,
   VIRTUAL_TAG_WORKSTREAMS,
   VIRTUAL_TAG_WORKTREE,
 } from '../../store/atoms/sessionListFilter';
+import { SessionListUnreadFilterButton } from './SessionListUnreadFilterButton';
 import type { SuperLoop } from '../../../shared/types/superLoop';
 import { store } from '@nimbalyst/runtime/store';
 import { createMetaAgentSession } from '../../utils/metaAgentUtils';
@@ -165,6 +168,9 @@ interface SearchFilters {
 }
 
 const ORDER_THROTTLE_MS = 3000;
+
+const NO_UNREAD_IDS: string[] = [];
+const NO_UNREAD_IDS_ATOM = atom(NO_UNREAD_IDS);
 
 const DEFAULT_SEARCH_FILTERS: SearchFilters = {
   timeRange: '30d',  // Default to last 30 days for performance
@@ -563,6 +569,19 @@ const SessionHistoryComponent: React.FC = () => {
   const hiddenPhases = useAtomValue(sessionListHiddenPhasesAtom);
   const setHiddenPhases = useSetAtom(sessionListHiddenPhasesAtom);
 
+  // Unread filter (#1307). The list subscribes to the unread set only while the
+  // filter is on; the toggle button subscribes on its own for its count.
+  const unreadOnly = useAtomValue(sessionListUnreadOnlyAtom);
+  const setUnreadOnly = useSetAtom(sessionListUnreadOnlyAtom);
+  const unreadScopeKey = JSON.stringify({ workspacePath, remoteHostDeviceId: selectedRemoteHost ?? '', includeArchived: showArchived });
+  const unreadIdsWhileFiltering = useAtomValue(unreadOnly ? sessionListUnreadIdsAtom(unreadScopeKey) : NO_UNREAD_IDS_ATOM);
+  // The selected session stays listed after opening it clears its unread flag.
+  const unreadRoots = useMemo(
+    () => unreadRootIds(activeSessionId ? [...unreadIdsWhileFiltering, activeSessionId] : unreadIdsWhileFiltering, sessionRegistry),
+    [unreadIdsWhileFiltering, activeSessionId, sessionRegistry],
+  );
+  const unreadRootsKey = unreadOnly ? [...unreadRoots].sort().join(',') : '';
+
   const togglePhaseFilter = (phase: SessionPhase) => {
     setHiddenPhases(prev => prev.includes(phase) ? prev.filter(p => p !== phase) : [...prev, phase]);
   };
@@ -799,7 +818,7 @@ const SessionHistoryComponent: React.FC = () => {
   // a content search is active, this effect leaves `sessions` (already populated by
   // executeSearch) alone instead of clobbering it.
   useEffect(() => {
-    const filterKey = `${searchQuery}|${tagFilter.tags.join(',')}|${hiddenPhases.join(',')}|${mode}`;
+    const filterKey = `${searchQuery}|${tagFilter.tags.join(',')}|${hiddenPhases.join(',')}|${mode}|${unreadRootsKey}`;
     const userFilterInputsChanged = prevSessionFilterKeyRef.current !== filterKey;
     prevSessionFilterKeyRef.current = filterKey;
 
@@ -820,7 +839,7 @@ const SessionHistoryComponent: React.FC = () => {
     const hasTitleQuery = titleQuery.length > 0;
     const hasPhaseFilter = hiddenPhases.length > 0;
 
-    if (!hasTitleQuery && !hasTagFilter && !hasPhaseFilter) {
+    if (!hasTitleQuery && !hasTagFilter && !hasPhaseFilter && !unreadOnly) {
       // No filters - show all sessions (filtered by mode)
       setSessions([...sessionsToFilter].sort(compareSessionOrder));
       return;
@@ -828,6 +847,9 @@ const SessionHistoryComponent: React.FC = () => {
 
     // Filter sessions by title (case-insensitive) AND tags (OR within tags) AND phase.
     const filtered = sessionsToFilter.filter(session => {
+      if (unreadOnly && !unreadRoots.has(session.id)) {
+        return false;
+      }
       if (hasPhaseFilter && !matchesSessionListPhases(session, hiddenPhases, sessionRegistry)) {
         return false;
       }
@@ -841,7 +863,7 @@ const SessionHistoryComponent: React.FC = () => {
       return true;
     });
     setSessions(filtered.sort(compareSessionOrder));
-  }, [searchQuery, tagFilter.tags, hiddenPhases, allSessions, mode, compareSessionOrder, sessionRegistry, contentSearchTriggered, titleReveal]);
+  }, [searchQuery, tagFilter.tags, hiddenPhases, allSessions, mode, compareSessionOrder, sessionRegistry, contentSearchTriggered, titleReveal, unreadOnly, unreadRoots, unreadRootsKey]);
 
   useEffect(() => {
     const commitOrderMap = (nextMap: Map<string, number>) => {
@@ -2820,6 +2842,7 @@ const SessionHistoryComponent: React.FC = () => {
   // Only counts when there are sessions for the toggles to hide, so a workspace
   // with no sessions still gets the plain empty state.
   const hasPhaseFilter = hiddenPhases.length > 0 && allSessions.length > 0;
+  const hasUnreadFilter = unreadOnly && allSessions.length > 0;
 
   // Pre-render the "new session / worktree / terminal / blitz" dropdown so that
   // both the empty-state early-return AND the main return can mount it. Before
@@ -2845,7 +2868,7 @@ const SessionHistoryComponent: React.FC = () => {
     />
   );
 
-  if (sessions.length === 0 && !hasSearchQuery && !hasTagFilter && !hasPhaseFilter) {
+  if (sessions.length === 0 && !hasSearchQuery && !hasTagFilter && !hasPhaseFilter && !hasUnreadFilter) {
     // No sessions at all - show simple empty state without search.
     // When a search or tag filter is active we fall through to the main render so
     // the search input and tag chips stay mounted -- otherwise the user can't
@@ -3204,6 +3227,7 @@ const SessionHistoryComponent: React.FC = () => {
             <path d="M6 8h4" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round"/>
           </svg>
         </button>
+        <SessionListUnreadFilterButton scopeKey={unreadScopeKey} active={unreadOnly} onToggle={() => setUnreadOnly(!unreadOnly)} />
         {allTreeParentIds.length > 0 && (
           <>
         <button
@@ -3225,7 +3249,7 @@ const SessionHistoryComponent: React.FC = () => {
           </>
         )}
         {(() => {
-          const hasFilter = searchQuery.trim().length > 0 || tagFilter.tags.length > 0 || hasPhaseFilter;
+          const hasFilter = searchQuery.trim().length > 0 || tagFilter.tags.length > 0 || hasPhaseFilter || hasUnreadFilter;
           const visibleCount = sessions.length;
           const totalLabel = `${iosMatchCount} non-archived session${iosMatchCount === 1 ? '' : 's'} in this workspace (matches the iOS project list count)`;
           const title = hasFilter
@@ -3372,7 +3396,20 @@ const SessionHistoryComponent: React.FC = () => {
       {/* No scroll-smooth here: Virtuoso corrects scrollTop as rows are measured, and an
           animated correction reads back mid-flight, which makes the list jump. */}
       <div className="session-history-list nim-scrollbar flex-1 overflow-y-auto overflow-x-hidden py-2" ref={scrollContainerCallbackRef}>
-        {groupKeys.length === 0 && (hasSearchQuery || hasTagFilter || hasPhaseFilter) ? (
+        {groupKeys.length === 0 && hasUnreadFilter && !hasSearchQuery && !hasTagFilter && !hasPhaseFilter ? (
+          <div className="session-history-empty session-history-unread-empty flex flex-col items-center justify-center px-4 py-8 text-center text-[var(--nim-text-faint)] text-[13px]">
+            <p className="my-1">No unread sessions</p>
+            <p className="session-history-empty-hint my-1 text-xs text-[var(--nim-text-faint)]">
+              <button
+                className="session-history-clear-search-link bg-transparent border-none text-[var(--nim-primary)] cursor-pointer underline p-0 text-inherit font-inherit hover:opacity-80"
+                onClick={() => setUnreadOnly(false)}
+                type="button"
+              >
+                Show all sessions
+              </button>
+            </p>
+          </div>
+        ) : groupKeys.length === 0 && (hasSearchQuery || hasTagFilter || hasPhaseFilter || hasUnreadFilter) ? (
           // No results for the active search/tag/phase filter - offer a clear affordance
           <div className="session-history-empty flex flex-col items-center justify-center px-4 py-8 text-center text-[var(--nim-text-faint)] text-[13px]">
             <p className="my-1">No matching sessions found</p>
@@ -3384,6 +3421,7 @@ const SessionHistoryComponent: React.FC = () => {
                   setSearchQuery('');
                   if (hasTagFilter) setTagFilter({ tags: [] });
                   if (!hasSearchQuery && !hasTagFilter) setHiddenPhases([]);
+                  if (hasUnreadFilter) setUnreadOnly(false);
                 }}
                 type="button"
               >
