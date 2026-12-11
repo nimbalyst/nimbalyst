@@ -397,6 +397,10 @@ interface RichTranscriptViewProps {
   onOpenFile?: (filePath: string, location?: TranscriptFileLocation) => void;
   /** Optional: Navigate to a session by ID (for @@session reference links) */
   onOpenSession?: (sessionId: string) => void;
+  /** A fork's ancestors' rows, shown before `messages` (#2117). Display only. */
+  forkHistory?: TranscriptViewMessage[];
+  /** Stable; "Fork from here" on user messages, for providers that support it (#2117). */
+  onForkFromMessage?: (message: TranscriptViewMessage) => void;
   /** Optional: Callback to trigger /compact command */
   onCompact?: () => void | Promise<void>;
   /** Optional: Prompt additions for debugging (system prompt, user message, and attachments) */
@@ -547,7 +551,12 @@ const getTranscriptMessageKey = (
 export const RichTranscriptView = React.forwardRef<
   { scrollToMessage: (index: number, toolCallId?: string) => void; scrollToTop: () => void },
   RichTranscriptViewProps
->(({ sessionId, sessionStatus, isProcessing, hasPendingInteractivePrompt, pendingQuestionPrompts, apiRetry, messages, provider, settings: propsSettings, onSettingsChange, showSettings, documentContext, workspacePath, renderEmptyExtra, hideEmptyHelp, readFile, onOpenFile, onOpenSession, onCompact, promptAdditions, currentTeammates, waitingForNoun, backgroundTasks, appStartTime, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, onSearchBarVisibilityChange, persistScrollState = true }, ref) => {
+>(({ sessionId, sessionStatus, isProcessing, hasPendingInteractivePrompt, pendingQuestionPrompts, apiRetry, messages: ownMessages, forkHistory, onForkFromMessage, provider, settings: propsSettings, onSettingsChange, showSettings, documentContext, workspacePath, renderEmptyExtra, hideEmptyHelp, readFile, onOpenFile, onOpenSession, onCompact, promptAdditions, currentTeammates, waitingForNoun, backgroundTasks, appStartTime, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, onSearchBarVisibilityChange, persistScrollState = true }, ref) => {
+  // A fork shows its ancestors' rows first; they are never part of `ownMessages` (#2117).
+  const messages = useMemo(
+    () => (forkHistory && forkHistory.length > 0 ? [...forkHistory, ...ownMessages] : ownMessages),
+    [forkHistory, ownMessages]
+  );
   const [collapsedMessages, setCollapsedMessages] = useState<Set<number>>(new Set());
   const [expandedTools, setExpandedTools] = useState<Set<string>>(new Set());
   const scrollButtonRef = useRef<HTMLDivElement>(null);
@@ -1185,6 +1194,7 @@ export const RichTranscriptView = React.forwardRef<
       toolShared={toolShared}
       onToggleCollapse={toggleMessageCollapse}
       onCopy={copyTranscriptViewMessageContent}
+      onForkFromMessage={onForkFromMessage}
       registerMessageRef={registerMessageRef}
     />
   ));

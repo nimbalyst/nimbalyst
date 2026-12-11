@@ -129,6 +129,8 @@ import {
   MAX_CLI_TERMINAL_HEIGHT,
 } from '../../store/atoms/terminals';
 import { scrollToTeammateAtom, scrollToMessageAtom, requestOpenSessionAtom } from '../../store/atoms/agentMode';
+import { forkSessionFromMessageActionAtom } from '../../store/actions/sessionHistoryActions';
+import { FORK_FROM_MESSAGE_PROVIDERS } from '@nimbalyst/runtime/ai/server/forkFromMessageProviders';
 import { trackSendWallEvent } from '../../utils/sendWallAnalytics';
 import {
   bucketPromptLength,
@@ -1530,6 +1532,13 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     setRequestOpenSession(targetSessionId);
   }, [setRequestOpenSession]);
 
+  // "Fork from here" on user messages: Claude Agent sessions only (#2117).
+  const forkFromMessage = useSetAtom(forkSessionFromMessageActionAtom);
+  const canForkFromMessage = !!provider && FORK_FROM_MESSAGE_PROVIDERS.has(provider);
+  const handleForkFromMessage = useCallback((message: TranscriptViewMessage) => {
+    void forkFromMessage({ sessionId, message });
+  }, [forkFromMessage, sessionId]);
+
   const handleOpenInExternalEditor = useCallback((filePath: string) => {
     openInExternalEditor(filePath);
   }, [openInExternalEditor]);
@@ -2696,6 +2705,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
             apiRetry={apiRetry}
             onFileClick={handleFileClick}
             onOpenSession={handleOpenSession}
+            onForkFromMessage={canForkFromMessage ? handleForkFromMessage : undefined}
             hideSidebar={hideSidebar || mode === 'chat'}
             showFloatingActions={mode === 'agent'}
             workspacePath={workspacePath}

@@ -26,6 +26,7 @@ import { atom, type Getter, type Setter } from 'jotai';
 import { atomFamily } from '../debug/atomFamilyRegistry';
 import { resolveProviderFromModel } from '../../utils/modelUtils';
 import type { SessionLaunchSource } from '../../../shared/analytics/sessionLaunch';
+import type { TranscriptViewMessage } from '@nimbalyst/runtime/ai/server/transcript/TranscriptProjector';
 import { errorNotificationService } from '../../services/ErrorNotificationService';
 import { saveSessionArchived } from '../../utils/saveSessionArchived';
 import {
@@ -448,6 +449,53 @@ export const branchSessionActionAtom = atom(null, async (get, set, sessionId: st
     errorNotificationService.showError('Failed to branch conversation', String(err));
   }
 });
+
+/**
+ * "Fork from here" on a user message (#2117): a new session whose history ends
+ * just before `message`, opened with the message's text in its composer to
+ * edit and send. `sessionId` is the session showing the message; a row read
+ * from an ancestor into a fork forks that ancestor at that row.
+ */
+export const forkSessionFromMessageActionAtom = atom(
+  null,
+  async (get, set, { sessionId, message }: {
+    sessionId: string;
+    message: Pick<TranscriptViewMessage, 'rawMessageId' | 'inheritedFrom' | 'text'>;
+  }) => {
+    const workspacePath = getWorkspacePath(get);
+    if (!workspacePath || typeof window === 'undefined' || !window.electronAPI) return;
+    if (message.rawMessageId == null) {
+      errorNotificationService.showError('Could not fork from this message', 'This message has not been saved yet.');
+      return;
+    }
+
+    try {
+      const result = await window.electronAPI.invoke('sessions:branch', {
+        parentSessionId: message.inheritedFrom ?? sessionId,
+        branchPointMessageId: message.rawMessageId,
+        workspacePath,
+      });
+
+      if (result.success && result.session) {
+        // Set (and persist) the draft before the tab mounts so hydration keeps it.
+        await set(setSessionDraftInputAtom, {
+          sessionId: result.session.id,
+          draftInput: message.text ?? '',
+          workspacePath,
+          persist: true,
+        });
+        set(refreshSessionListAtom);
+        await set(openSessionInTabActionAtom, result.session.id);
+      } else {
+        console.error('[sessionHistoryActions] Failed to fork from message:', result.error);
+        errorNotificationService.showError('Could not fork from this message', result.error || 'Unknown error');
+      }
+    } catch (err) {
+      console.error('[sessionHistoryActions] Error forking from message:', err);
+      errorNotificationService.showError('Could not fork from this message', String(err));
+    }
+  },
+);
 
 /**
  * Create a new (non-worktree) session.

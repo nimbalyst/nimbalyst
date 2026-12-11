@@ -575,7 +575,19 @@ export interface TranscriptMessageRowProps {
   toolShared: TranscriptToolShared;
   onToggleCollapse: (index: number) => void;
   onCopy: (message: TranscriptViewMessage, index: number) => void;
+  /** Stable; set only for providers that can fork from a message (#2117). */
+  onForkFromMessage?: (message: TranscriptViewMessage) => void;
   registerMessageRef: (index: number, el: HTMLDivElement | null) => void;
+}
+
+/**
+ * A row read from an ancestor into a fork (#2117) hands its widgets a session
+ * key no interactive-widget host is ever registered under, so every widget
+ * action (answer, approve, cancel, commit) resolves no host and stays inert:
+ * nothing in a fork can act on the session the row came from.
+ */
+export function inheritedRowSessionKey(ownerSessionId: string): string {
+  return `inherited:${ownerSessionId}`;
 }
 
 function renderToolEntry(entry: TranscriptToolEntry, shared: TranscriptToolShared) {
@@ -610,18 +622,42 @@ export const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
   toolShared,
   onToggleCollapse,
   onCopy,
+  onForkFromMessage,
   registerMessageRef,
 }: TranscriptMessageRowProps) {
   const setRef = useCallback(
     (el: HTMLDivElement | null) => registerMessageRef(index, el),
     [registerMessageRef, index]
   );
-  const { sessionId, workspacePath, onOpenFile, onOpenSession } = toolShared;
+  const inheritedFrom = message.inheritedFrom;
+  const rowShared = useMemo<TranscriptToolShared>(() => inheritedFrom
+    ? { ...toolShared, sessionId: inheritedRowSessionKey(inheritedFrom), loadToolCallDiffs: undefined }
+    : toolShared, [toolShared, inheritedFrom]);
+  const { sessionId, workspacePath, onOpenFile, onOpenSession } = rowShared;
   const isUser = message.type === 'user_message';
   const childUpdate = useMemo(() => isUser
     ? parseChildSessionUpdate(message.text ?? '', message.promptActor)
     : null, [isUser, message.text, message.promptActor]);
   const { isNewGroup } = info;
+
+  if (message.forkDivider) {
+    const { sessionId: forkedFromId, title } = message.forkDivider;
+    return (
+      <div ref={setRef} data-message-index={index} className="rich-transcript-fork-divider flex items-center gap-2 my-3 text-xs text-[var(--nim-text-faint)]" data-testid="transcript-fork-divider">
+        <div className="flex-1 border-t border-[var(--nim-border)]" />
+        <MaterialSymbol icon="call_split" size={14} />
+        <span>Forked from</span>
+        <button
+          type="button"
+          onClick={() => onOpenSession?.(forkedFromId)}
+          className="p-0 bg-transparent border-none text-[var(--nim-primary)] cursor-pointer hover:underline"
+        >
+          {title || 'the original session'}
+        </button>
+        <div className="flex-1 border-t border-[var(--nim-border)]" />
+      </div>
+    );
+  }
 
   switch (info.kind) {
     case 'hidden':
@@ -631,7 +667,7 @@ export const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
     case 'orphanTool':
       return (
         <div className="rich-transcript-tool-container orphan ml-6 mb-2">
-          {info.toolEntries?.map(entry => renderToolEntry(entry, toolShared))}
+          {info.toolEntries?.map(entry => renderToolEntry(entry, rowShared))}
         </div>
       );
 
@@ -774,13 +810,23 @@ export const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
 
       {info.toolEntries && (
         <div className={`rich-transcript-tool-messages flex flex-col gap-2 mb-1.5 ${isNewGroup ? 'indented ml-6' : ''}`}>
-          {info.toolEntries.map(entry => renderToolEntry(entry, toolShared))}
+          {info.toolEntries.map(entry => renderToolEntry(entry, rowShared))}
         </div>
       )}
 
       <div className={`rich-transcript-message-content relative ${isNewGroup ? 'ml-6' : 'no-indent ml-0'}`}>
         {/* Copy button - shows on hover */}
-        <div className="rich-transcript-message-copy-action absolute -top-1 right-0 z-[1]">
+        <div className="rich-transcript-message-copy-action absolute -top-1 right-0 z-[1] flex gap-1">
+          {onForkFromMessage && isUser && message.rawMessageId != null && (
+            <button
+              onClick={() => onForkFromMessage(message)}
+              className="rich-transcript-fork-button p-1.5 rounded-md bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] cursor-pointer transition-all flex items-center justify-center hover:bg-[var(--nim-bg-hover)]"
+              title="Fork from here: new session with the history before this message, and this message in its composer"
+              data-testid="transcript-fork-from-message"
+            >
+              <MaterialSymbol icon="call_split" size={16} className="text-[var(--nim-text-faint)]" />
+            </button>
+          )}
           <button
             onClick={() => onCopy(message, index)}
             className={`rich-transcript-copy-button p-1.5 rounded-md bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] cursor-pointer transition-all flex items-center justify-center hover:bg-[var(--nim-bg-hover)] ${isCopied ? 'copied' : ''}`}

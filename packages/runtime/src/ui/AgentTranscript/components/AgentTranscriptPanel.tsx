@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import type { SessionData } from '../../../ai/server/types';
+import type { SessionData, TranscriptViewMessage } from '../../../ai/server/types';
 import type { ToolCallDiffLoadResult } from '../../../ai/server/transcript';
 import type { TranscriptSettings, PromptMarker, FileEditSummary } from '../types';
 import { RichTranscriptView } from './RichTranscriptView';
@@ -56,6 +56,8 @@ interface AgentTranscriptPanelProps {
   onFileClick?: (filePath: string, location?: TranscriptFileLocation) => void;
   /** Optional: Navigate to a session by ID (for @@session reference links) */
   onOpenSession?: (sessionId: string) => void;
+  /** Stable; "Fork from here" on user messages, for providers that support it (#2117). */
+  onForkFromMessage?: (message: TranscriptViewMessage) => void;
   hideSidebar?: boolean;  // Hide the prompts/files sidebar
   /** Show floating actions (prompts menu, archive) even when sidebar is hidden. Defaults to !hideSidebar */
   showFloatingActions?: boolean;
@@ -139,6 +141,12 @@ interface AgentTranscriptPanelProps {
 /** Stable default so an omitted `fileEdits` prop doesn't churn memo identities. */
 const EMPTY_FILE_EDITS: FileEditSummary[] = [];
 
+function forkHistorySignature(history: TranscriptViewMessage[] | undefined): string {
+  if (!history || history.length === 0) return '';
+  const divider = history.filter(message => message.forkDivider).map(message => `${message.forkDivider!.sessionId}:${message.forkDivider!.title ?? ''}`);
+  return `${history.length}:${history[0].id}:${history[history.length - 1].id}:${divider.join('|')}`;
+}
+
 const AgentTranscriptPanelComponent = React.forwardRef<
   { scrollToMessage: (index: number) => void; scrollToTop: () => void },
   AgentTranscriptPanelProps
@@ -155,6 +163,7 @@ const AgentTranscriptPanelComponent = React.forwardRef<
   initialSettings,
   onFileClick,
   onOpenSession,
+  onForkFromMessage,
   hideSidebar = false,
   showFloatingActions,
   workspacePath: workspacePathProp,
@@ -298,6 +307,8 @@ const AgentTranscriptPanelComponent = React.forwardRef<
           pendingQuestionPrompts={pendingQuestionPrompts}
           apiRetry={apiRetry}
           messages={sessionData.messages}
+          forkHistory={sessionData.forkHistory}
+          onForkFromMessage={onForkFromMessage}
           provider={sessionData.provider}
           settings={initialSettings}
           onSettingsChange={onSettingsChange}
@@ -548,6 +559,17 @@ export const AgentTranscriptPanel = React.memo(
         prevUpdatedAt: prevData.updatedAt,
         nextUpdatedAt: nextData.updatedAt,
       });
+      return false;
+    }
+
+    // A fork's ancestor rows arrive as a new array on every reload; they only
+    // change when the ancestry or a fork point does (#2117).
+    if (forkHistorySignature(prevData.forkHistory) !== forkHistorySignature(nextData.forkHistory)) {
+      logPanelMemoDiff(nextProps.sessionId, 'sessionData.forkHistory');
+      return false;
+    }
+    if (prevProps.onForkFromMessage !== nextProps.onForkFromMessage) {
+      logPanelMemoDiff(nextProps.sessionId, 'onForkFromMessage');
       return false;
     }
 
