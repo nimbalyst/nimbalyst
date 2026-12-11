@@ -456,6 +456,9 @@ export const branchSessionActionAtom = atom(null, async (get, set, sessionId: st
  * edit and send. `sessionId` is the session showing the message; a row read
  * from an ancestor into a fork forks that ancestor at that row.
  */
+/** Forks in flight, by source session and message row: a double click makes one fork (#1904). */
+const forksInFlight = new Set<string>();
+
 export const forkSessionFromMessageActionAtom = atom(
   null,
   async (get, set, { sessionId, message }: {
@@ -468,6 +471,9 @@ export const forkSessionFromMessageActionAtom = atom(
       errorNotificationService.showError('Could not fork from this message', 'This message has not been saved yet.');
       return;
     }
+    const inFlightKey = `${message.inheritedFrom ?? sessionId}\u0000${message.rawMessageId}`;
+    if (forksInFlight.has(inFlightKey)) return;
+    forksInFlight.add(inFlightKey);
 
     try {
       const result = await window.electronAPI.invoke('sessions:branch', {
@@ -493,6 +499,8 @@ export const forkSessionFromMessageActionAtom = atom(
     } catch (err) {
       console.error('[sessionHistoryActions] Error forking from message:', err);
       errorNotificationService.showError('Could not fork from this message', String(err));
+    } finally {
+      forksInFlight.delete(inFlightKey);
     }
   },
 );
