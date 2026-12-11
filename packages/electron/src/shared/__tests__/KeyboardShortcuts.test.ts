@@ -4,6 +4,12 @@ import {
   getElectronAccelerator,
   getShortcutDisplay,
 } from '../KeyboardShortcuts';
+import {
+  SHORTCUT_IDS,
+  getShortcutAccelerator,
+  matchesShortcut,
+  type ShortcutKeyEvent,
+} from '../shortcutRegistry';
 
 describe('getShortcutDisplay', () => {
   describe('on macOS', () => {
@@ -125,5 +131,53 @@ describe('getElectronAccelerator', () => {
   it('leaves shortcuts without Cmd unchanged', () => {
     expect(getElectronAccelerator('Ctrl+`')).toBe('Ctrl+`');
     expect(getElectronAccelerator('F11')).toBe('F11');
+  });
+});
+
+describe('shortcut registry matcher', () => {
+  const press = (over: Partial<ShortcutKeyEvent>): ShortcutKeyEvent => ({
+    key: '', code: '', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...over,
+  });
+
+  it('gives every table entry a registry id', () => {
+    const tableIds = Object.entries(KeyboardShortcuts).flatMap(([group, entries]) =>
+      Object.keys(entries).map(name => `${group}.${name}`));
+    expect([...SHORTCUT_IDS].sort()).toEqual(tableIds.sort());
+  });
+
+  it('matches the app modifier per platform and requires exact Shift and Alt', () => {
+    expect(matchesShortcut(press({ key: 'd', metaKey: true }), 'view.collabMode', { isMac: true })).toBe(true);
+    expect(matchesShortcut(press({ key: 'd', ctrlKey: true }), 'view.collabMode', { isMac: false })).toBe(true);
+    expect(matchesShortcut(press({ key: 'd', ctrlKey: true }), 'view.collabMode', { isMac: true })).toBe(false);
+    expect(matchesShortcut(press({ key: 'D', metaKey: true, shiftKey: true }), 'view.collabMode', { isMac: true })).toBe(false);
+    expect(matchesShortcut(press({ key: 'K', metaKey: true, shiftKey: true }), 'window.kanbanView', { isMac: true })).toBe(true);
+    // Option rewrites the character on macOS.
+    expect(matchesShortcut(press({ key: 'µ', code: 'KeyM', metaKey: true, altKey: true }), 'view.orgMode', { isMac: true })).toBe(true);
+    expect(matchesShortcut(press({ key: ' ', code: 'Space', ctrlKey: true, altKey: true }), 'dictation.holdToTalk', { isMac: true })).toBe(true);
+    expect(matchesShortcut(press({ key: '`', code: 'Backquote', ctrlKey: true }), 'view.toggleTerminalPanel', { isMac: true })).toBe(true);
+    expect(matchesShortcut(press({ key: '&', code: 'Digit1', ctrlKey: true }), 'tabs.jumpToTab', { isMac: false })).toBe(true);
+  });
+
+  it('never matches a turned-off id', () => {
+    const event = press({ key: 'd', metaKey: true });
+    expect(matchesShortcut(event, 'view.collabMode', { isMac: true, disabled: ['view.collabMode'] })).toBe(false);
+  });
+
+  it('turns off one id of a shared chord, not the chord', () => {
+    const event = press({ key: 'n', metaKey: true });
+    const disabled = ['file.newFile'];
+    expect(matchesShortcut(event, 'file.newFile', { isMac: true, disabled })).toBe(false);
+    expect(matchesShortcut(event, 'file.newSession', { isMac: true, disabled })).toBe(true);
+  });
+
+  it('omits the accelerator of a turned-off id and of its aliases', () => {
+    expect(getShortcutAccelerator('view.zoomIn')).toBe('CmdOrCtrl+Plus');
+    expect(getShortcutAccelerator('view.zoomIn', ['view.zoomIn'])).toBeUndefined();
+    expect(getShortcutAccelerator('view.zoomInNumpad', ['view.zoomIn'])).toBeUndefined();
+    expect(getShortcutAccelerator('view.zoomOutNumpad', ['view.zoomIn'])).toBe('CmdOrCtrl+numsub');
+  });
+
+  it('keeps the system editing items on whatever the setting says', () => {
+    expect(getShortcutAccelerator('edit.copy', ['edit.copy'])).toBe('CmdOrCtrl+C');
   });
 });

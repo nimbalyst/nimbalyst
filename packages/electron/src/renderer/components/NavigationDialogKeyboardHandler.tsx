@@ -15,7 +15,7 @@ import { workspaceHasTeamAtom } from '../store/atoms/collabDocuments';
 import type { UnifiedQuickOpenData } from '../dialogs/navigation';
 import type { UnifiedQuickOpenTab } from './UnifiedQuickOpen';
 
-const isMac = navigator.platform.startsWith('Mac');
+import { isShortcut } from '../keyboard/isShortcut';
 
 interface NavigationDialogKeyboardHandlerProps {
   workspaceMode: boolean;
@@ -93,17 +93,15 @@ export function NavigationDialogKeyboardHandler({
       // If the unified dialog is already mounted, let it handle the shortcut.
       if (document.querySelector('[data-testid="unified-quick-open"]')) return;
 
-      const isAppModifier = isMac ? e.metaKey : e.ctrlKey;
-      if (!isAppModifier) return;
-
+      // Chords from shared/shortcutRegistry.ts; a turned-off id is skipped.
       let initialTab: UnifiedQuickOpenTab | null = null;
-      if (e.shiftKey && (e.key === 'P' || e.key === 'p')) initialTab = 'projects';
-      else if (e.shiftKey && (e.key === 'F' || e.key === 'f')) initialTab = 'in-files';
-      else if (e.shiftKey && (e.key === 'L' || e.key === 'l')) initialTab = 'prompts';
-      else if (e.shiftKey && (e.key === 'O' || e.key === 'o')) initialTab = 'search';
-      else if (e.shiftKey && (e.key === 'D' || e.key === 'd') && propsRef.current.hasTeam) initialTab = 'team';
-      else if (!e.shiftKey && e.key === 'o') initialTab = 'files';
-      else if (!e.shiftKey && e.key === 'l') initialTab = 'sessions';
+      if (isShortcut(e, 'window.projectQuickOpen')) initialTab = 'projects';
+      else if (isShortcut(e, 'window.contentSearch')) initialTab = 'in-files';
+      else if (isShortcut(e, 'window.promptQuickOpen')) initialTab = 'prompts';
+      else if (isShortcut(e, 'window.globalSearch')) initialTab = 'search';
+      else if (isShortcut(e, 'window.teamQuickOpen') && propsRef.current.hasTeam) initialTab = 'team';
+      else if (isShortcut(e, 'file.open')) initialTab = 'files';
+      else if (isShortcut(e, 'window.sessionQuickOpen')) initialTab = 'sessions';
 
       if (!initialTab) return;
 

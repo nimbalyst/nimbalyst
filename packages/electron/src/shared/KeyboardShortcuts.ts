@@ -36,6 +36,7 @@ export const KeyboardShortcuts = {
     findPrevious: 'Cmd+Shift+G',
     findAndReplace: 'Cmd+F', // Same as find - both open search/replace bar now
     viewHistory: 'Cmd+Y',
+    viewFolderHistory: 'Cmd+Shift+H',
     approve: 'Cmd+Enter',
     reject: 'Cmd+Shift+Backspace'
   },
@@ -76,6 +77,12 @@ export const KeyboardShortcuts = {
     actualSize: 'Cmd+0',
     zoomIn: 'Cmd+Plus',
     zoomOut: 'Cmd+-',
+    // Hidden menu aliases of Zoom In / Zoom Out: `=` without Shift, the numpad
+    // keys. Each follows its primary entry when that is turned off (#205).
+    zoomInEquals: 'Cmd+=',
+    zoomInShiftEquals: 'Cmd+Shift+=',
+    zoomInNumpad: 'Cmd+numadd',
+    zoomOutNumpad: 'Cmd+numsub',
 
     // Developer tools
     toggleDevTools: 'Cmd+Alt+I',
@@ -100,7 +107,22 @@ export const KeyboardShortcuts = {
     kanbanView: 'Cmd+Shift+K',
     newWorktree: 'Cmd+Alt+W',
     aiModels: 'Cmd+,',
-    minimize: 'Cmd+M'
+    minimize: 'Cmd+M',
+    // Renderer-only, while the project rail shows several projects. `1-9`
+    // is the physical digit key (#1431).
+    switchProject: 'Cmd+1-9',
+    closeRailProject: 'Cmd+Shift+W'
+  },
+
+  // A mode's editor tab bar (renderer-only).
+  tabs: {
+    jumpToTab: 'Cmd+1-9',
+    previousTab: 'Cmd+Shift+[',
+    nextTab: 'Cmd+Shift+]'
+  },
+
+  help: {
+    keyboardShortcuts: 'Cmd+/'
   },
 
   // Messages Menu — organization window only.

@@ -353,6 +353,17 @@ export const SETTINGS_REGISTRY = {
     { store: 'app-settings', path: 'teamMessages.density' },
     'comfortable',
   ),
+  /**
+   * Ids from `shared/shortcutRegistry.ts` the user turned off in the Keyboard
+   * Shortcuts dialog. Their menu accelerators are omitted and the renderer
+   * handlers ignore their chords (#1677). Plain strings, so an id a later
+   * build drops does not fail the parse.
+   */
+  'keyboard.disabledShortcuts': setting(
+    z.array(z.string()),
+    { store: 'app-settings', path: 'keyboardShortcuts.disabled' },
+    [],
+  ),
 } as const;
 
 export type SettingKey = keyof typeof SETTINGS_REGISTRY;

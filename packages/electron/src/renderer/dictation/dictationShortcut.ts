@@ -15,15 +15,22 @@
 
 import { KeyboardShortcuts } from '../../shared/KeyboardShortcuts';
 import type { DictationController } from './dictationController';
+import { isShortcut } from '../keyboard/isShortcut';
 
 export const DICTATION_SHORTCUT = KeyboardShortcuts.dictation.holdToTalk;
 
 const HOLD_THRESHOLD_MS = 350;
 
 export function isDictationShortcut(
-  e: Pick<KeyboardEvent, 'code' | 'ctrlKey' | 'altKey' | 'metaKey' | 'shiftKey'>,
+  e: Pick<KeyboardEvent, 'code' | 'ctrlKey' | 'altKey' | 'metaKey' | 'shiftKey'> & Partial<Pick<KeyboardEvent, 'key'>>,
 ): boolean {
-  return e.code === 'Space' && e.ctrlKey && e.altKey && !e.metaKey && !e.shiftKey;
+  // Ctrl is the Control key on every platform here, so the result does not
+  // depend on the platform argument.
+  return isShortcut({ key: e.key ?? ' ', ...pickChord(e) }, 'dictation.holdToTalk', true);
+}
+
+function pickChord(e: Pick<KeyboardEvent, 'code' | 'ctrlKey' | 'altKey' | 'metaKey' | 'shiftKey'>) {
+  return { code: e.code, ctrlKey: e.ctrlKey, altKey: e.altKey, metaKey: e.metaKey, shiftKey: e.shiftKey };
 }
 
 export function installDictationShortcut(

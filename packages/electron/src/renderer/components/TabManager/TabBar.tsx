@@ -3,6 +3,7 @@ import { TrackerTabIssueKeyContext } from './trackerTabIssueKey';
 import { useSetAtom, useAtomValue } from 'jotai';
 import { Tab } from './TabManager';
 import { isTabJumpShortcut, shortcutDigit } from './tabShortcuts';
+import { isShortcut } from '../../keyboard/isShortcut';
 import {
   useTabDirty,
   useTabHasCollabUnsyncedChanges,
@@ -661,17 +662,14 @@ export const TabBar: React.FC<TabBarProps> = ({
       // Don't handle shortcuts if menu is open
       if (showTabMenu) return;
 
-      // Cmd/Ctrl + Shift + [ or ] to navigate tabs
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey) {
-        const currentIndex = tabs.findIndex(tab => tab.id === activeTabId);
-
-        if (e.key === '[' && currentIndex > 0) {
-          e.preventDefault();
-          onTabSelect(tabs[currentIndex - 1].id);
-        } else if (e.key === ']' && currentIndex < tabs.length - 1) {
-          e.preventDefault();
-          onTabSelect(tabs[currentIndex + 1].id);
-        }
+      // Cmd/Ctrl + Shift + [ or ] to navigate tabs (tabs.previousTab / tabs.nextTab)
+      const currentIndex = tabs.findIndex(tab => tab.id === activeTabId);
+      if (isShortcut(e, 'tabs.previousTab') && currentIndex > 0) {
+        e.preventDefault();
+        onTabSelect(tabs[currentIndex - 1].id);
+      } else if (isShortcut(e, 'tabs.nextTab') && currentIndex >= 0 && currentIndex < tabs.length - 1) {
+        e.preventDefault();
+        onTabSelect(tabs[currentIndex + 1].id);
       }
 
       // Cmd/Ctrl + 1-9 to jump to tab

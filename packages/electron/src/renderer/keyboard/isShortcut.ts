@@ -1,0 +1,15 @@
+import { store } from '@nimbalyst/runtime/store';
+import { settingAtom } from '../store/atoms/settingAtomFamily';
+import { matchesShortcut, type ShortcutId, type ShortcutKeyEvent } from '../../shared/shortcutRegistry';
+
+const isMacPlatform = typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac');
+
+/**
+ * The renderer's one shortcut matcher: true when `event` is the chord of `id`
+ * and the user has not turned `id` off in the Keyboard Shortcuts dialog. A
+ * handler that gets false leaves the event alone, so the key reaches the
+ * focused element as if the shortcut did not exist.
+ */
+export function isShortcut(event: ShortcutKeyEvent, id: ShortcutId, isMac: boolean = isMacPlatform): boolean {
+  return matchesShortcut(event, id, { isMac, disabled: store.get(settingAtom('keyboard.disabledShortcuts')) });
+}

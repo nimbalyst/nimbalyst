@@ -1,5 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
+import { store } from '@nimbalyst/runtime/store';
+import { settingAtom } from '../../../store/atoms/settingAtomFamily';
 import { isTabJumpShortcut, shortcutDigit, type ShortcutEvent } from '../tabShortcuts';
 
 const event = (overrides: Partial<ShortcutEvent> = {}): ShortcutEvent => ({
@@ -13,9 +15,18 @@ const event = (overrides: Partial<ShortcutEvent> = {}): ShortcutEvent => ({
 });
 
 describe('tab jump shortcut', () => {
-  it('matches Cmd+1 and Ctrl+1', () => {
-    expect(isTabJumpShortcut(event({ metaKey: true }))).toBe(true);
-    expect(isTabJumpShortcut(event({ ctrlKey: true }))).toBe(true);
+  it('matches Cmd+1 on macOS and Ctrl+1 elsewhere', () => {
+    expect(isTabJumpShortcut(event({ metaKey: true }), true)).toBe(true);
+    expect(isTabJumpShortcut(event({ ctrlKey: true }), false)).toBe(true);
+  });
+
+  it('is off while tabs.jumpToTab is turned off', () => {
+    store.set(settingAtom('keyboard.disabledShortcuts'), ['tabs.jumpToTab']);
+    try {
+      expect(isTabJumpShortcut(event({ ctrlKey: true }), false)).toBe(false);
+    } finally {
+      store.set(settingAtom('keyboard.disabledShortcuts'), []);
+    }
   });
 
   it('ignores the editor heading chords Cmd/Ctrl+Alt+1-9', () => {
@@ -36,7 +47,7 @@ describe('physical digit keys (#1431)', () => {
   // itself needs Shift. The jump follows the physical key, as the editor's
   // own list chords do.
   it('matches Ctrl+Digit1 on AZERTY, where the key reports "&"', () => {
-    expect(isTabJumpShortcut(event({ key: '&', code: 'Digit1', ctrlKey: true }))).toBe(true);
+    expect(isTabJumpShortcut(event({ key: '&', code: 'Digit1', ctrlKey: true }), false)).toBe(true);
     expect(shortcutDigit(event({ key: '&', code: 'Digit1', ctrlKey: true }))).toBe(1);
     expect(shortcutDigit(event({ key: 'è', code: 'Digit7', ctrlKey: true }))).toBe(7);
   });

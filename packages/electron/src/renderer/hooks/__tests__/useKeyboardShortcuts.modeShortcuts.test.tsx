@@ -14,6 +14,7 @@ import { viewModeAtom } from '../../store/atoms/agentMode';
 import { activeWorkspacePathAtom, multiProjectModeAtom, openProjectsAtom } from '../../store/atoms/openProjects';
 import { titleBarCreateMenusAtom } from '../../store/atoms/titleBarCreate';
 import type { ContentMode } from '../../types/WindowModeTypes';
+import { settingAtom } from '../../store/atoms/settingAtomFamily';
 
 vi.mock('../../analytics/track', () => ({ track: vi.fn(), setTraits: vi.fn(), analyticsClient: { capture: vi.fn(), people: { set: vi.fn() } } }));
 
@@ -318,5 +319,49 @@ describe('project rail Cmd+1..9 (#1431)', () => {
     render(<Harness activeMode="files" />);
     pressAppModifier('2', { code: 'Digit2', shiftKey: true });
     expect(store.get(activeWorkspacePathAtom)).toBe('/tmp/rail-a');
+  });
+});
+
+describe('a shortcut turned off in the Keyboard Shortcuts dialog', () => {
+  // The key must reach the focused element as if the app had no such shortcut.
+  const turnOff = (ids: string[]) => store.set(settingAtom('keyboard.disabledShortcuts'), ids);
+
+  it('neither runs nor consumes Cmd+D while view.collabMode is off', () => {
+    turnOff(['view.collabMode']);
+    try {
+      render(<Harness activeMode="files" />);
+      const isMac = navigator.platform.startsWith('Mac');
+      const event = new KeyboardEvent('keydown', { key: 'd', metaKey: isMac, ctrlKey: !isMac, bubbles: true, cancelable: true });
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(setActiveMode).not.toHaveBeenCalled();
+    } finally {
+      turnOff([]);
+    }
+  });
+
+  it('leaves the other shortcuts working', () => {
+    turnOff(['view.collabMode']);
+    try {
+      render(<Harness activeMode="files" />);
+      pressAppModifier('t');
+      expect(setActiveMode).toHaveBeenCalledWith('tracker');
+    } finally {
+      turnOff([]);
+    }
+  });
+
+  it('turns off the project rail switch by its own id', () => {
+    store.set(multiProjectModeAtom, true);
+    store.set(openProjectsAtom, [{ path: '/tmp/rail-a' }, { path: '/tmp/rail-b' }] as never);
+    store.set(activeWorkspacePathAtom, '/tmp/rail-a');
+    turnOff(['window.switchProject']);
+    try {
+      render(<Harness activeMode="files" />);
+      pressAppModifier('2', { code: 'Digit2' });
+      expect(store.get(activeWorkspacePathAtom)).toBe('/tmp/rail-a');
+    } finally {
+      turnOff([]);
+    }
   });
 });
