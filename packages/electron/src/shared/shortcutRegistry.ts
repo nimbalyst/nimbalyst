@@ -26,6 +26,11 @@ export interface ShortcutInfo {
   label: string;
   /** False for the system editing items and for entries with no route; they get no on/off control. */
   configurable?: false;
+  /**
+   * Not configurable on macOS: a system item whose application-menu
+   * accelerator ignores the setting there (Command+Q).
+   */
+  systemOnMac?: true;
   /** A hidden alternate chord of another entry; it follows that entry's on/off state. */
   aliasOf?: ShortcutId;
   /**
@@ -56,7 +61,7 @@ export const SHORTCUT_INFO: Record<ShortcutId, ShortcutInfo> = {
   'file.closeTab': { label: 'Close Tab' },
   'file.reopenClosedTab': { label: 'Reopen Closed Tab' },
   'file.closeProject': { label: 'Close Project' },
-  'file.quit': { label: 'Quit' },
+  'file.quit': { label: 'Quit', systemOnMac: true },
 
   'edit.undo': { label: 'Undo', configurable: false },
   'edit.redo': { label: 'Redo', configurable: false },
@@ -152,22 +157,34 @@ export function getShortcutChord(id: ShortcutId): string {
   return (KeyboardShortcuts[group] as Record<string, string>)[name];
 }
 
-export function isShortcutConfigurable(id: ShortcutId): boolean {
+/** macOS in the renderer (navigator) and in main (process.platform). */
+function platformIsMac(): boolean {
+  if (typeof navigator !== 'undefined' && typeof navigator.platform === 'string') return navigator.platform.startsWith('Mac');
+  return typeof process !== 'undefined' && process.platform === 'darwin';
+}
+
+/** False for entries the user cannot turn off on this platform. */
+function canBeTurnedOff(info: ShortcutInfo, isMac: boolean): boolean {
+  return info.configurable !== false && !(isMac && info.systemOnMac);
+}
+
+/** True when the Keyboard Shortcuts dialog shows an on/off switch for `id`. */
+export function isShortcutConfigurable(id: ShortcutId, isMac: boolean = platformIsMac()): boolean {
   const info = SHORTCUT_INFO[id];
-  return info.configurable !== false && !info.aliasOf;
+  return canBeTurnedOff(info, isMac) && !info.aliasOf;
 }
 
 /** True when the user turned `id` (or the entry it is an alias of) off. */
-export function isShortcutDisabled(id: ShortcutId, disabled: Iterable<string> | undefined): boolean {
-  if (!disabled || SHORTCUT_INFO[id].configurable === false) return false;
+export function isShortcutDisabled(id: ShortcutId, disabled: Iterable<string> | undefined, isMac: boolean = platformIsMac()): boolean {
+  if (!disabled || !canBeTurnedOff(SHORTCUT_INFO[id], isMac)) return false;
   const set = disabled instanceof Set ? disabled as ReadonlySet<string> : new Set(disabled);
   const alias = SHORTCUT_INFO[id].aliasOf;
   return set.has(id) || (alias !== undefined && set.has(alias));
 }
 
 /** The Electron accelerator for `id`, or undefined while it is turned off. */
-export function getShortcutAccelerator(id: ShortcutId, disabled?: Iterable<string>): string | undefined {
-  if (isShortcutDisabled(id, disabled)) return undefined;
+export function getShortcutAccelerator(id: ShortcutId, disabled?: Iterable<string>, isMac: boolean = platformIsMac()): string | undefined {
+  if (isShortcutDisabled(id, disabled, isMac)) return undefined;
   return getShortcutChord(id).replace('Cmd', 'CmdOrCtrl');
 }
 
@@ -224,7 +241,7 @@ function matchesKey(event: ShortcutKeyEvent, token: string, physicalKey: boolean
  * Cmd+E or Cmd+Y, so AltGr characters can be typed.
  */
 export function matchesShortcut(event: ShortcutKeyEvent, id: ShortcutId, { isMac, disabled }: MatchOptions): boolean {
-  if (isShortcutDisabled(id, disabled)) return false;
+  if (isShortcutDisabled(id, disabled, isMac)) return false;
   const options = SHORTCUT_INFO[id].match ?? {};
   const tokens = getShortcutChord(id).split('+');
   const key = tokens.pop() ?? '';

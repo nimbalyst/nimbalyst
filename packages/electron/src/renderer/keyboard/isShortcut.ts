@@ -18,3 +18,8 @@ export function isShortcut(event: ShortcutKeyEvent, id: ShortcutId, isMac: boole
 export function isShortcutOff(id: ShortcutId): boolean {
   return isShortcutDisabled(id, store.get(settingAtom('keyboard.disabledShortcuts')));
 }
+
+/** The ids the user turned off, for matchers that take the list (org window, quick open, collab save). */
+export function getDisabledShortcuts(): readonly string[] {
+  return store.get(settingAtom('keyboard.disabledShortcuts'));
+}

@@ -7,6 +7,7 @@ import {
 import {
   SHORTCUT_IDS,
   getShortcutAccelerator,
+  isShortcutConfigurable,
   matchesShortcut,
   type ShortcutKeyEvent,
 } from '../shortcutRegistry';
@@ -179,6 +180,13 @@ describe('shortcut registry matcher', () => {
 
   it('keeps the system editing items on whatever the setting says', () => {
     expect(getShortcutAccelerator('edit.copy', ['edit.copy'])).toBe('CmdOrCtrl+C');
+  });
+
+  it('shows Quit without a switch on macOS, where Command+Q ignores the setting', () => {
+    expect(isShortcutConfigurable('file.quit', true)).toBe(false);
+    expect(getShortcutAccelerator('file.quit', ['file.quit'], true)).toBe('CmdOrCtrl+Q');
+    expect(isShortcutConfigurable('file.quit', false)).toBe(true);
+    expect(getShortcutAccelerator('file.quit', ['file.quit'], false)).toBeUndefined();
   });
 });
 

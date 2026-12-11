@@ -2,7 +2,7 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { describe, expect, it, vi } from 'vitest';
-import { installShortcutSettingMenuRefresh, resolveMenuShortcuts } from '../menuShortcuts';
+import { dynamicNewShortcut, installShortcutSettingMenuRefresh, resolveMenuShortcuts } from '../menuShortcuts';
 import { serializeMenuBar } from '../menuBarSerialization';
 
 /**
@@ -41,6 +41,23 @@ describe('resolveMenuShortcuts', () => {
     const items = bar.items[0].submenu ?? [];
     expect(items.find(item => item.label === 'Save')?.acceleratorLabel).toBeUndefined();
     expect(items.find(item => item.label === 'Zoom In')?.acceleratorLabel).toBe('Ctrl++');
+  });
+});
+
+describe('the hidden File > New item (Cmd+N)', () => {
+  const accelerator = (mode: string | undefined, disabled: string[]) =>
+    (resolveMenuShortcuts([{ label: 'New', shortcut: dynamicNewShortcut(mode) }], disabled)[0] as { accelerator?: string }).accelerator;
+
+  it('follows New Session in Agent mode and New File everywhere else', () => {
+    for (const mode of ['agent', 'files', 'collab', 'tracker', undefined]) {
+      expect(accelerator(mode, [])).toBe('CmdOrCtrl+N');
+    }
+    expect(accelerator('agent', ['file.newSession'])).toBeUndefined();
+    expect(accelerator('agent', ['file.newFile'])).toBe('CmdOrCtrl+N');
+    for (const mode of ['files', 'collab', 'tracker', undefined]) {
+      expect(accelerator(mode, ['file.newFile'])).toBeUndefined();
+      expect(accelerator(mode, ['file.newSession'])).toBe('CmdOrCtrl+N');
+    }
   });
 });
 

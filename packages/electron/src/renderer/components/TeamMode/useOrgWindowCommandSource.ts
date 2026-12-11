@@ -7,6 +7,7 @@ import {
 import { dispatchOrgWindowCommand } from './orgWindowCommandBus';
 import { resolveOrgWindowCommand } from './orgWindowKeyboard';
 import type { OrgModeChrome } from './orgModeTypes';
+import { getDisabledShortcuts } from '../../keyboard/isShortcut';
 
 /**
  * The org window's single publisher of messaging commands.
@@ -40,7 +41,12 @@ export function useOrgWindowCommandSource(
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const command = resolveOrgWindowCommand(event, undefined, chrome);
+      const command = resolveOrgWindowCommand(
+        event,
+        undefined,
+        chrome,
+        getDisabledShortcuts(),
+      );
       if (!command) return;
       // Nothing else in this window claims these combinations, and letting
       // Cmd+F fall through would hand the page Chromium's own find bar.

@@ -51,6 +51,7 @@ import { workspaceLocalKeyStore } from '../services/tracker/workspaceLocalKeySto
 import { database } from '../database/PGLiteDatabaseWorker';
 import { findWorkspaceFiles, listContentSearchRoots, searchFileContent } from '../file/QuickOpenFileScanner';
 import { quickOpenFileNameCache } from '../file/QuickOpenFileNameCache';
+import { notifyContentModeChanged } from '../menu/menuShortcuts';
 
 /**
  * Deep merge utility for workspace state updates.
@@ -645,6 +646,8 @@ export function registerWorkspaceHandlers() {
             }
             deepMerge(state, updates);
         });
+        // Cmd+N's accelerator follows the mode's own switch (New File or New Session).
+        if (updates && Object.prototype.hasOwnProperty.call(updates, 'activeMode')) notifyContentModeChanged();
         for (const config of Object.values(updated.aiProviderOverrides?.providers ?? {})) delete config.apiKey;
         return updated;
     });

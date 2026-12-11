@@ -51,6 +51,8 @@ import { searchSharedDocuments } from '../utils/sharedDocumentSearch';
 import type { TypeaheadOption } from './Typeahead/GenericTypeahead';
 import type { SessionMeta as SessionItem } from '../store';
 import { KeyboardShortcuts, getShortcutDisplay } from '../../shared/KeyboardShortcuts';
+import { quickOpenTabForKey } from './quickOpenTabKeys';
+import { getDisabledShortcuts } from '../keyboard/isShortcut';
 import {
   FilterChip,
   type FilterChipHandle,
@@ -570,61 +572,21 @@ export const UnifiedQuickOpen: React.FC<UnifiedQuickOpenProps> = ({
       }
 
       // Global shortcuts also jump tabs while the dialog is open.
-      const isAppModifier = isMac ? e.metaKey : e.ctrlKey;
-      if (!isAppModifier) return;
-
-      // Cmd+Shift+P → Projects
-      if (e.shiftKey && (e.key === 'P' || e.key === 'p')) {
-        e.preventDefault();
-        e.stopPropagation();
-        switchTab('projects');
-        return;
-      }
-      // Cmd+Shift+F → In Files
-      if (e.shiftKey && (e.key === 'F' || e.key === 'f')) {
-        e.preventDefault();
-        e.stopPropagation();
-        switchTab('in-files');
-        return;
-      }
-      // Cmd+Shift+L → Prompts
-      if (e.shiftKey && (e.key === 'L' || e.key === 'l')) {
-        e.preventDefault();
-        e.stopPropagation();
-        switchTab('prompts');
-        return;
-      }
-      // Cmd+Shift+O → Memory (only when memory is available)
-      if (e.shiftKey && (e.key === 'O' || e.key === 'o')) {
-        e.preventDefault();
-        e.stopPropagation();
+      const tab = quickOpenTabForKey(e, isMac, getDisabledShortcuts());
+      if (!tab) return;
+      // Team without a team in this workspace was never claimed.
+      if (tab === 'team' && !hasTeam) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (tab === 'search') {
+        // Memory, only when memory search is available.
         if (searchAvailable === true) {
           setMemoryScope('all');
           switchTab('search');
         }
         return;
       }
-      // Cmd+Shift+D → Team (only when this workspace has a team)
-      if (e.shiftKey && (e.key === 'D' || e.key === 'd') && hasTeam) {
-        e.preventDefault();
-        e.stopPropagation();
-        switchTab('team');
-        return;
-      }
-      // Cmd+O → Files
-      if (!e.shiftKey && e.key === 'o') {
-        e.preventDefault();
-        e.stopPropagation();
-        switchTab('files');
-        return;
-      }
-      // Cmd+L → Sessions
-      if (!e.shiftKey && e.key === 'l') {
-        e.preventDefault();
-        e.stopPropagation();
-        switchTab('sessions');
-        return;
-      }
+      switchTab(tab);
     };
 
     window.addEventListener('keydown', handleKeyDown, true);

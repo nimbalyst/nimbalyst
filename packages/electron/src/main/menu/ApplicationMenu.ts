@@ -40,7 +40,8 @@ import {
     registerTeamManagementFocusChange,
 } from '../window/TeamManagementWindow';
 import { buildMessagesMenu } from './messagesMenu';
-import { installShortcutSettingMenuRefresh, resolveMenuShortcuts } from './menuShortcuts';
+import { dynamicNewShortcut, installShortcutSettingMenuRefresh, onContentModeChanged, resolveMenuShortcuts } from './menuShortcuts';
+import { getShortcutAccelerator, isShortcutDisabled } from '../../shared/shortcutRegistry';
 import { getSettingsService } from '../services/SettingsService';
 import { resolveCreateAction, type CreateActionMode } from '../../shared/createActions';
 import { createAIUsageReportWindow } from '../window/AIUsageReportWindow';
@@ -252,6 +253,40 @@ async function createRecentSubmenu(): Promise<any[]> {
     return submenu;
 }
 
+/**
+ * The content mode of the focused project window's on-screen project, or
+ * undefined for any other window. Decides what Cmd+N makes and which of New
+ * File and New Session governs it.
+ */
+function focusedWorkspaceMode(): string | undefined {
+    const focusedWindow = getFocusedWindow();
+    const windowId = focusedWindow ? getWindowId(focusedWindow) : null;
+    const state = windowId !== null ? windowStates.get(windowId) : undefined;
+    const activeWorkspacePath = resolveActiveWorkspacePath(state);
+    if (state?.mode !== 'workspace' || !activeWorkspacePath) return undefined;
+    return getWorkspaceState(activeWorkspacePath)?.activeMode;
+}
+
+// The Cmd+N accelerator the last build attached, so a mode change rebuilds
+// only when it changes which switch governs the key.
+let builtDynamicNewAccelerator: string | undefined;
+
+function currentDynamicNewAccelerator(): string | undefined {
+    return getShortcutAccelerator(
+        dynamicNewShortcut(focusedWorkspaceMode()),
+        getSettingsService().get('keyboard.disabledShortcuts'),
+    );
+}
+
+/**
+ * Called when a project's content mode changes. With exactly one of New File
+ * and New Session turned off, Cmd+N's accelerator depends on the mode, so the
+ * menu is rebuilt when it would change.
+ */
+onContentModeChanged(() => {
+    if (currentDynamicNewAccelerator() !== builtDynamicNewAccelerator) void updateApplicationMenu();
+});
+
 // Create application menu
 export async function createApplicationMenu() {
     // Get current theme from store
@@ -391,9 +426,20 @@ export async function createApplicationMenu() {
                     // Hidden menu item that handles Cmd+N dynamically based on current mode
                     id: 'file-new-dynamic',
                     label: 'New',
-                    shortcut: 'file.newFile',
+                    // New Session in Agent mode, New File elsewhere, so each
+                    // switch turns Cmd+N off only where it is that action.
+                    shortcut: dynamicNewShortcut(focusedWorkspaceMode()),
                     visible: false, // Hidden from menu - only provides the accelerator
                     click: async () => {
+                        // Check current mode at keypress time (not menu build time),
+                        // for the rail project on screen, not the window's first one.
+                        const currentMode = focusedWorkspaceMode();
+                        // The menu may predate a mode change; the switch of the
+                        // action this key would run decides.
+                        if (isShortcutDisabled(dynamicNewShortcut(currentMode), getSettingsService().get('keyboard.disabledShortcuts'))) {
+                            return;
+                        }
+
                         const focusedWindow = getFocusedWindow();
                         if (!focusedWindow) {
                             createWindow();
@@ -412,11 +458,6 @@ export async function createApplicationMenu() {
                             createWindow();
                             return;
                         }
-
-                        // Check current mode at keypress time (not menu build time),
-                        // for the rail project on screen, not the window's first one.
-                        const workspaceState = getWorkspaceState(activeWorkspacePath);
-                        const currentMode = workspaceState?.activeMode;
 
                         // One resolver decides what Cmd+N makes, shared with the
                         // title bar's create control. Before this, every mode
@@ -2065,6 +2106,7 @@ export async function createApplicationMenu() {
 
     // Items name registry ids; turned-off ids get no accelerator (#1677).
     const disabledShortcuts = getSettingsService().get('keyboard.disabledShortcuts');
+    builtDynamicNewAccelerator = currentDynamicNewAccelerator();
     Menu.setApplicationMenu(Menu.buildFromTemplate(resolveMenuShortcuts(template, disabledShortcuts)));
     // Windows/Linux hide the native strip behind the custom title bar, so the
     // renderer mirrors this menu — tell it the model changed.

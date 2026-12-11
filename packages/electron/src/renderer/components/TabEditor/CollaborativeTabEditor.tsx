@@ -108,6 +108,8 @@ import { registerHeadingRevealHandler } from './editorRevealCommand';
 import { revealMarkdownHeading } from '@nimbalyst/runtime/editor/markdown/revealMarkdownHeading';
 import { markDocViewed } from '../../hooks/useDocUnread';
 import { recordDocOpened } from '../../store/atoms/collabDiscovery';
+import { getDisabledShortcuts } from '../../keyboard/isShortcut';
+import { createCollabSaveKeyHandler } from './collabSaveShortcut';
 import { exportCollabRecoveryPlaintext, getCollabContentAdapter } from '@nimbalyst/collab-adapters';
 import { errorNotificationService } from '../../services/ErrorNotificationService';
 import { UnifiedEditorHeaderBar } from './UnifiedEditorHeaderBar';
@@ -1206,17 +1208,10 @@ export const CollaborativeTabEditor: React.FC<CollaborativeTabEditorProps> = ({
     // The parent TabEditor also wires Cmd+S via onManualSaveReady, but its
     // React handler runs on bubble and Lexical can stop propagation before
     // it fires.
-    const isMac = /Mac/i.test(navigator.userAgent);
-    const onKeyDown = (event: KeyboardEvent) => {
-      const isAppModifier = isMac ? event.metaKey : event.ctrlKey;
-      if (!isAppModifier || event.altKey || event.shiftKey || event.key.toLowerCase() !== 's') {
-        return;
-      }
-
-      event.preventDefault();
-      event.stopPropagation();
-      void runManualSave();
-    };
+    const onKeyDown = createCollabSaveKeyHandler(() => { void runManualSave(); }, {
+      isMac: /Mac/i.test(navigator.userAgent),
+      disabled: getDisabledShortcuts,
+    });
 
     root.addEventListener('keydown', onKeyDown, true);
     return () => root.removeEventListener('keydown', onKeyDown, true);
