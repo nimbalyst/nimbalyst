@@ -99,6 +99,10 @@ export function AgentFeaturesPanel() {
   ) as [boolean, (value: boolean) => void];
   const [busySendBehavior, setBusySendBehavior] = useAtom(settingAtom('ai.busySendBehavior'));
 
+  const [chatShowMessageTimes, setChatShowMessageTimes] = useAtom(
+    settingAtom('ai.chatShowMessageTimes'),
+  ) as [boolean, (value: boolean) => void];
+
   const [promptSuggestionsEnabled, setPromptSuggestionsEnabled] = useAtom(
     settingAtom('ai.promptSuggestionsEnabled'),
   ) as [boolean, (value: boolean) => void];
@@ -603,6 +607,13 @@ export function AgentFeaturesPanel() {
           onChange={(checked) => updateAIDebugSettings({ chatShowToolCalls: checked })}
           name="Show Tool Calls in Chat"
           description="Display tool call rows in the AI chat view. Turn off to hide tool activity and see only the conversational messages."
+        />
+
+        <SettingsToggle
+          checked={chatShowMessageTimes}
+          onChange={setChatShowMessageTimes}
+          name="Show Time on Every Message"
+          description="Show each message's time in the right margin of the AI chat view, not only on the first message of a group."
         />
       </div>
 

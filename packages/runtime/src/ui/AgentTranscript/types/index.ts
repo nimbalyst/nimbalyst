@@ -18,6 +18,8 @@ export interface TranscriptSettings {
   compactMode: boolean;
   collapseTools: boolean;
   showSessionInit: boolean;
+  /** Show each message's time in the right margin, not only on a group's first row (#1911). Off by default. */
+  showMessageTimes?: boolean;
 }
 
 /**

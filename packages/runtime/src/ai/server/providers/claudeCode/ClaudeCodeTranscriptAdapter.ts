@@ -16,6 +16,7 @@ interface TranscriptEventBus {
 }
 import { parseMcpToolName } from '../../transcript/utils';
 import { isAuthenticationSummary } from './resultChunkUtils';
+import { apiRetryInfoFromChunk, type ApiRetryInfo } from './apiRetry';
 
 const SUBAGENT_TOOLS = new Set(['Task', 'Agent']);
 
@@ -42,6 +43,7 @@ export type ParsedItem =
   | { kind: 'summary'; text: string; isAuthError: boolean; chunk: any }
   | { kind: 'auth_status'; chunk: any }
   | { kind: 'rate_limit'; chunk: any }
+  | { kind: 'api_retry'; retry: ApiRetryInfo }
   | { kind: 'tool_progress' }
   | { kind: 'tool_use_summary' }
   | { kind: 'unknown'; chunk: any; extractedText?: string };
@@ -473,6 +475,12 @@ export class ClaudeCodeTranscriptAdapter {
       case 'compact_boundary':
         items.push({ kind: 'system_compact', preTokens: chunk.compact_metadata?.pre_tokens || 'unknown' });
         break;
+      case 'api_retry': {
+        // Live state for the waiting indicator only (#1911); never a transcript row.
+        const retry = apiRetryInfoFromChunk(chunk);
+        if (retry) items.push({ kind: 'api_retry', retry });
+        break;
+      }
       case 'informational':
         // SDK 0.3.283+ banner (hook feedback, CLI warnings). ClaudeCodeRawParser
         // renders it from the raw log; the default branch below would stream

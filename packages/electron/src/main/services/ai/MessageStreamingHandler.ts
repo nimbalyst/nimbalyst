@@ -51,6 +51,7 @@ import type { RawDocumentContext } from '@nimbalyst/runtime/ai/services/types';
 import type { DocumentContextService } from '@nimbalyst/runtime/ai/services/DocumentContextService';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { resolveClaudeCodeParentContextWindow } from '@nimbalyst/runtime/ai/modelConstants';
+import { ApiRetryTracker } from '@nimbalyst/runtime/ai/server/providers/claudeCode/apiRetry';
 import { accumulateClaudeCodeTurnUsage, accumulateProviderTurnUsage } from './tokenUsageAccumulation';
 import { provisionalTitleForFirstMessage } from './provisionalSessionTitle';
 import { sessionNotFoundMessage } from './sessionNotFoundMessage';
@@ -1451,6 +1452,7 @@ export class MessageStreamingHandler {
       if (left > 0) this.turnsBeforeComplete.set(session.id, left);
       else this.turnsBeforeComplete.delete(session.id);
     };
+    const apiRetryTracker = new ApiRetryTracker();
     try {
       this.turnsInFlight.set(session.id, (this.turnsInFlight.get(session.id) ?? 0) + 1);
       this.turnsBeforeComplete.set(session.id, (this.turnsBeforeComplete.get(session.id) ?? 0) + 1);
@@ -1723,6 +1725,14 @@ export class MessageStreamingHandler {
             phase: 'firstChunk',
             timeToFirstChunk: perfLog.timeToFirstChunk
           });
+        }
+        // #1911: show an API retry in the waiting indicator until the next chunk.
+        if (chunk.type === 'api_retry') {
+          if (chunk.apiRetry) {
+            safeSend(event, 'ai:apiRetry', { sessionId: session.id, retry: apiRetryTracker.onRetry(chunk.apiRetry, Date.now()) });
+          }
+        } else if (apiRetryTracker.onOtherChunk() === null) {
+          safeSend(event, 'ai:apiRetry', { sessionId: session.id, retry: null });
         }
         switch (chunk.type) {
           case 'prompt_suggestion': {
@@ -3176,6 +3186,7 @@ export class MessageStreamingHandler {
       // parked-generator case reaches neither exit and is covered by the
       // ticker's own expiry.
       stopTurnLiveness();
+      if (apiRetryTracker.onEnd() === null) safeSend(event, 'ai:apiRetry', { sessionId: session.id, retry: null });
       const turnsLeft = (this.turnsInFlight.get(session.id) ?? 1) - 1;
       if (turnsLeft > 0) this.turnsInFlight.set(session.id, turnsLeft);
       else this.turnsInFlight.delete(session.id);

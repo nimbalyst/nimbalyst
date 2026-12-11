@@ -18,6 +18,8 @@ import type { SubagentChildContext, TranscriptToolShared } from './TranscriptToo
 import { TranscriptMessageRow, computeTranscriptRowInfos, type TranscriptRowInfo } from './TranscriptMessageRow';
 import { TranscriptImageGalleryProvider } from './TranscriptImageGallery';
 import { PendingQuestionFallback, type PendingQuestionPrompt } from './CustomToolWidgets/PendingQuestionFallback';
+import { formatApiRetryText } from '../utils/apiRetryText';
+import type { ApiRetryInfo } from '../../../ai/server/providers/claudeCode/apiRetry';
 
 // Edit/diff extraction moved with the tool card; re-exported for existing importers.
 export {
@@ -373,6 +375,8 @@ interface RichTranscriptViewProps {
    * so the form does not depend on the row having loaded (#2126).
    */
   pendingQuestionPrompts?: readonly PendingQuestionPrompt[];
+  /** Optional: an API retry the current turn is waiting on; replaces "Thinking..." (#1911). */
+  apiRetry?: ApiRetryInfo | null;
   messages: TranscriptViewMessage[];
   provider?: string;
   settings?: TranscriptSettings;
@@ -543,7 +547,7 @@ const getTranscriptMessageKey = (
 export const RichTranscriptView = React.forwardRef<
   { scrollToMessage: (index: number, toolCallId?: string) => void; scrollToTop: () => void },
   RichTranscriptViewProps
->(({ sessionId, sessionStatus, isProcessing, hasPendingInteractivePrompt, pendingQuestionPrompts, messages, provider, settings: propsSettings, onSettingsChange, showSettings, documentContext, workspacePath, renderEmptyExtra, hideEmptyHelp, readFile, onOpenFile, onOpenSession, onCompact, promptAdditions, currentTeammates, waitingForNoun, backgroundTasks, appStartTime, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, onSearchBarVisibilityChange, persistScrollState = true }, ref) => {
+>(({ sessionId, sessionStatus, isProcessing, hasPendingInteractivePrompt, pendingQuestionPrompts, apiRetry, messages, provider, settings: propsSettings, onSettingsChange, showSettings, documentContext, workspacePath, renderEmptyExtra, hideEmptyHelp, readFile, onOpenFile, onOpenSession, onCompact, promptAdditions, currentTeammates, waitingForNoun, backgroundTasks, appStartTime, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, onSearchBarVisibilityChange, persistScrollState = true }, ref) => {
   const [collapsedMessages, setCollapsedMessages] = useState<Set<number>>(new Set());
   const [expandedTools, setExpandedTools] = useState<Set<string>>(new Set());
   const scrollButtonRef = useRef<HTMLDivElement>(null);
@@ -856,8 +860,9 @@ export const RichTranscriptView = React.forwardRef<
       const label = runningTeammates.length === 1 ? singular : plural;
       return `Waiting for ${runningTeammates.length} ${label} to complete...`;
     }
+    if (apiRetry) return formatApiRetryText(apiRetry);
     return 'Thinking...';
-  }, [isProcessing, isWaitingForResponse, runningTeammates, sessionStatus, waitingForNoun, backgroundTasks]);
+  }, [isProcessing, isWaitingForResponse, runningTeammates, sessionStatus, waitingForNoun, backgroundTasks, apiRetry]);
 
   // Compute restart line position: find the first visible message after appStartTime
   // The red restart indicator line renders before this message, or at the bottom if all messages precede the restart
@@ -1161,6 +1166,7 @@ export const RichTranscriptView = React.forwardRef<
       isCopied={copiedMessageIndex === index}
       showThinking={settings.showThinking}
       compactMode={settings.compactMode}
+      showMessageTime={settings.showMessageTimes === true}
       provider={provider}
       documentContext={documentContext}
       appStartTime={appStartTime}

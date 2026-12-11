@@ -565,6 +565,8 @@ export interface TranscriptMessageRowProps {
   isCopied: boolean;
   showThinking: boolean;
   compactMode: boolean;
+  /** Show this row's time in the right margin even when it continues a group (#1911). */
+  showMessageTime?: boolean;
   provider?: string;
   documentContext?: { filePath?: string };
   appStartTime?: number;
@@ -600,6 +602,7 @@ export const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
   isCopied,
   showThinking,
   compactMode,
+  showMessageTime = false,
   provider,
   documentContext,
   appStartTime,
@@ -704,7 +707,7 @@ export const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
     <div
       data-message-index={index}
       ref={setRef}
-      className={`rich-transcript-message rounded-md relative max-w-full overflow-x-hidden break-words mb-2 ${isUser ? 'user bg-[var(--nim-bg-secondary)]' : 'assistant bg-[var(--nim-bg)]'} ${compactMode ? 'compact p-2' : 'normal p-3'} ${!isNewGroup ? 'continuation -mt-1' : ''}`}
+      className={`rich-transcript-message group rounded-md relative max-w-full overflow-x-hidden break-words mb-2 ${isUser ? 'user bg-[var(--nim-bg-secondary)]' : 'assistant bg-[var(--nim-bg)]'} ${compactMode ? 'compact p-2' : 'normal p-3'} ${!isNewGroup ? 'continuation -mt-1' : ''}`}
     >
       {/* Restart indicator line (dev mode only) - rendered before the first message after restart */}
       {info.showRestartLine && (
@@ -757,6 +760,16 @@ export const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
             )}
           </div>
         </div>
+      )}
+
+      {showMessageTime && !isNewGroup && message.createdAt && (
+        // The group's first row already shows its time in the header.
+        <span
+          className="rich-transcript-message-row-time absolute bottom-1 right-2 text-[10px] tabular-nums text-[var(--nim-text-faint)] opacity-40 transition-opacity group-hover:opacity-100 pointer-events-none"
+          data-testid="transcript-row-time"
+        >
+          {formatMessageTime(message.createdAt.getTime())}
+        </span>
       )}
 
       {info.toolEntries && (

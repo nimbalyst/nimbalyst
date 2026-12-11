@@ -10,6 +10,7 @@ import { FloatingTranscriptActions } from './FloatingTranscriptActions';
 import { buildPromptMarkers } from '../utils/promptMarkers';
 import { MaterialSymbol } from '../../icons/MaterialSymbol';
 import type { PendingQuestionPrompt } from './CustomToolWidgets/PendingQuestionFallback';
+import type { ApiRetryInfo } from '../../../ai/server/providers/claudeCode/apiRetry';
 
 interface Todo {
   status: 'pending' | 'in_progress' | 'completed';
@@ -46,6 +47,8 @@ interface AgentTranscriptPanelProps {
   hasPendingInteractivePrompt?: boolean;
   /** Prompts main is waiting on; see RichTranscriptView (#2126). */
   pendingQuestionPrompts?: readonly PendingQuestionPrompt[];
+  /** An API retry the current turn is waiting on (#1911). */
+  apiRetry?: ApiRetryInfo | null;
   onSettingsChange?: (settings: TranscriptSettings) => void;
   showSettings?: boolean;
   initialSettings?: TranscriptSettings;
@@ -146,6 +149,7 @@ const AgentTranscriptPanelComponent = React.forwardRef<
   isProcessing,
   hasPendingInteractivePrompt,
   pendingQuestionPrompts,
+  apiRetry,
   onSettingsChange,
   showSettings,
   initialSettings,
@@ -292,6 +296,7 @@ const AgentTranscriptPanelComponent = React.forwardRef<
           isProcessing={isProcessing}
           hasPendingInteractivePrompt={hasPendingInteractivePrompt}
           pendingQuestionPrompts={pendingQuestionPrompts}
+          apiRetry={apiRetry}
           messages={sessionData.messages}
           provider={sessionData.provider}
           settings={initialSettings}
@@ -453,6 +458,18 @@ export const AgentTranscriptPanel = React.memo(
         prev: prevProps.hasPendingInteractivePrompt,
         next: nextProps.hasPendingInteractivePrompt,
       });
+      return false;
+    }
+    // Display options from settings: the object is rebuilt every render, so compare fields.
+    if (
+      prevProps.initialSettings?.showToolCalls !== nextProps.initialSettings?.showToolCalls ||
+      prevProps.initialSettings?.showMessageTimes !== nextProps.initialSettings?.showMessageTimes
+    ) {
+      logPanelMemoDiff(nextProps.sessionId, 'initialSettings');
+      return false;
+    }
+    if (prevProps.apiRetry !== nextProps.apiRetry) {
+      logPanelMemoDiff(nextProps.sessionId, 'apiRetry');
       return false;
     }
     if (prevProps.pendingQuestionPrompts !== nextProps.pendingQuestionPrompts) {

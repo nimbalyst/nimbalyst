@@ -1752,6 +1752,11 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
                 break;
               }
 
+              case 'api_retry':
+                // Live waiting-indicator state only (#1911); main forwards it, never stores it.
+                yield { type: 'api_retry', apiRetry: item.retry };
+                break;
+
               case 'tool_progress':
               case 'tool_use_summary':
                 // Informational only -- handled visually through transcript

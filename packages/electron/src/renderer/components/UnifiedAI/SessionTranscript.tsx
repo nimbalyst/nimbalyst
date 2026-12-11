@@ -114,6 +114,7 @@ import {
 import { streamCompletionSignalAtom, sessionStoppedPromptsAtom } from '../../store/atoms/sessionTranscript';
 import { sessionBackgroundTasksAtom } from '../../store/atoms/sessionBackgroundTasks';
 import { sessionPromptAdditionsAtom, sessionLastSubmitAtAtom, sessionDraftLocalModifiedAtAtom, nextOptimisticId } from '../../store/atoms/sessions';
+import { sessionApiRetryAtom } from '../../store/atoms/apiRetry';
 import { sessionViewRetention } from '../../store/sessionViewRetention';
 import { clearAIInputHistoryAtom } from '../../store/atoms/aiInputUndo';
 import {
@@ -420,6 +421,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   const isDataLoading = useAtomValue(sessionLoadingAtom(sessionId));
   const loadError = useAtomValue(sessionLoadErrorAtom(sessionId));
   const chatShowToolCalls = useAtomValue(chatShowToolCallsAtom);
+  const chatShowMessageTimes = useAtomValue(settingAtom('ai.chatShowMessageTimes')) as boolean;
   const [aiMode, setAiMode] = useAtom(sessionModeAtom(sessionId));
   const [currentModel, setCurrentModel] = useAtom(sessionModelAtom(sessionId));
   const [isArchived, setIsArchived] = useAtom(sessionArchivedAtom(sessionId));
@@ -629,6 +631,8 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   // DB-derived pending prompts (durable across session switches/restarts)
   // ============================================================
   const pendingPrompts = useAtomValue(sessionPendingPromptsAtom(sessionId));
+  // #1911: an API retry in progress, for the waiting indicator.
+  const apiRetry = useAtomValue(sessionApiRetryAtom(sessionId));
   const refreshPendingPrompts = useSetAtom(refreshPendingPromptsAtom);
   const respondToPrompt = useSetAtom(respondToPromptAtom);
 
@@ -2688,6 +2692,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
             isProcessing={isLoading}
             hasPendingInteractivePrompt={hasPendingInteractivePrompt}
             pendingQuestionPrompts={pendingPrompts}
+            apiRetry={apiRetry}
             onFileClick={handleFileClick}
             onOpenSession={handleOpenSession}
             hideSidebar={hideSidebar || mode === 'chat'}
@@ -2695,6 +2700,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
             workspacePath={workspacePath}
             initialSettings={{
               showToolCalls: chatShowToolCalls,
+              showMessageTimes: chatShowMessageTimes,
               compactMode: false,
               collapseTools: false,
               showThinking: true,

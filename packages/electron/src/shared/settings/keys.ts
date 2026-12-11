@@ -224,6 +224,12 @@ export const SETTINGS_REGISTRY = {
     { store: 'ai-settings', path: 'chatShowToolCalls' },
     true,
   ),
+  // #1911: each transcript row's time in the right margin. Off by default.
+  'ai.chatShowMessageTimes': setting(
+    z.boolean(),
+    { store: 'ai-settings', path: 'chatShowMessageTimes' },
+    false,
+  ),
   'ai.aiDebugLogging': setting(
     z.boolean(),
     { store: 'ai-settings', path: 'aiDebugLogging' },
