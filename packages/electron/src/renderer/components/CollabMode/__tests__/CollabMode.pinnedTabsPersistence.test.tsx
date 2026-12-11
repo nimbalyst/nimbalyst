@@ -35,7 +35,7 @@ const PERSONAL_SCOPE: CollabScope = {
 // No item here is a Local wiki file.
 vi.mock('../../../services/localWikiTrackerRecords', () => ({ localWikiFilePathForItem: () => null }));
 vi.mock('@nimbalyst/runtime/store', () => ({
-  store: { get: vi.fn(() => []), set: vi.fn() },
+  store: { get: vi.fn(() => []), set: vi.fn(), sub: vi.fn(() => () => {}) },
 }));
 
 vi.mock('../../../utils/collabOpenDocsPersistence', () => ({
