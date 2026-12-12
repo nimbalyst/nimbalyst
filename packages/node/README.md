@@ -113,6 +113,79 @@ A refresh has three outcomes, and the line between them is **whether the request
 - **Worktree requests.** `onCreateWorktreeRequest` is not subscribed; the desktop is still the only worktree host.
 - **Durable replay of unpublished transcript rows.** A publication covers the whole send (`onMessageCreated` awaits the provider's `pushChange`, so encryption and transport are included) and reports what happened rather than throwing — a failed connect or a withheld write comes back as `{ published: false }`, which is *not* success, and treating it as such meant a node that had never connected reported zero failures while sending nothing. Shutdown waits up to 10s for in-flight publications and 15s for everything, and a row that did not publish is held and retried on **every** reconnect via `onConnectionGenerationChange`, not just the twelve-minute rotation. But that buffer is memory only and capped at 500 rows: a row still unsent when the process exits stays correct in the local database and invisible to every other device. Durable replay needs a published-watermark per session and is deferred.
 
+## Running `serve` on your own server
+
+The desktop app can export everything `serve` needs for a machine you control, such as a VPS. The node then appears in the machine picker as another headless device on your personal sync. It makes outbound TLS connections to the sync server only and listens on no port.
+
+### Get the settings folder
+
+1. Sign in, turn on session sync (Settings → Account) and enable developer mode (Settings → Advanced). The section is alpha and hidden otherwise.
+2. Open Settings → Cloudflare Sandboxes → **Your own server**, enter a name and the absolute directory on the server where the node will live (for example `/home/nimbalyst/nimbalyst-node`), press **Add your own server** and choose where to save the folder.
+
+The server name is sent to the sync server in plain text, so keep anything private out of it. The folder holds:
+
+| File | Contents | Mode |
+| --- | --- | --- |
+| `config.json` | Sync server URL, **`encryptionKeySeed`**, personal org and user ids, device id and name, `checkoutRoot`, `trust.mode: bypass-all` | `0600` |
+| `node-credential.json` | Node id, access token and refresh token. The node rewrites it on every refresh | `0600` |
+| `workspaces.json` | Maps the project you had open to a repository URL, branch and checkout directory on the server | `0600` |
+| `nimbalyst-node.service` | systemd user unit. No secrets | `0644` |
+
+The Claude Code login is not exported. One project is mapped per folder; for a second project, add a second server. The mapped project must have an `https://` remote the server can reach; a private repository needs a git credential helper on the server.
+
+### Install it on the server
+
+Run as the dedicated user the node will run under (see [Security](#security)). It needs Node.js 24 and git.
+
+Run the commands in this order. The folder you saved is named `nimbalyst-node-<name>-<id>`; use that name below.
+
+```sh
+# 1. From your computer: copy the folder, then delete the local copy.
+#    <serverDir> must not exist yet, or the folder is copied inside it.
+scp -r ./nimbalyst-node-<name>-<id> nimbalyst@server:/home/nimbalyst/nimbalyst-node
+
+# 2. On the server: the node is not published to npm, so build it from a checkout.
+git clone https://github.com/nimbalyst/nimbalyst.git /home/nimbalyst/nimbalyst-node/app
+corepack enable
+cd /home/nimbalyst/nimbalyst-node/app
+pnpm install --frozen-lockfile
+pnpm run build:workspace-deps
+pnpm --filter @nimbalyst/runtime run build:node
+pnpm --filter @nimbalyst/node run build
+
+# 3. Log in to Claude Code as the node's user. The SDK reads ~/.claude/.credentials.json.
+claude
+
+# 4. Write the absolute path of node into the unit.
+sed -i "s|/usr/bin/env node|$(command -v node)|" /home/nimbalyst/nimbalyst-node/nimbalyst-node.service
+
+# 5. Keep user services running without a login session (may need an administrator on some systems).
+loginctl enable-linger "$USER"
+
+# 6. Start the node.
+systemctl --user link /home/nimbalyst/nimbalyst-node/nimbalyst-node.service && systemctl --user enable --now nimbalyst-node
+journalctl --user -u nimbalyst-node
+```
+
+systemd user units do not see Node from nvm or fnm, which is why step 4 replaces `/usr/bin/env node` with an absolute path.
+
+The unit runs `node <dir>/app/packages/node/dist/bin/nimbalyst-node.js serve --config <dir>/config.json`, restarts on failure, and does not restart on exit codes 2 (bad arguments) and 3 (credential revoked or in an unknown state). The log shows `credential-ready`, `connected`, `index-synced`, `announced` and `serving` as the node comes up.
+
+### Security
+
+- **Use a separate OS user.** The agent runs with `trust.mode: bypass-all`, so any device paired with your account can start a session that has a shell on the server with that user's permissions. Nothing confines it to the checkout: it can read `config.json` and the credential, and anything else that user can read. Keep other secrets and privileged accounts off that user.
+- **The folder holds your sync key.** `encryptionKeySeed` decrypts your personal sync data. Delete the local copy after `scp`. The refresh token in the local copy stops working after the node's first rotation, but the seed does not.
+- **Revoking.** Press **Remove** next to the server in Settings. The node's credential is revoked, and the node exits with code 3 at its next refresh (within about 12 minutes); systemd does not restart it. If the folder or `config.json` leaked, also reset the sync key in the desktop settings, and re-pair your phone afterwards.
+- The sync server sees the device name, type, platform and connection metadata. Prompts, transcripts and project paths are encrypted with the key above.
+
+### Limitations
+
+- Files on the server do not open in the desktop editors.
+- No terminal and no worktree sessions on the server.
+- Answers to agent questions (`AskUserQuestion`) are not supported; see [Not implemented yet](#not-implemented-yet).
+- Sessions are matched by the project path on the computer that exported the folder; the same repository at another path is not shown under that project.
+- A server that has not yet run a session for this project does not appear in the machine picker while it is offline. One that has been used before stays visible.
+
 ## Configuration
 
 `--config` is required and has no default. Provider API keys and MCP servers must be explicitly provisioned in that file. The agent child receives only OS/runtime environment locations plus Nimbalyst's managed options; ambient provider keys and endpoint overrides are excluded. CLI OAuth login can still use the current user's credential store.
