@@ -5,6 +5,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { SQLiteDatabase } from '../../database/sqlite/SQLiteDatabase';
+import { createSQLiteStoreAdapter } from '../../database/sqlite/SQLiteStoreAdapter';
 import { createPGLiteSessionStore } from '../PGLiteSessionStore';
 import { readSessionSubtree, findSessionTreeRoot, SESSION_SUBTREE_SQL, SESSION_DESCENDANTS_CTE, type HierarchyDatabase } from '../sessionHierarchy';
 import { migrateSessionTrees } from '../sessionTreeMigration';
@@ -36,8 +37,9 @@ const PG_SCHEMA = `CREATE TABLE worktrees (id TEXT PRIMARY KEY, name TEXT, branc
     is_archived BOOLEAN DEFAULT FALSE, is_pinned BOOLEAN DEFAULT FALSE, status TEXT DEFAULT 'idle', last_activity TIMESTAMPTZ,
     last_read_timestamp TIMESTAMPTZ, last_document_state JSONB
   );
-  CREATE TABLE ai_agent_messages (id INTEGER, session_id TEXT, direction TEXT, hidden BOOLEAN);
-  CREATE TABLE queued_prompts (id TEXT PRIMARY KEY, session_id TEXT, prompt TEXT, status TEXT);`;
+  CREATE TABLE ai_agent_messages (id INTEGER, session_id TEXT, direction TEXT, hidden BOOLEAN,
+    source TEXT, content TEXT, searchable INTEGER, searchable_text TEXT, message_kind TEXT, created_at TIMESTAMPTZ);
+  CREATE TABLE queued_prompts (id TEXT PRIMARY KEY, session_id TEXT, prompt TEXT, status TEXT, document_context JSONB);`;
 
 async function openBackend(backend: 'pglite' | 'sqlite') {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'nim-session-tree-'));
@@ -54,8 +56,33 @@ async function openBackend(backend: 'pglite' | 'sqlite') {
       }
     }); },
   } : raw;
-  return { db, close: async () => { await raw.close(); fs.rmSync(temporary, { recursive: true, force: true }); } };
+  return { db, sqlite: raw instanceof SQLiteDatabase ? raw : undefined,
+    close: async () => { await raw.close(); fs.rmSync(temporary, { recursive: true, force: true }); } };
 }
+
+it.each(['sqlite', 'pglite'] as const)('%s session search keeps a balanced quoted phrase adjacent', async backend => {
+  const { db, sqlite, close } = await openBackend(backend);
+  try {
+    const store = createPGLiteSessionStore(sqlite ? createSQLiteStoreAdapter(sqlite) : db);
+    for (const [id, text] of [['adjacent', 'foo-bar alpha beta foo'], ['separated', 'foo-bar alpha extra beta foo']]) {
+      await store.create({ id, provider: 'claude-code', workspaceId: 'ws-phrase', title: 'Conversation' });
+      await db.query(`INSERT INTO ai_agent_messages (session_id, source, direction, content, searchable, searchable_text, message_kind, created_at)
+        VALUES ($1, 'user', 'input', $2, 1, $2, 'user', CURRENT_TIMESTAMP)`, [id, text]);
+    }
+    expect((await store.search('ws-phrase', '"alpha beta"')).map(row => row.id)).toEqual(['adjacent']);
+    expect((await store.search('ws-phrase', 'foo-bar "alpha beta"')).map(row => row.id)).toEqual(['adjacent']);
+    const phraseWithTerm = (await store.search('ws-phrase', '"alpha beta" foo')).map(row => row.id);
+    expect(phraseWithTerm).toEqual(['adjacent']);
+    for (const query of ['"alpha beta", foo', '"alpha beta",foo', '"alpha beta"; foo']) {
+      expect((await store.search('ws-phrase', query)).map(row => row.id)).toEqual(phraseWithTerm);
+    }
+    expect(new Set((await store.search('ws-phrase', 'alpha beta')).map(row => row.id))).toEqual(new Set(['adjacent', 'separated']));
+    await store.create({ id: 'title-only', provider: 'claude-code', workspaceId: 'ws-phrase-title', title: '"alpha beta" foo' });
+    const titleMatch = (await store.search('ws-phrase-title', '"alpha beta" foo')).map(row => row.id);
+    expect(titleMatch).toEqual(['title-only']);
+    expect((await store.search('ws-phrase-title', '"alpha beta",foo')).map(row => row.id)).toEqual(titleMatch);
+  } finally { await close(); }
+});
 
 it.each(['pglite', 'sqlite'] as const)('%s executes recursive fetch/count/archive/heal, safe migration and hierarchy guards', async backend => {
   const { db, close } = await openBackend(backend);

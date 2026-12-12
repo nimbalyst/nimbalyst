@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 <!-- Bug fixes go here -->
 - Zooming a Project Canvas out no longer saves an empty drawing over a `.excalidraw` card's file. When a card or inline embed has unsaved edits and its file was changed by another program, the file on disk is kept and the edits are saved beside it as a `.nimbalyst-discarded-*` copy (#2131).
+- Session search finds hyphenated names and keeps quoted phrases together when punctuation follows the closing quote (#2138).
 
 ### Removed
 <!-- Removed features go here -->
