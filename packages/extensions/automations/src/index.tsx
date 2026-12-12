@@ -12,6 +12,7 @@ import { AutomationScheduler } from './scheduler/AutomationScheduler';
 import { OutputWriter } from './output/OutputWriter';
 import type { AutomationStatus } from './frontmatter/types';
 import { inProject, projectRootOf } from './paths';
+import { LATEST_ASTRA, latestAstra, loadModels } from './models';
 import type { ExtensionAITool, AIToolContext, ExtensionToolResult } from '@nimbalyst/extension-sdk';
 
 // Module-level scheduler reference for sharing between activate() and components
@@ -76,11 +77,18 @@ export async function activate(context: {
         if (!projectRoot) {
           throw new Error(`Cannot tell which project ${filePath} belongs to; automation files must have an absolute path.`);
         }
+        let provider = status.provider || 'claude-code';
+        let model = status.model;
+        if (model === LATEST_ASTRA) {
+          provider = 'openai-codex';
+          model = latestAstra(await loadModels());
+          if (!model) throw new Error('Latest Astra requires an enabled Codex Astra model.');
+        }
         const result = await ai.sendPrompt({
           prompt,
           sessionName: `Automation: ${status.title}`,
-          provider: status.provider || 'claude-code',
-          model: status.model,
+          provider,
+          model,
           // Run in the project that owns this file. Without it main picks the
           // window's active rail project, which a timer has no reason to use (#1299).
           workspacePath: projectRoot,

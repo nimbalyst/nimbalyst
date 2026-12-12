@@ -441,6 +441,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 ## Automations
 
 - Scheduled recurring AI tasks via markdown files with YAML frontmatter
+- Latest Astra (Codex) selects the newest enabled Astra version at the start of each run
 - Schedule types: interval, daily, weekly
 - Output modes: new-file, append, replace
 - Manual run option
