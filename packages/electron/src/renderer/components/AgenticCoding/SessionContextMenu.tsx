@@ -8,7 +8,7 @@
  * Internal actions (copy ID, export, share, set phase) are always available.
  */
 import React, { useState, useRef, useMemo, useCallback } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { atom, useAtomValue, useSetAtom } from 'jotai';
 import { markSessionsReadAtom, markSessionsUnreadAtom, sessionRegistryAtom, sessionUnreadAtom } from '../../store/atoms/sessions';
 import { MaterialSymbol, copyToClipboard } from '@nimbalyst/runtime';
 import { sessionShareAtom, shareKeysAtom, removeSessionShareAtom, buildShareUrl } from '../../store';
@@ -84,12 +84,23 @@ export const SessionContextMenu: React.FC<SessionContextMenuProps> = ({
   const [submenuFlipped, setSubmenuFlipped] = useState(false);
   const submenuParentRef = useRef<HTMLDivElement>(null);
   const setSessionPhase = useSetAtom(setSessionPhaseAtom);
-  const registry = useAtomValue(sessionRegistryAtom);
-  const session = registry.get(sessionId);
-  const isContainer = session?.sessionType === 'workstream';
+  // Derived primitives so the menu re-renders only when these answers change,
+  // not on every registry update.
+  const isContainer = useAtomValue(
+    useMemo(() => atom((get) => get(sessionRegistryAtom).get(sessionId)?.sessionType === 'workstream'), [sessionId])
+  );
+  const hasParent = useAtomValue(
+    useMemo(() => atom((get) => !!get(sessionRegistryAtom).get(sessionId)?.parentSessionId), [sessionId])
+  );
+  const rootIsWorkstream = useAtomValue(
+    useMemo(() => atom((get) => {
+      const registry = get(sessionRegistryAtom);
+      return registry.get(sessionTreeRootId(sessionId, registry))?.sessionType === 'workstream';
+    }), [sessionId])
+  );
   const { isDraggable, move } = useSessionTreeMove(sessionId, detachWorkspacePath);
-  const canDetach = isDraggable && !!session?.parentSessionId;
-  const isInWorkstream = canDetach && registry.get(sessionTreeRootId(sessionId, registry))?.sessionType === 'workstream';
+  const canDetach = isDraggable && hasParent;
+  const isInWorkstream = canDetach && rootIsWorkstream;
   const rowNoun = isContainer ? 'Workstream' : isWorktreeSession ? 'Worktree' : 'Session';
   const isUnread = useAtomValue(sessionUnreadAtom(sessionId));
   const markUnread = useSetAtom(markSessionsUnreadAtom);
