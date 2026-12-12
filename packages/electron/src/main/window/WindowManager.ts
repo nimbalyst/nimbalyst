@@ -1,7 +1,7 @@
 import { BrowserWindow, app, nativeImage, ipcMain, screen, Menu, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
 import { safeHandle, safeOn } from '../utils/ipcRegistry';
 import { join, basename } from 'path';
-import { existsSync } from 'fs';
+import { resolveWindowIconPath } from './windowIcon';
 import { WindowState, FileTreeItem, RestoredRail } from '../types';
 import { WINDOW_CASCADE_OFFSET } from '../utils/constants';
 import { getTheme, saveWorkspaceWindowState, getWorkspaceNavigationHistory, saveWorkspaceNavigationHistory } from '../utils/store';
@@ -201,17 +201,7 @@ export function createWindow(
     try {
         // console.log('[MAIN] Creating window at', new Date().toISOString());
 
-        // Set up icon path - icon.png is at the package root in both dev and packaged builds
-        // (included in electron-builder's `files` array, so it's inside the ASAR at the root)
-        let iconPath: string | undefined = join(app.getAppPath(), 'icon.png');
-
-        // Check if icon exists
-        if (!existsSync(iconPath)) {
-            console.log('[MAIN] Icon not found at:', iconPath);
-            iconPath = undefined;
-        } else {
-            // console.log('[MAIN] Using icon at:', iconPath);
-        }
+        const iconPath = resolveWindowIconPath(app.getAppPath(), process.platform, app.isPackaged);
 
         let resolvedBounds;
         if (!savedBounds) {
