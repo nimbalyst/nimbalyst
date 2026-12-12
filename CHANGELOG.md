@@ -10,7 +10,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+
+### Changed
+<!-- Changes to existing functionality go here -->
+
+### Fixed
+<!-- Bug fixes go here -->
+
+### Removed
+<!-- Removed features go here -->
+
+## [0.86.1] - 2026-12-12
+
+
+### Added
+<!-- New features go here -->
 - Choose a model family in the picker or omit the version in an action or automation to follow the newest enabled version from that provider.
+- Agents can change phase, tags, archive and pin state for up to 500 sessions in one board-update call.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
