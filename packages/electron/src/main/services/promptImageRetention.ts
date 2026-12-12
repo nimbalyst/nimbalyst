@@ -21,6 +21,7 @@ import {
   hasVerifiedBackupSinceWith,
   type PromptImageRetentionController,
   type PromptImageRetentionRunner,
+  type StorageCleanupCategory,
 } from './promptImageRetentionController';
 
 /** The slice of `SQLiteDatabaseProxy` this feature uses. */
@@ -81,7 +82,8 @@ export function getPromptImageRetentionController(): PromptImageRetentionControl
   return controller;
 }
 
-export async function previewPromptImageRetention(opts: { retentionDays: number }) {
+/** Manual preview of one cleanup category (default `promptImages`). */
+export async function previewPromptImageRetention(opts: { retentionDays: number; category?: StorageCleanupCategory }) {
   return getPromptImageRetentionController().preview(opts);
 }
 

@@ -11,7 +11,8 @@
  *     "whatever is old by the time the click lands": a row that was skipped
  *     at preview time (its session was running) stays out even if it has
  *     since become eligible, and a counted row whose session has since become
- *     active is skipped. A preview is single-use, superseded by a newer one,
+ *     active is skipped. A preview is single-use, superseded by a newer one
+ *     of its category, forgotten by any run,
  *     and expires after `PREVIEW_TTL_MS`.
  *   - Serialization. One walk at a time, manual or scheduled; a second
  *     request is refused rather than queued behind a multi-minute walk.
@@ -45,15 +46,70 @@
  * picture can be saved more than once, e.g. in a prompt row and in the
  * provider's echo of it). `imageCount` is distinct pictures, keyed by a hash of
  * the bytes, which is what a person means by "images".
+ *
+ * ## One-time cleanup categories
+ *
+ * The manual preview/run pair also covers saved output, one category per
+ * preview: `promptImages` (the default, and the only category the scheduled
+ * pass ever runs), `outputImages` (screenshots in tool results and images in
+ * assistant messages) and `toolOutputs` (large tool result bodies, images in
+ * them included) and `toolMetadata` (Claude Code's duplicate wire copies of
+ * tool inputs, and the tool catalog lists in older `system/init` rows).
+ * `outputImages` and `toolOutputs` overlap -- a screenshot in a tool result
+ * is in both -- so each preview reports `overlapsWith` and previews are never
+ * summed. No category but `promptImages` has an automatic policy. The controller keeps one preview per category; any run forgets all
+ * of them, because a run can change what another category's preview counted.
+ *
+ * ## Scale
+ *
+ * A manual walk over a multi-million-row table is a few hundred bounded
+ * requests. A run revisits the preview's rows by id, sending at most
+ * `IDS_PER_REQUEST` ids per request from a list sorted once, so the work and
+ * the bytes sent across the worker boundary stay linear in the number of
+ * matched rows. Pauses between requests are short: the worker's background
+ * lane already yields to foreground queries between lane turns.
  */
 
-export const PROMPT_IMAGE_PREVIEW_WINDOWS: readonly number[] = [30, 90, 180];
+/** Cleanup categories the manual preview/run accepts. */
+export type StorageCleanupCategory = 'promptImages' | 'outputImages' | 'toolOutputs' | 'toolMetadata';
+export const STORAGE_CLEANUP_CATEGORIES: readonly StorageCleanupCategory[] = [
+  'promptImages',
+  'outputImages',
+  'toolOutputs',
+  'toolMetadata',
+];
+
+/**
+ * Categories whose removals can include the same saved bytes. A preview
+ * discloses these so nobody adds two previews together.
+ */
+export const CATEGORY_OVERLAPS: Readonly<Record<StorageCleanupCategory, readonly StorageCleanupCategory[]>> = {
+  promptImages: [],
+  outputImages: ['toolOutputs'],
+  toolOutputs: ['outputImages'],
+  // Wire input copies and init tool catalogs: bytes no other category removes.
+  toolMetadata: [],
+};
+
+/**
+ * Windows a manual preview accepts, for every category. The scheduled prompt
+ * policy has its own, narrower list (`PROMPT_IMAGE_RETENTION_CHOICES`).
+ */
+export const PROMPT_IMAGE_PREVIEW_WINDOWS: readonly number[] = [7, 14, 30, 90, 180];
 
 /** Rows examined per worker request; see the header. */
 export const PROMPT_IMAGE_ROWS_PER_REQUEST = 20_000;
+/** Most ids one revisit request carries; see "Scale" in the header. */
+export const IDS_PER_REQUEST = 5_000;
+const MIN_IDS_PER_REQUEST = 64;
 /** How long a preview may be confirmed. */
 export const PREVIEW_TTL_MS = 15 * 60 * 1000;
-const INTER_REQUEST_DELAY_MS = 250;
+/**
+ * Pause between requests. 205 requests cover 4.1M ids, so a 250ms pause
+ * alone added most of a minute to each walk; the lane's own yielding is what
+ * keeps foreground queries responsive.
+ */
+const INTER_REQUEST_DELAY_MS = 20;
 /**
  * Most rows the scheduled pass keeps deferred. Reaching it stops the cursor
  * before the row that did not fit rather than dropping that row.
@@ -66,6 +122,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export interface PromptImageChunkRequest {
   /** `preview` counts without writing; `apply` rewrites. */
   mode: 'preview' | 'apply';
+  /** What to remove. Omitted means `promptImages`. */
+  category?: StorageCleanupCategory;
   /** Rows created before this are eligible. */
   cutoffIso: string;
   /** Inclusive id ceiling. Omit on the first range request to fix it. */
@@ -170,9 +228,16 @@ export interface PromptImagePreviewResponse {
   success: boolean;
   unsupported?: boolean;
   previewId?: string;
+  category?: StorageCleanupCategory;
+  /** Distinct pictures (by content hash) among the removed payloads. */
   imageCount: number;
   payloadCopies?: number;
+  /** Net stored bytes the run would reclaim inside the database file. */
   payloadBytes: number;
+  /** Messages the run would rewrite. */
+  matchingRows?: number;
+  /** Categories that can count some of the same bytes; never add their previews to this one. */
+  overlapsWith?: StorageCleanupCategory[];
   retentionDays?: number;
   cutoffIso?: string;
   error?: string;
@@ -181,6 +246,7 @@ export interface PromptImagePreviewResponse {
 export interface PromptImageRunResponse {
   success: boolean;
   unsupported?: boolean;
+  category?: StorageCleanupCategory;
   imageCount: number;
   payloadCopies?: number;
   payloadBytes: number;
@@ -191,6 +257,7 @@ export interface PromptImageRunResponse {
 
 interface StoredPreview {
   id: string;
+  category: StorageCleanupCategory;
   retentionDays: number;
   cutoffIso: string;
   maxId: number;
@@ -263,6 +330,17 @@ interface WalkOptions {
 
 export const UNSUPPORTED_BACKEND_MESSAGE =
   'Removing saved prompt images needs the SQLite database backend, which this install is not using.';
+const UNSUPPORTED_OUTPUT_MESSAGE =
+  'Removing saved output needs the SQLite database backend, which this install is not using.';
+const BUSY_MESSAGE = 'A storage cleanup is already running.';
+
+function unsupportedMessage(category: StorageCleanupCategory): string {
+  return category === 'promptImages' ? UNSUPPORTED_BACKEND_MESSAGE : UNSUPPORTED_OUTPUT_MESSAGE;
+}
+
+function isCategory(value: unknown): value is StorageCleanupCategory {
+  return STORAGE_CLEANUP_CATEGORIES.includes(value as StorageCleanupCategory);
+}
 
 function emptyTotals(startAfterId: number): WalkTotals {
   return {
@@ -281,16 +359,22 @@ function emptyTotals(startAfterId: number): WalkTotals {
   };
 }
 
-function addResult(totals: WalkTotals, res: PromptImageChunkResult): void {
+/** Append without spreading, which overflows the call stack on long arrays. */
+function appendAll(target: number[], items: readonly number[] | undefined): void {
+  if (!Array.isArray(items)) return;
+  for (const item of items) target.push(item);
+}
+
+function addResult(totals: WalkTotals, res: PromptImageChunkResult, keepMatched: boolean): void {
   totals.rowsRewritten += res.rowsRewritten;
   totals.payloadCopies += res.payloadCopies;
   totals.payloadBytes += res.payloadBytes;
   for (const k of res.imageKeys) totals.imageKeys.add(k);
   for (const s of res.sessionIds) totals.sessionIds.add(s);
-  totals.deferredIds.push(...res.deferredIds);
+  appendAll(totals.deferredIds, res.deferredIds);
   if (res.deferralFull) totals.deferralFull = true;
   if (res.anchor !== undefined) totals.anchor = res.anchor;
-  if (Array.isArray(res.matchedIds)) totals.matchedIds.push(...res.matchedIds);
+  if (keepMatched) appendAll(totals.matchedIds, res.matchedIds);
 }
 
 export function createPromptImageRetentionController(deps: PromptImageRetentionControllerDeps) {
@@ -300,7 +384,10 @@ export function createPromptImageRetentionController(deps: PromptImageRetentionC
   const log = deps.log ?? (() => {});
 
   let busy = false;
-  let preview: StoredPreview | null = null;
+  /** At most one live preview per category. */
+  const previews = new Map<StorageCleanupCategory, StoredPreview>();
+  /** Cache evictions issued during a run, chained so they never overlap. */
+  let pendingInvalidation: Promise<void> = Promise.resolve();
 
   /** Walk an id range in bounded requests. */
   async function walk(
@@ -326,7 +413,7 @@ export function createPromptImageRetentionController(deps: PromptImageRetentionC
       });
       maxId = res.maxId;
       totals.maxId = res.maxId;
-      addResult(totals, res);
+      addResult(totals, res, true);
       // A request that examined nothing and is not done would spin forever.
       if (res.lastId <= totals.lastId && !res.done) {
         throw new Error(`prompt image walk made no progress after id ${totals.lastId}`);
@@ -337,34 +424,49 @@ export function createPromptImageRetentionController(deps: PromptImageRetentionC
     }
   }
 
-  /** Revisit specific ids (deferred rows) in bounded requests. */
+  /**
+   * Revisit specific ids (a preview's rows, or deferred rows) in bounded
+   * requests. The list is sorted once and each request carries at most
+   * `IDS_PER_REQUEST` of it, so a run over a million matched rows sends each
+   * id about once rather than resending (and re-sorting) the remainder.
+   */
   async function walkIds(
     runner: PromptImageRetentionRunner,
     base: Omit<PromptImageChunkRequest, 'startAfterId' | 'maxRows' | 'ids' | 'maxId'>,
-    ids: number[],
+    ids: readonly number[],
     opts: WalkOptions = {},
   ): Promise<WalkTotals> {
     const totals = emptyTotals(0);
-    let remaining = [...ids].sort((a, b) => a - b);
-    for (let first = true; remaining.length > 0; first = false) {
+    const sorted = [...ids].sort((a, b) => a - b);
+    let next = 0;
+    // A request that ends on its payload budget hands back the unhandled tail
+    // of its slice, which the next slice resends. Sizing each slice a little
+    // above what the last request got through keeps that resend small.
+    let sliceSize = IDS_PER_REQUEST;
+    for (let first = true; next < sorted.length; first = false) {
       if (opts.shouldContinue && !opts.shouldContinue()) {
         totals.stopped = true;
         return totals;
       }
       if (!first) await sleep(INTER_REQUEST_DELAY_MS);
+      const slice = sorted.slice(next, next + sliceSize);
       const res = await runner.promptImageRetentionChunk({
         ...base,
-        ids: remaining,
+        ids: slice,
         startAfterId: 0,
-        maxRows: remaining.length,
+        maxRows: slice.length,
       });
-      addResult(totals, res);
-      const handledThrough = res.done ? Number.POSITIVE_INFINITY : res.lastId;
-      const next = remaining.filter((id) => id > handledThrough);
-      if (next.length === remaining.length) {
-        throw new Error('prompt image revisit made no progress');
+      addResult(totals, res, false);
+      // `done` means the whole slice was handled; otherwise everything up to
+      // `lastId` was (the request ended on its payload budget).
+      const handledThrough = res.done ? slice[slice.length - 1] : res.lastId;
+      const before = next;
+      while (next < sorted.length && sorted[next] <= handledThrough) next++;
+      if (next === before) {
+        throw new Error('storage cleanup revisit made no progress');
       }
-      remaining = next;
+      const handled = next - before;
+      sliceSize = Math.min(IDS_PER_REQUEST, Math.max(MIN_IDS_PER_REQUEST, Math.ceil(handled * 1.25)));
       totals.lastId = Math.max(totals.lastId, res.lastId);
       opts.onRequestDone?.(res, totals);
     }
@@ -383,106 +485,157 @@ export function createPromptImageRetentionController(deps: PromptImageRetentionC
   }
 
   return {
-    async preview(opts: { retentionDays: number }): Promise<PromptImagePreviewResponse> {
+    /**
+     * Count, read-only, what removing one category at `retentionDays` would
+     * reclaim. Supersedes an earlier preview of the same category.
+     */
+    async preview(opts: {
+      retentionDays: number;
+      category?: StorageCleanupCategory;
+    }): Promise<PromptImagePreviewResponse> {
+      const category = opts?.category ?? 'promptImages';
+      if (!isCategory(category)) {
+        return {
+          success: false,
+          imageCount: 0,
+          payloadBytes: 0,
+          error: `category must be one of ${STORAGE_CLEANUP_CATEGORIES.join(', ')}; got ${String(category)}`,
+        };
+      }
       const runner = deps.getRunner();
       if (!runner) {
-        return { success: false, unsupported: true, imageCount: 0, payloadBytes: 0, error: UNSUPPORTED_BACKEND_MESSAGE };
+        return { success: false, unsupported: true, category, imageCount: 0, payloadBytes: 0, error: unsupportedMessage(category) };
       }
       const retentionDays = opts?.retentionDays;
       if (!PROMPT_IMAGE_PREVIEW_WINDOWS.includes(retentionDays)) {
         return {
           success: false,
+          category,
           imageCount: 0,
           payloadBytes: 0,
           error: `retentionDays must be one of ${PROMPT_IMAGE_PREVIEW_WINDOWS.join(', ')}; got ${String(retentionDays)}`,
         };
       }
       if (busy) {
-        return { success: false, imageCount: 0, payloadBytes: 0, error: 'A prompt image cleanup is already running.' };
+        return { success: false, category, imageCount: 0, payloadBytes: 0, error: BUSY_MESSAGE };
       }
       busy = true;
-      // A new preview supersedes any earlier one, even if this one fails.
-      preview = null;
+      // A new preview supersedes the earlier one of its category, even if this one fails.
+      previews.delete(category);
       try {
         const startedAt = now();
         const cutoffIso = new Date(startedAt - retentionDays * DAY_MS).toISOString();
-        const totals = await walk(runner, { mode: 'preview', cutoffIso, stampIso: new Date(startedAt).toISOString() }, 0);
+        const totals = await walk(
+          runner,
+          { mode: 'preview', category, cutoffIso, stampIso: new Date(startedAt).toISOString() },
+          0,
+        );
         const id = newId();
-        preview = {
+        previews.set(category, {
           id,
+          category,
           retentionDays,
           cutoffIso,
           maxId: totals.maxId,
           matchedIds: totals.matchedIds,
           scopeFixedAt: startedAt,
           createdAt: now(),
-        };
+        });
         return {
           success: true,
           previewId: id,
+          category,
           imageCount: totals.imageKeys.size,
           payloadCopies: totals.payloadCopies,
           payloadBytes: totals.payloadBytes,
+          matchingRows: totals.matchedIds.length,
+          overlapsWith: [...CATEGORY_OVERLAPS[category]],
           retentionDays,
           cutoffIso,
         };
       } catch (err) {
-        return { success: false, imageCount: 0, payloadBytes: 0, error: String(err) };
+        return { success: false, category, imageCount: 0, payloadBytes: 0, error: String(err) };
       } finally {
         busy = false;
       }
     },
 
+    /**
+     * Remove exactly what a preview counted: its category, its rows, its
+     * cutoff. Takes only the preview id, so nothing about the scope can be
+     * changed between the preview and the click.
+     */
     async run(opts: { previewId: string }): Promise<PromptImageRunResponse> {
+      const p = opts?.previewId
+        ? [...previews.values()].find((candidate) => candidate.id === opts.previewId) ?? null
+        : null;
       const runner = deps.getRunner();
       if (!runner) {
-        return { success: false, unsupported: true, imageCount: 0, payloadBytes: 0, error: UNSUPPORTED_BACKEND_MESSAGE };
+        const category = p?.category ?? 'promptImages';
+        return { success: false, unsupported: true, category, imageCount: 0, payloadBytes: 0, error: unsupportedMessage(category) };
       }
       if (busy) {
-        return { success: false, imageCount: 0, payloadBytes: 0, error: 'A prompt image cleanup is already running.' };
+        return { success: false, imageCount: 0, payloadBytes: 0, error: BUSY_MESSAGE };
       }
-      const p = preview;
-      if (!p || !opts?.previewId || p.id !== opts.previewId) {
-        return { success: false, imageCount: 0, payloadBytes: 0, error: 'This preview is no longer current. Preview again before removing images.' };
+      if (!p) {
+        return { success: false, imageCount: 0, payloadBytes: 0, error: 'This preview is no longer current. Preview again before removing anything.' };
       }
+      const { category } = p;
       if (now() - p.createdAt > PREVIEW_TTL_MS) {
-        preview = null;
-        return { success: false, imageCount: 0, payloadBytes: 0, error: 'This preview expired. Preview again before removing images.' };
+        previews.delete(category);
+        return { success: false, category, imageCount: 0, payloadBytes: 0, error: 'This preview expired. Preview again before removing anything.' };
       }
       busy = true;
-      // Single use, consumed before anything is written.
-      preview = null;
+      // Single use, consumed before anything is written. Every other preview
+      // goes too: this run can change what an overlapping category counted.
+      previews.clear();
       try {
         // Nothing was counted, so there is nothing to remove or back up for.
         if (p.matchedIds.length === 0) {
-          return { success: true, imageCount: 0, payloadCopies: 0, payloadBytes: 0, rowsRewritten: 0, sessionsAffected: 0 };
+          return { success: true, category, imageCount: 0, payloadCopies: 0, payloadBytes: 0, rowsRewritten: 0, sessionsAffected: 0 };
         }
         const backup = await deps.ensureVerifiedBackup(p.scopeFixedAt);
         if (!backup.ok) {
           return {
             success: false,
+            category,
             imageCount: 0,
             payloadBytes: 0,
-            error: `No images were removed: a verified backup could not be made first (${backup.error}).`,
+            error: `Nothing was removed: a verified backup could not be made first (${backup.error}).`,
           };
         }
         // Only the rows the preview counted, revisited by id at the preview's
         // cutoff. The worker re-checks each one, so a row whose session became
         // active since the preview is skipped, and nothing outside the list is
-        // ever read.
+        // ever read. Sessions are evicted from the transcript cache as each
+        // request lands, so a long run does not leave every rewritten session
+        // stale until it ends.
+        //
+        // Every request evicts the sessions it wrote, with no dedup across
+        // requests: a window can re-cache a session between two requests that
+        // both write it, and only an eviction after the last write leaves it
+        // current. A request that fails reports no sessions; everything the
+        // completed requests wrote has already been evicted.
         const totals = await walkIds(
           runner,
-          { mode: 'apply', cutoffIso: p.cutoffIso, stampIso: new Date(now()).toISOString() },
+          { mode: 'apply', category, cutoffIso: p.cutoffIso, stampIso: new Date(now()).toISOString() },
           p.matchedIds,
+          {
+            onRequestDone: (res) => {
+              const written = new Set(res.sessionIds);
+              pendingInvalidation = pendingInvalidation.then(() => invalidate(written));
+            },
+          },
         );
-        await invalidate(totals.sessionIds);
+        await pendingInvalidation;
         log(
           'info',
-          `[PromptImageRetention] manual pass removed ${totals.payloadCopies} copies (${totals.imageKeys.size} images, `
+          `[PromptImageRetention] manual ${category} pass removed ${totals.payloadCopies} copies (${totals.imageKeys.size} images, `
             + `${totals.payloadBytes} bytes) from ${totals.rowsRewritten} rows in ${totals.sessionIds.size} sessions`,
         );
         return {
           success: true,
+          category,
           imageCount: totals.imageKeys.size,
           payloadCopies: totals.payloadCopies,
           payloadBytes: totals.payloadBytes,
@@ -490,7 +643,8 @@ export function createPromptImageRetentionController(deps: PromptImageRetentionC
           sessionsAffected: totals.sessionIds.size,
         };
       } catch (err) {
-        return { success: false, imageCount: 0, payloadBytes: 0, error: String(err) };
+        await pendingInvalidation;
+        return { success: false, category, imageCount: 0, payloadBytes: 0, error: String(err) };
       } finally {
         busy = false;
       }

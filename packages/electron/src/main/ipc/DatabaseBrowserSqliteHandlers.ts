@@ -29,6 +29,7 @@ import {
   previewPromptImageRetention,
   runPromptImageRetention,
 } from '../services/promptImageRetention';
+import type { StorageCleanupCategory } from '../services/promptImageRetentionController';
 
 /**
  * Backend deps for the IPC layer. Production passes a `SQLiteDatabaseProxy`;
@@ -133,6 +134,46 @@ export interface VacuumableDatabase {
  * while the rewrite carried on under its exclusive lock.
  */
 export const VACUUM_TIMEOUT_MS = 60 * 60_000;
+
+export interface StorageSummaryResponse {
+  success: boolean;
+  unsupported?: boolean;
+  /** Size of the main database file: `page_count * page_size`. Excludes the WAL. */
+  databaseBytes: number;
+  /** Free pages inside the file (`freelist_count * page_size`), reusable without growing it. */
+  reusableBytes: number;
+  error?: string;
+}
+
+/**
+ * The cheap storage summary behind `database:storageSummary`: three header
+ * pragmas, no table or page scan, so it is safe to call on every Storage
+ * settings render even on a multi-gigabyte database.
+ */
+export async function readDatabaseStorageSummary(
+  pragmaRead: ((name: string) => Promise<unknown>) | null,
+): Promise<StorageSummaryResponse> {
+  if (!pragmaRead) {
+    return {
+      success: false,
+      unsupported: true,
+      databaseBytes: 0,
+      reusableBytes: 0,
+      error: 'Storage details need the SQLite database backend, which this install is not using.',
+    };
+  }
+  try {
+    const [pageCount, freelistCount, pageSize] = await Promise.all(
+      ['page_count', 'freelist_count', 'page_size'].map(async (name) => Number(await pragmaRead(name))),
+    );
+    if (![pageCount, freelistCount, pageSize].every((n) => Number.isFinite(n) && n >= 0)) {
+      throw new Error(`unexpected pragma values: ${pageCount}, ${freelistCount}, ${pageSize}`);
+    }
+    return { success: true, databaseBytes: pageCount * pageSize, reusableBytes: freelistCount * pageSize };
+  } catch (error) {
+    return { success: false, databaseBytes: 0, reusableBytes: 0, error: String(error) };
+  }
+}
 
 /**
  * Share one in-flight run among concurrent callers; the next call after it
@@ -411,13 +452,27 @@ export function registerDatabaseBrowserSqliteHandlers(deps: SqliteBrowserHandler
   // that scope after a verified backup. Counts: imageCount is distinct
   // pictures, payloadCopies every inline copy, payloadBytes the bytes those
   // copies occupied. See services/promptImageRetentionController.ts.
-  safeHandle('database:promptImageRetention:preview', async (_event, opts?: { retentionDays?: number }) => {
-    return previewPromptImageRetention({ retentionDays: Number(opts?.retentionDays) });
+  // `category` selects what one preview counts (omitted = promptImages, so
+  // existing callers are unchanged). Each preview computes its own category
+  // only; `overlapsWith` names the categories whose counts it shares bytes
+  // with, so previews are never summed. Run takes the previewId alone, and
+  // removes exactly that preview's category, rows and cutoff.
+  safeHandle('database:promptImageRetention:preview', async (
+    _event,
+    opts?: { retentionDays?: number; category?: StorageCleanupCategory },
+  ) => {
+    return previewPromptImageRetention({
+      retentionDays: Number(opts?.retentionDays),
+      ...(opts?.category !== undefined ? { category: opts.category } : {}),
+    });
   });
 
   safeHandle('database:promptImageRetention:run', async (_event, opts?: { previewId?: string }) => {
     return runPromptImageRetention({ previewId: String(opts?.previewId ?? '') });
   });
+
+  // Database file size and the free space inside it, from header pragmas only.
+  safeHandle('database:storageSummary', async () => readDatabaseStorageSummary((name) => proxy.pragmaRead(name)));
 
   /**
    * Return free pages to the filesystem.

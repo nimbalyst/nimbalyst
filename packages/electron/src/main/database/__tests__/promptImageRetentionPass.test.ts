@@ -360,3 +360,203 @@ describe('prompt image retention pass', () => {
   });
 
 });
+
+describe('output cleanup categories', () => {
+  const TOOL_TEXT = 'line of build output\n'.repeat(400);
+
+  function seedOutput(db: SqliteDatabase) {
+    db.prepare(`INSERT INTO ai_sessions (id, provider, title, status) VALUES ('live', 'claude-code', 'l', 'running')`).run();
+    const insert = db.prepare(
+      `INSERT INTO ai_agent_messages (session_id, created_at, source, direction, content, metadata, message_kind)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const add = (session: string, createdAt: string, direction: string, content: unknown, kind: string, metadata: unknown = null) =>
+      Number(insert.run(session, createdAt, 'claude-code', direction, JSON.stringify(content), metadata == null ? null : JSON.stringify(metadata), kind).lastInsertRowid);
+    const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: PNG } };
+    const toolResult = (id: string, body: unknown) => ({
+      type: 'user',
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: body }] },
+    });
+    return {
+      prompt: add('s', OLD, 'input', { prompt: 'look', options: {} }, 'user', { attachments: [{ type: 'image', thumbnail: THUMB }] }),
+      importedPrompt: add('s', OLD, 'output', { type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'see' }, image] } }, 'user'),
+      toolCall: add('s', OLD, 'output', {
+        type: 'assistant',
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: 'shot', name: 'Bash', input: { command: 'x'.repeat(2000) } }] },
+      }, 'assistant'),
+      screenshot: add('s', OLD, 'output', toolResult('shot', [image]), 'tool'),
+      toolText: add('s', OLD, 'output', toolResult('build', TOOL_TEXT), 'tool'),
+      youngScreenshot: add('s', YOUNG, 'output', toolResult('y', [image]), 'tool'),
+      liveScreenshot: add('live', OLD, 'output', toolResult('l', [image]), 'tool'),
+    };
+  }
+
+  function storedBytes(db: SqliteDatabase): number {
+    return Number((db.prepare(
+      'SELECT SUM(octet_length(content) + COALESCE(octet_length(metadata), 0)) AS n FROM ai_agent_messages',
+    ).get() as { n: number }).n);
+  }
+
+  it('output images: preview counts the stored-byte drop exactly, and only aged screenshots go', () => {
+    const db = openMigratedDb();
+    const ids = seedOutput(db);
+    const before = storedBytes(db);
+
+    const preview = runRequest(db, { mode: 'preview', category: 'outputImages' });
+    expect(storedBytes(db)).toBe(before);
+    expect(preview.matchedIds).toEqual([ids.screenshot]);
+    expect(preview.imageKeys).toHaveLength(1);
+
+    const applied = runRequest(db, { mode: 'apply', category: 'outputImages', ids: preview.matchedIds });
+    expect(applied.payloadBytes).toBe(preview.payloadBytes);
+    expect(before - storedBytes(db)).toBe(preview.payloadBytes);
+
+    expect(contentOf(db, ids.screenshot).content).not.toContain(PNG);
+    // Other categories' rows, young rows and running sessions are untouched.
+    expect(contentOf(db, ids.importedPrompt).content).toContain(PNG);
+    expect(contentOf(db, ids.prompt).metadata).toContain('data:image');
+    expect(contentOf(db, ids.toolText).content).toContain('line of build output');
+    expect(contentOf(db, ids.youngScreenshot).content).toContain(PNG);
+    expect(contentOf(db, ids.liveScreenshot).content).toContain(PNG);
+  });
+
+  it('tool outputs: removes bodies and their images, keeps the call, and counts pictures separately from bodies', () => {
+    const db = openMigratedDb();
+    const ids = seedOutput(db);
+    const callBefore = contentOf(db, ids.toolCall).content;
+    const before = storedBytes(db);
+
+    const preview = runRequest(db, { mode: 'preview', category: 'toolOutputs' });
+    expect(preview.matchedIds).toEqual([ids.screenshot, ids.toolText]);
+    // One picture among the removed payloads; the text body is a copy, not an image.
+    expect(new Set(preview.imageKeys).size).toBe(1);
+    expect(preview.payloadCopies).toBe(2);
+
+    runRequest(db, { mode: 'apply', category: 'toolOutputs', ids: preview.matchedIds });
+    expect(before - storedBytes(db)).toBe(preview.payloadBytes);
+    expect(contentOf(db, ids.toolText).content).not.toContain('line of build output');
+    expect(contentOf(db, ids.toolCall).content).toBe(callBefore);
+    expect(contentOf(db, ids.importedPrompt).content).toContain(PNG);
+    expect(contentOf(db, ids.prompt).metadata).toContain('data:image');
+  });
+
+  it('prompt images never reach output rows, and output categories never reach prompts', () => {
+    const db = openMigratedDb();
+    const ids = seedOutput(db);
+    const prompt = runRequest(db, { mode: 'preview' });
+    expect(prompt.matchedIds).toEqual([ids.prompt, ids.importedPrompt]);
+    const images = runRequest(db, { mode: 'preview', category: 'outputImages' });
+    const tools = runRequest(db, { mode: 'preview', category: 'toolOutputs' });
+    for (const id of [ids.prompt, ids.importedPrompt]) {
+      expect(images.matchedIds).not.toContain(id);
+      expect(tools.matchedIds).not.toContain(id);
+    }
+  });
+
+  it('a second run of a category finds nothing, and the other category no longer counts the shared screenshot', () => {
+    const db = openMigratedDb();
+    const ids = seedOutput(db);
+    const first = runRequest(db, { mode: 'apply', category: 'toolOutputs' });
+    expect(first.rowsRewritten).toBe(2);
+    expect(runRequest(db, { mode: 'preview', category: 'toolOutputs' }).matchedIds).toEqual([]);
+    expect(runRequest(db, { mode: 'preview', category: 'outputImages' }).matchedIds).not.toContain(ids.screenshot);
+  });
+
+  it('refuses deferral for an output category, which only the scheduled prompt pass uses', () => {
+    expect(() => createPromptImageRetentionWork(
+      { mode: 'preview', category: 'toolOutputs', cutoffIso: CUTOFF, startAfterId: 0, maxRows: 10, stampIso: STAMP, deferIneligible: true },
+      () => {},
+    )).toThrow(/deferral/);
+  });
+});
+
+describe('tool metadata cleanup category', () => {
+  const TOOLS = Array.from({ length: 120 }, (_, i) => `mcp__server__tool_number_${i}`);
+
+  function seedMetadata(db: SqliteDatabase) {
+    db.prepare(`INSERT INTO ai_sessions (id, provider, title, status) VALUES ('live', 'claude-code', 'l', 'running')`).run();
+    const insert = db.prepare(
+      `INSERT INTO ai_agent_messages (session_id, created_at, source, direction, content, metadata, message_kind)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const add = (session: string, createdAt: string, source: string, content: unknown, kind: string | null) =>
+      Number(insert.run(session, createdAt, source, 'output', JSON.stringify(content), null, kind).lastInsertRowid);
+    const input = { command: 'git status', description: 'x'.repeat(300) };
+    const init = { type: 'system', subtype: 'init', model: 'm', cwd: '/repo', session_id: 'abc', tools: TOOLS };
+    const call = (wire: unknown) => ({
+      type: 'assistant',
+      message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tu1', name: 'Bash', input }] },
+      wire_tool_inputs: { tu1: wire },
+    });
+    return {
+      init: add('s', OLD, 'claude-code', init, 'system'),
+      duplicateWire: add('s', OLD, 'claude-code', call(input), 'assistant'),
+      differentWire: add('s', OLD, 'claude-code', call({ command: 'git status --short' }), 'assistant'),
+      youngInit: add('s', YOUNG, 'claude-code', init, 'system'),
+      liveInit: add('live', OLD, 'claude-code', init, 'system'),
+      codexInit: add('s', OLD, 'openai-codex', init, 'system'),
+    };
+  }
+
+  it('removes old catalogs and verified duplicate wire inputs only, keeping calls, args and session facts', () => {
+    const db = openMigratedDb();
+    const ids = seedMetadata(db);
+    const preview = runRequest(db, { mode: 'preview', category: 'toolMetadata' });
+    expect(preview.matchedIds).toEqual([ids.init, ids.duplicateWire]);
+    // Metadata is not pictures.
+    expect(preview.imageKeys).toEqual([]);
+    expect(preview.payloadCopies).toBe(2);
+
+    const before = Number((db.prepare('SELECT SUM(octet_length(content)) AS n FROM ai_agent_messages').get() as { n: number }).n);
+    runRequest(db, { mode: 'apply', category: 'toolMetadata', ids: preview.matchedIds });
+    const after = Number((db.prepare('SELECT SUM(octet_length(content)) AS n FROM ai_agent_messages').get() as { n: number }).n);
+    expect(before - after).toBe(preview.payloadBytes);
+
+    const init = JSON.parse(contentOf(db, ids.init).content);
+    expect(init).toMatchObject({ type: 'system', subtype: 'init', model: 'm', cwd: '/repo', session_id: 'abc' });
+    expect(init.tools).toBeUndefined();
+    const call = JSON.parse(contentOf(db, ids.duplicateWire).content);
+    expect(call.message.content[0]).toMatchObject({ type: 'tool_use', id: 'tu1', name: 'Bash', input: { command: 'git status' } });
+    // A wire input that differs from what ran is kept, as are young, live and non-Claude rows.
+    expect(JSON.parse(contentOf(db, ids.differentWire).content).wire_tool_inputs.tu1).toEqual({ command: 'git status --short' });
+    for (const id of [ids.youngInit, ids.liveInit, ids.codexInit]) {
+      expect(JSON.parse(contentOf(db, id).content).tools).toHaveLength(TOOLS.length);
+    }
+  });
+});
+
+describe('statement reuse', () => {
+  it('prepares each statement once per request, not once per row or window', () => {
+    const db = openMigratedDb();
+    const insert = db.prepare(
+      `INSERT INTO ai_agent_messages (session_id, created_at, source, direction, content, metadata, message_kind)
+       VALUES ('s', ?, 'claude-code', 'output', ?, NULL, 'tool')`,
+    );
+    const body = JSON.stringify({
+      type: 'user',
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'out\n'.repeat(400) }] },
+    });
+    for (let i = 0; i < 3000; i++) insert.run(OLD, body);
+
+    const prepared: string[] = [];
+    const counting = new Proxy(db, {
+      get(target, prop) {
+        if (prop === 'prepare') {
+          return (sql: string) => {
+            prepared.push(sql);
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as SqliteDatabase;
+
+    const preview = runRequest(counting, { mode: 'preview', category: 'toolOutputs' });
+    expect(preview.matchedIds).toHaveLength(3000);
+    const applied = runRequest(counting, { mode: 'apply', category: 'toolOutputs', ids: preview.matchedIds });
+    expect(applied.rowsRewritten).toBe(3000);
+    // Two requests: each prepares its handful of statements once.
+    expect(prepared.length).toBeLessThanOrEqual(16);
+  });
+});

@@ -11,7 +11,7 @@ async function invoke(page: Page, channel: string, ...args: unknown[]) {
   return page.evaluate(({ channel, args }) => window.electronAPI.invoke(channel, ...args), { channel, args });
 }
 
-test('one-time cleanup removes the old prompt image and keeps the conversation and automatic policy', async () => {
+test('storage cleanup separates screenshots, tool results, tool metadata and prompts', async () => {
   test.setTimeout(90_000);
   const workspace = await createTempWorkspace();
   const profile = await createTempWorkspace();
@@ -65,6 +65,41 @@ test('one-time cleanup removes the old prompt image and keeps the conversation a
     };
     expect(await readImportedTurn()).toMatchObject({ attachments: [expect.objectContaining({ filepath: imageUrl })] });
 
+    // Within the normal 30-day automatic window, but eligible for a seven-day manual cleanup.
+    const outputDate = new Date(Date.now() - 15 * 86_400_000).toISOString();
+    const toolInput = { command: 'echo ' + 'hello'.repeat(500) };
+    const call = {
+      type: 'assistant', message: { role: 'assistant', content: [
+        { type: 'tool_use', id: 'call-1', name: 'Bash', input: toolInput },
+      ] },
+      wire_tool_inputs: { 'call-1': toolInput },
+    };
+    const output = 'saved output '.repeat(1024);
+    const toolResult = {
+      type: 'user', message: { role: 'user', content: [
+        { type: 'tool_result', tool_use_id: 'call-1', content: [
+          { type: 'text', text: output }, imported.message.content[1],
+        ] },
+      ] },
+    };
+    // The provider also records human answers in tool result rows.
+    const answers = { draft: 'Keep my answer. '.repeat(250) };
+    const answer = {
+      type: 'user', tool_use_result: { answers }, message: { role: 'user', content: [
+        { type: 'tool_result', tool_use_id: 'question', content: JSON.stringify({ answers }) },
+      ] },
+    };
+    for (const chunk of [call, toolResult, answer]) {
+      await invoke(page, 'test:query-db',
+        `INSERT INTO ai_agent_messages (session_id, source, direction, content, created_at, message_kind)
+         VALUES ($1, 'claude-code', 'output', $2, $3, 'tool')`, [sessionId, JSON.stringify(chunk), outputDate]);
+    }
+    const readTools = async () => {
+      const { rows } = await invoke(page, 'test:query-db',
+        'SELECT content FROM ai_agent_messages WHERE session_id=$1 AND created_at=$2 ORDER BY id', [sessionId, outputDate]);
+      return rows.map(({ content }: { content: string }) => typeof content === 'string' ? JSON.parse(content) : content);
+    };
+
     const windowHandle = await app.browserWindow(page);
     await windowHandle.evaluate(win => win.webContents.send('set-content-mode', 'settings'));
     await page.getByRole('button', { name: 'Application', exact: true }).click();
@@ -72,13 +107,42 @@ test('one-time cleanup removes the old prompt image and keeps the conversation a
     const policy = page.getByLabel('Keep prompt images');
     await expect(policy).toBeEnabled();
     await expect(policy).toHaveValue('0');
-    await page.getByRole('button', { name: 'Estimate', exact: true }).click();
-    await page.getByRole('button', { name: /^Remove 1 image/ }).click();
-    await page.getByRole('button', { name: 'Remove images', exact: true }).click();
-    await expect(page.getByText(/^Removed 1 image/)).toBeVisible();
+    await expect(page.getByTestId('storage-summary-database')).toContainText(/KB|MB|GB/);
+    const clean = async (category: string) => {
+      await page.getByTestId('storage-cleanup-category-' + category).click();
+      await page.getByTestId('storage-cleanup-age').selectOption('7');
+      await page.getByTestId('storage-cleanup-estimate').click();
+      await expect(page.getByTestId('storage-cleanup-preview')).toContainText(/KB|MB/);
+      const remove = page.getByTestId('storage-cleanup-run');
+      const label = category.endsWith('Images') ? 'Remove images' : await remove.innerText();
+      await remove.click();
+      await page.getByRole('button', { name: label, exact: true })
+        .and(page.locator('button:not([data-testid="storage-cleanup-run"])')).click();
+      const result = page.getByTestId('storage-cleanup-result');
+      await expect(result).toBeVisible();
+      if (category === 'toolOutputs') await expect(result).toContainText('1 tool result');
+      if (category === 'toolMetadata') await expect(result).toContainText('1 message');
+    };
+    await clean('outputImages');
+    const [untouchedCall, imageCleaned] = await readTools();
+    expect(untouchedCall).toEqual(call);
+    expect(JSON.stringify(imageCleaned)).not.toContain(original.toString('base64'));
+    expect(imageCleaned.message.content[0].content[0].text).toEqual(output);
+    expect(await readImportedTurn()).toMatchObject({ attachments: [expect.objectContaining({ filepath: imageUrl })] });
+    await clean('toolOutputs');
+    const [afterOutput, outputCleaned, retainedAnswer] = await readTools();
+    expect(retainedAnswer).toEqual(answer);
+    expect(afterOutput).toEqual(call);
+    expect(JSON.stringify(outputCleaned)).not.toContain(output);
+    expect(outputCleaned.message.content[0].tool_use_id).toBe('call-1');
+    await clean('toolMetadata');
+    const [trimmedCall] = await readTools();
+    expect(trimmedCall.message).toEqual(call.message);
+    expect(trimmedCall.wire_tool_inputs).toBeUndefined();
+    await clean('promptImages');
     const result = await invoke(page, 'test:query-db',
       'SELECT content, metadata FROM ai_agent_messages WHERE session_id=$1 ORDER BY id', [sessionId]);
-    expect(result.rows).toHaveLength(3);
+    expect(result.rows).toHaveLength(6);
     expect(JSON.stringify(result.rows[0])).toContain(prompt);
     expect(JSON.stringify(result.rows[0])).toContain(pdfUrl);
     const oldMetadata = result.rows[0].metadata;
@@ -90,7 +154,9 @@ test('one-time cleanup removes the old prompt image and keeps the conversation a
     expect(await readImportedTurn()).toMatchObject({
       attachments: [expect.objectContaining({ filepath: '', imageBytesRemovedAt: expect.any(String) })],
     });
-    expect((await invoke(page, 'database:maintenance:get')).settings.promptImageRetentionDays).toBe(0);
+    expect((await invoke(page, 'database:maintenance:get')).settings).toMatchObject({
+      promptImageRetentionDays: 0, toolOutputRetentionDays: 30,
+    });
     expect(await readFile(originalPath)).toEqual(original);
 
     await page.getByRole('button', { name: 'Compact database', exact: true }).click();

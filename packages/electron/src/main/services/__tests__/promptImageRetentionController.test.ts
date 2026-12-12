@@ -107,9 +107,12 @@ describe('prompt image retention controller', () => {
     expect(preview).toEqual({
       success: true,
       previewId: 'p1',
+      category: 'promptImages',
       imageCount: 2,
       payloadCopies: 4,
       payloadBytes: 4000,
+      matchingRows: 3,
+      overlapsWith: [],
       retentionDays: 90,
       cutoffIso: new Date(NOW - 90 * DAY).toISOString(),
     });
@@ -167,9 +170,9 @@ describe('prompt image retention controller', () => {
     expect(calls.some((c) => c.mode === 'apply')).toBe(false);
   });
 
-  it('refuses a window outside 30, 90 or 180 days', async () => {
+  it('refuses a window outside 7, 14, 30, 90 or 180 days', async () => {
     const { controller, calls } = makeController();
-    for (const retentionDays of [0, 7, -30, Number.NaN]) {
+    for (const retentionDays of [0, 1, 60, -30, Number.NaN]) {
       const res = await controller.preview({ retentionDays });
       expect(res).toMatchObject({ success: false, imageCount: 0, payloadBytes: 0 });
     }
@@ -457,5 +460,145 @@ describe('verified backup gate', () => {
     expect(failed).toEqual({ ok: false, error: 'Verification failed: malformed' });
     const noStatus = await ensureVerifiedBackupWith({ createBackup: async () => ({ success: true }), getBackupStatus: async () => null }, NOW);
     expect(noStatus.ok).toBe(false);
+  });
+});
+
+describe('selectable one-time cleanup categories', () => {
+  /**
+   * A table where every id up to `total` matches. Range requests walk
+   * `maxRows` ids; id requests stop after `perIdsRequest` ids, the way a
+   * request ends on its payload budget.
+   */
+  function wideRunner(total: number, perIdsRequest: number) {
+    const calls: PromptImageChunkRequest[] = [];
+    const runner: PromptImageRetentionRunner = {
+      promptImageRetentionChunk: vi.fn(async (req: PromptImageChunkRequest) => {
+        calls.push({ ...req, ids: req.ids ? [...req.ids] : undefined });
+        if (req.ids) {
+          const handled = req.ids.slice(0, perIdsRequest);
+          const done = handled.length === req.ids.length;
+          return chunk({
+            rowsRewritten: req.mode === 'apply' ? handled.length : 0,
+            payloadCopies: handled.length,
+            payloadBytes: handled.length * 10,
+            imageKeys: [],
+            sessionIds: handled.length > 0 ? [`s${handled[0]}`] : [],
+            matchedIds: handled,
+            lastId: handled[handled.length - 1] ?? 0,
+            maxId: 0,
+            done,
+          });
+        }
+        const end = Math.min(req.startAfterId + req.maxRows, total);
+        const matchedIds: number[] = [];
+        for (let id = req.startAfterId + 1; id <= end; id++) matchedIds.push(id);
+        return chunk({
+          matchedIds,
+          payloadCopies: matchedIds.length,
+          payloadBytes: matchedIds.length * 10,
+          imageKeys: matchedIds.map((id) => `k${id % 7}`),
+          lastId: end,
+          maxId: total,
+          done: end >= total,
+        });
+      }),
+    };
+    return { runner, calls };
+  }
+
+  it('previews one category, then runs exactly its rows at its cutoff in bounded id slices', async () => {
+    const total = 45_000;
+    const { runner, calls } = wideRunner(total, 1_500);
+    const invalidateSessions = vi.fn(async () => {});
+    const { controller } = makeController({ getRunner: () => runner, invalidateSessions });
+
+    const preview = await controller.preview({ retentionDays: 7, category: 'toolOutputs' });
+    expect(preview).toMatchObject({
+      success: true,
+      category: 'toolOutputs',
+      retentionDays: 7,
+      matchingRows: total,
+      payloadCopies: total,
+      payloadBytes: total * 10,
+      imageCount: 7,
+      cutoffIso: new Date(NOW - 7 * DAY).toISOString(),
+    });
+    // Overlap with output images is disclosed, never summed.
+    expect(preview.overlapsWith).toEqual(['outputImages']);
+    expect(calls.every((c) => c.category === 'toolOutputs' && c.mode === 'preview')).toBe(true);
+
+    calls.length = 0;
+    const result = await controller.run({ previewId: preview.previewId! });
+    expect(result).toMatchObject({ success: true, category: 'toolOutputs', rowsRewritten: total });
+
+    // Every request is the same category and the preview's cutoff.
+    expect(calls.every((c) => c.mode === 'apply' && c.category === 'toolOutputs' && c.cutoffIso === preview.cutoffIso)).toBe(true);
+    // Bounded: no request carries the whole list, and ids are not resent over and over.
+    const sent = calls.flatMap((c) => c.ids ?? []);
+    expect(Math.max(...calls.map((c) => c.ids!.length))).toBeLessThanOrEqual(5_000);
+    expect(sent.length).toBeLessThan(total * 2);
+    expect(new Set(sent).size).toBe(total);
+    // Cache eviction follows each request rather than waiting for the end.
+    expect(invalidateSessions.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it('omitted category means prompt images; an unknown category is refused', async () => {
+    const { controller, calls } = makeController();
+    const prompt = await controller.preview({ retentionDays: 30 });
+    expect(prompt).toMatchObject({ success: true, category: 'promptImages', matchingRows: 3 });
+    expect(calls.every((c) => (c.category ?? 'promptImages') === 'promptImages')).toBe(true);
+
+    const before = calls.length;
+    const bad = await controller.preview({ retentionDays: 30, category: 'everything' as never });
+    expect(bad.success).toBe(false);
+    expect(calls).toHaveLength(before);
+  });
+
+  it('invalidates a session after the last request that wrote it, not only the first', async () => {
+    const events: string[] = [];
+    let applyCall = 0;
+    const runner: PromptImageRetentionRunner = {
+      promptImageRetentionChunk: vi.fn(async (req: PromptImageChunkRequest) => {
+        if (!req.ids) {
+          return chunk({ matchedIds: [1, 2, 3], payloadCopies: 3, lastId: 3, maxId: 3, done: true });
+        }
+        // One row per request: s1 is written by requests 1 and 3, s2 by request 2.
+        applyCall++;
+        const session = applyCall === 2 ? 's2' : 's1';
+        events.push(`write ${session}`);
+        const id = req.ids[0];
+        return chunk({ rowsRewritten: 1, sessionIds: [session], matchedIds: [id], lastId: id, maxId: 0, done: req.ids.length === 1 });
+      }),
+    };
+    const invalidateSessions = vi.fn(async (ids: string[]) => {
+      for (const id of ids) events.push(`evict ${id}`);
+    });
+    const { controller } = makeController({ getRunner: () => runner, invalidateSessions });
+    const preview = await controller.preview({ retentionDays: 30, category: 'toolOutputs' });
+    const result = await controller.run({ previewId: preview.previewId! });
+
+    expect(result).toMatchObject({ success: true, rowsRewritten: 3, sessionsAffected: 2 });
+    expect(events.lastIndexOf('evict s1')).toBeGreaterThan(events.lastIndexOf('write s1'));
+    expect(events.lastIndexOf('evict s2')).toBeGreaterThan(events.lastIndexOf('write s2'));
+  });
+
+  it('tool metadata is its own category with no overlaps', async () => {
+    const { controller, calls } = makeController();
+    const res = await controller.preview({ retentionDays: 30, category: 'toolMetadata' });
+    expect(res).toMatchObject({ success: true, category: 'toolMetadata', overlapsWith: [] });
+    expect(calls.every((c) => c.category === 'toolMetadata')).toBe(true);
+  });
+
+  it('keeps one preview per category; a run forgets every preview, since counts may overlap', async () => {
+    const { controller } = makeController();
+    const images = await controller.preview({ retentionDays: 14, category: 'outputImages' });
+    const tools = await controller.preview({ retentionDays: 14, category: 'toolOutputs' });
+    expect(images.overlapsWith).toEqual(['toolOutputs']);
+
+    const ran = await controller.run({ previewId: images.previewId! });
+    expect(ran).toMatchObject({ success: true, category: 'outputImages' });
+    const stale = await controller.run({ previewId: tools.previewId! });
+    expect(stale.success).toBe(false);
+    expect(stale.error).toMatch(/preview/i);
   });
 });

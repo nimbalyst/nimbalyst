@@ -20,6 +20,7 @@
  */
 import { formatBytes, utf8ByteLen, isImageBlock } from '../utils/contentBytes';
 import { providerPayloadSlots, type PayloadSlot, type PayloadSlotKind } from './providerPayloadSlots';
+import { carriesInteractiveAnswer } from './interactiveAnswerGuard';
 
 /** Recognizable in the UI and greppable in a bug report. */
 export function tombstoneMarker(bytes: number, isoDate: string): string {
@@ -127,8 +128,16 @@ function tombstoneSlot(slot: PayloadSlot, isoDate: string): boolean {
   return false;
 }
 
-/** Rewrite every eligible slot in place. Returns whether anything changed. */
+/**
+ * Rewrite every eligible slot in place. Returns whether anything changed.
+ *
+ * A row holding the user's answer to an interactive prompt is left whole:
+ * AskUserQuestion answers and PromptForUserInput drafts reach storage as tool
+ * results, and the sidecar copy is the user's words too
+ * (`interactiveAnswerGuard`).
+ */
 function tombstoneInPlace(chunk: unknown, source: string, isoDate: string): boolean {
+  if (carriesInteractiveAnswer(chunk)) return false;
   let changed = false;
   for (const slot of providerPayloadSlots(chunk, source)) {
     if (!isRetentionEligible(slot.kind)) continue;

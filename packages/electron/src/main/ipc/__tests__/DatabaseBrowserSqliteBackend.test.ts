@@ -255,3 +255,45 @@ describe('DatabaseBrowserSqliteBackend', () => {
     }
   });
 });
+
+describe('readDatabaseStorageSummary', () => {
+  it('reports file size and reusable free pages from header pragmas, and frees show up as reusable', async () => {
+    const { readDatabaseStorageSummary } = await import('../DatabaseBrowserSqliteHandlers');
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nim-summary-'));
+    const sqliteDir = path.join(tmp, 'sqlite-db');
+    fs.mkdirSync(sqliteDir, { recursive: true });
+    const sqlite = new SQLiteDatabase({ dbDir: sqliteDir, schemaDir: SCHEMA_DIR });
+    await sqlite.initialize();
+    try {
+      const handle = sqlite.getRawHandle()!;
+      const pragmaRead = async (name: string) => handle.pragma(name, { simple: true });
+      handle.exec(`CREATE TABLE blob_t (b TEXT)`);
+      const insert = handle.prepare('INSERT INTO blob_t (b) VALUES (?)');
+      for (let i = 0; i < 50; i++) insert.run('x'.repeat(50_000));
+      const full = await readDatabaseStorageSummary(pragmaRead);
+      handle.exec('DELETE FROM blob_t');
+      handle.pragma('wal_checkpoint(TRUNCATE)');
+      const freed = await readDatabaseStorageSummary(pragmaRead);
+
+      const pageSize = Number(handle.pragma('page_size', { simple: true }));
+      expect(full.success).toBe(true);
+      expect(full.databaseBytes).toBe(Number(handle.pragma('page_count', { simple: true })) * pageSize);
+      // Deleting rows frees pages inside the file without shrinking it.
+      expect(freed.databaseBytes).toBe(full.databaseBytes);
+      expect(freed.reusableBytes).toBeGreaterThan(full.reusableBytes + 2_000_000);
+    } finally {
+      await sqlite.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('answers unsupported on a backend without SQLite pragmas, and fails cleanly when a read throws', async () => {
+    const { readDatabaseStorageSummary } = await import('../DatabaseBrowserSqliteHandlers');
+    expect(await readDatabaseStorageSummary(null)).toMatchObject({ success: false, unsupported: true, databaseBytes: 0, reusableBytes: 0 });
+    const broken = await readDatabaseStorageSummary(async () => {
+      throw new Error('worker gone');
+    });
+    expect(broken).toMatchObject({ success: false, databaseBytes: 0, reusableBytes: 0 });
+    expect(broken.error).toMatch(/worker gone/);
+  });
+});

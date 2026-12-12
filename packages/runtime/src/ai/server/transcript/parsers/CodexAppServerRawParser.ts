@@ -20,6 +20,7 @@ import type { RawMessage } from '../TranscriptTransformer';
 import { parseMcpToolName } from '../utils';
 import { buildCodexToolLookupId } from '../../toolLookupIds';
 import { DECLINED_COMMAND_RESULT, DECLINED_FILE_CHANGE_RESULT } from '../../protocols/codexAppServer/approvalDecisions';
+import { isTombstoned } from '../../../../storage/toolOutputRetention';
 import type {
   IRawMessageParser,
   ParseContext,
@@ -820,7 +821,9 @@ export class CodexAppServerRawParser implements IRawMessageParser {
     const summary: Record<string, unknown> = {};
     if (typeof record.savedPath === 'string' && record.savedPath) {
       summary.savedPath = record.savedPath;
-    } else if (typeof record.result === 'string' && record.result) {
+    } else if (typeof record.result === 'string' && record.result && !isTombstoned(record.result)) {
+      // A result that storage cleanup replaced with its marker is no longer an
+      // image; passing it on as `data` would render a broken picture.
       summary.data = record.result;
     }
     if (typeof record.revisedPrompt === 'string' && record.revisedPrompt) {

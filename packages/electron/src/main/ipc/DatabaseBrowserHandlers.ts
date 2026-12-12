@@ -1,4 +1,5 @@
 import { safeHandle } from '../utils/ipcRegistry';
+import { readDatabaseStorageSummary } from './DatabaseBrowserSqliteHandlers';
 import { database } from '../database/initialize';
 import {
     previewReclaimClaudeCodeRawLog,
@@ -24,6 +25,7 @@ export function registerDatabaseBrowserHandlers() {
     };
     safeHandle('database:promptImageRetention:preview', async () => unsupportedPromptImages);
     safeHandle('database:promptImageRetention:run', async () => unsupportedPromptImages);
+    safeHandle('database:storageSummary', async () => readDatabaseStorageSummary(null));
 
     // Maintenance: preview how many claude-code rows still carry trimmable
     // tool_use_result / thinking-signature dead weight.

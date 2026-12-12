@@ -8,6 +8,8 @@
  *                                      mobile sync ceiling
  *   - `slimClaudeCodeChunkForStorage`  drop dead weight at write time
  *   - `toolOutputRetention`            tombstone aged output to reclaim disk
+ *   - `outputRetention`                the manual `toolOutputs` cleanup, same
+ *                                      policy plus a few shapes of its own
  *
  * They each used to carry their own idea of the chunk shape, and they drifted.
  * The retention rewriter -- the newest of the three -- never learned about the

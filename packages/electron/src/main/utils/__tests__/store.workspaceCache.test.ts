@@ -174,6 +174,16 @@ describe('database maintenance settings', () => {
     expect(getDatabaseMaintenanceSettings().promptImageRetentionDays).toBe(90);
   });
 
+  it('keeps an explicit tool output window, and the unset default, when only the prompt image window changes', async () => {
+    const { getDatabaseMaintenanceSettings, setDatabaseMaintenanceSettings } = await import('../store');
+    setDatabaseMaintenanceSettings({ promptImageRetentionDays: 90 });
+    // Still the default, not a stored choice: a later default change applies.
+    expect((backing.databaseMaintenance as { toolOutputRetentionDaysUserSet?: boolean }).toolOutputRetentionDaysUserSet).toBe(false);
+    setDatabaseMaintenanceSettings({ toolOutputRetentionDays: 7 });
+    setDatabaseMaintenanceSettings({ promptImageRetentionDays: 180 });
+    expect(getDatabaseMaintenanceSettings()).toMatchObject({ toolOutputRetentionDays: 7, promptImageRetentionDays: 180 });
+  });
+
   it('rejects a prompt image window outside 0/30/90/180 without writing anything', async () => {
     const { getDatabaseMaintenanceSettings, setDatabaseMaintenanceSettings } = await import('../store');
     setDatabaseMaintenanceSettings({ promptImageRetentionDays: 30 });

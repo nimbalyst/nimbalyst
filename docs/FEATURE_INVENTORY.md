@@ -555,7 +555,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - MCP server configuration and OAuth authorization, including explicit client registration details (client ID, redirect URI) for servers without dynamic registration; project-level Claude server disabling also applies to external Claude Code
 - Remote MCP OAuth handled by Nimbalyst itself: Authorize signs in from the main process, credentials are stored encrypted in Nimbalyst's own storage (imported once from `~/.mcp-auth`), and agent CLIs reach those servers through a loopback gateway or a bundled stdio bridge on Electron's Node, so no system Node, `npx` or third-party helper is needed; stored `npx mcp-remote <url>` entries using only supported options are routed the same way without rewriting the config. See `docs/MCP_OAUTH.md`
 - Database controls for backup retention, pruning old tool output, migration status, and recovery of preserved database copies
-- Desktop Storage settings for keeping prompt images forever or expiring them after 30, 90, or 180 days, previewing a one-time cleanup, choosing the number of backups, and compacting the database
+- Desktop Storage settings show database size and reusable space, with separate retention controls for tool output and prompt images. Preview one-time cleanup by age for tool results, output images, prompt images, or saved tool lists and duplicate tool inputs. Choose the number of backups and compact the database to reclaim disk space.
 
 ## Theming
 

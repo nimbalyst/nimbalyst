@@ -144,7 +144,16 @@ export async function runToolOutputRetention(
 
   let rewritten = 0;
   let bytesSaved = 0;
-  for (;;) {
+  for (let first = true; ; first = false) {
+    // Re-read the setting between requests. Off, or a longer window, means
+    // stop where we are (the cursor is already saved): continuing at this
+    // run's cutoff would discard output the user just chose to keep. A
+    // shorter window is safe to finish at this run's (older) cutoff; the next
+    // daily run picks the new one up.
+    if (!first) {
+      const current = getDatabaseMaintenanceSettings().toolOutputRetentionDays;
+      if (!(current > 0) || current > days) break;
+    }
     const result = (await runner.toolRetentionRun(
       days,
       TOOL_RETENTION_ROWS_PER_RUN,
