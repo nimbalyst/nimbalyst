@@ -84,6 +84,7 @@ export class AutoUpdaterService {
   // An earlier hand-off from this installed version that did not replace the
   // app (#2059). Null when the last hand-off took or there was none.
   private failedInstallAttempt: UpdateInstallAttempt | null = null;
+  private readonly checkOnly: boolean;
 
   constructor() {
     // Configure electron-updater logger
@@ -93,8 +94,11 @@ export class AutoUpdaterService {
     // Configure auto-updater. autoDownload=true: both background polls and the
     // manual "Check for Updates" trigger download immediately, then surface a
     // single "Ready to install" toast. Per maintainer direction on #327.
-    autoUpdater.autoDownload = true;
-    autoUpdater.autoInstallOnAppQuit = true;
+    // A Windows directory build can query the feed but has no installer configuration.
+    this.checkOnly = process.platform === 'win32' && app.isPackaged === true
+      && !fs.existsSync(path.join(process.resourcesPath, 'app-update.yml'));
+    autoUpdater.autoDownload = !this.checkOnly;
+    autoUpdater.autoInstallOnAppQuit = !this.checkOnly;
 
     // electron-updater's stock Authenticode check times out at 20s, which a
     // freshly downloaded installer can exceed while Defender scans it.
@@ -193,7 +197,18 @@ export class AutoUpdaterService {
       // Deliberately does NOT clear the error dedup key. Clearing it here is
       // what let a flapping network re-emit `update_error` on every hourly
       // poll (error -> success -> error -> ...), for 182,624 events in 30 days.
+      const manual = this.isManualCheck;
       this.isManualCheck = false;
+      if (this.checkOnly) {
+        if (manual) {
+          void dialog.showMessageBox({
+            type: 'info',
+            message: `Nimbalyst ${info.version} is available`,
+            detail: 'This build can check for updates. Install the new version separately.',
+          });
+        }
+        return;
+      }
 
       let releaseNotes = info.releaseNotes as string | undefined;
       const channel = getReleaseChannel();
@@ -241,7 +256,7 @@ export class AutoUpdaterService {
       // downloaded installer, so electron-updater's temp -> final rename throws
       // EPERM. Clean the pending dir and retry once after a short delay.
       const wasDownloading = this.downloadStartTime !== null;
-      if (wasDownloading && !this.downloadRetryAttempted && isWindowsRenameLockError(err)) {
+      if (!this.checkOnly && wasDownloading && !this.downloadRetryAttempted && isWindowsRenameLockError(err)) {
         this.downloadRetryAttempted = true;
         log.warn('Windows rename lock during update; cleaning pending dir and retrying once');
         this.cleanupWindowsPendingDirectory();
@@ -319,6 +334,7 @@ export class AutoUpdaterService {
     });
 
     autoUpdater.on('update-downloaded', (info) => {
+      if (this.checkOnly) return;
       log.info('Update downloaded:', info);
       this.downloadedVersion = info.version;
 
@@ -456,6 +472,7 @@ export class AutoUpdaterService {
   }
 
   private performQuitAndInstall() {
+    if (this.checkOnly) return;
     setImmediate(async () => {
       try {
         log.info('Performing quit and install...');
@@ -536,6 +553,7 @@ export class AutoUpdaterService {
     });
 
     safeHandle('download-update', async () => {
+      if (this.checkOnly) return { success: false, error: 'This build only checks for updates.' };
       try {
         await autoUpdater.downloadUpdate();
         return { success: true };
@@ -556,6 +574,7 @@ export class AutoUpdaterService {
 
     // Toast-based update IPC handlers
     safeOn('update-toast:download', async () => {
+      if (this.checkOnly) return;
       try {
         log.info('Update toast: Starting download...');
 
@@ -603,6 +622,7 @@ export class AutoUpdaterService {
     });
 
     safeOn('update-toast:install', () => {
+      if (this.checkOnly) return;
       log.info('Update toast: Installing update...');
 
       // Track install initiated
@@ -620,6 +640,7 @@ export class AutoUpdaterService {
 
     // Deferred install: wait for all AI sessions to finish, then install
     safeOn('update-toast:install-when-idle', () => {
+      if (this.checkOnly) return;
       log.info('Update toast: Deferring install until AI sessions finish...');
 
       AnalyticsService.getInstance().sendEvent('update_install_deferred', {
@@ -764,8 +785,8 @@ export class AutoUpdaterService {
     // Mark this as a manual check so the event handlers know to show UI feedback
     this.isManualCheck = true;
 
-    // Show checking toast
-    this.sendToFrontmostWindow('update-toast:checking');
+    // A check-only hit is reported by an informational dialog with no installer action.
+    if (!this.checkOnly) this.sendToFrontmostWindow('update-toast:checking');
 
     try {
       // checkForUpdates() will fire either 'update-available' or 'update-not-available' events
