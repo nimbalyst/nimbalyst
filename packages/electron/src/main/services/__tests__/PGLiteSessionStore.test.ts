@@ -6,6 +6,14 @@ import {
 } from '../PGLiteSessionStore';
 
 describe('PGLiteSessionStore archive filters', () => {
+  it('passes hyphenated search text unchanged to the PGLite queries', async () => {
+    const db = { query: vi.fn(async () => ({ rows: [] })) };
+    await createPGLiteSessionStore(db as any).search('/workspace', 'probe-int extra');
+    expect(db.query.mock.calls.map((call: any) => call[1])).toEqual([
+      ['/workspace', 'probe-int extra'],
+      expect.arrayContaining(['probe-int extra']),
+    ]);
+  });
   it('filters out sessions that belong to archived worktrees in list()', async () => {
     const queries: string[] = [];
     const db = {

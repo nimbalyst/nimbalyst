@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Session search finds hyphenated names and keeps quoted phrases together when punctuation follows the closing quote (#2138).
 
 ### Removed
 <!-- Removed features go here -->
