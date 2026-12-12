@@ -246,6 +246,8 @@ import { registerCodexUsageHandlers } from './ipc/CodexUsageHandlers';
 import { codexUsageService } from './services/CodexUsageService';
 import { registerGeminiUsageHandlers } from './ipc/GeminiUsageHandlers';
 import { registerGeminiAuthHandlers } from './ipc/GeminiAuthHandlers';
+import { registerOllamaUsageHandlers } from './ipc/OllamaUsageHandlers';
+import { ollamaUsageService } from './services/OllamaUsageService';
 import { geminiUsageService } from './services/GeminiUsageService';
 import { codexAuthService } from './services/CodexAuthService';
 import { registerExtensionHandlers, getClaudePluginPaths, initializeExtensionFileTypes } from './ipc/ExtensionHandlers';
@@ -1860,6 +1862,8 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     claudeUsageService.initialize();
     registerCodexUsageHandlers();
     codexUsageService.initialize();
+    registerOllamaUsageHandlers();
+    ollamaUsageService.initialize();
     registerGeminiUsageHandlers();
     registerGeminiAuthHandlers();
     geminiUsageService.initialize();
@@ -3440,6 +3444,9 @@ const shutdownForRestart = createRestartShutdown({
         app.quit();
     },
 });
+// Dispose usage windows and timers only after the primary accepts quit.
+app.on('will-quit', ownerOnly('usage cleanup', () => ollamaUsageService.stop()));
+
 // A second instance never booted the app, so it has nothing of its own to
 // clean up: this cleanup would back up and close the primary's database (#1188).
 let analyticsShutdownPending = false;

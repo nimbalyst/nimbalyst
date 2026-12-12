@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- Ollama users can opt in to viewing account usage, reset times and credits from the gutter and provider settings.
 
 ### Changed
 <!-- Changes to existing functionality go here -->

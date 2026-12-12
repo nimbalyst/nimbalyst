@@ -137,6 +137,7 @@ import { initCodexUsageListeners } from './store/listeners/codexUsageListeners';
 import { initGeminiUsageListeners } from './store/listeners/geminiUsageListeners';
 import { initModelCatalogListeners } from './store/listeners/modelCatalogListeners';
 import { initFileOpenListeners } from './store/listeners/fileOpenListeners';
+import { initOllamaUsageListeners } from './store/listeners/ollamaUsageListeners';
 import { initFileChangeListeners } from './store/listeners/fileChangeListeners';
 import { initMcpListeners } from './store/listeners/mcpListeners';
 import { initMenuCommandListeners } from './store/listeners/menuCommandListeners';
@@ -452,6 +453,7 @@ export default function App() {
     const cleanupGemini = initGeminiUsageListeners();
     const cleanupModelCatalog = initModelCatalogListeners();
     const cleanupFileOpen = initFileOpenListeners();
+    const cleanupOllama = initOllamaUsageListeners();
     const cleanupFileChange = initFileChangeListeners();
     const cleanupAgentBrowserTabs = initAgentBrowserTabListeners();
     const cleanupMcp = initMcpListeners();
@@ -514,6 +516,7 @@ export default function App() {
       cleanupGemini?.();
       cleanupModelCatalog?.();
       cleanupFileOpen();
+      cleanupOllama?.();
       cleanupFileChange?.();
       cleanupAgentBrowserTabs();
       cleanupMcp?.();
