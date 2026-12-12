@@ -7,6 +7,7 @@
  */
 
 import React, { useState, useRef, useCallback } from 'react';
+import { UsageRingTimeMarker } from '../UsageRingTimeMarker';
 import { useAtomValue } from 'jotai';
 import {
   codexUsageAtom,
@@ -114,6 +115,9 @@ export const CodexUsageIndicator: React.FC<CodexUsageIndicatorProps> = ({ classN
             strokeDashoffset={strokeDashoffset}
             style={{ transition: 'stroke-dashoffset 0.3s ease' }}
           />
+          {mostConstrained && <UsageRingTimeMarker resetsAt={mostConstrained.window.resetsAt}
+            durationMs={mostConstrained.window.windowDurationMins == null ? null : mostConstrained.window.windowDurationMins * 60_000}
+            stale={hasLoadError} testId="codex-usage-time-marker" />}
         </svg>
         {/* Percentage text */}
         <span className="absolute inset-0 flex items-center justify-center text-[9px] font-semibold text-nim">
