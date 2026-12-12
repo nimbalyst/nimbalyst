@@ -2,6 +2,14 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const settings = vi.hoisted(() => ({ channel: 'stable' }));
+const configPresent = vi.hoisted(() => vi.fn(() => false));
+vi.mock('fs', async importOriginal => {
+  const fs = await importOriginal<typeof import('fs')>();
+  return {
+    ...fs,
+    existsSync: (file: string) => String(file).endsWith('app-update.yml') ? configPresent() : fs.existsSync(file),
+  };
+});
 const persisted = vi.hoisted(() => new Map<string, unknown>());
 vi.mock('../../utils/store', () => ({
   getReleaseChannel: () => settings.channel,
@@ -14,6 +22,7 @@ vi.mock('../../utils/store', () => ({
 vi.mock('../../utils/ipcRegistry', () => ({ safeHandle: vi.fn(), safeOn: vi.fn() }));
 const electronApp = vi.hoisted(() => ({
   version: '0.78.1',
+  packaged: false,
   quitListeners: [] as Array<(event: unknown, exitCode: number) => void>,
   sent: [] as Array<{ channel: string; data: unknown }>,
 }));
@@ -31,12 +40,13 @@ vi.mock('electron', () => {
       removeAllListeners: vi.fn(),
       getPath: () => '/nonexistent-user-data',
       getVersion: () => electronApp.version,
+      get isPackaged() { return electronApp.packaged; },
       on: (event: string, listener: (event: unknown, exitCode: number) => void) => {
         if (event === 'quit') electronApp.quitListeners.push(listener);
       },
     },
     BrowserWindow: { getFocusedWindow: () => window, getAllWindows: () => [window] },
-    dialog: {},
+    dialog: { showMessageBox: vi.fn() },
   };
 });
 vi.mock('electron-log/main', () => ({ default: { transports: { file: {} }, info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -71,6 +81,7 @@ vi.mock('electron-updater', async () => {
 });
 
 import { autoUpdater } from 'electron-updater';
+import { dialog } from 'electron';
 import { AutoUpdaterService } from '../autoUpdater';
 
 const realPlatform = process.platform;
@@ -110,6 +121,40 @@ beforeEach(() => {
   quitSteps.stopAllBackendTerminals.mockReset().mockResolvedValue(undefined);
 });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); setPlatform(realPlatform); });
+
+it('reports newer versions without downloading or installing in an unpacked Windows distribution', async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+  setPlatform('win32');
+  electronApp.packaged = true;
+  Object.defineProperty(process, 'resourcesPath', { value: '/missing-update-resources', configurable: true });
+  try {
+    const service = launch('0.78.1');
+    expect(autoUpdater.autoDownload).toBe(false);
+    expect(autoUpdater.autoInstallOnAppQuit).toBe(false);
+    vi.spyOn(autoUpdater, 'checkForUpdates').mockImplementation(async () => {
+      autoUpdater.emit('update-available', { version: '0.78.2' } as never);
+      return null;
+    });
+    await service.checkForUpdatesWithUI();
+    expect(dialog.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('0.78.2') }));
+    expect(electronApp.sent.some(m => m.channel.startsWith('update-toast:'))).toBe(false);
+    downloaded('0.78.2');
+    expect(readyToast()).toBeUndefined();
+    (service as unknown as { performQuitAndInstall(): void }).performQuitAndInstall();
+    expect(quitSteps.stopAllBackendTerminals).not.toHaveBeenCalled();
+
+    configPresent.mockReturnValueOnce(true);
+    launch('0.78.1');
+    expect(autoUpdater.autoDownload).toBe(true);
+    expect(autoUpdater.autoInstallOnAppQuit).toBe(true);
+    downloaded('0.78.2');
+    expect(readyToast()).toBeDefined();
+  } finally {
+    electronApp.packaged = false;
+    if (descriptor) Object.defineProperty(process, 'resourcesPath', descriptor);
+    else Reflect.deleteProperty(process, 'resourcesPath');
+  }
+});
 
 it('refuses older releases through launch, repeated checks, and channel changes', async () => {
   const dependency = autoUpdater as unknown as { isUpdateAvailable(info: { version: string }): Promise<boolean> };

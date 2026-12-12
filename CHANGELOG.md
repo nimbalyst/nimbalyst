@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Windows builds without installer configuration can check for newer releases without trying to download or install them.
 
 ### Removed
 <!-- Removed features go here -->
