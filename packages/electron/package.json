@@ -304,6 +304,10 @@
         "to": "sqlite-recovery-verify-worker.bundle.js"
       },
       {
+        "from": "out/sqlite-storage-analysis-worker.bundle.js",
+        "to": "sqlite-storage-analysis-worker.bundle.js"
+      },
+      {
         "from": "out/history-diff-worker.bundle.js",
         "to": "history-diff-worker.bundle.js"
       },

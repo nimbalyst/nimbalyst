@@ -60,9 +60,13 @@ export function dirSizeBytes(root: string): number {
   return step.value;
 }
 
-export async function directorySizeBytes(root: string): Promise<number> {
+export async function directorySizeBytes(root: string, onSkip?: () => void): Promise<number> {
   const traversal = traverseDirectorySize(root);
   let step = traversal.next();
-  while (!step.done) step = traversal.next(await performAsync(step.value));
+  while (!step.done) {
+    const result = await performAsync(step.value);
+    if (!result || (!Array.isArray(result) && result.isSymbolicLink())) onSkip?.();
+    step = traversal.next(result);
+  }
   return step.value;
 }

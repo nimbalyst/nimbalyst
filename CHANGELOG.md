@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 <!-- Changes to existing functionality go here -->
-- Settings → Storage shows database size and reusable space. Preview how much you can free by removing older tool results, output images, saved tool lists, or duplicate tool inputs. You can also set how long to keep tool results separately from prompt images.
+- Settings → Storage shows how much space each database and backup uses, breaks down messages, images and tool activity on demand, and lets you preview cleanup or set separate retention periods for tool results and prompt images.
 
 ### Fixed
 <!-- Bug fixes go here -->

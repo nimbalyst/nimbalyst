@@ -29,6 +29,7 @@
  */
 
 import type { PromptImageChunkRequest, PromptImageChunkResult } from '../../services/promptImageRetentionController';
+import { cancelStorageAnalysis } from '../../services/database/storageAnalysis';
 import { serializeBridgeError } from './worker/migrationReadBridge';
 import type { CutoverVerification } from './cutoverVerification';
 import { Worker } from 'worker_threads';
@@ -268,7 +269,7 @@ export class SQLiteDatabaseProxy {
   }
 
   isInitialized(): boolean {
-    return this.initialized;
+    return this.initialized && !this.closing;
   }
 
   /**
@@ -301,6 +302,15 @@ export class SQLiteDatabaseProxy {
     };
   }
 
+  /**
+   * Absolute path of the live `nimbalyst.sqlite`. For readers that open their
+   * own read-only handle on another thread (storage analysis) instead of
+   * queueing long scans on this worker.
+   */
+  getDatabaseFilePath(): string {
+    return this.liveStorePath();
+  }
+
   private liveStorePath(): string {
     return path.join(this.opts.dbDir, 'nimbalyst.sqlite');
   }
@@ -317,8 +327,12 @@ export class SQLiteDatabaseProxy {
     // Fence recovery first: an explicit close must never be followed by a
     // respawn, and a recovery in its backoff delay must stop now.
     this.closing = true;
+    // On quit or restart, release the analysis snapshot before the live
+    // worker's final TRUNCATE checkpoint. Migration proxies don't own it.
+    const scan = this.liveRole && cancelStorageAnalysis();
     this.liveRole = false;
     this.cancelRecoveryDelay?.();
+    if (scan) await scan;
     if (this.recoveryPromise) {
       // A recovery worker may be stuck in `init`. Terminate it rather than
       // wait out the 120s init timeout; the exit rejects that init and the

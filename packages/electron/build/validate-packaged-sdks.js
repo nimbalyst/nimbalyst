@@ -438,6 +438,25 @@ const WORKER_BUNDLES = [
     ],
   },
   {
+    // Spawned by main for Settings > Storage > Analyze. A missing bundle
+    // makes the analysis report itself unavailable (it never falls back to
+    // scanning inline), so catch the packaging miss here instead.
+    name: 'sqlite-storage-analysis-worker',
+    bundle: 'sqlite-storage-analysis-worker.bundle.js',
+    externals: ['better-sqlite3'],
+    nativeBinaries: [
+      {
+        candidateRelPaths: [
+          `node_modules/better-sqlite3/prebuilds/${targetPlatform}-${targetArch}.node`,
+          ...(targetPlatform === 'linux'
+            ? [`node_modules/better-sqlite3/prebuilds/linuxmusl-${targetArch}.node`]
+            : []),
+          'node_modules/better-sqlite3/build/Release/better_sqlite3.node',
+        ],
+      },
+    ],
+  },
+  {
     name: 'pglite-worker',
     bundle: 'worker.bundle.js',
     externals: [],

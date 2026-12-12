@@ -1,5 +1,6 @@
 /**
- * Settings > Storage: database size, a one-time cleanup by category (tool
+ * Settings > Storage: what local data takes on disk and inside the database
+ * (StorageOverview), a one-time cleanup by category (tool
  * outputs, tool metadata, output images, prompt images) with a preview/confirm run, the
  * automatic cleanup policies, backup copies kept, and opt-in compaction.
  *
@@ -17,7 +18,9 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { requestConfirmation } from '../../../dialogs/requestConfirmation';
-import { formatBytes, formatDuration } from './database/dbFormat';
+import { formatDuration } from './database/dbFormat';
+import { StorageOverview } from './storage/StorageOverview';
+import { callIpc, finiteCount, formatSize, optionalCount, plural } from './storage/storageIpc';
 
 type PolicyDays = 0 | 30 | 90 | 180;
 type CleanupDays = 7 | 14 | 30 | 90 | 180;
@@ -54,11 +57,6 @@ interface CleanupRunResult {
   preview: CleanupPreview;
 }
 
-interface StorageSummary {
-  databaseBytes: number;
-  reusableBytes: number;
-}
-
 interface VacuumResult {
   durationMs: number;
   freelistPagesBefore: number;
@@ -69,12 +67,6 @@ interface VacuumResult {
   /** True: the post-VACUUM checkpoint could not finish; false: it did; null/absent: unknown. */
   walCheckpointPending?: boolean | null;
 }
-
-/** Normalized outcome of one invoke. */
-type IpcOutcome<T> =
-  | { kind: 'ok'; value: T }
-  | { kind: 'unsupported'; message: string }
-  | { kind: 'error'; message: string };
 
 const POLICY_CHOICES: { value: PolicyDays; label: string }[] = [
   { value: 0, label: 'Forever' },
@@ -150,57 +142,8 @@ function categoryInfo(id: CleanupCategory): CategoryInfo {
   return CATEGORIES.find((c) => c.id === id) ?? CATEGORIES[0];
 }
 
-const UNSUPPORTED_MESSAGE = 'Not available on this install’s database.';
-
-function isMissingHandler(err: unknown): boolean {
-  return /No handler registered/i.test(String(err instanceof Error ? err.message : err));
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
-/**
- * Invoke a channel and fold every failure mode (rejection, missing handler,
- * `success: false`, `unsupported: true`) into one discriminated result.
- */
-async function callIpc<T>(
-  channel: string,
-  pick: (res: Record<string, unknown>) => T,
-  ...args: unknown[]
-): Promise<IpcOutcome<T>> {
-  try {
-    const res = (await window.electronAPI.invoke(channel, ...args)) as Record<string, unknown> | undefined;
-    if (!res || typeof res !== 'object') {
-      return { kind: 'error', message: 'No response from the database service.' };
-    }
-    if (res.unsupported === true) {
-      return { kind: 'unsupported', message: typeof res.error === 'string' && res.error ? res.error : UNSUPPORTED_MESSAGE };
-    }
-    if (res.success !== true) {
-      return { kind: 'error', message: typeof res.error === 'string' && res.error ? res.error : 'The request failed.' };
-    }
-    return { kind: 'ok', value: pick(res) };
-  } catch (err) {
-    if (isMissingHandler(err)) return { kind: 'unsupported', message: UNSUPPORTED_MESSAGE };
-    return { kind: 'error', message: errorText(err) };
-  }
-}
-
-function plural(n: number, one: string, many: string): string {
-  return `${n.toLocaleString()} ${n === 1 ? one : many}`;
-}
-
 function pluralImages(n: number): string {
   return plural(n, 'image', 'images');
-}
-
-function optionalCount(v: unknown): number | undefined {
-  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
-}
-
-function finiteCount(v: unknown): number {
-  return optionalCount(v) ?? 0;
 }
 
 /** "3 images (5 saved copies)", or just "3 images" when copies equal images or are unknown. */
@@ -273,7 +216,7 @@ const WAL_DONE = 'The write-ahead log was fully merged, so this is the final siz
 
 function describeCompaction(r: VacuumResult): string {
   const inside = r.bytesReclaimed > 0
-    ? `Inside the database, ${formatBytes(r.bytesReclaimed)} of free space was removed (page count before and after).`
+    ? `Inside the database, ${formatSize(r.bytesReclaimed)} of free space was removed (page count before and after).`
     : 'The database had no free space to remove (page count before and after).';
   const took = `Took ${formatDuration(r.durationMs)}.`;
   const wal = r.walCheckpointPending === true ? WAL_PENDING : r.walCheckpointPending === false ? WAL_DONE : WAL_UNKNOWN;
@@ -282,11 +225,11 @@ function describeCompaction(r: VacuumResult): string {
   if (typeof disk !== 'number' || !Number.isFinite(disk)) {
     diskText = 'Disk usage was not measured.';
   } else if (disk > 0) {
-    diskText = `On disk, the database and its write-ahead log now take ${formatBytes(disk)} less.`;
+    diskText = `On disk, the database and its write-ahead log now take ${formatSize(disk)} less.`;
   } else if (disk === 0) {
     diskText = 'On disk, the database and its write-ahead log take the same space as before.';
   } else {
-    diskText = `On disk, the database and its write-ahead log take ${formatBytes(-disk)} more${r.walCheckpointPending === false ? '' : ' for now'}.`;
+    diskText = `On disk, the database and its write-ahead log take ${formatSize(-disk)} more${r.walCheckpointPending === false ? '' : ' for now'}.`;
   }
   return `${inside} ${diskText} ${wal} ${took}`;
 }
@@ -310,7 +253,9 @@ export function StoragePanel(): React.ReactElement {
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [savingSetting, setSavingSetting] = useState(false);
 
-  const [summary, setSummary] = useState<StorageSummary | null>(null);
+  // Bumped after anything that can change sizes on disk; the overview re-reads them.
+  const [storageVersion, setStorageVersion] = useState(0);
+  const refreshStorage = useCallback(() => setStorageVersion((v) => v + 1), []);
 
   const [category, setCategory] = useState<CleanupCategory>('toolOutputs');
   const [cleanupDays, setCleanupDays] = useState<CleanupDays>(DEFAULT_CLEANUP_DAYS);
@@ -328,24 +273,10 @@ export function StoragePanel(): React.ReactElement {
 
   // Bumped when cleanup inputs change; a late preview for old inputs is dropped.
   const previewGeneration = useRef(0);
-  const summaryGeneration = useRef(0);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
-  }, []);
-
-  // Best effort: an older main process or another backend has no summary, and
-  // a malformed answer is hidden rather than shown as a wrong number.
-  const refreshSummary = useCallback(async () => {
-    const generation = ++summaryGeneration.current;
-    const out = await callIpc('database:storageSummary', (res) => {
-      const databaseBytes = optionalCount(res.databaseBytes);
-      const reusableBytes = optionalCount(res.reusableBytes);
-      return databaseBytes === undefined || reusableBytes === undefined ? null : { databaseBytes, reusableBytes };
-    });
-    if (!mounted.current || generation !== summaryGeneration.current) return;
-    setSummary(out.kind === 'ok' ? out.value : null);
   }, []);
 
   useEffect(() => {
@@ -356,8 +287,7 @@ export function StoragePanel(): React.ReactElement {
       else if (out.kind === 'unsupported') setSettingsUnsupported(out.message);
       else setSettingsError(out.message);
     })();
-    void refreshSummary();
-  }, [refreshSummary]);
+  }, []);
 
   const backupCopies = settings?.backupCopiesKept ?? 2;
   const promptPolicyDays = settings?.promptImageRetentionDays;
@@ -498,7 +428,7 @@ export function StoragePanel(): React.ReactElement {
     const ok = await requestConfirmation({
       title: confirmTitle(target),
       message:
-        `This frees ${formatBytes(target.payloadBytes)} from ${describeScope(target.category, target, target.retentionDays)}. ` +
+        `This frees ${formatSize(target.payloadBytes)} from ${describeScope(target.category, target, target.retentionDays)}. ` +
         `${info.scope} ` +
         'A verified backup is made first; if it cannot be, nothing is removed. ' +
         `This cannot be undone from Nimbalyst. ${backupsNote(backupCopies)}`,
@@ -528,12 +458,13 @@ export function StoragePanel(): React.ReactElement {
     setPreview(null);
     if (out.kind === 'ok') {
       setCleanupResult(out.value);
-      void refreshSummary();
+      refreshStorage();
     } else if (out.kind === 'unsupported') {
       setCleanupUnsupported(out.message);
     } else {
       // The run works in chunks, so a failure partway through can follow
       // chunks that were already applied; the new estimate shows what remains.
+      refreshStorage();
       setCleanupError(
         `Cleanup did not finish: ${out.message}. Some data may already have been removed. Estimate again to see what remains.`,
       );
@@ -557,7 +488,7 @@ export function StoragePanel(): React.ReactElement {
     setCompacting(false);
     if (out.kind === 'ok') {
       setCompactResult(out.value);
-      void refreshSummary();
+      refreshStorage();
     } else if (out.kind === 'unsupported') setCompactUnsupported(out.message);
     else setCompactError(`Compaction failed: ${out.message}`);
   };
@@ -577,27 +508,9 @@ export function StoragePanel(): React.ReactElement {
       <div className="provider-panel-header mb-6 pb-4 border-b border-[var(--nim-border)]">
         <h3 className="provider-panel-title text-xl font-semibold leading-tight mb-2 text-[var(--nim-text)]">Storage</h3>
         <p className="provider-panel-description text-sm leading-relaxed text-[var(--nim-text-muted)]">
-          Free space in Nimbalyst&apos;s local session database. Files in your projects are never touched.
+          What Nimbalyst&apos;s local data takes on disk, and ways to free it. Files in your projects are never touched.
         </p>
-        {summary && (
-          <div className="storage-summary flex gap-6 mt-3" data-testid="storage-summary">
-            <div>
-              <div className={smallMutedClass}>Database size</div>
-              <div className="text-lg font-semibold text-[var(--nim-text)] select-text" data-testid="storage-summary-database">
-                {formatBytes(summary.databaseBytes)}
-              </div>
-            </div>
-            <div>
-              <div className={smallMutedClass}>Free inside the file</div>
-              <div className="text-lg font-semibold text-[var(--nim-text)] select-text" data-testid="storage-summary-reusable">
-                {formatBytes(summary.reusableBytes)}
-              </div>
-            </div>
-          </div>
-        )}
-        {summary && summary.reusableBytes > 0 && (
-          <p className={`${smallMutedClass} mt-1`}>Compact the database to return free space to your disk.</p>
-        )}
+        <StorageOverview refreshToken={storageVersion} backupCopiesKept={settings?.backupCopiesKept} />
       </div>
 
       {settingsUnsupported && (
@@ -692,7 +605,7 @@ export function StoragePanel(): React.ReactElement {
                 {hasWork(preview) ? (
                   <>
                     <div className="text-lg font-semibold text-[var(--nim-text)]" data-testid="storage-cleanup-bytes">
-                      Frees {formatBytes(preview.payloadBytes)}
+                      Frees {formatSize(preview.payloadBytes)}
                     </div>
                     <div className={mutedClass}>
                       From {describeScope(preview.category, preview, preview.retentionDays)}.
@@ -709,14 +622,14 @@ export function StoragePanel(): React.ReactElement {
 
             {cleanupResult && (
               <p className={`${mutedClass} mt-3 select-text`} data-testid="storage-cleanup-result">
-                Freed {formatBytes(cleanupResult.payloadBytes)} from{' '}
+                Freed {formatSize(cleanupResult.payloadBytes)} from{' '}
                 {describeScope(
                   cleanupResult.preview.category,
                   { ...cleanupResult, matchingRows: cleanupResult.rowsRewritten },
                   cleanupResult.preview.retentionDays,
                 )}.
                 {differsFromEstimate(cleanupResult) &&
-                  ` The estimate was ${formatBytes(cleanupResult.preview.payloadBytes)} from ${describeScope(cleanupResult.preview.category, cleanupResult.preview, cleanupResult.preview.retentionDays)}; the database changed in between.`}
+                  ` The estimate was ${formatSize(cleanupResult.preview.payloadBytes)} from ${describeScope(cleanupResult.preview.category, cleanupResult.preview, cleanupResult.preview.retentionDays)}; the database changed in between.`}
                 {' '}Compact the database below to return the space to your disk.
               </p>
             )}
@@ -780,7 +693,7 @@ export function StoragePanel(): React.ReactElement {
       <div className={sectionClass}>
         <h4 className={sectionTitleClass}>Backups</h4>
         <p className={`${mutedClass} mb-3`}>
-          Each backup is a full copy of the database. Removed data stays in older backups until they are replaced.
+          Each backup is a full copy. Lowering the count removes extra copies at the next successful backup and leaves fewer recovery options. It keeps older migration and recovery files in place.
         </p>
         <label className="flex items-center justify-between gap-3">
           <span className="text-sm text-[var(--nim-text)]">Backup copies kept</span>
@@ -789,7 +702,7 @@ export function StoragePanel(): React.ReactElement {
             className={selectClass}
             value={backupCopies}
             disabled={!settings || savingSetting}
-            onChange={(e) => void saveSettings({ backupCopiesKept: Number(e.target.value) })}
+            onChange={(e) => void saveSettings({ backupCopiesKept: Number(e.target.value) }).then((ok) => { if (ok) refreshStorage(); })}
           >
             {COPIES_CHOICES.map((n) => (
               <option key={n} value={n}>{n}</option>

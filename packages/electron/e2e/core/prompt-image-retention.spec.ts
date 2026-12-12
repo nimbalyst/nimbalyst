@@ -1,6 +1,6 @@
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
-import { copyFile, readFile, rm } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createTempWorkspace, launchElectronApp, waitForAppReady } from '../helpers';
 
@@ -100,6 +100,19 @@ test('storage cleanup separates screenshots, tool results, tool metadata and pro
       return rows.map(({ content }: { content: string }) => typeof content === 'string' ? JSON.parse(content) : content);
     };
 
+    // Create a historical copy only after launch so it can't influence migration.
+    const legacy = path.join(profile, 'db-backups', 'pglite-db.backup-oldest');
+    await mkdir(legacy, { recursive: true });
+    await writeFile(path.join(legacy, 'fixture'), Buffer.alloc(3_000_000));
+    const footprint = await invoke(page, 'database:storageFiles');
+    expect(footprint).toMatchObject({ success: true, partial: false });
+    const sum = (rows: Array<{ bytes: number }>) => rows.reduce((n, row) => n + row.bytes, 0);
+    expect(footprint.totalBytes).toBe(sum(footprint.files));
+    expect(footprint.files).toContainEqual(expect.objectContaining({ kind: 'legacy', bytes: 3_000_000 }));
+    expect(footprint.files).toContainEqual(expect.objectContaining({
+      kind: 'database', bytes: (await stat(path.join(profile, 'sqlite-db/nimbalyst.sqlite'))).size,
+    }));
+
     const windowHandle = await app.browserWindow(page);
     await windowHandle.evaluate(win => win.webContents.send('set-content-mode', 'settings'));
     await page.getByRole('button', { name: 'Application', exact: true }).click();
@@ -108,6 +121,23 @@ test('storage cleanup separates screenshots, tool results, tool metadata and pro
     await expect(policy).toBeEnabled();
     await expect(policy).toHaveValue('0');
     await expect(page.getByTestId('storage-summary-database')).toContainText(/KB|MB|GB/);
+    await expect(page.getByTestId('storage-total')).toContainText(/MB|GB/);
+    await expect(page.getByTestId('storage-part-legacy')).toContainText('3.0 MB');
+    await page.getByTestId('storage-analyze').click();
+    await expect(page.getByTestId('storage-analysis')).toBeVisible();
+    const breakdown = page.getByTestId('storage-message-breakdown');
+    for (const label of ['Prompt images', 'Tool result images', 'Tool calls', 'Tool results']) {
+      await expect(breakdown).toContainText(label);
+    }
+    const measured = await invoke(page, 'database:storageAnalysis');
+    expect(measured.success).toBe(true);
+    expect(sum(measured.groups)).toBe(measured.databaseBytes);
+    const totals = await invoke(page, 'test:query-db',
+      `SELECT count(*) AS n, sum(octet_length(content) + coalesce(octet_length(metadata), 0)
+        + coalesce(octet_length(searchable_text), 0)) AS bytes FROM ai_agent_messages`);
+    expect(measured.messageCount).toBe(Number(totals.rows[0].n));
+    expect(sum(measured.messages)).toBe(Number(totals.rows[0].bytes));
+    await expect.poll(() => invoke(page, 'database:storageAnalysisProgress')).toMatchObject({ success: true, stage: 'idle' });
     const clean = async (category: string) => {
       await page.getByTestId('storage-cleanup-category-' + category).click();
       await page.getByTestId('storage-cleanup-age').selectOption('7');
@@ -124,6 +154,13 @@ test('storage cleanup separates screenshots, tool results, tool metadata and pro
       if (category === 'toolMetadata') await expect(result).toContainText('1 message');
     };
     await clean('outputImages');
+    const updated = await invoke(page, 'database:storageFiles');
+    const backups = updated.files.filter((file: { kind: string }) => file.kind === 'backup');
+    expect(backups).toContainEqual(expect.objectContaining({
+      bytes: (await stat(path.join(profile, 'sqlite-db.backups/nimbalyst.backup-current.sqlite'))).size,
+    }));
+    await expect(page.getByTestId('storage-backup-row')).toHaveCount(backups.length);
+    await expect(page.getByTestId('storage-analysis-stale')).toBeVisible();
     const [untouchedCall, imageCleaned] = await readTools();
     expect(untouchedCall).toEqual(call);
     expect(JSON.stringify(imageCleaned)).not.toContain(original.toString('base64'));

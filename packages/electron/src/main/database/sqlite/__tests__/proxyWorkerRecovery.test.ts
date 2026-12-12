@@ -121,6 +121,24 @@ async function liveProxy(): Promise<Proxy> {
 const types = (w: FakeWorker) => w.posted.map((m) => m.type);
 
 describe('SQLiteDatabaseProxy worker recovery', () => {
+  it('stops the analysis reader before the final checkpoint and refuses new scans during close', async () => {
+    const { analyzeStorage } = await import('../../../services/database/storageAnalysis');
+    const proxy = await liveProxy();
+    const opts = { workerPath: __filename, cancelGraceMs: 100 };
+    const scan = analyzeStorage(proxy, opts);
+    expect(spawned).toHaveLength(2);
+    const closing = proxy.close();
+    await expect(analyzeStorage(proxy, opts)).resolves.toMatchObject({ success: false });
+    expect(types(spawned[0])).not.toContain('close');
+    // The fake reader ignores cooperative cancellation. The grace timer
+    // terminates it and only then can the live worker close.
+    await vi.advanceTimersByTimeAsync(101);
+    expect(spawned[1].exited).toBe(true);
+    await expect(scan).resolves.toMatchObject({ success: false, error: 'Storage analysis was cancelled.' });
+    await closing;
+    expect(types(spawned[0])).toContain('close');
+  });
+
   it('respawns and re-inits the live worker after an unexpected exit, and holds new requests until it is ready', async () => {
     const proxy = await liveProxy();
     behavior = (_w, msg) => (msg.type === 'query' ? 'hang' : 'reply');

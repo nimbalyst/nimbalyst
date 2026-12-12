@@ -158,6 +158,34 @@ async function buildWorker() {
       },
     });
 
+    // ------------------------------------------------------------------------
+    // Storage analysis worker (Settings > Storage > Analyze). Spawned by main
+    // on demand with its own READ-ONLY connection to the live file, so the
+    // page walk and message scan never queue on the query-serving SQLite
+    // worker. Imports runtime leaf modules (searchable text extractor, payload
+    // slots), so it needs the same runtime alias as the SQLite worker.
+    // ------------------------------------------------------------------------
+    await esbuild.build({
+      entryPoints: [
+        path.join(__dirname, '../src/main/services/database/storageAnalysisWorker.ts'),
+      ],
+      bundle: true,
+      platform: 'node',
+      target: 'node18',
+      outfile: path.join(outDir, 'sqlite-storage-analysis-worker.bundle.js'),
+      external: ['worker_threads', 'path', 'fs', 'better-sqlite3'],
+      minify: false,
+      sourcemap: process.env.NODE_ENV !== 'production',
+      format: 'cjs',
+      loader: { '.node': 'file' },
+      alias: {
+        '@nimbalyst/runtime': path.join(__dirname, '../../runtime/src'),
+      },
+      define: {
+        'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV || 'production'),
+      },
+    });
+
     await esbuild.build({
       entryPoints: [
         path.join(__dirname, '../src/main/workers/historyDiffWorker.ts'),
@@ -211,6 +239,7 @@ async function buildWorker() {
     console.log('SQLite worker bundle created successfully at out/sqlite-worker.bundle.js');
     console.log('SQLite verify worker bundle created successfully at out/sqlite-verify-worker.bundle.js');
     console.log('Recovery verify worker bundle created successfully at out/sqlite-recovery-verify-worker.bundle.js');
+    console.log('Storage analysis worker bundle created successfully at out/sqlite-storage-analysis-worker.bundle.js');
     console.log('History diff worker bundle created successfully at out/history-diff-worker.bundle.js');
     console.log('GIF encode worker bundle created successfully at out/gif-encode-worker.bundle.js');
     console.log('Project manifest worker bundle created successfully at out/project-manifest-worker.bundle.js');

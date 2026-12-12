@@ -49,12 +49,12 @@ describe('StoragePanel', () => {
       ...maintenance(),
       'database:promptImageRetention:preview': () => ({
         success: true, category: 'toolOutputs', matchingRows: 1200, imageCount: 40, payloadCopies: 55,
-        payloadBytes: 2 * 1024 * 1024 * 1024, previewId: 't-1',
+        payloadBytes: 2 * 1e9, previewId: 't-1',
       }),
       // The real apply contract reports rowsRewritten, never matchingRows.
       'database:promptImageRetention:run': () => ({
         success: true, category: 'toolOutputs', rowsRewritten: 1100, imageCount: 38, payloadCopies: 50,
-        payloadBytes: 1024 * 1024 * 1024,
+        payloadBytes: 1e9,
       }),
     });
     confirmMock.mockResolvedValue(true);
@@ -85,8 +85,8 @@ describe('StoragePanel', () => {
       installIpc({
         ...maintenance(),
         // What a main process without categories returns: a prompt image preview.
-        'database:promptImageRetention:preview': () => ({ success: true, imageCount: 4, payloadBytes: 4096, previewId: 'legacy' }),
-        'database:promptImageRetention:run': () => ({ success: true, imageCount: 4, payloadBytes: 4096 }),
+        'database:promptImageRetention:preview': () => ({ success: true, imageCount: 4, payloadBytes: 4000, previewId: 'legacy' }),
+        'database:promptImageRetention:run': () => ({ success: true, imageCount: 4, payloadBytes: 4000 }),
       });
       render(<StoragePanel />);
       fireEvent.click(await screen.findByTestId(`storage-cleanup-category-${category}`));
@@ -102,7 +102,7 @@ describe('StoragePanel', () => {
     installIpc({
       ...maintenance(),
       'database:promptImageRetention:preview': () => ({
-        success: true, category: 'toolMetadata', matchingRows: 185, imageCount: 0, payloadBytes: 6.55 * 1024 * 1024, previewId: 'm-1',
+        success: true, category: 'toolMetadata', matchingRows: 185, imageCount: 0, payloadBytes: 6.54e6, previewId: 'm-1',
       }),
       // Every eligible row was skipped (changed since the estimate): nothing rewritten.
       'database:promptImageRetention:run': () => ({
@@ -133,8 +133,8 @@ describe('StoragePanel', () => {
   it('names skipped rows even when the freed bytes match the estimate', async () => {
     installIpc({
       ...maintenance(),
-      'database:promptImageRetention:preview': () => ({ success: true, category: 'toolOutputs', matchingRows: 10, imageCount: 0, payloadBytes: 4096, previewId: 's' }),
-      'database:promptImageRetention:run': () => ({ success: true, category: 'toolOutputs', rowsRewritten: 7, imageCount: 0, payloadBytes: 4096 }),
+      'database:promptImageRetention:preview': () => ({ success: true, category: 'toolOutputs', matchingRows: 10, imageCount: 0, payloadBytes: 4000, previewId: 's' }),
+      'database:promptImageRetention:run': () => ({ success: true, category: 'toolOutputs', rowsRewritten: 7, imageCount: 0, payloadBytes: 4000 }),
     });
     confirmMock.mockResolvedValue(true);
     render(<StoragePanel />);
@@ -148,7 +148,7 @@ describe('StoragePanel', () => {
   it('refuses a preview whose category differs from the one requested', async () => {
     installIpc({
       ...maintenance(),
-      'database:promptImageRetention:preview': () => ({ success: true, category: 'outputImages', imageCount: 4, payloadBytes: 4096, previewId: 'x' }),
+      'database:promptImageRetention:preview': () => ({ success: true, category: 'outputImages', imageCount: 4, payloadBytes: 4000, previewId: 'x' }),
     });
     render(<StoragePanel />);
     fireEvent.click(await screen.findByTestId('storage-cleanup-category-promptImages'));
@@ -162,7 +162,7 @@ describe('StoragePanel', () => {
       ...maintenance(),
       'database:promptImageRetention:preview': (opts: unknown) => {
         const { category } = opts as { category: string };
-        return { success: true, category, matchingRows: 3, imageCount: 3, payloadBytes: 3 * 1024 * 1024, previewId: category };
+        return { success: true, category, matchingRows: 3, imageCount: 3, payloadBytes: 3 * 1e6, previewId: category };
       },
     });
     render(<StoragePanel />);
@@ -183,20 +183,20 @@ describe('StoragePanel', () => {
   });
 
   it('shows the database size and refreshes it after a cleanup and a compaction', async () => {
-    let databaseBytes = 11 * 1024 ** 3;
+    let databaseBytes = 11 * 1e9;
     let reusableBytes = 0;
     installIpc({
       ...maintenance(),
       'database:storageSummary': () => ({ success: true, databaseBytes, reusableBytes }),
-      'database:promptImageRetention:preview': () => ({ success: true, category: 'toolOutputs', matchingRows: 9, imageCount: 0, payloadBytes: 2 * 1024 ** 3, previewId: 't' }),
+      'database:promptImageRetention:preview': () => ({ success: true, category: 'toolOutputs', matchingRows: 9, imageCount: 0, payloadBytes: 2 * 1e9, previewId: 't' }),
       'database:promptImageRetention:run': () => {
-        reusableBytes = 2 * 1024 ** 3;
-        return { success: true, category: 'toolOutputs', rowsRewritten: 9, imageCount: 0, payloadBytes: 2 * 1024 ** 3 };
+        reusableBytes = 2 * 1e9;
+        return { success: true, category: 'toolOutputs', rowsRewritten: 9, imageCount: 0, payloadBytes: 2 * 1e9 };
       },
       'database:vacuum': () => {
-        databaseBytes = 9 * 1024 ** 3;
+        databaseBytes = 9 * 1e9;
         reusableBytes = 0;
-        return { success: true, result: { durationMs: 10, freelistPagesBefore: 1, bytesReclaimed: 2 * 1024 ** 3, diskBytesReclaimed: 2 * 1024 ** 3 } };
+        return { success: true, result: { durationMs: 10, freelistPagesBefore: 1, bytesReclaimed: 2 * 1e9, diskBytesReclaimed: 2 * 1e9 } };
       },
     });
     confirmMock.mockResolvedValue(true);
@@ -340,8 +340,8 @@ describe('StoragePanel', () => {
   it('runs a one-time cleanup bound to the confirmed preview, without changing the policy', async () => {
     installIpc({
       ...maintenance(),
-      'database:promptImageRetention:preview': () => ({ success: true, imageCount: 3, payloadCopies: 5, payloadBytes: 3 * 1024 * 1024, previewId: 'p-1' }),
-      'database:promptImageRetention:run': () => ({ success: true, imageCount: 2, payloadCopies: 4, payloadBytes: 2 * 1024 * 1024 }),
+      'database:promptImageRetention:preview': () => ({ success: true, imageCount: 3, payloadCopies: 5, payloadBytes: 3 * 1e6, previewId: 'p-1' }),
+      'database:promptImageRetention:run': () => ({ success: true, imageCount: 2, payloadCopies: 4, payloadBytes: 2 * 1e6 }),
     });
     confirmMock.mockResolvedValue(true);
     render(<StoragePanel />);
@@ -444,7 +444,7 @@ describe('StoragePanel', () => {
       ...maintenance(),
       'database:vacuum': () => ({
         success: true,
-        result: { durationMs: 1500, freelistPagesBefore: 10, bytesReclaimed: 5 * 1024 * 1024, diskBytesReclaimed: 4 * 1024 * 1024 },
+        result: { durationMs: 1500, freelistPagesBefore: 10, bytesReclaimed: 5 * 1e6, diskBytesReclaimed: 4 * 1e6 },
       }),
     });
     confirmMock.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
@@ -464,7 +464,7 @@ describe('StoragePanel', () => {
 
   it.each([
     [0, 'take the same space as before'],
-    [-2 * 1024 * 1024, 'take 2.0 MB more for now'],
+    [-2 * 1e6, 'take 2.0 MB more for now'],
     [null, 'Disk usage was not measured'],
     [undefined, 'Disk usage was not measured'],
   ])('reports a measured disk change of %s accurately', async (diskBytesReclaimed, expected) => {
@@ -472,7 +472,7 @@ describe('StoragePanel', () => {
       ...maintenance(),
       'database:vacuum': () => ({
         success: true,
-        result: { durationMs: 10, freelistPagesBefore: 0, bytesReclaimed: 1024 * 1024, diskBytesReclaimed },
+        result: { durationMs: 10, freelistPagesBefore: 0, bytesReclaimed: 1e6, diskBytesReclaimed },
       }),
     });
     confirmMock.mockResolvedValue(true);
@@ -514,5 +514,316 @@ describe('StoragePanel', () => {
     fireEvent.change(select, { target: { value: '1' } });
     expect((await screen.findByRole('alert')).textContent).toContain('disk full');
     expect(select.value).toBe('2');
+  });
+});
+
+// The contracts of database:storageFiles, database:storageAnalysis and
+// database:storageAnalysisProgress, with the sizes of a real large install.
+const GB = 1e9;
+const BACKUP_NEWEST = '2026-12-10T10:00:00.000Z';
+const BACKUP_OLDER = '2026-12-09T22:00:00.000Z';
+
+function storageFiles(overrides: Record<string, unknown> = {}) {
+  const files = [
+    { kind: 'legacy', label: 'PGLite backup', bytes: 6.5 * GB, modifiedAt: '2026-03-01T00:00:00.000Z' },
+    { kind: 'legacy', label: 'PGLite backup', bytes: 6.4 * GB, modifiedAt: '2026-02-01T00:00:00.000Z' },
+    { kind: 'legacy', label: 'PGLite backup', bytes: 6.3 * GB, modifiedAt: '2026-01-01T00:00:00.000Z' },
+    { kind: 'legacy', label: 'Migrated PGLite database', bytes: 0.5 * GB, modifiedAt: null },
+    { kind: 'recovery', label: 'Recovery copy', bytes: 0.4 * GB, modifiedAt: '2026-06-01T00:00:00.000Z' },
+    { kind: 'backup', label: 'Database backup', bytes: 10.99 * GB, modifiedAt: BACKUP_OLDER },
+    { kind: 'backup', label: 'Database backup', bytes: 10.99 * GB, modifiedAt: BACKUP_NEWEST },
+    { kind: 'database', label: 'Session database', bytes: 11.03 * GB, modifiedAt: BACKUP_NEWEST },
+    { kind: 'journal', label: 'Write-ahead log', bytes: 0.12 * GB, modifiedAt: BACKUP_NEWEST },
+  ];
+  const totalBytes = files.reduce((sum, f) => sum + f.bytes, 0);
+  return { success: true, totalBytes, partial: false, files, ...overrides };
+}
+
+const ANALYSIS = {
+  success: true,
+  databaseBytes: 11.03 * GB,
+  groups: [
+    { label: 'Messages', bytes: 8.1 * GB },
+    { label: 'Message indexes', bytes: 1.9 * GB },
+    { label: 'Unused pages', bytes: 0.6 * GB },
+    { label: 'Other tables', bytes: 0.43 * GB },
+  ],
+  messages: [
+    { label: 'Tool output', bytes: 5.2 * GB },
+    { label: 'Tool calls', bytes: 1.4 * GB },
+    { label: 'Agent replies', bytes: 0.3 * GB },
+    { label: 'Extracted search text', bytes: 0.9 * GB },
+    { label: 'Images', bytes: 0.7 * GB },
+  ],
+  messageCount: 412345,
+  analyzedAt: '2026-12-11T06:00:00.000Z',
+};
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((r) => { resolve = r; });
+  return { promise, resolve };
+}
+
+describe('StoragePanel storage accounting', () => {
+  beforeEach(() => confirmMock.mockReset());
+  afterEach(() => {
+    cleanup();
+    delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  });
+
+  it('accounts for every file on disk in decimal units, with each backup dated and older copies subtotaled', async () => {
+    installIpc({
+      ...maintenance(),
+      'database:storageSummary': () => ({ success: true, databaseBytes: 11.03 * GB, reusableBytes: 0.04 * GB }),
+      'database:storageFiles': () => storageFiles(),
+    });
+    render(<StoragePanel />);
+    expect((await screen.findByTestId('storage-total')).textContent).toContain('53.23 GB');
+    expect(screen.getByTestId('storage-summary-database').textContent).toBe('11.03 GB');
+    expect(screen.getByTestId('storage-summary-reusable').textContent).toBe('40.0 MB');
+
+    // Database file + write-ahead log, as one part.
+    expect(screen.getByTestId('storage-part-database').textContent).toContain('11.15 GB');
+    const backups = screen.getByTestId('storage-part-backups');
+    expect(backups.textContent).toContain('21.98 GB');
+    expect(screen.getByTestId('storage-backup-count').textContent).toBe('2 backups');
+    const rows = screen.getAllByTestId('storage-backup-row');
+    // Newest first, each with its own date and size.
+    expect(rows.map((r) => r.textContent)).toEqual([
+      expect.stringContaining(new Date(BACKUP_NEWEST).toLocaleString()),
+      expect.stringContaining(new Date(BACKUP_OLDER).toLocaleString()),
+    ]);
+    expect(rows[0].textContent).toContain('10.99 GB');
+    expect(backups.textContent).toContain('keeps 2');
+
+    // Legacy and recovery copies are separate, under one subtotal.
+    expect(screen.getByTestId('storage-part-older').textContent).toContain('20.10 GB');
+    expect(screen.getByTestId('storage-part-legacy').textContent).toContain('19.70 GB');
+    expect(screen.getByTestId('storage-part-recovery').textContent).toContain('400.0 MB');
+    expect(screen.getByTestId('storage-part-legacy').textContent).toContain('4 items');
+
+    // Reading the file list must not start a database scan.
+    expect(callsTo('database:storageAnalysis')).toHaveLength(0);
+    expect(callsTo('database:storageAnalysisProgress')).toHaveLength(0);
+    expect(callsTo('database:storageFiles')).toEqual([['database:storageFiles']]);
+  });
+
+  it('says when backups on disk exceed the kept-copies setting and when the file list is partial', async () => {
+    installIpc({
+      ...maintenance({ backupCopiesKept: 1 }),
+      'database:storageSummary': () => ({ success: true, databaseBytes: 11.03 * GB, reusableBytes: 0 }),
+      'database:storageFiles': () => storageFiles({ partial: true }),
+    });
+    render(<StoragePanel />);
+    expect((await screen.findByTestId('storage-total')).textContent).toContain('53.23 GB');
+    expect(screen.getByTestId('storage-files-partial').textContent).toContain('could not be measured');
+    expect(screen.getByTestId('storage-part-backups').textContent).toContain('2 on disk. The setting below keeps 1');
+  });
+
+  it('falls back to the database size alone when the file list is unavailable', async () => {
+    installIpc({
+      ...maintenance(),
+      'database:storageSummary': () => ({ success: true, databaseBytes: 11.03 * GB, reusableBytes: 0 }),
+      'database:storageFiles': () => ({ success: false, error: 'EACCES' }),
+    });
+    render(<StoragePanel />);
+    expect((await screen.findByTestId('storage-summary-database')).textContent).toBe('11.03 GB');
+    expect((await screen.findByTestId('storage-files-error')).textContent).toContain('EACCES');
+    expect(screen.queryByTestId('storage-total')).toBeNull();
+  });
+
+  it('analyzes the database only on request, shows progress, and stops polling when done', async () => {
+    const pending = deferred<typeof ANALYSIS>();
+    installIpc({
+      ...maintenance(),
+      'database:storageSummary': () => ({ success: true, databaseBytes: 11.03 * GB, reusableBytes: 0 }),
+      'database:storageFiles': () => storageFiles(),
+      'database:storageAnalysis': () => pending.promise,
+      'database:storageAnalysisProgress': () => ({ success: true, stage: 'messages', processed: 250, total: 1000 }),
+    });
+    render(<StoragePanel />);
+    const analyze = await screen.findByTestId('storage-analyze');
+    expect(screen.queryByTestId('storage-analysis')).toBeNull();
+    fireEvent.click(analyze);
+    expect((await screen.findByTestId('storage-analysis-progress')).textContent).toContain('25%');
+    expect((screen.getByTestId('storage-analyze') as HTMLButtonElement).disabled).toBe(true);
+
+    pending.resolve(ANALYSIS);
+    const analysis = await screen.findByTestId('storage-analysis');
+    expect(callsTo('database:storageAnalysis')).toEqual([['database:storageAnalysis']]);
+    expect(callsTo('database:storageAnalysisProgress').every((c) => c.length === 1)).toBe(true);
+    // Whole-database page sizes, each with its share of the database.
+    expect(analysis.textContent).toContain('Messages');
+    expect(analysis.textContent).toContain('8.10 GB');
+    expect(analysis.textContent).toContain('73%');
+    expect(analysis.textContent).toContain('Unused pages');
+    // Message content by type is a separate list, not mixed into the page sizes.
+    const messages = screen.getByTestId('storage-message-breakdown');
+    expect(messages.textContent).toContain('Tool output');
+    expect(messages.textContent).toContain('5.20 GB');
+    expect(messages.textContent).toContain('412,345 messages');
+    // Search text and images each get their own measured bar, and nothing claims they are removable.
+    expect(messages.textContent).toContain('Extracted search text');
+    expect(messages.textContent).toContain('900.0 MB');
+    expect(messages.textContent).toContain('extracted search text');
+    expect(messages.textContent).toContain('Images are counted separately');
+    expect(messages.textContent).toContain('Preview cleanup');
+    expect(analysis.contains(messages)).toBe(false);
+    expect(screen.queryByTestId('storage-analysis-progress')).toBeNull();
+
+    const polls = callsTo('database:storageAnalysisProgress').length;
+    await new Promise((r) => setTimeout(r, 700));
+    expect(callsTo('database:storageAnalysisProgress')).toHaveLength(polls);
+  });
+
+  it('keeps small database groups expandable below the largest five', async () => {
+    const groups = Array.from({ length: 8 }, (_, i) => ({ label: 'Group ' + i, bytes: 8 - i }));
+    installIpc({
+      ...maintenance(),
+      'database:storageAnalysis': () => ({ ...ANALYSIS, databaseBytes: 36, groups }),
+    });
+    render(<StoragePanel />);
+    fireEvent.click(await screen.findByTestId('storage-analyze'));
+    const analysis = await screen.findByTestId('storage-analysis');
+    expect(analysis.querySelector('details')?.open).toBe(false);
+    expect(analysis.querySelector('details')?.textContent).toContain('Group 5');
+    expect(analysis.querySelector('details')?.textContent).not.toContain('Group 4');
+    fireEvent.click(screen.getByText('3 more groups'));
+    expect(analysis.querySelector('details')?.open).toBe(true);
+  });
+
+  it('shows the message breakdown alone when page sizes are unavailable, and reports a failed analysis', async () => {
+    let answer: Record<string, unknown> = { ...ANALYSIS, groups: [], groupsUnavailable: true };
+    installIpc({
+      ...maintenance(),
+      'database:storageSummary': () => ({ success: true, databaseBytes: 11.03 * GB, reusableBytes: 0 }),
+      'database:storageFiles': () => storageFiles(),
+      'database:storageAnalysis': () => answer,
+      'database:storageAnalysisProgress': () => ({ success: true, stage: 'idle', processed: 0, total: 0 }),
+    });
+    render(<StoragePanel />);
+    fireEvent.click(await screen.findByTestId('storage-analyze'));
+    expect((await screen.findByTestId('storage-analysis-groups-unavailable')).textContent).toContain('not available');
+    expect(screen.getByTestId('storage-message-breakdown').textContent).toContain('Tool output');
+
+    answer = { success: false, error: 'An analysis is already running.' };
+    fireEvent.click(screen.getByTestId('storage-analyze'));
+    expect((await screen.findByTestId('storage-analysis-error')).textContent).toContain('already running');
+    expect((screen.getByTestId('storage-analyze') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('refreshes the file list after a cleanup and marks an earlier analysis as out of date', async () => {
+    installIpc({
+      ...maintenance(),
+      'database:storageSummary': () => ({ success: true, databaseBytes: 11.03 * GB, reusableBytes: 0 }),
+      'database:storageFiles': () => storageFiles(),
+      'database:storageAnalysis': () => ANALYSIS,
+      'database:storageAnalysisProgress': () => ({ success: true, stage: 'idle', processed: 0, total: 0 }),
+      'database:promptImageRetention:preview': () => ({ success: true, category: 'toolOutputs', matchingRows: 9, imageCount: 0, payloadBytes: 2 * GB, previewId: 't' }),
+      'database:promptImageRetention:run': () => ({ success: true, category: 'toolOutputs', rowsRewritten: 9, imageCount: 0, payloadBytes: 2 * GB }),
+    });
+    confirmMock.mockResolvedValue(true);
+    render(<StoragePanel />);
+    fireEvent.click(await screen.findByTestId('storage-analyze'));
+    await screen.findByTestId('storage-analysis');
+    expect(screen.queryByTestId('storage-analysis-stale')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('storage-cleanup-estimate'));
+    fireEvent.click(await screen.findByTestId('storage-cleanup-run'));
+    await screen.findByTestId('storage-cleanup-result');
+    await waitFor(() => expect(callsTo('database:storageFiles')).toHaveLength(2));
+    expect(screen.getByTestId('storage-analysis-stale').textContent).toContain('Analyze again');
+    // Still exactly one scan: refreshing never re-runs the analysis.
+    expect(callsTo('database:storageAnalysis')).toHaveLength(1);
+  });
+
+  it('refreshes sizes on request without scanning, and flags an analysis whose database size has since changed', async () => {
+    let databaseBytes = 11.03 * GB;
+    let backupBytes = 10.99 * GB;
+    installIpc({
+      ...maintenance(),
+      'database:storageSummary': () => ({ success: true, databaseBytes, reusableBytes: 0 }),
+      'database:storageFiles': () => {
+        const base = storageFiles();
+        const files = base.files.map((f) => (f.kind === 'backup' ? { ...f, bytes: backupBytes } : f));
+        return { ...base, files, totalBytes: files.reduce((sum, f) => sum + f.bytes, 0) };
+      },
+      'database:storageAnalysis': () => ANALYSIS,
+      'database:storageAnalysisProgress': () => ({ success: true, stage: 'idle', processed: 0, total: 0 }),
+    });
+    render(<StoragePanel />);
+    fireEvent.click(await screen.findByTestId('storage-analyze'));
+    await screen.findByTestId('storage-analysis');
+
+    // Same size as measured: a refresh alone does not call the analysis stale.
+    fireEvent.click(screen.getByTestId('storage-refresh'));
+    await waitFor(() => expect(callsTo('database:storageFiles')).toHaveLength(2));
+    await waitFor(() => expect((screen.getByTestId('storage-refresh') as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByTestId('storage-analysis-stale')).toBeNull();
+
+    backupBytes = 5 * GB;
+    databaseBytes = 11.5 * GB;
+    fireEvent.click(screen.getByTestId('storage-refresh'));
+    await waitFor(() => expect(screen.getByTestId('storage-part-backups').textContent).toContain('10.00 GB'));
+    expect(screen.getByTestId('storage-summary-database').textContent).toBe('11.50 GB');
+    expect(screen.getByTestId('storage-analysis-stale').textContent).toContain('now 11.50 GB. It was 11.03 GB when measured');
+    expect(callsTo('database:storageSummary')).toHaveLength(3);
+    expect(callsTo('database:storageAnalysis')).toHaveLength(1);
+    expect(callsTo('database:storageFiles').every((c) => c.length === 1)).toBe(true);
+  });
+
+  it('marks an analysis stale when a cleanup finishes while it is still running', async () => {
+    const pending = deferred<typeof ANALYSIS>();
+    installIpc({
+      ...maintenance(),
+      'database:storageSummary': () => ({ success: true, databaseBytes: 11.03 * GB, reusableBytes: 0 }),
+      'database:storageFiles': () => storageFiles(),
+      'database:storageAnalysis': () => pending.promise,
+      'database:storageAnalysisProgress': () => ({ success: true, stage: 'pages', processed: 0, total: 0 }),
+      'database:promptImageRetention:preview': () => ({ success: true, category: 'toolOutputs', matchingRows: 9, imageCount: 0, payloadBytes: 2 * GB, previewId: 't' }),
+      'database:promptImageRetention:run': () => ({ success: true, category: 'toolOutputs', rowsRewritten: 9, imageCount: 0, payloadBytes: 2 * GB }),
+    });
+    confirmMock.mockResolvedValue(true);
+    render(<StoragePanel />);
+    fireEvent.click(await screen.findByTestId('storage-analyze'));
+    expect((await screen.findByTestId('storage-analysis-progress')).textContent).toContain('Measuring tables and indexes');
+
+    fireEvent.click(screen.getByTestId('storage-cleanup-estimate'));
+    fireEvent.click(await screen.findByTestId('storage-cleanup-run'));
+    await screen.findByTestId('storage-cleanup-result');
+    pending.resolve(ANALYSIS);
+    await screen.findByTestId('storage-analysis');
+    expect(screen.getByTestId('storage-analysis-stale').textContent).toContain('before the latest change');
+  });
+
+  it.each(['button', 'unmount'])('stops a running scan on %s', async (method) => {
+    const pending = deferred<Record<string, unknown>>();
+    installIpc({
+      ...maintenance(),
+      'database:storageAnalysis': () => pending.promise,
+      'database:storageAnalysisCancel': () => {
+        pending.resolve({ success: false, cancelled: true });
+        return { success: true };
+      },
+    });
+    const view = render(<StoragePanel />);
+    fireEvent.click(await screen.findByTestId('storage-analyze'));
+    if (method === 'button') {
+      fireEvent.click(await screen.findByRole('button', { name: 'Cancel analysis' }));
+      await waitFor(() => expect(screen.queryByTestId('storage-analysis-progress')).toBeNull());
+      expect(screen.queryByTestId('storage-analysis-error')).toBeNull();
+    } else view.unmount();
+    expect(callsTo('database:storageAnalysisCancel')).toHaveLength(1);
+  });
+
+  it('shows how many bytes could not be classified in oversized messages', async () => {
+    installIpc({
+      ...maintenance(),
+      'database:storageAnalysis': () => ({ ...ANALYSIS, unclassifiedBytes: 2 * GB, unclassifiedCount: 8 }),
+    });
+    render(<StoragePanel />);
+    fireEvent.click(await screen.findByTestId('storage-analyze'));
+    expect((await screen.findByTestId('storage-unclassified')).textContent).toContain('8 messages (2.00 GB)');
   });
 });

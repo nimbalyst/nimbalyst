@@ -20,6 +20,10 @@ import { safeHandle } from '../utils/ipcRegistry';
 import type { SQLiteDatabase } from '../database/sqlite/SQLiteDatabase';
 import type { SQLiteDatabaseProxy } from '../database/sqlite/SQLiteDatabaseProxy';
 import type { SQLiteBackupService } from '../services/database/SQLiteBackupService';
+import { readStorageFiles } from '../services/database/storageFiles';
+import {
+  analyzeStorage, cancelStorageAnalysis, storageAnalysisProgress, storageAnalysisRunning,
+} from '../services/database/storageAnalysis';
 import {
   getDatabaseMaintenanceSettings,
   setDatabaseMaintenanceSettings,
@@ -41,7 +45,7 @@ export interface SqliteBrowserHandlerDeps {
   sqlite: SQLiteDatabase | SQLiteDatabaseProxy;
   /** Optional backup service reference (deprecated — backup state lives in the worker now). */
   backupService?: SQLiteBackupService | null;
-  /** Absolute path of `nimbalyst.sqlite` (kept for log context; the proxy owns WAL stats). */
+  /** Absolute path of `nimbalyst.sqlite` for file accounting and compaction measurements. */
   sqliteFilePath: string;
 }
 
@@ -474,6 +478,52 @@ export function registerDatabaseBrowserSqliteHandlers(deps: SqliteBrowserHandler
   // Database file size and the free space inside it, from header pragmas only.
   safeHandle('database:storageSummary', async () => readDatabaseStorageSummary((name) => proxy.pragmaRead(name)));
 
+  // Opening Settings reads file metadata only. A full scan is a separate,
+  // explicit request, and no path comes from the renderer.
+  const measureFiles = createSingleFlight(async () => {
+    try {
+      return await readStorageFiles(deps.sqliteFilePath);
+    } catch {
+      return { success: false, error: 'Could not read the database folder.' };
+    }
+  });
+  safeHandle('database:storageFiles', measureFiles);
+  // Several windows can share a scan. Leaving one view detaches only that
+  // caller. Release the read snapshot when the final caller leaves.
+  let compacting = false;
+  const viewers = new Map<number, () => void>();
+  safeHandle('database:storageAnalysis', async ({ sender }) => {
+    if (compacting) return { success: false, error: 'Wait for database compaction to finish.' };
+    const id = sender.id;
+    if (viewers.has(id)) return analyzeStorage(proxy);
+    let detach!: () => void;
+    let detached = false;
+    const cancelled = new Promise<void>(resolve => {
+      detach = () => { detached = true; resolve(); };
+    });
+    viewers.set(id, detach);
+    sender.once('destroyed', detach);
+    // Reload and renderer crashes can keep the WebContents alive while
+    // discarding the React tree without running its cleanup.
+    sender.once('did-navigate', detach);
+    sender.once('render-process-gone', detach);
+    try {
+      const result = await Promise.race([analyzeStorage(proxy), cancelled]);
+      return result ?? { success: false, error: 'Storage analysis was cancelled.' };
+    } finally {
+      sender.removeListener('destroyed', detach);
+      sender.removeListener('did-navigate', detach);
+      sender.removeListener('render-process-gone', detach);
+      viewers.delete(id);
+      if (detached && !viewers.size) await cancelStorageAnalysis();
+    }
+  });
+  safeHandle('database:storageAnalysisCancel', async ({ sender }) => {
+    viewers.get(sender.id)?.();
+    return { success: true };
+  });
+  safeHandle('database:storageAnalysisProgress', async () => storageAnalysisProgress(proxy));
+
   /**
    * Return free pages to the filesystem.
    *
@@ -500,13 +550,20 @@ export function registerDatabaseBrowserSqliteHandlers(deps: SqliteBrowserHandler
       }
       return main + wal;
     };
-    return vacuumDatabase(proxy, { diskBytes });
+    // A long-lived reader can pin a database-sized WAL after VACUUM.
+    if (storageAnalysisRunning()) throw new Error('Cancel storage analysis or wait for it to finish before compacting.');
+    compacting = true;
+    try {
+      return await vacuumDatabase(proxy, { diskBytes });
+    } finally {
+      compacting = false;
+    }
   });
   safeHandle('database:vacuum', async () => {
     try {
       return { success: true, result: await vacuumOnce() };
     } catch (error) {
-      return { success: false, error: String(error) };
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
     }
   });
 

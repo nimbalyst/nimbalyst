@@ -6,12 +6,15 @@
  * return the shapes the renderer expects.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
+import * as analysis from '../../services/database/storageAnalysis';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { SQLiteDatabase } from '../../database/sqlite/SQLiteDatabase';
 import {
   DatabaseBrowserSqliteBackend,
+  registerDatabaseBrowserSqliteHandlers,
   vacuumDatabase,
   createSingleFlight,
   VACUUM_TIMEOUT_MS,
@@ -20,8 +23,9 @@ import {
 vi.mock('../../utils/logger', () => ({
   logger: { main: { info: () => {}, warn: () => {}, error: () => {} } },
 }));
+const handlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => Promise<unknown>>());
 vi.mock('../../utils/ipcRegistry', () => ({
-  safeHandle: () => {},
+  safeHandle: (name: string, handler: (...args: unknown[]) => Promise<unknown>) => handlers.set(name, handler),
 }));
 
 const SCHEMA_DIR = path.resolve(__dirname, '..', '..', 'database', 'sqlite', 'schemas');
@@ -43,6 +47,62 @@ describe('DatabaseBrowserSqliteBackend', () => {
   afterEach(async () => {
     await sqlite.close();
     fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('measures only the registered profile and never returns a path on failure', async () => {
+    const sqliteFilePath = path.join(tmp, 'sqlite-db', 'nimbalyst.sqlite');
+    registerDatabaseBrowserSqliteHandlers({ sqlite, sqliteFilePath });
+    const measure = handlers.get('database:storageFiles')!;
+    const request = measure({}, { path: path.join(tmp, 'nonexistent') });
+    expect(measure({})).toBe(request);
+    expect(await request).toMatchObject({
+      success: true, partial: false,
+      files: expect.arrayContaining([expect.objectContaining({
+        kind: 'database', bytes: fs.statSync(sqliteFilePath).size,
+      })]),
+    });
+
+    registerDatabaseBrowserSqliteHandlers({
+      sqlite, sqliteFilePath: path.join(tmp, 'missing', 'sqlite-db', 'nimbalyst.sqlite'),
+    });
+    const failed = await handlers.get('database:storageFiles')!({});
+    expect(failed).toMatchObject({ success: false });
+    expect(JSON.stringify(failed)).not.toContain(tmp);
+  });
+
+  it.each(['destroyed', 'did-navigate', 'render-process-gone'])('blocks compaction during a shared scan and stops it on %s', async (event) => {
+    registerDatabaseBrowserSqliteHandlers({ sqlite, sqliteFilePath: path.join(tmp, 'sqlite-db', 'nimbalyst.sqlite') });
+    const scan = handlers.get('database:storageAnalysis')!;
+    const a = { sender: Object.assign(new EventEmitter(), { id: 1 }) };
+    const b = { sender: Object.assign(new EventEmitter(), { id: 2 }) };
+    const stop = vi.spyOn(analysis, 'cancelStorageAnalysis').mockResolvedValue(undefined);
+    vi.spyOn(analysis, 'analyzeStorage').mockReturnValue(new Promise(() => {}));
+    vi.spyOn(analysis, 'storageAnalysisRunning').mockReturnValue(true);
+    try {
+      const first = scan(a);
+      const second = scan(b);
+      expect(await handlers.get('database:vacuum')!({})).toMatchObject({
+        success: false, error: expect.stringContaining('Cancel storage analysis'),
+      });
+      await handlers.get('database:storageAnalysisCancel')!(a);
+      await first;
+      expect(stop).not.toHaveBeenCalled();
+      expect(b.sender.listenerCount(event)).toBe(1);
+      b.sender.emit(event);
+      await second;
+      expect(stop).toHaveBeenCalledTimes(1);
+      expect(a.sender.eventNames()).toHaveLength(0);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('refuses an analysis requested while compaction is in progress', async () => {
+    registerDatabaseBrowserSqliteHandlers({ sqlite, sqliteFilePath: path.join(tmp, 'sqlite-db', 'nimbalyst.sqlite') });
+    const compact = handlers.get('database:vacuum')!({});
+    const scan = handlers.get('database:storageAnalysis')!({ sender: Object.assign(new EventEmitter(), { id: 1 }) });
+    await expect(compact).resolves.toMatchObject({ success: true });
+    await expect(scan).resolves.toMatchObject({ success: false, error: expect.stringContaining('compaction') });
   });
 
   it('vacuum returns freed pages to the filesystem', async () => {
