@@ -54,12 +54,13 @@ export interface WorkstreamSessionTabsProps {
  */
 const SessionTab: React.FC<{
   sessionId: string;
+  workspacePath: string;
   isActive: boolean;
   onClick: () => void;
   onArchive?: () => void;
   onUnarchive?: () => void;
   onRename?: (newName: string) => void;
-}> = React.memo(({ sessionId, isActive, onClick, onArchive, onUnarchive, onRename }) => {
+}> = React.memo(({ sessionId, workspacePath, isActive, onClick, onArchive, onUnarchive, onRename }) => {
   const title = useAtomValue(sessionTitleAtom(sessionId));
   const provider = useAtomValue(sessionProviderAtom(sessionId));
   const isProcessing = useAtomValue(sessionProcessingAtom(sessionId));
@@ -157,6 +158,7 @@ const SessionTab: React.FC<{
           position={contextMenuPosition}
           onClose={() => setShowContextMenu(false)}
           isArchived={isArchived}
+          detachWorkspacePath={workspacePath}
           onRename={onRename ? () => { setRenameValue(title || ''); setIsRenaming(true); } : undefined}
           onArchive={onArchive}
           onUnarchive={onUnarchive}
@@ -174,6 +176,7 @@ SessionTab.displayName = 'SessionTab';
  * For multi-session workstreams, shows all tabs.
  */
 const SessionTabBar: React.FC<{
+  workspacePath: string;
   sessions: string[];
   activeSessionId: string | null;
   onSessionSelect: (sessionId: string) => void;
@@ -181,7 +184,7 @@ const SessionTabBar: React.FC<{
   onSessionArchive?: (sessionId: string) => void;
   onSessionUnarchive?: (sessionId: string) => void;
   onSessionRename?: (sessionId: string, newName: string) => void;
-}> = React.memo(({ sessions, activeSessionId, onSessionSelect, onNewSession, onSessionArchive, onSessionUnarchive, onSessionRename }) => {
+}> = React.memo(({ workspacePath, sessions, activeSessionId, onSessionSelect, onNewSession, onSessionArchive, onSessionUnarchive, onSessionRename }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [scrollEdges, setScrollEdges] = useState({ left: false, right: false });
   const updateScrollEdges = useCallback(() => {
@@ -248,6 +251,7 @@ const SessionTabBar: React.FC<{
           <SessionTab
             key={sessionId}
             sessionId={sessionId}
+            workspacePath={workspacePath}
             isActive={sessionId === activeSessionId}
             onClick={() => onSessionSelect(sessionId)}
             onArchive={onSessionArchive ? () => onSessionArchive(sessionId) : undefined}
@@ -308,6 +312,7 @@ export const WorkstreamSessionTabs: React.FC<WorkstreamSessionTabsProps> = React
   return (
     <div className={`workstream-session-tabs flex flex-col overflow-hidden ${collapseTranscript ? '' : 'h-full'}`}>
       <SessionTabBar
+        workspacePath={workspacePath}
         sessions={sessions}
         activeSessionId={activeSessionId}
         onSessionSelect={onSessionSelect}

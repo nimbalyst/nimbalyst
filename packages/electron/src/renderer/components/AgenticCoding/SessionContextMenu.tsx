@@ -8,7 +8,7 @@
  * Internal actions (copy ID, export, share, set phase) are always available.
  */
 import React, { useState, useRef, useMemo, useCallback } from 'react';
-import { atom, useAtomValue, useSetAtom } from 'jotai';
+import { useAtomValue, useSetAtom } from 'jotai';
 import { markSessionsReadAtom, markSessionsUnreadAtom, sessionRegistryAtom, sessionUnreadAtom } from '../../store/atoms/sessions';
 import { MaterialSymbol, copyToClipboard } from '@nimbalyst/runtime';
 import { sessionShareAtom, shareKeysAtom, removeSessionShareAtom, buildShareUrl } from '../../store';
@@ -17,6 +17,8 @@ import { errorNotificationService } from '../../services/ErrorNotificationServic
 import { dialogRef, DIALOG_IDS } from '../../dialogs';
 import type { ShareDialogData } from '../../dialogs';
 import { useFloatingMenu, FloatingPortal, virtualElement } from '../../hooks/useFloatingMenu';
+import { sessionTreeRootId } from './sessionTreeModel';
+import { useSessionTreeMove } from './useSessionTreeMove';
 
 export interface SessionContextMenuProps {
   sessionId: string;
@@ -33,7 +35,7 @@ export interface SessionContextMenuProps {
    */
   isWorkstream?: boolean;
   isWorktreeSession?: boolean;
-  parentSessionId?: string | null;
+  detachWorkspacePath?: string;
   phase?: string | null;
 
   // Optional callbacks - menu items only shown when callback is provided
@@ -42,7 +44,6 @@ export interface SessionContextMenuProps {
   onBranch?: () => void;
   onMoveUnder?: () => void;
   onMoveToWorkstream?: () => void;
-  onRemoveFromWorkstream?: () => void;
   onArchive?: () => void;
   onUnarchive?: () => void;
   onDelete?: () => void;
@@ -65,12 +66,11 @@ export const SessionContextMenu: React.FC<SessionContextMenuProps> = ({
   isArchived = false,
   isPinned = false,
   isWorktreeSession = false,
-  parentSessionId = null,
+  detachWorkspacePath,
   phase,
   onRename,
   onPinToggle,
   onBranch,
-  onRemoveFromWorkstream,
   onMoveUnder,
   onMoveToWorkstream,
   onArchive,
@@ -84,9 +84,12 @@ export const SessionContextMenu: React.FC<SessionContextMenuProps> = ({
   const [submenuFlipped, setSubmenuFlipped] = useState(false);
   const submenuParentRef = useRef<HTMLDivElement>(null);
   const setSessionPhase = useSetAtom(setSessionPhaseAtom);
-  const isContainer = useAtomValue(
-    useMemo(() => atom((get) => get(sessionRegistryAtom).get(sessionId)?.sessionType === 'workstream'), [sessionId])
-  );
+  const registry = useAtomValue(sessionRegistryAtom);
+  const session = registry.get(sessionId);
+  const isContainer = session?.sessionType === 'workstream';
+  const { isDraggable, move } = useSessionTreeMove(sessionId, detachWorkspacePath);
+  const canDetach = isDraggable && !!session?.parentSessionId;
+  const isInWorkstream = canDetach && registry.get(sessionTreeRootId(sessionId, registry))?.sessionType === 'workstream';
   const rowNoun = isContainer ? 'Workstream' : isWorktreeSession ? 'Worktree' : 'Session';
   const isUnread = useAtomValue(sessionUnreadAtom(sessionId));
   const markUnread = useSetAtom(markSessionsUnreadAtom);
@@ -300,7 +303,7 @@ export const SessionContextMenu: React.FC<SessionContextMenuProps> = ({
         </div>
 
         {/* Group 2: Branch / workstream actions */}
-        {(onBranch || (onRemoveFromWorkstream && parentSessionId)) && (
+        {(onBranch || canDetach) && (
           <div className="h-px bg-[var(--nim-border)] my-1" />
         )}
         {onBranch && (
@@ -309,10 +312,10 @@ export const SessionContextMenu: React.FC<SessionContextMenuProps> = ({
             Branch conversation
           </button>
         )}
-        {onRemoveFromWorkstream && parentSessionId && (
-          <button className={menuItemClass} onClick={(e) => handleAction(e, onRemoveFromWorkstream)}>
+        {canDetach && (
+          <button className={menuItemClass} onClick={(e) => handleAction(e, () => { void move(sessionId, null); })}>
             <MaterialSymbol icon="drive_file_move_rtl" size={14} />
-            Move to top level
+            {isInWorkstream ? 'Remove from workstream' : 'Move to top level'}
           </button>
         )}
 

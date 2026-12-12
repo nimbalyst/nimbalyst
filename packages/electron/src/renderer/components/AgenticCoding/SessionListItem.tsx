@@ -233,7 +233,6 @@ export const SessionListItem = memo<SessionListItemProps>(function SessionListIt
   isExpanded = false,
   selectedSessionIds,
   isWorktreeSession = false,
-  parentSessionId = null,
   projectPath,
   uncommittedCount,
   branchedAt,
@@ -255,7 +254,6 @@ export const SessionListItem = memo<SessionListItemProps>(function SessionListIt
   const hasPendingPromptAtom = useAtomValue(sessionPendingPromptAtom(id));
   const isAwaitingInput = hasInteractivePrompt || hasPendingPromptAtom;
 
-  const handleRemoveFromWorkstream = useCallback(() => { void move(id, null); }, [move, id]);
   const moveIds = isSelected && selectedSessionIds && selectedSessionIds.length > 1 ? selectedSessionIds : [id];
   const createWorkstream = useSetAtom(createWorkstreamAtom);
   const handleCreateWorkstream = useCallback(async (name: string) => {
@@ -518,12 +516,11 @@ export const SessionListItem = memo<SessionListItemProps>(function SessionListIt
           isPinned={isPinned}
           isWorkstream={isWorkstream}
           isWorktreeSession={isWorktreeSession}
-          parentSessionId={parentSessionId}
+          detachWorkspacePath={projectPath}
           phase={phase}
           onRename={onRename ? () => { setRenameValue(title); setIsRenaming(true); } : undefined}
           onPinToggle={onPinToggle}
           onBranch={onBranch}
-          onRemoveFromWorkstream={parentSessionId ? handleRemoveFromWorkstream : undefined}
           onMoveUnder={isDraggable ? () => setMovePicker('parent') : undefined}
           onMoveToWorkstream={canJoinWorkstream && projectPath ? () => setMovePicker('workstreams') : undefined}
           onArchive={onArchive}
