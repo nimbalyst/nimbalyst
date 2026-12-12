@@ -632,16 +632,17 @@ describe.skipIf(!posix)('git runner protocol (harness)', () => {
     h.runner.stop();
   });
 
-  it('PM-25: stop() kills the runner, settles pending calls in process, and never forks again', async () => {
+  it('PM-25: stop() cancels pending work without starting a replacement git process', async () => {
     const h = startHarnessRunner(side, { timing: FAST });
     const child = await h.up();
     child.pauseUp();
     const pending = runGit(['sleep-print', '0', 'pending at quit'], { env: fakeEnv, timeout: 5000 });
     await until(() => child.heldCount > 0, 'the held reply');
     h.runner.stop();
-    expect(mainSpawns()).toHaveLength(1);
     expect(child.kills).toBe(1);
-    await expect(pending).resolves.toEqual({ stdout: 'pending at quit', stderr: '' });
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError', code: 'ABORT_ERR' });
+    expect(h.runner.pendingCount()).toBe(0);
+    expect(mainSpawns()).toHaveLength(0);
     await flushPorts();
     await new Promise((resolve) => setTimeout(resolve, 50));
     await runGit(['sleep-print', '0', 'after quit'], { env: fakeEnv });

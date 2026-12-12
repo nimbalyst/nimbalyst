@@ -1605,8 +1605,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     workspaceBackendLifecycle.observeModuleStarts();
     checkpoint('app-ready');
 
-    // Git child processes start in the git runner utility process from here
-    // on, so main does not pay the fork. It starts on the first git call.
+    // Enable lazy Git runner startup on Linux for shell tracking and status reads.
     configureGitRunner();
 
     // Windows opened from here on are revealed without activating; the app is
@@ -3543,8 +3542,7 @@ app.on('before-quit', ownerOnly('quit cleanup', async (event) => {
     // Mark app as quitting to prevent interval operations
     isAppQuitting = true;
 
-    // Past the cancellable dialog: stop the git runner. Calls still pending
-    // finish in process, and later ones run in process.
+    // Past the cancellable dialog, cancel pending Git work before stopping the runner.
     shutdownGitRunner();
 
     // Start stopping extension-started commands now (the quit can no longer be

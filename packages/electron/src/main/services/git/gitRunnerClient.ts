@@ -3,10 +3,10 @@
  * the runner utility process and matches the replies, on top of the generic
  * `UtilityProcessSupervisor`.
  *
- * No call fails because of the runner. When it is not ready (starting,
+ * When the runner is not ready (starting,
  * restarting, budget spent, stopped) `run` returns null and `runGit` runs the
  * call in process. When it dies with calls in flight, they re-run in process
- * within what is left of their timeout.
+ * within what is left of their timeout. Intentional app shutdown cancels them.
  *
  * A call with a `timeout` also gets main's own deadline, `timeout` plus a
  * margin, in case the runner never answers: it rejects with the error
@@ -88,7 +88,7 @@ export interface GitRunner {
   transport: GitRunTransport;
   supervisor: UtilityProcessSupervisor;
   pendingCount(): number;
-  /** App quit: kill the runner; pending calls finish in process. */
+  /** App quit: cancel pending calls and stop the runner. */
   stop(): void;
 }
 
@@ -249,6 +249,16 @@ export function createGitRunner(options: CreateGitRunnerOptions): GitRunner {
     transport,
     supervisor,
     pendingCount: () => pending.size,
-    stop: () => supervisor.stop(),
+    stop() {
+      // Drain before onLost can retry these in main. App exit would leave
+      // a replacement process without the runner's parent-death guard.
+      for (const call of pending.values()) {
+        settle(call);
+        call.reject(Object.assign(new Error('Git command cancelled during shutdown'), {
+          name: 'AbortError', code: 'ABORT_ERR',
+        }));
+      }
+      supervisor.stop();
+    },
   };
 }

@@ -29,7 +29,7 @@ export function configureGitRunner(env: NodeJS.ProcessEnv = process.env, platfor
   app.on('quit', shutdownGitRunner);
 }
 
-/** Kill the runner. Calls still pending finish in process; later calls run in process. */
+/** Cancel outstanding runner requests once quit is committed. */
 export function shutdownGitRunner(): void {
   app.removeListener('quit', shutdownGitRunner);
   setGitRunTransport(null);

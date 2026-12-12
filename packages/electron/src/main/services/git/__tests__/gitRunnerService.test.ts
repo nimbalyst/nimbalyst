@@ -107,18 +107,20 @@ describe('git runner wiring', () => {
     expect(utilityProcess.fork).toHaveBeenCalledTimes(1);
   });
 
-  it('PM-25: shutdownGitRunner kills the runner, settles pending calls without logging, and later calls run in process', async () => {
+  it('PM-25: shutdownGitRunner cancels timed and untimed requests without relaunching git', async () => {
     configureGitRunner({}, 'linux');
     await version();
     await until(() => vi.mocked(logger.main.info).mock.calls.some(([line]) => String(line).includes('[GitRunner] ready')), 'the runner');
     spawns.length = 0;
-    const pending = runGit(['--version'], { timeout: 5000 });
+    const pending = Promise.allSettled([runGit(['--version'], { timeout: 5000 }), version()]);
     shutdownGitRunner();
     expect(children[0].kills).toBe(1);
-    await expect(pending).resolves.toMatchObject({ stdout: expect.stringContaining('git version') });
+    const cancelled = { status: 'rejected', reason: { name: 'AbortError', code: 'ABORT_ERR' } };
+    expect(await pending).toMatchObject([cancelled, cancelled]);
+    expect(spawns).toHaveLength(0);
     await version();
     expect(utilityProcess.fork).toHaveBeenCalledTimes(1);
-    expect(spawns.filter((s) => !s.inRunner)).toHaveLength(2);
+    expect(spawns.filter((s) => !s.inRunner)).toHaveLength(1);
     expect(logger.main.warn).not.toHaveBeenCalled();
     expect(logger.main.error).not.toHaveBeenCalled();
   });
@@ -127,9 +129,13 @@ describe('git runner wiring', () => {
     configureGitRunner({}, 'linux');
     await version();
     await until(() => vi.mocked(logger.main.info).mock.calls.some(([line]) => String(line).includes('[GitRunner] ready')), 'the runner');
+    spawns.length = 0;
+    const pending = version();
     // Electron emits quit on every path, then the runner's exit reaches JS.
     app.emit('quit');
     children[0].exit(0);
+    await expect(pending).rejects.toMatchObject({ code: 'ABORT_ERR' });
+    expect(spawns).toHaveLength(0);
     expect(logger.main.warn).not.toHaveBeenCalled();
     spawns.length = 0;
     await version();
