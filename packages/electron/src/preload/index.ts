@@ -329,11 +329,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     filePath: string,
     lastKnownContent?: string,
     saveSource: 'auto' | 'manual' = 'manual',
+    options?: { preserveOnConflict?: boolean },
   ) => {
     if (!filePath) {
       throw new Error('saveFile requires a filePath parameter. Use saveFileAs for save dialogs.');
     }
-    return ipcRenderer.invoke('save-file', content, filePath, lastKnownContent, saveSource);
+    return ipcRenderer.invoke('save-file', content, filePath, lastKnownContent, saveSource, options);
   },
   saveFileAs: (content: string) => ipcRenderer.invoke('save-file-as', content),
   showErrorDialog: (title: string, message: string) => ipcRenderer.invoke('show-error-dialog', title, message),

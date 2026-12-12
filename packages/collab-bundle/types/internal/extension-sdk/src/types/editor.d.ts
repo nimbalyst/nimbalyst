@@ -556,7 +556,10 @@ export interface EditorHost {
      * Editor decides whether to reload based on comparing against its
      * last known disk state. Returns unsubscribe function.
      *
-     * @param callback Called with new content when file changes
+     * @param callback Called with new content when file changes. An editor may
+     *   return `false` when it could not apply the content (for example,
+     *   malformed JSON); `useEditorLifecycle` does. Hosts that track a disk
+     *   baseline for conflict checks must not advance it in that case.
      * @returns Unsubscribe function
      */
     onFileChanged(callback: (newContent: string) => void): () => void;

@@ -121,6 +121,29 @@ describe("save-file disk verification (#1499)", () => {
     readFailure.code = null;
     expect(readFileSync(file, "utf8")).toBe("external content");
   });
+
+  it("keeps a refused embedded write as a recovery copy when asked to (#2131)", async () => {
+    // An embedded card can be unmounting when its save is refused, so the
+    // renderer has nowhere left to hold the edits. Disk wins; the edits land
+    // beside the file instead of vanishing.
+    const result = await handlers.get("save-file")!(
+      { sender: {} },
+      "card edits",
+      file,
+      "old content",
+      "auto",
+      { preserveOnConflict: true }
+    );
+    expect(result).toMatchObject({
+      success: false,
+      conflict: true,
+      diskContent: "external content",
+    });
+    expect(write).not.toHaveBeenCalled();
+    expect(readFileSync(file, "utf8")).toBe("external content");
+    expect(result.preservedContentPath).toContain(".nimbalyst-discarded-");
+    expect(readFileSync(result.preservedContentPath, "utf8")).toBe("card edits");
+  });
 });
 
 describe("rail windows act on the project the file belongs to", () => {

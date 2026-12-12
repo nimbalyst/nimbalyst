@@ -381,12 +381,20 @@ interface ElectronAPI {
     filePath: string,
     lastKnownContent?: string,
     saveSource?: 'auto' | 'manual',
+    /**
+     * `preserveOnConflict`: when the conflict check refuses the write, save
+     * `content` beside the file as a `.nimbalyst-discarded-*` copy and return
+     * its path as `preservedContentPath`. For embedded editors that may be
+     * unmounting and cannot keep the edits themselves.
+     */
+    options?: { preserveOnConflict?: boolean },
   ) => Promise<{
     success: boolean;
     filePath: string;
     conflict?: boolean;
     deleted?: boolean;
     diskContent?: string;
+    preservedContentPath?: string;
     errorType?: string;
     errorCode?: string;
   } | null>;

@@ -110,6 +110,7 @@ export function registerFileHandlers() {
         specificFilePath: string,
         lastKnownContent?: string,
         requestedSaveSource?: FileSaveSource,
+        saveOptions?: { preserveOnConflict?: boolean },
     ) => {
         const window = BrowserWindow.fromWebContents(event.sender);
         if (!window) {
@@ -176,7 +177,28 @@ export function registerFileHandlers() {
             }
 
             const verificationFailure = verifyFileSave(filePath, lastKnownContent);
-            if (verificationFailure) return verificationFailure;
+            if (verificationFailure) {
+                // Embedded editors (canvas cards, inline embeds) can be
+                // unmounting when their save is refused, so they have nowhere
+                // to keep the edits. Disk wins, and the refused content goes
+                // beside the file as a recovery copy (#2131).
+                if (
+                    saveOptions?.preserveOnConflict &&
+                    'conflict' in verificationFailure &&
+                    verificationFailure.diskContent !== content
+                ) {
+                    try {
+                        const preservedContentPath = writeRecoverySnapshot(filePath, content, Date.now());
+                        logger.main.warn(
+                            `[SAVE] Refused embedded write over newer disk content in ${filePath}; edits saved to ${preservedContentPath}`,
+                        );
+                        return { ...verificationFailure, preservedContentPath };
+                    } catch (preserveError) {
+                        logger.main.error('[SAVE] Failed to preserve refused embedded write:', preserveError);
+                    }
+                }
+                return verificationFailure;
+            }
 
             // Don't recreate a file that was deleted from disk
             if (!existsSync(filePath)) {
