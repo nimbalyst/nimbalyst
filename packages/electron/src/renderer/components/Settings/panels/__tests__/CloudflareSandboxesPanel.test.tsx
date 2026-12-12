@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { CLOUDFLARE_SANDBOX_CHANNELS } from '../../../../../shared/cloudflareSandbox';
+import { SELF_HOSTED_NODE_CHANNELS } from '../../../../../shared/selfHostedNode';
 import { CloudflareSandboxesPanel } from '../CloudflareSandboxesPanel';
 
 vi.mock('@nimbalyst/runtime/ui/icons/MaterialSymbol', () => ({
@@ -31,6 +32,7 @@ beforeEach(() => {
   setHandler(CLOUDFLARE_SANDBOX_CHANNELS.getPrerequisites, () => ({ success: true, data: readyPrerequisites }));
   setHandler(CLOUDFLARE_SANDBOX_CHANNELS.listProfiles, () => ({ success: true, data: profiles }));
   setHandler(CLOUDFLARE_SANDBOX_CHANNELS.getDeployment, () => ({ success: true, data: null }));
+  setHandler(SELF_HOSTED_NODE_CHANNELS.list, () => ({ success: true, data: [] }));
 
   (window as unknown as { electronAPI: { invoke: Handler } }).electronAPI = {
     invoke: ((channel: string, payload?: unknown, updates?: any) => {
