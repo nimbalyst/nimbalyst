@@ -34,6 +34,12 @@ Both Gemini transports use the shared slash picker for explicit workspace and ex
 
 Native Antigravity CLI commands come from ACP `available_commands_update` notifications for the running session, including updates received during session creation and resume. Desktop language-server models do not expose that native command catalog. When Antigravity advertises system-prompt append support, instructions are delivered through its metadata extension so the user prompt can retain a leading slash. Other ACP agents retain their existing prompt framing. This does not enable the Compact action.
 
+### Versionless model selections
+
+Use a provider-qualified model ID with the version omitted to follow a family. For example, `openai-codex:gpt-astra` can select `openai-codex:gpt-6.3-astra`, `openai-codex:gpt-sol` follows a separate family, and `opencode:anthropic/claude-sonnet` stays within the same OpenCode namespace. The shared picker labels these choices **Latest** and shows the current match. The same IDs work in action prompts, action buttons, defaults and automations. Keep the version in the ID to pin it.
+
+The catalog groups IDs by removing a hyphen-separated numeric version in the final path component. It compares version components numerically, preserves variants such as `-mini`, and skips hidden, unavailable and deprecated candidates. Exact provider IDs take precedence, including native Claude Agent variants. An action button fixes the reviewed version when it shows the confirmation. Each automation run resolves its saved family when starting a session. A session with a versionless selection resolves it for each turn.
+
 ### Custom Claude models
 
 `claude-code` and `claude-code-cli` list built-in variants (`opus`, `sonnet`, ...) that resolve to pinned Anthropic model ids, plus any models the user defines under `modelPicker.options` in Claude's own settings. Logic lives in `packages/runtime/src/ai/claudeCustomModels.ts`.

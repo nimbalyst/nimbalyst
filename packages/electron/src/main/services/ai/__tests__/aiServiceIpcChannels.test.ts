@@ -23,7 +23,7 @@ const { registered, handlers, pushChange, getProvider } = vi.hoisted(() => ({
 }));
 vi.mock('electron', async () => ({
   app: (await import('../../../../../test-stubs/privateUserData')).testApp,
-  BrowserWindow: { getAllWindows: () => [] },
+  BrowserWindow: { getAllWindows: () => [], fromWebContents: () => ({}) },
   ipcMain: { on: vi.fn(), handle: vi.fn() },
 }));
 
@@ -49,7 +49,7 @@ vi.mock('../../../utils/ipcRegistry', () => ({
 vi.mock('@nimbalyst/runtime/ai/server', () => ({
   AIProvider: class {},
   GeminiAntigravityProvider: class {},
-  OpenAICodexProvider: class {},
+  OpenAICodexProvider: { normalizeModelSelection: (id: string) => id },
   ModelRegistry: {},
   ProviderFactory: { getProvider },
   SessionManager: class {},
@@ -64,7 +64,7 @@ vi.mock('../../../utils/privateSettingsStore', () => ({ default: class {
   onDidChange() { return () => {}; }
   onDidAnyChange() { return () => {}; }
 } }));
-vi.mock('../../../window/WindowManager', () => ({ getWindowId: () => undefined, findWindowByWorkspace: vi.fn() }));
+vi.mock('../../../window/WindowManager', () => ({ getWindowId: () => 1, findWindowByWorkspace: vi.fn() }));
 vi.mock('../../TerminalSessionManager', () => ({ getTerminalSessionManager: () => undefined }));
 vi.mock('../../../mcp/tools/backendToolHandler', () => ({ handleBackendTool: () => undefined }));
 vi.mock('../../SyncManager', () => ({ getSyncProvider: () => ({ pushChange }) }));
@@ -82,6 +82,8 @@ import { registerSettingsHandlers } from '../ipc/registerSettingsHandlers';
 import { registerModelHandlers } from '../ipc/registerModelHandlers';
 import { registerProjectSettingsHandlers } from '../ipc/registerProjectSettingsHandlers';
 import { registerExtensionChatHandlers } from '../ipc/registerExtensionChatHandlers';
+import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
+import { windowStates } from '../../../window/windowState';
 import type { AIServiceContext } from '../ipc/AIServiceContext';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import * as stores from '../../RepositoryManager';
@@ -203,6 +205,32 @@ const REGISTRARS: Record<string, (ctx: AIServiceContext) => void> = {
 describe('AIService IPC registrars', () => {
   beforeEach(() => {
     registered.length = 0;
+  });
+
+  it('starts each extension prompt with the concrete model from that run, including when only the model is set', async () => {
+    const createSession = vi.fn(async () => ({ id: 's1' }));
+    const catalog = vi.spyOn(ModelRegistry, 'getModelsForProvider')
+      .mockResolvedValueOnce([{ id: 'openai-codex:gpt-6-sol', provider: 'openai-codex', name: 'Sol' }])
+      .mockResolvedValueOnce([{ id: 'openai-codex:gpt-6.2-sol', provider: 'openai-codex', name: 'Sol' }]);
+    windowStates.set(1, { workspacePath: '/ws' } as never);
+    try {
+      registerExtensionChatHandlers({
+        sessionManager: { createSession }, isProviderEnabledForWorkspace: () => true,
+        getNormalizedProviderSettings: () => ({}), getApiKeyForProvider: vi.fn(),
+        getProviderSetting: vi.fn(), sendMessageHandler: vi.fn(),
+      } as unknown as AIServiceContext);
+      const send = handlers.get('extensions:ai-send-prompt')!;
+      const options = { prompt: 'Check.', workspacePath: '/ws', model: 'openai-codex:gpt-sol' };
+      for (const version of ['6', '6.2']) {
+        await send({ sender: { isDestroyed: () => false, send: vi.fn() } }, options);
+        expect(createSession).toHaveBeenLastCalledWith('openai-codex', undefined, '/ws',
+          expect.objectContaining({ model: `gpt-${version}-sol` }), `openai-codex:gpt-${version}-sol`, 'session');
+      }
+      expect(options.model).toBe('openai-codex:gpt-sol');
+    } finally {
+      windowStates.delete(1);
+      catalog.mockRestore();
+    }
   });
 
   for (const [name, register] of Object.entries(REGISTRARS)) {

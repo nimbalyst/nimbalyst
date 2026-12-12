@@ -5,7 +5,12 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import type { AutomationStatus, AutomationSchedule, DayOfWeek, ScheduleType, ExecutionRecord } from '../frontmatter/types';
 
-import { type AIModel, LATEST_ASTRA, latestAstra, loadModels } from '../models';
+interface AIModel {
+  id: string;
+  name: string;
+  provider: string;
+}
+
 import { ALL_DAYS, DAY_LABELS } from '../frontmatter/types';
 import { parseAutomationStatus, updateAutomationStatus } from '../frontmatter/parser';
 import { formatRelativeTime, calculateNextRun } from '../scheduler/scheduleUtils';
@@ -99,7 +104,19 @@ export const AutomationDocumentHeader: React.FC<DocumentHeaderComponentProps> = 
   const [isRunning, setIsRunning] = useState(false);
 
   useEffect(() => {
-    loadModels().then(setAvailableModels).catch(() => {});
+    const electronAPI = (window as any).electronAPI;
+    if (!electronAPI?.aiGetModels) return;
+    electronAPI.aiGetModels().then((response: any) => {
+      if (response?.success && response.grouped) {
+        const models: AIModel[] = [];
+        for (const [provider, providerModels] of Object.entries(response.grouped)) {
+          for (const m of providerModels as any[]) {
+            models.push({ id: m.id, name: m.name, provider });
+          }
+        }
+        setAvailableModels(models);
+      }
+    }).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -309,9 +326,6 @@ export const AutomationDocumentHeader: React.FC<DocumentHeaderComponentProps> = 
           onChange={(e) => handleModelChange(e.target.value)}
         >
           <option value="">Default model</option>
-          {(status.model === LATEST_ASTRA || latestAstra(availableModels)) && (
-            <option value={LATEST_ASTRA}>Latest Astra (Codex)</option>
-          )}
           {availableModels.length > 0 && (
             Object.entries(
               availableModels.reduce<Record<string, AIModel[]>>((acc, m) => {

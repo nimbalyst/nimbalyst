@@ -51,34 +51,6 @@ describe('automation execution', () => {
   afterEach(() => {
     for (const disposable of disposables.splice(0)) disposable.dispose();
     vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
-
-  it('resolves Latest Astra on every run without pinning the definition or falling back to another family', async () => {
-    const path = '/ws/p/nimbalyst-local/automations/codex-scout.md';
-    const alias = 'openai-codex:astra-latest';
-    const harness = makeHarness([[path, automationFile().replace('openai-codex:gpt-5.6-sol', alias)]]);
-    const catalog = (ids: string[]) => ({
-      success: true,
-      grouped: { 'openai-codex': ids.map(id => ({ id: 'openai-codex:' + id })) },
-    });
-    const aiGetModels = vi.fn()
-      .mockResolvedValueOnce(catalog(['gpt-6-astra', 'gpt-6.3-astra', 'gpt-7-luna']))
-      .mockResolvedValueOnce(catalog(['gpt-6.9-astra', 'gpt-6.10-astra', 'gpt-7-astra-preview']))
-      .mockResolvedValueOnce(catalog(['gpt-7-luna']));
-    vi.stubGlobal('window', { electronAPI: { aiGetModels } });
-    const sendPrompt = vi.fn().mockResolvedValue({ sessionId: 's1', response: 'done' });
-    await activate({ services: { ...harness, ai: { sendPrompt } }, subscriptions: disposables });
-    const run = () => aiTools.find(t => t.name === 'automations.run')!.handler({ id: path }, { workspacePath: '/ws/p' } as never);
-
-    await run();
-    await run();
-    expect(sendPrompt.mock.calls.map(([options]) => options.model)).toEqual([
-      'openai-codex:gpt-6.3-astra', 'openai-codex:gpt-6.10-astra',
-    ]);
-    expect(parseAutomationStatus(harness.files.get(path)!)?.model).toBe(alias);
-    expect((await run()).success).toBe(false);
-    expect(sendPrompt).toHaveBeenCalledTimes(2);
   });
 
   it('writes append output to the configured file name instead of always output.md', async () => {

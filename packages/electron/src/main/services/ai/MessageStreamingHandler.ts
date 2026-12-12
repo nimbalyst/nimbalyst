@@ -51,6 +51,7 @@ import type { RawDocumentContext } from '@nimbalyst/runtime/ai/services/types';
 import type { DocumentContextService } from '@nimbalyst/runtime/ai/services/DocumentContextService';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { resolveClaudeCodeParentContextWindow } from '@nimbalyst/runtime/ai/modelConstants';
+import { resolveModelForRun } from './resolveModelForRun';
 import { ApiRetryTracker } from '@nimbalyst/runtime/ai/server/providers/claudeCode/apiRetry';
 import { accumulateClaudeCodeTurnUsage, accumulateProviderTurnUsage } from './tokenUsageAccumulation';
 import { provisionalTitleForFirstMessage } from './provisionalSessionTitle';
@@ -216,6 +217,7 @@ interface AIServiceInternal {
 
   // Helper methods
   getSettingsStore(): Store<Record<string, unknown>>;
+  getNormalizedProviderSettings(): Record<string, any>;
   getApiKeyForProvider(provider: string, workspacePath?: string): string | undefined;
   buildClaudeCodeRuntimeConfig(session: SessionData, workspacePath?: string): Promise<ProviderConfig>;
   continueQueuedPromptChain(
@@ -596,26 +598,33 @@ export class MessageStreamingHandler {
     }
 
     const loadStartTime = Date.now();
-    const session = await this.svc.sessionManager.loadSession(sessionId, workspacePath);
+    const storedSession = await this.svc.sessionManager.loadSession(sessionId, workspacePath);
     perfLog.sessionLoadTime = Date.now() - loadStartTime;
 
-    if (!session) {
+    if (!storedSession) {
       trackSendBlocked('session_not_found');
       throw new Error(sessionNotFoundMessage(sessionId, workspacePath, await AISessionsRepository.get(sessionId).catch(() => null)));
     }
 
-
     // Verify we got the right session
-    if (session.id !== sessionId) {
-      console.error(`[AIService] CRITICAL ERROR: Requested session ${sessionId} but got session ${session.id}!`);
-      trackSendBlocked('session_mismatch', session.provider);
-      throw new Error(`Session mismatch: requested ${sessionId} but got ${session.id}`);
+    if (storedSession.id !== sessionId) {
+      console.error(`[AIService] CRITICAL ERROR: Requested session ${sessionId} but got session ${storedSession.id}!`);
+      trackSendBlocked('session_mismatch', storedSession.provider);
+      throw new Error(`Session mismatch: requested ${sessionId} but got ${storedSession.id}`);
     }
 
     // A workstream container only groups sessions; it has no agent of its own.
-    if (session.sessionType === 'workstream') {
+    if (storedSession.sessionType === 'workstream') {
       throw new Error(`Cannot send a message to workstream ${sessionId}; start a session inside it instead`);
     }
+
+    // Actions can switch models on an existing session. Resolve once for this
+    // turn without replacing the stored choice or mutating the session cache.
+    const selection = storedSession.model || storedSession.providerConfig?.model;
+    const resolved = selection && await resolveModelForRun(
+      this.svc, storedSession.provider as AIProviderType, selection, storedSession.worktreePath || workspacePath,
+    );
+    const session = resolved && resolved !== selection ? { ...storedSession, model: resolved } : storedSession;
 
     if (session.providerConfig && 'imported' in session.providerConfig && session.providerConfig.imported === true) {
       await claimExternalSessionForLocalExecution(session.id);

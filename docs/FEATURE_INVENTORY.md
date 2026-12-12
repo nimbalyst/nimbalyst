@@ -128,6 +128,7 @@ Thirteen built-in provider lanes, plus any agent an extension contributes. Every
 - Model-aware reasoning effort selector, including Ultra for supported Codex models
 - Per-model default effort: the Claude Agent, Claude Code CLI, OpenAI Codex, and Gemini settings pages list each model with an optional default effort, applied to new sessions and when switching a session to that model; models without one start at the effort last chosen for that model
 - Model selector (per-session or per-workstream)
+- Versionless model families in the shared picker, action prompts, action buttons and automations follow the newest enabled version for that provider. Explicit versions stay pinned.
 - Codex discovers models and supported reasoning levels from the bundled binary's catalog (`model/list`), including GPT-6.3 Astra for accounts with access. GPT-6.3 Astra is also available through the OpenAI API-key provider.
 - Context window usage display with pace tracking
 - Optional context-usage bar under each session-list row (session list menu, **Show context usage**, off by default; providers that report a context window only)
@@ -441,7 +442,6 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 ## Automations
 
 - Scheduled recurring AI tasks via markdown files with YAML frontmatter
-- Latest Astra (Codex) selects the newest enabled Astra version at the start of each run
 - Schedule types: interval, daily, weekly
 - Output modes: new-file, append, replace
 - Manual run option

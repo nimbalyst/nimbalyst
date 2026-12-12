@@ -51,7 +51,7 @@ All fields live under the `automationStatus` key:
 | `schedule` | object | yes | When to run (see Schedule Types below) |
 | `output` | object | yes | Where and how to write results (see Output Modes below) |
 | `provider` | string | no | AI provider (`claude-code`, `claude`, `openai`, or `openai-codex`) |
-| `model` | string | no | A specific model ID or `openai-codex:astra-latest` for the highest enabled GPT Astra version on each run. If no Astra is available, the run reports an error. |
+| `model` | string | no | A provider-qualified model ID. Omit the version (for example, `openai-codex:gpt-sol`) to select the newest enabled version of that family each run. Include the version to pin it. |
 | `runCount` | number | yes | Number of completed runs (updated automatically) |
 | `lastRun` | string | no | ISO timestamp of last run (updated automatically) |
 | `lastRunStatus` | string | no | `success` or `error` (updated automatically) |

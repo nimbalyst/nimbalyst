@@ -78,7 +78,8 @@ export class ModelRegistry {
     provider: AIProviderType,
     workspacePath: string | undefined,
     apiKey?: string,
-    baseUrl?: string
+    baseUrl?: string,
+    options?: { awaitRefresh?: boolean },
   ): Promise<AIModel[]> {
     const cacheScope = this.getCacheScope(provider, workspacePath, baseUrl);
     const cached = this.catalogCache.get(cacheScope);
@@ -91,7 +92,7 @@ export class ModelRegistry {
       if (Date.now() - cached.refreshedAt >= this.CACHE_DURATION) {
         // Stale-while-revalidate: the picker gets a complete known-good catalog
         // now, while one shared refresh updates the next read in the background.
-        void this.refreshModelsForProvider(
+        const refresh = this.refreshModelsForProvider(
           cacheScope,
           provider,
           workspacePath,
@@ -99,6 +100,8 @@ export class ModelRegistry {
           baseUrl,
           cached.models,
         );
+        // Launching a family must see the refreshed catalog on this run.
+        if (options?.awaitRefresh) return refresh;
       }
       return cached.models;
     }

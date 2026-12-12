@@ -19,6 +19,7 @@ import { type AIProviderType, type DocumentContext, type Message, type SessionTy
 import * as fs from 'fs';
 import { remoteSessions } from '../remoteSessions';
 import { registerRemoteSessionHandlers } from './registerRemoteSessionHandlers';
+import { resolveModelForRun } from '../resolveModelForRun';
 import { loadForkHistory } from '../forkTranscriptHistory';
 import { database } from '../../../database/PGLiteDatabaseWorker';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
@@ -107,11 +108,8 @@ export function registerSessionHandlers(ctx: AIServiceContext): void {
     }
 
     // Get model details if specified
-    let model = modelId;
-    if (!model) {
-      // Use provider defaults when no explicit model is supplied
-      model = await ModelRegistry.getDefaultModel(provider);
-    }
+    const model = await resolveModelForRun(ctx, provider,
+      modelId || await ModelRegistry.getDefaultModel(provider), worktreePath || workspacePath);
 
     // For claude-code, don't pass a model at all - let it handle its own selection
     const providerConfig: any = {

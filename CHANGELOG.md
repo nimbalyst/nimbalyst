@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
-- Choose Latest Astra (Codex) in an automation to use the newest enabled Astra version each time it runs.
+- Choose a model family in the picker or omit the version in an action or automation to follow the newest enabled version from that provider.
 
 ### Changed
 <!-- Changes to existing functionality go here -->

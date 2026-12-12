@@ -371,6 +371,8 @@ export function resolveClaudeCodeModelVariant(configuredModel: string | undefine
 }
 
 export interface AIModel {
+  /** Concrete selection behind a versionless picker entry, for review before launch. */
+  resolvedModelId?: string;
   id: string;           // e.g., 'gpt-4', 'claude-3-5-sonnet-20241022'
   name: string;         // e.g., 'GPT-4', 'Claude 3.5 Sonnet'
   provider: AIProviderType;

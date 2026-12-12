@@ -114,9 +114,11 @@ describe('ModelRegistry catalog cache', () => {
 
     expect(await ModelRegistry.getModelsForProvider('cursor-agent', undefined)).toEqual(cached);
     expect(await ModelRegistry.getModelsForProvider('cursor-agent', undefined)).toEqual(cached);
+    const launch = ModelRegistry.getModelsForProvider('cursor-agent', undefined, undefined, undefined, { awaitRefresh: true });
     expect(fetchFresh).toHaveBeenCalledTimes(2);
 
     resolveRefresh(refreshed);
+    expect(await launch).toEqual(refreshed);
     await pendingRefresh;
     await Promise.resolve();
 

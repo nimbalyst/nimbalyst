@@ -86,6 +86,19 @@ beforeEach(() => {
 describe('start session button host', () => {
   const request = { label: 'Draft\nnotes', prompt: 'Summarize.', pagePath: TEAM_PAGE };
 
+  it('reviews and launches the same concrete model for a versionless action button', async () => {
+    const id = 'openai-codex:gpt-sol';
+    const resolvedModelId = 'openai-codex:gpt-6.2-sol';
+    window.electronAPI.aiGetModels = async () => ({
+      success: true, models: [{ id }], grouped: { 'openai-codex': [{ id, name: 'Latest (Sol 6.2)', resolvedModelId }] },
+    });
+    const resolved = await resolveSessionFromButton({ ...request, model: id });
+    if (!resolved.ok) throw new Error(resolved.error);
+    expect(resolved.launch).toMatchObject({ model: resolvedModelId, modelName: 'Latest (Sol 6.2)' });
+    await startSessionFromButton(resolved.launch);
+    expect(state.set).toHaveBeenCalledWith(atoms.createSession, expect.objectContaining({ model: resolvedModelId }));
+  });
+
   it('resolves the default model and clamps the effort for it before the review', async () => {
     const resolved = await resolveSessionFromButton({ ...request, effort: 'ultra' });
     expect(resolved).toEqual({ ok: true, launch: expect.objectContaining({
