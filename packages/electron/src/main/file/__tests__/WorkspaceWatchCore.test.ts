@@ -7,6 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const ROOT = '/ws';
 
+// Keep the mocked tree and path operations on the same virtual filesystem.
+vi.mock('path', async (importOriginal) => {
+  const { posix } = await importOriginal<typeof import('path')>();
+  return { ...posix, default: posix };
+});
+
 const { native, probes, mocks } = vi.hoisted(() => {
   const deferred = <T>() => {
     let resolve!: (value: T) => void;
@@ -23,7 +29,8 @@ const { native, probes, mocks } = vi.hoisted(() => {
   const mocks = {
     deferred,
     resolveGlobalExcludesFile: vi.fn(async (_root: string): Promise<string | null> => null),
-    existsSync: vi.fn((filePath: string) => filePath === '/ws/nested/.git'),
+    existsSync: vi.fn((filePath: string) => filePath === '/ws/nested/.git' || filePath === '/ws/nested/cache'),
+    readGitExcludeRulesSync: vi.fn((_root: string, _file: string | null) => ''),
     readFileSync: vi.fn((filePath: string) => {
       if (filePath === '/ws/.gitignore') return 'tmp/\n';
       throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
@@ -47,7 +54,7 @@ vi.mock('fs/promises', async () => {
 vi.mock('../../utils/gitExcludes', () => ({
   resolveGlobalExcludesFile: mocks.resolveGlobalExcludesFile,
   readGitExcludeRules: vi.fn(async () => ''),
-  readGitExcludeRulesSync: vi.fn(() => ''),
+  readGitExcludeRulesSync: mocks.readGitExcludeRulesSync,
 }));
 vi.mock('../pathExistsAfterRename', () => ({
   pathExistsAfterRename: vi.fn(() => {
@@ -68,7 +75,7 @@ vi.mock('../WorkspaceNativeWatcher', () => ({
 }));
 
 import { WorkspaceWatchCore, type WatchCoreItem } from '../WorkspaceWatchCore';
-import { createWorkspaceNativeWatcher } from '../WorkspaceNativeWatcher';
+import { addNativeWatchPath, createWorkspaceNativeWatcher } from '../WorkspaceNativeWatcher';
 
 const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 const sinks = { log, event: vi.fn<(item: WatchCoreItem) => void>(), health: vi.fn(), gitignoreChanged: vi.fn() };
@@ -85,6 +92,8 @@ const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 
 describe('WorkspaceWatchCore generation guards (#2049)', () => {
   beforeEach(() => {
+    mocks.readGitExcludeRulesSync.mockReset();
+    mocks.resolveGlobalExcludesFile.mockReset();
     native.handles.length = 0;
     probes.length = 0;
     vi.clearAllMocks();
@@ -93,6 +102,24 @@ describe('WorkspaceWatchCore generation guards (#2049)', () => {
   afterEach(async () => {
     await Promise.all(cores.splice(0).map(core => core.stop()));
     vi.useRealTimers();
+  });
+
+  it('rewatches a path pruned before the nested checkout resolved its own excludes', async () => {
+    const nested = mocks.deferred<string | null>();
+    mocks.resolveGlobalExcludesFile.mockImplementation(async root => root === ROOT ? '/global' : nested.promise);
+    mocks.readGitExcludeRulesSync.mockImplementation((_root, file) => file === '/global' ? '/cache/' : '');
+    const core = startCore();
+    await core.start();
+    const ignored = vi.mocked(createWorkspaceNativeWatcher).mock.calls[0][3];
+    const folder = '/ws/nested/cache';
+    expect(ignored(folder)).toBe(true);
+    expect(addNativeWatchPath).not.toHaveBeenCalled();
+    nested.resolve('/nested-excludes');
+    await flush();
+    expect(addNativeWatchPath).toHaveBeenCalledWith(native.handles[0], folder, false);
+    expect(ignored(folder)).toBe(false);
+    native.handles[0].deliver('change', folder + '/file.txt', 1);
+    expect(events().map(item => item.path)).toEqual([folder + '/file.txt']);
   });
 
   it('G1: a create whose git lookup settles after stop opens no native handle', async () => {

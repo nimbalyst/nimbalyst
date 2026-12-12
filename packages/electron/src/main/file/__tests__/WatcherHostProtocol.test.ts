@@ -11,6 +11,12 @@ import type { FileWatchHealth } from '../../../shared/fileWatchHealth';
 
 const ROOT = '/Users/test/project';
 
+// This virtual filesystem uses POSIX paths even when the test runner is on Windows.
+vi.mock('path', async (importOriginal) => {
+  const { posix } = await importOriginal<typeof import('path')>();
+  return { ...posix, default: posix };
+});
+
 const h = vi.hoisted(() => {
   const platform = { recursive: true };
   const fsWatchCallbacks: Array<(type: string, filename: string | null) => void> = [];
@@ -428,6 +434,9 @@ describe.each(transports)('watcher host protocol over the $name transport (#2049
   });
 
   it('PM2-6: a subscriber that joins after an overflow episode starts from watching', async () => {
+    const failure = new Error('destroyed renderer');
+    const handler = vi.fn(() => { throw failure; });
+    setGitignoreChangeHandler(handler);
     const first = recorder({ onChange: () => {} });
     await subscribe(ROOT, 'first', first.listener);
     for (let i = 0; i < 16_384 + 130; i++) fire('change', `src/f-${i}.ts`);
@@ -439,6 +448,7 @@ describe.each(transports)('watcher host protocol over the $name transport (#2049
 
     const late = recorder();
     await subscribe(ROOT, 'late', late.listener);
+    expect(handler).toHaveBeenCalledWith(ROOT);
     expect(late.states).toEqual([{ state: 'watching', generation: 1 }]);
     expect(getStats()).toMatchObject({ activeWorkspaces: 1, workspaces: [expect.objectContaining({ state: 'watching', generation: 1 })] });
   });

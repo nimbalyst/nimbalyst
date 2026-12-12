@@ -110,7 +110,7 @@ vi.mock('../../utils/logger', () => ({
 vi.mock('../../utils/workspaceDetection', () => ({
   isPathInWorkspace: (filePath: string, workspacePath: string) => {
     if (!filePath || !workspacePath) return false;
-    return filePath === workspacePath || filePath.startsWith(workspacePath + '/');
+    return filePath === workspacePath || filePath.startsWith(workspacePath + '/') || filePath.startsWith(workspacePath + path.sep);
   },
 }));
 
@@ -618,6 +618,8 @@ describe('WorkspaceEventBus gitignore bypass', () => {
 
 // Characterization of delivery order and timing the watcher-host split must keep (#2049).
 describe('WorkspaceEventBus delivery order and drains (#2049)', () => {
+  const root = path.resolve(WORKSPACE);
+  const replayPath = path.join(root, 'temp/bundle.js').split(path.sep).join('/');
   const enoent = () => Object.assign(new Error('not yet visible'), { code: 'ENOENT' });
 
   beforeEach(() => {
@@ -642,7 +644,7 @@ describe('WorkspaceEventBus delivery order and drains (#2049)', () => {
   it('CH-3: onObserved carries the push time before onX, for a live event, a queued burst event and a delayed rename', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const log: Array<[string, string, number?]> = [];
-    await subscribe(WORKSPACE, 'codex', {
+    await subscribe(root, 'codex', {
       onObserved: (event, file, at) => { log.push([`observed ${event}`, file, at]); },
       onChange: (file) => { log.push(['change', file]); },
       onAdd: (file) => { log.push(['add', file]); },
@@ -651,8 +653,8 @@ describe('WorkspaceEventBus delivery order and drains (#2049)', () => {
 
     vi.setSystemTime(1_000);
     fireWatchEvent('change', 'src/live.ts');
-    await drainWorkspaceEvents(WORKSPACE);
-    expect(log).toEqual([['observed change', `${WORKSPACE}/src/live.ts`, 1_000], ['change', `${WORKSPACE}/src/live.ts`]]);
+    await drainWorkspaceEvents(root);
+    expect(log).toEqual([['observed change', path.join(root, 'src/live.ts'), 1_000], ['change', path.join(root, 'src/live.ts')]]);
 
     log.length = 0;
     vi.setSystemTime(2_000);
@@ -662,37 +664,37 @@ describe('WorkspaceEventBus delivery order and drains (#2049)', () => {
     vi.setSystemTime(2_500);
     fireWatchEvent('change', 'src/burst-199.ts');
     vi.setSystemTime(3_000);
-    await drainWorkspaceEvents(WORKSPACE);
+    await drainWorkspaceEvents(root);
     expect(deliveredInline).toBeLessThan(200);
     const observed = log.filter(([kind]) => kind === 'observed change');
     expect(observed).toHaveLength(200);
     expect(observed.filter(([, , at]) => at !== 2_000)).toEqual([]);
-    expect(log.at(-2)).toEqual(['observed change', `${WORKSPACE}/src/burst-199.ts`, 2_000]);
-    expect(log.at(-1)).toEqual(['change', `${WORKSPACE}/src/burst-199.ts`]);
+    expect(log.at(-2)).toEqual(['observed change', path.join(root, 'src/burst-199.ts'), 2_000]);
+    expect(log.at(-1)).toEqual(['change', path.join(root, 'src/burst-199.ts')]);
 
     log.length = 0;
     mockFsAccess.mockRejectedValueOnce(enoent()).mockResolvedValueOnce(undefined);
     vi.setSystemTime(4_000);
     fireWatchEvent('rename', 'src/renamed.ts');
     vi.setSystemTime(5_000);
-    await drainWorkspaceEvents(WORKSPACE);
-    expect(log).toEqual([['observed add', `${WORKSPACE}/src/renamed.ts`, 4_000], ['add', `${WORKSPACE}/src/renamed.ts`]]);
+    await drainWorkspaceEvents(root);
+    expect(log).toEqual([['observed add', path.join(root, 'src/renamed.ts'), 4_000], ['add', path.join(root, 'src/renamed.ts')]]);
   });
 
   it('CH-4: a replay reaches every listener as onChange(path, true), structure flag or not, and calls no onObserved', async () => {
     const editor = { ...createListener(), onObserved: vi.fn() };
     const tree = { ...createListener(), receiveGitignoredStructureEvents: true, onObserved: vi.fn() };
-    await subscribe(WORKSPACE, 'editor', editor);
-    await subscribe(WORKSPACE, 'tree', tree);
+    await subscribe(root, 'editor', editor);
+    await subscribe(root, 'tree', tree);
 
     fireWatchEvent('change', 'temp/bundle.js');
-    await drainWorkspaceEvents(WORKSPACE);
+    await drainWorkspaceEvents(root);
     expect(editor.changes).toEqual([]);
     expect(tree.changes).toEqual([]);
 
-    addGitignoreBypass(WORKSPACE, `${WORKSPACE}/temp/bundle.js`);
-    expect(vi.mocked(editor.onChange).mock.calls).toEqual([[`${WORKSPACE}/temp/bundle.js`, true]]);
-    expect(vi.mocked(tree.onChange).mock.calls).toEqual([[`${WORKSPACE}/temp/bundle.js`, true]]);
+    addGitignoreBypass(root, path.join(root, 'temp/bundle.js'));
+    expect(vi.mocked(editor.onChange).mock.calls).toEqual([[replayPath, true]]);
+    expect(vi.mocked(tree.onChange).mock.calls).toEqual([[replayPath, true]]);
     expect(editor.onObserved).not.toHaveBeenCalled();
     expect(tree.onObserved).not.toHaveBeenCalled();
   });
@@ -700,23 +702,23 @@ describe('WorkspaceEventBus delivery order and drains (#2049)', () => {
   it('CH-5: the gitignore handler runs before listeners get the .gitignore change itself', async () => {
     const order: string[] = [];
     setGitignoreChangeHandler(root => order.push(`handler ${root}`));
-    await subscribe(WORKSPACE, 'test-sub', { ...createListener(), onChange: file => order.push(`change ${file}`) });
+    await subscribe(root, 'test-sub', { ...createListener(), onChange: file => order.push(`change ${file}`) });
 
     fireWatchEvent('change', '.gitignore');
-    await drainWorkspaceEvents(WORKSPACE);
-    expect(order).toEqual([`handler ${WORKSPACE}`, `change ${WORKSPACE}/.gitignore`]);
+    await drainWorkspaceEvents(root);
+    expect(order).toEqual([`handler ${root}`, `change ${path.join(root, '.gitignore')}`]);
   });
 
   it('CH-7: a drain without an entry resolves, and a drain waits for a pending rename probe to deliver', async () => {
     await expect(drainWorkspaceEvents('/Users/test/not-watched')).resolves.toBeUndefined();
     const listener = createListener();
-    await subscribe(WORKSPACE, 'test-sub', listener);
+    await subscribe(root, 'test-sub', listener);
 
     mockFsAccess.mockRejectedValueOnce(enoent()).mockResolvedValueOnce(undefined);
     fireWatchEvent('rename', 'src/new.ts');
     expect(listener.changes).toEqual([]);
-    await drainWorkspaceEvents(WORKSPACE);
-    expect(listener.changes).toEqual([{ path: `${WORKSPACE}/src/new.ts`, type: 'add', bypassed: undefined }]);
+    await drainWorkspaceEvents(root);
+    expect(listener.changes).toEqual([{ path: path.join(root, 'src/new.ts'), type: 'add', bypassed: undefined }]);
   });
 
   it('D3: a replay goes through the guarded fan-out, so a throwing listener stops neither the others nor addGitignoreBypass', async () => {
@@ -724,25 +726,25 @@ describe('WorkspaceEventBus delivery order and drains (#2049)', () => {
     const failure = new Error('Object has been destroyed');
     const closedWindow = { ...createListener(), onChange: vi.fn(() => { throw failure; }) };
     const editor = createListener();
-    await subscribe(WORKSPACE, 'closed-window', closedWindow);
-    await subscribe(WORKSPACE, 'editor', editor);
+    await subscribe(root, 'closed-window', closedWindow);
+    await subscribe(root, 'editor', editor);
     fireWatchEvent('change', 'temp/bundle.js');
-    await drainWorkspaceEvents(WORKSPACE);
+    await drainWorkspaceEvents(root);
 
-    expect(() => addGitignoreBypass(WORKSPACE, `${WORKSPACE}/temp/bundle.js`)).not.toThrow();
-    expect(editor.changes).toEqual([{ path: `${WORKSPACE}/temp/bundle.js`, type: 'change', bypassed: true }]);
+    expect(() => addGitignoreBypass(root, path.join(root, 'temp/bundle.js'))).not.toThrow();
+    expect(editor.changes).toEqual([{ path: replayPath, type: 'change', bypassed: true }]);
     expect(logger.main.error).toHaveBeenCalledWith('[WorkspaceEventBus] File listener failed:', failure);
-    expect(hasGitignoreBypass(WORKSPACE, `${WORKSPACE}/temp/bundle.js`)).toBe(true);
+    expect(hasGitignoreBypass(root, replayPath)).toBe(true);
   });
 
   it('PM1-3: a drain right after a burst waits for a rename queued behind the burst', async () => {
     const listener = createListener();
-    await subscribe(WORKSPACE, 'codex', listener);
+    await subscribe(root, 'codex', listener);
 
     mockFsAccess.mockRejectedValueOnce(enoent()).mockResolvedValueOnce(undefined);
     for (let i = 0; i < 200; i++) fireWatchEvent('change', `src/burst-${i}.ts`);
     fireWatchEvent('rename', 'src/moved.ts');
-    await drainWorkspaceEvents(WORKSPACE);
-    expect(listener.onAdd).toHaveBeenCalledWith(`${WORKSPACE}/src/moved.ts`, undefined);
+    await drainWorkspaceEvents(root);
+    expect(listener.onAdd).toHaveBeenCalledWith(path.join(root, 'src/moved.ts'), undefined);
   });
 });

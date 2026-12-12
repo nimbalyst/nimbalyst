@@ -102,6 +102,8 @@ export class SessionFileWatcher {
     const savedAt = SessionFileWatcher.recentEditorSaves.get(normalized);
     if (savedAt === undefined) return false;
     const at = meta ? meta.observedAt : Date.now();
+    // A delayed event may predate the latest save. Keep its marker for later events.
+    if (at < savedAt) return false;
     const slack = meta ? Math.min(meta.hostLagMs, EDITOR_SAVE_LAG_CAP_MS) : 0;
     if (at - savedAt > EDITOR_SAVE_TTL_MS + slack) {
       SessionFileWatcher.recentEditorSaves.delete(normalized);

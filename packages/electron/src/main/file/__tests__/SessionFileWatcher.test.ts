@@ -593,6 +593,8 @@ describe('SessionFileWatcher', () => {
       ['(c) a change seen 2.5 s after the save is not that save', 'onChange', { observedAt: T + 2500, hostLagMs: 0 }, true],
       ['(d) without meta, delivery time decides, as before', 'onChange', undefined, true],
       ['(e) an add seen 100 ms after the save is that save', 'onAdd', { observedAt: T + 100, hostLagMs: 0 }, false],
+      ['a queued change predating the save is attributed even with lag', 'onChange', { observedAt: T - 1, hostLagMs: 3000 }, true],
+      ['a rename predating the save is attributed', 'onAdd', { observedAt: T - 1, hostLagMs: 0 }, true],
     ] as const)('%s', async (_name, handler, meta, attributed) => {
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(T);

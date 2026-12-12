@@ -96,7 +96,10 @@ function entrySink(entry: BusEntry): WatchEntrySink {
       }
     },
     gitignoreChanged: () => {
-      if (!entry.retired) gitignoreChangeHandler?.(entry.workspaceAbs);
+      if (entry.retired) return;
+      // A failed notification must not interrupt the subsequent recovery report.
+      try { gitignoreChangeHandler?.(entry.workspaceAbs); }
+      catch (error) { logger.main.error('[WorkspaceEventBus] Gitignore handler failed:', error); }
     },
     settled: generation => {
       if (!entry.retired) entry.settledGeneration = generation;

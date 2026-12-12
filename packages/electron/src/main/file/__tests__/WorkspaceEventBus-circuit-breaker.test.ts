@@ -18,6 +18,12 @@
 
 import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
 
+// Match the simulated macOS paths on every test host.
+vi.mock('path', async (importOriginal) => {
+  const { posix } = await importOriginal<typeof import('path')>();
+  return { ...posix, default: posix };
+});
+
 // ---------------------------------------------------------------------------
 // Hoisted mocks — must run before vi.mock() factories
 // ---------------------------------------------------------------------------
