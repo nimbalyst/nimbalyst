@@ -223,6 +223,7 @@
     "files": [
       "out",
       "icon.png",
+      "icon.ico",
       "nimbalyst-logo.png",
       "!node_modules/**/*",
       "node_modules/@anthropic-ai/claude-agent-sdk/**/*",
