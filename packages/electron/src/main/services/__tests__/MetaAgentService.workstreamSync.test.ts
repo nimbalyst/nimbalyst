@@ -3,7 +3,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../SettingsService', () => ({
   // Spawn limits at their defaults (#1931, #2102).
-  getSettingsService: () => ({ get: (key: string) => (key === 'agent.maxConcurrentChildSessions' ? 4 : key === 'agent.maxLifetimeChildSessions' ? 50 : undefined) }),
+  getSettingsService: () => ({
+    get(key: string) {
+      if (key === 'ai.childReportingMode') return 'automatic';
+      if (key === 'agent.maxConcurrentChildSessions') return 4;
+      if (key === 'agent.maxLifetimeChildSessions') return 50;
+      return undefined;
+    },
+  }),
 }));
 vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
   AISessionsRepository: {

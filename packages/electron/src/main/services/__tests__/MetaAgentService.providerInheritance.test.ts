@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+
 // Mirrors the mock surface of MetaAgentService.workstreamSync.test.ts, with two
 // additions needed to exercise the child-spawn path:
 //   1. AISessionsRepository.get  - the parent-session lookup the fix relies on.
@@ -7,7 +8,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 //      stubs ModelIdentifier as {}, which throws once tryParse is reached).
 vi.mock('../SettingsService', () => ({
   // Spawn limits at their defaults (#1931, #2102).
-  getSettingsService: () => ({ get: (key: string) => (key === 'agent.maxConcurrentChildSessions' ? 4 : key === 'agent.maxLifetimeChildSessions' ? 50 : undefined) }),
+  getSettingsService: () => ({
+    get(key: string) {
+      if (key === 'ai.childReportingMode') return 'automatic';
+      if (key === 'agent.maxConcurrentChildSessions') return 4;
+      if (key === 'agent.maxLifetimeChildSessions') return 50;
+      return undefined;
+    },
+  }),
 }));
 vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
   AISessionsRepository: {
