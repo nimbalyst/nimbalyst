@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- Changes to existing functionality go here -->
 - On Linux, Nimbalyst can start Git in a separate process during shell change tracking and status refreshes to reduce pauses in the editor (#2048).
 - Settings → Storage shows how much space each database and backup uses, breaks down messages, images and tool activity on demand, and lets you preview cleanup or set separate retention periods for tool results and prompt images.
+- Right-click a session in a workstream tab or the sidebar and choose **Remove from workstream** to move it to the project root (#1049).
 
 ### Fixed
 <!-- Bug fixes go here -->

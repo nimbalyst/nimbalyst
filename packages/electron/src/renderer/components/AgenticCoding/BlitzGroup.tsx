@@ -739,7 +739,6 @@ export const BlitzGroup: React.FC<BlitzGroupProps> = memo(({
           isPinned={contextMenuSession.isPinned}
           isWorkstream={(contextMenuSession.childCount ?? 0) > 0}
           isWorktreeSession={!!contextMenuSession.worktreeId}
-          parentSessionId={contextMenuSession.parentSessionId}
           phase={contextMenuSession.phase}
           onRename={onSessionRename ? () => {
             setShowSessionContextMenu(false);

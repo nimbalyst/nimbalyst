@@ -12,11 +12,14 @@ vi.mock('../../../services/ErrorNotificationService', () => ({
 import { store } from '@nimbalyst/runtime/store';
 import { SessionTree, sessionTreeSearchExpandAtom, useVisibleSessionTreeRows } from '../SessionTree.tsx';
 import { SessionMovePicker } from '../SessionMovePicker';
+import { WorkstreamSessionTabs } from '../../AgentMode/WorkstreamSessionTabs';
+vi.mock('../../AgentMode/AgentSessionPanel', () => ({ AgentSessionPanel: () => null }));
 import { WorkstreamEmptyState } from '../WorkstreamEmptyState';
 import { activeWorkspacePathAtom } from '../../../store/atoms/openProjects';
 import { useSessionTreeMove } from '../useSessionTreeMove';
 import {
   sessionRegistryAtom,
+  sessionStoreAtom,
   sessionUnreadAtom,
   sessionProcessingAtom,
   pendingSessionRenameAtom,
@@ -111,6 +114,40 @@ function tree() {
   );
 }
 describe('tree interactions', () => {
+  it.each(['sidebar', 'tab'] as const)('removes a workstream member from the %s menu', async surface => {
+    const workstream = row('workstream', null, { sessionType: 'workstream', userWorkstream: true });
+    const child = row('child', workstream.id);
+    const descendant = row('descendant', child.id);
+    rows = [workstream, child, descendant];
+    store.set(sessionRegistryAtom, new Map(rows.map(session => [session.id, session])));
+    store.set(sessionStoreAtom(child.id), {
+      id: child.id, title: child.title, provider: child.provider ?? 'claude-code',
+      createdAt: child.createdAt, updatedAt: child.updatedAt, messages: [],
+    });
+    render(<Provider store={store}>{surface === 'tab'
+      ? <WorkstreamSessionTabs workspacePath="/project" workstreamId={workstream.id} sessions={[child.id]}
+          activeSessionId={child.id} onSessionSelect={vi.fn()} />
+      : <SessionTree root={workstream} sessions={[child, descendant]} activeSessionId={child.id}
+          onSessionSelect={vi.fn()} />}</Provider>);
+    fireEvent.contextMenu(screen.getByText('child'));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove from workstream' }));
+    await waitFor(() => expect(store.get(sessionRegistryAtom).get(child.id)?.parentSessionId).toBeNull());
+    expect(invoke).toHaveBeenCalledWith('sessions:set-parent', {
+      sessionId: child.id, newParentId: null, workspacePath: '/project',
+    });
+    expect(store.get(sessionRegistryAtom).get(descendant.id)?.parentSessionId).toBe(child.id);
+  });
+
+  it('offers the generic move action only on a nested ordinary session', () => {
+    tree();
+    fireEvent.contextMenu(screen.getByText('root'));
+    expect(screen.queryByText('Move to top level')).toBeNull();
+    expect(screen.queryByText('Remove from workstream')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Expand root' }));
+    fireEvent.contextMenu(screen.getByText('middle'));
+    expect(screen.getByText('Move to top level')).toBeDefined();
+    expect(screen.queryByText('Remove from workstream')).toBeNull();
+  });
   it('opens the ancestors of a title match during search without saving it, and its chevron still collapses', () => {
     store.set(workstreamStateAtom('root'), { treeExpanded: false });
     tree();
