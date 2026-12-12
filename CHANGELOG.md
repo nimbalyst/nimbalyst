@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 <!-- Changes to existing functionality go here -->
+- Claude and Codex usage rings show how much of the current window has elapsed when reset timing is available.
 
 ### Fixed
 <!-- Bug fixes go here -->
