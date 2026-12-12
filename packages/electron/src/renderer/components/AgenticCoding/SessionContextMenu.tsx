@@ -7,7 +7,7 @@
  * Menu items are shown conditionally based on which callbacks are provided.
  * Internal actions (copy ID, export, share, set phase) are always available.
  */
-import React, { useState, useRef, useMemo, useCallback } from 'react';
+import React, { useState, useRef, useMemo, useCallback, useEffect } from 'react';
 import { atom, useAtomValue, useSetAtom } from 'jotai';
 import { markSessionsReadAtom, markSessionsUnreadAtom, sessionRegistryAtom, sessionUnreadAtom } from '../../store/atoms/sessions';
 import { MaterialSymbol, copyToClipboard } from '@nimbalyst/runtime';
@@ -83,6 +83,21 @@ export const SessionContextMenu: React.FC<SessionContextMenuProps> = ({
   const [showPhaseSubmenu, setShowPhaseSubmenu] = useState(false);
   const [submenuFlipped, setSubmenuFlipped] = useState(false);
   const submenuParentRef = useRef<HTMLDivElement>(null);
+  // Delay closing the phase submenu so the pointer can cross the gap beside
+  // "Set Phase", or cut diagonally over the rows below it, without closing it.
+  // Same approach as FolderSubmenu in the git extension's BranchPicker.
+  const phaseSubmenuCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelPhaseSubmenuClose = useCallback(() => {
+    if (phaseSubmenuCloseTimer.current) {
+      clearTimeout(phaseSubmenuCloseTimer.current);
+      phaseSubmenuCloseTimer.current = null;
+    }
+  }, []);
+  const schedulePhaseSubmenuClose = useCallback(() => {
+    cancelPhaseSubmenuClose();
+    phaseSubmenuCloseTimer.current = setTimeout(() => setShowPhaseSubmenu(false), 200);
+  }, [cancelPhaseSubmenuClose]);
+  useEffect(() => cancelPhaseSubmenuClose, [cancelPhaseSubmenuClose]);
   const setSessionPhase = useSetAtom(setSessionPhaseAtom);
   const isContainer = useAtomValue(
     useMemo(() => atom((get) => get(sessionRegistryAtom).get(sessionId)?.sessionType === 'workstream'), [sessionId])
@@ -241,6 +256,7 @@ export const SessionContextMenu: React.FC<SessionContextMenuProps> = ({
           ref={submenuParentRef}
           className="relative"
           onMouseEnter={() => {
+            cancelPhaseSubmenuClose();
             // Check if submenu would overflow right edge
             if (submenuParentRef.current) {
               const rect = submenuParentRef.current.getBoundingClientRect();
@@ -249,7 +265,7 @@ export const SessionContextMenu: React.FC<SessionContextMenuProps> = ({
             }
             setShowPhaseSubmenu(true);
           }}
-          onMouseLeave={() => setShowPhaseSubmenu(false)}
+          onMouseLeave={schedulePhaseSubmenuClose}
         >
           <button
             className={menuItemClass}
