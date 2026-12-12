@@ -141,7 +141,10 @@ vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => [] } }));
 // Import after mocks are set up
 // ---------------------------------------------------------------------------
 
-import { subscribe, unsubscribe, resetBus, getBusEntryCount, addGitignoreBypass, removeGitignoreBypass } from '../WorkspaceEventBus';
+import {
+  subscribe, unsubscribe, resetBus, getBusEntryCount, addGitignoreBypass, removeGitignoreBypass,
+  stopAll, getStats, getSubscriberIds, getRefCount, isSessionSubscribedAnywhere, setGitignoreChangeHandler,
+} from '../WorkspaceEventBus';
 import type { WorkspaceEventListener } from '../WorkspaceEventBus';
 import { logger } from '../../utils/logger';
 import type { FileWatchHealth } from '../../../shared/fileWatchHealth';
@@ -535,4 +538,147 @@ it('delivers an ordinary checkout burst without retiring its native watcher', as
   await vi.waitFor(() => expect(listener.onChange).toHaveBeenCalledTimes(7500));
   expect(close).not.toHaveBeenCalled();
   unsubscribe(WORKSPACE, 'checkout');
+});
+
+// Characterization of the bus API the watcher-host split must keep (#2049).
+describe('WorkspaceEventBus entry queries and stop paths (#2049)', () => {
+  const OTHER = '/Users/test/other';
+
+  beforeEach(() => {
+    mockWatcherCallbacks.length = 0;
+    mockWatcherCloses.length = 0;
+    mockFsWatch.mockClear();
+    mockFsAccess.mockReset();
+    mockFsAccess.mockResolvedValue(undefined);
+    mockGitignoreReadFile.mockReset();
+    mockGitignoreReadFile.mockRejectedValue(new Error('no .gitignore'));
+    mockGitignoreReadFileSync.mockReset();
+    mockGitignoreReadFileSync.mockImplementation(() => {
+      throw new Error('no .gitignore');
+    });
+    setGitignoreChangeHandler(null);
+    resetBus();
+  });
+
+  afterEach(() => {
+    setGitignoreChangeHandler(null);
+    resetBus();
+    vi.useRealTimers();
+  });
+
+  it('CH-1: stopAll stops every listener of every root at once and resolves within 1000 ms when a close never settles', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const first = recordingListener();
+    const second = recordingListener();
+    const other = recordingListener();
+    await subscribe(WORKSPACE, 'first', first.listener);
+    await subscribe(WORKSPACE, 'second', second.listener);
+    latestCloseMock().mockReturnValue(new Promise(() => {}));
+    await subscribe(OTHER, 'other', other.listener);
+    const generations = [first, second, other].map(({ states }) => states.at(-1)!.generation);
+
+    let resolved = false;
+    const stopping = stopAll().then(() => { resolved = true; });
+    expect([first, second, other].map(({ states }) => states.at(-1)))
+      .toEqual(generations.map(generation => ({ state: 'stopped', generation: generation + 1 })));
+    expect(getBusEntryCount()).toBe(0);
+    expect(mockWatcherCloses.map(close => close.mock.calls.length)).toEqual([1, 1]);
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(resolved).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await stopping;
+    expect(resolved).toBe(true);
+  });
+
+  it('CH-2, PM2-7: getStats lists every root in insertion order with its health, and a health listener already sees the new state', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    await subscribe(WORKSPACE, 'w1', createListener());
+    await subscribe(WORKSPACE, 'w2', createListener());
+    let statsAtRecovering: ReturnType<typeof getStats> | undefined;
+    await subscribe(OTHER, 'o1', {
+      ...createListener(),
+      onHealthChanged: (health) => { if (health.state === 'recovering') statsAtRecovering = getStats(); },
+    });
+    // The second root waits on a retry timer.
+    nativeError('EMFILE');
+    // The third root's create is still running.
+    let releaseCreate!: () => void;
+    mockGitignoreReadFile.mockReturnValueOnce(new Promise<string>((_resolve, reject) => {
+      releaseCreate = () => reject(new Error('no .gitignore'));
+    }));
+    const pending = subscribe('/Users/test/elsewhere/../pending/', 'p1', createListener());
+
+    expect(getStats()).toEqual({
+      type: 'WorkspaceEventBus (fs.watch recursive)',
+      activeWorkspaces: 1,
+      registeredWorkspaces: 3,
+      workspaces: [
+        { workspacePath: WORKSPACE, subscriberCount: 2, subscriberIds: ['w1', 'w2'], state: 'watching', generation: 1 },
+        { workspacePath: OTHER, subscriberCount: 1, subscriberIds: ['o1'], state: 'recovering', generation: 2, reason: 'EMFILE', nextRetryAt: Date.now() + 1000 },
+        { workspacePath: '/Users/test/pending', subscriberCount: 1, subscriberIds: ['p1'], state: 'starting', generation: 1 },
+      ],
+    });
+    expect(statsAtRecovering?.workspaces[1]).toMatchObject({ workspacePath: OTHER, state: 'recovering', generation: 2 });
+    expect(statsAtRecovering?.activeWorkspaces).toBe(1);
+
+    releaseCreate();
+    await pending;
+    expect(getStats().activeWorkspaces).toBe(2);
+  });
+
+  it('CH-5: at the end of an overflow episode the gitignore handler runs before subscribers get watching', async () => {
+    const order: string[] = [];
+    setGitignoreChangeHandler(root => order.push(`gitignore ${root}`));
+    await subscribe(WORKSPACE, 'order', { ...createListener(), onHealthChanged: health => order.push(health.state) });
+
+    fireBurst(CIRCUIT_BREAKER_THRESHOLD + 130);
+    await vi.waitFor(() => expect(order).toHaveLength(5));
+    expect(order).toEqual(['starting', 'watching', 'recovering', `gitignore ${WORKSPACE}`, 'watching']);
+  });
+
+  it('CH-6: subscriber queries answer per root and across roots', async () => {
+    await subscribe(WORKSPACE, 'session-a', createListener());
+    await subscribe(WORKSPACE, 'window', createListener());
+    await subscribe(OTHER, 'session-b', createListener());
+
+    expect(getSubscriberIds(WORKSPACE)).toEqual(['session-a', 'window']);
+    expect(getSubscriberIds(`${OTHER}/`)).toEqual(['session-b']);
+    expect(getSubscriberIds('/Users/test/none')).toEqual([]);
+    expect(getRefCount(WORKSPACE)).toBe(2);
+    expect(getRefCount(OTHER)).toBe(1);
+    expect(getRefCount('/Users/test/none')).toBe(0);
+    expect(isSessionSubscribedAnywhere('session-a')).toBe(true);
+    expect(isSessionSubscribedAnywhere('session-b')).toBe(true);
+    expect(isSessionSubscribedAnywhere('missing')).toBe(false);
+
+    unsubscribe(OTHER, 'session-b');
+    expect(isSessionSubscribedAnywhere('session-b')).toBe(false);
+    expect(getRefCount(OTHER)).toBe(0);
+    expect(getSubscriberIds(OTHER)).toEqual([]);
+    expect(getBusEntryCount()).toBe(1);
+  });
+
+  it('PM1-4: a health listener that throws does not stop the other listeners or the retry', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    vi.mocked(logger.main.error).mockClear();
+    const failure = new Error('Object has been destroyed');
+    await subscribe(WORKSPACE, 'closed-window', {
+      ...createListener(),
+      onHealthChanged: (health) => { if (health.state === 'recovering') throw failure; },
+    });
+    const { states, listener } = recordingListener();
+    await subscribe(WORKSPACE, 'open-window', listener);
+    const close = latestCloseMock();
+
+    nativeError('EMFILE');
+    expect(states.at(-1)).toMatchObject({ state: 'recovering', reason: 'EMFILE' });
+    expect(logger.main.error).toHaveBeenCalledWith('[WorkspaceEventBus] Health listener failed:', failure);
+    await flushImmediate();
+    expect(close).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(mockFsWatch).toHaveBeenCalledTimes(2);
+    expect(states.map(health => health.state)).toEqual(['watching', 'recovering', 'starting', 'watching']);
+  });
 });

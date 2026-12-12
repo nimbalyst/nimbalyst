@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { FileSnapshotCache } from '../FileSnapshotCache';
 import type { WorkspaceEventListener } from '../WorkspaceEventBus';
 import type { FileWatchHealth } from '../../../shared/fileWatchHealth';
@@ -578,6 +578,38 @@ describe('SessionFileWatcher', () => {
       watcher.reportOpenOutage();
       expect(next).not.toHaveBeenCalled();
       expect(onWatcherLoss).toHaveBeenCalledTimes(2);
+      await watcher.stop();
+    });
+  });
+
+  describe('editor saves judged by when the watcher saw the event (PM-20)', () => {
+    const T = 1_000_000;
+    afterEach(() => vi.useRealTimers());
+
+    // The save is marked at T and the event is delivered at T+3000, past the 2 s window.
+    it.each([
+      ['(a) a change seen 100 ms after the save is that save', 'onChange', { observedAt: T + 100, hostLagMs: 0 }, false],
+      ['(b) host lag widens the window', 'onChange', { observedAt: T + 2500, hostLagMs: 3000 }, false],
+      ['(c) a change seen 2.5 s after the save is not that save', 'onChange', { observedAt: T + 2500, hostLagMs: 0 }, true],
+      ['(d) without meta, delivery time decides, as before', 'onChange', undefined, true],
+      ['(e) an add seen 100 ms after the save is that save', 'onAdd', { observedAt: T + 100, hostLagMs: 0 }, false],
+    ] as const)('%s', async (_name, handler, meta, attributed) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(T);
+      const file = `/test/workspace/src/saved-${handler}-${meta?.observedAt ?? 'none'}-${meta?.hostLagMs ?? 'none'}.ts`;
+      SessionFileWatcher.markEditorSave(file);
+      const cache = createMockCache();
+      (cache.getBeforeState as any).mockResolvedValue('before');
+      setMockFileContent(file, 'after');
+      const callback = vi.fn();
+      const watcher = new SessionFileWatcher();
+      await watcher.start(workspacePath, sessionId, cache, callback);
+
+      vi.setSystemTime(T + 3000);
+      capturedListeners.get(sessionId)![handler](file, undefined, meta);
+      await flush();
+
+      expect(callback).toHaveBeenCalledTimes(attributed ? 1 : 0);
       await watcher.stop();
     });
   });

@@ -718,6 +718,9 @@ The `save-file` IPC carries `auto` or `manual` as the save source. Main-process 
 | File | Purpose |
 |------|---------|
 | `packages/electron/src/main/file/WorkspaceEventBus.ts` | Shared logical subscriptions and filtering |
+| `packages/electron/src/main/file/WorkspaceWatchCore.ts` | Per-root native watch, ignore rules, replay buffer and rename resolution, below the listener fan-out |
+| `packages/electron/src/main/file/watchTransport.ts` | How the bus reaches each root's watch core; the in-process transport runs the cores in the main process |
+| `packages/electron/src/main/file/watchPlatform.ts` | Whether the platform watches a tree recursively (macOS, Windows) or with chokidar (Linux) |
 | `packages/electron/src/main/file/RecoveringFileWatcher.ts` | Native handle lifecycle and retry |
 | `packages/electron/src/main/file/OpenFileReconciler.ts` | Independent bounded open-file probes |
 | `packages/electron/src/main/file/OptimizedWorkspaceWatcher.ts` | Workspace directory watcher (platform-optimized) |

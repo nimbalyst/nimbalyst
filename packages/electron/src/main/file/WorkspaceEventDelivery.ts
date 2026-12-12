@@ -1,44 +1,28 @@
-import type { WorkspaceEventListener } from './WorkspaceEventBus';
-import type { NativeFileEvent } from './NativeFileEventQueue';
-import { pathExistsAfterRename } from './pathExistsAfterRename';
+import type { WorkspaceEventListener, WorkspaceEventMeta } from './WorkspaceEventBus';
+import type { WatchCoreItem } from './WorkspaceWatchCore';
 import { logger } from '../utils/logger';
 
-const renameWork = new Map<string, Set<Promise<unknown>>>();
-export async function drainRenameEvents(workspace: string): Promise<void> {
-  await Promise.all(renameWork.get(workspace) ?? []);
-}
-
-/** Keep native observation time while resolving rename events asynchronously. */
-export function deliverObservedFileEvent(
-  workspace: string,
+/**
+ * Fan one core item out to a root's listeners. A live item reaches structure
+ * listeners only when it was dropped, and calls `onObserved` before `onX`; a
+ * listener that opted in also gets the item's meta. A replayed item reaches
+ * every listener as bypassed, without `onObserved` or meta.
+ */
+export function publishWorkspaceEvent(
   listeners: Map<string, WorkspaceEventListener>,
-  type: NativeFileEvent,
-  filePath: string,
-  current: () => boolean,
-  observedAt: number,
-  bypassed: boolean,
-  dropped: boolean,
+  item: WatchCoreItem & { hostLagMs?: number },
 ): void {
-  const publish = (event: 'change' | 'add' | 'unlink') => {
-    if (!current()) return;
-    for (const listener of listeners.values()) {
-      if (dropped && !listener.receiveGitignoredStructureEvents) continue;
-      try {
-        listener.onObserved?.(event, filePath, observedAt);
-        if (event === 'change') listener.onChange(filePath, bypassed || undefined);
-        else if (event === 'add') listener.onAdd(filePath, bypassed || undefined);
-        else listener.onUnlink(filePath, bypassed || undefined);
-      } catch (error) { logger.main.error('[WorkspaceEventBus] File listener failed:', error); }
-    }
-  };
-  if (type !== 'rename') { publish(type); return; }
-  const work = pathExistsAfterRename(filePath).then(exists => publish(exists ? 'add' : 'unlink'))
-    .catch(error => logger.main.error('[WorkspaceEventBus] Rename check failed:', error));
-  const pending = renameWork.get(workspace) ?? new Set<Promise<unknown>>();
-  renameWork.set(workspace, pending);
-  pending.add(work);
-  void work.finally(() => {
-    pending.delete(work);
-    if (!pending.size && renameWork.get(workspace) === pending) renameWork.delete(workspace);
-  });
+  const { type, path: filePath, replayed } = item;
+  const bypassed = replayed ? true : item.bypassed || undefined;
+  const meta: WorkspaceEventMeta | undefined = replayed ? undefined : { observedAt: item.observedAt, hostLagMs: item.hostLagMs ?? 0 };
+  const handler = type === 'change' ? 'onChange' : type === 'add' ? 'onAdd' : 'onUnlink';
+  for (const listener of listeners.values()) {
+    if (!replayed && item.dropped && !listener.receiveGitignoredStructureEvents) continue;
+    try {
+      if (!replayed) listener.onObserved?.(type, filePath, item.observedAt);
+      // Listeners that did not opt in keep the two-argument call.
+      if (meta && listener.receiveEventMeta) listener[handler](filePath, bypassed, meta);
+      else listener[handler](filePath, bypassed);
+    } catch (error) { logger.main.error('[WorkspaceEventBus] File listener failed:', error); }
+  }
 }
