@@ -16,7 +16,7 @@
     "dev:loop": "./scripts/dev-loop.sh",
     "licenses:generate": "node build/generate-third-party-licenses.js",
     "licenses:check": "node build/generate-third-party-licenses.js --check",
-    "build": "pnpm run licenses:generate && cross-env NODE_OPTIONS='--max-old-space-size=8192' electron-vite build && pnpm run build:worker && pnpm run build:cloudflare-sandbox",
+    "build": "pnpm --dir ../cli run build && pnpm run licenses:generate && cross-env NODE_OPTIONS='--max-old-space-size=8192' electron-vite build && pnpm run build:worker && pnpm run build:cloudflare-sandbox",
     "build:cloudflare-sandbox": "pnpm --filter @nimbalyst/cloudflare-sandbox run build",
     "build:worker": "node build/build-worker.js",
     "build:extensions": "node build/build-extensions.js",
@@ -370,6 +370,10 @@
       {
         "from": "../runtime/dist/themes/builtin",
         "to": "node_modules/@nimbalyst/runtime/dist/themes/builtin"
+      },
+      {
+        "from": "../cli/dist",
+        "to": "nim/dist"
       },
       {
         "from": "assets",
