@@ -294,7 +294,7 @@ addTagDescription += ` Existing tags in this workspace: ${tagList}. Use existing
 | Tool | Description |
 | --- | --- |
 | `settings_get_overview`, `appearance_*`, `ai_*`, `analytics_set_enabled`, `features_toggle`, `extension_set_enabled`, `sync_set_for_project`, `workspace_create` / `workspace_open` / `workspace_set_trust` | App / workspace settings (no API keys or secrets). |
-| `get_session_summary`, `get_workstream_overview`, `get_workstream_edited_files`, `list_recent_sessions`, `update_session_board`, `schedule_wakeup` | Cross-session context. |
+| `get_session_summary`, `get_workstream_overview`, `get_workstream_edited_files`, `list_recent_sessions`, `update_session_board`, `update_session_boards`, `schedule_wakeup` | Cross-session context. |
 | `create_session`, `spawn_session`, `send_prompt`, `respond_to_prompt`, `get_session_status`, `get_session_result`, `list_spawned_sessions`, `list_worktrees` | Child-session orchestration. |
 
 ### nimbalyst-trackers

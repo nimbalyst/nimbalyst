@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
 import { applySessionArchivePin, type SessionArchivePinDeps } from '../sessionBoardArchivePin';
+import { applySessionBoardBatch, type SessionBoardBatchDeps } from '../sessionBoardBatch';
 
 function makeDeps(sessions: Record<string, { workspacePath: string }>, subtree: string[] = []) {
   const deps: SessionArchivePinDeps = {
@@ -37,5 +38,45 @@ describe('update_session_board archive and pin (#1931, #1940)', () => {
     await expect(applySessionArchivePin(deps, { sessionId: 'other', callerSessionId: 'c', workspaceId: '/p', archived: true }))
       .rejects.toThrow(/not found/);
     expect(deps.updateMetadata).not.toHaveBeenCalled();
+  });
+});
+
+describe('update_session_boards batch', () => {
+  function makeBatchDeps(sessions: Record<string, { workspacePath: string; title?: string; tags?: string[] }>) {
+    const deps: SessionBoardBatchDeps = {
+      ...makeDeps(sessions),
+      getMany: vi.fn(async (ids: string[]) => ids.filter((id) => sessions[id]).map((id) => ({
+        id, title: sessions[id].title, metadata: { tags: sessions[id].tags },
+      }))),
+      updateBoardMetadata: vi.fn(async () => {}),
+    };
+    return deps;
+  }
+
+  it('applies each entry with one bulk read, merges addTags/removeTags, and reports bad entries without failing the rest', async () => {
+    const deps = makeBatchDeps({
+      a: { workspacePath: '/p', tags: ['x', 'old'] },
+      b: { workspacePath: '/p' },
+      other: { workspacePath: '/elsewhere' },
+    });
+    const results = await applySessionBoardBatch(deps, {
+      callerSessionId: 'c',
+      workspaceId: '/p',
+      updates: [
+        { sessionId: 'a', phase: 'complete', addTags: ['y', 'x'], removeTags: ['old'] },
+        { sessionId: 'missing', phase: 'complete' },
+        { sessionId: 'b', phase: 'bogus' },
+        { sessionId: 'other', archived: true },
+        { sessionId: 'a', phase: 'planning' },
+      ],
+    });
+    expect(deps.getMany).toHaveBeenCalledTimes(1);
+    expect(deps.updateBoardMetadata).toHaveBeenCalledTimes(1);
+    expect(deps.updateBoardMetadata).toHaveBeenCalledWith('a', { phase: 'complete', tags: ['x', 'y'] });
+    expect(deps.broadcast).toHaveBeenCalledWith('a', { phase: 'complete', tags: ['x', 'y'] });
+    expect(deps.updateMetadata).not.toHaveBeenCalled();
+    expect(results.map((r) => [r.sessionId, r.ok])).toEqual([
+      ['a', true], ['missing', false], ['b', false], ['other', false], ['a', false],
+    ]);
   });
 });

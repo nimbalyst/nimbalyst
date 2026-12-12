@@ -104,24 +104,21 @@ Each item's `id` MUST be the `sessionId` so Step 6 can apply changes directly fr
 
 After the phase pass, find sessions whose phase is `complete` (re-run `list_recent_sessions` if needed) and offer them as archive candidates.
 
-**Archiving is a UI action, not an MCP one.** The tools here can change phase and tags but cannot set the archived flag. So:
-1. List the `complete` sessions as archive candidates -- one line each.
-2. Tell the user to archive them from the **Sessions board**: right-click a session (or multi-select) and choose **Archive**.
-3. Offer to tag the candidates with `archived-candidate` (via `update_session_board`) so they are easy to find and bulk-archive in the UI.
+1. List the `complete` sessions as archive candidates and ask which to archive (a `PromptForUserInput` multiSelect whose item ids are the `sessionId`s).
+2. Archive the approved ones in one `update_session_boards` call with `archived: true` per entry. Archiving also stops the session's children.
 
-Never claim a session was archived -- you can only flag candidates.
+Never archive a session the user did not approve.
 
 ## Step 6 -- apply approved phase/tag changes
 
-Read the `PromptForUserInput` response (keyed by field id: `moveToComplete`, `moveToValidating`, `wrongPhase`; each value is the array of still-checked session IDs). For each selected session:
+Read the `PromptForUserInput` response (keyed by field id: `moveToComplete`, `moveToValidating`, `wrongPhase`; each value is the array of still-checked session IDs). Apply every approved change in **one** `update_session_boards` call, one entry per session: `{ sessionId, phase, addTags?, removeTags? }`. It takes up to 500 entries, applies each independently, and returns `ok` or the error per session. Use `update_session_board` only for a single session.
 
-- Use `update_session_board` with the `sessionId` to set `phase` and/or `tags`. **This is the only tool that takes a `sessionId`** -- use it for every cross-session update.
 - **Never** use `update_session_meta` here -- it has no `sessionId` and silently edits the *current* session instead of the target, mis-flagging this cleanup session itself.
-- `update_session_board` `tags` is a full replacement, not a delta. To add/remove a tag while keeping the rest, merge against the tags you read in Step 1 and pass the full array.
+- Use `addTags` / `removeTags` to change tags. `tags` replaces the whole list; do not use it here.
 - Only set `phase: "complete"` for sessions the user left checked under `moveToComplete`.
 - **Never** pass `phase: null` -- that removes the session from the board, which is not what was asked.
 
-Print one confirmation line per session: `{title} -> {newPhase}` (and any tag changes).
+Report the tool's `Updated N of M` line and list every failed entry with its error.
 
 ## Constraints
 

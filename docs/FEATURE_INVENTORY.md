@@ -503,6 +503,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Session context (summaries, workstream overview, recent sessions, edited files, scheduled wakeups)
 - Session naming (name, tags, phase)
 - Session board (`update_session_board`): an agent can archive, unarchive, pin and unpin sessions in its own workspace; a successor session started beside its caller keeps the caller's pin
+- Batch session board (`update_session_boards`): an agent can change phase, tags (replace, add or remove), archive and pin state for up to 500 sessions in one call, with a per-session result
 - Meta-agent (`create_session`, `spawn_session`, `send_prompt`, `notify_user`, `respond_to_prompt`, `get_session_status`, `get_session_result`, `list_spawned_sessions`, `list_worktrees`) — lets a session spawn and orchestrate child, sibling, or isolated sessions and send bounded OS notifications when the user has authorized an attention signal
 - Settings control (`settings_get_overview`, `workspace_create`, `workspace_open`, `sync_set_for_project`, `appearance_set_theme`, `analytics_set_enabled`, `ai_set_default_model`, `features_toggle`, `extension_set_enabled`, `tracker_set_sync_policy`, etc.) — lets the agent change Nimbalyst settings through a curated, allow-listed surface; never exposes API keys or auth credentials; kill-switch via `settingsAgentToolsDisabled`
 - Developer tools (extension lifecycle, database query, log access, renderer eval, environment info)
