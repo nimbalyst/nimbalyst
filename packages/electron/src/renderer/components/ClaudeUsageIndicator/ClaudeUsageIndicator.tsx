@@ -17,7 +17,8 @@ import { ClaudeUsagePopover } from './ClaudeUsagePopover';
 import { claudeUsageHeadline } from '../../../shared/claudeUsage';
 import { refreshClaudeUsage } from '../../store/listeners/claudeUsageListeners';
 
-const OUTER_RING_RADIUS = 14;
+// The headline window always occupies the outer ring.
+const RING_RADIUS = 14;
 const INNER_RING_RADIUS = 8.5;
 const MAX_RADIAL_STEP = 4;
 const MAX_RING_STROKE_WIDTH = 2.5;
@@ -43,14 +44,14 @@ function withRingGeometry(rings: UsageRing[]): RingGeometry[] {
     ? 0
     : Math.min(
         MAX_RADIAL_STEP,
-        (OUTER_RING_RADIUS - INNER_RING_RADIUS) / (rings.length - 1)
+        (RING_RADIUS - INNER_RING_RADIUS) / (rings.length - 1)
       );
   const strokeWidth = rings.length === 1
     ? MAX_RING_STROKE_WIDTH
     : Math.min(MAX_RING_STROKE_WIDTH, radialStep * 0.7);
 
   return rings.map((ring, index) => {
-    const radius = OUTER_RING_RADIUS - radialStep * index;
+    const radius = RING_RADIUS - radialStep * index;
     return {
       ...ring,
       radius,
