@@ -5,8 +5,9 @@
  * -> real `execFile` and real (or fake) git. Row ids are from the pre-mortem of
  * the change that added the runner.
  */
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { execFileSync } from 'node:child_process';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { execFileSync, fork } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,9 +24,10 @@ import {
   type RecordedSpawn, type SpawnSide,
 } from './gitRunnerHarness';
 
-const { side, spawns, hooks } = vi.hoisted(() => ({
+const { side, spawns, hooks, heldSpawns } = vi.hoisted(() => ({
   side: { inRunner: false } as SpawnSide,
   spawns: [] as RecordedSpawn[],
+  heldSpawns: [] as Array<() => void>,
   hooks: { beforeRunnerSpawn: undefined as undefined | (() => void) },
 }));
 
@@ -33,6 +35,10 @@ vi.mock('child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('child_process')>();
   const execFile = vi.fn((file: string, args: string[], options: Record<string, unknown>, callback: unknown) => {
     spawns.push({ file, args: [...args], options: { ...options }, inRunner: side.inRunner });
+    if (side.inRunner && args[0] === 'hold-for-concurrency') {
+      heldSpawns.push(() => (callback as (error: null, stdout: string, stderr: string) => void)(null, args[1], ''));
+      return;
+    }
     if (side.inRunner) hooks.beforeRunnerSpawn?.();
     // A utility process's env is fixed at fork: a runner spawn that passes no
     // env sees that one, not main's live process.env.
@@ -64,6 +70,11 @@ beforeAll(() => {
   fakeEnv = { ...gitSandboxEnv(), PATH: `${fakeDir}${path.delimiter}${process.env.PATH ?? ''}` };
 });
 
+afterAll(() => {
+  if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
+  if (fakeDir) fs.rmSync(fakeDir, { recursive: true, force: true });
+});
+
 afterEach(() => {
   setGitRunTransport(null);
   vi.useRealTimers();
@@ -71,6 +82,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   hooks.beforeRunnerSpawn = undefined;
   spawns.length = 0;
+  heldSpawns.length = 0;
 });
 
 /** Callback-style `execFile`, plus the stdout/stderr the promisified form adds. */
@@ -94,6 +106,79 @@ function settleOf<T>(promise: Promise<T>) {
 
 const runnerSpawns = () => spawns.filter((s) => s.inRunner);
 const mainSpawns = () => spawns.filter((s) => !s.inRunner);
+
+it.skipIf(process.platform !== 'linux')('a runner crash terminates an active git child without main signalling its PID', async (context) => {
+  // Run the real utility entry behind Node IPC, isolated from the harness mocks.
+  const { build } = await import('esbuild');
+  const entry = path.join(scratch, 'runner.cjs');
+  await build({
+    entryPoints: [fileURLToPath(new URL('../gitRunnerEntry.ts', import.meta.url))],
+    bundle: true, platform: 'node', outfile: entry,
+    banner: { js: `process.parentPort = {
+      on: (name, listener) => process.on(name, data => listener({ data })),
+      postMessage: message => process.send(message)
+    };` },
+  });
+  const bin = fs.mkdtempSync(path.join(scratch, 'bin-'));
+  const marker = path.join(bin, 'pid');
+  fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\necho $$ > pid\nexec /bin/sleep 15\n', { mode: 0o755 });
+  const child = fork(entry, [], { execArgv: [], env: gitSandboxEnv() });
+  let ready = false;
+  let unavailable = false;
+  child.on('message', (message: { type: string }) => {
+    if (message.type === 'ready') ready = true;
+    if (message.type === 'unavailable') unavailable = true;
+  });
+  try {
+    await until(() => ready, 'runner handshake');
+    child.send({ type: 'run', id: 1, args: ['status'], options: { cwd: bin, env: { PATH: bin } } });
+    await until(() => unavailable || (fs.existsSync(marker) && fs.statSync(marker).size > 0), 'git child');
+    if (unavailable) return context.skip('setpriv parent-death signal unsupported');
+    const pid = Number(fs.readFileSync(marker, 'utf8'));
+    expect(pid).toBeGreaterThan(1);
+    const alive = () => {
+      try {
+        // A zombie has exited but awaits reaping by the container init process.
+        return !fs.readFileSync('/proc/' + pid + '/stat', 'utf8').includes(') Z ');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        throw error;
+      }
+    };
+    expect(alive()).toBe(true);
+    expect(child.kill('SIGKILL')).toBe(true);
+    await until(() => !alive(), 'git to exit after runner loss', 5000);
+  } finally {
+    if (!child.killed) child.kill();
+  }
+});
+
+it('retries only the command that failed to launch and keeps the runner available', async () => {
+  const h = startHarnessRunner(side);
+  const child = await h.up();
+  child.pauseUp();
+  const call = runGit(['--version']);
+  child.deliverLate({ type: 'retry', id: child.runIds()[0] });
+  child.resumeUp();
+  await expect(call).resolves.toMatchObject({ stdout: expect.stringContaining('git version') });
+  await runGit(['--version']);
+  expect(mainSpawns()).toHaveLength(1);
+  expect(h.runner.supervisor.state).toBe('ready');
+  h.runner.stop();
+});
+
+it('falls back permanently when the runner cannot guard its git children', async () => {
+  const h = startHarnessRunner(side);
+  const child = await h.up();
+  child.pauseUp();
+  const call = runGit(['--version']);
+  child.deliverLate({ type: 'unavailable' });
+  expect(h.runner.supervisor.state).toBe('stopped');
+  await expect(call).resolves.toMatchObject({ stdout: expect.stringContaining('git version') });
+  await runGit(['--version']);
+  expect(mainSpawns()).toHaveLength(2);
+  expect(h.launch).toHaveBeenCalledTimes(1);
+});
 
 describe.skipIf(!posix)('git runner protocol (harness)', () => {
   describe('PM-1: error shapes match callback execFile on both paths', () => {
@@ -327,9 +412,7 @@ describe.skipIf(!posix)('git runner protocol (harness)', () => {
     ];
     it.each(variants)('%s', async (_label, options) => {
       const h = startHarnessRunner(side, { ...options, timing: { ...FAST, respawnBackoffMs: [60_000] } });
-      const started = performance.now();
       await expect(runGit(['sleep-print', '0', 'ok'], { env: fakeEnv, timeout: 5000 })).resolves.toEqual({ stdout: 'ok', stderr: '' });
-      expect(performance.now() - started).toBeLessThan(1000);
       expect(mainSpawns()).toHaveLength(1);
       await until(() => h.runner.supervisor.state === 'restarting', 'the failed start');
       await expect(runGit(['sleep-print', '0', 'again'], { env: fakeEnv })).resolves.toEqual({ stdout: 'again', stderr: '' });
@@ -342,12 +425,10 @@ describe.skipIf(!posix)('git runner protocol (harness)', () => {
   });
 
   it('PM-14 (Q1): calls made while the runner is first starting run in process without waiting', async () => {
-    const h = startHarnessRunner(side, { behaviours: [{ readyDelayMs: 1500 }] });
-    const started = performance.now();
+    const h = startHarnessRunner(side, { behaviours: [{ neverReady: true }] });
     for (let i = 0; i < 5; i++) {
       await expect(runGit(['sleep-print', '0', `call ${i}`], { env: fakeEnv })).resolves.toMatchObject({ stdout: `call ${i}` });
     }
-    expect(performance.now() - started).toBeLessThan(1000);
     expect(h.runner.supervisor.state).toBe('starting');
     expect(h.launch).toHaveBeenCalledTimes(1);
     expect(mainSpawns()).toHaveLength(5);
@@ -517,11 +598,11 @@ describe.skipIf(!posix)('git runner protocol (harness)', () => {
   it('PM-21: the runner runs calls concurrently', async () => {
     const h = startHarnessRunner(side);
     await h.up();
-    const started = performance.now();
-    // In series the six calls take at least 6 s. Run together they take about
-    // 1 s, which leaves 2 s for spawn overhead on a loaded machine.
-    await Promise.all(Array.from({ length: 6 }, (_, i) => runGit(['sleep-print', '1', String(i)], { env: fakeEnv })));
-    expect(performance.now() - started).toBeLessThan(3000);
+    const calls = Array.from({ length: 6 }, (_, i) => runGit(['hold-for-concurrency', String(i)]));
+    await flushPorts();
+    expect(heldSpawns).toHaveLength(6);
+    for (const release of heldSpawns.reverse()) release();
+    expect((await Promise.all(calls)).map((r) => r.stdout)).toEqual(['0', '1', '2', '3', '4', '5']);
     expect(runnerSpawns()).toHaveLength(6);
     h.runner.stop();
   });
@@ -554,13 +635,11 @@ describe.skipIf(!posix)('git runner protocol (harness)', () => {
   it('PM-25: stop() kills the runner, settles pending calls in process, and never forks again', async () => {
     const h = startHarnessRunner(side, { timing: FAST });
     const child = await h.up();
-    // The pending git takes 1 s, so a stop() that waited for it could not
-    // return inside the bound below; starting its re-run in process can.
-    const pending = runGit(['sleep-print', '1', 'pending at quit'], { env: fakeEnv, timeout: 5000 });
-    await until(() => runnerSpawns().length === 1, 'the runner to start git');
-    const started = performance.now();
+    child.pauseUp();
+    const pending = runGit(['sleep-print', '0', 'pending at quit'], { env: fakeEnv, timeout: 5000 });
+    await until(() => child.heldCount > 0, 'the held reply');
     h.runner.stop();
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(mainSpawns()).toHaveLength(1);
     expect(child.kills).toBe(1);
     await expect(pending).resolves.toEqual({ stdout: 'pending at quit', stderr: '' });
     await flushPorts();

@@ -156,9 +156,16 @@ export function createGitRunner(options: CreateGitRunnerOptions): GitRunner {
   }
 
   function handleReply(message: GitRunReply, token: ChildToken): void {
-    if (message?.type !== 'result' && message?.type !== 'failure') return;
+    // The supervisor filters stale children before forwarding their messages.
+    if (message?.type === 'unavailable') {
+      options.log.info('[GitRunner] parent-death guard unavailable, running git in process');
+      supervisor.stop(); // onLost retries any calls sent during the handshake.
+      return;
+    }
+    if (message?.type !== 'result' && message?.type !== 'failure' && message?.type !== 'retry') return;
     const call = pending.get(message.id);
     if (!call || call.token !== token) return;
+    if (message.type === 'retry') return rerunInProcess(call);
     settle(call);
     if (message.type === 'result') call.resolve({ stdout: message.stdout, stderr: message.stderr });
     else call.reject(deserializeGitError(message.error));

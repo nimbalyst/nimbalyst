@@ -73,7 +73,10 @@ beforeAll(() => {
   }
 });
 
-afterAll(() => { fs.rmSync(scratch, { recursive: true, force: true }); });
+afterAll(() => {
+  if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
+  if (fakeDir) fs.rmSync(fakeDir, { recursive: true, force: true });
+});
 
 beforeEach(() => { sandboxProcessEnv(); });
 
@@ -84,7 +87,7 @@ afterEach(() => {
   spawns.length = 0;
 });
 
-describe.skipIf(!posix)('migrated call sites through the runner', () => {
+describe('migrated call sites through the runner', () => {
   it('PM-2: an unborn repository still gets a shell baseline through the runner (exit code 1 stays a number)', async () => {
     const repo = makeRepo('unborn', { commit: false });
     const h = startHarnessRunner(side);
@@ -116,7 +119,7 @@ describe.skipIf(!posix)('migrated call sites through the runner', () => {
     h.runner.stop();
   });
 
-  it('PM-4: a git that outlasts the attempt is killed by the runner, retried once inside the shared deadline, and main\'s backstop does not fire first', async () => {
+  it.skipIf(!posix)('PM-4: a git that outlasts the attempt is killed by the runner, retried once inside the shared deadline, and main\'s backstop does not fire first', async () => {
     const repo = makeRepo('slow', { commit: true });
     vi.stubEnv('PATH', `${fakeDir}${path.delimiter}${process.env.PATH ?? ''}`);
     vi.stubEnv('FAKE_GIT_HANG_ON', 'worktree');
@@ -148,7 +151,7 @@ describe.skipIf(!posix)('migrated call sites through the runner', () => {
     h.runner.stop();
   });
 
-  it('PM-5: an untracked expansion without a timeout gets no main deadline and resolves after a slow git', async () => {
+  it.skipIf(!posix)('PM-5: an untracked expansion without a timeout gets no main deadline and resolves after a slow git', async () => {
     const repo = makeRepo('untracked', { commit: true });
     fs.mkdirSync(path.join(repo, 'newdir', 'deep'), { recursive: true });
     fs.writeFileSync(path.join(repo, 'newdir', 'a.md'), 'a\n');
@@ -169,11 +172,9 @@ describe.skipIf(!posix)('migrated call sites through the runner', () => {
 
   it('PM-14 (Q1): the first shell baseline while the runner is still starting runs in process and is captured in time', async () => {
     const repo = makeRepo('first-command', { commit: true });
-    const h = startHarnessRunner(side, { behaviours: [{ readyDelayMs: 1500 }] });
-    const started = performance.now();
+    const h = startHarnessRunner(side, { behaviours: [{ neverReady: true }] });
     const baseline = await prepareShellCheckoutBaseline(repo);
     expect(baseline).toBeDefined();
-    expect(performance.now() - started).toBeLessThan(1250);
     expect(h.runner.supervisor.state).toBe('starting');
     expect(mainSpawns().length).toBeGreaterThanOrEqual(5);
     expect(runnerSpawns()).toHaveLength(0);

@@ -49,6 +49,17 @@ describe('PM-27: packaged utility-process entries', () => {
     expect(findMissingUtilityEntries(tree.list, tree.read)).toEqual([]);
   });
 
+  it('checks nested chunks once even if they require one another', async () => {
+    const tree = await packagedTree('nested', {
+      'out/main/gitRunner.js': 'require("./chunks/a.js");',
+      'out/main/chunks/a.js': 'require("./b.js");',
+      'out/main/chunks/b.js': 'require("./a.js"); require("./missing.js");',
+    });
+    expect(findMissingUtilityEntries(tree.list, tree.read)).toEqual([
+      'out/main/chunks/missing.js (required by out/main/chunks/b.js)',
+    ]);
+  });
+
   it('fails when the runner file is missing', async () => {
     const tree = await packagedTree('no-runner', { 'out/main/index.js': '' });
     expect(findMissingUtilityEntries(tree.list, tree.read)).toEqual(['out/main/gitRunner.js']);

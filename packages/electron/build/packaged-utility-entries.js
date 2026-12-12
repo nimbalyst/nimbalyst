@@ -28,7 +28,9 @@ function normalize(file) {
 function findMissingUtilityEntries(files, readFile, entries = UTILITY_PROCESS_ENTRIES) {
   const present = new Set(files.map(normalize));
   const missing = [];
-  for (const entry of entries) {
+  // Set iteration visits newly discovered chunks and breaks require cycles.
+  const pending = new Set(entries);
+  for (const entry of pending) {
     if (!present.has(entry)) {
       missing.push(entry);
       continue;
@@ -37,6 +39,7 @@ function findMissingUtilityEntries(files, readFile, entries = UTILITY_PROCESS_EN
     for (const match of code.matchAll(REQUIRE_RELATIVE)) {
       const required = path.posix.normalize(path.posix.join(path.posix.dirname(entry), match[1]));
       if (!present.has(required)) missing.push(`${required} (required by ${entry})`);
+      else if (/\.c?js$/.test(required)) pending.add(required);
     }
   }
   return missing;

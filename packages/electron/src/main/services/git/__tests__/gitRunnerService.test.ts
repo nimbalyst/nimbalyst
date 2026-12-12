@@ -42,6 +42,7 @@ vi.mock('child_process', async (importOriginal) => {
 const children: HarnessChild[] = [];
 
 beforeEach(() => {
+  vi.spyOn(process, 'kill').mockReturnValue(true);
   vi.mocked(utilityProcess.fork).mockImplementation((() => {
     const child = new HarnessChild(side);
     children.push(child);
@@ -51,6 +52,7 @@ beforeEach(() => {
 
 afterEach(() => {
   shutdownGitRunner();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
   children.length = 0;
   spawns.length = 0;
@@ -59,8 +61,15 @@ afterEach(() => {
 const version = () => runGit(['--version']);
 
 describe('git runner wiring', () => {
+  it.each(['darwin', 'win32'] as const)('keeps git in process on %s', async (platform) => {
+    configureGitRunner({}, platform);
+    await version();
+    expect(utilityProcess.fork).not.toHaveBeenCalled();
+    expect(spawns.map((s) => s.inRunner)).toEqual([false]);
+  });
+
   it('PM-16: NIMBALYST_GIT_RUNNER=off keeps every call in process and never forks', async () => {
-    configureGitRunner({ NIMBALYST_GIT_RUNNER: 'off' });
+    configureGitRunner({ NIMBALYST_GIT_RUNNER: 'off' }, 'linux');
     for (let i = 0; i < 3; i++) await expect(version()).resolves.toMatchObject({ stdout: expect.stringContaining('git version') });
     expect(utilityProcess.fork).not.toHaveBeenCalled();
     expect(spawns.map((s) => s.inRunner)).toEqual([false, false, false]);
@@ -68,7 +77,7 @@ describe('git runner wiring', () => {
   });
 
   it.each([['unset', {}], ['another value', { NIMBALYST_GIT_RUNNER: 'on' }]])('PM-16: %s uses the runner, forked lazily on the first call', async (_label, env) => {
-    configureGitRunner(env as NodeJS.ProcessEnv);
+    configureGitRunner(env as NodeJS.ProcessEnv, 'linux');
     expect(utilityProcess.fork).not.toHaveBeenCalled();
     await version();
     expect(utilityProcess.fork).toHaveBeenCalledWith('/app/out/main/gitRunner.js', [], { serviceName: 'nimbalyst-git-runner', stdio: 'pipe' });
@@ -79,7 +88,7 @@ describe('git runner wiring', () => {
   });
 
   it('README 5: the runner\'s stdio goes to the main log with a [GitRunner] prefix', async () => {
-    configureGitRunner({});
+    configureGitRunner({}, 'linux');
     await version();
     children[0].stderr.write('warning from the runner\n');
     children[0].stdout.write('note from the runner\n');
@@ -90,7 +99,7 @@ describe('git runner wiring', () => {
 
   it('PM-24 (optional row): before app ready nothing is forked', async () => {
     vi.mocked(app.isReady).mockReturnValue(false);
-    configureGitRunner({});
+    configureGitRunner({}, 'linux');
     await version();
     expect(utilityProcess.fork).not.toHaveBeenCalled();
     vi.mocked(app.isReady).mockReturnValue(true);
@@ -99,7 +108,7 @@ describe('git runner wiring', () => {
   });
 
   it('PM-25: shutdownGitRunner kills the runner, settles pending calls without logging, and later calls run in process', async () => {
-    configureGitRunner({});
+    configureGitRunner({}, 'linux');
     await version();
     await until(() => vi.mocked(logger.main.info).mock.calls.some(([line]) => String(line).includes('[GitRunner] ready')), 'the runner');
     spawns.length = 0;
@@ -115,7 +124,7 @@ describe('git runner wiring', () => {
   });
 
   it('ADV-T-3: a quit that skips before-quit (quit-and-install, app.exit) still stops the runner, so its exit is not logged as a crash', async () => {
-    configureGitRunner({});
+    configureGitRunner({}, 'linux');
     await version();
     await until(() => vi.mocked(logger.main.info).mock.calls.some(([line]) => String(line).includes('[GitRunner] ready')), 'the runner');
     // Electron emits quit on every path, then the runner's exit reaches JS.

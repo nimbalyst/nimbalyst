@@ -4,6 +4,6 @@
  * `electron-log`, `utils/logger` or `utils/store`; the build fails if it does.
  */
 import { connectToParentPort } from '../../utilityProcess/childConnection';
-import { startGitRunner } from './gitRunnerRuntime';
+import { startLinuxGitRunner } from './gitRunnerRuntime';
 
-startGitRunner(connectToParentPort('GitRunner'));
+startLinuxGitRunner(connectToParentPort('GitRunner'));

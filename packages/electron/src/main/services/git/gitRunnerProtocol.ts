@@ -37,6 +37,8 @@ export interface GitRunRequest {
 
 /** runner -> main */
 export type GitRunReply =
+  | { type: 'unavailable' }
+  | { type: 'retry'; id: number }
   | { type: 'result'; id: number; stdout: string; stderr: string }
   | { type: 'failure'; id: number; error: SerializedGitError };
 

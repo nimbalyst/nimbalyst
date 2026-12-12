@@ -44,8 +44,6 @@ const realSetTimeout = globalThis.setTimeout;
 let pidSeq = 7000;
 
 export interface HarnessBehaviour {
-  /** Send `ready` this long after spawn (real time). */
-  readyDelayMs?: number;
   /** Exit with this code right after spawn, before `ready`. */
   exitBeforeReady?: number;
   /** Spawn but never start the runner module. */
@@ -79,9 +77,7 @@ export class HarnessChild extends EventEmitter implements SupervisedChild {
       this.emit('spawn');
       if (behaviour.exitBeforeReady !== undefined) { this.exit(behaviour.exitBeforeReady); return; }
       if (behaviour.neverReady) return;
-      const start = () => { if (this.alive) startGitRunner(createChildConnection(port)); };
-      if (behaviour.readyDelayMs) realSetTimeout(start, behaviour.readyDelayMs);
-      else start();
+      if (this.alive) startGitRunner(createChildConnection(port));
     });
   }
 
@@ -165,6 +161,8 @@ export function startHarnessRunner(side: SpawnSide, options: {
   }));
   const log = { info: vi.fn(), warn: vi.fn() };
   const runner = createGitRunner({
+    // Harness and worker PIDs are synthetic and can belong to unrelated processes.
+    killProcess: vi.fn(),
     launch,
     isAppReady: options.isAppReady ?? (() => true),
     log,
