@@ -57,7 +57,7 @@ import {
   type PromptKind,
   type TraySessionInfo,
 } from './fleetSnapshot';
-import { buildFleetActivityPayload } from './fleetActivity';
+import { buildFleetActivityPayload, RecentFinishes } from './fleetActivity';
 import { FleetActivityPublisher } from './fleetActivityPublisher';
 import { isFleetActivityAvailable, sendFleetActivity } from '../services/ai/fleetActivityPush';
 import { isIdleView, StripStateMachine, stripViewKey, type StripView } from './stripStateMachine';
@@ -225,6 +225,8 @@ export class TrayManager {
   private stateUnsubscribe: (() => void) | null = null;
   private menuRebuildTimer: NodeJS.Timeout | null = null;
   private lingerTimers: Map<string, NodeJS.Timeout> = new Map();
+  /** Finishes the phone card keeps for its window after the cache evicts them. */
+  private recentFinishes = new RecentFinishes();
   private database: DatabaseWorker | null = null;
   private themeListener: (() => void) | null = null;
 
@@ -672,6 +674,7 @@ export class TrayManager {
         session.isStreaming = event.type === 'session:streaming';
         // Clear any linger timer if session restarts
         this.clearLingerTimer(event.sessionId);
+        this.recentFinishes.forget(event.sessionId);
         // The one moment a stale `phase` is guaranteed to cost something: the
         // session is about to be judged by it. Bounded to the transition rather
         // than every `session:streaming` tick, which fires throughout a turn and
@@ -704,6 +707,8 @@ export class TrayManager {
             session.hasUnread = true;
           }
 
+          this.recentFinishes.record(session);
+
           // Start linger timer -- remove from cache after COMPLETED_LINGER_MS
           this.startLingerTimer(event.sessionId);
         }
@@ -726,6 +731,7 @@ export class TrayManager {
         // Remove immediately -- interrupted sessions don't need tray visibility
         this.sessionCache.delete(event.sessionId);
         this.clearLingerTimer(event.sessionId);
+        this.recentFinishes.forget(event.sessionId);
         break;
       }
 
@@ -1168,7 +1174,11 @@ export class TrayManager {
     const now = Date.now();
     const snapshot = this.buildFleetSnapshot(now);
     this.fleetPublisher.submit(
-      buildFleetActivityPayload(snapshot, this.sessionCache.values(), now),
+      buildFleetActivityPayload(
+        snapshot,
+        this.recentFinishes.withLive(this.sessionCache.values(), now),
+        now,
+      ),
     );
   }
 

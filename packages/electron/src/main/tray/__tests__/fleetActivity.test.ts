@@ -7,6 +7,7 @@ import {
   FLEET_ACTIVITY_UNREAD_WINDOW_MS,
   isFleetActive,
   rankFleetActivityRows,
+  RecentFinishes,
 } from '../fleetActivity';
 import {
   FLEET_PUBLISH_DEBOUNCE_MS,
@@ -178,6 +179,29 @@ describe('buildFleetActivityPayload', () => {
     const later = NOW + 2;
     const quiet = buildFleetActivityPayload(deriveFleetSnapshot(sessions, 4, { now: later }), sessions, later);
     expect(isFleetActive(quiet)).toBe(false);
+  });
+
+  // TrayManager only sets hasUnread when no project window has focus, and evicts
+  // a read completed session from its cache. Either one used to make the last
+  // finish a quiet snapshot, and the server dismissed the card before the
+  // phone ever showed the session as finished (NIM-7934).
+  it('keeps a finished session on the card for the window even after it is read and evicted', () => {
+    const recent = new RecentFinishes();
+    const done = session({ sessionId: 'done', status: 'completed', completedAt: NOW - 60_000 });
+    recent.record(done);
+
+    // Finished with a window focused, then evicted from the live cache.
+    const sessions = recent.withLive([], NOW);
+    const payload = buildFleetActivityPayload(deriveFleetSnapshot([], 1, { now: NOW }), sessions, NOW);
+    expect(payload.rows.map((row) => [row.sessionId, row.state])).toEqual([['done', 'completed']]);
+    expect(isFleetActive(payload)).toBe(true);
+
+    // The live entry wins while the session is still cached, e.g. running again.
+    const rerun = session({ sessionId: 'done', status: 'running', startedAt: NOW });
+    expect(recent.withLive([rerun], NOW)).toEqual([rerun]);
+
+    const after = NOW - 60_000 + FLEET_ACTIVITY_UNREAD_WINDOW_MS;
+    expect(recent.withLive([], after)).toEqual([]);
   });
 });
 

@@ -109,12 +109,25 @@ export const FLEET_ACTIVITY_STALE_AFTER_MS = 12 * 60_000;
  */
 export const FLEET_ACTIVITY_UNREAD_WINDOW_MS = 10 * 60_000;
 
+/**
+ * Whether a session finished recently enough to keep the phone card up.
+ *
+ * Not gated on `hasUnread`: TrayManager only sets it when no project window has
+ * focus, so a session that finished while the Mac was focused (often with
+ * nobody at it) never counted, the snapshot went quiet, and the server
+ * dismissed the card before it showed the finish (NIM-7934).
+ */
+function isRecentlyFinished(session: TraySessionInfo, now: number): boolean {
+  if (session.isArchived) return false;
+  if (!session.hasUnread && session.status !== 'completed') return false;
+  const finishedAt = session.completedAt ?? session.updatedAt ?? 0;
+  return now - finishedAt < FLEET_ACTIVITY_UNREAD_WINDOW_MS;
+}
+
 function countRecentUnread(sessions: Iterable<TraySessionInfo>, now: number): number {
   let count = 0;
   for (const session of sessions) {
-    if (!session.hasUnread || session.isArchived) continue;
-    const finishedAt = session.completedAt ?? session.updatedAt ?? 0;
-    if (now - finishedAt < FLEET_ACTIVITY_UNREAD_WINDOW_MS) count += 1;
+    if (isRecentlyFinished(session, now)) count += 1;
   }
   return count;
 }
@@ -155,13 +168,7 @@ function rowStateOf(session: TraySessionInfo, now: number): FleetActivityRowStat
   if (session.status === 'running' && session.phase !== 'complete') {
     return isStalled(session, now) ? 'stalled' : 'running';
   }
-  if (session.hasUnread) {
-    const finishedAt = session.completedAt ?? session.updatedAt ?? 0;
-    if (now - finishedAt < FLEET_ACTIVITY_UNREAD_WINDOW_MS) {
-      return 'completed';
-    }
-  }
-  return null;
+  return isRecentlyFinished(session, now) ? 'completed' : null;
 }
 
 function sinceOf(session: TraySessionInfo, state: FleetActivityRowState): number {
@@ -221,6 +228,40 @@ export function rankFleetActivityRows(
     rows: candidates.slice(0, limit),
     overflow: Math.max(0, candidates.length - limit),
   };
+}
+
+/**
+ * Sessions that finished within the window, kept after the tray cache drops them.
+ *
+ * The tray cache evicts a completed session 60 seconds after it finishes, or as
+ * soon as it is read, because the menu only lists what needs attention. The
+ * phone card shows recent finishes for the whole window, so it keeps its own
+ * copy instead of changing what the menu lists.
+ */
+export class RecentFinishes {
+  private readonly finished = new Map<string, TraySessionInfo>();
+
+  record(session: TraySessionInfo): void {
+    this.finished.set(session.sessionId, { ...session });
+  }
+
+  forget(sessionId: string): void {
+    this.finished.delete(sessionId);
+  }
+
+  /** The live sessions plus retained finishes the cache no longer holds. A live entry always wins. */
+  withLive(live: Iterable<TraySessionInfo>, now: number): TraySessionInfo[] {
+    const sessions = [...live];
+    const liveIds = new Set(sessions.map((session) => session.sessionId));
+    for (const [sessionId, session] of this.finished) {
+      if (!isRecentlyFinished(session, now)) {
+        this.finished.delete(sessionId);
+      } else if (!liveIds.has(sessionId)) {
+        sessions.push(session);
+      }
+    }
+    return sessions;
+  }
 }
 
 /**

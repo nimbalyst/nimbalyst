@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- The iPhone Live Activity shows a session that finished in the last 10 minutes even if a Nimbalyst window had focus when it finished or the session was already read. Previously the card could end as the last session finished, without showing it as finished.
 
 ### Removed
 <!-- Removed features go here -->
