@@ -41,10 +41,14 @@ struct FleetRowView: View {
         HStack(spacing: 10) {
             FleetStateDot(state: row.state)
             VStack(alignment: .leading, spacing: 2) {
+                // Middle truncation: sibling sessions share a prefix
+                // ("Effort 3: mobile onboarding - ...") and differ at the end,
+                // so the end is the part worth keeping.
                 Text(row.title)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
+                    .truncationMode(.middle)
                 HStack(spacing: 5) {
                     Text(row.reason)
                         .font(.system(size: 11.5, weight: .semibold))
@@ -58,13 +62,17 @@ struct FleetRowView: View {
                     }
                 }
             }
-            Spacer(minLength: 6)
+            // The title takes every point the timer and chevron do not need.
+            // A `Spacer` here split the leftover width with the title and cut
+            // it off with empty space still showing beside it.
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(1)
             timer
             Image(systemName: "chevron.right")
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.32))
         }
-        .padding(.vertical, 7)
+        .padding(.vertical, 5)
         .padding(.horizontal, isTop ? 8 : 2)
         .background(
             RoundedRectangle(cornerRadius: 10).fill(rowBackground)
@@ -83,14 +91,19 @@ struct FleetRowView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(.white.opacity(0.5))
+                .fixedSize()
         } else if row.state.usesRelativeTime {
-            // Failures and completions read as "when" ("2m ago"), not a
-            // duration anyone is waiting out.
-            Text(row.sinceDate, style: .relative)
+            // Failures and completions read as "when", not a duration anyone is
+            // waiting out. The clock time, not a relative label: `.relative`
+            // renders "9 min, 20 sec" and the one-field form "42 seconds ago",
+            // both wide enough to cut the title to a dozen characters. A clock
+            // time stays short and stays true without another push.
+            Text(row.sinceDate, style: .time)
                 .font(.system(size: 12))
                 .monospacedDigit()
                 .foregroundStyle(.white.opacity(0.55))
                 .lineLimit(1)
+                .fixedSize()
         } else {
             // On-device and free: this is the only element allowed to change
             // without a push, which is exactly why the card can afford it.
@@ -99,7 +112,7 @@ struct FleetRowView: View {
                 .monospacedDigit()
                 .foregroundStyle(.white.opacity(0.85))
                 .lineLimit(1)
-                .frame(maxWidth: 62, alignment: .trailing)
+                .frame(width: 58, alignment: .trailing)
         }
     }
 }
@@ -136,9 +149,9 @@ struct FleetAllClearRow: View {
 
 /// The lock screen / banner presentation.
 ///
-/// Three rows and no rotation: the lock screen has the vertical room, so
-/// rotation would solve a problem that only exists in the island. Everything
-/// ambient — running counts, overflow — collapses into the footer.
+/// At most `lockScreenRowLimit` rows and no rotation. The system clips this
+/// presentation at 160pt, so everything else (running counts, overflow)
+/// collapses into the footer.
 struct FleetLockScreenView: View {
     let state: FleetActivityAttributes.ContentState
     let isStale: Bool
@@ -155,7 +168,7 @@ struct FleetLockScreenView: View {
                 FleetAllClearRow(state: state)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(state.rows.enumerated()), id: \.element.sessionId) { index, row in
+                    ForEach(Array(state.lockScreenRows.enumerated()), id: \.element.sessionId) { index, row in
                         if index > 0 {
                             Divider().overlay(Color.white.opacity(0.07))
                         }
@@ -170,8 +183,8 @@ struct FleetLockScreenView: View {
             footer
         }
         .padding(.horizontal, 14)
-        .padding(.top, 13)
-        .padding(.bottom, 11)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
         .opacity(isStale ? 0.62 : 1)
     }
 
@@ -218,12 +231,12 @@ struct FleetLockScreenView: View {
                 }
             }
         }
-        .padding(.bottom, 9)
+        .padding(.bottom, 7)
     }
 
     @ViewBuilder
     private var footer: some View {
-        let summary = state.footerSummary
+        let summary = state.footerSummary(shown: state.lockScreenRows)
         if !summary.isEmpty {
             HStack(spacing: 6) {
                 Circle().fill(footerDotColor).frame(width: 6, height: 6)
@@ -233,7 +246,7 @@ struct FleetLockScreenView: View {
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .padding(.top, 8)
+            .padding(.top, 7)
             .overlay(alignment: .top) {
                 Rectangle().fill(.white.opacity(0.07)).frame(height: 0.5)
             }
@@ -258,10 +271,11 @@ struct FleetLockScreenView: View {
     }
 
     private var footerDotColor: Color {
-        let shownWaiting = state.rows.filter { $0.state == .approval || $0.state == .decision }.count
-        let shownFailed = state.rows.filter { $0.state == .failed }.count
-        let shownStalled = state.rows.filter { $0.state == .stalled }.count
-        let shownRunning = state.rows.filter { $0.state == .running }.count
+        let shown = state.lockScreenRows
+        let shownWaiting = shown.filter { $0.state == .approval || $0.state == .decision }.count
+        let shownFailed = shown.filter { $0.state == .failed }.count
+        let shownStalled = shown.filter { $0.state == .stalled }.count
+        let shownRunning = shown.filter { $0.state == .running }.count
         if state.needsYou > shownWaiting { return FleetActivityPalette.approval }
         if state.failed > shownFailed { return FleetActivityPalette.failed }
         if state.stalled > shownStalled { return FleetActivityPalette.stalled }

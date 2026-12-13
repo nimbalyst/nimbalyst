@@ -135,6 +135,23 @@ final class FleetActivityTests: XCTestCase {
         )
     }
 
+    func testLockScreenFooterCountsRowsPastTheHeightCap() {
+        // Three rows do not fit under the lock screen's 160pt clip, so the
+        // third is cut from the card and must reappear in the footer.
+        let state = FleetActivityAttributes.ContentState(
+            running: 1,
+            unread: 2,
+            rows: [
+                FleetActivityRow(sessionId: "r1", title: "Run", project: "p", state: .running, since: 1),
+                FleetActivityRow(sessionId: "c1", title: "Done 1", project: "p", state: .completed, since: 2),
+                FleetActivityRow(sessionId: "c2", title: "Done 2", project: "p", state: .completed, since: 3),
+            ]
+        )
+        XCTAssertEqual(state.lockScreenRows.map(\.sessionId), ["r1", "c1"])
+        XCTAssertEqual(state.footerSummary(shown: state.lockScreenRows), "+1 more done")
+        XCTAssertEqual(state.footerSummary, "")
+    }
+
     func testHeaderStatsShowPrimaryAndSecondaryCounts() {
         XCTAssertEqual(
             FleetActivityFormatting.headerStats(needsYou: 0, failed: 0, stalled: 0, running: 1, unread: 1),
