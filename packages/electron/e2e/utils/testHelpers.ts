@@ -877,7 +877,7 @@ export async function isTabVisible(page: Page, fileName: string): Promise<boolea
  *
  * There is no blocking trust modal any more: a never-configured test folder
  * (permissionMode 'none') gets Agent-verified automatically plus a non-blocking
- * bottom notice. This writes the "Ask every time" choice through the same two
+ * trust notice. This writes the "Ask every time" choice through the same two
  * IPC calls the trust choices dialog's Save makes (persistProjectTrustChoice),
  * then clears the notice if it is showing. The trust UI itself is covered by
  * permissions/permissions.spec.ts.

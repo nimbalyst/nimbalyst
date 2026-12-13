@@ -2107,6 +2107,17 @@ export const sessionListLoadingAtom = atom<boolean>(false);
 export const sessionListWorkspaceAtom = atom<string | null>(null);
 
 /**
+ * The project whose session list the registry last loaded successfully.
+ * `sessionListLoadingAtom` is false before the first load and after a failed
+ * one, so "the registry is empty" alone does not mean the project has no
+ * sessions; this does, together with an empty registry.
+ */
+export const sessionListLoadedWorkspaceAtom = atom<string | null>(null);
+
+/** True when the registry holds no sessions. */
+export const sessionRegistryEmptyAtom = atom((get) => get(sessionRegistryAtom).size === 0);
+
+/**
  * Show archived sessions toggle.
  */
 export const showArchivedSessionsAtom = atom<boolean>(false);
@@ -2185,6 +2196,7 @@ export const refreshSessionListAtom = atom(
 
         set(sessionRegistryAtom, registry);
         set(sessionLaunchCountsAtom, result.launchedSessionCounts ?? {});
+        set(sessionListLoadedWorkspaceAtom, workspacePath);
 
         // Navigation only needs the hierarchy. Update badges once Git finishes.
         void set(refreshSessionCountsAtom, workspacePath);

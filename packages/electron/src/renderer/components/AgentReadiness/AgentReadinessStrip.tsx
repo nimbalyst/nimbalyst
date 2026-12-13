@@ -17,7 +17,7 @@ import { useAgentSignIn, useRefreshReadinessOnFocus } from './agentReadinessActi
 interface AgentReadinessStripProps {
   /** The model selected for the composer (provider-qualified id). */
   model: string | null | undefined;
-  /** Analytics surface: 'agent_session', 'agent_empty_composer', 'files_chat'. */
+  /** Analytics surface: 'agent_session', 'files_chat'. */
   surface: string;
   /**
    * Switch the composer to another model. Omit when the agent can no longer

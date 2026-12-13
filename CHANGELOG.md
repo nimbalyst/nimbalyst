@@ -18,8 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 <!-- Changes to existing functionality go here -->
 - First run no longer asks for your role or email. The start page preselects Developer mode and says what it adds, with an optional "How did you hear about Nimbalyst?"; nothing has to be answered before opening a project.
-- A project with no saved layout opens in Agent mode, and Agent mode with no session selected shows a composer (with two starter prompts while the project has no sessions) instead of a New Session button.
-- Opening a folder for the first time no longer shows a blocking trust prompt. A notice at the bottom of the window says the project is using Agent-verified when the agent is Claude Agent or Codex and the folder has no `.mcp.json` or `.claude` settings file. In any other case your first message waits for one click in that notice; "Change" opens the full list of choices. Folders you already made a trust choice for are unaffected.
+- A project with no saved layout opens in Agent mode, and Agent mode in a project with no sessions opens a new session instead of showing a New Session button.
+- Opening a folder for the first time no longer shows a blocking trust prompt. A notice at the top right of the window says the project is using Agent-verified when the agent is Claude Agent or Codex and the folder has no `.mcp.json` or `.claude` settings file. In any other case your first message waits for one click in that notice; "Change" opens the full list of choices. Folders you already made a trust choice for are unaffected.
 - A new install's default model is Claude Opus rather than the explicit 1M-context Opus. A default model you already chose is kept.
 
 ### Fixed

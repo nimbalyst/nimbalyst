@@ -20,8 +20,13 @@ import { SessionKanbanBoard } from '../TrackerMode/SessionKanbanBoard';
 import { useSuperLoopInit } from '../../hooks/useSuperLoop';
 import { AgentWorkstreamPanel, type AgentWorkstreamPanelRef } from './AgentWorkstreamPanel';
 import { WorkstreamEmptyState } from '../AgenticCoding/WorkstreamEmptyState';
-import { AgentEmptyComposer } from '../UnifiedAI/AgentEmptyComposer';
-import { sessionRegistryAtom, selectedActiveSessionIdAtom, workstreamSessionsAtom } from '../../store/atoms/sessions';
+import {
+  sessionRegistryAtom,
+  selectedActiveSessionIdAtom,
+  workstreamSessionsAtom,
+  sessionListLoadedWorkspaceAtom,
+  sessionRegistryEmptyAtom,
+} from '../../store/atoms/sessions';
 import {
   selectedWorkstreamAtom,
   setSelectedWorkstreamAtom,
@@ -76,6 +81,7 @@ import {
   selectSessionActionAtom,
   openSessionInTabActionAtom,
   createNewSessionActionAtom,
+  openFirstSessionInEmptyProjectActionAtom,
   createNewWorktreeSessionActionAtom,
   createWorktreeSessionCoreActionAtom,
   addSessionToWorktreeActionAtom,
@@ -582,6 +588,17 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
     onOpenQuickSearch?.();
   }, [sessionQuickOpenRequested, onOpenQuickSearch]);
 
+  // Agent mode in a project with no sessions opens a new session. The action
+  // checks that this project's list has loaded and is empty, and runs once.
+  const openFirstSession = useSetAtom(openFirstSessionInEmptyProjectActionAtom);
+  const sessionListLoadedFor = useAtomValue(sessionListLoadedWorkspaceAtom);
+  const hasNoSessions = useAtomValue(sessionRegistryEmptyAtom);
+  const hasSelection = !!selectedWorkstream;
+  useEffect(() => {
+    if (!isActive || hasSelection || !hasNoSessions || sessionListLoadedFor !== workspacePath) return;
+    void openFirstSession(workspacePath);
+  }, [isActive, hasSelection, hasNoSessions, sessionListLoadedFor, workspacePath, openFirstSession]);
+
   // A workstream container with no visible (unarchived) sessions has nothing to
   // show; it gets its own empty state instead of the session panel.
   const isEmptyWorkstreamSelected = useAtomValue(
@@ -625,9 +642,18 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
       />
     )
   ) : (
-    // No session selected (always the case in a project with no sessions):
-    // a composer, so the first thing a new user sees is somewhere to type.
-    <AgentEmptyComposer key={workspacePath} workspacePath={workspacePath} />
+    // No session selected. A project with no sessions does not stay here: the
+    // effect above opens a new session, so a new user lands in the ordinary
+    // session view rather than a screen of its own.
+    <div className="agent-mode-empty flex flex-col items-center justify-center h-full gap-4 text-nim-muted">
+      <p className="m-0 text-sm">Select a session or create a new one to get started</p>
+      <button
+        onClick={() => dispatchCreateNewSession({ launchSource: 'new_session_button' })}
+        className="agent-mode-new-button py-2 px-4 rounded-md border border-nim-border bg-nim-bg-secondary text-nim cursor-pointer text-sm transition-colors hover:bg-nim-bg-active"
+      >
+        New Session
+      </button>
+    </div>
   );
 
   // Content for the left side (session history). SessionHistory now reads

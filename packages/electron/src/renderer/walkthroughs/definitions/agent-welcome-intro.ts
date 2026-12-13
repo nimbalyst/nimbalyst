@@ -19,11 +19,10 @@ export const agentWelcomeIntro: WalkthroughDefinition = {
     // Show when in agent mode
     screen: 'agent',
     // Only show when there are no sessions (blank state)
-    // The first Agent-mode screen is a composer, so the tip points at it.
     condition: () => {
       const emptyState = document.querySelector('.session-history-empty');
-      const composer = document.querySelector('[data-testid="agent-empty-composer-input"]');
-      return emptyState !== null && composer !== null && isTargetValid(composer as HTMLElement);
+      const newButton = document.querySelector('[data-testid="new-dropdown-button"]');
+      return emptyState !== null && newButton !== null && isTargetValid(newButton as HTMLElement);
     },
     // Show quickly for first-time users
     delay: 1000,
@@ -34,11 +33,11 @@ export const agentWelcomeIntro: WalkthroughDefinition = {
     {
       id: 'welcome',
       target: {
-        testId: 'agent-empty-composer-input',
+        testId: 'new-dropdown-button',
       },
       title: agentWelcomeHelp.title,
       body: agentWelcomeHelp.body,
-      placement: 'bottom',
+      placement: 'right',
     },
   ],
 };

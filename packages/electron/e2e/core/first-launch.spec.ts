@@ -101,7 +101,7 @@ test('More agents on the start page opens the real Settings in this window, appl
   await expect(settings).toHaveCount(0);
 });
 
-test('opening a folder from the start page turns the same window into the project, in Agent mode with the empty composer', async () => {
+test('opening a folder from the start page turns the same window into the project, in Agent mode with a new session open', async () => {
   // Answer the native folder picker; the click below goes through the start
   // page's real "Open a folder" path (workspace-manager:open-folder-dialog).
   await electronApp.evaluate(({ dialog }, folder) => {
@@ -112,7 +112,9 @@ test('opening a folder from the start page turns the same window into the projec
 
   await page.getByTestId('start-page').getByRole('button', { name: 'Open a folder' }).click();
 
-  await expect(page.getByTestId('agent-empty-composer')).toBeVisible({ timeout: TEST_TIMEOUTS.SIDEBAR_LOAD });
+  // A project with no sessions opens the ordinary session view, not a screen of its own.
+  await expect(page.getByTestId('agent-mode-chat-input')).toBeVisible({ timeout: TEST_TIMEOUTS.SIDEBAR_LOAD });
+  await expect(page.locator('.agent-mode-empty')).toHaveCount(0);
   await expect(page.locator(PLAYWRIGHT_TEST_SELECTORS.agentModeButton)).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('start-page')).toHaveCount(0);
 
@@ -123,7 +125,7 @@ test('opening a folder from the start page turns the same window into the projec
     .toMatchObject({ mode: 'workspace', workspacePath: projectDir });
 });
 
-test('a never-configured folder gets Agent-verified by default and the bottom notice, which does not block typing', async () => {
+test('a never-configured folder gets Agent-verified by default and a notice that leaves the composer free', async () => {
   // Default trust was applied as the default, not as a user choice.
   await expect.poll(() => page.evaluate(
     (folder) => window.electronAPI.invoke('permissions:getTrustState', folder),
@@ -139,8 +141,9 @@ test('a never-configured folder gets Agent-verified by default and the bottom no
   await expect(notice).toBeVisible({ timeout: 5000 });
   await expect(notice).toHaveAttribute('data-kind', 'default_applied');
 
-  // The notice is not a modal: the composer still takes input while it shows.
-  const input = page.getByTestId('agent-empty-composer-input');
+  // The notice is not a modal and does not cover the composer: the new
+  // session's input takes a click and typing while it shows.
+  const input = page.getByTestId('agent-mode-chat-input');
   await input.click();
   await page.keyboard.type('Summarize this project');
   await expect(input).toHaveValue('Summarize this project');
@@ -160,7 +163,7 @@ test('a send from the launch popup in a folder with its own .mcp.json is held: n
     await page.evaluate((folder) => window.electronAPI.invoke('workspace-manager:open-workspace', folder), mcpProject);
     const mcpPage = await opened;
     await mcpPage.waitForLoadState('domcontentloaded');
-    await expect(mcpPage.getByTestId('agent-empty-composer')).toBeVisible({ timeout: TEST_TIMEOUTS.SIDEBAR_LOAD });
+    await expect(mcpPage.getByTestId('agent-mode-chat-input')).toBeVisible({ timeout: TEST_TIMEOUTS.SIDEBAR_LOAD });
 
     // Open the launch popup through the menu's IPC (File > New Session...).
     const mcpWindow = await electronApp.browserWindow(mcpPage);

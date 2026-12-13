@@ -38,7 +38,7 @@ import {
 export { toStableAnalyticsCategory } from './eventContract';
 
 /** Where the submit came from. */
-export const SEND_SURFACES = ['transcript', 'launch_popup', 'agent_empty_composer'] as const;
+export const SEND_SURFACES = ['transcript', 'launch_popup'] as const;
 export type SendSurface = (typeof SEND_SURFACES)[number];
 
 /**

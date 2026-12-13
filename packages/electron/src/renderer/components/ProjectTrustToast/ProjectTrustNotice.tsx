@@ -56,7 +56,7 @@ function agentLabel(provider: string): string {
  *
  * - On open, main applies Agent-verified to a never-configured folder without
  *   its own configuration (trustSource 'default') and this shows a notice at
- *   the bottom of the window until it is dismissed or a message is sent.
+ *   the top right of the window until it is dismissed or a message is sent.
  * - A never-configured folder that has its own MCP servers or Claude settings
  *   gets no default; the notice asks for one click, and a message sent first
  *   is held (draft kept) until the click.
@@ -267,10 +267,14 @@ function TrustNoticeBar({
   // popup's backdrop (z 900, portaled later in DOM order) and popup (z 901):
   // otherwise the click that releases a send from the popup lands on the
   // backdrop and closes the popup instead (review V1-5).
+  //
+  // Top right, where error toasts go. Not along the bottom: the composer is at
+  // the bottom centre in Agent mode and the bottom right in Files mode, and a
+  // notice there covers the box a new user is about to type in.
   return (
     <FloatingPortal>
     <div
-      className={`project-trust-notice fixed bottom-4 left-1/2 ${heldSend ? 'z-[950]' : 'z-[900]'} flex w-[min(640px,calc(100%_-_32px))] -translate-x-1/2 items-center gap-3 rounded-lg border border-nim bg-nim px-3.5 py-2.5 text-[13px] text-nim-muted shadow-[0_8px_24px_rgba(0,0,0,0.25)]`}
+      className={`project-trust-notice fixed top-12 right-5 ${heldSend ? 'z-[950]' : 'z-[900]'} flex w-[min(480px,calc(100%_-_40px))] items-center gap-3 rounded-lg border border-nim bg-nim px-3.5 py-2.5 text-[13px] text-nim-muted shadow-[0_8px_24px_rgba(0,0,0,0.25)]`}
       role="status"
       aria-live="polite"
       data-testid="project-trust-notice"
