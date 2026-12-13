@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Closing a window with unsaved changes asks to save them again, and the macOS close button keeps its unsaved-changes dot
 
 ### Removed
 <!-- Removed features go here -->
