@@ -1,17 +1,12 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
-import type { IndexPublishOutcome } from '@nimbalyst/runtime/sync/types';
 
-const rerun = vi.hoisted(() => ({ notes: [] as Array<IndexPublishOutcome | void> }));
 vi.mock('../../../utils/store', () => ({ store: { get: vi.fn(), set: vi.fn() } }));
 vi.mock('../../../utils/workspaceDetection', () => ({ resolveProjectPath: vi.fn((path: string) => path) }));
-// The host's rerun scheduling is markRepairRerun.test territory; here the test runs each rerun pass itself.
-vi.mock('../markRepairRerun', () => ({ markRepairRerun: { note: (outcome: IndexPublishOutcome | void) => { rerun.notes.push(outcome); } } }));
 
 import { selectSessionsForIndexSync } from '../selectSessionsForIndexSync';
 import { reconcileSessionIndex } from '../indexReconciliation';
 import { createTranscriptBackfill } from '../transcriptBackfill';
-import { FakeWebSocket, baseSession, createConnectedProvider, createIndexServer } from '../../../../../../runtime/src/sync/__tests__/indexServerModel';
 
 it('recovers list entries while leaving held and already-owned transcripts with full backfill', async () => {
   const row = (id: string, workspaceId: string) => ({ id, workspaceId, provider: 'claude-code', title: id, messageCount: 1, createdAt: 1000, updatedAt: 9000 });
@@ -116,14 +111,8 @@ it('marks listed sessions of projects not enabled once, and uploads a marked tra
   expect(syncSessionsToIndex).toHaveBeenCalledWith([db[3]], expect.objectContaining({
     syncMessages: true, messageSyncRequests: [{ sessionId: 'marked-on', sinceTimestamp: 0 }],
   }));
-  // Listed without the mark: the mark only. Already marked and never-listed sessions cost nothing.
-  expect(syncSessionsToIndex).toHaveBeenCalledWith([db[0]], { syncMessages: false, markOnly: true });
-
-  // A forced row (startup's stale isExecuting clear) needs its row, so it publishes apart from the mark-only rows.
-  syncSessionsToIndex.mockClear();
-  await reconcileSessionIndex({ ...input, backfill: memoryBackfill(), forceIndexOnlySessionIds: new Set(['marked-off']) });
-  expect(syncSessionsToIndex).toHaveBeenCalledWith([db[1]], { syncMessages: false });
-  expect(syncSessionsToIndex).toHaveBeenCalledWith([db[0]], { syncMessages: false, markOnly: true });
+  // Listed without the mark: index row only. Already marked and never-listed sessions cost nothing.
+  expect(syncSessionsToIndex).toHaveBeenCalledWith([db[0]], { syncMessages: false });
 
   // Steady state: every opted-out row is marked, so no opted-out query and no write.
   syncSessionsToIndex.mockClear();
@@ -168,7 +157,7 @@ it('re-requests an enabled project\'s earlier transcript from zero until deliver
   transcriptRequests()[0][1].onTranscriptSynced?.('s', { published: true });
   // ...then the mark is cleared with an index-only republish, and nothing more is owed.
   expect(restarted.isWithheld('/on', 's')).toBe(false);
-  expect(syncSessionsToIndex).toHaveBeenLastCalledWith([session], { syncMessages: false, markOnly: true });
+  expect(syncSessionsToIndex).toHaveBeenLastCalledWith([session], { syncMessages: false });
   syncSessionsToIndex.mockClear();
   await reconcileSessionIndex({ ...base, serverIndex: index(serverRow({})), backfill: createTranscriptBackfill(storage, path => path) });
   expect(syncSessionsToIndex).not.toHaveBeenCalled();
@@ -269,80 +258,4 @@ describe('owed transcripts against the selector rules and the resend bound', () 
     expect(backfill.pendingSessions().has('deleted')).toBe(false);
     expect(backfill.pendingSessions().has('kept')).toBe(true);
   });
-});
-
-describe('re-including a project with many marked sessions (NIM-7951 S2)', () => {
-  it('clears the marks inside the write budget with mark-only patches after settlement, and the reruns finish the rest', async () => {
-    const DAY = 24 * 60 * 60 * 1000;
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: 40 * DAY });
-    vi.stubGlobal('WebSocket', FakeWebSocket);
-    FakeWebSocket.instances = [];
-    const enabled = new Set<string>();
-    let persisted: unknown;
-    const backfill = createTranscriptBackfill({ read: () => persisted, write: state => { persisted = structuredClone(state); } }, path => path);
-    const isTranscriptSyncDisabled = (projectId: string, sessionId: string) => !enabled.has(projectId) || backfill.isWithheld(projectId, sessionId);
-    // Ten days old: inside the 30-day index window, outside the 7-day transcript window, so each settles at once.
-    const rows = Array.from({ length: 903 }, (_, i) => baseSession({ id: `s${i}`, workspaceId: '/p', updatedAt: 30 * DAY, createdAt: 30 * DAY }));
-    const ids = rows.map(row => row.id);
-    const first = await createConnectedProvider({ isTranscriptSyncDisabled });
-    const server = createIndexServer(first.encryptionKey);
-    server.attach(first.indexSocket);
-    // Listed and marked by an earlier connection while the project was excluded.
-    for (const row of rows) await first.provider.syncSessionsToIndex!([row] as never);
-    expect((await Promise.all(ids.map(id => server.markOf(id)))).every(mark => mark === true)).toBe(true);
-    first.provider.disconnectAll();
-
-    // Re-included, on a fresh socket.
-    backfill.holdProjects(['/p']);
-    enabled.add('/p');
-    FakeWebSocket.instances = [];
-    const { provider, indexSocket } = await createConnectedProvider({ isTranscriptSyncDisabled, encryptionKey: first.encryptionKey });
-    server.attach(indexSocket);
-    const inflight = new Set<Promise<unknown>>();
-    const syncSessionsToIndex: NonNullable<typeof provider.syncSessionsToIndex> = (sessions, options) => {
-      const publishing = provider.syncSessionsToIndex!(sessions, options) as Promise<IndexPublishOutcome>;
-      inflight.add(publishing);
-      void publishing.finally(() => inflight.delete(publishing));
-      return publishing;
-    };
-    const pass = async () => {
-      rerun.notes = [];
-      await reconcileSessionIndex({ syncSessionsToIndex, serverIndex: await provider.fetchIndex!(), loadLocalSessions: async () => rows,
-        getMessagesForSync: vi.fn(), isProjectEnabled: path => enabled.has(path), isMidTurn: () => false, backfill, now: Date.now() });
-      while (inflight.size) await Promise.all([...inflight]);
-      await vi.advanceTimersByTimeAsync(0);
-      return rerun.notes.map(outcome => outcome?.markRepair).filter(Boolean) as Array<NonNullable<IndexPublishOutcome['markRepair']>>;
-    };
-    const unmarked = async () => (await Promise.all(ids.map(id => server.markOf(id)))).filter(mark => mark !== true).length;
-    try {
-      const start = Date.now();
-      const earlier = server.counted.length;
-      const repairs = await pass();
-      const inMinute = server.counted.slice(earlier).filter(write => write.at - start < 60_000);
-      // Counted mark work in the minute: the pass's one batch plus the 300 mark changes the cap admits.
-      expect(inMinute.filter(write => write.type === 'indexClientMetadataPatch')).toHaveLength(300);
-      expect(inMinute.length).toBeLessThanOrEqual(301);
-      expect(server.refused).toEqual([]);
-      expect(await unmarked()).toBe(300);
-      await provider.pushChange('s0', { type: 'metadata_updated', metadata: { draftInput: 'typed by the user', draftUpdatedAt: Date.now() } as never });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(server.refused).toEqual([]);
-      expect(await server.blobOf('s0')).toMatchObject({ draftInput: 'typed by the user' });
-
-      // The reruns the host schedules at the reported time finish the remainder, inside the budget.
-      let retryAt = Math.max(...repairs.map(repair => repair.retryAt));
-      for (let round = 0; round < 4 && await unmarked() < ids.length; round++) {
-        await vi.advanceTimersByTimeAsync(Math.max(0, retryAt - Date.now()));
-        const next = await pass();
-        retryAt = Math.max(0, ...next.map(repair => repair.retryAt));
-      }
-      expect(await unmarked()).toBe(ids.length);
-      expect(server.refused).toEqual([]);
-      expect(backfill.pendingSessions().size).toBe(0);
-    } finally {
-      provider.disconnectAll();
-      vi.unstubAllGlobals();
-      vi.useRealTimers();
-    }
-  }, 30_000);
 });

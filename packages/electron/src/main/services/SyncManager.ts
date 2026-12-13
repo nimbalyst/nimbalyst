@@ -29,7 +29,6 @@ import { projectConfigSources } from './sync/projectConfigSources';
 import { nextMobileSettingsVersion } from './sync/mobileSettingsVersion';
 import { getMobileModelCatalog } from './sync/mobileModelCatalog';
 import { watchMobileDevices } from './sync/mobileDeviceWatch';
-import { markRepairRerun } from './sync/markRepairRerun';
 import { startProjectConfigEligibility } from './sync/projectConfigEligibility';
 import { otherDeviceGate, otherDeviceGatedProvider } from './sync/otherDeviceGate';
 import { createEnabledProjectFilter, createLiveSessionSyncFilter, createTranscriptSyncDisabledPredicate, isSessionMidTurn } from './sync/projectSyncFilter';
@@ -817,7 +816,7 @@ export function getPersonalDocSyncConfig(): {
  * Shutdown sync and disconnect all sessions.
  */
 export function shutdownSync(): void {
-  otherDeviceGate.setAccount(null); markRepairRerun.cancel(); // With or without a provider: retires every pass, retry, first-run ticket and mark rerun.
+  otherDeviceGate.setAccount(null); // With or without a provider: retires every pass, retry and first-run ticket.
   projectConfigSync.stop();
   remoteSessions.setProvider(null);
   shutdownSleepPrevention();
@@ -938,7 +937,8 @@ export async function triggerIncrementalSync(options: { force?: boolean; onlyMis
       syncSessionsToIndex: provider.syncSessionsToIndex.bind(provider),
       serverIndex,
       loadLocalSessions: isProjectEnabled => getAllSessionsForSync(false, { isProjectEnabled }),
-      getMessagesForSync: getSessionMessagesForSyncBatch, isProjectEnabled: createEnabledProjectFilter(),
+      getMessagesForSync: getSessionMessagesForSyncBatch,
+      isProjectEnabled: createEnabledProjectFilter(),
       isMidTurn: isSessionMidTurn,
       backfill: transcriptBackfill,
       warn: (message, error) => logger.main.warn(message, error),
