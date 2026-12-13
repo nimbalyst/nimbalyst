@@ -41,20 +41,21 @@ function splitReferralSource(value: string | null): { category: string; detail: 
 }
 
 /**
- * The first-run setup on the start page. Nothing here is required and nothing
- * blocks opening a project. Answers are kept as a draft and saved when the
- * first project opens (see completeFirstRunSetupIfPending).
+ * The first-run setup on the start page is two unrelated things, rendered
+ * apart: which mode the app runs in (a product setting) and how the user heard
+ * about Nimbalyst (an optional question for us). Nothing here is required and
+ * nothing blocks opening a project. Each keeps its answer in the shared draft,
+ * which is saved when the first project opens (see
+ * completeFirstRunSetupIfPending).
  */
-export const FirstRunSetup: React.FC = () => {
-  const [initial] = useState(() => readOnboardingSetupDraft());
-  const [developerMode, setDeveloperMode] = useState(initial.developerMode);
-  const initialReferral = splitReferralSource(initial.referralSource);
-  const [category, setCategory] = useState(initialReferral.category);
-  const [detail, setDetail] = useState(initialReferral.detail);
+
+/** Developer or Standard mode. No surrounding card: it is a choice, not a form. */
+export const FirstRunModeChoice: React.FC = () => {
+  const [developerMode, setDeveloperMode] = useState(() => readOnboardingSetupDraft().developerMode);
 
   useEffect(() => {
-    saveOnboardingSetupDraft({ developerMode, referralSource: composeReferralSource(category, detail) });
-  }, [developerMode, category, detail]);
+    saveOnboardingSetupDraft({ ...readOnboardingSetupDraft(), developerMode });
+  }, [developerMode]);
 
   const modeOption = (value: boolean, title: string, description: string) => (
     <label
@@ -79,66 +80,71 @@ export const FirstRunSetup: React.FC = () => {
   );
 
   return (
-    <div className="first-run-setup flex flex-col gap-4">
-      {/* Two separate things: a product setting, and an optional question for
-          us. Keep them apart so the mode choice does not read as a survey. */}
-      <div
-        role="radiogroup"
-        aria-labelledby="first-run-setup-mode-title"
-        className="first-run-setup-mode-choice rounded-lg border border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] p-4"
-      >
-        <div id="first-run-setup-mode-title" className="mb-2 text-[13px] font-semibold text-[var(--nim-text)]">
-          Choose a mode
-        </div>
-        <div className="grid grid-cols-2 gap-2">
-          {modeOption(true, 'Developer', 'Adds git worktree sessions, a terminal button, pull request review, run scripts and GitHub settings.')}
-          {modeOption(false, 'Standard', 'Documents, agents and trackers without the git tooling.')}
-        </div>
-        <p className="m-0 mt-2 text-[12px] text-[var(--nim-text-faint)]">You can switch modes later in Settings, under Advanced.</p>
+    <section className="first-run-mode-choice" role="radiogroup" aria-labelledby="first-run-mode-title">
+      <h3 id="first-run-mode-title" className="m-0 mb-2 text-[12px] font-semibold uppercase tracking-[0.04em] text-[var(--nim-text-faint)]">
+        Choose a mode
+      </h3>
+      <div className="grid grid-cols-2 gap-2">
+        {modeOption(true, 'Developer', 'Adds git worktree sessions, a terminal button, pull request review, run scripts and GitHub settings.')}
+        {modeOption(false, 'Standard', 'Documents, agents and trackers without the git tooling.')}
       </div>
+      <p className="m-0 mt-2 text-[12px] text-[var(--nim-text-faint)]">You can switch modes later in Settings, under Advanced.</p>
+    </section>
+  );
+};
 
-      <div className="first-run-setup-referral">
-        <label htmlFor="first-run-referral" className="block mb-1 text-[12px] text-[var(--nim-text-muted)]">
-          How did you hear about Nimbalyst? <span className="text-[var(--nim-text-faint)]">(optional)</span>
-        </label>
-        <div className="flex gap-2">
+/** "How did you hear about Nimbalyst?" Optional, and shown apart from the mode choice. */
+export const FirstRunReferral: React.FC = () => {
+  const [initial] = useState(() => splitReferralSource(readOnboardingSetupDraft().referralSource));
+  const [category, setCategory] = useState(initial.category);
+  const [detail, setDetail] = useState(initial.detail);
+
+  useEffect(() => {
+    saveOnboardingSetupDraft({ ...readOnboardingSetupDraft(), referralSource: composeReferralSource(category, detail) });
+  }, [category, detail]);
+
+  return (
+    <div className="first-run-referral">
+      <label htmlFor="first-run-referral" className="block mb-1 text-[12px] text-[var(--nim-text-muted)]">
+        How did you hear about Nimbalyst? <span className="text-[var(--nim-text-faint)]">(optional)</span>
+      </label>
+      <div className="flex gap-2">
+        <select
+          id="first-run-referral"
+          className="nim-input flex-1 min-w-0"
+          value={category}
+          onChange={(e) => {
+            setCategory(e.target.value);
+            setDetail('');
+          }}
+        >
+          {REFERRAL_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>{option.label}</option>
+          ))}
+        </select>
+        {category === 'social' && (
           <select
-            id="first-run-referral"
+            aria-label="Which platform?"
             className="nim-input flex-1 min-w-0"
-            value={category}
-            onChange={(e) => {
-              setCategory(e.target.value);
-              setDetail('');
-            }}
+            value={detail}
+            onChange={(e) => setDetail(e.target.value)}
           >
-            {REFERRAL_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>{option.label}</option>
+            <option value="">Which platform?</option>
+            {SOCIAL_MEDIA_OPTIONS.map((platform) => (
+              <option key={platform} value={platform}>{platform}</option>
             ))}
           </select>
-          {category === 'social' && (
-            <select
-              aria-label="Which platform?"
-              className="nim-input flex-1 min-w-0"
-              value={detail}
-              onChange={(e) => setDetail(e.target.value)}
-            >
-              <option value="">Which platform?</option>
-              {SOCIAL_MEDIA_OPTIONS.map((platform) => (
-                <option key={platform} value={platform}>{platform}</option>
-              ))}
-            </select>
-          )}
-          {DETAIL_PROMPTS[category] && (
-            <input
-              type="text"
-              aria-label={DETAIL_PROMPTS[category]}
-              placeholder={DETAIL_PROMPTS[category]}
-              className="nim-input flex-1 min-w-0"
-              value={detail}
-              onChange={(e) => setDetail(e.target.value)}
-            />
-          )}
-        </div>
+        )}
+        {DETAIL_PROMPTS[category] && (
+          <input
+            type="text"
+            aria-label={DETAIL_PROMPTS[category]}
+            placeholder={DETAIL_PROMPTS[category]}
+            className="nim-input flex-1 min-w-0"
+            value={detail}
+            onChange={(e) => setDetail(e.target.value)}
+          />
+        )}
       </div>
     </div>
   );

@@ -14,7 +14,7 @@ import { windowControlsClearance } from '@nimbalyst/runtime/ui/floating/windowCo
 import { useAtomValue } from 'jotai';
 import { projectMoveJobsAtom } from '../../store/atoms/projectMoves';
 import { AgentReadinessPanel } from '../AgentReadiness/AgentReadinessPanel';
-import { FirstRunSetup } from './FirstRunSetup';
+import { FirstRunModeChoice, FirstRunReferral } from './FirstRunSetup';
 import { MoveProjectDialog, RenameProjectDialog, type WorkspaceStats } from './RecentProjectDialogs';
 import {
   trackProjectOpenCancelled,
@@ -489,17 +489,18 @@ export const StartPage: React.FC<StartPageProps> = ({ setupPending, safeMode = f
 
       <main className="nim-scrollbar h-full overflow-y-auto pt-[38px]">
         <div className="mx-auto flex max-w-[600px] flex-col gap-5 px-6 pt-8 pb-10">
-          <header>
+          {/* A div, not <header>: the editor stylesheet colours `header h1` #333. */}
+          <div className="start-page-header">
             <div className="flex items-center gap-2.5 mb-2">
               <img src="./icon.png" alt="" className="w-8 h-8 shrink-0 object-contain" />
-              <h1 className="m-0 text-[22px] font-semibold tracking-tight">{isFirstLaunchLook ? 'Welcome to Nimbalyst' : 'Projects'}</h1>
+              <h1 className="m-0 text-[22px] font-semibold tracking-tight text-[var(--nim-text)]">{isFirstLaunchLook ? 'Welcome to Nimbalyst' : 'Projects'}</h1>
             </div>
             <p className="m-0 text-[14px] text-[var(--nim-text-muted)]">
               {isFirstLaunchLook
                 ? <>Everything in Nimbalyst lives in a <strong className="text-[var(--nim-text)]">project</strong>: a folder on your computer. For code, that is your repository.</>
                 : 'A project is a folder on your computer. For code, that is your repository.'}
             </p>
-          </header>
+          </div>
 
           <div>
             <div className="flex flex-wrap gap-2">
@@ -517,14 +518,18 @@ export const StartPage: React.FC<StartPageProps> = ({ setupPending, safeMode = f
 
           {recentSection}
 
+          {setupPending && <FirstRunModeChoice />}
+
+          <AgentReadinessPanel />
+
+          {/* Apart from the mode choice on purpose: this one is a question for
+              us, so it sits with the note about usage data. */}
           {setupPending && (
             <div className="flex flex-col gap-2">
-              <FirstRunSetup />
+              <FirstRunReferral />
               {legalText}
             </div>
           )}
-
-          <AgentReadinessPanel />
 
           {firstRunPreview && (
             <p className="start-page-preview-note m-0 text-[12px] text-[var(--nim-text-faint)]" data-testid="start-page-preview-note">
