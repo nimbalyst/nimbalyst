@@ -44,6 +44,8 @@ import type { NotificationOptions, NotificationResult } from './NotificationServ
 import type { MobilePushResult } from '@nimbalyst/runtime/sync/types';
 import { composeNotificationTitle } from '../../shared/notificationTitle';
 import { replaceDeprecatedSelection } from '@nimbalyst/runtime/ai/retiredProviders';
+import { listModelsForAgent, loadAgentModelCatalog } from './ai/agentModelCatalog';
+import { describeUnresolvedModel, resolveModelName } from './ai/modelNameMatching';
 
 type SessionStatusValue = 'idle' | 'running' | 'waiting_for_input' | 'error' | 'interrupted';
 type PromptType = 'permission_request' | 'ask_user_question_request' | 'exit_plan_mode_request';
@@ -136,6 +138,15 @@ function normalizeStoredChildModelIdentifier(
   }
 
   return model;
+}
+
+/** Reported to the caller when the model it asked for was not a valid identifier. */
+interface ModelResolutionReport {
+  requested: string;
+  /** The offered model id the name was resolved to. */
+  resolved?: string;
+  /** Why the name was used as given instead, with the offered models it could mean. */
+  note?: string;
 }
 
 interface SpawnSessionArgs {
@@ -278,6 +289,8 @@ export class MetaAgentService {
       setMetaAgentToolFns({
         listWorktrees: (metaSessionId, workspaceId) =>
           this.listWorktreesJson(metaSessionId, workspaceId),
+        listModels: (_metaSessionId, workspaceId, args) =>
+          listModelsForAgent(workspaceId || undefined, args.query),
         createSession: (metaSessionId, workspaceId, args) =>
           this.createChildSession(metaSessionId, workspaceId, args),
         spawnSession: (callerSessionId, workspaceId, args) =>
@@ -457,8 +470,86 @@ export class MetaAgentService {
     args: CreateChildSessionArgs
   ): Promise<string> {
     const childReporting = resolveChildReporting(args.reporting);
-    const result = await this.createChildSessionInternal(metaSessionId, workspaceId, { ...args, childReporting });
-    return JSON.stringify({ ...result, reporting: childReporting }, null, 2);
+    const requested = await this.resolveRequestedModel(args.model, {
+      provider: args.provider,
+      callerSessionId: metaSessionId,
+      workspacePath: workspaceId,
+    });
+    const result = await this.createChildSessionInternal(metaSessionId, workspaceId, {
+      ...args,
+      model: requested.model,
+      provider: requested.provider,
+      childReporting,
+    });
+    return JSON.stringify({
+      ...result,
+      reporting: childReporting,
+      ...(requested.report ? { modelResolution: requested.report } : {}),
+    }, null, 2);
+  }
+
+  /**
+   * Turn the model an agent asked for into one this install offers. A valid
+   * identifier is used as given and costs nothing here. Anything else ("neon")
+   * is matched against the offered models: exactly one match is used, and the
+   * caller is told which id that was.
+   *
+   * A name that matches none or several is left to the existing resolution, so
+   * nothing that worked before stops working (a non-Claude caller may pass a
+   * raw model id the picker does not list). Where that resolution rejects the
+   * name, the error now names the models it could have meant.
+   */
+  private async resolveRequestedModel(
+    requested: string | undefined,
+    options: {
+      provider?: string;
+      callerSessionId: string;
+      callerProvider?: string | null;
+      workspacePath: string;
+    }
+  ): Promise<{ model?: string; provider?: string; report?: ModelResolutionReport }> {
+    const { provider } = options;
+    if (!requested || ModelIdentifier.tryParse(requested)) {
+      return { model: requested, provider };
+    }
+
+    const callerProvider = options.callerProvider !== undefined
+      ? options.callerProvider
+      : (await AISessionsRepository.get(options.callerSessionId))?.provider ?? null;
+
+    let catalog;
+    try {
+      catalog = await loadAgentModelCatalog(options.workspacePath || undefined);
+    } catch (error) {
+      // The catalog asks every enabled provider for its models. If that fails,
+      // the name is handled exactly as it was before this lookup existed.
+      console.warn('[MetaAgentService] Could not list offered models to resolve a model name:', error);
+      return { model: requested, provider };
+    }
+
+    const resolution = resolveModelName(
+      requested,
+      provider ? catalog.filter(model => model.provider === provider) : catalog,
+      callerProvider,
+    );
+    if (resolution.kind === 'resolved') {
+      const { id, provider: modelProvider } = resolution.model;
+      return {
+        model: id,
+        // An extension agent may offer ids with no "provider:" prefix; those
+        // only run when the provider travels with them.
+        provider: provider ?? (id.startsWith(`${modelProvider}:`) ? undefined : modelProvider),
+        report: { requested, resolved: id },
+      };
+    }
+
+    const guidance = describeUnresolvedModel(requested, resolution);
+    try {
+      normalizeStoredChildModelIdentifier(provider ?? callerProvider, requested);
+    } catch (error) {
+      throw new Error(`${error instanceof Error ? error.message : String(error)}. ${guidance}`);
+    }
+    return { model: requested, provider, report: { requested, note: guidance } };
   }
 
   private async createChildSessionInternal(
@@ -798,8 +889,13 @@ export class MetaAgentService {
     // copies the caller's model so the new session keeps the same provider/model
     // (e.g. opus stays on opus). Falling through to undefined lets
     // createChildSessionInternal use the global default.
+    const requested = await this.resolveRequestedModel(args.model, {
+      callerSessionId: parentSessionId,
+      callerProvider: parent.provider ?? null,
+      workspacePath: workspaceKey,
+    });
     const effectiveModel =
-      args.model ?? (args.inheritModel ? parent.model ?? undefined : undefined);
+      requested.model ?? (args.inheritModel ? parent.model ?? undefined : undefined);
 
     const childResult = await this.createChildSessionInternal(parentSessionId, workspaceKey, {
       title: args.title,
@@ -807,6 +903,7 @@ export class MetaAgentService {
       useWorktree: !!args.useWorktree,
       worktreeId: inheritedWorktreeId,
       model: effectiveModel,
+      provider: requested.provider,
       effortLevel: args.effortLevel,
       parentSessionIdOverride: workstreamId,
       besideCaller: args.besideCaller === true,
@@ -821,6 +918,7 @@ export class MetaAgentService {
       workstreamId,
       promotedParent,
       reporting,
+      ...(requested.report ? { modelResolution: requested.report } : {}),
     }, null, 2);
   }
 

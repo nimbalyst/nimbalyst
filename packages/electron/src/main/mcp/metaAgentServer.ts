@@ -3,7 +3,7 @@ import type { OrchestrationMessageKind } from '@nimbalyst/runtime/ai/server/type
  * Meta-agent (child-session orchestration) tool surface — `create_session`,
  * `spawn_session`, `send_prompt`, `list_queued_prompts`, `respond_to_prompt`,
  * `get_session_status`, `get_session_result`, `list_spawned_sessions`,
- * `list_worktrees`, `consume_session_inbox`.
+ * `list_worktrees`, `ai_list_models`, `consume_session_inbox`.
  *
  * MCP consolidation: these tools are served by the unified internal MCP HTTP
  * server's `/mcp/host` endpoint (`nimbalyst-host`). This module exports the tool
@@ -98,6 +98,11 @@ interface MetaAgentToolFns {
     metaSessionId: string,
     workspaceId: string
   ) => Promise<string>;
+  listModels: (
+    metaSessionId: string,
+    workspaceId: string,
+    args: { query?: string }
+  ) => Promise<string>;
   createSession: (
     metaSessionId: string,
     workspaceId: string,
@@ -177,6 +182,10 @@ const REPORTING_SCHEMA = {
     "How the new session reports back to you. \"none\" (default): fire and forget. \"final\": automatic mode forwards lifecycle updates and the final response; manual mode requires a deliberate send_prompt for any return. \"messages\": as final, with informational reports for material changes mid-run. In either mode, explicitly authorize an actionable return in the brief when you need parent inspection, a decision, or continuation.",
 };
 
+/** Where a valid model id comes from, shared by every tool that takes one. */
+const MODEL_ARG_GUIDANCE =
+  "Ids are specific to this install: call ai_list_models to find the id for a model the user named rather than guessing or searching files. A name that matches exactly one offered model (e.g. 'sonnet') is resolved for you and the result reports the id used in modelResolution; a name that matches several returns the candidates.";
+
 /**
  * The single source-of-truth list of meta-agent tools, in MCP
  * `{ name, description, inputSchema }` shape. Both the SSE MCP server's
@@ -199,6 +208,21 @@ export const META_AGENT_TOOL_DEFS: Array<{
     },
   },
   {
+    name: "ai_list_models",
+    description:
+      "List the AI models this install offers for sessions: the enabled models from the user's configured providers, grouped by provider, plus the current default. Use it whenever the user names a model (\"use neon\", \"try it on the codex model\") to find the exact id to pass as `model` to spawn_session or create_session, or to ai_set_default_model. Pass query to filter by name. Read-only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description:
+            "Optional words to filter by; a model is returned when its id, name or provider name contains every word (e.g. 'neon', 'gpt 5.5').",
+        },
+      },
+    },
+  },
+  {
     name: "create_session",
     description:
       "Create a worker session for part of a task you are coordinating. It nests under you in the session tree, shares your working directory, and is seeded with an initial prompt. Set reporting to \"final\" and specify any required return in the brief. For unrelated work, or for continuing this work in a fresh session, use spawn_session with isolated=true or besideCaller=true where that tool is available. Pass toolScope to control the child's capabilities: use \"read\" or \"write\" for analyze/research tasks so the child cannot run builds or claim to have run them; \"full\" (default) grants run_command.",
@@ -216,7 +240,8 @@ export const META_AGENT_TOOL_DEFS: Array<{
         },
         model: {
           type: "string",
-          description: "Optional explicit model identifier.",
+          description:
+            "Optional explicit model identifier. " + MODEL_ARG_GUIDANCE,
         },
         prompt: {
           type: "string",
@@ -285,7 +310,8 @@ export const META_AGENT_TOOL_DEFS: Array<{
         model: {
           type: "string",
           description:
-            "Optional explicit model identifier (e.g. 'claude-code:opus'). When omitted, the new session uses the global default model unless inheritModel=true. Wins over inheritModel when both are set.",
+            "Optional explicit model identifier (e.g. 'claude-code:opus'). When omitted, the new session uses the global default model unless inheritModel=true. Wins over inheritModel when both are set. " +
+            MODEL_ARG_GUIDANCE,
         },
         inheritModel: {
           type: "boolean",
@@ -501,6 +527,7 @@ export const META_AGENT_TOOL_DEFS: Array<{
 // BaseAgentProvider.META_AGENT_ALLOWED_TOOLS.
 const EXTENSION_META_AGENT_ALLOWED_TOOLS = new Set<string>([
   "list_worktrees",
+  "ai_list_models",
   "create_session",
   "get_session_status",
   "get_session_result",
@@ -557,6 +584,10 @@ export async function dispatchMetaAgentTool(
   switch (toolName) {
     case "list_worktrees":
       return toolFns.listWorktrees(aiSessionId, effectiveWorkspaceId);
+    case "ai_list_models":
+      return toolFns.listModels(aiSessionId, effectiveWorkspaceId, {
+        query: typeof args?.query === "string" ? args.query : undefined,
+      });
     case "create_session":
       return toolFns.createSession(aiSessionId, effectiveWorkspaceId, (args ?? {}) as CreateSessionArgs);
     case "spawn_session":

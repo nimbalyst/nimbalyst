@@ -145,7 +145,7 @@ const TOOLS = [
   {
     name: "ai_set_default_model",
     description:
-      "Set the default AI model for new sessions, in the form 'provider:model' (e.g. 'claude-code:sonnet'). The provider must already be configured.",
+      "Set the default AI model for new sessions, in the form 'provider:model' (e.g. 'claude-code:sonnet'). The provider must already be configured. Call ai_list_models for the ids this install offers.",
     inputSchema: {
       type: "object",
       properties: { providerModel: { type: "string" } },

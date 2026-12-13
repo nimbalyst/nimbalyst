@@ -115,8 +115,13 @@ vi.mock('../ai/claudeCliLauncherSingleton', () => ({
   ClaudeCliLauncherConfig: { setMetaAgentServerPort: vi.fn() },
 }));
 
+// The offered-model catalog reads the settings store and asks every enabled
+// provider for its models; the loose-name tests supply it directly.
+vi.mock('../ai/agentModelCatalog', () => ({ loadAgentModelCatalog: vi.fn() }));
+
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { database as databaseWorker } from '../../database/PGLiteDatabaseWorker';
+import { loadAgentModelCatalog } from '../ai/agentModelCatalog';
 import { MetaAgentService } from '../MetaAgentService';
 
 const GEMINI_PARENT = {
@@ -348,6 +353,84 @@ describe('MetaAgentService child-spawn provider inheritance', () => {
     const created = vi.mocked(AISessionsRepository.create).mock.calls[0][0] as any;
     expect(created.provider).toBe('antigravity-gemini-agent');
     expect(created.provider).not.toBe('claude-code');
+  });
+});
+
+describe('MetaAgentService loose model names', () => {
+  const offered = (id: string, name: string) => {
+    const provider = id.slice(0, id.indexOf(':'));
+    return { id, name, provider, providerName: provider };
+  };
+  const NEON = offered('antigravity-gemini-agent:agy/gemini-4-neon', 'Gemini 4 Neon (Antigravity CLI)');
+  const OPUS = offered('claude-code:opus', 'Claude Agent · Opus');
+
+  beforeEach(() => {
+    vi.mocked(AISessionsRepository.create).mockReset();
+    vi.mocked(AISessionsRepository.get).mockReset();
+    vi.mocked(loadAgentModelCatalog).mockReset();
+  });
+
+  it('runs the child on the one offered model a loose name matches and reports the id it chose', async () => {
+    const service = MetaAgentService.getInstance();
+    (service as any).aiService = { queuePromptForSession: vi.fn() };
+    vi.mocked(AISessionsRepository.get).mockResolvedValue(CLAUDE_PARENT as any);
+    vi.mocked(loadAgentModelCatalog).mockResolvedValue([NEON, OPUS]);
+
+    const result = JSON.parse(
+      await (service as any).createChildSession('parent-claude-session', '/workspace/path', { model: 'neon' }),
+    );
+
+    const created = vi.mocked(AISessionsRepository.create).mock.calls[0][0] as any;
+    expect(created.provider).toBe('antigravity-gemini-agent');
+    expect(created.model).toBe(NEON.id);
+    expect(result.modelResolution).toEqual({ requested: 'neon', resolved: NEON.id });
+  });
+
+  it('names the candidates instead of choosing when a loose name matches several offered models', async () => {
+    const service = MetaAgentService.getInstance();
+    (service as any).aiService = { queuePromptForSession: vi.fn() };
+    vi.mocked(AISessionsRepository.get).mockResolvedValue(CLAUDE_PARENT as any);
+    const NEON_HIGH = offered('antigravity-gemini-agent:gemini-4-neon-high', 'Gemini 4 Neon (High)');
+    vi.mocked(loadAgentModelCatalog).mockResolvedValue([NEON, NEON_HIGH, OPUS]);
+
+    const attempt = (service as any).createChildSession('parent-claude-session', '/workspace/path', { model: 'neon' });
+
+    await expect(attempt).rejects.toThrow(NEON.id);
+    await expect(attempt).rejects.toThrow(NEON_HIGH.id);
+    expect(AISessionsRepository.create).not.toHaveBeenCalled();
+  });
+
+  it('uses a valid identifier as given without consulting the offered models', async () => {
+    const service = MetaAgentService.getInstance();
+    (service as any).aiService = { queuePromptForSession: vi.fn() };
+    vi.mocked(AISessionsRepository.get).mockResolvedValue(CLAUDE_PARENT as any);
+
+    // Not in any catalog (a hidden or pinned model): still accepted, as before.
+    const result = JSON.parse(
+      await (service as any).createChildSession('parent-claude-session', '/workspace/path', {
+        model: 'openai-codex:gpt-hidden',
+      }),
+    );
+
+    expect(loadAgentModelCatalog).not.toHaveBeenCalled();
+    expect(result.model).toBe('openai-codex:gpt-hidden');
+    expect(result.modelResolution).toBeUndefined();
+  });
+
+  it('keeps accepting a raw model id from a non-Claude caller that no offered model matches', async () => {
+    const service = MetaAgentService.getInstance();
+    (service as any).aiService = { queuePromptForSession: vi.fn() };
+    vi.mocked(AISessionsRepository.get).mockResolvedValue(CODEX_PARENT as any);
+    vi.mocked(loadAgentModelCatalog).mockResolvedValue([NEON, OPUS]);
+
+    const result = JSON.parse(
+      await (service as any).createChildSession('parent-codex-session', '/workspace/path', { model: 'gpt-raw' }),
+    );
+
+    const created = vi.mocked(AISessionsRepository.create).mock.calls[0][0] as any;
+    expect(created.provider).toBe('openai-codex');
+    expect(created.model).toBe('gpt-raw');
+    expect(result.modelResolution.note).toContain('ai_list_models');
   });
 });
 

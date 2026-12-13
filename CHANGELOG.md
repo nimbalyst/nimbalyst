@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- An agent can list the AI models you have enabled, so when you ask it to start a session on a model by name it can find that model without guessing. A name that matches exactly one enabled model is used directly; a name that matches several returns the choices to the agent.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
