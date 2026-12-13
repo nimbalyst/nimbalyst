@@ -85,6 +85,7 @@ import { extractFilePath } from './tools/extractFilePath';
 import { geminiUsageService } from '../GeminiUsageService';
 import { SoundNotificationService } from '../SoundNotificationService';
 import { notificationService } from '../NotificationService';
+import { TrayManager } from '../../tray/TrayManager';
 import { composeNotificationTitle } from '../../../shared/notificationTitle';
 import { logger } from '../../utils/logger';
 import { windowStates, findWindowByWorkspace } from '../../window/WindowManager';
@@ -714,6 +715,7 @@ export class MessageStreamingHandler {
         force: true,
         markAsNamed: false,
       });
+      TrayManager.getInstance().onSessionTitleChanged(session.id, title);
 
       // Keep session-history UI in sync with provisional title updates without forcing a full refresh.
       for (const window of BrowserWindow.getAllWindows()) {

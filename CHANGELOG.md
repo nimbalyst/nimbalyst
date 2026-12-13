@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 <!-- Bug fixes go here -->
 - The iPhone Live Activity shows a session that finished in the last 10 minutes even if a Nimbalyst window had focus when it finished or the session was already read. Previously the card could end as the last session finished, without showing it as finished.
+- The iPhone Live Activity and the menu bar status strip show a session's new name after the agent or you rename it on the Mac. Previously they kept the name the session had when it started, usually "New Session", until the menu bar panel was opened.
 
 ### Removed
 <!-- Removed features go here -->

@@ -32,6 +32,7 @@ import { externalIdentityForSession } from '../services/externalSessions/Externa
 import { isLocalWikiItemId } from '../services/localWiki/localWikiItemIds';
 import { createTrailingSingleFlight } from '../utils/asyncCache';
 import { createUncommittedSessionLookup } from './uncommittedSessionLookup';
+import { TrayManager } from '../tray/TrayManager';
 import { forkClaudeProviderSession, forkSessionFromMessage } from '../services/ai/forkFromMessage';
 
 // Several listeners refresh the list on one event; eight identical calls in the
@@ -220,6 +221,7 @@ export async function registerSessionHandlers() {
             force: true,
             markAsNamed: true,
         });
+        TrayManager.getInstance().onSessionTitleChanged(sessionId, title);
     });
 
     // Update session model

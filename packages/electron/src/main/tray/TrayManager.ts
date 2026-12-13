@@ -601,6 +601,23 @@ export class TrayManager {
    * it is not on any ambient surface, and it will read the current phase when
    * it next starts a turn.
    */
+  /**
+   * Take a rename into the cache as it is written.
+   *
+   * The cache reads `title` once, when a session enters it, and
+   * `refreshCachedTitles` only runs when the panel opens. Without this the
+   * strip and the phone card kept the first name, usually "New Session", for
+   * the whole run. Called from every main-process title write.
+   */
+  onSessionTitleChanged(sessionId: string, title: string): void {
+    if (!title) return;
+    this.recentFinishes.rename(sessionId, title);
+    const session = this.sessionCache.get(sessionId);
+    if (!session || session.title === title) return;
+    session.title = title;
+    this.scheduleMenuRebuild();
+  }
+
   onSessionPhaseChanged(sessionId: string, phase: string): void {
     const session = this.sessionCache.get(sessionId);
     if (!session || session.phase === phase) return;

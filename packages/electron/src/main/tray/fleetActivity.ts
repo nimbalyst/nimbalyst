@@ -249,6 +249,11 @@ export class RecentFinishes {
     this.finished.delete(sessionId);
   }
 
+  rename(sessionId: string, title: string): void {
+    const session = this.finished.get(sessionId);
+    if (session) session.title = title;
+  }
+
   /** The live sessions plus retained finishes the cache no longer holds. A live entry always wins. */
   withLive(live: Iterable<TraySessionInfo>, now: number): TraySessionInfo[] {
     const sessions = [...live];

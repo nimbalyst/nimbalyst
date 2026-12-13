@@ -203,6 +203,7 @@ export class SessionNamingService {
 
     // Normal (non-blitz) session: update title and propagate to worktree.
     await sessionManager.updateSessionTitle(sessionId, title, { force: true, markAsNamed: true });
+    TrayManager.getInstance().onSessionTitleChanged(sessionId, title);
     for (const window of windows) {
       window.webContents.send('session:title-updated', { sessionId, title });
     }
