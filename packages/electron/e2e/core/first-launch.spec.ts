@@ -74,7 +74,7 @@ test('no project: one window with the start page, Open a folder, and setup with 
 
   await expect(startPage.getByRole('button', { name: 'Open a folder' })).toBeVisible();
 
-  const setup = startPage.getByRole('group', { name: 'How will you use Nimbalyst?' });
+  const setup = startPage.getByRole('radiogroup', { name: 'Choose a mode' });
   await expect(setup).toBeVisible();
   await expect(setup.getByRole('radio', { name: /^Developer/ })).toBeChecked();
   await expect(setup.getByRole('radio', { name: /^Standard/ })).not.toBeChecked();

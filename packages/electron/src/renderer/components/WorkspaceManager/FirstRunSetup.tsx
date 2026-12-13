@@ -79,18 +79,25 @@ export const FirstRunSetup: React.FC = () => {
   );
 
   return (
-    <section className="first-run-setup rounded-lg border border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] p-4" aria-labelledby="first-run-setup-title">
-      <fieldset className="m-0 border-0 p-0">
-        <legend id="first-run-setup-title" className="mb-2 p-0 text-[13px] font-semibold text-[var(--nim-text)]">
-          How will you use Nimbalyst?
-        </legend>
+    <div className="first-run-setup flex flex-col gap-4">
+      {/* Two separate things: a product setting, and an optional question for
+          us. Keep them apart so the mode choice does not read as a survey. */}
+      <div
+        role="radiogroup"
+        aria-labelledby="first-run-setup-mode-title"
+        className="first-run-setup-mode-choice rounded-lg border border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] p-4"
+      >
+        <div id="first-run-setup-mode-title" className="mb-2 text-[13px] font-semibold text-[var(--nim-text)]">
+          Choose a mode
+        </div>
         <div className="grid grid-cols-2 gap-2">
           {modeOption(true, 'Developer', 'Adds git worktree sessions, a terminal button, pull request review, run scripts and GitHub settings.')}
           {modeOption(false, 'Standard', 'Documents, agents and trackers without the git tooling.')}
         </div>
-      </fieldset>
+        <p className="m-0 mt-2 text-[12px] text-[var(--nim-text-faint)]">You can switch modes later in Settings, under Advanced.</p>
+      </div>
 
-      <div className="mt-3">
+      <div className="first-run-setup-referral">
         <label htmlFor="first-run-referral" className="block mb-1 text-[12px] text-[var(--nim-text-muted)]">
           How did you hear about Nimbalyst? <span className="text-[var(--nim-text-faint)]">(optional)</span>
         </label>
@@ -133,6 +140,6 @@ export const FirstRunSetup: React.FC = () => {
           )}
         </div>
       </div>
-    </section>
+    </div>
   );
 };
