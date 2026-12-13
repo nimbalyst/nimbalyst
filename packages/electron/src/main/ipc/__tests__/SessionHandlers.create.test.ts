@@ -12,7 +12,7 @@ vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
 // Main-process services; the first two reach WindowManager and most of main.
 vi.mock('../sessionPromptResponseHandler', () => ({ registerSessionPromptResponseHandler: vi.fn() }));
 vi.mock('../../services/ai/remoteSessions', () => ({ remoteSessions: { get: vi.fn(), list: (_workspace: string, rows: unknown[]) => rows } }));
-vi.mock('../../services/PGLiteSessionStore', () => ({ providerSessionAliases: vi.fn(), resolveProviderSessionId: vi.fn() }));
+vi.mock('../../services/PGLiteSessionStore', () => ({ providerSessionAliases: vi.fn(), resolveProviderSessionId: vi.fn(), getSessionMessagesForSyncBatch: vi.fn() }));
 vi.mock('../../services/analytics/AnalyticsService', () => ({ AnalyticsService: { getInstance: () => ({ nextSessionOrdinal: () => 1, sendEvent: vi.fn() }) } }));
 vi.mock('../../database/PGLiteDatabaseWorker', () => ({ database: { query: vi.fn(async () => ({ rows: [] })) } }));
 vi.mock('../../utils/gitUncommittedFiles', () => ({ getCachedUncommittedFiles: vi.fn() }));
