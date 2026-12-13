@@ -15,6 +15,7 @@ import {
   resolveProjectForFile,
   listScheduledProjectPaths,
   setWindowDocumentEdited,
+  shouldPromptOnClose,
 } from '../windowState';
 import type { BrowserWindow } from 'electron';
 import type { WindowState } from '../../types';
@@ -288,6 +289,19 @@ describe('windowState helpers', () => {
 
       setWindowDocumentEdited(stray, true);
       expect(windowStates.get(7)?.documentEdited).toBe(false);
+    });
+  });
+
+  describe('shouldPromptOnClose', () => {
+    it('asks only for a user close of a window with unsaved changes', () => {
+      expect(shouldPromptOnClose({ isQuitting: false, isInstallingUpdate: false, documentEdited: true })).toBe(true);
+      expect(shouldPromptOnClose({ isQuitting: false, isInstallingUpdate: false, documentEdited: false })).toBe(false);
+      expect(shouldPromptOnClose({ isQuitting: false, isInstallingUpdate: false, documentEdited: undefined })).toBe(false);
+    });
+
+    it('never holds back app quit or an update install', () => {
+      expect(shouldPromptOnClose({ isQuitting: true, isInstallingUpdate: false, documentEdited: true })).toBe(false);
+      expect(shouldPromptOnClose({ isQuitting: false, isInstallingUpdate: true, documentEdited: true })).toBe(false);
     });
   });
 

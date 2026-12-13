@@ -28,7 +28,7 @@ import { getMcpConfigService } from '../mcpConfigServiceRef';
 import { addNimAssetRoot } from '../protocols/nimAssetProtocol';
 import { addNimPreviewWorkspaceRoot } from '../protocols/nimPreviewProtocol';
 import { scheduleAttachmentStagingCleanup } from '../services/attachments/attachmentStagingCleanup';
-import { windows, windowStates, resolveDocumentServicePath, getWindowIdForWindow } from './windowState';
+import { windows, windowStates, resolveDocumentServicePath, getWindowIdForWindow, isInstallingUpdate, shouldPromptOnClose } from './windowState';
 import {
     matchWorkspaceWindow,
     type WorkspaceWindowCandidate,
@@ -382,13 +382,12 @@ export function createWindow(
 
         // Handle window close with unsaved changes
         window.on('close', (event) => {
-            if (isQuitting) {
-                // Allow close to proceed without prompts during app quit
-                return;
-            }
-
             const state = windowStates.get(windowId);
-            if (state?.documentEdited) {
+            if (shouldPromptOnClose({
+                isQuitting,
+                isInstallingUpdate: isInstallingUpdate(),
+                documentEdited: state?.documentEdited,
+            })) {
                 event.preventDefault();
                 // Send message to renderer to show custom dialog
                 window.webContents.send('confirm-close-unsaved');
