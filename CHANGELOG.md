@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
-- In Advanced settings, choose Manual child session reporting to receive only deliberate messages from child sessions. Automatic reporting stays on by default.
+- In Agent Features settings, choose Manual child session reporting to receive only deliberate messages from child sessions. Automatic reporting stays on by default.
 
 ### Changed
 <!-- Changes to existing functionality go here -->

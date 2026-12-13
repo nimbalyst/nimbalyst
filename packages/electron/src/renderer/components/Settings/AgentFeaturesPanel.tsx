@@ -86,6 +86,7 @@ export function AgentFeaturesPanel() {
   const [externalSessionFollowEnabled, setExternalSessionFollowEnabled] = useAtom(settingAtom('app.externalSessionFollowEnabled'));
   const [maxConcurrentChildSessions, setMaxConcurrentChildSessions] = useAtom(settingAtom('agent.maxConcurrentChildSessions'));
   const [maxLifetimeChildSessions, setMaxLifetimeChildSessions] = useAtom(settingAtom('agent.maxLifetimeChildSessions'));
+  const [childReportingMode, setChildReportingMode] = useAtom(settingAtom('ai.childReportingMode'));
   const [settings] = useAtom(advancedSettingsAtom);
   const [, updateSettings] = useAtom(setAdvancedSettingsAtom);
   const { alphaFeatures } = settings;
@@ -414,6 +415,28 @@ export function AgentFeaturesPanel() {
           onCommit={setMaxLifetimeChildSessions}
           testId="max-lifetime-child-sessions-input"
         />
+
+        <div className="agent-child-reporting-mode flex items-start justify-between gap-4 py-3">
+          <div className="flex-1 min-w-0">
+            <label htmlFor="child-reporting-mode" className="block text-sm font-medium text-[var(--nim-text)] leading-tight">
+              Child Session Reporting
+            </label>
+            <div id="child-reporting-help" className="text-xs text-[var(--nim-text-muted)] leading-snug mt-0.5">
+              Automatic lets opted-in child sessions send updates and wake their parent. Manual requires an explicit message.
+            </div>
+          </div>
+          <select
+            id="child-reporting-mode"
+            aria-describedby="child-reporting-help"
+            value={childReportingMode}
+            onChange={(e) => setChildReportingMode(e.target.value === 'manual' ? 'manual' : 'automatic')}
+            className="py-1.5 px-3 rounded-md text-sm bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] outline-none focus:border-[var(--nim-primary)]"
+            data-testid="child-reporting-mode-select"
+          >
+            <option value="automatic">Automatic</option>
+            <option value="manual">Manual</option>
+          </select>
+        </div>
 
         <div
           className="attachment-staging-settings mt-3 rounded border border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] p-3"

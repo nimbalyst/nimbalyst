@@ -47,7 +47,7 @@ import { registerSettingsChangeListener } from '../../../../store/atoms/settingA
 
 afterEach(cleanup);
 
-it('persists child reporting in Advanced and external following in Agent Features via main-process broadcasts', async () => {
+it('persists child reporting and external following in Agent Features via main-process broadcasts, not in Advanced', async () => {
   const settingsSet = vi.fn().mockResolvedValue(undefined);
   let changed!: (event: { key: string; value: unknown }) => void;
   const originalApi = window.electronAPI;
@@ -64,6 +64,9 @@ it('persists child reporting in Advanced and external following in Agent Feature
     const advanced = render(<Provider store={store}><AdvancedPanel /></Provider>);
     expect(screen.queryByTestId('external-session-follow-setting')).toBeNull();
     expect(screen.queryByText('Follow external agent sessions')).toBeNull();
+    expect(screen.queryByRole('combobox', { name: 'Child Session Reporting' })).toBeNull();
+    advanced.unmount();
+    await act(async () => { render(<Provider store={store}><AgentFeaturesPanel /></Provider>); });
     const reporting = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Child Session Reporting' });
     expect(reporting.value).toBe('automatic');
     fireEvent.change(reporting, { target: { value: 'manual' } });
@@ -73,8 +76,6 @@ it('persists child reporting in Advanced and external following in Agent Feature
     expect(reporting.value).toBe('manual');
     act(() => changed({ key: 'ai.childReportingMode', value: 'automatic' }));
     settingsSet.mockClear();
-    advanced.unmount();
-    await act(async () => { render(<Provider store={store}><AgentFeaturesPanel /></Provider>); });
     const checkbox = within(screen.getByTestId('external-session-follow-setting')).getByRole('checkbox') as HTMLInputElement;
     expect(checkbox.checked).toBe(false);
     expect(settingsSet).not.toHaveBeenCalled();
