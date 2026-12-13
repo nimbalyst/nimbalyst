@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 <!-- Changes to existing functionality go here -->
 - Claude and Codex usage rings show how much of the current window has elapsed when reset timing is available.
+- Right-click a session in a workstream tab or the sidebar and choose **Remove from workstream** to move it to the project root (#1049).
 
 ### Fixed
 <!-- Bug fixes go here -->
@@ -22,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Archiving a worktree shows a "Checking for unsaved work" notice when that check takes more than a second, instead of nothing happening on screen
 - Clicking an `@path` file mention in an agent reply now opens that file, instead of a path with the `@` that does not exist (#354).
 - Fix the Windows window and taskbar icon by loading the packaged ICO first and falling back to PNG assets.
+- Session search finds hyphenated names and keeps quoted phrases together when punctuation follows the closing quote (#2138).
 
 ### Removed
 <!-- Removed features go here -->
@@ -38,12 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- Changes to existing functionality go here -->
 - On Linux, Nimbalyst can start Git in a separate process during shell change tracking and status refreshes to reduce pauses in the editor (#2048).
 - Settings → Storage shows how much space each database and backup uses, breaks down messages, images and tool activity on demand, and lets you preview cleanup or set separate retention periods for tool results and prompt images.
-- Right-click a session in a workstream tab or the sidebar and choose **Remove from workstream** to move it to the project root (#1049).
 
 ### Fixed
 <!-- Bug fixes go here -->
 - Zooming a Project Canvas out no longer saves an empty drawing over a `.excalidraw` card's file. When a card or inline embed has unsaved edits and its file was changed by another program, the file on disk is kept and the edits are saved beside it as a `.nimbalyst-discarded-*` copy (#2131).
-- Session search finds hyphenated names and keeps quoted phrases together when punctuation follows the closing quote (#2138).
 
 ### Removed
 <!-- Removed features go here -->
