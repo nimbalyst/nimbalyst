@@ -1,4 +1,4 @@
-// @vitest-environment jsdom
+// @vitest-environment node
 
 import * as fs from 'fs';
 import * as path from 'path';
@@ -31,11 +31,15 @@ import { filesVisualEditorsTip } from '../definitions/files-visual-editors';
 import { themeExploreTip } from '../definitions/theme-explore';
 import { trackerModeTip } from '../definitions/tracker-mode';
 import { mobilePairedTip } from '../definitions/mobile-paired';
+import { mobileKeepAwakeTip } from '../definitions/mobile-keep-awake';
 import { TIP_BAND } from '../definitions/bands';
 import { tips } from '../definitions';
 import { tipTargetsScreen } from '../filesEmptyTipSelection';
 import { worktreeSessionTip } from '../definitions/worktree-session';
 import type { TipTriggerContext } from '../types';
+
+// No DOM here; some tip actions reach `window.electronAPI` through atoms.
+(globalThis as any).window ??= {};
 
 function createFeatureUsage(
   counts: Partial<Record<FeatureUsageKey, number>> = {},
@@ -328,11 +332,36 @@ describe('contextual tip definitions', () => {
       featureUsage: createFeatureUsage({ [FEATURE_USAGE_KEYS.AI_PROMPT_SUBMITTED]: 60 }),
     });
 
-    store.set(syncConfigAtom, { ...store.get(syncConfigAtom), enabled: false });
+    store.set(syncConfigAtom, { ...store.get(syncConfigAtom), enabled: false, projectMode: undefined, enabledProjects: [] });
     expect(mobilePairedTip.trigger.condition(active)).toBe(true);
 
-    store.set(syncConfigAtom, { ...store.get(syncConfigAtom), enabled: true });
+    store.set(syncConfigAtom, { ...store.get(syncConfigAtom), enabled: true, enabledProjects: ['/p'] });
     expect(mobilePairedTip.trigger.condition(active)).toBe(false);
+
+    // All projects mode is on with an empty selected list (as main reports it).
+    store.set(syncConfigAtom, { ...store.get(syncConfigAtom), enabled: true, projectMode: 'all', enabledProjects: [] });
+    expect(mobilePairedTip.trigger.condition(active)).toBe(false);
+    // A legacy config main reports as off is off, whatever list it retains.
+    store.set(syncConfigAtom, { ...store.get(syncConfigAtom), enabled: false, projectMode: undefined, enabledProjects: ['/p'] });
+    expect(mobilePairedTip.trigger.condition(active)).toBe(true);
+  });
+
+  it('opens the Mobile App page in the Application scope from both mobile tips', () => {
+    mobilePairedTip.content.action?.onClick?.();
+    expect(store.get(openSettingsCommandAtom)).toMatchObject({ category: 'mobile-app', scope: 'application' });
+    store.set(openSettingsCommandAtom, null);
+    mobileKeepAwakeTip.content.secondaryAction?.onClick?.();
+    expect(store.get(openSettingsCommandAtom)).toMatchObject({ category: 'mobile-app', scope: 'application' });
+  });
+
+  it('suggests keep-awake in All projects mode, where the selected list is empty', () => {
+    store.set(syncConfigAtom, { ...store.get(syncConfigAtom), enabled: true, projectMode: 'all', enabledProjects: [], preventSleepMode: 'off' });
+    expect(mobileKeepAwakeTip.trigger.condition(createContext({}))).toBe(true);
+    // Legacy off with a retained selection: no keep-awake pitch.
+    store.set(syncConfigAtom, { ...store.get(syncConfigAtom), enabled: false, projectMode: undefined, enabledProjects: ['/p'] });
+    expect(mobileKeepAwakeTip.trigger.condition(createContext({}))).toBe(false);
+    store.set(syncConfigAtom, { ...store.get(syncConfigAtom), projectMode: undefined, preventSleepMode: 'pluggedIn' });
+    expect(mobileKeepAwakeTip.trigger.condition(createContext({}))).toBe(false);
   });
 
   it('pitches cross-agent review only to someone with a second usable agent', () => {

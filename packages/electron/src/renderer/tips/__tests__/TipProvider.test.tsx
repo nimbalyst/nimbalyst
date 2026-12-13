@@ -55,6 +55,8 @@ describe('TipProvider', () => {
     store.set(syncConfigAtom, {
       ...store.get(syncConfigAtom),
       enabled: true,
+      // Sync is on because a project is selected; `enabled` alone is derived.
+      enabledProjects: ['/project'],
       preventSleepMode: 'off',
     });
     store.set(developerFeatureSettingsAtom, {
@@ -96,6 +98,7 @@ describe('TipProvider', () => {
     store.set(syncConfigAtom, {
       ...store.get(syncConfigAtom),
       enabled: false,
+      enabledProjects: [],
       preventSleepMode: 'off',
     });
 

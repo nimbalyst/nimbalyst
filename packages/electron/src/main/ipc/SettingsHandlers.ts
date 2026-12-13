@@ -79,7 +79,14 @@ import {
 } from '../services/PersonalSyncProfiles';
 import { purgeOfflineCollabAccounts } from '../services/CollabOfflineAccountLifecycle';
 import { listPersonalSyncDevices, updatePersonalSyncDevices } from '../services/PersonalSyncDevicesService';
-import { decideMobileProjectPreselect } from '../services/MobileProjectPreselect';
+import { createProjectSyncScopeWrites } from '../services/sync/projectSyncScopeWrites';
+import { applySyncPreferences, withPairingIdentity, type ProjectModeRequest } from '../services/sync/projectSyncConfig';
+import { runProjectScopeWrite } from '../services/sync/projectSyncScopeWrites';
+import { claimPhonePaired } from '../services/sync/phonePairedClaims';
+import { listCoverageCandidates } from '../services/sync/projectSyncCandidates';
+import { otherDeviceGate, personalSyncEverRan } from '../services/sync/otherDeviceGate';
+import { resolveProjectPath } from '../utils/workspaceDetection';
+import { isProjectSynced } from '../../shared/sync/projectSyncMode';
 import { recordProjectWalkOriginator } from '../services/ProjectWalkClaim';
 import {
   getDefaultBackendModuleLifecycleDeps,
@@ -983,20 +990,15 @@ export function registerSettingsHandlers() {
         return migrated;
     });
 
-    safeHandle('sync:set-config', async (_event, config: SessionSyncConfig | null) => {
-        // The renderer persists its whole atom, which can predate the one-time
-        // pre-select marker, and saves null when sync is off. Neither may undo
-        // the marker, or an unchecked project would be selected again.
-        const preselectDone = getSessionSyncConfig()?.mobileProjectPreselectDone === true;
-        if (config) {
-            const next = persistActivePersonalSyncProfile(config);
-            setSessionSyncConfig(preselectDone ? { ...next, mobileProjectPreselectDone: true } : next);
-        } else {
-            setSessionSyncConfig(preselectDone
-                ? { enabled: false, serverUrl: '', enabledProjects: [], mobileProjectPreselectDone: true }
-                : undefined);
-        }
-        logger.store.info(`[SettingsHandlers] Session sync ${config?.enabled ? 'enabled' : 'disabled'}`);
+    safeHandle('sync:set-config', (_event, preferences: unknown) => runProjectScopeWrite(async () => {
+        // Preferences only (server URL, environment, idle timeout, keep-awake).
+        // On/off, project scope and identity come from what main stored; a
+        // null changes nothing. See applySyncPreferences.
+        const stored = getSessionSyncConfig();
+        const next = applySyncPreferences(stored, preferences);
+        if (!next || JSON.stringify(next) === JSON.stringify(stored ?? null)) return;
+        setSessionSyncConfig(persistActivePersonalSyncProfile(next));
+        logger.store.info('[SettingsHandlers] Session sync preferences saved');
 
         // Reinitialize sync with the new configuration
         try {
@@ -1004,11 +1006,12 @@ export function registerSettingsHandlers() {
         } catch (error) {
             logger.store.error('[SettingsHandlers] Failed to reinitialize sync:', error);
         }
-    });
+    }));
 
     // Switch which account's personalOrgId is used for session sync.
     // This persists the choice and reinitializes sync to connect to the new index room.
-    safeHandle('sync:switch-sync-account', async (_event, personalOrgId: string) => {
+    // Queued with the project-scope writes, so a failed scope write cannot roll back over the switch.
+    safeHandle('sync:switch-sync-account', (_event, personalOrgId: string) => runProjectScopeWrite(async () => {
         ensureStytchInitialized();
         const accounts = StytchAuth.getAccounts();
         const account = accounts.find(a => a.personalOrgId === personalOrgId);
@@ -1040,7 +1043,7 @@ export function registerSettingsHandlers() {
         }
 
         return { success: true };
-    });
+    }));
 
     safeHandle('sync:set-prevent-sleep', (_event, mode: 'off' | 'always' | 'pluggedIn') => {
         const currentConfig = getSessionSyncConfig();
@@ -1128,9 +1131,8 @@ export function registerSettingsHandlers() {
             };
         }
 
-        // Check if project is enabled - only explicitly selected projects sync
-        const enabledProjects = config?.enabledProjects ?? [];
-        const isProjectEnabled = workspacePath ? enabledProjects.includes(workspacePath) : false;
+        // Whether this project is covered: selected, or not excluded under all-projects mode.
+        const isProjectEnabled = workspacePath ? isProjectSynced(config, workspacePath) : false;
 
         // Get sync provider status from SyncManager
         const { getSyncStatusSnapshot, isSyncEnabled } = await import('../services/SyncManager');
@@ -1175,6 +1177,8 @@ export function registerSettingsHandlers() {
             appConfigured: true,
             projectEnabled: isProjectEnabled,
             ...getSyncStatusSnapshot(),
+            // Sync is on but holding uploads until another device is seen on this account (otherDeviceGate.ts).
+            awaitingOtherDevice: isSyncEnabled() && !otherDeviceGate.isOpen(),
             stats: {
                 sessionCount,
                 lastSyncedAt,
@@ -1200,93 +1204,56 @@ export function registerSettingsHandlers() {
         }
     });
 
-    // Apply a whole project selection at once. The multi-select UI can change
-    // every project in one interaction; routing that through per-project
-    // toggles meant N read-modify-writes and up to N sync triggers.
-    // Shared by the Mobile App checklist and the one-time pre-select below,
-    // so a pre-selected project starts syncing exactly as if it were ticked.
-    const applyProjectSelection = async (
-        selection: { enabledProjects?: string[]; docSyncEnabledProjects?: string[] },
-    ) => {
-        const config = getSessionSyncConfig() ?? { enabled: false, serverUrl: '', enabledProjects: [] };
-        const previousEnabled = config.enabledProjects ?? [];
-        const previousDocSync = config.docSyncEnabledProjects ?? [];
-        const enabledProjects = [...new Set(selection?.enabledProjects ?? [])];
-        const docSyncEnabledProjects = [...new Set(selection?.docSyncEnabledProjects ?? [])];
-
-        const addedProjects = enabledProjects.filter((path) => !previousEnabled.includes(path));
-        const removedProjects = previousEnabled.filter((path) => !enabledProjects.includes(path));
-        const docSyncChanged = docSyncEnabledProjects.length !== previousDocSync.length
-            || docSyncEnabledProjects.some((path) => !previousDocSync.includes(path));
-
-        // Before the write: newly enabled projects keep their sessions marked
-        // until the next reconcile queues the transcripts they withheld.
-        transcriptBackfill.holdProjects(addedProjects);
-        // One write for the whole selection.
-        setSessionSyncConfig(persistActivePersonalSyncProfile({
-            ...config,
-            enabledProjects,
-            docSyncEnabledProjects,
-            enabled: enabledProjects.length > 0,
-        }));
-        void projectConfigSync.refresh().catch(err => logger.main.warn('[sync:set-project-selection] Failed to refresh project config', err));
-        logger.store.info(
-            `[sync:set-project-selection] ${enabledProjects.length} project(s) enabled, `
-            + `${docSyncEnabledProjects.length} with document sync`,
-        );
-
-        // ...and one sync trigger. Doc-sync membership is applied during
-        // reinitialization; a project that gained or lost session sync needs
-        // its sessions republished (transcripts uploaded, or marked withheld).
-        try {
+    // Project-scope writes for the Mobile App page (selection, mode, the
+    // one-time new-setup default and per-project toggles). See
+    // services/sync/projectSyncScopeWrites.ts.
+    const projectSyncScope = createProjectSyncScopeWrites({
+        getConfig: getSessionSyncConfig,
+        setConfig: setSessionSyncConfig,
+        holdProjects: paths => transcriptBackfill.holdProjects(paths),
+        listCoverageCandidates,
+        resolve: resolveProjectPath,
+        refreshProjectConfig: workspacePath => {
+            void projectConfigSync.refresh(workspacePath).catch(err => logger.main.warn('[sync] Failed to refresh project config', err));
+        },
+        // Document-sync membership is applied during reinitialization; a
+        // project that gained or lost session sync needs its sessions
+        // republished (transcripts uploaded, or marked withheld).
+        applySync: async ({ docSyncChanged, coverageChanged }) => {
             if (docSyncChanged || !isSyncProviderReady()) {
                 await repositoryManager.reinitializeSyncWithNewConfig();
-            } else if (addedProjects.length > 0 || removedProjects.length > 0) {
+            } else if (coverageChanged) {
                 triggerIncrementalSync({ force: true }).catch(err => {
-                    logger.store.error('[sync:set-project-selection] Failed to trigger sync:', err);
+                    logger.store.error('[sync] Failed to trigger sync after a project scope change:', err);
                 });
             }
-        } catch (error) {
-            logger.store.error('[sync:set-project-selection] Failed to apply sync config:', error);
-            return { success: false, error: error instanceof Error ? error.message : String(error) };
-        }
-
-        return { success: true, enabledProjects, docSyncEnabledProjects };
-    };
+        },
+        log: message => logger.store.info(message),
+        hasSyncHistory: () => personalSyncEverRan(),
+    });
 
     safeHandle('sync:set-project-selection', async (
         _event,
         selection: { enabledProjects?: string[]; docSyncEnabledProjects?: string[] },
-    ) => applyProjectSelection(selection));
+    ) => projectSyncScope.setProjectSelection(selection));
 
-    // Mobile App setup: select the current project for the phone at most once
-    // per install. The marker is written synchronously before any await, so two
-    // calls (React StrictMode, two windows) cannot both select. Idempotent; the
-    // renderer calls it every time the setup steps mount signed in.
+    // All projects or only selected ones. Lists present in the request
+    // replace the stored ones. One config write and one sync trigger.
+    safeHandle('sync:set-project-mode', async (_event, request: ProjectModeRequest) =>
+        projectSyncScope.setProjectMode(request));
+
+    // Mobile App setup: a new setup starts in all-projects mode, at most once
+    // per install. `selected` in the result means this call turned sync on.
     safeHandle('sync:preselect-mobile-project-once', async (_event, workspacePath: string) => {
         if (typeof workspacePath !== 'string') {
             throw new Error('sync:preselect-mobile-project-once requires a workspacePath');
         }
-        const current = getSessionSyncConfig();
-        const decision = decideMobileProjectPreselect(current, workspacePath);
-        if (decision.markDone) {
-            setSessionSyncConfig({
-                ...(current ?? { enabled: false, serverUrl: '', enabledProjects: [] }),
-                mobileProjectPreselectDone: true,
-            });
-        }
-        if (decision.enable) {
-            const result = await applyProjectSelection({
-                enabledProjects: [workspacePath],
-                docSyncEnabledProjects: current?.docSyncEnabledProjects ?? [],
-            });
-            if (!result.success) {
-                return { success: false, selected: false, error: result.error, config: getSessionSyncConfig() ?? null };
-            }
-        }
-        logger.store.info(`[sync:preselect-mobile-project-once] markDone=${decision.markDone} selected=${decision.enable}`);
-        return { success: true, selected: decision.enable, config: getSessionSyncConfig() ?? null };
+        return projectSyncScope.preselectOnce(workspacePath);
     });
+
+    // The Mobile App page's "phone paired" moment, claimed once per key per app
+    // run across every window (one main process, so the claim is atomic).
+    safeHandle('sync:claim-phone-paired', (_event, request: { key: string }) => claimPhonePaired(request?.key));
 
     // Toggle sync for a specific project
     safeHandle('sync:toggle-project', async (_event, workspacePath: string, enabled: boolean) => {
@@ -1294,32 +1261,9 @@ export function registerSettingsHandlers() {
             throw new Error('workspacePath is required for sync:toggle-project');
         }
 
-        // Bootstrap config if it doesn't exist yet (e.g., user just authenticated
-        // but hasn't explicitly configured sync settings)
-        let config = getSessionSyncConfig();
-        if (!config) {
-            config = { enabled: false, serverUrl: '', enabledProjects: [] };
-        }
-
-        let enabledProjects = config.enabledProjects || [];
-
-        if (enabled) {
-            // Add project to enabled list if not already present
-            if (!enabledProjects.includes(workspacePath)) {
-                enabledProjects = [...enabledProjects, workspacePath];
-                transcriptBackfill.holdProjects([workspacePath]);
-            }
-        } else {
-            // Remove project from enabled list
-            enabledProjects = enabledProjects.filter(p => p !== workspacePath);
-        }
-
-        // Save updated config (also update enabled based on whether any projects are selected)
-        setSessionSyncConfig({
-            ...config,
-            enabledProjects,
-            enabled: enabledProjects.length > 0,
-        });
+        // Under all-projects mode this edits the exclusions; otherwise the
+        // enabled list. Bootstraps the config if it does not exist yet.
+        await projectSyncScope.setProjectCovered(workspacePath, enabled);
 
         logger.store.info(`[sync:toggle-project] Project sync ${enabled ? 'enabled' : 'disabled'} for: ${workspacePath}`);
         void projectConfigSync.refresh(workspacePath).catch(err => logger.main.warn(`[sync:toggle-project] Failed to refresh config for ${workspacePath}`, err));
@@ -1404,17 +1348,9 @@ export function registerSettingsHandlers() {
 
         // Persist the sync identity at pairing time -- this is the authoritative
         // moment for which org sessions should sync to. Survives logout/re-login
-        // so login order doesn't matter.
-        if (personalOrgId) {
-            const currentConfig = getSessionSyncConfig();
-            if (currentConfig) {
-                setSessionSyncConfig({
-                    ...currentConfig,
-                    personalOrgId,
-                    personalUserId,
-                });
-            }
-        }
+        // so login order doesn't matter. Only while sync is on (see withPairingIdentity).
+        const withIdentity = withPairingIdentity(getSessionSyncConfig(), { personalOrgId, personalUserId });
+        if (withIdentity) setSessionSyncConfig(withIdentity);
 
         return generateQRPairingPayload(
             serverUrl,

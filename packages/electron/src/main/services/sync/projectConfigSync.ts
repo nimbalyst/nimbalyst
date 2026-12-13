@@ -4,7 +4,12 @@ import { composeProjectConfig, toSyncedActionPrompts, type ProjectConfigSlices }
 
 export interface ProjectConfigSyncDependencies {
   getProvider(): SyncProvider | null;
-  getEnabledProjects(): string[];
+  /**
+   * Projects whose config is published and watched on a full refresh. Under
+   * `all` mode this is bounded (see projectSyncConfig.projectConfigPaths), so
+   * a full refresh also stops watching a project that left the set.
+   */
+  getEnabledProjects(): string[] | Promise<string[]>;
   isProjectEnabled(workspacePath: string): boolean;
   discoverCommands(workspacePath: string): Promise<SyncedSlashCommand[]>;
   discoverActions(workspacePath: string): Promise<ActionPrompt[]>;
@@ -140,10 +145,11 @@ export function createProjectConfigSync(deps: ProjectConfigSyncDependencies) {
         if (started === generation && deps.getProvider() === provider) void refresh();
       });
     }
+    const listed = workspacePath ? undefined : new Set(await deps.getEnabledProjects());
     for (const path of subscriptions.keys()) {
-      if (!deps.isProjectEnabled(path)) prune(path);
+      if (!deps.isProjectEnabled(path) || (listed && !listed.has(path))) prune(path);
     }
-    const paths = [...new Set(workspacePath ? [workspacePath] : deps.getEnabledProjects())].filter(deps.isProjectEnabled);
+    const paths = [...(listed ?? new Set([workspacePath!]))].filter(deps.isProjectEnabled);
     if (!provider) return;
     for (const path of paths) watch(path);
     await Promise.all(paths.map(publish));

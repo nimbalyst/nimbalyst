@@ -4,10 +4,10 @@ import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { selectionState } from '../GlobalSettings/panels/projectSyncSelection';
 import type { MobileProjectSync } from './useMobileProjectSync';
 
-/** "Select all" / "Deselect all" for the mobile project checklist. */
+/** "Select all" / "Deselect all" for the Only selected projects checklist. */
 export function MobileProjectSelectAll({ sync }: { sync: MobileProjectSync }) {
   const allPaths = sync.projects.map((project) => project.path);
-  if (allPaths.length === 0) return null;
+  if (allPaths.length === 0 || sync.mode !== 'selected') return null;
   const state = selectionState(sync.enabledProjects, allPaths);
   return (
     <button
@@ -28,7 +28,10 @@ export function mobileProjectSelectionSummary(sync: MobileProjectSync): string {
 
 /**
  * The projects the phone can reach. One checkbox per project, plus the
- * alpha-only Docs checkbox with its live status.
+ * alpha-only Docs checkbox with its live status. Under All projects a box
+ * is checked unless the project is excluded; under Only selected it is
+ * checked when the project is selected. `applyProjectSync` writes the
+ * matching list for the mode.
  */
 export function MobileProjectChecklist({
   sync,
@@ -37,7 +40,7 @@ export function MobileProjectChecklist({
   sync: MobileProjectSync;
   currentWorkspacePath?: string | null;
 }) {
-  const { projects, enabledProjects, docSyncEnabledProjects, docSyncStatus, isAlpha, applyProjectSync } = sync;
+  const { projects, docSyncEnabledProjects, docSyncStatus, isAlpha, applyProjectSync } = sync;
 
   if (projects.length === 0) {
     return (
@@ -54,7 +57,8 @@ export function MobileProjectChecklist({
         data-testid="sync-project-select-list"
       >
         {projects.map((project) => {
-          const mobileEnabled = enabledProjects.includes(project.path);
+          const mobileEnabled = sync.isOnPhone(project.path);
+          const excluded = sync.mode === 'all' && !mobileEnabled;
           const docSyncEnabled = docSyncEnabledProjects.includes(project.path);
           const status = docSyncStatus[project.path];
           const isCurrent = project.path === currentWorkspacePath;
@@ -75,7 +79,11 @@ export function MobileProjectChecklist({
                     aria-label={`Sync ${project.name} to mobile`}
                   />
                   <span className={`truncate text-[13px] ${mobileEnabled ? 'text-nim' : 'text-nim-muted'}`}>{project.name}</span>
-                  {isCurrent && <span className="ml-auto shrink-0 text-[10px] text-nim-faint">Current project</span>}
+                  {(isCurrent || excluded) && (
+                    <span className="ml-auto shrink-0 text-[10px] text-nim-faint">
+                      {excluded ? 'Not on your phone' : 'Current project'}
+                    </span>
+                  )}
                 </label>
                 {isAlpha && docSyncEnabled && status && (
                   status.pending ? (

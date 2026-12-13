@@ -205,6 +205,29 @@ export interface AllSessionsForSyncOptions {
   isProjectEnabled?: (workspaceId: string) => boolean;
 }
 
+/**
+ * Distinct workspace paths with a session updated at or after `sinceMs`. Used
+ * to bound "all projects" sync work (project config publish and transcript
+ * backfill holds) to projects with activity inside the session index window,
+ * rather than every path this computer has ever opened.
+ */
+export async function getRecentSessionWorkspaceIds(sinceMs: number): Promise<string[]> {
+  if (!moduleDb) {
+    throw new Error('Session store not initialized');
+  }
+  if (moduleEnsureReady) {
+    await moduleEnsureReady();
+  }
+  // No DISTINCT in SQL: with it SQLite plans a scan of the workspace index
+  // instead of a range on idx_ai_sessions_updated. One short row per recent
+  // session, de-duplicated here.
+  const { rows } = await moduleDb.query<any>(
+    `SELECT workspace_id FROM ai_sessions WHERE updated_at >= $1`,
+    [new Date(sinceMs)]
+  );
+  return [...new Set(rows.map((row: any) => row.workspace_id as string | null).filter((id: string | null): id is string => !!id))];
+}
+
 export async function getAllSessionsForSync(
   includeMessages = false,
   options?: AllSessionsForSyncOptions,

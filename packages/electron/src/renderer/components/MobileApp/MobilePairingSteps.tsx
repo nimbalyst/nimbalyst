@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 
@@ -8,12 +8,14 @@ import { syncConfigAtom, type SyncConfig } from '../../store/atoms/appSettings';
 import { stytchAuthAtom } from '../../store/atoms/stytchAuth';
 import { personalAccountsAtom } from '../../store/atoms/settingsDomains';
 import { AccountLoginForm } from '../Accounts/AccountLoginForm';
+import { resolveProjectSyncMode } from '../../../shared/sync/projectSyncMode';
+import { MobileProjectModeChoice } from './MobileProjectModeChoice';
 import {
-  MobileProjectChecklist,
-  MobileProjectSelectAll,
-  mobileProjectSelectionSummary,
-} from './MobileProjectChecklist';
-import { MOBILE_APP_STORE_URL, MobilePairingCode, type MobilePairingSurface } from './MobilePairingCode';
+  MOBILE_APP_STORE_URL,
+  MobilePairingCode,
+  MobilePairingKeyNote,
+  type MobilePairingSurface,
+} from './MobilePairingCode';
 import { derivePairingStepStates, type PairingStepState } from './mobilePairingState';
 import type { MobileProjectSync } from './useMobileProjectSync';
 
@@ -21,7 +23,7 @@ export const SIGN_IN_REASON = (
   <>
     Your phone finds this computer through your Nimbalyst account, so both sign in to the same one.{' '}
     <strong className="font-medium text-[var(--nim-text)]">
-      Session content is encrypted with a key that only travels in the QR code in step 3.
+      Your sessions are end-to-end encrypted with a key that never reaches our servers.
     </strong>
   </>
 );
@@ -35,8 +37,8 @@ export function useSignedInEmail(): string | null {
 }
 
 /**
- * Asks main to select the current workspace for the phone if this install has
- * never made that decision. Main owns the rule and an install-wide marker
+ * Asks main to make the one-time setup decision for this install (a new setup
+ * starts in All projects mode). Main owns the rule and an install-wide marker
  * (`sync:preselect-mobile-project-once`) and is idempotent, so this runs on
  * every signed-in mount; StrictMode's double effect is harmless.
  */
@@ -52,8 +54,15 @@ function useOneTimeWorkspacePreselect(signedIn: boolean, workspacePath: string |
           config: Partial<SyncConfig> | null;
         };
         // Global state: applied even if this view unmounted meanwhile.
+        // Main's returned config replaces the atom's copy, `enabled` included.
         if (result?.config) setConfig((prev) => ({ ...prev, ...result.config }));
-        if (result?.success && result.selected) track('sync_enabled', { projectCount: 1 });
+        if (result?.success && result.selected) {
+          const mode = resolveProjectSyncMode(result.config);
+          track('sync_enabled', {
+            projectCount: mode === 'all' ? 0 : result.config?.enabledProjects?.length ?? 0,
+            mode,
+          });
+        }
       } catch (error) {
         console.warn('[MobilePairingSteps] Pre-selecting the current project failed:', error);
       }
@@ -111,11 +120,34 @@ function Step({
   );
 }
 
+function basename(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+}
+
+function countProjects(count: number): string {
+  return `${count} ${count === 1 ? 'project' : 'projects'}`;
+}
+
+/** What the phone will show, in the words of the line under the setup card. */
+export function phoneProjectsSummary(sync: Pick<MobileProjectSync, 'mode' | 'enabledProjects' | 'excludedProjects' | 'projects'>): string {
+  if (sync.mode === 'all') {
+    const excluded = sync.excludedProjects.length;
+    return excluded === 0 ? 'all projects' : `all projects except ${countProjects(excluded)}`;
+  }
+  const selected = sync.enabledProjects;
+  if (selected.length === 0) return 'no projects';
+  if (selected.length > 2) return `${selected.length} selected projects`;
+  return selected
+    .map((path) => sync.projects.find((project) => project.path === path)?.name ?? basename(path))
+    .join(' and ');
+}
+
 /**
- * The three setup steps: sign in, choose projects, scan the code. Used by the
- * Mobile App settings page and the "Connect your phone" dialog. The host owns
- * `sync` (one `useMobileProjectSync` per page) so doc-sync status survives the
- * switch to the management view.
+ * The two setup steps: sign in, connect your phone. Used by the Mobile App
+ * settings page and the "Connect your phone" dialog. The host owns `sync`
+ * (one `useMobileProjectSync` per page) so doc-sync status survives the
+ * switch to the management view. The project choice is not a step: the line
+ * under the card states it and "Change" opens it in place.
  */
 export function MobilePairingSteps({
   workspacePath,
@@ -127,7 +159,7 @@ export function MobilePairingSteps({
   workspacePath?: string | null;
   sync: MobileProjectSync;
   onPaired: (device: PersonalSyncDevice) => void;
-  /** Set by the host once `onPaired` fired, to mark step 3 done. */
+  /** Set by the host once `onPaired` fired, to mark step 2 done. */
   phoneConnected?: boolean;
   surface: Extract<MobilePairingSurface, 'settings-setup' | 'dialog'>;
 }) {
@@ -135,18 +167,20 @@ export function MobilePairingSteps({
   const signedIn = !!auth?.isAuthenticated;
   const email = useSignedInEmail();
   useOneTimeWorkspacePreselect(signedIn, workspacePath);
+  const [choosingProjects, setChoosingProjects] = useState(false);
 
-  // Every enabled project counts, listed in recents or not.
-  const selectedCount = sync.enabledProjects.length;
-  const showsCode = signedIn && selectedCount > 0 && !phoneConnected;
-  // Signed out, retained selections can still be changed here.
-  const showsChecklist = signedIn || sync.enabledProjects.length > 0;
-  const states = derivePairingStepStates({ signedIn, selectedProjectCount: selectedCount, phoneConnected });
-  const workspaceName = workspacePath
-    ? sync.projects.find((project) => project.path === workspacePath)?.name
-      ?? workspacePath.split(/[\\/]/).filter(Boolean).pop()
-    : null;
+  const states = derivePairingStepStates({ signedIn, syncOn: sync.syncOn, phoneConnected });
   const isStytchAvailable = !!window.electronAPI?.stytch;
+  // Signed out, retained project choices stay editable, as before the
+  // redesign (the old checklist showed when signed in or anything was
+  // selected). Based on the choices themselves, not on whether main reports
+  // sync on: a stored config can be off and still hold a selection.
+  const hasRetainedChoices = sync.mode === 'all'
+    || sync.enabledProjects.length > 0
+    || sync.excludedProjects.length > 0;
+  const canEditProjects = (signedIn || hasRetainedChoices) && !phoneConnected;
+  // With sync off the code cannot detect the phone, so the choice opens itself.
+  const showsChoice = canEditProjects && (choosingProjects || states.connectBody === 'needs-projects');
 
   return (
     <ol className="mobile-pairing-steps m-0 flex list-none flex-col p-0" data-testid="mobile-pairing-steps">
@@ -154,7 +188,7 @@ export function MobilePairingSteps({
         index={1}
         state={states.signIn}
         testId="mobile-pairing-step-sign-in"
-        title={signedIn ? 'Signed in' : 'Sign in to Nimbalyst'}
+        title={signedIn ? 'Signed in' : 'Sign in'}
         summary={signedIn && email ? <>as <strong className="font-medium text-nim">{email}</strong></> : undefined}
       >
         {!signedIn && (
@@ -170,52 +204,62 @@ export function MobilePairingSteps({
 
       <Step
         index={2}
-        state={states.projects}
-        testId="mobile-pairing-step-projects"
-        title="Choose projects for your phone"
-        summary={showsChecklist ? mobileProjectSelectionSummary(sync) : undefined}
-        action={showsChecklist ? <MobileProjectSelectAll sync={sync} /> : undefined}
-      >
-        {showsChecklist ? (
-          <div className="mt-2.5">
-            <MobileProjectChecklist sync={sync} currentWorkspacePath={workspacePath} />
-          </div>
-        ) : workspaceName ? (
-          <p className="m-0 mt-0.5 text-xs text-nim-faint">
-            {workspaceName} will be selected to start. You can change this any time.
-          </p>
-        ) : null}
-      </Step>
-
-      <Step
-        index={3}
-        state={states.scan}
+        state={states.connect}
         last
-        testId="mobile-pairing-step-scan"
-        title={states.scan === 'active' ? 'Scan this code with your phone' : 'Scan a QR code with your phone'}
-        // The code's own links include the App Store; otherwise it sits here
-        // in every state.
-        action={!showsCode ? (
+        testId="mobile-pairing-step-connect"
+        title="Connect your phone"
+        // Signed in, the code's instructions carry the App Store link.
+        action={!signedIn ? (
           <button
             type="button"
-            className="mobile-pairing-app-store rounded border border-nim bg-nim-tertiary px-2.5 py-1 text-[11px] font-medium text-nim hover:bg-nim-hover"
+            className="mobile-pairing-app-store border-none bg-transparent p-0 text-xs text-nim-link hover:underline"
             onClick={() => window.electronAPI.openExternal(MOBILE_APP_STORE_URL)}
           >
             Get the app on the App Store
           </button>
         ) : undefined}
       >
-        {!signedIn ? (
-          <p className="m-0 mt-0.5 text-xs text-nim-faint">You can install the app now while you sign in here.</p>
-        ) : selectedCount === 0 ? (
-          <p className="m-0 mt-0.5 text-xs text-nim-faint" data-testid="mobile-pairing-choose-project-first">
-            Choose at least one project above first. The code appears here.
+        {states.connectBody === 'install-hint' && (
+          <p className="m-0 mt-0.5 text-xs text-nim-faint">
+            Install the app while you sign in here. The pairing code appears in this step.
           </p>
-        ) : showsCode ? (
-          <div className="mobile-pairing-step-card mt-2.5 rounded-lg border border-nim bg-nim-secondary p-4">
-            <MobilePairingCode email={email} onConnected={onPaired} surface={surface} />
+        )}
+        {states.connectBody === 'needs-projects' && (
+          <p className="m-0 mt-0.5 text-xs text-nim-faint" data-testid="mobile-pairing-choose-project-first">
+            Choose which projects your phone shows first. The code appears here.
+          </p>
+        )}
+        {states.connectBody === 'code' && (
+          <>
+            <div className="mobile-pairing-step-card mt-2.5 rounded-lg border border-nim bg-nim-secondary p-4">
+              <MobilePairingCode email={email} onConnected={onPaired} surface={surface} showKeyNote={false} />
+            </div>
+            <div className="mt-3">
+              <MobilePairingKeyNote />
+            </div>
+          </>
+        )}
+        {/* With sync off the choice is already open under its own prompt, so
+            the summary line and its Change toggle would only repeat it. */}
+        {canEditProjects && states.connectBody !== 'needs-projects' && (
+          <p className="mobile-pairing-projects-line m-0 mt-2 select-text text-xs text-nim-muted" data-testid="mobile-pairing-projects-line">
+            Your phone will show <strong className="font-medium text-nim">{phoneProjectsSummary(sync)}</strong> on this computer.{' '}
+            <button
+              type="button"
+              className="border-none bg-transparent p-0 text-nim-link hover:underline"
+              onClick={() => setChoosingProjects((value) => !value)}
+              aria-expanded={showsChoice}
+              data-testid="mobile-pairing-change-projects"
+            >
+              {choosingProjects ? 'Done' : 'Change'}
+            </button>
+          </p>
+        )}
+        {showsChoice && (
+          <div className="mt-2.5">
+            <MobileProjectModeChoice sync={sync} currentWorkspacePath={workspacePath} />
           </div>
-        ) : null}
+        )}
       </Step>
     </ol>
   );

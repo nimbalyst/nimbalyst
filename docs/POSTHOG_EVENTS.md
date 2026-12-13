@@ -486,10 +486,11 @@ Because the dedup key is the user's *local* date, a user far from the project ti
 | `sync_sign_in_started` | `SyncPanel.tsx` | User clicks Google sign-in or sends magic link | `method` (google/magic_link) | (pending release) |  |
 | `sync_sign_in_completed` | `SyncPanel.tsx` | Auth state transitions from unauthenticated to authenticated | None | (pending release) |  |
 | `sync_sign_out` | `SyncPanel.tsx` | User clicks sign out | None | (pending release) |  |
-| `sync_enabled` | `SyncPanel.tsx` | User enables session sync toggle | `projectCount` (exact number) | (pending release) |  |
-| `sync_disabled` | `SyncPanel.tsx` | User disables session sync toggle | `projectCount` (exact number) | (pending release) |  |
+| `sync_enabled` | `useMobileProjectSync.ts`, `MobilePairingSteps.tsx` | Mobile sync goes from off to on: the first project is selected, All projects is chosen, or a new setup starts in All projects | `projectCount` (exact number of selected projects; 0 in All projects mode), `mode` (`all`, `selected`) | (pending release) | `mode` added with the All projects option |
+| `sync_disabled` | `useMobileProjectSync.ts` | Mobile sync goes from on to off: the last selected project is removed | `projectCount` (exact number), `mode` (`all`, `selected`) | (pending release) | `mode` added with the All projects option |
 | `sync_qr_pairing_opened` | `MobilePairingCode.tsx` | The mobile pairing QR code is first shown, once per mount. Before the guided setup this fired on the Pair Device click; `settings-setup` now fires when the code appears on the Mobile App page without a click, so compare across that change by `surface` | `surface` (`settings-setup`, `settings-pair-another`, `dialog`) | (pending release) |  |
-| `sync_auth_callback_completed` | `StytchAuthService.ts` | Deep link auth callback completes successfully (authoritative sign-in) | None | (pending release) |  |
+| `sync_phone_paired` | `MobileApp/` (desktop) | A phone connects while the pairing code is showing, once per pairing. The desktop-side counterpart of `mobile_pairing_completed`, so QR shown to paired can be measured on one install id | `surface` (`settings-setup`, `settings-pair-another`, `dialog`) | (pending release) |  |
+| `sync_auth_callback_completed` | `StytchAuthService.ts` | Any auth callback completes: first sign-in, add account, or re-auth, for personal sync or Teams. Not a step in the mobile setup funnel | None | (pending release) |  |
 
 ### Voice Mode
 

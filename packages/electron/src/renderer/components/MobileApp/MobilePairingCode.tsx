@@ -8,8 +8,41 @@ import { track } from '../../analytics/track';
 import { syncConfigAtom } from '../../store/atoms/appSettings';
 import type { PersonalSyncDevice } from '../../../main/services/PersonalSyncDevicesService';
 import { usePairedDeviceWatch } from './usePairedDeviceWatch';
+import { pairingEventKey } from './mobilePairingState';
 
 export const MOBILE_APP_STORE_URL = 'https://apps.apple.com/app/id6756393105';
+
+/** A QR code must be dark-on-light to scan, whatever the theme. */
+const QR_COLORS = { dark: '#000000', light: '#ffffff' };
+
+/** The small code that opens the App Store listing on a phone without the app. */
+function useAppStoreQr(): string | null {
+  const [dataUrl, setDataUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    // margin 4: the bitmap carries a full white quiet zone of its own, so the
+    // wrapper needs no fixed background color on any theme.
+    QRCode.toDataURL(MOBILE_APP_STORE_URL, { width: 120, margin: 4, color: QR_COLORS, errorCorrectionLevel: 'L' })
+      .then((url: string) => {
+        if (!cancelled) setDataUrl(url);
+      })
+      .catch((err: unknown) => console.warn('[MobilePairingCode] App Store code failed:', err));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return dataUrl;
+}
+
+/** Shown under the code: the large code carries the encryption key seed. */
+export function MobilePairingKeyNote() {
+  return (
+    <p className="mobile-pairing-key-note m-0 flex items-center gap-2 text-xs text-nim-muted">
+      <MaterialSymbol icon="lock" size={14} className="shrink-0 text-nim-success" />
+      The large code carries your encryption key. Only scan it with your own phone.
+    </p>
+  );
+}
 
 const PRODUCTION_SYNC_URL = 'wss://sync.nimbalyst.com';
 const DEVELOPMENT_SYNC_URL = 'ws://localhost:8790';
@@ -44,8 +77,8 @@ function replaceLocalhostWithIP(url: string, ip: string): string {
 }
 
 /**
- * The QR code, inline, with the two things to do on the phone and a live
- * "waiting" row. The code carries only the server URL and the encryption key
+ * The QR code, inline, with the three things to do on the phone (install,
+ * scan, sign in) and a live "waiting" row. The code carries only the server URL and the encryption key
  * seed; the phone authenticates on its own. The device list is read before
  * the code appears (the baseline), then polled while it is up, and
  * `onConnected` fires with the phone that pairs.
@@ -59,11 +92,14 @@ export function MobilePairingCode({
   email,
   onConnected,
   surface,
+  showKeyNote = true,
 }: {
   email: string | null;
   onConnected: (device: PersonalSyncDevice) => void;
-  /** Where the code is shown, reported on `sync_qr_pairing_opened`. */
+  /** Where the code is shown, reported on `sync_qr_pairing_opened` and `sync_phone_paired`. */
   surface: MobilePairingSurface;
+  /** The settings setup places the key note under its card instead. */
+  showKeyNote?: boolean;
 }) {
   const serverUrl = useEffectiveSyncServerUrl();
   const [qrDataUrl, setQRDataUrl] = useState<string | null>(null);
@@ -120,8 +156,30 @@ export function MobilePairingCode({
     void generateQR();
   }, [generateQR]);
 
+  const appStoreQr = useAppStoreQr();
+
+  // Desktop-side "the phone connected", so QR shown to paired is measurable
+  // on one install id. Once per pairing: the ref covers this mount, and main
+  // (`sync:claim-phone-paired`, one claim set for every window) covers other
+  // windows and surfaces watching the same connection. If the claim cannot
+  // be made, no event is sent.
+  const syncConfig = useAtomValue(syncConfigAtom);
+  const account = syncConfig.personalUserId ?? syncConfig.personalOrgId ?? '';
+  const pairedTrackedRef = useRef(false);
   const { baselineAttempted } = usePairedDeviceWatch(!connected, (device) => {
     setConnected(true);
+    if (!pairedTrackedRef.current) {
+      pairedTrackedRef.current = true;
+      const key = pairingEventKey(account, device);
+      void (async () => {
+        try {
+          const claim = await window.electronAPI.invoke('sync:claim-phone-paired', { key }) as { first?: boolean } | undefined;
+          if (claim?.first === true) track('sync_phone_paired', { surface });
+        } catch (error) {
+          console.warn('[MobilePairingCode] Could not claim the paired event:', error);
+        }
+      })();
+    }
     onConnected(device);
   });
   // The code only appears once the baseline fetch has run (or failed once).
@@ -195,12 +253,31 @@ export function MobilePairingCode({
           </div>
           <div className="mobile-pairing-instructions min-w-[220px] flex-1">
             <ol className="m-0 mb-3.5 list-none p-0">
-              <li className="mb-2 flex gap-2.5 text-[13px] text-nim">
+              <li className="mb-1.5 flex gap-2.5 text-[13px] text-nim">
                 <span className="w-3 shrink-0 text-nim-faint">1</span>
-                <span>Open Nimbalyst on your phone and tap Scan QR Code. <span className="text-nim-muted">On iPhone the Camera app works too.</span></span>
+                <span>Install Nimbalyst on your iPhone.</span>
+              </li>
+              <li className="mobile-pairing-app-store mb-2 flex items-center gap-2.5 pl-[22px]">
+                <span className="flex h-[52px] w-[52px] shrink-0 items-center justify-center overflow-hidden rounded border border-nim">
+                  {appStoreQr && <img src={appStoreQr} alt="QR code for the App Store listing" className="h-full w-full" />}
+                </span>
+                <span className="min-w-0 text-xs">
+                  <button
+                    type="button"
+                    className="border-none bg-transparent p-0 text-nim-link hover:underline"
+                    onClick={() => window.electronAPI.openExternal(MOBILE_APP_STORE_URL)}
+                  >
+                    Get the app on the App Store
+                  </button>
+                  <span className="block text-nim-faint">or scan this small code with the Camera app</span>
+                </span>
               </li>
               <li className="mb-2 flex gap-2.5 text-[13px] text-nim">
                 <span className="w-3 shrink-0 text-nim-faint">2</span>
+                <span>Open it, tap Scan QR Code, and scan the large code.</span>
+              </li>
+              <li className="mb-2 flex gap-2.5 text-[13px] text-nim">
+                <span className="w-3 shrink-0 text-nim-faint">3</span>
                 <span className="select-text">
                   Sign in on the phone as {email ? <strong className="font-medium">{email}</strong> : 'the same account'}.
                 </span>
@@ -223,13 +300,6 @@ export function MobilePairingCode({
                 data-testid="mobile-pairing-cant-scan"
               >
                 Can&rsquo;t scan?
-              </button>
-              <button
-                type="button"
-                className="border-none bg-transparent p-0 text-nim-link hover:underline"
-                onClick={() => window.electronAPI.openExternal(MOBILE_APP_STORE_URL)}
-              >
-                Get the app on the App Store
               </button>
               <button
                 type="button"
@@ -260,10 +330,11 @@ export function MobilePairingCode({
         </div>
       )}
 
-      <p className="mobile-pairing-key-note m-0 mt-3.5 flex items-center gap-2 text-xs text-nim-muted">
-        <MaterialSymbol icon="lock" size={14} className="shrink-0 text-nim-success" />
-        The code carries your encryption key, so only scan it with your own phone. The key never goes to our servers.
-      </p>
+      {showKeyNote && (
+        <div className="mt-3.5">
+          <MobilePairingKeyNote />
+        </div>
+      )}
     </div>
   );
 }

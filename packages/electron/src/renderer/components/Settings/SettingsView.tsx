@@ -13,6 +13,7 @@ import {
   getSettingsRoutesForScope,
   isExtensionSettingsRouteId,
   normalizeSettingsDestination,
+  resolveRequestedSettingsDestination,
   type SettingsDestination,
   type SettingsScope,
 } from './settingsRoutes';
@@ -278,7 +279,7 @@ export function SettingsView({
   onClose,
   initialCategory,
   initialScope,
-  initialDestination: requestedDestination,
+  initialDestination: rawRequestedDestination,
   marketplaceInstallRequest = null,
   onMarketplaceInstallRequestHandled,
 }: SettingsViewProps) {
@@ -289,6 +290,14 @@ export function SettingsView({
   const normalizedInitialScope: SettingsScope = initialScope === 'user'
     ? 'application'
     : (initialScope ?? 'application');
+  // An explicit destination saved before a route moved is migrated, not
+  // bounced to the scope default by the route-validation effect below.
+  const requestedDestination = useMemo(
+    () => (rawRequestedDestination
+      ? resolveRequestedSettingsDestination({ destination: rawRequestedDestination }) ?? undefined
+      : rawRequestedDestination),
+    [rawRequestedDestination],
+  );
   const initialDestination = requestedDestination ?? normalizeSettingsDestination({
     category: initialCategory,
     scope: initialScope,
@@ -1099,9 +1108,10 @@ export function SettingsView({
       case 'account':
       case 'personal-accounts':
         return <AccountSettingsPanel />;
-      // 'sync' is the mobile tips' deep link: they want pairing and the
-      // prevent-sleep control, which both live in the Mobile App panel.
-      // Devices merged into Mobile App; the old ids still land there.
+      // Mobile App moved from Account to Application. 'sync' is the mobile
+      // tips' old deep link (pairing / prevent-sleep), Devices merged into
+      // Mobile App, and the account-scoped ids still land here.
+      case 'mobile-app':
       case 'account-mobile':
       case 'personal-mobile':
       case 'sync':
@@ -1263,7 +1273,7 @@ export function SettingsView({
             {scope === 'application'
               ? 'These settings apply to all projects'
               : scope === 'account'
-                ? 'Accounts, mobile app, and shared links'
+                ? 'Accounts and shared links'
                 : `Settings for ${panelWorkspaceName || 'this project'}`}
           </span>
         </div>

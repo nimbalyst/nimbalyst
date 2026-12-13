@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, afterAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +11,11 @@ const h = vi.hoisted(() => ({
   settings: vi.fn(() => ({})), refresh: vi.fn(async () => {}), warn: vi.fn(),
   sentSettings: vi.fn(async (_settings: { version: number }) => {}),
   persisted: new Map<string, unknown>(),
+  running: new Set<string>(),
+  localMessages: [] as Array<{ id: number; sessionId: string; createdAt: number }>,
+  backfill: undefined as unknown as import('../sync/transcriptBackfill').TranscriptBackfill,
+  pushed: vi.fn(async (_id: string, _change: unknown) => ({ published: true })),
+  configDeps: undefined as undefined | { isProjectEnabled(path: string): boolean },
   failWrite: false,
   credentials: vi.fn(() => ({ encryptionKeySeed: 'seed' })),
   hostname: 'original-host', member: 'member', userData: '',
@@ -22,20 +27,22 @@ const h = vi.hoisted(() => ({
 vi.mock('@nimbalyst/runtime/sync', () => ({
   setSyncImageCompressor: vi.fn(), setSyncLocalImageLoader: vi.fn(), setSyncClientInfo: vi.fn(),
   deriveEncryptionKey: vi.fn(async () => ({})), personalSyncEncryptionSalt: vi.fn(),
-  createCollabV3Sync: (config: {getDeviceInfo: typeof h.deviceInfo}) => { h.deviceInfo = config.getDeviceInfo; return ({ getPersonalSyncWriteGate: () => h.gate, onPersonalSyncWriteGateChange: (cb: typeof h.gateChanged) => { h.gateChanged = cb; return () => {}; }, onDeviceStatusChange: (cb: typeof h.joined) => { h.joined = cb; }, syncSettings: h.sentSettings, fetchIndex: h.fetchIndex, syncSessionsToIndex: h.publishRows }); },
+  createCollabV3Sync: (config: {getDeviceInfo: typeof h.deviceInfo}) => { h.deviceInfo = config.getDeviceInfo; return ({ getPersonalSyncWriteGate: () => h.gate, onPersonalSyncWriteGateChange: (cb: typeof h.gateChanged) => { h.gateChanged = cb; return () => {}; }, onDeviceStatusChange: (cb: typeof h.joined) => { h.joined = cb; }, syncSettings: h.sentSettings, fetchIndex: h.fetchIndex, syncSessionsToIndex: h.publishRows, pushChange: h.pushed, getLocalDeviceInfo: () => ({ deviceId: 'this-mac' }) }); },
   createSyncedSessionStore: (store: unknown) => store, createMessageSyncHandler: vi.fn(),
 }));
-vi.mock('../sync/projectConfigSync', () => ({ createProjectConfigSync: () => ({ refresh: h.refresh, stop: vi.fn() }) }));
+vi.mock('../sync/projectConfigSync', () => ({ createProjectConfigSync: (deps: typeof h.configDeps) => { h.configDeps = deps; return { refresh: h.refresh, stop: vi.fn() }; } }));
 // Sync startup also resumes durable hierarchy publication; this fixture has no pending sessions.
 vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
   AISessionsRepository: { getStore: () => ({ listPendingHierarchyIntents: async () => [] }) },
 }));
 vi.mock('../sync/projectConfigSources', () => ({ projectConfigSources: {} }));
-vi.mock('@nimbalyst/runtime/ai/server/SessionStateManager', () => ({ getSessionStateManager: () => ({ getSessionState: () => ({ status: 'idle' }) }) }));
-vi.mock('../PGLiteSessionStore', () => ({ getAllSessionsForSync: h.loadLocal, getSessionMessagesForSyncBatch: async () => new Map() }));
-vi.mock('../sync/transcriptBackfill', () => ({ transcriptBackfill: {
-  heldProjects: () => new Set(), pendingSessions: () => new Set(), recordReconcile: () => {}, settle: () => true, isWithheld: () => false,
-} }));
+vi.mock('@nimbalyst/runtime/ai/server/SessionStateManager', () => ({ getSessionStateManager: () => ({ getSessionState: (id: string) => ({ status: h.running.has(id) ? 'running' : 'idle' }) }) }));
+vi.mock('../PGLiteSessionStore', () => ({ getAllSessionsForSync: h.loadLocal, getSessionMessagesForSyncBatch: async (requests: Array<{ sessionId: string; sinceTimestamp: number }>) => new Map(requests.map(r => [r.sessionId, h.localMessages.filter(m => m.sessionId === r.sessionId && m.createdAt > r.sinceTimestamp)])) }));
+// The real backfill over the persisted map, so a restart reads what the last run wrote.
+vi.mock('../sync/transcriptBackfill', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../sync/transcriptBackfill')>(),
+  transcriptBackfill: new Proxy({}, { get: (_target, key) => (h.backfill as unknown as Record<string | symbol, unknown>)[key] }),
+}));
 vi.mock('../../utils/store', () => ({
   getSessionSyncConfig: () => ({ enabled: true }), setSessionSyncConfig: vi.fn(),
   getReleaseChannel: () => 'stable', getAlphaFeatures: h.settings, getDefaultAIModel: vi.fn(),
@@ -64,7 +71,12 @@ vi.mock('os', async importOriginal => ({...await importOriginal<typeof import('o
 const identityRoot = mkdtempSync(join(tmpdir(), 'nimbalyst-identity-test-'));
 afterAll(() => rmSync(identityRoot, {recursive: true, force: true}));
 
-import { initializeSync, syncSettingsToMobile, triggerIncrementalSync } from '../SyncManager';
+import { getSyncProvider, initializeSync, syncSettingsToMobile, triggerIncrementalSync } from '../SyncManager';
+
+async function newBackfill() {
+  const { createTranscriptBackfill } = await vi.importActual<typeof import('../sync/transcriptBackfill')>('../sync/transcriptBackfill');
+  return createTranscriptBackfill({ read: () => h.persisted.get('transcriptBackfill'), write: state => { h.persisted.set('transcriptBackfill', structuredClone(state)); } }, path => path);
+}
 
 beforeEach(async () => {
   vi.useFakeTimers();
@@ -75,6 +87,11 @@ beforeEach(async () => {
   h.loadLocal.mockReset().mockResolvedValue([]);
   h.joined = undefined;
   h.persisted.clear();
+  // These scenarios are an account that already has another device; the gate tests below clear this.
+  h.persisted.set('personalSyncOtherDeviceSeen', { member: 1 });
+  h.running.clear();
+  h.localMessages = [];
+  h.backfill = await newBackfill();
   h.failWrite = false;
   h.credentials.mockReset().mockReturnValue({ encryptionKeySeed: 'seed' });
   h.userData = mkdtempSync(join(identityRoot, 'profile-'));
@@ -271,4 +288,202 @@ it('uses the same gate snapshot for initial status and live changes without clea
     h.gateChanged!(h.gate);
     expect(listener.mock.calls.at(-1)![0].personalSyncWriteGate.state).toBe('verified');
   } finally { off(); }
+});
+
+describe('no other device, no upload', () => {
+  const now = Date.now();
+  const row = { id: 'local', title: 'Local', provider: 'claude-code', workspaceId: '/workspace', updatedAt: now, createdAt: now, messageCount: 0 };
+
+  async function startAlone(scope: Record<string, unknown>) {
+    h.persisted.set('personalSyncOtherDeviceSeen', { accounts: {} }); // Sync turned on under this version: no presumption.
+    h.persisted.set('sessionSync', scope);
+    h.loadLocal.mockImplementation(async (_messages, { isProjectEnabled }) => isProjectEnabled('/workspace') ? [row] : []);
+    await initializeSync({} as never);
+    h.fetchIndex.mockClear(); h.publishRows.mockClear(); h.pushed.mockClear(); h.refresh.mockClear();
+  }
+
+  it.each([
+    ['selected', { enabledProjects: ['/workspace'] }],
+    ['all', { projectMode: 'all', enabledProjects: [] }],
+  ])('sends nothing session-related while the list has only this install, then catches up once (%s mode)', async (_mode, scope) => {
+    await startAlone(scope);
+    await vi.advanceTimersByTimeAsync(2500); // startup reconcile
+    await triggerIncrementalSync({ force: true });
+    await getSyncProvider()!.pushChange('local', { type: 'metadata_updated', metadata: { isExecuting: true } } as never);
+    expect(h.configDeps!.isProjectEnabled('/workspace')).toBe(false);
+    h.joined!([{ type: 'desktop', deviceId: 'this-mac', name: 'Mac', connectedAt: 1 }]);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(h.fetchIndex).not.toHaveBeenCalled();
+    expect(h.publishRows).not.toHaveBeenCalled();
+    expect(h.pushed).not.toHaveBeenCalled();
+    expect(h.persisted.get('personalSyncOtherDeviceSeen')).toEqual({ accounts: {} });
+
+    // A phone joins: the marker is stored and the full catch-up runs once.
+    h.joined!([{ type: 'desktop', deviceId: 'this-mac', name: 'Mac', connectedAt: 1 }, { type: 'mobile', deviceId: 'phone', name: 'Phone', connectedAt: 2 }]);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(h.persisted.get('personalSyncOtherDeviceSeen')).toMatchObject({ accounts: { member: { seenAt: expect.any(Number) } } });
+    expect(h.fetchIndex).toHaveBeenCalledTimes(1);
+    expect(h.publishRows).toHaveBeenCalledWith([row], expect.objectContaining({ syncMessages: true }));
+    expect(h.refresh).toHaveBeenCalled();
+    expect(h.configDeps!.isProjectEnabled('/workspace')).toBe(true);
+    await getSyncProvider()!.pushChange('local', { type: 'metadata_updated', metadata: { isExecuting: false } } as never);
+    expect(h.pushed).toHaveBeenCalledTimes(1);
+
+    // A later list is not a first sight.
+    h.fetchIndex.mockClear();
+    h.joined!([{ type: 'mobile', deviceId: 'phone', name: 'Phone', connectedAt: 2 }]);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(h.fetchIndex).not.toHaveBeenCalled();
+  });
+
+  it('an account whose phone is already on the server uploads on first connect, without a withheld pass first', async () => {
+    await startAlone({ enabledProjects: ['/workspace'] });
+    // The connect-time list includes the offline phone the server remembers.
+    h.joined!([{ type: 'mobile', deviceId: 'phone', name: 'Phone', connectedAt: 1, isOnline: false }]);
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(h.publishRows).toHaveBeenCalled();
+    // Every publish carried transcripts; nothing went out before the marker was learned.
+    for (const call of h.publishRows.mock.calls as unknown as Array<[unknown, unknown]>) expect(call[1]).toEqual(expect.objectContaining({ syncMessages: true }));
+  });
+
+  it('a second computer on the account opens the gate, not only a phone', async () => {
+    await startAlone({ enabledProjects: ['/workspace'] });
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(h.publishRows).not.toHaveBeenCalled();
+    h.joined!([{ type: 'desktop', deviceId: 'this-mac', name: 'Mac', connectedAt: 1 }, { type: 'desktop', deviceId: 'other-mac', name: 'Other Mac', connectedAt: 2, isOnline: false }]);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(h.persisted.get('personalSyncOtherDeviceSeen')).toMatchObject({ accounts: { member: { seenAt: expect.any(Number) } } });
+    expect(h.publishRows).toHaveBeenCalledWith([row], expect.objectContaining({ syncMessages: true }));
+  });
+});
+
+describe('existing users and a failed first catch-up', () => {
+  it('an account already syncing when this version first runs uploads from connect; its first list decides', async () => {
+    h.persisted.delete('personalSyncOtherDeviceSeen'); // first launch of this version
+    h.persisted.set('sessionSync', { enabledProjects: ['/workspace'] });
+    await initializeSync({} as never);
+    h.pushed.mockClear();
+    // No device list yet: nothing is held.
+    await getSyncProvider()!.pushChange('s', { type: 'message_added', message: { id: 1, sessionId: 's', createdAt: Date.now() } } as never);
+    expect(h.pushed).toHaveBeenCalledTimes(1);
+    expect(h.backfill.pendingSessions().has('s')).toBe(false);
+    // The first list has only this install: closed from now on.
+    h.joined!([{ type: 'desktop', deviceId: 'this-mac', name: 'Mac', connectedAt: 1 }]);
+    await getSyncProvider()!.pushChange('s', { type: 'message_added', message: { id: 2, sessionId: 's', createdAt: Date.now() } } as never);
+    expect(h.pushed).toHaveBeenCalledTimes(1);
+    await initializeSync({} as never);
+    await getSyncProvider()!.pushChange('s', { type: 'message_added', message: { id: 3, sessionId: 's', createdAt: Date.now() } } as never);
+    expect(h.pushed).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])('a legacy start with no saved identity that fails leaves a later account held (shutdown in between: %s)', async (shutdown) => {
+    h.persisted.delete('personalSyncOtherDeviceSeen'); // first launch of this version; the stored config is on with no identity
+    h.persisted.set('sessionSync', { enabledProjects: ['/workspace'] });
+    vi.resetModules();
+    const manager = await import('../SyncManager');
+    h.credentials.mockImplementationOnce(() => { throw new Error('credentials unreadable'); }); // this start ends before a provider exists
+    await manager.initializeSync({} as never);
+    expect(manager.getSyncProvider()).toBeNull();
+    if (shutdown) manager.shutdownSync();
+    // The user signs in to account B in the same process and sync starts for it.
+    h.member = 'member-b';
+    await manager.initializeSync({} as never);
+    h.pushed.mockClear();
+    await manager.getSyncProvider()!.pushChange('s', { type: 'message_added', message: { id: 1, sessionId: 's', createdAt: Date.now() } } as never);
+    expect(h.pushed).not.toHaveBeenCalled();
+    expect(h.backfill.pendingSessions().has('s')).toBe(true);
+  });
+
+  it('a first catch-up that fails is retried until a full pass succeeds, and only then do live writes go out', async () => {
+    h.persisted.set('personalSyncOtherDeviceSeen', { accounts: {} });
+    h.persisted.set('sessionSync', { enabledProjects: ['/workspace'] });
+    await initializeSync({} as never);
+    await vi.advanceTimersByTimeAsync(2500); // startup pass skipped: gate closed
+    h.fetchIndex.mockClear(); h.pushed.mockClear();
+    h.fetchIndex.mockRejectedValueOnce(new Error('index not ready'));
+    h.joined!([{ type: 'mobile', deviceId: 'phone', name: 'Phone', connectedAt: 2 }]);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(h.fetchIndex).toHaveBeenCalledTimes(1);
+    await getSyncProvider()!.pushChange('s', { type: 'metadata_updated', metadata: { isExecuting: true } } as never);
+    expect(h.pushed).not.toHaveBeenCalled();
+    // Repeated lists are not a first sight; the retry is what runs the pass again.
+    h.joined!([{ type: 'mobile', deviceId: 'phone', name: 'Phone', connectedAt: 2 }]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(h.fetchIndex).toHaveBeenCalledTimes(2);
+    await getSyncProvider()!.pushChange('s', { type: 'metadata_updated', metadata: { isExecuting: false } } as never);
+    expect(h.pushed).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('R1: transcript writes dropped while uploads are held are recovered', () => {
+  it.each([false, true])('a mid-turn session already on the server sends every local message (restart while held: %s)', async (restart) => {
+    const t0 = Date.now() - 60_000;
+    const local = { id: 'local', title: 'Running', provider: 'claude-code', workspaceId: '/workspace', updatedAt: t0, createdAt: t0 - 1000, messageCount: 0 };
+    h.persisted.set('personalSyncOtherDeviceSeen', { accounts: {} }); // Sync turned on under this version: no presumption.
+    h.persisted.set('sessionSync', { enabledProjects: ['/workspace'] });
+    h.running.add('local');
+    h.loadLocal.mockImplementation(async (_messages, { isProjectEnabled }) => isProjectEnabled('/workspace') ? [local] : []);
+    // The server has the row and the first message (a stale record, or a phone not yet listed); the phone is about to be seen.
+    h.fetchIndex.mockResolvedValue({ complete: true, indexProtocolVersion: 2, projects: [], deletedSessionIds: [], sessions: [
+      { ...local, sessionId: 'local', projectId: '/workspace', updatedAt: t0 + 5000, messageCount: 1, lastMessageAt: t0 },
+    ] });
+    h.localMessages = [{ id: 0, sessionId: 'local', createdAt: t0 }];
+    let manager = { initializeSync, getSyncProvider };
+    await manager.initializeSync({} as never);
+    h.publishRows.mockClear(); h.pushed.mockClear(); h.fetchIndex.mockClear();
+
+    // Between connect and the first device list the turn writes two rows; they are held.
+    for (const id of [1, 2]) {
+      const message = { id, sessionId: 'local', createdAt: t0 + id * 1000 };
+      h.localMessages.push(message);
+      await manager.getSyncProvider()!.pushChange('local', { type: 'message_added', message } as never);
+    }
+    expect(h.pushed).not.toHaveBeenCalled();
+
+    if (restart) {
+      vi.resetModules();
+      h.backfill = await newBackfill();
+      manager = await import('../SyncManager');
+      await manager.initializeSync({} as never);
+    }
+
+    // The connect-time list names the phone: the catch-up runs while the turn is still going.
+    h.joined!([{ type: 'desktop', deviceId: 'this-mac', name: 'Mac', connectedAt: 1 }, { type: 'mobile', deviceId: 'phone', name: 'Phone', connectedAt: 2, isOnline: false }]);
+    await vi.advanceTimersByTimeAsync(2500);
+
+    const calls = h.publishRows.mock.calls as unknown as Array<[unknown, unknown]>;
+    const call = calls.find(([, options]) => (options as { messageSyncRequests?: Array<{ sessionId: string }> } | undefined)?.messageSyncRequests?.some(request => request.sessionId === 'local'));
+    expect(call).toBeDefined();
+    const options = call![1] as unknown as { messageSyncRequests: Array<{ sessionId: string; sinceTimestamp: number }>; getMessagesForSync: (r: unknown) => Promise<Map<string, Array<{ id: number }>>> };
+    expect(options.messageSyncRequests).toContainEqual({ sessionId: 'local', sinceTimestamp: 0 });
+    const sent = new Set((await options.getMessagesForSync(options.messageSyncRequests)).get('local')!.map(message => message.id));
+
+    // Live writes follow the catch-up.
+    const later = { id: 3, sessionId: 'local', createdAt: t0 + 3000 };
+    h.localMessages.push(later);
+    await manager.getSyncProvider()!.pushChange('local', { type: 'message_added', message: later } as never);
+    for (const [, change] of h.pushed.mock.calls) sent.add((change as { message: { id: number } }).message.id);
+    expect([...sent].sort()).toEqual([0, 1, 2, 3]);
+  });
+
+  it('a live write after first sight but before the catch-up has published is held, recorded, and gets one more pass', async () => {
+    h.persisted.set('personalSyncOtherDeviceSeen', { accounts: {} }); // Sync turned on under this version: no presumption.
+    h.persisted.set('sessionSync', { enabledProjects: ['/workspace'] });
+    let release!: (value: Awaited<ReturnType<typeof h.fetchIndex>>) => void;
+    h.fetchIndex.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await initializeSync({} as never);
+    h.pushed.mockClear();
+    h.joined!([{ type: 'mobile', deviceId: 'phone', name: 'Phone', connectedAt: 2 }]);
+    await vi.waitFor(() => expect(h.fetchIndex).toHaveBeenCalled());
+    // The catch-up is still reading the server: a new session's row must not get there first.
+    await getSyncProvider()!.pushChange('new', { type: 'message_added', message: { id: 9, sessionId: 'new', createdAt: Date.now() } } as never);
+    expect(h.pushed).not.toHaveBeenCalled();
+    expect(h.backfill.pendingSessions().has('new')).toBe(true);
+    h.fetchIndex.mockClear();
+    release({ complete: true, indexProtocolVersion: 2, sessions: [], projects: [], deletedSessionIds: [] });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(h.fetchIndex).toHaveBeenCalledTimes(1); // the extra pass
+    await getSyncProvider()!.pushChange('new', { type: 'message_added', message: { id: 10, sessionId: 'new', createdAt: Date.now() } } as never);
+    expect(h.pushed).toHaveBeenCalledTimes(1);
+  });
 });

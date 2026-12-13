@@ -62,6 +62,11 @@ import { updateNativeTheme, updateWindowTitleBars } from '../theme/ThemeManager'
 import { openProjectWindow } from '../window/EmptyWindow';
 import { getWorkspaceSettingsOverview } from './workspaceSettingsOverview';
 import { transcriptBackfill } from './sync/transcriptBackfill';
+import { withProjectCovered } from './sync/projectSyncConfig';
+import { rollBackIfCurrent, runProjectScopeWrite } from './sync/projectSyncScopeWrites';
+import { otherDeviceGate } from './sync/otherDeviceGate';
+import { isProjectSyncOn, isProjectSynced, resolveProjectSyncMode } from '../../shared/sync/projectSyncMode';
+import { persistActivePersonalSyncProfile } from './PersonalSyncProfiles';
 
 // ─── Allow / deny lists ─────────────────────────────────────────────
 
@@ -198,7 +203,12 @@ export class SettingsControlService {
       sessionSync: sync
         ? {
             enabled: sync.enabled,
+            // 'all': every project except excludedProjects; 'selected': only enabledProjects.
+            projectMode: resolveProjectSyncMode(sync),
             enabledProjects: sync.enabledProjects ?? [],
+            excludedProjects: sync.excludedProjects ?? [],
+            // Sync is on; uploads wait until another device is seen on this account.
+            awaitingOtherDevice: sync.enabled && !otherDeviceGate.isOpen(),
             docSyncEnabledProjects: sync.docSyncEnabledProjects ?? [],
             environment: sync.environment ?? null,
           }
@@ -302,24 +312,37 @@ export class SettingsControlService {
         ok: false,
         requiresUserAction: 'stytch-signin',
         message:
-          'Sync requires sign-in. Ask the user to sign in via Settings > Sync (or use the existing UI), then retry this tool.',
+          'Sync requires sign-in. Ask the user to sign in via Settings > Mobile App (or use the existing UI), then retry this tool.',
       };
     }
 
+    // One at a time with the Mobile App page's scope writes (projectSyncScopeWrites.ts).
+    return runProjectScopeWrite(() => this.setProjectSyncNow(sessionId, workspacePath, enableSessionSync, enableDocumentSync));
+  }
+
+  private async setProjectSyncNow(
+    sessionId: string,
+    workspacePath: string,
+    enableSessionSync: boolean | undefined,
+    enableDocumentSync: boolean | undefined,
+  ): Promise<SettingsToolResult<SessionSyncConfig | null, SessionSyncConfig>> {
     const before: SessionSyncConfig | null = getSessionSyncConfig() ?? null;
     const base: SessionSyncConfig = before
       ? { ...before }
       : { enabled: false, serverUrl: '', enabledProjects: [] };
 
-    const enabledProjects = new Set(base.enabledProjects ?? []);
     const docEnabled = new Set(base.docSyncEnabledProjects ?? []);
 
-    if (enableSessionSync === true) {
+    // Under all-projects mode, turning a project off adds it to the
+    // exclusions and turning it on removes it; under selected mode it edits
+    // the enabled list. Either way `enabled` follows isProjectSyncOn.
+    let scoped: SessionSyncConfig = base;
+    if (enableSessionSync === true || enableSessionSync === false) {
       // Keep the project's sessions marked until the reinit's reconcile queues their withheld transcripts.
-      if (!enabledProjects.has(workspacePath)) transcriptBackfill.holdProjects([workspacePath]);
-      enabledProjects.add(workspacePath);
-    } else if (enableSessionSync === false) {
-      enabledProjects.delete(workspacePath);
+      if (enableSessionSync && !(isProjectSyncOn(base) && isProjectSynced(base, workspacePath))) {
+        transcriptBackfill.holdProjects([workspacePath]);
+      }
+      scoped = withProjectCovered(base, workspacePath, enableSessionSync);
     }
 
     if (enableDocumentSync === true) {
@@ -328,17 +351,13 @@ export class SettingsControlService {
       docEnabled.delete(workspacePath);
     }
 
-    // Mirror the IPC path: global sessionSync.enabled tracks whether any
-    // project is selected. Without this, disabling the last project would
-    // leave enabled=true and continue reinit under a logically empty config.
-    const next: SessionSyncConfig = {
-      ...base,
-      enabled: enabledProjects.size > 0,
-      enabledProjects: Array.from(enabledProjects),
+    const next: SessionSyncConfig = persistActivePersonalSyncProfile({
+      ...scoped,
+      enabled: isProjectSyncOn(scoped),
       docSyncEnabledProjects: Array.from(docEnabled),
       personalOrgId: base.personalOrgId ?? (StytchAuth.getPersonalOrgId() ?? undefined),
       personalUserId: base.personalUserId ?? (StytchAuth.getPersonalUserId() ?? undefined),
-    };
+    });
 
     setSessionSyncConfig(next);
 
@@ -348,7 +367,7 @@ export class SettingsControlService {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       logger.store.error('[SettingsControl] sync reinit failed; rolling back', error);
-      setSessionSyncConfig(before ?? undefined);
+      rollBackIfCurrent(getSessionSyncConfig, setSessionSyncConfig, before ?? undefined, next, message => logger.store.warn(message));
       return {
         ok: false,
         before,

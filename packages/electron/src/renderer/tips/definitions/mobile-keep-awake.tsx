@@ -40,7 +40,7 @@ export const mobileKeepAwakeTip: TipDefinition = {
       const effectivePreventSleepMode =
         syncConfig.preventSleepMode ?? (syncConfig.preventSleepWhenSyncing ? 'always' : 'off');
 
-      return syncConfig.enabled && effectivePreventSleepMode === 'off';
+      return !!syncConfig.enabled && effectivePreventSleepMode === 'off';
     },
     delay: 3000,
     priority: TIP_BAND.rotation,
@@ -62,7 +62,7 @@ export const mobileKeepAwakeTip: TipDefinition = {
     secondaryAction: {
       label: 'Mobile App Settings',
       onClick: () => {
-        store.set(openSettingsCommandAtom, { category: 'sync', timestamp: Date.now() });
+        store.set(openSettingsCommandAtom, { category: 'mobile-app', scope: 'application', timestamp: Date.now() });
       },
       variant: 'link',
     },

@@ -2849,8 +2849,10 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
       for (let i = 0; i < sessionIds.length; i += batchSize) {
         const batchIds: string[] = [];
         for (const id of sessionIds.slice(i, i + batchSize)) {
-          if (isRetainedSession(sessionMap.get(id)?.updatedAt, Date.now(), SESSION_TRANSCRIPT_TTL_MS)) batchIds.push(id);
-          else onTranscriptSynced(id, { published: false, reason: 'session is outside transcript retention', retryable: false });
+          // Coverage re-read per batch, so an exclusion stops queued uploads. '' asks about the project alone.
+          if (!isRetainedSession(sessionMap.get(id)?.updatedAt, Date.now(), SESSION_TRANSCRIPT_TTL_MS)) onTranscriptSynced(id, { published: false, reason: 'session is outside transcript retention', retryable: false });
+          else if (config.isTranscriptSyncDisabled?.(sessionMap.get(id)!.workspaceId ?? '', '')) onTranscriptSynced(id, { published: false, reason: 'project no longer synced', retryable: true });
+          else batchIds.push(id);
         }
         if (!batchIds.length) continue;
         const batchRequests = batchIds.map(id => requestMap.get(id)!);

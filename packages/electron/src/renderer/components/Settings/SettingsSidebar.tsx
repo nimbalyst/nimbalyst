@@ -169,10 +169,10 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       tooltip={route.id === 'project-sharing' ? TEAM_BETA_TOOLTIP : SETTINGS_ALPHA_TOOLTIP}
                     />
                   )}
-                  {id === 'account-mobile' && mobileNeedsSetup && (
+                  {id === 'mobile-app' && mobileNeedsSetup && (
                     <span
                       className="settings-sidebar-item-setup shrink-0 rounded-full border border-[var(--nim-primary)] px-1.5 text-[10px] leading-4 text-[var(--nim-primary)]"
-                      data-testid="settings-route-account-mobile-setup"
+                      data-testid="settings-route-mobile-app-setup"
                     >
                       Set up
                     </span>

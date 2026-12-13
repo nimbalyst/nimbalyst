@@ -625,7 +625,7 @@ export const NavigationGutter: React.FC<NavigationGutterProps> = ({
           onOpenSyncSettings={() => {
             setUserMenuOpen(false);
             // Per-project sync selection lives in the Mobile App panel.
-            handleNavigateSettings('account', 'account-mobile');
+            handleNavigateSettings('application', 'mobile-app');
           }}
           mobileAppTarget={mobileAppEntry.target}
           onOpenMobilePairing={() => {

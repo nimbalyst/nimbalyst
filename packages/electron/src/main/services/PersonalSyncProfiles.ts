@@ -1,6 +1,11 @@
+import { isProjectSyncOn, type ProjectSyncMode } from '../../shared/sync/projectSyncMode';
+
 export interface PersonalSyncProfile {
   enabledProjects: string[];
   docSyncEnabledProjects: string[];
+  /** Absent on profiles saved before the mode existed: they stay 'selected'. */
+  projectMode?: ProjectSyncMode;
+  excludedProjects?: string[];
   preventSleepMode?: 'off' | 'always' | 'pluggedIn';
 }
 
@@ -9,6 +14,8 @@ export interface PersonalSyncProfilesConfig {
   serverUrl: string;
   enabledProjects?: string[];
   docSyncEnabledProjects?: string[];
+  projectMode?: ProjectSyncMode;
+  excludedProjects?: string[];
   personalOrgId?: string;
   personalUserId?: string;
   preventSleepMode?: 'off' | 'always' | 'pluggedIn';
@@ -18,11 +25,16 @@ export interface PersonalSyncProfilesConfig {
 type Profiled<T> = T & { personalSyncProfiles?: Record<string, PersonalSyncProfile> };
 
 function currentProfile(config: PersonalSyncProfilesConfig): PersonalSyncProfile {
-  return {
+  const profile: PersonalSyncProfile = {
     enabledProjects: [...(config.enabledProjects ?? [])],
     docSyncEnabledProjects: [...(config.docSyncEnabledProjects ?? [])],
     preventSleepMode: config.preventSleepMode,
   };
+  // Only when set, so a config from before the mode existed migrates to a
+  // profile without one and stays 'selected'.
+  if (config.projectMode !== undefined) profile.projectMode = config.projectMode;
+  if (config.excludedProjects !== undefined) profile.excludedProjects = [...config.excludedProjects];
+  return profile;
 }
 
 export function migratePersonalSyncProfiles<T extends PersonalSyncProfilesConfig>(config: T): Profiled<T> {
@@ -65,9 +77,11 @@ export function switchPersonalSyncProfile<T extends PersonalSyncProfilesConfig>(
     ...config,
     personalOrgId: account.personalOrgId,
     personalUserId: account.personalUserId,
-    enabled: target.enabledProjects.length > 0,
+    enabled: isProjectSyncOn(target),
     enabledProjects: [...target.enabledProjects],
     docSyncEnabledProjects: [...target.docSyncEnabledProjects],
+    projectMode: target.projectMode,
+    excludedProjects: target.excludedProjects ? [...target.excludedProjects] : undefined,
     preventSleepMode: target.preventSleepMode,
     personalSyncProfiles: profiles,
   };

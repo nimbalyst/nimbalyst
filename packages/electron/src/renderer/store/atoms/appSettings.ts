@@ -25,6 +25,7 @@ import { store } from '@nimbalyst/runtime/store';
 import { type EffortDefaults, type EffortLevel, type ThinkingMode, DEFAULT_EFFORT_LEVEL, DEFAULT_THINKING_MODE, collectModelEffortDefaults, parseEffortLevel, parseThinkingMode } from '@nimbalyst/runtime/ai/server/effortLevels';
 import { AlphaFeatureTag, getDefaultAlphaFeatures } from '../../../shared/alphaFeatures';
 import { BetaFeatureTag } from '../../../shared/betaFeatures';
+import type { ProjectSyncMode } from '../../../shared/sync/projectSyncMode';
 import { DeveloperFeatureTag, DEVELOPER_FEATURES, getDefaultDeveloperFeatures, enableAllDeveloperFeatures, disableAllDeveloperFeatures, areAllDeveloperFeaturesEnabled } from '../../../shared/developerFeatures';
 import { normalizeCodexProviderConfig, stripTransientProviderFields } from '@nimbalyst/runtime/ai/server/utils/modelConfigUtils';
 import { onSettingChanged } from './settingAtomFamily';
@@ -816,7 +817,9 @@ export async function initAdvancedSettings(): Promise<AdvancedSettings> {
 export interface SyncConfig {
   enabled: boolean;
   serverUrl: string;
-  enabledProjects?: string[]; // workspace paths that are enabled for session sync
+  enabledProjects?: string[]; // workspace paths that are enabled for session sync (in 'selected' mode)
+  projectMode?: ProjectSyncMode; // 'all' = every project except excludedProjects; missing = 'selected'. Owned by main: change via sync:set-project-mode
+  excludedProjects?: string[]; // workspace paths left off the phone in 'all' mode
   docSyncEnabledProjects?: string[]; // workspace paths that are enabled for document sync (alpha only)
   environment?: 'development' | 'production'; // dev only: override environment
   idleTimeoutMinutes?: number; // minutes before user is considered idle (default: 5)
@@ -825,12 +828,41 @@ export interface SyncConfig {
   personalSyncProfiles?: Record<string, {
     enabledProjects: string[];
     docSyncEnabledProjects: string[];
+    projectMode?: ProjectSyncMode;
+    excludedProjects?: string[];
     preventSleepMode?: 'off' | 'always' | 'pluggedIn';
   }>;
   preventSleepWhenSyncing?: boolean; // DEPRECATED: migrated to preventSleepMode
   preventSleepMode?: 'off' | 'always' | 'pluggedIn'; // prevent system sleep while sync is active
   mobileProjectPreselectDone?: boolean; // install-wide: Mobile App setup already made its one-time project pre-select (owned by main)
 }
+
+/**
+ * The sync config fields that are preferences. `sync:set-config` carries only
+ * these; main stores nothing else from it. Project scope, on/off, mode,
+ * exclusions and account identity belong to main and change only through
+ * `sync:set-project-selection`, `sync:set-project-mode` or
+ * `sync:toggle-project`. `enabled` in the atom is whatever main last
+ * reported; the renderer does not derive it.
+ */
+export const SYNC_PREFERENCE_KEYS = [
+  'serverUrl',
+  'environment',
+  'idleTimeoutMinutes',
+  'preventSleepMode',
+  'preventSleepWhenSyncing',
+] as const;
+export type SyncPreferenceKey = typeof SYNC_PREFERENCE_KEYS[number];
+export type SyncPreferences = Pick<SyncConfig, SyncPreferenceKey>;
+
+export function syncPreferencesOf(config: Partial<SyncConfig>): SyncPreferences {
+  const preferences = {} as Record<SyncPreferenceKey, unknown>;
+  for (const key of SYNC_PREFERENCE_KEYS) preferences[key] = config[key];
+  return preferences as SyncPreferences;
+}
+
+/** What the last `sync:set-config` sent (or what main reported at startup). */
+let lastPersistedSyncPreferences: string | null = null;
 
 /**
  * Default sync settings.
@@ -872,9 +904,13 @@ function scheduleSyncPersist(): void {
     // was scheduled. Other write paths (the mobile project multi-select) update
     // syncConfigAtom directly inside the debounce window; persisting a stale
     // snapshot would erase their changes on main while the UI still shows them.
-    const latest = store.get(syncConfigAtom);
-    // Save null if disabled to clear the config
-    await window.electronAPI.invoke('sync:set-config', latest.enabled ? latest : null);
+    // Preferences only, and only when they changed. Never null: turning sync
+    // off is a project-scope action in main, not a whole-config clear.
+    const preferences = syncPreferencesOf(store.get(syncConfigAtom));
+    const serialized = JSON.stringify(preferences);
+    if (serialized === lastPersistedSyncPreferences) return;
+    lastPersistedSyncPreferences = serialized;
+    await window.electronAPI.invoke('sync:set-config', preferences);
   }, SYNC_PERSIST_DEBOUNCE_MS);
 }
 
@@ -910,7 +946,13 @@ export const setSyncConfigAtom = atom(
   null,
   (get, set, updates: Partial<SyncConfig>) => {
     const current = get(syncConfigAtom);
-    const newConfig = { ...current, ...updates };
+    // Preferences only: project scope, on/off, mode and identity change
+    // through main's scope IPCs, so a partial update cannot rewrite them.
+    const preferences: Partial<SyncConfig> = {};
+    for (const key of SYNC_PREFERENCE_KEYS) {
+      if (key in updates) (preferences as Record<string, unknown>)[key] = updates[key];
+    }
+    const newConfig = { ...current, ...preferences };
     set(syncConfigAtom, newConfig);
     scheduleSyncPersist();
   }
@@ -929,7 +971,9 @@ export async function initSyncConfig(): Promise<SyncConfig> {
     const config = await window.electronAPI.invoke('sync:get-config');
     if (config) {
       // Spread persisted config over defaults so new fields are never silently dropped
-      return { ...defaultSyncConfig, ...config };
+      const loaded: SyncConfig = { ...defaultSyncConfig, ...config };
+      lastPersistedSyncPreferences = JSON.stringify(syncPreferencesOf(loaded));
+      return loaded;
     }
   } catch (error) {
     console.error('[appSettings] Failed to load sync config:', error);

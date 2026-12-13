@@ -32,6 +32,7 @@ import { planWorkstreamStatePrune } from './workstreamStatePrune';
 import type { WorktreeDefaultBaseSetting } from '../services/worktreeBaseBranch';
 import type { OpenCodeModelCatalogCache } from '@nimbalyst/runtime/ai/server';
 import { replaceDeprecatedModel } from '@nimbalyst/runtime/ai/retiredProviders';
+import type { ProjectSyncMode } from '../../shared/sync/projectSyncMode';
 
 // Theme can be a built-in theme or an extension theme ID (format: "extensionId:themeId")
 export type AppTheme = 'dark' | 'light' | 'system' | 'auto' | 'crystal-dark' | string;
@@ -149,7 +150,16 @@ interface AppStoreSchema {
   /** Sessions with OpenCode text still unsent, and the row time it starts after. */
   openCodeHeldText?: Record<string, number>;
   /** Withheld transcripts still owed to personal sync; see services/sync/transcriptBackfill.ts. */
-  transcriptBackfill?: { projects?: string[]; sessions?: string[] };
+  transcriptBackfill?: { projects?: string[]; sessions?: string[]; resend?: string[]; resendAll?: number };
+  // Per personal member id: when this desktop first saw another device on that account,
+  // when the catch-up after that succeeded, or that it was presumed open because it was
+  // already syncing when this version first ran. Until seen (or presumed) no session data
+  // is uploaded (services/sync/otherDeviceGate.ts). Development builds stored the older
+  // `Record<memberId, number>` shape; the gate still reads it.
+  personalSyncOtherDeviceSeen?: {
+    accounts: Record<string, { seenAt?: number; reconciledAt?: number; presumed?: true }>;
+    pendingPresumption?: { orgs: string[] };
+  } | Record<string, number>;
   theme: AppTheme;
   themeIsDark?: boolean; // Whether the current theme is dark (used for extension themes)
   // The active theme's resolved --nim-bg, reported by the renderer once it has
@@ -310,6 +320,8 @@ interface AppStoreSchema {
     enabled: boolean;
     serverUrl: string; // e.g., 'ws://localhost:8790' or 'wss://sync.nimbalyst.com'
     enabledProjects?: string[]; // List of workspace paths enabled for sync
+    projectMode?: ProjectSyncMode; // See SessionSyncConfig.projectMode
+    excludedProjects?: string[];
     // Dev-only: override environment (defaults to 'production' even in dev builds)
     environment?: 'development' | 'production';
   };
@@ -2397,6 +2409,12 @@ export interface SessionSyncConfig {
   enabled: boolean;
   serverUrl: string;
   enabledProjects?: string[];
+  // Which projects personal sync covers (shared/sync/projectSyncMode.ts). Missing
+  // means 'selected': only enabledProjects, as before the mode existed. 'all':
+  // every project on this computer except excludedProjects. Main-owned: only
+  // sync:set-project-mode, the mobile setup pre-select and the settings tool change them.
+  projectMode?: ProjectSyncMode;
+  excludedProjects?: string[];
   docSyncEnabledProjects?: string[]; // workspace paths enabled for document sync (alpha only)
   // Dev-only: override environment (defaults to 'production' even in dev builds)
   environment?: 'development' | 'production';
@@ -2410,6 +2428,8 @@ export interface SessionSyncConfig {
   personalSyncProfiles?: Record<string, {
     enabledProjects: string[];
     docSyncEnabledProjects: string[];
+    projectMode?: ProjectSyncMode;
+    excludedProjects?: string[];
     preventSleepMode?: 'off' | 'always' | 'pluggedIn';
   }>;
   // DEPRECATED: migrated to preventSleepMode

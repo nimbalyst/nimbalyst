@@ -3,9 +3,9 @@
  * user-menu row). Kept free of React and IPC so the rules a reader cannot see
  * on screen are testable on their own.
  *
- * The one-time "select the current project" rule lives in main
- * (`decideMobileProjectPreselect`, IPC `sync:preselect-mobile-project-once`)
- * because it needs a persisted install-wide marker written atomically.
+ * The one-time setup rule (a new setup starts in All projects mode) lives in
+ * main (IPC `sync:preselect-mobile-project-once`) because it needs a
+ * persisted install-wide marker written atomically.
  */
 
 import type { PersonalSyncDevice } from '../../../main/services/PersonalSyncDevicesService';
@@ -14,29 +14,33 @@ export type PairingStepState = 'pending' | 'active' | 'done';
 
 export interface PairingStepStates {
   signIn: PairingStepState;
-  projects: PairingStepState;
-  scan: PairingStepState;
+  connect: PairingStepState;
+  /**
+   * What step 2 shows: the App Store hint while signed out, the pairing
+   * code, or, while sync is off (selected mode with nothing selected), a
+   * request to choose projects. The device list cannot be read with sync
+   * off, so a code shown then could never detect the phone.
+   */
+  connectBody: 'install-hint' | 'code' | 'needs-projects' | 'none';
 }
 
 /**
- * Step 1 is the only active step while signed out. Once signed in, projects is
- * done as soon as one is selected; the scan step needs a project first and is
- * done when a phone connects.
+ * Two steps: sign in, then connect the phone. There is no project step; a
+ * new setup syncs all projects and the choice is a setting.
  */
 export function derivePairingStepStates(input: {
   signedIn: boolean;
-  selectedProjectCount: number;
+  /** Whether sync is on, as main last reported it. */
+  syncOn: boolean;
   phoneConnected: boolean;
 }): PairingStepStates {
   if (!input.signedIn) {
-    return { signIn: 'active', projects: 'pending', scan: 'pending' };
+    return { signIn: 'active', connect: 'pending', connectBody: 'install-hint' };
   }
-  const hasProject = input.selectedProjectCount > 0;
-  return {
-    signIn: 'done',
-    projects: hasProject ? 'done' : 'active',
-    scan: input.phoneConnected ? 'done' : hasProject ? 'active' : 'pending',
-  };
+  if (input.phoneConnected) {
+    return { signIn: 'done', connect: 'done', connectBody: 'none' };
+  }
+  return { signIn: 'done', connect: 'active', connectBody: input.syncOn ? 'code' : 'needs-projects' };
 }
 
 type DeviceLike = Pick<PersonalSyncDevice, 'deviceId' | 'type' | 'platform'>;
@@ -125,11 +129,11 @@ export function pairingPollDelayMs(elapsedMs: number): number {
 
 export interface MobileAppPageBlocks {
   /**
-   * The three setup steps. `loading` while a signed-in user's device list is
+   * The two setup steps. `loading` while a signed-in user's device list is
    * still loading, so a paired user does not see setup flash past.
    */
   steps: 'show' | 'hide' | 'loading';
-  /** The connected-phone banner and the standalone project checklist. */
+  /** The connected-phone banner and the "Projects on your phone" setting. */
   management: boolean;
   /** Devices panel: signed in, as before the redesign. */
   devices: boolean;
@@ -144,8 +148,8 @@ export interface MobileAppPageBlocks {
  * user is signed out or no mobile device is known to be paired; a device list
  * that failed to load (or cannot be asked for because sync is off) means none
  * is known. Settings that existed before the redesign stay reachable under
- * their old conditions whether or not the steps show. The project checklist
- * is never shown twice: with the steps up it lives in step 2.
+ * their old conditions whether or not the steps show. With the steps up the
+ * project choice is reached from the "Change" link under step 2.
  */
 export function resolveMobileAppPageBlocks(input: {
   signedIn: boolean;
@@ -168,7 +172,7 @@ export function resolveMobileAppPageBlocks(input: {
 export interface MobileAppMenuEntry {
   /**
    * What a click opens: the pairing dialog ("Connect your phone") or
-   * Settings > Account > Mobile App with the sync detail.
+   * Settings > Mobile App with the sync detail.
    */
   target: 'pairing-dialog' | 'settings';
 }
@@ -197,4 +201,13 @@ export function resolveMobileAppMenuEntry(input: {
 export function mobileAppNeedsSetup(input: { signedIn: boolean | null; syncEnabled: boolean }): boolean {
   if (input.signedIn === null) return false;
   return !input.signedIn || !input.syncEnabled;
+}
+
+/**
+ * One pairing, as seen from any window: the account, the phone, and when it
+ * connected. A later re-pairing of the same phone has a new `connectedAt`
+ * and counts again; a phone that reports no `connectedAt` counts once.
+ */
+export function pairingEventKey(account: string, device: Pick<PersonalSyncDevice, 'deviceId' | 'connectedAt'>): string {
+  return `${account}:${device.deviceId}:${device.connectedAt ?? ''}`;
 }

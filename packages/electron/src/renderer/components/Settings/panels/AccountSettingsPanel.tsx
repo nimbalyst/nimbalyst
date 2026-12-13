@@ -20,9 +20,9 @@ export function AccountSettingsPanel() {
 }
 
 /**
- * Mobile App owns pairing, paired devices (the former Devices route) and the
- * mobile project selection. `workspacePath` is the current project, which a
- * first-time setup selects for the phone.
+ * Mobile App (Application scope since it left Account) owns pairing, paired
+ * devices (the former Devices route) and which projects reach the phone.
+ * `workspacePath` is the current project, marked in the project list.
  */
 export function MobileAppSettingsPanel({ workspacePath }: { workspacePath?: string | null }) {
   return (

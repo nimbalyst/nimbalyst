@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../utils/store', () => ({ store: { get: vi.fn(), set: vi.fn() } }));
 vi.mock('../../../utils/workspaceDetection', () => ({ resolveProjectPath: vi.fn((path: string) => path) }));
@@ -161,4 +161,101 @@ it('re-requests an enabled project\'s earlier transcript from zero until deliver
   syncSessionsToIndex.mockClear();
   await reconcileSessionIndex({ ...base, serverIndex: index(serverRow({})), backfill: createTranscriptBackfill(storage, path => path) });
   expect(syncSessionsToIndex).not.toHaveBeenCalled();
+});
+
+describe('owed transcripts against the selector rules and the resend bound', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const now = 40 * DAY;
+  const session = (id: string, updatedAt = now - 1000) => ({ id, workspaceId: '/on', provider: 'claude-code', title: id, messageCount: 2, createdAt: updatedAt - 1000, updatedAt });
+  const serverRow = (local: ReturnType<typeof session>) => ({ ...local, sessionId: local.id, projectId: '/on', lastMessageAt: local.updatedAt });
+  function persistentBackfill() {
+    let persisted: unknown;
+    const storage = { read: () => persisted, write: (state: unknown) => { persisted = structuredClone(state); } };
+    return { backfill: createTranscriptBackfill(storage, path => path), restart: () => createTranscriptBackfill(storage, path => path) };
+  }
+  type Options = { messageSyncRequests?: Array<{ sessionId: string; sinceTimestamp: number }>; onTranscriptSynced?: (id: string, outcome: { published: boolean; retryable?: boolean }) => void };
+  const run = async (backfill: ReturnType<typeof createTranscriptBackfill>, local: Array<ReturnType<typeof session>>, deletedSessionIds: string[] = []) => {
+    const syncSessionsToIndex = vi.fn();
+    await reconcileSessionIndex({
+      syncSessionsToIndex, getMessagesForSync: vi.fn(), now, backfill,
+      serverIndex: { complete: true, projects: [], deletedSessionIds, sessions: local.filter(s => !deletedSessionIds.includes(s.id)).map(serverRow) },
+      loadLocalSessions: async () => local,
+      // Every session is mid-turn and already on the server: only owed work can request a transcript.
+      isProjectEnabled: () => true, isMidTurn: () => true,
+    });
+    const call = syncSessionsToIndex.mock.calls.find(([, options]) => (options as Options)?.messageSyncRequests);
+    return call ? call[1] as Options : undefined;
+  };
+
+  it('overflow owes every local session in the transcript window from zero, cleared only when that pass delivered all of them', async () => {
+    const { backfill, restart } = persistentBackfill();
+    backfill.resendFromStart(Array.from({ length: 501 }, (_, i) => `dropped-${i}`));
+    expect(backfill.resendAllGeneration()).toBe(1);
+    const local = [session('a'), session('b'), session('c'), session('old', now - 8 * DAY)];
+
+    const first = await run(backfill, local);
+    expect(first?.messageSyncRequests).toEqual(expect.arrayContaining([
+      { sessionId: 'a', sinceTimestamp: 0 }, { sessionId: 'b', sinceTimestamp: 0 }, { sessionId: 'c', sinceTimestamp: 0 },
+    ]));
+    expect(first?.messageSyncRequests?.some(request => request.sessionId === 'old')).toBe(false);
+    first!.onTranscriptSynced!('a', { published: true });
+    first!.onTranscriptSynced!('b', { published: false, retryable: true });
+    first!.onTranscriptSynced!('c', { published: true });
+    // One retryable failure: the obligation stands, across a restart.
+    expect(restart().resendAllGeneration()).toBe(1);
+
+    const second = await run(restart(), local);
+    for (const id of ['a', 'b', 'c']) second!.onTranscriptSynced!(id, { published: true });
+    expect(restart().resendAllGeneration()).toBe(0);
+  });
+
+  it('M4: debt recorded while the local load runs survives the pass, and the pass acknowledges only what its snapshot owed', async () => {
+    const { backfill } = persistentBackfill();
+    backfill.resendFromStart(['x']);
+    const local = [session('x')];
+    const syncSessionsToIndex = vi.fn();
+    await reconcileSessionIndex({
+      syncSessionsToIndex, getMessagesForSync: vi.fn(), now, backfill,
+      serverIndex: { complete: true, projects: [], deletedSessionIds: [], sessions: local.map(serverRow) },
+      loadLocalSessions: async () => {
+        // During the load: a new session (absent from this snapshot) and another drop for x.
+        backfill.resendFromStart(['created-during-load']);
+        backfill.resendFromStart(['x']);
+        return local;
+      },
+      isProjectEnabled: () => true, isMidTurn: () => true,
+    });
+    expect(backfill.pendingSessions().has('created-during-load')).toBe(true);
+    const options = syncSessionsToIndex.mock.calls.find(([, o]) => (o as Options)?.messageSyncRequests)![1] as Options;
+    options.onTranscriptSynced!('x', { published: true });
+    // x's later drop was not covered by what this pass loaded: it stays owed.
+    expect(backfill.pendingSessions().has('x')).toBe(true);
+  });
+
+  it('M4: a resend-all generation bumped while the local load runs is not cleared by the older pass', async () => {
+    const { backfill, restart } = persistentBackfill();
+    backfill.resendFromStart(Array.from({ length: 501 }, (_, i) => `dropped-${i}`));
+    expect(backfill.resendAllGeneration()).toBe(1);
+    const local = [session('a')];
+    const syncSessionsToIndex = vi.fn();
+    await reconcileSessionIndex({
+      syncSessionsToIndex, getMessagesForSync: vi.fn(), now, backfill,
+      serverIndex: { complete: true, projects: [], deletedSessionIds: [], sessions: local.map(serverRow) },
+      loadLocalSessions: async () => { backfill.resendFromStart(['new-session']); return local; },
+      isProjectEnabled: () => true, isMidTurn: () => true,
+    });
+    expect(backfill.resendAllGeneration()).toBe(2);
+    const options = syncSessionsToIndex.mock.calls.find(([, o]) => (o as Options)?.messageSyncRequests)![1] as Options;
+    options.onTranscriptSynced!('a', { published: true });
+    expect(restart().resendAllGeneration()).toBe(2);
+  });
+
+  it('a session deleted on the server stays deleted, and its debt is dropped; one outside index retention is not requested', async () => {
+    const { backfill } = persistentBackfill();
+    backfill.resendFromStart(['deleted', 'expired', 'kept']);
+    const options = await run(backfill, [session('deleted'), session('expired', now - 31 * DAY), session('kept')], ['deleted']);
+    expect(options?.messageSyncRequests).toEqual([{ sessionId: 'kept', sinceTimestamp: 0 }]);
+    expect(backfill.pendingSessions().has('deleted')).toBe(false);
+    expect(backfill.pendingSessions().has('kept')).toBe(true);
+  });
 });

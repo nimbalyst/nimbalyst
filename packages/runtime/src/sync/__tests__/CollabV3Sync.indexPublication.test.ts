@@ -731,6 +731,36 @@ describe('CollabV3 index publication gate', () => {
     }
   });
 
+  it('re-checks project coverage before each queued transcript batch, so an exclusion stops what is still queued', async () => {
+    const excluded = new Set<string>();
+    // The main-process predicate: an owed session is "withheld" by id, but asked with '' it answers for the project alone.
+    const { provider } = await createConnectedProvider({ isTranscriptSyncDisabled: (projectId, sessionId) => excluded.has(projectId) || sessionId === 'owed-1' });
+    const outcomes: Array<[string, PushChangeOutcome]> = [];
+    const loaded: string[][] = [];
+    try {
+      const ids = ['owed-1', 'owed-2', 'owed-3', 'owed-4', 'owed-5'];
+      await provider.syncSessionsToIndex!(ids.map(id => baseSession({ id, workspaceId: '/p', updatedAt: Date.now() })) as never, {
+        syncMessages: true,
+        messageSyncRequests: ids.map(sessionId => ({ sessionId, sinceTimestamp: 0 })),
+        getMessagesForSync: async requests => {
+          loaded.push(requests.map(r => r.sessionId));
+          excluded.add('/p'); // The user excludes the project while the first batch uploads.
+          return new Map();
+        },
+        onTranscriptSynced: (sessionId, outcome) => { outcomes.push([sessionId, outcome]); },
+      });
+      await vi.waitFor(() => expect(outcomes).toHaveLength(5), { timeout: 3_000 });
+      // The first batch, including the session whose own transcript is owed, went; the rest never loaded.
+      expect(loaded).toEqual([['owed-1', 'owed-2', 'owed-3']]);
+      expect(outcomes.slice(3)).toEqual([
+        ['owed-4', expect.objectContaining({ published: false, retryable: true, reason: 'project no longer synced' })],
+        ['owed-5', expect.objectContaining({ published: false, retryable: true, reason: 'project no longer synced' })],
+      ]);
+    } finally {
+      provider.disconnectAll();
+    }
+  });
+
   /**
    * NIM-7546: `isExecuting: false` pushed during an index 1006 drop came back
    * `index publication deferred` and was never sent again, so the phone showed

@@ -1,6 +1,7 @@
 export type SettingsScope = 'application' | 'account' | 'project';
 
 export type ApplicationSettingsCategory =
+  | 'mobile-app'
   | 'provider-credentials'
   | 'notifications'
   | 'themes'
@@ -37,7 +38,6 @@ export type ApplicationSettingsCategory =
  */
 export type AccountSettingsCategory =
   | 'account'
-  | 'account-mobile'
   | 'account-shared-links';
 
 /** Old personal routes remain accepted only so persisted links can migrate. */
@@ -76,6 +76,8 @@ export type ExtensionSettingsRouteId = `ext:${string}`;
 
 export type LegacySettingsCategory =
   | PersonalSettingsCategory
+  // Mobile App moved to the Application scope; old links land there.
+  | 'account-mobile'
   // Devices merged into Mobile App; old links land there.
   | 'account-devices'
   | OrganizationSettingsCategory
@@ -150,6 +152,7 @@ const developerOrPglite = ({ developerMode, pgliteActive }: SettingsAvailability
 const teamsVisible = ({ teamsConfigured }: SettingsAvailabilityContext) => teamsConfigured;
 
 const builtinSettingsRouteDefinitions: readonly Omit<BuiltinSettingsRoute, 'source'>[] = [
+  { id: 'mobile-app', scope: 'application', group: 'Application', label: 'Mobile App', icon: 'smartphone' },
   { id: 'notifications', scope: 'application', group: 'Application', label: 'Notifications', icon: 'notifications' },
   { id: 'themes', scope: 'application', group: 'Application', label: 'Themes', icon: 'palette' },
   { id: 'dictation', scope: 'application', group: 'Application', label: 'Dictation', icon: 'keyboard_voice' },
@@ -180,7 +183,6 @@ const builtinSettingsRouteDefinitions: readonly Omit<BuiltinSettingsRoute, 'sour
   { id: 'tools-mcp', scope: 'application', group: 'Extensions', label: 'Tools & Token Cost', icon: 'data_usage' },
 
   { id: 'account', scope: 'account', group: 'Account', label: 'Accounts', icon: 'account_circle' },
-  { id: 'account-mobile', scope: 'account', group: 'Account', label: 'Mobile App', icon: 'smartphone' },
   { id: 'account-shared-links', scope: 'account', group: 'Account', label: 'Shared Links', icon: 'link' },
 
   { id: 'project-appearance', scope: 'project', group: 'Project', label: 'Appearance', icon: 'palette' },
@@ -271,6 +273,24 @@ export interface LegacySettingsLink {
   workspacePath?: string;
 }
 
+/**
+ * Every id that has ever opened the mobile page. It lived in the Account
+ * scope until it moved to Application; tips, the profile menu and persisted
+ * links still carry the old ids, with or without a scope.
+ */
+const MOBILE_APP_ALIASES: ReadonlySet<string> = new Set([
+  'mobile-app',
+  'account-mobile',
+  'sync',
+  'personal-mobile',
+  'personal-devices',
+  'account-devices',
+]);
+
+export function isMobileAppSettingsAlias(category: string | undefined): boolean {
+  return !!category && MOBILE_APP_ALIASES.has(category);
+}
+
 export function normalizeSettingsDestination(link: LegacySettingsLink): SettingsDestination | null {
   const legacyCategory = link.category;
   // A scope-less link that names a real route must resolve to THAT route's
@@ -284,6 +304,9 @@ export function normalizeSettingsDestination(link: LegacySettingsLink): Settings
   const rawScope = link.scope ?? routeScope ?? 'application';
 
   if (rawScope === 'organization') return null;
+  if (rawScope !== 'project' && isMobileAppSettingsAlias(legacyCategory)) {
+    return { scope: 'application', category: 'mobile-app' };
+  }
   if (
     rawScope === 'personal'
     || rawScope === 'account'
@@ -292,21 +315,14 @@ export function normalizeSettingsDestination(link: LegacySettingsLink): Settings
     || legacyCategory?.startsWith('personal-')
     || legacyCategory?.startsWith('account-')
   ) {
-    // Old personal-* links land on the account route that now owns that section.
+    // Old personal-* links land on the account route that now owns that
+    // section. Mobile ids were handled above: that page is in Application.
     const category: AccountSettingsCategory =
-      // 'sync' is the tips' deep link to pairing / prevent-sleep, and the
-      // Devices page merged into Mobile App, so all of them land there.
-      legacyCategory === 'personal-mobile'
-      || legacyCategory === 'account-mobile'
-      || legacyCategory === 'sync'
-      || legacyCategory === 'personal-devices'
-      || legacyCategory === 'account-devices'
-        ? 'account-mobile'
-        : legacyCategory === 'personal-shared-links'
-            || legacyCategory === 'shared-links'
-            || legacyCategory === 'account-shared-links'
-            ? 'account-shared-links'
-            : 'account';
+      legacyCategory === 'personal-shared-links'
+      || legacyCategory === 'shared-links'
+      || legacyCategory === 'account-shared-links'
+        ? 'account-shared-links'
+        : 'account';
     return { scope: 'account', category };
   }
 
@@ -348,4 +364,31 @@ export function normalizeSettingsDestination(link: LegacySettingsLink): Settings
     ? legacyCategory as ApplicationSettingsCategory
     : getDefaultSettingsCategory('application') as ApplicationSettingsCategory;
   return { scope: 'application', category };
+}
+
+/**
+ * The destination Settings opens on. An explicit `destination` (from
+ * `openSettingsCommandAtom` or history) is used as is when it is still a
+ * valid route; one saved before a route moved (for example
+ * `{ scope: 'account', category: 'account-mobile' }`) is migrated through
+ * `normalizeSettingsDestination` like any legacy link, instead of being
+ * bounced to the scope default by route validation. Without a destination
+ * the category/scope form is normalized.
+ */
+export function resolveRequestedSettingsDestination(input: {
+  destination?: SettingsDestination | null;
+  category?: string;
+  scope?: LegacySettingsScope;
+  workspacePath?: string;
+}): SettingsDestination | null {
+  const { destination } = input;
+  if (destination) {
+    if (destination.scope === 'project' || validateSettingsDestination(destination)) return destination;
+    return normalizeSettingsDestination({ category: destination.category, scope: destination.scope }) ?? destination;
+  }
+  return normalizeSettingsDestination({
+    category: input.category,
+    scope: input.scope,
+    workspacePath: input.workspacePath,
+  });
 }

@@ -201,10 +201,10 @@ describe('settings route registry', () => {
 
   it('translates legacy deep links without crossing identity lanes', () => {
     // 'sync' is the mobile tips' deep link (pairing / prevent-sleep), so it
-    // resolves to the Mobile App panel rather than the accounts list.
+    // resolves to the Mobile App page rather than the accounts list.
     expect(normalizeSettingsDestination({ category: 'sync', scope: 'user' })).toEqual({
-      scope: 'account',
-      category: 'account-mobile',
+      scope: 'application',
+      category: 'mobile-app',
     });
     expect(normalizeSettingsDestination({ category: 'org', scope: 'organization', orgId: 'org-1' })).toBeNull();
     expect(normalizeSettingsDestination({

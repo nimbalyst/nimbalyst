@@ -3,6 +3,7 @@ import { initializeTrackerSync } from '../services/TrackerSyncManager';
 import { ensureWorkspaceLocalNumbersInBackground } from '../services/tracker/ensureWorkspaceLocalNumbers';
 import { updateTrackerSchemaWorkspace } from '../services/TrackerSchemaService';
 import { setWorkspaceBackgroundInit } from './windowState';
+import { noticeProjectConfigEligibility } from '../services/sync/projectConfigEligibility';
 
 /**
  * The background work every project window starts when a project is bound to
@@ -21,5 +22,6 @@ export function installWorkspaceBackgroundInit(): void {
     // nothing but a local number.
     ensureWorkspaceLocalNumbersInBackground(workspacePath);
     updateTrackerSchemaWorkspace(workspacePath);
+    noticeProjectConfigEligibility(workspacePath); // All-projects sync: publish this project's config now.
   });
 }

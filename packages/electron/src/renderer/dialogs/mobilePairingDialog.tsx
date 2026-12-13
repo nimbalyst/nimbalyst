@@ -31,7 +31,7 @@ function MobilePairingDialogBody({
 
   const openMobileSettings = () => {
     onClose();
-    store.set(openSettingsCommandAtom, { category: 'account-mobile', scope: 'account', timestamp: Date.now() });
+    store.set(openSettingsCommandAtom, { category: 'mobile-app', scope: 'application', timestamp: Date.now() });
   };
 
   if (!pairedDevice) {
@@ -56,7 +56,7 @@ function MobilePairingDialogBody({
           onClick={openMobileSettings}
           data-testid="mobile-pairing-dialog-open-settings"
         >
-          Open Settings &gt; Account &gt; Mobile App
+          Open Settings &gt; Mobile App
         </button>
         <button
           type="button"

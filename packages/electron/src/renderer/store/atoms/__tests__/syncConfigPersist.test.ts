@@ -1,4 +1,4 @@
-// @vitest-environment jsdom
+// @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { store } from '@nimbalyst/runtime/store';
 
@@ -10,7 +10,7 @@ import { store } from '@nimbalyst/runtime/store';
  * UI still showed it enabled. The persist must re-read at FIRE time.
  */
 
-import { syncConfigAtom, setSyncConfigAtom } from '../appSettings';
+import { initSyncConfig, syncConfigAtom, setSyncConfigAtom } from '../appSettings';
 
 const invoke = vi.fn();
 
@@ -18,11 +18,12 @@ describe('sync config debounced persistence', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     invoke.mockReset().mockResolvedValue(undefined);
-    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { invoke } });
+    // No DOM here: the persist only needs `window.electronAPI`.
+    (globalThis as any).window = { electronAPI: { invoke } };
     store.set(syncConfigAtom, {
       enabled: true,
       serverUrl: 'wss://sync.test',
-      enabledProjects: [],
+      enabledProjects: ['/project-0'],
       docSyncEnabledProjects: [],
       idleTimeoutMinutes: 5,
     } as any);
@@ -49,8 +50,9 @@ describe('sync config debounced persistence', () => {
     const [channel, persisted] = invoke.mock.calls[0];
     expect(channel).toBe('sync:set-config');
     expect(persisted.preventSleepMode).toBe('always');
-    // The membership must survive the debounced write.
-    expect(persisted.enabledProjects).toEqual(['/project-a']);
+    // Project scope never rides on this write; the direct-path change stays in the atom.
+    expect(persisted.enabledProjects).toBeUndefined();
+    expect(store.get(syncConfigAtom).enabledProjects).toEqual(['/project-a']);
   });
 
   it('coalesces rapid debounced updates into a single write', () => {
@@ -64,11 +66,41 @@ describe('sync config debounced persistence', () => {
     expect(invoke.mock.calls[0][1].idleTimeoutMinutes).toBe(10);
   });
 
-  it('clears the persisted config when sync ends up disabled', () => {
-    store.set(setSyncConfigAtom, { enabled: false } as any);
+  it('sends only preference fields, never null and never project scope', () => {
+    // A legacy, intentionally-off config main reported: it must stay off.
+    store.set(syncConfigAtom, {
+      enabled: false,
+      serverUrl: 'wss://sync.test',
+      enabledProjects: ['/p'],
+      docSyncEnabledProjects: [],
+      idleTimeoutMinutes: 5,
+    } as any);
+    store.set(setSyncConfigAtom, { preventSleepMode: 'pluggedIn', enabledProjects: [], enabled: true, projectMode: 'all' } as any);
 
     vi.advanceTimersByTime(500);
 
-    expect(invoke).toHaveBeenCalledWith('sync:set-config', null);
+    expect(store.get(syncConfigAtom)).toMatchObject({ enabled: false, enabledProjects: ['/p'] });
+    expect(store.get(syncConfigAtom).projectMode).toBeUndefined();
+    expect(invoke).toHaveBeenCalledTimes(1);
+    const [channel, persisted] = invoke.mock.calls[0];
+    expect(channel).toBe('sync:set-config');
+    expect(persisted).not.toBeNull();
+    expect(Object.keys(persisted).sort()).toEqual(['environment', 'idleTimeoutMinutes', 'preventSleepMode', 'preventSleepWhenSyncing', 'serverUrl']);
+    expect(persisted.preventSleepMode).toBe('pluggedIn');
+  });
+
+  it('sends nothing when the preferences did not change since the last save', () => {
+    store.set(setSyncConfigAtom, { idleTimeoutMinutes: 10 } as any);
+    vi.advanceTimersByTime(500);
+    store.set(setSyncConfigAtom, { idleTimeoutMinutes: 10 } as any);
+    vi.advanceTimersByTime(500);
+
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the off state main reported at startup instead of deriving it from the list', async () => {
+    invoke.mockResolvedValueOnce({ enabled: false, serverUrl: '', enabledProjects: ['/p'] });
+    const config = await initSyncConfig();
+    expect(config.enabled).toBe(false);
   });
 });

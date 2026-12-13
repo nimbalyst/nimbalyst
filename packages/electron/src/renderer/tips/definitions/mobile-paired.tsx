@@ -23,6 +23,7 @@ export const mobilePairedTip: TipDefinition = {
   trigger: {
     screen: '*',
     condition: (context) =>
+      // Main's `enabled` (it already counts All projects mode as on).
       !store.get(syncConfigAtom).enabled &&
       context.hasReachedCount(FEATURE_USAGE_KEYS.AI_PROMPT_SUBMITTED, 60),
     delay: 2000,
@@ -35,7 +36,7 @@ export const mobilePairedTip: TipDefinition = {
     action: {
       label: 'Open Mobile App Settings',
       onClick: () => {
-        store.set(openSettingsCommandAtom, { category: 'sync', timestamp: Date.now() });
+        store.set(openSettingsCommandAtom, { category: 'mobile-app', scope: 'application', timestamp: Date.now() });
       },
       variant: 'primary',
     },

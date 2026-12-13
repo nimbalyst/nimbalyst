@@ -1,4 +1,5 @@
 import type { SessionSyncConfig, WorkspaceState } from '../utils/store';
+import { isProjectSynced } from '../../shared/sync/projectSyncMode';
 
 export function getWorkspaceSettingsOverview(
   workspacePath: string,
@@ -20,7 +21,8 @@ export function getWorkspaceSettingsOverview(
     accountId: workspace.accountId ?? null,
     trackerSharingMigration: workspace.trackerSharingMigration ?? null,
     issueKeyPrefix: workspace.issueKeyPrefix ?? null,
-    sessionSyncEnabled: (sync?.enabledProjects ?? []).includes(workspacePath),
+    // Selected, or not excluded under all-projects mode.
+    sessionSyncEnabled: isProjectSynced(sync, workspacePath),
     docSyncEnabled: (sync?.docSyncEnabledProjects ?? []).includes(workspacePath),
     agentPermissionMode,
     allowAllUsesClassifier,

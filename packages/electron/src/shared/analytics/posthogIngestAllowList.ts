@@ -393,6 +393,9 @@ export const INTENTIONALLY_DROPPED = [
   'sync_add_account',
   'sync_disabled',
   'sync_enabled',
+  // Desktop side of a completed pairing: the phone connected during setup.
+  // Closes the QR-shown to paired funnel on one install id.
+  'sync_phone_paired',
   'sync_qr_pairing_opened',
   'sync_remove_account',
   'sync_sign_out',

@@ -4,8 +4,12 @@ import { describe, expect, it } from 'vitest';
 import { vi } from 'vitest';
 
 import {
+  allProjectsOffer,
+  applyAllModeChange,
   applyProjectSyncChange,
+  persistProjectMode,
   persistProjectSyncSelection,
+  planProjectModeSwitch,
   selectionState,
   type ProjectSyncSelection,
 } from '../projectSyncSelection';
@@ -153,5 +157,113 @@ describe('selectionState', () => {
   it('ignores selected projects that are no longer listed', () => {
     expect(selectionState(['/gone'], ALL)).toBe('none');
     expect(selectionState([...ALL, '/gone'], ALL)).toBe('all');
+  });
+});
+
+describe('applyAllModeChange (All projects mode)', () => {
+  const base = { excludedProjects: [] as string[], docSyncEnabledProjects: [] as string[] };
+
+  it('unchecking a project excludes it and drops its docs', () => {
+    const result = applyAllModeChange(
+      { excludedProjects: ['/c'], docSyncEnabledProjects: ['/a', '/b'] },
+      { axis: 'mobile', projectPaths: ['/a'], enabled: false },
+    );
+    expect(result.next).toEqual({ excludedProjects: ['/c', '/a'], docSyncEnabledProjects: ['/b'] });
+    expect(result.excludedChanged).toBe(true);
+    expect(result.docsChanged).toBe(true);
+  });
+
+  it('checking an excluded project removes the exclusion and leaves docs alone', () => {
+    const result = applyAllModeChange(
+      { excludedProjects: ['/a', '/c'], docSyncEnabledProjects: [] },
+      { axis: 'mobile', projectPaths: ['/a'], enabled: true },
+    );
+    expect(result.next).toEqual({ excludedProjects: ['/c'], docSyncEnabledProjects: [] });
+    expect(result.docsChanged).toBe(false);
+  });
+
+  it('turning docs on for an excluded project puts the project back on the phone', () => {
+    const result = applyAllModeChange(
+      { excludedProjects: ['/a'], docSyncEnabledProjects: [] },
+      { axis: 'docs', projectPaths: ['/a'], enabled: true },
+    );
+    expect(result.next).toEqual({ excludedProjects: [], docSyncEnabledProjects: ['/a'] });
+    expect(result.docSyncTurnedOn).toEqual(['/a']);
+  });
+
+  it('reports no change when nothing moved', () => {
+    const result = applyAllModeChange(base, { axis: 'mobile', projectPaths: ['/a'], enabled: true });
+    expect(result.excludedChanged).toBe(false);
+    expect(result.docsChanged).toBe(false);
+  });
+});
+
+describe('planProjectModeSwitch', () => {
+  const known = ['/a', '/b', '/c'];
+
+  it('switching to All keeps the stored exclusions (omitted lists are kept by main)', () => {
+    expect(planProjectModeSwitch({ to: 'all', enabledProjects: ['/a'], excludedProjects: ['/c'], knownProjects: known }))
+      .toEqual({ mode: 'all' });
+  });
+
+  it('switching to Selected with an empty selection seeds it with what is on the phone now', () => {
+    expect(planProjectModeSwitch({ to: 'selected', enabledProjects: [], excludedProjects: ['/b'], knownProjects: known }))
+      .toEqual({ mode: 'selected', enabledProjects: ['/a', '/c'] });
+  });
+
+  it('switching to Selected when every known project is excluded selects nothing, which is sync off by the user\'s choice', () => {
+    // Decided: "Only selected projects" with nothing to select means off.
+    expect(planProjectModeSwitch({ to: 'selected', enabledProjects: [], excludedProjects: known, knownProjects: known }))
+      .toEqual({ mode: 'selected', enabledProjects: [] });
+    expect(planProjectModeSwitch({ to: 'selected', enabledProjects: [], excludedProjects: [], knownProjects: [] }))
+      .toEqual({ mode: 'selected', enabledProjects: [] });
+  });
+
+  it('switching to Selected with a stored selection keeps it', () => {
+    expect(planProjectModeSwitch({ to: 'selected', enabledProjects: ['/b'], excludedProjects: [], knownProjects: known }))
+      .toEqual({ mode: 'selected' });
+  });
+});
+
+describe('persistProjectSyncSelection failures', () => {
+  it('rejects when main resolves with success: false', async () => {
+    const invoke = vi.fn().mockResolvedValue({ success: false, error: 'reinit failed' });
+    await expect(persistProjectSyncSelection(invoke, { enabledProjects: [], docSyncEnabledProjects: [] }))
+      .rejects.toThrow('reinit failed');
+  });
+});
+
+describe('persistProjectMode', () => {
+  it('sends one sync:set-project-mode call and returns the config main saved', async () => {
+    const config = { enabled: true, projectMode: 'all', enabledProjects: [], excludedProjects: ['/c'] };
+    const invoke = vi.fn().mockResolvedValue({ success: true, config });
+    await expect(persistProjectMode(invoke, { mode: 'all', excludedProjects: ['/c'] })).resolves.toBe(config);
+    expect(invoke).toHaveBeenCalledWith('sync:set-project-mode', { mode: 'all', excludedProjects: ['/c'] });
+  });
+
+  it('throws when main refuses, so the caller can roll back', async () => {
+    const invoke = vi.fn().mockResolvedValue({ success: false, error: 'nope', config: null });
+    await expect(persistProjectMode(invoke, { mode: 'all' })).rejects.toThrow('nope');
+  });
+});
+
+describe('allProjectsOffer', () => {
+  const known = ['/a', '/b', '/c', '/d'];
+
+  it('is offered to a selected-mode setup that is on, with the count of projects the phone cannot open', () => {
+    expect(allProjectsOffer({ mode: 'selected', syncOn: true, dismissed: false, knownProjects: known, enabledProjects: ['/a'] }))
+      .toEqual({ hiddenProjectCount: 3 });
+  });
+
+  it('is never offered in All mode, once dismissed, or while sync is off', () => {
+    const input = { knownProjects: known, enabledProjects: ['/a'] };
+    expect(allProjectsOffer({ ...input, mode: 'all', syncOn: true, dismissed: false })).toBeNull();
+    expect(allProjectsOffer({ ...input, mode: 'selected', syncOn: true, dismissed: true })).toBeNull();
+    expect(allProjectsOffer({ ...input, mode: 'selected', syncOn: false, dismissed: false })).toBeNull();
+  });
+
+  it('reports zero hidden projects when every known project is selected', () => {
+    expect(allProjectsOffer({ mode: 'selected', syncOn: true, dismissed: false, knownProjects: ['/a'], enabledProjects: ['/a', '/gone'] }))
+      .toEqual({ hiddenProjectCount: 0 });
   });
 });

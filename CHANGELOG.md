@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The composer and the model picker say when the selected agent is not signed in. On a new install where Claude is signed out and Codex is ready, the first session starts on Codex and says so. OpenCode and Copilot show an Enable button when they are found on your machine.
 
 - With a second agent installed and signed in, the composer's Actions menu lists a built-in "Review with <agent>" for each other agent once a session has messages. Picking one starts a background session on that agent to review the current session. Built-ins need no `ai-actions.md`, are replaced by an action of yours with the same heading, and can be hidden from the menu.
+- Mobile sync can cover all projects. The Mobile App settings page offers All projects (every project on this computer, including ones you open later; uncheck a project to keep it off your phone) or Only selected projects. A new setup starts on All projects. A setup that already chose projects keeps its selection and is offered the new option once.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
@@ -25,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A new install's default model is Claude Opus rather than the explicit 1M-context Opus. A default model you already chose is kept.
 - The tips shown in an empty session were revised. A new install now gets a tip in its first session (a project tour prompt, mockups, and pointing the agent at files and screenshots), and each new empty session shows a different tip instead of the same one until restart. New tips cover commit proposals, session search, mentioning another session with `@@`, the sessions board, choosing an agent and model, dictation, MCP servers, the extension marketplace and the project wiki. The Teams, share-link, auto-commit and interrupt tips are removed, and tips that named a shortcut, command or file type that did not match the app are corrected. Tips for worktrees, the tracker, session cleanup and the coach were rarely shown because session creation was not being counted; it is now. A tip button that inserts an ordinary prompt also appears in Codex sessions.
 - Project Settings opens on Appearance instead of Sharing, and the profile menu offers "Add this project to an organization" only to someone who already belongs to an organization.
+- Mobile App settings moved to Settings > Application, as the first entry, and setup is two steps: sign in, then connect your phone. The page says why an account is needed and what is end-to-end encrypted, links the App Store with a scannable code, and offers to keep the computer awake once the phone connects. The device list moved to the bottom of the page, collapsed. Links to the old location still open the page.
+- A computer that turns mobile sync on uploads no session list, transcripts or notification text until a phone, or another computer signed in to the same account, has been seen on the account, then catches up. A setup that was already syncing keeps uploading unless the account turns out to have no other device.
 
 ### Fixed
 <!-- Bug fixes go here -->
