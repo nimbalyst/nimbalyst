@@ -32,7 +32,7 @@ import { resolveActiveWorkspacePath } from '../window/windowState';
 import { installShellCommandInteractive, uninstallShellCommandInteractive } from '../shellCommand/shellCommandActions';
 import { createAboutWindow } from '../window/AboutWindow';
 import { installWindowListMenuRefresh } from './windowListMenuRefresh';
-import { createEmptyWindow, openProjectWindow } from '../window/EmptyWindow';
+import { createEmptyWindow, openProjectWindow, showFirstRunStartPagePreview } from '../window/EmptyWindow';
 import { onWorkspaceBoundToWindow } from '../window/windowState';
 import { launchTutorialFromMenu } from './helpMenuActions';
 import {
@@ -1510,6 +1510,14 @@ export async function createApplicationMenu() {
                 {
                     label: 'Show Dialogs',
                     submenu: [
+                        {
+                            // The start page as a new install sees it. The
+                            // normal one is Window > Projects.
+                            label: 'Show Start Page (First Run)',
+                            click: () => {
+                                showFirstRunStartPagePreview();
+                            }
+                        },
                         {
                             label: 'Show Discord Invitation',
                             click: async () => {

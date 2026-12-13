@@ -132,6 +132,19 @@ describe('StartPage for a returning user', () => {
   });
 });
 
+describe('StartPage as a developer first-run preview', () => {
+  it('looks like a new install on a machine with recent projects, and is not reported as a start page view', async () => {
+    api.workspaceManager.getRecentWorkspaces.mockResolvedValue(recent);
+    render(<StartPage setupPending firstRunPreview />);
+
+    // The first-run setup is on the page, as it is for a new install.
+    await screen.findByRole('radio', { name: /developer/i });
+    expect(screen.queryByRole('button', { name: /^alpha/ })).toBeNull();
+    expect(api.workspaceManager.getRecentWorkspaces).not.toHaveBeenCalled();
+    expect(events('start_page_shown')).toEqual([]);
+  });
+});
+
 describe('the empty window shell', () => {
   async function renderShell() {
     const { Provider } = await import('jotai');

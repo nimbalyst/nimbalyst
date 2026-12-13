@@ -59,6 +59,7 @@ vi.mock('../../services/consoleLinks/consoleLinkHandlers', () => ({
 }));
 
 import { registerWindowHandlers } from '../WindowHandlers';
+import { setStartPageFirstRunPreview } from '../../window/startPageState';
 
 describe('window handlers in a project-rail window', () => {
   let projectA: string;
@@ -116,6 +117,20 @@ describe('get-initial-state for the start page window', () => {
   ] as const)('with onboarding completed=%s reports setupPending=%s', (completed, setupPending) => {
     // Setup shows until the first project opens, not only on the first launch.
     onboarding.state = { unifiedOnboardingCompleted: completed };
-    expect(handlers.get('get-initial-state')!({ sender: {} })).toEqual({ mode: 'empty', setupPending, safeMode: false });
+    expect(handlers.get('get-initial-state')!({ sender: {} })).toEqual({ mode: 'empty', setupPending, safeMode: false, firstRunPreview: false });
+  });
+
+  it('shows setup to the window opened as a first-run preview, and only that window, on a finished install', () => {
+    onboarding.state = { unifiedOnboardingCompleted: true };
+    setStartPageFirstRunPreview(7);
+    try {
+      const read = handlers.get('get-initial-state')!;
+      expect(read({ sender: { id: 7 } })).toEqual({ mode: 'empty', setupPending: true, safeMode: false, firstRunPreview: true });
+      // A reload of the preview asks again and must get the same answer.
+      expect(read({ sender: { id: 7 } })).toMatchObject({ setupPending: true, firstRunPreview: true });
+      expect(read({ sender: { id: 8 } })).toMatchObject({ setupPending: false, firstRunPreview: false });
+    } finally {
+      setStartPageFirstRunPreview(null);
+    }
   });
 });

@@ -14,6 +14,22 @@ export function isStartPageSafeMode(): boolean {
 }
 
 /**
+ * The webContents of a start page opened from Developer > Show Dialogs as a
+ * first-run preview: it renders as a new install would see it, whatever this
+ * install's onboarding state and recent projects are. Keyed by webContents so
+ * a reload keeps the preview and a start page opened later is a normal one.
+ */
+let firstRunPreviewWebContentsId: number | null = null;
+
+export function setStartPageFirstRunPreview(webContentsId: number | null): void {
+  firstRunPreviewWebContentsId = webContentsId;
+}
+
+export function isStartPageFirstRunPreview(webContentsId: number | undefined): boolean {
+  return webContentsId !== undefined && firstRunPreviewWebContentsId === webContentsId;
+}
+
+/**
  * The webContents of a start page that is busy: Settings is open on it (team
  * invitation sign-in, agent sign-in). Adopting it would reload the window and
  * wipe that work, so project opens make a new window while it is set.

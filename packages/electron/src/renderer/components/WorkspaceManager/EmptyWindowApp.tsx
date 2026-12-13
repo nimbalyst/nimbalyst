@@ -31,7 +31,7 @@ function withoutProjectDestination(destination: SettingsDestination | undefined)
  * when one is chosen, so nothing here needs to survive that.
  */
 export const EmptyWindowApp: React.FC = () => {
-  const [initial, setInitial] = useState<{ setupPending: boolean; safeMode: boolean } | null>(null);
+  const [initial, setInitial] = useState<{ setupPending: boolean; safeMode: boolean; firstRunPreview: boolean } | null>(null);
   const contentMode = useAtomValue(windowModeAtom);
   const setWindowMode = useSetAtom(setWindowModeAtom);
   const navigateToSettings = useSetAtom(navigateToSettingsAtom);
@@ -44,11 +44,15 @@ export const EmptyWindowApp: React.FC = () => {
     window.electronAPI.getInitialState()
       .then((state) => {
         if (cancelled) return;
-        setInitial({ setupPending: state?.setupPending === true, safeMode: state?.safeMode === true });
+        setInitial({
+          setupPending: state?.setupPending === true,
+          safeMode: state?.safeMode === true,
+          firstRunPreview: state?.firstRunPreview === true,
+        });
       })
       .catch((error: unknown) => {
         console.error('[StartPage] Failed to read initial state:', error);
-        if (!cancelled) setInitial({ setupPending: false, safeMode: false });
+        if (!cancelled) setInitial({ setupPending: false, safeMode: false, firstRunPreview: false });
       });
     return () => {
       cancelled = true;
@@ -123,7 +127,7 @@ export const EmptyWindowApp: React.FC = () => {
           </div>
         </div>
       ) : (
-        initial && <StartPage setupPending={initial.setupPending} safeMode={initial.safeMode} />
+        initial && <StartPage setupPending={initial.setupPending} safeMode={initial.safeMode} firstRunPreview={initial.firstRunPreview} />
       )}
       {/* Deep links main could not route and the team-invitation outcome are
           shown as toasts here when no project is open. */}

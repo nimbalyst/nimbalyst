@@ -12,7 +12,7 @@ import { reuseWorkspaceWindow } from './workspaceWindowMatch';
 import { AnalyticsService } from '../services/analytics/AnalyticsService';
 import { GitStatusService } from '../services/GitStatusService';
 import { bucketFileCount, getWorkspaceFiles, hasSubfolders } from './workspaceFileScan';
-import { isStartPageBusy, setStartPageSafeMode } from './startPageState';
+import { isStartPageBusy, setStartPageFirstRunPreview, setStartPageSafeMode } from './startPageState';
 
 export { getEmptyWindow };
 
@@ -45,6 +45,20 @@ export function createEmptyWindow(options: EmptyWindowOptions = {}): BrowserWind
     ...(options.startupReveal ? { startupReveal: true, startupFrontmost: true } : {}),
     ...(options.revealInactive ? { showInactive: true } : {}),
   });
+}
+
+/**
+ * Developer > Show Dialogs: show the start page as a new install sees it. An
+ * open start page is reloaded into the preview; closing that window ends it.
+ */
+export function showFirstRunStartPagePreview(): BrowserWindow {
+  const alreadyOpen = getEmptyWindow() !== null;
+  const win = createEmptyWindow();
+  // Set before the renderer asks for its initial state: a new window has not
+  // loaded yet, and an open one is reloaded below.
+  setStartPageFirstRunPreview(win.webContents.id);
+  if (alreadyOpen) win.webContents.reload();
+  return win;
 }
 
 /** How a project open was satisfied. */

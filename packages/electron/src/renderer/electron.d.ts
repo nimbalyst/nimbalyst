@@ -435,6 +435,8 @@ interface ElectronAPI {
     setupPending?: boolean;
     /** Empty window only: launched with --safe-mode. */
     safeMode?: boolean;
+    /** Empty window only: opened from Developer > Show Dialogs as a first-run preview. */
+    firstRunPreview?: boolean;
   } | null>;
 
   // Workspace operations

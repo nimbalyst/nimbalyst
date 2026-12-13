@@ -85,13 +85,19 @@ export interface StartPageProps {
   /** First-run setup shows until this install's first project opens. */
   setupPending: boolean;
   safeMode?: boolean;
+  /**
+   * Developer preview of the first launch: recent projects are not loaded and
+   * the view is not reported, so it looks like a new install without counting
+   * as one.
+   */
+  firstRunPreview?: boolean;
 }
 
 /**
  * The start page: what a window shows before it has a project. Choosing a
  * project here binds this same window to it.
  */
-export const StartPage: React.FC<StartPageProps> = ({ setupPending, safeMode = false }) => {
+export const StartPage: React.FC<StartPageProps> = ({ setupPending, safeMode = false, firstRunPreview = false }) => {
   const [recents, setRecents] = useState<RecentProject[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -110,6 +116,10 @@ export const StartPage: React.FC<StartPageProps> = ({ setupPending, safeMode = f
   const isMoving = (projectPath: string) => moveJobs[projectPath]?.status === 'running';
 
   const loadRecents = useCallback(async () => {
+    if (firstRunPreview) {
+      setLoading(false);
+      return;
+    }
     try {
       const result = await window.electronAPI.workspaceManager.getRecentWorkspaces();
       setRecents(Array.isArray(result) ? result : []);
@@ -118,7 +128,7 @@ export const StartPage: React.FC<StartPageProps> = ({ setupPending, safeMode = f
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [firstRunPreview]);
 
   useEffect(() => {
     window.electronAPI.setTitle?.('Nimbalyst');
@@ -126,10 +136,10 @@ export const StartPage: React.FC<StartPageProps> = ({ setupPending, safeMode = f
   }, [loadRecents]);
 
   useEffect(() => {
-    if (loading || shownReported.current) return;
+    if (loading || shownReported.current || firstRunPreview) return;
     shownReported.current = true;
     trackStartPageShown(setupPending, recents.length);
-  }, [loading, setupPending, recents.length]);
+  }, [loading, setupPending, recents.length, firstRunPreview]);
 
   // A finished background move is handled once: refresh on success, surface
   // the error on failure.
@@ -515,6 +525,12 @@ export const StartPage: React.FC<StartPageProps> = ({ setupPending, safeMode = f
           )}
 
           <AgentReadinessPanel />
+
+          {firstRunPreview && (
+            <p className="start-page-preview-note m-0 text-[12px] text-[var(--nim-text-faint)]" data-testid="start-page-preview-note">
+              Developer preview of the first launch. Recent projects are hidden; close this window to get the normal start page.
+            </p>
+          )}
 
           <footer className="pt-1">
             <button
