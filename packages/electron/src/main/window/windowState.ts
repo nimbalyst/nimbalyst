@@ -66,6 +66,17 @@ export function getWindowIdForWindow(browserWindow: BrowserWindow | null | undef
 }
 
 /**
+ * Record the renderer's "has unsaved changes" flag on the window's state, so
+ * the close handler in WindowManager can ask before the window closes.
+ */
+export function setWindowDocumentEdited(browserWindow: BrowserWindow | null | undefined, edited: boolean): void {
+    const windowId = getWindowIdForWindow(browserWindow);
+    if (windowId === null) return;
+    const state = windowStates.get(windowId);
+    if (state) state.documentEdited = edited;
+}
+
+/**
  * Resolve the visible workspace path for a window id, honoring the project
  * rail's active selection. Returns the active rail project when set, falling
  * back to the window's primary/startup path, or `undefined` when the window

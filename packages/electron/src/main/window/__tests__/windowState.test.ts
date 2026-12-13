@@ -14,6 +14,7 @@ import {
   resolveRequestWorkspacePath,
   resolveProjectForFile,
   listScheduledProjectPaths,
+  setWindowDocumentEdited,
 } from '../windowState';
 import type { BrowserWindow } from 'electron';
 import type { WindowState } from '../../types';
@@ -261,6 +262,32 @@ describe('windowState helpers', () => {
       windows.set(1, fakeWindow());
       windowStates.set(1, makeState({ workspacePath: '/ws/a' }));
       expect(listWindowsWithProject('/ws/zzz')).toEqual([]);
+    });
+  });
+
+  describe('setWindowDocumentEdited', () => {
+    afterEach(() => {
+      windows.clear();
+    });
+
+    it('records the renderer dirty flag on the window state the close guard reads', () => {
+      const win = { isDestroyed: () => false } as unknown as BrowserWindow;
+      windows.set(7, win);
+      windowStates.set(7, makeState({ workspacePath: '/ws/a' }));
+
+      setWindowDocumentEdited(win, true);
+      expect(windowStates.get(7)?.documentEdited).toBe(true);
+
+      setWindowDocumentEdited(win, false);
+      expect(windowStates.get(7)?.documentEdited).toBe(false);
+    });
+
+    it('ignores a window that has no managed state', () => {
+      const stray = { isDestroyed: () => false } as unknown as BrowserWindow;
+      windowStates.set(7, makeState());
+
+      setWindowDocumentEdited(stray, true);
+      expect(windowStates.get(7)?.documentEdited).toBe(false);
     });
   });
 

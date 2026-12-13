@@ -255,7 +255,8 @@ import {
 } from './extensions/panels';
 import { registerBuiltinCustomEditors } from './components/CustomEditors/registerBuiltinCustomEditors';
 import { setStorageBackend, getExtensionEditorAPI } from '@nimbalyst/runtime';
-import { store, editorDirtyAtom, makeEditorKey } from '@nimbalyst/runtime/store';
+import { store } from '@nimbalyst/runtime/store';
+import { hasUnsavedOrUnsyncedTabs } from './utils/windowEditedState';
 import { extensionPanelAIContextAtom } from './store/atoms/extensionPanels';
 import { setDiffTreeGroupByDirectoryAtom, setAgentFileScopeModeAtom, hydrateFileGutterCollapsedAtom } from './store/atoms/projectState';
 import {
@@ -1613,23 +1614,9 @@ export default function App() {
     if (!window.electronAPI?.setDocumentEdited) return;
 
     const syncWindowEditedState = () => {
-      const snapshot = tabsRef.current?.getSnapshot?.();
-      const tabs = snapshot
-        ? snapshot.tabOrder
-          .map((tabId: string) => snapshot.tabs.get(tabId))
-          .filter(Boolean)
-        : [];
-
-      const hasUnsavedOrUnsyncedTabs = tabs.some((tab: any) => {
-        if (!tab?.filePath) return false;
-        const isDirty = store.get(editorDirtyAtom(makeEditorKey(tab.filePath)));
-        if (isDirty) return true;
-        if (!isCollabUri(tab.filePath)) return false;
-        const status = store.get(collabConnectionStatusAtom(tab.filePath));
-        return hasCollabUnsyncedChanges(status);
-      });
-
-      window.electronAPI?.setDocumentEdited(hasUnsavedOrUnsyncedTabs);
+      // EditorMode owns the tabs; read them through its ref.
+      const tabs = editorModeRef.current?.tabs.tabs ?? [];
+      window.electronAPI?.setDocumentEdited(hasUnsavedOrUnsyncedTabs(tabs));
     };
 
     syncWindowEditedState();

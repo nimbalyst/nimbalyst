@@ -2,7 +2,7 @@ import { BrowserWindow, nativeImage, app, powerMonitor } from 'electron';
 import { systemShell } from '../utils/systemShell';
 import { safeHandle, safeOn } from '../utils/ipcRegistry';
 import { windowStates, windows, getWindowId } from '../window/WindowManager';
-import { syncRepresentedFilename, getInitialRailState, resolveActiveWorkspacePath } from '../window/windowState';
+import { syncRepresentedFilename, getInitialRailState, resolveActiveWorkspacePath, setWindowDocumentEdited } from '../window/windowState';
 import { basename, join } from 'path';
 import { writeFileSync, existsSync, mkdirSync } from 'fs';
 import { tmpdir } from 'os';
@@ -120,6 +120,7 @@ export function registerWindowHandlers() {
         if (!window) return;
 
         window.setDocumentEdited(edited);
+        setWindowDocumentEdited(window, edited);
     });
 
     // Set window title
