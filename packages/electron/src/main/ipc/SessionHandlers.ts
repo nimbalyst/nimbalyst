@@ -20,6 +20,7 @@ import { parseJsonObjectColumn } from '../utils/jsonColumn';
 import type { SessionCreateResult } from '../../shared/ipc/types';
 import { AnalyticsService } from '../services/analytics/AnalyticsService';
 import { trackCreateAiSession } from '../services/analytics/sessionLaunchAnalytics';
+import { FEATURES, FeatureUsageService } from '../services/FeatureUsageService';
 import { SessionCommitService } from '../services/SessionCommitService';
 import { getSessionsForFile } from '../services/fileSessionLookup';
 import { normalizeSessionPhaseMetadataUpdate } from '../services/session/sessionPhaseTransition';
@@ -180,6 +181,11 @@ export async function registerSessionHandlers() {
             // console.log('[SessionHandlers] Creating session with payload:', JSON.stringify(createPayload));
 
             await AISessionsRepository.create(createPayload);
+            // Tips gate on how many sessions the user has started. A workstream
+            // row is a grouping container, not a session the user worked in.
+            if (session.sessionType !== 'workstream') {
+                FeatureUsageService.getInstance().recordUsage(FEATURES.SESSION_CREATED);
+            }
             trackCreateAISession(provider, {
                 worktreeId: createPayload.worktreeId,
                 parentSessionId: (session.parentSessionId as string | null | undefined) ?? null,
@@ -608,6 +614,7 @@ export async function registerSessionHandlers() {
             };
 
             await AISessionsRepository.create(createPayload as any);
+            FeatureUsageService.getInstance().recordUsage(FEATURES.SESSION_CREATED);
             // Always `workstream_child`: this handler exists only to parent a
             // session under another one, so the surface is knowable here and
             // does not need to be passed in.

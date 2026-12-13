@@ -38,3 +38,17 @@ export function getNextTip(
   if (currentIndex < 0) return orderedTips[0];
   return orderedTips[(currentIndex + 1) % orderedTips.length];
 }
+
+/**
+ * Whether a tip's `insertPrompt` action can run on a surface.
+ *
+ * A plain prompt only needs a composer. A slash command also needs a provider
+ * that resolves it: inserted into any other session it is sent as literal text.
+ */
+export function canInsertTipPrompt(
+  prompt: string,
+  surface: { hasComposer: boolean; slashCommands: boolean },
+): boolean {
+  if (!surface.hasComposer) return false;
+  return surface.slashCommands || !prompt.trimStart().startsWith('/');
+}

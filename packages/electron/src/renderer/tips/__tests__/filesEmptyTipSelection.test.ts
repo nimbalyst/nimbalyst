@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import type { WalkthroughState } from '../../walkthroughs/types';
 import {
+  canInsertTipPrompt,
   getEligibleFilesEmptyTips,
   getNextTip,
 } from '../filesEmptyTipSelection';
@@ -82,5 +83,16 @@ describe('files-empty tip selection', () => {
     expect(getNextTip(ordered, first.id)).toBe(second);
     expect(getNextTip(ordered, third.id)).toBe(first);
     expect(getNextTip(ordered, 'tip-missing')).toBe(first);
+  });
+
+  it('inserts a plain prompt into any session but a slash command only where it resolves', () => {
+    // Sessions on a provider without slash commands used to lose every tip
+    // button, including ones that insert an ordinary prompt.
+    const noSlash = { hasComposer: true, slashCommands: false };
+
+    expect(canInsertTipPrompt('Create a mockup for ', noSlash)).toBe(true);
+    expect(canInsertTipPrompt('/planning:session-cleanup ', noSlash)).toBe(false);
+    expect(canInsertTipPrompt('/planning:session-cleanup ', { hasComposer: true, slashCommands: true })).toBe(true);
+    expect(canInsertTipPrompt('Create a mockup for ', { hasComposer: false, slashCommands: true })).toBe(false);
   });
 });

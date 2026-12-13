@@ -34,7 +34,7 @@ import {
 import { pagesAvailableAtom } from '../../store/atoms/collabDocuments';
 import { projectRailGlobalSlotAtom } from '../../store/atoms/openProjects';
 import { stytchIsSignedInAtom } from '../../store/atoms/stytchAuth';
-import { personalAccountsAtom } from '../../store/atoms/settingsDomains';
+import { organizationDirectoryAtom, personalAccountsAtom } from '../../store/atoms/settingsDomains';
 import { orgInboxUnreadCountAtomFamily } from '../../store/atoms/teamInbox';
 import { formatUnreadCount } from '../../store/projectWindowUnreadViewModel';
 import { useProjectOrg } from '../../hooks/useProjectOrg';
@@ -148,6 +148,7 @@ export const NavigationGutter: React.FC<NavigationGutterProps> = ({
   // we don't flash the logged-out look during startup.
   const isSignedIn = useAtomValue(stytchIsSignedInAtom);
   const accounts = useAtomValue(personalAccountsAtom);
+  const belongsToAnOrganization = useAtomValue(organizationDirectoryAtom).length > 0;
 
   // Organization for the active project — feeds the popover's Organization and
   // Messages rows.
@@ -591,10 +592,10 @@ export const NavigationGutter: React.FC<NavigationGutterProps> = ({
           accounts={accounts}
           projectOrg={projectOrg}
           projectOrgLoading={projectOrgLoading}
-          onAddProjectToOrganization={() => {
+          onAddProjectToOrganization={belongsToAnOrganization ? () => {
             setUserMenuOpen(false);
             handleNavigateSettings('project', 'project-sharing');
-          }}
+          } : undefined}
           anchorEl={userMenuButtonRef.current}
           onClose={() => setUserMenuOpen(false)}
           onOpenAccount={() => {

@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { beforeAll, expect, it, vi } from 'vitest';
-const h = vi.hoisted(() => ({ handlers: new Map<string, Function>(), create: vi.fn(), get: vi.fn(), updateMetadata: vi.fn() }));
+const h = vi.hoisted(() => ({ handlers: new Map<string, Function>(), create: vi.fn(), get: vi.fn(), updateMetadata: vi.fn(), recordUsage: vi.fn() }));
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp', on: vi.fn(), getName: () => 'x', getVersion: () => '1' }, ipcMain: { handle: vi.fn(), on: vi.fn() }, BrowserWindow: { getAllWindows: () => [] } }));
 vi.mock('../../utils/ipcRegistry', () => ({ safeHandle: (k: string, f: Function) => h.handlers.set(k, f), safeOn: vi.fn(), removeHandler: vi.fn() }));
 vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({ AISessionsRepository: { list: vi.fn(async () => [{ id: 'root' }]), create: h.create, get: h.get, updateMetadata: h.updateMetadata } }));
@@ -14,6 +14,7 @@ vi.mock('../sessionPromptResponseHandler', () => ({ registerSessionPromptRespons
 vi.mock('../../services/ai/remoteSessions', () => ({ remoteSessions: { get: vi.fn(), list: (_workspace: string, rows: unknown[]) => rows } }));
 vi.mock('../../services/PGLiteSessionStore', () => ({ providerSessionAliases: vi.fn(), resolveProviderSessionId: vi.fn(), getSessionMessagesForSyncBatch: vi.fn() }));
 vi.mock('../../services/analytics/AnalyticsService', () => ({ AnalyticsService: { getInstance: () => ({ nextSessionOrdinal: () => 1, sendEvent: vi.fn() }) } }));
+vi.mock('../../services/FeatureUsageService', () => ({ FEATURES: { SESSION_CREATED: 'session_created' }, FeatureUsageService: { getInstance: () => ({ recordUsage: h.recordUsage }) } }));
 vi.mock('../../database/PGLiteDatabaseWorker', () => ({ database: { query: vi.fn(async () => ({ rows: [] })) } }));
 vi.mock('../../utils/gitUncommittedFiles', () => ({ getCachedUncommittedFiles: vi.fn() }));
 // The provider barrel loads every provider; the real SessionManager is light and stays.
@@ -62,6 +63,23 @@ it('creates a workstream container row and never lets the renderer type any othe
   await create({ id: 'other', sessionType: 'blitz' });
   expect(h.create.mock.calls[0][0]).toMatchObject({ id: 'ws', sessionType: 'workstream', metadata: { userWorkstream: true } });
   expect(h.create.mock.calls[1][0].sessionType).toBeUndefined();
+});
+
+it('counts a created session toward the usage total that tips read, but not a workstream container', async () => {
+  // Tips gate on this count. It used to be recorded only by the retired
+  // `ai:createSession` path, so it stayed near zero and those tips never showed.
+  h.recordUsage.mockClear();
+  const create = (session: Record<string, unknown>) =>
+    h.handlers.get('sessions:create')!({}, { session: { provider: 'claude-code', ...session }, workspaceId: '/p' });
+  await create({ id: 'counted' });
+  await create({ id: 'container', sessionType: 'workstream', metadata: { userWorkstream: true } });
+  expect(h.recordUsage.mock.calls).toEqual([['session_created']]);
+
+  // A session added under another one is a session too.
+  h.get.mockImplementation(async (id: string) => (id === 'counted' ? { id, workspacePath: '/p', provider: 'claude-code' } : null));
+  expect(await h.handlers.get('sessions:create-child')!({}, { parentSessionId: 'counted', workspacePath: '/p' }))
+    .toMatchObject({ success: true });
+  expect(h.recordUsage).toHaveBeenCalledTimes(2);
 });
 
 it('moves a session without naming its new parent as manager; only an undo restores a manager', async () => {

@@ -23,14 +23,19 @@ Tips render **inline in the empty panel of a new/unused AI session transcript** 
 
 ### How targeting / rules work
 `TipProvider.tsx` runs an evaluation loop. A tip is **eligible** only when ALL of these hold:
-1. Not shown yet this app launch (`tipShownThisSession` — in-memory, one tip per launch, resets on restart).
+1. Usage counts have loaded. Until then nothing is picked, because empty state looks the same as a brand-new user.
 2. Help/tips master toggle is on (`walkthroughState.enabled`), no walkthrough active, no dialog/overlay visible, no tip already active.
 3. An empty-transcript surface is mounted (`emptyTranscriptVisibleCountAtom > 0`).
 4. Not previously dismissed or completed (`shouldShowTip` in `TipService.ts`) — unless `version` was bumped.
 5. `trigger.screen === '*'` OR matches the current `ContentMode` (e.g. `'agent'`, `'files'`, `'tracker'`).
 6. `trigger.condition(context)` returns `true`.
 
-Among eligible tips, the highest `priority` wins; then it waits `trigger.delay` ms and re-checks the condition before showing. The loop only starts ~15s after launch and re-evaluates every 5s, reading live state from refs.
+Among eligible tips, the highest `priority` wins. Ties go to a tip that has never been shown, in the order of the `tips` array in `definitions/index.ts`, then to the least recently shown. Evaluation runs as soon as an empty transcript appears and again whenever a gating input changes.
+
+**Priority is a band, not a ranking.** Tips cannot be dismissed, only completed by clicking their action, so a tip that stays eligible hides every tip below it for good. `definitions/bands.ts` defines the only two bands:
+
+- `TIP_BAND.firstSessions`: starter tips for a new user. Their condition must expire by itself (for example `!hasReachedCount(AI_PROMPT_SUBMITTED, FIRST_SESSIONS_PROMPT_LIMIT)`). A test fails if anything above the rotation stays eligible for an experienced user.
+- `TIP_BAND.rotation`: everything else. Decide how early a tip appears with its usage threshold and its position in the `tips` array, not with a bigger number.
 
 The `condition` receives a `TipTriggerContext`:
 ```ts
@@ -52,7 +57,9 @@ Tips reuse the walkthrough store via IPC (no new tables). IDs MUST start with `t
 ## Steps to author the tip
 
 ### 1. Pick the trigger signal
-Decide what user state should surface this tip. If you can express it with an existing key in `FEATURE_USAGE_KEYS` (`packages/electron/src/shared/featureUsage.ts`), use it. Current keys include: `SESSION_CREATED`, `SESSION_COMPLETED`, `APP_LAUNCH`, `AI_PROMPT_SUBMITTED`, `EXCALIDRAW_OPENED`, `MOCKUP_OPENED`, `SPREADSHEET_OPENED`, `DATAMODEL_OPENED`, `TRACKER_USED`, `THEME_CHANGED`, `KEYBOARD_SHORTCUT_USED`, `FILE_CREATED`, `WORKTREE_CREATED`.
+Decide what user state should surface this tip. If you can express it with an existing key in `FEATURE_USAGE_KEYS` (`packages/electron/src/shared/featureUsage.ts`), use it. Keys that are recorded today: `APP_LAUNCH`, `AI_PROMPT_SUBMITTED`, `SESSION_CREATED`, `SESSION_COMPLETED`, `SESSION_COMPLETED_WITH_TOOLS` (the last two count completed turns, not sessions), `TRACKER_USED`, `THEME_CHANGED`, `WORKTREE_CREATED`. `KEYBOARD_SHORTCUT_USED` exists but nothing records it; do not gate on it. Before gating on any key, grep for the `recordUsage` call that writes it.
+
+For "has the agent ever used X", `context.hasUsedTool('mcp:<server>')` reads per-tool counts and needs no new key.
 
 If no key fits, you must add a new one (see step 4) AND wire a `recordUsage` call at the feature's call site — otherwise the condition can never flip and the tip will never show. Confirm with the user before introducing a new key.
 
@@ -61,13 +68,14 @@ If no key fits, you must add a new one (see step 4) AND wire a `recordUsage` cal
 
 **Action options.** A tip's `content.action` can either:
 - run code via `onClick` (navigate, open a dialog, set an atom), or
-- seed the composer via `insertPrompt: '/some-command '` — drops that text into the session input so the user can review and submit. Use this to point at a slash command (e.g. a planning-extension command). `insertPrompt` only works in the inline surface of a **claude-code** session; the button is hidden automatically where there's nowhere to insert, so keep the body meaningful without it. See `session-cleanup.tsx`.
+- seed the composer via `insertPrompt` — drops that text into the session input so the user can review and submit. A plain prompt (`'Create a mockup for '`) inserts in any provider's session. A slash command inserts only in a **claude-code** session and its button is hidden elsewhere, so keep the body meaningful without it. Extension commands and skills must be written with their plugin namespace (`'/planning:session-cleanup '`); the bare name is sent as literal text. See `session-cleanup.tsx`.
 
 ```tsx
 import { MaterialSymbol } from '@nimbalyst/runtime';
 import { store } from '@nimbalyst/runtime/store';
 import { FEATURE_USAGE_KEYS } from '../../../shared/featureUsage';
 import type { TipDefinition } from '../types';
+import { TIP_BAND } from './bands';
 
 const Icon = <MaterialSymbol icon="lightbulb" size={16} />;
 
@@ -81,7 +89,7 @@ export const myFeatureTip: TipDefinition = {
       ctx.hasReachedCount(FEATURE_USAGE_KEYS.SESSION_CREATED, 5) &&
       !ctx.hasBeenUsed(FEATURE_USAGE_KEYS.MY_FEATURE),
     delay: 2500,                 // ms after eligible before showing (default 2000)
-    priority: 6,                 // higher shows first (existing tips ~5-10)
+    priority: TIP_BAND.rotation, // see 'Priority is a band' above
   },
   content: {
     icon: Icon,
@@ -98,7 +106,7 @@ export const myFeatureTip: TipDefinition = {
 ```
 
 ### 3. Register it
-Add the import and array entry in `packages/electron/src/renderer/tips/definitions/index.ts`. Place it in the section that matches its theme/priority.
+Add the import and array entry in `packages/electron/src/renderer/tips/definitions/index.ts`. Its position in the array is where it falls in the rotation for a user who has not seen it yet.
 
 ### 4. (Only if needed) add a new feature-usage key
 - Add to `FEATURE_USAGE_KEYS` in `packages/electron/src/shared/featureUsage.ts`.
@@ -113,7 +121,9 @@ Add the import and array entry in `packages/electron/src/renderer/tips/definitio
 - **One tip = one feature.** Teach a single discoverable thing.
 - **Benefit first.** The title should say why the user cares; the body says what it is, not a click-by-click how-to (that's a walkthrough).
 - **Target the unaware.** Gate on "used the app enough" AND "never touched this feature" so power users who already know it never see it.
-- **Don't over-trigger.** Reasonable thresholds and a sensible `priority` so it doesn't crowd out more important tips.
+- **Don't over-trigger.** Reasonable thresholds and a sensible position in the rotation so it doesn't crowd out more important tips.
+- **Check every claim in the code.** Confirm the shortcut, setting, button, command name and file extension exist as written, and that the feature is installed and on by default. Render shortcuts with `getShortcutDisplay(KeyboardShortcuts.<group>.<id>)` so they are right on every platform.
+- **Do not pitch what needs an account or a server** unless that was decided on purpose.
 - **Keep body short** and within the supported markdown subset.
 - Update `docs/FEATURE_INVENTORY.md` if this tip teaches a feature not yet listed there.
 

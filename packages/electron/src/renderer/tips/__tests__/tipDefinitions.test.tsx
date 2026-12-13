@@ -1,19 +1,23 @@
 // @vitest-environment jsdom
 
+import * as fs from 'fs';
+import * as path from 'path';
+import { fileURLToPath } from 'url';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { store } from '../../store';
 import { DIALOG_IDS } from '../../dialogs/registry';
 import { dialogRef } from '../../contexts/DialogContext';
 import { windowModeAtom } from '../../store/atoms/windowMode';
 import { openSettingsCommandAtom } from '../../store/atoms/settingsNavigation';
-import { organizationDirectoryAtom, type OrganizationDirectoryEntry } from '../../store/atoms/settingsDomains';
+import { syncConfigAtom } from '../../store/atoms/appSettings';
+import { autoCommitEnabledAtom } from '../../store/atoms/autoCommitAtoms';
 import { FEATURE_USAGE_KEYS, type FeatureUsageKey, type FeatureUsageRecord } from '../../../shared/featureUsage';
 import { tipCreateWorktreeSessionRequestAtom } from '../atoms';
 import { agentDiagramTip } from '../definitions/agent-diagram';
 import { animationDiscoverTip } from '../definitions/animation-discover';
 import { canvasDiscoverTip } from '../definitions/canvas-discover';
 import { datamodelDiscoverTip } from '../definitions/datamodel-discover';
-import { excalidrawDiscoverTip } from '../definitions/excalidraw-discover';
+import { commitProposalTip } from '../definitions/commit-proposal';
 import { keyboardShortcutsTip } from '../definitions/keyboard-shortcuts';
 import { mockupDiscoverTip } from '../definitions/mockup-discover';
 import { spreadsheetDiscoverTip } from '../definitions/spreadsheet-discover';
@@ -24,7 +28,10 @@ import { filesAgentContextTip } from '../definitions/files-agent-context';
 import { filesVisualEditorsTip } from '../definitions/files-visual-editors';
 import { themeExploreTip } from '../definitions/theme-explore';
 import { trackerModeTip } from '../definitions/tracker-mode';
-import { teamsMultiplayerTip } from '../definitions/teams-multiplayer';
+import { mobilePairedTip } from '../definitions/mobile-paired';
+import { TIP_BAND } from '../definitions/bands';
+import { tips } from '../definitions';
+import { tipTargetsScreen } from '../filesEmptyTipSelection';
 import { worktreeSessionTip } from '../definitions/worktree-session';
 import type { TipTriggerContext } from '../types';
 
@@ -70,7 +77,6 @@ describe('contextual tip definitions', () => {
   beforeEach(() => {
     store.set(windowModeAtom, 'files');
     store.set(openSettingsCommandAtom, null);
-    store.set(organizationDirectoryAtom, []);
     store.set(tipCreateWorktreeSessionRequestAtom, 0);
     dialogRef.current = {
       open: vi.fn(),
@@ -82,15 +88,15 @@ describe('contextual tip definitions', () => {
     };
   });
 
-  it('shows the tracker tip only after repeated sessions without tracker usage', () => {
+  it('shows the tracker tip only to an active user who has not opened the tracker', () => {
     const eligible = createContext({
       featureUsage: createFeatureUsage({
-        [FEATURE_USAGE_KEYS.SESSION_CREATED]: 5,
+        [FEATURE_USAGE_KEYS.AI_PROMPT_SUBMITTED]: 20,
       }),
     });
     const alreadyUsedTracker = createContext({
       featureUsage: createFeatureUsage({
-        [FEATURE_USAGE_KEYS.SESSION_CREATED]: 8,
+        [FEATURE_USAGE_KEYS.AI_PROMPT_SUBMITTED]: 40,
         [FEATURE_USAGE_KEYS.TRACKER_USED]: 1,
       }),
     });
@@ -105,54 +111,22 @@ describe('contextual tip definitions', () => {
     expect(store.get(windowModeAtom)).toBe('tracker');
   });
 
-  it('shows the shortcuts tip only after repeated launches without shortcut usage', () => {
-    const eligible = createContext({
-      featureUsage: createFeatureUsage({
-        [FEATURE_USAGE_KEYS.APP_LAUNCH]: 7,
-      }),
-    });
-    const alreadyUsedShortcut = createContext({
-      featureUsage: createFeatureUsage({
-        [FEATURE_USAGE_KEYS.APP_LAUNCH]: 10,
-        [FEATURE_USAGE_KEYS.KEYBOARD_SHORTCUT_USED]: 1,
-      }),
-    });
-
-    expect(keyboardShortcutsTip.trigger.condition(eligible)).toBe(true);
-    expect(keyboardShortcutsTip.trigger.condition(alreadyUsedShortcut)).toBe(false);
-  });
-
   it('opens the keyboard shortcuts dialog from the shortcuts tip action', () => {
     keyboardShortcutsTip.content.action?.onClick?.();
 
     expect(dialogRef.current?.open).toHaveBeenCalledWith(DIALOG_IDS.KEYBOARD_SHORTCUTS, {});
   });
 
-  it('shows the session launch shortcut tip to established session users without shortcut usage', () => {
-    const eligible = createContext({
-      currentMode: 'agent',
-      featureUsage: createFeatureUsage({
-        [FEATURE_USAGE_KEYS.SESSION_CREATED]: 3,
-      }),
-    });
-    const newUser = createContext({
-      currentMode: 'agent',
-      featureUsage: createFeatureUsage({
-        [FEATURE_USAGE_KEYS.SESSION_CREATED]: 2,
-      }),
-    });
-    const alreadyUsedShortcut = createContext({
-      currentMode: 'agent',
-      featureUsage: createFeatureUsage({
-        [FEATURE_USAGE_KEYS.SESSION_CREATED]: 5,
-        [FEATURE_USAGE_KEYS.KEYBOARD_SHORTCUT_USED]: 1,
-      }),
-    });
+  it('shows the session launcher tip from the second session on', () => {
+    const sessions = (count: number) =>
+      createContext({
+        currentMode: 'agent',
+        featureUsage: createFeatureUsage({ [FEATURE_USAGE_KEYS.SESSION_CREATED]: count }),
+      });
 
     expect(sessionLaunchShortcutTip.trigger.screen).toBe('agent');
-    expect(sessionLaunchShortcutTip.trigger.condition(eligible)).toBe(true);
-    expect(sessionLaunchShortcutTip.trigger.condition(newUser)).toBe(false);
-    expect(sessionLaunchShortcutTip.trigger.condition(alreadyUsedShortcut)).toBe(false);
+    expect(sessionLaunchShortcutTip.trigger.condition(sessions(2))).toBe(true);
+    expect(sessionLaunchShortcutTip.trigger.condition(sessions(1))).toBe(false);
   });
 
   it('shows the theme tip only after repeated launches without a theme change', () => {
@@ -187,7 +161,7 @@ describe('contextual tip definitions', () => {
       isGitRepo: true,
       isWorktreesAvailable: true,
       featureUsage: createFeatureUsage({
-        [FEATURE_USAGE_KEYS.SESSION_CREATED]: 10,
+        [FEATURE_USAGE_KEYS.SESSION_COMPLETED_WITH_TOOLS]: 10,
       }),
     });
     const alreadyInWorktree = createContext({
@@ -196,7 +170,7 @@ describe('contextual tip definitions', () => {
       isGitRepo: true,
       isWorktreesAvailable: true,
       featureUsage: createFeatureUsage({
-        [FEATURE_USAGE_KEYS.SESSION_CREATED]: 12,
+        [FEATURE_USAGE_KEYS.SESSION_COMPLETED_WITH_TOOLS]: 12,
       }),
     });
 
@@ -229,8 +203,34 @@ describe('contextual tip definitions', () => {
     expect(sessionCleanupTip.trigger.condition(manySessions)).toBe(true);
   });
 
-  it('inserts the /session-cleanup command from the session cleanup tip action', () => {
-    expect(sessionCleanupTip.content.action?.insertPrompt).toBe('/session-cleanup ');
+  it('inserts every slash command under its plugin namespace', () => {
+    // Extension commands and skills only resolve as `/<plugin>:<name>`. A bare
+    // name is sent as literal text, which is how the session cleanup tip
+    // shipped a button that did nothing outside this repository.
+    const slashPrompts = tips
+      .map((tip) => tip.content.action?.insertPrompt)
+      .filter((prompt): prompt is string => !!prompt && prompt.startsWith('/'));
+
+    expect(slashPrompts).toContain('/planning:session-cleanup ');
+    expect(slashPrompts).toContain('/wiki:setup ');
+    // Each must name a command or skill that a bundled extension really ships.
+    const extensionsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../../extensions');
+    const pluginDirs = new Map<string, string>();
+    for (const extension of fs.readdirSync(extensionsDir)) {
+      const pluginDir = path.join(extensionsDir, extension, 'claude-plugin');
+      const manifest = path.join(pluginDir, '.claude-plugin', 'plugin.json');
+      if (fs.existsSync(manifest)) pluginDirs.set(JSON.parse(fs.readFileSync(manifest, 'utf8')).name, pluginDir);
+    }
+    for (const prompt of slashPrompts) {
+      expect(prompt).toMatch(/^\/[a-z-]+:[a-z-]+ $/);
+      const [plugin, name] = prompt.trim().slice(1).split(':');
+      const pluginDir = pluginDirs.get(plugin);
+      const shipped = !!pluginDir && (
+        fs.existsSync(path.join(pluginDir, 'commands', `${name}.md`)) ||
+        fs.existsSync(path.join(pluginDir, 'skills', name, 'SKILL.md'))
+      );
+      expect({ prompt, shipped }).toEqual({ prompt, shipped: true });
+    }
   });
 
   it('offers the coach only to established users still missing a major feature', () => {
@@ -280,31 +280,72 @@ describe('contextual tip definitions', () => {
     expect(filesAgentContextTip.trigger.condition(createContext())).toBe(true);
   });
 
-  it('shows the Teams tip to established users who are in no organization', () => {
-    const eligible = createContext({
-      featureUsage: createFeatureUsage({ [FEATURE_USAGE_KEYS.SESSION_CREATED]: 5 }),
-    });
-    const newUser = createContext({
-      featureUsage: createFeatureUsage({ [FEATURE_USAGE_KEYS.SESSION_CREATED]: 4 }),
-    });
+  // What TipProvider would pick for an empty session in Agent mode: the
+  // eligible tips, highest priority first, definition order within a band.
+  const sessionTipsFor = (context: TipTriggerContext) =>
+    tips
+      .filter((tip) => tipTargetsScreen(tip, 'agent') && tip.trigger.condition(context))
+      .sort((a, b) => (b.trigger.priority ?? 0) - (a.trigger.priority ?? 0));
 
-    expect(teamsMultiplayerTip.trigger.screen).toEqual(['files-empty', 'agent']);
-    expect(teamsMultiplayerTip.trigger.condition(eligible)).toBe(true);
-    expect(teamsMultiplayerTip.trigger.condition(newUser)).toBe(false);
+  it('offers a brand-new user a starter tip in their very first session', () => {
+    // Every session tip used to need usage history, so a new install saw none.
+    const firstSession = sessionTipsFor(createContext({ currentMode: 'agent' }));
 
-    store.set(organizationDirectoryAtom, [
-      { orgId: 'org-1', name: 'Acme', role: 'admin' } as OrganizationDirectoryEntry,
-    ]);
-    expect(teamsMultiplayerTip.trigger.condition(eligible)).toBe(false);
+    expect(firstSession[0]?.id).toBe('tip-project-tour');
+    expect(firstSession.map((tip) => tip.id)).toEqual(
+      expect.arrayContaining(['tip-mockup-discover', 'tip-context-mentions']),
+    );
   });
 
-  it('opens project sharing settings from the Teams tip action', () => {
-    teamsMultiplayerTip.content.action?.onClick?.();
-
-    expect(store.get(openSettingsCommandAtom)).toMatchObject({
-      category: 'project-sharing',
-      scope: 'project',
+  it('lets nothing above the rotation band stay eligible for an experienced user', () => {
+    // TipProvider always shows the highest-priority eligible tip and tips cannot
+    // be dismissed, so a tip that stays eligible above the rotation hides every
+    // tip below it for good. Starter tips must expire on their own.
+    store.set(syncConfigAtom, { ...store.get(syncConfigAtom), enabled: true, preventSleepMode: 'off' });
+    const heavy = 1000;
+    const experienced = createContext({
+      currentMode: 'agent',
+      isGitRepo: true,
+      isWorktreesAvailable: true,
+      featureUsage: createFeatureUsage({
+        [FEATURE_USAGE_KEYS.APP_LAUNCH]: heavy,
+        [FEATURE_USAGE_KEYS.AI_PROMPT_SUBMITTED]: heavy,
+        [FEATURE_USAGE_KEYS.SESSION_CREATED]: heavy,
+        [FEATURE_USAGE_KEYS.SESSION_COMPLETED]: heavy,
+        [FEATURE_USAGE_KEYS.SESSION_COMPLETED_WITH_TOOLS]: heavy,
+      }),
     });
+
+    const eligible = sessionTipsFor(experienced);
+    expect(eligible.length).toBeGreaterThan(10);
+    expect(eligible.filter((tip) => (tip.trigger.priority ?? 0) > TIP_BAND.rotation)).toEqual([]);
+  });
+
+  it('pitches mobile pairing only while mobile sync is off', () => {
+    const active = createContext({
+      featureUsage: createFeatureUsage({ [FEATURE_USAGE_KEYS.AI_PROMPT_SUBMITTED]: 60 }),
+    });
+
+    store.set(syncConfigAtom, { ...store.get(syncConfigAtom), enabled: false });
+    expect(mobilePairedTip.trigger.condition(active)).toBe(true);
+
+    store.set(syncConfigAtom, { ...store.get(syncConfigAtom), enabled: true });
+    expect(mobilePairedTip.trigger.condition(active)).toBe(false);
+  });
+
+  it('offers the commit proposal tip only in a git project where commits still wait for approval', () => {
+    const featureUsage = createFeatureUsage({ [FEATURE_USAGE_KEYS.SESSION_COMPLETED_WITH_TOOLS]: 3 });
+    const inGitProject = createContext({ isGitRepo: true, featureUsage });
+
+    store.set(autoCommitEnabledAtom, false);
+    expect(commitProposalTip.trigger.condition(inGitProject)).toBe(true);
+    expect(commitProposalTip.trigger.condition(createContext({ isGitRepo: false, featureUsage }))).toBe(false);
+
+    // The tip says the user reviews the proposal. With commits approved
+    // automatically that is not what happens.
+    store.set(autoCommitEnabledAtom, true);
+    expect(commitProposalTip.trigger.condition(inGitProject)).toBe(false);
+    store.set(autoCommitEnabledAtom, false);
   });
 
   it('seeds a visual-editor prompt from the welcome tip action', () => {
@@ -316,12 +357,12 @@ describe('contextual tip definitions', () => {
   it('shows the animation and canvas tips to established tool users', () => {
     const eligible = createContext({
       featureUsage: createFeatureUsage({
-        [FEATURE_USAGE_KEYS.SESSION_COMPLETED_WITH_TOOLS]: 5,
+        [FEATURE_USAGE_KEYS.SESSION_COMPLETED_WITH_TOOLS]: 10,
       }),
     });
     const newUser = createContext({
       featureUsage: createFeatureUsage({
-        [FEATURE_USAGE_KEYS.SESSION_COMPLETED_WITH_TOOLS]: 4,
+        [FEATURE_USAGE_KEYS.SESSION_COMPLETED_WITH_TOOLS]: 9,
       }),
     });
 
@@ -338,17 +379,11 @@ describe('contextual tip definitions', () => {
     const heavyUser = createContext({
       featureUsage: createFeatureUsage({
         [FEATURE_USAGE_KEYS.SESSION_COMPLETED_WITH_TOOLS]: 50,
-        [FEATURE_USAGE_KEYS.EXCALIDRAW_OPENED]: 30,
-        [FEATURE_USAGE_KEYS.MOCKUP_OPENED]: 30,
-        [FEATURE_USAGE_KEYS.SPREADSHEET_OPENED]: 30,
-        [FEATURE_USAGE_KEYS.DATAMODEL_OPENED]: 30,
       }),
     });
 
     expect(animationDiscoverTip.trigger.condition(heavyUser)).toBe(true);
     expect(canvasDiscoverTip.trigger.condition(heavyUser)).toBe(true);
-    expect(excalidrawDiscoverTip.trigger.condition(heavyUser)).toBe(true);
-    expect(mockupDiscoverTip.trigger.condition(heavyUser)).toBe(true);
     expect(spreadsheetDiscoverTip.trigger.condition(heavyUser)).toBe(true);
     expect(datamodelDiscoverTip.trigger.condition(heavyUser)).toBe(true);
   });
@@ -359,12 +394,12 @@ describe('contextual tip definitions', () => {
     // could never appear. The MCP-tool gate is wired and stays.
     const eligible = createContext({
       featureUsage: createFeatureUsage({
-        [FEATURE_USAGE_KEYS.SESSION_COMPLETED_WITH_TOOLS]: 8,
+        [FEATURE_USAGE_KEYS.SESSION_COMPLETED_WITH_TOOLS]: 3,
       }),
     });
     const agentAlreadyDrew = createContext({
       featureUsage: createFeatureUsage({
-        [FEATURE_USAGE_KEYS.SESSION_COMPLETED_WITH_TOOLS]: 8,
+        [FEATURE_USAGE_KEYS.SESSION_COMPLETED_WITH_TOOLS]: 3,
       }),
       toolUsage: {
         'mcp:nimbalyst-excalidraw': {

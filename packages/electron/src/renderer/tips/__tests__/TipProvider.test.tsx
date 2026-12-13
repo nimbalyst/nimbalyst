@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 
 import React from 'react';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Provider as JotaiProvider } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { store } from '../../store';
 import { hasActiveDialogsAtom } from '../../contexts/DialogContext';
 import { developerFeatureSettingsAtom, syncConfigAtom } from '../../store/atoms/appSettings';
 import { activeWalkthroughIdAtom, walkthroughStateAtom } from '../../walkthroughs/atoms';
-import { activeTipIdAtom, emptyTranscriptVisibleCountAtom } from '../atoms';
+import { activeTipIdAtom, activeTipSurfaceKeyAtom, emptyTranscriptVisibleCountAtom } from '../atoms';
 import { TipProvider } from '../TipProvider';
 import { InlineTipDisplay } from '../InlineTipDisplay';
 import { FEATURE_USAGE_KEYS } from '../../../shared/featureUsage';
@@ -30,7 +30,11 @@ describe('TipProvider', () => {
     (window as any).electronAPI = {
       invoke,
       featureUsage: {
-        getAll: vi.fn(async () => ({})),
+        // Past the first sessions, so the starter tips have expired and the
+        // rotation is what gets evaluated. The keep-awake tip leads it.
+        getAll: vi.fn(async () => ({
+          ai_prompt_submitted: { count: 25, firstUsed: '2026-12-01T00:00:00.000Z', lastUsed: '2026-12-01T00:00:00.000Z' },
+        })),
       },
       toolUsage: {
         getRollup: vi.fn(async () => ({})),
@@ -46,6 +50,7 @@ describe('TipProvider', () => {
     store.set(activeWalkthroughIdAtom, null);
     store.set(hasActiveDialogsAtom, false);
     store.set(activeTipIdAtom, null);
+    store.set(activeTipSurfaceKeyAtom, null);
     store.set(emptyTranscriptVisibleCountAtom, 0);
     store.set(syncConfigAtom, {
       ...store.get(syncConfigAtom),
@@ -146,40 +151,67 @@ describe('TipProvider', () => {
     );
   });
 
-  it('re-activates an eligible tip after the slot is cleared (no one-per-launch cooldown)', async () => {
-    render(
+  it('chooses again for a new empty session and keeps the tip when the same session remounts', async () => {
+    // Nothing clears the active tip when an empty transcript unmounts, so one
+    // tip used to stay up for every new session until the app restarted and the
+    // rotation never advanced.
+    const shown: Record<string, { shownAt: number; version?: number }> = {};
+    let clock = 1;
+    (window as any).electronAPI.invoke = vi.fn(async (channel: string, id?: string, version?: number) => {
+      if (channel === 'git:is-repo') return { success: false, isRepo: false };
+      if (channel === 'walkthroughs:record-shown' && id) shown[id] = { shownAt: clock++, version };
+      if (channel === 'walkthroughs:get-state') {
+        return { enabled: true, completed: [], dismissed: [], history: { ...shown } };
+      }
+      return undefined;
+    });
+    const ui = (sessionId: string, mount: number) => (
       <JotaiProvider store={store as any}>
         <TipProvider currentMode="files">
-          <InlineTipDisplay />
+          <InlineTipDisplay key={mount} surfaceKey={sessionId} />
         </TipProvider>
       </JotaiProvider>
     );
+    const settle = () =>
+      act(async () => {
+        vi.advanceTimersByTime(5_000);
+        for (let i = 0; i < 8; i++) await Promise.resolve();
+      });
+
+    const view = render(ui('session-a', 1));
+    await settle();
+    const first = store.get(activeTipIdAtom);
+    expect(first).toBe('tip-mobile-keep-awake');
+
+    view.rerender(ui('session-a', 2));
+    await settle();
+    expect(store.get(activeTipIdAtom)).toBe(first);
+
+    view.rerender(ui('session-b', 3));
+    await settle();
+    const second = store.get(activeTipIdAtom);
+    expect(second).not.toBeNull();
+    expect(second).not.toBe(first);
+  });
+
+  it('keeps a plain-prompt tip button in a session without slash commands and drops a slash-command one', async () => {
+    const onInsertPrompt = vi.fn();
+    store.set(activeTipIdAtom, 'tip-mockup-discover');
+    render(
+      <JotaiProvider store={store as any}>
+        <InlineTipDisplay onInsertPrompt={onInsertPrompt} slashCommands={false} />
+      </JotaiProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for a mockup' }));
+    expect(onInsertPrompt).toHaveBeenCalledWith('Create a mockup for ');
 
     await act(async () => {
-      vi.advanceTimersByTime(23_000);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    expect(store.get(activeTipIdAtom)).toBe('tip-mobile-keep-awake');
-
-    // Simulate the slot being cleared without dismissing/completing (e.g. the
-    // surface unmounted/remounted). The condition is still met, so under the
-    // old per-launch cooldown the tip would stay null. It should re-activate.
-    // Flush the cleared-state render first so the eval loop's ref sees null
-    // before timers advance.
-    await act(async () => {
-      store.set(activeTipIdAtom, null);
+      store.set(activeTipIdAtom, 'tip-wiki-setup');
       await Promise.resolve();
     });
-
-    await act(async () => {
-      vi.advanceTimersByTime(15_000);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    expect(store.get(activeTipIdAtom)).toBe('tip-mobile-keep-awake');
+    screen.getByText('Give this project a wiki');
+    expect(screen.queryByRole('button', { name: 'Set up a wiki' })).toBeNull();
   });
 
   it('does not activate tips when no empty transcript surface is mounted', async () => {

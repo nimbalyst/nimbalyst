@@ -14,6 +14,7 @@ import React from 'react';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { FEATURE_USAGE_KEYS } from '../../../shared/featureUsage';
 import type { TipDefinition } from '../types';
+import { TIP_BAND } from './bands';
 
 const AnimationIcon = <MaterialSymbol icon="animation" size={16} />;
 
@@ -24,9 +25,9 @@ export const animationDiscoverTip: TipDefinition = {
   trigger: {
     screen: '*',
     condition: (context) =>
-      context.hasReachedCount(FEATURE_USAGE_KEYS.SESSION_COMPLETED_WITH_TOOLS, 5),
+      context.hasReachedCount(FEATURE_USAGE_KEYS.SESSION_COMPLETED_WITH_TOOLS, 10),
     delay: 2000,
-    priority: 4,
+    priority: TIP_BAND.rotation,
   },
   content: {
     icon: AnimationIcon,

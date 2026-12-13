@@ -9,6 +9,7 @@ import React from 'react';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { FEATURE_USAGE_KEYS } from '../../../shared/featureUsage';
 import type { TipDefinition } from '../types';
+import { TIP_BAND } from './bands';
 
 const TableIcon = <MaterialSymbol icon="table_chart" size={16} />;
 
@@ -21,11 +22,11 @@ export const spreadsheetDiscoverTip: TipDefinition = {
     condition: (context) =>
       context.hasReachedCount(FEATURE_USAGE_KEYS.SESSION_COMPLETED_WITH_TOOLS, 5),
     delay: 2000,
-    priority: 4,
+    priority: TIP_BAND.rotation,
   },
   content: {
     icon: TableIcon,
     title: 'CSV files open as spreadsheets',
-    body: 'Drop a **.csv** in the workspace and it opens with sorting, formulas, and AI tooling -- no need to flip to source view to make edits.',
+    body: 'A **.csv** file opens as a spreadsheet with sorting and formulas, and the agent can read and edit the cells directly.',
   },
 };

@@ -4,6 +4,7 @@ import { store } from '@nimbalyst/runtime/store';
 import { FEATURE_USAGE_KEYS } from '../../../shared/featureUsage';
 import { setWindowModeAtom } from '../../store/atoms/windowMode';
 import type { TipDefinition } from '../types';
+import { TIP_BAND } from './bands';
 
 const TrackerIcon = <MaterialSymbol icon="assignment" size={16} />;
 
@@ -15,15 +16,15 @@ export const trackerModeTip: TipDefinition = {
     screen: '*',
     condition: (context) =>
       context.currentMode !== 'tracker' &&
-      context.hasReachedCount(FEATURE_USAGE_KEYS.SESSION_CREATED, 5) &&
+      context.hasReachedCount(FEATURE_USAGE_KEYS.AI_PROMPT_SUBMITTED, 20) &&
       !context.hasBeenUsed(FEATURE_USAGE_KEYS.TRACKER_USED),
     delay: 2500,
-    priority: 8,
+    priority: TIP_BAND.rotation,
   },
   content: {
     icon: TrackerIcon,
     title: 'Track work alongside your sessions',
-    body: 'You have been using AI sessions heavily, but **Tracker Mode** gives you a durable place to manage bugs, tasks, and decisions across those sessions.',
+    body: '**Tracker** keeps this project\'s bugs, tasks and decisions in one place. Agents can file and update items as they work, and each item links to the sessions that touched it.',
     action: {
       label: 'Open Tracker',
       onClick: () => {

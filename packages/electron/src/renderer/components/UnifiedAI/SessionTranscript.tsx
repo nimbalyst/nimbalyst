@@ -2399,7 +2399,9 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     return (
       <div className="rich-transcript-empty-extras w-full max-w-[640px] flex flex-col items-center gap-6">
         <InlineTipDisplay
-          onInsertPrompt={provider === 'claude-code' ? handleCommandSelect : undefined}
+          onInsertPrompt={handleCommandSelect}
+          slashCommands={provider === 'claude-code'}
+          surfaceKey={sessionId}
         />
         {provider === 'claude-code' && (
           <SlashCommandSuggestions

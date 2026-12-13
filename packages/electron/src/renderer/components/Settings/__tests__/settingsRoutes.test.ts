@@ -54,7 +54,7 @@ describe('settings route registry', () => {
   it('exposes exactly the three approved settings scopes with deterministic defaults', () => {
     expect(getDefaultSettingsCategory('application')).toBe('notifications');
     expect(getDefaultSettingsCategory('account')).toBe('account');
-    expect(getDefaultSettingsCategory('project')).toBe('project-sharing');
+    expect(getDefaultSettingsCategory('project')).toBe('project-appearance');
   });
 
   it('keeps project-level MCP server configuration reachable', () => {
@@ -214,6 +214,13 @@ describe('settings route registry', () => {
     })).toEqual({
       scope: 'project',
       category: 'project-sharing',
+      target: { kind: 'workspace', workspacePath: '/workspace' },
+    });
+    // "Open Project Settings" carries no category. It gets the project
+    // default; only an explicit legacy team id still means Sharing.
+    expect(normalizeSettingsDestination({ scope: 'project', workspacePath: '/workspace' })).toEqual({
+      scope: 'project',
+      category: 'project-appearance',
       target: { kind: 'workspace', workspacePath: '/workspace' },
     });
     // The legacy 'github' project link must resolve to the GitHub page, not

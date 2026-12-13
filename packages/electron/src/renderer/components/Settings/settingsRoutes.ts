@@ -201,7 +201,9 @@ export const settingsRoutes: readonly BuiltinSettingsRoute[] = builtinSettingsRo
 const defaults: Record<SettingsScope, RegisteredSettingsCategory> = {
   application: 'notifications',
   account: 'account',
-  project: 'project-sharing',
+  // Not Sharing: opening Project Settings should not land on an organization
+  // sign-up for the many projects that are not shared.
+  project: 'project-appearance',
 };
 
 export function getDefaultSettingsCategory(scope: SettingsScope): RegisteredSettingsCategory {
@@ -329,7 +331,11 @@ export function normalizeSettingsDestination(link: LegacySettingsLink): Settings
           ? 'project-mcp-servers'
           : legacyCategory === 'github'
             ? 'project-github'
-            : 'project-sharing';
+            // An unrecognised legacy id was a team or sharing page. No id at
+            // all is "open Project Settings", which gets the default.
+            : legacyCategory
+              ? 'project-sharing'
+              : getDefaultSettingsCategory('project') as ProjectSettingsCategory;
     return { scope: 'project', category, target };
   }
 
