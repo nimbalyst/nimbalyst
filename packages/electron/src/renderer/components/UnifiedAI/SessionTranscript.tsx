@@ -50,6 +50,11 @@ import { recordCodexActivity } from '../../store/listeners/codexUsageListeners';
 import { revealOwnedTerminal } from '../../store/listeners/terminalRevealListeners';
 import { PendingReviewBanner } from '../AIChat/PendingReviewBanner';
 import { WakeupBanner } from '../AIChat/WakeupBanner';
+import { AgentReadinessStrip } from '../AgentReadiness/AgentReadinessStrip';
+import { ensureTrustBeforeSend } from '../ProjectTrustToast/trustGate';
+import { ClaudeSignInDialogHost } from '../AgentReadiness/ClaudeSignInDialog';
+import { FIRST_SESSION_FALLBACK_MODELS, agentReadinessByIdAtom, otherReadyAgents, startClaudeSignInAtom } from '../../store/atoms/agentReadiness';
+import { LoginRequiredActionsContext, type LoginRequiredActions } from '@nimbalyst/runtime/ui/AgentTranscript/components/LoginRequiredWidget';
 import { McpLockdownBanner } from '../AIChat/McpLockdownBanner';
 import type { AIMode } from './ModeTag';
 // Note: ExitPlanMode, AskUserQuestion, and ToolPermission use inline widgets via InteractiveWidgetHost (in runtime package)
@@ -129,7 +134,7 @@ import {
   MAX_CLI_TERMINAL_HEIGHT,
 } from '../../store/atoms/terminals';
 import { scrollToTeammateAtom, scrollToMessageAtom, requestOpenSessionAtom } from '../../store/atoms/agentMode';
-import { forkSessionFromMessageActionAtom } from '../../store/actions/sessionHistoryActions';
+import { createNewSessionActionAtom, forkSessionFromMessageActionAtom } from '../../store/actions/sessionHistoryActions';
 import { FORK_FROM_MESSAGE_PROVIDERS } from '@nimbalyst/runtime/ai/server/forkFromMessageProviders';
 import { trackSendWallEvent } from '../../utils/sendWallAnalytics';
 import {
@@ -1158,7 +1163,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   const handleSend = useCallback(async () => {
     // Read draft state imperatively — we deliberately don't subscribe to
     // these atoms in SessionTranscript (see SessionAIInput).
-    const currentDraftInput = store.get(sessionDraftInputAtom(sessionId)) ?? '';
+    let currentDraftInput = store.get(sessionDraftInputAtom(sessionId)) ?? '';
 
     // The send wall: this event is the denominator, so it fires before every
     // guard below, including the CLI branch that returns without ever reaching
@@ -1187,6 +1192,25 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     if (!sessionData) {
       blocked('no_session_data');
       return;
+    }
+
+    // Trust (plan section 4): a never-configured folder with its own
+    // configuration, or an agent without a checker on default-sourced trust,
+    // waits for one click in the bottom notice. The draft stays in the
+    // composer and the message goes once the user clicks. A running turn has
+    // already passed this gate.
+    if (!isLoading && workspacePath) {
+      const proceed = await ensureTrustBeforeSend(workspacePath, typeof provider === 'string' ? provider : null);
+      if (!proceed) {
+        blocked('trust_not_confirmed');
+        return;
+      }
+      // The user may have edited the draft while the notice waited.
+      currentDraftInput = store.get(sessionDraftInputAtom(sessionId)) ?? '';
+      if (!currentDraftInput.trim()) {
+        blocked('empty_draft');
+        return;
+      }
     }
 
     // claude-code-cli (subscription, NIM-806): the genuine `claude` CLI runs in
@@ -2622,6 +2646,26 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     transcriptTeammates,
   ]);
 
+  // Sign-in actions for the transcript's login widget. The runtime widget
+  // takes them as props (through this context) and never reads Electron atoms.
+  const startClaudeSignIn = useSetAtom(startClaudeSignInAtom);
+  const createNewSessionForAgent = useSetAtom(createNewSessionActionAtom);
+  const readinessById = useAtomValue(agentReadinessByIdAtom);
+  const loginRequiredActions = useMemo<LoginRequiredActions>(() => ({
+    onSignIn: () => { void startClaudeSignIn('transcript_login_widget'); },
+    // A started session cannot change agent, so "use another agent" opens a
+    // new session on it. Only in Agent mode, where sessions are first-class.
+    readyAgents: mode === 'agent'
+      ? otherReadyAgents(readinessById, 'claude-code')
+        .filter((agent) => FIRST_SESSION_FALLBACK_MODELS[agent.id])
+        .map((agent) => ({
+          id: agent.id,
+          label: agent.label,
+          onUse: () => { void createNewSessionForAgent({ model: FIRST_SESSION_FALLBACK_MODELS[agent.id] }); },
+        }))
+      : [],
+  }), [mode, readinessById, startClaudeSignIn, createNewSessionForAgent]);
+
   // Loading state
   if (!sessionData) {
     if (!isDataLoading && loadError) {
@@ -2661,6 +2705,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   }
 
   return (
+    <LoginRequiredActionsContext.Provider value={loginRequiredActions}>
     <div
       style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden', minHeight: 0 }}
       data-session-id={sessionId}
@@ -2897,6 +2942,17 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
 
       {/* Note: All interactive prompts (ToolPermission, ExitPlanMode, AskUserQuestion) use inline widgets in transcript */}
 
+      {/* Agent sign-in strip: only when the selected agent is known signed
+          out (never on 'unknown'). The agent can be swapped only before the
+          session has started. */}
+      {!isArchived && (
+        <AgentReadinessStrip
+          model={typeof currentModel === 'string' ? currentModel : null}
+          surface={mode === 'chat' ? 'files_chat' : 'agent_session'}
+          onSwitchModel={sessionHasMessages ? undefined : handleModelChange}
+        />
+      )}
+
       {/* Input area — wrapped so the draftInput subscription doesn't
           re-render the entire SessionTranscript on every keystroke. */}
       <SessionAIInput
@@ -2956,7 +3012,9 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         currentFileName={documentContext?.fileName}
         onLaunchActionInNewSession={handleLaunchActionInNewSession}
       />
+      <ClaudeSignInDialogHost />
     </div>
+    </LoginRequiredActionsContext.Provider>
   );
 });
 

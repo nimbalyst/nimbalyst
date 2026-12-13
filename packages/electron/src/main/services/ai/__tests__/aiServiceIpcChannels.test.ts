@@ -55,7 +55,7 @@ vi.mock('@nimbalyst/runtime/ai/server', () => ({
   SessionManager: class {},
   isAskUserQuestionProvider: () => false,
 }));
-vi.mock('../../../utils/logger', () => ({ logger: { main: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } }));
+vi.mock('../../../utils/logger', () => ({ logger: { main: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, ai: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } }));
 vi.mock('../../../utils/privateSettingsStore', () => ({ default: class {
   store: Record<string, unknown>;
   constructor(options: { defaults?: Record<string, unknown> } = {}) { this.store = options.defaults ?? {}; }
@@ -158,6 +158,13 @@ const EXPECTED_CHANNELS: Record<string, string[]> = {
     'ai:compactSession',
   ],
   registerSettingsHandlers: [
+    'agent-readiness:get',
+    'agent-readiness:refresh',
+    'agent-readiness:claude-sign-in-start',
+    'agent-readiness:claude-sign-in-submit-code',
+    'agent-readiness:claude-sign-in-cancel',
+    'agent-readiness:claude-sign-in-get',
+    'agent-readiness:sign-in-event',
     'ai:getHeadlessAgentAvailability',
     'ai:getSettings',
     'ai:saveSettings',
@@ -240,12 +247,12 @@ describe('AIService IPC registrars', () => {
     });
   }
 
-  it('registers all 64 channels across the modules, with no duplicates', () => {
+  it('registers all 71 channels across the modules, with no duplicates', () => {
     for (const register of Object.values(REGISTRARS)) {
       register(stubContext);
     }
-    expect(registered).toHaveLength(64);
-    expect(new Set(registered).size).toBe(64);
+    expect(registered).toHaveLength(71);
+    expect(new Set(registered).size).toBe(71);
   });
 });
 

@@ -37,8 +37,9 @@ vi.mock('@nimbalyst/runtime/electron/claudeCodeEnvironment', () => ({
   resolveClaudeCodeExecutablePath: mocks.resolveClaudeCodeExecutablePath,
 }));
 
-vi.mock('../../services/ClaudeCodeDetector', () => ({
-  claudeCodeDetector: { getStatus: vi.fn(), clearCache: vi.fn() },
+vi.mock('../../services/ai/claudeCliEnvironment', () => ({
+  buildLayeredClaudeCliEnvironment: vi.fn(async () => ({ PATH: '/fake/path' })),
+  terminalCommandEnvAssignments: vi.fn(() => []),
 }));
 
 vi.mock('../../utils/logger', () => ({
@@ -47,11 +48,6 @@ vi.mock('../../utils/logger', () => ({
 
 vi.mock('../../services/analytics/AnalyticsService.ts', () => ({
   AnalyticsService: { getInstance: () => ({ sendEvent: mocks.sendEvent }) },
-}));
-
-vi.mock('../../utils/store', () => ({
-  shouldShowClaudeCodeWindowsWarning: vi.fn(() => false),
-  dismissClaudeCodeWindowsWarning: vi.fn(),
 }));
 
 import { registerClaudeCodeHandlers } from '../ClaudeCodeHandlers';

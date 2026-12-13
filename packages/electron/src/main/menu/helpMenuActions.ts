@@ -6,7 +6,7 @@
 import { dialog } from 'electron';
 import { logger } from '../utils/logger';
 import { AnalyticsService } from '../services/analytics/AnalyticsService';
-import { startTutorialProject } from '../window/WorkspaceManagerWindow.ts';
+import { startTutorialProject } from '../window/startPageHandlers';
 
 /**
  * Help > Launch Tutorial. Materializes the tutorial project if it isn't on disk

@@ -36,9 +36,75 @@ export function getInitialRailState(state: WindowState, primaryPath: string): {
     };
 }
 
-/** Workspace/document windows registered by WindowManager, including hidden ones. */
+/**
+ * Workspace/document windows registered by WindowManager, including hidden
+ * ones. The empty window (the start page) is not a project window.
+ */
 export function getProjectWindows(): BrowserWindow[] {
-    return [...windows.values()].filter(window => !window.isDestroyed());
+    const result: BrowserWindow[] = [];
+    for (const [windowId, window] of windows) {
+        if (window.isDestroyed()) continue;
+        if (windowStates.get(windowId)?.mode === 'empty') continue;
+        result.push(window);
+    }
+    return result;
+}
+
+/** The window showing the start page, if one is open. There is at most one. */
+export function getEmptyWindow(): BrowserWindow | null {
+    for (const [windowId, state] of windowStates) {
+        if (state.mode !== 'empty') continue;
+        const window = windows.get(windowId);
+        if (window && !window.isDestroyed()) return window;
+    }
+    return null;
+}
+
+type WorkspaceBackgroundInit = (workspacePath: string) => void;
+let workspaceBackgroundInit: WorkspaceBackgroundInit | null = null;
+
+/** Installed once at startup (workspaceBackgroundInit.ts). */
+export function setWorkspaceBackgroundInit(init: WorkspaceBackgroundInit | null): void {
+    workspaceBackgroundInit = init;
+}
+
+/** Team match, tracker sync and schema work for a project just bound to a window. */
+export function runWorkspaceBackgroundInit(workspacePath: string): void {
+    workspaceBackgroundInit?.(workspacePath);
+}
+
+let sessionStateSaver: (() => unknown) | null = null;
+
+/** Registered by SessionState, which imports WindowManager; avoids a lazy import cycle. */
+export function setSessionStateSaver(saver: (() => unknown) | null): void {
+    sessionStateSaver = saver;
+}
+
+/** Save the window session now (no-op until SessionState has loaded). */
+export function requestSessionStateSave(): void {
+    void sessionStateSaver?.();
+}
+
+type WorkspaceBoundListener = (window: BrowserWindow, workspacePath: string) => void;
+const workspaceBoundListeners = new Set<WorkspaceBoundListener>();
+
+/**
+ * Runs after an existing window (the empty window) is bound to a project. The
+ * menu and session save subscribe here so this module does not import them.
+ */
+export function onWorkspaceBoundToWindow(listener: WorkspaceBoundListener): () => void {
+    workspaceBoundListeners.add(listener);
+    return () => workspaceBoundListeners.delete(listener);
+}
+
+export function notifyWorkspaceBoundToWindow(window: BrowserWindow, workspacePath: string): void {
+    for (const listener of workspaceBoundListeners) {
+        try {
+            listener(window, workspacePath);
+        } catch (error) {
+            console.error('[WindowState] workspace-bound listener failed:', error);
+        }
+    }
 }
 
 /**

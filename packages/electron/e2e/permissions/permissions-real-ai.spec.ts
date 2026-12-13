@@ -67,8 +67,8 @@ test.beforeAll(async () => {
   await dismissAPIKeyDialog(page);
   await dismissProjectTrustToast(page);
 
-  // Trust with Smart Permissions
-  await trustWorkspaceSmartPermissions(page);
+  // "Ask every time" (formerly Smart Permissions)
+  await trustWorkspaceSmartPermissions(page, workspaceDir);
 
   // Switch to agent mode for all tests
   await switchToAgentMode(page);

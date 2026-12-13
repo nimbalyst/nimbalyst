@@ -1,10 +1,13 @@
 import { analyticsClient } from '../analytics/track';
-import type { OnboardingData } from '../components/UnifiedOnboarding/UnifiedOnboarding';
+import type { OnboardingData } from './onboardingCompletion';
 
 export interface OnboardingAnalyticsClient {
   capture(event: string, properties?: Record<string, unknown>): unknown;
   people: { set(properties: Record<string, unknown>): unknown };
 }
+
+/** Developer mode is preselected on the start page's setup block. */
+export const DEFAULT_DEVELOPER_MODE = true;
 
 /**
  * Referral answers arrive prefixed when the question collects a follow-up
@@ -35,9 +38,8 @@ function applyReferralSource(
 }
 
 /**
- * Person properties persisted to the user profile. `user_role` and
- * `referral_source` must stay raw enum values so cohorts/insights can filter
- * them with exact match.
+ * Person properties persisted to the user profile. `referral_source` must stay
+ * a raw enum value so cohorts and insights can filter it with exact match.
  */
 export function buildOnboardingPersonProperties(
   data: OnboardingData,
@@ -45,15 +47,6 @@ export function buildOnboardingPersonProperties(
   const personProperties: Record<string, string | boolean> = {
     developer_mode: data.developerMode,
   };
-  if (data.email) {
-    personProperties.email = data.email;
-  }
-  if (data.role) {
-    personProperties.user_role = data.role;
-    if (data.customRole) {
-      personProperties.custom_role_text = data.customRole;
-    }
-  }
   if (data.referralSource) {
     applyReferralSource(personProperties, data.referralSource);
   }
@@ -61,26 +54,18 @@ export function buildOnboardingPersonProperties(
 }
 
 /**
- * Properties for `onboarding_completed`, or null when the user answered neither
- * profile question. The gate is deliberate: the event backs the Devs / Product
- * Managers / role_other cohorts, which are meaningless without role or referral
- * data, and the historical completion-rate baseline was measured with it.
+ * Properties for `onboarding_completed`. Fired for every install when its
+ * first project opens, whether or not the optional question was answered, so
+ * the event counts installs that reached a project rather than installs that
+ * filled in a form.
  */
 export function buildOnboardingCompletedProperties(
   data: OnboardingData,
-): Record<string, string | boolean> | null {
-  if (!data.role && !data.referralSource) return null;
-
+): Record<string, string | boolean> {
   const eventProps: Record<string, string | boolean> = {
     developer_mode: data.developerMode,
-    email_provided: !!data.email,
+    mode_changed_from_default: data.developerMode !== DEFAULT_DEVELOPER_MODE,
   };
-  if (data.role) {
-    eventProps.user_role = data.role;
-    if (data.customRole) {
-      eventProps.custom_role_text = data.customRole;
-    }
-  }
   if (data.referralSource) {
     applyReferralSource(eventProps, data.referralSource);
   }
@@ -88,10 +73,8 @@ export function buildOnboardingCompletedProperties(
 }
 
 /**
- * Reports a finished onboarding run. Called from `persistOnboardingCompletion`
- * so every completion path — the in-app dialog and the project-manager
- * onboarding-first window — reports identically. Splitting these apart once
- * already cost a release's worth of acquisition data.
+ * Reports a finished first-run setup. Called from `persistOnboardingCompletion`
+ * so every completion path reports identically.
  */
 export function captureOnboardingCompletion(
   data: OnboardingData,
@@ -99,12 +82,7 @@ export function captureOnboardingCompletion(
 ): void {
   try {
     client.people.set(buildOnboardingPersonProperties(data));
-
-    const eventProps = buildOnboardingCompletedProperties(data);
-    if (eventProps) {
-      client.capture('onboarding_completed', eventProps);
-    }
-
+    client.capture('onboarding_completed', buildOnboardingCompletedProperties(data));
     client.capture('developer_mode_changed', {
       developer_mode: data.developerMode,
       source: 'onboarding',

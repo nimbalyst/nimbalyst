@@ -12,7 +12,7 @@
  * Lifecycle:
  *   - `initializeTrackerSync(workspacePath)` builds and connects the
  *     engine. Called from `RepositoryManager` per open workspace and
- *     from `WorkspaceManagerWindow`.
+ *     from the start page window (`EmptyWindow`).
  *   - `shutdownTrackerSync(workspacePath?)` tears down one or all engines.
  *   - `reinitializeTrackerSync(workspacePath)` destroys + rebuilds the engine
  *     against freshly resolved routing. Triggered when the project's tracker
@@ -149,7 +149,7 @@ registerTrackerSchemaFlushHandler((workspacePath) =>
 /**
  * In-flight `initializeTrackerSync` promises, keyed by workspace path.
  * Prevents two near-simultaneous callers (e.g. RepositoryManager +
- * WorkspaceManagerWindow start-up race) from each constructing their own
+ * start page window start-up race) from each constructing their own
  * `TrackerSyncEngine` and opening duplicate WebSocket connections. The
  * second caller awaits the first's result.
  */

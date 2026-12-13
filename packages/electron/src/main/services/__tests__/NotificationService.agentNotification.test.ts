@@ -99,6 +99,15 @@ vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
   AISessionsRepository: { get: mocks.getSession },
 }));
 
+// Notification clicks open a project the way every path does; the helper's
+// window choice is covered in EmptyWindow.open.test.ts. Here it creates.
+vi.mock('../../window/EmptyWindow', () => ({
+  openProjectWindow: (workspacePath: string) => ({
+    window: mocks.createWindow(false, true, workspacePath),
+    action: 'created',
+    workspacePath,
+  }),
+}));
 vi.mock('../../window/WindowManager', () => ({
   findWindowByWorkspace: mocks.findWindowByWorkspace,
   createWindow: mocks.createWindow,

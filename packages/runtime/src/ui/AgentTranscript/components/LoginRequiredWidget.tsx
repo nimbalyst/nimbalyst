@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, createContext, useContext } from 'react';
 
 // Inject login widget styles once (for color-mix patterns)
 const injectLoginWidgetStyles = () => {
@@ -31,12 +31,38 @@ const injectLoginWidgetStyles = () => {
   document.head.appendChild(style);
 };
 
-interface LoginRequiredWidgetProps {
+/** Another agent that is known signed in, offered when Claude is not. */
+export interface LoginReadyAgent {
+  id: string;
+  label: string;
+  /** Start working with this agent (the host decides how: switch model or new session). */
+  onUse: () => void;
+}
+
+/**
+ * Sign-in actions the host app supplies. The runtime never reads host state
+ * itself: Electron provides these through LoginRequiredActionsContext and
+ * MessageSegment passes them to the widget as props.
+ */
+export interface LoginRequiredActions {
+  /** One-click sign-in. When absent, the widget's primary button opens the terminal flow. */
+  onSignIn?: () => void;
+  /** Other agents that are known ready. */
+  readyAgents?: LoginReadyAgent[];
+}
+
+export const LoginRequiredActionsContext = createContext<LoginRequiredActions | null>(null);
+
+export function useLoginRequiredActions(): LoginRequiredActions | null {
+  return useContext(LoginRequiredActionsContext);
+}
+
+interface LoginRequiredWidgetProps extends LoginRequiredActions {
   /** Project/worktree folder to open the login terminal in, if known. */
   workspacePath?: string;
 }
 
-export const LoginRequiredWidget: React.FC<LoginRequiredWidgetProps> = ({ workspacePath }) => {
+export const LoginRequiredWidget: React.FC<LoginRequiredWidgetProps> = ({ workspacePath, onSignIn, readyAgents }) => {
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [isChecking, setIsChecking] = useState(false);
   const [loginStatus, setLoginStatus] = useState<{
@@ -142,9 +168,11 @@ export const LoginRequiredWidget: React.FC<LoginRequiredWidgetProps> = ({ worksp
   const isLoggedIn = loginStatus?.success && loginStatus?.accountInfo;
   const loginButtonLabel = isLoggingIn
     ? 'Opening Login...'
-    : isLoggedIn
-      ? 'Log In Again'
-      : 'Log In';
+    : onSignIn
+      ? 'More sign-in options'
+      : isLoggedIn
+        ? 'Log In Again'
+        : 'Log In';
   const statusButtonLabel = isChecking ? 'Checking...' : 'Check Status';
 
   return (
@@ -184,10 +212,21 @@ export const LoginRequiredWidget: React.FC<LoginRequiredWidgetProps> = ({ worksp
       )}
 
       <div className="login-actions grid gap-3 w-full" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))' }}>
+        {onSignIn && !isLoggedIn && (
+          <button
+            onClick={onSignIn}
+            className="login-sign-in-button w-full py-3 px-5 rounded-md text-sm font-semibold cursor-pointer transition-all border-none bg-[var(--nim-primary)] text-white whitespace-nowrap hover:bg-[var(--nim-primary-hover)]"
+            data-testid="login-widget-sign-in"
+          >
+            Sign in
+          </button>
+        )}
         <button
           onClick={handleLogin}
           disabled={isLoggingIn}
-          className="login-button w-full py-3 px-5 rounded-md text-sm font-semibold cursor-pointer transition-all border-none bg-[var(--nim-primary)] text-white whitespace-nowrap hover:bg-[var(--nim-primary-hover)] disabled:cursor-not-allowed disabled:bg-[var(--nim-text-faint)] disabled:opacity-60"
+          className={onSignIn
+            ? 'login-button w-full py-3 px-5 rounded-md text-sm font-semibold cursor-pointer transition-all border border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] text-[var(--nim-text)] whitespace-nowrap hover:bg-[var(--nim-bg-hover)] disabled:cursor-not-allowed disabled:opacity-60'
+            : 'login-button w-full py-3 px-5 rounded-md text-sm font-semibold cursor-pointer transition-all border-none bg-[var(--nim-primary)] text-white whitespace-nowrap hover:bg-[var(--nim-primary-hover)] disabled:cursor-not-allowed disabled:bg-[var(--nim-text-faint)] disabled:opacity-60'}
         >
           {loginButtonLabel}
         </button>
@@ -200,6 +239,21 @@ export const LoginRequiredWidget: React.FC<LoginRequiredWidgetProps> = ({ worksp
           {statusButtonLabel}
         </button>
       </div>
+
+      {!isLoggedIn && readyAgents && readyAgents.length > 0 && (
+        <div className="login-ready-agents flex flex-wrap items-center gap-2 text-[13px] text-[var(--nim-text-muted)]" data-testid="login-widget-ready-agents">
+          <span>Or continue with an agent that is signed in:</span>
+          {readyAgents.map((agent) => (
+            <button
+              key={agent.id}
+              onClick={agent.onUse}
+              className="login-ready-agent-button cursor-pointer rounded-md border border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] px-3 py-1.5 text-[13px] font-medium text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)]"
+            >
+              Use {agent.label}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 };

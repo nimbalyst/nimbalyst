@@ -93,4 +93,21 @@ describe('granular AI provider persistence', () => {
 
     expect(settingsSet).not.toHaveBeenCalled();
   });
+
+  it('hydrates without waiting for the agent probe, then seeds untouched detected providers', async () => {
+    let answerProbe!: (value: Record<string, { defaultEnabled: boolean }>) => void;
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI.aiGetHeadlessAgentAvailability =
+      vi.fn(() => new Promise((resolve) => { answerProbe = resolve; }));
+    const { store } = await import('@nimbalyst/runtime/store');
+    const mod = await import('../appSettings');
+
+    // Resolves while the probe (which can take seconds) has not answered.
+    const settings = await mod.initAIProviderSettings();
+    store.set(mod.aiProviderSettingsAtom, settings);
+    expect(store.get(mod.aiProviderSettingsAtom).providers['grok-build']?.enabled).toBe(false);
+
+    answerProbe({ 'grok-build': { defaultEnabled: true } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(store.get(mod.aiProviderSettingsAtom).providers['grok-build']?.enabled).toBe(true);
+  });
 });

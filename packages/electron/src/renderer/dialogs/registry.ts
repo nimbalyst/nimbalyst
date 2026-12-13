@@ -38,9 +38,7 @@ export const DIALOG_IDS = {
   FEEDBACK_INTAKE: 'feedback-intake',
 
   // Onboarding group
-  ONBOARDING: 'onboarding',
   FEATURE_WALKTHROUGH: 'feature-walkthrough',
-  WINDOWS_CLAUDE_CODE_WARNING: 'windows-claude-code-warning',
   ROSETTA_WARNING: 'rosetta-warning',
   MIGRATION_CONSENT: 'migration-consent',
   EXTENSION_PROJECT_INTRO: 'extension-project-intro',

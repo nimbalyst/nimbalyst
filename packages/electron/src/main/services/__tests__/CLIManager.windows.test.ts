@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 
 const {
@@ -60,7 +61,7 @@ vi.mock('simple-git', () => ({
 
 import { CLIManager } from '../CLIManager';
 
-describe('CLIManager.checkClaudeCodeWindowsInstallation', () => {
+describe('CLIManager on Windows', () => {
   const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
 
   beforeEach(() => {
@@ -85,29 +86,6 @@ describe('CLIManager.checkClaudeCodeWindowsInstallation', () => {
     if (originalPlatform) {
       Object.defineProperty(process, 'platform', originalPlatform);
     }
-  });
-
-  it('detects a Windows npm installation exposed as claude.cmd on PATH', async () => {
-    execSyncMock.mockImplementation((command: string, options?: { env?: Record<string, string> }) => {
-      if (command === '"C:\\Users\\test\\AppData\\Roaming\\npm\\claude.cmd" --version') {
-        expect(options?.env?.PATH).toBe('C:\\Users\\test\\AppData\\Roaming\\npm;C:\\Program Files\\nodejs');
-        return '1.2.3\n';
-      }
-      throw new Error(`Unexpected command: ${command}`);
-    });
-
-    const manager = new CLIManager();
-    const result = await manager.checkClaudeCodeWindowsInstallation();
-
-    expect(findExecutableInWindowsPathMock).toHaveBeenCalledWith(
-      ['claude.cmd', 'claude.exe'],
-      'C:\\Users\\test\\AppData\\Roaming\\npm;C:\\Program Files\\nodejs'
-    );
-    expect(result).toEqual({
-      isPlatformWindows: true,
-      gitVersion: undefined,
-      claudeCodeVersion: '1.2.3',
-    });
   });
 
   it('detects a Windows Codex installation exposed as codex.cmd on PATH', async () => {

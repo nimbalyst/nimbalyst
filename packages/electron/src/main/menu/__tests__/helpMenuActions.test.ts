@@ -20,7 +20,7 @@ vi.mock('../../services/analytics/AnalyticsService', () => ({
     },
 }));
 
-vi.mock('../../window/WorkspaceManagerWindow.ts', () => ({
+vi.mock('../../window/startPageHandlers', () => ({
     startTutorialProject: () => startTutorialProject(),
 }));
 

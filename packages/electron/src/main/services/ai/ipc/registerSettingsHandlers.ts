@@ -9,6 +9,7 @@ import { getSettingsService } from '../../SettingsService';
 import { formatCodexTestError } from '.././aiServiceUtils';
 import { type HeadlessAgentId, getCachedHeadlessAgentAvailability, refreshHeadlessAgentAvailability } from '.././headlessAgentAvailability';
 import { scheduleMobileSettingsSync } from '.././mobileSettingsSync';
+import { registerAgentReadinessHandlers } from '.././agentReadinessRuntime';
 import { resolveProviderEnabled } from '.././modelEnablementFilter';
 import { isExtensionAgentProvider } from '.././providerResolution';
 import { type AIServiceContext } from './AIServiceContext';
@@ -23,6 +24,11 @@ import { BrowserWindow } from 'electron';
  * restart.
  */
 export function registerSettingsHandlers(ctx: AIServiceContext): void {
+  // Agent readiness and the one-click Claude sign-in (`agent-readiness:*`).
+  // Registered here so startup wiring stays out of main/index.ts; file checks
+  // run now, process probes wait for the first window to show.
+  registerAgentReadinessHandlers(ctx);
+
   /**
    * Effective on/off state for the agents whose default is decided by
    * detection rather than a constant.

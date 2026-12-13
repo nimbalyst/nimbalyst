@@ -176,3 +176,34 @@ describe('interrupted self-update detection (NIM-1573)', () => {
     expect(withOrphan).toMatch(/preserved self-update/i);
   });
 });
+
+describe('buildClaudeCliAuxiliaryEnvironment', () => {
+  it('layers process, shell and settings env like a turn, scrubbing API keys and pinning the updater off', async () => {
+    const { buildClaudeCliAuxiliaryEnvironment } = await import('../claudeCodeEnvironment');
+    const env = buildClaudeCliAuxiliaryEnvironment({
+      processEnv: { HOME: '/home/u', ANTHROPIC_API_KEY: 'proc-key', CLAUDE_CONFIG_DIR: '/proc/cfg', PATH: '/usr/bin' },
+      shellEnv: { CLAUDE_CONFIG_DIR: '/shell/cfg', OPENAI_API_KEY: 'shell-key', AWS_PROFILE: 'dev' },
+      settingsEnv: { CLAUDE_CODE_USE_BEDROCK: '1', ANTHROPIC_API_KEY: 'settings-key' },
+      enhancedPath: '/opt/homebrew/bin:/usr/bin',
+      platform: 'darwin',
+    });
+    expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(env.OPENAI_API_KEY).toBeUndefined();
+    // Later layers win, exactly as in sdkOptionsBuilder.
+    expect(env.CLAUDE_CONFIG_DIR).toBe('/shell/cfg');
+    expect(env.CLAUDE_CODE_USE_BEDROCK).toBe('1');
+    expect(env.AWS_PROFILE).toBe('dev');
+    expect(env.PATH).toBe('/opt/homebrew/bin:/usr/bin');
+    expect(env.DISABLE_AUTOUPDATER).toBe('1');
+  });
+
+  it('mirrors HOME from USERPROFILE on Windows so sign-in writes where sessions read', async () => {
+    const { buildClaudeCliAuxiliaryEnvironment } = await import('../claudeCodeEnvironment');
+    const env = buildClaudeCliAuxiliaryEnvironment({
+      processEnv: { USERPROFILE: 'C:\\Users\\u', HOME: 'C:\\msys\\home\\u' },
+      platform: 'win32',
+    });
+    expect(env.HOME).toBe('C:\\Users\\u');
+    expect(env.USERPROFILE).toBe('C:\\Users\\u');
+  });
+});

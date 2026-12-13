@@ -3,7 +3,7 @@
  *
  * Main queues every notice and nudges one window; whichever renderer drains the
  * queue first shows it. That covers a cold start (the window is still mounting
- * when the link is handled) and an app with only the Project Manager open.
+ * when the link is handled) and an app with only the start page window open.
  */
 
 export type DeepLinkNoticeReason = 'not-authenticated' | 'no-workspace';

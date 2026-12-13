@@ -45,12 +45,6 @@ interface InstallationStatus {
   claudeDesktopVersion?: string; // Version installed by Claude Desktop (if any)
 }
 
-export interface ClaudeForWindowsInstallation {
-  isPlatformWindows: boolean;
-  gitVersion?: string;
-  claudeCodeVersion?: string;
-}
-
 interface NodeInstallProgress {
   percent: number;
   status: string;
@@ -169,10 +163,6 @@ export class CLIManager {
 
     safeHandle('cli:installNodeJs', async () => {
       return this.installNodeJs();
-    });
-
-    safeHandle('cli:checkClaudeCodeWindowsInstallation', async (): Promise<ClaudeForWindowsInstallation> => {
-      return this.checkClaudeCodeWindowsInstallation();
     });
   }
 
@@ -303,81 +293,6 @@ export class CLIManager {
     } catch (e) {
       return { gitInstalled: false };
     }
-  }
-
-  async checkClaudeCodeWindowsInstallation(): Promise<ClaudeForWindowsInstallation> {
-    console.log('[CLIManager] Checking Claude for Windows installation...');
-    if (process.platform !== 'win32') {
-      return { isPlatformWindows: false };
-    }
-    const {gitVersion} = await this.checkGitInstallation();
-    const enhancedPath = this.getEnhancedPath();
-
-    // Check for Claude executable in common locations and on the enhanced PATH.
-    // Windows npm installs typically expose `claude.cmd`, not `claude.exe`.
-    const directExecutableCandidates = [
-      path.join(os.homedir(), '.local', 'bin', 'claude.exe'),
-      path.join(os.homedir(), '.local', 'bin', 'claude.cmd'),
-      path.join(process.env.APPDATA || '', 'npm', 'claude.cmd'),
-      path.join(os.homedir(), 'AppData', 'Roaming', 'npm', 'claude.cmd'),
-      findExecutableInWindowsPath(['claude.cmd', 'claude.exe'], enhancedPath) || undefined,
-      'claude',
-    ].filter((candidate): candidate is string => Boolean(candidate));
-
-    for (const claudePath of [...new Set(directExecutableCandidates)]) {
-      try {
-        const command = claudePath === 'claude' ? 'claude --version' : `"${claudePath}" --version`;
-        const claudeCodeVersion = execSync(command, {
-          encoding: 'utf8',
-          env: { ...process.env, PATH: enhancedPath },
-          stdio: ['pipe', 'pipe', 'pipe'],
-          windowsHide: true,
-        }).trim();
-        return { isPlatformWindows: true, gitVersion, claudeCodeVersion };
-      } catch (e) {
-        // continue searching
-      }
-    }
-
-    // Check for npm global installation (both old and new package names)
-    // npm global on Windows is typically at %APPDATA%\npm\node_modules\
-    const npmGlobalPaths = [
-      path.join(process.env.APPDATA || '', 'npm', 'node_modules', '@anthropic-ai', 'claude-agent-sdk'),
-      path.join(process.env.APPDATA || '', 'npm', 'node_modules', '@anthropic-ai', 'claude-code'),
-      path.join(os.homedir(), 'AppData', 'Roaming', 'npm', 'node_modules', '@anthropic-ai', 'claude-agent-sdk'),
-      path.join(os.homedir(), 'AppData', 'Roaming', 'npm', 'node_modules', '@anthropic-ai', 'claude-code'),
-    ];
-
-    // Also try to get the dynamic npm root
-    try {
-      const globalNpmRoot = execSync('npm root -g', {
-        encoding: 'utf8',
-        env: { ...process.env, PATH: enhancedPath },
-        stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true,
-      }).trim();
-      if (globalNpmRoot) {
-        npmGlobalPaths.unshift(path.join(globalNpmRoot, '@anthropic-ai', 'claude-agent-sdk'));
-        npmGlobalPaths.unshift(path.join(globalNpmRoot, '@anthropic-ai', 'claude-code'));
-      }
-    } catch (e) {
-      // Ignore error, will use fallback paths
-    }
-
-    for (const packagePath of npmGlobalPaths) {
-      try {
-        const packageJsonPath = path.join(packagePath, 'package.json');
-        await fs.access(packageJsonPath, fsSync.constants.R_OK);
-        // Found it, get version from package.json
-        const packageJson = JSON.parse(await fs.readFile(packageJsonPath, 'utf-8'));
-        const claudeCodeVersion = packageJson.version || 'unknown';
-        return { isPlatformWindows: true, gitVersion, claudeCodeVersion };
-      } catch (e) {
-        // continue searching
-      }
-    }
-
-    return { isPlatformWindows: true, gitVersion };
   }
 
   private getCodexExecutableCandidates(enhancedPath: string): string[] {

@@ -4,7 +4,7 @@
  * Main queues the notice and sends a bare nudge; the notice is only read
  * through the consuming IPC, so a nudge racing the mount-time drain shows it
  * once. Project windows mount this through `initDeepLinkListeners`; the
- * Project Manager mounts it on its own, since it is the only window when no
+ * start page window mounts it on its own, since it is the only window when no
  * project is open.
  */
 import {

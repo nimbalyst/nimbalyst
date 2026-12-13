@@ -20,6 +20,7 @@ import { SessionKanbanBoard } from '../TrackerMode/SessionKanbanBoard';
 import { useSuperLoopInit } from '../../hooks/useSuperLoop';
 import { AgentWorkstreamPanel, type AgentWorkstreamPanelRef } from './AgentWorkstreamPanel';
 import { WorkstreamEmptyState } from '../AgenticCoding/WorkstreamEmptyState';
+import { AgentEmptyComposer } from '../UnifiedAI/AgentEmptyComposer';
 import { sessionRegistryAtom, selectedActiveSessionIdAtom, workstreamSessionsAtom } from '../../store/atoms/sessions';
 import {
   selectedWorkstreamAtom,
@@ -624,15 +625,9 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
       />
     )
   ) : (
-    <div className="agent-mode-empty flex flex-col items-center justify-center h-full gap-4 text-nim-muted">
-      <p className="m-0 text-sm">Select a session or create a new one to get started</p>
-      <button
-        onClick={() => dispatchCreateNewSession({ launchSource: 'new_session_button' })}
-        className="agent-mode-new-button py-2 px-4 rounded-md border border-nim-border bg-nim-bg-secondary text-nim cursor-pointer text-sm transition-colors hover:bg-nim-bg-active"
-      >
-        New Session
-      </button>
-    </div>
+    // No session selected (always the case in a project with no sessions):
+    // a composer, so the first thing a new user sees is somewhere to type.
+    <AgentEmptyComposer key={workspacePath} workspacePath={workspacePath} />
   );
 
   // Content for the left side (session history). SessionHistory now reads

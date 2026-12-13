@@ -17,14 +17,6 @@ export const toggleAIChatPanelRequestAtom = atom(0);
 export const toggleExpandedTabRequestAtom = atom(0);
 export const fileSaveRequestAtom = atom(0);
 
-export interface UnifiedOnboardingRequest {
-  version: number;
-  options?: { forceNewUser?: boolean; forceExistingUser?: boolean };
-}
-export const unifiedOnboardingRequestAtom = atom<UnifiedOnboardingRequest | null>(null);
-
-export const windowsClaudeCodeWarningRequestAtom = atom(0);
-
 export interface OpenNavigationDialogRequest {
   version: number;
   dialogId: string;

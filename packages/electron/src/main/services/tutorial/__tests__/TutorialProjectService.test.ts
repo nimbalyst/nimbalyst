@@ -54,11 +54,7 @@ async function createHarness() {
       workspaceStates.set(workspacePath, state);
       return state as never;
     }),
-    getWorkspaceWindowState: vi.fn(() => undefined),
-    createWindow: vi.fn(),
-    reuseOpenWorkspaceWindow: vi.fn(() => null),
-    addToRecentItems: vi.fn(),
-    closeWorkspaceManagerWindow: vi.fn(),
+    openProjectWindow: vi.fn(),
     seedTutorialTrackers: vi.fn(async () => [EXAMPLE_BUG]),
     deleteTutorialTrackers: vi.fn(async () => undefined),
     seedTutorialSessions: vi.fn(async () => undefined),
@@ -142,20 +138,9 @@ describe("TutorialProjectService", () => {
       result.workspacePath,
       [EXAMPLE_BUG]
     );
-    expect(harness.dependencies.createWindow).toHaveBeenCalledWith(
-      false,
-      true,
-      result.workspacePath,
-      undefined
+    expect(harness.dependencies.openProjectWindow).toHaveBeenCalledWith(
+      result.workspacePath
     );
-    expect(harness.dependencies.addToRecentItems).toHaveBeenCalledWith(
-      "workspaces",
-      result.workspacePath,
-      "Nimbalyst Tutorial"
-    );
-    expect(
-      harness.dependencies.closeWorkspaceManagerWindow
-    ).toHaveBeenCalledOnce();
   });
 
   it("reuses a marked tutorial project on a second start without copying or reseeding it", async () => {
@@ -180,26 +165,7 @@ describe("TutorialProjectService", () => {
     expect(harness.dependencies.updateWorkspaceState).not.toHaveBeenCalled();
     expect(harness.dependencies.seedTutorialSessions).not.toHaveBeenCalled();
     expect(harness.dependencies.seedTutorialTrackers).not.toHaveBeenCalled();
-    expect(harness.dependencies.createWindow).toHaveBeenCalledOnce();
-  });
-
-  // The window holding the tutorial in its rail may be showing another rail
-  // project; it has to switch to the tutorial, not only take focus.
-  it("reuses the window that holds the tutorial instead of opening a duplicate when the tutorial is already open", async () => {
-    const harness = await createHarness();
-    const first = await harness.service.startTutorial();
-    if (!first.success) throw new Error(first.error);
-
-    vi.clearAllMocks();
-    vi.mocked(harness.dependencies.reuseOpenWorkspaceWindow).mockReturnValue({
-      matchedPath: first.workspacePath,
-    } as never);
-
-    const second = await harness.service.startTutorial();
-
-    expect(second).toMatchObject({ success: true, reused: true });
-    expect(harness.dependencies.reuseOpenWorkspaceWindow).toHaveBeenCalledWith(first.workspacePath);
-    expect(harness.dependencies.createWindow).not.toHaveBeenCalled();
+    expect(harness.dependencies.openProjectWindow).toHaveBeenCalledOnce();
   });
 
   it("fails loudly when the template directory is missing and leaves no project behind", async () => {
@@ -214,7 +180,7 @@ describe("TutorialProjectService", () => {
     await expect(
       fs.access(path.join(harness.documentsDirectory, "Nimbalyst Tutorial"))
     ).rejects.toThrow();
-    expect(harness.dependencies.createWindow).not.toHaveBeenCalled();
+    expect(harness.dependencies.openProjectWindow).not.toHaveBeenCalled();
   });
 
   it("uses a numbered destination when the default folder is not a tutorial project", async () => {
@@ -254,7 +220,7 @@ describe("TutorialProjectService", () => {
     await expect(
       fs.access(path.join(harness.documentsDirectory, "Nimbalyst Tutorial"))
     ).rejects.toThrow();
-    expect(harness.dependencies.createWindow).not.toHaveBeenCalled();
+    expect(harness.dependencies.openProjectWindow).not.toHaveBeenCalled();
   });
 
   it("removes seeded tracker rows when session seeding fails", async () => {

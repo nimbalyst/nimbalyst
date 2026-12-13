@@ -9,6 +9,7 @@
  * parent project. Use resolveWorkspacePathForPermissions() to resolve paths.
  */
 
+import * as fs from 'fs';
 import * as path from 'path';
 import {
   getAgentPermissions,
@@ -26,6 +27,46 @@ import {
 } from '../utils/workspaceDetection';
 
 type PermissionMode = 'ask' | 'allow-all' | 'bypass-all';
+
+/**
+ * Files that give a folder its own agent configuration: MCP servers the
+ * agent would start, and Claude settings that can carry hooks or permission
+ * rules. A folder with any of these never gets the automatic default, because
+ * Agent-verified (bypass-all) also lets repository MCP servers load
+ * (loadTrustGatedMcpServers) and the repository's hooks would then run with
+ * no decision from the user.
+ */
+export const OWN_CONFIGURATION_FILES: readonly string[] = [
+  '.mcp.json',
+  path.join('.claude', 'settings.json'),
+  path.join('.claude', 'settings.local.json'),
+];
+
+export type DefaultTrustOutcome =
+  /** Agent-verified was applied, marked trustSource 'default'. */
+  | 'applied'
+  /** The folder has its own MCP servers or Claude settings; nothing was written. */
+  | 'own-configuration'
+  /** The folder (or the project it belongs to) already has a stored choice, including a revoked one. */
+  | 'configured'
+  /** E2E override in effect; nothing was written. */
+  | 'test-override';
+
+export interface WorkspaceTrustState {
+  permissionMode: PermissionMode | null;
+  allowAllUsesClassifier: boolean;
+  /** 'default' only when Nimbalyst applied the automatic default; otherwise 'user'. */
+  trustSource: 'default' | 'user';
+  /** No record at all for this project or a trusted ancestor (a revoked folder stores a record). */
+  neverConfigured: boolean;
+  hasOwnConfiguration: boolean;
+  /**
+   * Trust came from the automatic default and its notice has not been
+   * dismissed nor a message sent. The renderer derives the notice from this
+   * on every mount, not from applyDefaultTrust's one-shot result.
+   */
+  defaultNoticePending: boolean;
+}
 
 /**
  * The nearest ancestor of `startPath`'s project that has an explicit permission
@@ -163,6 +204,7 @@ export class PermissionService {
 
     const stored = getAgentPermissions(projectPath) || { permissionMode: null };
     stored.permissionMode = mode;
+    stored.trustSource = 'user';
     saveAgentPermissions(projectPath, stored);
   }
 
@@ -177,6 +219,7 @@ export class PermissionService {
 
     const stored = getAgentPermissions(projectPath) || { permissionMode: null };
     stored.permissionMode = null;
+    stored.trustSource = 'user';
     saveAgentPermissions(projectPath, stored);
   }
 
@@ -218,6 +261,7 @@ export class PermissionService {
 
     const stored = getAgentPermissions(projectPath) || { permissionMode: null };
     stored.permissionMode = mode;
+    stored.trustSource = 'user';
     saveAgentPermissions(projectPath, stored);
   }
 
@@ -242,7 +286,75 @@ export class PermissionService {
 
     const stored = getAgentPermissions(projectPath) || { permissionMode: null };
     stored.allowAllUsesClassifier = enabled;
+    stored.trustSource = 'user';
     saveAgentPermissions(projectPath, stored);
+  }
+
+  /**
+   * Whether the folder carries its own agent configuration (see
+   * OWN_CONFIGURATION_FILES). Checked at the project root trust is keyed on.
+   */
+  public hasOwnConfiguration(workspacePath: string, exists: (filePath: string) => boolean = fs.existsSync): boolean {
+    const projectPath = resolveProjectPath(workspacePath);
+    return OWN_CONFIGURATION_FILES.some((relative) => {
+      try {
+        return exists(path.join(projectPath, relative));
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  /** Everything the trust notice and the send gate need, in one read. */
+  public getTrustState(workspacePath: string, exists?: (filePath: string) => boolean): WorkspaceTrustState {
+    const readPath = resolvePermissionReadPath(workspacePath);
+    const stored = getAgentPermissions(readPath);
+    const testMode = getTestPermissionMode();
+    return {
+      permissionMode: testMode ?? stored?.permissionMode ?? null,
+      allowAllUsesClassifier: stored?.allowAllUsesClassifier === true,
+      trustSource: !testMode && stored?.trustSource === 'default' ? 'default' : 'user',
+      neverConfigured: !testMode && stored === undefined,
+      hasOwnConfiguration: this.hasOwnConfiguration(workspacePath, exists),
+      defaultNoticePending: !testMode && stored?.trustSource === 'default' && stored.defaultNoticeHandled !== true,
+    };
+  }
+
+  /**
+   * The default-applied notice was dismissed or the first message was sent.
+   * Only a default-sourced record is touched; a user choice has no notice.
+   */
+  public markDefaultTrustNoticeHandled(workspacePath: string): void {
+    const projectPath = resolvePermissionReadPath(workspacePath);
+    const stored = getAgentPermissions(projectPath);
+    if (!stored || stored.trustSource !== 'default' || stored.defaultNoticeHandled === true) return;
+    saveAgentPermissions(projectPath, { ...stored, defaultNoticeHandled: true });
+  }
+
+  /**
+   * The automatic default (plan section 4): set Agent-verified on open only
+   * when all of these hold:
+   * - the folder has never been configured: no record for the project and no
+   *   trusted ancestor. A folder the user untrusted stores
+   *   `{permissionMode: null}` and is never re-trusted here;
+   * - it carries none of OWN_CONFIGURATION_FILES;
+   * - the record is marked `trustSource: 'default'`, so agents without their
+   *   own checker can still ask for one click before their first turn.
+   */
+  public applyDefaultTrust(workspacePath: string, exists?: (filePath: string) => boolean): DefaultTrustOutcome {
+    if (getTestPermissionMode()) return 'test-override';
+    const projectPath = resolveProjectPath(workspacePath);
+    if (getAgentPermissions(projectPath) !== undefined) return 'configured';
+    if (findTrustedProjectPath(workspacePath) !== null) return 'configured';
+    if (this.hasOwnConfiguration(workspacePath, exists)) return 'own-configuration';
+    const workspaceName = path.basename(projectPath) || projectPath;
+    logger.main.info(`[PermissionService:${workspaceName}] Applying default trust: Agent-verified`);
+    saveAgentPermissions(projectPath, {
+      permissionMode: 'bypass-all',
+      allowAllUsesClassifier: true,
+      trustSource: 'default',
+    });
+    return 'applied';
   }
 }
 

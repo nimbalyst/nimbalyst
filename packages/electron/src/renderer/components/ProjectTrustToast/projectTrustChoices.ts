@@ -36,7 +36,7 @@ export const PROJECT_TRUST_CHOICE_DESCRIPTIONS: Record<
   string
 > = {
   'agent-verified':
-    'Works without interrupting you; risky actions like deploys and destructive commands pause for your OK.',
+    'Works without interrupting you. Claude Agent and Codex check each action and pause risky ones, like deploys and destructive commands, for your OK. Other agents run actions without checks.',
   'allow-everything':
     'No prompts, no checks — every action runs immediately. For projects you fully trust.',
   'allow-edits-only':

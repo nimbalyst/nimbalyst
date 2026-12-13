@@ -22,6 +22,7 @@ import { advancedSettingsAtom, aiProviderSettingsAtom } from '../../store/atoms/
 import { settingAtom } from '../../store/atoms/settingAtomFamily';
 import { setWindowModeAtom } from '../../store/atoms/windowMode';
 import { navigateToSettingsAtom } from '../../store/atoms/settingsNavigation';
+import { agentReadinessByIdAtom, readinessIdForProvider } from '../../store/atoms/agentReadiness';
 import { modelCatalogChangeAtom } from '../../store/atoms/modelCatalogAtoms';
 import type { SettingsCategory } from '../Settings/SettingsSidebar';
 import { AlphaBadge } from '../common/AlphaBadge';
@@ -318,10 +319,9 @@ export function ModelSelector({
     if (providerLabels[provider]) return providerLabels[provider];
     switch (provider) {
       case 'claude': return 'Claude Chat';
-      // The default agent, and the one a Claude subscription runs on without any
-      // extra setup. What it's built on lives in the hover help, so the
-      // parenthetical here is spent steering the choice instead.
-      case 'claude-code': return 'Claude Agent (Recommended)';
+      // Agents are named neutrally; readiness (Ready / Needs sign-in) is shown
+      // beside each group header instead of steering toward one agent.
+      case 'claude-code': return 'Claude Agent';
       case 'claude-code-cli': return 'Claude Code CLI';
       case 'openai': return 'OpenAI';
       case 'openai-codex': return 'OpenAI Codex';
@@ -475,6 +475,7 @@ export function ModelSelector({
                           {renderProviderIcon(provider, 12)}
                           <span>{getProviderLabel(provider)}</span>
                           {ALPHA_PROVIDERS.has(provider) && <AlphaBadge size="xs" />}
+                          <ProviderReadinessBadge provider={provider} />
                         </div>
                       </HelpTooltip>
                       {providerModels.map(model => {
@@ -568,5 +569,26 @@ export function ModelSelector({
         </FloatingPortal>
       )}
     </div>
+  );
+}
+
+/**
+ * Readiness beside an agent group header in the picker. Models stay
+ * selectable in every state; 'unknown' shows nothing rather than a guess.
+ */
+function ProviderReadinessBadge({ provider }: { provider: string }): React.ReactElement | null {
+  const readiness = useAtomValue(agentReadinessByIdAtom);
+  const id = readinessIdForProvider(provider);
+  const agent = id ? readiness[id] : undefined;
+  if (!agent || !agent.installed || agent.signedIn === 'unknown') return null;
+  const ready = agent.signedIn === true;
+  return (
+    <span
+      className={`model-selector-provider-readiness ml-auto inline-flex items-center gap-1 text-[10.5px] font-medium ${ready ? 'text-nim-success' : 'text-nim-warning'}`}
+      data-testid={`model-picker-readiness-${provider}`}
+    >
+      <span className={`h-1.5 w-1.5 rounded-full ${ready ? 'bg-[var(--nim-success)]' : 'bg-[var(--nim-warning)]'}`} aria-hidden="true" />
+      {ready ? 'Ready' : 'Needs sign-in'}
+    </span>
   );
 }

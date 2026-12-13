@@ -59,9 +59,7 @@ import { FeatureUsageService, FEATURES } from './FeatureUsageService';
 import { SessionNamingService } from './SessionNamingService';
 import { setTrackerIssueKeyPrefix } from './TrackerSyncManager';
 import { updateNativeTheme, updateWindowTitleBars } from '../theme/ThemeManager';
-import { createWindow } from '../window/WindowManager';
-import { reuseOpenWorkspaceWindow } from '../window/reuseOpenWorkspaceWindow';
-import { getWorkspaceWindowState } from '../utils/store';
+import { openProjectWindow } from '../window/EmptyWindow';
 import { getWorkspaceSettingsOverview } from './workspaceSettingsOverview';
 import { transcriptBackfill } from './sync/transcriptBackfill';
 
@@ -272,17 +270,15 @@ export class SettingsControlService {
     if (!existsSync(args.workspacePath)) {
       return { ok: false, message: `Path ${args.workspacePath} does not exist.` };
     }
-    addToRecentItems('workspaces', args.workspacePath, path.basename(args.workspacePath));
     this.openWorkspaceInternal(args.workspacePath);
     this.audit('workspace_open', sessionId, { path: args.workspacePath });
     return { ok: true, after: { path: args.workspacePath } };
   }
 
   private openWorkspaceInternal(workspacePath: string): void {
-    // Switches the window to the project when it is showing another rail project.
-    if (reuseOpenWorkspaceWindow(workspacePath)) return;
-    const savedState = getWorkspaceWindowState(workspacePath);
-    createWindow(false, true, workspacePath, savedState?.bounds);
+    // Focuses (and switches) the window that has the project, else binds the
+    // start page window, else creates one.
+    openProjectWindow(workspacePath);
   }
 
   // ── Sync ─────────────────────────────────────────────────────────

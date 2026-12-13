@@ -14,6 +14,8 @@ import { getPackageRoot } from '../utils/appPaths';
 import { resolveImageExtension } from '../utils/imageFormat';
 import { resolveWorkspaceAttachmentStagingDirectory } from '../services/attachments/attachmentStagingRoot';
 import { registerConsoleLinkHandlers, routeConsoleLink } from '../services/consoleLinks/consoleLinkHandlers';
+import { getOnboardingState } from '../utils/store';
+import { isStartPageSafeMode } from '../window/startPageState';
 
 /** Timestamp of last app_foregrounded event, used to throttle to once per 30 minutes */
 let lastForegroundedEventAt = 0;
@@ -41,6 +43,16 @@ export function registerWindowHandlers() {
 
         const state = windowStates.get(windowId);
         if (!state) return null;
+
+        if (state.mode === 'empty') {
+            // The start page. The first-run setup shows until the first
+            // project opens, not only on the first launch.
+            return {
+                mode: 'empty',
+                setupPending: getOnboardingState().unifiedOnboardingCompleted !== true,
+                safeMode: isStartPageSafeMode(),
+            };
+        }
 
         if (state.mode === 'workspace' && state.workspacePath) {
             const { openProjectPaths, activeWorkspacePath } = getInitialRailState(state, state.workspacePath);

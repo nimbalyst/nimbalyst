@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   windowStates,
@@ -14,6 +15,8 @@ import {
   resolveRequestWorkspacePath,
   resolveProjectForFile,
   listScheduledProjectPaths,
+  getProjectWindows,
+  getEmptyWindow,
 } from '../windowState';
 import type { BrowserWindow } from 'electron';
 import type { WindowState } from '../../types';
@@ -419,5 +422,33 @@ describe('getInitialRailState', () => {
       restoredRail, workspacePath: '/a', additionalWorkspacePaths: ['/d'], projectRailOrder: ['/d', '/a'], activeWorkspacePath: '/d',
     });
     expect(getInitialRailState(state, '/a')).toEqual({ openProjectPaths: ['/d', '/a'], activeWorkspacePath: '/d' });
+  });
+});
+
+describe('the empty window', () => {
+  beforeEach(() => {
+    windows.clear();
+    windowStates.clear();
+  });
+
+  it('is not a project window, so recovery, the tray and session save skip it', () => {
+    const project = { isDestroyed: () => false } as unknown as BrowserWindow;
+    const startPage = { isDestroyed: () => false } as unknown as BrowserWindow;
+    windows.set(1, project);
+    windowStates.set(1, makeState({ workspacePath: '/a' }));
+    windows.set(2, startPage);
+    windowStates.set(2, makeState({ mode: 'empty' }));
+
+    expect(getProjectWindows()).toEqual([project]);
+    expect(getEmptyWindow()).toBe(startPage);
+  });
+
+  it('is gone once the start page is bound to a project', () => {
+    windows.set(2, { isDestroyed: () => false } as unknown as BrowserWindow);
+    windowStates.set(2, makeState({ mode: 'empty' }));
+    windowStates.get(2)!.mode = 'workspace';
+
+    expect(getEmptyWindow()).toBeNull();
+    expect(getProjectWindows()).toHaveLength(1);
   });
 });

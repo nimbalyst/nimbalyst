@@ -47,7 +47,8 @@ import { flushNextClaudeCliQueuedPromptForSession } from './claudeCliQueueFlushS
 import { logger } from '../../utils/logger';
 import { getSettingsService } from '../SettingsService';
 import { subscribeProviderSettingsInvalidation } from './providerSettingsCacheInvalidation';
-import { findWindowByWorkspace, createWindow, isAppQuitting } from '../../window/WindowManager';
+import { findWindowByWorkspace, isAppQuitting } from '../../window/WindowManager';
+import { openProjectWindow } from '../../window/EmptyWindow';
 import {AnalyticsService} from "../analytics/AnalyticsService.ts";
 import {
   getAIProviderOverrides,
@@ -389,7 +390,7 @@ export class AIService {
     findWindow: (workspacePath) => findWindowByWorkspace(workspacePath),
     isDestroyed: (window) => window.isDestroyed(),
     workspaceExists: (workspacePath) => fs.existsSync(workspacePath),
-    createWindow: (workspacePath) => createWindow(false, true, workspacePath),
+    createWindow: (workspacePath) => openProjectWindow(workspacePath).window,
     waitForLoad: (window) =>
       new Promise<void>((resolve) => {
         window.webContents.once('did-finish-load', () => resolve());

@@ -147,6 +147,49 @@ export function registerPermissionHandlers(): void {
     }
   });
 
+  // Trust state for the bottom trust notice and the send gate: mode, who set
+  // it (default vs user), whether the folder was ever configured, and whether
+  // it carries its own MCP servers or Claude settings.
+  safeHandle('permissions:getTrustState', async (_event, workspacePath: string) => {
+    if (!workspacePath) {
+      throw new Error('workspacePath is required');
+    }
+    const resolvedPath = await resolveWorkspacePathForPermissions(workspacePath);
+    return permissionService.getTrustState(resolvedPath);
+  });
+
+  // The automatic default on open (plan section 4). Writes Agent-verified with
+  // trustSource 'default' only for a never-configured folder without its own
+  // configuration; a revoked folder (stored null) is never re-trusted.
+  safeHandle('permissions:applyDefaultTrust', async (_event, workspacePath: string) => {
+    if (!workspacePath) {
+      throw new Error('workspacePath is required');
+    }
+    const resolvedPath = await resolveWorkspacePathForPermissions(workspacePath);
+    const outcome = permissionService.applyDefaultTrust(resolvedPath);
+    if (outcome === 'applied') {
+      broadcastPermissionChange(resolvedPath);
+      void retryBackendModulesAwaitingTrust(getDefaultBackendModuleLifecycleDeps()).catch((error) =>
+        logger.main.error('[PermissionHandlers] Failed to start backend modules after default trust:', error)
+      );
+    }
+    return { outcome, state: permissionService.getTrustState(resolvedPath) };
+  });
+
+  // The default-applied notice was dismissed or the first message sent. Kept
+  // with the record so the notice does not come back on remount or reload.
+  safeHandle('permissions:markDefaultTrustNoticeHandled', async (_event, workspacePath: string) => {
+    if (!workspacePath) {
+      throw new Error('workspacePath is required');
+    }
+    const resolvedPath = await resolveWorkspacePathForPermissions(workspacePath);
+    const before = permissionService.getTrustState(resolvedPath);
+    permissionService.markDefaultTrustNoticeHandled(resolvedPath);
+    const after = permissionService.getTrustState(resolvedPath);
+    if (before.defaultNoticePending && !after.defaultNoticePending) broadcastPermissionChange(resolvedPath);
+    return after;
+  });
+
   // Trust a workspace for agent operations
   // NOTE: Resolves worktree paths to parent project
   safeHandle('permissions:trustWorkspace', async (_event, workspacePath: string) => {

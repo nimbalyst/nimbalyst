@@ -7,7 +7,8 @@
  * - webfetch-url-persistence.spec.ts (URL pattern persistence, isUrlAllowed, wildcards)
  *
  * All tests share a single Electron app instance with beforeAll/afterAll.
- * Launched with permissionMode: 'none' so trust toast appears for trust workflow tests.
+ * Launched with permissionMode: 'none' so the fresh folder gets the automatic
+ * Agent-verified default and the bottom trust notice for the trust workflow tests.
  * After trust workflow tests, workspace is trusted via IPC for remaining tests.
  */
 
@@ -56,7 +57,7 @@ test.beforeAll(async () => {
     'utf8'
   );
 
-  // Launch with 'none' so trust toast appears for trust workflow tests
+  // Launch with 'none' so the never-configured folder gets the default trust notice
   electronApp = await launchElectronApp({ workspace: workspaceDir, permissionMode: 'none' });
   page = await electronApp.firstWindow();
 
@@ -79,54 +80,79 @@ test.afterAll(async () => {
 // ============================================================================
 
 test.describe('Trust Workflow', () => {
-  test('trust workflow: trust via toast -> verify trusted state -> verify settings', async () => {
-    // 1. Trust toast should appear for new workspace
-    const trustToast = page.getByRole('heading', { name: /^Trust .+\?$/ });
-    await expect(trustToast).toBeVisible({ timeout: TEST_TIMEOUTS.SIDEBAR_LOAD });
+  // A never-configured folder with no .mcp.json and no .claude settings gets
+  // Agent-verified automatically (trustSource 'default') and a non-blocking
+  // bottom notice instead of the old blocking modal. "Change" opens the four
+  // choices; saving one records it as the user's choice.
+  test('default trust: fresh folder gets Agent-verified + notice -> Change -> Save records the user choice', async () => {
+    const notice = page.locator(PLAYWRIGHT_TEST_SELECTORS.trustNotice);
+    await expect(notice).toBeVisible({ timeout: TEST_TIMEOUTS.SIDEBAR_LOAD });
+    await expect(notice).toHaveAttribute('data-kind', 'default_applied');
 
-    // 2. Verify permission options are available
-    const allowEditsOption = page.getByRole('button', { name: /Allow Edits/ });
-    await expect(allowEditsOption).toBeVisible();
+    // The default was written to the store, marked as coming from the default.
+    const defaultState = await page.evaluate(
+      (wsDir) => window.electronAPI.invoke('permissions:getTrustState', wsDir),
+      workspaceDir
+    );
+    expect(defaultState).toMatchObject({
+      permissionMode: 'bypass-all',
+      allowAllUsesClassifier: true,
+      trustSource: 'default',
+      neverConfigured: false,
+    });
 
-    // 3. Click Allow Edits to trust the workspace
-    await allowEditsOption.click();
-    await page.waitForTimeout(300);
+    // Change -> choices dialog -> pick "Allow edits only" -> Save
+    await notice.locator(PLAYWRIGHT_TEST_SELECTORS.trustNoticeChoose).click();
+    const dialog = page.locator(PLAYWRIGHT_TEST_SELECTORS.trustChoicesDialog);
+    await expect(dialog).toBeVisible({ timeout: 3000 });
+    await dialog.locator('input[type="radio"][value="allow-edits-only"]').check();
+    await page.locator(PLAYWRIGHT_TEST_SELECTORS.trustChoicesSave).click();
 
-    // 4. Click Save to confirm
-    const saveButton = page.getByRole('button', { name: 'Save' });
-    await saveButton.click();
-    await page.waitForTimeout(500);
+    await expect(dialog).not.toBeVisible({ timeout: 3000 });
+    await expect(notice).not.toBeVisible({ timeout: 3000 });
 
-    // 5. Toast should dismiss after selection
-    await expect(trustToast).not.toBeVisible({ timeout: 3000 });
-
-    // 6. Trust indicator should now show trusted state
-    const trustIndicator = page.getByRole('button', { name: /Allow Edits mode|trusted/i }).first();
-    await expect(trustIndicator).toBeVisible({ timeout: 3000 });
+    await expect.poll(() => page.evaluate(
+      (wsDir) => window.electronAPI.invoke('permissions:getTrustState', wsDir),
+      workspaceDir
+    ), { timeout: 3000 }).toMatchObject({
+      permissionMode: 'allow-all',
+      allowAllUsesClassifier: false,
+      trustSource: 'user',
+    });
   });
 
-  test('dismiss toast: click Cancel dismisses without trusting', async () => {
-    // Revoke trust first so the toast appears again
+  // A folder the user untrusted stores {permissionMode: null}; the automatic
+  // default must never re-trust it. Cancel in the choices dialog keeps it
+  // untrusted.
+  test('untrusted folder: default trust is not re-applied, Cancel in the choices keeps it untrusted', async () => {
     await page.evaluate(async (wsDir) => {
       await window.electronAPI.invoke('permissions:revokeWorkspaceTrust', wsDir);
     }, workspaceDir);
-    await page.waitForTimeout(500);
 
-    // 1. Trust toast should appear for now-untrusted workspace
-    const trustToast = page.getByRole('heading', { name: /^Trust .+\?$/ });
-    await expect(trustToast).toBeVisible({ timeout: TEST_TIMEOUTS.SIDEBAR_LOAD });
+    const reapply = await page.evaluate(
+      (wsDir) => window.electronAPI.invoke('permissions:applyDefaultTrust', wsDir),
+      workspaceDir
+    );
+    expect(reapply.outcome).toBe('configured');
+    expect(reapply.state).toMatchObject({ permissionMode: null, trustSource: 'user' });
 
-    // 2. Click "Cancel" button to dismiss without trusting
-    const cancelButton = page.getByRole('button', { name: 'Cancel' });
-    await cancelButton.click();
-    await page.waitForTimeout(500);
+    // Open the choices the way the Developer menu does (the gutter's
+    // Permissions indicator can be hidden by the user), then Cancel.
+    await electronApp.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+      win?.webContents.send('show-trust-toast');
+    });
+    const dialog = page.locator(PLAYWRIGHT_TEST_SELECTORS.trustChoicesDialog);
+    await expect(dialog).toBeVisible({ timeout: 3000 });
+    await page.locator(PLAYWRIGHT_TEST_SELECTORS.trustChoicesCancel).click();
+    await expect(dialog).not.toBeVisible({ timeout: 3000 });
 
-    // 3. Toast should dismiss
-    await expect(trustToast).not.toBeVisible({ timeout: 3000 });
-
-    // 4. Trust indicator should still show UNtrusted state
-    const trustIndicator = page.getByRole('button', { name: /not trusted|untrusted/i }).first();
-    await expect(trustIndicator).toBeVisible();
+    const after = await page.evaluate(
+      (wsDir) => window.electronAPI.invoke('permissions:getTrustState', wsDir),
+      workspaceDir
+    );
+    expect(after.permissionMode).toBeNull();
+    await expect(page.locator(PLAYWRIGHT_TEST_SELECTORS.trustNotice)).not.toBeVisible();
   });
 });
 
@@ -153,7 +179,8 @@ test.describe('Permission Persistence', () => {
     // Verify pattern was saved
     permissions = await getWorkspacePermissions(page, workspaceDir);
     expect(permissions.allowedPatterns.some(p => p.pattern === 'websearch')).toBe(true);
-    expect(permissions.allowedPatterns.some(p => p.displayName === 'Search the web')).toBe(true);
+    // displayName is not persisted: permissions:addAllowedPattern ignores it
+    // and writes only the tool pattern to the Claude settings file.
   });
 
   test('URL pattern: adding hostname pattern via IPC persists correctly', async () => {

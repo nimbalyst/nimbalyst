@@ -79,8 +79,8 @@ vi.mock('../../window/WindowManager', () => ({
   getWindowId: (window: any) => window?.id ?? null,
 }));
 
-vi.mock('../../window/WorkspaceManagerWindow', () => ({
-  openWorkspaceWindow: mocks.openWorkspaceWindow,
+vi.mock('../../window/EmptyWindow', () => ({
+  openProjectWindow: mocks.openWorkspaceWindow,
 }));
 
 vi.mock('../../window/windowState', () => ({
@@ -425,7 +425,7 @@ describe('MultiProjectRailHandlers', () => {
       const result = await invoke('workspace:rail-drag-end', { workspacePath: '/ws/b', dropEffect: 'none', isOnlyProject: false }, 1);
 
       expect(result).toMatchObject({ success: true, action: 'torn-off' });
-      expect(mocks.openWorkspaceWindow).toHaveBeenCalledWith('/ws/b', { forceNewWindow: true, position: { x: 850, y: 700 } });
+      expect(mocks.openWorkspaceWindow).toHaveBeenCalledWith('/ws/b', { forceNewWindow: true, position: { x: 850, y: 700 }, analytics: { source: 'dialog' } });
       expect(sourceSend).toHaveBeenCalledWith('workspace:rail-release-project', { workspacePath: '/ws/b' });
     });
 

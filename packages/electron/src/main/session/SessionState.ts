@@ -9,12 +9,10 @@ import { basename } from 'path';
 import { logger } from '../utils/logger';
 import { AnalyticsService } from '../services/analytics/AnalyticsService';
 import { GitStatusService } from '../services/GitStatusService';
-import { autoMatchTeamForWorkspace } from '../services/TeamService';
-import { updateTrackerSchemaWorkspace } from '../services/TrackerSchemaService';
 import { ensureTrackerSyncForWorkspace } from '../services/TrackerSyncManager';
 import { onStartupActivated } from '../window/StartupActivation';
 import { shouldSuppressSafeModeSessionSave } from './safeModeSessionState';
-import { getWindowProjectPaths } from '../window/windowState';
+import { getWindowProjectPaths, onWorkspaceBoundToWindow, setSessionStateSaver } from '../window/windowState';
 import type { RestoredRail, SessionWindow } from '../types';
 
 /**
@@ -39,6 +37,9 @@ export async function saveSessionState() {
     for (const [windowId, window] of windows) {
         const state = windowStates.get(windowId);
         if (!state || window.isDestroyed()) continue;
+
+        // The start page is never restored: launch shows it when nothing else opens.
+        if (state.mode === 'empty') continue;
 
         // Don't save untitled empty documents
         if (state.mode === 'document' && !state.filePath && !state.documentEdited) {
@@ -93,8 +94,19 @@ export async function saveSessionState() {
     logger.session.debug(`[SAVE] Verified session state: ${verified?.windows?.length ?? 0} window(s)`);
 }
 
+// WindowManager saves through this hook after creating a window.
+setSessionStateSaver(() => saveSessionState());
+
+// A project chosen on the start page turns that window into a project window
+// without creating one, so the save that createWindow schedules never runs.
+onWorkspaceBoundToWindow(() => {
+    void saveSessionState();
+});
+
 // Restore session state
-// Returns true if windows were restored, false otherwise.
+// Returns true only if at least one window was created; a saved list whose
+// projects and files have all gone restores nothing, and launch then shows the
+// start page.
 // All restored windows use showInactive() so no single window takes focus back
 // mid-load; StartupActivation foregrounds the app once when the last one is up.
 export async function restoreSessionState(): Promise<boolean> {
@@ -135,6 +147,7 @@ export async function restoreSessionState(): Promise<boolean> {
     // foreground Nimbalyst after the user has switched applications. Each
     // registration claims `startupFrontmost`, so the last window created here —
     // the one with the highest focusOrder — is the one brought to the front.
+    let restoredCount = 0;
     for (const sessionWindow of sortedWindows) {
 
         // Wait for previous window to be ready before creating next
@@ -207,13 +220,11 @@ export async function restoreSessionState(): Promise<boolean> {
 
                         const restoredWorkspacePath = sessionWindow.workspacePath;
                         setTimeout(() => {
-                            // Yield before running background workspace matching so
-                            // restored windows don't block the startup tick.
-                            void autoMatchTeamForWorkspace(restoredWorkspacePath).catch(() => {});
-                            updateTrackerSchemaWorkspace(restoredWorkspacePath);
-                            // #2966: the CLI-open and workspace-manager paths both
-                            // start tracker sync here; restore did not, so a restored
-                            // window published items that never left the machine.
+                            // bindWorkspaceToWindow already matched the team,
+                            // updated the tracker schema and started tracker sync.
+                            // #2966: restore also retries a first init that
+                            // produced no engine, so a restored window never
+                            // publishes items that stay on the machine.
                             void ensureTrackerSyncForWorkspace(restoredWorkspacePath).catch((error) => {
                                 logger.session.warn('Could not start tracker sync for restored workspace:', error);
                             });
@@ -243,6 +254,8 @@ export async function restoreSessionState(): Promise<boolean> {
                     }
                 }
 
+                if (window) restoredCount++;
+
                 // Restore dev tools state
                 if (window && sessionWindow.devToolsOpen) {
                     // Wait for window to be ready before opening dev tools
@@ -260,5 +273,5 @@ export async function restoreSessionState(): Promise<boolean> {
         });
     }
 
-    return true;
+    return restoredCount > 0;
 }

@@ -80,7 +80,7 @@ export interface WalkthroughTrigger {
    * Screen/mode that must be active.
    * Use '*' to match any screen.
    */
-  screen?: ContentMode | 'workspace-manager' | '*';
+  screen?: ContentMode | '*';
   /**
    * Custom predicate for more complex conditions.
    * e.g., check if diff mode is active, if a specific panel is open, etc.

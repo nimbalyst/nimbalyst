@@ -38,7 +38,7 @@ import {
 export { toStableAnalyticsCategory } from './eventContract';
 
 /** Where the submit came from. */
-export const SEND_SURFACES = ['transcript', 'launch_popup'] as const;
+export const SEND_SURFACES = ['transcript', 'launch_popup', 'agent_empty_composer'] as const;
 export type SendSurface = (typeof SEND_SURFACES)[number];
 
 /**
@@ -63,6 +63,9 @@ export const SEND_BLOCKED_REASONS = [
   'mode_switch_failed',
   'slash_command_only',
   'slash_command_clear',
+  // The trust notice held the send for a click and the user dismissed it
+  // instead; the draft stays in the composer.
+  'trust_not_confirmed',
   // Renderer, after main rejected and emitted nothing itself
   'ipc_error',
   // Main process guards

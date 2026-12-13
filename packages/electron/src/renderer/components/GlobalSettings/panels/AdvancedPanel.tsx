@@ -266,7 +266,7 @@ export function AdvancedPanel() {
       <div className="provider-panel-section">
           <h4 className="provider-panel-section-title" onClick={handleModeClick}>Application Mode</h4>
           <p className="provider-panel-hint">
-            Choose between a simplified experience or full developer features for this project.
+            Choose between a simplified experience or full developer features. This applies to every project.
           </p>
 
           <div className="mode-selection flex flex-row gap-4 mt-3">

@@ -9,7 +9,6 @@ import { getRecentItems } from '../utils/store';
 import { isAuthenticated } from '../services/StytchAuthService';
 import { findTeamForWorkspace } from '../services/TeamService';
 import {
-  createWindow,
   findWindowByWorkspace,
   getMostRecentlyFocusedWorkspaceWindow,
 } from '../window/WindowManager';
@@ -19,7 +18,7 @@ import {
   resolveActiveWorkspacePathForWindowId,
   windowStates,
 } from '../window/windowState';
-import { createWorkspaceManagerWindow, getWorkspaceManagerWindow } from '../window/WorkspaceManagerWindow';
+import { createEmptyWindow, getEmptyWindow, openProjectWindow } from '../window/EmptyWindow';
 import { createTeamManagementWindow } from '../window/TeamManagementWindow';
 import { setConsoleFeedbackRequestOpener } from '../services/consoleLinks/consoleLinkHandlers';
 import { DEEP_LINK_CONSUME_NOTICES_CHANNEL } from '../../shared/deepLinkNotices';
@@ -33,8 +32,9 @@ const log = {
 };
 
 const notices = createDeepLinkNoticeQueue({
-  targetWindow: () => getMostRecentlyFocusedWorkspaceWindow() ?? getWorkspaceManagerWindow(),
-  openProjectManager: () => createWorkspaceManagerWindow(),
+  // With no project window open, the start page shows the notice.
+  targetWindow: () => getMostRecentlyFocusedWorkspaceWindow() ?? getEmptyWindow(),
+  openProjectManager: () => createEmptyWindow(),
 });
 
 /**
@@ -60,7 +60,7 @@ const sharedDocuments = createSharedDocumentRouter({
   findTeamForWorkspace: (workspacePath) => findTeamForWorkspace(workspacePath),
   findWindowByWorkspace: (workspacePath) => findWindowByWorkspace(workspacePath),
   createWindowForWorkspace: (workspacePath) => {
-    createWindow(false, true, workspacePath);
+    openProjectWindow(workspacePath);
   },
   notify: notices.deliver,
   log,

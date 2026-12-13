@@ -1,3 +1,4 @@
+import { agentReadinessByIdAtom, chooseFirstSessionAgent } from './agentReadiness';
 import { track } from '../../analytics/track';
 import { changeProviderCredential } from '../providerCredentials';
 import { SAVED_CREDENTIAL } from '../../../shared/providerCredentials';
@@ -1091,13 +1092,24 @@ export interface AgentModeSettings {
   lastEffortByModel: Record<string, EffortLevel>;
   /** The last extended-thinking mode the user picked, used as default for new sessions */
   defaultThinkingMode: ThinkingMode;
+  /**
+   * Whether `defaultModel` came from storage (or the user picked one since).
+   * A brand-new user has none, which is the only case the first-session
+   * agent switch applies to; a stored default is never overridden.
+   */
+  defaultModelStored?: boolean;
 }
 
 /**
  * Default agent mode settings.
+ *
+ * A brand-new user's default is plain `claude-code:opus`, not `opus-1m`: an
+ * explicit 1M selection spends usage credits on a Pro plan, while Max, Team
+ * and Enterprise get 1M on the plain alias anyway (see
+ * CLAUDE_CODE_SAFE_FALLBACK_MODEL). Stored defaults are not rewritten.
  */
 const defaultAgentModeSettings: AgentModeSettings = {
-  defaultModel: 'claude-code:opus-1m',
+  defaultModel: 'claude-code:opus',
   defaultEffortLevel: DEFAULT_EFFORT_LEVEL,
   lastEffortByModel: {},
   defaultThinkingMode: DEFAULT_THINKING_MODE,
@@ -1125,7 +1137,12 @@ function scheduleAgentModePersist(settings: AgentModeSettings): void {
   agentModePersistTimer = setTimeout(async () => {
     agentModePersistTimer = null;
     if (typeof window !== 'undefined' && window.electronAPI) {
-      await window.electronAPI.invoke('settings:set-default-ai-model', settings.defaultModel);
+      // Only a model the user chose (or one already stored) is written, so an
+      // effort or thinking change does not silently store the built-in default
+      // and end the first-session agent choice.
+      if (settings.defaultModelStored !== false) {
+        await window.electronAPI.invoke('settings:set-default-ai-model', settings.defaultModel);
+      }
       await window.electronAPI.invoke('settings:set-default-effort-level', settings.defaultEffortLevel);
       await window.electronAPI.invoke('settings:set-default-thinking-mode', settings.defaultThinkingMode);
     }
@@ -1137,7 +1154,23 @@ function scheduleAgentModePersist(settings: AgentModeSettings): void {
 /**
  * Default model for new agent sessions.
  */
-export const defaultAgentModelAtom = atom((get) => get(agentModeSettingsAtom).defaultModel);
+export const defaultAgentModelAtom = atom((get) => get(firstSessionAgentSwitchAtom)?.model ?? get(agentModeSettingsAtom).defaultModel);
+
+/**
+ * The first-session agent switch: with no stored default model, Claude known
+ * signed out, and another enabled agent known Ready, new sessions start on
+ * the ready agent. 'unknown' never qualifies, and a stored default is never
+ * overridden (see chooseFirstSessionAgent). Null when no switch applies.
+ */
+export const firstSessionAgentSwitchAtom = atom((get) => {
+  const settings = get(agentModeSettingsAtom);
+  return chooseFirstSessionAgent({
+    // An init path that predates the flag reads as stored: never switch on doubt.
+    hasStoredDefaultModel: settings.defaultModelStored !== false,
+    defaultModel: settings.defaultModel,
+    readiness: get(agentReadinessByIdAtom),
+  });
+});
 
 /**
  * Default effort level for Opus 4.6 adaptive reasoning.
@@ -1173,7 +1206,11 @@ export const setAgentModeSettingsAtom = atom(
   null,
   (get, set, updates: Partial<AgentModeSettings>) => {
     const current = get(agentModeSettingsAtom);
-    const newSettings = { ...current, ...updates };
+    const newSettings = {
+      ...current,
+      ...updates,
+      ...(updates.defaultModel !== undefined ? { defaultModelStored: true } : {}),
+    };
     set(agentModeSettingsAtom, newSettings);
     scheduleAgentModePersist(newSettings);
   }
@@ -1217,6 +1254,7 @@ export async function initAgentModeSettings(): Promise<AgentModeSettings> {
     const lastEffortByModel = await window.electronAPI.invoke('settings:get-last-effort-by-model');
     const result = {
       defaultModel: defaultModel ?? defaultAgentModeSettings.defaultModel,
+      defaultModelStored: typeof defaultModel === 'string' && defaultModel.length > 0,
       defaultEffortLevel: parseEffortLevel(defaultEffortLevel),
       lastEffortByModel: (lastEffortByModel && typeof lastEffortByModel === 'object' ? lastEffortByModel : {}) as Record<string, EffortLevel>,
       defaultThinkingMode: parseThinkingMode(defaultThinkingMode),
@@ -1589,6 +1627,7 @@ export const setAIProviderSettingsAtom = atom(
 export const setProviderConfigAtom = atom(
   null,
   (get, set, { providerId, config }: { providerId: string; config: Partial<ProviderConfig> }) => {
+    if (config.enabled !== undefined) detectedDefaultTouched.add(providerId);
     const current = get(aiProviderSettingsAtom);
     const newSettings = {
       ...current,
@@ -1679,20 +1718,12 @@ export async function initAIProviderSettings(): Promise<AIProviderSettings> {
   // off" from "never touched" -- so seed the untouched ones from main. Without
   // this the settings toggle renders OFF while the model picker shows the
   // provider ON.
-  try {
-    const availability = await window.electronAPI.aiGetHeadlessAgentAvailability?.();
-    if (availability) {
-      for (const [id, state] of Object.entries(availability)) {
-        const persisted = settings?.providerSettings?.[id] as { enabled?: boolean } | undefined;
-        if (providers[id] && persisted?.enabled === undefined) {
-          providers[id] = { ...providers[id], enabled: state.defaultEnabled };
-        }
-      }
-    }
-  } catch {
-    // Detection unavailable -- fall back to the off default rather than
-    // blocking settings hydration on a subprocess probe.
-  }
+  //
+  // Not awaited: the answer needs subprocess probes that wait for the first
+  // window to show and can take seconds (`grok models`, `cursor-agent
+  // status`). Hydration must not wait on them. The untouched providers start
+  // off and are seeded when the answer arrives.
+  void seedDetectedProviderDefaults(settings?.providerSettings as Record<string, { enabled?: boolean }> | undefined);
 
   const sanitizedProviders = sanitizeProvidersForPersistence(providers);
 
@@ -1718,6 +1749,39 @@ export async function initAIProviderSettings(): Promise<AIProviderSettings> {
   };
 }
 
+/**
+ * Apply main's detected defaults to providers the user never configured, once
+ * the probe answers. A provider whose `enabled` has been set since hydration
+ * (by the user or a broadcast) is left alone.
+ */
+async function seedDetectedProviderDefaults(
+  persistedProviderSettings: Record<string, { enabled?: boolean }> | undefined,
+): Promise<void> {
+  let availability: Record<string, { defaultEnabled: boolean }> | undefined;
+  try {
+    availability = await window.electronAPI.aiGetHeadlessAgentAvailability?.();
+  } catch {
+    // Detection unavailable: untouched providers stay off.
+    return;
+  }
+  if (!availability) return;
+  const current = store.get(aiProviderSettingsAtom);
+  let changed = false;
+  const providers = { ...current.providers };
+  for (const [id, state] of Object.entries(availability)) {
+    if (persistedProviderSettings?.[id]?.enabled !== undefined) continue;
+    const existing = providers[id];
+    if (!existing || existing.enabled === state.defaultEnabled) continue;
+    if (detectedDefaultTouched.has(id)) continue;
+    providers[id] = { ...existing, enabled: state.defaultEnabled };
+    changed = true;
+  }
+  if (changed) store.set(aiProviderSettingsAtom, { ...current, providers });
+}
+
+/** Providers whose enabled flag changed after hydration; detection must not overwrite them. */
+const detectedDefaultTouched = new Set<string>();
+
 let providerBroadcastBridgeReady = false;
 
 function ensureProviderBroadcastBridge(): void {
@@ -1733,6 +1797,7 @@ function ensureProviderBroadcastBridge(): void {
       // Defensive: only act when value is an object; anything else is a
       // bad broadcast we want to ignore rather than crash on.
       if (value && typeof value === 'object') {
+        if ((value as { enabled?: unknown }).enabled !== undefined) detectedDefaultTouched.add(providerId);
         // The broadcast value IS the persisted truth -- replace, don't merge.
         // SettingsService strips transient (testStatus/testMessage) and
         // dynamic-model (`models` for openai-codex/copilot-cli) fields before

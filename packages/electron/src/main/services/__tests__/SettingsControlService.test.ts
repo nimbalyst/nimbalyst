@@ -61,8 +61,8 @@ vi.mock('../../window/WindowManager', () => ({
   findWindowByWorkspace: vi.fn(() => null),
 }));
 
-vi.mock('../../window/reuseOpenWorkspaceWindow', () => ({
-  reuseOpenWorkspaceWindow: vi.fn(() => null),
+vi.mock('../../window/EmptyWindow', () => ({
+  openProjectWindow: vi.fn(),
 }));
 
 vi.mock('../../utils/logger', () => ({
@@ -94,7 +94,7 @@ import {
 } from '../SettingsControlService';
 import { getWorkspaceState, type WorkspaceState } from '../../utils/store';
 import { createWindow, findWindowByWorkspace } from '../../window/WindowManager';
-import { reuseOpenWorkspaceWindow } from '../../window/reuseOpenWorkspaceWindow';
+import { openProjectWindow } from '../../window/EmptyWindow';
 
 describe('SettingsControlService permission diagnostics', () => {
   it.each([
@@ -323,17 +323,14 @@ describe('SettingsControlService.toggleFeature', () => {
 });
 
 describe('SettingsControlService.openWorkspace', () => {
-  // The window holding the project in its rail may be showing another rail
-  // project; focusing it alone leaves the wrong project on screen.
-  it('switches the window that holds the project instead of only focusing it', async () => {
-    const focus = vi.fn();
-    vi.mocked(findWindowByWorkspace).mockReturnValue({ isDestroyed: () => false, focus } as never);
-    vi.mocked(reuseOpenWorkspaceWindow).mockReturnValue({ matchedPath: process.cwd() } as never);
-
+  // The agent's workspace_open tool opens projects like every other path: the
+  // shared helper focuses (and switches) the window that has it, else binds the
+  // start page window, else creates one.
+  it('opens through the shared project-window helper rather than creating a window itself', async () => {
     const result = await SettingsControlService.getInstance().openWorkspace('session-open', { workspacePath: process.cwd() });
 
     expect(result.ok).toBe(true);
-    expect(reuseOpenWorkspaceWindow).toHaveBeenCalledWith(process.cwd());
+    expect(openProjectWindow).toHaveBeenCalledWith(process.cwd());
     expect(createWindow).not.toHaveBeenCalled();
   });
 });

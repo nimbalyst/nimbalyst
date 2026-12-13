@@ -1,18 +1,28 @@
 import { spawn } from 'child_process';
-import path from 'path';
 import fs from 'fs';
-import { claudeCodeDetector } from '../services/ClaudeCodeDetector';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '../utils/logger';
 import { setupClaudeCodeEnvironment, resolveClaudeCodeExecutablePath, resolveNativeBinaryPath, findOrphanedClaudeUpdateFiles, describeMissingClaudeRuntime } from '@nimbalyst/runtime/electron/claudeCodeEnvironment';
 import { AnalyticsService } from "../services/analytics/AnalyticsService.ts";
-import { shouldShowClaudeCodeWindowsWarning, dismissClaudeCodeWindowsWarning } from '../utils/store';
-import os from "os";
-import { safeHandle, safeOn } from '../utils/ipcRegistry';
+import { safeHandle } from '../utils/ipcRegistry';
+import { buildLayeredClaudeCliEnvironment, terminalCommandEnvAssignments } from '../services/ai/claudeCliEnvironment';
 
 // Use IPC component logger for this file
 const log = logger.ipc;
 const analytics = AnalyticsService.getInstance();
+
+/**
+ * The command a terminal runs to start the bundled Claude CLI with the
+ * layered environment. Terminal.app and Linux terminal servers do not inherit
+ * our environment, so only the allow-listed, never-secret variables are
+ * written out (see terminalCommandEnvAssignments), and the API keys a turn
+ * scrubs are unset. Escaped for a double-quoted AppleScript
+ * or `bash -c "..."` string.
+ */
+function buildTerminalLaunch(binaryPath: string, env: NodeJS.ProcessEnv): string {
+  const launch = ['env', '-u', 'ANTHROPIC_API_KEY', '-u', 'OPENAI_API_KEY', ...terminalCommandEnvAssignments(env), shellQuote(binaryPath)].join(' ');
+  return launch.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
 
 /** Wrap a path for safe inclusion in a POSIX shell command (handles spaces and quotes). */
 function shellQuote(value: string): string {
@@ -52,27 +62,6 @@ export function registerClaudeCodeHandlers() {
     log.error('[ClaudeCodeHandlers] Claude runtime integrity check failed:', err?.message);
   }
 
-  // Check if Claude Code is installed
-  safeHandle('claude-code:check-installation', async () => {
-    const status = await claudeCodeDetector.getStatus();
-    return {
-      installed: status.installed,
-      version: status.version,
-    };
-  });
-
-  // Get full Claude Code status
-  safeHandle('claude-code:get-status', async () => {
-    const status = await claudeCodeDetector.getStatus();
-    return status;
-  });
-
-  // Refresh Claude Code detection (clears cache)
-  safeHandle('claude-code:refresh-status', async () => {
-    claudeCodeDetector.clearCache();
-    const status = await claudeCodeDetector.getStatus();
-    return status;
-  });
   // Check login status
   safeHandle('claude-code:check-login', async () => {
     try {
@@ -163,11 +152,14 @@ export function registerClaudeCodeHandlers() {
     try {
       const platform = process.platform;
       analytics.sendEvent('do_claude_code_login', {platform: platform});
-      const env = setupClaudeCodeEnvironment();
+      // The bundled binary and the same layered environment a turn uses, so
+      // the sign-in writes its credential where sessions read it. A system
+      // `claude` may keep its credential under a different config dir.
+      const env = await buildLayeredClaudeCliEnvironment();
       const binaryPath = resolveClaudeCodeExecutablePath({
         pathValue: env.PATH,
-        allowSystemFallback: true,
-      }) ?? (platform === 'win32' ? findWindowsClaudeExecutable() : null);
+        allowSystemFallback: false,
+      });
       if (!binaryPath) {
         const expectedPkg = `@anthropic-ai/claude-agent-sdk-${platform}-${process.arch}`;
         throw new Error(`Claude Agent SDK native binary not found (looking for ${expectedPkg}, arch=${process.arch}). Check main.log for details.`);
@@ -176,13 +168,14 @@ export function registerClaudeCodeHandlers() {
       // Open the login terminal in the current project folder so the CLI's
       // /login lands in the same directory the user is working in.
       const cwd = resolveLoginCwd(workspacePath);
+      const escapedLaunch = buildTerminalLaunch(binaryPath, env);
 
       if (platform === 'darwin') {
         const cdPrefix = cwd ? `cd ${shellQuote(cwd)} && ` : '';
         const script = `
 tell application "Terminal"
   activate
-  do script "${cdPrefix}clear && echo 'Claude Code Authentication' && echo '' && echo 'Type /login and press Enter to authenticate.' && echo 'Complete the OAuth flow in your browser when prompted.' && echo 'When finished, type /quit to exit and close this window.' && echo '' && env DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1 ${shellQuote(binaryPath).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"
+  do script "${cdPrefix}clear && echo 'Claude Code Authentication' && echo '' && echo 'Type /login and press Enter to authenticate.' && echo 'Complete the OAuth flow in your browser when prompted.' && echo 'When finished, type /quit to exit and close this window.' && echo '' && ${escapedLaunch}"
 end tell`;
 
         spawn('osascript', ['-e', script], {
@@ -205,7 +198,7 @@ end tell`;
 
         for (const terminal of terminals) {
           try {
-            spawn(terminal, ['-e', `bash -c "${cdPrefix}clear; echo 'Claude Code Authentication'; echo ''; echo 'Type /login and press Enter to authenticate.'; echo 'Complete the OAuth flow in your browser when prompted.'; echo 'When finished, type /quit to exit.'; echo ''; env DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1 ${shellQuote(binaryPath).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`], {
+            spawn(terminal, ['-e', `bash -c "${cdPrefix}clear; echo 'Claude Code Authentication'; echo ''; echo 'Type /login and press Enter to authenticate.'; echo 'Complete the OAuth flow in your browser when prompted.'; echo 'When finished, type /quit to exit.'; echo ''; ${escapedLaunch}"`], {
               env,
               detached: true,
               stdio: 'ignore',
@@ -238,21 +231,22 @@ end tell`;
     try {
       const platform = process.platform;
       analytics.sendEvent('do_claude_code_logout', {platform: platform});
-      const env = setupClaudeCodeEnvironment();
+      const env = await buildLayeredClaudeCliEnvironment();
       const binaryPath = resolveClaudeCodeExecutablePath({
         pathValue: env.PATH,
-        allowSystemFallback: true,
-      }) ?? (platform === 'win32' ? findWindowsClaudeExecutable() : null);
+        allowSystemFallback: false,
+      });
       if (!binaryPath) {
         const expectedPkg = `@anthropic-ai/claude-agent-sdk-${platform}-${process.arch}`;
         throw new Error(`Claude Agent SDK native binary not found (looking for ${expectedPkg}, arch=${process.arch}). Check main.log for details.`);
       }
+      const escapedLaunch = buildTerminalLaunch(binaryPath, env);
 
       if (platform === 'darwin') {
         const script = `
 tell application "Terminal"
   activate
-  do script "clear && echo 'Claude Code Logout' && echo '' && echo 'Type /logout and press Enter to logout:' && echo '' && env DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1 ${shellQuote(binaryPath).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"
+  do script "clear && echo 'Claude Code Logout' && echo '' && echo 'Type /logout and press Enter to logout:' && echo '' && ${escapedLaunch}"
 end tell`;
 
         spawn('osascript', ['-e', script], {
@@ -273,7 +267,7 @@ end tell`;
 
         for (const terminal of terminals) {
           try {
-            spawn(terminal, ['-e', `bash -c "clear; echo 'Claude Code Logout'; echo ''; echo 'Type /logout and press Enter to logout:'; echo ''; env DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1 ${shellQuote(binaryPath).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`], {
+            spawn(terminal, ['-e', `bash -c "clear; echo 'Claude Code Logout'; echo ''; echo 'Type /logout and press Enter to logout:'; echo ''; ${escapedLaunch}"`], {
               env,
               detached: true,
               stdio: 'ignore'
@@ -299,46 +293,4 @@ end tell`;
       throw error;
     }
   });
-
-  // Check if Windows Claude Code warning should be shown
-  safeHandle('claude-code:should-show-windows-warning', async () => {
-    return shouldShowClaudeCodeWindowsWarning();
-  });
-
-  // Dismiss Windows Claude Code warning permanently
-  safeHandle('claude-code:dismiss-windows-warning', async () => {
-    dismissClaudeCodeWindowsWarning();
-    return { success: true };
-  });
-}
-
-/**
- * Find the Claude Code executable on Windows
- * Checks native installer location and npm global location
- */
-function findWindowsClaudeExecutable(): string | null {
-  // Check native installer location first
-  const nativePath = path.join(os.homedir(), '.local', 'bin', 'claude.exe');
-  if (fs.existsSync(nativePath)) {
-    log.info('[ClaudeCodeHandlers] Found Claude at native path:', nativePath);
-    return nativePath;
-  }
-
-  // Check npm global bin directory (where claude.cmd is installed)
-  const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
-  const npmCmdPath = path.join(appData, 'npm', 'claude.cmd');
-  if (fs.existsSync(npmCmdPath)) {
-    log.info('[ClaudeCodeHandlers] Found Claude at npm path:', npmCmdPath);
-    return npmCmdPath;
-  }
-
-  // Fallback: check the homedir variant
-  const npmCmdPathAlt = path.join(os.homedir(), 'AppData', 'Roaming', 'npm', 'claude.cmd');
-  if (fs.existsSync(npmCmdPathAlt)) {
-    log.info('[ClaudeCodeHandlers] Found Claude at npm alt path:', npmCmdPathAlt);
-    return npmCmdPathAlt;
-  }
-
-  log.error('[ClaudeCodeHandlers] Claude executable not found in any known location');
-  return null;
 }

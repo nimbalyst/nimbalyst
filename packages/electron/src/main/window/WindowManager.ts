@@ -4,7 +4,7 @@ import { join, basename } from 'path';
 import { resolveWindowIconPath } from './windowIcon';
 import { WindowState, FileTreeItem, RestoredRail } from '../types';
 import { WINDOW_CASCADE_OFFSET } from '../utils/constants';
-import { getTheme, saveWorkspaceWindowState, getWorkspaceNavigationHistory, saveWorkspaceNavigationHistory } from '../utils/store';
+import { getTheme, saveWorkspaceWindowState, getWorkspaceNavigationHistory, saveWorkspaceNavigationHistory, getWorkspaceWindowState } from '../utils/store';
 import { stopFileWatcher } from '../file/FileWatcher';
 import { releaseWhenWorkspaceUnused } from '../file/GitWatcherLifecycle';
 import { stopWorkspaceWatcher, startWorkspaceWatcher } from '../file/WorkspaceWatcher.ts';
@@ -15,7 +15,7 @@ import { ElectronFileSystemService } from '../services/ElectronFileSystemService
 import { isWorktreePath, resolveProjectPath, resolveProjectPathCandidates } from '../utils/workspaceDetection';
 import { getPreloadPath } from '../utils/appPaths';
 import { createUnresponsiveHandler } from './unresponsiveHandler';
-import { recoverAfterProjectWindowClosed } from './ApplicationWindowRecovery';
+import { recoverAfterWindowClosed } from './ApplicationWindowRecovery';
 import { setFileSystemService, clearFileSystemServiceFor, setFileSystemServiceFor } from '@nimbalyst/runtime/core/FileSystemService';
 import { navigationHistoryService } from '../services/NavigationHistoryService';
 import { revealReadyWindow } from './revealReadyWindow';
@@ -28,7 +28,7 @@ import { getMcpConfigService } from '../mcpConfigServiceRef';
 import { addNimAssetRoot } from '../protocols/nimAssetProtocol';
 import { addNimPreviewWorkspaceRoot } from '../protocols/nimPreviewProtocol';
 import { scheduleAttachmentStagingCleanup } from '../services/attachments/attachmentStagingCleanup';
-import { windows, windowStates, resolveDocumentServicePath, getWindowIdForWindow } from './windowState';
+import { windows, windowStates, resolveDocumentServicePath, getWindowIdForWindow, notifyWorkspaceBoundToWindow, requestSessionStateSave, runWorkspaceBackgroundInit } from './windowState';
 import {
     matchWorkspaceWindow,
     type WorkspaceWindowCandidate,
@@ -188,6 +188,11 @@ export interface CreateWindowOptions {
     startupReveal?: boolean;
     /** Among the startup windows, the one that should end up frontmost. */
     startupFrontmost?: boolean;
+    /**
+     * Create the empty window: project chrome with no project, showing the
+     * start page until a project is bound to it. `workspacePath` is ignored.
+     */
+    empty?: boolean;
 }
 
 export function createWindow(
@@ -198,6 +203,14 @@ export function createWindow(
     options?: CreateWindowOptions
 ): BrowserWindow {
     const startTime = Date.now();
+    const isEmptyWindow = options?.empty === true;
+    if (isEmptyWindow) {
+        // The title bar style cannot change after construction, so the empty
+        // window is built with project chrome from the start.
+        isWorkspaceMode = true;
+        workspacePath = null;
+        isOpeningFile = false;
+    }
     try {
         // console.log('[MAIN] Creating window at', new Date().toISOString());
 
@@ -224,10 +237,6 @@ export function createWindow(
             );
         }
         const { x, y, width, height } = resolvedBounds;
-
-        // Passed to the renderer as a query param so it can apply the theme on
-        // first paint; this is the persisted id, extension themes included.
-        const currentTheme = getTheme();
 
         // The canvas colour behind the renderer, painted before any CSS parses.
         // Single source of truth in ThemeManager: it prefers the real --nim-bg
@@ -290,7 +299,7 @@ export function createWindow(
         // Store window and initial state
         windows.set(windowId, window);
         windowStates.set(windowId, {
-            mode: isWorkspaceMode ? 'workspace' : 'document',
+            mode: isEmptyWindow ? 'empty' : isWorkspaceMode ? 'workspace' : 'document',
             filePath: null,
             workspacePath: isWorkspaceMode ? workspacePath : null,
             restorePreviousProjects: options?.restorePreviousProjects,
@@ -298,53 +307,8 @@ export function createWindow(
             documentEdited: false
         });
 
-        // Issue #146: register the workspace path with the nim-asset protocol
-        // so the renderer can render workspace images via `nim-asset://`. This
-        // happens before the renderer mounts, so the allowlist is ready when
-        // image components first render.
         if (isWorkspaceMode && workspacePath) {
-            addNimAssetRoot(workspacePath);
-            addNimPreviewWorkspaceRoot(workspacePath);
-            scheduleAttachmentStagingCleanup(workspacePath);
-        }
-        if (isWorkspaceMode && workspacePath) {
-            if (!documentServices.has(workspacePath)) {
-                const docService = new ElectronDocumentService(workspacePath);
-                documentServices.set(workspacePath, docService);
-                setupDocumentServiceHandlers(resolveDocumentServiceForEvent);
-                // console.log('[MAIN] Created DocumentService for workspace:', workspacePath);
-            }
-            if (!fileSystemServices.has(workspacePath)) {
-                const fileSystemService = new ElectronFileSystemService(workspacePath);
-                fileSystemServices.set(workspacePath, fileSystemService);
-                // Set the file system service globally for the runtime
-                setFileSystemService(fileSystemService);
-                // Also register it in the per-path runtime registry so AI
-                // tool dispatch in inactive rail projects can resolve the
-                // correct workspace's service without falling back to the
-                // global (see fileTools.resolveFileSystemServiceForCall).
-                setFileSystemServiceFor(workspacePath, fileSystemService);
-                // console.log('[MAIN] Created FileSystemService for workspace:', workspacePath);
-            }
-
-            // Track workspace feature first use
-            const featureTracking = FeatureTrackingService.getInstance();
-            if (featureTracking.isFirstUse('workspace')) {
-                const daysSinceInstall = featureTracking.getDaysSinceInstall();
-                AnalyticsService.getInstance().sendEvent('feature_first_use', {
-                    feature: 'workspace',
-                    daysSinceInstall,
-                });
-            }
-
-            // Restore navigation history for this workspace
-            const navHistory = getWorkspaceNavigationHistory(workspacePath);
-            if (navHistory) {
-                navigationHistoryService.restoreNavigationState(windowId, navHistory);
-                // console.log('[MAIN] Restored navigation history for workspace:', workspacePath);
-            }
-
-            // Note: nimbalyst-local directory is created as needed by OnboardingService
+            bindWorkspaceToWindow(window, windowId, workspacePath);
         }
         windowFocusOrder.set(windowId, ++focusOrderCounter); // Track initial focus order
 
@@ -454,15 +418,17 @@ export function createWindow(
         });
 
         window.on('closed', () => {
+            // destroy() skips 'close', so the state may still be registered.
+            const state = savedState ?? windowStates.get(windowId);
+            windowStates.delete(windowId);
             windows.delete(windowId);
             console.info('[WindowLifecycle] Project closed', {
                 windowId: electronWindowId, managedWindowId: windowId, isQuitting,
+                mode: state?.mode,
                 remainingProjectWindows: windows.size,
                 remainingBrowserWindows: BrowserWindow.getAllWindows().length,
             });
-            recoverAfterProjectWindowClosed();
-            // Use saved state from 'close' handler
-            const state = savedState;
+            recoverAfterWindowClosed(state?.mode === 'empty' ? 'empty' : 'project');
             savingWindows.delete(windowId);
             windowFocusOrder.delete(windowId);
             windowDevToolsState.delete(windowId);
@@ -526,11 +492,7 @@ export function createWindow(
         });
 
         // Save session state when window is created
-        import('../session/SessionState').then(({ saveSessionState }) => {
-            setTimeout(async () => {
-                await saveSessionState();
-            }, 1000);
-        });
+        setTimeout(() => requestSessionStateSave(), 1000);
 
         // Update menu when window gains/loses focus
         window.on('focus', () => {
@@ -553,43 +515,7 @@ export function createWindow(
         });
 
         // Load the HTML file with error handling
-        const loadContent = () => {
-            // Add theme to URL query params to prevent flash
-            const themeParam = `theme=${currentTheme}`;
-            // console.log('[WINDOW-MANAGER] Loading window with theme param:', themeParam);
-
-            // Check for explicit renderer URL from environment (for Playwright tests)
-            if (process.env.ELECTRON_RENDERER_URL) {
-                const url = new URL(process.env.ELECTRON_RENDERER_URL);
-                url.searchParams.set('theme', currentTheme);
-                // console.log('[MAIN] Loading from ELECTRON_RENDERER_URL:', url.toString());
-                return window.loadURL(url.toString());
-            } else if (process.env.NODE_ENV === 'development') {
-                // Use VITE_PORT if set (for isolated dev mode), otherwise default to 5273
-                const devPort = process.env.VITE_PORT || '5273';
-                const url = `http://localhost:${devPort}?${themeParam}`;
-                // console.log('[MAIN] Loading from dev server:', url);
-                return window.loadURL(url);
-            } else {
-                // console.log('[MAIN] Loading from built files with theme:', currentTheme);
-                // Use loadFile which handles App Translocation properly
-                // Note: Due to code splitting, __dirname is out/main/chunks/, not out/main/
-                // Use app.getAppPath() to reliably find the renderer
-                const appPath = app.getAppPath();
-                let htmlPath: string;
-                if (app.isPackaged) {
-                    // Packaged: app.asar contains out/ at root
-                    htmlPath = join(appPath, 'out/renderer/index.html');
-                } else if (appPath.includes('/out/main') || appPath.includes('\\out\\main')) {
-                    // Playwright running built output: appPath is out/main
-                    htmlPath = join(appPath, '../renderer/index.html');
-                } else {
-                    // Fallback for other built scenarios
-                    htmlPath = join(appPath, 'out/renderer/index.html');
-                }
-                return window.loadFile(htmlPath, { query: { theme: currentTheme } });
-            }
-        };
+        const loadContent = () => loadWindowRenderer(window, isEmptyWindow ? 'empty' : null);
 
         loadContent().catch(err => {
             console.error('[MAIN] Failed to load window content:', err);
@@ -724,14 +650,12 @@ export function createWindow(
             // Sending it again causes a flash as React re-applies the same theme
             // Only send theme-change when user actually changes theme from menu
 
-            if (isWorkspaceMode && workspacePath) {
-                // Don't send 'workspace-opened' here - the renderer already knows it's in workspace mode
-                // from the initial state. Sending this event causes the tabs to be cleared.
-                // Just start watching the workspace directory for changes
-                setTimeout(() => {
-                    startWorkspaceWatcher(window, workspacePath);
-                }, 100);
-            } else if (!isOpeningFile) {
+            // Don't send 'workspace-opened' to a project window - the renderer
+            // already knows it's in workspace mode from the initial state, and
+            // that event clears the tabs. The workspace watcher is started by
+            // bindWorkspaceToWindow. A project window, and the empty window, never
+            // get an untitled document.
+            if (!isWorkspaceMode && !isOpeningFile) {
                 // Create new untitled document
                 untitledCounter++;
                 const untitledName = untitledCounter === 1 ? 'Untitled' : `Untitled ${untitledCounter}`;
@@ -748,6 +672,161 @@ export function createWindow(
         console.error('Error creating window:', error);
         throw error;
     }
+}
+
+
+/**
+ * Load the renderer into a managed window. `mode` is the renderer's window
+ * mode query (`empty` shows the start page); null loads the normal app, which
+ * reads its project from `get-initial-state`.
+ */
+export function loadWindowRenderer(window: BrowserWindow, mode: 'empty' | null): Promise<void> {
+    // Passed as a query param so the renderer applies the theme on first paint.
+    const currentTheme = getTheme();
+    const query: Record<string, string> = { theme: currentTheme, ...(mode ? { mode } : {}) };
+
+    // Check for explicit renderer URL from environment (for Playwright tests)
+    if (process.env.ELECTRON_RENDERER_URL) {
+        const url = new URL(process.env.ELECTRON_RENDERER_URL);
+        url.searchParams.delete('mode');
+        for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
+        return window.loadURL(url.toString());
+    }
+    if (process.env.NODE_ENV === 'development') {
+        // Use VITE_PORT if set (for isolated dev mode), otherwise default to 5273
+        const devPort = process.env.VITE_PORT || '5273';
+        return window.loadURL(`http://localhost:${devPort}?${new URLSearchParams(query).toString()}`);
+    }
+    // Use loadFile which handles App Translocation properly.
+    // Note: Due to code splitting, __dirname is out/main/chunks/, not out/main/
+    // Use app.getAppPath() to reliably find the renderer
+    const appPath = app.getAppPath();
+    let htmlPath: string;
+    if (app.isPackaged) {
+        // Packaged: app.asar contains out/ at root
+        htmlPath = join(appPath, 'out/renderer/index.html');
+    } else if (appPath.includes('/out/main') || appPath.includes('\\out\\main')) {
+        // Playwright running built output: appPath is out/main
+        htmlPath = join(appPath, '../renderer/index.html');
+    } else {
+        // Fallback for other built scenarios
+        htmlPath = join(appPath, 'out/renderer/index.html');
+    }
+    return window.loadFile(htmlPath, { query });
+}
+
+export interface BindWorkspaceOptions {
+    /**
+     * The window already shows a renderer (the start page). Keep its bounds,
+     * apply the project's devtools state, reload the renderer into the
+     * project, and tell the menu and session save. createWindow passes none of
+     * this: its window was created with the bounds and has not loaded yet.
+     */
+    adopt?: boolean;
+}
+
+/**
+ * Everything that makes a window a project window, for both a new window
+ * (createWindow) and the empty window when a project is chosen from it. One
+ * routine so the two cannot drift.
+ */
+export function bindWorkspaceToWindow(
+    window: BrowserWindow,
+    windowId: number,
+    workspacePath: string,
+    options: BindWorkspaceOptions = {},
+): void {
+    const state = windowStates.get(windowId);
+    if (!state) throw new Error(`bindWorkspaceToWindow: no state for window ${windowId}`);
+    state.mode = 'workspace';
+    state.workspacePath = workspacePath;
+    state.activeWorkspacePath = undefined;
+    state.filePath = null;
+    if (options.adopt) {
+        // The user chose this one project; a restored rail must not replace it.
+        state.restorePreviousProjects = false;
+        state.restoredRail = undefined;
+        if (!window.isDestroyed()) window.setTitle(basename(workspacePath));
+    }
+
+    // Issue #146: register the workspace path with the nim-asset protocol
+    // so the renderer can render workspace images via `nim-asset://`. This
+    // happens before the renderer mounts, so the allowlist is ready when
+    // image components first render.
+    addNimAssetRoot(workspacePath);
+    addNimPreviewWorkspaceRoot(workspacePath);
+    scheduleAttachmentStagingCleanup(workspacePath);
+
+    if (!documentServices.has(workspacePath)) {
+        const docService = new ElectronDocumentService(workspacePath);
+        documentServices.set(workspacePath, docService);
+        setupDocumentServiceHandlers(resolveDocumentServiceForEvent);
+    }
+    if (!fileSystemServices.has(workspacePath)) {
+        const fileSystemService = new ElectronFileSystemService(workspacePath);
+        fileSystemServices.set(workspacePath, fileSystemService);
+        // Set the file system service globally for the runtime
+        setFileSystemService(fileSystemService);
+        // Also register it in the per-path runtime registry so AI
+        // tool dispatch in inactive rail projects can resolve the
+        // correct workspace's service without falling back to the
+        // global (see fileTools.resolveFileSystemServiceForCall).
+        setFileSystemServiceFor(workspacePath, fileSystemService);
+    }
+
+    // Track workspace feature first use
+    const featureTracking = FeatureTrackingService.getInstance();
+    if (featureTracking.isFirstUse('workspace')) {
+        const daysSinceInstall = featureTracking.getDaysSinceInstall();
+        AnalyticsService.getInstance().sendEvent('feature_first_use', {
+            feature: 'workspace',
+            daysSinceInstall,
+        });
+    }
+
+    // Restore navigation history for this workspace
+    const navHistory = getWorkspaceNavigationHistory(workspacePath);
+    if (navHistory) {
+        navigationHistoryService.restoreNavigationState(windowId, navHistory);
+    }
+
+    // Watch the workspace directory once the project renderer has loaded. For
+    // the empty window that is the load started below, not the start page's.
+    window.webContents.once('did-finish-load', () => {
+        setTimeout(() => {
+            if (!window.isDestroyed()) startWorkspaceWatcher(window, workspacePath);
+        }, 100);
+    });
+
+    setTimeout(() => {
+        // Start watching workspace MCP config after the open returns.
+        try {
+            getMcpConfigService()?.startWatchingWorkspaceConfig(workspacePath);
+        } catch (error) {
+            // Opening the workspace must continue.
+            console.error('[MCP] Failed to start watching workspace config:', error);
+        }
+        // Team match, tracker sync, local numbers, tracker schema: installed at
+        // startup (workspaceBackgroundInit.ts), idempotent per workspace.
+        runWorkspaceBackgroundInit(workspacePath);
+    }, 0);
+
+    if (!options.adopt) return;
+
+    // The window keeps its position and size: the user is looking at it, and
+    // jumping to where this project was last open would move it out from under
+    // them. Moving or closing it saves these bounds for the project as usual.
+    const savedState = getWorkspaceWindowState(workspacePath);
+    if (savedState?.devToolsOpen) {
+        window.webContents.once('did-finish-load', () => {
+            if (!window.isDestroyed()) window.webContents.openDevTools();
+        });
+    }
+
+    loadWindowRenderer(window, null).catch((error) => {
+        console.error('[MAIN] Failed to load project into the empty window:', error);
+    });
+    notifyWorkspaceBoundToWindow(window, workspacePath);
 }
 
 // Find window by file path
@@ -799,7 +878,7 @@ export function findWorkspaceWindowMatch(workspacePath: string): WorkspaceWindow
     const candidates: WorkspaceWindowCandidate[] = [];
     for (const [windowId] of windows) {
         const state = windowStates.get(windowId);
-        if (!state) continue;
+        if (!state || state.mode === 'empty') continue;
         candidates.push({
             windowId,
             workspacePath: state.workspacePath,

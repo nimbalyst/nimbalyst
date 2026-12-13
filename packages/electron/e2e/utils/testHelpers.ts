@@ -184,14 +184,14 @@ export const PLAYWRIGHT_TEST_SELECTORS = {
   trustIndicatorTrusted: '.trust-indicator.trusted',
   trustIndicatorUntrusted: '.trust-indicator.untrusted',
   trustMenu: '.trust-menu',
-  trustToast: '.project-trust-toast',
-  trustToastOverlay: '.project-trust-toast-overlay',
-  trustToastModeBtn: '.project-trust-toast-mode-btn',
-  trustToastSmartPermissions: '.project-trust-toast-mode-btn:has-text("Smart Permissions")',
-  trustToastAlwaysAllow: '.project-trust-toast-mode-btn:has-text("Always Allow")',
-  trustToastSaveButton: '.project-trust-toast-save',
-  trustToastCancelButton: '.project-trust-toast-cancel',
-  trustToastDontTrustButton: '.project-trust-toast-dont-trust',
+  // Bottom trust notice (non-blocking) and the choices dialog its Change/Choose opens
+  trustNotice: '[data-testid="project-trust-notice"]',
+  trustNoticeConfirm: '[data-testid="project-trust-notice-confirm"]',
+  trustNoticeChoose: '[data-testid="project-trust-notice-choose"]',
+  trustNoticeDismiss: '[data-testid="project-trust-notice-dismiss"]',
+  trustChoicesDialog: '[data-testid="project-trust-choices"]',
+  trustChoicesSave: '[data-testid="project-trust-choices-save"]',
+  trustChoicesCancel: '[data-testid="project-trust-choices"] .project-trust-toast-cancel',
 
   // Permission confirmation (inline tool permission request)
   permissionConfirmation: '.tool-permission-confirmation',
@@ -872,76 +872,27 @@ export async function isTabVisible(page: Page, fileName: string): Promise<boolea
 }
 
 /**
- * Trust workspace with Smart Permissions mode via the trust toast
- * Use this at the start of tests that need a trusted workspace
+ * Set the workspace to "Ask every time" (the former Smart Permissions mode) as
+ * the user's choice, so agent tool calls raise permission prompts.
+ *
+ * There is no blocking trust modal any more: a never-configured test folder
+ * (permissionMode 'none') gets Agent-verified automatically plus a non-blocking
+ * bottom notice. This writes the "Ask every time" choice through the same two
+ * IPC calls the trust choices dialog's Save makes (persistProjectTrustChoice),
+ * then clears the notice if it is showing. The trust UI itself is covered by
+ * permissions/permissions.spec.ts.
  */
-export async function trustWorkspaceSmartPermissions(page: Page): Promise<void> {
-  const trustToast = page.locator(PLAYWRIGHT_TEST_SELECTORS.trustToast);
+export async function trustWorkspaceSmartPermissions(page: Page, workspacePath: string): Promise<void> {
+  await page.evaluate(async (wsPath) => {
+    await window.electronAPI.invoke('permissions:setPermissionMode', wsPath, 'ask');
+    await window.electronAPI.invoke('permissions:setAllowAllUsesClassifier', wsPath, false);
+  }, workspacePath);
 
-  // Wait for toast to appear (it shows for new untrusted workspaces)
-  try {
-    await expect(trustToast).toBeVisible({ timeout: 5000 });
-  } catch {
-    // Toast may have already been dismissed or workspace already trusted
-    return;
+  const notice = page.locator(PLAYWRIGHT_TEST_SELECTORS.trustNotice);
+  if (await notice.isVisible().catch(() => false)) {
+    await notice.locator(PLAYWRIGHT_TEST_SELECTORS.trustNoticeDismiss).click();
+    await expect(notice).not.toBeVisible({ timeout: 3000 });
   }
-
-  // Smart Permissions is selected by default, but click it to be sure
-  await page.locator(PLAYWRIGHT_TEST_SELECTORS.trustToastSmartPermissions).click();
-  await page.waitForTimeout(300);
-
-  // Click "Trust Project" to save the selection
-  await page.locator(PLAYWRIGHT_TEST_SELECTORS.trustToastSaveButton).click();
-  await page.waitForTimeout(500);
-
-  // Wait for toast to dismiss
-  await expect(trustToast).not.toBeVisible({ timeout: 3000 });
-}
-
-/**
- * Trust workspace with Always Allow mode via the trust toast
- * Use this at the start of tests that need unrestricted agent access
- */
-export async function trustWorkspaceAlwaysAllow(page: Page): Promise<void> {
-  const trustToast = page.locator(PLAYWRIGHT_TEST_SELECTORS.trustToast);
-
-  // Wait for toast to appear (it shows for new untrusted workspaces)
-  try {
-    await expect(trustToast).toBeVisible({ timeout: 5000 });
-  } catch {
-    // Toast may have already been dismissed or workspace already trusted
-    return;
-  }
-
-  // Click Always Allow option to select it
-  await page.locator(PLAYWRIGHT_TEST_SELECTORS.trustToastAlwaysAllow).click();
-  await page.waitForTimeout(300);
-
-  // Click "Trust Project" to save the selection
-  await page.locator(PLAYWRIGHT_TEST_SELECTORS.trustToastSaveButton).click();
-  await page.waitForTimeout(500);
-
-  // Wait for toast to dismiss
-  await expect(trustToast).not.toBeVisible({ timeout: 3000 });
-}
-
-/**
- * Dismiss trust toast without trusting (click outside)
- */
-export async function dismissTrustToast(page: Page): Promise<void> {
-  const trustToast = page.locator(PLAYWRIGHT_TEST_SELECTORS.trustToast);
-
-  const isVisible = await trustToast.isVisible().catch(() => false);
-  if (!isVisible) {
-    return;
-  }
-
-  // Click outside the toast on the overlay
-  const overlay = page.locator(PLAYWRIGHT_TEST_SELECTORS.trustToastOverlay);
-  await overlay.click({ position: { x: 10, y: 10 } });
-  await page.waitForTimeout(500);
-
-  await expect(trustToast).not.toBeVisible({ timeout: 3000 });
 }
 
 /**

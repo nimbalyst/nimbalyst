@@ -591,7 +591,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Multi-project rail with an optional "Allow unlimited projects" setting. The default is eight projects per window; enabling unlimited projects can use more memory and CPU. Turning it off keeps current and restored projects open.
 - Reorder project rail icons by dragging, Move up/down, or Sort by name; order persists without changing the active project.
 - Drag a project from one window's rail to another window's rail to move it there, or drop it outside every window to open it in a new window at that spot. A window whose last project is dragged away closes.
-- Project Manager (Cmd+P)
+- Start page (Cmd+P): a window with no project shows Open folder, New project, recent projects, your agents and a tutorial link; choosing a project turns that same window into the project window
 - System tray with session status and click-to-navigate
 - macOS menu bar fleet monitoring -- follow active sessions, see which need attention, and open them from the menu bar
 - Dock badge for sessions needing attention
@@ -604,8 +604,13 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 
 ## Onboarding & Help
 
-- Unified onboarding wizard
-- Ready-made tutorial project with documents, data, designs, plans, and example sessions, available on first launch and from the Project Manager or Help menu
+- First-run setup on the start page: Developer or Standard mode (Developer preselected, with what it adds) and an optional "How did you hear about Nimbalyst?"; nothing has to be answered before opening a project
+- Agent readiness: Nimbalyst detects which coding agents are installed and signed in and shows them on the start page ("Your agents"), in the composer when the selected agent is signed out, and in the model picker; detected OpenCode and Copilot get an Enable button
+- One-click Claude sign-in from the start page, the composer and the login prompt in a transcript, with the terminal sign-in kept as "More sign-in options"
+- A first session starts on Codex, with a line saying so, when Claude Agent is signed out and Codex is ready
+- A project with no session selected shows a composer in Agent mode, with starter prompts that fill the box while the project has no sessions; a new install's first project opens in Agent mode
+- Trust notice at the bottom of a project window instead of a blocking prompt: a folder with no trust choice, no `.mcp.json` and no `.claude` settings file gets Agent-verified by default when the agent is Claude Agent or Codex; any other case holds the first message until one click in the notice
+- Ready-made tutorial project with documents, data, designs, plans, and example sessions, available from the start page and the Help menu
 - Walkthrough guide system (multi-step floating guides)
 - Contextual tips system (targeted tip cards: floating, empty-transcript inline, and Files empty state; All Tips dialog)
 - Files-mode empty state with New file and Ask-the-agent action cards, example prompt chips, and rotating tips

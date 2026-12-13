@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -16,12 +17,12 @@ import * as path from 'path';
  * the real filesystem, so the tests build actual `.git` markers in a temp tree.
  */
 
-const store = new Map<string, { permissionMode: string | null }>();
+const store = new Map<string, { permissionMode: string | null; allowAllUsesClassifier?: boolean; trustSource?: 'default' | 'user' }>();
 
 vi.mock('../../utils/store', () => ({
   getAgentPermissions: (p: string) => store.get(p),
   saveAgentPermissions: (p: string, v: { permissionMode: string | null }) => {
-    store.set(p, v);
+    store.set(p, { ...v });
   },
 }));
 
@@ -143,5 +144,95 @@ describe('PermissionService inheritance through a symlinked checkout (#1419)', (
     if (!symlinksSupported) return;
     expect(service.getPermissionMode(openedWorktree)).toBe(null);
     expect(service.isWorkspaceTrusted(openedProject)).toBe(false);
+  });
+});
+
+describe('PermissionService automatic default trust (plan section 4)', () => {
+  let tmpRoot: string;
+  const service = PermissionService.getInstance();
+
+  beforeEach(() => {
+    store.clear();
+    delete process.env.NIMBALYST_PERMISSION_MODE;
+    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nim-default-trust-'));
+    fs.mkdirSync(path.join(tmpRoot, '.git'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('sets Agent-verified, marked as the default, on a never-configured folder', () => {
+    expect(service.applyDefaultTrust(tmpRoot)).toBe('applied');
+    expect(store.get(tmpRoot)).toEqual({ permissionMode: 'bypass-all', allowAllUsesClassifier: true, trustSource: 'default' });
+    expect(service.getTrustState(tmpRoot)).toMatchObject({ permissionMode: 'bypass-all', trustSource: 'default', neverConfigured: false });
+  });
+
+  it('never re-trusts a folder the user untrusted (stored null is not "never configured")', () => {
+    store.set(tmpRoot, { permissionMode: 'bypass-all', allowAllUsesClassifier: true });
+    service.revokeWorkspaceTrust(tmpRoot);
+    expect(store.get(tmpRoot)?.permissionMode).toBeNull();
+
+    expect(service.applyDefaultTrust(tmpRoot)).toBe('configured');
+    expect(store.get(tmpRoot)?.permissionMode).toBeNull();
+    expect(service.getTrustState(tmpRoot)).toMatchObject({ permissionMode: null, neverConfigured: false, trustSource: 'user' });
+  });
+
+  it.each(['.mcp.json', path.join('.claude', 'settings.json'), path.join('.claude', 'settings.local.json')])(
+    'does not apply the default to a folder with its own configuration (%s)',
+    (file) => {
+      fs.mkdirSync(path.join(tmpRoot, '.claude'), { recursive: true });
+      fs.writeFileSync(path.join(tmpRoot, file), '{}');
+      expect(service.applyDefaultTrust(tmpRoot)).toBe('own-configuration');
+      expect(store.has(tmpRoot)).toBe(false);
+      expect(service.getTrustState(tmpRoot)).toMatchObject({ permissionMode: null, neverConfigured: true, hasOwnConfiguration: true });
+    },
+  );
+
+  it('leaves an explicit user choice exactly as it was', () => {
+    store.set(tmpRoot, { permissionMode: 'ask', allowAllUsesClassifier: false });
+    expect(service.applyDefaultTrust(tmpRoot)).toBe('configured');
+    expect(store.get(tmpRoot)).toEqual({ permissionMode: 'ask', allowAllUsesClassifier: false });
+    expect(service.getTrustState(tmpRoot).trustSource).toBe('user');
+  });
+
+  it('turns a default-sourced record into a user choice when the user picks a mode', () => {
+    service.applyDefaultTrust(tmpRoot);
+    service.setPermissionMode(tmpRoot, 'bypass-all');
+    service.setAllowAllUsesClassifier(tmpRoot, true);
+    expect(service.getTrustState(tmpRoot)).toMatchObject({ permissionMode: 'bypass-all', trustSource: 'user' });
+  });
+
+  it('does not touch a subfolder of a project the user already trusted', () => {
+    store.set(tmpRoot, { permissionMode: 'allow-all' });
+    const sub = path.join(tmpRoot, 'src');
+    fs.mkdirSync(sub);
+    expect(service.applyDefaultTrust(sub)).toBe('configured');
+    expect(store.has(sub)).toBe(false);
+  });
+
+  it('P1: the default-applied notice is pending until handled, and handled survives later reads', () => {
+    service.applyDefaultTrust(tmpRoot);
+    expect(service.getTrustState(tmpRoot).defaultNoticePending).toBe(true);
+    // A second open answers 'configured' but the notice is still owed.
+    expect(service.applyDefaultTrust(tmpRoot)).toBe('configured');
+    expect(service.getTrustState(tmpRoot).defaultNoticePending).toBe(true);
+
+    service.markDefaultTrustNoticeHandled(tmpRoot);
+    expect(store.get(tmpRoot)).toMatchObject({ permissionMode: 'bypass-all', trustSource: 'default', defaultNoticeHandled: true });
+    expect(service.getTrustState(tmpRoot)).toMatchObject({ trustSource: 'default', defaultNoticePending: false });
+  });
+
+  it('P1: marking the notice handled never touches a user choice', () => {
+    store.set(tmpRoot, { permissionMode: 'ask', allowAllUsesClassifier: false });
+    service.markDefaultTrustNoticeHandled(tmpRoot);
+    expect(store.get(tmpRoot)).toEqual({ permissionMode: 'ask', allowAllUsesClassifier: false });
+    expect(service.getTrustState(tmpRoot).defaultNoticePending).toBe(false);
+  });
+
+  it('writes nothing under the E2E permission override', () => {
+    process.env.NIMBALYST_PERMISSION_MODE = 'allow-all';
+    expect(service.applyDefaultTrust(tmpRoot)).toBe('test-override');
+    expect(store.has(tmpRoot)).toBe(false);
   });
 });

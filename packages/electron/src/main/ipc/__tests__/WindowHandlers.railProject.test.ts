@@ -30,7 +30,8 @@ vi.mock('../../window/windowState', async () => {
   const actual = await vi.importActual<typeof import('../../window/windowState')>('../../window/windowState');
   return { ...actual, windows, windowStates };
 });
-vi.mock('../../utils/store', () => ({ getAttachedFolders: () => [] }));
+const onboarding = vi.hoisted(() => ({ state: { unifiedOnboardingCompleted: undefined as boolean | undefined } }));
+vi.mock('../../utils/store', () => ({ getAttachedFolders: () => [], getOnboardingState: () => onboarding.state }));
 vi.mock('../../utils/systemShell', () => ({ systemShell: { openPath } }));
 vi.mock('../../services/SyncManager', () => ({
   reportDesktopActivity: vi.fn(),
@@ -97,5 +98,24 @@ describe('window handlers in a project-rail window', () => {
     const tempPath = (openPath.mock.calls[0] as unknown as [string])[0];
     expect(dirname(tempPath)).toBe(join(projectB, 'staging', 'images'));
     expect(existsSync(tempPath)).toBe(true);
+  });
+});
+
+describe('get-initial-state for the start page window', () => {
+  beforeEach(() => {
+    handlers.clear();
+    registerWindowHandlers();
+    windowStates.set(1, { mode: 'empty', workspacePath: null });
+  });
+  afterEach(() => windowStates.clear());
+
+  it.each([
+    [undefined, true],
+    [false, true],
+    [true, false],
+  ] as const)('with onboarding completed=%s reports setupPending=%s', (completed, setupPending) => {
+    // Setup shows until the first project opens, not only on the first launch.
+    onboarding.state = { unifiedOnboardingCompleted: completed };
+    expect(handlers.get('get-initial-state')!({ sender: {} })).toEqual({ mode: 'empty', setupPending, safeMode: false });
   });
 });

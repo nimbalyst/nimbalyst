@@ -216,9 +216,8 @@ describe('tray window recovery (#1609)', () => {
     dispose = initializeApplicationWindowRecovery({
       isQuitting: () => false,
       getPreferredProjectWindow: () => preferred as never,
-      getWorkspaceManagerWindow: () => null,
-      createWorkspaceManagerWindow: createManager,
-      wasWorkspaceManagerManuallyClosed: () => false,
+      getEmptyWindow: () => null,
+      createEmptyWindow: createManager,
     });
   });
 
@@ -262,7 +261,7 @@ describe('tray window recovery (#1609)', () => {
     expect(older.webContents.send).not.toHaveBeenCalled();
   });
 
-  it.each(['open', 'new-session', 'session'])('opens Project Manager for %s when only auxiliary windows remain', (action) => {
+  it.each(['open', 'new-session', 'session'])('opens the start page for %s when only auxiliary windows remain', (action) => {
     const auxiliary = { isDestroyed: () => false, show: vi.fn(), focus: vi.fn(), webContents: { send: vi.fn() } };
     browserGetAllWindows.mockReturnValue([auxiliary]);
     findWindowByWorkspaceMock.mockReturnValue(null);

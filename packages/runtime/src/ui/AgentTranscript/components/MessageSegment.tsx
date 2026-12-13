@@ -5,7 +5,7 @@ import { ChildSessionUpdateCard } from './ChildSessionUpdateCard';
 import type { ChildUpdateDisplay } from '../utils/parseChildSessionUpdate';
 import { JSONViewer } from './JSONViewer';
 import { DiffViewer } from './DiffViewer';
-import { LoginRequiredWidget } from './LoginRequiredWidget';
+import { LoginRequiredWidget, useLoginRequiredActions } from './LoginRequiredWidget';
 import { OpenAIAuthWidget } from './OpenAIAuthWidget';
 import { CodexAuthRequiredWidget } from './CodexAuthRequiredWidget';
 import { ContextLimitWidget } from './ContextLimitWidget';
@@ -63,6 +63,8 @@ export const MessageSegment = React.memo(function MessageSegment({
   provider,
   workspacePath
 }: MessageSegmentProps) {
+  // Host-supplied sign-in actions (one-click sign-in, other ready agents).
+  const loginActions = useLoginRequiredActions() ?? {};
   const [isDiffExpanded, setDiffExpanded] = useState(false);
   const gallery = useTranscriptImageGallery();
   const [enlargedImage, setEnlargedImage] = useState<ChatAttachment | null>(null);
@@ -231,7 +233,7 @@ export const MessageSegment = React.memo(function MessageSegment({
 
     // If it's a login-required message, render the special widget (only if allowed)
     if (isLoginRequired && !isUser && shouldShowLoginWidget) {
-      return <LoginRequiredWidget workspacePath={workspacePath} />;
+      return <LoginRequiredWidget workspacePath={workspacePath} {...loginActions} />;
     }
 
     // If it's a login-required message but we shouldn't show the widget, render nothing
@@ -400,7 +402,7 @@ export const MessageSegment = React.memo(function MessageSegment({
 
     // If it's a login-required error, render the special widget (only if allowed)
     if (isLoginRequired && shouldShowLoginWidget) {
-      return <LoginRequiredWidget workspacePath={workspacePath} />;
+      return <LoginRequiredWidget workspacePath={workspacePath} {...loginActions} />;
     }
 
     // If it's a login-required error but we shouldn't show widget, render nothing

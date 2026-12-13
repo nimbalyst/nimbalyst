@@ -47,14 +47,16 @@ import {
 import { ConfirmDialog } from './components/ConfirmDialog/ConfirmDialog';
 import { GlobalHistoryDialog } from './components/HistoryDialog';
 // NOTE: DiscordInvitation, KeyboardShortcutsDialog, ApiKeyDialog now managed by DialogProvider
-// NOTE: WindowsClaudeCodeWarning now managed by DialogProvider
 // NOTE: ErrorDialog now managed by DialogProvider
 import { ErrorToastContainer } from './components/ErrorToast/ErrorToast';
 import { ExtensionPermissionPrompt } from './components/ExtensionPermissions/ExtensionPermissionPrompt';
 import { errorNotificationService } from './services/ErrorNotificationService';
 // NOTE: ProjectSelectionDialog now managed by DialogProvider
-// NOTE: Project-window UnifiedOnboarding is managed by DialogProvider.
-import { WorkspaceManagerOnboarding } from './components/WorkspaceManager/WorkspaceManagerOnboarding';
+import { EmptyWindowApp } from './components/WorkspaceManager/EmptyWindowApp';
+
+// The empty window (no project yet) loads with `?mode=empty` and shows the
+// start page. Main reloads it into the project when one is chosen.
+const isEmptyWindow = new URLSearchParams(window.location.search).get('mode') === 'empty';
 import { AIUsageReport } from './components/AIUsageReport';
 import { YearInReview } from './components/YearInReview';
 import { DatabaseBrowser } from './components/DatabaseBrowser/DatabaseBrowser';
@@ -378,7 +380,7 @@ export default function App() {
   // if (import.meta.env.DEV) console.log('[App] render');
 
    // IMPORTANT: This state must be declared before the useEffect that uses it
-  // and before any conditional early returns (workspace-manager, usage-report, etc.)
+  // and before any conditional early returns (empty, usage-report, etc.)
   const [extensionsReady, setExtensionsReady] = useState(false);
 
   // Initialize dialog system (must run early, before any dialogs are opened)
@@ -429,8 +431,9 @@ export default function App() {
   useEffect(() => {
     // Multi-project rail state — fire-and-forget so legacy single-project
     // startup is not blocked by IPC. The rail consumers re-render when the
-    // atoms hydrate.
-    initOpenProjects();
+    // atoms hydrate. The start page has no rail: running this there would
+    // restore and re-save the rail with no project to own it.
+    if (!isEmptyWindow) initOpenProjects();
     initWorkspaceStatePruner();
 
     // Extension-contributed agent provider ids are registered with
@@ -599,19 +602,8 @@ export default function App() {
   // Document context hook needs to be after tabs - will declare after special window modes
 
   // Handle special window modes
-  if (windowMode === 'workspace-manager') {
-    // Set window title for Workspace Manager
-    React.useEffect(() => {
-      if (window.electronAPI) {
-        window.electronAPI.setTitle('Project Manager - Nimbalyst');
-      }
-    }, []);
-    return (
-      <WorkspaceManagerOnboarding
-        showOnboarding={urlParams.get('onboarding') === '1'}
-        safeMode={urlParams.get('safeMode') === '1'}
-      />
-    );
+  if (windowMode === 'empty') {
+    return <EmptyWindowApp />;
   }
 
   if (windowMode === 'usage-report') {
@@ -687,13 +679,11 @@ export default function App() {
   // NOTE: fileTree, sidebarWidth, isNewFileDialogOpen, newFileDirectory, isHistoryDialogOpen moved to EditorMode
   // NOTE: Navigation dialogs (QuickOpen, SessionQuickOpen, PromptQuickOpen, ProjectQuickOpen) are now managed by DialogProvider
   // NOTE: KeyboardShortcutsDialog, DiscordInvitation, FeedbackIntakeDialog, ApiKeyDialog are now managed by DialogProvider
-  // NOTE: WindowsClaudeCodeWarning now managed by DialogProvider via useOnboarding hook
   // Force show trust toast (when user wants to change permission mode)
   const [forceShowTrustToast, setForceShowTrustToast] = useState(false);
   const [sessionToLoad, setSessionToLoad] = useState<{ sessionId: string; workspacePath?: string } | null>(null);
   // NOTE: diffError and projectSelection are now managed by DialogProvider
 
-  // NOTE: UnifiedOnboarding state now managed by DialogProvider via useOnboarding hook
 
   // Claude commands install toast state
   // Commands toast removed - commands now provided via extension-based claude plugins
@@ -948,7 +938,7 @@ export default function App() {
   const goBack = useCallback(() => { if (!navigatePagesHistory(-1)) goBackInWindow(); }, [goBackInWindow]);
   const goForward = useCallback(() => { if (!navigatePagesHistory(1)) goForwardInWindow(); }, [goForwardInWindow]);
 
-  // Onboarding dialogs (UnifiedOnboarding, WindowsClaudeCodeWarning) - managed via DialogProvider
+  // First-run completion and platform prompts (Rosetta, migration consent)
   useOnboarding({
     workspacePath,
     workspaceMode,
@@ -3392,8 +3382,6 @@ export default function App() {
         onCancel={confirmDialog.handleCancel}
       />
       {/* DiscordInvitation is now managed by DialogProvider */}
-      {/* WindowsClaudeCodeWarning is now managed by DialogProvider via useOnboarding hook */}
-      {/* UnifiedOnboarding is now managed by DialogProvider via useOnboarding hook */}
       {/* ClaudeCommandsToast removed - commands now via extension-based plugins */}
       <ErrorToastContainer />
       <DictationPendingOverlay />

@@ -20,7 +20,7 @@ export interface ProjectMoveJob {
 }
 
 // Keyed by oldPath. Finished jobs stay until the next move of that path so a
-// Project Manager window opened after completion still sees the result.
+// start page window opened after completion still sees the result.
 const moveJobs = new Map<string, ProjectMoveJob>();
 
 function broadcastMoveJob(job: ProjectMoveJob): void {
@@ -101,7 +101,7 @@ export function registerProjectMigrationHandlers() {
     return { started: true };
   });
 
-  /** Moves that are running or finished since launch, for a newly opened Project Manager */
+  /** Moves that are running or finished since launch, for a newly opened start page */
   safeHandle('project:move-jobs', async () => [...moveJobs.values()]);
 
   /**

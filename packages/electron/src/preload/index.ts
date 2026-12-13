@@ -1,7 +1,6 @@
 import type { OrganizationDirectoryResult } from '../shared/organizationDirectory';
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { createIpcSubscriber } from './ipcSubscriptions.ts';
-import {ClaudeForWindowsInstallation} from "../main/services/CLIManager.ts";
 import type { GhCliStatus } from '../main/services/GhCliDetector.ts';
 import type { ProjectMoveJob } from '../main/ipc/ProjectMigrationHandlers.ts';
 import type { GitStatusChangedPayload } from '../main/services/GitStatusRefreshCoordinator.ts';
@@ -651,7 +650,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   cliUpgrade: (tool: string) => ipcRenderer.invoke('cli:upgrade', tool),
   cliCheckNpmAvailable: () => ipcRenderer.invoke('cli:checkNpmAvailable'),
   cliInstallNodeJs: () => ipcRenderer.invoke('cli:installNodeJs'),
-  cliCheckClaudeCodeWindowsInstallation: (): Promise<ClaudeForWindowsInstallation> => ipcRenderer.invoke('cli:checkClaudeCodeWindowsInstallation'),
 
   // AI event listeners (new)
   onAIStreamResponse: (callback: (data: any) => void) => {
@@ -909,13 +907,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('transcript:get-tail-messages', sessionId, count) as Promise<any[]>,
   },
 
-  // Workspace Manager
+  // Start page (the empty window) and project opening
   workspaceManager: {
     getRecentWorkspaces: () => ipcRenderer.invoke('workspace-manager:get-recent-workspaces'),
     getWorkspaceStats: (workspacePath: string) => ipcRenderer.invoke('workspace-manager:get-workspace-stats', workspacePath),
     openFolderDialog: () => ipcRenderer.invoke('workspace-manager:open-folder-dialog'),
     createWorkspaceDialog: () => ipcRenderer.invoke('workspace-manager:create-workspace-dialog'),
-    openWorkspace: (workspacePath: string) => ipcRenderer.invoke('workspace-manager:open-workspace', workspacePath),
+    openWorkspace: (workspacePath: string, options?: { forceNewWindow?: boolean; method?: 'open_folder' | 'new_project' | 'recent' | 'drag_drop' }) =>
+      ipcRenderer.invoke('workspace-manager:open-workspace', workspacePath, options),
     removeRecent: (workspacePath: string) => ipcRenderer.invoke('workspace-manager:remove-recent', workspacePath),
     getOpenWorkspaces: () => ipcRenderer.invoke('workspace-manager:get-open-workspaces') as Promise<string[]>,
   },

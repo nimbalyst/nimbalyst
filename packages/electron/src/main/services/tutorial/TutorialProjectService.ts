@@ -6,15 +6,12 @@ import type {
   TutorialStatusResult,
 } from "../../../shared/tutorial";
 import {
-  addToRecentItems,
-  getWorkspaceWindowState,
   saveAgentPermissions,
   setWorkspaceTrusted,
   updateWorkspaceState,
   type WorkspaceState,
 } from "../../utils/store";
-import { createWindow } from "../../window/WindowManager";
-import { reuseOpenWorkspaceWindow } from "../../window/reuseOpenWorkspaceWindow";
+import { openProjectWindow } from "../../window/EmptyWindow";
 import { seedTutorialSessions } from "./TutorialSessionSeeder";
 import {
   deleteTutorialTrackers,
@@ -55,12 +52,11 @@ export interface TutorialProjectServiceDependencies {
     workspacePath: string,
     updater: WorkspaceStateUpdater
   ) => WorkspaceState;
-  getWorkspaceWindowState: typeof getWorkspaceWindowState;
-  createWindow: typeof createWindow;
-  /** Brings forward the window holding the project and switches its rail to it; null when none does. */
-  reuseOpenWorkspaceWindow: (workspacePath: string) => unknown | null;
-  addToRecentItems: typeof addToRecentItems;
-  closeWorkspaceManagerWindow: () => void;
+  /**
+   * Opens the project the way every other open path does: focus the window
+   * that has it, else bind the start page window, else create one.
+   */
+  openProjectWindow: (workspacePath: string) => unknown;
   seedTutorialTrackers: (
     workspacePath: string
   ) => Promise<SeededTutorialTracker[]>;
@@ -84,11 +80,10 @@ const defaultDependencies: TutorialProjectServiceDependencies = {
   setWorkspaceTrusted,
   saveAgentPermissions,
   updateWorkspaceState,
-  getWorkspaceWindowState,
-  createWindow,
-  reuseOpenWorkspaceWindow,
-  addToRecentItems,
-  closeWorkspaceManagerWindow: () => undefined,
+  openProjectWindow: (workspacePath) =>
+    openProjectWindow(workspacePath, {
+      analytics: { source: "tutorial", method: "tutorial" },
+    }),
   seedTutorialTrackers,
   deleteTutorialTrackers,
   seedTutorialSessions: async (workspacePath, trackerReferences) => {
@@ -360,26 +355,10 @@ export class TutorialProjectService {
   }
 
   private openProject(workspacePath: string): void {
-    // The tutorial can be started repeatedly (Help menu, Workspace Manager),
-    // so focus the window that already has it rather than opening a duplicate.
-    // That window may be showing another rail project; it switches to this one.
-    if (!this.dependencies.reuseOpenWorkspaceWindow(workspacePath)) {
-      const savedState =
-        this.dependencies.getWorkspaceWindowState(workspacePath);
-      this.dependencies.createWindow(
-        false,
-        true,
-        workspacePath,
-        savedState?.bounds
-      );
-    }
-
-    this.dependencies.addToRecentItems(
-      "workspaces",
-      workspacePath,
-      path.basename(workspacePath)
-    );
-    this.dependencies.closeWorkspaceManagerWindow();
+    // The tutorial can be started repeatedly (Help menu, start page), so the
+    // helper focuses the window that already has it rather than opening a
+    // duplicate; that window may be showing another rail project and switches.
+    this.dependencies.openProjectWindow(workspacePath);
   }
 
   private errorMessage(error: unknown): string {

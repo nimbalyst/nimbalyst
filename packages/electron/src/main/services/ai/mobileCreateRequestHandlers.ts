@@ -2,7 +2,8 @@ import type { BrowserWindow } from 'electron';
 import * as fs from 'fs';
 import { logger } from '../../utils/logger';
 import { getDefaultAIModel } from '../../utils/store';
-import { createWindow, findWindowByWorkspace } from '../../window/WindowManager';
+import { findWindowByWorkspace } from '../../window/WindowManager';
+import { openProjectWindow } from '../../window/EmptyWindow';
 import { getLocalHostDeviceId, isTargetedAtAnotherDevice, stampSessionHost } from './sessionHostAttribution';
 import type { SessionManager } from '@nimbalyst/runtime/ai/server';
 import { resolveProviderFromModel } from '@nimbalyst/runtime/ai/modelLabels';
@@ -252,7 +253,7 @@ export function registerMobileCreateSessionHandler(
         // request.projectId should be a workspace path - check if it exists on disk
         if (fs.existsSync(request.projectId)) {
           logger.main.info('[MobileSync] Opening workspace for mobile session creation:', request.projectId);
-          const newWindow = createWindow(false, true, request.projectId);
+          const newWindow = openProjectWindow(request.projectId).window;
 
           // Wait for the window to finish loading
           await new Promise<void>((resolve) => {

@@ -68,6 +68,26 @@ describe('window mode hydration', () => {
     expect(invoke.mock.calls.some(([channel]) => channel === 'workspace:update-state')).toBe(false);
   });
 
+  it.each([
+    ['no file queued', [], 'agent'],
+    ['a file queued for this window', [{ requestId: 1, path: '/new-project/notes.md', workspacePath: '/new-project' }], 'files'],
+  ] as const)('opens a project with no saved mode in the right mode with %s', async (_label, pending, expected) => {
+    // A first project opens in Agent mode; one opened to show a file from
+    // Finder or the CLI lands in Files mode with that file.
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel === 'workspace:get-state') return { activeMode: undefined };
+      if (channel === 'file:pending-opens') return pending;
+      return undefined;
+    });
+    vi.stubGlobal('window', { electronAPI: { invoke } });
+    store.set(activeWorkspacePathAtom, '/new-project');
+    await initWindowMode('/new-project');
+    expect(store.get(windowModeAtom)).toBe(expected);
+    // Persisted so main's Cmd+N reads the same mode.
+    expect(invoke.mock.calls.filter(([channel]) => channel === 'workspace:update-state'))
+      .toEqual([['workspace:update-state', '/new-project', { activeMode: expected }]]);
+  });
+
   it.each<ContentMode>(['files', 'agent', 'tracker', 'collab', 'org', 'pr-review', 'settings'])(
     'reveals %s through fullscreen, sidebar, and bottom panels even when already selected',
     (mode) => {

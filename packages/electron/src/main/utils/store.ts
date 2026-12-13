@@ -169,6 +169,8 @@ interface AppStoreSchema {
   loggerConfig?: unknown;
   // Community popup tracking
   launchCount?: number;
+  // `agent_readiness_reported` fires once per install.
+  agentReadinessReported?: boolean;
   discordInvitationDismissed?: boolean;
   communityPopupDismissed?: boolean;
   completedSessionCount?: number;
@@ -573,6 +575,20 @@ export interface AgentPermissions {
    * bypassing every operation. Undefined/false = literal allow-all.
    */
   allowAllUsesClassifier?: boolean;
+  /**
+   * Who set this record. 'default': Nimbalyst applied Agent-verified to a
+   * never-configured folder on open (agents without their own checker then
+   * ask for one click before their first turn). 'user' or absent: an explicit
+   * choice, which behaves exactly as it always has on every agent.
+   */
+  trustSource?: 'default' | 'user';
+  /**
+   * The "Agent-verified was applied" notice for a default-sourced record was
+   * dismissed or the first message was sent. Stored with the record so it
+   * survives remounts, reloads and other windows, and goes away with the
+   * record when the user makes a choice.
+   */
+  defaultNoticeHandled?: boolean;
 }
 
 export interface AgenticCodingWindowState {
@@ -1921,18 +1937,12 @@ export function getLaunchCount(): number {
   return getAppStore().get('launchCount', 0);
 }
 
-export function isClaudeCodeWindowsWarningDismissed(): boolean {
-  return getAppStore().get('claudeCodeWindowsWarningDismissed', false);
+export function hasReportedAgentReadiness(): boolean {
+  return getAppStore().get('agentReadinessReported', false) === true;
 }
 
-export function dismissClaudeCodeWindowsWarning(): void {
-  getAppStore().set('claudeCodeWindowsWarningDismissed', true);
-}
-
-export function shouldShowClaudeCodeWindowsWarning(): boolean {
-  const isWindows = process.platform === 'win32';
-  const dismissed = isClaudeCodeWindowsWarningDismissed();
-  return isWindows && !dismissed;
+export function markAgentReadinessReported(): void {
+  getAppStore().set('agentReadinessReported', true);
 }
 
 export function isRosettaWarningDismissed(): boolean {
@@ -2875,6 +2885,12 @@ export function saveAgentPermissions(workspacePath: string, permissions: AgentPe
       ...(permissions.allowAllUsesClassifier !== undefined && {
         allowAllUsesClassifier: permissions.allowAllUsesClassifier,
       }),
+      ...(permissions.trustSource !== undefined && {
+        trustSource: permissions.trustSource,
+      }),
+      ...(permissions.trustSource === 'default' && permissions.defaultNoticeHandled === true && {
+        defaultNoticeHandled: true,
+      }),
     };
   });
 }
@@ -3486,8 +3502,12 @@ export function runMigrations(currentVersion: string): void {
   logger.store.info('[Migrations] Running migrations from', lastKnownVersion || '(unknown/<=0.52.10)', 'to', currentVersion);
 
   // Migration: Auto-switch users from claude-code:opus to claude-code:opus-1m (1M context)
-  // Only runs once — on first upgrade to a version with this migration.
-  // New users get opus-1m by default; this migrates existing users who had opus selected.
+  // Only runs once — on first upgrade from a version at or below 0.56.7.
+  // Historical: it applies only to installs that stored `opus` before then.
+  // Brand-new users now start on plain `claude-code:opus` (nothing is stored
+  // until they pick a model). A fresh install also has no lastKnownVersion and
+  // so passes the check below, but it has no stored default to rewrite; once
+  // lastKnownVersion is written, the migration never runs again.
   if (isUpgradingFromOldVersion || versionLessThanOrEqual(lastKnownVersion, '0.56.7')) {
     const currentDefault = getAppStore().get('defaultAIModel');
     if (currentDefault === 'claude-code:opus') {

@@ -11,9 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 <!-- New features go here -->
 - An agent can list the AI models you have enabled, so when you ask it to start a session on a model by name it can find that model without guessing. A name that matches exactly one enabled model is used directly; a name that matches several returns the choices to the agent.
+- A window with no project open shows a start page: Open folder, New project, your recent projects, the coding agents Nimbalyst found on this machine with whether each is signed in, and a link to the tutorial. Choosing a project turns that same window into the project window. Cmd+P opens the start page, and Settings opens from it.
+- Sign in to Claude from inside Nimbalyst: the Sign in button on the start page, above the composer, and in a transcript's sign-in prompt runs the bundled sign-in in the background and opens your browser. The terminal sign-in is still there as "More sign-in options".
+- The composer and the model picker say when the selected agent is not signed in. On a new install where Claude is signed out and Codex is ready, the first session starts on Codex and says so. OpenCode and Copilot show an Enable button when they are found on your machine.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
+- First run no longer asks for your role or email. The start page preselects Developer mode and says what it adds, with an optional "How did you hear about Nimbalyst?"; nothing has to be answered before opening a project.
+- A project with no saved layout opens in Agent mode, and Agent mode with no session selected shows a composer (with two starter prompts while the project has no sessions) instead of a New Session button.
+- Opening a folder for the first time no longer shows a blocking trust prompt. A notice at the bottom of the window says the project is using Agent-verified when the agent is Claude Agent or Codex and the folder has no `.mcp.json` or `.claude` settings file. In any other case your first message waits for one click in that notice; "Change" opens the full list of choices. Folders you already made a trust choice for are unaffected.
+- A new install's default model is Claude Opus rather than the explicit 1M-context Opus. A default model you already chose is kept.
 
 ### Fixed
 <!-- Bug fixes go here -->
@@ -22,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 <!-- Removed features go here -->
+- The separate Project Manager window; the start page replaces it.
+- The "Claude Code Installation Required" dialog on Windows. The default agent runs a copy bundled with the app, so a separate install is not needed.
 
 ## [0.86.2] - 2026-12-12
 

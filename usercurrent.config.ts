@@ -480,13 +480,13 @@ export const insights = [
   },
   {
     "id": "nimbalyst_onboarding",
-    "name": "Onboarding to first AI session",
+    "name": "First launch to first AI response (24 hours)",
     "query": {
       "v": "analytics.1",
       "kind": "funnel",
       "order": "ordered",
       "window": {
-        "value": 30,
+        "value": 1,
         "unit": "day"
       },
       "steps": [
@@ -494,16 +494,27 @@ export const insights = [
           "event": "first_launch_claude_check"
         },
         {
-          "event": "trust_dialog_saved"
+          "event": "workspace_opened",
+          "where": [
+            {
+              "property": "source",
+              "type": "string",
+              "op": "not_in",
+              "values": [
+                "startup_restore",
+                "tutorial"
+              ]
+            }
+          ]
         },
         {
-          "event": "onboarding_completed"
+          "event": "ai_message_submit_attempted"
         },
         {
-          "event": "file_created"
+          "event": "ai_message_sent"
         },
         {
-          "event": "create_ai_session"
+          "event": "ai_response_received"
         }
       ]
     }
