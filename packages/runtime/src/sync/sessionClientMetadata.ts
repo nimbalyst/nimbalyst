@@ -109,6 +109,22 @@ export function indexPatchSignatureForEntry(entry: CachedSessionIndex): string {
 }
 
 /**
+ * The blob to send, given the row the server last sent us (`previous`, the
+ * replication mirror's row, never the optimistic cache). The server keeps its
+ * stored blob when a publish carries none, so clearing
+ * `transcriptSyncDisabled` from a session that has no other client metadata
+ * must still send one, or the mark stays on the server for good (NIM-7951).
+ * The replacement keeps the rest of what `previous` held.
+ */
+export function clientMetadataClearingTranscriptFlag(
+  metadata: ClientMetadata | undefined,
+  previous: Parameters<typeof buildClientMetadataFromCacheEntry>[0] | undefined,
+): ClientMetadata | undefined {
+  if (metadata || !previous?.transcriptSyncDisabled) return metadata;
+  return buildClientMetadataFromCacheEntry({ ...previous, transcriptSyncDisabled: undefined }) ?? {};
+}
+
+/**
  * The bulk publish's blob: the database row's values, with transient intent
  * (pending updates queued before the row was cached) taking precedence.
  */

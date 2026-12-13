@@ -180,6 +180,30 @@ export interface PushChangeOutcome {
   queued?: boolean;
 }
 
+/** Options for a bulk index publish (`syncSessionsToIndex`). */
+export interface IndexPublishOptions {
+  syncMessages?: boolean;
+  /** Per-session sinceTimestamp for lazy message loading. Provider loads messages
+   *  in small batches using getMessagesForSync instead of pre-loading all at once. */
+  messageSyncRequests?: Array<{ sessionId: string; sinceTimestamp: number }>;
+  /** Callback to load messages for a batch of sessions. Called lazily by the provider
+   *  so PGLite isn't blocked loading all messages upfront. */
+  getMessagesForSync?: (requests: Array<{ sessionId: string; sinceTimestamp: number }>) => Promise<Map<string, any[]>>;
+  /**
+   * Called once per requested session when its transcript upload settles:
+   * delivered (`published`), never deliverable (`retryable: false`), or
+   * failed and worth another try. Not called if the pass never ran.
+   */
+  onTranscriptSynced?: (sessionId: string, outcome: PushChangeOutcome) => void;
+  /**
+   * Only move the withheld-transcript mark of rows the server already lists:
+   * no row message, only a paced blob-only patch where the mark differs, and
+   * nothing for any other row (NIM-7951). For callers whose sole purpose is
+   * the mark, so a large settlement does not cost one row write per session.
+   */
+  markOnly?: boolean;
+}
+
 /**
  * What became of a bulk index publish (`syncSessionsToIndex`).
  *
@@ -190,7 +214,13 @@ export interface PushChangeOutcome {
  * reconnect that may never come".
  */
 export interface IndexPublishOutcome {
-  /** True when every eligible session in the batch was handed to the transport. */
+  /**
+   * True when every eligible session in the batch was handed to the transport.
+   * For a `markOnly` publish: true when no mark change it found was left
+   * unsent. Rows whose mark already matches, or that the server does not list
+   * readably, need nothing, send nothing, and are absent from
+   * `publishedSessionIds`.
+   */
   published: boolean;
   /** Why not. Present only when `published` is false. */
   reason?: string;
@@ -201,6 +231,12 @@ export interface IndexPublishOutcome {
   retryable?: boolean;
   /** Session ids that reached the transport. Empty when nothing was sent. */
   publishedSessionIds: string[];
+  /**
+   * Withheld-transcript mark changes (NIM-7951): patches sent (unconfirmed
+   * until a later read) and changes left unsent. When present, the host runs
+   * one more reconcile pass at `retryAt`; the provider schedules nothing.
+   */
+  markRepair?: { sent: number; deferred: number; retryAt: number };
 }
 
 export interface SyncProvider {
@@ -275,21 +311,7 @@ export interface SyncProvider {
    * caller that acknowledges the publish to another device awaits it and reads
    * the outcome instead of acking a row that never left the machine.
    */
-  syncSessionsToIndex?(sessions: SessionIndexData[], options?: {
-    syncMessages?: boolean;
-    /** Per-session sinceTimestamp for lazy message loading. Provider loads messages
-     *  in small batches using getMessagesForSync instead of pre-loading all at once. */
-    messageSyncRequests?: Array<{ sessionId: string; sinceTimestamp: number }>;
-    /** Callback to load messages for a batch of sessions. Called lazily by the provider
-     *  so PGLite isn't blocked loading all messages upfront. */
-    getMessagesForSync?: (requests: Array<{ sessionId: string; sinceTimestamp: number }>) => Promise<Map<string, any[]>>;
-    /**
-     * Called once per requested session when its transcript upload settles:
-     * delivered (`published`), never deliverable (`retryable: false`), or
-     * failed and worth another try. Not called if the pass never ran.
-     */
-    onTranscriptSynced?: (sessionId: string, outcome: PushChangeOutcome) => void;
-  }): void | Promise<IndexPublishOutcome>;
+  syncSessionsToIndex?(sessions: SessionIndexData[], options?: IndexPublishOptions): void | Promise<IndexPublishOutcome>;
 
   /** Sync projects to the ProjectsIndex (tells mobile which projects exist and are enabled) */
   syncProjectsToIndex?(projects: ProjectIndexEntry[]): void;

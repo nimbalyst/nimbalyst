@@ -1,6 +1,8 @@
 import { isRetainedSession, SESSION_TRANSCRIPT_TTL_MS } from '@nimbalyst/collab-protocol';
 import type { PushChangeOutcome, SessionIndexData, SyncProvider } from '@nimbalyst/runtime/sync/types';
 import { selectSessionsForIndexSync } from './selectSessionsForIndexSync';
+import { selectIndexOnlyRepublish } from './indexOnlyRepublish';
+import { markRepairRerun } from './markRepairRerun';
 import type { TranscriptBackfill } from './transcriptBackfill';
 
 type ServerIndex = Awaited<ReturnType<NonNullable<SyncProvider['fetchIndex']>>>;
@@ -23,34 +25,6 @@ export interface IndexReconcileInput<T extends SessionIndexData> {
   now?: number;
   /** Mobile joins repair absent rows without replaying local metadata over existing server rows. */
   onlyMissing?: boolean;
-}
-
-/**
- * Server rows whose index entry this desktop should republish without
- * touching messages: rows in a project the user did not enable that do not
- * yet say `transcriptSyncDisabled` (published before the flag existed, or
- * before the project was disabled), plus any forced rows. Only rows that are
- * also local sessions are ever republished; the caller intersects.
- *
- * Cost: one billed index write per listed, retained, opted-out session, once.
- * After that the server row carries the flag and this selects nothing.
- */
-export function selectIndexOnlyRepublish(
-  serverIndex: ServerIndex,
-  isProjectEnabled: (workspaceId: string) => boolean,
-  now: number,
-  forceIds: ReadonlySet<string> = new Set(),
-): { sessionIds: Set<string>; optedOutProjects: Set<string> } {
-  const sessionIds = new Set<string>();
-  const optedOutProjects = new Set<string>();
-  for (const row of serverIndex.sessions) {
-    const enabled = isProjectEnabled(row.projectId);
-    const needsFlag = !enabled && !row.transcriptSyncDisabled && isRetainedSession(row.updatedAt, now);
-    if (!needsFlag && !forceIds.has(row.sessionId)) continue;
-    sessionIds.add(row.sessionId);
-    if (!enabled) optedOutProjects.add(row.projectId);
-  }
-  return { sessionIds, optedOutProjects };
 }
 
 /**
@@ -82,6 +56,10 @@ export function buildMessageSyncRequests(
  */
 export async function reconcileSessionIndex<T extends SessionIndexData>(input: IndexReconcileInput<T>) {
   const now = input.now ?? Date.now();
+  // Every bulk publish's outcome is read for withheld-mark changes it left for another pass (markRepairRerun.ts).
+  const publish = async (rows: SessionIndexData[], options?: IndexSyncOptions): Promise<void> => {
+    markRepairRerun.note(await input.syncSessionsToIndex(rows, options));
+  };
   const warn = input.warn ?? ((message: string, error: unknown) => console.warn(message, error));
   if (input.onlyMissing) {
     const present = new Set(input.serverIndex.sessions.map(row => row.sessionId));
@@ -96,7 +74,7 @@ export async function reconcileSessionIndex<T extends SessionIndexData>(input: I
       return !input.backfill.isWithheld(row.workspaceId!, id);
     });
     if (selected.sessionsNeedingIndexUpdate.length) {
-      await input.syncSessionsToIndex(selected.sessionsNeedingIndexUpdate, {
+      await publish(selected.sessionsNeedingIndexUpdate, {
         syncMessages: messageIds.length > 0,
         messageSyncRequests: buildMessageSyncRequests(selected.sessionsNeedingIndexUpdate, messageIds, input.serverIndex, new Set()),
         getMessagesForSync: input.getMessagesForSync,
@@ -187,8 +165,9 @@ export async function reconcileSessionIndex<T extends SessionIndexData>(input: I
     }
     const session = byId.get(sessionId);
     if (settled && session) {
-      // Background: republish the delivered row so its flag clears on the phone.
-      void input.syncSessionsToIndex([session], { syncMessages: false });
+      // Background: clear the delivered row's flag on the phone. The flag is all this changes (NIM-7545), so it
+      // goes as a paced blob-only patch with no row message; a deferred one is the next pass's (NIM-7951).
+      void publish([session], { syncMessages: false, markOnly: true });
     }
   };
 
@@ -203,16 +182,18 @@ export async function reconcileSessionIndex<T extends SessionIndexData>(input: I
   if (sessionsNeedingIndexUpdate.length > 0) {
     // Background: the provider retains unsent rows for its reconnect drain,
     // and reports each transcript upload through onTranscriptSynced.
-    void input.syncSessionsToIndex(sessionsNeedingIndexUpdate, {
+    void publish(sessionsNeedingIndexUpdate, {
       syncMessages: sessionsNeedingMessageSync.length > 0,
       messageSyncRequests: buildMessageSyncRequests(sessionsNeedingIndexUpdate, sessionsNeedingMessageSync, input.serverIndex, fromStart),
       getMessagesForSync: input.getMessagesForSync,
       onTranscriptSynced,
     });
   }
-  if (indexOnlySessions.length > 0) {
-    // Background, index rows only: these sessions' transcripts stay withheld.
-    void input.syncSessionsToIndex(indexOnlySessions, { syncMessages: false });
-  }
+  // Background, index rows only: these sessions' transcripts stay withheld. Rows selected only to be marked move
+  // only the mark (NIM-7951); forced rows (a stale isExecuting) need their row.
+  const forced = indexOnlySessions.filter(session => input.forceIndexOnlySessionIds?.has(session.id));
+  const markOnly = indexOnlySessions.filter(session => !input.forceIndexOnlySessionIds?.has(session.id));
+  if (forced.length > 0) void publish(forced, { syncMessages: false });
+  if (markOnly.length > 0) void publish(markOnly, { syncMessages: false, markOnly: true });
   return { allLocalSessions, optedOutLocal, sessionsNeedingIndexUpdate, sessionsNeedingMessageSync, indexOnlySessions };
 }

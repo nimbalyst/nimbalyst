@@ -5,8 +5,10 @@ import { asPersonalJwt, asPersonalMemberId } from '../../auth/jwtScopes';
 import { createCollabV3Sync } from '../CollabV3Sync';
 import { clearStableCiphertextCache } from '../stableCiphertext';
 import { decrypt } from '../collabV3Crypto';
-import type { PushChangeOutcome } from '../types';
+import type { IndexPublishOutcome, PushChangeOutcome } from '../types';
 import { createProjectConfigSync } from '../../../../electron/src/main/services/sync/projectConfigSync';
+import { selectIndexOnlyRepublish } from '../../../../electron/src/main/services/sync/indexOnlyRepublish';
+import { FakeWebSocket, baseSession, createConnectedProvider, createIndexServer, indexPackets, jwtFor, publishBatch } from './indexServerModel';
 
 /**
  * The burst regression: `SyncedSessionStore` pushes `{ updatedAt }` to the index
@@ -19,113 +21,27 @@ import { createProjectConfigSync } from '../../../../electron/src/main/services/
  * leaks into the next bulk publish and the phone reorders mid-turn anyway.
  */
 
-class FakeWebSocket {
-  static readonly OPEN = 1;
-  static instances: FakeWebSocket[] = [];
 
-  readyState = 0;
-  onopen: ((event: Event) => void) | null = null;
-  onclose: ((event: CloseEvent) => void) | null = null;
-  onerror: ((event: Event) => void) | null = null;
-  onmessage: ((event: MessageEvent) => void) | null = null;
-  send = vi.fn();
-  close = vi.fn(() => {
-    this.readyState = 3;
-  });
+/** What the last `reconcileMarks` publish reported; the host schedules its rerun from `markRepair`. */
+let lastPassOutcome: IndexPublishOutcome | undefined;
 
-  constructor(readonly url: string) {
-    FakeWebSocket.instances.push(this);
-  }
-
-  open(): void {
-    this.readyState = FakeWebSocket.OPEN;
-    this.onopen?.(new Event('open'));
-  }
-
-  receive(message: unknown): void {
-    this.onmessage?.({ data: JSON.stringify(message) } as MessageEvent);
-  }
-}
-
-/**
- * Answer the provider's first bootstrap page with an empty, complete index.
- * The personal-sync write gate opens only after a complete read decrypts under
- * this key (GitHub #1117); every real consumer reads before it publishes.
- */
-async function establishIndexCoverage(provider: ReturnType<typeof createCollabV3Sync>, indexSocket: FakeWebSocket): Promise<void> {
-  const fetching = provider.fetchIndex!();
-  await vi.waitFor(() => expect(indexSocket.send.mock.calls.some(([p]) => JSON.parse(p as string).type === 'indexPageRequest')).toBe(true));
-  const req = indexSocket.send.mock.calls.map(([p]) => JSON.parse(p as string)).find((m) => m.type === 'indexPageRequest');
-  indexSocket.receive({ type: 'indexPageResponse', protocolVersion: 2, requestId: req.requestId, mode: 'bootstrap', entries: [], complete: true, cursor: 0 });
-  await fetching;
-}
-
-function jwtFor(subject: string): string {
-  const payload = btoa(JSON.stringify({ sub: subject }))
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '');
-  return `header.${payload}.signature`;
-}
-
-const INDEX_PACKET_TYPES = new Set(['indexUpdate', 'indexBatchUpdate', 'indexClientMetadataPatch']);
-
-function indexPackets(socket: FakeWebSocket): Array<Record<string, any>> {
-  return socket.send.mock.calls
-    .map(([payload]) => {
-      try {
-        return JSON.parse(payload as string);
-      } catch {
-        return { type: 'unparsable' };
-      }
-    })
-    .filter((message) => INDEX_PACKET_TYPES.has(message.type));
-}
-
-async function createConnectedProvider(overrides: Partial<Parameters<typeof createCollabV3Sync>[0]> = {}) {
-  const encryptionKey = await crypto.subtle.generateKey(
-    { name: 'AES-GCM', length: 256 },
-    true,
-    ['encrypt', 'decrypt'],
-  );
-  const provider = createCollabV3Sync({
-    serverUrl: 'wss://sync.example.test',
-    orgId: 'org-1',
-    personalMemberId: asPersonalMemberId('user-1'),
-    getJwt: async () => asPersonalJwt(jwtFor('user-1')),
-    encryptionKey,
-    ...overrides,
-  });
-
-  await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
-  const indexSocket = FakeWebSocket.instances[0];
-  indexSocket.open();
-  await establishIndexCoverage(provider, indexSocket);
-  return { provider, indexSocket, encryptionKey };
-}
-
-/** The real provider always reports an outcome; a `void` here is itself a failure. */
-async function publishBatch(
+/** One reconcile pass as SyncManager runs it: a real fetch, the real selector, then a mark-only publish of what it selected. */
+async function reconcileMarks(
   provider: ReturnType<typeof createCollabV3Sync>,
-  sessions: Array<Record<string, any>>,
-) {
-  const outcome = await provider.syncSessionsToIndex!(sessions as never);
-  if (!outcome) throw new Error('syncSessionsToIndex reported no publish outcome');
-  return outcome;
+  local: Array<Record<string, any>>,
+  enabled: ReadonlySet<string>,
+): Promise<string[]> {
+  const index = await provider.fetchIndex!();
+  const { sessionIds } = selectIndexOnlyRepublish(index, path => enabled.has(path), Date.now());
+  const selected = local.filter(row => sessionIds.has(row.id));
+  lastPassOutcome = selected.length ? await provider.syncSessionsToIndex!(selected as never, { syncMessages: false, markOnly: true }) as IndexPublishOutcome : undefined;
+  return [...sessionIds].sort();
 }
 
-function baseSession(overrides: Record<string, any> = {}) {
-  return {
-    id: 'session-1',
-    title: 'Burst test',
-    provider: 'claude-code',
-    mode: 'agent',
-    workspaceId: '/workspace',
-    messageCount: 0,
-    updatedAt: 1_000,
-    createdAt: 1_000,
-    ...overrides,
-  };
+/** A pass for marked rows of an enabled project: reconcile republishes them in full (selectSessionsForIndexSync, NIM-7545), after a read. */
+async function republishAfterRead(provider: ReturnType<typeof createCollabV3Sync>, rows: Array<Record<string, any>>): Promise<IndexPublishOutcome> {
+  await provider.fetchIndex!();
+  return lastPassOutcome = await provider.syncSessionsToIndex!(rows as never, { syncMessages: false }) as IndexPublishOutcome;
 }
 
 describe('CollabV3 index publication gate', () => {
@@ -704,6 +620,537 @@ describe('CollabV3 index publication gate', () => {
     } finally {
       provider.disconnectAll();
     }
+  });
+
+  describe('withheld mark against a server that refuses writes (NIM-7951 review 2)', () => {
+    const marks = async (server: ReturnType<typeof createIndexServer>, ids: string[]) => Promise.all(ids.map(id => server.markOf(id)));
+
+    it('repairs exactly the marks the write budget refused once the window resets, then selects nothing', async () => {
+      const enabled = new Set(['/p']);
+      const { provider, indexSocket, encryptionKey } = await createConnectedProvider({ isTranscriptSyncDisabled: projectId => !enabled.has(projectId) });
+      const server = createIndexServer(encryptionKey);
+      server.attach(indexSocket);
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.now() });
+      const rows = ['r1', 'r2', 'r3', 'r4'].map(id => baseSession({ id, workspaceId: '/p' }));
+      try {
+        await publishBatch(provider, rows);
+        expect(await reconcileMarks(provider, rows, enabled)).toEqual([]);
+
+        enabled.delete('/p');
+        // Live traffic already spent most of this socket's minute.
+        server.spendBudget(indexSocket, 1_198);
+        expect(await reconcileMarks(provider, rows, enabled)).toEqual(['r1', 'r2', 'r3', 'r4']);
+        // The host learns it must come back: patches sent are unconfirmed until a later read.
+        expect(lastPassOutcome?.markRepair).toMatchObject({ sent: 4, deferred: 0 });
+        await vi.advanceTimersByTimeAsync(0);
+        const first = await marks(server, rows.map(row => row.id));
+        const refusedIds = rows.map(row => row.id).filter((_, i) => first[i] !== true);
+        expect(refusedIds.length).toBeGreaterThanOrEqual(2);
+        expect(server.refused.length).toBeGreaterThan(0);
+        // After write_rate_limited, a pass inside the same window sends no mark change for the server to drop.
+        const inWindow = indexPackets(indexSocket).length;
+        await reconcileMarks(provider, rows, enabled);
+        expect(indexPackets(indexSocket).slice(inWindow).filter(packet => packet.type === 'indexClientMetadataPatch')).toEqual([]);
+
+        const reset = Date.now() + 60_000;
+        await vi.advanceTimersByTimeAsync(61_000);
+        await reconcileMarks(provider, rows, enabled);
+        const repaired = server.stored.filter(write => write.at >= reset && write.blob).map(write => write.sessionId).sort();
+        expect(repaired).toEqual(refusedIds);
+        expect(await marks(server, rows.map(row => row.id))).toEqual([true, true, true, true]);
+        const before = indexPackets(indexSocket).length;
+        expect(await reconcileMarks(provider, rows, enabled)).toEqual([]);
+        expect(indexPackets(indexSocket).slice(before)).toEqual([]);
+      } finally {
+        provider.disconnectAll();
+      }
+    });
+
+    it('retries a refused clearing of the mark with a blob, even an empty one, until the server holds no mark', async () => {
+      const enabled = new Set<string>();
+      const { provider, indexSocket, encryptionKey } = await createConnectedProvider({ isTranscriptSyncDisabled: projectId => !enabled.has(projectId) });
+      const server = createIndexServer(encryptionKey);
+      server.attach(indexSocket);
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.now() });
+      // No token usage, phase, tags or draft: clearing the mark leaves an empty blob.
+      const row = baseSession({ id: 'empty', workspaceId: '/p' });
+      try {
+        await publishBatch(provider, [row]);
+        await provider.fetchIndex!();
+        expect(await server.markOf('empty')).toBe(true);
+
+        enabled.add('/p');
+        server.spendBudget(indexSocket, 1_200);
+        // Reconcile's republish after the backfill settles: one row, index only. The row goes without a
+        // blob; the clearing goes as a blob-only patch, and both are refused.
+        await provider.syncSessionsToIndex!([{ ...row, updatedAt: 2_000 }] as never, { syncMessages: false });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(server.refused.map(write => write.type)).toEqual(['indexUpdate', 'indexClientMetadataPatch']);
+        expect(await server.markOf('empty')).toBe(true);
+
+        // The next pass, after the window: the server still lists the mark, so the clearing goes again, with a blob.
+        const reset = Date.now() + 60_000;
+        await vi.advanceTimersByTimeAsync(61_000);
+        await republishAfterRead(provider, [{ ...row, updatedAt: 2_000 }]);
+        expect(server.stored.filter(write => write.at >= reset && write.sessionId === 'empty' && write.blob)).toHaveLength(1);
+        expect(await server.blobOf('empty')).toEqual({});
+        expect((await republishAfterRead(provider, [{ ...row, updatedAt: 2_000 }])).markRepair).toBeUndefined();
+      } finally {
+        provider.disconnectAll();
+      }
+    });
+
+    it('repairs marks whose packets were lost with the socket after send returned, once the index reconnects', async () => {
+      const enabled = new Set(['/p']);
+      const { provider, indexSocket, encryptionKey } = await createConnectedProvider({ isTranscriptSyncDisabled: projectId => !enabled.has(projectId) });
+      const server = createIndexServer(encryptionKey);
+      server.attach(indexSocket);
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.now() });
+      const rows = ['r1', 'r2'].map(id => baseSession({ id, workspaceId: '/p' }));
+      try {
+        await publishBatch(provider, rows);
+        expect(await reconcileMarks(provider, rows, enabled)).toEqual([]);
+
+        enabled.delete('/p');
+        await provider.fetchIndex!();
+        server.loseTraffic(true);
+        expect((await publishBatch(provider, rows)).markRepair).toMatchObject({ sent: 2 });
+        expect(await marks(server, ['r1', 'r2'])).toEqual([undefined, undefined]);
+
+        indexSocket.readyState = 3;
+        indexSocket.onclose?.({ code: 1006, reason: '', wasClean: false } as CloseEvent);
+        server.loseTraffic(false);
+        const count = FakeWebSocket.instances.length;
+        await provider.reconnectIndex!();
+        await vi.waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(count));
+        const fresh = FakeWebSocket.instances.at(-1)!;
+        server.attach(fresh);
+        fresh.open();
+
+        // The rerun the host scheduled from that outcome: a read shows both unmarked, so both are patched again.
+        await vi.advanceTimersByTimeAsync(61_000);
+        expect(await reconcileMarks(provider, rows, enabled)).toEqual(['r1', 'r2']);
+        expect(await marks(server, ['r1', 'r2'])).toEqual([true, true]);
+        expect(await reconcileMarks(provider, rows, enabled)).toEqual([]);
+      } finally {
+        provider.disconnectAll();
+      }
+    });
+
+    it('keeps a live draft, phase, tags and context on the server through a multi-row mark change, including one racing the bulk build', async () => {
+      const enabled = new Set(['/p']);
+      const { provider, indexSocket, encryptionKey } = await createConnectedProvider({ isTranscriptSyncDisabled: projectId => !enabled.has(projectId) });
+      const server = createIndexServer(encryptionKey);
+      server.attach(indexSocket);
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.now() });
+      // The database snapshot a reconcile loads: no draft column, no live context.
+      const rows = ['r1', 'r2', 'r3'].map(id => baseSession({ id, workspaceId: '/p' }));
+      const live = { draftInput: 'typed on the desktop', draftUpdatedAt: 2_000, phase: 'validating', tags: ['ship'], currentContext: { tokens: 10, contextWindow: 100 } };
+      try {
+        await publishBatch(provider, rows);
+        expect(await reconcileMarks(provider, rows, enabled)).toEqual([]);
+        await provider.pushChange('r1', { type: 'metadata_updated', metadata: live as any });
+        expect(await server.blobOf('r1')).toMatchObject(live);
+
+        enabled.delete('/p');
+        // Hold the bulk build's first encryption open so a live patch to r2 lands while it builds.
+        let release: () => void = () => {};
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const realEncrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+        let calls = 0;
+        const spy = vi.spyOn(crypto.subtle, 'encrypt').mockImplementation(async (...args: any[]) => {
+          if (++calls === 1) await held;
+          return realEncrypt(args[0], args[1], args[2]);
+        });
+        clearStableCiphertextCache();
+        const bulk = provider.syncSessionsToIndex!(rows.map(row => ({ ...row, updatedAt: 3_000 })) as never, { syncMessages: false });
+        await vi.waitFor(() => expect(calls).toBeGreaterThan(0));
+        await provider.pushChange('r2', { type: 'metadata_updated', metadata: { draftInput: 'typed during the bulk build', draftUpdatedAt: 3_500 } as any });
+        release();
+        await bulk;
+        spy.mockRestore();
+        // r1's live patch went out after the last read, so the bulk left it for the next pass. r2's racing live
+        // patch carried the mark itself (the live path asks the predicate).
+        expect(await reconcileMarks(provider, rows, enabled)).toEqual(['r1']);
+
+        expect(await server.blobOf('r1')).toEqual({ ...live, transcriptSyncDisabled: true });
+        expect(await server.blobOf('r2')).toMatchObject({ draftInput: 'typed during the bulk build', transcriptSyncDisabled: true });
+        expect(await server.markOf('r3')).toBe(true);
+        expect(await reconcileMarks(provider, rows, enabled)).toEqual([]);
+      } finally {
+        provider.disconnectAll();
+      }
+    });
+
+    it('sends at most 300 mark changes a minute, leaves the rest of the budget to live writes, and finishes the remainder unprompted', async () => {
+      const enabled = new Set(['/p']);
+      const { provider, indexSocket, encryptionKey } = await createConnectedProvider({ isTranscriptSyncDisabled: projectId => !enabled.has(projectId) });
+      const server = createIndexServer(encryptionKey);
+      server.attach(indexSocket);
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.now() });
+      const rows = Array.from({ length: 305 }, (_, i) => baseSession({ id: `r${i}`, workspaceId: '/p' }));
+      const ids = rows.map(row => row.id);
+      try {
+        await publishBatch(provider, rows);
+        expect(await reconcileMarks(provider, rows, enabled)).toEqual([]);
+
+        enabled.delete('/p');
+        // Other traffic already spent 899 writes this minute; 300 marks leave one for the user.
+        server.spendBudget(indexSocket, 899);
+        const before = indexPackets(indexSocket).length;
+        expect(await reconcileMarks(provider, rows, enabled)).toHaveLength(305);
+        expect(indexPackets(indexSocket).slice(before).filter(packet => packet.type === 'indexClientMetadataPatch')).toHaveLength(300);
+        expect(lastPassOutcome?.markRepair).toEqual({ sent: 300, deferred: 5, retryAt: Date.now() + 60_000 });
+        // A mark-only publish that left changes unsent says so, so a queued one is kept for the next drain.
+        expect(lastPassOutcome).toMatchObject({ published: false, retryable: true });
+        expect(lastPassOutcome?.publishedSessionIds).toHaveLength(300);
+        await provider.pushChange('r0', { type: 'metadata_updated', metadata: { draftInput: 'typed by the user', draftUpdatedAt: 4_000 } as any });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(server.refused).toEqual([]);
+        expect(await server.blobOf('r0')).toMatchObject({ draftInput: 'typed by the user', transcriptSyncDisabled: true });
+        expect((await marks(server, ids)).filter(mark => mark !== true)).toHaveLength(5);
+
+        // The host's rerun at the reported time sends the remaining five.
+        await vi.advanceTimersByTimeAsync(61_000);
+        await reconcileMarks(provider, rows, enabled);
+        expect((await marks(server, ids)).every(mark => mark === true)).toBe(true);
+        expect(server.refused).toEqual([]);
+        expect(await reconcileMarks(provider, rows, enabled)).toEqual([]);
+      } finally {
+        provider.disconnectAll();
+      }
+    });
+
+    const patchedIds = (socket: FakeWebSocket, from: number) => indexPackets(socket).slice(from)
+      .filter(packet => packet.type === 'indexClientMetadataPatch').map(packet => packet.patch.sessionId);
+
+    it('V1: a deferred mark change and the lone survivor of a two-row publish change only the mark, never restoring database values', async () => {
+      const enabled = new Set(['/a', '/b', '/c']);
+      const { provider, indexSocket, encryptionKey } = await createConnectedProvider({ isTranscriptSyncDisabled: projectId => !enabled.has(projectId) });
+      const server = createIndexServer(encryptionKey);
+      server.attach(indexSocket);
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.now() });
+      const filler = Array.from({ length: 300 }, (_, i) => baseSession({ id: `a${i}`, workspaceId: '/a' }));
+      // The database snapshot still holds what the user has since cleared on the desktop.
+      const stale = { metadata: { draftInput: 'old draft', tags: ['old'], phase: 'planning' } };
+      const x = baseSession({ id: 'x', workspaceId: '/b', ...stale });
+      const pair = [baseSession({ id: 'c1', workspaceId: '/c', ...stale }), baseSession({ id: 'c2', workspaceId: '/c', ...stale })];
+      try {
+        await publishBatch(provider, filler);
+        for (const row of [x, ...pair]) {
+          await publishBatch(provider, [row]);
+          await provider.pushChange(row.id, { type: 'metadata_updated', metadata: { draftInput: '', draftUpdatedAt: 5_000, tags: [], phase: 'validating' } as any });
+        }
+        await reconcileMarks(provider, [...filler, x], enabled);
+        const before = { x: await server.blobOf('x'), c1: await server.blobOf('c1') };
+        expect(before.x).toMatchObject({ draftInput: '', tags: [], phase: 'validating' });
+
+        // 300 mark changes fill the ledger; x's is deferred and its row goes without a blob.
+        enabled.delete('/a');
+        await reconcileMarks(provider, [...filler, x], enabled);
+        enabled.delete('/b');
+        const from = indexPackets(indexSocket).length;
+        expect(await reconcileMarks(provider, [...filler, x], enabled)).toEqual(['x']);
+        expect(lastPassOutcome?.markRepair).toMatchObject({ sent: 0, deferred: 1 });
+        expect(indexPackets(indexSocket).slice(from).filter(packet => packet.session?.encryptedClientMetadata)).toEqual([]);
+        expect(await server.blobOf('x')).toEqual(before.x);
+
+        await vi.advanceTimersByTimeAsync(61_000);
+        expect(await reconcileMarks(provider, [...filler, x], enabled)).toEqual(['x']);
+        expect(await server.blobOf('x')).toEqual({ ...before.x, transcriptSyncDisabled: true });
+
+        // Two rows built as a batch, one dropped by a racing live publish: the survivor goes alone, without the batch blob.
+        let release: () => void = () => {};
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const realEncrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+        let calls = 0;
+        const spy = vi.spyOn(crypto.subtle, 'encrypt').mockImplementation(async (...args: any[]) => {
+          if (++calls === 1) await held;
+          return realEncrypt(args[0], args[1], args[2]);
+        });
+        clearStableCiphertextCache();
+        await provider.fetchIndex!();
+        const pairFrom = indexPackets(indexSocket).length;
+        const bulk = provider.syncSessionsToIndex!(pair.map(row => ({ ...row, updatedAt: 6_000 })) as never, { syncMessages: false });
+        await vi.waitFor(() => expect(calls).toBeGreaterThan(0));
+        await provider.pushChange('c2', { type: 'metadata_updated', metadata: { draftInput: 'typed during the build', draftUpdatedAt: 6_500 } as any });
+        release();
+        await bulk;
+        spy.mockRestore();
+        const survivor = indexPackets(indexSocket).slice(pairFrom).filter(packet => packet.type === 'indexUpdate');
+        expect(survivor.map(packet => [packet.session.sessionId, packet.session.encryptedClientMetadata])).toEqual([['c1', undefined]]);
+        expect(await server.blobOf('c1')).toEqual(before.c1);
+      } finally {
+        provider.disconnectAll();
+      }
+    });
+
+    it('V2: settlement republishes change marks only through the ledger: at most 300 a minute and none during a rate-limit block', async () => {
+      const enabled = new Set(['/p']);
+      const { provider, indexSocket, encryptionKey } = await createConnectedProvider({ isTranscriptSyncDisabled: projectId => !enabled.has(projectId) });
+      const server = createIndexServer(encryptionKey);
+      server.attach(indexSocket);
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.now() });
+      // Inside the 30-day index window, outside the 7-day transcript window: settlement is immediate.
+      const rows = Array.from({ length: 310 }, (_, i) => baseSession({ id: `s${i}`, workspaceId: '/p' }));
+      try {
+        await publishBatch(provider, rows);
+        await reconcileMarks(provider, rows, enabled);
+        enabled.delete('/p');
+        await reconcileMarks(provider, rows, enabled);
+        await vi.advanceTimersByTimeAsync(61_000);
+        await reconcileMarks(provider, rows, enabled);
+        expect((await Promise.all(rows.map(row => server.markOf(row.id)))).every(mark => mark === true)).toBe(true);
+
+        // Re-included while the socket's minute is already spent: the first settlement single is refused.
+        await vi.advanceTimersByTimeAsync(61_000);
+        enabled.add('/p');
+        await provider.fetchIndex!();
+        server.spendBudget(indexSocket, 1_200);
+        await provider.syncSessionsToIndex!([rows[0]] as never, { syncMessages: false });
+        await vi.advanceTimersByTimeAsync(0);
+        const blocked = indexPackets(indexSocket).length;
+        for (const row of rows.slice(1, 11)) {
+          expect((await provider.syncSessionsToIndex!([row] as never, { syncMessages: false }) as IndexPublishOutcome).markRepair).toMatchObject({ sent: 0, deferred: 1 });
+        }
+        expect(patchedIds(indexSocket, blocked)).toEqual([]);
+
+        // After the block, one settlement single per row: no more than 300 mark changes inside the minute.
+        await vi.advanceTimersByTimeAsync(61_000);
+        await provider.fetchIndex!();
+        const from = indexPackets(indexSocket).length;
+        for (const row of rows) await provider.syncSessionsToIndex!([row] as never, { syncMessages: false });
+        expect(patchedIds(indexSocket, from)).toHaveLength(300);
+        expect(server.refused.filter(write => write.at > Date.now() - 60_000)).toEqual([]);
+      } finally {
+        provider.disconnectAll();
+      }
+    });
+
+    it('V3: the provider keeps no repair timer: after a pass leaves changes and sync stops, nothing more is read or sent', async () => {
+      const enabled = new Set(['/p']);
+      const { provider, indexSocket, encryptionKey } = await createConnectedProvider({ isTranscriptSyncDisabled: projectId => !enabled.has(projectId) });
+      const server = createIndexServer(encryptionKey);
+      server.attach(indexSocket);
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.now() });
+      const rows = Array.from({ length: 305 }, (_, i) => baseSession({ id: `r${i}`, workspaceId: '/p' }));
+      try {
+        await publishBatch(provider, rows);
+        await reconcileMarks(provider, rows, enabled);
+        enabled.delete('/p');
+        await reconcileMarks(provider, rows, enabled);
+        expect(lastPassOutcome?.markRepair).toMatchObject({ deferred: 5 });
+      } finally {
+        provider.disconnectAll();
+      }
+      const sent = indexSocket.send.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(indexSocket.send.mock.calls.length).toBe(sent);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+    });
+
+    it('V4: a row another desktop hosts keeps the mark the server shows, whatever the cache says', async () => {
+      const { provider, indexSocket, encryptionKey } = await createConnectedProvider({
+        isTranscriptSyncDisabled: () => true,
+        getDeviceInfo: () => ({ deviceId: 'desk-1' }) as never,
+      });
+      const server = createIndexServer(encryptionKey);
+      server.attach(indexSocket);
+      const foreign = baseSession({ id: 'foreign', hostDeviceId: 'desk-2' });
+      const mine = baseSession({ id: 'mine', hostDeviceId: 'desk-1' });
+      try {
+        await publishBatch(provider, [foreign, mine]);
+        await provider.fetchIndex!();
+        expect(await server.markOf('foreign')).toBeUndefined();
+        // Stands in for an optimistic publish the server refused: the cache says marked, the server does not.
+        (provider.getCachedIndexEntry!('foreign') as { transcriptSyncDisabled?: boolean }).transcriptSyncDisabled = true;
+        const from = indexPackets(indexSocket).length;
+        await publishBatch(provider, [foreign, mine]);
+        await publishBatch(provider, [foreign]);
+        await provider.pushChange('foreign', { type: 'metadata_updated', metadata: { isExecuting: true } });
+        expect(patchedIds(indexSocket, from)).toEqual(['mine']);
+        expect(await server.markOf('foreign')).toBeUndefined();
+        expect(await server.markOf('mine')).toBe(true);
+      } finally {
+        provider.disconnectAll();
+      }
+    });
+
+    it('V5: a row gone after a replacement bootstrap, or unreadable, gets no mark patch and no rerun', async () => {
+      const enabled = new Set(['/p']);
+      const { provider, indexSocket, encryptionKey } = await createConnectedProvider({ isTranscriptSyncDisabled: projectId => !enabled.has(projectId) });
+      const server = createIndexServer(encryptionKey);
+      server.attach(indexSocket);
+      const rows = ['gone', 'unreadable', 'kept'].map(id => baseSession({ id, workspaceId: '/p' }));
+      try {
+        await publishBatch(provider, rows);
+        await provider.fetchIndex!();
+        server.dropWithoutTombstone('gone');
+        server.makeUnreadable('unreadable');
+        enabled.delete('/p');
+        await provider.fetchIndex!();
+        const from = indexPackets(indexSocket).length;
+        const outcome = await publishBatch(provider, rows);
+        expect(patchedIds(indexSocket, from)).toEqual(['kept']);
+        expect(outcome.markRepair).toMatchObject({ sent: 1, deferred: 0 });
+        expect(server.refused).toEqual([]);
+        // The rerun for kept's confirmation finds nothing left to do. (The first pass's batch inserted `gone`
+        // again, the ordinary publish's decision; once listed it is an ordinary row, so it is left out here.)
+        await provider.fetchIndex!();
+        const again = indexPackets(indexSocket).length;
+        expect((await publishBatch(provider, rows.slice(1))).markRepair).toBeUndefined();
+        expect(patchedIds(indexSocket, again)).toEqual([]);
+      } finally {
+        provider.disconnectAll();
+      }
+    });
+
+    it.each([
+      ['a single row whose mark change waits on the live blob', ['s1'], true],
+      ['a batch whose blobs the server discards, with a mark change', ['s1', 's2'], true],
+      ['a batch whose blobs the server discards, without a mark change', ['s1', 's2'], false],
+    ])('S1: %s leaves the live draft and cleared tags in the cache, so the next live change keeps them on the server', async (_label, ids, exclude) => {
+      const enabled = new Set(['/p']);
+      const { provider, indexSocket, encryptionKey } = await createConnectedProvider({ isTranscriptSyncDisabled: projectId => !enabled.has(projectId) });
+      const server = createIndexServer(encryptionKey);
+      server.attach(indexSocket);
+      // Published with tags the user then clears live. The clear is written to the database before it is
+      // published, so the later load sees `tags: []`; the load never selects the draft column (T1).
+      const rows = ids.map(id => baseSession({ id, workspaceId: '/p', metadata: { tags: ['old'] } }));
+      const loaded = rows.map(row => ({ ...row, metadata: { tags: [] }, updatedAt: 3_000 }));
+      try {
+        for (const row of rows) await publishBatch(provider, [row]);
+        await provider.fetchIndex!();
+        await provider.pushChange('s1', { type: 'metadata_updated', metadata: { draftInput: 'new', draftUpdatedAt: 2_000, tags: [] } as any });
+        expect(await server.blobOf('s1')).toMatchObject({ draftInput: 'new', tags: [] });
+
+        if (exclude) enabled.delete('/p');
+        await provider.syncSessionsToIndex!(loaded as never, { syncMessages: false });
+        await provider.pushChange('s1', { type: 'metadata_updated', metadata: { phase: 'validating' } as any });
+        const blob = await server.blobOf('s1');
+        expect(blob).toMatchObject({ draftInput: 'new', draftUpdatedAt: 2_000, phase: 'validating' });
+        expect(blob?.tags ?? []).toEqual([]);
+      } finally {
+        provider.disconnectAll();
+      }
+    });
+
+    it('T1: metadata changed in the database while no provider ran reaches the server through a batch and the next live change', async () => {
+      const first = await createConnectedProvider();
+      const server = createIndexServer(first.encryptionKey);
+      server.attach(first.indexSocket);
+      const before = ['s1', 's2'].map(id => baseSession({ id, workspaceId: '/p', metadata: { tags: ['old'], phase: 'planning' } }));
+      for (const row of before) await publishBatch(first.provider, [row]);
+      expect(await server.blobOf('s1')).toMatchObject({ tags: ['old'], phase: 'planning' });
+      first.provider.disconnectAll();
+
+      // Sync off: the user cleared the tags, moved the phase and renamed both. Only the database has it; no live intent survives.
+      const after = before.map(row => ({ ...row, title: `${row.id} renamed`, metadata: { tags: [], phase: 'validating' } }));
+      FakeWebSocket.instances = [];
+      const { provider, indexSocket } = await createConnectedProvider({ encryptionKey: first.encryptionKey });
+      server.attach(indexSocket);
+      try {
+        // The read seeds the cache with the server's old tags and phase; the batch's blob is discarded as always.
+        await provider.fetchIndex!();
+        await publishBatch(provider, after);
+        await provider.pushChange('s1', { type: 'metadata_updated', metadata: { isPinned: true } });
+        const blob = await server.blobOf('s1');
+        expect(blob?.phase).toBe('validating');
+        expect(blob?.tags ?? []).toEqual([]);
+      } finally {
+        provider.disconnectAll();
+      }
+    });
+
+    it.each([
+      ['a forced singleton whose mark goes as an admitted patch', ['s1'], true],
+      ['a batch member, whose blob the server discards', ['s1', 's2'], false],
+    ])('F1: after %s, the next gated live publish carries the database phase instead of being taken as already sent', async (_label, ids, exclude) => {
+      const enabled = new Set(['/p']);
+      const isTranscriptSyncDisabled = (projectId: string) => !enabled.has(projectId);
+      const first = await createConnectedProvider({ isTranscriptSyncDisabled });
+      const server = createIndexServer(first.encryptionKey);
+      server.attach(first.indexSocket);
+      const before = ids.map(id => baseSession({ id, workspaceId: '/p', metadata: { tags: ['old'], phase: 'planning' } }));
+      for (const row of before) await publishBatch(first.provider, [row]);
+      first.provider.disconnectAll();
+
+      // Sync off: the database moved the phase, cleared the tags and renamed the rows. No live intent survives.
+      const after = before.map(row => ({ ...row, title: `${row.id} renamed`, metadata: { tags: [], phase: 'validating' } }));
+      if (exclude) enabled.delete('/p');
+      FakeWebSocket.instances = [];
+      const { provider, indexSocket } = await createConnectedProvider({ isTranscriptSyncDisabled, encryptionKey: first.encryptionKey });
+      server.attach(indexSocket);
+      try {
+        await provider.fetchIndex!();
+        await provider.syncSessionsToIndex!(after as never, { syncMessages: false });
+        if (exclude) expect(await server.markOf('s1')).toBe(true);
+        expect((await server.blobOf('s1'))?.phase).toBe('planning');
+
+        // A persisted message's `{ updatedAt }` push takes the gated patch path (a phase change goes as a full,
+        // ungated indexUpdate), so it is the publish a false gate signature suppresses.
+        const from = indexPackets(indexSocket).length;
+        await provider.pushChange('s1', { type: 'metadata_updated', metadata: { updatedAt: 9_000 } });
+        expect(indexPackets(indexSocket).slice(from).length).toBeGreaterThan(0);
+        const blob = await server.blobOf('s1');
+        expect(blob?.phase).toBe('validating');
+        expect(blob?.tags ?? []).toEqual([]);
+      } finally {
+        provider.disconnectAll();
+      }
+    });
+
+    it('excluding a project with two listed sessions marks both with blob-only patches, the next reconcile selects neither, and re-including clears both', async () => {
+      const enabled = new Set(['/house']);
+      const { provider, indexSocket, encryptionKey } = await createConnectedProvider({ isTranscriptSyncDisabled: projectId => !enabled.has(projectId) });
+      const server = createIndexServer(encryptionKey);
+      server.attach(indexSocket);
+      const rows = [baseSession({ id: 'h1', workspaceId: '/house' }), baseSession({ id: 'h2', workspaceId: '/house' })];
+      const sentTypes = async (publish: () => Promise<unknown>) => {
+        const before = indexPackets(indexSocket).length;
+        await publish();
+        return indexPackets(indexSocket).slice(before).map(packet => packet.type);
+      };
+      try {
+        expect(await sentTypes(() => publishBatch(provider, rows))).toEqual(['indexBatchUpdate']);
+        expect(await reconcileMarks(provider, rows, enabled)).toEqual([]);
+
+        enabled.delete('/house');
+        // Selected only to be marked: no row message, one blob-only patch each.
+        expect(await sentTypes(() => reconcileMarks(provider, rows, enabled))).toEqual(['indexClientMetadataPatch', 'indexClientMetadataPatch']);
+        expect(indexPackets(indexSocket).slice(-2).map(packet => Object.keys(packet.patch).sort())).toEqual([
+          ['clientMetadataIv', 'encryptedClientMetadata', 'sessionId'], ['clientMetadataIv', 'encryptedClientMetadata', 'sessionId']]);
+        expect(await marks(server, ['h1', 'h2'])).toEqual([true, true]);
+        expect(await sentTypes(() => reconcileMarks(provider, rows, enabled))).toEqual([]);
+
+        // Re-included: reconcile republishes marked rows of an enabled project in full (selectSessionsForIndexSync, NIM-7545).
+        enabled.add('/house');
+        await provider.fetchIndex!();
+        expect(await sentTypes(() => publishBatch(provider, rows))).toEqual(['indexBatchUpdate', 'indexClientMetadataPatch', 'indexClientMetadataPatch']);
+        expect(await marks(server, ['h1', 'h2'])).toEqual([undefined, undefined]);
+        await provider.fetchIndex!();
+        expect(await sentTypes(() => publishBatch(provider, rows))).toEqual(['indexBatchUpdate']);
+      } finally {
+        provider.disconnectAll();
+      }
+    });
+
+    it('clears the mark on the live update path for a session with no other client metadata', async () => {
+      const enabled = new Set<string>();
+      const { provider, indexSocket, encryptionKey } = await createConnectedProvider({ isTranscriptSyncDisabled: projectId => !enabled.has(projectId) });
+      const server = createIndexServer(encryptionKey);
+      server.attach(indexSocket);
+      try {
+        await publishBatch(provider, [baseSession({ id: 'live', workspaceId: '/p' })]);
+        await provider.fetchIndex!();
+        expect(await server.markOf('live')).toBe(true);
+        enabled.add('/p');
+        await provider.pushChange('live', { type: 'metadata_updated', metadata: { isExecuting: false } });
+        expect(await server.blobOf('live')).toEqual({});
+      } finally {
+        provider.disconnectAll();
+      }
+    });
   });
 
   it('reports each requested transcript upload, including a failed load, so a backfill is never assumed delivered', async () => {

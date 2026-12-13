@@ -161,7 +161,7 @@ export function MobileProjectModeChoice({
             <strong className="font-semibold">New: sync all projects.</strong>
             {offer.hiddenProjectCount > 0 && (
               <>
-                {' '}Your phone lists sessions from {offer.hiddenProjectCount} other {offer.hiddenProjectCount === 1 ? 'project' : 'projects'} but cannot open them.
+                {' '}Your phone cannot open sessions from {offer.hiddenProjectCount} other {offer.hiddenProjectCount === 1 ? 'project' : 'projects'} on this computer.
               </>
             )}
           </div>

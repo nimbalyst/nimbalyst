@@ -27,7 +27,7 @@ const h = vi.hoisted(() => ({
 vi.mock('@nimbalyst/runtime/sync', () => ({
   setSyncImageCompressor: vi.fn(), setSyncLocalImageLoader: vi.fn(), setSyncClientInfo: vi.fn(),
   deriveEncryptionKey: vi.fn(async () => ({})), personalSyncEncryptionSalt: vi.fn(),
-  createCollabV3Sync: (config: {getDeviceInfo: typeof h.deviceInfo}) => { h.deviceInfo = config.getDeviceInfo; return ({ getPersonalSyncWriteGate: () => h.gate, onPersonalSyncWriteGateChange: (cb: typeof h.gateChanged) => { h.gateChanged = cb; return () => {}; }, onDeviceStatusChange: (cb: typeof h.joined) => { h.joined = cb; }, syncSettings: h.sentSettings, fetchIndex: h.fetchIndex, syncSessionsToIndex: h.publishRows, pushChange: h.pushed, getLocalDeviceInfo: () => ({ deviceId: 'this-mac' }) }); },
+  createCollabV3Sync: (config: {getDeviceInfo: typeof h.deviceInfo}) => { h.deviceInfo = config.getDeviceInfo; return ({ getPersonalSyncWriteGate: () => h.gate, onPersonalSyncWriteGateChange: (cb: typeof h.gateChanged) => { h.gateChanged = cb; return () => {}; }, onDeviceStatusChange: (cb: typeof h.joined) => { h.joined = cb; }, syncSettings: h.sentSettings, fetchIndex: h.fetchIndex, syncSessionsToIndex: h.publishRows, pushChange: h.pushed, getLocalDeviceInfo: () => ({ deviceId: 'this-mac' }), disconnectAll: vi.fn() }); },
   createSyncedSessionStore: (store: unknown) => store, createMessageSyncHandler: vi.fn(),
 }));
 vi.mock('../sync/projectConfigSync', () => ({ createProjectConfigSync: (deps: typeof h.configDeps) => { h.configDeps = deps; return { refresh: h.refresh, stop: vi.fn() }; } }));
@@ -71,7 +71,8 @@ vi.mock('os', async importOriginal => ({...await importOriginal<typeof import('o
 const identityRoot = mkdtempSync(join(tmpdir(), 'nimbalyst-identity-test-'));
 afterAll(() => rmSync(identityRoot, {recursive: true, force: true}));
 
-import { getSyncProvider, initializeSync, syncSettingsToMobile, triggerIncrementalSync } from '../SyncManager';
+import { getSyncProvider, initializeSync, shutdownSync, syncSettingsToMobile, triggerIncrementalSync } from '../SyncManager';
+import { markRepairRerun } from '../sync/markRepairRerun';
 
 async function newBackfill() {
   const { createTranscriptBackfill } = await vi.importActual<typeof import('../sync/transcriptBackfill')>('../sync/transcriptBackfill');
@@ -288,6 +289,58 @@ it('uses the same gate snapshot for initial status and live changes without clea
     h.gateChanged!(h.gate);
     expect(listener.mock.calls.at(-1)![0].personalSyncWriteGate.state).toBe('verified');
   } finally { off(); }
+});
+
+describe('withheld-mark rerun (NIM-7951)', () => {
+  const row = { id: 'local', title: 'Local', provider: 'claude-code', workspaceId: '/workspace', updatedAt: Date.now(), createdAt: Date.now(), messageCount: 0 };
+  /** The provider's outcome for the next publish: one mark change left for a later pass, with room in 60 s. */
+  const leavesMarkChange = () => h.publishRows.mockImplementationOnce(async rows =>
+    ({ published: true, publishedSessionIds: rows.map(r => r.id), markRepair: { sent: 0, deferred: 1, retryAt: Date.now() + 60_000 } }));
+  async function passLeavingChanges() {
+    h.persisted.set('sessionSync', { enabledProjects: ['/workspace'] });
+    h.loadLocal.mockImplementation(async (_messages, { isProjectEnabled }) => isProjectEnabled('/workspace') ? [row] : []);
+    await vi.advanceTimersByTimeAsync(2500); // startup reconcile
+    h.fetchIndex.mockClear(); h.publishRows.mockClear();
+    leavesMarkChange();
+    await triggerIncrementalSync({ force: true });
+    expect(h.fetchIndex).toHaveBeenCalledTimes(1);
+    expect(markRepairRerun.isScheduled()).toBe(true);
+  }
+  afterEach(() => markRepairRerun.cancel());
+
+  it('runs one more pass at the reported time when a publish left mark changes, and none when it did not', async () => {
+    await passLeavingChanges();
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(h.fetchIndex).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.fetchIndex).toHaveBeenCalledTimes(2);
+    // That pass's outcome reported nothing: no further pass.
+    expect(markRepairRerun.isScheduled()).toBe(false);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(h.fetchIndex).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels the scheduled rerun when sync shuts down', async () => {
+    await passLeavingChanges();
+    shutdownSync();
+    expect(markRepairRerun.isScheduled()).toBe(false);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(h.fetchIndex).toHaveBeenCalledTimes(1);
+    expect(h.publishRows).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads and writes nothing once the other-device gate has closed', async () => {
+    // An account already syncing when this version first ran: presumed open until its first device list.
+    shutdownSync();
+    h.persisted.set('personalSyncOtherDeviceSeen', { accounts: { member: { presumed: true } } });
+    await initializeSync({} as never);
+    await passLeavingChanges();
+    // A presumed account's first device list shows only this install: the gate closes, the provider stays.
+    h.joined!([{ type: 'desktop', deviceId: 'this-mac', name: 'Mac', connectedAt: 1 }]);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(h.fetchIndex).toHaveBeenCalledTimes(1);
+    expect(h.publishRows).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('no other device, no upload', () => {

@@ -5,8 +5,10 @@ import { warnIfUnpublished } from './pushOutcome';
 import { createPendingSessionDeletes, sendIndexDelete } from './pendingSessionDeletes';
 import { describeSocketClose, socketErrorMessage, type SocketCloseNext } from './socketCloseLog';
 import { createSessionQueueReconciler, mergeSessionIndexMetadata, type CachedSessionIndex } from './sessionIndexMetadata';
-import { buildClientMetadataFromCacheEntry, buildClientMetadataFromRaw, buildSessionRoomClientMetadata, changeCarriesClientMetadata, decryptClientMetadata, encryptClientMetadata, indexPatchSignatureForEntry, mergeBulkClientMetadata, mergePendingMetadataUpdate, resolveTranscriptSyncFlag } from './sessionClientMetadata';
+import { buildClientMetadataFromCacheEntry, buildClientMetadataFromRaw, buildSessionRoomClientMetadata, changeCarriesClientMetadata, clientMetadataClearingTranscriptFlag, decryptClientMetadata, encryptClientMetadata, indexPatchSignatureForEntry, mergeBulkClientMetadata, mergePendingMetadataUpdate, resolveTranscriptSyncFlag } from './sessionClientMetadata';
 import { isRetainedSession, sessionActivityAt, SESSION_TRANSCRIPT_TTL_MS } from '@nimbalyst/collab-protocol';
+import { bulkIndexPublishMessages, createTranscriptMarkRepair, markChangeClientMetadata } from './transcriptMarkRepair';
+import { bulkIndexCacheEntry, databaseReadFields, recordedBulkCacheEntry, withClientMetadataOf } from './bulkIndexCacheEntry';
 /**
  * CollabV3 Sync Provider
  *
@@ -137,6 +139,7 @@ import type {
   PushChangeOutcome,
   PushChangeOptions,
   IndexPublishOutcome,
+  IndexPublishOptions,
 } from './types';
 import { filterSessionsForPersonalSync } from './types';
 import type { FleetActivitySnapshot, PushRejectionCause } from '@nimbalyst/collab-protocol';
@@ -630,7 +633,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
       sessionId: entry.sessionId,
       hostDeviceId: entry.hostDeviceId,
       localDeviceId: localDeviceId(),
-      current: entry.transcriptSyncDisabled,
+      current: serverIndexRow(entry.sessionId)?.transcriptSyncDisabled,
     });
     return transcriptSyncDisabled === entry.transcriptSyncDisabled ? entry : { ...entry, transcriptSyncDisabled };
   }
@@ -735,6 +738,8 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
    */
   const personalSyncWriteGate = createPersonalSyncWriteGate();
   let legacyUnreadableRows = new Set<string>();
+  /** A legacy connection's last full fetch: its only server truth for withheld marks; broadcasts echo unstored batch blobs. */
+  let legacyIndexRows = new Map<string, CachedSessionIndex>();
   const loggedWithheldWrites = new Set<string>();
   personalSyncWriteGate.onChange(() => loggedWithheldWrites.clear());
   /** True when a personal-sync write must be withheld. Logs once per kind per gate state. */
@@ -762,6 +767,18 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
     encryptionKey: () => config.encryptionKey, send: (frame) => !!indexWs && indexConnected && indexWs.readyState === WS_OPEN && (indexWs.send(frame), true),
     fallback: async (id, currentContext) => (await provider.pushChange(id, { type: 'metadata_updated', metadata: { currentContext } })) ?? { published: true },
   });
+  /** Pacing and freshness for withheld-mark changes (NIM-7951, transcriptMarkRepair.ts). Server truth is `serverIndexRow`. */
+  const markRepair = createTranscriptMarkRepair({ invalidateGate: id => indexPublicationGate.invalidate(id) });
+  /** A row the server sent: the cache and the gate take it. */
+  function adoptServerRow(entry: CachedSessionIndex): void {
+    sessionIndexCache.set(entry.sessionId, sessionQueueReconciler.merge(entry));
+    indexPublicationGate.recordPublished(entry.sessionId, indexPatchSignatureForEntry(entry));
+  }
+  /** The readable row the server holds as of the last read (v2 mirror, or a legacy connection's last full fetch); undefined when there is none. */
+  function serverIndexRow(sessionId: string): CachedSessionIndex | undefined {
+    if (indexProtocolCapability === 'legacy') return legacyIndexRows.get(sessionId);
+    return indexMirror.isComplete() ? indexMirror.read('session', sessionId) as CachedSessionIndex | undefined : undefined;
+  }
   /**
    * Guards the window between reading the cache and sending. The bulk
    * reconciliation path encrypts hundreds of entries outside the per-session
@@ -1176,7 +1193,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
       baseEntry.queuedPromptCount,
     );
 
-    const clientMeta = buildClientMetadataFromCacheEntry(liveContext.overlay(baseEntry));
+    const clientMeta = clientMetadataClearingTranscriptFlag(buildClientMetadataFromCacheEntry(liveContext.overlay(baseEntry)), serverIndexRow(baseEntry.sessionId));
     if (clientMeta) {
       const { encryptedClientMetadata, clientMetadataIv } = await encryptClientMetadata(clientMeta, config.encryptionKey, baseEntry.sessionId);
       indexEntry.encryptedClientMetadata = encryptedClientMetadata;
@@ -1201,6 +1218,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
     // nothing to add. Recorded only after the send actually succeeded.
     indexPublicationGate.recordPublished(baseEntry.sessionId, indexPatchSignatureForEntry(publishedEntry));
     noteSessionRowPublished(baseEntry.sessionId);
+    if (clientMeta) markRepair.noteBlobSent(baseEntry.sessionId);
     return { published: true };
   }
 
@@ -1243,7 +1261,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
       lastReadAt: publishedEntry.lastReadAt,
     };
 
-    const clientMeta = shouldSend ? buildClientMetadataFromCacheEntry(liveContext.overlay(publishedEntry)) : undefined;
+    const clientMeta = shouldSend ? clientMetadataClearingTranscriptFlag(buildClientMetadataFromCacheEntry(liveContext.overlay(publishedEntry)), serverIndexRow(baseEntry.sessionId)) : undefined;
     if (clientMeta) {
       const { encryptedClientMetadata, clientMetadataIv } = await encryptClientMetadata(clientMeta, config.encryptionKey, baseEntry.sessionId);
       patch.encryptedClientMetadata = encryptedClientMetadata;
@@ -1274,6 +1292,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
     sessionIndexCache.set(baseEntry.sessionId, publishedEntry);
     indexPublicationGate.recordPublished(baseEntry.sessionId, signature);
     publishSequencer.bump(baseEntry.sessionId);
+    if (clientMeta) markRepair.noteBlobSent(baseEntry.sessionId);
     return { published: true };
   }
 
@@ -1351,7 +1370,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
    */
   let indexProtocolCapability: 'unknown' | 'v2' | 'legacy' = 'unknown';
   const indexMirror = createIndexReplicationMirror<
-    DecryptedSessionIndexEntry,
+    CachedSessionIndex,
     DecryptedProjectIndexEntry,
     EncryptedFileIndexEntry
   >();
@@ -1502,7 +1521,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
   }
 
   type PreparedIndexChange = DecryptedIndexChange<
-    DecryptedSessionIndexEntry,
+    CachedSessionIndex,
     DecryptedProjectIndexEntry,
     EncryptedFileIndexEntry
   >;
@@ -1535,8 +1554,9 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
           changes.push(await prepareIndexChange(change, async () => {
             if (change.entity === 'session') {
               const row = await decryptSessionIndexEntry(change.session!, config.encryptionKey);
-              cacheEntries.set(`${change.id}:${change.revision}`, row.cacheEntry);
-              return { session: row.decrypted };
+              // The mirror keeps the server's blob fields too: mark changes are built from them (NIM-7951).
+              cacheEntries.set(`${change.id}:${change.revision}`, { ...row.cacheEntry });
+              return { session: row.cacheEntry };
             }
             if (change.entity === 'project') {
               return { project: await decryptProjectIndexEntry(change.project!, config.encryptionKey) };
@@ -1572,8 +1592,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
       sessionQueueReconciler.delete(id);
       indexPublicationGate.invalidate(id);
     }, async entry => {
-      sessionIndexCache.set(entry.sessionId, sessionQueueReconciler.merge(entry));
-      indexPublicationGate.recordPublished(entry.sessionId, indexPatchSignatureForEntry(entry));
+      adoptServerRow(entry);
       if (!options.notifyListeners) return;
       applyPendingMetadataUpdates(entry.sessionId).catch(err => console.error('[CollabV3] Error applying pending metadata updates:', err));
       await dispatchIndexChange(indexChangeListeners, entry);
@@ -1680,7 +1699,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
     if (indexMirrorMemberId !== undefined && memberId !== undefined && indexMirrorMemberId !== memberId) {
       // Account switch: the previous account's rows, revisions and cursor are
       // meaningless here and must not leak into this account's snapshot.
-      indexMirror.reset();
+      indexMirror.reset(); markRepair.reset(); legacyIndexRows = new Map();
     }
     indexMirrorMemberId = memberId;
 
@@ -2260,12 +2279,10 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
               try {
                 const snapshot = await decodeLegacyIndexSnapshot(message.sessions, message.projects, config.encryptionKey);
                 // Only readable rows update the cache; unreadable rows keep its last good value.
-                for (const row of snapshot.rows) {
-                  sessionIndexCache.set(row.decrypted.sessionId, sessionQueueReconciler.merge(row.cacheEntry));
-                  // The server just told us what it holds; that is the value a
-                  // subsequent patch has to differ from to be worth sending.
-                  indexPublicationGate.recordPublished(row.decrypted.sessionId, indexPatchSignatureForEntry(row.cacheEntry));
-                }
+                // The server just told us what it holds; that is the value a
+                // subsequent patch has to differ from to be worth sending.
+                for (const row of snapshot.rows) adoptServerRow(row.cacheEntry);
+                legacyIndexRows = new Map(snapshot.rows.map(row => [row.cacheEntry.sessionId, row.cacheEntry]));
                 legacyUnreadableRows = new Set(snapshot.unreadableRowKeys);
                 personalSyncWriteGate.markVerified(snapshot.skippedRowCount);
                 if (snapshot.skippedRowCount > 0) console.info('[CollabV3] Index read completed; skipped unreadable rows:', snapshot.skippedRowCount);
@@ -2312,12 +2329,10 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
             }
             const decryptedEntry = row.cacheEntry;
 
-            // Cache the decrypted entry
-            sessionIndexCache.set(entry.sessionId, sessionQueueReconciler.merge(decryptedEntry));
             // Broadcast rows are the server's own view of the row (ours echoed
             // back, or another device's write). Track it so the gate compares
             // against current server state rather than a stale local send.
-            indexPublicationGate.recordPublished(entry.sessionId, indexPatchSignatureForEntry(decryptedEntry));
+            adoptServerRow(decryptedEntry);
             // console.log('[CollabV3] Received indexBroadcast for session:', entry.sessionId,
             //   'queuedPrompts:', decryptedEntry.queuedPrompts?.length ?? 0,
             //   'pendingExecution:', decryptedEntry.pendingExecution,
@@ -2730,6 +2745,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
 
           case 'error':
             console.error('[CollabV3] Index error:', message.code, message.message);
+            if (message.code === 'write_rate_limited') markRepair.rateLimited();
             if (message.code === 'update_required') {
               // The server refuses personal-sync writes from this build. Only a
               // newer build clears this; reads and presence continue.
@@ -2915,12 +2931,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
   }
 
   // Helper function to actually sync sessions to index (requires connection)
-  async function doSyncSessionsToIndex(sessionsData: SessionIndexData[], options?: {
-    syncMessages?: boolean;
-    messageSyncRequests?: Array<{ sessionId: string; sinceTimestamp: number }>;
-    getMessagesForSync?: (requests: Array<{ sessionId: string; sinceTimestamp: number }>) => Promise<Map<string, any[]>>;
-    onTranscriptSynced?: (sessionId: string, outcome: PushChangeOutcome) => void;
-  }): Promise<IndexPublishOutcome> {
+  async function doSyncSessionsToIndex(sessionsData: SessionIndexData[], options?: IndexPublishOptions): Promise<IndexPublishOutcome> {
     if (!indexWs || !indexConnected) {
       console.error('[CollabV3] doSyncSessionsToIndex called but not connected!');
       return { published: false, reason: 'index transport not connected', retryable: true, publishedSessionIds: [] };
@@ -2952,8 +2963,10 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
       sessionId: string;
       entry: SessionIndexEntry;
       cacheEntry: CachedSessionIndex;
-      signature: string;
+      databaseFields: Partial<CachedSessionIndex>;
       publishSeq: number;
+      /** The server lists this row with the other mark; it changes only through `patch` (transcriptMarkRepair.ts). */
+      markChange?: { serverMark: boolean | undefined; patch?: IndexClientMetadataPatch };
     }> = [];
 
     // Build all entries, encrypting sensitive fields
@@ -3040,90 +3053,68 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
         sessionId: session.id,
         hostDeviceId: entry.hostDeviceId,
         localDeviceId: localDeviceId(),
-        current: existingCache?.transcriptSyncDisabled,
+        current: serverIndexRow(session.id)?.transcriptSyncDisabled,
       });
-      const clientMeta = mergeBulkClientMetadata(
+      const databaseMeta = mergeBulkClientMetadata(
         buildClientMetadataFromRaw(session.metadata, { hasBeenNamed: session.hasBeenNamed }),
         pending,
         cachedHasPendingPrompt,
         transcriptSyncDisabled,
       );
-      if (clientMeta) {
-        const { encryptedClientMetadata, clientMetadataIv } = await encryptClientMetadata(clientMeta, config.encryptionKey, session.id);
+      // A listed row whose mark changes: its row goes without a blob, and the mark goes in a
+      // blob-only patch built from the server's own blob plus unpublished local intent (NIM-7951).
+      const server = serverIndexRow(session.id);
+      const markMeta = server && (server.transcriptSyncDisabled === true) !== (transcriptSyncDisabled === true)
+        ? markChangeClientMetadata(server, liveContext.overlay({ ...pending as CachedSessionIndex, sessionId: session.id }), transcriptSyncDisabled) : undefined;
+      const clientMeta = markMeta ?? databaseMeta;
+      if (databaseMeta && !markMeta) {
+        const { encryptedClientMetadata, clientMetadataIv } = await encryptClientMetadata(databaseMeta, config.encryptionKey, session.id);
         entry.encryptedClientMetadata = encryptedClientMetadata;
         entry.clientMetadataIv = clientMetadataIv;
       }
+      // A local blob sent after the last read began may be newer than the server's: leave the row for the next pass.
+      const patch = markMeta && !markRepair.blobInFlight(session.id)
+        ? { sessionId: session.id, ...(await encryptClientMetadata(markMeta, config.encryptionKey, session.id)) } : undefined;
 
-      // Cache the entry with DECRYPTED values for local use
-      // Preserve isExecuting and hasPendingPrompt from existing cache or pending updates
-      const cacheEntry: CachedSessionIndex = {
-        sessionId: session.id,
-        projectId: projectId, // Store decrypted
-        title: session.title, // Store decrypted
-        provider: session.provider,
-        model: session.model,
-        mode: session.mode as CachedSessionIndex['mode'],
-        sessionType: session.sessionType,
-        parentSessionId: session.parentSessionId,
-        worktreeId: session.worktreeId,
-        hostDeviceId: entry.hostDeviceId,
-        agentRole: session.agentRole,
-        createdBySessionId: session.createdBySessionId,
-        isArchived: session.isArchived,
-        isPinned: session.isPinned,
-        branchedFromSessionId: session.branchedFromSessionId,
-        branchPointMessageId: session.branchPointMessageId,
-        branchedAt: session.branchedAt,
-        messageCount: session.messageCountKnown === false
-          ? existingCache?.messageCount ?? session.messageCount
-          : session.messageCount,
-        lastMessageAt: session.updatedAt,
-        createdAt: session.createdAt,
-        // Mirror the value actually sent, not the local one -- otherwise the
-        // next sync pass reads a drifted "cached" timestamp and the mid-turn
-        // hold in resolveIndexSortTimestamp leaks. (NIM-2167)
-        updatedAt: entry.updatedAt,
-        currentContext: clientMeta?.currentContext,
-        isExecuting: cachedIsExecuting,
-        queuedPrompts: cachedQueuedPrompts,
-        queuedPromptCount: cachedQueuedPromptCount,
-        hasPendingPrompt: cachedHasPendingPrompt,
-        phase: clientMeta?.phase,
-        tags: clientMeta?.tags,
-        lastReadAt: cachedLastReadAt,
-        draftInput: clientMeta?.draftInput,
-        draftUpdatedAt: clientMeta?.draftUpdatedAt,
-        hasBeenNamed: clientMeta?.hasBeenNamed,
-        transcriptSyncDisabled,
-      };
       built.push({
         sessionId: session.id,
         entry,
-        cacheEntry,
-        signature: indexPatchSignatureForEntry(cacheEntry),
+        cacheEntry: bulkIndexCacheEntry({ session, projectId, entry, existing: existingCache, clientMeta, transcriptSyncDisabled, carried: {
+          isExecuting: cachedIsExecuting, queuedPrompts: cachedQueuedPrompts, queuedPromptCount: cachedQueuedPromptCount,
+          hasPendingPrompt: cachedHasPendingPrompt, lastReadAt: cachedLastReadAt,
+        } }),
+        databaseFields: databaseReadFields(session, databaseMeta),
         publishSeq,
+        markChange: markMeta && { serverMark: server!.transcriptSyncDisabled, patch },
       });
     }));
 
-    const fresh = built.filter(item =>
-      isPublishStillCurrent(item.sessionId, socket, generation, item.publishSeq, 'bulk index entry'));
-    const entries = fresh.map(item => item.entry);
+    const fresh = built.filter(item => isPublishStillCurrent(item.sessionId, socket, generation, item.publishSeq, 'bulk index entry'));
 
-    // Use batch API if we have multiple sessions, otherwise single update
-    if (entries.length > 1) {
-      const msg: ClientMessage = { type: 'indexBatchUpdate', sessions: entries };
+    // Every mark change on a listed row is paced; one not admitted keeps the server's mark in the cache.
+    const admitted = new Set(markRepair.admit(fresh.filter(item => item.markChange?.patch).map(item => item.sessionId)));
+    const patches: ClientMessage[] = fresh.filter(item => admitted.has(item.sessionId)).map(item => ({ type: 'indexClientMetadataPatch', patch: item.markChange!.patch! }));
+    const blobStored = new Set<string>(), rowBlobStored = new Set<string>();
+    const rowsSent = options?.markOnly !== true; // markOnly: admitted patches are the only messages
+    for (const msg of bulkIndexPublishMessages(rowsSent ? fresh.map(item => item.entry) : [], patches, sessionsData.length > 1)) {
       const msgStr = JSON.stringify(msg);
-      console.log('[CollabV3] Sending batch index update:', entries.length, 'sessions, message length:', msgStr.length);
+      if (msg.type === 'indexBatchUpdate') console.log('[CollabV3] Sending batch index update:', msg.sessions.length, 'sessions, message length:', msgStr.length);
       socket.send(msgStr);
-    } else if (entries.length === 1) {
-      const msg: ClientMessage = { type: 'indexUpdate', session: entries[0] };
-      socket.send(JSON.stringify(msg));
+      const blobFor = msg.type === 'indexClientMetadataPatch' ? msg.patch.sessionId : msg.type === 'indexUpdate' && msg.session.encryptedClientMetadata ? msg.session.sessionId : undefined;
+      if (blobFor) { blobStored.add(blobFor); markRepair.noteBlobSent(blobFor); if (msg.type === 'indexUpdate') rowBlobStored.add(blobFor); }
     }
     // Only now, after the batch is actually on the wire, does local state move:
     // the cache, the suppression signature, and the publish sequence.
-    for (const item of fresh) {
-      sessionIndexCache.set(item.sessionId, item.cacheEntry);
-      indexPublicationGate.recordPublished(item.sessionId, item.signature);
+    const recorded = rowsSent ? fresh : fresh.filter(item => admitted.has(item.sessionId));
+    for (const item of recorded) {
+      const cacheEntry = recordedBulkCacheEntry({ built: item.cacheEntry, current: sessionIndexCache.get(item.sessionId), rowSent: rowsSent, blobStored: blobStored.has(item.sessionId),
+        databaseFields: rowsSent && !rowBlobStored.has(item.sessionId) ? item.databaseFields : undefined, unsentMark: item.markChange && !admitted.has(item.sessionId) ? item.markChange : undefined });
+      sessionIndexCache.set(item.sessionId, cacheEntry);
+      // The gate holds only what the server holds: the blob stored now, else the row as last read (none if unlisted). A cache
+      // whose blob fields differ (database values over it) gets no signature, so the next live patch sends them (NIM-7951 F1).
+      const signature = indexPatchSignatureForEntry(cacheEntry);
+      if (signature === indexPatchSignatureForEntry(withClientMetadataOf(cacheEntry, blobStored.has(item.sessionId) ? item.cacheEntry : serverIndexRow(item.sessionId)))) indexPublicationGate.recordPublished(item.sessionId, signature);
+      else indexPublicationGate.invalidate(item.sessionId);
       noteSessionRowPublished(item.sessionId);
 
       // Apply any pending metadata updates (e.g., isExecuting set before the
@@ -3140,15 +3131,14 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
         .catch(err => console.warn('[CollabV3] Batch message sync failed:', err?.message || err));
     }
 
-    const publishedSessionIds = fresh.map(item => item.sessionId);
-    return fresh.length === sessionsData.length
-      ? { published: true, publishedSessionIds }
-      : {
-          published: false,
-          reason: 'index state changed during publication',
-          retryable: true,
-          publishedSessionIds,
-        };
+    const publishedSessionIds = recorded.map(item => item.sessionId);
+    // Sent patches are unconfirmed until a later read; unsent changes wait for the host's next pass.
+    const deferred = built.filter(item => item.markChange && !admitted.has(item.sessionId)).length;
+    const marks = admitted.size + deferred ? { markRepair: { sent: admitted.size, deferred, retryAt: markRepair.retryAt() } } : {};
+    // A mark-only publish is unsent while any mark change it found waits, so a queued one is kept (pendingIndexPublications).
+    const unsent = fresh.length !== sessionsData.length ? 'index state changed during publication'
+      : !rowsSent && deferred ? 'mark changes left for the next pass' : undefined;
+    return unsent ? { published: false, reason: unsent, retryable: true, publishedSessionIds, ...marks } : { published: true, publishedSessionIds, ...marks };
   }
 
   /**
@@ -3638,7 +3628,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
       cancelPendingPersonalStatePage('Sync disconnected while a personal state page was in flight');
       // Full teardown (sign-out / account switch): the replicated mirror and
       // its cursor belong to that account and must not survive into another.
-      indexMirror.reset();
+      indexMirror.reset(); markRepair.reset(); legacyIndexRows = new Map();
       hierarchySnapshots.clear();
       indexMirrorMemberId = undefined;
     },
@@ -3742,12 +3732,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
      * create-session and create-worktree responses) await this instead of
      * acking a row that is still queued behind a reconnect.
      */
-    async syncSessionsToIndex(sessionsData: SessionIndexData[], options?: {
-      syncMessages?: boolean;
-      messageSyncRequests?: Array<{ sessionId: string; sinceTimestamp: number }>;
-      getMessagesForSync?: (requests: Array<{ sessionId: string; sinceTimestamp: number }>) => Promise<Map<string, any[]>>;
-      onTranscriptSynced?: (sessionId: string, outcome: PushChangeOutcome) => void;
-    }): Promise<IndexPublishOutcome> {
+    async syncSessionsToIndex(sessionsData: SessionIndexData[], options?: IndexPublishOptions): Promise<IndexPublishOutcome> {
       const syncableSessions = filterSessionsForPersonalSync(sessionsData);
       if (syncableSessions.length === 0) {
         return { published: false, reason: 'no session in the batch is eligible for personal sync', retryable: false, publishedSessionIds: [] };
@@ -3855,7 +3840,9 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
 
       if (indexProtocolCapability !== 'legacy') {
         try {
+          const settleRead = markRepair.beginRead();
           await indexDrainQueue.run('index', () => runIndexReplicationWithPersonalState({ notifyListeners: false }));
+          settleRead();
           // `snapshot()` throws unless coverage is complete. Callers use absence
           // from this result as "the server is missing it, republish", so a
           // partial mirror must fail the fetch instead of being returned.
@@ -3893,10 +3880,11 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
           }
         }, 30000);
 
+        const settleRead = markRepair.beginRead();
         pendingIndexFetch = {
           resolve: (result) => {
             clearTimeout(timeout);
-            resolve(result);
+            settleRead(); resolve(result);
           },
           reject: (error) => {
             clearTimeout(timeout);

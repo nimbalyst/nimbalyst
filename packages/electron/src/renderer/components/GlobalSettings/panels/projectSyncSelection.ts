@@ -218,7 +218,8 @@ export async function persistProjectMode<TConfig>(
  * The one-time "New: sync all projects." offer. Existing setups are never
  * switched on their own; a selected-mode setup that is on sees the offer
  * until the user acts on it or says "Not now". `hiddenProjectCount` is the
- * known projects whose sessions the phone lists but cannot open.
+ * known projects not selected: the phone cannot open their sessions, whether
+ * or not any are recent enough to be listed there.
  */
 export function allProjectsOffer(input: {
   mode: ProjectSyncMode;

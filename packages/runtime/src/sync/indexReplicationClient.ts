@@ -80,6 +80,8 @@ export interface IndexReplicationMirror<S, P, F> {
   snapshot(): { sessions: S[]; projects: P[]; files: F[] };
   /** Live rows regardless of coverage, for diagnostics and live-update fan-out. */
   peek(entity: IndexEntity, id: string): { revision: number; deleted?: boolean } | undefined;
+  /** The row's value as the server last sent it; undefined when absent, tombstoned or unreadable. */
+  read(entity: IndexEntity, id: string): S | P | F | undefined;
   /**
    * Ids the server has explicitly tombstoned. This is deletion EVIDENCE, as
    * distinct from a row simply not being present -- reconciliation republishes
@@ -195,6 +197,10 @@ export function createIndexReplicationMirror<S, P, F>(): IndexReplicationMirror<
     peek(entity, id) {
       const row = rows.get(key(entity, id));
       return row ? { revision: row.revision, deleted: row.deleted } : undefined;
+    },
+    read(entity, id) {
+      const row = rows.get(key(entity, id));
+      return row && !row.deleted && !row.unreadable ? row.value : undefined;
     },
     deletedIds(entity) {
       const ids: string[] = [];
