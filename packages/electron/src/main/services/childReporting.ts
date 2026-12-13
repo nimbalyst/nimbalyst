@@ -1,18 +1,11 @@
-/**
- * How a spawned child reports back to the session that started it, chosen per
- * spawn (`reporting` on spawn_session / create_session).
- *
- * - none: fire-and-forget. No completion notification, nothing in the child's prompt.
- * - final: the caller gets the automatic completion notification, and the
- *   child's final response is its report.
- * - messages: as final, and the child may also send material changes mid-run
- *   with send_prompt messageKind=report.
- *
- * A child is only ever told to message its caller under `messages`. The shared
- * system prompt says nothing about reporting, so a brief or project rule that
- * forbids messages is never contradicted by injected text.
+/** Per-spawn reporting preferences apply within the user's delivery mode.
+ * "none" is silent. "final" requests a result, and "messages" also
+ * permits mid-run reports. Manual delivery suppresses lifecycle updates.
  */
+import type { SettingValue } from '../../shared/settings/keys';
+
 export type ChildReporting = 'none' | 'final' | 'messages';
+export type ChildReportingMode = SettingValue<'ai.childReportingMode'>;
 
 const VALUES: readonly ChildReporting[] = ['none', 'final', 'messages'];
 
@@ -24,22 +17,24 @@ export function resolveChildReporting(reporting: unknown, notifyOnComplete = fal
 }
 
 /** The child's standing instruction, appended to its system prompt as its session directive. */
-export function childReportingDirective(reporting: ChildReporting, callerSessionId: string): string {
-  switch (reporting) {
-    case 'final':
-      return `Your final response is delivered to the session that started you (${callerSessionId}) as your report. Do not send it status or acknowledgement messages.`;
-    case 'messages':
-      return `The session that started you (${callerSessionId}) asked for reports: send each material change once with send_prompt messageKind=report, unless your brief says otherwise. A material change is a blocker, a contract or interface change another session depends on, or a decision you need. Progress, commits, test passes and acknowledgements are not; they go in your final response, which is delivered to it automatically. It reads reports only between its turns, so a silence is not a reason to resend.`;
-    default:
-      return '';
-  }
+export function childReportingDirective(reporting: ChildReporting, callerSessionId: string, mode: ChildReportingMode = 'automatic'): string {
+  if (reporting === 'none') return '';
+  const progress = reporting === 'messages'
+    ? `The session that started you (${callerSessionId}) asked for reports. Send each material change once with send_prompt messageKind=report, unless your brief says otherwise. Limit reports to blockers, decisions or changes that affect other work. Put routine progress in the final response. Reports are batched for idle sessions. Do not resend an unread report.`
+    : `The session that started you (${callerSessionId}) requested final reporting. Avoid status and acknowledgement messages.`;
+  const final = mode === 'automatic'
+    ? 'Your final response is delivered to it automatically while automatic reporting is enabled. Avoid duplicating automatic delivery.'
+    : 'This child is in manual mode and no final response is forwarded automatically. Send a final report deliberately when warranted or requested.';
+  const action = 'If your brief explicitly requests inspection, a decision, or continuation that automatic delivery will not cover, send one send_prompt with messageKind=instruction and interrupt=false. Include the requested action and the exact artifact link.';
+  return `${progress} ${final} ${action}`;
 }
 
 /** Child-row metadata for a reporting mode. Written in the insert, before the first prompt is queued. */
-export function childReportingMetadata(reporting: ChildReporting, callerSessionId: string): Record<string, unknown> {
-  const directive = childReportingDirective(reporting, callerSessionId);
+export function childReportingMetadata(reporting: ChildReporting, callerSessionId: string, mode: ChildReportingMode): Record<string, unknown> {
+  const directive = childReportingDirective(reporting, callerSessionId, mode);
   return {
     ...(reporting === 'none' ? { notifyParent: false } : {}),
+    ...(mode === 'manual' && reporting !== 'none' ? { childReportingMode: mode } : {}),
     ...(directive ? { sessionDirective: directive } : {}),
   };
 }
