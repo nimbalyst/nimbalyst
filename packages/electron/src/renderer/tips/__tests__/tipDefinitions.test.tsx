@@ -18,6 +18,8 @@ import { animationDiscoverTip } from '../definitions/animation-discover';
 import { canvasDiscoverTip } from '../definitions/canvas-discover';
 import { datamodelDiscoverTip } from '../definitions/datamodel-discover';
 import { commitProposalTip } from '../definitions/commit-proposal';
+import { reviewWithAnotherAgentTip } from '../definitions/review-with-another-agent';
+import { agentReadinessSnapshotAtom } from '../../store/atoms/agentReadiness';
 import { keyboardShortcutsTip } from '../definitions/keyboard-shortcuts';
 import { mockupDiscoverTip } from '../definitions/mockup-discover';
 import { spreadsheetDiscoverTip } from '../definitions/spreadsheet-discover';
@@ -331,6 +333,26 @@ describe('contextual tip definitions', () => {
 
     store.set(syncConfigAtom, { ...store.get(syncConfigAtom), enabled: true });
     expect(mobilePairedTip.trigger.condition(active)).toBe(false);
+  });
+
+  it('pitches cross-agent review only to someone with a second usable agent', () => {
+    // The menu entries the tip points at do not exist with one agent.
+    const active = createContext({
+      featureUsage: createFeatureUsage({ [FEATURE_USAGE_KEYS.AI_PROMPT_SUBMITTED]: 15 }),
+    });
+    const agent = (id: string, signedIn: boolean) =>
+      ({ id, label: id, installed: true, enabled: true, signedIn, detail: '', settled: true }) as never;
+    const withAgents = (...agents: never[]) =>
+      store.set(agentReadinessSnapshotAtom, { agents, settled: true, updatedAt: 1 });
+
+    withAgents(agent('claude-code', true), agent('openai-codex', true));
+    expect(reviewWithAnotherAgentTip.trigger.condition(active)).toBe(true);
+
+    withAgents(agent('claude-code', true), agent('openai-codex', false));
+    expect(reviewWithAnotherAgentTip.trigger.condition(active)).toBe(false);
+
+    store.set(agentReadinessSnapshotAtom, null);
+    expect(reviewWithAnotherAgentTip.trigger.condition(active)).toBe(false);
   });
 
   it('offers the commit proposal tip only in a git project where commits still wait for approval', () => {

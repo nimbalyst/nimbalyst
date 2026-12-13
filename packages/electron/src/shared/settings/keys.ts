@@ -301,6 +301,15 @@ export const SETTINGS_REGISTRY = {
     { store: 'ai-settings', path: 'busySendBehavior' },
     'queue',
   ),
+  /**
+   * Whether the composer's Actions menu lists the generated built-in actions
+   * ("Review with <agent>"). Toggled from the menu itself.
+   */
+  'ai.showBuiltinActions': setting(
+    z.boolean(),
+    { store: 'ai-settings', path: 'showBuiltinActions' },
+    true,
+  ),
   'ai.showUsageIndicator': setting(
     z.boolean(),
     { store: 'ai-settings', path: 'showUsageIndicator' },

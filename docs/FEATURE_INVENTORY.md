@@ -161,7 +161,7 @@ Thirteen built-in provider lanes, plus any agent an extension contributes. Every
 - Sending while the agent works (Settings > Agent Features): Enter queues the message (default), interrupts and sends, or sends it into the running turn (Claude Agent sessions, text-only messages; otherwise it queues)
 - Reports and status updates sent to an idle session can start a background turn after a batching delay while its project is open
 - Slash command typeahead
-- Action prompts dropdown in composer (reusable prompt presets defined in `nimbalyst-local/ai-actions.md`; pick to insert verbatim into the draft, with undo support)
+- Action prompts dropdown in composer (reusable prompt presets defined in `nimbalyst-local/ai-actions.md`; pick to insert verbatim into the draft, with undo support). With a second agent installed and usable, the menu also lists a built-in "Review with <agent>" per other agent, which starts a background session on that agent to review the current one; built-ins need no actions file, give way to a user action with the same heading, and can be hidden from the menu
 
 ## Multi-Agent / Teams
 

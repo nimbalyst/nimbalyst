@@ -28,6 +28,7 @@ import { mockupDiscoverTip } from './mockup-discover';
 import { nimbalystCoachTip } from './nimbalyst-coach';
 import { projectTourTip } from './project-tour';
 import { quickOpenTip } from './quick-open';
+import { reviewWithAnotherAgentTip } from './review-with-another-agent';
 import { sessionCleanupTip } from './session-cleanup';
 import { sessionLaunchShortcutTip } from './session-launch-shortcut';
 import { sessionMentionsTip } from './session-mentions';
@@ -66,6 +67,7 @@ export const tips: TipDefinition[] = [
   claudeMdTip,
   sessionSearchTip,
   sessionMentionsTip,
+  reviewWithAnotherAgentTip,
   switchAgentTip,
   worktreeSessionTip,
   spreadsheetDiscoverTip,

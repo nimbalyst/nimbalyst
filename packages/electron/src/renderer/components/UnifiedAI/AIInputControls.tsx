@@ -191,6 +191,8 @@ export function AIInputControls({
               workspacePath={workspacePath}
               onInsert={onActionInsert}
               onLaunchNewSession={onLaunchActionInNewSession}
+              sessionProvider={currentProvider ?? provider}
+              sessionHasMessages={sessionHasMessages}
             />
           </span>
         </HelpTooltip>

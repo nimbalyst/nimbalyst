@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sign in to Claude from inside Nimbalyst: the Sign in button on the start page, above the composer, and in a transcript's sign-in prompt runs the bundled sign-in in the background and opens your browser. The terminal sign-in is still there as "More sign-in options".
 - The composer and the model picker say when the selected agent is not signed in. On a new install where Claude is signed out and Codex is ready, the first session starts on Codex and says so. OpenCode and Copilot show an Enable button when they are found on your machine.
 
+- With a second agent installed and signed in, the composer's Actions menu lists a built-in "Review with <agent>" for each other agent once a session has messages. Picking one starts a background session on that agent to review the current session. Built-ins need no `ai-actions.md`, are replaced by an action of yours with the same heading, and can be hidden from the menu.
+
 ### Changed
 <!-- Changes to existing functionality go here -->
 - First run no longer asks for your role or email. The start page preselects Developer mode and says what it adds, with an optional "How did you hear about Nimbalyst?"; nothing has to be answered before opening a project.
