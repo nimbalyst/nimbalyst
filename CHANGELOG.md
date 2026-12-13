@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Dragging a file onto a folder that already holds a file with the same name no longer replaces that file
 
 ### Removed
 <!-- Removed features go here -->
