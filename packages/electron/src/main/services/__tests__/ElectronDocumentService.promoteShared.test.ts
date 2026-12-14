@@ -280,6 +280,81 @@ describe('promoted rows survive a rescan', () => {
     expect(String(after.content)).not.toContain('Stale local file edit');
   });
 
+  describe('a different file that names the shared item in its trackerId', () => {
+    // A copied plan keeps the original's `trackerId`. The copy is not the
+    // item's origin file, so it must never be collapsed into a pointer.
+    const COPY_REL = 'nimbalyst-local/plans/copy.md';
+    const COPY_BODY = '## Body\n\nThe copy has its own text.';
+
+    async function seedCopy(itemId: string): Promise<string> {
+      // A completed publication: the body reached the room (body_version 1).
+      await pglite.query(`UPDATE tracker_items SET body_version = 1 WHERE id = $1`, [itemId]);
+      const fullPath = path.join(tempDir, COPY_REL);
+      await fs.writeFile(
+        fullPath,
+        `---\ntrackerId: ${itemId}\nplanStatus:\n  planId: p2\n  title: Copy\n  status: draft\n---\n${COPY_BODY}\n`,
+        'utf-8',
+      );
+      return fullPath;
+    }
+
+    beforeEach(() => {
+      // The room holds a body, so the origin-file collapse would go ahead.
+      (readHeadlessBodyMarkdown as any).mockResolvedValue('## Body\n\nShared body.');
+    });
+
+    it('keeps its body on a rescan', async () => {
+      const newId = await promoteViaShare();
+      const copyPath = await seedCopy(newId);
+
+      await (service as any).ensureFrontmatterProjectionRow(COPY_REL, 'plan');
+
+      expect(await fs.readFile(copyPath, 'utf-8')).toContain('The copy has its own text.');
+    });
+
+    it('still collapses the origin file after sync clears source_ref', async () => {
+      // With no recorded origin path, the declared id is the only link left,
+      // so the origin file keeps its old behaviour.
+      const newId = await promoteViaShare();
+      await pglite.query(
+        `UPDATE tracker_items SET source_ref = NULL, document_path = NULL, body_version = 1 WHERE id = $1`,
+        [newId],
+      );
+      await seedPlanFile(FILE_BODY, `trackerId: ${newId}\n`);
+
+      await (service as any).ensureFrontmatterProjectionRow(REL, 'plan');
+
+      const written = await fs.readFile(path.join(tempDir, REL), 'utf-8');
+      expect(written).toContain('Moved to the team tracker');
+      expect(written).not.toContain('Original file contents.');
+    });
+
+    it('leaves a renamed origin file intact', async () => {
+      // Nothing updates source_ref on a rename. The renamed file loses
+      // nothing: it keeps its body and the shared row ignores it.
+      const newId = await promoteViaShare();
+      const copyPath = await seedCopy(newId);
+
+      await (service as any).ensureFrontmatterProjectionRow(COPY_REL, 'plan');
+
+      expect(await fs.readFile(copyPath, 'utf-8')).toContain(COPY_BODY);
+      const rows = (await pglite.query<any>(`SELECT id FROM tracker_items`)).rows;
+      expect(rows.map((r: any) => r.id)).toEqual([newId]);
+    });
+
+    it('keeps its body on a frontmatter save', async () => {
+      const newId = await promoteViaShare();
+      const copyPath = await seedCopy(newId);
+
+      await (service as any).captureFrontmatterTrackerTransition(COPY_REL, {
+        trackerId: newId,
+        planStatus: { planId: 'p2', title: 'Copy', status: 'draft' },
+      });
+
+      expect(await fs.readFile(copyPath, 'utf-8')).toContain('The copy has its own text.');
+    });
+  });
+
   it('a promoted file is inert: a frontmatter transition does not clobber item fields', async () => {
     const newId = await promoteViaShare();
     await pglite.query(`UPDATE tracker_items SET data = $1 WHERE id = $2`, [

@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- A copy of a shared plan or decision file keeps its own text instead of being replaced by the "Moved to the team tracker" pointer
 
 ### Removed
 <!-- Removed features go here -->
