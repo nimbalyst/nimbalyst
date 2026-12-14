@@ -108,7 +108,13 @@ export function useOrgRoster(orgId: string | null | undefined): OrgRoster {
       window.electronAPI?.stytch?.getSyncAccount?.(),
     ]).then(([roster, accounts, syncAccount]) => {
       if (cancelled) return;
-      const members: OrgRosterMember[] = roster?.success && Array.isArray(roster.members)
+      // `team:list-members` reports a failure as `{ success: false }` rather than
+      // rejecting, so treat it like the rejection below: no demotion to member.
+      if (!roster?.success) {
+        setState((current) => ({ ...current, loading: false }));
+        return;
+      }
+      const members: OrgRosterMember[] = Array.isArray(roster.members)
         ? roster.members
         : [];
       const accountRows = Array.isArray(accounts) ? accounts : [];
