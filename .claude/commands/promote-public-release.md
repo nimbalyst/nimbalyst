@@ -183,6 +183,18 @@ After Phase 4 verifies the stable release, record it in the Nimbalyst project's 
 
 3. Read the marker back with `list_annotations` and report its ID. If a write times out, check for the marker before retrying.
 
+## PHASE 6: ANNOUNCE IN DISCORD
+
+After Phase 4 verifies the stable release, post a concise announcement to #releases-announcements (guild `1429183443140481067`, channel `1429933791568461907`) with `discord_send`. Do this every promotion.
+
+1. Read the last post with `discord_read_messages` (limit 3) and match its format. The shape is:
+   - `**Nimbalyst vX.Y.Z is out**`, then one line saying it is the stable release covering everything since the previous stable version
+   - `**New**`, `**Improved**` and `**Fixed**` sections of short bullets condensed from `PUBLIC_RELEASE_NOTES.md`, not pasted from it
+   - `Thanks to @a, @b and @c for their contributions.` listing every handle credited in the notes
+   - `Full notes: https://github.com/nimbalyst/nimbalyst/releases/tag/[VERSION]`
+2. Use the same claims as the notes, with no emdashes and no `NIM-###` keys. Desktop only, like the notes.
+3. If the Discord tools are not loaded, load them with ToolSearch first. They only exist in sessions started after the MCP config was set.
+
 ## Example Usage
 
 ```text
@@ -196,4 +208,5 @@ Assistant:
 - Updates the GitHub release notes
 - Clears the prerelease flag
 - Records the "vX.Y.Z released" annotation in UserCurrent
+- Posts the announcement in Discord #releases-announcements
 ```
