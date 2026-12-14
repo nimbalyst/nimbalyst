@@ -36,6 +36,7 @@ import { TIP_BAND } from '../definitions/bands';
 import { tips } from '../definitions';
 import { tipTargetsScreen } from '../filesEmptyTipSelection';
 import { worktreeSessionTip } from '../definitions/worktree-session';
+import { yearInReviewTip } from '../definitions/year-in-review';
 import type { TipTriggerContext } from '../types';
 
 // No DOM here; some tip actions reach `window.electronAPI` through atoms.
@@ -463,5 +464,50 @@ describe('contextual tip definitions', () => {
 
     expect(agentDiagramTip.trigger.condition(eligible)).toBe(true);
     expect(agentDiagramTip.trigger.condition(agentAlreadyDrew)).toBe(false);
+  });
+
+  it('offers Year in Review only in December and January to users who have never opened it', () => {
+    const established = createContext({
+      currentMode: 'agent',
+      featureUsage: createFeatureUsage({ [FEATURE_USAGE_KEYS.SESSION_CREATED]: 20 }),
+    });
+    const alreadyOpened = createContext({
+      currentMode: 'agent',
+      featureUsage: createFeatureUsage({
+        [FEATURE_USAGE_KEYS.SESSION_CREATED]: 20,
+        [FEATURE_USAGE_KEYS.YEAR_IN_REVIEW_OPENED]: 1,
+      }),
+    });
+    const newUser = createContext({
+      currentMode: 'agent',
+      featureUsage: createFeatureUsage({ [FEATURE_USAGE_KEYS.SESSION_CREATED]: 19 }),
+    });
+
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2026, 11, 14));
+      expect(yearInReviewTip.trigger.condition(established)).toBe(true);
+      expect(yearInReviewTip.trigger.condition(alreadyOpened)).toBe(false);
+      expect(yearInReviewTip.trigger.condition(newUser)).toBe(false);
+
+      vi.setSystemTime(new Date(2027, 0, 31));
+      expect(yearInReviewTip.trigger.condition(established)).toBe(true);
+
+      vi.setSystemTime(new Date(2027, 1, 1));
+      expect(yearInReviewTip.trigger.condition(established)).toBe(false);
+      vi.setSystemTime(new Date(2026, 10, 30));
+      expect(yearInReviewTip.trigger.condition(established)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('opens the Year in Review window from the tip action', () => {
+    const invoke = vi.fn().mockResolvedValue(undefined);
+    (globalThis as any).window.electronAPI = { ...(globalThis as any).window.electronAPI, invoke };
+
+    yearInReviewTip.content.action?.onClick?.();
+
+    expect(invoke).toHaveBeenCalledWith('year-in-review:open-window');
   });
 });

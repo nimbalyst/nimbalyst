@@ -3,6 +3,7 @@ import * as fs from 'fs/promises';
 import { safeHandle } from '../utils/ipcRegistry';
 import { database } from '../database/PGLiteDatabaseWorker';
 import { YearInReviewService } from '../services/YearInReviewService';
+import { createYearInReviewWindow } from '../window/YearInReviewWindow';
 import { encodeAnimationGif, bgraToRgbaInPlace } from '../services/gifEncoding';
 import type {
   ExportYearInReviewGifRequest,
@@ -17,6 +18,12 @@ const REPORT_CACHE_TTL_MS = 60_000;
 
 export function registerYearInReviewHandlers(): void {
   yearInReviewService = new YearInReviewService(database);
+
+  // Lets the renderer (the Year in Review tip) open the same window as the
+  // Window > Year in Review menu item.
+  safeHandle('year-in-review:open-window', async () => {
+    createYearInReviewWindow();
+  });
 
   safeHandle(
     'year-in-review:get-report',

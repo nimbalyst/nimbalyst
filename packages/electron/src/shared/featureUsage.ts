@@ -26,6 +26,7 @@ export const FEATURE_USAGE_KEYS = {
   THEME_CHANGED: 'theme_changed',
   KEYBOARD_SHORTCUT_USED: 'keyboard_shortcut_used',
   WORKTREE_CREATED: 'worktree_created',
+  YEAR_IN_REVIEW_OPENED: 'year_in_review_opened',
 } as const;
 
 export type FeatureUsageKey =

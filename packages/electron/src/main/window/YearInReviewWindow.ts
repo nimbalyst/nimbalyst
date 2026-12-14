@@ -1,6 +1,7 @@
 import electron from 'electron';
 import { join } from 'path';
 import { getPreloadPath } from '../utils/appPaths';
+import { FeatureUsageService, FEATURES } from '../services/FeatureUsageService';
 
 const { app, BrowserWindow } = electron;
 
@@ -11,6 +12,10 @@ export function createYearInReviewWindow(): electron.BrowserWindow {
     yearInReviewWindow.focus();
     return yearInReviewWindow;
   }
+
+  // Recorded here so both the Window menu and the empty-session tip count;
+  // the tip is hidden from anyone who has opened the report before.
+  FeatureUsageService.getInstance().recordUsage(FEATURES.YEAR_IN_REVIEW_OPENED);
 
   yearInReviewWindow = new BrowserWindow({
     width: 1240,

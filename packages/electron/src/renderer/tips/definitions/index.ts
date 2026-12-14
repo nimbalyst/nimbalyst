@@ -41,6 +41,7 @@ import { trackerModeTip } from './tracker-mode';
 import { wakeupTip } from './wakeup';
 import { wikiSetupTip } from './wiki-setup';
 import { worktreeSessionTip } from './worktree-session';
+import { yearInReviewTip } from './year-in-review';
 
 /**
  * Order matters. Within a priority band a tip that has never been shown goes
@@ -59,6 +60,9 @@ export const tips: TipDefinition[] = [
 
   // Rotation. A condition that needs fixing now comes first.
   mobileKeepAwakeTip,
+
+  // Seasonal (December and January only)
+  yearInReviewTip,
 
   // Getting fluent
   sessionLaunchShortcutTip,
