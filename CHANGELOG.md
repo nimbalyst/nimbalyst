@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
-- An agent updating a synced tracker item's custom fields no longer erases its comments and other fields
+- An agent passing an object under `customFields` to the tracker update tool now updates those fields one at a time instead of replacing the item's stored comments and other custom fields, and a status inside that object goes through the same checks as one passed directly
 
 ### Removed
 <!-- Removed features go here -->
