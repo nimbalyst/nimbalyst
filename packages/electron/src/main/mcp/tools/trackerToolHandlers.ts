@@ -67,7 +67,7 @@ import {
   resolveTrackerRowByReference,
 } from './trackerToolItemAccess';
 import { handleTrackerPublicationUpdate } from './trackerPublicationTool';
-import { prepareTrackerUpdateInput } from './trackerToolUpdateInput';
+import { prepareTrackerUpdateInput, unpackFieldsCustomFields } from './trackerToolUpdateInput';
 import { handleGithubIssueOverlayCreate } from './githubIssueOverlayTool';
 import { handleGithubPrOverlayCreate } from './githubPrOverlayTool';
 import {
@@ -756,7 +756,7 @@ export const trackerToolSchemas = [
         },
         fields: {
           type: "object",
-          description: "Generic field bag for setting any schema-defined field. Values here override fixed arguments above. Use this for custom fields or when you want to set fields by their schema name.",
+          description: "Generic field bag for setting any schema-defined field. Values here override fixed arguments above. Use this for custom fields or when you want to set fields by their schema name. An object under `customFields` is applied one inner field at a time.",
         },
         linkSession: {
           type: "boolean",
@@ -1949,6 +1949,7 @@ export async function handleTrackerCreate(
     // type validation below accepts them (NIM-760).
     ensureWorkspaceTrackerSchemasLoaded(workspacePath);
 
+    unpackFieldsCustomFields(args);
     const humanOnly = rejectHumanOnlyStatus(args, args.type);
     if (humanOnly) return humanOnly;
 

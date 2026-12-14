@@ -3342,6 +3342,37 @@ describe('handleTrackerCreate schema defaults', () => {
     await handleTrackerCreate({ type: 'task', title: 'A task' }, '/tmp/ws');
     expect(insertedData().status).toBe('to-do');
   });
+
+  // NIM-7964: the record view lifts data.customFields over the real status, so
+  // a status hidden in that object must hit the same human-only check.
+  it('refuses a human-only status hidden inside fields.customFields', async () => {
+    // No query queue: the refusal happens before any read, and an unconsumed
+    // mockResolvedValueOnce would leak into the next describe block.
+    const result = await handleTrackerCreate(
+      { type: 'plan', title: 'A plan', fields: { customFields: { status: 'approved' } } },
+      '/tmp/ws',
+    );
+    expect(result.isError).toBe(true);
+    expect((result.content[0] as { text: string }).text).toBe(humanOnlyStatusMessage('approved'));
+    expect(mockQuery.mock.calls.some((c) => String(c[0]).includes('INSERT INTO tracker_items'))).toBe(false);
+  });
+
+  it('stores fields.customFields entries as single fields, with a direct key winning', async () => {
+    setupCreateQueue();
+    const result = await handleTrackerCreate(
+      {
+        type: 'plan',
+        title: 'A plan',
+        fields: { severity: 'low', customFields: { severity: 'high', component: 'sync' } },
+      },
+      '/tmp/ws',
+    );
+    expect(result.isError).toBe(false);
+    const data = insertedData();
+    expect(data.customFields).toBeUndefined();
+    expect(data.severity).toBe('low');
+    expect(data.component).toBe('sync');
+  });
 });
 
 // Saving first and letting the sync refusal be swallowed told the agent the
