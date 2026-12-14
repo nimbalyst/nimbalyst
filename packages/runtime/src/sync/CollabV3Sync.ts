@@ -2715,7 +2715,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
             break;
           }
 
-          case 'indexTranscriptSyncAck': transcriptMarks.onAck(message.requestId); break;
+          case 'indexTranscriptSyncAck': console.log('[CollabV3] Mark batch acked:', message.requestId, 'updated', message.updatedCount); transcriptMarks.onAck(message.requestId); break;
 
           case 'indexChangesAvailable': {
             // A hint, not a cursor. Remember the high-water mark unconditionally

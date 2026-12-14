@@ -108,6 +108,7 @@ export function createTranscriptSyncBatch(deps: TranscriptSyncBatchDeps): Transc
         for (const update of chunk) unconfirmed.add(update.sessionId);
         continue;
       }
+      console.log('[CollabV3] Sending transcript-sync mark batch:', chunk.length, 'rows, requestId', requestId);
       for (const { sessionId } of chunk) {
         const older = owner.get(sessionId);
         const olderIds = older === undefined ? undefined : inFlight.get(older);
