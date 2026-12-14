@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- A team tracker item that failed to save during sync is fetched again on the next connect, instead of staying missing on that device
 
 ### Removed
 <!-- Removed features go here -->
