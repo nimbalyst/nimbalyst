@@ -12,6 +12,14 @@ export { agyInlineEffortLevel } from '../../agentCapabilities';
 
 const execFileAsync = promisify(execFile);
 
+export type AgyExecFile = (
+  command: string,
+  args: string[],
+  options: { timeout: number; windowsHide: boolean; env: NodeJS.ProcessEnv },
+) => Promise<{ stdout: string }>;
+
+const inFlightAgyModelListings = new Map<string, Promise<AIModel[]>>();
+
 export function resolveAgyBinaryPath(options?: {
   enhancedPath?: string | null;
   platform?: NodeJS.Platform;
@@ -116,15 +124,37 @@ export function parseAgyModels(output: string): AIModel[] {
   return [...models.values()];
 }
 
-export async function listAgyModels(command: string, env: NodeJS.ProcessEnv): Promise<AIModel[]> {
-  const defaultModel: AIModel = { id: 'antigravity-gemini-agent:agy/default', name: 'Antigravity CLI (default model)', provider: 'antigravity-gemini-agent' };
-  try {
-    const { stdout } = await execFileAsync(command, ['models'], {
-      timeout: 10000, windowsHide: true, env: scrubProviderApiKeys({ ...process.env, ...env }),
-    });
-    return [defaultModel, ...parseAgyModels(stdout)];
-  } catch {
-    // A fresh installation may require login before listing account models.
-  }
-  return [defaultModel];
+export function listAgyModels(
+  command: string,
+  env: NodeJS.ProcessEnv,
+  exec: AgyExecFile = execFileAsync,
+): Promise<AIModel[]> {
+  const existing = inFlightAgyModelListings.get(command);
+  if (existing) return existing;
+
+  const defaultModel: AIModel = {
+    id: 'antigravity-gemini-agent:agy/default',
+    name: 'Antigravity CLI (default model)',
+    provider: 'antigravity-gemini-agent',
+  };
+  const promise = (async () => {
+    try {
+      const { stdout } = await exec(command, ['models'], {
+        timeout: 10000,
+        windowsHide: true,
+        env: scrubProviderApiKeys({ ...process.env, ...env }),
+      });
+      return [defaultModel, ...parseAgyModels(stdout)];
+    } catch {
+      // A fresh installation may require login before listing account models.
+    }
+    return [defaultModel];
+  })().finally(() => {
+    if (inFlightAgyModelListings.get(command) === promise) {
+      inFlightAgyModelListings.delete(command);
+    }
+  });
+
+  inFlightAgyModelListings.set(command, promise);
+  return promise;
 }
