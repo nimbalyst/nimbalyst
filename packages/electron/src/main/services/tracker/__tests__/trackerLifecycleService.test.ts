@@ -132,6 +132,19 @@ describe('defineNewTrackerType', () => {
       .resolves.toEqual({ type: 'customer', scope: 'team', status: 'syncing' });
   });
 
+  it('says it is still syncing when the connection drops before the room answers', async () => {
+    // The engine answers a dropped connection with a temporary `closed` refusal;
+    // the desktop row stays queued and goes out again on the next connect.
+    mockDefineType.mockImplementation(async () => {
+      publishTrackerSchemaOutcome('/ws', 'customer', {
+        kind: 'settled', accepted: false, code: 'closed', message: 'The tracker connection closed before the room answered.',
+      });
+      return toolResult({ type: 'customer', changeScope: 'team' });
+    });
+    await expect(defineNewTrackerType('/ws', { type: 'customer', sharing: 'team' }))
+      .resolves.toEqual({ type: 'customer', scope: 'team', status: 'syncing' });
+  });
+
   it('refuses a type id that already exists and never calls the write', async () => {
     mockRegistryGet.mockImplementation((type: string) => (type === 'customer' ? { type: 'customer' } : undefined));
     await expect(defineNewTrackerType('/ws', { type: 'customer' })).rejects.toThrow('A type named "customer" already exists.');

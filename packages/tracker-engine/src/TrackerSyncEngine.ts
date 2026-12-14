@@ -1902,6 +1902,10 @@ export class TrackerSyncEngine {
       this.recordAccessTermination(termination);
       return;
     }
+    // Nothing sent on this socket will be acked now. Without this the outbox
+    // still counts those schema changes as in flight and skips them on the
+    // next connect, so they never reach the room until restart.
+    this.refuseInFlightSchemaMutations('closed', 'The tracker connection closed before the room answered.');
     this.setStatus('disconnected');
     if (shouldReconnect && !this.destroyed) {
       this.scheduleReconnect();
