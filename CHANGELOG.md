@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Resetting or replacing a tracker type in a second project window asks for confirmation again, instead of deleting it unasked
 
 ### Removed
 <!-- Removed features go here -->
