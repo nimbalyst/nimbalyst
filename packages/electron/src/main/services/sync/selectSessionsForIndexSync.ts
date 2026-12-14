@@ -1,5 +1,6 @@
 import { isRetainedSession } from '@nimbalyst/collab-protocol';
 import type { SessionIndexData, SyncProvider } from '@nimbalyst/runtime/sync/types';
+import { hostsRow } from './indexOnlyRepublish';
 import { decideMissingSession } from './missingSessionPolicy';
 
 type ServerIndex = Awaited<ReturnType<NonNullable<SyncProvider['fetchIndex']>>>;
@@ -18,6 +19,7 @@ export function selectSessionsForIndexSync<T extends SessionIndexData>(
   serverIndex: ServerIndex,
   now = Date.now(),
   isMidTurn: (sessionId: string) => boolean = () => false,
+  localDeviceId?: string,
 ) {
   const tombstonedSessionIds = new Set(serverIndex.deletedSessionIds ?? []);
   const serverSessionMap = new Map(serverIndex.sessions.map(s => [s.sessionId, s]));
@@ -49,7 +51,9 @@ export function selectSessionsForIndexSync<T extends SessionIndexData>(
       if (decision.syncMessages) {
         sessionsNeedingMessageSync.push(localSession.id);
       }
-    } else if (serverSession.transcriptSyncDisabled) {
+    } else if (serverSession.transcriptSyncDisabled && hostsRow(serverSession, localDeviceId)) {
+      // (A row another desktop hosts carries that host's mark: clearing it is
+      // not this desktop's to do, and selecting it would re-upload every pass.)
       // Listed while its project was not enabled, so the server holds no
       // transcript (NIM-7545). Every local session here is in an enabled
       // project: republish to clear the flag and upload the transcript from the

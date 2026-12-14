@@ -250,13 +250,16 @@ enum IndexEntryDecryptor {
             lastMessageAt: entry.lastMessageAt ?? existing?.lastMessageAt,
             draftInput: draft.input,
             draftUpdatedAt: draft.updatedAt,
-            transcriptSyncDisabled: transcriptSyncDisabled(incoming: clientMeta, existing: existing)
+            transcriptSyncDisabled: transcriptSyncDisabled(field: entry.transcriptSyncDisabled, incoming: clientMeta, existing: existing)
         )
     }
 
-    /// A readable blob is the publisher's whole client metadata, so a blob that
-    /// omits the flag clears it. No blob says nothing, and the row stands.
-    static func transcriptSyncDisabled(incoming: ClientMetadata?, existing: Session?) -> Bool {
+    /// The top-level wire field wins when present, true or false. Otherwise a
+    /// readable blob is the publisher's whole client metadata, so a blob that
+    /// omits the legacy key clears it. No field and no blob says nothing, and
+    /// the row stands.
+    static func transcriptSyncDisabled(field: Bool? = nil, incoming: ClientMetadata?, existing: Session?) -> Bool {
+        if let field { return field }
         guard let incoming else { return existing?.transcriptSyncDisabled ?? false }
         return incoming.transcriptSyncDisabled ?? false
     }

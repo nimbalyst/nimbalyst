@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The iPhone Live Activity on the Lock Screen no longer cuts off its header. It now shows two sessions instead of three and counts the rest in its footer, because three rows made the card taller than iOS allows. Long session titles get more of the row and are shortened in the middle, and finished sessions show the time they finished instead of a duration like "9 min, 20 sec".
 - The iPhone Live Activity shows a session that finished in the last 10 minutes even if a Nimbalyst window had focus when it finished or the session was already read. Previously the card could end as the last session finished, without showing it as finished.
 - The iPhone Live Activity and the menu bar status strip show a session's new name after the agent or you rename it on the Mac. Previously they kept the name the session had when it started, usually "New Session", until the menu bar panel was opened.
+- The phone's "Transcript not synced" banner follows mobile sync project changes. Removing a project from sync marks its sessions on the phone, and adding it back clears the mark once each transcript has uploaded. Before, a change made for several sessions at once did not reach the phone, and a cleared mark could stay on the server, so an empty session in a newly added project was selected again on later sync passes. Requires the updated sync server and the matching iPhone and Android app updates; older phone apps do not see the new mark.
 
 ### Removed
 <!-- Removed features go here -->

@@ -116,6 +116,28 @@ class NimbalystMigrationTest {
     }
 
     @Test
+    fun `v7 sessions backfill the transcript sync mark from the stored blob`() = runBlocking {
+        createFromSchema(version = 7) { db ->
+            db.execSQL("INSERT INTO projects (id, name, sessionCount, sortOrder, isProvisional) VALUES ('/p', 'p', 3, 0, 0)")
+            for ((id, blob) in listOf(
+                "marked" to """'{"phase":"planning","transcriptSyncDisabled":true}'""",
+                "cleared" to """'{"transcriptSyncDisabled":false}'""",
+                "noblob" to "NULL",
+            )) {
+                db.execSQL(
+                    "INSERT INTO sessions (id, projectId, isArchived, isPinned, isExecuting, hasQueuedPrompts, " +
+                        "createdAt, updatedAt, lastSyncedSeq, clientMetadataJson) VALUES ('$id', '/p', 0, 0, 0, 0, 1, 2, 0, $blob)"
+                )
+            }
+        }
+
+        val dao = NimbalystDatabase.getInstance(context).sessionDao()
+        assertTrue(dao.getById("marked")!!.transcriptSyncDisabled)
+        assertEquals(false, dao.getById("cleared")!!.transcriptSyncDisabled)
+        assertEquals(false, dao.getById("noblob")!!.transcriptSyncDisabled)
+    }
+
+    @Test
     fun `every schema version up to the current one is committed`() {
         val current = NimbalystDatabase.VERSION
         for (version in 1..current) {

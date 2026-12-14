@@ -1,5 +1,6 @@
 import { isRetainedSession, SESSION_TRANSCRIPT_TTL_MS } from '@nimbalyst/collab-protocol';
 import type { PushChangeOutcome, SessionIndexData, SyncProvider } from '@nimbalyst/runtime/sync/types';
+import { hostsRow, selectIndexOnlyRepublish } from './indexOnlyRepublish';
 import { selectSessionsForIndexSync } from './selectSessionsForIndexSync';
 import type { TranscriptBackfill } from './transcriptBackfill';
 
@@ -23,35 +24,11 @@ export interface IndexReconcileInput<T extends SessionIndexData> {
   now?: number;
   /** Mobile joins repair absent rows without replaying local metadata over existing server rows. */
   onlyMissing?: boolean;
+  /** This desktop's device id: a row another desktop hosts carries that desktop's mark, not ours. */
+  localDeviceId?: string;
 }
 
-/**
- * Server rows whose index entry this desktop should republish without
- * touching messages: rows in a project the user did not enable that do not
- * yet say `transcriptSyncDisabled` (published before the flag existed, or
- * before the project was disabled), plus any forced rows. Only rows that are
- * also local sessions are ever republished; the caller intersects.
- *
- * Cost: one billed index write per listed, retained, opted-out session, once.
- * After that the server row carries the flag and this selects nothing.
- */
-export function selectIndexOnlyRepublish(
-  serverIndex: ServerIndex,
-  isProjectEnabled: (workspaceId: string) => boolean,
-  now: number,
-  forceIds: ReadonlySet<string> = new Set(),
-): { sessionIds: Set<string>; optedOutProjects: Set<string> } {
-  const sessionIds = new Set<string>();
-  const optedOutProjects = new Set<string>();
-  for (const row of serverIndex.sessions) {
-    const enabled = isProjectEnabled(row.projectId);
-    const needsFlag = !enabled && !row.transcriptSyncDisabled && isRetainedSession(row.updatedAt, now);
-    if (!needsFlag && !forceIds.has(row.sessionId)) continue;
-    sessionIds.add(row.sessionId);
-    if (!enabled) optedOutProjects.add(row.projectId);
-  }
-  return { sessionIds, optedOutProjects };
-}
+export { selectIndexOnlyRepublish };
 
 /**
  * Where each session's message upload starts. A session owed its withheld
@@ -87,7 +64,7 @@ export async function reconcileSessionIndex<T extends SessionIndexData>(input: I
     const present = new Set(input.serverIndex.sessions.map(row => row.sessionId));
     const local = await input.loadLocalSessions(input.isProjectEnabled);
     const missing = local.filter(row => !present.has(row.id));
-    const selected = selectSessionsForIndexSync(missing, input.serverIndex, now, input.isMidTurn);
+    const selected = selectSessionsForIndexSync(missing, input.serverIndex, now, input.isMidTurn, input.localDeviceId);
     const byId = new Map(missing.map(row => [row.id, row]));
     // This partial pass repairs list entries. Full reconciliation retains
     // ownership of held/owed transcripts and their durable settlement.
@@ -115,7 +92,7 @@ export async function reconcileSessionIndex<T extends SessionIndexData>(input: I
   const dropsAtSnapshot = input.backfill.dropCount?.();
   const allLocalSessions = await input.loadLocalSessions(input.isProjectEnabled);
   const { sessionsNeedingIndexUpdate, sessionsNeedingMessageSync } =
-    selectSessionsForIndexSync(allLocalSessions, input.serverIndex, now, input.isMidTurn);
+    selectSessionsForIndexSync(allLocalSessions, input.serverIndex, now, input.isMidTurn, input.localDeviceId);
 
   // A transcript still owed is requested again on every pass until the
   // provider confirms delivery -- the server row may no longer say anything
@@ -152,7 +129,7 @@ export async function reconcileSessionIndex<T extends SessionIndexData>(input: I
   // Newly found: rows listed while their project was not enabled, now in an
   // enabled project. Recorded durably before anything is published, with the
   // holds this pass covered released in the same write.
-  const flagged = new Set(input.serverIndex.sessions.filter(row => row.transcriptSyncDisabled).map(row => row.sessionId));
+  const flagged = new Set(input.serverIndex.sessions.filter(row => row.transcriptSyncDisabled && hostsRow(row, input.localDeviceId)).map(row => row.sessionId));
   const found = sessionsNeedingMessageSync.filter(id => flagged.has(id) && !owed.has(id));
   const known = new Set([...allLocalSessions.map(session => session.id), ...input.serverIndex.sessions.map(row => row.sessionId)]);
   try {
@@ -187,12 +164,14 @@ export async function reconcileSessionIndex<T extends SessionIndexData>(input: I
     }
     const session = byId.get(sessionId);
     if (settled && session) {
-      // Background: republish the delivered row so its flag clears on the phone.
-      void input.syncSessionsToIndex([session], { syncMessages: false });
+      // Background, mark only: the delivered row's mark clears without its blob
+      // being rebuilt from the database. Settlements reported together leave in
+      // one frame (NIM-7951).
+      void input.syncSessionsToIndex([session], { syncMessages: false, markOnly: true });
     }
   };
 
-  const indexOnly = selectIndexOnlyRepublish(input.serverIndex, input.isProjectEnabled, now, input.forceIndexOnlySessionIds);
+  const indexOnly = selectIndexOnlyRepublish(input.serverIndex, input.isProjectEnabled, now, input.forceIndexOnlySessionIds, input.localDeviceId);
   const optedOutLocal = indexOnly.optedOutProjects.size > 0
     ? await input.loadLocalSessions(workspaceId => indexOnly.optedOutProjects.has(workspaceId))
     : [];
@@ -210,9 +189,11 @@ export async function reconcileSessionIndex<T extends SessionIndexData>(input: I
       onTranscriptSynced,
     });
   }
-  if (indexOnlySessions.length > 0) {
-    // Background, index rows only: these sessions' transcripts stay withheld.
-    void input.syncSessionsToIndex(indexOnlySessions, { syncMessages: false });
-  }
+  // Background, index rows only: these sessions' transcripts stay withheld.
+  // Opted-out rows need only their mark; forced rows (stale execution) need the row.
+  const markOnly = indexOnlySessions.filter(session => indexOnly.markIds.has(session.id));
+  const forced = indexOnlySessions.filter(session => !indexOnly.markIds.has(session.id));
+  if (markOnly.length > 0) void input.syncSessionsToIndex(markOnly, { syncMessages: false, markOnly: true });
+  if (forced.length > 0) void input.syncSessionsToIndex(forced, { syncMessages: false });
   return { allLocalSessions, optedOutLocal, sessionsNeedingIndexUpdate, sessionsNeedingMessageSync, indexOnlySessions };
 }

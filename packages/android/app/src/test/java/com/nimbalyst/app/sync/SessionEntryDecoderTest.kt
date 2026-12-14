@@ -5,7 +5,6 @@ import com.google.gson.JsonParser
 import com.nimbalyst.app.crypto.CryptoManager
 import com.nimbalyst.app.data.PendingExecution
 import com.nimbalyst.app.data.SessionEntity
-import com.nimbalyst.app.data.transcriptSyncDisabled
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -123,5 +122,23 @@ class SessionEntryDecoderTest {
         // A blob that omits it, or sets it false, clears it.
         assertFalse(decode(entryJson(blob("""{"phase":"planning"}""")), withheld).transcriptSyncDisabled)
         assertFalse(decode(entryJson(blob("""{"transcriptSyncDisabled":false}""")), withheld).transcriptSyncDisabled)
+    }
+
+    @Test
+    fun `top level transcript sync disabled follows the three way rule`() {
+        val blob = { json: String ->
+            crypto.encrypt(json).let { ",\"encryptedClientMetadata\":\"${it.encrypted}\",\"clientMetadataIv\":\"${it.iv}\"" }
+        }
+        // Top-level true, no blob.
+        val marked = decode(entryJson(",\"transcriptSyncDisabled\":true"))
+        assertTrue(marked.transcriptSyncDisabled)
+        // Neither field nor blob keeps the stored value.
+        assertTrue(decode(entryJson(), marked).transcriptSyncDisabled)
+        // Top-level false overrides a legacy blob that still says true.
+        assertFalse(decode(entryJson(",\"transcriptSyncDisabled\":false" + blob("""{"transcriptSyncDisabled":true}""")), marked).transcriptSyncDisabled)
+        // Absent field falls back to the blob's legacy key.
+        assertTrue(decode(entryJson(blob("""{"transcriptSyncDisabled":true}"""))).transcriptSyncDisabled)
+        // Top-level true wins over a blob without the key.
+        assertTrue(decode(entryJson(",\"transcriptSyncDisabled\":true" + blob("""{"phase":"planning"}"""))).transcriptSyncDisabled)
     }
 }

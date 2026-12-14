@@ -645,7 +645,7 @@ export async function initializeSync(baseStore: SessionStore): Promise<SessionSt
           isProjectEnabled: createEnabledProjectFilter(),
           isMidTurn: isSessionMidTurn,
           forceIndexOnlySessionIds: staleExecutingIds,
-          backfill: transcriptBackfill,
+          backfill: transcriptBackfill, localDeviceId: provider.getLocalDeviceInfo?.()?.deviceId,
           warn: (message, error) => logger.main.warn(message, error),
         });
 
@@ -940,7 +940,7 @@ export async function triggerIncrementalSync(options: { force?: boolean; onlyMis
       getMessagesForSync: getSessionMessagesForSyncBatch,
       isProjectEnabled: createEnabledProjectFilter(),
       isMidTurn: isSessionMidTurn,
-      backfill: transcriptBackfill,
+      backfill: transcriptBackfill, localDeviceId: provider.getLocalDeviceInfo?.()?.deviceId,
       warn: (message, error) => logger.main.warn(message, error),
       onlyMissing: options.onlyMissing,
     });

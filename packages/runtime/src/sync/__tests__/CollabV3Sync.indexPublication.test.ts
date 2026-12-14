@@ -6,6 +6,7 @@ import { createCollabV3Sync } from '../CollabV3Sync';
 import { clearStableCiphertextCache } from '../stableCiphertext';
 import { decrypt } from '../collabV3Crypto';
 import type { PushChangeOutcome } from '../types';
+import type { CachedSessionIndex } from '../sessionIndexMetadata';
 import { createProjectConfigSync } from '../../../../electron/src/main/services/sync/projectConfigSync';
 
 /**
@@ -645,10 +646,13 @@ describe('CollabV3 index publication gate', () => {
   });
 
   /**
-   * NIM-7545: a session in a project the user did not enable stays listed on
-   * the phone, but its transcript is withheld, so every index publish has to
-   * say so -- bulk, full update, patch, and first-sight -- and stop saying so
-   * once the project is enabled.
+   * NIM-7545, NIM-7951: a session in a project the user did not enable stays
+   * listed on the phone, but its transcript is withheld, so every index publish
+   * has to say so -- bulk, full update, patch, and first-sight -- in the
+   * top-level `transcriptSyncDisabled` field (its own server column), and stop
+   * saying so once the project is enabled. The mark still rides in a blob that
+   * is sent anyway, for phone builds that read only the blob, but it is never
+   * the reason a blob is sent.
    */
   it('marks sessions of a project not enabled for sync on every publish path, and clears the mark once enabled', async () => {
     const enabled = new Set<string>();
@@ -657,28 +661,33 @@ describe('CollabV3 index publication gate', () => {
     });
     const clientMetaOf = async (packet: Record<string, any> | undefined) => {
       const body = packet?.session ?? packet?.patch;
-      if (!body?.encryptedClientMetadata) return {};
+      if (!body?.encryptedClientMetadata) return undefined;
       return JSON.parse(await decrypt(body.encryptedClientMetadata, body.clientMetadataIv, encryptionKey));
     };
+    const markOf = (packet: Record<string, any> | undefined) => (packet?.session ?? packet?.patch)?.transcriptSyncDisabled;
     try {
       await publishBatch(provider, [baseSession({ workspaceId: '/opted-out' })]);
-      expect(await clientMetaOf(indexPackets(indexSocket).at(-1))).toMatchObject({ transcriptSyncDisabled: true });
+      expect(markOf(indexPackets(indexSocket).at(-1))).toBe(true);
+      // Nothing else in the blob: the mark alone sends none.
+      expect(await clientMetaOf(indexPackets(indexSocket).at(-1))).toBeUndefined();
 
       await provider.pushChange('session-1', { type: 'metadata_updated', metadata: { isExecuting: true } });
       expect(indexPackets(indexSocket).at(-1)?.type).toBe('indexUpdate');
-      expect(await clientMetaOf(indexPackets(indexSocket).at(-1))).toMatchObject({ transcriptSyncDisabled: true });
+      expect(markOf(indexPackets(indexSocket).at(-1))).toBe(true);
 
       await provider.pushChange('session-1', { type: 'metadata_updated', metadata: { draftInput: 'draft', draftUpdatedAt: 2_000 } as any });
       expect(indexPackets(indexSocket).at(-1)?.type).toBe('indexClientMetadataPatch');
-      expect(await clientMetaOf(indexPackets(indexSocket).at(-1))).toMatchObject({ transcriptSyncDisabled: true });
+      expect(markOf(indexPackets(indexSocket).at(-1))).toBe(true);
+      // A blob sent for the draft keeps carrying the mark for older phones.
+      expect(await clientMetaOf(indexPackets(indexSocket).at(-1))).toMatchObject({ draftInput: 'draft', transcriptSyncDisabled: true });
 
       await provider.pushChange('session-2', { type: 'metadata_updated', metadata: {
         title: 'Created while opted out', provider: 'claude-code', workspaceId: '/opted-out', updatedAt: 3_000,
       } });
       expect(indexPackets(indexSocket).at(-1)?.session.sessionId).toBe('session-2');
-      expect(await clientMetaOf(indexPackets(indexSocket).at(-1))).toMatchObject({ transcriptSyncDisabled: true });
+      expect(markOf(indexPackets(indexSocket).at(-1))).toBe(true);
 
-      // The flag survives the round trip, so reconciliation can see which rows lack a transcript.
+      // The column survives the round trip, so reconciliation can see which rows lack a transcript.
       const flaggedRow = indexPackets(indexSocket).filter(p => p.session?.sessionId === 'session-1').at(-1)!.session;
       const fetching = provider.fetchIndex!();
       const pageRequests = () => indexSocket.send.mock.calls.map(([p]) => JSON.parse(p as string)).filter(m => m.type === 'indexPageRequest');
@@ -688,19 +697,20 @@ describe('CollabV3 index publication gate', () => {
       const index = await fetching;
       expect(index.sessions.find(s => s.sessionId === 'session-1')?.transcriptSyncDisabled).toBe(true);
 
-      // Enabled in Settings > Sync: the next publish of either kind drops the mark.
+      // Enabled in Settings > Sync: the next publish of either kind states the clear explicitly.
       enabled.add('/opted-out');
       await provider.pushChange('session-1', { type: 'metadata_updated', metadata: { isExecuting: false } });
       expect(indexPackets(indexSocket).at(-1)?.type).toBe('indexUpdate');
-      expect((await clientMetaOf(indexPackets(indexSocket).at(-1))).transcriptSyncDisabled).toBeUndefined();
+      expect(markOf(indexPackets(indexSocket).at(-1))).toBe(false);
+      expect((await clientMetaOf(indexPackets(indexSocket).at(-1)))?.transcriptSyncDisabled).toBeUndefined();
       await publishBatch(provider, [baseSession({ workspaceId: '/opted-out', updatedAt: 4_000 })]);
-      expect((await clientMetaOf(indexPackets(indexSocket).at(-1))).transcriptSyncDisabled).toBeUndefined();
+      expect(markOf(indexPackets(indexSocket).at(-1))).toBe(false);
 
       // Disabled again: a patch alone must carry the change, not be suppressed as a no-op.
       enabled.delete('/opted-out');
       await provider.pushChange('session-1', { type: 'metadata_updated', metadata: { draftInput: 'draft', draftUpdatedAt: 2_000 } as any });
       expect(indexPackets(indexSocket).at(-1)?.type).toBe('indexClientMetadataPatch');
-      expect(await clientMetaOf(indexPackets(indexSocket).at(-1))).toMatchObject({ transcriptSyncDisabled: true });
+      expect(markOf(indexPackets(indexSocket).at(-1))).toBe(true);
     } finally {
       provider.disconnectAll();
     }
@@ -942,5 +952,392 @@ describe('CollabV3 index publication gate', () => {
         await vi.waitFor(() => expect(saved).toEqual({}));
       } finally { provider.disconnectAll(); }
     });
+  });
+
+  // NIM-7951: the mark's own column and its acknowledged mark-only frame.
+  const allSent = (socket: FakeWebSocket) => socket.send.mock.calls.map(([p]) => JSON.parse(p as string) as Record<string, any>);
+  const markFrames = (socket: FakeWebSocket) => allSent(socket).filter(m => m.type === 'indexTranscriptSyncBatch');
+  let cursor = 100;
+  /** Answer the provider's next page request on `socket` with these rows and, unless told otherwise, the batch capability. */
+  async function answerFetch(provider: ReturnType<typeof createCollabV3Sync>, socket: FakeWebSocket, entries: Array<Record<string, any>>, supports = true) {
+    const before = allSent(socket).filter(m => m.type === 'indexPageRequest').length;
+    const fetching = provider.fetchIndex!();
+    await vi.waitFor(() => expect(allSent(socket).filter(m => m.type === 'indexPageRequest').length).toBeGreaterThan(before));
+    const request = allSent(socket).filter(m => m.type === 'indexPageRequest').at(-1)!;
+    socket.receive({ type: 'indexPageResponse', protocolVersion: 2, requestId: request.requestId, mode: request.mode, complete: true, cursor: ++cursor,
+      entries: entries.map(session => ({ entity: 'session', id: session.sessionId, revision: ++cursor, deleted: false, session })),
+      ...(supports ? { supportsTranscriptSyncBatch: true } : {}) });
+    return fetching;
+  }
+  /** Wire rows as the server would return them, built by publishing through the provider itself. */
+  async function serverRows(provider: ReturnType<typeof createCollabV3Sync>, socket: FakeWebSocket, sessions: Array<Record<string, any>>) {
+    await publishBatch(provider, sessions);
+    const last = indexPackets(socket).at(-1)!;
+    return (last.sessions ?? [last.session]) as Array<Record<string, any>>;
+  }
+
+  it('on a connection that never advertises the capability a mark-only publish sends nothing, not even after another read', async () => {
+    const { provider, indexSocket } = await createConnectedProvider({ isTranscriptSyncDisabled: () => true });
+    try {
+      await answerFetch(provider, indexSocket, [], false);
+      const sentBefore = allSent(indexSocket).length;
+      const outcome = await provider.syncSessionsToIndex!([baseSession()] as never, { syncMessages: false, markOnly: true });
+      await answerFetch(provider, indexSocket, [], false);
+      await Promise.resolve();
+      expect(outcome).toMatchObject({ published: false });
+      expect(markFrames(indexSocket)).toEqual([]);
+      expect(indexPackets(indexSocket).slice(sentBefore)).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { provider.disconnectAll(); }
+  });
+
+  it('sends mark-only publishes of one task as one frame with no blob, omitting rows another desktop hosts', async () => {
+    let excluded = false;
+    const { provider, indexSocket } = await createConnectedProvider({
+      isTranscriptSyncDisabled: () => excluded,
+      deviceInfo: { deviceId: 'desk-1', name: 'Desk', type: 'desktop', platform: 'macos', connectedAt: 1, lastActiveAt: 1 },
+    });
+    try {
+      await answerFetch(provider, indexSocket, []);
+      const rows = await serverRows(provider, indexSocket, ['a', 'b', 'c'].map(id => baseSession({ id, hostDeviceId: id === 'c' ? 'desk-2' : 'desk-1' })));
+      await answerFetch(provider, indexSocket, rows);
+      excluded = true;
+      const writesBefore = indexPackets(indexSocket).length;
+      // Settlements reported in one loop, each a separate call, as reconcile makes them.
+      for (const id of ['a', 'b', 'c']) void provider.syncSessionsToIndex!([baseSession({ id, hostDeviceId: id === 'c' ? 'desk-2' : 'desk-1' })] as never, { syncMessages: false, markOnly: true });
+      await vi.waitFor(() => expect(markFrames(indexSocket)).toHaveLength(1));
+      expect(markFrames(indexSocket)[0].updates).toEqual([
+        { sessionId: 'a', transcriptSyncDisabled: true }, { sessionId: 'b', transcriptSyncDisabled: true },
+      ]);
+      expect(indexPackets(indexSocket)).toHaveLength(writesBefore);
+    } finally { provider.disconnectAll(); }
+  });
+
+  it('after a socket lost before the ack, re-sends only the rows the reconnect delta shows still divergent', async () => {
+    let excluded = false;
+    const { provider, indexSocket } = await createConnectedProvider({ isTranscriptSyncDisabled: () => excluded });
+    try {
+      await answerFetch(provider, indexSocket, []);
+      const [rowA, rowB] = await serverRows(provider, indexSocket, [baseSession({ id: 'a' }), baseSession({ id: 'b' })]);
+      expect(rowA.transcriptSyncDisabled).toBe(false);
+      await answerFetch(provider, indexSocket, [rowA, rowB]);
+
+      excluded = true;
+      await provider.syncSessionsToIndex!([baseSession({ id: 'a' }), baseSession({ id: 'b' })] as never, { syncMessages: false, markOnly: true });
+      await vi.waitFor(() => expect(markFrames(indexSocket)).toHaveLength(1));
+
+      // The socket goes before any ack. The reconnect delta shows 'a' landed and 'b' did not.
+      await provider.reconnectIndex?.();
+      await vi.waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(1));
+      const fresh = FakeWebSocket.instances.at(-1)!;
+      fresh.open();
+      await answerFetch(provider, fresh, [{ ...rowA, transcriptSyncDisabled: true }]);
+      await vi.waitFor(() => expect(markFrames(fresh)).toHaveLength(1));
+      expect(markFrames(fresh)[0].updates).toEqual([{ sessionId: 'b', transcriptSyncDisabled: true }]);
+
+      // Acknowledged: a further caught-up read sends nothing.
+      fresh.receive({ type: 'indexTranscriptSyncAck', requestId: markFrames(fresh)[0].requestId, updatedCount: 1 });
+      await answerFetch(provider, fresh, [{ ...rowB, transcriptSyncDisabled: true }]);
+      await Promise.resolve();
+      expect(markFrames(fresh)).toHaveLength(1);
+    } finally { provider.disconnectAll(); }
+  });
+
+  it('treats an error carrying the frame id, or update_required, as the end of that request: nothing is handed back', async () => {
+    let excluded = false;
+    const { provider, indexSocket } = await createConnectedProvider({ isTranscriptSyncDisabled: () => excluded });
+    try {
+      await answerFetch(provider, indexSocket, []);
+      const [rowA, rowB] = await serverRows(provider, indexSocket, [baseSession({ id: 'a' }), baseSession({ id: 'b' })]);
+      await answerFetch(provider, indexSocket, [rowA, rowB]);
+      excluded = true;
+      await provider.syncSessionsToIndex!([baseSession({ id: 'a' })] as never, { syncMessages: false, markOnly: true });
+      await vi.waitFor(() => expect(markFrames(indexSocket)).toHaveLength(1));
+      indexSocket.receive({ type: 'error', code: 'invalid_transcript_sync_batch', message: 'bad', requestId: markFrames(indexSocket)[0].requestId });
+      await provider.syncSessionsToIndex!([baseSession({ id: 'b' })] as never, { syncMessages: false, markOnly: true });
+      await vi.waitFor(() => expect(markFrames(indexSocket)).toHaveLength(2));
+      indexSocket.receive({ type: 'error', code: 'update_required', message: 'update' });
+
+      // Both rows are still divergent on the server, but a reconnect does not replay ended requests; the next sync pass decides.
+      await provider.reconnectIndex?.();
+      await vi.waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(1));
+      const fresh = FakeWebSocket.instances.at(-1)!;
+      fresh.open();
+      await answerFetch(provider, fresh, []);
+      await Promise.resolve();
+      expect(markFrames(fresh)).toEqual([]);
+    } finally { provider.disconnectAll(); }
+  });
+
+  it('suppresses a repeat after a settled flip, and treats a row from before the column as unmarked', async () => {
+    let excluded = false;
+    const { provider, indexSocket } = await createConnectedProvider({ isTranscriptSyncDisabled: () => excluded });
+    try {
+      await answerFetch(provider, indexSocket, []);
+      const [row] = await serverRows(provider, indexSocket, [baseSession()]);
+      const { transcriptSyncDisabled: _omitted, ...legacy } = row;
+      await answerFetch(provider, indexSocket, [legacy]);
+      const before = indexPackets(indexSocket).length;
+      // NULL on the server and false here are the same: an upgrade sends nothing.
+      await provider.pushChange('session-1', { type: 'metadata_updated', metadata: { updatedAt: 2_000 } });
+      expect(indexPackets(indexSocket)).toHaveLength(before);
+
+      excluded = true;
+      await provider.pushChange('session-1', { type: 'metadata_updated', metadata: { updatedAt: 3_000 } });
+      expect(indexPackets(indexSocket).at(-1)).toMatchObject({ type: 'indexClientMetadataPatch', patch: { transcriptSyncDisabled: true } });
+      await provider.pushChange('session-1', { type: 'metadata_updated', metadata: { updatedAt: 4_000 } });
+      expect(indexPackets(indexSocket)).toHaveLength(before + 1);
+    } finally { provider.disconnectAll(); }
+  });
+
+  it('a multi-row publish keeps the cached phone draft and pending prompt the server still holds', async () => {
+    const { provider, indexSocket, encryptionKey } = await createConnectedProvider();
+    try {
+      await answerFetch(provider, indexSocket, []);
+      const [row] = await serverRows(provider, indexSocket, [baseSession()]);
+      const { encryptClientMetadata } = await import('../sessionClientMetadata');
+      const phoneBlob = await encryptClientMetadata({ draftInput: 'typed on the phone', draftUpdatedAt: 5, hasPendingPrompt: true }, encryptionKey, 'session-1');
+      await answerFetch(provider, indexSocket, [{ ...row, ...phoneBlob }]);
+
+      // The database load reads no draft; a batch frame's blob is dropped by the server anyway.
+      await publishBatch(provider, [baseSession({ updatedAt: 2_000 }), baseSession({ id: 'session-2' })]);
+      expect(indexPackets(indexSocket).at(-1)?.type).toBe('indexBatchUpdate');
+      expect(provider.getCachedIndexEntry?.('session-1')).toMatchObject({ draftInput: 'typed on the phone', hasPendingPrompt: true });
+
+      // The next full update builds its blob from the cache, so the phone's draft goes out intact.
+      await provider.pushChange('session-1', { type: 'metadata_updated', metadata: { isExecuting: true } });
+      const sent = indexPackets(indexSocket).at(-1)!.session;
+      expect(JSON.parse(await decrypt(sent.encryptedClientMetadata, sent.clientMetadataIv, encryptionKey)))
+        .toMatchObject({ draftInput: 'typed on the phone', hasPendingPrompt: true });
+    } finally { provider.disconnectAll(); }
+  });
+
+  // Review round 1 (NIM-7951).
+  /** Holds every crypto.subtle.encrypt after the first `pass` calls until released, so a row can arrive mid-publish. */
+  function holdEncryption(pass: number) {
+    const original = crypto.subtle.encrypt.bind(crypto.subtle);
+    let calls = 0;
+    let held = 0;
+    let release: () => void = () => {};
+    let gate = new Promise<void>(resolve => { release = resolve; });
+    const spy = vi.spyOn(crypto.subtle, 'encrypt').mockImplementation(async (...args: Parameters<SubtleCrypto['encrypt']>) => {
+      if (++calls > pass) { held++; await gate; }
+      return original(...args);
+    });
+    return {
+      held: () => held,
+      release() { const open = release; gate = new Promise<void>(resolve => { release = resolve; }); held = 0; open(); },
+      restore() { release(); spy.mockRestore(); },
+    };
+  }
+  const cachedRow = (provider: { getCachedIndexEntry?(id: string): unknown }) => provider.getCachedIndexEntry?.('session-1') as CachedSessionIndex | undefined;
+  async function phoneRow(row: Record<string, any>, blob: Record<string, unknown>, key: CryptoKey, updatedAt: number) {
+    const { encryptClientMetadata } = await import('../sessionClientMetadata');
+    const { transcriptSyncDisabled: _t, ...rest } = row;
+    return { ...rest, updatedAt, ...(await encryptClientMetadata(blob, key, row.sessionId)) };
+  }
+
+  it('R2: a mark requested while disconnected, or before the capability is read, never becomes a full-row publish', async () => {
+    let excluded = false;
+    const { provider, indexSocket } = await createConnectedProvider({ isTranscriptSyncDisabled: () => excluded });
+    try {
+      await answerFetch(provider, indexSocket, []);
+      const [rowA, rowB] = await serverRows(provider, indexSocket, [baseSession({ id: 'a', metadata: { phase: 'old' } }), baseSession({ id: 'b' })]);
+      await answerFetch(provider, indexSocket, [rowA, rowB]);
+      excluded = true;
+      // The socket drops; a settlement or exclusion asks for marks meanwhile, including a row the server will no longer have.
+      indexSocket.readyState = 3;
+      indexSocket.onclose?.({ code: 1006 } as CloseEvent);
+      await provider.syncSessionsToIndex!([baseSession({ id: 'a', metadata: { phase: 'old' } }), baseSession({ id: 'b' })] as never, { syncMessages: false, markOnly: true });
+      await provider.reconnectIndex?.();
+      await vi.waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(1));
+      const fresh = FakeWebSocket.instances.at(-1)!;
+      fresh.open();
+      // Connected, capability not read yet: still no full-row publish.
+      await provider.syncSessionsToIndex!([baseSession({ id: 'a', metadata: { phase: 'old' } })] as never, { syncMessages: false, markOnly: true });
+      await Promise.resolve();
+      expect(indexPackets(fresh)).toEqual([]);
+      // Caught up: 'b' was deleted remotely (a tombstone in the delta), 'a' is still unmarked.
+      const before = allSent(fresh).filter(m => m.type === 'indexPageRequest').length;
+      const fetching = provider.fetchIndex!();
+      await vi.waitFor(() => expect(allSent(fresh).filter(m => m.type === 'indexPageRequest').length).toBeGreaterThan(before));
+      const request = allSent(fresh).filter(m => m.type === 'indexPageRequest').at(-1)!;
+      fresh.receive({ type: 'indexPageResponse', protocolVersion: 2, requestId: request.requestId, mode: request.mode, complete: true, cursor: ++cursor,
+        supportsTranscriptSyncBatch: true, entries: [{ entity: 'session', id: 'b', revision: ++cursor, deleted: true, removalReason: 'deleted' }] });
+      await fetching;
+      await vi.waitFor(() => expect(markFrames(fresh)).toHaveLength(1));
+      expect(markFrames(fresh)[0].updates).toEqual([{ sessionId: 'a', transcriptSyncDisabled: true }]);
+      expect(indexPackets(fresh)).toEqual([]);
+    } finally { provider.disconnectAll(); }
+  });
+
+  it('R3: a phone row applied during a multi-row publish is not reverted in the cache', async () => {
+    const { provider, indexSocket, encryptionKey } = await createConnectedProvider();
+    try {
+      await answerFetch(provider, indexSocket, []);
+      const [row] = await serverRows(provider, indexSocket, [baseSession()]);
+      await answerFetch(provider, indexSocket, [await phoneRow(row, { draftInput: 'old', draftUpdatedAt: 1 }, encryptionKey, 1_000)]);
+      const incoming = await phoneRow(row, { draftInput: 'new phone draft', draftUpdatedAt: 9, hasPendingPrompt: true }, encryptionKey, 1_500);
+      const holding = holdEncryption(2);
+      const publishing = publishBatch(provider, [baseSession({ updatedAt: 2_000 }), baseSession({ id: 'session-2' })]);
+      await vi.waitFor(() => expect(holding.held()).toBeGreaterThan(0));
+      indexSocket.receive({ type: 'indexBroadcast', session: incoming });
+      await vi.waitFor(() => expect(cachedRow(provider)?.draftInput).toBe('new phone draft'));
+      holding.restore();
+      await publishing;
+      expect(provider.getCachedIndexEntry?.('session-1')).toMatchObject({ draftInput: 'new phone draft', draftUpdatedAt: 9, hasPendingPrompt: true });
+    } finally { provider.disconnectAll(); }
+  });
+
+  it('R3: a single-row blob built from a superseded cache entry is rebuilt once, and left for the next pass if superseded again', async () => {
+    const { provider, indexSocket, encryptionKey } = await createConnectedProvider();
+    try {
+      await answerFetch(provider, indexSocket, []);
+      const [row] = await serverRows(provider, indexSocket, [baseSession()]);
+      await answerFetch(provider, indexSocket, [await phoneRow(row, { draftInput: 'A', draftUpdatedAt: 1 }, encryptionKey, 1_000)]);
+      const local = { ...baseSession({ updatedAt: 2_000 }), metadata: { phase: 'planning' } };
+      const [rowB, rowC, rowD] = await Promise.all([['B', 2, 1_100], ['C', 3, 1_200], ['D', 4, 1_300]].map(([draftInput, draftUpdatedAt, at]) =>
+        phoneRow(row, { draftInput, draftUpdatedAt }, encryptionKey, at as number)));
+
+      // Superseded once: the rebuilt blob carries the phone's newer draft, never the stale one.
+      let holding = holdEncryption(1);
+      const sentBefore = indexPackets(indexSocket).length;
+      let publishing = publishBatch(provider, [local]);
+      await vi.waitFor(() => expect(holding.held()).toBeGreaterThan(0));
+      indexSocket.receive({ type: 'indexBroadcast', session: rowB });
+      await vi.waitFor(() => expect(cachedRow(provider)?.draftInput).toBe('B'));
+      holding.restore();
+      expect((await publishing).published).toBe(true);
+      const sent = indexPackets(indexSocket).slice(sentBefore);
+      expect(sent).toHaveLength(1);
+      expect(JSON.parse(await decrypt(sent[0].session.encryptedClientMetadata, sent[0].session.clientMetadataIv, encryptionKey)))
+        .toMatchObject({ draftInput: 'B', phase: 'planning' });
+
+      // Superseded during the rebuild too: nothing is sent; the next ordinary pass picks the row up.
+      holding = holdEncryption(1);
+      const sentBefore2 = indexPackets(indexSocket).length;
+      publishing = publishBatch(provider, [{ ...local, updatedAt: 3_000, metadata: { phase: 'validating' } }]);
+      await vi.waitFor(() => expect(holding.held()).toBeGreaterThan(0));
+      indexSocket.receive({ type: 'indexBroadcast', session: rowC });
+      await vi.waitFor(() => expect(cachedRow(provider)?.draftInput).toBe('C'));
+      holding.release();
+      await vi.waitFor(() => expect(holding.held()).toBeGreaterThan(0));
+      indexSocket.receive({ type: 'indexBroadcast', session: rowD });
+      await vi.waitFor(() => expect(cachedRow(provider)?.draftInput).toBe('D'));
+      holding.restore();
+      const outcome = await publishing;
+      expect(outcome).toMatchObject({ published: false, retryable: true });
+      expect(indexPackets(indexSocket).slice(sentBefore2)).toEqual([]);
+    } finally { provider.disconnectAll(); }
+  });
+
+  it('R1: a single-row publish whose only change is the mark sends no blob', async () => {
+    let excluded = false;
+    const { provider, indexSocket, encryptionKey } = await createConnectedProvider({ isTranscriptSyncDisabled: () => excluded });
+    try {
+      await answerFetch(provider, indexSocket, []);
+      const [row] = await serverRows(provider, indexSocket, [baseSession({ metadata: { phase: 'planning' } })]);
+      await answerFetch(provider, indexSocket, [await phoneRow(row, { phase: 'planning', draftInput: 'phone', draftUpdatedAt: 3, hasBeenNamed: true }, encryptionKey, 1_000)]);
+      excluded = true;
+      await publishBatch(provider, [baseSession({ metadata: { phase: 'planning' } })]);
+      const sent = indexPackets(indexSocket).at(-1)!.session;
+      expect(sent.transcriptSyncDisabled).toBe(true);
+      expect(sent.encryptedClientMetadata).toBeUndefined();
+    } finally { provider.disconnectAll(); }
+  });
+
+  it('R2 remainder: a mark-only call waits for this connection\'s caught-up read and is judged by it, not by the caller\'s host', async () => {
+    let excluded = false;
+    const desk = { deviceId: 'desk-1', name: 'Desk', type: 'desktop' as const, platform: 'macos', connectedAt: 1, lastActiveAt: 1 };
+    const { provider, indexSocket } = await createConnectedProvider({ isTranscriptSyncDisabled: () => excluded, deviceInfo: desk });
+    try {
+      await answerFetch(provider, indexSocket, []);
+      const [mine] = await serverRows(provider, indexSocket, [baseSession({ id: 'a', hostDeviceId: 'desk-1' })]);
+      const [theirs] = await serverRows(provider, indexSocket, [baseSession({ id: 'a', hostDeviceId: 'desk-2' })]);
+      await answerFetch(provider, indexSocket, [mine]);
+      excluded = true;
+      indexSocket.readyState = 3;
+      indexSocket.onclose?.({ code: 1006 } as CloseEvent);
+      await provider.syncSessionsToIndex!([baseSession({ id: 'a', hostDeviceId: 'desk-1' })] as never, { syncMessages: false, markOnly: true });
+      await provider.reconnectIndex?.();
+      await vi.waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(1));
+      const fresh = FakeWebSocket.instances.at(-1)!;
+      fresh.open();
+      const requests = () => allSent(fresh).filter(m => m.type === 'indexPageRequest');
+      const before = requests().length;
+      const fetching = provider.fetchIndex!();
+      await vi.waitFor(() => expect(requests().length).toBeGreaterThan(before));
+      const first = requests().at(-1)!;
+      // First page: capable, but the read is not complete.
+      fresh.receive({ type: 'indexPageResponse', protocolVersion: 2, requestId: first.requestId, mode: first.mode, complete: false, cursor: ++cursor,
+        nextPageToken: 'next', supportsTranscriptSyncBatch: true, entries: [] });
+      await vi.waitFor(() => expect(requests().length).toBeGreaterThan(before + 1));
+      // Same id again, with the caller's stale host attribution, while the next page is pending.
+      await provider.syncSessionsToIndex!([baseSession({ id: 'a', hostDeviceId: 'desk-1' })] as never, { syncMessages: false, markOnly: true });
+      await Promise.resolve(); await Promise.resolve();
+      expect(markFrames(fresh)).toEqual([]);
+      // The last page shows another desktop hosts the row: nothing is sent at all.
+      const last = requests().at(-1)!;
+      fresh.receive({ type: 'indexPageResponse', protocolVersion: 2, requestId: last.requestId, mode: last.mode, complete: true, cursor: ++cursor,
+        supportsTranscriptSyncBatch: true, entries: [{ entity: 'session', id: 'a', revision: ++cursor, deleted: false, session: theirs }] });
+      await fetching;
+      await Promise.resolve(); await Promise.resolve();
+      expect(markFrames(fresh)).toEqual([]);
+      expect(indexPackets(fresh)).toEqual([]);
+    } finally { provider.disconnectAll(); }
+  });
+
+  it('R8: an explicit clear right after this desktop\'s own acked mark is sent, though the mirror still reads false', async () => {
+    let excluded = false;
+    const { provider, indexSocket } = await createConnectedProvider({ isTranscriptSyncDisabled: () => excluded });
+    try {
+      await answerFetch(provider, indexSocket, []);
+      const [row] = await serverRows(provider, indexSocket, [baseSession({ id: 'a' })]);
+      await answerFetch(provider, indexSocket, [row]);
+      excluded = true;
+      await provider.syncSessionsToIndex!([baseSession({ id: 'a' })] as never, { syncMessages: false, markOnly: true });
+      await vi.waitFor(() => expect(markFrames(indexSocket)).toHaveLength(1));
+      indexSocket.receive({ type: 'indexTranscriptSyncAck', requestId: markFrames(indexSocket)[0].requestId, updatedCount: 1 });
+      // Re-included before any further read: the mirror still says false, the server says true.
+      excluded = false;
+      await provider.syncSessionsToIndex!([baseSession({ id: 'a' })] as never, { syncMessages: false, markOnly: true });
+      await vi.waitFor(() => expect(markFrames(indexSocket)).toHaveLength(2));
+      expect(markFrames(indexSocket)[1].updates).toEqual([{ sessionId: 'a', transcriptSyncDisabled: false }]);
+    } finally { provider.disconnectAll(); }
+  });
+
+  it('R7: a live patch whose only change is the mark carries the top-level field and no blob', async () => {
+    let excluded = false;
+    const { provider, indexSocket } = await createConnectedProvider({ isTranscriptSyncDisabled: () => excluded });
+    try {
+      await publishBatch(provider, [baseSession({ metadata: { phase: 'planning', draftInput: 'phone draft', draftUpdatedAt: 5 } })]);
+      expect(indexPackets(indexSocket).at(-1)?.session.encryptedClientMetadata).toBeDefined();
+      const sent = indexPackets(indexSocket).length;
+      await provider.pushChange('session-1', { type: 'metadata_updated', metadata: { updatedAt: 1_010 } });
+      expect(indexPackets(indexSocket)).toHaveLength(sent);
+      excluded = true;
+      await provider.pushChange('session-1', { type: 'metadata_updated', metadata: { updatedAt: 1_020 } });
+      const patch = indexPackets(indexSocket).at(-1)!;
+      expect(patch.type).toBe('indexClientMetadataPatch');
+      expect(patch.patch.transcriptSyncDisabled).toBe(true);
+      expect(patch.patch.encryptedClientMetadata).toBeUndefined();
+    } finally { provider.disconnectAll(); }
+  });
+
+  it('R4: a row arriving with no blob keeps the stored mark; a blob without the key clears it', async () => {
+    const { provider, indexSocket, encryptionKey } = await createConnectedProvider();
+    try {
+      await answerFetch(provider, indexSocket, []);
+      const [row] = await serverRows(provider, indexSocket, [baseSession()]);
+      await answerFetch(provider, indexSocket, [{ ...row, transcriptSyncDisabled: true }]);
+      expect(cachedRow(provider)?.transcriptSyncDisabled).toBe(true);
+      const { transcriptSyncDisabled: _t, encryptedClientMetadata: _b, clientMetadataIv: _i, ...bare } = row;
+      indexSocket.receive({ type: 'indexBroadcast', session: { ...bare, updatedAt: 1_500 } });
+      await vi.waitFor(() => expect(provider.getCachedIndexEntry?.('session-1')?.updatedAt).toBe(1_500));
+      expect(cachedRow(provider)?.transcriptSyncDisabled).toBe(true);
+      indexSocket.receive({ type: 'indexBroadcast', session: await phoneRow(row, { draftInput: 'x' }, encryptionKey, 1_600) });
+      await vi.waitFor(() => expect(provider.getCachedIndexEntry?.('session-1')?.updatedAt).toBe(1_600));
+      expect(cachedRow(provider)?.transcriptSyncDisabled).toBe(false);
+    } finally { provider.disconnectAll(); }
   });
 });

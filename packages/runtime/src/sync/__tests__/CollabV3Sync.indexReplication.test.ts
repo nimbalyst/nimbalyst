@@ -997,6 +997,18 @@ describe('CollabV3 personal index safety on the legacy full-index path', () => {
     provider.disconnectAll();
   });
 
+  it('a legacy snapshot row with neither the mark column nor a blob keeps the stored mark', async () => {
+    const key = await generateKey();
+    const { provider, indexSocket } = await createConnectedProvider(key);
+    const row = await readableRow(key, 'legacy-1', 'Legacy');
+    await legacyFetch(provider, indexSocket, [{ ...row, transcriptSyncDisabled: true }]);
+    expect((provider.getCachedIndexEntry?.('legacy-1') as { transcriptSyncDisabled?: boolean })?.transcriptSyncDisabled).toBe(true);
+    await legacyFetch(provider, indexSocket, [{ ...row, updatedAt: 2_000 }]);
+    expect(provider.getCachedIndexEntry?.('legacy-1')?.updatedAt).toBe(2_000);
+    expect((provider.getCachedIndexEntry?.('legacy-1') as { transcriptSyncDisabled?: boolean })?.transcriptSyncDisabled).toBe(true);
+    provider.disconnectAll();
+  });
+
   it('skips an undecryptable row, sends no indexDelete, and keeps the last good cache', async () => {
     const mine = await generateKey();
     const theirs = await generateKey();

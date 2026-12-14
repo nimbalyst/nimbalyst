@@ -84,6 +84,34 @@ it('does not re-send a running turn whose server sort timestamp and count are he
   expect(renamed.sessionsNeedingMessageSync).toEqual([]);
 });
 
+it('leaves rows another desktop hosts to that host, sends opted-out marks mark-only, and treats an absent mark as unmarked (NIM-7951)', async () => {
+  const local = (id: string, workspaceId: string, hostDeviceId?: string) => ({ id, workspaceId, hostDeviceId, provider: 'claude-code', title: id, messageCount: 0, createdAt: 1000, updatedAt: 5000 });
+  const db = [local('mine-off', '/off', 'desk-1'), local('theirs-off', '/off', 'desk-2'), local('theirs-marked-on', '/on', 'desk-2'),
+    local('legacy-on', '/on'), local('zero-on', '/on', 'desk-1'), local('stale-run', '/on', 'desk-1')];
+  const row = (session: ReturnType<typeof local>, extra: Record<string, unknown> = {}) =>
+    ({ ...session, sessionId: session.id, projectId: session.workspaceId, lastMessageAt: 5000, ...extra });
+  const serverIndex = { complete: true, projects: [], sessions: [
+    row(db[0]), row(db[1]), row(db[2], { transcriptSyncDisabled: true }),
+    // Upgrade: a row from before the column (absent) and one at 0 are the same to selection.
+    row(db[3]), row(db[4], { transcriptSyncDisabled: false }), row(db[5]),
+  ] };
+  const syncSessionsToIndex = vi.fn();
+  let state: unknown;
+  const backfill = createTranscriptBackfill({ read: () => state, write: next => { state = next; } }, path => path);
+  await reconcileSessionIndex({
+    syncSessionsToIndex, serverIndex, loadLocalSessions: async accept => db.filter(s => accept(s.workspaceId)), getMessagesForSync: vi.fn(),
+    backfill, isProjectEnabled: workspaceId => workspaceId === '/on', isMidTurn: () => false, now: 10_000,
+    forceIndexOnlySessionIds: new Set(['stale-run']), localDeviceId: 'desk-1',
+  });
+  // Only this desktop's opted-out row is marked, mark-only; the forced row is a full publish; nothing else goes.
+  expect(syncSessionsToIndex.mock.calls).toEqual([
+    [[db[0]], { syncMessages: false, markOnly: true }],
+    [[db[5]], { syncMessages: false }],
+  ]);
+  // Another host's marked row is not this desktop's transcript to owe or upload.
+  expect(backfill.pendingSessions().size).toBe(0);
+});
+
 it('marks listed sessions of projects not enabled once, and uploads a marked transcript from the start once enabled (NIM-7545)', async () => {
   const local = (id: string, workspaceId: string) => ({ id, workspaceId, provider: 'claude-code', title: id, messageCount: 0, createdAt: 1000, updatedAt: 5000 });
   const db = [local('listed-off', '/off'), local('marked-off', '/off'), local('unlisted-off', '/off'), local('marked-on', '/on')];
@@ -112,7 +140,7 @@ it('marks listed sessions of projects not enabled once, and uploads a marked tra
     syncMessages: true, messageSyncRequests: [{ sessionId: 'marked-on', sinceTimestamp: 0 }],
   }));
   // Listed without the mark: index row only. Already marked and never-listed sessions cost nothing.
-  expect(syncSessionsToIndex).toHaveBeenCalledWith([db[0]], { syncMessages: false });
+  expect(syncSessionsToIndex).toHaveBeenCalledWith([db[0]], { syncMessages: false, markOnly: true });
 
   // Steady state: every opted-out row is marked, so no opted-out query and no write.
   syncSessionsToIndex.mockClear();
@@ -157,7 +185,7 @@ it('re-requests an enabled project\'s earlier transcript from zero until deliver
   transcriptRequests()[0][1].onTranscriptSynced?.('s', { published: true });
   // ...then the mark is cleared with an index-only republish, and nothing more is owed.
   expect(restarted.isWithheld('/on', 's')).toBe(false);
-  expect(syncSessionsToIndex).toHaveBeenLastCalledWith([session], { syncMessages: false });
+  expect(syncSessionsToIndex).toHaveBeenLastCalledWith([session], { syncMessages: false, markOnly: true });
   syncSessionsToIndex.mockClear();
   await reconcileSessionIndex({ ...base, serverIndex: index(serverRow({})), backfill: createTranscriptBackfill(storage, path => path) });
   expect(syncSessionsToIndex).not.toHaveBeenCalled();

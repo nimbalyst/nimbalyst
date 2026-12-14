@@ -39,7 +39,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nimbalyst.app.R
 import com.nimbalyst.app.data.SessionEntity
-import com.nimbalyst.app.data.transcriptSyncDisabled
 import com.nimbalyst.app.ui.components.ContextUsageBadge
 import com.nimbalyst.app.ui.components.PhaseBadge
 import com.nimbalyst.app.ui.components.ProviderBadge

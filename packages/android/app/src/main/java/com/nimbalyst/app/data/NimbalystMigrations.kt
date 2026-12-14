@@ -2,6 +2,7 @@ package com.nimbalyst.app.data
 
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.google.gson.JsonParser
 
 /**
  * Every schema change ships a migration and a committed schema JSON. There is
@@ -79,5 +80,29 @@ internal object NimbalystMigrations {
         }
     }
 
-    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+    /**
+     * The "transcript not synced" mark moves from a key inside the stored client
+     * metadata blob to its own column, fed by the top-level wire field. Backfilled
+     * from the blob so an upgrade does not clear marks the phone already shows.
+     * Parsed here rather than with SQLite JSON functions, which older Android
+     * releases lack.
+     */
+    val MIGRATION_7_8 = object : Migration(7, 8) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `sessions` ADD COLUMN `transcriptSyncDisabled` INTEGER NOT NULL DEFAULT 0")
+            val marked = mutableListOf<String>()
+            db.query("SELECT `id`, `clientMetadataJson` FROM `sessions` WHERE `clientMetadataJson` LIKE '%transcriptSyncDisabled%'").use { cursor ->
+                while (cursor.moveToNext()) {
+                    val json = cursor.getString(1) ?: continue
+                    val flag = runCatching {
+                        JsonParser.parseString(json).asJsonObject.get("transcriptSyncDisabled")?.takeIf { it.isJsonPrimitive }?.asBoolean
+                    }.getOrNull()
+                    if (flag == true) marked += cursor.getString(0)
+                }
+            }
+            marked.forEach { db.execSQL("UPDATE `sessions` SET `transcriptSyncDisabled` = 1 WHERE `id` = ?", arrayOf(it)) }
+        }
+    }
+
+    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
 }

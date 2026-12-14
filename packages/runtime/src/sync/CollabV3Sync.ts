@@ -5,7 +5,8 @@ import { warnIfUnpublished } from './pushOutcome';
 import { createPendingSessionDeletes, sendIndexDelete } from './pendingSessionDeletes';
 import { describeSocketClose, socketErrorMessage, type SocketCloseNext } from './socketCloseLog';
 import { createSessionQueueReconciler, mergeSessionIndexMetadata, type CachedSessionIndex } from './sessionIndexMetadata';
-import { buildClientMetadataFromCacheEntry, buildClientMetadataFromRaw, buildSessionRoomClientMetadata, changeCarriesClientMetadata, decryptClientMetadata, encryptClientMetadata, indexPatchSignatureForEntry, mergeBulkClientMetadata, mergePendingMetadataUpdate, resolveTranscriptSyncFlag } from './sessionClientMetadata';
+import { buildClientMetadataFromCacheEntry, buildClientMetadataFromRaw, buildSessionRoomClientMetadata, changeCarriesClientMetadata, decryptClientMetadata, encryptClientMetadata, indexPatchSignatureForEntry, mergeBulkClientMetadata, mergePendingMetadataUpdate, readIndexEntryClientMetadata, clientMetadataCacheFields, resolveTranscriptSyncFlag, transcriptMarkFromWire } from './sessionClientMetadata';
+import { createTranscriptSyncBatch } from './transcriptSyncBatch';
 import { isRetainedSession, sessionActivityAt, SESSION_TRANSCRIPT_TTL_MS } from '@nimbalyst/collab-protocol';
 /**
  * CollabV3 Sync Provider
@@ -318,7 +319,8 @@ async function decryptProjectId(
 async function decryptSessionIndexEntry(
   entry: SessionIndexEntry,
   key: CryptoKey | undefined,
-): Promise<{ decrypted: DecryptedSessionIndexEntry & { transcriptSyncDisabled?: boolean }; cacheEntry: CachedSessionIndex }> {
+  storedMark?: boolean,
+): Promise<{ decrypted: DecryptedSessionIndexEntry; cacheEntry: CachedSessionIndex }> {
   let projectId: string;
   if (entry.encryptedProjectId && entry.projectIdIv && key) {
     try {
@@ -352,33 +354,10 @@ async function decryptSessionIndexEntry(
     queuedPrompts = [];
   }
 
-  let currentContext: CachedSessionIndex['currentContext'];
-  let hasPendingPrompt: boolean | undefined;
-  let phase: string | undefined;
-  let tags: string[] | undefined;
-  let draftInput: string | undefined;
-  let draftUpdatedAt: number | undefined;
-  let hasBeenNamed: boolean | undefined;
-  let transcriptSyncDisabled: boolean | undefined;
-  if (entry.encryptedClientMetadata && entry.clientMetadataIv && key) {
-    try {
-      const clientMeta = await decryptClientMetadata(entry.encryptedClientMetadata, entry.clientMetadataIv, key);
-      currentContext = clientMeta.currentContext;
-      hasPendingPrompt = clientMeta.hasPendingPrompt;
-      phase = clientMeta.phase;
-      tags = clientMeta.tags;
-      // An empty string is a real value: it is how "clear draft" reaches the
-      // renderer from another device.
-      draftInput = clientMeta.draftInput;
-      draftUpdatedAt = clientMeta.draftUpdatedAt;
-      hasBeenNamed = clientMeta.hasBeenNamed;
-      transcriptSyncDisabled = clientMeta.transcriptSyncDisabled === true || undefined;
-    } catch {
-      throw new IndexEntryDecryptionError(`Cannot decrypt client metadata for session ${entry.sessionId}`);
-    }
-  }
+  // An empty draftInput is a real value: it is how "clear draft" reaches the renderer from another device.
+  const meta = await readIndexEntryClientMetadata(entry, key);
 
-  const decrypted: DecryptedSessionIndexEntry & { transcriptSyncDisabled?: boolean } = {
+  const decrypted: DecryptedSessionIndexEntry = {
     sessionId: entry.sessionId,
     projectId,
     title,
@@ -404,20 +383,14 @@ async function decryptSessionIndexEntry(
     isExecuting: entry.isExecuting,
     queuedPromptCount: entry.queuedPromptCount,
     queuedPrompts,
-    hasPendingPrompt: hasPendingPrompt ?? entry.hasPendingPrompt,
-    currentContext,
+    hasPendingPrompt: meta.hasPendingPrompt ?? entry.hasPendingPrompt,
+    currentContext: meta.currentContext,
     lastReadAt: entry.lastReadAt,
-    transcriptSyncDisabled,
+    // The column when the row carries it, else the legacy blob key (NIM-7951).
+    transcriptSyncDisabled: transcriptMarkFromWire(entry.transcriptSyncDisabled, entry.encryptedClientMetadata ? meta : undefined, storedMark),
   };
 
-  const cacheEntry: CachedSessionIndex = {
-    ...decrypted,
-    phase,
-    tags,
-    draftInput,
-    draftUpdatedAt,
-    hasBeenNamed,
-  };
+  const cacheEntry: CachedSessionIndex = { ...decrypted, ...clientMetadataCacheFields(meta) };
 
   return { decrypted, cacheEntry };
 }
@@ -487,12 +460,13 @@ async function decodeLegacyIndexSnapshot(
   sessions: SessionIndexEntry[],
   projects: ServerProjectEntry[],
   key: CryptoKey | undefined,
+  storedMark: (sessionId: string) => boolean | undefined,
 ): Promise<{ rows: DecryptedLegacyIndexRow[]; projects: DecryptedProjectIndexEntry[]; skippedRowCount: number; unreadableRowKeys: string[] }> {
   const unreadable = (err: unknown): null => {
     if (err instanceof IndexEntryDecryptionError) return null;
     throw err;
   };
-  const rowResults = await Promise.all(sessions.map((entry) => decryptSessionIndexEntry(entry, key).catch(unreadable)));
+  const rowResults = await Promise.all(sessions.map((entry) => decryptSessionIndexEntry(entry, key, storedMark(entry.sessionId)).catch(unreadable)));
   const projectResults = await Promise.all(projects.map((proj) => decryptProjectIndexEntry(proj, key).catch(unreadable)));
 
   const rows = rowResults.filter((row): row is DecryptedLegacyIndexRow => row !== null);
@@ -622,17 +596,14 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
     config.getDeviceInfo?.() ?? config.deviceInfo;
   const localDeviceId = (): string | undefined => localDeviceInfo()?.deviceId;
 
+  /** The top-level mark this device sends for a row now, or undefined to leave the server's (NIM-7545, NIM-7951). */
+  const transcriptMarkFor = (row: { projectId: string; sessionId: string; hostDeviceId?: string }): boolean | undefined =>
+    resolveTranscriptSyncFlag({ isTranscriptSyncDisabled: config.isTranscriptSyncDisabled, projectId: row.projectId, sessionId: row.sessionId, hostDeviceId: row.hostDeviceId, localDeviceId: localDeviceId() });
+
   /** The entry as this device publishes it now: the transcript-sync flag is decided at send time (NIM-7545). */
   function withTranscriptSyncFlag(entry: CachedSessionIndex): CachedSessionIndex {
-    const transcriptSyncDisabled = resolveTranscriptSyncFlag({
-      isTranscriptSyncDisabled: config.isTranscriptSyncDisabled,
-      projectId: entry.projectId,
-      sessionId: entry.sessionId,
-      hostDeviceId: entry.hostDeviceId,
-      localDeviceId: localDeviceId(),
-      current: entry.transcriptSyncDisabled,
-    });
-    return transcriptSyncDisabled === entry.transcriptSyncDisabled ? entry : { ...entry, transcriptSyncDisabled };
+    const mark = transcriptMarkFor(entry);
+    return mark === undefined || mark === entry.transcriptSyncDisabled ? entry : { ...entry, transcriptSyncDisabled: mark };
   }
 
   /**
@@ -727,6 +698,23 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
    * `indexPublication.ts`.
    */
   const indexPublicationGate = createIndexPublicationGate();
+  /** Whether this connection's server takes indexTranscriptSyncBatch: unknown until its first page response (or legacy fallback). */
+  let transcriptBatchCapability: 'unknown' | 'supported' | 'unsupported' = 'unknown';
+  /** The connection generation whose own index read last completed; a mirror completed on an earlier connection does not count. */
+  let transcriptCaughtUpGeneration = -1;
+  // Mark-only frames (NIM-7951). No timer: see transcriptSyncBatch.ts for what re-sends.
+  const transcriptMarks = createTranscriptSyncBatch({
+    send: frame => { try { return !!indexWs && indexConnected && transcriptBatchCapability === 'supported' && personalSyncWriteGate.canWrite() && (indexWs.send(JSON.stringify(frame)), true); } catch { return false; } },
+    newRequestId: () => newIndexRequestId(),
+    desiredMark: id => { const cached = sessionIndexCache.get(id); return cached && transcriptMarkFor(cached); },
+    serverMarks: () => indexMirror.isComplete() ? new Map(indexMirror.snapshot().sessions.map(row => [row.sessionId, row.transcriptSyncDisabled === true])) : undefined,
+  });
+  /** Only on a supporting connection that has completed its own read: held requests are judged once against its mirror (R2, R8). */
+  function resolveAwaitingMarks(): boolean {
+    if (transcriptBatchCapability !== 'supported' || transcriptCaughtUpGeneration !== indexConnectionGeneration) return false;
+    transcriptMarks.onCaughtUp();
+    return true;
+  }
   /**
    * Whether this device may publish personal-sync ciphertext at all. Opens
    * only after a complete index read decrypts under this key; closes on any
@@ -1162,6 +1150,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
       pendingExecution: baseEntry.pendingExecution,
       isExecuting: baseEntry.isExecuting,
       lastReadAt: baseEntry.lastReadAt,
+      transcriptSyncDisabled: transcriptMarkFor(baseEntry),
     };
 
     if (baseEntry.title) {
@@ -1241,9 +1230,12 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
       sessionId: baseEntry.sessionId,
       isExecuting: publishedEntry.isExecuting,
       lastReadAt: publishedEntry.lastReadAt,
+      transcriptSyncDisabled: transcriptMarkFor(publishedEntry),
     };
 
-    const clientMeta = shouldSend ? buildClientMetadataFromCacheEntry(liveContext.overlay(publishedEntry)) : undefined;
+    // Only the mark differs from what the server holds (the flipped mark would be suppressed): top-level field, no blob (R7).
+    const markOnly = shouldSend && !indexPublicationGate.shouldPublish(baseEntry.sessionId, indexPatchSignatureForEntry({ ...publishedEntry, transcriptSyncDisabled: publishedEntry.transcriptSyncDisabled !== true }));
+    const clientMeta = shouldSend && !markOnly ? buildClientMetadataFromCacheEntry(liveContext.overlay(publishedEntry)) : undefined;
     if (clientMeta) {
       const { encryptedClientMetadata, clientMetadataIv } = await encryptClientMetadata(clientMeta, config.encryptionKey, baseEntry.sessionId);
       patch.encryptedClientMetadata = encryptedClientMetadata;
@@ -1534,7 +1526,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
         for (const change of entries) {
           changes.push(await prepareIndexChange(change, async () => {
             if (change.entity === 'session') {
-              const row = await decryptSessionIndexEntry(change.session!, config.encryptionKey);
+              const row = await decryptSessionIndexEntry(change.session!, config.encryptionKey, sessionIndexCache.get(change.id)?.transcriptSyncDisabled);
               cacheEntries.set(`${change.id}:${change.revision}`, row.cacheEntry);
               return { session: row.decrypted };
             }
@@ -1747,8 +1739,11 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
    * a degraded state rather than a reason to refuse the mirror.
    */
   async function runIndexReplicationWithPersonalState(options: { notifyListeners: boolean }): Promise<void> {
+    const generation = indexConnectionGeneration;
     const bootstrapped = await runIndexReplication(options);
     personalSyncWriteGate.markVerified(indexMirror.skippedRowCount());
+    if (generation === indexConnectionGeneration && indexMirror.isComplete()) transcriptCaughtUpGeneration = generation;
+    resolveAwaitingMarks();
     if (hierarchySnapshots.replace(indexMirror.snapshot().sessions)) await hierarchySnapshots.notify();
     if (bootstrapped && options.notifyListeners) await reconcileFetchedIndex(sessionIndexCache.values(), sessionIndexCache, indexChangeListeners, indexHierarchyListeners);
     if (indexMirror.skippedRowCount() > 0) console.info('[CollabV3] Index read completed; skipped unreadable rows:', indexMirror.skippedRowCount());
@@ -2205,6 +2200,8 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
       // A new connection is no proof of what survived on the server side, so
       // nothing may be suppressed as "already published" across it.
       indexPublicationGate.reset();
+      transcriptBatchCapability = 'unknown';
+      transcriptMarks.onSocketClose();
       // Drop any in-flight page request and make late responses unusable. The
       // mirror itself survives: revisions are server-owned, so a reconnect
       // resumes with a delta instead of re-bootstrapping. Capability is
@@ -2258,7 +2255,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
               const pending = pendingIndexFetch;
               pendingIndexFetch = null;
               try {
-                const snapshot = await decodeLegacyIndexSnapshot(message.sessions, message.projects, config.encryptionKey);
+                const snapshot = await decodeLegacyIndexSnapshot(message.sessions, message.projects, config.encryptionKey, id => sessionIndexCache.get(id)?.transcriptSyncDisabled);
                 // Only readable rows update the cache; unreadable rows keep its last good value.
                 for (const row of snapshot.rows) {
                   sessionIndexCache.set(row.decrypted.sessionId, sessionQueueReconciler.merge(row.cacheEntry));
@@ -2298,7 +2295,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
             const entry = message.session;
             let row: DecryptedLegacyIndexRow;
             try {
-              row = await decryptSessionIndexEntry(entry, config.encryptionKey);
+              row = await decryptSessionIndexEntry(entry, config.encryptionKey, sessionIndexCache.get(entry.sessionId)?.transcriptSyncDisabled);
             } catch (err) {
               if (!(err instanceof IndexEntryDecryptionError)) throw err;
               if (indexProtocolCapability === 'legacy') {
@@ -2668,6 +2665,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
             }
             // Answering at all proves the server speaks v2.
             indexProtocolCapability = 'v2';
+            transcriptBatchCapability = message.supportsTranscriptSyncBatch === true ? 'supported' : 'unsupported';
             // Envelope has to match what we asked for: a bootstrap page applied
             // as a delta (or vice versa) would be merged under the wrong
             // coverage rules.
@@ -2717,6 +2715,8 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
             break;
           }
 
+          case 'indexTranscriptSyncAck': transcriptMarks.onAck(message.requestId); break;
+
           case 'indexChangesAvailable': {
             // A hint, not a cursor. Remember the high-water mark unconditionally
             // -- including while a bootstrap is still in flight -- then let the
@@ -2730,6 +2730,9 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
 
           case 'error':
             console.error('[CollabV3] Index error:', message.code, message.message);
+            // A refused mark frame is never acked; its rows stay divergent for the next sync pass.
+            if (message.code === 'write_rate_limited' || message.code === 'update_required') transcriptMarks.onRefused();
+            else if (message.requestId) transcriptMarks.onRefused(message.requestId);
             if (message.code === 'update_required') {
               // The server refuses personal-sync writes from this build. Only a
               // newer build clears this; reads and presence continue.
@@ -2868,20 +2871,17 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
           continue;
         }
 
-        // Sync each session's messages
-        await Promise.all(batchIds.map(async sessionId => {
+        // Sync each session's messages. Outcomes are reported together, so the
+        // mark clears one batch settles leave in one frame (NIM-7951).
+        const outcomes = await Promise.all(batchIds.map(async (sessionId): Promise<PushChangeOutcome> => {
           const msgs = coalesceOpenCodeTextForSync(messagesBySession.get(sessionId) ?? []);
           const session = sessionMap.get(sessionId);
           // Nothing stored locally past the requested point: nothing to deliver.
-          if (!msgs || msgs.length === 0 || !session) return onTranscriptSynced(sessionId, { published: true });
-          const outcome = await syncSessionMessages(sessionId, msgs, {
-            title: session.title,
-            provider: session.provider,
-            model: session.model,
-            mode: session.mode,
-          }).catch((err): PushChangeOutcome => ({ published: false, reason: err instanceof Error ? err.message : String(err), retryable: true }));
-          onTranscriptSynced(sessionId, outcome);
+          if (!msgs || msgs.length === 0 || !session) return { published: true };
+          return syncSessionMessages(sessionId, msgs, { title: session.title, provider: session.provider, model: session.model, mode: session.mode })
+            .catch((err): PushChangeOutcome => ({ published: false, reason: err instanceof Error ? err.message : String(err), retryable: true }));
         }));
+        batchIds.forEach((sessionId, i) => onTranscriptSynced(sessionId, outcomes[i]));
 
         // Delay before next batch
         if (i + batchSize < sessionIds.length) {
@@ -2948,28 +2948,19 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
     // can be built, sent, and cached while this batch is still encrypting.
     // Whichever build is stale at send time drops its entry instead of
     // overwriting the newer one on the server and in the cache.
-    const built: Array<{
-      sessionId: string;
-      entry: SessionIndexEntry;
-      cacheEntry: CachedSessionIndex;
-      signature: string;
-      publishSeq: number;
-    }> = [];
-
-    // Build all entries, encrypting sensitive fields
-    await Promise.all(sessionsData.map(async session => {
+    // `cachedAtStart` is the cache entry the build read, compared by identity after the awaits (R3).
+    type Built = { session: SessionIndexData; entry: SessionIndexEntry; cacheEntry: CachedSessionIndex; cachedAtStart?: CachedSessionIndex; publishSeq: number };
+    const build = async (session: SessionIndexData): Promise<Built> => {
       const projectId = session.workspaceId ?? 'default';
 
       // Encrypt projectId - encryption is required
       if (!config.encryptionKey) {
         throw new Error('[CollabV3] Cannot send session: no encryption key for projectId');
       }
-      // Captured before the first await, alongside the cache read it is built from.
+      // Captured before the first await, with the cache read it is built from (R3 compares its identity after).
       const publishSeq = publishSequencer.read(session.id);
-      const { encryptedProjectId, projectIdIv } = await encryptProjectId(projectId, config.encryptionKey);
-
-      // Check if we have cached execution/prompt state for this session
       const existingCache = sessionIndexCache.get(session.id);
+      const { encryptedProjectId, projectIdIv } = await encryptProjectId(projectId, config.encryptionKey);
       const pending = pendingMetadataUpdates.get(session.id);
       const cachedIsExecuting = pending?.isExecuting ?? existingCache?.isExecuting;
       const cachedHasPendingPrompt = pending?.hasPendingPrompt ?? existingCache?.hasPendingPrompt;
@@ -3034,20 +3025,12 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
 
       // Encrypt client metadata (context usage, pending prompt state, etc.),
       // with transient fields not reliably persisted before sync runs merged in.
-      const transcriptSyncDisabled = resolveTranscriptSyncFlag({
-        isTranscriptSyncDisabled: config.isTranscriptSyncDisabled,
-        projectId,
-        sessionId: session.id,
-        hostDeviceId: entry.hostDeviceId,
-        localDeviceId: localDeviceId(),
-        current: existingCache?.transcriptSyncDisabled,
-      });
-      const clientMeta = mergeBulkClientMetadata(
-        buildClientMetadataFromRaw(session.metadata, { hasBeenNamed: session.hasBeenNamed }),
-        pending,
-        cachedHasPendingPrompt,
-        transcriptSyncDisabled,
-      );
+      const wireMark = transcriptMarkFor({ projectId, sessionId: session.id, hostDeviceId: entry.hostDeviceId });
+      if (wireMark !== undefined) entry.transcriptSyncDisabled = wireMark;
+      const transcriptSyncDisabled = wireMark ?? existingCache?.transcriptSyncDisabled;
+      // Fields the bulk load does not read come from the cache; none is sent when nothing differs from the server's (R1).
+      const clientMeta = mergeBulkClientMetadata(buildClientMetadataFromRaw(session.metadata, { hasBeenNamed: session.hasBeenNamed }),
+        pending, cachedHasPendingPrompt, transcriptSyncDisabled, existingCache);
       if (clientMeta) {
         const { encryptedClientMetadata, clientMetadataIv } = await encryptClientMetadata(clientMeta, config.encryptionKey, session.id);
         entry.encryptedClientMetadata = encryptedClientMetadata;
@@ -3083,30 +3066,24 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
         // next sync pass reads a drifted "cached" timestamp and the mid-turn
         // hold in resolveIndexSortTimestamp leaks. (NIM-2167)
         updatedAt: entry.updatedAt,
-        currentContext: clientMeta?.currentContext,
         isExecuting: cachedIsExecuting,
         queuedPrompts: cachedQueuedPrompts,
         queuedPromptCount: cachedQueuedPromptCount,
         hasPendingPrompt: cachedHasPendingPrompt,
-        phase: clientMeta?.phase,
-        tags: clientMeta?.tags,
         lastReadAt: cachedLastReadAt,
-        draftInput: clientMeta?.draftInput,
-        draftUpdatedAt: clientMeta?.draftUpdatedAt,
-        hasBeenNamed: clientMeta?.hasBeenNamed,
         transcriptSyncDisabled,
       };
-      built.push({
-        sessionId: session.id,
-        entry,
-        cacheEntry,
-        signature: indexPatchSignatureForEntry(cacheEntry),
-        publishSeq,
-      });
-    }));
-
-    const fresh = built.filter(item =>
-      isPublishStillCurrent(item.sessionId, socket, generation, item.publishSeq, 'bulk index entry'));
+      return { session, entry, cacheEntry: { ...cacheEntry, ...clientMetadataCacheFields(clientMeta) }, cachedAtStart: existingCache, publishSeq };
+    };
+    const isCurrent = (item: Built) => isPublishStillCurrent(item.session.id, socket, generation, item.publishSeq, 'bulk index entry');
+    let fresh = (await Promise.all(sessionsData.map(build))).filter(isCurrent);
+    // A row applied while a lone blob was encrypting makes that blob stale: never sent. Rebuilt at most once;
+    // superseded again, the row waits for the next ordinary pass (R3). (A multi-row frame's blob is dropped by the server.)
+    const superseded = (item: Built) => item.entry.encryptedClientMetadata !== undefined && sessionIndexCache.get(item.session.id) !== item.cachedAtStart;
+    if (fresh.length === 1 && superseded(fresh[0])) {
+      const again = await build(fresh[0].session);
+      fresh = isCurrent(again) && !superseded(again) ? [again] : [];
+    }
     const entries = fresh.map(item => item.entry);
 
     // Use batch API if we have multiple sessions, otherwise single update
@@ -3122,13 +3099,18 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
     // Only now, after the batch is actually on the wire, does local state move:
     // the cache, the suppression signature, and the publish sequence.
     for (const item of fresh) {
-      sessionIndexCache.set(item.sessionId, item.cacheEntry);
-      indexPublicationGate.recordPublished(item.sessionId, item.signature);
-      noteSessionRowPublished(item.sessionId);
+      const sessionId = item.session.id;
+      // No blob on the wire: the server kept its own, so those fields come from the cache as it is now (invariant 8, R3).
+      const now = sessionIndexCache.get(sessionId);
+      const cached = entries.length === 1 && item.entry.encryptedClientMetadata !== undefined ? item.cacheEntry
+        : { ...item.cacheEntry, ...clientMetadataCacheFields(now), hasPendingPrompt: now?.hasPendingPrompt };
+      sessionIndexCache.set(sessionId, cached);
+      indexPublicationGate.recordPublished(sessionId, indexPatchSignatureForEntry(cached));
+      noteSessionRowPublished(sessionId);
 
       // Apply any pending metadata updates (e.g., isExecuting set before the
       // cache was populated). Fire-and-forget: the encrypted entry is already sent.
-      applyPendingMetadataUpdates(item.sessionId).catch(err => {
+      applyPendingMetadataUpdates(sessionId).catch(err => {
         console.error('[CollabV3] Error applying pending metadata updates:', err);
       });
     }
@@ -3140,7 +3122,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
         .catch(err => console.warn('[CollabV3] Batch message sync failed:', err?.message || err));
     }
 
-    const publishedSessionIds = fresh.map(item => item.sessionId);
+    const publishedSessionIds = fresh.map(item => item.session.id);
     return fresh.length === sessionsData.length
       ? { published: true, publishedSessionIds }
       : {
@@ -3629,6 +3611,8 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
         indexConnected = false;
       }
       indexPublicationGate.reset();
+      transcriptBatchCapability = 'unknown';
+      transcriptMarks.reset();
       indexConnectionGeneration++;
       hierarchySnapshots.invalidate();
       indexProtocolCapability = 'unknown';
@@ -3747,10 +3731,18 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
       messageSyncRequests?: Array<{ sessionId: string; sinceTimestamp: number }>;
       getMessagesForSync?: (requests: Array<{ sessionId: string; sinceTimestamp: number }>) => Promise<Map<string, any[]>>;
       onTranscriptSynced?: (sessionId: string, outcome: PushChangeOutcome) => void;
+      markOnly?: boolean;
     }): Promise<IndexPublishOutcome> {
       const syncableSessions = filterSessionsForPersonalSync(sessionsData);
       if (syncableSessions.length === 0) {
         return { published: false, reason: 'no session in the batch is eligible for personal sync', retryable: false, publishedSessionIds: [] };
+      }
+      // Only the mark, never the blob (NIM-7951), and only once this connection has read the server's rows (R2).
+      if (options?.markOnly) {
+        const ids = syncableSessions.filter(s => isRetainedSession(s.updatedAt)).map(s => s.id);
+        transcriptMarks.request(ids);
+        return resolveAwaitingMarks() ? { published: true, publishedSessionIds: ids }
+          : { published: false, reason: 'mark held until this connection has caught up', retryable: false, publishedSessionIds: [] };
       }
 
       const syncableSessionIds = new Set(
@@ -3880,6 +3872,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
             throw err;
           }
           indexProtocolCapability = 'legacy';
+          transcriptBatchCapability = 'unsupported';
           console.warn('[CollabV3] Index server does not support the v2 paged protocol; using the legacy full index. Bounded index transport is NOT active on this connection.');
         }
       }
@@ -4512,6 +4505,8 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
       }
       indexConnected = false;
       indexPublicationGate.reset();
+      transcriptBatchCapability = 'unknown';
+      transcriptMarks.onSocketClose();
       indexConnectionGeneration++;
       hierarchySnapshots.invalidate();
       indexProtocolCapability = 'unknown';

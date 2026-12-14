@@ -193,6 +193,7 @@ final class IndexIngestionTests: XCTestCase {
         draftUpdatedAt: Int? = nil,
         isExecuting: Bool? = nil,
         transcriptSyncDisabled: Bool? = nil,
+        topLevelTranscriptSyncDisabled: Bool? = nil,
         valid: Bool = true
     ) throws -> [String: Any] {
         var dict: [String: Any] = [
@@ -208,6 +209,7 @@ final class IndexIngestionTests: XCTestCase {
             dict["titleIv"] = encrypted.iv
         }
         if let isExecuting { dict["isExecuting"] = isExecuting }
+        if let topLevelTranscriptSyncDisabled { dict["transcriptSyncDisabled"] = topLevelTranscriptSyncDisabled }
         if phase != nil || draft != nil || transcriptSyncDisabled != nil {
             let meta = ClientMetadata(
                 currentContext: nil, hasPendingPrompt: nil, phase: phase,
@@ -411,6 +413,45 @@ final class IndexIngestionTests: XCTestCase {
         try await receive(sync, sessions: [try entry("s1", updatedAt: 13, title: "T", transcriptSyncDisabled: true)])
         try await receive(sync, sessions: [try entry("s1", updatedAt: 14, title: "T", transcriptSyncDisabled: false)])
         XCTAssertEqual(try db.session(byId: "s1")?.transcriptSyncDisabled, false)
+    }
+
+    /// The top-level wire field is authoritative, true or false. Without it a
+    /// blob that arrived with the row decides; with neither the stored value stands.
+    func testTopLevelTranscriptSyncDisabledThreeWayRule() async throws {
+        let db = try DatabaseManager()
+        let sync = manager(db)
+
+        // Top-level true, no blob.
+        try await receive(sync, sessions: [try entry("s1", updatedAt: 10, title: "T", topLevelTranscriptSyncDisabled: true)])
+        XCTAssertEqual(try db.session(byId: "s1")?.transcriptSyncDisabled, true)
+
+        // Neither field nor blob keeps the stored value.
+        try await receive(sync, sessions: [try entry("s1", updatedAt: 11, title: "T")])
+        XCTAssertEqual(try db.session(byId: "s1")?.transcriptSyncDisabled, true)
+
+        // Top-level false overrides a legacy blob that still says true.
+        try await receive(sync, sessions: [try entry("s1", updatedAt: 12, title: "T", transcriptSyncDisabled: true, topLevelTranscriptSyncDisabled: false)])
+        XCTAssertEqual(try db.session(byId: "s1")?.transcriptSyncDisabled, false)
+
+        // Absent field falls back to the blob's legacy key.
+        try await receive(sync, sessions: [try entry("s1", updatedAt: 13, title: "T", transcriptSyncDisabled: true)])
+        XCTAssertEqual(try db.session(byId: "s1")?.transcriptSyncDisabled, true)
+
+        // Top-level true overrides a blob without the key.
+        try await receive(sync, sessions: [try entry("s1", updatedAt: 14, title: "T", phase: "planning")])
+        XCTAssertEqual(try db.session(byId: "s1")?.transcriptSyncDisabled, false)
+        try await receive(sync, sessions: [try entry("s1", updatedAt: 15, title: "T", phase: "planning", topLevelTranscriptSyncDisabled: true)])
+        XCTAssertEqual(try db.session(byId: "s1")?.transcriptSyncDisabled, true)
+    }
+
+    /// The phone never sends the top-level field, whatever its cached value.
+    func testPhoneWritesOmitTopLevelTranscriptSyncDisabled() throws {
+        let session = Session(id: "s1", projectId: "/p", transcriptSyncDisabled: true)
+        let json = try SessionIndexUpdates.draft(session: session, draft: "x", draftUpdatedAt: 1, messageCount: nil, crypto: crypto)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let entry = try XCTUnwrap(object["session"] as? [String: Any])
+        XCTAssertNil(entry["transcriptSyncDisabled"])
+        XCTAssertNotNil(entry["encryptedClientMetadata"], "The legacy blob key still carries the mark for older desktops")
     }
 
     /// The live metadata broadcast applies the same rule as the index merge.

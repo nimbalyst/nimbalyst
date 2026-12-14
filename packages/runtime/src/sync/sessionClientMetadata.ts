@@ -1,5 +1,6 @@
 import { decrypt } from './collabV3Crypto';
-import type { ClientMetadata } from './collabV3WireTypes';
+import type { ClientMetadata, SessionIndexEntry } from './collabV3WireTypes';
+import { IndexEntryDecryptionError } from './indexEntryDecryptionError';
 import { indexPatchSignature } from './indexPublication';
 import type { CachedSessionIndex } from './sessionIndexMetadata';
 import { encryptStable } from './stableCiphertext';
@@ -64,9 +65,10 @@ export function buildClientMetadataFromCacheEntry(entry: Pick<
     !entry.phase &&
     !entry.tags &&
     entry.draftInput === undefined &&
-    entry.hasBeenNamed === undefined &&
-    !entry.transcriptSyncDisabled
+    entry.hasBeenNamed === undefined
   ) {
+    // The mark alone never sends a blob: it travels as the top-level
+    // `transcriptSyncDisabled` field (its own server column).
     return undefined;
   }
 
@@ -78,8 +80,8 @@ export function buildClientMetadataFromCacheEntry(entry: Pick<
     draftInput: entry.draftInput,
     draftUpdatedAt: entry.draftUpdatedAt,
     hasBeenNamed: entry.hasBeenNamed,
-    // Absent, not false, when the transcript syncs: the phone reads absence as
-    // "syncs normally" and older phones never see an unknown key.
+    // Kept in a blob that is sent anyway, for phone builds that read only the
+    // blob. Absent, not false, when the transcript syncs.
     transcriptSyncDisabled: entry.transcriptSyncDisabled || undefined,
   };
 }
@@ -99,50 +101,52 @@ export function buildClientMetadataFromCacheEntry(entry: Pick<
  * for any other reason still carries the current value.
  */
 export function indexPatchSignatureForEntry(entry: CachedSessionIndex): string {
+  // The mark is signed once, top-level, with absent and false equal: a server
+  // row that predates the column (NULL) must not look different from 0.
   return indexPatchSignature({
     isExecuting: entry.isExecuting,
     lastReadAt: entry.lastReadAt,
-    clientMetadata: buildClientMetadataFromCacheEntry(
-      entry.isExecuting ? { ...entry, currentContext: undefined } : entry,
-    ) as Record<string, unknown> | undefined,
+    clientMetadata: buildClientMetadataFromCacheEntry({
+      ...entry,
+      transcriptSyncDisabled: undefined,
+      ...(entry.isExecuting ? { currentContext: undefined } : {}),
+    }) as Record<string, unknown> | undefined,
+    transcriptSyncDisabled: entry.transcriptSyncDisabled === true,
   });
 }
 
 /**
  * The bulk publish's blob: the database row's values, with transient intent
- * (pending updates queued before the row was cached) taking precedence.
+ * (pending updates queued before the row was cached) taking precedence. The
+ * bulk load does not read the draft or the naming flag, so with a cache row
+ * those come from it, not from the load (R1). Undefined -- no blob, the server
+ * keeps its own -- when nothing but the mark differs from the cache row's blob.
  */
 export function mergeBulkClientMetadata(
   raw: ClientMetadata | undefined,
   pending: Partial<SyncedSessionMetadata> | undefined,
   hasPendingPrompt: boolean | undefined,
   transcriptSyncDisabled: boolean | undefined,
+  cached?: CachedSessionIndex,
 ): ClientMetadata | undefined {
-  const pendingMeta = pending as (Partial<SyncedSessionMetadata> & ClientMetadata) | undefined;
-  if (
-    !raw &&
-    hasPendingPrompt === undefined &&
-    pendingMeta?.currentContext === undefined &&
-    pendingMeta?.phase === undefined &&
-    pendingMeta?.tags === undefined &&
-    pendingMeta?.draftInput === undefined &&
-    pendingMeta?.draftUpdatedAt === undefined &&
-    pendingMeta?.hasBeenNamed === undefined &&
-    !transcriptSyncDisabled
-  ) {
+  const p = pending as (Partial<SyncedSessionMetadata> & ClientMetadata) | undefined;
+  const unread = cached ?? raw;
+  const merged = {
+    currentContext: p?.currentContext ?? raw?.currentContext,
+    hasPendingPrompt,
+    phase: p?.phase ?? raw?.phase,
+    tags: p?.tags ?? raw?.tags,
+    draftInput: p?.draftInput ?? unread?.draftInput,
+    draftUpdatedAt: p?.draftUpdatedAt ?? unread?.draftUpdatedAt,
+    hasBeenNamed: p?.hasBeenNamed ?? raw?.hasBeenNamed ?? cached?.hasBeenNamed,
+  };
+  // The mark alone never sends a blob; see buildClientMetadataFromCacheEntry.
+  const blob = buildClientMetadataFromCacheEntry(merged);
+  if (!blob) return undefined;
+  if (cached && JSON.stringify(blob) === JSON.stringify(buildClientMetadataFromCacheEntry({ ...cached, transcriptSyncDisabled: undefined }))) {
     return undefined;
   }
-  return {
-    ...raw,
-    currentContext: pendingMeta?.currentContext ?? raw?.currentContext,
-    hasPendingPrompt,
-    phase: pendingMeta?.phase ?? raw?.phase,
-    tags: pendingMeta?.tags ?? raw?.tags,
-    draftInput: pendingMeta?.draftInput ?? raw?.draftInput,
-    draftUpdatedAt: pendingMeta?.draftUpdatedAt ?? raw?.draftUpdatedAt,
-    hasBeenNamed: pendingMeta?.hasBeenNamed ?? raw?.hasBeenNamed,
-    transcriptSyncDisabled: transcriptSyncDisabled || undefined,
-  };
+  return { ...blob, transcriptSyncDisabled: transcriptSyncDisabled || undefined };
 }
 
 /** Whether a `metadata_updated` change carries a field that lives in the client-metadata blob. */
@@ -205,10 +209,12 @@ export function mergePendingMetadataUpdate(
 }
 
 /**
- * The flag this device publishes for a session. The host decides from its own
- * project selection; a session another desktop hosts keeps whatever its host
- * last published, because this device's selection says nothing about it.
- * Without a predicate (phones, tests) the current value is carried through.
+ * The top-level `transcriptSyncDisabled` this device puts on the wire for a
+ * session: an explicit boolean when it hosts the row (no host id, or its own),
+ * so a clear is stated rather than implied. `undefined` -- omit the field, the
+ * server keeps its value -- for a row another desktop hosts, whose mark this
+ * device's selection says nothing about, and for hosts without a predicate
+ * (phones, tests). Callers that keep a cache fall back to the cached value.
  */
 export function resolveTranscriptSyncFlag(input: {
   isTranscriptSyncDisabled?: (projectId: string, sessionId: string) => boolean;
@@ -216,11 +222,39 @@ export function resolveTranscriptSyncFlag(input: {
   sessionId: string;
   hostDeviceId?: string;
   localDeviceId?: string;
-  current?: boolean;
 }): boolean | undefined {
-  if (!input.isTranscriptSyncDisabled) return input.current;
-  if (input.hostDeviceId && input.localDeviceId && input.hostDeviceId !== input.localDeviceId) return input.current;
-  return input.isTranscriptSyncDisabled(input.projectId, input.sessionId) ? true : undefined;
+  if (!input.isTranscriptSyncDisabled) return undefined;
+  if (input.hostDeviceId && input.localDeviceId && input.hostDeviceId !== input.localDeviceId) return undefined;
+  return input.isTranscriptSyncDisabled(input.projectId, input.sessionId);
+}
+
+/**
+ * The mark a reader takes from a wire row: the top-level field when present
+ * (the server column), else the blob's legacy key, which is how rows written
+ * by desktops that predate the column say it, else (no blob) `stored` (R4).
+ */
+export function transcriptMarkFromWire(field: boolean | undefined, blob: ClientMetadata | undefined, stored?: boolean): boolean | undefined {
+  if (field !== undefined) return field;
+  // A row with no blob says nothing about the mark: keep what is stored. A blob without the key says false.
+  return blob ? blob.transcriptSyncDisabled === true : stored;
+}
+
+/** The blob off a wire row, or {} when it carries none. A blob this key cannot read is an IndexEntryDecryptionError. */
+export async function readIndexEntryClientMetadata(
+  entry: Pick<SessionIndexEntry, 'sessionId' | 'encryptedClientMetadata' | 'clientMetadataIv'>,
+  key: CryptoKey | undefined,
+): Promise<ClientMetadata> {
+  if (!entry.encryptedClientMetadata || !entry.clientMetadataIv || !key) return {};
+  try {
+    return await decryptClientMetadata(entry.encryptedClientMetadata, entry.clientMetadataIv, key);
+  } catch {
+    throw new IndexEntryDecryptionError(`Cannot decrypt client metadata for session ${entry.sessionId}`);
+  }
+}
+
+/** The blob fields a cache row keeps, from a blob or from another cache row. */
+export function clientMetadataCacheFields(meta: Pick<ClientMetadata, 'currentContext' | 'phase' | 'tags' | 'draftInput' | 'draftUpdatedAt' | 'hasBeenNamed'> | undefined) {
+  return { currentContext: meta?.currentContext, phase: meta?.phase, tags: meta?.tags, draftInput: meta?.draftInput, draftUpdatedAt: meta?.draftUpdatedAt, hasBeenNamed: meta?.hasBeenNamed };
 }
 
 /**

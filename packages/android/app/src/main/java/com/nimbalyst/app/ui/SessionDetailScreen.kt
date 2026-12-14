@@ -51,7 +51,6 @@ import com.nimbalyst.app.R
 import com.nimbalyst.app.documents.DocumentFileSheet
 import com.nimbalyst.app.transcript.TranscriptPrompt
 import com.nimbalyst.app.transcript.TranscriptWebView
-import com.nimbalyst.app.data.transcriptSyncDisabled
 import com.nimbalyst.app.ui.sessiondetail.TranscriptNotSynced
 import com.nimbalyst.app.transcript.rememberTranscriptController
 import com.nimbalyst.app.ui.navigation.DocumentSurfaceMarker
