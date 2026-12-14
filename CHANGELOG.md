@@ -10,6 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+
+### Changed
+<!-- Changes to existing functionality go here -->
+
+### Fixed
+<!-- Bug fixes go here -->
+
+### Removed
+<!-- Removed features go here -->
+
+## [0.86.4] - 2026-12-14
+
+
+### Added
+<!-- New features go here -->
 - In December and January, an empty session can show a tip that opens Year in Review, for people with at least 20 sessions who have not opened the report yet.
 
 ### Changed
