@@ -653,7 +653,7 @@ export class MCPConfigService {
     if (!workspacePath) return;
 
     try {
-      const claudeConfigRaw = await this.readJsonFile<ClaudeConfigShape>(this.userConfigPath);
+      const claudeConfigRaw = await this.readJsonFileForUpdate<ClaudeConfigShape>(this.userConfigPath);
       const { config, changed } = applyDisabledServersToClaudeConfig(
         claudeConfigRaw ?? {},
         workspacePath,
@@ -677,7 +677,7 @@ export class MCPConfigService {
       if (mcpJsonNames.length === 0) return;
 
       const settingsPath = path.join(workspacePath, '.claude', 'settings.local.json');
-      const existing = await this.readJsonFile<ClaudeSettingsShape>(settingsPath);
+      const existing = await this.readJsonFileForUpdate<ClaudeSettingsShape>(settingsPath);
       const { settings, changed } = applyDisabledMcpjsonServersToSettings(
         existing ?? {},
         input,
@@ -691,6 +691,28 @@ export class MCPConfigService {
     } catch (error) {
       logger.mcp.warn('Failed to sync disabledMcpjsonServers into .claude/settings.local.json:', error);
     }
+  }
+
+  /**
+   * Read a JSON file that is about to be changed and written back. Returns
+   * null only when the file is missing. Throws when it cannot be read or
+   * parsed, or holds no JSON object, so a write never replaces it. An empty
+   * file also throws: Claude Code truncates ~/.claude.json while it rewrites
+   * it, so an empty read can be the middle of that write.
+   */
+  private async readJsonFileForUpdate<T>(filePath: string): Promise<T | null> {
+    let content: string;
+    try {
+      content = await fs.readFile(filePath, 'utf8');
+    } catch (error: any) {
+      if (error?.code === 'ENOENT') return null;
+      throw error;
+    }
+    const parsed: unknown = JSON.parse(content);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new Error(`${filePath} does not hold a JSON object; not changing it`);
+    }
+    return parsed as T;
   }
 
   /** Read + parse a JSON file, or null when it is missing/unreadable/malformed. */

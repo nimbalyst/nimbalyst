@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Turning an MCP server off for Claude Code no longer replaces a Claude settings file that cannot be read, so its contents are kept
 
 ### Removed
 <!-- Removed features go here -->
