@@ -10,36 +10,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
-- An agent can list the AI models you have enabled, so when you ask it to start a session on a model by name it can find that model without guessing. A name that matches exactly one enabled model is used directly; a name that matches several returns the choices to the agent.
-- A window with no project open shows a start page: Open folder, New project, your recent projects, the coding agents Nimbalyst found on this machine with whether each is signed in, and a link to the tutorial. Choosing a project turns that same window into the project window. Cmd+P opens the start page, and Settings opens from it.
-- Sign in to Claude from inside Nimbalyst: the Sign in button on the start page, above the composer, and in a transcript's sign-in prompt runs the bundled sign-in in the background and opens your browser. The terminal sign-in is still there as "More sign-in options".
-- The composer and the model picker say when the selected agent is not signed in. On a new install where Claude is signed out and Codex is ready, the first session starts on Codex and says so. OpenCode and Copilot show an Enable button when they are found on your machine.
-
-- With a second agent installed and signed in, the composer's Actions menu lists a built-in "Review with <agent>" for each other agent once a session has messages. Picking one starts a background session on that agent to review the current session. Built-ins need no `ai-actions.md`, are replaced by an action of yours with the same heading, and can be hidden from the menu.
-- Mobile sync can cover all projects. The Mobile App settings page offers All projects (every project on this computer, including ones you open later; uncheck a project to keep it off your phone) or Only selected projects. A new setup starts on All projects. A setup that already chose projects keeps its selection and is offered the new option once.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
-- First run no longer asks for your role or email. The start page preselects Developer mode and says what it adds, with an optional "How did you hear about Nimbalyst?"; nothing has to be answered before opening a project.
-- A project with no saved layout opens in Agent mode, and Agent mode in a project with no sessions opens a new session instead of showing a New Session button.
-- Opening a folder for the first time no longer shows a blocking trust prompt. A notice at the top right of the window says the project is using Agent-verified when the agent is Claude Agent or Codex and the folder has no `.mcp.json` or `.claude` settings file. In any other case your first message waits for one click in that notice; "Change" opens the full list of choices. Folders you already made a trust choice for are unaffected.
-- A new install's default model is Claude Opus rather than the explicit 1M-context Opus. A default model you already chose is kept.
-- The tips shown in an empty session were revised. A new install now gets a tip in its first session (a project tour prompt, mockups, and pointing the agent at files and screenshots), and each new empty session shows a different tip instead of the same one until restart. New tips cover commit proposals, session search, mentioning another session with `@@`, the sessions board, choosing an agent and model, dictation, MCP servers, the extension marketplace and the project wiki. The Teams, share-link, auto-commit and interrupt tips are removed, and tips that named a shortcut, command or file type that did not match the app are corrected. Tips for worktrees, the tracker, session cleanup and the coach were rarely shown because session creation was not being counted; it is now. A tip button that inserts an ordinary prompt also appears in Codex sessions.
-- Project Settings opens on Appearance instead of Sharing, and the profile menu offers "Add this project to an organization" only to someone who already belongs to an organization.
-- Mobile App settings moved to Settings > Application, as the first entry, and setup is two steps: sign in, then connect your phone. The page says why an account is needed and what is end-to-end encrypted, links the App Store with a scannable code, and offers to keep the computer awake once the phone connects. The device list moved to the bottom of the page, collapsed. Links to the old location still open the page.
-- A computer that turns mobile sync on uploads no session list, transcripts or notification text until a phone, or another computer signed in to the same account, has been seen on the account, then catches up. A setup that was already syncing keeps uploading unless the account turns out to have no other device.
 
 ### Fixed
 <!-- Bug fixes go here -->
-- The iPhone Live Activity on the Lock Screen no longer cuts off its header. It now shows two sessions instead of three and counts the rest in its footer, because three rows made the card taller than iOS allows. Long session titles get more of the row and are shortened in the middle, and finished sessions show the time they finished instead of a duration like "9 min, 20 sec".
-- The iPhone Live Activity shows a session that finished in the last 10 minutes even if a Nimbalyst window had focus when it finished or the session was already read. Previously the card could end as the last session finished, without showing it as finished.
-- The iPhone Live Activity and the menu bar status strip show a session's new name after the agent or you rename it on the Mac. Previously they kept the name the session had when it started, usually "New Session", until the menu bar panel was opened.
-- The phone's "Transcript not synced" banner follows mobile sync project changes. Removing a project from sync marks its sessions on the phone, and adding it back clears the mark once each transcript has uploaded. Before, a change made for several sessions at once did not reach the phone, and a cleared mark could stay on the server, so an empty session in a newly added project was selected again on later sync passes. Requires the updated sync server and the matching iPhone and Android app updates; older phone apps do not see the new mark.
 
 ### Removed
 <!-- Removed features go here -->
-- The separate Project Manager window; the start page replaces it.
-- The "Claude Code Installation Required" dialog on Windows. The default agent runs a copy bundled with the app, so a separate install is not needed.
+
+## [0.86.3] - 2026-12-13
+
+
+### Added
+<!-- New features go here -->
+- Start page for a window with no project: Open folder, New project, recent projects, detected agents and a tutorial link (Cmd+P).
+- Sign in to Claude from the start page, the composer and a transcript's sign-in prompt, without a terminal.
+- The composer and model picker say when the selected agent is not signed in; a new install with Claude signed out and Codex ready starts on Codex.
+- Actions menu offers "Review with <agent>" for each other installed agent, starting a background review session.
+- Mobile sync can cover All projects, including ones opened later; a new setup starts on All projects.
+- Agents can list the enabled AI models and spawn a session by model name.
+
+### Changed
+<!-- Changes to existing functionality go here -->
+- First run no longer asks for role or email; the start page preselects Developer mode and has an optional "How did you hear about Nimbalyst?".
+- Opening a folder for the first time shows a top-right trust notice instead of a blocking prompt.
+- A project with no saved layout opens in Agent mode, and an empty project opens a new session instead of a New Session button.
+- New installs default to Claude Opus instead of the explicit 1M-context Opus; an existing default is kept.
+- Tips revised: new installs get a tip in the first session, each empty session shows a different one, and the Teams tips are removed.
+- Project Settings opens on Appearance, and "Add this project to an organization" shows only to people already in an organization.
+- Mobile App settings moved to Settings > Application with a two-step setup (sign in, connect your phone).
+- Mobile sync uploads nothing until a phone or another signed-in computer has been seen on the account, then catches up.
+
+### Fixed
+<!-- Bug fixes go here -->
+- iPhone Live Activity lock screen card no longer cuts off its header; it shows two sessions and counts the rest in the footer.
+- iPhone Live Activity keeps a session that finished in the last 10 minutes on the card even if a window had focus.
+- iPhone Live Activity and the menu bar status strip show a renamed session's new name.
+- "Transcript not synced" marks reach the phone when projects are added to or removed from mobile sync (needs the updated sync server and phone apps).
+
+### Removed
+<!-- Removed features go here -->
 
 ## [0.86.2] - 2026-12-12
 
