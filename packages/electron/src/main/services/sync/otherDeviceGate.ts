@@ -1,3 +1,4 @@
+import type { PersonalMemberId } from '@nimbalyst/runtime/auth/jwtScopes';
 import type { PushChangeOutcome, SyncProvider } from '@nimbalyst/runtime/sync/types';
 import { store } from '../../utils/store';
 import { transcriptBackfill } from './transcriptBackfill';
@@ -226,7 +227,7 @@ export function createOtherDeviceGate(storage: OtherDeviceSeenStorage = appStore
      * Called on every sync start; replaces both. `null` on shutdown.
      * `firstRun` is the ticket from this same start's `recordFirstRun`.
      */
-    setAccount(personalMemberId: string | null, onCatchUp?: () => void, personalOrgId?: string, firstRun?: FirstRunTicket): void {
+    setAccount(personalMemberId: PersonalMemberId | null, onCatchUp?: () => void, personalOrgId?: string, firstRun?: FirstRunTicket): void {
       stopRetry();
       // Stale once any other setAccount ran after it was recorded.
       const unbound = firstRun !== undefined && firstRun.generation === generation;

@@ -10,6 +10,7 @@ import * as path from 'path';
 import { RecentItem, SessionState, SessionWindow } from '../types';
 import type { UpdateInstallAttempt } from '../services/updateInstallAttempt';
 import { logger } from './logger';
+import type { PersonalMemberId } from '@nimbalyst/runtime/auth/jwtScopes';
 import { type EffortDefaults, type EffortLevel, type ThinkingMode, collectModelEffortDefaults, parseEffortLevel, parseThinkingMode, resolveDefaultEffortForModel } from '@nimbalyst/runtime/ai/server/effortLevels';
 import {
   clampIslandPanelSize,
@@ -2424,7 +2425,7 @@ export interface SessionSyncConfig {
   // Set when sync is enabled or pairing happens. Survives logout/re-login so that
   // login order doesn't affect which index room sessions sync to.
   personalOrgId?: string;
-  personalUserId?: string;
+  personalUserId?: PersonalMemberId;
   personalSyncProfiles?: Record<string, {
     enabledProjects: string[];
     docSyncEnabledProjects: string[];

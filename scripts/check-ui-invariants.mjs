@@ -7,8 +7,8 @@ const theme = 'packages/runtime/src/editor/themes/NimbalystTheme.css';
 const renderer = 'packages/electron/src/renderer/index.css';
 const projectGraph = 'packages/extensions/project-graph/src/styles.css';
 export const tokenChecks = [
-  { source: 'packages/electron/src/renderer/components/WorkspaceManager/WorkspaceManager.tsx', definitions: [theme, renderer] },
-  { source: 'packages/electron/src/renderer/components/UnifiedOnboarding/UnifiedOnboarding.css', definitions: [theme] },
+  { source: 'packages/electron/src/renderer/components/WorkspaceManager/StartPage.tsx', definitions: [theme, renderer] },
+  { source: 'packages/electron/src/renderer/components/WorkspaceManager/FirstRunSetup.tsx', definitions: [theme, renderer] },
   { source: projectGraph, definitions: [theme, renderer] },
 ];
 const stripComments = (source) => source.replace(/\/\*[\s\S]*?\*\//g, '');

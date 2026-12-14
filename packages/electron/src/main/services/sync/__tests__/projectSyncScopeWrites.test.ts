@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
+import { asPersonalMemberId } from '@nimbalyst/runtime/auth/jwtScopes';
 import type { SessionSyncConfig } from '../../../utils/store';
 import { createProjectSyncScopeWrites } from '../projectSyncScopeWrites';
 import { applySyncPreferences, projectConfigPaths, withPairingIdentity } from '../projectSyncConfig';
@@ -118,7 +119,7 @@ describe('project selection and per-project toggles', () => {
 describe('sync:set-config stores preferences only', () => {
   const stored: SessionSyncConfig = {
     enabled: true, serverUrl: '', enabledProjects: ['/b'], docSyncEnabledProjects: ['/b'], projectMode: 'all', excludedProjects: ['/c'],
-    mobileProjectPreselectDone: true, personalOrgId: 'org-b', personalUserId: 'member-b', idleTimeoutMinutes: 5,
+    mobileProjectPreselectDone: true, personalOrgId: 'org-b', personalUserId: asPersonalMemberId('member-b'), idleTimeoutMinutes: 5,
     personalSyncProfiles: { 'org-a': { enabledProjects: ['/A'], docSyncEnabledProjects: [], projectMode: 'selected' } },
   };
 
@@ -126,7 +127,7 @@ describe('sync:set-config stores preferences only', () => {
     const next = applySyncPreferences(stored, {
       enabled: false, serverUrl: 'wss://x', environment: 'development', idleTimeoutMinutes: 9, preventSleepMode: 'always', preventSleepWhenSyncing: undefined,
       enabledProjects: ['/A'], docSyncEnabledProjects: ['/A'], projectMode: 'selected', excludedProjects: [], personalOrgId: 'org-a',
-      personalUserId: 'member-a', personalSyncProfiles: {}, mobileProjectPreselectDone: false,
+      personalUserId: asPersonalMemberId('member-a'), personalSyncProfiles: {}, mobileProjectPreselectDone: false,
     });
     expect(next).toEqual({ ...stored, serverUrl: 'wss://x', environment: 'development', idleTimeoutMinutes: 9, preventSleepMode: 'always' });
     expect(applySyncPreferences(stored, null)).toBe(stored);
@@ -145,7 +146,7 @@ describe('sync:set-config stores preferences only', () => {
   });
 
   it('N8: a window still holding account A cannot move A\'s selection into account B', () => {
-    const accountB: SessionSyncConfig = { enabled: false, serverUrl: '', enabledProjects: [], projectMode: 'selected', personalOrgId: 'org-b', personalUserId: 'member-b' };
+    const accountB: SessionSyncConfig = { enabled: false, serverUrl: '', enabledProjects: [], projectMode: 'selected', personalOrgId: 'org-b', personalUserId: asPersonalMemberId('member-b') };
     const next = applySyncPreferences(accountB, { enabled: true, serverUrl: '', enabledProjects: ['/A'], docSyncEnabledProjects: ['/A'], personalOrgId: 'org-a', idleTimeoutMinutes: 7 });
     expect(next).toEqual({ ...accountB, idleTimeoutMinutes: 7 });
   });
@@ -159,7 +160,7 @@ describe('sync:set-config stores preferences only', () => {
   it('R4: A in All with exclusions survives a switch to B, a renderer null, and a switch back', () => {
     let config: SessionSyncConfig = persistActivePersonalSyncProfile({
       enabled: true, serverUrl: '', enabledProjects: [], docSyncEnabledProjects: [], projectMode: 'all', excludedProjects: ['/secret'],
-      personalOrgId: 'org-a', personalUserId: 'member-a',
+      personalOrgId: 'org-a', personalUserId: asPersonalMemberId('member-a'),
     });
     config = switchPersonalSyncProfile(config, { personalOrgId: 'org-b', personalUserId: 'member-b' });
     expect(config.enabled).toBe(false);
@@ -272,9 +273,9 @@ describe('a window opened directly on a project (R10)', () => {
 describe('M1: what can mark an earlier setup', () => {
   it('pairing persists the identity only while sync is on, so a fresh sign-in drawing its code still starts in All', async () => {
     const bootstrap: SessionSyncConfig = { enabled: false, serverUrl: '', enabledProjects: [] };
-    expect(withPairingIdentity(bootstrap, { personalOrgId: 'org', personalUserId: 'member' })).toBeUndefined();
-    expect(withPairingIdentity({ ...bootstrap, enabled: true, enabledProjects: ['/p'] }, { personalOrgId: 'org', personalUserId: 'member' }))
-      .toMatchObject({ personalOrgId: 'org', personalUserId: 'member' });
+    expect(withPairingIdentity(bootstrap, { personalOrgId: 'org', personalUserId: asPersonalMemberId('member') })).toBeUndefined();
+    expect(withPairingIdentity({ ...bootstrap, enabled: true, enabledProjects: ['/p'] }, { personalOrgId: 'org', personalUserId: asPersonalMemberId('member') }))
+      .toMatchObject({ personalOrgId: 'org', personalUserId: asPersonalMemberId('member') });
 
     const fresh = setup(bootstrap, ['/a']);
     expect(await fresh.writes.preselectOnce('/a')).toMatchObject({ success: true, selected: true });

@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
+import { asPersonalMemberId } from '@nimbalyst/runtime/auth/jwtScopes';
 
 import { decideMobileProjectPreselect } from '../MobileProjectPreselect';
 
@@ -30,7 +31,7 @@ describe('decideMobileProjectPreselect', () => {
 
   it('M1: a setup that was emptied before the marker existed stays off; a fresh sign-in still starts in All', () => {
     // Selected projects, later removed: sync start had persisted the identity.
-    expect(decideMobileProjectPreselect({ ...base, personalOrgId: 'org', personalUserId: 'member' }, '/w'))
+    expect(decideMobileProjectPreselect({ ...base, personalOrgId: 'org', personalUserId: asPersonalMemberId('member') }, '/w'))
       .toEqual({ markDone: true, startAllProjects: false });
     // A retained account profile, even an empty one.
     expect(decideMobileProjectPreselect({ ...base, personalSyncProfiles: { org: { enabledProjects: [], docSyncEnabledProjects: [] } } }, '/w'))

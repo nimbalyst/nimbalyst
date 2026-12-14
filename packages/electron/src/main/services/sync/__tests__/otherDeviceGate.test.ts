@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
 import type { SyncProvider } from '@nimbalyst/runtime/sync/types';
+import { asPersonalMemberId } from '@nimbalyst/runtime/auth/jwtScopes';
 
 vi.mock('../../../utils/store', () => ({ store: { get: vi.fn(), set: vi.fn() } }));
 vi.mock('../../../utils/workspaceDetection', () => ({ resolveProjectPath: (path: string) => path }));
@@ -17,7 +18,7 @@ describe('other-device gate', () => {
 
   it('a list with only this install never opens it', () => {
     const gate = createOtherDeviceGate(memoryStorage());
-    gate.setAccount('member-a');
+    gate.setAccount(asPersonalMemberId('member-a'));
     expect(gate.observeDevices([self], 'this-mac')).toBe(false);
     expect(gate.observeDevices([], 'this-mac')).toBe(false);
     expect(gate.isOpen()).toBe(false);
@@ -25,14 +26,14 @@ describe('other-device gate', () => {
 
   it('another desktop opens it, not only a phone', () => {
     const gate = createOtherDeviceGate(memoryStorage());
-    gate.setAccount('member-a');
+    gate.setAccount(asPersonalMemberId('member-a'));
     expect(gate.observeDevices([self, { deviceId: 'other-mac', type: 'desktop' }], 'this-mac')).toBe(true);
     expect(gate.isOpen()).toBe(true);
   });
 
   it('without this install own id nothing counts, since it cannot be told apart', () => {
     const gate = createOtherDeviceGate(memoryStorage());
-    gate.setAccount('member-a');
+    gate.setAccount(asPersonalMemberId('member-a'));
     expect(gate.observeDevices([self, { deviceId: 'phone', type: 'mobile' }], undefined)).toBe(false);
     expect(gate.isOpen()).toBe(false);
   });
@@ -41,7 +42,7 @@ describe('other-device gate', () => {
     const storage = memoryStorage();
     const firstSight = vi.fn();
     const gate = createOtherDeviceGate(storage);
-    gate.setAccount('member-a', firstSight);
+    gate.setAccount(asPersonalMemberId('member-a'), firstSight);
     expect(gate.isOpen()).toBe(false);
 
     // An offline or hidden phone the server still remembers counts.
@@ -52,16 +53,16 @@ describe('other-device gate', () => {
     expect(firstSight).toHaveBeenCalledTimes(1);
 
     // Another account has its own marker.
-    gate.setAccount('member-b');
+    gate.setAccount(asPersonalMemberId('member-b'));
     expect(gate.isOpen()).toBe(false);
 
     // Restart: a new gate over the same storage.
     const restarted = createOtherDeviceGate(storage);
-    restarted.setAccount('member-a');
+    restarted.setAccount(asPersonalMemberId('member-a'));
     expect(restarted.isOpen()).toBe(true);
-    restarted.setAccount('member-b');
+    restarted.setAccount(asPersonalMemberId('member-b'));
     expect(restarted.observeDevices([{ deviceId: 'tablet', type: 'tablet' }], 'this-mac')).toBe(true);
-    restarted.setAccount('member-a');
+    restarted.setAccount(asPersonalMemberId('member-a'));
     expect(restarted.isOpen()).toBe(true);
   });
 
@@ -153,7 +154,7 @@ describe('live writes after first sight', () => {
     const storage = memoryStorage();
     const catchUp = vi.fn();
     const gate = createOtherDeviceGate(storage);
-    gate.setAccount('member-a', catchUp);
+    gate.setAccount(asPersonalMemberId('member-a'), catchUp);
     gate.observeDevices([{ deviceId: 'phone', type: 'mobile' }], 'this-mac');
     expect(gate.isOpen()).toBe(true);
     expect(gate.isLiveOpen()).toBe(false);
@@ -167,7 +168,7 @@ describe('live writes after first sight', () => {
 
     // An account that already had the marker at sync start is live at once.
     const restarted = createOtherDeviceGate(storage);
-    restarted.setAccount('member-a');
+    restarted.setAccount(asPersonalMemberId('member-a'));
     expect(restarted.isLiveOpen()).toBe(true);
   });
 });
@@ -180,7 +181,7 @@ describe('existing users on the first run of this version', () => {
     const storage = memoryStorage();
     const catchUp = vi.fn();
     const gate = createOtherDeviceGate(storage);
-    gate.setAccount('member-a', catchUp, 'org-a', gate.recordFirstRun({ enabled: true }));
+    gate.setAccount(asPersonalMemberId('member-a'), catchUp, 'org-a', gate.recordFirstRun({ enabled: true }));
     expect(gate.isOpen()).toBe(true);
     expect(gate.isLiveOpen()).toBe(true);
     // A list that does not name this install cannot decide.
@@ -193,7 +194,7 @@ describe('existing users on the first run of this version', () => {
     // Next launch: the key exists, so nothing is presumed again.
     const restarted = createOtherDeviceGate(storage);
     restarted.recordFirstRun({ enabled: true });
-    restarted.setAccount('member-a', undefined, 'org-a');
+    restarted.setAccount(asPersonalMemberId('member-a'), undefined, 'org-a');
     expect(restarted.isOpen()).toBe(false);
   });
 
@@ -201,12 +202,12 @@ describe('existing users on the first run of this version', () => {
     const storage = memoryStorage();
     const catchUp = vi.fn();
     const gate = createOtherDeviceGate(storage);
-    gate.setAccount('member-a', catchUp, 'org-a', gate.recordFirstRun({ enabled: true }));
+    gate.setAccount(asPersonalMemberId('member-a'), catchUp, 'org-a', gate.recordFirstRun({ enabled: true }));
     expect(gate.observeDevices([self, phone], 'this-mac')).toBe(false);
     expect(catchUp).not.toHaveBeenCalled();
     expect(gate.isLiveOpen()).toBe(true);
     const restarted = createOtherDeviceGate(storage);
-    restarted.setAccount('member-a');
+    restarted.setAccount(asPersonalMemberId('member-a'));
     expect(restarted.isLiveOpen()).toBe(true);
   });
 
@@ -214,21 +215,21 @@ describe('existing users on the first run of this version', () => {
     const off = createOtherDeviceGate(memoryStorage());
     off.recordFirstRun({ enabled: false });
     // Turned on later in the same run: no ticket, so not presumed.
-    off.setAccount('member-a', undefined, 'org-a', off.recordFirstRun({ enabled: true }));
+    off.setAccount(asPersonalMemberId('member-a'), undefined, 'org-a', off.recordFirstRun({ enabled: true }));
     expect(off.isOpen()).toBe(false);
 
     const never = createOtherDeviceGate(memoryStorage());
     never.recordFirstRun(undefined);
-    never.setAccount('member-a');
+    never.setAccount(asPersonalMemberId('member-a'));
     expect(never.isOpen()).toBe(false);
 
     const profiles = createOtherDeviceGate(memoryStorage());
     const ticket = profiles.recordFirstRun({ enabled: true, personalSyncProfiles: { 'org-b': { enabledProjects: ['/p'] }, 'org-c': { enabledProjects: [] } } });
-    profiles.setAccount('member-a', undefined, 'org-a', ticket);
+    profiles.setAccount(asPersonalMemberId('member-a'), undefined, 'org-a', ticket);
     expect(profiles.isLiveOpen()).toBe(true);
-    profiles.setAccount('member-b', undefined, 'org-b');
+    profiles.setAccount(asPersonalMemberId('member-b'), undefined, 'org-b');
     expect(profiles.isLiveOpen()).toBe(true);
-    profiles.setAccount('member-c', undefined, 'org-c');
+    profiles.setAccount(asPersonalMemberId('member-c'), undefined, 'org-c');
     expect(profiles.isOpen()).toBe(false);
   });
 });
@@ -240,7 +241,7 @@ describe('first-sight catch-up is durable and retried', () => {
       const storage = memoryStorage();
       const catchUp = vi.fn();
       const gate = createOtherDeviceGate(storage);
-      gate.setAccount('member-a', catchUp);
+      gate.setAccount(asPersonalMemberId('member-a'), catchUp);
       gate.observeDevices([{ deviceId: 'phone', type: 'mobile' }], 'this-mac');
       expect(catchUp).toHaveBeenCalledTimes(1);
       // The pass failed (no markReconciled): it is asked for again, with backoff.
@@ -253,7 +254,7 @@ describe('first-sight catch-up is durable and retried', () => {
       const restartedCatchUp = vi.fn();
       gate.setAccount(null);
       const restarted = createOtherDeviceGate(storage);
-      restarted.setAccount('member-a', restartedCatchUp);
+      restarted.setAccount(asPersonalMemberId('member-a'), restartedCatchUp);
       expect(restarted.isOpen()).toBe(true);
       expect(restarted.isLiveOpen()).toBe(false);
       await vi.advanceTimersByTimeAsync(30_000);
@@ -265,7 +266,7 @@ describe('first-sight catch-up is durable and retried', () => {
       expect(catchUp).toHaveBeenCalledTimes(3);
       expect(createOtherDeviceGate(storage).isLiveOpen()).toBe(false); // no account yet
       const again = createOtherDeviceGate(storage);
-      again.setAccount('member-a');
+      again.setAccount(asPersonalMemberId('member-a'));
       expect(again.isLiveOpen()).toBe(true);
     } finally { vi.useRealTimers(); }
   });
@@ -279,14 +280,14 @@ describe('M3: the first-run presumption is bound to the account it was recorded 
     const gate = createOtherDeviceGate(storage);
     gate.recordFirstRun({ enabled: true, personalOrgId: 'org-a' });
     // Account A's start failed before setAccount; account B is turned on under this version.
-    gate.setAccount('member-b', undefined, 'org-b');
+    gate.setAccount(asPersonalMemberId('member-b'), undefined, 'org-b');
     expect(gate.isOpen()).toBe(false);
     // A later run starts as A: still presumed.
     const later = createOtherDeviceGate(storage);
-    later.setAccount('member-a', undefined, 'org-a');
+    later.setAccount(asPersonalMemberId('member-a'), undefined, 'org-a');
     expect(later.isLiveOpen()).toBe(true);
     later.observeDevices([self], 'this-mac');
-    later.setAccount('member-b', undefined, 'org-b');
+    later.setAccount(asPersonalMemberId('member-b'), undefined, 'org-b');
     expect(later.isOpen()).toBe(false);
   });
 
@@ -295,15 +296,15 @@ describe('M3: the first-run presumption is bound to the account it was recorded 
     const gate = createOtherDeviceGate(storage);
     gate.recordFirstRun({ enabled: true });
     const restarted = createOtherDeviceGate(storage);
-    restarted.setAccount('member-a', undefined, 'org-a');
+    restarted.setAccount(asPersonalMemberId('member-a'), undefined, 'org-a');
     expect(restarted.isOpen()).toBe(false);
 
     // The intended case: the same start resolves its account and hands the ticket over.
     const sameRun = createOtherDeviceGate(memoryStorage());
     const ticket = sameRun.recordFirstRun({ enabled: true });
-    sameRun.setAccount('member-a', undefined, 'org-a', ticket);
+    sameRun.setAccount(asPersonalMemberId('member-a'), undefined, 'org-a', ticket);
     expect(sameRun.isLiveOpen()).toBe(true);
-    sameRun.setAccount('member-b', undefined, 'org-b');
+    sameRun.setAccount(asPersonalMemberId('member-b'), undefined, 'org-b');
     expect(sameRun.isOpen()).toBe(false);
   });
 
@@ -312,17 +313,17 @@ describe('M3: the first-run presumption is bound to the account it was recorded 
     const ticket = gate.recordFirstRun({ enabled: true });
     // That start returned before resolving an account; account B is then enabled in the same process.
     if (shutdown) gate.setAccount(null);
-    gate.setAccount('member-b', undefined, 'org-b');
+    gate.setAccount(asPersonalMemberId('member-b'), undefined, 'org-b');
     expect(gate.isOpen()).toBe(false);
     // Even a ticket that is handed over late is stale once another start has run.
-    gate.setAccount('member-c', undefined, 'org-c', ticket);
+    gate.setAccount(asPersonalMemberId('member-c'), undefined, 'org-c', ticket);
     expect(gate.isOpen()).toBe(false);
   });
 
   it('an active account that was off is not presumed, even with a non-empty retained profile', () => {
     const gate = createOtherDeviceGate(memoryStorage());
     gate.recordFirstRun({ enabled: false, personalOrgId: 'org-a', personalSyncProfiles: { 'org-a': { enabledProjects: ['/p'] } } });
-    gate.setAccount('member-a', undefined, 'org-a');
+    gate.setAccount(asPersonalMemberId('member-a'), undefined, 'org-a');
     expect(gate.isOpen()).toBe(false);
   });
 });
@@ -333,11 +334,11 @@ describe('M5: a reconcile pass only marks the sync start it began under', () => 
     try {
       const storage = memoryStorage();
       const gate = createOtherDeviceGate(storage);
-      gate.setAccount('member-a', vi.fn());
+      gate.setAccount(asPersonalMemberId('member-a'), vi.fn());
       gate.observeDevices([{ deviceId: 'phone-a', type: 'mobile' }], 'this-mac');
       const passForA = gate.beginPass();
       const catchUpB = vi.fn();
-      gate.setAccount('member-b', catchUpB);
+      gate.setAccount(asPersonalMemberId('member-b'), catchUpB);
       gate.observeDevices([{ deviceId: 'phone-b', type: 'mobile' }], 'this-mac');
       expect(catchUpB).toHaveBeenCalledTimes(1);
       gate.markReconciled(passForA); // A's pass finishes late
@@ -346,7 +347,7 @@ describe('M5: a reconcile pass only marks the sync start it began under', () => 
       expect(catchUpB).toHaveBeenCalledTimes(2); // B's retry was not cancelled
       // A restarted provider for the same account is a new sync start too.
       const stale = gate.beginPass();
-      gate.setAccount('member-b', catchUpB);
+      gate.setAccount(asPersonalMemberId('member-b'), catchUpB);
       gate.markReconciled(stale);
       expect(gate.isLiveOpen()).toBe(false);
       gate.markReconciled(gate.beginPass());

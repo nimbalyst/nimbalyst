@@ -1,3 +1,4 @@
+import type { PersonalMemberId } from '@nimbalyst/runtime/auth/jwtScopes';
 import type { PersonalSyncProfile } from './PersonalSyncProfiles';
 import type { ProjectSyncMode } from '../../shared/sync/projectSyncMode';
 
@@ -13,7 +14,7 @@ export interface MobileProjectPreselectConfig {
   mobileProjectPreselectDone?: boolean;
   /** Persisted sync identity: written by sync start, the settings tool, an account switch, and pairing while sync is on. */
   personalOrgId?: string;
-  personalUserId?: string;
+  personalUserId?: PersonalMemberId;
 }
 
 /** Evidence from outside the sync config that personal sync has run on this install. */

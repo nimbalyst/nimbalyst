@@ -1,3 +1,4 @@
+import type { PersonalMemberId } from '@nimbalyst/runtime/auth/jwtScopes';
 import {
   isProjectSyncOn,
   isProjectSynced,
@@ -116,9 +117,9 @@ export function applySyncPreferences<T extends SyncPreferenceFields & { enabled:
  * start persists the same identity when the setup turns sync on. Returns the
  * config to write, or undefined to write nothing.
  */
-export function withPairingIdentity<T extends { enabled: boolean; personalOrgId?: string; personalUserId?: string }>(
+export function withPairingIdentity<T extends { enabled: boolean; personalOrgId?: string; personalUserId?: PersonalMemberId }>(
   config: T | undefined,
-  identity: { personalOrgId?: string; personalUserId?: string },
+  identity: { personalOrgId?: string; personalUserId?: PersonalMemberId },
 ): T | undefined {
   if (!config?.enabled || !identity.personalOrgId) return undefined;
   return { ...config, personalOrgId: identity.personalOrgId, personalUserId: identity.personalUserId };
