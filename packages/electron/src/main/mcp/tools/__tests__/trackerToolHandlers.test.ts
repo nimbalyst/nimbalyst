@@ -235,6 +235,7 @@ import {
 } from '@nimbalyst/runtime/plugins/TrackerPlugin/models/trackerLifecycle';
 import { READINESS_FILTER_FIELD } from '@nimbalyst/tracker-schema';
 import { trackerItemToRecord } from '@nimbalyst/runtime/core/TrackerRecord';
+import { humanOnlyStatusMessage } from '@nimbalyst/runtime/plugins/TrackerPlugin/models/trackerReview';
 
 describe('work radar activity', () => {
   beforeEach(() => {
@@ -2634,6 +2635,60 @@ describe('handleTrackerUpdate description / collab body', () => {
       'personal',
       false,
     );
+  });
+
+  it('merges a fields.customFields object into the nested bag instead of replacing it', async () => {
+    // Synced items keep comments and other fields under data.customFields.
+    // Passing `customFields` as a field name used to replace that whole bag.
+    const trackerRow = makeRow({
+      id: 'synced_target',
+      workspace: '/tmp/ws',
+      source: 'native',
+      document_path: '',
+      data: JSON.stringify({
+        title: 'Synced',
+        status: 'to-do',
+        customFields: {
+          comments: [{ id: 'c1', body: 'Keep me' }],
+          sourceDocument: 'doc.md',
+        },
+      }),
+    });
+    mockQuery
+      .mockResolvedValueOnce({ rows: [trackerRow] }) // resolveTrackerRowByReference
+      .mockResolvedValueOnce({ rows: [] }) // UPDATE tracker_items SET data
+      .mockResolvedValueOnce({ rows: [trackerRow] }) // notifyTrackerItemUpdated read
+      .mockResolvedValueOnce({ rows: [trackerRow] }) // refreshedRow read for sync block
+      .mockResolvedValueOnce({ rows: [trackerRow] }) // postSyncRow read
+      .mockResolvedValueOnce({ rows: [{ type_tags: ['bug'] }] }); // re-read type_tags
+
+    const result = await handleTrackerUpdate(
+      { id: 'synced_target', fields: { customFields: { sourceDocument: 'new.md', severity: 'high' } } },
+      '/tmp/ws',
+    );
+
+    expect(result.isError).toBe(false);
+    const updateCall = mockQuery.mock.calls.find((c) =>
+      String(c[0]).includes('UPDATE tracker_items SET data = $1'),
+    );
+    expect(updateCall).toBeDefined();
+    const writtenData = JSON.parse(updateCall![1]![0] as string);
+    expect(writtenData.customFields.comments).toEqual([{ id: 'c1', body: 'Keep me' }]);
+    expect(writtenData.customFields.sourceDocument).toBe('new.md');
+    // A field the bag does not hold yet lands at the top level, where readers
+    // lift it the same way as a nested one.
+    expect(writtenData.severity).toBe('high');
+  });
+
+  it('refuses a human-only status hidden inside fields.customFields', async () => {
+    const result = await handleTrackerUpdate(
+      { id: 'synced_target', fields: { customFields: { status: 'approved' } } },
+      '/tmp/ws',
+    );
+
+    expect(result.isError).toBe(true);
+    expect((result.content[0] as { text: string }).text).toBe(humanOnlyStatusMessage('approved'));
+    expect(mockQuery.mock.calls.some((c) => String(c[0]).includes('UPDATE tracker_items SET data = $1'))).toBe(false);
   });
 
   it('lands an MCP field write on the nested copy the readers surface, not a top-level shadow (NIM-1305)', async () => {
