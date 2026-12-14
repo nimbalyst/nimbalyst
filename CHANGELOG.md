@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Code blocks fenced with four or more backticks open and save correctly, instead of breaking apart or writing "undefined" into the file
 
 ### Removed
 <!-- Removed features go here -->
