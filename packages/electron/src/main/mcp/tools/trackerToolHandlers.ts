@@ -860,7 +860,7 @@ export const trackerToolSchemas = [
         },
         fields: {
           type: "object",
-          description: "Generic field bag for updating any schema-defined field. Values here override fixed arguments above.",
+          description: "Generic field bag for updating any schema-defined field. Values here override fixed arguments above. Pass custom fields by name; an object under `customFields` is applied one inner field at a time.",
         },
         unsetFields: {
           type: "array",
