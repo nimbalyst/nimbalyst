@@ -193,7 +193,13 @@ export async function reconcileSessionIndex<T extends SessionIndexData>(input: I
   // Opted-out rows need only their mark; forced rows (stale execution) need the row.
   const markOnly = indexOnlySessions.filter(session => indexOnly.markIds.has(session.id));
   const forced = indexOnlySessions.filter(session => !indexOnly.markIds.has(session.id));
-  if (markOnly.length > 0) void input.syncSessionsToIndex(markOnly, { syncMessages: false, markOnly: true });
-  if (forced.length > 0) void input.syncSessionsToIndex(forced, { syncMessages: false });
+  if (markOnly.length > 0) {
+    // Discarded on purpose: the provider retains unsent mark rows for its reconnect drain.
+    void input.syncSessionsToIndex(markOnly, { syncMessages: false, markOnly: true });
+  }
+  if (forced.length > 0) {
+    // Discarded on purpose: the provider retains unsent index rows for its reconnect drain.
+    void input.syncSessionsToIndex(forced, { syncMessages: false });
+  }
   return { allLocalSessions, optedOutLocal, sessionsNeedingIndexUpdate, sessionsNeedingMessageSync, indexOnlySessions };
 }
