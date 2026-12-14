@@ -311,7 +311,7 @@ function renderSlideToCanvas(
   } else if (slideKey === 'calm') {
     ctx.fillStyle = '#4fd1a5';
     ctx.font = '700 14px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.fillText('THE CALM CURVE', pad, contentTop);
+    ctx.fillText('THE CALMER CURVE', pad, contentTop);
 
     const drop = report.profanity.halfYearChangePct;
     const headline =
@@ -424,7 +424,7 @@ export const GifStudio: React.FC<GifStudioProps> = ({ report, onExportMarkdown }
     const list: Array<{ key: string; label: string }> = [{ key: 'headline', label: '1. Headline' }];
     if (includeModels && report.providers.length > 0) list.push({ key: 'providers', label: '2. Cross-Agent' });
     if (includeGrid) list.push({ key: 'grid', label: '3. Activity Grid' });
-    if (includeCalm) list.push({ key: 'calm', label: '4. Calm Curve' });
+    if (includeCalm) list.push({ key: 'calm', label: '4. Calmer Curve' });
     list.push({ key: 'badges', label: '5. Badges' });
     return list;
   }, [includeModels, includeGrid, includeCalm, report.providers.length]);
@@ -649,7 +649,7 @@ export const GifStudio: React.FC<GifStudioProps> = ({ report, onExportMarkdown }
                     className="font-mono text-[10px] uppercase tracking-widest font-semibold mb-1"
                     style={{ color: '#4fd1a5' }}
                   >
-                    The Calm Curve
+                    The Calmer Curve
                   </div>
                   <div className="text-xl font-bold tracking-tight mb-2">
                     {report.profanity.halfYearChangePct !== null && report.profanity.halfYearChangePct < 0
@@ -840,7 +840,7 @@ export const GifStudio: React.FC<GifStudioProps> = ({ report, onExportMarkdown }
           {[
             ['Include Activity Grid', includeGrid, setIncludeGrid],
             ['Include Cross-Agent Split', includeModels, setIncludeModels],
-            ['Include Calm Curve', includeCalm, setIncludeCalm],
+            ['Include Calmer Curve', includeCalm, setIncludeCalm],
             ['Nimbalyst Branding', showBrand, setShowBrand],
           ].map(([label, checked, setter]) => (
             <label

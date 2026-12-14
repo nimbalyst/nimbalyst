@@ -51,7 +51,7 @@ function buildMarkdownReport(report: YearInReviewReport): string {
       (p) => `- **${p.label}:** ${p.sharePct}% (${p.sessions.toLocaleString()} sessions, ${p.prompts.toLocaleString()} prompts)`
     ),
     '',
-    '## The Calm Curve',
+    '## The Calmer Curve',
     '',
     `- **Total Profanity Hits:** ${report.profanity.totalProfanity} across ${report.profanity.totalPrompts.toLocaleString()} prompts`,
     `- **Polite Prompts:** ${report.profanity.totalPolite.toLocaleString()}`,
@@ -293,7 +293,7 @@ export const YearInReview: React.FC<YearInReviewProps> = () => {
             {/* GitHub-Style Activity Grid (default: colored by agent) */}
             <ActivityGridCard report={report} />
 
-            {/* Calm Curve + Cross-Agent Mix */}
+            {/* Calmer Curve + Cross-Agent Mix */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
               <div className="lg:col-span-7">
                 <CalmCurveCard profanity={report.profanity} />
