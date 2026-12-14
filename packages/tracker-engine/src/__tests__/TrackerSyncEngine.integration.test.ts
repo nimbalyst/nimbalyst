@@ -837,6 +837,35 @@ describe.each(PERSISTENCE_BACKENDS)('TrackerSyncEngine ($name)', backend => {
     b.engine.destroy();
   });
 
+  it('applies live item deltas one at a time, in arrival order', async () => {
+    // The desktop store writes whatever it is handed, with no sync-id check.
+    // A slow content write must not finish after the delete that followed it.
+    const server = createFakeServer();
+    const a = await buildEngine({ room: server.room, serverConnect: server.connect, encryptionKey: key });
+    const b = await buildEngine({ room: server.room, serverConnect: server.connect, encryptionKey: key });
+    await a.engine.connect();
+    await b.engine.connect();
+    await waitUntil(() => a.engine.getStatus() === 'connected' && b.engine.getStatus() === 'connected');
+    await a.engine.upsertItem(basePayload('doomed'));
+    await waitUntil(async () => (await b.persistence.getItem('doomed')) !== undefined);
+
+    const apply = b.persistence.applyRemoteItem.bind(b.persistence);
+    const finished: Array<number> = [];
+    b.persistence.applyRemoteItem = async (envelope, payload) => {
+      if (payload !== null) await new Promise(r => setTimeout(r, 50));
+      await apply(envelope, payload);
+      finished.push(envelope.syncId);
+    };
+    await a.engine.upsertItem(basePayload('doomed', { fields: { title: 'Edited' } }));
+    await a.engine.deleteItem('doomed');
+    await waitUntil(() => finished.length === 2, 2_000);
+
+    expect(finished).toEqual([...finished].sort((x, y) => x - y));
+    expect((await b.persistence.getItem('doomed'))?.envelope.encryptedPayload).toBeNull();
+    a.engine.destroy();
+    b.engine.destroy();
+  });
+
   // ==========================================================================
   // Labels CRDT: concurrent adds from two peers both survive after convergence
   // ==========================================================================

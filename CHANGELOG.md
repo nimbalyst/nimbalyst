@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- A deleted team tracker item no longer comes back when an edit and the delete arrive close together
 
 ### Removed
 <!-- Removed features go here -->

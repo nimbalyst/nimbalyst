@@ -322,6 +322,8 @@ export declare class TrackerSyncEngine {
      */
     private readonly pendingLaneIds;
     private schemaApplyChain;
+    /** Serializes item applies; see `applyEnvelope`. */
+    private itemApplyChain;
     private readonly schemaOutbox;
     /** Whether this connection's room advertised `schemaCreateOnly`; re-learned every bootstrap. */
     private schemaCreateOnlySupported;
@@ -481,6 +483,13 @@ export declare class TrackerSyncEngine {
     private handleServerError;
     private resolvePendingConfigChanges;
     /**
+     * Socket messages are dispatched without awaiting each other, and the
+     * desktop store writes whatever it is handed without comparing sync ids.
+     * Unserialized, a slow content write can finish after the delete that
+     * followed it and bring the item back. Same pattern as `applySchemaEnvelope`.
+     */
+    private applyEnvelope;
+    /**
      * Decrypt (if needed) and project a server envelope. Tolerant of
      * per-item decryption failures: a single unreadable envelope (e.g. a
      * stale-key-epoch payload arriving before our `staleKeyEpoch` rejection
@@ -490,7 +499,7 @@ export declare class TrackerSyncEngine {
      * `false` when decryption failed and the row was skipped. Callers use
      * this signal to detect a stale-key bootstrap and trigger `refreshKey()`.
      */
-    private applyEnvelope;
+    private applyEnvelopeNow;
     /**
      * Socket messages are dispatched without awaiting each other, and a host's
      * `applyRemote` awaits file writes. Unserialized, an older delivery can finish
