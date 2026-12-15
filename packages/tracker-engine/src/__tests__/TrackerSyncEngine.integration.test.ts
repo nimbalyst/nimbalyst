@@ -1694,6 +1694,69 @@ describe('IndexedDbTrackerPersistence durability', () => {
     afterReload.destroy();
     await resumed.close();
   });
+
+  it('restores the server row for a refusal after reload when the store kept no rollback copy', async () => {
+    // The desktop store does not save the rollback copy, so after a restart
+    // the engine has nothing to roll back to and must ask the room again.
+    const original = basePayload('reload-no-copy', {
+      fields: { title: 'Server-confirmed title', status: 'to-do' },
+    });
+    const serverEnvelope = {
+      itemId: original.itemId,
+      syncId: 9,
+      encryptedPayload: encodeTrackerPayloadPlaintext(original),
+      updatedAt: Date.now(),
+      deletedAt: null,
+      orgKeyFingerprint: null,
+    };
+    const first = createPersistence();
+    const databaseName = first.databaseName;
+    await first.applyRemoteItem(serverEnvelope, original);
+    const beforeReload = new TrackerSyncEngine({
+      serverUrl: 'ws://fake',
+      orgId: 'test-org',
+      teamProjectId: 'no-copy-rejection',
+      teamMemberId: asTeamMemberId('same-member'),
+      persistence: first,
+      getJwt: async () => asTeamJwt('same-member-jwt'),
+    });
+    const changed = basePayload('reload-no-copy', {
+      fields: { title: 'Optimistic title', status: 'in-progress' },
+    });
+    const { clientMutationId } = await beforeReload.upsertItem(changed, { persistedEnqueue: true });
+    beforeReload.destroy();
+    await first.close();
+
+    const server = createFakeServer({ rejectAll: true });
+    server.room.injectStoredEnvelope(serverEnvelope);
+    const resumed = openPersistence(databaseName);
+    const load = resumed.loadPendingTransactions.bind(resumed);
+    // Like `TrackerPGLiteStore`: no rollback copy, but the base version kept.
+    resumed.loadPendingTransactions = async (owner) =>
+      (await load(owner)).map(({ rollbackSnapshot, ...row }) => ({
+        ...row,
+        expectedSyncId: row.expectedSyncId ?? rollbackSnapshot?.syncId ?? undefined,
+      }));
+    const rejections: Array<{ clientMutationId: string; itemId: string }> = [];
+    const afterReload = new TrackerSyncEngine({
+      serverUrl: 'ws://fake',
+      orgId: 'test-org',
+      teamProjectId: 'no-copy-rejection',
+      teamMemberId: asTeamMemberId('same-member'),
+      persistence: resumed,
+      getJwt: async () => asTeamJwt('same-member-jwt'),
+      createWebSocket: () => server.connect(),
+      onRejection: rejection => rejections.push({ clientMutationId: rejection.clientMutationId, itemId: rejection.itemId }),
+    });
+
+    await afterReload.connect();
+    await waitUntil(() => rejections.length === 1, 1000);
+    expect(rejections).toEqual([{ clientMutationId, itemId: original.itemId }]);
+    await waitUntil(async () => (await resumed.getItem(original.itemId))?.payload?.fields.title === 'Server-confirmed title', 1000);
+
+    afterReload.destroy();
+    await resumed.close();
+  });
 });
 
 // ============================================================================

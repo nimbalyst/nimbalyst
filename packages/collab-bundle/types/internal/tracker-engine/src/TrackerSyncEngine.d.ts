@@ -344,6 +344,15 @@ export declare class TrackerSyncEngine {
      * reconnect fetch the room again from that row.
      */
     private readonly bootstrapApplyFailures;
+    /**
+     * Replayed mutations whose store kept no rollback copy (the desktop store
+     * does not save one), keyed by client mutation id. A refusal of one of these
+     * cannot be rolled back locally, so the item is fetched from the room again.
+     */
+    private readonly replayedWithoutSnapshot;
+    /** Lowest cursor still owed a refetch; see `runItemRefetch`. */
+    private refetchCursor;
+    private refetchRunning;
     private readonly pendingConfigChanges;
     constructor(config: TrackerSyncEngineConfig);
     /**
@@ -470,6 +479,22 @@ export declare class TrackerSyncEngine {
     private handleDelta;
     private handleAck;
     private handleBatchAck;
+    private noteReplayWithoutSnapshot;
+    /**
+     * A refusal of a replayed mutation the store kept no rollback copy for. The
+     * local row still holds the refused content, and the room will not send the
+     * item again on its own (its sync id did not change), so fetch it again from
+     * the version the edit was based on. A refused create (no base version) is
+     * left alone: without a copy there is nothing to verify a delete against.
+     */
+    private settleRejectionWithoutSnapshot;
+    /**
+     * Fetch items from `refetchCursor` on the current socket, one run at a time.
+     * Runs only once the bootstrap has synced, so its `trackerSync` requests never
+     * share the socket with the bootstrap's own. A socket that drops mid-run
+     * leaves the cursor in place, and the next bootstrap starts the run again.
+     */
+    private runItemRefetch;
     private handleSchemaDelta;
     private handleSchemaAck;
     private notifySchemaSettled;
