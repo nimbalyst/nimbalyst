@@ -542,6 +542,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Theme integration
 - Clickable links
 - Worktree-specific terminal sessions
+- Session terminals: a Terminal mode in the Agent right panel with one shell per session (worktree or project folder), kept running across tab switches, left out of the bottom panel's tabs, and closed when the session is deleted
 - Context menu (clear, rename)
 - Claude Code CLI sessions: raw-terminal drawer auto-reveals and focuses when the genuine CLI opens a native picker (`/model`, `/config`, `/login`, …)
 - Claude Code CLI sessions: mid-session model switching from the model picker (drives the CLI's `/model` command; idle turns only)
