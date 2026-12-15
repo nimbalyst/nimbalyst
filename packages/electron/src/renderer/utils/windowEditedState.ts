@@ -1,5 +1,6 @@
 import { store, editorDirtyAtom, makeEditorKey } from '@nimbalyst/runtime/store';
 import { isCollabUri } from '@nimbalyst/collab-protocol';
+import type { DocumentSyncStatus } from '@nimbalyst/runtime/sync';
 import {
   collabConnectionStatusAtom,
   hasCollabUnsyncedChanges,
@@ -47,19 +48,45 @@ export async function saveDirtyTabs(
 
 export type UnsavedCloseChoice = 'save' | 'discard' | 'cancel';
 
+type CloseFlowTab = { id?: string; filePath?: string | null } | null | undefined;
+
+function firstUnsyncedCollabStatus(tabs: ReadonlyArray<CloseFlowTab>): DocumentSyncStatus | null {
+  for (const tab of tabs) {
+    if (!tab?.filePath || !isCollabUri(tab.filePath)) continue;
+    const status = store.get(collabConnectionStatusAtom(tab.filePath));
+    if (hasCollabUnsyncedChanges(status)) return status;
+  }
+  return null;
+}
+
 /**
- * What the close prompt's answer does to the window. Dismissing the prompt
- * keeps the window open; only an explicit "Don't Save" discards, and "Save"
- * closes only once every dirty tab saved.
+ * Answer a close request for a window with unsaved or unsynced tabs, across
+ * every open tab rather than only the active one.
+ *
+ * Dirty file tabs are asked about first: dismissing that prompt keeps the
+ * window open, only "Don't Save" discards, and "Save" continues only once
+ * every dirty tab saved. A shared document whose edits the server has not
+ * confirmed is asked about next, since saving cannot help it.
  *
  * Returns:
  *     The IPC channel that ends the window, or null to keep it open.
  */
-export async function resolveUnsavedClose(
-  choice: UnsavedCloseChoice,
-  saveAll: () => Promise<boolean>,
-): Promise<'close-window-save' | 'close-window-discard' | null> {
-  if (choice === 'cancel') return null;
-  if (choice === 'discard') return 'close-window-discard';
-  return (await saveAll()) ? 'close-window-save' : null;
+export async function runUnsavedCloseFlow(flow: {
+  tabs: ReadonlyArray<CloseFlowTab>;
+  askUnsaved: () => Promise<UnsavedCloseChoice>;
+  askUnsynced: (status: DocumentSyncStatus) => Promise<boolean>;
+  saveDirtyTabs: () => Promise<boolean>;
+}): Promise<'close-window-save' | 'close-window-discard' | null> {
+  let saved = false;
+  if (flow.tabs.some((tab) => !!tab?.filePath && isTabDirty(tab.filePath))) {
+    const choice = await flow.askUnsaved();
+    if (choice === 'cancel') return null;
+    if (choice === 'save') {
+      if (!(await flow.saveDirtyTabs())) return null;
+      saved = true;
+    }
+  }
+  const unsynced = firstUnsyncedCollabStatus(flow.tabs);
+  if (unsynced && !(await flow.askUnsynced(unsynced))) return null;
+  return saved ? 'close-window-save' : 'close-window-discard';
 }

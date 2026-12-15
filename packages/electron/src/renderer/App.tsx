@@ -258,7 +258,8 @@ import {
 import { registerBuiltinCustomEditors } from './components/CustomEditors/registerBuiltinCustomEditors';
 import { setStorageBackend, getExtensionEditorAPI } from '@nimbalyst/runtime';
 import { store } from '@nimbalyst/runtime/store';
-import { hasUnsavedOrUnsyncedTabs, resolveUnsavedClose } from './utils/windowEditedState';
+import { hasUnsavedOrUnsyncedTabs, runUnsavedCloseFlow } from './utils/windowEditedState';
+import { useCloseRequestOnce } from './hooks/useCloseRequestOnce';
 import { extensionPanelAIContextAtom } from './store/atoms/extensionPanels';
 import { setDiffTreeGroupByDirectoryAtom, setAgentFileScopeModeAtom, hydrateFileGutterCollapsedAtom } from './store/atoms/projectState';
 import {
@@ -310,11 +311,6 @@ import {
   toggleExpandedTabRequestAtom,
   trackerQuickCreateRequestAtom,
 } from './store/atoms/appCommands';
-import { isCollabUri } from '@nimbalyst/collab-protocol';
-import {
-  collabConnectionStatusAtom,
-  hasCollabUnsyncedChanges,
-} from './store/atoms/collabEditor';
 import {
   initTrackerPanelLayout,
   toggleTrackerSidebarCollapsedAtom,
@@ -2726,62 +2722,36 @@ export default function App() {
   // React to "confirm close (unsaved)" command. The IPC subscription lives
   // in store/listeners/appCommandListeners.ts.
   const confirmCloseUnsavedVersion = useAtomValue(confirmCloseUnsavedRequestAtom);
-  const confirmCloseUnsavedInitialRef = useRef(confirmCloseUnsavedVersion);
-  // Another close click while the prompt is up must not stack a second prompt.
-  const confirmCloseInProgressRef = useRef(false);
-  useEffect(() => {
-    if (confirmCloseUnsavedVersion === confirmCloseUnsavedInitialRef.current) return;
+  useCloseRequestOnce(confirmCloseUnsavedVersion, async () => {
     if (!window.electronAPI) return;
-    if (confirmCloseInProgressRef.current) return;
-
-    const handleConfirmClose = async () => {
-      console.log('[WINDOW CLOSE] Has unsaved changes');
-      const activeFilePath = currentFilePathRef.current;
-      const activeCollabStatus = activeFilePath && isCollabUri(activeFilePath)
-        ? store.get(collabConnectionStatusAtom(activeFilePath))
-        : null;
-      const activeCollabUnsynced = !!activeCollabStatus && hasCollabUnsyncedChanges(activeCollabStatus);
-
-      if (activeCollabUnsynced) {
-        const confirmed = await confirmDialog.confirm({
-          title: 'Unsynced Collaborative Changes',
-          message: activeCollabStatus === 'replaying'
-            ? 'This collaborative document is still replaying local changes to the server. Closing now may delay recovery until you reopen it.'
-            : 'This collaborative document has local changes that have not been confirmed by the server yet. Closing now will keep them queued locally, but they will not sync until you reopen the document and reconnect.',
-          confirmLabel: 'Close Anyway',
-          cancelLabel: 'Keep Editing',
-          destructive: true
+    console.log('[WINDOW CLOSE] Has unsaved changes');
+    const snapshot = editorModeRef.current?.tabs;
+    const action = await runUnsavedCloseFlow({
+      tabs: snapshot?.tabs ?? [],
+      askUnsaved: async () => {
+        const choice = await confirmDialog.choose({
+          title: 'Unsaved Changes',
+          message: 'Do you want to save the changes you made? Your changes will be lost if you don\'t save them.',
+          confirmLabel: 'Save',
+          alternateLabel: 'Don\'t Save',
+          cancelLabel: 'Cancel',
+          destructive: false
         });
-
-        if (confirmed) {
-          window.electronAPI?.send?.('close-window-discard');
-        }
-        return;
-      }
-
-      const choice = await confirmDialog.choose({
-        title: 'Unsaved Changes',
-        message: 'Do you want to save the changes you made? Your changes will be lost if you don\'t save them.',
-        confirmLabel: 'Save',
-        alternateLabel: 'Don\'t Save',
-        cancelLabel: 'Cancel',
-        destructive: false
-      });
-
-      // Dismissing the prompt keeps the window open. Save writes every dirty
-      // tab, and the window stays open if any of them did not save.
-      const action = await resolveUnsavedClose(
-        choice === 'confirm' ? 'save' : choice === 'alternate' ? 'discard' : 'cancel',
-        () => editorModeRef.current?.saveDirtyTabs() ?? Promise.resolve(false),
-      );
-      if (action) window.electronAPI?.send?.(action);
-    };
-
-    confirmCloseInProgressRef.current = true;
-    void handleConfirmClose().finally(() => {
-      confirmCloseInProgressRef.current = false;
+        return choice === 'confirm' ? 'save' : choice === 'alternate' ? 'discard' : 'cancel';
+      },
+      askUnsynced: (status) => confirmDialog.confirm({
+        title: 'Unsynced Collaborative Changes',
+        message: status === 'replaying'
+          ? 'A collaborative document is still replaying local changes to the server. Closing now may delay recovery until you reopen it.'
+          : 'A collaborative document has local changes that have not been confirmed by the server yet. Closing now will keep them queued locally, but they will not sync until you reopen the document and reconnect.',
+        confirmLabel: 'Close Anyway',
+        cancelLabel: 'Keep Editing',
+        destructive: true
+      }),
+      saveDirtyTabs: () => editorModeRef.current?.saveDirtyTabs() ?? Promise.resolve(false),
     });
-  }, [confirmCloseUnsavedVersion, confirmDialog]);
+    if (action) window.electronAPI?.send?.(action);
+  });
 
   // React to close-active-tab from the menu. IPC subscription lives in
   // store/listeners/appCommandListeners.ts.
