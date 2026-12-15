@@ -417,8 +417,8 @@ describe('MetaAgentService loose model names', () => {
     expect(result.modelResolution).toBeUndefined();
   });
 
-  // A bare Gemini id is the desktop language-server catalog. With
-  // the agy CLI installed it must run on agy, at the effort the id names.
+  // A bare Gemini id is a retired desktop id. It must run on agy, at the
+  // effort the id names.
   it('maps a bare Gemini id onto its agy model and effort when agy is offered', async () => {
     const service = MetaAgentService.getInstance();
     (service as any).aiService = { queuePromptForSession: vi.fn() };
@@ -441,7 +441,7 @@ describe('MetaAgentService loose model names', () => {
     });
   });
 
-  it('rejects a bare Gemini id with no agy equivalent instead of running it on the desktop server', async () => {
+  it('rejects a bare Gemini id with no agy equivalent', async () => {
     const service = MetaAgentService.getInstance();
     (service as any).aiService = { queuePromptForSession: vi.fn() };
     vi.mocked(AISessionsRepository.get).mockResolvedValue(CLAUDE_PARENT as any);
@@ -452,6 +452,20 @@ describe('MetaAgentService loose model names', () => {
     });
 
     await expect(attempt).rejects.toThrow(NEON.id);
+    expect(AISessionsRepository.create).not.toHaveBeenCalled();
+  });
+
+  it('says to install the Antigravity CLI for a bare Gemini id when no agy model is offered', async () => {
+    const service = MetaAgentService.getInstance();
+    (service as any).aiService = { queuePromptForSession: vi.fn() };
+    vi.mocked(AISessionsRepository.get).mockResolvedValue(CLAUDE_PARENT as any);
+    vi.mocked(loadAgentModelCatalog).mockResolvedValue([OPUS]);
+
+    const attempt = (service as any).createChildSession('parent-claude-session', '/workspace/path', {
+      model: 'antigravity-gemini-agent:gemini-4-neon-high',
+    });
+
+    await expect(attempt).rejects.toThrow(/Install the Antigravity CLI/);
     expect(AISessionsRepository.create).not.toHaveBeenCalled();
   });
 

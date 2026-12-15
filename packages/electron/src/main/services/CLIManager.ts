@@ -61,7 +61,8 @@ type CLITool =
   | 'opencode'
   | 'copilot-cli'
   | 'grok-build'
-  | 'cursor-agent';
+  | 'cursor-agent'
+  | 'antigravity-gemini-agent';
 
 /**
  * How a CLI gets onto the machine.
@@ -75,7 +76,24 @@ type CLITool =
  */
 type CLIInstallStrategy =
   | { kind: 'npm'; package: string }
-  | { kind: 'script'; command: string; docsUrl: string };
+  | {
+      kind: 'script';
+      command: string;
+      docsUrl: string;
+      /** Replaces `command` on Windows, where the vendor ships a PowerShell script. */
+      windowsCommand?: string;
+    };
+
+/** The strategy as the current platform sees it: `command` is the one to run here. */
+export function resolveInstallStrategy(
+  strategy: CLIInstallStrategy | undefined,
+  platform: NodeJS.Platform = process.platform
+): CLIInstallStrategy | null {
+  if (!strategy) return null;
+  if (strategy.kind !== 'script') return strategy;
+  const { windowsCommand, ...rest } = strategy;
+  return platform === 'win32' && windowsCommand ? { ...rest, command: windowsCommand } : rest;
+}
 
 const CLI_INSTALL_STRATEGIES: Record<CLITool, CLIInstallStrategy> = {
   'claude-code': { kind: 'npm', package: '@anthropic-ai/claude-agent-sdk' },  // renamed from claude-code
@@ -91,6 +109,13 @@ const CLI_INSTALL_STRATEGIES: Record<CLITool, CLIInstallStrategy> = {
     kind: 'script',
     command: 'curl -fsSL https://cursor.com/install | bash',
     docsUrl: 'https://cursor.com/docs/cli/using',
+  },
+  // Google's Antigravity CLI Quickstart (CLI tab).
+  'antigravity-gemini-agent': {
+    kind: 'script',
+    command: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+    windowsCommand: 'irm https://antigravity.google/cli/install.ps1 | iex',
+    docsUrl: 'https://antigravity.google/docs/getting-started?tab=cli',
   },
 };
 
@@ -111,6 +136,7 @@ const CLI_COMMANDS: Record<CLITool, string> = {
   'copilot-cli': 'copilot',
   'grok-build': 'grok',
   'cursor-agent': 'cursor-agent',  // NOT `agent`: both vendors symlink that name
+  'antigravity-gemini-agent': 'agy',
 };
 
 /**
@@ -124,6 +150,7 @@ const CLI_COMMANDS: Record<CLITool, string> = {
 const CLI_EXTRA_INSTALL_LOCATIONS: Partial<Record<CLITool, readonly string[]>> = {
   'grok-build': ['.grok/bin/grok', '.local/bin/grok'],
   'cursor-agent': ['.local/bin/cursor-agent'],
+  'antigravity-gemini-agent': ['.local/bin/agy', '.agy/bin/agy', 'AppData/Local/agy/bin/agy.exe'],
 };
 
 export class CLIManager {
@@ -142,7 +169,7 @@ export class CLIManager {
     // Lets a settings panel render the vendor's install command for a tool
     // Nimbalyst cannot install itself, instead of offering a button that fails.
     safeHandle('cli:getInstallStrategy', async (_event, tool: CLITool) => {
-      return CLI_INSTALL_STRATEGIES[tool] ?? null;
+      return resolveInstallStrategy(CLI_INSTALL_STRATEGIES[tool]);
     });
 
     safeHandle('cli:install', async (_event, tool: CLITool, options: InstallOptions) => {

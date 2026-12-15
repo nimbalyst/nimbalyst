@@ -1,31 +1,28 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useAtomValue } from 'jotai';
-import { geminiAuthVersionAtom, geminiLoginErrorAtom } from '../../../store/atoms/geminiUsageAtoms';
+import { activeWorkspacePathAtom } from '../../../store/atoms/openProjects';
 import { ProviderConfig, Model } from '../../Settings/SettingsView';
 import { AvailableModelsSection, type ModelEffortDefaultsProps } from './AvailableModelsSection';
 import { SettingsToggle } from '../SettingsToggle';
 import { AlphaBadge, SETTINGS_ALPHA_TOOLTIP } from '../../common/AlphaBadge';
+import {
+  describeAgyInstallOutcome,
+  getAgyInstallCommand,
+  openAgyInstallTerminal,
+  readAgyLoginStatus,
+  runAgyLogin,
+  type AgyLoginStatus,
+} from '../../../services/agyInstall';
 
 /**
- * Settings panel for the Gemini agent.
+ * Settings panel for the Gemini agent, which runs on Google's Antigravity CLI
+ * (`agy acp`).
  *
- * Deliberately not `HeadlessCliProviderPanel`: that panel's whole middle is
- * "install this CLI with this command, then run this login command", and
- * neither applies here. Antigravity is a desktop application you download and
- * sign into once, and the language server Nimbalyst talks to is inside its
- * bundle.
- *
- * What this replaces is worth naming, because it is the reason this file
- * exists. While Gemini shipped as an extension, its pane opened with a "Native
- * code grant required" banner asking the user to grant permission to execute
- * native code, listed a `nimbalyst-database-write` catalog permission, and
- * pointed at Installed Extensions to revoke it — first-party code asking the
- * user for consent to run itself. There is no grant here, because there is
- * nothing to grant: this is Nimbalyst's own code in Nimbalyst's own process,
- * held to the same bar as every other built-in provider.
- *
- * So the pane answers the three questions every other provider pane answers:
- * is the tool installed, are you signed in, and what happens to your files.
+ * It answers what every provider pane answers: is the CLI installed (and if
+ * not, how to install it), are you signed in, and what happens to your files.
+ * Install opens a terminal with Google's install command typed in; Nimbalyst
+ * never runs the script itself. Sign-in runs `agy login`, which opens the
+ * browser.
  */
 
 type InstallStatus = 'checking' | 'installed' | 'not-installed';
@@ -42,243 +39,124 @@ interface GeminiPanelProps {
   effort?: ModelEffortDefaultsProps;
 }
 
-const ANTIGRAVITY_URL = 'https://antigravity.google';
+const AGY_DOCS_URL = 'https://antigravity.google/docs/getting-started?tab=cli';
 
-interface GeminiAuthStatus {
-  installed: boolean;
-  isLoggedIn: boolean;
-  email: string | null;
-  name: string | null;
-  planName: string | null;
-  tier: string | null;
-  loginInProgress: boolean;
-  loginAuthUrl: string | null;
-  error?: string;
-}
+/** Install block: the terminal action plus the command as selectable text. */
+export function AgyInstallBlock({ workspacePath }: { workspacePath: string | null | undefined }) {
+  const [command, setCommand] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
 
-interface GeminiAuthActionResult {
-  success: boolean;
-  error?: string;
-}
-
-function GeminiGoogleAuthSection() {
-  const [authStatus, setAuthStatus] = useState<GeminiAuthStatus | null>(null);
-  const [authBusy, setAuthBusy] = useState<string | null>(null);
-  const [authError, setAuthError] = useState<string | null>(null);
-
-  const checkStatus = useCallback(async () => {
-    setAuthBusy('checking');
-    setAuthError(null);
-    try {
-      const res = (await window.electronAPI.invoke('gemini-auth:status')) as GeminiAuthStatus | null;
-      setAuthStatus(res);
-      if (res?.error) setAuthError(res.error);
-    } catch (err: unknown) {
-      setAuthError(err instanceof Error ? err.message : 'Failed to check Google sign-in status');
-    } finally {
-      setAuthBusy(null);
-    }
+  useEffect(() => {
+    let cancelled = false;
+    void getAgyInstallCommand().then((c) => {
+      if (!cancelled) setCommand(c);
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  // Re-check whenever the central listener reports an auth change
-  // (geminiUsageListeners.ts). This panel must not subscribe to IPC itself.
-  const authVersion = useAtomValue(geminiAuthVersionAtom);
-  const loginError = useAtomValue(geminiLoginErrorAtom);
-  useEffect(() => {
-    void checkStatus();
-  }, [checkStatus, authVersion]);
-  useEffect(() => {
-    if (loginError) setAuthError(loginError);
-  }, [loginError, authVersion]);
-
-  const handleGoogleLogin = async () => {
-    setAuthBusy('login');
-    setAuthError(null);
+  const handleInstall = async () => {
+    setBusy(true);
+    setMessage(null);
     try {
-      const res = (await window.electronAPI.invoke('gemini-auth:login')) as GeminiAuthActionResult | null;
-      if (!res?.success) setAuthError(res?.error ?? 'Google sign-in failed');
-      await checkStatus();
-    } catch (err: unknown) {
-      setAuthError(err instanceof Error ? err.message : 'Google sign-in failed');
+      setMessage(describeAgyInstallOutcome(await openAgyInstallTerminal(workspacePath)));
     } finally {
-      setAuthBusy(null);
+      setBusy(false);
     }
   };
-
-  const handleSwitchAccount = async () => {
-    setAuthBusy('switch');
-    setAuthError(null);
-    try {
-      const res = (await window.electronAPI.invoke('gemini-auth:switch-account')) as GeminiAuthActionResult | null;
-      if (!res?.success) setAuthError(res?.error ?? 'Account switch failed');
-      await checkStatus();
-    } catch (err: unknown) {
-      setAuthError(err instanceof Error ? err.message : 'Account switch failed');
-    } finally {
-      setAuthBusy(null);
-    }
-  };
-
-  const handleLogout = async () => {
-    setAuthBusy('logout');
-    setAuthError(null);
-    try {
-      const res = (await window.electronAPI.invoke('gemini-auth:logout')) as GeminiAuthActionResult | null;
-      if (!res?.success) setAuthError(res?.error ?? 'Sign out failed');
-      await checkStatus();
-    } catch (err: unknown) {
-      setAuthError(err instanceof Error ? err.message : 'Sign out failed');
-    } finally {
-      setAuthBusy(null);
-    }
-  };
-
-  const handleCancelLogin = async () => {
-    setAuthBusy('cancel');
-    try {
-      await window.electronAPI.invoke('gemini-auth:cancel-login');
-      await checkStatus();
-    } finally {
-      setAuthBusy(null);
-    }
-  };
-
-  const handleOpenBrowserAgain = async () => {
-    if (authStatus?.loginAuthUrl) {
-      await window.electronAPI.invoke('gemini-auth:open-url', authStatus.loginAuthUrl);
-    }
-  };
-
-  const isLoggedIn = Boolean(authStatus?.isLoggedIn);
-  const planLabel = authStatus?.planName ? ` • ${authStatus.planName}` : '';
 
   return (
-    <div
-      data-testid="gemini-auth-section"
-      className="gemini-auth-section provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)]"
-    >
-      <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">
-        Sign In
-      </h4>
-
-      {authError && (
-        <div
-          data-testid="gemini-auth-error"
-          className="mb-3 py-2.5 px-3 rounded-md text-xs bg-[rgba(239,68,68,0.08)] border border-[rgba(239,68,68,0.25)] text-red-400"
-        >
-          {authError}
-        </div>
+    <div className="agy-install-block">
+      <button
+        className="nim-btn-primary"
+        onClick={() => void handleInstall()}
+        disabled={busy}
+        data-testid="gemini-install-agy"
+      >
+        {busy ? 'Opening terminal...' : 'Install Antigravity CLI'}
+      </button>
+      {command && (
+        <code className="block text-[12px] text-[var(--nim-code-text)] bg-[var(--nim-code-bg)] px-3 py-2 rounded mt-2 select-text break-all">
+          {command}
+        </code>
       )}
-
-      {authStatus?.loginInProgress && (
-        <div
-          data-testid="gemini-auth-in-progress"
-          className="mb-3 p-3.5 rounded-lg bg-[rgba(59,130,246,0.08)] border border-[rgba(59,130,246,0.25)] flex items-center justify-between gap-3"
-        >
-          <div className="flex flex-col gap-0.5">
-            <span className="text-[13px] font-medium text-[var(--nim-text)]">
-              Waiting for Google sign-in in your browser…
-            </span>
-            <span className="text-[11px] text-[var(--nim-text-muted)]">
-              Complete the Google OAuth flow; Nimbalyst updates automatically when you return.
-            </span>
-          </div>
-          <div className="flex gap-2 shrink-0">
-            {authStatus.loginAuthUrl && (
-              <button
-                className="btn-small py-1.5 px-3 rounded text-xs font-medium cursor-pointer bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)]"
-                onClick={handleOpenBrowserAgain}
-              >
-                Open browser
-              </button>
-            )}
-            <button
-              className="btn-small py-1.5 px-3 rounded text-xs font-medium cursor-pointer bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)]"
-              onClick={handleCancelLogin}
-              disabled={authBusy !== null}
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
+      {message && (
+        <p className="text-[12px] text-[var(--nim-text-muted)] mt-2 leading-relaxed" data-testid="gemini-install-message">
+          {message}
+        </p>
       )}
+    </div>
+  );
+}
 
-      {isLoggedIn ? (
-        <div className="status-box-success mb-3 py-3.5 px-4 rounded-lg text-[13px] flex items-center gap-3 justify-between bg-[rgba(16,185,129,0.08)] border border-[rgba(16,185,129,0.2)]">
-          <div className="flex items-center gap-3 flex-1 min-w-0">
-            <span className="status-box-icon text-xl leading-none shrink-0 text-[var(--nim-success)]">
-              ✓
-            </span>
-            <div className="status-box-content flex flex-col gap-1 flex-1 min-w-0">
-              <span className="status-box-title font-semibold text-sm text-[var(--nim-text)]">
-                Signed in with Google
-              </span>
-              {(authStatus?.email || authStatus?.planName) && (
-                <span className="status-box-subtitle text-xs text-[var(--nim-text-muted)] truncate">
-                  {authStatus?.email ?? ''}
-                  {planLabel}
-                </span>
-              )}
-            </div>
-          </div>
-          <div className="status-box-actions flex gap-2 shrink-0">
-            <button
-              className="btn-small py-1.5 px-3 rounded text-xs font-medium cursor-pointer transition-all bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)]"
-              onClick={handleSwitchAccount}
-              disabled={authBusy !== null}
-              data-testid="gemini-switch-account"
-            >
-              {authBusy === 'switch' ? 'Switching…' : 'Switch account'}
-            </button>
-            <button
-              className="btn-small py-1.5 px-3 rounded text-xs font-medium cursor-pointer transition-all bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)]"
-              onClick={checkStatus}
-              disabled={authBusy !== null}
-            >
-              Refresh
-            </button>
-            <button
-              className="btn-small py-1.5 px-3 rounded text-xs font-medium cursor-pointer transition-all bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)]"
-              onClick={handleLogout}
-              disabled={authBusy !== null}
-              data-testid="gemini-logout"
-            >
-              {authBusy === 'logout' ? 'Signing out…' : 'Sign out'}
-            </button>
-          </div>
+function AgySignInSection() {
+  const [status, setStatus] = useState<AgyLoginStatus | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Focus checks overlap; only the newest request may set the status.
+  const requestSeq = useRef(0);
+  const check = useCallback(async () => {
+    const seq = ++requestSeq.current;
+    const next = await readAgyLoginStatus();
+    if (seq === requestSeq.current) setStatus(next);
+  }, []);
+
+  useEffect(() => {
+    void check();
+    // Re-check when the user comes back from the browser sign-in.
+    const onFocus = () => void check();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [check]);
+
+  const handleSignIn = async () => {
+    setSigningIn(true);
+    setError(null);
+    try {
+      const result = await runAgyLogin();
+      if (!result.success && result.error) setError(result.error);
+      await check();
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  return (
+    <div className="agy-sign-in-section mt-3" data-testid="gemini-sign-in-section">
+      {status === null ? (
+        <p className="text-[13px] text-[var(--nim-text-muted)]">Checking sign-in...</p>
+      ) : status.signedIn ? (
+        <div className="flex items-center gap-2">
+          <span className="w-2 h-2 rounded-full bg-[var(--nim-success)] shrink-0" />
+          <span className="text-[13px] text-[var(--nim-text)] select-text" data-testid="gemini-sign-in-status">
+            {status.email ? `Signed in as ${status.email}` : 'Signed in'}
+          </span>
         </div>
       ) : (
-        <div className="mb-3 p-4 bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] rounded-lg">
-          <p className="text-xs leading-relaxed text-[var(--nim-text-muted)] mb-3">
-            Sign in with your Google account to use Gemini via Antigravity. No API key needed.
-          </p>
-          <div className="flex gap-2">
-            <button
-              className="nim-btn-primary flex-1"
-              onClick={handleGoogleLogin}
-              disabled={authBusy !== null}
-              data-testid="gemini-login-google"
-            >
-              {authBusy === 'login' ? 'Opening browser…' : 'Sign in with Google'}
-            </button>
-            <button
-              className="nim-btn-secondary"
-              onClick={checkStatus}
-              disabled={authBusy !== null}
-            >
-              Refresh
-            </button>
+        <div>
+          <div className="flex items-center gap-2 mb-2">
+            <span className="w-2 h-2 rounded-full bg-[var(--nim-warning)] shrink-0" />
+            <span className="text-[13px] text-[var(--nim-text)]" data-testid="gemini-sign-in-status">Not signed in</span>
           </div>
-          <p className="text-[11px] leading-relaxed text-[var(--nim-text-faint)] mt-2">
-            Opens your default browser. Complete the Google sign-in flow; Nimbalyst updates
-            automatically when you return.
+          <button
+            className="nim-btn-primary"
+            onClick={() => void handleSignIn()}
+            disabled={signingIn}
+            data-testid="gemini-sign-in"
+          >
+            {signingIn ? 'Waiting for browser sign-in...' : 'Sign in'}
+          </button>
+          <p className="text-[12px] text-[var(--nim-text-muted)] mt-2 leading-relaxed">
+            Runs <code>agy login</code>, which opens your browser for Google sign-in.
           </p>
         </div>
       )}
-
-      <p className="text-[12px] text-[var(--nim-text-muted)]">
-        No API key is required, and Nimbalyst never reads one from your environment.
-      </p>
+      {error && (
+        <p className="text-[12px] text-[var(--nim-error)] mt-2" data-testid="gemini-sign-in-error">{error}</p>
+      )}
     </div>
   );
 }
@@ -292,11 +170,11 @@ export function GeminiPanel({
   onSetAllVisible,
   effort,
 }: GeminiPanelProps) {
+  const workspacePath = useAtomValue(activeWorkspacePathAtom);
   const [status, setStatus] = useState<InstallStatus>('checking');
   const [installPath, setInstallPath] = useState<string | null>(null);
 
   const check = useCallback(async () => {
-    setStatus('checking');
     try {
       const availability = await window.electronAPI.aiGetHeadlessAgentAvailability?.();
       const gemini = availability?.['antigravity-gemini-agent'];
@@ -309,6 +187,10 @@ export function GeminiPanel({
 
   useEffect(() => {
     void check();
+    // The user installs from a terminal; pick it up when they come back.
+    const onFocus = () => void check();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
   }, [check]);
 
   return (
@@ -319,17 +201,17 @@ export function GeminiPanel({
           <AlphaBadge size="sm" tooltip={SETTINGS_ALPHA_TOOLTIP} />
         </h3>
         <p className="provider-panel-description text-sm leading-relaxed text-[var(--nim-text-muted)]">
-          Models labeled Antigravity CLI use Google&apos;s coding agent. Sign in from a terminal with <code>agy acp --login</code>. Desktop models use the Google account configured below.
+          Gemini sessions run on Google&apos;s Antigravity CLI (<code>agy</code>). Sign in with <code>agy login</code>.
         </p>
       </div>
 
       <div className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)]">
         <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">
-          Antigravity
+          Antigravity CLI
         </h4>
 
         {status === 'checking' && (
-          <p className="text-[13px] text-[var(--nim-text-muted)]">Looking for Antigravity...</p>
+          <p className="text-[13px] text-[var(--nim-text-muted)]">Looking for the Antigravity CLI...</p>
         )}
 
         {status === 'installed' && (
@@ -343,6 +225,7 @@ export function GeminiPanel({
                 {installPath}
               </code>
             )}
+            <AgySignInSection />
           </div>
         )}
 
@@ -350,13 +233,14 @@ export function GeminiPanel({
           <div>
             <div className="flex items-center gap-2 mb-2">
               <span className="w-2 h-2 rounded-full bg-[var(--nim-warning)] shrink-0" />
-              <span className="text-[13px] text-[var(--nim-text)]">Not found</span>
+              <span className="text-[13px] text-[var(--nim-text)]">Not installed</span>
             </div>
             <p className="text-[13px] text-[var(--nim-text-muted)] mb-3 leading-relaxed">
-              Install Antigravity CLI for native coding sessions or the Antigravity desktop app for language-server models.
+              Install the Antigravity CLI to use Gemini. The button opens a terminal with Google&apos;s install command typed in; press Enter to run it.
             </p>
+            <AgyInstallBlock workspacePath={workspacePath} />
             <button
-              className="inline-flex items-center justify-center py-2 px-4 rounded-md text-sm font-medium cursor-pointer transition-all bg-[var(--nim-surface)] text-[var(--nim-text)] border border-[var(--nim-border)] hover:bg-[var(--nim-surface-hover)]"
+              className="nim-btn-secondary mt-3"
               onClick={() => void check()}
             >
               Check again
@@ -367,14 +251,14 @@ export function GeminiPanel({
         <p className="text-[13px] text-[var(--nim-text-muted)] mt-3 leading-relaxed">
           See{' '}
           <a
-            href={ANTIGRAVITY_URL}
+            href={AGY_DOCS_URL}
             target="_blank"
             rel="noopener noreferrer"
             className="text-[var(--nim-primary)] hover:underline"
           >
-            antigravity.google
+            Google&apos;s Antigravity CLI quickstart
           </a>
-          {' '}for downloads and sign-in.
+          .
         </p>
       </div>
 
@@ -387,14 +271,12 @@ export function GeminiPanel({
 
       {status === 'installed' && (
         <p className="text-[13px] text-[var(--nim-text-muted)] mt-2 leading-relaxed">
-          On by default because Antigravity is installed. Turning it off here is remembered.
+          On by default because the Antigravity CLI is installed. Turning it off here is remembered.
         </p>
       )}
 
       {config.enabled && (
         <>
-          {installPath && !/(^|[\\/])agy(?:\.exe)?$/i.test(installPath) && <GeminiGoogleAuthSection />}
-
           {availableModels && onModelVisibilityToggle && onSetAllVisible && (
             <AvailableModelsSection
               models={availableModels}
@@ -406,21 +288,10 @@ export function GeminiPanel({
             />
           )}
 
-          <div className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)]">
-            <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">File tracking</h4>
-            <p className="text-[13px] text-[var(--nim-text-muted)] leading-relaxed">
-              For desktop models, Nimbalyst performs writes itself, so every edit records the
-              file&apos;s exact contents from before it changed and diff review is precise.
-              Deletes and renames go through shell commands instead; Nimbalyst watches the
-              project folder to catch those, so one can occasionally be attributed to the
-              wrong turn.
-            </p>
-          </div>
-
           <div className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
-            <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">Context usage</h4>
+            <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">Usage</h4>
             <p className="text-[13px] text-[var(--nim-text-muted)] leading-relaxed">
-              Native CLI sessions report token usage when Google supplies it. Desktop models show account quota in the usage indicator.
+              The usage indicator shows your account&apos;s weekly and 5-hour Gemini quota as the Antigravity CLI reports it.
             </p>
           </div>
         </>

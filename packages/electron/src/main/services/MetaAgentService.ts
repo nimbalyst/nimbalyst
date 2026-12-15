@@ -559,10 +559,10 @@ export class MetaAgentService {
   }
 
   /**
-   * A Gemini id without `agy/` is the desktop language-server catalog. When
-   * this install offers agy models, the child runs on agy instead: the matching
-   * family at the effort the id names, or an error naming the agy ids. Without
-   * agy the id is used as given, since the desktop server is the only Gemini.
+   * A Gemini id without `agy/` is a retired desktop language-server id. Gemini
+   * runs only on agy, so the child gets the matching agy family at the effort
+   * the id names, or an error naming the agy ids. With no agy models offered
+   * the Antigravity CLI is not installed, and the error says to install it.
    */
   private async resolveDesktopGeminiModel(
     requested: string,
@@ -578,7 +578,12 @@ export class MetaAgentService {
       console.warn('[MetaAgentService] Could not list offered models to map a desktop Gemini id:', error);
       return { model: requested, provider };
     }
-    if (agyIds.length === 0) return { model: requested, provider };
+    if (agyIds.length === 0) {
+      throw new Error(
+        `${requested} is a Gemini model, and Gemini sessions run on the Antigravity CLI, which is not installed. `
+        + 'Install the Antigravity CLI (Settings > Gemini), or spawn the child on another provider.',
+      );
+    }
     const mapped = agyModelForDesktopId(requested, agyIds);
     if (!mapped) {
       throw new Error(

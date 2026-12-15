@@ -26,8 +26,20 @@ export const sessionErrorAtom = atomFamily((_sessionId: string) =>
     isBedrockToolError?: boolean;
     isServerError?: boolean;
     isCodexAuthRequired?: boolean;
+    isAgyInstallRequired?: boolean;
+    isAgyLoginRequired?: boolean;
     isUsageLimit?: boolean;
   } | null>(null)
+);
+
+/**
+ * Per-session Antigravity CLI action a Gemini turn asked for: install the CLI
+ * or sign in to it. Set from ai:error by sessionTranscriptListeners.ts and
+ * rendered by AgyRequiredNotice at the top of the transcript until the user
+ * dismisses it or the action succeeds.
+ */
+export const agyActionRequiredAtom = atomFamily((_sessionId: string) =>
+  atom<'install' | 'login' | null>(null)
 );
 
 // Note: ExitPlanMode uses inline widget rendering from tool call data via ExitPlanModeWidget

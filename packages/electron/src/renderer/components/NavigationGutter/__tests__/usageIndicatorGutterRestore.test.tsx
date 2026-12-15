@@ -113,8 +113,8 @@ describe('usage popover "Disable" hides via the gutter customization atom', () =
   it('GeminiUsagePopover Disable adds gemini-usage to hiddenGutterItemsAtom', () => {
     const store = createStore();
     store.set(geminiUsageAtom, {
-      fiveHour: { utilization: 10, resetsAt: null },
-      sevenDay: { utilization: 10, resetsAt: null },
+      groups: [{ name: 'Gemini Models', buckets: [{ window: 'weekly', name: 'Weekly', remainingFraction: 0.9, resetsAt: null }] }],
+      available: true,
       lastUpdated: Date.now(),
     });
 

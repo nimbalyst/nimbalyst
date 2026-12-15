@@ -206,7 +206,8 @@ describe('extension agent self-identification (gemini)', () => {
 
   it('buildDevAgentSystemPrompt falls back to a generic identity without a display name', () => {
     const prompt = buildDevAgentSystemPrompt({ provider: 'antigravity-gemini-agent', model: 'gemini-3-flash-agent' });
-    expect(prompt).toContain('You are an AI model served through the Antigravity language server.');
+    expect(prompt).toContain('You are an AI model working inside Nimbalyst.');
+    expect(prompt).not.toContain('language server');
     expect(prompt).not.toContain('gemini-3-flash-agent');
   });
 

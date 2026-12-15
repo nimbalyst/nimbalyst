@@ -39,6 +39,8 @@ describe('native Antigravity sessions', () => {
       });
     }) as typeof spawn;
     provider = new GeminiCodingAgentProvider(spawnFixture);
+    // The fixture stands in for agy; the path only has to resolve.
+    vi.spyOn(GeminiCodingAgentProvider, 'cliPath').mockReturnValue('/usr/local/bin/agy');
     BaseAgentProvider.setTrustChecker(() => ({ trusted: true, mode: 'ask' }));
     configureMcpServers({ mcpServerPort: 12345 });
     await provider.initialize({ model: 'antigravity-gemini-agent:agy/gemini-4-argon-medium' });
@@ -218,11 +220,23 @@ describe('native Antigravity sessions', () => {
     expect(rows.find(r => r.method === 'session/new').params.systemPromptAppend).toContain('saved context');
   });
 
-  it('reports no native commands for a desktop language-server model when agy is not installed', async () => {
+  // Gemini runs only on agy: without it a turn asks for the install and
+  // starts nothing, whatever model id the session saved.
+  it('asks for the Antigravity CLI install when a turn runs without agy', async () => {
     vi.spyOn(GeminiCodingAgentProvider, 'cliPath').mockReturnValue(null);
     await provider.initialize({ model: 'antigravity-gemini-agent:gemini-3-pro' });
-    expect(provider.getAgentCapabilities().slashCommands).toBe(false);
-    expect(provider.getSlashCommands()).toEqual([]);
+    const turn = await collect(provider.sendMessage('hello', undefined, 'host', [], workspace));
+    expect(turn).toEqual([{ type: 'error', isAgyInstallRequired: true, error: expect.stringMatching(/Antigravity CLI/) }]);
+    expect(launches).toEqual([]);
+    expect(await GeminiCodingAgentProvider.getModels()).toEqual([]);
+    expect(GeminiCodingAgentProvider.getDefaultModel()).toBe('antigravity-gemini-agent:agy/default');
+  });
+
+  it('flags a signed-out agy and names agy login', async () => {
+    const turn = await collect(provider.sendMessage('TRIGGER_AUTH_ERROR', undefined, 'host', [], workspace));
+    expect(turn.at(-1)).toEqual({
+      type: 'error', isAuthError: false, isAgyLoginRequired: true, error: expect.stringContaining('agy login'),
+    });
   });
 
   it('carries earlier desktop messages into a new native conversation once', async () => {
@@ -239,11 +253,9 @@ describe('native Antigravity sessions', () => {
     expect(prompts[1]).toBe('again');
   });
 
-  // A desktop language-server id (no agy/) is a prompt-emulated tool loop with
-  // no provider session. With agy installed, a session saved or spawned with
-  // one runs on agy at the effort the id names.
-  it('runs a desktop id on agy at the effort it names when agy is installed', async () => {
-    vi.spyOn(GeminiCodingAgentProvider, 'cliPath').mockReturnValue('/usr/local/bin/agy');
+  // A session saved or spawned with a desktop language-server id (no agy/)
+  // runs on agy at the effort the id names.
+  it('runs a saved desktop id on agy at the effort it names', async () => {
     vi.spyOn(ModelRegistry, 'getCachedModels').mockReturnValue([
       { id: 'antigravity-gemini-agent:agy/gemini-4-argon', name: 'Gemini 4 Argon', provider: 'antigravity-gemini-agent' },
     ]);

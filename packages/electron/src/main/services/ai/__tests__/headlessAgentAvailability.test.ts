@@ -11,7 +11,8 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFile } from 'child_process';
-import { decideAvailability, __resetHeadlessAgentAvailabilityForTests, refreshHeadlessAgentAvailability, getCachedHeadlessAgentAvailability, findCliExecutable, setHeadlessAgentProcessProbeGate } from '../headlessAgentAvailability';
+import { GeminiCodingAgentProvider } from '@nimbalyst/runtime/ai/server/providers/GeminiCodingAgentProvider';
+import { decideAvailability, detectHeadlessAgentInstalled, __resetHeadlessAgentAvailabilityForTests, refreshHeadlessAgentAvailability, getCachedHeadlessAgentAvailability, findCliExecutable, setHeadlessAgentProcessProbeGate } from '../headlessAgentAvailability';
 import { resolveProviderEnabled } from '../modelEnablementFilter';
 
 vi.mock('child_process', async (importOriginal) => ({
@@ -184,28 +185,32 @@ describe('resolveProviderEnabled for detected-default providers', () => {
     expect(resolveProviderEnabled('opencode', undefined)).toBe(false);
   });
 
-  describe('gemini, whose sign-in cannot be probed', () => {
-    const APP = '/Applications/Antigravity.app/Contents/Resources/bin/language_server';
+  describe('gemini, detected on agy presence alone', () => {
+    const APP = '/Users/me/.local/bin/agy';
 
     it('reports signed in on presence alone', () => {
-      // Not an assumption that the user IS signed in — a statement about what
-      // is knowable. Antigravity's credential lives in the macOS keychain, so
-      // the alternatives are a keychain prompt or spawning a ~120MB language
-      // server on every model-list read. A signed-out user gets one clear
-      // error on their first turn instead.
+      // A statement about the default-on rule, not a claim to have checked:
+      // a signed-out user gets the sign-in action on their first turn.
       expect(decideAvailability('antigravity-gemini-agent', { executablePath: APP }))
         .toEqual({ installed: true, signedIn: true, signInState: 'unknown', executablePath: APP });
     });
 
-    it('is unavailable when Antigravity is not installed', () => {
+    it('is unavailable when agy is not installed', () => {
       expect(decideAvailability('antigravity-gemini-agent', {}))
         .toEqual({ installed: false, signedIn: false, signInState: 'unknown' });
     });
 
+    it('finds Gemini through the agy path only', () => {
+      const cliPath = vi.spyOn(GeminiCodingAgentProvider, 'cliPath').mockReturnValue(null);
+      expect(detectHeadlessAgentInstalled('antigravity-gemini-agent')).toBeUndefined();
+      cliPath.mockReturnValue(APP);
+      expect(detectHeadlessAgentInstalled('antigravity-gemini-agent')).toBe(APP);
+    });
+
     it('still lets an explicit choice win on every launch', () => {
       // The same second-launch property as the CLI agents. Detection here is
-      // even more eager (presence alone), so it matters more that it can never
-      // overwrite a user who turned Gemini off.
+      // presence alone, so it matters more that it can never overwrite a user
+      // who turned Gemini off.
       __resetHeadlessAgentAvailabilityForTests({
         'antigravity-gemini-agent': { installed: true, signedIn: true, executablePath: APP },
       });

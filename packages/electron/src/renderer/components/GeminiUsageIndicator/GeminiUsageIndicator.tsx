@@ -1,10 +1,9 @@
 /**
  * GeminiUsageIndicator - Circular progress indicator for Gemini usage
  *
- * Displays the most-constrained model quota as a circular progress ring in the
- * navigation gutter. Clicking opens a popover with full details. Error states
- * (including "server not started yet") render as a blank ("--") indicator with
- * hover details -- the chip never crashes when the snapshot is unavailable.
+ * Displays the most-used Antigravity CLI quota bucket as a ring in the
+ * navigation gutter. Clicking opens a popover with every group. With no data
+ * the ring shows "--" and the reason is in the tooltip.
  */
 
 import React, { useState, useRef, useCallback } from 'react';
@@ -12,7 +11,9 @@ import { useAtomValue } from 'jotai';
 import {
   geminiUsageAtom,
   geminiUsageAvailableAtom,
-  geminiUsageSessionColorAtom,
+  mostConstrainedBucket,
+  bucketUtilization,
+  utilizationColor,
   formatResetTime,
 } from '../../store/atoms/geminiUsageAtoms';
 import { GeminiUsagePopover } from './GeminiUsagePopover';
@@ -28,7 +29,6 @@ interface GeminiUsageIndicatorProps {
 export const GeminiUsageIndicator: React.FC<GeminiUsageIndicatorProps> = ({ className }) => {
   const usage = useAtomValue(geminiUsageAtom);
   const isAvailable = useAtomValue(geminiUsageAvailableAtom);
-  const sessionColor = useAtomValue(geminiUsageSessionColorAtom);
 
   const [isPopoverOpen, setIsPopoverOpen] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -45,10 +45,10 @@ export const GeminiUsageIndicator: React.FC<GeminiUsageIndicatorProps> = ({ clas
     return null;
   }
 
-  const hasLoadError = Boolean(usage?.error);
-  const utilization = hasLoadError ? 0 : usage?.fiveHour?.utilization ?? 0;
+  const bucket = mostConstrainedBucket(usage);
+  const limitsAvailable = bucket !== null;
+  const utilization = bucketUtilization(bucket);
   const strokeDashoffset = RING_CIRCUMFERENCE * (1 - utilization / 100);
-  const limitsAvailable = !hasLoadError && (usage?.limitsAvailable ?? true);
 
   const colorClasses: Record<string, string> = {
     green: 'stroke-green-500',
@@ -56,19 +56,11 @@ export const GeminiUsageIndicator: React.FC<GeminiUsageIndicatorProps> = ({ clas
     red: 'stroke-red-500',
     muted: 'stroke-nim-muted',
   };
+  const strokeColor = colorClasses[limitsAvailable ? utilizationColor(utilization) : 'muted'];
 
-  const effectiveSessionColor = limitsAvailable ? sessionColor : 'muted';
-  const strokeColor = colorClasses[effectiveSessionColor] || colorClasses.muted;
-
-  const tooltipContent = usage?.notStarted
-    ? usage.error || 'Gemini usage will appear after your first request'
-    : usage?.error
-      ? `Gemini usage unavailable: ${usage.error}`
-      : usage
-        ? limitsAvailable
-          ? `Gemini: ${Math.round(utilization)}% (resets ${formatResetTime(usage.fiveHour.resetsAt)})`
-          : 'Gemini usage (limits unavailable)'
-        : 'Gemini usage unavailable';
+  const tooltipContent = bucket
+    ? `Gemini: ${Math.round(utilization)}% of ${bucket.name} used (resets ${formatResetTime(bucket.resetsAt)})`
+    : usage?.error || 'Gemini usage unavailable';
 
   return (
     <div className={`relative ${className || ''}`}>

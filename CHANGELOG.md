@@ -10,15 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- Settings > Gemini and Gemini chats offer to install the Antigravity CLI, opening a terminal with Google's install command ready to run, and to sign in with `agy login`
 
 ### Changed
 <!-- Changes to existing functionality go here -->
-- With the Antigravity CLI installed, the Gemini model menu lists only the CLI's models, and Gemini coordinator sessions and read- or write-scoped child sessions run on the CLI
+- Gemini runs only on the Antigravity CLI, including coordinator sessions and read- or write-scoped child sessions; the Gemini usage meter shows the CLI's weekly and 5-hour quota per model group
 
 ### Fixed
 <!-- Bug fixes go here -->
-- A Gemini session saved or spawned with an Antigravity desktop model id runs on the Antigravity CLI when it is installed, instead of on the desktop server, which dropped every earlier turn from the conversation
-- Gemini sessions on the Antigravity desktop server keep their earlier turns in context
+- A Gemini session saved or spawned with an Antigravity desktop model id runs on the Antigravity CLI, instead of on the desktop server, which dropped every earlier turn from the conversation
 - A session chip copied from a transcript pastes as a session mention instead of its title and phase
 - Installed builds no longer open the Chrome DevTools debugging port, unless `NIMBALYST_CDP_PORT` is set.
 - Resetting or replacing a tracker type in a second project window asks for confirmation again, instead of deleting it unasked
@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 <!-- Removed features go here -->
+- Gemini sessions on the Antigravity desktop language server, and the Google sign-in and account switcher in Settings > Gemini that served them
 
 ## [0.86.4] - 2026-12-14
 

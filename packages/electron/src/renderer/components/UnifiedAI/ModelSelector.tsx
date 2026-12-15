@@ -122,19 +122,15 @@ export function ModelSelector({
   const loadRequestRef = React.useRef(0);
   /**
    * `background` keeps the current list on screen (no loading row) so an open
-   * menu updates in place. `startGeminiServer` is passed only when the menu
-   * opens: that is one of the two explicit actions that may start the Gemini
-   * language server (D14, #1895).
+   * menu updates in place.
    */
   const loadModels = React.useCallback(async (
-    options: { background?: boolean; startGeminiServer?: boolean } = {},
+    options: { background?: boolean } = {},
   ) => {
     const requestId = ++loadRequestRef.current;
     if (!options.background) setLoading(true);
     try {
-      const response = options.startGeminiServer
-        ? await window.electronAPI.aiGetModels({ startGeminiServer: true })
-        : await window.electronAPI.aiGetModels();
+      const response = await window.electronAPI.aiGetModels();
       // A later read (open, announced change) supersedes this one.
       if (requestId !== loadRequestRef.current) return;
       if (response.success && response.grouped) {
@@ -179,7 +175,7 @@ export function ModelSelector({
   useEffect(() => {
     const opened = isOpen && !wasOpenRef.current;
     wasOpenRef.current = isOpen;
-    if (opened) void loadModels({ background: true, startGeminiServer: true });
+    if (opened) void loadModels({ background: true });
   }, [isOpen, loadModels]);
 
   const catalogChange = useAtomValue(modelCatalogChangeAtom);

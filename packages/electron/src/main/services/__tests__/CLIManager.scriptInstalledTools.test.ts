@@ -51,6 +51,11 @@ import * as os from 'os';
 import * as path from 'path';
 import { CLIManager } from '../CLIManager';
 
+function installStrategyHandler() {
+  const call = safeHandleMock.mock.calls.find(([channel]) => channel === 'cli:getInstallStrategy');
+  return call?.[1] as (event: unknown, tool: string) => Promise<{ kind: string; command: string } | null>;
+}
+
 /** A spawn stub that answers `--version` with `output` and exit code 0. */
 function spawnVersion(output: string) {
   let stdoutHandler: ((data: string) => void) | undefined;
@@ -117,5 +122,25 @@ describe('CLIManager script-installed tools', () => {
     await expect(manager.upgrade('grok-build' as any)).rejects.toThrow(
       /not an npm package.*x\.ai\/cli\/install\.sh/s
     );
+  });
+  it('offers the Antigravity CLI install command for the current platform', async () => {
+    new CLIManager();
+    const handler = installStrategyHandler();
+    const mac = await handler({}, 'antigravity-gemini-agent');
+    expect(mac?.command).toBe('curl -fsSL https://antigravity.google/cli/install.sh | bash');
+    expect(mac).not.toHaveProperty('windowsCommand');
+
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const win = await handler({}, 'antigravity-gemini-agent');
+    expect(win?.command).toBe('irm https://antigravity.google/cli/install.ps1 | iex');
+  });
+
+  it('finds agy in ~/.local/bin when PATH lacks it', async () => {
+    const agyPath = path.join(os.homedir(), '.local', 'bin', 'agy');
+    existsSyncMock.mockImplementation((p: string) => p === agyPath);
+    spawnMock.mockImplementation(() => spawnVersion('agy 1.5.31\n'));
+    const result = await new CLIManager().checkInstallation('antigravity-gemini-agent' as any);
+    expect(result.installed).toBe(true);
+    expect(result.path).toBe(agyPath);
   });
 });

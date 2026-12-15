@@ -2459,10 +2459,13 @@ export class MessageStreamingHandler {
             safeSend(event, 'ai:error', {
               sessionId: session.id,
               message: errorMsg,
-              isAuthError: chunk.isAuthError || false,
+              // An agy sign-in error is Gemini's, not Claude's login.
+              isAuthError: (chunk.isAuthError && !chunk.isAgyLoginRequired) || false,
               isBedrockToolError,
               isServerError,
               isCodexAuthRequired: chunk.isCodexAuthRequired || false,
+              isAgyInstallRequired: chunk.isAgyInstallRequired || false,
+              isAgyLoginRequired: chunk.isAgyLoginRequired || false,
               isUsageLimit: chunk.usageLimitType !== undefined,
             });
             if (chunk.usageLimitResetsAtMs !== undefined) {
@@ -2470,8 +2473,8 @@ export class MessageStreamingHandler {
                 .catch(error => logger.main.error('[AIService] Failed to schedule usage-limit resume:', error));
             }
 
-            // An in-band 'error' chunk from a tool-loop agent (Gemini's only
-            // failure-settle path) does NOT throw, so the outer catch never runs
+            // An in-band 'error' chunk from a tool-loop agent (an extension
+            // agent's only failure-settle path) does NOT throw, so the outer catch never runs
             // and the session would never move off 'running'. Without a terminal
             // transition no session:error fires, a spawned child stays 'running'
             // forever and a meta-agent waits on it indefinitely while it holds a
@@ -2482,7 +2485,7 @@ export class MessageStreamingHandler {
             // meta-agent child is already settled by the queued-prompt chain
             // (onChainSettled -> endSession); adding our own terminal transition
             // on top would emit a second, contradictory notification to the
-            // parent. A direct Gemini chat that errors in-band has no other
+            // parent. A direct tool-loop chat that errors in-band has no other
             // settle path, so without this it stays 'running'.
             if (
               isToolLoopSession
@@ -2984,10 +2987,9 @@ export class MessageStreamingHandler {
 
       await codexQuestionTurns.end(questionTurn);
 
-      // A Gemini turn ran, so the Antigravity language server is up. Wake the
-      // usage poller, which deliberately never starts the server itself and so
-      // otherwise shows a muted chip forever. Fire-and-forget: a usage refresh
-      // must never delay or fail a turn.
+      // A Gemini turn completed: refresh the usage meter from `agy usage`
+      // (throttled to one read a minute inside the service). Fire-and-forget:
+      // a usage refresh must never delay or fail a turn.
       if (session?.provider === 'antigravity-gemini-agent') {
         void geminiUsageService.recordActivity().catch(() => {
           /* usage display only */

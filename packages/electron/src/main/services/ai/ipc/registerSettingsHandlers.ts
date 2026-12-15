@@ -13,7 +13,7 @@ import { registerAgentReadinessHandlers } from '.././agentReadinessRuntime';
 import { resolveProviderEnabled } from '.././modelEnablementFilter';
 import { isExtensionAgentProvider } from '.././providerResolution';
 import { type AIServiceContext } from './AIServiceContext';
-import { GeminiAntigravityProvider, GeminiCodingAgentProvider, ModelRegistry, OpenAICodexProvider } from '@nimbalyst/runtime/ai/server';
+import { GeminiCodingAgentProvider, ModelRegistry, OpenAICodexProvider } from '@nimbalyst/runtime/ai/server';
 import { BrowserWindow } from 'electron';
 
 /**
@@ -226,8 +226,7 @@ export function registerSettingsHandlers(ctx: AIServiceContext): void {
 
     // Get the appropriate API key based on provider.
     // Extension-agent providers (aiAgentProviders contributions) handle their
-    // own auth inside the extension's backend module (e.g. Antigravity rides
-    // ~/.gemini OAuth via AntigravityServerManager.hasGeminiAuth). On the host
+    // own auth inside the extension's backend module. On the host
     // side we treat them as 'not-required' and return success: the extension's
     // own backend healthcheck would be the ideal probe, but that contract
     // sits behind the seed PR's coordinated host scaffolding work. For now,
@@ -272,7 +271,7 @@ export function registerSettingsHandlers(ctx: AIServiceContext): void {
           apiKey = 'not-required';
           break;
         case 'antigravity-gemini-agent':
-          // Antigravity app login only; no API key to test.
+          // `agy login` only; no API key to test.
           apiKey = 'not-required';
           break;
         case 'lmstudio':
@@ -288,18 +287,14 @@ export function registerSettingsHandlers(ctx: AIServiceContext): void {
       }
     }
 
-    // Gemini's connectivity probe is the presence of the Antigravity install.
-    // Deliberately NOT a live turn: the alternative is spawning a ~120MB
-    // language server from a settings button, and a signed-out user would
-    // still pass an install check either way -- sign-in cannot be read
-    // without a keychain prompt (see headlessAgentAvailability.ts). So the
-    // check answers exactly what it can, and says so when it fails.
+    // Gemini's connectivity probe is the presence of the Antigravity CLI.
+    // Sign-in shows in the Gemini settings panel (`agy login --status`).
     if (provider === 'antigravity-gemini-agent') {
-      return GeminiCodingAgentProvider.cliPath() || GeminiAntigravityProvider.isInstalled()
+      return GeminiCodingAgentProvider.cliPath()
         ? { success: true, provider }
         : {
           success: false,
-          error: 'Install Antigravity CLI or the Antigravity desktop app to use Gemini.',
+          error: 'Install the Antigravity CLI to use Gemini.',
         };
     }
 

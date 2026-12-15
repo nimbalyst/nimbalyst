@@ -470,10 +470,8 @@ export function SettingsView({
     loadSettings();
   }, []);
 
-  // #1895, D14: opening the Gemini page is one of the two actions that may
-  // start the Antigravity language server, so its models can be listed. While
-  // the page is open, a catalog change announced by main re-reads the list
-  // (without asking for a start again).
+  // #1895: opening the Gemini page lists its models; while the page is open, a
+  // catalog change announced by main re-reads the list.
   const modelCatalogChange = useAtomValue(modelCatalogChangeAtom);
   const geminiPageOpen = scope === 'application' && selectedCategory === 'antigravity-gemini-agent';
   useEffect(() => {
@@ -482,7 +480,7 @@ export function SettingsView({
       background: true,
       setLoading,
       setAvailableModels,
-      getAllModels: () => window.electronAPI.aiGetAllModels({ startGeminiServer: true }),
+      getAllModels: () => window.electronAPI.aiGetAllModels(),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [geminiPageOpen]);

@@ -355,8 +355,7 @@ export class ModelRegistry {
 
   /**
    * Run `listener` when a provider learns that its catalog changed outside a
-   * read (the Gemini language server came up, a Codex ACP session reported
-   * its models). The host uses it to tell open model menus to re-read (#1895).
+   * read (a Codex ACP session reported its models). The host uses it to tell open model menus to re-read (#1895).
    */
   static onCatalogChanged(listener: (provider: AIProviderType) => void): () => void {
     this.catalogListeners.add(listener);

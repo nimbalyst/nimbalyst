@@ -23,6 +23,7 @@
 import { store } from '@nimbalyst/runtime/store';
 import { updateSessionStoreAtom, sessionPromptAdditionsAtom } from '../atoms/sessions';
 import {
+  agyActionRequiredAtom,
   sessionErrorAtom,
   sessionQueuedPromptsAtom,
   sessionStoppedPromptsAtom,
@@ -73,13 +74,18 @@ export function initSessionTranscriptListeners(): () => void {
       isBedrockToolError?: boolean;
       isServerError?: boolean;
       isCodexAuthRequired?: boolean;
+      isAgyInstallRequired?: boolean;
+      isAgyLoginRequired?: boolean;
       isUsageLimit?: boolean;
     }) => {
-      const { sessionId, message, isAuthError, isBedrockToolError, isServerError, isCodexAuthRequired, isUsageLimit } = data;
+      const { sessionId, message, isAuthError, isBedrockToolError, isServerError, isCodexAuthRequired, isAgyInstallRequired, isAgyLoginRequired, isUsageLimit } = data;
       if (!sessionId) return;
 
       // Set the error in the atom - SessionTranscript will read it and display
-      store.set(sessionErrorAtom(sessionId), { message, isAuthError, isBedrockToolError, isServerError, isCodexAuthRequired, isUsageLimit });
+      store.set(sessionErrorAtom(sessionId), { message, isAuthError, isBedrockToolError, isServerError, isCodexAuthRequired, isAgyInstallRequired, isAgyLoginRequired, isUsageLimit });
+      if (isAgyInstallRequired || isAgyLoginRequired) {
+        store.set(agyActionRequiredAtom(sessionId), isAgyInstallRequired ? 'install' : 'login');
+      }
 
       // Signal stream completion so awaiters (e.g. superLoopBlockedFeedback) unblock
       store.set(streamCompletionSignalAtom(sessionId), (prev) => prev + 1);

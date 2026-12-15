@@ -463,37 +463,35 @@ describe('AI input menu handoff', () => {
 });
 
 // #1895: a mounted picker must show what main would answer when the menu
-// opens, and re-read when main announces a provider's catalog changed. Only
-// the open asks main to start the Gemini language server (D14).
+// opens, and re-read when main announces a provider's catalog changed.
 describe('model picker catalog freshness (#1895)', () => {
   const catalog = (name: string) => ({
     success: true,
     grouped: { 'antigravity-gemini-agent': [{ id: `antigravity-gemini-agent:${name}`, name, provider: 'antigravity-gemini-agent' }] },
   });
 
-  it('re-reads on open with the start flag; the mount read passes none', async () => {
-    const aiGetModels = vi.fn().mockResolvedValue(catalog('Gemini (Desktop default)'));
+  it('re-reads the catalog when the menu opens', async () => {
+    const aiGetModels = vi.fn().mockResolvedValue(catalog('Gemini Flash (Antigravity CLI)'));
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: { aiGetModels } });
 
-    renderModelSelector(<ModelSelector currentModel="antigravity-gemini-agent:flash-auto" onModelChange={() => {}} />, true);
+    renderModelSelector(<ModelSelector currentModel="antigravity-gemini-agent:agy/gemini-flash" onModelChange={() => {}} />, true);
     await waitFor(() => expect(aiGetModels).toHaveBeenCalledTimes(1));
     expect(aiGetModels.mock.calls[0]).toEqual([]);
 
     fireEvent.click(screen.getByTestId('model-picker'));
     await waitFor(() => expect(aiGetModels).toHaveBeenCalledTimes(2));
-    expect(aiGetModels.mock.calls[1]).toEqual([{ startGeminiServer: true }]);
     // The re-read keeps the list on screen rather than a loading row.
     expect(screen.queryByText('Loading models...')).toBeNull();
   });
 
   it('updates an open menu in place once when main announces a catalog change', async () => {
-    const aiGetModels = vi.fn().mockResolvedValue(catalog('Gemini (Desktop default)'));
+    const aiGetModels = vi.fn().mockResolvedValue(catalog('Gemini Flash (Antigravity CLI)'));
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: { aiGetModels } });
     const testStore = createStore();
 
-    renderModelSelector(<ModelSelector currentModel="antigravity-gemini-agent:flash-auto" onModelChange={() => {}} />, true, testStore);
+    renderModelSelector(<ModelSelector currentModel="antigravity-gemini-agent:agy/gemini-flash" onModelChange={() => {}} />, true, testStore);
     fireEvent.click(screen.getByTestId('model-picker'));
-    await screen.findByRole('button', { name: 'Gemini (Desktop default)' });
+    await screen.findByRole('button', { name: 'Gemini Flash (Antigravity CLI)' });
     const callsBefore = aiGetModels.mock.calls.length;
 
     aiGetModels.mockResolvedValue(catalog('Gemini 4 Carbon'));
@@ -504,15 +502,13 @@ describe('model picker catalog freshness (#1895)', () => {
     expect(await screen.findByRole('button', { name: 'Gemini 4 Carbon' })).toBeTruthy();
     expect(screen.getByRole('menu')).toBeTruthy();
     expect(aiGetModels.mock.calls.length).toBe(callsBefore + 1);
-    // An announced change is not an explicit open: it never asks for a start.
-    expect(aiGetModels.mock.calls.at(-1)).toEqual([]);
   });
 
   it('keeps the highlighted option when an open menu refreshes', async () => {
     const two = {
       success: true,
       grouped: { 'antigravity-gemini-agent': [
-        { id: 'antigravity-gemini-agent:flash-auto', name: 'Gemini Flash', provider: 'antigravity-gemini-agent' },
+        { id: 'antigravity-gemini-agent:agy/gemini-flash', name: 'Gemini Flash', provider: 'antigravity-gemini-agent' },
         { id: 'antigravity-gemini-agent:gemini-4-neon', name: 'Gemini 4 Neon', provider: 'antigravity-gemini-agent' },
       ] },
     };
@@ -520,7 +516,7 @@ describe('model picker catalog freshness (#1895)', () => {
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: { aiGetModels } });
     const testStore = createStore();
 
-    renderModelSelector(<ModelSelector currentModel="antigravity-gemini-agent:flash-auto" onModelChange={() => {}} />, true, testStore);
+    renderModelSelector(<ModelSelector currentModel="antigravity-gemini-agent:agy/gemini-flash" onModelChange={() => {}} />, true, testStore);
     fireEvent.click(screen.getByTestId('model-picker'));
     const flash = await screen.findByRole('button', { name: 'Gemini Flash' });
     await waitFor(() => expect(document.activeElement).toBe(flash));

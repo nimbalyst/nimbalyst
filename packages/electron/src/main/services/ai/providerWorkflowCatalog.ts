@@ -41,9 +41,8 @@ export interface ProviderWorkflowCatalogDeps {
   cachedCatalog?: () => { commands: string[]; skills: string[]; descriptions?: Record<string, string> };
   /**
    * The session's model, for a provider whose transports differ in what they
-   * support (Gemini: `agy/*` runs `agy acp` and has native commands; other
-   * models run the language server and have none). Only consulted when there
-   * is no live instance; a live instance already knows its model.
+   * support. Only consulted when there is no live instance; a live instance
+   * already knows its model.
    */
   model?: string | null;
 }

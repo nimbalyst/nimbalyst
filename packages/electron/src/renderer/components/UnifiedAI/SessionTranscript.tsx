@@ -29,6 +29,7 @@ import { AgentTranscriptPanel } from '@nimbalyst/runtime/ui/AgentTranscript/comp
 import type { TranscriptFileLocation } from '@nimbalyst/runtime/ui/AgentTranscript/components/MarkdownRenderer';
 import { ClaudeCliTerminalStrip } from './ClaudeCliTerminalStrip';
 import { ClaudeCliNotInstalledNotice } from './ClaudeCliNotInstalledNotice';
+import { AgyRequiredNotice } from './AgyRequiredNotice';
 import type { HunkSelection, InteractiveWidgetHost, PermissionScope } from '@nimbalyst/runtime/ui/AgentTranscript/components/CustomToolWidgets/InteractiveWidgetHost';
 import { throwUnlessAnswerAccepted } from '@nimbalyst/runtime/ui/AgentTranscript/components/CustomToolWidgets/InteractiveWidgetHost';
 import type { TodoItem } from '@nimbalyst/runtime/ui/AgentTranscript/types';
@@ -926,7 +927,9 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         // that opens the Codex auth section in settings; the raw error string
         // becomes the widget's fallback subtitle.
         const extra: Partial<TranscriptViewMessage> = {};
-        if (sessionError.isAuthError) extra.isAuthError = true;
+        // An agy sign-in error is not a Claude login: AgyRequiredNotice offers
+        // the Gemini sign-in, so the Claude login widget must not render.
+        if (sessionError.isAuthError && !sessionError.isAgyLoginRequired) extra.isAuthError = true;
         if (sessionError.isCodexAuthRequired) extra.isCodexAuthRequired = true;
         const errorMessage = makeOptimisticError(
           `Error: ${sessionError.message}`,
@@ -2718,6 +2721,11 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
           panel variant. */}
       {provider === 'claude-code-cli' && claudeCliInstalled === false && (
         <ClaudeCliNotInstalledNotice variant="banner" />
+      )}
+
+      {/* Gemini turn blocked on the Antigravity CLI: install or sign in. */}
+      {provider === 'antigravity-gemini-agent' && (
+        <AgyRequiredNotice sessionId={sessionId} workspacePath={workspacePath} />
       )}
 
       {/* Main transcript area - hidden when collapsed.

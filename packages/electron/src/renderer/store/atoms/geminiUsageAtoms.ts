@@ -1,10 +1,9 @@
 /**
- * Atoms for Gemini (Antigravity) usage tracking
+ * Atoms for the Gemini usage meter.
  *
- * These atoms store usage data read from the Antigravity language server
- * module's getUsageSnapshot RPC, including a most-constrained model quota
- * (primary ring) and the next-most-constrained (secondary ring). Degrades to a
- * muted "--" state when the language server is not running.
+ * The data is account quota from the Antigravity CLI (`agy usage --json`),
+ * read by main/services/GeminiUsageService.ts: quota groups, each with a
+ * weekly and a 5-hour bucket of remaining fraction and reset time.
  */
 
 import { atom } from 'jotai';
@@ -12,97 +11,90 @@ import { formatResetTime } from './claudeUsageAtoms';
 
 export { formatResetTime };
 
-export interface GeminiUsageAccount {
-  email: string | null;
-  name: string | null;
-  planName: string | null;
-  tier: string | null;
+export interface GeminiUsageBucket {
+  window: string;
+  name: string;
+  remainingFraction: number;
+  resetsAt: string | null;
+}
+
+export interface GeminiUsageGroup {
+  name: string;
+  description?: string;
+  buckets: GeminiUsageBucket[];
 }
 
 export interface GeminiUsageData {
-  fiveHour: {
-    utilization: number; // 0-100 percentage
-    resetsAt: string | null; // ISO timestamp
-  };
-  sevenDay: {
-    utilization: number;
-    resetsAt: string | null;
-  };
-  account?: GeminiUsageAccount;
-  credits?: {
-    hasCredits: boolean;
-    unlimited: boolean;
-    balance: number | null;
-  };
-  tokenUsage?: {
-    totalTokens: number;
-    lastTokens: number | null;
-  };
-  limitsAvailable?: boolean;
-  available?: boolean;
-  lastUpdated: number; // Unix timestamp
+  groups: GeminiUsageGroup[];
+  available: boolean;
+  lastUpdated: number;
   error?: string;
-  /** True when the backend module has not started yet (benign idle state, not an error). */
-  notStarted?: boolean;
-  /** True when no Google account is signed in. */
-  signedOut?: boolean;
+  notInstalled?: boolean;
 }
 
 export const geminiUsageAtom = atom<GeminiUsageData | null>(null);
 
 /**
- * Counter bumped on `gemini-auth:updated` and `gemini-auth:login-completed`.
- * Updated by store/listeners/geminiUsageListeners.ts. The Gemini settings
- * panel re-fetches `gemini-auth:status` when it changes (counter-atom pattern
- * in docs/IPC_LISTENERS.md).
+ * The usage payload main sends, checked before it reaches the atom. A main
+ * process older than this renderer (a dev reload before a restart) sends the
+ * previous language-server shape with no `groups`; reading that as quota
+ * crashed the gutter. Anything without well-formed groups becomes no groups.
  */
-export const geminiAuthVersionAtom = atom(0);
-
-/** Error from the most recent Google sign-in attempt, or null when it succeeded. */
-export const geminiLoginErrorAtom = atom<string | null>(null);
+export function normalizeGeminiUsage(raw: unknown): GeminiUsageData | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const data = raw as Partial<GeminiUsageData>;
+  const groups = (Array.isArray(data.groups) ? data.groups : [])
+    .filter((group): group is GeminiUsageGroup => !!group && typeof group.name === 'string' && Array.isArray(group.buckets))
+    .map((group) => ({
+      ...group,
+      buckets: group.buckets.filter((bucket) => !!bucket && typeof bucket.remainingFraction === 'number'),
+    }));
+  return {
+    groups,
+    available: data.available === true,
+    lastUpdated: typeof data.lastUpdated === 'number' ? data.lastUpdated : 0,
+    ...(typeof data.error === 'string' ? { error: data.error } : {}),
+    ...(data.notInstalled === true ? { notInstalled: true } : {}),
+  };
+}
 
 // Rail visibility of the usage indicator is governed by the NavigationGutter
 // customization set (the single source of truth). Read it with
 // `useAtomValue(hiddenGutterItemsAtom)` and toggle it with
 // `useSetAtom(toggleGutterItemHiddenAtom)({ id: 'gemini-usage', hidden })` from
-// `store/atoms/appSettings`. The gutter's right-click "Show Gemini Usage" /
-// "Customize Gutter…" / "Show All" affordances read the same set, so hiding the
-// indicator always has a matching rail-side restore. (The legacy
-// `ai.showGeminiUsageIndicator` setting is inert -- kept only for the one-shot
-// `usageIndicatorsMigratedToGutter` migration in main/utils/store.ts.)
+// `store/atoms/appSettings`. (The legacy `ai.showGeminiUsageIndicator` setting
+// is inert -- kept only for the one-shot `usageIndicatorsMigratedToGutter`
+// migration in main/utils/store.ts.)
 
+/** The most-used bucket across every group, which drives the gutter ring. */
+export function mostConstrainedBucket(usage: GeminiUsageData | null): GeminiUsageBucket | null {
+  let worst: GeminiUsageBucket | null = null;
+  for (const group of usage?.groups ?? []) {
+    for (const bucket of group.buckets) {
+      if (!worst || bucket.remainingFraction < worst.remainingFraction) worst = bucket;
+    }
+  }
+  return worst;
+}
+
+/** Used percentage (0-100) for a bucket. */
+export function bucketUtilization(bucket: GeminiUsageBucket | null): number {
+  if (!bucket) return 0;
+  return Math.max(0, Math.min(100, (1 - bucket.remainingFraction) * 100));
+}
+
+export function utilizationColor(utilization: number): 'green' | 'yellow' | 'red' {
+  if (utilization >= 80) return 'red';
+  if (utilization >= 50) return 'yellow';
+  return 'green';
+}
+
+/**
+ * Show the indicator once agy has reported quota, or when a read failed with
+ * agy installed (so the reason is one click away). Hidden without agy.
+ */
 export const geminiUsageAvailableAtom = atom((get) => {
   const usage = get(geminiUsageAtom);
-  if (!usage) return false;
-  // Keep the indicator visible for load failures so users can see the reason in tooltip/popover.
-  if (usage.error) return true;
-  // Show if we have actual usage data (utilization or reset times), or credits info.
-  const hasUsageData =
-    usage.fiveHour.utilization > 0 ||
-    usage.sevenDay.utilization > 0 ||
-    Boolean(usage.fiveHour.resetsAt) ||
-    Boolean(usage.sevenDay.resetsAt) ||
-    Boolean(usage.signedOut) ||
-    Boolean(usage.account?.email);
-  const hasCreditsData = Boolean(usage.credits?.hasCredits) || usage.credits?.balance !== null;
-  const hasTokenUsage = (usage.tokenUsage?.totalTokens ?? 0) > 0;
-  return hasUsageData || hasCreditsData || hasTokenUsage;
-});
-
-export const geminiUsageSessionColorAtom = atom((get) => {
-  const usage = get(geminiUsageAtom);
-  if (!usage) return 'muted';
-  const util = usage.fiveHour.utilization;
-  if (util >= 80) return 'red';
-  if (util >= 50) return 'yellow';
-  return 'green';
-});
-
-export const geminiUsageWeeklyColorAtom = atom((get) => {
-  const usage = get(geminiUsageAtom);
-  if (!usage) return 'muted';
-  const util = usage.sevenDay.utilization;
-  if (util >= 80) return 'red';
-  if (util >= 50) return 'yellow';
-  return 'green';
+  if (!usage || usage.notInstalled) return false;
+  return usage.groups.some((g) => g.buckets.length > 0) || Boolean(usage.error);
 });

@@ -90,19 +90,13 @@ describe('usage popover elapsed time', () => {
     }
   });
 
-  it('shows no elapsed percentage or limit ratio for Gemini, whose quota durations are unknown', () => {
+  it('asks main for a Gemini usage read once when the popover opens', () => {
     const store = createStore();
-    store.set(geminiUsageAtom, {
-      fiveHour: { utilization: 20, resetsAt: new Date(fixedNow.getTime() + fiveHours * 0.51).toISOString() },
-      sevenDay: { utilization: 20, resetsAt: new Date(fixedNow.getTime() + sevenDays * 0.51).toISOString() },
-      lastUpdated: fixedNow.getTime(), notStarted: false,
-    } as never);
-    render(<Provider store={store}><GeminiUsagePopover {...popoverProps} /></Provider>);
-    for (const heading of ['Session', 'Secondary']) {
-      const section = screen.getByText(heading).closest('.gemini-usage-section');
-      expect(section?.textContent).toContain('Resets in');
-      expect(section?.textContent).not.toMatch(/passed|Limit ratio/);
-    }
+    store.set(geminiUsageAtom, { groups: [], available: true, lastUpdated: fixedNow.getTime() });
+    const onRefresh = vi.fn(async () => {});
+    const { rerender } = render(<Provider store={store}><GeminiUsagePopover {...popoverProps} onRefresh={onRefresh} /></Provider>);
+    rerender(<Provider store={store}><GeminiUsagePopover {...popoverProps} onRefresh={onRefresh} /></Provider>);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 
   it('clamps elapsed time at both reset boundaries and omits invalid reset data', () => {

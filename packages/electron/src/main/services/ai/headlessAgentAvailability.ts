@@ -18,24 +18,18 @@
  * signed out, and enabling on mere presence puts an agent in the model picker
  * that fails on the user's first turn.
  *
- * Gemini is the exception, and deliberately so. Antigravity is a vendor app at
- * a fixed path rather than a CLI on PATH, and its sign-in state is not on disk:
- * the credential is in the macOS keychain (service `gemini`, account
- * `antigravity`). Reading it would raise a keychain prompt, and the only other
- * way to ask is to spawn the ~120MB language server — too heavy for an
- * enablement gate that runs on every model-list read. So Gemini is detected on
- * presence, and a signed-out user gets one clear error on their first turn
- * instead (`GeminiAntigravityProvider.NOT_SIGNED_IN_MESSAGE`). Note this is
- * only marginally weaker than the CLI probes, which also match sign-out
- * negatively and answer "yes" to anything they do not recognize.
+ * Gemini is detected on presence of the Antigravity CLI (`agy`) alone: a
+ * signed-out user gets one sign-in action
+ * on their first turn instead, and the settings panel shows the sign-in state
+ * from `agy login --status`. Presence-only keeps Gemini on by default for
+ * everyone who has agy installed.
  */
 
 import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { resolveAgyBinaryPath } from '@nimbalyst/runtime/ai/server/providers/geminiAntigravity/agyModels';
-import { AntigravityServerManager } from '@nimbalyst/runtime/ai/server/providers/geminiAntigravity/AntigravityServerManager';
+import { GeminiCodingAgentProvider } from '@nimbalyst/runtime/ai/server/providers/GeminiCodingAgentProvider';
 import { scrubProviderApiKeys } from '@nimbalyst/runtime/ai/server/providerApiKeyScrub';
 
 export type HeadlessAgentId = 'grok-build' | 'cursor-agent' | 'antigravity-gemini-agent';
@@ -63,8 +57,8 @@ interface CliProbeSpec {
 }
 
 /**
- * A vendor application at a fixed absolute path, with no probeable sign-in.
- * Presence of the binary is the whole signal. See the module header.
+ * An agent whose presence is the whole signal (Gemini's agy). See the module
+ * header.
  */
 interface VendorAppProbeSpec {
   kind: 'vendor-app';
@@ -91,10 +85,7 @@ const PROBE_SPECS: Readonly<Record<HeadlessAgentId, AgentProbeSpec>> = Object.fr
   },
   'antigravity-gemini-agent': {
     kind: 'vendor-app' as const,
-    resolvePath: enhancedPath => {
-      const desktop = AntigravityServerManager.binaryPath();
-      return fs.existsSync(desktop) ? desktop : resolveAgyBinaryPath({ enhancedPath }) ?? desktop;
-    },
+    resolvePath: () => GeminiCodingAgentProvider.cliPath() ?? '',
   },
 });
 
@@ -109,8 +100,8 @@ export interface HeadlessAgentAvailability {
   /**
    * Sign-in as readiness surfaces read it. A probe that timed out or failed
    * (offline, broken CLI) is 'unknown', never false: a wrong "signed out"
-   * steers people away from an agent that may work. The vendor app has no
-   * cheap sign-in check, so it is 'unknown' too.
+   * steers people away from an agent that may work. Gemini is presence-only,
+   * so it is 'unknown' too.
    */
   signInState: true | false | 'unknown';
   /** Resolved executable, when found. */
@@ -133,9 +124,9 @@ export function decideAvailability(
   }
   const spec = PROBE_SPECS[agent];
   if (spec.kind === 'vendor-app') {
-    // Presence is the only signal available without a keychain prompt or a
-    // server spawn. Reporting `signedIn: true` here is a statement about what
-    // can be known, not a claim to have checked; readiness says 'unknown'.
+    // Presence is the whole signal (see the module header). Reporting
+    // `signedIn: true` here keeps the default-on rule, not a claim to have
+    // checked; readiness says 'unknown'.
     return { installed: true, signedIn: true, signInState: 'unknown', executablePath: facts.executablePath };
   }
   if (facts.authFailed) {
@@ -214,7 +205,7 @@ function findExecutable(spec: AgentProbeSpec, pathValue: string | undefined): st
   if (spec.kind === 'vendor-app') {
     try {
       const resolved = spec.resolvePath(pathValue);
-      return fs.existsSync(resolved) ? resolved : undefined;
+      return resolved && fs.existsSync(resolved) ? resolved : undefined;
     } catch {
       return undefined;
     }

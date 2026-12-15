@@ -3,7 +3,7 @@ name: update-libs
 description: Evaluate and update Claude, MCP, Codex, and Gemini dependencies
 argument-hint: "[claude code | mcp | codex | gemini | all]  (default: all)"
 ---
-Evaluate and update the Anthropic Agent SDK, MCP library, OpenAI Codex SDK, and Gemini integration dependencies. Gemini includes the shared ACP SDK and externally installed Antigravity CLI/desktop components; it is not a Google npm SDK integration.
+Evaluate and update the Anthropic Agent SDK, MCP library, OpenAI Codex SDK, and Gemini integration dependencies. Gemini includes the shared ACP SDK and the externally installed Antigravity CLI; it is not a Google npm SDK integration.
 
 **This command is always a two-phase execution.** Phase 1 evaluates the available updates and reports impact. Then STOP and wait for explicit user direction before starting Phase 2 (the actual upgrade). Do not perform any package.json edits, `pnpm install`, or commits in Phase 1.
 
@@ -17,7 +17,7 @@ The user may name a single library. Resolve `$ARGUMENTS` to the set of packages 
 | `claude`, `claude code`, `agent`, `agent sdk`, `anthropic`, `sdk` | `@anthropic-ai/claude-agent-sdk` only |
 | `mcp`, `modelcontextprotocol` | `@modelcontextprotocol/sdk` only |
 | `codex`, `openai`, `codex sdk` | `@openai/codex-sdk` only |
-| `gemini`, `antigravity`, `agy` | `@agentclientprotocol/sdk`, Antigravity CLI (`agy`), and Antigravity desktop language server |
+| `gemini`, `antigravity`, `agy` | `@agentclientprotocol/sdk` and Antigravity CLI (`agy`) |
 
 If the argument is ambiguous or names something not in the table, ask the user which library they mean before doing anything (use the AskUserQuestion tool). When a single library is in scope, phrase the whole report and the Phase 2 prompt around just that one — don't mention the others.
 
@@ -26,7 +26,7 @@ If the argument is ambiguous or names something not in the table, ask the user w
 1. **@anthropic-ai/claude-agent-sdk** — root `package.json` (also pinned in `overrides`)
 2. **@modelcontextprotocol/sdk** — `packages/electron/package.json`
 3. **@openai/codex-sdk** — `packages/runtime/package.json` (and `packages/electron/package.json` if present)
-4. **Gemini dependencies** — `@agentclientprotocol/sdk` in `packages/runtime/package.json`; externally installed `agy` used by `GeminiCodingAgentProvider`; and the Antigravity desktop language server used by `GeminiAntigravityProvider` / `AntigravityServerManager`. Discover the actual executable paths through `resolveAgyBinaryPath` and `AntigravityServerManager.binaryPath()` conventions. Do not add `@google/genai`, `@google/generative-ai`, or a Gemini CLI npm package unless the implementation actually starts using it.
+4. **Gemini dependencies** — `@agentclientprotocol/sdk` in `packages/runtime/package.json`; and the externally installed `agy` used by `GeminiCodingAgentProvider`. Discover the executable path through `resolveAgyBinaryPath`. Do not add `@google/genai`, `@google/generative-ai`, or a Gemini CLI npm package unless the implementation actually starts using it.
 
 ---
 
@@ -35,7 +35,7 @@ If the argument is ambiguous or names something not in the table, ask the user w
 Goal: tell the user what would change and what to consider, without modifying anything.
 
 1. **Check current versions** by reading the relevant package.json files (root, `packages/electron`, `packages/runtime`). For claude-agent-sdk also note the `overrides` pin in the root `package.json`.
-   - For Gemini, also report the resolved CLI path and `agy --version`, plus the installed desktop application/language-server build from its version metadata. Keep CLI, desktop build, and `DEFAULT_OVERRIDE_IDE_VERSION` distinct: the override is a compatibility value, not the installed version. Missing components are "not installed", not an instruction to install them.
+   - For Gemini, also report the resolved CLI path and `agy --version`. A missing CLI is "not installed", not an instruction to install it.
 2. **Fetch latest versions** from npm for each in-scope package:
   - `pnpm view @anthropic-ai/claude-agent-sdk version`
   - `pnpm view @modelcontextprotocol/sdk version`
@@ -49,7 +49,7 @@ Goal: tell the user what would change and what to consider, without modifying an
   - **Codex SDK**: use `gh release view rust-v<version> --repo openai/codex --json body` for each version in the gap (npm `@openai/codex-sdk` releases are tagged `rust-v<version>` in openai/codex). The npm page returns 403 to WebFetch, so don't waste a call there.
 
   - **ACP SDK**: resolve its official repository via `pnpm view @agentclientprotocol/sdk repository.url`, then read its releases/changelog for the full version gap.
-  - **Antigravity CLI and desktop**: review official release notes separately. Note any undocumented compatibility surface and distinguish observed behavior from release-note claims.
+  - **Antigravity CLI**: review its official release notes (`agy changelog`). Note any undocumented compatibility surface and distinguish observed behavior from release-note claims.
 
 4. **Read the changelog for us, not just at us.** Go through every entry in the gap and sort each one into one of these buckets. This is the core of the report — the version bump is mechanical; the value is knowing what the changelog means for Nimbalyst. Grep our actual usage before deciding (`from '@anthropic-ai/claude-agent-sdk'`, `from '@openai/codex-sdk'`, MCP SDK imports; and the option-builders `sdkOptionsBuilder.ts`, `CodexSDKProtocol.ts:buildThreadOptions`).
 
@@ -58,7 +58,7 @@ Goal: tell the user what would change and what to consider, without modifying an
   - **New features worth adopting** — new options, tools, or capabilities we don't use yet but probably should. Note whether we currently pass/handle it and roughly what wiring it up would touch. Flag anything that would be a genuinely new Nimbalyst capability (worth its own follow-up session), separate from the mechanical upgrade.
   - **Irrelevant / internal-only** — internal refactors and changes that don't touch the API surface we consume. Summarize these in one line; don't dwell.
 
-  - **Gemini usage to inspect**: `GeminiCodingAgentProvider.ts`, `CodexACPProtocol.ts`, `geminiAntigravity/agyModels.ts`, `GeminiAntigravityProvider.ts`, `geminiAntigravity/AntigravityServerManager.ts`, and `AntigravityToolLoopProtocol.ts`. Check ACP initialization/capability negotiation, session new/load, streaming and tool approvals, command notifications, advertised system-prompt append, model/effort config options and legacy fallback, desktop RPC/auth, model catalog and version-gate behavior. The ACP SDK is shared with other agents: assess those consumers too even for a Gemini-only request, without upgrading unrelated dependencies.
+  - **Gemini usage to inspect**: `GeminiCodingAgentProvider.ts`, `CodexACPProtocol.ts`, `geminiAntigravity/agyModels.ts`, and `geminiAntigravity/agyUsage.ts`. Check ACP initialization/capability negotiation, session new/load, streaming and tool approvals, command notifications, advertised system-prompt append, model/effort config options and legacy fallback, and the `agy models`, `agy usage --json` and `agy login --status` output formats. The ACP SDK is shared with other agents: assess those consumers too even for a Gemini-only request, without upgrading unrelated dependencies.
 
 5. **Assign a risk level** (Low / Medium / High) per in-scope library based on the above — driven by the breaking/action-required bucket, not by how many versions we're jumping.
 

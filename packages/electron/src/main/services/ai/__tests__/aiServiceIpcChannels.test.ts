@@ -48,7 +48,6 @@ vi.mock('../../../utils/ipcRegistry', () => ({
 // and WindowManager's own module-load singletons).
 vi.mock('@nimbalyst/runtime/ai/server', () => ({
   AIProvider: class {},
-  GeminiAntigravityProvider: class {},
   OpenAICodexProvider: { normalizeModelSelection: (id: string) => id },
   ModelRegistry: {},
   ProviderFactory: { getProvider },

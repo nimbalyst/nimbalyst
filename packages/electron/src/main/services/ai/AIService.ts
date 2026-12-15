@@ -139,8 +139,7 @@ const CROSS_SESSION_WORKFLOW_CATALOGS: Partial<
     skills: [],
   }),
   // agy's catalog includes the workspace's own skills, so it is cached and
-  // read per workspace. Only consulted for `agy/*` models (see
-  // resolveProviderWorkflowCatalog), never for the language-server models.
+  // read per workspace.
   'antigravity-gemini-agent': (workspacePath) => {
     const details = GeminiCodingAgentProvider.getCachedSlashCommandDetails(workspacePath);
     return {

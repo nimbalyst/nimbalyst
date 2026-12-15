@@ -1,13 +1,21 @@
 /**
- * Native coding sessions use agy/<model> IDs. Previously saved model IDs
- * continue through the language server and can reopen their original chats.
+ * Gemini agent provider, backed by the Antigravity CLI over ACP (`agy acp`).
+ *
+ * This is the only Gemini transport. Sessions saved with a desktop
+ * language-server id (no `agy/` prefix) run on agy at the matching family and
+ * effort; see `resolveTurnModel`. Without agy installed a turn yields an
+ * install-required error and starts nothing.
+ *
+ * Auth rides agy's own sign-in (`agy login`). Nimbalyst stores no key for it
+ * and reads no environment variable.
  */
 import type { GrokAskUserQuestionHandler } from '../protocols/GrokACPProtocol';
 import { geminiMcpProxyTarget, geminiMcpResult, geminiMcpToolName } from "../transcript/geminiMcpTool";
 import { presentAgyQuestion } from './geminiAntigravity/agyQuestion';
-import type { spawn } from 'node:child_process';
-import { agentCapabilitiesForProviderType, agyModelForDesktopId, isAntigravityCliModel } from '../agentCapabilities';
-import { GeminiAntigravityProvider } from './GeminiAntigravityProvider';
+import { execFile, type spawn } from 'node:child_process';
+import { agyModelForDesktopId, isAntigravityCliModel } from '../agentCapabilities';
+import { parseAgyLoginStatus, parseAgyUsageJson, type AgyLoginStatus, type AgyUsageSnapshot } from './geminiAntigravity/agyUsage';
+import type { ProviderSessionData } from './ProviderSessionManager';
 import { listAgyModels, resolveAgyBinaryPath } from './geminiAntigravity/agyModels';
 import { BaseAgentProvider } from './BaseAgentProvider';
 import { CodexACPProtocol, type ACPAvailableCommand, type ACPToolPermissionRequest } from '../protocols/CodexACPProtocol';
@@ -16,13 +24,40 @@ import { getMcpConfigService, isInternalToolProxy, isInternalMcpServerEnabled, a
 import { MCP_CORE, MCP_PROXY_TOOL_NAMES } from '../services/mcpTopology';
 import type { MCPServerConfig } from '../../../types/MCPServerConfig';
 import { generateToolPattern } from '../permissions/toolPermissionHelpers';
+import { scrubProviderApiKeys } from '../providerApiKeyScrub';
 import { handleToolPermissionFallback } from './claudeCode/toolAuthorization';
 import { describeUnusableWorkspacePath } from './workspacePreconditions';
 import { buildUserMessageAddition } from './documentContextUtils';
 import { providerHistoryFromMessages } from '../transcript/providerHistory';
 import { buildClaudeCodeSystemPrompt, buildMetaAgentSystemPrompt } from '../../prompt';
 import type { ClaudeInstructionPreference } from '../../claudeInstructions';
-import type { AIModel, AgentToolDefinition, ChatAttachment, DocumentContext, Message, StreamChunk } from '../types';
+import type { AIModel, AIProviderType, AgentToolDefinition, ChatAttachment, DocumentContext, Message, ProviderConfig, StreamChunk, ToolHandler } from '../types';
+
+export const GEMINI_ANTIGRAVITY_PROVIDER: AIProviderType = 'antigravity-gemini-agent';
+
+/** Timeout for the one-shot `agy usage` and `agy login --status` probes. */
+const AGY_PROBE_TIMEOUT_MS = 15_000;
+
+/**
+ * Run an agy subcommand and resolve with its output and exit code. Never
+ * rejects: a spawn failure or timeout resolves with `exitCode: -1`. An
+ * explicit Promise rather than `promisify(execFile)`, whose custom
+ * implementation bypasses test spies on `execFile`. Provider API keys are
+ * scrubbed from the final map, as on agy's catalog and ACP launch paths.
+ */
+function runAgy(cli: string, args: string[], env: Record<string, string>): Promise<{ stdout: string; exitCode: number }> {
+  return new Promise(resolve => {
+    try {
+      execFile(cli, args, { env: scrubProviderApiKeys({ ...process.env, ...env }), timeout: AGY_PROBE_TIMEOUT_MS, windowsHide: true, maxBuffer: 1024 * 1024 },
+        (error, stdout) => {
+          const code = error ? (typeof (error as { code?: unknown }).code === 'number' ? (error as { code: number }).code : -1) : 0;
+          resolve({ stdout: String(stdout ?? ''), exitCode: code });
+        });
+    } catch {
+      resolve({ stdout: '', exitCode: -1 });
+    }
+  });
+}
 
 function internalProxyKey(servers?: Record<string, MCPServerConfig>): string | undefined {
   return Object.entries(servers ?? {}).find(([, config]) => isInternalToolProxy(config))?.[0];
@@ -88,7 +123,12 @@ export function mapAgyPermissionMode(permissionMode: string): string {
   return 'default';
 }
 
-export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
+export class GeminiCodingAgentProvider extends BaseAgentProvider {
+  static readonly INSTALL_REQUIRED_MESSAGE =
+    'Gemini runs on the Antigravity CLI (agy), which is not installed. Install it, then try again.';
+
+  static readonly LOGIN_REQUIRED_MESSAGE = 'Run agy login to sign in to Antigravity CLI.';
+
   private static presentQuestion?: GrokAskUserQuestionHandler;
   static setAskUserQuestionHandler(handler?: GrokAskUserQuestionHandler): void {
     this.presentQuestion = handler;
@@ -166,7 +206,20 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
     }
   }
 
-  /** Native commands for the current session; empty for a desktop language-server model. */
+  getProviderName(): AIProviderType {
+    return GEMINI_ANTIGRAVITY_PROVIDER;
+  }
+
+  async initialize(config: ProviderConfig): Promise<void> {
+    this.config = config;
+  }
+
+  registerToolHandler(_handler: ToolHandler): void {
+    // agy runs its own tools; Nimbalyst's arrive over MCP. Kept so the class
+    // satisfies `AIProvider`.
+  }
+
+  /** Native commands for the current session; empty until agy publishes them. */
   getSlashCommands(): string[] {
     return this.getSlashCommandDetails().map(command => command.name);
   }
@@ -186,12 +239,11 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
    * not "none". A published empty catalog is authoritative.
    */
   isSlashCommandCatalogPending(): boolean {
-    if (!this.runsOnAgy()) return false;
     return !this.currentAcpSessionId || !this.protocol.hasAvailableCommands(this.currentAcpSessionId);
   }
 
   private getSlashCommandDetails(): ACPAvailableCommand[] {
-    if (!this.runsOnAgy() || !this.currentAcpSessionId) return [];
+    if (!this.currentAcpSessionId) return [];
     return this.protocol.getAvailableCommands(this.currentAcpSessionId);
   }
 
@@ -212,28 +264,41 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
 
   static async getModels(): Promise<AIModel[]> {
     const cli = this.cliPath();
-    if (!cli) return super.getModels();
-    // One Gemini: with agy installed its catalog is the only one offered. The
-    // desktop language-server ids still run, mapped onto agy per turn.
-    return listAgyModels(cli, this.childEnvironment());
+    // Saved desktop language-server ids still run, mapped onto agy per turn.
+    return cli ? listAgyModels(cli, this.childEnvironment()) : [];
   }
 
   static getDefaultModel(): string {
-    return this.cliPath() ? 'antigravity-gemini-agent:agy/default' : super.getDefaultModel();
+    return 'antigravity-gemini-agent:agy/default';
+  }
+
+  /** Account quota from `agy usage --json`; null when agy is missing or the output is unreadable. */
+  static async readUsage(): Promise<AgyUsageSnapshot | null> {
+    const cli = this.cliPath();
+    if (!cli) return null;
+    const { stdout, exitCode } = await runAgy(cli, ['usage', '--json'], this.childEnvironment());
+    return exitCode === 0 ? parseAgyUsageJson(stdout) : null;
+  }
+
+  /** Sign-in state from `agy login --status`; signed out when agy is missing. */
+  static async readLoginStatus(): Promise<AgyLoginStatus> {
+    const cli = this.cliPath();
+    if (!cli) return { signedIn: false };
+    const { stdout, exitCode } = await runAgy(cli, ['login', '--status'], this.childEnvironment());
+    return parseAgyLoginStatus(stdout, exitCode);
   }
 
   /**
-   * The agy model this turn runs on. A desktop language-server id (no `agy/`)
-   * runs on agy whenever agy is installed: the matching family at the effort
-   * the id names, else agy's default. Only without agy does it stay on the
-   * desktop server. Checked against the cached agy catalog, never by
-   * spawning `agy models` on the turn path.
+   * The agy model this turn runs on. A desktop language-server id (no `agy/`),
+   * saved before the language-server path was removed, runs as the matching
+   * agy family at the effort the id names, else agy's default. Checked
+   * against the cached agy catalog, never by spawning `agy models` on the
+   * turn path.
    */
-  private async resolveTurnModel(): Promise<{ model: string; effortLevel?: string } | undefined> {
+  private async resolveTurnModel(): Promise<{ model: string; effortLevel?: string }> {
     const model = this.config?.model?.replace(/^antigravity-gemini-agent:/, '');
-    if (!model || isAntigravityCliModel(model) || !GeminiCodingAgentProvider.cliPath()) {
-      return model ? { model } : undefined;
-    }
+    if (!model) return { model: 'agy/default' };
+    if (isAntigravityCliModel(model)) return { model };
     const { ModelRegistry } = await import('../ModelRegistry');
     const offered = (ModelRegistry.getCachedModels('antigravity-gemini-agent') ?? [])
       .map(entry => entry.id)
@@ -245,28 +310,8 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
     return { model: 'agy/default' };
   }
 
-  /**
-   * True when a session on `model` runs over `agy acp`: an `agy/*` id, or any
-   * desktop id once agy is installed (see resolveTurnModel). The host asks
-   * this to decide whether it supplies a tool loop.
-   */
-  static runsOnAgy(model?: string | null): boolean {
-    return isAntigravityCliModel(model) || (!!model && !!this.cliPath());
-  }
-
-  private runsOnAgy(): boolean {
-    return GeminiCodingAgentProvider.runsOnAgy(this.config?.model);
-  }
-
-  getAgentCapabilities() {
-    return agentCapabilitiesForProviderType(
-      this.getProviderName(),
-      this.runsOnAgy() ? 'antigravity-gemini-agent:agy/default' : this.config?.model,
-    );
-  }
-
-  getProviderSessionData(sessionId: string) {
-    return this.sessions.hasSession(sessionId) ? this.sessions.getProviderSessionData(sessionId) : super.getProviderSessionData(sessionId);
+  getProviderSessionData(sessionId: string): ProviderSessionData | null {
+    return this.sessions.hasSession(sessionId) ? this.sessions.getProviderSessionData(sessionId) : null;
   }
 
   /** System prompt for one turn, from the session's frozen prompt inputs. */
@@ -283,15 +328,14 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
   async *sendMessage(
     message: string, documentContext?: DocumentContext, sessionId?: string,
     messages?: Message[], workspacePath?: string, attachments?: ChatAttachment[],
-    tools?: AgentToolDefinition[], systemPrompt?: string,
+    _tools?: AgentToolDefinition[], _systemPrompt?: string,
   ): AsyncIterableIterator<StreamChunk> {
-    const turnModel = await this.resolveTurnModel();
-    const model = turnModel?.model;
-    if (!model || !isAntigravityCliModel(model)) {
-      if (sessionId && this.sessions.hasSession(sessionId)) this.sessions.expireSession(sessionId);
-      yield* super.sendMessage(message, documentContext, sessionId, messages, workspacePath, attachments, tools, systemPrompt);
+    if (!GeminiCodingAgentProvider.cliPath()) {
+      yield { type: 'error', error: GeminiCodingAgentProvider.INSTALL_REQUIRED_MESSAGE, isAgyInstallRequired: true };
       return;
     }
+    const turnModel = await this.resolveTurnModel();
+    const model = turnModel.model;
     const workspaceError = describeUnusableWorkspacePath(workspacePath);
     if (!workspacePath || workspaceError || !sessionId) {
       yield { type: 'error', error: workspaceError ?? 'Antigravity CLI requires a workspace and a session.' };
@@ -336,7 +380,7 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
       });
       if (controller.signal.aborted) return;
       const prior = this.sessions.getSessionId(sessionId);
-      // A chat switching from the desktop model has a transcript but no ACP thread.
+      // A chat saved on the removed desktop path has a transcript but no ACP thread.
       const history = prior ? [] : providerHistoryFromMessages(messages).filter(m => (m.role === 'user' || m.role === 'assistant') && m.content);
       if (history.at(-1)?.role === 'user' && history.at(-1)?.content.trim() === message.trim()) history.pop();
       const earlier = history.length
@@ -364,8 +408,8 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
         systemPrompt: sessionPrompt,
         // The separate effort selector; applied as agy's `thought_level` and
         // clamped by the protocol to the levels the session offers.
-        ...(this.config?.effortLevel ?? turnModel?.effortLevel
-          ? { raw: { effortLevel: this.config?.effortLevel ?? turnModel?.effortLevel } } : {}),
+        ...(this.config?.effortLevel ?? turnModel.effortLevel
+          ? { raw: { effortLevel: this.config?.effortLevel ?? turnModel.effortLevel } } : {}),
       };
       const session = prior ? await this.protocol.resumeSession(prior, options) : await this.protocol.createSession(options);
       this.sessions.captureSessionId(sessionId, session.id);
@@ -426,7 +470,11 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
       if (!controller.signal.aborted) {
         const detail = error instanceof Error ? error.message : String(error);
         const auth = /authentication required|unauthenticated|not authenticated|sign in|not logged in/i.test(detail);
-        yield { type: 'error', isAuthError: auth, error: auth ? 'Run agy acp --login to sign in to Antigravity CLI.' : detail };
+        yield auth
+          // Not isAuthError: that flag means Claude's login, and it is persisted
+          // with the row, so a reloaded transcript would show Claude's sign-in.
+          ? { type: 'error', isAuthError: false, isAgyLoginRequired: true, error: GeminiCodingAgentProvider.LOGIN_REQUIRED_MESSAGE }
+          : { type: 'error', isAuthError: false, error: detail };
       }
     } finally {
       controller.abort(); // Settle an open form if the ACP process exits mid-question.

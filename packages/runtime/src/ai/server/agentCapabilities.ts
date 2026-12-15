@@ -188,20 +188,18 @@ export const BUILTIN_AGENT_CAPABILITIES: Readonly<Record<AIProviderType, AgentCa
     contextReporting: 'token-counts',
   },
 
-  // Antigravity's `GetModelResponse` returns `{ response }` and nothing else --
-  // no input/output counts, no context fill, no denominator. Measured against
-  // the live server, not inferred from a manifest. The account-level quota RPC
-  // reports a remaining *fraction* per model, which is a rate-limit signal
-  // rather than a context measurement, so it belongs in the usage chip and not
-  // here. There is likewise no command catalog and no compaction call.
-  // Native `agy/*` models run over `agy acp` instead and are narrowed in
-  // `agentCapabilitiesForProviderType`. Workspace and extension workflows are
-  // expanded by the host for both transports, so they need no flag here.
+  // Gemini runs on `agy acp`, which publishes its commands (builtins such as
+  // /goal and the skills it discovered) through ACP `available_commands_update`
+  // and services them as a leading `/name` prompt; skills arrive in that same
+  // list, so `skills` stays false. `/compact` is in the list but its ACP
+  // behavior has not been verified, so compaction stays unsupported. Turns
+  // report context fill against the window agy announces. Workspace and
+  // extension workflows are expanded by the host, so they need no flag here.
   'antigravity-gemini-agent': {
-    slashCommands: false,
+    slashCommands: true,
     skills: false,
     compaction: 'unsupported',
-    contextReporting: 'none',
+    contextReporting: 'context-window',
   },
 });
 
@@ -227,9 +225,8 @@ const AGY_MODEL_PREFIX = 'antigravity-gemini-agent:agy/';
  * default (`flash-auto`) is agy's default. Undefined for an `agy/*` id and for
  * a desktop key agy does not list.
  *
- * With agy installed a desktop id is a trap: the language server is a
- * prompt-emulated tool loop with no provider session, so sessions saved or
- * spawned with one are moved onto agy instead of offered as a second Gemini.
+ * The desktop language-server path was removed; sessions saved or spawned
+ * with one of its ids run on agy instead.
  */
 export function agyModelForDesktopId(
   modelId: string | null | undefined,
@@ -270,15 +267,7 @@ export function agyEffortFamilyModelId(modelId?: string | null): string | undefi
   return level ? modelId!.slice(0, -(level.length + 1)) : undefined;
 }
 
-export function agentCapabilitiesForProviderType(providerType?: string | null, model?: string | null): AgentCapabilities {
-  if (providerType === 'antigravity-gemini-agent' && isAntigravityCliModel(model)) {
-    // `agy acp` publishes its commands (builtins such as /goal and the skills
-    // it discovered) through ACP `available_commands_update` and services
-    // them as a leading `/name` prompt; skills arrive in that same list, so
-    // `skills` stays false. `/compact` is in the list but its ACP behavior has
-    // not been verified, so compaction stays unsupported.
-    return { ...BUILTIN_AGENT_CAPABILITIES[providerType], slashCommands: true, contextReporting: 'context-window' };
-  }
+export function agentCapabilitiesForProviderType(providerType?: string | null, _model?: string | null): AgentCapabilities {
   if (!providerType) {
     return NO_AGENT_CAPABILITIES;
   }

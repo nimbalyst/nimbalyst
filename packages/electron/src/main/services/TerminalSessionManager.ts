@@ -127,6 +127,12 @@ export interface TerminalProcess {
   workspacePath?: string;
   /** Whether a command is currently running in this terminal */
   isCommandRunning?: boolean;
+  /** Set once the shell's first prompt (OSC 998 cmd-end) has been seen. */
+  promptSeen?: boolean;
+  /** One-shot listeners waiting for the first prompt (see `onFirstPrompt`). */
+  promptWaiters?: Set<() => void>;
+  /** One-shot listeners for the process exit (see `onExit`). */
+  exitWaiters?: Set<() => void>;
   /** Monotonic sequence number for PTY output ordering */
   outputSequence: number;
   /**
@@ -925,6 +931,12 @@ export class TerminalSessionManager {
 
       // Check for OSC 998 escape sequences to track command running state
       const commandState = this.extractCommandState(data);
+      if (commandState === 'cmd-end' && !terminalProcess.promptSeen) {
+        terminalProcess.promptSeen = true;
+        const waiters = terminalProcess.promptWaiters;
+        terminalProcess.promptWaiters = undefined;
+        waiters?.forEach((cb) => cb());
+      }
       if (commandState !== null) {
         const isRunning = commandState === 'cmd-start';
         if (terminalProcess.isCommandRunning !== isRunning) {
@@ -949,6 +961,17 @@ export class TerminalSessionManager {
     // Handle PTY exit
     ptyProcess.onExit(async ({ exitCode, signal }) => {
       console.log(`[TerminalSessionManager] Terminal ${terminalId} exited with code ${exitCode}`);
+
+      const exitWaiters = terminalProcess.exitWaiters;
+      terminalProcess.exitWaiters = undefined;
+      terminalProcess.promptWaiters = undefined;
+      exitWaiters?.forEach((cb) => {
+        try {
+          cb();
+        } catch (error) {
+          console.warn(`[TerminalSessionManager] exit listener failed for ${terminalId}:`, error);
+        }
+      });
 
       // Run any per-terminal teardown (e.g. Claude CLI PID-state watcher).
       try {
@@ -1224,15 +1247,54 @@ export class TerminalSessionManager {
   }
 
   /**
-   * Write data to a terminal (user input)
+   * Call `cb` once when the terminal's shell shows its first prompt (the OSC
+   * 998 cmd-end mark), or immediately if it already has. Returns an
+   * unsubscribe. Shells without the bootstrap never call back, so callers
+   * must bound their wait (see terminalPendingCommand.ts).
    */
-  writeToTerminal(sessionId: string, data: string): void {
+  onFirstPrompt(sessionId: string, cb: () => void): () => void {
+    const terminal = this.terminals.get(sessionId);
+    if (!terminal) return () => {};
+    if (terminal.promptSeen) {
+      cb();
+      return () => {};
+    }
+    const waiters = (terminal.promptWaiters ??= new Set());
+    waiters.add(cb);
+    return () => {
+      waiters.delete(cb);
+    };
+  }
+
+  /**
+   * Call `cb` once when the terminal's process exits, or immediately if there
+   * is no live terminal with this id. Returns an unsubscribe.
+   */
+  onExit(sessionId: string, cb: () => void): () => void {
+    const terminal = this.terminals.get(sessionId);
+    if (!terminal) {
+      cb();
+      return () => {};
+    }
+    const waiters = (terminal.exitWaiters ??= new Set());
+    waiters.add(cb);
+    return () => {
+      waiters.delete(cb);
+    };
+  }
+
+  /**
+   * Write data to a terminal (user input). Returns false when there is no
+   * live terminal with this id.
+   */
+  writeToTerminal(sessionId: string, data: string): boolean {
     const terminal = this.terminals.get(sessionId);
     if (terminal) {
       terminal.pty.write(data);
-    } else {
-      console.warn(`[TerminalSessionManager] Cannot write to terminal ${sessionId}: not found`);
+      return true;
     }
+    console.warn(`[TerminalSessionManager] Cannot write to terminal ${sessionId}: not found`);
+    return false;
   }
 
   /**

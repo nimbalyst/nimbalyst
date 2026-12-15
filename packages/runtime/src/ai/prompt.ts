@@ -530,8 +530,8 @@ export function buildDevAgentSystemPrompt(
   options?: { provider?: string; model?: string; modelDisplayName?: string }
 ): string {
   const identity = options?.modelDisplayName
-    ? `You are ${options.modelDisplayName}, served through the Antigravity language server.`
-    : 'You are an AI model served through the Antigravity language server.';
+    ? `You are ${options.modelDisplayName}, working inside Nimbalyst.`
+    : 'You are an AI model working inside Nimbalyst.';
   return `You are a coding assistant working inside the user's workspace. You can investigate the codebase and make changes using your tools.
 
 ## Your Tools

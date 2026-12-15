@@ -5,7 +5,8 @@
  * Terminals are stored in a dedicated terminal store (not the AI sessions database).
  */
 
-import { BrowserWindow } from 'electron';
+import { BrowserWindow, clipboard } from 'electron';
+import { openTerminalWithPendingCommand } from '../services/terminalPendingCommand';
 import { getTerminalSessionManager } from '../services/TerminalSessionManager';
 import { getEnhancedPath } from '../services/shellEnvironment';
 import {
@@ -20,7 +21,7 @@ import { switchClaudeCliModel } from '../services/ai/claudeCliModelSwitch';
 import { noteClaudeCliUserTerminalInput } from '../services/ai/claudeCliTurnTracker';
 import type { ClaudeCliDocumentContext } from '../services/ai/claudeCliPromptComposer';
 import type { ChatAttachment } from '@nimbalyst/runtime/ai/server/types';
-import { ShellDetector } from '../services/ShellDetector';
+import { ShellDetector, type ShellInfo } from '../services/ShellDetector';
 import { safeHandle } from '../utils/ipcRegistry';
 import { ulid } from 'ulid';
 import { AnalyticsService } from '../services/analytics/AnalyticsService';
@@ -72,6 +73,76 @@ async function fetchWorktreeName(worktreeId: string): Promise<string | undefined
   return undefined;
 }
 
+type CreateTerminalPayload = {
+  workspacePath: string;
+  cwd?: string;
+  worktreeId?: string;
+  title?: string;
+  source?: 'panel' | 'worktree';
+};
+
+/** Create both the store entry and the PTY process for a workspace terminal. */
+async function createWorkspaceTerminal(
+  manager: ReturnType<typeof getTerminalSessionManager>,
+  payload: CreateTerminalPayload,
+  /** Only the install path passes this; ordinary terminals use the user's preference. */
+  shellOverride?: ShellInfo
+) {
+  try {
+    const terminalId = ulid();
+    const terminalCwd = payload.cwd || payload.workspacePath;
+    const now = Date.now();
+
+    // Create PTY process first to get shell info
+    await manager.createTerminal(terminalId, {
+      cwd: terminalCwd,
+      workspacePath: payload.workspacePath,
+      ...(shellOverride ? { shell: shellOverride } : {}),
+    });
+
+    const terminalInfo = manager.getTerminalInfo(terminalId);
+
+    // Fetch worktree name if worktreeId is provided
+    const worktreeName = payload.worktreeId ? await fetchWorktreeName(payload.worktreeId) : undefined;
+
+    // Create terminal instance in store
+    const instance: TerminalInstance = {
+      id: terminalId,
+      title: payload.title || 'Terminal',
+      shellName: terminalInfo?.shell.name || 'unknown',
+      shellPath: terminalInfo?.shell.path || '',
+      cwd: terminalInfo?.cwd || terminalCwd,
+      worktreeId: payload.worktreeId,
+      worktreeName,
+      createdAt: now,
+      lastActiveAt: now,
+      historyFile: terminalInfo?.historyFile,
+      cols: terminalInfo?.cols,
+      rows: terminalInfo?.rows,
+    };
+
+    createTerminalInstance(payload.workspacePath, instance);
+
+    console.log(`[TerminalHandlers] Created terminal ${terminalId}`);
+
+    // Track terminal creation
+    AnalyticsService.getInstance().sendEvent('terminal_created', {
+      shell: terminalInfo?.shell.name || 'unknown',
+      source: payload.source || 'panel',
+    });
+
+    return {
+      success: true,
+      terminalId,
+      shell: terminalInfo?.shell,
+      instance,
+    };
+  } catch (error) {
+    console.error('[TerminalHandlers] Error creating terminal:', error);
+    return { success: false, error: String(error) };
+  }
+}
+
 export function registerTerminalHandlers(): void {
   if (handlersRegistered) {
     console.log('[TerminalHandlers] Handlers already registered, skipping');
@@ -110,71 +181,36 @@ export function registerTerminalHandlers(): void {
    * Create a new terminal
    * Creates both the store entry and the PTY process
    */
+  safeHandle('terminal:create', (_event, payload: CreateTerminalPayload) => createWorkspaceTerminal(manager, payload));
+
+  /**
+   * Open a terminal with a command typed in but not submitted, for the user
+   * to read and run (the Antigravity CLI install). Nimbalyst
+   * never runs a remote install script itself. With no workspace there is no
+   * terminal to open, so the command goes to the clipboard instead.
+   */
   safeHandle(
-    'terminal:create',
-    async (
-      _event,
-      payload: {
-        workspacePath: string;
-        cwd?: string;
-        worktreeId?: string;
-        title?: string;
-        source?: 'panel' | 'worktree';
-      }
-    ) => {
-      try {
-        const terminalId = ulid();
-        const terminalCwd = payload.cwd || payload.workspacePath;
-        const now = Date.now();
-
-        // Create PTY process first to get shell info
-        await manager.createTerminal(terminalId, {
-          cwd: terminalCwd,
-          workspacePath: payload.workspacePath,
-        });
-
-        const terminalInfo = manager.getTerminalInfo(terminalId);
-
-        // Fetch worktree name if worktreeId is provided
-        const worktreeName = payload.worktreeId ? await fetchWorktreeName(payload.worktreeId) : undefined;
-
-        // Create terminal instance in store
-        const instance: TerminalInstance = {
-          id: terminalId,
-          title: payload.title || 'Terminal',
-          shellName: terminalInfo?.shell.name || 'unknown',
-          shellPath: terminalInfo?.shell.path || '',
-          cwd: terminalInfo?.cwd || terminalCwd,
-          worktreeId: payload.worktreeId,
-          worktreeName,
-          createdAt: now,
-          lastActiveAt: now,
-          historyFile: terminalInfo?.historyFile,
-          cols: terminalInfo?.cols,
-          rows: terminalInfo?.rows,
-        };
-
-        createTerminalInstance(payload.workspacePath, instance);
-
-        console.log(`[TerminalHandlers] Created terminal ${terminalId}`);
-
-        // Track terminal creation
-        AnalyticsService.getInstance().sendEvent('terminal_created', {
-          shell: terminalInfo?.shell.name || 'unknown',
-          source: payload.source || 'panel',
-        });
-
-        return {
-          success: true,
-          terminalId,
-          shell: terminalInfo?.shell,
-          instance,
-        };
-      } catch (error) {
-        console.error('[TerminalHandlers] Error creating terminal:', error);
-        return { success: false, error: String(error) };
-      }
-    }
+    'terminal:create-with-pending-command',
+    (_event, payload: { workspacePath?: string | null; command: string; title?: string }) =>
+      openTerminalWithPendingCommand(
+        {
+          // The Windows install command is PowerShell syntax, so this terminal
+          // is PowerShell whatever the user's default shell is.
+          createTerminal: (workspacePath, title) =>
+            createWorkspaceTerminal(manager, { workspacePath, title }, ShellDetector.getWindowsPowerShell() ?? undefined),
+          destroyTerminal: async (workspacePath, terminalId) => {
+            if (manager.isTerminalActive(terminalId)) await manager.destroyTerminal(terminalId);
+            deleteTerminalInstance(workspacePath, terminalId);
+          },
+          copyToClipboard: (text) => clipboard.writeText(text),
+          terminal: {
+            onFirstPrompt: (id, cb) => manager.onFirstPrompt(id, cb),
+            onExit: (id, cb) => manager.onExit(id, cb),
+            write: (id, data) => manager.writeToTerminal(id, data),
+          },
+        },
+        payload
+      )
   );
 
   safeHandle('terminal:get-available-shells', async () => {

@@ -13,7 +13,7 @@
  *   window has been shown.
  * - Never at startup: `claude-code:check-login` (it spawns a full SDK
  *   session), `openai-codex:check-login` (it starts the Codex app-server),
- *   Gemini auth status, and the npm-registry version check. None of them are
+ *   `agy login --status`, and the npm-registry version check. None of them are
  *   called from here at all.
  * - A probe that times out or fails offline is 'unknown', never false.
  */
@@ -328,7 +328,7 @@ export class AgentReadinessService {
         continue;
       }
       if (agent === 'antigravity-gemini-agent') {
-        next[agent] = { installed: true, signedIn: 'unknown', detail: 'Antigravity is installed', settled: true };
+        next[agent] = { installed: true, signedIn: 'unknown', detail: 'Antigravity CLI is installed', settled: true };
         continue;
       }
       const state: AgentSignedInState = probed?.installed ? probed.signInState : 'unknown';

@@ -661,6 +661,8 @@ export interface StreamChunk {
   usageLimitResetsAtMs?: number; // A usage limit blocked the turn; when it resets (epoch ms). Drives auto-resume.
   usageLimitType?: string; // The SDK's limit type for that block, e.g. 'five_hour'
   isCodexAuthRequired?: boolean; // True when a Codex app-server session was blocked because the user is not signed in to OpenAI
+  isAgyInstallRequired?: boolean; // True when a Gemini turn could not start because the Antigravity CLI (agy) is not installed
+  isAgyLoginRequired?: boolean; // True when agy refused a Gemini turn because the user is not signed in (`agy login`)
   isProcessCrash?: boolean; // True when the agent subprocess died from a native fault (#1361), so the turn must settle as errored despite the follow-up 'complete'
   isComplete?: boolean;
   config?: unknown; // For stream_edit_start
