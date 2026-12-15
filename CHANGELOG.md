@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- A team tracker edit the server refuses after an app restart is replaced with the team's version, instead of staying on that device
 
 ### Removed
 <!-- Removed features go here -->

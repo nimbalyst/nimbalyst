@@ -465,6 +465,15 @@ export class TrackerSyncEngine {
 
   /** Set once `consolidatePendingUpdates` has run for this engine. */
   private outboxConsolidated = false;
+  /**
+   * Replayed mutations whose store kept no rollback copy (the desktop store
+   * does not save one), keyed by client mutation id. A refusal of one of these
+   * cannot be rolled back locally, so the item is fetched from the room again.
+   */
+  private readonly replayedWithoutSnapshot = new Map<string, { itemId: string; expectedSyncId: SyncId }>();
+  /** Lowest cursor still owed a refetch; see `runItemRefetch`. */
+  private refetchCursor: SyncId | null = null;
+  private refetchRunning = false;
 
   private readonly pendingConfigChanges = new Map<string, {
     requestedPrefix: string;
@@ -651,6 +660,7 @@ export class TrackerSyncEngine {
     this.refuseInFlightSchemaMutations('closed', 'The tracker connection closed before the room answered.');
     this.disconnect();
     this.rollbackSnapshots.clear();
+    this.replayedWithoutSnapshot.clear();
     this.pendingLaneIds.clear();
   }
 
@@ -860,6 +870,7 @@ export class TrackerSyncEngine {
       // After bootstrap, replay any persisted-but-unconfirmed mutations. A
       // replay failure must not cost the other lanes their push (NIM-7336).
       await this.replayPending().catch(err => this.config.onBootstrapError?.(err));
+      void this.runItemRefetch();
       await this.schemaOutbox.push();
       await this.pushPendingNavigation();
       await this.pushPendingSavedViews();
@@ -1141,6 +1152,8 @@ export class TrackerSyncEngine {
                 itemId: batchRow.itemId,
                 snapshot: batchRow.rollbackSnapshot,
               });
+            } else {
+              this.noteReplayWithoutSnapshot(batchRow);
             }
           }
           await this.driveTransactionBatch(batch);
@@ -1152,6 +1165,8 @@ export class TrackerSyncEngine {
             itemId: row.itemId,
             snapshot: row.rollbackSnapshot,
           });
+        } else {
+          this.noteReplayWithoutSnapshot(row);
         }
         // NIM-602: a `pendingApply` row signals a crash between the queue
         // write and the projection write in `applyAndEnqueueAtomically`.
@@ -1281,6 +1296,7 @@ export class TrackerSyncEngine {
       await this.persistence.ackTransaction(clientMutationId, msg.syncId);
       if (this.destroyed) return;
       this.rollbackSnapshots.delete(clientMutationId);
+      this.replayedWithoutSnapshot.delete(clientMutationId);
       return;
     }
 
@@ -1299,6 +1315,7 @@ export class TrackerSyncEngine {
       );
       if (this.destroyed) return;
       if (snapshot) {
+        this.replayedWithoutSnapshot.delete(clientMutationId);
         if (rejection.code !== 'recoveryConflict') await this.persistence.rollbackOptimistic(snapshot.itemId, snapshot.snapshot);
         if (this.destroyed) return;
         this.rollbackSnapshots.delete(clientMutationId);
@@ -1307,6 +1324,8 @@ export class TrackerSyncEngine {
           itemId: snapshot.itemId,
           rejection,
         });
+      } else {
+        this.settleRejectionWithoutSnapshot(clientMutationId, rejection);
       }
     }
   }
@@ -1321,6 +1340,7 @@ export class TrackerSyncEngine {
           await this.persistence.ackTransaction(entry.clientMutationId, entry.syncId);
           if (this.destroyed) return;
           this.rollbackSnapshots.delete(entry.clientMutationId);
+          this.replayedWithoutSnapshot.delete(entry.clientMutationId);
         }
       }
       return;
@@ -1340,7 +1360,11 @@ export class TrackerSyncEngine {
         isPermanentTrackerRejection(rejection.code),
       );
       if (this.destroyed) return;
-      if (!snapshot) continue;
+      if (!snapshot) {
+        this.settleRejectionWithoutSnapshot(entry.clientMutationId, rejection);
+        continue;
+      }
+      this.replayedWithoutSnapshot.delete(entry.clientMutationId);
       if (rejection.code !== 'recoveryConflict') await this.persistence.rollbackOptimistic(snapshot.itemId, snapshot.snapshot);
       if (this.destroyed) return;
       this.rollbackSnapshots.delete(entry.clientMutationId);
@@ -1349,6 +1373,68 @@ export class TrackerSyncEngine {
         itemId: snapshot.itemId,
         rejection,
       });
+    }
+  }
+
+  private noteReplayWithoutSnapshot(row: PersistedTrackerTransactionRow): void {
+    // After an in-session reconnect the engine still holds the copy it took
+    // when the change was made; only a restart loses it.
+    if (this.rollbackSnapshots.has(row.clientMutationId)) return;
+    this.replayedWithoutSnapshot.set(row.clientMutationId, {
+      itemId: row.itemId,
+      expectedSyncId: row.expectedSyncId ?? 0,
+    });
+  }
+
+  /**
+   * A refusal of a replayed mutation the store kept no rollback copy for. The
+   * local row still holds the refused content, and the room will not send the
+   * item again on its own (its sync id did not change), so fetch it again from
+   * the version the edit was based on. A refused create (no base version) is
+   * left alone: without a copy there is nothing to verify a delete against.
+   */
+  private settleRejectionWithoutSnapshot(
+    clientMutationId: string,
+    rejection: { code: TrackerMutationRejectCode; message: string; occurredAt: number },
+  ): void {
+    const replayed = this.replayedWithoutSnapshot.get(clientMutationId);
+    if (!replayed) return;
+    this.replayedWithoutSnapshot.delete(clientMutationId);
+    if (rejection.code !== 'recoveryConflict' && replayed.expectedSyncId > SYNC_ID_INITIAL) {
+      const cursor = replayed.expectedSyncId - 1;
+      if (this.refetchCursor === null || cursor < this.refetchCursor) this.refetchCursor = cursor;
+      void this.runItemRefetch();
+    }
+    this.config.onRejection?.({ clientMutationId, itemId: replayed.itemId, rejection });
+  }
+
+  /**
+   * Fetch items from `refetchCursor` on the current socket, one run at a time.
+   * Runs only once the bootstrap has synced, so its `trackerSync` requests never
+   * share the socket with the bootstrap's own. A socket that drops mid-run
+   * leaves the cursor in place, and the next bootstrap starts the run again.
+   */
+  private async runItemRefetch(): Promise<void> {
+    if (this.refetchRunning || !this.synced || this.destroyed) return;
+    this.refetchRunning = true;
+    const socket = this.ws;
+    try {
+      while (this.refetchCursor !== null && this.ws === socket && this.synced) {
+        const target = this.refetchCursor;
+        let cursor = target;
+        for (;;) {
+          const response = await this.requestSync(cursor);
+          await this.applyBootstrapBatch(response);
+          cursor = response.cursorSyncId;
+          if (!response.hasMore) break;
+        }
+        // A lower cursor that arrived during this run still needs its own.
+        if (this.refetchCursor !== null && this.refetchCursor >= target) this.refetchCursor = null;
+      }
+    } catch (err) {
+      this.config.onBootstrapError?.(err);
+    } finally {
+      if (this.ws === socket) this.refetchRunning = false;
     }
   }
 
@@ -1885,6 +1971,9 @@ export class TrackerSyncEngine {
     this.stopPing();
     this.ws = null;
     this.synced = false;
+    // A refetch waiting on this socket never hears back; the next bootstrap
+    // starts it again from the kept cursor.
+    this.refetchRunning = false;
     this.connecting = false;
     if (this.presence.size > 0) {
       this.presence.clear();
