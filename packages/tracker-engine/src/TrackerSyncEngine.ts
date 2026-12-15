@@ -385,6 +385,8 @@ export interface TrackerSyncEngineConfig {
 /** Exponential backoff for reconnect. Matches DocumentSync. */
 const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 30_000;
+/** Store-write attempts for one item across bootstraps before it stops asking for a rewind. */
+const MAX_BOOTSTRAP_APPLY_ATTEMPTS = 3;
 
 /** Keep-alive cadence. */
 const PING_INTERVAL_MS = 30_000;
@@ -465,6 +467,20 @@ export class TrackerSyncEngine {
 
   /** Set once `consolidatePendingUpdates` has run for this engine. */
   private outboxConsolidated = false;
+  /**
+   * The cursor the next bootstrap must start from to fetch an item that did
+   * not apply. The local high-water mark is `MAX(sync_id)`, which a later item
+   * in the same batch moves past the skipped one, so without this the skipped
+   * item is never requested again until a full resync.
+   */
+  private bootstrapRetryCursor: SyncId | null = null;
+  /**
+   * Failed store writes per item id. A write that keeps failing (for example
+   * a unique-key clash) stops asking for a rewind after
+   * `MAX_BOOTSTRAP_APPLY_ATTEMPTS`, so one bad row cannot make every
+   * reconnect fetch the room again from that row.
+   */
+  private readonly bootstrapApplyFailures = new Map<string, number>();
 
   private readonly pendingConfigChanges = new Map<string, {
     requestedPrefix: string;
@@ -801,6 +817,9 @@ export class TrackerSyncEngine {
   // --------------------------------------------------------------------------
 
   private async runBootstrap(): Promise<void> {
+    // A bootstrap from an earlier socket can resume after a store write and
+    // finish late; it must not replace the kept cursor a newer one recorded.
+    const socket = this.ws;
     try {
       // Before any remote item lands: the store reads the local rows as the
       // newest local state, which a remote apply would overwrite.
@@ -815,6 +834,17 @@ export class TrackerSyncEngine {
       // is the "send me everything" sentinel.
       let isFirstBatch = cursor === SYNC_ID_INITIAL;
       const isInitialBootstrap = isFirstBatch;
+      // Rewind to fetch an item an earlier bootstrap could not apply. Rows
+      // after it are delivered again; applying a row twice is the same
+      // re-assertion the identity recovery below relies on.
+      // The kept cursor is replaced only once the item pages below finish: a
+      // socket that drops mid-sync leaves its request unanswered, so this
+      // bootstrap never reaches its catch and the next one must still rewind.
+      const retryCursor = this.bootstrapRetryCursor;
+      if (retryCursor !== null && retryCursor < cursor) {
+        cursor = retryCursor;
+      }
+      let retryAfterThisSync: SyncId | null = null;
       let receivedItems = false;
       let initialConfig: TrackerRoomConfig | undefined;
       // eslint-disable-next-line no-constant-condition
@@ -822,7 +852,10 @@ export class TrackerSyncEngine {
         const response = await this.requestSync(cursor);
         receivedItems ||= response.items.length > 0;
 
-        await this.applyBootstrapBatch(response);
+        const batchRetry = await this.applyBootstrapBatch(response);
+        if (batchRetry !== null && (retryAfterThisSync === null || batchRetry < retryAfterThisSync)) {
+          retryAfterThisSync = batchRetry;
+        }
         if (isFirstBatch && response.config) {
           initialConfig = response.config;
           this.config.onConfigChange?.(response.config);
@@ -831,6 +864,7 @@ export class TrackerSyncEngine {
         cursor = response.cursorSyncId;
         if (!response.hasMore) break;
       }
+      if (this.ws === socket) this.bootstrapRetryCursor = retryAfterThisSync;
 
       const desiredPrefix = this.config.initializeIssueKeyPrefix;
       if (
@@ -1098,11 +1132,18 @@ export class TrackerSyncEngine {
     });
   }
 
-  private async applyBootstrapBatch(batch: TrackerSyncResponseMessage): Promise<void> {
+  /**
+   * Apply one page of a bootstrap.
+   *
+   * Returns:
+   *     SyncId | null: The cursor the next bootstrap must start from to fetch
+   *         again an item whose store write threw, or null when none did.
+   */
+  private async applyBootstrapBatch(batch: TrackerSyncResponseMessage): Promise<SyncId | null> {
+    let retryCursor: SyncId | null = null;
     for (const envelope of batch.items) {
       // Return value (applied true/false) is informational only here: a
-      // still-unreadable envelope is left out of the projection and will be
-      // re-tried on the next bootstrap.
+      // still-unreadable envelope is left out of the projection.
       //
       // Defense in depth: one bad envelope must not kill the whole batch.
       // A unique-constraint violation on `issue_number` collisions, a
@@ -1110,12 +1151,31 @@ export class TrackerSyncEngine {
       // to throw out of the for-loop and tank the entire bootstrap (the
       // engine then sat at `syncing` forever). Surface the failure via
       // `onBootstrapError` so the host can log it, then keep going.
+      //
+      // Only a store write that throws is fetched again on the next
+      // bootstrap. An unreadable payload (`applyEnvelope` returns false) fails
+      // the same way every time; a corrected row arrives with a new sync id.
       try {
         await this.applyEnvelope(envelope);
+        this.bootstrapApplyFailures.delete(envelope.itemId);
       } catch (err) {
         this.config.onBootstrapError?.(err);
+        const failures = (this.bootstrapApplyFailures.get(envelope.itemId) ?? 0) + 1;
+        this.bootstrapApplyFailures.set(envelope.itemId, failures);
+        if (failures >= MAX_BOOTSTRAP_APPLY_ATTEMPTS) {
+          console.warn(`[TrackerSync] item ${envelope.itemId} failed to apply ${failures} times; not fetching it again until restart`);
+        } else {
+          const before = Math.max(SYNC_ID_INITIAL, envelope.syncId - 1);
+          if (retryCursor === null || before < retryCursor) retryCursor = before;
+          // Kept now as well: if this bootstrap never finishes, the next one
+          // still starts before this item.
+          if (this.bootstrapRetryCursor === null || before < this.bootstrapRetryCursor) {
+            this.bootstrapRetryCursor = before;
+          }
+        }
       }
     }
+    return retryCursor;
   }
 
   private async replayPending(): Promise<void> {

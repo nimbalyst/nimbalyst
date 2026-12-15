@@ -938,6 +938,125 @@ describe.each(PERSISTENCE_BACKENDS)('TrackerSyncEngine ($name)', backend => {
     b.engine.destroy();
   });
 
+  it('fetches again an item that failed to apply during bootstrap', async () => {
+    const server = createFakeServer();
+    const a = await buildEngine({ room: server.room, serverConnect: server.connect, encryptionKey: key });
+    await a.engine.connect();
+    await waitUntil(() => a.engine.getStatus() === 'connected');
+    await a.engine.upsertItem(basePayload('first'));
+    await a.engine.upsertItem(basePayload('second'));
+    await waitUntil(async () => (await a.persistence.getItem('second'))?.envelope.syncId === 2);
+
+    // One transient store failure for `first`; `second` (a higher sync id)
+    // lands, so the local high-water mark moves past `first`.
+    const b = await buildEngine({ room: server.room, serverConnect: server.connect, encryptionKey: key });
+    const apply = b.persistence.applyRemoteItem.bind(b.persistence);
+    let failed = false;
+    b.persistence.applyRemoteItem = async (envelope, payload) => {
+      if (envelope.itemId === 'first' && !failed) {
+        failed = true;
+        throw new Error('transient store failure');
+      }
+      return apply(envelope, payload);
+    };
+    await b.engine.connect();
+    await waitUntil(() => b.engine.getStatus() === 'connected');
+    expect(failed).toBe(true);
+    expect(await b.persistence.getItem('first')).toBeUndefined();
+    expect(await b.persistence.getItem('second')).toBeDefined();
+
+    b.engine.disconnect();
+    await b.engine.connect();
+    await waitUntil(() => b.engine.getStatus() === 'connected');
+    await waitUntil(async () => !!await b.persistence.getItem('first'));
+
+    a.engine.destroy();
+    b.engine.destroy();
+  });
+
+  it('keeps the refetch when the connection drops during the rewound bootstrap', async () => {
+    const server = createFakeServer();
+    const a = await buildEngine({ room: server.room, serverConnect: server.connect, encryptionKey: key });
+    await a.engine.connect();
+    await waitUntil(() => a.engine.getStatus() === 'connected');
+    await a.engine.upsertItem(basePayload('first'));
+    await a.engine.upsertItem(basePayload('second'));
+    await waitUntil(async () => (await a.persistence.getItem('second'))?.envelope.syncId === 2);
+
+    // Socket 2 drops when the rewound item sync goes out.
+    let sockets = 0;
+    const b = await buildEngine({
+      room: server.room,
+      encryptionKey: key,
+      serverConnect: () => {
+        const ws = server.connect();
+        sockets += 1;
+        if (sockets === 2) {
+          const relay = ws as unknown as { onSendFromClient: ((data: string) => void) | null; close(): void };
+          const forward = relay.onSendFromClient;
+          relay.onSendFromClient = (data) => {
+            if ((JSON.parse(data) as { type: string }).type === 'trackerSync') {
+              relay.close();
+              return;
+            }
+            forward?.(data);
+          };
+        }
+        return ws;
+      },
+    });
+    const apply = b.persistence.applyRemoteItem.bind(b.persistence);
+    let failed = false;
+    b.persistence.applyRemoteItem = async (envelope, payload) => {
+      if (envelope.itemId === 'first' && !failed) {
+        failed = true;
+        throw new Error('transient store failure');
+      }
+      return apply(envelope, payload);
+    };
+    await b.engine.connect();
+    await waitUntil(() => b.engine.getStatus() === 'connected');
+    expect(await b.persistence.getItem('first')).toBeUndefined();
+
+    b.engine.disconnect();
+    await b.engine.connect();
+    await waitUntil(() => sockets >= 3, 5_000);
+    await waitUntil(async () => !!await b.persistence.getItem('first'), 5_000);
+
+    a.engine.destroy();
+    b.engine.destroy();
+  }, 10_000);
+
+  it('stops refetching an item whose store write keeps failing', async () => {
+    const server = createFakeServer();
+    const a = await buildEngine({ room: server.room, serverConnect: server.connect, encryptionKey: key });
+    await a.engine.connect();
+    await waitUntil(() => a.engine.getStatus() === 'connected');
+    await a.engine.upsertItem(basePayload('first'));
+    await a.engine.upsertItem(basePayload('second'));
+    await waitUntil(async () => (await a.persistence.getItem('second'))?.envelope.syncId === 2);
+
+    const b = await buildEngine({ room: server.room, serverConnect: server.connect, encryptionKey: key });
+    const apply = b.persistence.applyRemoteItem.bind(b.persistence);
+    let attempts = 0;
+    b.persistence.applyRemoteItem = async (envelope, payload) => {
+      if (envelope.itemId === 'first') {
+        attempts += 1;
+        throw new Error('permanent store failure');
+      }
+      return apply(envelope, payload);
+    };
+    for (let i = 0; i < 5; i += 1) {
+      await b.engine.connect();
+      await waitUntil(() => b.engine.getStatus() === 'connected');
+      b.engine.disconnect();
+    }
+    expect(attempts).toBe(3);
+
+    a.engine.destroy();
+    b.engine.destroy();
+  });
+
   // ==========================================================================
   // Offline enqueue + reconnect replay
   // ==========================================================================

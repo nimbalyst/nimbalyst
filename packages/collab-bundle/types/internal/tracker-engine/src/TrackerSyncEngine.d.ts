@@ -328,6 +328,20 @@ export declare class TrackerSyncEngine {
     private readonly rollbackSnapshots;
     /** Set once `consolidatePendingUpdates` has run for this engine. */
     private outboxConsolidated;
+    /**
+     * The cursor the next bootstrap must start from to fetch an item that did
+     * not apply. The local high-water mark is `MAX(sync_id)`, which a later item
+     * in the same batch moves past the skipped one, so without this the skipped
+     * item is never requested again until a full resync.
+     */
+    private bootstrapRetryCursor;
+    /**
+     * Failed store writes per item id. A write that keeps failing (for example
+     * a unique-key clash) stops asking for a rewind after
+     * `MAX_BOOTSTRAP_APPLY_ATTEMPTS`, so one bad row cannot make every
+     * reconnect fetch the room again from that row.
+     */
+    private readonly bootstrapApplyFailures;
     private readonly pendingConfigChanges;
     constructor(config: TrackerSyncEngineConfig);
     /**
@@ -434,6 +448,13 @@ export declare class TrackerSyncEngine {
     private runSavedViewBootstrap;
     private requestSavedViewSync;
     private requestNavigationSync;
+    /**
+     * Apply one page of a bootstrap.
+     *
+     * Returns:
+     *     SyncId | null: The cursor the next bootstrap must start from to fetch
+     *         again an item whose store write threw, or null when none did.
+     */
     private applyBootstrapBatch;
     private replayPending;
     private handleMessage;
