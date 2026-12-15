@@ -10,9 +10,10 @@
  * tallies turn a readable document into a dashboard.
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext";
-import { $getNodeByKey } from "lexical";
+import { useLexicalEditable } from "@lexical/react/useLexicalEditable";
+import { $getNodeByKey, type LexicalEditor } from "lexical";
 import {
   canViewerSeeDecisionTally,
   checkDecisionSeal,
@@ -29,12 +30,18 @@ import {
 } from "@nimbalyst/collab-protocol";
 
 import {
+  createDecisionId,
+  decisionExplicitId,
+  decisionQuestionFingerprint,
   parseDecisionFence,
   reconcileDecisionFence,
+  reopenDecisionFence,
   sealDecisionFence,
   withDecisionId,
+  type DecisionSealInput,
 } from "./decisionFence";
 import { $isDecisionNode } from "./DecisionNode";
+import { DecisionNode } from "./DecisionNodeCore";
 import { useDecisionVotes, type DecisionVotingState } from "../../decisions";
 import { useFrontmatterUtils } from "../../context/FrontmatterContext";
 import {
@@ -57,6 +64,15 @@ import "./DecisionComponent.css";
 import { SealOutcomeEditor } from "./DecisionSealOutcomeEditor";
 import { DecisionAuthoring } from "./DecisionAuthoring";
 import { DecisionDeliveryPanel } from "./DecisionDeliveryPanel";
+import { getDecisionHost, type DecisionSealHostResult } from "./decisionHost";
+import {
+  clearDecisionDraft,
+  readDecisionDraft,
+  takeReplacedDecisionDraft,
+  writeDecisionDraft,
+  type DecisionDraftKey,
+} from "./decisionDraftCache";
+import { pagePathOf } from "../ActionButtonPlugin/actionButtonHost";
 
 interface DecisionComponentProps {
   className: string;
@@ -198,6 +214,9 @@ const BrokenDecision: React.FC<{ content: string }> = ({ content }) => (
   </div>
 );
 
+const QUESTION_CHANGED = "This question was changed. Read it again before answering.";
+const ANSWER_CHANGED = "This answer changed. Read it again before reopening.";
+
 function formatSealedDate(iso: string): string {
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return "";
@@ -207,12 +226,28 @@ function formatSealedDate(iso: string): string {
   });
 }
 
-const SealedDecision: React.FC<{ source: DecisionBlockSource }> = ({
+/**
+ * Reopen on a sealed block: removes the answer from the block's own node, in
+ * an editable solo document. Returns the sentence to show when it refused.
+ */
+type ReopenHandler = () => string | null;
+
+const SealedDecision: React.FC<{ source: DecisionBlockSource; onReopen?: ReopenHandler }> = ({
   source,
+  onReopen,
 }) => {
   const [expanded, setExpanded] = useState(false);
+  const [reopenError, setReopenError] = useState<string | null>(null);
+  // A new answer in the block clears an old refusal.
+  const resolvedAt = source.sealed?.resolvedAt;
+  useEffect(() => setReopenError(null), [resolvedAt]);
   const sealed = source.sealed;
   if (!sealed) return null;
+
+  const reopen = (): void => {
+    if (!onReopen) return;
+    setReopenError(onReopen());
+  };
 
   const date = sealed.resolvedAt ? formatSealedDate(sealed.resolvedAt) : "";
 
@@ -273,6 +308,23 @@ const SealedDecision: React.FC<{ source: DecisionBlockSource }> = ({
           </svg>
         </span>
       </button>
+      {onReopen ? (
+        <div className="decision-sealed-actions">
+          <button
+            type="button"
+            className="decision-linkish"
+            onClick={reopen}
+            data-testid="decision-reopen"
+          >
+            Reopen
+          </button>
+          {reopenError ? (
+            <span role="alert" className="decision-seal-error" data-testid="decision-reopen-error">
+              {reopenError}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       {expanded ? (
         <div className="decision-sealed-detail">
           <div className="decision-sealed-ask">{source.ask}</div>
@@ -293,24 +345,129 @@ const SealedDecision: React.FC<{ source: DecisionBlockSource }> = ({
   );
 };
 
+/** Parsed ids by fence text, so each block's scan of its siblings parses each body once. */
+const idByContent = new Map<string, string | null>();
+
+function idOfContent(content: string): string | null {
+  if (idByContent.has(content)) return idByContent.get(content) ?? null;
+  const id = parseDecisionFence(content)?.id ?? null;
+  idByContent.set(content, id);
+  if (idByContent.size > 500) {
+    const oldest = idByContent.keys().next().value;
+    if (oldest !== undefined) idByContent.delete(oldest);
+  }
+  return id;
+}
+
+/**
+ * Whether another decision block in the same editor shows the same id. A
+ * block written without an id takes one derived from its question, so two
+ * id-less blocks that ask the same thing derive the same id; such a block must
+ * not share a draft or votes with its twin.
+ *
+ * Null until the first scan, which runs before paint, so the block never
+ * restores a draft before it knows whether it may.
+ */
+function useIdSharedInEditor(editor: LexicalEditor, nodeKey: string, id: string): boolean | null {
+  const [shared, setShared] = useState<boolean | null>(null);
+  useLayoutEffect(() => {
+    const ids = new Map<string, string | null>();
+    const publish = () => {
+      let others = false;
+      for (const [key, other] of ids) if (key !== nodeKey && other === id) others = true;
+      setShared(others);
+    };
+    let unregister: () => void = () => {};
+    try {
+      unregister = editor.registerMutationListener(
+        DecisionNode,
+        (mutations) => {
+          editor.getEditorState().read(() => {
+            for (const [key, mutation] of mutations) {
+              const node = mutation === "destroyed" ? null : $getNodeByKey(key);
+              if ($isDecisionNode(node)) ids.set(key, idOfContent(node.getContent()));
+              else ids.delete(key);
+            }
+          });
+          publish();
+        },
+        { skipInitialization: false }
+      );
+    } catch (error) {
+      // An editor without decision nodes registered has no siblings to compare.
+      console.warn("[DecisionComponent] decision nodes are not registered in this editor", error);
+      setShared(false);
+    }
+    return unregister;
+  }, [editor, nodeKey, id]);
+  return shared;
+}
+
 const DecisionBlock: React.FC<{
   source: DecisionBlockSource;
   nodeKey: string;
   voting: DecisionVotingState;
-}> = ({ source, nodeKey, voting }) => {
+  /** False when another block in the document shows the same id, so nothing names this one alone. */
+  draftable: boolean;
+  /** The draft key this block had before its question was rewritten in place; null when it was not. */
+  replacedDraftKey: DecisionDraftKey | null;
+}> = ({ source, nodeKey, voting, draftable, replacedDraftKey }) => {
   const [editor] = useLexicalComposerContext();
   const { $getFrontmatter, $setFrontmatter } = useFrontmatterUtils();
+  // What the person is answering, as rendered; ties a cached draft and a
+  // host seal to this exact question.
+  const fingerprint = useMemo(() => decisionQuestionFingerprint(source), [source]);
+  const pagePath = pagePathOf(editor.getRootElement());
+  // Page, the id shown and the question. A block written without an id has
+  // one derived from its question, the same on every open; two such blocks
+  // asking the same thing are not cached at all.
+  const blockId = draftable ? source.id : null;
+  const draftKey = useMemo(
+    () => ({ filePath: pagePath, blockId, fingerprint }),
+    [pagePath, blockId, fingerprint]
+  );
+  // An unsubmitted answer survives the block remounting (a live view
+  // re-applying the file); a rewritten question has a new fingerprint.
+  const [cached] = useState(() => readDecisionDraft(draftKey));
   const [draft, setDraft] = useState<FeedbackAnswer | undefined>(() =>
-    seedDraft(source)
+    cached ? cached.draft : seedDraft(source)
   );
   const [localVote, setLocalVote] = useState<DecisionVote | undefined>();
   const [editing, setEditing] = useState(false);
-  const [sealing, setSealing] = useState(false);
-  const [conclusion, setConclusion] = useState("");
+  const [sealing, setSealing] = useState(cached?.sealing ?? false);
+  const [conclusion, setConclusion] = useState(cached?.conclusion ?? "");
   const [sealOutcome, setSealOutcome] = useState<
     DecisionResolvedValue | undefined
-  >();
+  >(cached?.sealOutcome);
   const [sealError, setSealError] = useState<string | null>(null);
+  // An unsubmitted answer to an earlier wording of this question was dropped:
+  // the person is told, and nothing of it is applied to the new wording.
+  const [questionChanged, setQuestionChanged] = useState(false);
+  useEffect(() => {
+    if (takeReplacedDecisionDraft(draftKey, replacedDraftKey)) setQuestionChanged(true);
+  }, [draftKey, replacedDraftKey]);
+  // A host seal in flight: the submit and confirm buttons wait for it.
+  const [sealPending, setSealPending] = useState(false);
+  const sealInFlight = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const sealedRef = useRef(false);
+  const firstDraftWrite = useRef(true);
+  useEffect(() => {
+    // Mounting (or restoring) is not an edit; only later changes are saved.
+    if (firstDraftWrite.current) {
+      firstDraftWrite.current = false;
+      return;
+    }
+    if (sealedRef.current) return;
+    writeDecisionDraft(draftKey, { draft, conclusion, sealing, sealOutcome });
+  }, [draft, conclusion, sealing, sealOutcome, draftKey]);
 
   const effectiveVotes = localVote ? [localVote] : voting.votes;
   const myAnswer = voting.myVote?.answer ?? localVote?.answer;
@@ -330,17 +487,22 @@ const DecisionBlock: React.FC<{
   const progress = decisionProgress(source, effectiveVotes);
 
   /**
-   * A hand-written fence has no id, so every parse names it afresh. Votes and
-   * seal claims are keyed by the id, so write it into the fence before the
-   * first one, or the next load would orphan them.
+   * A hand-written fence has no id; the one shown is derived from its
+   * question. Votes and seal claims are keyed by the id, so write it into the
+   * fence before the first one, so a reworded question keeps its votes.
    */
   const persistBlockId = useCallback((): void => {
     editor.update(
       () => {
         const node = $getNodeByKey(nodeKey);
         if (!$isDecisionNode(node)) return;
-        const next = withDecisionId(node.getContent(), source.id);
+        const content = node.getContent();
+        const next = withDecisionId(content, source.id);
         if (next !== null) node.setContent(next);
+        else if (decisionExplicitId(parseDecisionFence(content) ?? source) === null) {
+          // Only when neither an in-place write nor a rewrite reads back (an unusual id key plus recursive alias metadata); see withDecisionId.
+          console.warn("[DecisionComponent] could not write the id into this decision block", source.id);
+        }
       },
       { discrete: true }
     );
@@ -354,29 +516,16 @@ const DecisionBlock: React.FC<{
    * into markdown. Local documents have no competing writer, so they re-read
    * and seal the node directly in one editor update.
    */
-  const performSeal = useCallback(
-    (
-      outcome: DecisionResolvedValue,
-      resolvedFrom?: string,
-      voteOverride?: readonly DecisionVote[]
-    ) => {
-      if (!voting.canSeal) return;
-      const resolvedBy = voting.viewer?.name ?? voting.viewer?.id ?? "unknown";
-      if (voting.canRecordVotes) {
-        persistBlockId();
-        voting.claimSeal({
-          outcome,
-          resolvedBy,
-          resolvedAt: new Date().toISOString(),
-          ...(!voting.privateMode && resolvedFrom !== undefined
-            ? { resolvedFrom }
-            : {}),
-        });
-        setSealing(false);
-        setSealError(null);
-        return;
-      }
+  const finishSeal = useCallback((): void => {
+    sealedRef.current = true;
+    clearDecisionDraft(draftKey);
+    setSealing(false);
+    setSealError(null);
+  }, [draftKey]);
 
+  /** The solo seal: re-read the node and write the sealed fence into it. */
+  const sealLocally = useCallback(
+    (input: DecisionSealInput): boolean => {
       let failure: string | null = null;
 
       editor.update(() => {
@@ -387,17 +536,24 @@ const DecisionBlock: React.FC<{
         }
 
         // Re-read inside the local transaction so an already-sealed or replaced
-        // node is never overwritten from a stale render.
-        const result = sealDecisionFence(node.getContent(), {
-          outcome,
-          resolvedBy,
-          resolvedAt: new Date(),
-          votes: voteOverride ?? effectiveVotes,
-          privateMode: voting.privateMode,
-          ...(!voting.privateMode && resolvedFrom !== undefined
-            ? { resolvedFrom }
-            : {}),
-        });
+        // node is never overwritten from a stale render: another writer (an
+        // agent edit, the other view of the same file) may have rewritten the
+        // question after this block last rendered, and the answer belongs to
+        // the wording the person read. A fence with no id gets the id shown,
+        // so the saved block keeps the name it was read by.
+        const content = node.getContent();
+        const live = parseDecisionFence(content);
+        const shownId = decisionExplicitId(source);
+        if (
+          !live ||
+          decisionQuestionFingerprint(live) !== fingerprint ||
+          (shownId !== null && decisionExplicitId(live) !== shownId)
+        ) {
+          failure = QUESTION_CHANGED;
+          return;
+        }
+        const named = withDecisionId(content, source.id) ?? content;
+        const result = sealDecisionFence(named, { ...input, resolvedAt: new Date() });
 
         if (!result.ok) {
           failure =
@@ -429,13 +585,95 @@ const DecisionBlock: React.FC<{
 
       if (failure) {
         setSealError(failure);
-        return;
+        return false;
+      }
+      finishSeal();
+      return true;
+    },
+    [editor, nodeKey, fingerprint, source.id, $getFrontmatter, $setFrontmatter, finishSeal]
+  );
+
+  /**
+   * Writes the sealed record into the fence. Resolves true when it was sealed.
+   *
+   * Shared documents first claim one CRDT key; after concurrent offline claims
+   * merge, every peer reconciles the winning claim and the converged vote set
+   * into markdown. Solo documents ask the host first: a host that owns the
+   * file (the phone's answer-only run sheet) writes the answer itself, and the
+   * block shows the seal when the content reloads. Otherwise, or when the host declines, the block
+   * re-reads and seals its node directly in one editor update.
+   */
+  const performSeal = useCallback(
+    async (
+      outcome: DecisionResolvedValue,
+      resolvedFrom?: string,
+      voteOverride?: readonly DecisionVote[]
+    ): Promise<boolean> => {
+      if (!voting.canSeal) return false;
+      const resolvedBy = voting.viewer?.name ?? voting.viewer?.id ?? "unknown";
+      if (voting.canRecordVotes) {
+        persistBlockId();
+        voting.claimSeal({
+          outcome,
+          resolvedBy,
+          resolvedAt: new Date().toISOString(),
+          ...(!voting.privateMode && resolvedFrom !== undefined
+            ? { resolvedFrom }
+            : {}),
+        });
+        setSealing(false);
+        setSealError(null);
+        return true;
       }
 
-      setSealing(false);
-      setSealError(null);
+      const input: DecisionSealInput = {
+        outcome,
+        resolvedBy,
+        votes: voteOverride ?? effectiveVotes,
+        privateMode: voting.privateMode,
+        ...(!voting.privateMode && resolvedFrom !== undefined
+          ? { resolvedFrom }
+          : {}),
+      };
+
+      const sealBlock = getDecisionHost().sealBlock;
+      if (sealBlock) {
+        if (sealInFlight.current) return false;
+        sealInFlight.current = true;
+        setSealPending(true);
+        setSealError(null);
+        let result: DecisionSealHostResult;
+        try {
+          result = await sealBlock({
+            filePath: pagePathOf(editor.getRootElement()),
+            explicitId: decisionExplicitId(source),
+            questionFingerprint: fingerprint,
+            seal: input,
+          });
+        } catch (error) {
+          console.error("[DecisionComponent] host sealBlock failed", error);
+          result = { handled: true, ok: false, error: "The answer could not be saved. Try again." };
+        } finally {
+          sealInFlight.current = false;
+          if (mounted.current) setSealPending(false);
+        }
+        if (result.handled) {
+          if (!result.ok) {
+            if (mounted.current) setSealError(result.error);
+            return false;
+          }
+          // The host wrote the file; the sealed block arrives with the reload.
+          sealedRef.current = true;
+          clearDecisionDraft(draftKey);
+          if (mounted.current) finishSeal();
+          return true;
+        }
+        if (!mounted.current) return false;
+      }
+
+      return sealLocally(input);
     },
-    [editor, nodeKey, voting, $getFrontmatter, $setFrontmatter, effectiveVotes, persistBlockId]
+    [editor, source, fingerprint, draftKey, voting, effectiveVotes, persistBlockId, sealLocally, finishSeal]
   );
 
   const proposed = useMemo(
@@ -467,20 +705,27 @@ const DecisionBlock: React.FC<{
         answer: draft,
         at: Date.now(),
       };
-      setLocalVote(vote);
-      setEditing(false);
       const outcome = outcomeFromAnswer(draft);
-      if (source.type === "rating") {
-        setSealing(true);
-        setSealOutcome(undefined);
+      const resolvedFrom = source.type === "editText" ? vote.voterId : undefined;
+      // A rating is sealed later from the bar, so it flips to the answered
+      // state at once.
+      if (source.type === "rating" || outcome === undefined) {
+        setLocalVote(vote);
+        setEditing(false);
+        if (source.type === "rating") {
+          setSealing(true);
+          setSealOutcome(undefined);
+        }
         return;
       }
-      if (outcome !== undefined) {
-        performSeal(
-          outcome,
-          source.type === "editText" ? vote.voterId : undefined,
-          [vote]
-        );
+      // Flip only once the answer is sealed; a refusal (the question changed
+      // underneath, or the host could not save it) leaves the control open
+      // with the draft intact.
+      if (await performSeal(outcome, resolvedFrom, [vote])) {
+        if (mounted.current) {
+          setLocalVote(vote);
+          setEditing(false);
+        }
       }
       return;
     }
@@ -489,7 +734,7 @@ const DecisionBlock: React.FC<{
   };
 
   const acceptProposal = (proposal: DecisionProposalTally): void => {
-    performSeal(proposal.text, proposal.voterId);
+    void performSeal(proposal.text, proposal.voterId);
   };
 
   const onDraftChange = (answer: FeedbackAnswer): void => {
@@ -719,7 +964,7 @@ const DecisionBlock: React.FC<{
               const outcome =
                 source.type === "rating" ? conclusion : sealOutcome;
               if (outcome !== undefined) {
-                performSeal(
+                void performSeal(
                   outcome,
                   undefined,
                   localVote ? [localVote] : undefined
@@ -728,6 +973,7 @@ const DecisionBlock: React.FC<{
             }}
             disabled={
               !voting.canSeal ||
+              sealPending ||
               (source.type === "rating"
                 ? conclusion.trim() === ""
                 : !checkDecisionSeal(source, sealOutcome).ok)
@@ -741,6 +987,12 @@ const DecisionBlock: React.FC<{
 
       {sealError ? (
         <div className="decision-seal-error">{sealError}</div>
+      ) : null}
+
+      {questionChanged ? (
+        <div role="status" className="decision-seal-error" data-testid="decision-question-changed">
+          This question changed while you were answering it. Your earlier answer was not applied.
+        </div>
       ) : null}
 
       {voting.pending ? (
@@ -766,7 +1018,7 @@ const DecisionBlock: React.FC<{
             type="button"
             className="decision-btn decision-btn--primary"
             onClick={submit}
-            disabled={!voting.canVote || !answerIsComplete(source, draft)}
+            disabled={!voting.canVote || sealPending || !answerIsComplete(source, draft)}
             data-testid="decision-answer"
           >
             {hasAnswered ? "Save" : "Answer"}
@@ -816,7 +1068,7 @@ const DecisionBlock: React.FC<{
 
       {!voting.canRecordVotes ? (
         <div className="decision-solo-note">
-          Not shared — your answer seals straight to the file.
+          Your answer is saved with this document.
         </div>
       ) : null}
 
@@ -836,10 +1088,84 @@ const ParsedDecisionComponent: React.FC<
   DecisionComponentProps & {
     source: DecisionBlockSource;
   }
-> = ({ className, content, nodeKey, source }) => {
+> = ({ className, content, nodeKey, source: parsed }) => {
   const [editor] = useLexicalComposerContext();
+  // An answer-only view still answers open questions but
+  // offers no authoring of a draft one.
+  const editable = useLexicalEditable();
   const { $getFrontmatter, $setFrontmatter } = useFrontmatterUtils();
+  // Two id-less blocks asking the same question derive the same id. Such a
+  // block gets an id of its own for this mount, as every id-less block did
+  // before ids were derived, so votes and drafts never cross between them.
+  const shared = useIdSharedInEditor(editor, nodeKey, parsed.id);
+  const [ownId] = useState(createDecisionId);
+  const source = useMemo(
+    () => (shared === true && decisionExplicitId(parsed) === null ? { ...parsed, id: ownId } : parsed),
+    [shared, parsed, ownId]
+  );
   const voting = useDecisionVotes(source);
+  const fingerprint = useMemo(() => decisionQuestionFingerprint(source), [source]);
+
+  // The draft key of the question this block last showed. When another writer
+  // rewrites the question in place, the answering block remounts (it is keyed
+  // by the question) and is told which draft belonged to the old wording, so
+  // that draft is dropped visibly rather than carried over.
+  const pagePath = pagePathOf(editor.getRootElement());
+  const blockId = shared === false ? source.id : null;
+  const [shownQuestion, setShownQuestion] = useState<DecisionDraftKey>({ filePath: pagePath, blockId, fingerprint });
+  const [replacedDraftKey, setReplacedDraftKey] = useState<DecisionDraftKey | null>(null);
+  if (shownQuestion.fingerprint !== fingerprint) {
+    setReplacedDraftKey(shownQuestion);
+    setShownQuestion({ filePath: pagePath, blockId, fingerprint });
+  } else if (shownQuestion.blockId !== blockId || shownQuestion.filePath !== pagePath) {
+    setShownQuestion({ filePath: pagePath, blockId, fingerprint });
+  }
+
+  // Reopen writes the block's own node, so it is offered only in an editable
+  // solo document. It removes the answer the person saw, and nothing else: a
+  // block whose question or answer changed after it rendered is left alone.
+  const onReopen = useMemo<ReopenHandler | undefined>(() => {
+    if (!editable || !voting.canEdit || voting.canRecordVotes || !source.sealed) return undefined;
+    const shownResolvedAt = source.sealed.resolvedAt;
+    const shownId = decisionExplicitId(source);
+    return () => {
+      let refusal: string | null = null;
+      editor.update(
+        () => {
+          const node = $getNodeByKey(nodeKey);
+          if (!$isDecisionNode(node)) {
+            refusal = "This decision is no longer in the document.";
+            return;
+          }
+          const content = node.getContent();
+          const live = parseDecisionFence(content);
+          if (
+            !live?.sealed ||
+            decisionQuestionFingerprint(live) !== fingerprint ||
+            (shownId !== null && decisionExplicitId(live) !== shownId) ||
+            live.sealed.resolvedAt !== shownResolvedAt
+          ) {
+            refusal = ANSWER_CHANGED;
+            return;
+          }
+          // A decision document mirrors its outcome into its frontmatter;
+          // reopening the block alone would leave the page saying "decided".
+          if ($getFrontmatter()?.trackerStatus?.type === "decision") {
+            refusal = "Reopen this decision from its status, not from the block.";
+            return;
+          }
+          const next = reopenDecisionFence(content);
+          if (next === null) {
+            refusal = "This answer is written in a layout that cannot be reopened here. Edit the block to change it.";
+            return;
+          }
+          node.setContent(next);
+        },
+        { discrete: true }
+      );
+      return refusal;
+    };
+  }, [editable, voting.canEdit, voting.canRecordVotes, source, fingerprint, editor, nodeKey, $getFrontmatter]);
 
   useEffect(() => {
     const claim = voting.sealClaim;
@@ -888,7 +1214,7 @@ const ParsedDecisionComponent: React.FC<
       data-decision-layout={source.entries.some((entry) => entry.artifact) ? "artifact" : "simple"}
     >
       {source.raw.draft === true && !source.sealed ? (
-        voting.canEdit ? (
+        voting.canEdit && editable ? (
           <DecisionAuthoring
             source={source}
             onSave={(next) => {
@@ -927,9 +1253,17 @@ const ParsedDecisionComponent: React.FC<
                 }
               : source
           }
+          {...(onReopen ? { onReopen } : {})}
         />
-      ) : (
-        <DecisionBlock source={source} nodeKey={nodeKey} voting={voting} />
+      ) : shared === null ? null : (
+        <DecisionBlock
+          key={fingerprint}
+          source={source}
+          nodeKey={nodeKey}
+          voting={voting}
+          draftable={!shared}
+          replacedDraftKey={replacedDraftKey}
+        />
       )}
       <DecisionDeliveryPanel source={source} nodeKey={nodeKey} />
     </div>

@@ -125,6 +125,7 @@ import {
 } from './ipc/FeedbackRequestHandlers';
 import { registerOrgSettingsHandlers } from './ipc/OrgSettingsHandlers';
 import { registerWakeupHandlers } from './ipc/WakeupHandlers';
+import { registerRunSheetHandlers } from './ipc/RunSheetHandlers';
 import { registerBlitzHandlers } from './ipc/BlitzHandlers';
 import { registerProjectMigrationHandlers } from './ipc/ProjectMigrationHandlers';
 import { registerSuperLoopHandlers } from './ipc/SuperLoopHandlers';
@@ -1855,6 +1856,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     registerLinkPreviewHandlers();
     registerCodeExcerptHandlers();
     registerWakeupHandlers();
+    registerRunSheetHandlers();
     registerBlitzHandlers();
     registerProjectMigrationHandlers();
     registerSuperLoopHandlers();

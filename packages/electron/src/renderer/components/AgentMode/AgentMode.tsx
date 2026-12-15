@@ -13,7 +13,10 @@
 
 import React, { forwardRef, useImperativeHandle, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import { atom, useAtomValue, useSetAtom } from 'jotai';
-import { moveWorkstreamEditorAtom } from '../../store/atoms/agentFileViewer';
+import { selectAgentRightPanelModeAtom } from '../../store/atoms/agentFileViewer';
+import { agentFilePlacementAtom } from '../../store/atoms/agentFilePlacement';
+import { useWorkstreamRunSheet } from './Overview/useOverviewAutoSelect';
+import { availableAgentRightPanelModes } from './agentRightPanelOptions';
 import { ResizablePanel } from '../AgenticCoding/ResizablePanel';
 import { SessionHistory } from '../AgenticCoding/SessionHistory';
 import { SessionKanbanBoard } from '../TrackerMode/SessionKanbanBoard';
@@ -55,7 +58,6 @@ import {
   workstreamFilesSidebarVisibleAtom,
   workstreamRightPanelModeAtom,
   toggleWorkstreamFilesSidebarAtom,
-  setWorkstreamRightPanelModeAtom,
   type AgentRightPanelMode,
 } from '../../store/atoms/workstreamState';
 import { blitzAnalysisCreatedAtom } from '../../store/atoms/blitz';
@@ -105,6 +107,9 @@ export interface AgentModePanelState {
   available: boolean;
   visible: boolean;
   mode: AgentRightPanelMode;
+  /** The modes the pane switcher offers, in order; the window menu lists the same. */
+  modes: AgentRightPanelMode[];
+  filesOnRight: boolean;
 }
 
 export interface AgentModeProps {
@@ -167,8 +172,7 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
   const selectedWorkstreamId = selectedWorkstream?.id ?? null;
   const setSelectedWorkstream = useSetAtom(setSelectedWorkstreamAtom);
   const toggleFilesSidebar = useSetAtom(toggleWorkstreamFilesSidebarAtom);
-  const setRightPanelMode = useSetAtom(setWorkstreamRightPanelModeAtom);
-  const moveEditor = useSetAtom(moveWorkstreamEditorAtom);
+  const selectRightPanelMode = useSetAtom(selectAgentRightPanelModeAtom);
   const rightPanelVisible = useAtomValue(
     workstreamFilesSidebarVisibleAtom(selectedWorkstreamId ?? '__no_workstream__'),
   );
@@ -181,16 +185,30 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
   );
   const selectedAgentRole = useAtomValue(selectedAgentRoleAtom);
   const isSelectedMetaAgent = selectedWorkstreamId !== null && selectedAgentRole === 'meta-agent';
+  const filesOnRight = useAtomValue(agentFilePlacementAtom) === 'right';
+  // The same lookup the pane reads, so the window menu offers the same modes.
+  const { lookup: runSheetLookup } = useWorkstreamRunSheet(
+    workspacePath,
+    selectedWorkstreamId && !isSelectedMetaAgent ? selectedWorkstreamId : '',
+  );
+  const rightPanelModes = useMemo(
+    () => availableAgentRightPanelModes({ selected: rightPanelMode, filesOnRight, lookup: runSheetLookup }),
+    [rightPanelMode, filesOnRight, runSheetLookup],
+  );
 
   useEffect(() => {
     onPanelStateChange?.({
       available: selectedWorkstreamId !== null && !isSelectedMetaAgent,
       visible: selectedWorkstreamId !== null && !isSelectedMetaAgent && rightPanelVisible,
       mode: rightPanelMode,
+      modes: rightPanelModes,
+      filesOnRight,
     });
   }, [
+    filesOnRight,
     isSelectedMetaAgent,
     onPanelStateChange,
+    rightPanelModes,
     rightPanelVisible,
     rightPanelMode,
     selectedWorkstreamId,
@@ -544,14 +562,8 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
     },
     showRightPanel: (mode: AgentRightPanelMode) => {
       if (selectedWorkstreamId && !isSelectedMetaAgent) {
-        if (mode === 'file-viewer') {
-          moveEditor({ workstreamId: selectedWorkstreamId, placement: 'right' });
-          return;
-        }
-        setRightPanelMode({ workstreamId: selectedWorkstreamId, mode });
-        if (!rightPanelVisible) {
-          toggleFilesSidebar(selectedWorkstreamId);
-        }
+        // The window menu: the same pick as the pane switcher.
+        selectRightPanelMode({ workstreamId: selectedWorkstreamId, mode });
       }
     },
     toggleEditorMaximized: () => {
@@ -563,10 +575,8 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
     dispatchCreateNewWorktreeSession,
     dispatchOpenSessionInTab,
     isSelectedMetaAgent,
-    rightPanelVisible,
     selectedWorkstreamId,
-    setRightPanelMode,
-    moveEditor,
+    selectRightPanelMode,
     toggleFilesSidebar,
   ]);
 

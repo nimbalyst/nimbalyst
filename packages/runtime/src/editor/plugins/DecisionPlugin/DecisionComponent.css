@@ -199,6 +199,17 @@
   transform: rotate(180deg);
 }
 
+.decision-sealed-actions {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 0 10px 7px 25px;
+}
+
+.decision-sealed-actions .decision-seal-error {
+  margin-top: 0;
+}
+
 .decision-sealed-detail {
   padding: 2px 12px 10px 29px;
   border-top: 1px solid var(--nim-border);

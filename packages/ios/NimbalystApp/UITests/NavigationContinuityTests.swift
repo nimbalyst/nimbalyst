@@ -228,4 +228,145 @@ final class NavigationContinuityTests: XCTestCase {
         app.buttons["pages-back"].tap()
         XCTAssertTrue(teamWiki.waitForExistence(timeout: 5), "Back must return to the Team tab")
     }
+
+    /// The Overview entry on a worker's session screen opens its coordinator's
+    /// run sheet answer-only; answering a decision block pushes the sheet
+    /// with only that block sealed, and a second question in the same sheet
+    /// is answerable afterwards, built on the stored first answer. Needs packages/ios/scripts/run-sheet-fixture.cjs
+    /// running locally (TEST_RUNNER_NIMBALYST_RUN_SHEET_FIXTURE_URL); screenshots
+    /// go to TEST_RUNNER_NIMBALYST_SHOT_DIR when set. See ios/TESTING.md.
+    @MainActor
+    func testRunSheetOverviewAnswersADecisionAndPushesIt() throws {
+        continueAfterFailure = false
+        let env = ProcessInfo.processInfo.environment
+        guard let server = env["NIMBALYST_RUN_SHEET_FIXTURE_URL"] else {
+            throw XCTSkip("Requires the local run sheet fixture server")
+        }
+        func shot(_ name: String) {
+            guard let dir = env["NIMBALYST_SHOT_DIR"] else { return }
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
+        }
+        func fixture() -> [String: Any] {
+            guard let data = try? Data(contentsOf: URL(string: server)!),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+            return json
+        }
+        func pushes() -> [[String: Any]] { fixture()["pushes"] as? [[String: Any]] ?? [] }
+        /// The text before the decision fence and after its closing line.
+        func outsideDecision(_ text: String) -> (String, String)? {
+            guard let open = text.range(of: "```decision\n"),
+                  let close = text.range(of: "\n```\n", range: open.upperBound..<text.endIndex) else { return nil }
+            return (String(text[..<open.lowerBound]), String(text[close.upperBound...]))
+        }
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--screenshot-mode", "--screenshot-screen=run-sheet-worker",
+                               "--run-sheet-fixture=\(server)",
+                               "-hasPromptedForNotifications", "YES"]
+        app.launch()
+        defer { app.terminate() }
+
+        let menu = app.buttons["session-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10), app.debugDescription)
+        // The entry appears once the sheet has synced from the fixture.
+        let overview = app.buttons["Overview"]
+        let appeared = NSPredicate { _, _ in
+            menu.tap()
+            if overview.waitForExistence(timeout: 1) { return true }
+            app.tap() // close the menu and try again
+            return false
+        }
+        expectation(for: appeared, evaluatedWith: app)
+        waitForExpectations(timeout: 20)
+        shot("ios-1-menu")
+        overview.tap()
+
+        // The transcript's web view stays behind the sheet; query both and scroll the editor's.
+        let web = app.webViews
+        let editor = app.webViews.containing(NSPredicate(format: "label == %@", "Runtime blocks")).firstMatch
+        XCTAssertTrue(web.staticTexts["Runtime blocks"].firstMatch.waitForExistence(timeout: 15), app.debugDescription)
+        sleep(1)
+        shot("ios-2-sheet-top")
+        // Scroll the editor until the question's Answer button is on screen.
+        let question = web.staticTexts["Deploy both fixes?"].firstMatch
+        let screenBottom = app.windows.firstMatch.frame.maxY
+        XCTAssertTrue(question.waitForExistence(timeout: 5), app.debugDescription)
+        for _ in 0..<12 where !(question.exists && question.frame.maxY < screenBottom - 250) {
+            editor.swipeUp(velocity: .slow)
+        }
+        XCTAssertLessThan(question.frame.maxY, screenBottom - 250, "the question must be on screen")
+        sleep(1)
+        shot("ios-3-sheet-bottom")
+        XCTAssertEqual(pushes().count, 0, "opening the sheet must not save it")
+
+        let option = web.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@ AND NOT (label CONTAINS %@)", "Deploy both", "fixes")).firstMatch
+        if option.exists {
+            option.tap()
+        } else {
+            // The option row sits just below the question.
+            question.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: 0, dy: 56)).tap()
+        }
+        let answer = web.buttons["Answer"].firstMatch
+        XCTAssertTrue(answer.waitForExistence(timeout: 5), app.debugDescription)
+        answer.tap()
+        let pushed = NSPredicate { _, _ in !pushes().isEmpty }
+        expectation(for: pushed, evaluatedWith: app)
+        waitForExpectations(timeout: 15)
+        // The sealed block stays where the person answered it.
+        let sealed = web.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Decided by You")).firstMatch
+        XCTAssertTrue(sealed.waitForExistence(timeout: 5), app.debugDescription)
+        sleep(1)
+        XCTAssertLessThan(sealed.frame.maxY, screenBottom, "the answered block stays on screen")
+        sleep(1)
+        shot("ios-4-answered")
+        let sent = pushes()
+        XCTAssertEqual(sent.count, 1, "one answer, one push")
+        let content = sent.first?["content"] as? String ?? ""
+        XCTAssertTrue(content.contains("resolved: Deploy both"), content)
+        let served = fixture()["sheet"] as? String ?? ""
+        let pushedOutside = outsideDecision(content)
+        let servedOutside = outsideDecision(served)
+        XCTAssertNotNil(servedOutside, "the fixture's sheet has a decision fence")
+        XCTAssertEqual(pushedOutside?.0, servedOutside?.0, "every byte before the decision fence is kept")
+        XCTAssertEqual(pushedOutside?.1, servedOutside?.1, "every byte after the decision fence is kept")
+        XCTAssertEqual(sent.first?["path"] as? String, "nimbalyst-local/orchestration/fixture-coordinator.md")
+
+        // The second question, answered after the first is stored and shown.
+        let second = web.staticTexts["Publish the release notes?"].firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 5), app.debugDescription)
+        for _ in 0..<12 where !(second.exists && second.frame.maxY < screenBottom - 250) {
+            editor.swipeUp(velocity: .slow)
+        }
+        let publish = web.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Publish now")).firstMatch
+        if publish.exists {
+            publish.tap()
+        } else {
+            second.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: 0, dy: 56)).tap()
+        }
+        let secondAnswer = web.buttons["Answer"].firstMatch
+        XCTAssertTrue(secondAnswer.waitForExistence(timeout: 5), app.debugDescription)
+        secondAnswer.tap()
+        let pushedTwice = NSPredicate { _, _ in pushes().count >= 2 }
+        expectation(for: pushedTwice, evaluatedWith: app)
+        waitForExpectations(timeout: 15)
+        let both = web.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Decided by You"))
+        let twoSealed = NSPredicate { _, _ in both.count == 2 }
+        expectation(for: twoSealed, evaluatedWith: app)
+        waitForExpectations(timeout: 5)
+        sleep(1)
+        shot("ios-5-second-answered")
+        let all = pushes()
+        XCTAssertEqual(all.count, 2, "two answers, two pushes")
+        let secondContent = all.last?["content"] as? String ?? ""
+        XCTAssertTrue(secondContent.contains("resolved: Deploy both"), "built on the stored first answer: \(secondContent)")
+        XCTAssertTrue(secondContent.contains("resolved: Publish now"), secondContent)
+        let marker = "```decision\nid: release-notes"
+        XCTAssertEqual(
+            secondContent.components(separatedBy: marker).first,
+            content.components(separatedBy: marker).first,
+            "everything before the second question is the first push, byte for byte"
+        )
+    }
 }

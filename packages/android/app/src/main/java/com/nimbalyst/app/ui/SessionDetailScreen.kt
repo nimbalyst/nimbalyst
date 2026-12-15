@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -49,6 +50,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nimbalyst.app.NimbalystApplication
 import com.nimbalyst.app.R
 import com.nimbalyst.app.documents.DocumentFileSheet
+import com.nimbalyst.app.documents.Documents
+import com.nimbalyst.app.documents.RunSheetOverview
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import com.nimbalyst.app.transcript.TranscriptPrompt
 import com.nimbalyst.app.transcript.TranscriptWebView
 import com.nimbalyst.app.ui.sessiondetail.TranscriptNotSynced
@@ -117,6 +123,22 @@ fun SessionDetailScreen(
     val launchers = rememberAttachmentLaunchers(viewModel)
 
     val session by viewModel.session.collectAsState()
+    // The synced run sheet covering this session or one of its spawners, for the
+    // Overview entry. Re-found when a project session's spawn edge changes or a
+    // synced file under the orchestration folder changes (queried by path range,
+    // not the whole project); the walk decrypts only the candidates it reaches.
+    val runSheetProjectId = session?.projectId
+    val runSheet by produceState<RunSheetOverview.Found?>(null, sessionId, runSheetProjectId) {
+        val projectId = runSheetProjectId ?: return@produceState
+        val documents = Documents.manager(context)
+        RunSheetOverview.observe(
+            sessionId,
+            edges = app.repository.observeSpawnEdges(projectId),
+            sheets = documents.observeDocumentsUnder(projectId, RunSheetOverview.DIRECTORY),
+            sheetContent = { path -> documents.documentContent(projectId, path) },
+        ).collect { value = it }
+    }
+    var openRunSheetPath by rememberSaveable(sessionId) { mutableStateOf<String?>(null) }
     val messages by viewModel.messages.collectAsState()
     val queuedPrompts by viewModel.queuedPrompts.collectAsState()
     val attachments by viewModel.attachments.collectAsState()
@@ -312,6 +334,16 @@ fun SessionDetailScreen(
                         Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.session_detail_more))
                     }
                     DropdownMenu(expanded = showOverflowMenu, onDismissRequest = { showOverflowMenu = false }) {
+                        runSheet?.let { sheet ->
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.session_detail_overview)) },
+                                leadingIcon = { Icon(Icons.Outlined.Dashboard, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    openRunSheetPath = sheet.relativePath
+                                }
+                            )
+                        }
                         if (promptList.isNotEmpty()) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.session_detail_jump_to_prompt)) },
@@ -374,6 +406,17 @@ fun SessionDetailScreen(
         if (projectIdForFile != null && pathToOpen != null) {
             DocumentSurfaceMarker()
             DocumentFileSheet(projectIdForFile, pathToOpen, onDismiss = { openFilePath = null })
+        }
+        val runSheetToOpen = openRunSheetPath
+        if (projectIdForFile != null && runSheetToOpen != null) {
+            DocumentSurfaceMarker()
+            // Answer-only: nothing in the sheet saves except a decision answer.
+            DocumentFileSheet(
+                projectIdForFile,
+                "${projectIdForFile.trimEnd('/')}/$runSheetToOpen",
+                onDismiss = { openRunSheetPath = null },
+                answerOnly = true,
+            )
         }
 
         QueuedPromptsList(prompts = queuedPrompts)

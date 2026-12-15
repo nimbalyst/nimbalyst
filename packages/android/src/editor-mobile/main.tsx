@@ -13,6 +13,8 @@
  *     - linkClicked: a link was tapped ({ href, title }); native decides where it goes
  *     - readEmbedFile: { requestId, src } the text of an embedded `.html` file, `src`
  *       as written in the link; native answers embedFileResult
+ *     - decisionAnswered: { content, revision } answer-only mode only: the loaded file
+ *       with one decision block sealed; native answers answerResult(revision, ok, error)
  *     - error: JS error occurred
  *
  *   Android -> JS: window.nimbalystEditor.*
@@ -23,6 +25,9 @@
  *     - flush(): save now instead of after the debounce (Save button, app going to background)
  *     - finalContent(): string | null: the unsaved file for an editor being destroyed
  *     - setReadOnly(readonly: boolean): toggle read-only mode
+ *     - setAnswerOnly(on: boolean): a run sheet from the Overview entry: read-only,
+ *       except that a decision block can be answered (see answerOnly.ts)
+ *     - answerResult(revision, ok, error?): whether that answer was persisted
  *     - getContent(): string: get current markdown content
  *     - formatText(format: string): apply text format (bold, italic, underline, strikethrough, code)
  *     - embedFileResult(requestId, content | null, error?): the answer to readEmbedFile
@@ -60,6 +65,8 @@ import { joinFrontmatter, splitFrontmatter } from './frontmatter';
 import { PendingSave } from './pendingSave';
 import { authoredLinkHref } from './linkHref';
 import { installMobileHtmlEmbeds } from '@nimbalyst/runtime/ui/htmlEmbed/mobileHtmlFileEmbeds';
+import { setDecisionHost } from '@nimbalyst/runtime/editor/plugins/DecisionPlugin/decisionHost';
+import { AnswerOnlySeal } from '@nimbalyst/runtime/editor/plugins/DecisionPlugin/answerOnly';
 import './styles.css';
 
 const LOAD_TAG = 'nimbalyst-load';
@@ -192,6 +199,15 @@ function EditorApp(): React.ReactElement {
     });
   }
   const pendingSave = saveRef.current;
+  /** Answer-only mode: the one save it allows is a decision answer. */
+  const answerOnlyRef = useRef<AnswerOnlySeal | null>(null);
+  if (!answerOnlyRef.current) {
+    answerOnlyRef.current = new AnswerOnlySeal({
+      post: (message) => postToNative({ ...message }),
+      now: () => new Date(),
+    });
+  }
+  const answerOnly = answerOnlyRef.current;
   /** applyBody, for the save's reload callback (created before it). */
   const reloadRef = useRef<((editor: LexicalEditor, body: string) => void) | null>(null);
   /** Body waiting for the editor to mount. */
@@ -218,10 +234,28 @@ function EditorApp(): React.ReactElement {
     const bridge = {
       loadMarkdown: (markdown: string) => {
         try {
+          const editor = editorRef.current;
+          // Answer-only: native loads from its stored copy, so the same text
+          // again changes nothing; reloading it would only reset the open
+          // question under the person.
+          if (answerOnly.isEnabled && editor && markdown === answerOnly.currentBase) return;
           const { prefix, body } = splitFrontmatter(markdown);
           frontmatterRef.current = prefix;
-          const editor = editorRef.current;
-          if (editor) {
+          answerOnly.loaded(markdown);
+          if (editor && answerOnly.isEnabled) {
+            // Reloading replaces the document; keep the sheet where the person
+            // left it. Block widgets render after the reload commits and the
+            // document is short until they do, so the position is restored
+            // again once they have.
+            const scrolled: Array<[Element, number]> = [];
+            for (let el: Element | null = editor.getRootElement(); el; el = el.parentElement) {
+              if (el.scrollTop > 0) scrolled.push([el, el.scrollTop]);
+            }
+            applyBody(editor, body);
+            const restore = () => scrolled.forEach(([el, top]) => { el.scrollTop = top; });
+            requestAnimationFrame(restore);
+            [50, 200, 500].forEach((ms) => setTimeout(restore, ms));
+          } else if (editor) {
             applyBody(editor, body);
           } else {
             // Mount the editor empty; handleEditorReady loads the body through
@@ -267,6 +301,18 @@ function EditorApp(): React.ReactElement {
         }
       },
 
+      // The decision host is set only while this mode is on, so every other
+      // document seals its blocks exactly as before.
+      setAnswerOnly: (on: boolean) => {
+        answerOnly.setEnabled(on);
+        setDecisionHost(on ? { sealBlock: answerOnly.sealBlock } : undefined);
+        bridge.setReadOnly(on);
+      },
+
+      answerResult: (revision: number, ok: boolean, error?: string | null) => {
+        answerOnly.answerResult(revision, ok, error);
+      },
+
       getContent: (): string => {
         const editor = editorRef.current;
         if (!editor) return '';
@@ -290,6 +336,7 @@ function EditorApp(): React.ReactElement {
 
     return () => {
       delete (window as any).nimbalystEditor;
+      setDecisionHost(undefined);
     };
   }, [applyBody]);
 
@@ -320,6 +367,8 @@ function EditorApp(): React.ReactElement {
       // Skip updates with no actual changes, and content native just loaded
       if (dirtyElements.size === 0 && dirtyLeaves.size === 0) return;
       if (tags.has(LOAD_TAG)) return;
+      // Answer-only: nothing but a decision answer (its own message) is saved.
+      if (answerOnly.isEnabled) return;
       pendingSave.edited(editorState.read(() => $convertToEnhancedMarkdownString(getEditorTransformers())));
     });
 
@@ -327,7 +376,7 @@ function EditorApp(): React.ReactElement {
     pendingBodyRef.current = null;
     if (pending !== null) applyBody(editor, pending);
     else pendingSave.loaded(exportBody(editor));
-  }, [applyBody, pendingSave]);
+  }, [applyBody, pendingSave, answerOnly]);
 
   const editorConfig: EditorConfig = {
     editable: initialEditableRef.current,

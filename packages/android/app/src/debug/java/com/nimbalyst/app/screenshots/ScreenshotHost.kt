@@ -56,7 +56,7 @@ private fun Workspace(screen: ScreenshotScreen) {
         // A phone shows the transcript only when asked; a tablet always fills its detail pane.
         // FILES and DOCUMENT start clear: switching to the Files tab drops any selection.
         val showSession = when (screen) {
-            ScreenshotScreen.DETAIL, ScreenshotScreen.COMPOSER -> true
+            ScreenshotScreen.DETAIL, ScreenshotScreen.COMPOSER, ScreenshotScreen.RUN_SHEET -> true
             ScreenshotScreen.SESSIONS, ScreenshotScreen.NEW_SESSION, ScreenshotScreen.COMPUTERS -> isWide
             else -> false
         }

@@ -328,6 +328,8 @@ export type DocumentModelEventType =
 
 export interface DocumentModelEvent {
   diskContent?: string;
+  /** `external-conflict` only: the disk content is a followed agent edit. */
+  agentEdit?: true;
   type: DocumentModelEventType;
   filePath: string;
 }

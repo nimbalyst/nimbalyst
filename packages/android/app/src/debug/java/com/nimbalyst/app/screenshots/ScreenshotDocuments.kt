@@ -37,8 +37,8 @@ import okio.ByteString
 internal object ScreenshotDocuments {
     private const val TAG = "ScreenshotDocuments"
 
-    fun install(app: NimbalystApplication, credentials: PairingCredentials, now: Long) {
-        val room = DemoDocumentRoom(now)
+    fun install(app: NimbalystApplication, credentials: PairingCredentials, now: Long, withRunSheet: Boolean = false) {
+        val room = DemoDocumentRoom(now, withRunSheet)
         val manager = DocumentSyncManager(
             scope = app.applicationScope,
             dispatcher = Dispatchers.IO.limitedParallelism(1),
@@ -63,11 +63,14 @@ internal object ScreenshotDocuments {
             }
             room.crypto = account.crypto
             manager.setAccount(account)
+            // The run sheet screen needs the sheet on the device before the session
+            // screen looks for it, as if Files had been opened. Held for the process.
+            if (withRunSheet) manager.acquireProject(ScreenshotDemoData.SHOWCASE_PROJECT_ID)
         }
     }
 
     /** One fake socket per room; it opens at once and answers every sync request. */
-    private class DemoDocumentRoom(private val now: Long) : WebSocketFactory {
+    private class DemoDocumentRoom(private val now: Long, private val withRunSheet: Boolean) : WebSocketFactory {
         @Volatile var crypto: CryptoManager? = null
         private val main = Handler(Looper.getMainLooper())
 
@@ -83,6 +86,8 @@ internal object ScreenshotDocuments {
                     if (type == "projectSyncRequest") {
                         val response = syncResponse() ?: return false
                         main.post { listener.onMessage(this, response) }
+                    } else if (type == "fileContentPush") {
+                        logPush(text)
                     }
                     return true
                 }
@@ -92,10 +97,21 @@ internal object ScreenshotDocuments {
             return socket
         }
 
+        /** A save from the editor: logged decrypted, so a run sheet answer can be checked from adb. */
+        private fun logPush(text: String) {
+            val crypto = crypto ?: return
+            val json = runCatching { JsonParser.parseString(text).asJsonObject }.getOrNull() ?: return
+            val path = crypto.decryptOrNull(json["encryptedPath"]?.asString, json["pathIv"]?.asString)
+            val content = crypto.decryptOrNull(json["encryptedContent"]?.asString, json["contentIv"]?.asString)
+            Log.i(ScreenshotRunSheet.PUSH_LOG_TAG, "push path=$path chars=${content?.length}")
+            content?.lineSequence()?.forEach { Log.i(ScreenshotRunSheet.PUSH_LOG_TAG, "| $it") }
+        }
+
         private fun syncResponse(): String? {
             val crypto = crypto ?: return null
             val files = JsonArray()
-            ScreenshotDemoData.documents().forEach { doc ->
+            val documents = ScreenshotDemoData.documents() + listOfNotNull(ScreenshotRunSheet.document().takeIf { withRunSheet })
+            documents.forEach { doc ->
                 val content = crypto.encrypt(doc.markdown)
                 val path = crypto.encrypt(doc.relativePath)
                 val title = crypto.encrypt(doc.relativePath.substringAfterLast('/'))

@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import SwiftUI
 import WebKit
+import GRDB
 import os
 
 /// Container view for editing a synced markdown document.
@@ -9,15 +10,22 @@ import os
 /// Bridge protocol:
 ///   Swift -> JS: `window.nimbalystEditor.loadMarkdown(content)`
 ///                `window.nimbalystEditor.setReadOnly(boolean)`
+///                `window.nimbalystEditor.setAnswerOnly(boolean)`
 ///   JS -> Swift: `webkit.messageHandlers.editorBridge.postMessage({ type, ... })`
 ///
 /// The bundle only reports user edits (a load never echoes back as a save), and
 /// a remote update is not loaded over edits that have not been saved yet; the
 /// next save wins, as on Android.
+///
+/// `answerOnly` opens a run sheet from the session's Overview entry: nothing
+/// in it saves except a decision block's answer, which the bundle sends as
+/// `decisionAnswered` and native saves like an ordinary edit. What it shows
+/// comes only from the stored row (`observeStoredContent`).
 public struct DocumentEditorView: View {
     @EnvironmentObject var appState: AppState
     let document: SyncedDocument
     let readOnly: Bool
+    let answerOnly: Bool
     let header: AnyView?
     /// Handles a tapped link; return false to fall through to web links.
     let onLink: ((_ href: String, _ title: String?) -> Bool)?
@@ -26,11 +34,14 @@ public struct DocumentEditorView: View {
     @StateObject private var edits = DocumentEditState()
     @State private var errorMessage: String?
     @State private var editorWebView: WKWebView?
+    /// Answer-only: the stored row, so a newer sheet from any sync path reaches the editor.
+    @State private var storedContentCancellable: AnyDatabaseCancellable?
     @Environment(\.scenePhase) private var scenePhase
 
-    public init(document: SyncedDocument, readOnly: Bool = false, header: AnyView? = nil, onLink: ((_ href: String, _ title: String?) -> Bool)? = nil) {
+    public init(document: SyncedDocument, readOnly: Bool = false, answerOnly: Bool = false, header: AnyView? = nil, onLink: ((_ href: String, _ title: String?) -> Bool)? = nil) {
         self.document = document
         self.readOnly = readOnly
+        self.answerOnly = answerOnly
         self.header = header
         self.onLink = onLink
     }
@@ -55,10 +66,13 @@ public struct DocumentEditorView: View {
                 if let header { header }
                 EditorWebView(
                     document: resolvedDocument,
-                    readOnly: readOnly || isEmbedOnly,
+                    mode: editMode,
                     onReady: {
                         isLoading = false
                         errorMessage = nil
+                        // Started once the first content is in the editor: its first
+                        // value delivers anything stored during startup (review P2).
+                        if editMode == .answerOnly { observeStoredContent() }
                     },
                     onContentChanged: handleContentChanged,
                     onDirtyChanged: { edits.isDirty = $0 },
@@ -139,10 +153,18 @@ public struct DocumentEditorView: View {
         }
         .onAppear {
             subscribeToRemoteUpdates()
+            // An answer must go out now, not wait in the offline queue until some
+            // other screen opens the project's room; the open room also brings
+            // newer versions of the sheet into the editor. Idempotent when connected.
+            if editMode == .answerOnly {
+                appState.documentSyncManager?.connectProject(document.projectId)
+            }
         }
         .onDisappear {
             flushPendingSave()
             unsubscribeFromRemoteUpdates()
+            storedContentCancellable?.cancel()
+            storedContentCancellable = nil
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { flushPendingSave() }
@@ -154,6 +176,12 @@ public struct DocumentEditorView: View {
     /// current when the content arrives, not the ones captured here.
     private func flushPendingSave() {
         (editorWebView as? FormattingWebView)?.coordinator?.flush()
+    }
+
+    /// Read-only wins over answer-only; an `.html` file shown as its own embed is never written.
+    private var editMode: DocumentEditMode {
+        if readOnly || isEmbedOnly { return .readOnly }
+        return answerOnly ? .answerOnly : .editable
     }
 
     /// An `.html` file opened on its own shows as its own embed, never as editable markdown.
@@ -173,9 +201,10 @@ public struct DocumentEditorView: View {
         return .content(content)
     }
 
-    /// Persists an edit; true once it is in the local cache and sent or queued.
+    /// Persists an edit (or, in answer-only mode, an answer); true once it is in
+    /// the local cache and sent or queued.
     private func handleContentChanged(_ markdown: String) -> Bool {
-        guard !readOnly, !isEmbedOnly, let manager = appState.documentSyncManager else { return false }
+        guard editMode != .readOnly, let manager = appState.documentSyncManager else { return false }
         // Encrypt and push to ProjectSyncRoom via DocumentSyncManager. The push
         // queues when offline and writes the local cache; it reports failure
         // only in its log, so the cache is the evidence it worked.
@@ -208,7 +237,9 @@ public struct DocumentEditorView: View {
     /// Subscribe to remote content updates for this document's syncId.
     private func subscribeToRemoteUpdates() {
         // The editor shows an `.html` file as an embed of itself, not its text.
-        guard !isEmbedOnly else { return }
+        // Answer-only mode loads only from the stored row (`observeStoredContent`),
+        // which every live broadcast writes first.
+        guard !isEmbedOnly, editMode != .answerOnly else { return }
         let syncId = document.id
         let edits = edits
         appState.documentSyncManager?.onRemoteContentUpdate = { [syncId] remoteSyncId, newMarkdown in
@@ -232,6 +263,30 @@ public struct DocumentEditorView: View {
 
     private func unsubscribeFromRemoteUpdates() {
         appState.documentSyncManager?.onRemoteContentUpdate = nil
+    }
+
+    /// Answer-only mode: the stored row is the only thing that loads the editor
+    /// after the first load. It catches a newer sheet from a live broadcast or
+    /// from the sync response when the room connects, and this phone's own
+    /// saved answer, all through one path; text equal to what was last loaded
+    /// is skipped.
+    private func observeStoredContent() {
+        guard let db = appState.databaseManager else { return }
+        storedContentCancellable?.cancel()
+        let syncId = document.id
+        let docSync = appState.documentSyncManager
+        let observation = ValueObservation.tracking { db in try SyncedDocument.fetchOne(db, id: syncId) }
+        storedContentCancellable = observation.start(
+            in: db.writer,
+            onError: { _ in },
+            onChange: { stored in
+                guard let stored,
+                      let coordinator = (editorWebView as? FormattingWebView)?.coordinator
+                else { return }
+                let text = stored.contentDecrypted ?? docSync?.decryptContentOnDemand(stored)
+                if coordinator.answerOnly.shouldLoad(text), let text { coordinator.loadMarkdown(text) }
+            }
+        )
     }
 }
 
@@ -290,7 +345,7 @@ class FormattingWebView: WKWebView {
 
 struct EditorWebView: UIViewRepresentable {
     let document: SyncedDocument
-    var readOnly = false
+    var mode: DocumentEditMode = .editable
     let onReady: () -> Void
     let onContentChanged: (String) -> Bool
     let onDirtyChanged: (Bool) -> Void
@@ -304,7 +359,7 @@ struct EditorWebView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator {
         Coordinator(
             document: document,
-            readOnly: readOnly,
+            mode: mode,
             onReady: onReady,
             onContentChanged: onContentChanged,
             onDirtyChanged: onDirtyChanged,
@@ -382,7 +437,7 @@ struct EditorWebView: UIViewRepresentable {
         coordinator.onContentChanged = onContentChanged
         coordinator.onLinkTapped = onLinkTapped
         coordinator.readEmbedFile = readEmbedFile
-        coordinator.setReadOnly(readOnly)
+        coordinator.setMode(mode)
     }
 
     // MARK: - Coordinator
@@ -391,7 +446,9 @@ struct EditorWebView: UIViewRepresentable {
         private let logger = Logger(subsystem: "com.nimbalyst.app", category: "EditorCoordinator")
 
         let document: SyncedDocument
-        private(set) var readOnly: Bool
+        private(set) var mode: DocumentEditMode
+        /// Answer-only: what was last loaded and the newest answer revision.
+        var answerOnly = AnswerOnlyEditor()
         let onReady: () -> Void
         var onContentChanged: (String) -> Bool
         let onDirtyChanged: (Bool) -> Void
@@ -404,7 +461,7 @@ struct EditorWebView: UIViewRepresentable {
 
         init(
             document: SyncedDocument,
-            readOnly: Bool,
+            mode: DocumentEditMode,
             onReady: @escaping () -> Void,
             onContentChanged: @escaping (String) -> Bool,
             onDirtyChanged: @escaping (Bool) -> Void,
@@ -413,7 +470,7 @@ struct EditorWebView: UIViewRepresentable {
             onError: @escaping (String) -> Void
         ) {
             self.document = document
-            self.readOnly = readOnly
+            self.mode = mode
             self.onReady = onReady
             self.onContentChanged = onContentChanged
             self.onDirtyChanged = onDirtyChanged
@@ -428,11 +485,43 @@ struct EditorWebView: UIViewRepresentable {
             // A teardown save of text native already wrote must not overwrite a
             // remote version persisted since.
             guard ledger.shouldPersist(markdown, revision: revision) else { return }
-            let ok = !readOnly && onContentChanged(markdown)
+            // Answer-only mode saves nothing but `decisionAnswered`.
+            let ok = mode == .editable && onContentChanged(markdown)
             if ok { ledger.persisted(markdown) }
             if let revision {
                 webView?.evaluateJavaScript("window.nimbalystEditor && window.nimbalystEditor.saveResult(\(revision), \(ok))", completionHandler: nil)
             }
+        }
+
+        /// A decision answer from answer-only mode: the loaded file with one
+        /// block sealed, saved with the same function as an ordinary edit. A
+        /// replayed revision is ignored. Nothing is loaded here: on success the
+        /// stored-row observer sees the saved text and loads it; on failure the
+        /// block stays open with the choice intact.
+        func persistAnswer(_ markdown: String, revision: Int) {
+            guard mode == .answerOnly else {
+                answerResult(revision, ok: false, error: "Answers cannot be saved from here.")
+                return
+            }
+            guard let ok = answerOnly.answer(revision: revision, save: { onContentChanged(markdown) }) else { return }
+            logger.info("Decision answer revision \(revision) \(ok ? "saved" : "not saved")")
+            answerResult(revision, ok: ok, error: nil)
+        }
+
+        /// Loads the stored copy into the bundle (answer-only mode).
+        func loadMarkdown(_ content: String) {
+            answerOnly.loaded(content)
+            let literal = (try? JSONSerialization.data(withJSONObject: content, options: .fragmentsAllowed))
+                .flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
+            webView?.evaluateJavaScript("window.nimbalystEditor && window.nimbalystEditor.loadMarkdown(\(literal))", completionHandler: nil)
+        }
+
+        private func answerResult(_ revision: Int, ok: Bool, error: String?) {
+            let errorLiteral = error.flatMap { value -> String? in
+                guard let data = try? JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed) else { return nil }
+                return String(data: data, encoding: .utf8)
+            } ?? "null"
+            webView?.evaluateJavaScript("window.nimbalystEditor && window.nimbalystEditor.answerResult(\(revision), \(ok), \(errorLiteral))", completionHandler: nil)
         }
 
         /// Takes the bundle's unsaved content now (the editor is closing or the
@@ -440,7 +529,7 @@ struct EditorWebView: UIViewRepresentable {
         /// coordinator and web view, so the save and its ack finish even after
         /// SwiftUI has dropped the view.
         func flush() {
-            guard !readOnly, let webView else { return }
+            guard mode == .editable, let webView else { return }
             webView.evaluateJavaScript("window.nimbalystEditor ? window.nimbalystEditor.flush() : null") { result, _ in
                 withExtendedLifetime(webView) {
                     guard let request = result as? [String: Any],
@@ -450,11 +539,19 @@ struct EditorWebView: UIViewRepresentable {
             }
         }
 
-        func setReadOnly(_ value: Bool) {
-            guard value != readOnly else { return }
-            readOnly = value
+        func setMode(_ value: DocumentEditMode) {
+            guard value != mode else { return }
+            mode = value
             if hasLoadedContent {
-                webView?.evaluateJavaScript("window.nimbalystEditor.setReadOnly(\(value))", completionHandler: nil)
+                webView?.evaluateJavaScript(Self.modeScript(value), completionHandler: nil)
+            }
+        }
+
+        static func modeScript(_ mode: DocumentEditMode) -> String {
+            switch mode {
+            case .answerOnly: return "window.nimbalystEditor.setAnswerOnly(true)"
+            case .readOnly: return "window.nimbalystEditor.setAnswerOnly(false); window.nimbalystEditor.setReadOnly(true)"
+            case .editable: return "window.nimbalystEditor.setAnswerOnly(false); window.nimbalystEditor.setReadOnly(false)"
             }
         }
 
@@ -467,6 +564,7 @@ struct EditorWebView: UIViewRepresentable {
             switch type {
             case "editorReady":
                 logger.info("Editor ready, loading content")
+                answerOnly.ready()
                 loadContent()
                 onReady()
 
@@ -475,6 +573,14 @@ struct EditorWebView: UIViewRepresentable {
                     let revision = (body["revision"] as? NSNumber)?.intValue
                     DispatchQueue.main.async { [weak self] in
                         self?.persist(markdown, revision: revision)
+                    }
+                }
+
+            case "decisionAnswered":
+                if let markdown = body["content"] as? String,
+                   let revision = (body["revision"] as? NSNumber)?.intValue {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.persistAnswer(markdown, revision: revision)
                     }
                 }
 
@@ -588,6 +694,7 @@ struct EditorWebView: UIViewRepresentable {
                 ? Self.selfEmbedMarkdown(relativePath: document.relativePath)
                 : document.contentDecrypted ?? ""
             ledger.loaded(content)
+            answerOnly.loaded(content)
             // Escape for JS string
             let escaped = content
                 .replacingOccurrences(of: "\\", with: "\\\\")
@@ -597,7 +704,7 @@ struct EditorWebView: UIViewRepresentable {
                 .replacingOccurrences(of: "\t", with: "\\t")
 
             var js = "window.nimbalystEditor.loadMarkdown(\"\(escaped)\")"
-            if readOnly { js += "; window.nimbalystEditor.setReadOnly(true)" }
+            if mode != .editable { js += "; " + Self.modeScript(mode) }
             webView?.evaluateJavaScript(js) { [weak self] _, error in
                 if let error = error {
                     self?.logger.error("Failed to load markdown: \(error.localizedDescription)")

@@ -8,13 +8,14 @@
  */
 
 import React from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   render,
   screen,
   fireEvent,
   waitFor,
   act,
+  cleanup,
 } from "@testing-library/react";
 import * as Y from "yjs";
 
@@ -28,16 +29,36 @@ const testNode = vi.hoisted(() => ({
   },
 }));
 
+// Other decision blocks in the same editor, by node key.
+const siblings = vi.hoisted(() => new Map<string, { getContent(): string }>());
+
 vi.mock("lexical", async (importOriginal) => ({
   ...(await importOriginal<typeof import("lexical")>()),
-  $getNodeByKey: () => testNode,
+  $getNodeByKey: (key: string) => siblings.get(key) ?? testNode,
 }));
 
 // The block reaches the editor only to write a seal. Mocking the narrowest
 // module keeps the whole Lexical tree -- and ~2.6s of import cost -- out of
 // this file.
+const editorEnv = vi.hoisted(() => ({ editable: true, root: null as HTMLElement | null }));
+
 vi.mock("@lexical/react/LexicalComposerContext", () => ({
-  useLexicalComposerContext: () => [{ update: (fn: () => void) => fn() }],
+  useLexicalComposerContext: () => [
+    {
+      update: (fn: () => void) => fn(),
+      getRootElement: () => editorEnv.root,
+      isEditable: () => editorEnv.editable,
+      getEditorState: () => ({ read: (fn: () => void) => fn() }),
+      registerMutationListener: (_klass: unknown, listener: (mutations: Map<string, string>) => void) => {
+        listener(new Map([["k1", "created"], ...[...siblings.keys()].map((key) => [key, "created"] as [string, string])]));
+        return () => {};
+      },
+    },
+  ],
+}));
+
+vi.mock("@lexical/react/useLexicalEditable", () => ({
+  useLexicalEditable: () => editorEnv.editable,
 }));
 
 // `DecisionNode` lazy-imports this very component, so importing it here would
@@ -45,10 +66,12 @@ vi.mock("@lexical/react/LexicalComposerContext", () => ({
 // directly in `sealDecisionFence.test.ts`, which is where the logic now lives;
 // what this file covers is everything up to that call.
 vi.mock("../DecisionNode", () => ({
-  $isDecisionNode: (node: unknown) => node === testNode,
+  $isDecisionNode: (node: unknown) => node === testNode || [...siblings.values()].includes(node as never),
 }));
 
 import DecisionComponent from "../DecisionComponent";
+import { setDecisionHost, type DecisionSealHostResult, type DecisionSealRequest } from "../decisionHost";
+import { decisionQuestionFingerprint, parseDecisionFence } from "../decisionFence";
 import { DecisionsProvider, YDocDecisionRepository } from "../../../decisions";
 import type { DecisionsConfig } from "../../../decisions/types";
 
@@ -139,6 +162,46 @@ describe("DecisionComponent", () => {
     const blockId = key.split("\x1f")[0];
     expect(blockId).toMatch(/^dcn-[0-9a-f]{6}$/);
     expect(testNode.content).toBe(`id: ${blockId}\n${SINGLE.replace("id: dcn-1\n", "")}`);
+  });
+
+  it("writes the id into a flow-style fence with the first vote", () => {
+    const flow = "{ ask: Proceed?, options: [Yes, No] }";
+    const { doc } = renderBlock(flow);
+    fireEvent.click(screen.getByText("Yes"));
+    fireEvent.click(screen.getByTestId("decision-answer"));
+    const [key] = Object.keys(doc.getMap("decisions").toJSON());
+    expect(parseDecisionFence(testNode.content)?.raw.id).toBe(key.split("\x1f")[0]);
+  });
+
+  it("writes the id into a fence with a quoted null id key with the first vote", () => {
+    const quoted = '"id": null\nask: Quoted id probe?\noptions: [Yes, No]';
+    const { doc } = renderBlock(quoted);
+    fireEvent.click(screen.getByText("Yes"));
+    fireEvent.click(screen.getByTestId("decision-answer"));
+    const [key] = Object.keys(doc.getMap("decisions").toJSON());
+    const blockId = key.split("\x1f")[0];
+    expect(parseDecisionFence(testNode.content)?.raw.id).toBe(blockId);
+    expect(parseDecisionFence(testNode.content.replace("Quoted id probe?", "Reworded?"))?.id).toBe(blockId);
+  });
+
+  it("replaces a list under id with the id the vote is stored under", () => {
+    const listed = "id: [a, b]\nask: Listed?\noptions: [Yes, No]";
+    const { doc } = renderBlock(listed);
+    fireEvent.click(screen.getByText("Yes"));
+    fireEvent.click(screen.getByTestId("decision-answer"));
+    const [key] = Object.keys(doc.getMap("decisions").toJSON());
+    expect(testNode.content).toBe(`id: ${key.split("\x1f")[0]}\nask: Listed?\noptions: [Yes, No]`);
+  });
+
+  it("writes the id after a YAML document marker with the first vote", () => {
+    const marked = "---\nask: Marker probe?\noptions: [Yes, No]";
+    const { doc } = renderBlock(marked);
+    fireEvent.click(screen.getByText("Yes"));
+    fireEvent.click(screen.getByTestId("decision-answer"));
+    const [key] = Object.keys(doc.getMap("decisions").toJSON());
+    expect(parseDecisionFence(testNode.content)?.raw.id).toBe(key.split("\x1f")[0]);
+    // Rewording keeps the vote with the block.
+    expect(parseDecisionFence(testNode.content.replace("Marker probe?", "Marker probe, reworded?"))?.id).toBe(key.split("\x1f")[0]);
   });
 
   it("keeps a private multiSelect tally hidden after one answer until the server unlocks every assigned ask", async () => {
@@ -297,12 +360,265 @@ type: confirm`);
     );
 
     // Solo is not an error state, but it must not pretend to be a poll.
-    expect(screen.getByText(/seals straight to the file/)).toBeTruthy();
+    expect(screen.getByText(/saved with this document/)).toBeTruthy();
     fireEvent.click(screen.getByText("Icon gutter"));
     fireEvent.click(screen.getByTestId("decision-answer"));
     expect(testNode.content).toContain("resolved: gutter");
     expect(testNode.content).toContain("resolvedBy: Greg");
     expect(testNode.content).toContain("Greg: gutter");
+  });
+
+  describe("host sealing (solo)", () => {
+    const soloTree = (fence: string) => (
+      <DecisionsProvider config={{ getYDoc: () => null, currentUser: { id: "greg", name: "Greg" } }}>
+        <DecisionComponent className="" content={fence} nodeKey="k1" />
+      </DecisionsProvider>
+    );
+    const solo = (fence: string) => {
+      testNode.content = fence;
+      return render(soloTree(fence));
+    };
+    const onPage = (path: string) => {
+      const page = document.createElement("div");
+      page.setAttribute("data-file-path", path);
+      editorEnv.root = document.createElement("div");
+      page.appendChild(editorEnv.root);
+    };
+    const withHost = (sealBlock: (request: DecisionSealRequest) => Promise<DecisionSealHostResult>) => {
+      const spy = vi.fn(sealBlock);
+      setDecisionHost({ sealBlock: spy });
+      return spy;
+    };
+
+    afterEach(() => {
+      setDecisionHost(undefined);
+      editorEnv.root = null;
+      editorEnv.editable = true;
+      siblings.clear();
+    });
+
+    it("asks the host with the question as rendered, and runs the local seal when the host declines", async () => {
+      onPage("/ws/sheet.md");
+      editorEnv.editable = false;
+      const sealBlock = withHost(async () => ({ handled: false }));
+      solo(SINGLE);
+      fireEvent.click(screen.getByText("Icon gutter"));
+      fireEvent.click(screen.getByTestId("decision-answer"));
+      await waitFor(() => expect(testNode.content).toContain("resolved: gutter"));
+
+      expect(sealBlock).toHaveBeenCalledTimes(1);
+      const request = sealBlock.mock.calls[0][0];
+      expect(request).toMatchObject({
+        filePath: "/ws/sheet.md",
+        explicitId: "dcn-1",
+        questionFingerprint: decisionQuestionFingerprint(parseDecisionFence(SINGLE)!),
+        seal: { outcome: "gutter", resolvedBy: "Greg" },
+      });
+      expect("resolvedAt" in request.seal).toBe(false);
+    });
+
+    it("sends a null explicit id for a fence with no id, never a minted one", async () => {
+      const sealBlock = withHost(async () => ({ handled: true, ok: true }));
+      solo(SINGLE.replace("id: dcn-1\n", ""));
+      fireEvent.click(screen.getByText("Icon gutter"));
+      fireEvent.click(screen.getByTestId("decision-answer"));
+      await waitFor(() => expect(sealBlock).toHaveBeenCalledTimes(1));
+      expect(sealBlock.mock.calls[0][0].explicitId).toBeNull();
+    });
+
+    it("leaves the node unwritten when the host sealed the file", async () => {
+      withHost(async () => ({ handled: true, ok: true }));
+      solo(SINGLE);
+      fireEvent.click(screen.getByText("Icon gutter"));
+      fireEvent.click(screen.getByTestId("decision-answer"));
+      await waitFor(() => expect(screen.getByTestId("decision-change")).toBeTruthy());
+      expect(testNode.content).toBe(SINGLE);
+    });
+
+    it("keeps the control and the draft open and shows the error when the host refused", async () => {
+      withHost(async () => ({ handled: true, ok: false, error: "This question changed in the run sheet before your answer was saved." }));
+      solo(SINGLE);
+      fireEvent.click(screen.getByText("Icon gutter"));
+      fireEvent.click(screen.getByTestId("decision-answer"));
+      await screen.findByText("This question changed in the run sheet before your answer was saved.");
+      expect(testNode.content).toBe(SINGLE);
+      expect(screen.queryByTestId("decision-change")).toBeNull();
+      // The draft is intact: answering again is one click.
+      expect((screen.getByTestId("decision-answer") as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it("disables Answer while the host request is in flight", async () => {
+      let finish: (result: DecisionSealHostResult) => void = () => {};
+      const sealBlock = withHost(() => new Promise((resolve) => (finish = resolve)));
+      solo(SINGLE);
+      fireEvent.click(screen.getByText("Icon gutter"));
+      fireEvent.click(screen.getByTestId("decision-answer"));
+      await waitFor(() => expect((screen.getByTestId("decision-answer") as HTMLButtonElement).disabled).toBe(true));
+      fireEvent.click(screen.getByTestId("decision-answer"));
+      expect(sealBlock).toHaveBeenCalledTimes(1);
+      await act(async () => finish({ handled: true, ok: false, error: "Try again." }));
+      expect((screen.getByTestId("decision-answer") as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it("disables Confirm on the seal bar while the host request is in flight", async () => {
+      let finish: (result: DecisionSealHostResult) => void = () => {};
+      withHost(() => new Promise((resolve) => (finish = resolve)));
+      const RATING = "id: dcn-r\nask: How confident?\ntype: rating\nmin: 1\nmax: 5";
+      solo(RATING);
+      fireEvent.click(screen.getByText("4"));
+      fireEvent.click(screen.getByTestId("decision-answer"));
+      fireEvent.change(screen.getByTestId("decision-conclusion-input"), { target: { value: "Ship it" } });
+      fireEvent.click(screen.getByTestId("decision-seal-confirm"));
+      await waitFor(() => expect((screen.getByTestId("decision-seal-confirm") as HTMLButtonElement).disabled).toBe(true));
+      await act(async () => finish({ handled: true, ok: true }));
+    });
+
+    it("keeps an unsubmitted answer across a remount, and drops it when the question was rewritten", () => {
+      onPage("/ws/sheet.md");
+      const first = solo(SINGLE);
+      fireEvent.click(screen.getByText("Icon gutter"));
+      first.unmount();
+
+      const second = solo(SINGLE);
+      expect((screen.getByTestId("decision-answer") as HTMLButtonElement).disabled).toBe(false);
+      second.unmount();
+
+      solo(SINGLE.replace("Which navigation model?", "Which navigation model for mobile?"));
+      expect((screen.getByTestId("decision-answer") as HTMLButtonElement).disabled).toBe(true);
+      expect(screen.getByTestId("decision-question-changed")).toBeTruthy();
+    });
+
+    it("drops a half-made answer, visibly, when the question is rewritten in place", () => {
+      onPage("/ws/sheet.md");
+      const { rerender } = solo(SINGLE);
+      fireEvent.click(screen.getByText("Icon gutter"));
+      expect((screen.getByTestId("decision-answer") as HTMLButtonElement).disabled).toBe(false);
+
+      // An agent edit rewrites the question in the same node, keeping its id
+      // and its options: the selection must not carry over to the new wording.
+      const rewritten = SINGLE.replace("Which navigation model?", "Which navigation model for mobile?");
+      testNode.content = rewritten;
+      rerender(soloTree(rewritten));
+      expect((screen.getByTestId("decision-answer") as HTMLButtonElement).disabled).toBe(true);
+      expect(screen.getByTestId("decision-question-changed")).toBeTruthy();
+    });
+
+    it("restores no draft into either copy when an external edit duplicates a question with its id", () => {
+      onPage("/ws/sheet.md");
+      const first = solo(SINGLE);
+      fireEvent.click(screen.getByText("Icon gutter"));
+      first.unmount();
+
+      siblings.set("k2", { getContent: () => SINGLE });
+      solo(SINGLE);
+      expect((screen.getByTestId("decision-answer") as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it("does not seal a question rewritten in the node before the block re-rendered", async () => {
+      solo(SINGLE);
+      fireEvent.click(screen.getByText("Icon gutter"));
+      const rewritten = SINGLE.replace("label: Icon gutter", "label: Side rail");
+      testNode.content = rewritten;
+      fireEvent.click(screen.getByTestId("decision-answer"));
+      await screen.findByText("This question was changed. Read it again before answering.");
+      expect(testNode.content).toBe(rewritten);
+      expect(screen.queryByTestId("decision-change")).toBeNull();
+    });
+
+    it("keeps drafts apart for two blocks with the same question and different ids", () => {
+      onPage("/ws/sheet.md");
+      const block = (id: string) => `id: ${id}\nask: Approve?\ntype: singleSelect\noptions:\n  - id: yes\n    label: "Yes"\n  - id: no\n    label: "No"`;
+      const answerOf = () => (screen.getByTestId("decision-answer") as HTMLButtonElement).disabled;
+      const staging = solo(block("staging"));
+      fireEvent.click(screen.getByText("Yes"));
+      expect(answerOf()).toBe(false);
+      staging.unmount();
+
+      const production = solo(block("production"));
+      expect(answerOf()).toBe(true);
+      production.unmount();
+
+      solo(block("staging"));
+      expect(answerOf()).toBe(false);
+    });
+
+    it("keeps a draft for a block with no id, but none for two id-less blocks asking the same thing", () => {
+      onPage("/ws/sheet.md");
+      const fence = SINGLE.replace("id: dcn-1\n", "");
+      const answerOf = () => (screen.getByTestId("decision-answer") as HTMLButtonElement).disabled;
+      const first = solo(fence);
+      fireEvent.click(screen.getByText("Icon gutter"));
+      first.unmount();
+      const second = solo(fence);
+      expect(answerOf()).toBe(false);
+      second.unmount();
+
+      // A twin in the same page: a half-made answer must not cross between them.
+      siblings.set("k2", { getContent: () => fence });
+      const twin = solo(fence);
+      fireEvent.click(screen.getByText("Top bar"));
+      twin.unmount();
+      solo(fence);
+      expect(answerOf()).toBe(true);
+    });
+
+    it("shows the same id on every open for a block with no id, and the local seal writes that id", () => {
+      const fence = SINGLE.replace("id: dcn-1\n", "");
+      const idShown = () => screen.getByTestId("decision-block").getAttribute("data-decision-id");
+      const first = solo(fence);
+      const id = idShown();
+      first.unmount();
+      solo(fence);
+      expect(idShown()).toBe(id);
+
+      fireEvent.click(screen.getByText("Icon gutter"));
+      fireEvent.click(screen.getByTestId("decision-answer"));
+      expect(testNode.content).toContain("resolved: gutter");
+      expect(parseDecisionFence(testNode.content)?.raw.id).toBe(id);
+    });
+
+    it("keeps a numeric id as written when it seals", () => {
+      solo(SINGLE.replace("id: dcn-1", "id: 123"));
+      expect(screen.getByTestId("decision-block").getAttribute("data-decision-id")).toBe("123");
+      fireEvent.click(screen.getByText("Icon gutter"));
+      fireEvent.click(screen.getByTestId("decision-answer"));
+      expect(parseDecisionFence(testNode.content)?.id).toBe("123");
+    });
+
+    describe("Reopen", () => {
+      const SEALED = `${SINGLE}\nresolved: gutter\nresolvedAt: "2026-12-15T12:00:00.000Z"\nresolvedBy: Greg`;
+
+      it("removes the answer from its own node in an editable solo document", () => {
+        solo(SEALED);
+        fireEvent.click(screen.getByTestId("decision-reopen"));
+        expect(testNode.content).toBe(SINGLE);
+      });
+
+      it("leaves the node alone when the answer changed before the block re-rendered, and says so", () => {
+        solo(SEALED);
+        const resealed = SEALED.replace("2026-12-15T12:00:00.000Z", "2026-12-16T09:00:00.000Z");
+        testNode.content = resealed;
+        fireEvent.click(screen.getByTestId("decision-reopen"));
+        expect(testNode.content).toBe(resealed);
+        expect(screen.getByTestId("decision-reopen-error")).toHaveProperty("textContent", "This answer changed. Read it again before reopening.");
+      });
+
+      it("is not offered in a read-only editor", () => {
+        editorEnv.editable = false;
+        solo(SEALED);
+        expect(screen.queryByTestId("decision-reopen")).toBeNull();
+      });
+    });
+
+    it("offers no authoring for a draft question in a read-only editor, but still lets a person answer an open one", () => {
+      editorEnv.editable = false;
+      solo("id: dcn-d\nask: Draft ask?\ndraft: true\noptions: [a, b]");
+      expect(screen.getByText("Draft question: Draft ask?")).toBeTruthy();
+      cleanup();
+      solo(SINGLE);
+      fireEvent.click(screen.getByText("Icon gutter"));
+      expect((screen.getByTestId("decision-answer") as HTMLButtonElement).disabled).toBe(false);
+    });
   });
 
   it("offers a written Other answer when allowOther is set, and seals the text", () => {

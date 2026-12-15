@@ -16,6 +16,10 @@ interface SessionDao {
     @Query("SELECT * FROM sessions WHERE id = :sessionId LIMIT 1")
     fun observeSession(sessionId: String): Flow<SessionEntity?>
 
+    /** Each project session's spawn edge, for the run sheet walk; re-emits when a session arrives or its spawner changes. */
+    @Query("SELECT id, createdBySessionId FROM sessions WHERE projectId = :projectId")
+    fun observeSpawnEdges(projectId: String): Flow<List<SpawnEdge>>
+
     @Query("SELECT * FROM sessions WHERE id = :sessionId LIMIT 1")
     suspend fun getById(sessionId: String): SessionEntity?
 
@@ -87,3 +91,6 @@ interface SessionDao {
     @Upsert
     suspend fun upsertAll(sessions: List<SessionEntity>)
 }
+
+/** One session's spawn edge (`createdBySessionId`). */
+data class SpawnEdge(val id: String, val createdBySessionId: String?)

@@ -24,7 +24,7 @@ export function registerOpenFileHandlers(): void {
       releaseToken(owner, token);
     openFileReconciler.releaseOwner(owner);
   };
-  safeHandle("file:register-open", (event, token: string, filePath: string) => {
+  safeHandle("file:register-open", (event, token: string, filePath: string, mode?: "observe") => {
     if (typeof token !== "string" || typeof filePath !== "string")
       throw new Error("Missing file registration");
     const sender = event.sender;
@@ -46,9 +46,15 @@ export function registerOpenFileHandlers(): void {
     }
     openFileReconciler.register(owner, token, filePath, (result) => {
       if (sender.isDestroyed()) throw new Error("Renderer closed");
+      // A candidate path can be absent by design. It has no editor to protect
+      // against recreating a deleted file.
+      if (mode === "observe") {
+        if (result.status !== "error") sender.send("file-changed-on-disk", { path: filePath });
+        return;
+      }
       if (result.status === "deleted") markRecentlyDeleted(filePath);
       sender.send("file:reconciled", { token, ...result });
-    });
+    }, mode);
     const roots = getStats().workspaces.map((root) => root.workspacePath);
     const bypassOwner = `open:${owner}:${token}`;
     const owned = bypasses.get(owner) ?? new Map<string, () => void>();

@@ -43,6 +43,7 @@ import { PageBreakNode } from '../plugins/PageBreakPlugin/PageBreakNodeCore';
 import { MermaidNode } from '../plugins/MermaidPlugin/MermaidNodeCore';
 import { QuadrantNode } from '../plugins/QuadrantPlugin/QuadrantNodeCore';
 import { ChartNode } from '../plugins/ChartPlugin/ChartNodeCore';
+import { FindingsNode, ShipNode, StepsNode } from '../plugins/RunSheetPlugin/RunSheetNodeCore';
 import { CodeExcerptNode } from '../plugins/CodeExcerptPlugin/CodeExcerptNodeCore';
 import { CalloutNode } from '../plugins/CalloutPlugin/CalloutNode';
 import { LayoutContainerNode } from '../plugins/LayoutPlugin/LayoutContainerNode';
@@ -71,6 +72,9 @@ const HeadlessBodyNodes: Array<Klass<LexicalNode>> = [
   MermaidNode,
   QuadrantNode,
   ChartNode,
+  StepsNode,
+  FindingsNode,
+  ShipNode,
   CodeExcerptNode,
   CalloutNode,
   LayoutContainerNode,

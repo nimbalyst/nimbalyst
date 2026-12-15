@@ -19,16 +19,17 @@ This file is the canonical source. Nimbalyst exports it to provider skills; do n
 
 Read the [local orchestration policy](../../nimbalyst-local/agent-policy/orchestration.md) if present. It is the single source for model choices, effort, and concurrency defaults. Current user instructions override it. If it is absent, use preferences explicitly supplied in the conversation; ask once for missing routing choices rather than inventing them. Do not silently substitute a model that is unavailable or change an existing session's model.
 
-Read the governing plan and applicable repository instructions. For tracker-linked work, use `work_radar` when available, then link the session. For plan implementation, follow the progress conventions in [implement](implement.md), with the orchestrator owning the plan edits. Inspect `get_workstream_overview` and relevant active sessions before assigning work.
+Read the governing plan and applicable repository instructions. For work linked to the Nimbalyst tracker, use `work_radar` when available, then link the session. For plan implementation, follow the progress conventions in [implement](implement.md), with the orchestrator owning the plan edits. Inspect `get_workstream_overview` and relevant active sessions before assigning work.
 
-Keep a short run ledger at `nimbalyst-local/orchestration/<orchestrator-session-id>.md`, holding only what session tools cannot recover later:
+Follow the project's tracking policy first. If Beads or another system is the sole task record, skip the run sheet and all sheet updates below. Do not infer this from a folder or create a second task list. Only if the project explicitly permits a companion document, use a sheet with decisions and verification evidence only. Put external issue IDs in ordinary text, never in the Nimbalyst tracker field or a tracker lookup. Omit steps and mirrored statuses.
 
-- Task, plan, authorization, and starting revision.
-- One row per slice: task ID, session ID, owned files, status.
-- Findings that change the work: ID, owner, disposition.
-- Human corrections, and gate/commit/deploy state per repository.
+Otherwise, keep a run sheet at `nimbalyst-local/orchestration/<orchestrator-session-id>.md`. The user and coordinator share this Markdown file in the Progress pane. The format is in [RUN_SHEET.md](../../docs/RUN_SHEET.md).
 
-Do not record models, effort, timestamps, edited files, or message history; `get_workstream_overview`, `get_workstream_edited_files`, and the session database already have them. Update the ledger at milestones (launch, accepted handoff, gate, commit), not after every message, and keep it under about 100 lines. Re-read it after a context compaction. Only the orchestrator writes it.
+- Start it from the template: [.nimbalyst/templates/run-sheet.md](../../.nimbalyst/templates/run-sheet.md) if present, else the planning extension's default. Read the template's `runSheetTemplate.guidance` first and follow it; copy the rest and delete that key.
+- Use Progress to agree on the goal, show what is done, underway and next, and invite corrections. Write one short step per outcome the user cares about. Combine internal tasks that serve the same outcome. Update the checklist in place when the outcome, priority, risk or next decision changes.
+- Show current status first. Place the `steps` checklist directly under the goal, followed by any open `decision` blocks. Give each a stable, unique `id` and describe what changes with the answer or what you assume meanwhile. Ask interactively if you cannot continue. Avoid asking twice.
+- Re-read the document at the start of each turn, after compaction, before editing and before acting on a choice. Edits send no prompt. Preserve the user's wording, notes, answers and checkbox changes. Apply changes of direction to the work and update the affected steps. If a note could mean two different things, clarify it before changing scope. Only the coordinator and user edit the sheet.
+- Keep assignments, file lists, revision IDs, review rounds, test counts and routine release details in briefs, session history or the project's work record. Keep doing the required reviews and checks. Include a result, limitation, link or blocker only when it helps the user decide, verify or redirect the work. Omit empty sections.
 
 ## Decompose and launch
 
@@ -62,7 +63,7 @@ Queued messages reach a session only between its turns. After dispatching, end t
 
 Automatic child updates report provider state, not accepted completion. Read every message in a delivered batch before acting; later reports can supersede earlier ones. Confirm current source before applying a stale handoff. Prefer completion notifications over polling; inspect status/result when making a dependency decision or resolving an actual stall.
 
-On an ownership collision, stop affected edits. Before reassignment, get the old writer's terminal handoff and establish that its turn has settled, inspect current files, and record the new owner and revision. A sent stop message is not proof that editing has stopped. Use `interrupt: true` only when the old task is obsolete; interruption drives the existing FIFO queue and does not give the new prompt priority.
+On an ownership collision, stop affected edits. Before reassignment, get the old writer's terminal handoff and establish that its turn has settled, inspect current files, and record the new owner and revision in the handoff. A sent stop message is not proof that editing has stopped. Use `interrupt: true` only when the old task is obsolete; interruption drives the existing FIFO queue and does not give the new prompt priority.
 
 ## Review, fix, and verify
 
@@ -72,15 +73,17 @@ Reviewers report findings without opportunistic edits. Owners fix accepted findi
 
 Workers run focused behavioral checks. Once writers settle, the orchestrator runs the integrated gate once, including the packages and repositories actually affected. Rerun only when changes or failures require it; inspect saved failure output before repeating a suite. State gate coverage and exclusions: packages without a test/typecheck script were not verified. Respect repository-specific validation rules.
 
+For main-process, IPC or sync fixes, exercise the change in the running app before committing. Read the logs and keep the observation in the handoff. Get permission before restarting the app.
+
 For risky persistence, authority, startup, or lifecycle changes, exercise real production callers and relevant transitions. Do not turn a failing first-open flow green by adding an extra mutation or other test-only workaround. Distinguish component tests, live runtime proof, human visual acceptance, and deployment. No amount of peer review substitutes for a missing acceptance check.
 
-When a commit is requested, inspect the selected diff's dependency closure, including imports, exports, shared types, generated output, and registration. In a mixed checkout, validate the selected snapshot when those dependencies are in doubt; a green working tree can hide a broken commit. Coordinate missing dependencies with their owner instead of silently bundling unrelated work. Use Nimbalyst's commit proposal tool. Record commit and deployment status separately for every affected repository; an app commit cannot close a server-enforced criterion.
+When a commit is requested, inspect the selected diff's dependency closure, including imports, exports, shared types, generated output, and registration. In a mixed checkout, validate the selected snapshot when those dependencies are in doubt; a green working tree can hide a broken commit. Coordinate missing dependencies with their owner instead of silently bundling unrelated work. Use Nimbalyst's commit proposal tool. Report commit and deployment status separately per repository in the final handoff. An app commit cannot close a server-enforced criterion.
 
 ## Finish and learn
 
 Summarize accepted behavior, unresolved findings, proof and its limits, and the exact ownership/repository state. Keep plan and session metadata honest; idle, handed off, reviewed, committed, and deployed are different facts. End settled workers without acknowledgement loops. Do not claim acceptance while awaiting a required human decision.
 
-For a retrospective, read the ledger for scope and dispositions, and derive timings, models, and communication volume from Nimbalyst session tools and read-only database MCP queries; never open the live database directly. Report time to accepted output when recorded, provider-turn time and coverage, queue delay, communication volume, review/fix cycles, integration escapes, and human UX ratings. Separate human-origin prompts from agent notifications. Queue rows can be superseded/deleted; stored model selection can change; absent completion timing is unknown, not zero. Do not infer model speed from session age, task-agnostic medians, raw token totals, or unverified finding counts.
+For a retrospective, read the sheet for goals and user decisions. Use the plan, handoffs and review reports for execution details. Derive timings, models, and communication volume from Nimbalyst session tools and read-only database MCP queries; never open the live database directly. Report time to accepted output when recorded, provider-turn time and coverage, queue delay, communication volume, review/fix cycles, integration escapes, and human UX ratings. Separate human-origin prompts from agent notifications. Queue rows can be superseded/deleted; stored model selection can change; absent completion timing is unknown, not zero. Do not infer model speed from session age, task-agnostic medians, raw token totals, or unverified finding counts.
 
 For an experiment, keep the task, starting artifact, constraints, and acceptance rubric comparable. Record model and effort per variant. Evaluate visual fit/usability with the human separately from correctness, accessibility, and code quality; use blind artifact selection when practical. Include review and rework in the outcome. Do not expand a bounded comparison into production implementation without authorization.
 

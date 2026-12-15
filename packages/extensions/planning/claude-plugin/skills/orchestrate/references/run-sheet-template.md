@@ -1,0 +1,21 @@
+---
+runSheetTemplate:
+  guidance: |
+    Start a new sheet at nimbalyst-local/orchestration/<your session id>.md. Copy this template and remove the runSheetTemplate key and its guidance. Keep runSheet: {}. Replace the placeholders. See references/run-sheet-format.md for optional blocks.
+
+    Write for the person following the work. Use their words for the goal. List outcomes they can recognize and change, in priority order. Group related work across agents. Keep each title short, e.g. "Keep folders in the export". Use planned, started, then done once the outcome is verified.
+
+    Lead with status. Keep the checklist directly under the goal and put open questions immediately below the checklist. Explain the effect of the choice in one sentence. If work cannot continue, ask interactively. Keep decisions and corrections beside the affected work. Preserve the person's words, answers and edits.
+
+    Leave out anything that only helps you manage workers or reconstruct a run. Include a detail only if it helps the person understand the result, try it, or make a choice.
+runSheet: {}
+---
+# <Goal>
+
+```steps
+stages: [started, done]
+items:
+  - id: 1
+    title: "<Short outcome>"
+    stage: planned
+```

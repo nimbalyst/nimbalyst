@@ -32,6 +32,8 @@ export interface WindowTopBarPanelOption {
   label: string;
   icon: string;
   selected: boolean;
+  /** A command rather than a mode: drawn after a separator. */
+  separated?: boolean;
   onSelect: () => void;
 }
 
@@ -235,6 +237,81 @@ export function describeGitActivity(activity: WindowTopBarGitActivity | undefine
   return `${describeGitActivityEntry(latest)}${suffix}`;
 }
 
+/**
+ * The pane-mode menu, shared by the window control and the Agent right
+ * pane's More button. Opens with focus on the selection; arrow keys move,
+ * Escape closes and returns focus to the trigger.
+ */
+export function PanelOptionsMenu({
+  menu,
+  options,
+  testId,
+}: {
+  menu: ReturnType<typeof useFloatingMenu>;
+  options: WindowTopBarPanelOption[];
+  testId: string;
+}) {
+  const listRef = React.useRef<HTMLDivElement | null>(null);
+  React.useEffect(() => {
+    const items = listRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
+    const selected = listRef.current?.querySelector<HTMLButtonElement>('[data-selected="true"]');
+    (selected ?? items?.[0])?.focus();
+  }, []);
+  const close = (refocus: boolean) => {
+    menu.setIsOpen(false);
+    if (refocus) (menu.refs.domReference.current as HTMLElement | null)?.focus();
+  };
+  return (
+    <FloatingPortal>
+      <div
+        ref={(node) => {
+          listRef.current = node;
+          menu.refs.setFloating(node);
+        }}
+        style={menu.floatingStyles}
+        {...menu.getFloatingProps()}
+        className={`window-top-bar__menu min-w-[180px] max-w-[min(420px,calc(100vw-24px))] ${MENU_SURFACE} ${NO_DRAG_REGION}`}
+        data-testid={testId}
+        onKeyDown={(event) => {
+          const items = Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
+          const index = items.indexOf(document.activeElement as HTMLButtonElement);
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            close(true);
+          } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            const step = event.key === 'ArrowDown' ? 1 : -1;
+            items[(index + step + items.length) % items.length]?.focus();
+          }
+        }}
+      >
+        {options.map((option) => (
+          <React.Fragment key={option.id}>
+            {option.separated && (
+              <div className="window-top-bar__menu-separator h-px my-1 mx-0.5 bg-[var(--nim-border)]" />
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              className={`window-top-bar__menu-item ${MENU_ITEM}`}
+              data-selected={option.selected}
+              data-option-id={option.id}
+              onClick={() => {
+                close(true);
+                option.onSelect();
+              }}
+            >
+              <MaterialSymbol icon={option.icon} size={17} />
+              <span>{option.label}</span>
+              {option.selected && <MaterialSymbol icon="check" size={16} />}
+            </button>
+          </React.Fragment>
+        ))}
+      </div>
+    </FloatingPortal>
+  );
+}
+
 function PanelButton({
   side,
   control,
@@ -304,35 +381,11 @@ function PanelButton({
           </button>
         </div>
         {menu.isOpen && (
-          <FloatingPortal>
-            <div
-              ref={menu.refs.setFloating}
-              style={menu.floatingStyles}
-              {...menu.getFloatingProps()}
-              className={`window-top-bar__menu min-w-[180px] max-w-[min(420px,calc(100vw-24px))] ${MENU_SURFACE} ${NO_DRAG_REGION}`}
-              data-testid={`window-top-bar-${side}-pane-menu`}
-            >
-              {control.options.map((option) => (
-                <button
-                  key={option.id}
-                  type="button"
-                  role="menuitem"
-                  className={`window-top-bar__menu-item ${MENU_ITEM}`}
-                  data-selected={option.selected}
-                  onClick={() => {
-                    option.onSelect();
-                    menu.setIsOpen(false);
-                  }}
-                >
-                  <MaterialSymbol icon={option.icon} size={17} />
-                  <span>{option.label}</span>
-                  {option.selected && (
-                    <MaterialSymbol icon="check" size={16} />
-                  )}
-                </button>
-              ))}
-            </div>
-          </FloatingPortal>
+          <PanelOptionsMenu
+            menu={menu}
+            options={control.options}
+            testId={`window-top-bar-${side}-pane-menu`}
+          />
         )}
       </>
     );

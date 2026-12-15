@@ -23,6 +23,7 @@ import {
   FEEDBACK_REQUEST_TAB_TITLE,
   isFeedbackRequestTab,
 } from '../components/FeedbackRequest/feedbackRequestTab';
+import { DocumentModelRegistry } from '../services/document-model/DocumentModelRegistry';
 import { store as jotaiStore, editorDirtyAtom, makeEditorKey } from '@nimbalyst/runtime/store';
 import { pushTabHistory, stepTabHistory, type PageScroll, type TabHistory, type TabHistoryEntry } from './tabHistory';
 
@@ -407,7 +408,10 @@ export function TabsProvider({
       window.electronAPI.invoke('stop-watching-file', tab.filePath).catch(() => {});
       // Closing drops any unsaved buffer, so clear the dirty flag in main; this
       // lets personal docs sync flush a deferred remote write (NIM-853, Layer 4).
-      window.electronAPI.send?.('editor:dirty-changed', { filePath: tab.filePath, isDirty: false });
+      const model = DocumentModelRegistry.get(tab.filePath);
+      if (!model || model.getAttachCount() < 2 || !model.isDirty()) {
+        window.electronAPI.send?.('editor:dirty-changed', { filePath: tab.filePath, isDirty: false });
+      }
     }
 
     // Update active tab if needed

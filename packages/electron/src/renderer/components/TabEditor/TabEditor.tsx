@@ -32,6 +32,8 @@ import {
   $rejectDiffs
 } from '@nimbalyst/runtime';
 import { $getRoot, $getSelection, $isRangeSelection, $setSelection, SKIP_SCROLL_INTO_VIEW_TAG, SKIP_DOM_SELECTION_TAG, COMMAND_PRIORITY_LOW } from 'lexical';
+import '../../plugins/RunSheetHeader';
+import { isRunSheetDocument, runSheetCoordinatorIdFromPath } from '../../../shared/runSheet';
 import { DocumentHeaderContainer } from '@nimbalyst/runtime/plugins/TrackerPlugin/documentHeader';
 // Side-effect import: registers the page status chip as a document header
 import '../PageInfo/PageStatusChip';
@@ -67,6 +69,7 @@ import { createCollectionItem } from '../TrackerMode/createCollectionItem';
 import { loadTrackerTeamMembers } from '../TrackerMode/useTrackerTeamMembers';
 import { assertFileSaveSucceeded, getSaveFailureMessage, resolveSaveFailureType, type FileSaveResult } from '../../utils/fileSaveResult';
 import { customEditorSaveBaseline, resolveSaveAttempt } from './resolveSaveAttempt';
+import { acceptAgentEditForWikiPage, keepDraftForFollowedAgentEdit } from './acceptAgentEditForWikiPage';
 import { requestConfirmation } from '../../dialogs/requestConfirmation';
 import { editorReloadKind, reloadFromDisk, type ReloadOutcome } from './reloadFromDisk';
 import { resolveDiffResolutionSave } from './resolveDiffResolutionSave';
@@ -170,7 +173,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
                                                       autosaveInterval = 2000,
                                                       autosaveDebounce = 200,
                                                       periodicSnapshotInterval = 300000,
-                                                      onDirtyChange,
+                                                      onDirtyChange: notifyDirty,
                                                       onSaveComplete,
                                                       onManualSaveReady,
                                                       onGetContentReady,
@@ -183,6 +186,15 @@ export const TabEditor: React.FC<TabEditorProps> = ({
   // Use theme hook directly so we get live updates when theme changes
   // (TabContent creates each TabEditor in a separate React root, so prop updates don't work)
   const { theme, themeId } = useTheme();
+  // A coordinator can add or remove the runSheet marker while Files has a
+  // dirty draft. Protect conflicts at this path across either transition.
+  const sheetPath = !!runSheetCoordinatorIdFromPath(filePath);
+  const sheet = useMemo(() => isRunSheetDocument(filePath, initialContent), [filePath, initialContent]);
+  const [saveStatus, setSaveStatus] = useState('Saved');
+  const onDirtyChange = useCallback((dirty: boolean) => {
+    if (sheet) setSaveStatus(dirty ? 'Unsaved' : 'Saved');
+    notifyDirty?.(dirty);
+  }, [sheet, notifyDirty]);
 
   // Debug: log every render to verify isDirty changes don't cause re-renders
   // console.log('[TabEditor] render', fileName);
@@ -828,6 +840,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
       // conflict path preserves the buffer rather than clobbering disk.
       // Set saving flag BEFORE saving to prevent file watcher from reloading
       isSavingRef.current = true;
+      if (sheet) setSaveStatus('Saving…');
 
       // Update refs BEFORE saving so file watcher can detect it's our own save
       // CRITICAL: Update both ref and state synchronously to ensure file watcher sees the change
@@ -851,6 +864,10 @@ export const TabEditor: React.FC<TabEditorProps> = ({
         {
           saveFile: (content, path, lastKnown, source) =>
             window.electronAPI.saveFile(content, path, lastKnown, source),
+          preserveConflict: sheetPath ? async (draft, disk) => {
+            await window.electronAPI.history.createSnapshot(filePath, draft, 'manual', 'Unsaved changes before resolving conflict');
+            await window.electronAPI.history.createSnapshot(filePath, disk, 'manual', 'External changes before resolving conflict');
+          } : undefined,
           confirmOverwrite: () => {
             logger.ui.info('[TabEditor] Save conflict detected, prompting user');
             return requestConfirmation({
@@ -858,7 +875,8 @@ export const TabEditor: React.FC<TabEditorProps> = ({
               message:
                 'The file has been modified externally since you opened it.\n\n' +
                 'Do you want to overwrite the external changes with your edits?\n\n' +
-                'Click OK to overwrite, or Cancel to reload the file from disk.',
+                (sheetPath ? 'Overwrite saves your draft. Cancel keeps both versions open for review.' :
+                  'Click OK to overwrite, or Cancel to reload the file from disk.'),
               confirmLabel: 'Overwrite',
               destructive: true,
             });
@@ -1004,6 +1022,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
           }
         }, 10000);
     } catch (error) {
+      if (sheet) setSaveStatus('Save failed');
       logger.ui.error(`[TabEditor] Failed to save file ${filePath}:`, error);
       // Reset refs on error
       lastSaveTimeRef.current = null;
@@ -1100,6 +1119,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
     if (outcome.verified) {
       lastSavedContentRef.current = outcome.next.baseline;
       isDirtyRef.current = outcome.next.dirty;
+      documentModelHandleRef.current?.setDirty(outcome.next.dirty);
       onDirtyChange?.(outcome.next.dirty);
       unverifiedReloadRef.current = null;
       setAutosaveConflictDiskContent(null);
@@ -1419,6 +1439,9 @@ export const TabEditor: React.FC<TabEditorProps> = ({
 
   // Manual save function
   const handleManualSave = useCallback(async () => {
+    // A close request checks the whole file. Never save a clean sibling over
+    // the attachment which actually has the draft.
+    if (!isDirtyRef.current && documentModel.isDirty()) return;
     if (!getContentFnRef.current) {
       logger.ui.warn('[TabEditor] No getContent function available for manual save');
       return;
@@ -1583,7 +1606,37 @@ export const TabEditor: React.FC<TabEditorProps> = ({
     const cleanups: Array<() => void> = [];
 
     if (documentModel) cleanups.push(documentModel.on('external-conflict', event => {
-      if (isDirtyRef.current && typeof event.diskContent === 'string') setAutosaveConflictDiskContent(event.diskContent);
+      if (!isDirtyRef.current || typeof event.diskContent !== 'string') return;
+      if (isCustom || (!event.agentEdit && !isRunSheetDocument(filePath, lastSavedContentRef.current))) {
+        setAutosaveConflictDiskContent(event.diskContent);
+        return;
+      }
+      // A followed agent edit (a run sheet): copy the typing before the notice
+      // offers Reload, which would replace it.
+      let buffer: string | null = null;
+      try {
+        buffer = getContentFnRef.current ? getContentFnRef.current() : null;
+      } catch (err) {
+        logger.ui.warn('[TabEditor] Could not read the buffer for a followed agent edit:', err);
+      }
+      void keepDraftForFollowedAgentEdit(
+        { buffer, savedBaseline: lastSavedContentRef.current, agentContent: event.diskContent },
+        {
+          snapshotUnsaved: async (content) => {
+            await window.electronAPI?.history?.createSnapshot(
+              filePath,
+              content,
+              'manual',
+              'Unsaved edits kept when an agent edit arrived',
+            );
+          },
+          showConflict: (diskContent) => setAutosaveConflictDiskContent(diskContent),
+          warn: (message, error) => logger.ui.warn(`[TabEditor] ${message} for ${fileName}`, error ?? ''),
+        },
+      ).catch((err) => {
+        logger.ui.error('[TabEditor] Keeping the draft for a followed agent edit failed:', err);
+        setAutosaveConflictDiskContent(event.diskContent ?? null);
+      });
     }));
 
     // --- Autosave: DocumentModel calls onSaveRequested when it's time to save ---
@@ -1737,12 +1790,50 @@ export const TabEditor: React.FC<TabEditorProps> = ({
           // A Local wiki page in the Wiki shows the page as it is now: the
           // agent's edit is accepted rather than reviewed. Resolving fires
           // notifyFileChanged while this tab's diff guards are set, so the
-          // accepted content is applied here.
+          // accepted content is applied here -- unless the buffer holds unsaved
+          // typing, which is kept with a history copy and the conflict notice.
           try {
-            await handle.resolveDiff(true);
-            reported = true;
-            setPendingAIEditTag(null);
-            applyDiskContent(newContent);
+            const readBuffer = (): string | null => {
+              try {
+                return getContentFnRef.current ? getContentFnRef.current() : null;
+              } catch (err) {
+                logger.ui.warn('[TabEditor] Could not read the buffer while accepting an agent edit:', err);
+                return null;
+              }
+            };
+            const buffer = readBuffer();
+            await acceptAgentEditForWikiPage(
+              {
+                isDirty: isDirtyRef.current,
+                buffer,
+                savedBaseline: lastSavedContentRef.current,
+                agentContent: newContent,
+              },
+              {
+                resolveDiff: async (accepted) => {
+                  await handle.resolveDiff(accepted);
+                  reported = true;
+                },
+                clearPendingTag: () => setPendingAIEditTag(null),
+                readBuffer,
+                applyDiskContent: (content) => { applyDiskContent(content); },
+                snapshotUnsaved: async (content) => {
+                  await window.electronAPI?.history?.createSnapshot(
+                    filePath,
+                    content,
+                    'manual',
+                    'Unsaved edits kept when an agent edit arrived',
+                  );
+                },
+                keepBufferDirty: () => {
+                  isDirtyRef.current = true;
+                  handle.setDirty(true);
+                  onDirtyChange?.(true);
+                },
+                showConflict: (diskContent) => setAutosaveConflictDiskContent(diskContent),
+                warn: (message, error) => logger.ui.warn(`[TabEditor] ${message} for ${fileName}`, error ?? ''),
+              },
+            );
           } catch (err) {
             logger.ui.error('[TabEditor] Accepting an agent edit for a wiki page failed:', err);
             report('failed');
@@ -3261,6 +3352,14 @@ export const TabEditor: React.FC<TabEditorProps> = ({
           onKeyDown={handleKeyDown}
       >
         <UnifiedEditorHeaderBar
+          breadcrumbContent={sheet ? (
+            <div className="flex min-w-0 items-center gap-2 text-xs" title={filePath}>
+              <span className="truncate">Run Sheet</span>
+              <span role="status" className="shrink-0 text-nim-muted" data-testid="run-sheet-save-status">
+                {saveFailure ? 'Save failed' : autosaveConflictDiskContent !== null ? 'Unsaved' : saveStatus}
+              </span>
+            </div>
+          ) : undefined}
           filePath={filePath}
           fileName={fileName}
           workspaceId={workspaceId}
@@ -3327,6 +3426,22 @@ export const TabEditor: React.FC<TabEditorProps> = ({
                   const result = await window.electronAPI.readFileContent(filePath);
                   if (!handle || handle !== documentModelHandleRef.current || currentFilePathRef.current !== filePath) return;
                   if (!result?.success || typeof result.content !== 'string' || hasUnresolvedReview()) return;
+                  if (sheetPath && isDirtyRef.current) {
+                    const draft = getContentFnRef.current?.();
+                    if (typeof draft !== 'string') return;
+                    try {
+                      await window.electronAPI.history.createSnapshot(filePath, draft, 'manual', 'Draft before reload');
+                    } catch {
+                      const discard = await requestConfirmation({
+                        title: 'Discard unsaved changes?',
+                        message: 'History could not save a copy. Reloading will discard your draft.',
+                        confirmLabel: 'Discard draft',
+                        destructive: true,
+                      });
+                      if (!discard) return;
+                    }
+                    if (handle !== documentModelHandleRef.current || draft !== getContentFnRef.current?.() || hasUnresolvedReview()) return;
+                  }
                   const outcome = applyVerifiedReload(result.content);
                   commitReloadOutcome(outcome, result.content);
                   if (outcome.verified) {
@@ -3548,6 +3663,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
                     onImageDragStart: handleImageDragStart,
                     onUploadAsset: uploadLocalWikiAsset,
                     showTreeView, // Debug tree view (dev mode)
+                    forceFloatingToolbar: sheet,
                     showCitationSourcesLine: false, // listed in Page info
                     documentHeader: (
                       <DocumentHeaderContainer

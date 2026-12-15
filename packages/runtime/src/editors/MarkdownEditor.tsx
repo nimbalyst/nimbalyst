@@ -43,6 +43,7 @@ export interface MarkdownEditorConfig {
 
   /** Show the toolbar */
   showToolbar?: boolean;
+  forceFloatingToolbar?: boolean;
 
   /** Document header element to render at top of scroll area */
   documentHeader?: React.ReactNode;
@@ -373,6 +374,7 @@ export function MarkdownEditor({
       theme: (config.theme ?? host.theme) as ConfigTheme,
       editable: config.editable,
       showToolbar: config.showToolbar,
+      forceFloatingToolbar: config.forceFloatingToolbar,
       showTreeView: config.showTreeView,
       documentHeader: config.documentHeader,
       showCitationSourcesLine: config.showCitationSourcesLine,
@@ -434,6 +436,7 @@ export function MarkdownEditor({
       config.theme,
       config.editable,
       config.showToolbar,
+      config.forceFloatingToolbar,
       config.showTreeView,
       config.documentHeader,
       config.showCitationSourcesLine,

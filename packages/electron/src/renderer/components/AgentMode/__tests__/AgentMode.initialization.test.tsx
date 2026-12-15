@@ -28,7 +28,7 @@ vi.mock('../../../store', async () => {
       'setViewModeAtom', 'fetchSessionSharesAtom'].map(name => [name, atom(null, () => {})])),
   };
 });
-vi.mock('../../../store/atoms/agentFileViewer', async () => { const { atom } = await import('jotai'); return { moveWorkstreamEditorAtom: atom(null, () => {}) }; });
+vi.mock('../../../store/atoms/agentFileViewer', async () => { const { atom } = await import('jotai'); return { selectAgentRightPanelModeAtom: atom(null, () => {}), moveWorkstreamEditorAtom: atom(null, () => {}) }; });
 vi.mock('../../../store/atoms/blitz', async () => { const { atom } = await import('jotai'); return { blitzAnalysisCreatedAtom: atom(null, () => {}) }; });
 vi.mock('../../../store/atoms/agentMode', async () => { const { atom } = await import('jotai'); return { requestOpenSessionAtom: atom(null, () => {}), toggleSessionHistoryCollapsedAtom: atom(null, () => {}) }; });
 vi.mock('../../../tips/atoms', async () => { const { atom } = await import('jotai'); return { tipCreateWorktreeSessionRequestAtom: atom(null, () => {}) }; });

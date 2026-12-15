@@ -16,7 +16,7 @@
  * Clicking a file in any session's sidebar opens it in the workstream editor tabs.
  */
 
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useImperativeHandle, type KeyboardEvent } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useImperativeHandle, type KeyboardEvent } from 'react';
 import { getWorktreeNameFromPath } from '../../utils/pathUtils';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import {
@@ -42,7 +42,7 @@ import { revealEditorPosition } from '../TabEditor/editorRevealCommand';
 import { openFileAsWikiPage } from '../../utils/agentEditedPage';
 import { AgentWorkstreamLayout } from './AgentWorkstreamLayout';
 import { agentFilePlacementAtom } from '../../store/atoms/agentFilePlacement';
-import { fileViewerWidthAtom, revealWorkstreamEditorAtom } from '../../store/atoms/agentFileViewer';
+import { fileViewerWidthAtom, revealWorkstreamEditorAtom, selectAgentRightPanelModeAtom } from '../../store/atoms/agentFileViewer';
 import { WorkstreamEditorTabs, type WorkstreamEditorTabsRef } from './WorkstreamEditorTabs';
 import { usePushRepresentedFile } from '../../hooks/useRepresentedFileSync';
 import { resolveRepresentedFile } from '../../utils/representedFile';
@@ -51,6 +51,12 @@ import { WorkstreamSessionTabs } from './WorkstreamSessionTabs';
 import { stepWorkstreamSessionTabAtom } from '../../store/actions/workstreamSessionTabNavigation';
 import { FilesEditedSidebar } from './FilesEditedSidebar';
 import { AgentReviewPanel } from './AgentReviewPanel';
+import { OverviewPanel } from './Overview/OverviewPanel';
+import { useProgressActivation, useWorkstreamRunSheet } from './Overview/useOverviewAutoSelect';
+import { AgentRightPanelSwitcher } from './AgentRightPanelSwitcher';
+import { availableAgentRightPanelModes } from './agentRightPanelOptions';
+import { overviewWidthAtom } from '../../store/atoms/runSheet';
+import { DEFAULT_OVERVIEW_WIDTH } from '../../store/atoms/workstreamState';
 import { ChatSidebar } from '../ChatSidebar/ChatSidebar';
 import { LayoutControls } from '../UnifiedAI/LayoutControls';
 import { ActiveSessionMcpStatusChip } from '../AgenticCoding/McpSessionStatusChip';
@@ -97,6 +103,7 @@ import {
   workstreamWorktreePathAtom,
   workstreamActiveFileAtom,
   type WorkstreamLayoutMode,
+  type AgentRightPanelMode,
 } from '../../store/atoms/workstreamState';
 import {
   filesEditedWidthAtom,
@@ -110,7 +117,7 @@ import { useResizeDragShield } from '../../hooks/useResizeDragShield';
 import { ArchiveWorktreeDialog } from './ArchiveWorktreeDialog';
 import { useArchiveWorktreeDialog } from '../../hooks/useArchiveWorktreeDialog';
 import { detectFileType, type SerializableDocumentContext } from '../../hooks/useDocumentContext';
-import { getTextSelection } from '../UnifiedAI/TextSelectionIndicator';
+import { getTextSelection, useSelectedTextPath } from '../UnifiedAI/TextSelectionIndicator';
 import { terminalListAtom, terminalListWorkspaceAtom, terminalsForWorkspace, setActiveTerminal, loadTerminals } from '../../store/atoms/terminals';
 import {
   sessionKanbanTagsAtom,
@@ -505,7 +512,9 @@ const WorkstreamHeader: React.FC<{
   onOpenTerminal?: () => void;
   onCreateNewTerminal?: () => void;
   onShowArchiveDialog?: () => void;
-}> = React.memo(({ workstreamId, workspacePath, activeSessionId, worktreeId, worktreePath, onArchiveStatusChange, onOpenTerminal, onCreateNewTerminal, onShowArchiveDialog }) => {
+  /** Set while the right pane is hidden and the session has a run sheet. */
+  onShowProgress?: () => void;
+}> = React.memo(({ workstreamId, workspacePath, activeSessionId, worktreeId, worktreePath, onArchiveStatusChange, onOpenTerminal, onCreateNewTerminal, onShowArchiveDialog, onShowProgress }) => {
   const title = useAtomValue(workstreamTitleAtom(workstreamId));
   const isProcessing = useAtomValue(workstreamProcessingAtom(workstreamId));
   const sessionData = useAtomValue(sessionStoreAtom(workstreamId));
@@ -736,6 +745,19 @@ const WorkstreamHeader: React.FC<{
             run a turn yet, so a healthy or irrelevant session shows nothing. */}
         {activeSessionId && <ActiveSessionMcpStatusChip sessionId={activeSessionId} />}
 
+        {onShowProgress && (
+          <button
+            type="button"
+            className="workstream-progress-shortcut flex items-center gap-1.5 h-8 px-2 rounded text-[var(--nim-text-muted)] text-[11px] font-medium cursor-pointer border-none bg-transparent hover:bg-[var(--nim-bg-hover)] hover:text-[var(--nim-text)]"
+            onClick={onShowProgress}
+            title="Open Progress in the right pane"
+            data-testid="workstream-progress-shortcut"
+          >
+            <MaterialSymbol icon="space_dashboard" size={16} />
+            Progress
+          </button>
+        )}
+
         {/* Terminal button - only show for worktree sessions, positioned before layout controls */}
         {worktreeId && onOpenTerminal && (
           <button
@@ -863,8 +885,11 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
   // Files sidebar width (project-level state from agentMode)
   const auxiliaryWidth = useAtomValue(filesEditedWidthAtom);
   const fileViewerWidth = useAtomValue(fileViewerWidthAtom(workstreamId));
+  const overviewWidth = useAtomValue(overviewWidthAtom(workstreamId));
   const viewerSelected = rightPanelMode === 'file-viewer';
-  const sidebarWidth = viewerSelected ? (fileViewerWidth ?? '45%') : auxiliaryWidth;
+  const overviewSelected = rightPanelMode === 'overview';
+  const sidebarWidth = viewerSelected ? (fileViewerWidth ?? '45%')
+    : overviewSelected ? (overviewWidth ?? DEFAULT_OVERVIEW_WIDTH) : auxiliaryWidth;
   const revealEditor = useSetAtom(revealWorkstreamEditorAtom);
   const worktreePathReady = !sessionWorktreeId || !!worktreePath;
   const showEditorTabs = worktreePathReady && (layoutMode === 'editor' || (filePlacement === 'right'
@@ -874,6 +899,24 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
   const chatTargetSession = useAtomValue(sessionStoreAtom(chatTargetId || '__no_chat_target__'));
   const chatTargetTitle = chatTargetSession?.title || 'Session';
   const chatSessionId = chatTargetId ? sessionChatSessionIds[chatTargetId] ?? null : null;
+  useProgressActivation(workstreamId, workspacePath, isActive);
+  const progress = useWorkstreamRunSheet(workspacePath, workstreamId);
+  const selectRightPanelMode = useSetAtom(selectAgentRightPanelModeAtom);
+  const rightPanelModes = useMemo(() => availableAgentRightPanelModes({
+    selected: rightPanelMode,
+    filesOnRight: filePlacement === 'right',
+    lookup: progress.lookup,
+  }), [rightPanelMode, filePlacement, progress.lookup]);
+  const handleSelectRightPanelMode = useCallback(
+    (mode: AgentRightPanelMode) => selectRightPanelMode({ workstreamId, mode }),
+    [selectRightPanelMode, workstreamId],
+  );
+  // Closed-pane shortcut: a labeled way back to Progress from the header.
+  const showProgressShortcut = !sidebarVisible && progress.lookup.status === 'found';
+  const handleShowProgress = useCallback(
+    () => selectRightPanelMode({ workstreamId, mode: 'overview' }),
+    [selectRightPanelMode, workstreamId],
+  );
   const [chatCreationError, setChatCreationError] = useState<string | null>(null);
   const [chatCreationAttempt, setChatCreationAttempt] = useState(0);
 
@@ -1206,8 +1249,13 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
 
   // Get document context from the workstream editor tabs (for AI selection/file context)
   // This is called on-demand when sending a message to capture fresh selection state
+  const progressPath = sidebarVisible && overviewSelected && progress.lookup.status === 'found' && !progress.lookup.stale
+    ? progress.lookup.filePath : null;
   const getDocumentContext = useCallback(async (): Promise<SerializableDocumentContext> => {
-    const activeTab = showEditorTabs ? editorTabsRef.current?.getActiveTab() : null;
+    const selection = getTextSelection();
+    const activeTab = progressPath && (!showEditorTabs || selection?.filePath === progressPath)
+      ? { filePath: progressPath, content: undefined }
+      : showEditorTabs ? editorTabsRef.current?.getActiveTab() : null;
     if (!activeTab) {
       return {
         filePath: undefined,
@@ -1221,7 +1269,7 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
     const fileType = detectFileType(activeTab.filePath);
 
     // Get text selection if it matches the current file
-    const textSelectionData = getTextSelection();
+    const textSelectionData = selection;
     const textSelection = textSelectionData && textSelectionData.filePath === activeTab.filePath
       ? textSelectionData
       : undefined;
@@ -1239,7 +1287,7 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
       mockupSelection,
       mockupDrawing,
     };
-  }, [showEditorTabs]);
+  }, [showEditorTabs, progressPath]);
 
   // Archive dialog handler
   const handleShowArchiveDialog = useCallback(async () => {
@@ -1348,9 +1396,12 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
   const activeEditorFile = useAtomValue(workstreamActiveFileAtom(workstreamId));
   // Stable object identity (only changes when the active file does) so the memoized
   // WorkstreamSessionTabs / AgentSessionPanel aren't re-rendered every parent render.
+  const selectionPath = useSelectedTextPath();
+  const contextPath = progressPath && (!showEditorTabs || selectionPath === progressPath)
+    ? progressPath : showEditorTabs ? activeEditorFile : null;
   const sessionDocumentContext = React.useMemo(
-    () => ({ filePath: showEditorTabs ? (activeEditorFile ?? '') : '' }),
-    [showEditorTabs, activeEditorFile]
+    () => ({ filePath: contextPath ?? '' }),
+    [contextPath]
   );
 
   // #1375: report the visible document to macOS as this window's AXDocument.
@@ -1408,6 +1459,7 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
       const newWidth = sidebarResizeRef.current.startWidth + deltaX;
       const width = clampAgentRightPanelWidth(newWidth, sidebarResizeRef.current.availableWidth);
       if (viewerSelected) setWorkstreamState({ fileViewerWidth: width });
+      else if (overviewSelected) setWorkstreamState({ overviewWidth: width });
       else setSidebarWidth(width);
     },
     onEnd: () => {
@@ -1504,7 +1556,10 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
   // Session panel: dispatch transcript:find CustomEvent.
   useEffect(() => {
     if (!isActive) return;
+    const focusedProgress = () => document.activeElement?.closest('.overview-sheet') ? progressPath : null;
     const handleFind = () => {
+      const sheet = focusedProgress();
+      if (sheet) return SearchReplaceStateManager.openAndFocus(sheet);
       const activeFilePath = editorTabsRef.current?.getActiveFilePath();
       const editorIsTarget = showEditorTabs && lastFocusedPanelRef.current === 'editor' && activeFilePath;
 
@@ -1529,6 +1584,11 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
     };
 
     const handleFindNext = () => {
+      const sheet = focusedProgress();
+      if (sheet) {
+        SearchReplaceStateManager.navigate(sheet, 'next');
+        return;
+      }
       const activeFilePath = editorTabsRef.current?.getActiveFilePath();
       if (showEditorTabs && lastFocusedPanelRef.current === 'editor' && activeFilePath) {
         navigateEditorFind(activeFilePath, 'next');
@@ -1540,6 +1600,11 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
     };
 
     const handleFindPrevious = () => {
+      const sheet = focusedProgress();
+      if (sheet) {
+        SearchReplaceStateManager.navigate(sheet, 'previous');
+        return;
+      }
       const activeFilePath = editorTabsRef.current?.getActiveFilePath();
       if (showEditorTabs && lastFocusedPanelRef.current === 'editor' && activeFilePath) {
         navigateEditorFind(activeFilePath, 'previous');
@@ -1555,7 +1620,7 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
       window.removeEventListener('menu:find-next', handleFindNext);
       window.removeEventListener('menu:find-previous', handleFindPrevious);
     };
-  }, [isActive, activeSessionId, showEditorTabs, triggerEditorFind, dispatchEditorKeyEvent]);
+  }, [isActive, activeSessionId, showEditorTabs, progressPath, triggerEditorFind, dispatchEditorKeyEvent]);
 
   // The editor tabs take View > Next/Previous Tab only after the editor panel
   // was last clicked, the same rule Cmd+W and find use; otherwise the session
@@ -1607,6 +1672,15 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
             onCreateNewTerminal={sessionWorktreeId ? handleCreateNewTerminal : undefined}
             onShowArchiveDialog={sessionWorktreeId ? handleShowArchiveDialog : undefined}
             onArchiveStatusChange={onWorktreeArchived}
+            onShowProgress={showProgressShortcut ? handleShowProgress : undefined}
+          />
+        }
+        switcher={
+          <AgentRightPanelSwitcher
+            modes={rightPanelModes}
+            selected={rightPanelMode}
+            onSelect={handleSelectRightPanelMode}
+            onHide={() => toggleSidebar(workstreamId)}
           />
         }
         editor={worktreePathReady ? (
@@ -1643,7 +1717,14 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
             collapseTranscript={collapseTranscript}
           />
         }
-        sidebar={sidebarVisible ? <>
+        sidebar={<>
+          <OverviewPanel
+            workspacePath={workspacePath}
+            sessionId={progress.sessionId}
+            lookup={progress.lookup}
+            visible={sidebarVisible && overviewSelected}
+          />
+          {sidebarVisible && <>
           {rightPanelMode === 'edited-files' && (
             <FilesEditedSidebar
               workstreamId={workstreamId}
@@ -1704,7 +1785,8 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
               </div>
             )
           )}
-        </> : null}
+          </>}
+        </>}
       />
       {/* Archive worktree confirmation dialog */}
       {archiveDialogState && (

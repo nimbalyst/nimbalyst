@@ -27,6 +27,11 @@ sealed interface EditorBridgeMessage {
     /** A save the bundle started; answer it with [EditorCommands.saveResult] for [revision]. */
     data class ContentChanged(val content: String, val revision: Long) : EditorBridgeMessage
     data class Dirty(val isDirty: Boolean) : EditorBridgeMessage
+    /**
+     * Answer-only mode: the loaded file with one decision block sealed; answer it
+     * with [EditorCommands.answerResult] for [revision]. See [AnswerOnlyEditor].
+     */
+    data class DecisionAnswered(val content: String, val revision: Long) : EditorBridgeMessage
     data class Error(val message: String) : EditorBridgeMessage
     /** A link tapped in the document; native decides where it goes ([DocumentEditorLinks.classifyHref]). */
     data class LinkClicked(val href: String, val title: String?) : EditorBridgeMessage
@@ -44,6 +49,11 @@ sealed interface EditorBridgeMessage {
                     val revision = json.get("revision")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asLong
                     val content = json.optString("content")
                     if (content != null && revision != null) ContentChanged(content, revision) else null
+                }
+                "decisionAnswered" -> {
+                    val revision = json.get("revision")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asLong
+                    val content = json.optString("content")
+                    if (content != null && revision != null) DecisionAnswered(content, revision) else null
                 }
                 "dirty" -> runCatching { Dirty(json.requireBoolean("isDirty")) }.getOrNull()
                 "error" -> {
@@ -120,6 +130,15 @@ object EditorCommands {
     /** The unsaved file, or null when clean; for an editor about to be destroyed. */
     const val FINAL_CONTENT = "window.nimbalystEditor ? window.nimbalystEditor.finalContent() : null"
     fun setReadOnly(readOnly: Boolean) = "window.nimbalystEditor && window.nimbalystEditor.setReadOnly($readOnly)"
+    /** Puts the bundle in [mode]; answer-only is read-only except for answering a decision block. */
+    fun setMode(mode: DocumentEditMode) = when (mode) {
+        DocumentEditMode.ANSWER_ONLY -> "window.nimbalystEditor && window.nimbalystEditor.setAnswerOnly(true)"
+        DocumentEditMode.READ_ONLY -> "window.nimbalystEditor && (window.nimbalystEditor.setAnswerOnly(false), window.nimbalystEditor.setReadOnly(true))"
+        DocumentEditMode.EDITABLE -> "window.nimbalystEditor && (window.nimbalystEditor.setAnswerOnly(false), window.nimbalystEditor.setReadOnly(false))"
+    }
+    /** The answer for a [EditorBridgeMessage.DecisionAnswered]; [error] replaces the bundle's own failure text. */
+    fun answerResult(revision: Long, ok: Boolean, error: String? = null) =
+        "window.nimbalystEditor && window.nimbalystEditor.answerResult($revision, $ok, ${if (error == null) "null" else gson.toJson(error)})"
     fun formatText(format: EditorFormat) = "window.nimbalystEditor && window.nimbalystEditor.formatText(${gson.toJson(format.command)})"
     /** The answer to [EditorBridgeMessage.ReadEmbedFile]: the file's text, or null and why it is unavailable. */
     fun embedFileResult(requestId: Long, content: String?, error: String?) = if (content != null) {

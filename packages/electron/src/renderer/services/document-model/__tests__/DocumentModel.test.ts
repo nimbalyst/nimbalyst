@@ -855,6 +855,9 @@ function createLifecycleHarness(init: {
   seedPersistedContent?: string | null;
   tag?: { id: string; sessionId: string; createdAt?: string };
   watchdogMs?: number;
+  filePath?: string;
+  /** Refuse a save whose expected content is not what disk holds, as DiskBackedStore does. */
+  checkSaveBaseline?: boolean;
 } = {}): LifecycleHarness {
   const baseline = init.baseline ?? 'C0';
   let tag = init.tag ?? { id: 'tag-1', sessionId: 'sess-1', createdAt: '2026-09-01T00:00:00Z' };
@@ -886,6 +889,9 @@ function createLifecycleHarness(init: {
       return disk;
     },
     save: async (content, expectedDiskContent) => {
+      if (init.checkSaveBaseline && expectedDiskContent !== undefined && expectedDiskContent !== disk) {
+        throw new Error('conflict: disk changed since the editor loaded it');
+      }
       if (nextSaveError) {
         const err = nextSaveError;
         nextSaveError = null;
@@ -904,7 +910,7 @@ function createLifecycleHarness(init: {
     dispose: () => {},
   };
 
-  const model = new DocumentModel('/test/lifecycle.md', store, {
+  const model = new DocumentModel(init.filePath ?? '/test/lifecycle.md', store, {
     autosaveInterval: 0,
     diffApplyWatchdogMs: init.watchdogMs ?? 1000,
     getPendingTags: async () => {
@@ -1929,5 +1935,185 @@ describe('DocumentModel diff lifecycle (NIM-5359)', () => {
 
       expect(harness.tagUpdates).toEqual([{ tagId: 'tag-1', status: 'reviewed' }]);
     });
+  });
+});
+
+describe('DocumentModel following agent edits', () => {
+  let harness: LifecycleHarness;
+  const filePath = '/ws/nimbalyst-local/orchestration/coord-1.md';
+  const sheet = (body: string) => `---\nrunSheet: {}\n---\n${body}`;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    harness?.dispose();
+    vi.useRealTimers();
+  });
+
+  function attachView(model: DocumentModel) {
+    const handle = model.attach();
+    const fileChanged = vi.fn();
+    const diffRequested = vi.fn();
+    handle.onFileChanged(fileChanged);
+    handle.onDiffRequested(diffRequested);
+    return { handle, fileChanged, diffRequested };
+  }
+
+  it('shows the edit in a clean view, keeps a dirty view, and resolves the tag once', async () => {
+    harness = createLifecycleHarness({ filePath, checkSaveBaseline: true });
+    const { model } = harness;
+    const conflicts: Array<{ diskContent?: string; agentEdit?: true }> = [];
+    model.on('external-conflict', (event) => conflicts.push({ diskContent: event.diskContent, agentEdit: event.agentEdit }));
+    const progress = attachView(model);
+    const files = attachView(model);
+    files.handle.setDirty(true);
+
+    harness.emit(sheet('C1 from the coordinator'));
+    await settle();
+
+    expect(progress.fileChanged.mock.calls.map((c) => c[0])).toEqual([sheet('C1 from the coordinator')]);
+    expect(files.fileChanged).not.toHaveBeenCalled();
+    expect(progress.diffRequested).not.toHaveBeenCalled();
+    expect(files.diffRequested).not.toHaveBeenCalled();
+    expect(model.getDiffState()).toBeNull();
+    expect(conflicts).toEqual([{ diskContent: sheet('C1 from the coordinator'), agentEdit: true }]);
+    expect(harness.tagUpdates).toEqual([{ tagId: 'tag-1', status: 'reviewed' }]);
+    // The dirty view's draft cannot be written over the coordinator's edit.
+    expect(model.getLastPersistedContent()).toBe('C0');
+    expect(model.isDirty()).toBe(true);
+    await expect(files.handle.saveContent('C0 plus my sentence')).rejects.toThrow(/conflict/);
+    expect(harness.disk()).toBe(sheet('C1 from the coordinator'));
+  });
+
+  it('keeps typing that lands while the tag lookup is in flight', async () => {
+    harness = createLifecycleHarness({ filePath, checkSaveBaseline: true });
+    const { model } = harness;
+    const conflicts: string[] = [];
+    model.on('external-conflict', (event) => conflicts.push(event.diskContent ?? ''));
+    const view = attachView(model);
+    const lookup = harness.gateTagLookup(0);
+
+    harness.emit(sheet('C1 from the coordinator'));
+    await settle();
+    // The person types before the model learns this was an agent's edit.
+    view.handle.setDirty(true);
+    lookup.resolve();
+    await settle();
+
+    expect(view.fileChanged).not.toHaveBeenCalled();
+    expect(conflicts).toEqual([sheet('C1 from the coordinator')]);
+    expect(model.getLastPersistedContent()).toBe('C0');
+    await expect(view.handle.saveContent('C0 plus typing')).rejects.toThrow(/conflict/);
+    expect(harness.tagUpdates).toEqual([{ tagId: 'tag-1', status: 'reviewed' }]);
+  });
+
+  it('exits an open ledger review when the file becomes a run sheet', async () => {
+    harness = createLifecycleHarness({ filePath });
+    const { model } = harness;
+    const view = attachView(model);
+    const resolved = vi.fn();
+    view.handle.onDiffResolved(resolved);
+    harness.emit('Ledger');
+    await settle();
+    expect(contentsOf(view.diffRequested)).toEqual(['Ledger']);
+    model.completeDiffApply({ editorId: view.handle.id, generation: lastGeneration(view.diffRequested), outcome: 'applied' });
+    await settle();
+
+    harness.emit(sheet('Now tracking progress'));
+    await settle();
+    expect(model.getDiffState()).toBeNull();
+    expect(resolved).toHaveBeenCalledWith(true);
+    expect(view.fileChanged).toHaveBeenCalledWith(sheet('Now tracking progress'));
+    expect(harness.tagUpdates).toEqual([{ tagId: 'tag-1', status: 'reviewed' }]);
+  });
+
+  it('retries a failed tag update without replaying the edit into a dirty view', async () => {
+    harness = createLifecycleHarness({ filePath });
+    const { model } = harness;
+    const conflicts: string[] = [];
+    model.on('external-conflict', (event) => conflicts.push(event.diskContent ?? ''));
+    const clean = attachView(model);
+    const dirty = attachView(model);
+    dirty.handle.setDirty(true);
+    harness.failNextTagUpdate(new Error('history db busy'));
+
+    harness.emit(sheet('C1'));
+    await settle();
+    expect(harness.tagUpdates).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(500);
+    await settle();
+    expect(harness.tagUpdates).toEqual([{ tagId: 'tag-1', status: 'reviewed' }]);
+    expect(clean.fileChanged.mock.calls.map((c) => c[0])).toEqual([sheet('C1')]);
+    expect(dirty.fileChanged).not.toHaveBeenCalled();
+    expect(conflicts).toEqual([sheet('C1')]);
+    expect(model.getDiffState()).toBeNull();
+    expect(harness.escapedErrors).toEqual([]);
+  });
+
+  it('ignores a delayed review after the coordinator restores the same sheet', async () => {
+    const original = sheet('Original');
+    harness = createLifecycleHarness({ filePath, baseline: original });
+    const view = attachView(harness.model);
+    const oldRead = harness.gateBaselineLookup(0);
+    harness.emit('# Temporary ledger');
+    await settle();
+    harness.emit(original, { checkPendingTags: true });
+    await settle();
+    oldRead.resolve();
+    await settle();
+
+    expect(view.diffRequested).not.toHaveBeenCalled();
+    expect(harness.model.getDiffState()).toBeNull();
+    expect(harness.tagUpdates).toEqual([{ tagId: 'tag-1', status: 'reviewed' }]);
+  });
+
+  it('raises no conflict when the tag signal arrives before the agent writes', async () => {
+    harness = createLifecycleHarness({ filePath });
+    const { model } = harness;
+    const conflicts: string[] = [];
+    model.on('external-conflict', (event) => conflicts.push(event.diskContent ?? ''));
+    const view = attachView(model);
+    view.handle.setDirty(true);
+
+    harness.model.setLastPersistedContent(sheet('C0'));
+    harness.emit(sheet('C0'), { checkPendingTags: true });
+    await settle();
+
+    expect(conflicts).toEqual([]);
+    expect(view.fileChanged).not.toHaveBeenCalled();
+    expect(harness.tagUpdates).toEqual([{ tagId: 'tag-1', status: 'reviewed' }]);
+  });
+
+  it('opens a previously edited sheet without asking for approval', async () => {
+    harness = createLifecycleHarness({
+      filePath,
+      baseline: 'C0',
+      diskContent: sheet('C1'),
+      seedPersistedContent: null,
+    });
+    const { diffCb } = harness.attachPresenter();
+
+    await harness.model.ensureInitialized(sheet('C1'));
+    await settle();
+
+    expect(diffCb).not.toHaveBeenCalled();
+    expect(harness.model.getDiffState()).toBeNull();
+    expect(harness.tagUpdates).toEqual([{ tagId: 'tag-1', status: 'reviewed' }]);
+    expect(harness.saved).toEqual([]);
+  });
+
+  it.each([
+    [filePath, '# Ledger'],
+    ['/ws/docs/plan.md', sheet('Ordinary document')],
+  ])('still reviews non-sheets at %s', async (path, content) => {
+    harness = createLifecycleHarness({ filePath: path, diskContent: content });
+    const { diffCb } = harness.attachPresenter();
+    await harness.model.ensureInitialized(content);
+    await settle();
+    expect(contentsOf(diffCb)).toEqual([content]);
+    expect(harness.tagUpdates).toEqual([]);
   });
 });

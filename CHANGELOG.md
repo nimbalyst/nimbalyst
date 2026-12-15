@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- Agent Mode now shows Changes, Review and Chat directly in the right pane, plus Files when tabs are on the right. With Planning enabled, Progress opens a shared checklist where you can answer questions, correct a requirement or change priorities. The first sheet opens once in a visible pane still on the default Changes view. Agent edits to run sheets appear without approval in Progress and Files. Use the progress strip to jump to a step or open question. The orchestration skill respects projects that track tasks exclusively in Beads or another system.
+- In the iOS and Android apps, a session that belongs to an orchestrated effort with a synced run sheet has an Overview entry in its menu. It opens the run sheet with its steps, findings, ship state and questions; a question can be answered there, which syncs back like any other edit to the file, and nothing else in the sheet can be changed from the phone
 - Settings > Gemini and Gemini chats offer to install the Antigravity CLI, opening a terminal with Google's install command ready to run, and to sign in with `agy login`
 
 ### Changed
@@ -18,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- A decision block written without an `id` shows the same id each time the document opens, and that id is the one saved when the block is answered; a numeric `id` is kept instead of being replaced
+- A 2x2 block left open in Edit no longer writes its older text over a change made to the block in the meantime; it keeps the draft and says the block changed
+- When an agent edits a Local wiki page that has unsaved typing, the page keeps the typing, saves a copy of it to document history and shows the file-changed notice, instead of replacing the typing with the agent's version
 - A Gemini session saved or spawned with an Antigravity desktop model id runs on the Antigravity CLI, instead of on the desktop server, which dropped every earlier turn from the conversation
 - A session chip copied from a transcript pastes as a session mention instead of its title and phase
 - Installed builds no longer open the Chrome DevTools debugging port, unless `NIMBALYST_CDP_PORT` is set.

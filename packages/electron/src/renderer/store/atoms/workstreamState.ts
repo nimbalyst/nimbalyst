@@ -69,6 +69,9 @@ function deepMergeWorkstreamState(
   result.lastAuxiliaryPanelMode = previousMode === 'file-viewer' ? 'edited-files' : previousMode;
   result.fileViewerWidth = typeof result.fileViewerWidth === 'number' && Number.isFinite(result.fileViewerWidth)
     ? Math.max(150, result.fileViewerWidth) : null;
+  result.overviewWidth = normalizeOverviewWidth(result.overviewWidth);
+  result.overviewAutoSelected = result.overviewAutoSelected === true;
+  result.rightPanelModePicked = result.rightPanelModePicked === true;
   return result;
 }
 
@@ -110,12 +113,21 @@ export type FileScopeMode = 'current-changes' | 'session-files' | 'all-changes';
  * - edited-files: the existing navigable file tree
  * - review: collapsed inline diffs for the workstream's changes
  * - session-chat: a paired conversation that can inspect and interact with the active session
+ * - overview: Progress, the run sheet of the selected session's coordinator, with live session state
  */
-export type AgentRightPanelMode = 'edited-files' | 'review' | 'session-chat' | 'file-viewer';
+export type AgentRightPanelMode = 'edited-files' | 'review' | 'session-chat' | 'file-viewer' | 'overview';
 export type AgentAuxiliaryPanelMode = Exclude<AgentRightPanelMode, 'file-viewer'>;
 
-function normalizeRightPanelMode(value: unknown): AgentRightPanelMode {
-  return value === 'review' || value === 'session-chat' || value === 'file-viewer' ? value : 'edited-files';
+export function normalizeRightPanelMode(value: unknown): AgentRightPanelMode {
+  return value === 'review' || value === 'session-chat' || value === 'file-viewer' || value === 'overview'
+    ? value : 'edited-files';
+}
+
+/** Progress pane width before the operator resizes it. */
+export const DEFAULT_OVERVIEW_WIDTH = 480;
+
+function normalizeOverviewWidth(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(150, value) : null;
 }
 
 // ============================================================
@@ -251,6 +263,20 @@ export interface WorkstreamState {
   lastAuxiliaryPanelMode: AgentAuxiliaryPanelMode;
   /** Null uses 45% of the available workstream width until resized. */
   fileViewerWidth: number | null;
+  /** Progress pane width; null uses DEFAULT_OVERVIEW_WIDTH until resized. */
+  overviewWidth: number | null;
+  /**
+   * True once the workstream's selected session first resolved to a confirmed
+   * run sheet. That one time may switch an open panel on untouched Changes to
+   * Progress (`offerProgressAtom`); never again, so a later choice holds.
+   */
+  overviewAutoSelected: boolean;
+  /**
+   * True once the operator chose a right-panel mode in the pane switcher or
+   * the window menu. The one-time Progress selection never overrides that
+   * choice, even one made before the session first had a run sheet.
+   */
+  rightPanelModePicked: boolean;
   /** Normal chat session paired with each source session in the right panel. */
   sessionChatSessionIds: Record<string, string>;
 
@@ -296,6 +322,9 @@ function createDefaultState(id: string): WorkstreamState {
     rightPanelMode: 'edited-files',
     lastAuxiliaryPanelMode: 'edited-files',
     fileViewerWidth: null,
+    overviewWidth: null,
+    overviewAutoSelected: false,
+    rightPanelModePicked: false,
     sessionChatSessionIds: {},
     openResources: [],
     activeResourceId: null,
@@ -557,13 +586,23 @@ export const workstreamFilesSidebarVisibleAtom = atomFamily((id: string) =>
 );
 
 /**
- * Active content mode for the Agent right panel.
+ * Whether the Progress mode is available: the planning extension, which
+ * switches run sheet features, is enabled. Kept current from the extension
+ * loader by `plugins/registerRunSheetHost.ts`; false until extensions load.
+ */
+export const overviewPanelAvailableAtom = atom(false);
+
+/**
+ * Active content mode for the Agent right panel. A persisted `overview` reads
+ * as `edited-files` while Progress is unavailable; the stored value is kept,
+ * so enabling the extension again brings it back.
  */
 export const workstreamRightPanelModeAtom = atomFamily((id: string) =>
   atom((get) => {
     const state = get(workstreamStateAtom(id));
-    return state.rightPanelMode === 'file-viewer' && get(agentFilePlacementAtom) === 'above'
+    const mode = state.rightPanelMode === 'file-viewer' && get(agentFilePlacementAtom) === 'above'
       ? state.lastAuxiliaryPanelMode : state.rightPanelMode;
+    return mode === 'overview' && !get(overviewPanelAvailableAtom) ? 'edited-files' : mode;
   })
 );
 
@@ -816,6 +855,12 @@ export const setWorkstreamRightPanelModeAtom = atom(
     });
   }
 );
+
+/** Record that the operator picked a right-panel mode through the picker (see `rightPanelModePicked`). */
+export const recordRightPanelPickAtom = atom(null, (get, set, workstreamId: string) => {
+  if (get(workstreamStateAtom(workstreamId)).rightPanelModePicked) return;
+  set(workstreamStateAtom(workstreamId), { rightPanelModePicked: true });
+});
 
 /**
  * Persist or clear the normal chat session paired with a source session.
@@ -1199,6 +1244,9 @@ export const transferSessionStateToWrapperAtom = atom(
       rightPanelMode: currentState.rightPanelMode,
       lastAuxiliaryPanelMode: currentState.lastAuxiliaryPanelMode,
       fileViewerWidth: currentState.fileViewerWidth,
+      overviewWidth: currentState.overviewWidth,
+      overviewAutoSelected: currentState.overviewAutoSelected,
+      rightPanelModePicked: currentState.rightPanelModePicked,
       sessionChatSessionIds: currentState.sessionChatSessionIds,
       openResources: currentState.openResources,
       activeResourceId: currentState.activeResourceId,
@@ -1224,6 +1272,9 @@ export const transferSessionStateToWrapperAtom = atom(
       rightPanelMode: 'edited-files',
       lastAuxiliaryPanelMode: 'edited-files',
       fileViewerWidth: null,
+      overviewWidth: null,
+      overviewAutoSelected: false,
+      rightPanelModePicked: false,
       sessionChatSessionIds: {},
       openResources: [],
       activeResourceId: null,
@@ -1480,6 +1531,9 @@ export async function loadWorkstreamState(workstreamId: string): Promise<void> {
         rightPanelMode: normalizeRightPanelMode((saved as WorkstreamState).rightPanelMode ?? current.rightPanelMode),
         lastAuxiliaryPanelMode: restored.lastAuxiliaryPanelMode,
         fileViewerWidth: restored.fileViewerWidth,
+        overviewWidth: restored.overviewWidth,
+        overviewAutoSelected: restored.overviewAutoSelected,
+        rightPanelModePicked: restored.rightPanelModePicked,
         sessionChatSessionIds:
           (saved as WorkstreamState).sessionChatSessionIds ?? current.sessionChatSessionIds,
         openResources,

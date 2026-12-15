@@ -106,6 +106,10 @@ initialize the Keystore in your environment, `setUp` will fail at
 register a Keystore shadow (or stand up a test-only pairing store) — this only
 affects the un-gated live run, never the default skipped CI path.
 
+## Run sheet Overview
+
+`RunSheetOverviewTest` covers the ancestor walk that finds a session's run sheet, its re-evaluation when spawn edges change, and `AnswerOnlyEditor` (a replayed answer revision is ignored; a stored copy is loaded only when it differs from what was last loaded). `DocumentSyncManagerTest` covers the orchestration-folder range query and `saveAnswer` against the real manager: a save that has started finishes when the screen's scope is cancelled, with no reply to the closed screen, and a failed save is not acknowledged as saved. An answer is saved with the same `saveDocument` as an ordinary edit (last write wins). The screen's routing of the bridge message, and the stored-row observation's timing, are covered only by the emulator flow. The bundle side is `src/editor-mobile/__tests__/answerOnly.test.ts` (vitest). On an emulator, `adb shell am start -n com.nimbalyst.app/.MainActivity --ez screenshot_mode true --es screenshot_screen runsheet` (debug build) opens the showcase session with a run sheet served by the in-process screenshot room. Open the overflow menu, tap Overview, answer the two questions at the bottom one after the other, and read the decrypted pushes with `adb logcat -s RunSheetFixturePush`. This does not cover pairing, the production server, or what the desktop does with the push.
+
 ## Manual Smoke Check
 
 1. Build the transcript bundle.

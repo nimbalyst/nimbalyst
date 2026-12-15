@@ -230,6 +230,7 @@ import { registerCodeExcerptHost } from './plugins/registerCodeExcerptHost';
 import { registerTransclusionHost } from './plugins/registerTransclusionHost';
 import { registerActionButtonHost } from './plugins/registerActionButtonHost';
 import { registerPageKnowledgePlugin } from './plugins/registerPageKnowledgePlugin';
+import { registerRunSheetHost } from './plugins/registerRunSheetHost';
 import { registerExtensionSystem, setExtensionWorkspacePath } from './plugins/registerExtensionSystem';
 import { SettingsView } from './components/Settings/SettingsView';
 import type { SettingsCategory } from './components/Settings/SettingsSidebar';
@@ -375,6 +376,7 @@ if (!pluginsRegistered) {
   registerCodeExcerptHost(); // Repo reads and open-at-line for code excerpts
   registerActionButtonHost(); // Start-session and new-item buttons in pages
   registerPageKnowledgePlugin(); // Marks list source, citation jumps, mark author
+  registerRunSheetHost(); // Live session state in run sheets; answers are written to the file
   pluginsRegistered = true;
 }
 
@@ -813,6 +815,8 @@ export default function App() {
     available: false,
     visible: false,
     mode: 'edited-files',
+    modes: [],
+    filesOnRight: false,
   });
   const [collabPanelState, setCollabPanelState] = useState({
     sidebarCollapsed: false,
@@ -831,7 +835,7 @@ export default function App() {
   useEffect(() => {
     setCollabPanelState({ sidebarCollapsed: false, chatCollapsed: false });
     setPrPanelState({ chatCollapsed: false });
-    setAgentPanelState({ available: false, visible: false, mode: 'edited-files' });
+    setAgentPanelState({ available: false, visible: false, mode: 'edited-files', modes: [], filesOnRight: false });
     setGitActionByRepo({});
   }, [workspacePath]);
 
@@ -1316,7 +1320,12 @@ export default function App() {
           // No 'Hidden' entry: the split button's toggle half hides the panel,
           // and the selection stays marked while hidden so re-showing restores
           // the last-used mode.
-          options: agentRightPanelOptions(agentPanelState.mode, (mode) => agentModeRef.current?.showRightPanel(mode)),
+          options: agentRightPanelOptions(
+            agentPanelState.modes,
+            agentPanelState.mode,
+            (mode) => agentModeRef.current?.showRightPanel(mode),
+            { filesOnRight: agentPanelState.filesOnRight },
+          ),
         } : undefined,
       };
     }

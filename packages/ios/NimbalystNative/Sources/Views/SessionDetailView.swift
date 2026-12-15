@@ -149,7 +149,10 @@ public struct SessionDetailView: View {
     @State private var lastDiagnostic: SyncManager.SessionSyncDiagnostic?
 
     /// Document to present in a sheet when a file link is tapped.
-    @State private var fileSheetDocument: SyncedDocument?
+    @State private var fileSheetDocument: OpenedDocument?
+    /// The synced run sheet covering this session or one of its spawners, for the Overview entry.
+    @State private var runSheet: RunSheetOverview.Found?
+    @State private var runSheetCancellable: AnyDatabaseCancellable?
     /// Toast message when a tapped file is not available on this device.
     @State private var fileNotAvailableToast: String?
 
@@ -359,6 +362,7 @@ public struct SessionDetailView: View {
             sessionCancellable?.cancel()
             messagesCancellable?.cancel()
             projectCancellable?.cancel()
+            runSheetCancellable?.cancel()
             queuedPromptsCancellable?.cancel()
             timeoutWorkItem?.cancel()
             promptRefreshWorkItem?.cancel()
@@ -488,6 +492,14 @@ public struct SessionDetailView: View {
             }
             #endif
 
+            if runSheet != nil {
+                Button {
+                    openRunSheet()
+                } label: {
+                    Label("Overview", systemImage: "list.bullet.rectangle")
+                }
+            }
+
             if let provider = displaySession.provider,
                let model = displaySession.model {
                 Section {
@@ -503,6 +515,7 @@ public struct SessionDetailView: View {
                 Image(systemName: "ellipsis.circle")
             }
         }
+        .accessibilityIdentifier("session-menu")
     }
 
     // MARK: - Native Message List (macOS fallback)
@@ -642,6 +655,8 @@ public struct SessionDetailView: View {
         messagesCancellable?.cancel()
         queuedPromptsCancellable?.cancel()
         projectCancellable?.cancel()
+        runSheetCancellable?.cancel()
+        runSheet = nil
 
         // Drop the previous session's sync subscriptions.
         appState.syncManager?.removeSessionSyncDiagnosticHandler(sessionId: oldId)
@@ -862,6 +877,33 @@ public struct SessionDetailView: View {
                 projectActions = project?.actions ?? []
             }
         )
+
+        startObservingRunSheet(db: db)
+    }
+
+    /// Re-finds the run sheet whenever a session of the project arrives or
+    /// changes its spawn edge, or a synced file under the orchestration folder
+    /// changes (`RunSheetOverview.observe`, tested in `RunSheetOverviewTests`).
+    private func startObservingRunSheet(db: DatabaseManager) {
+        runSheetCancellable?.cancel()
+        let docSync = appState.documentSyncManager
+        runSheetCancellable = RunSheetOverview.observe(
+            in: db,
+            projectId: session.projectId,
+            sessionId: session.id,
+            content: { doc in doc.contentDecrypted ?? docSync?.decryptContentOnDemand(doc) },
+            onChange: { runSheet = $0 }
+        )
+    }
+
+    /// Opens the run sheet answer-only: nothing in it saves but a decision answer.
+    private func openRunSheet() {
+        guard let runSheet, let db = appState.databaseManager,
+              let document = try? db.document(forProject: session.projectId, relativePath: runSheet.relativePath) else {
+            withAnimation { fileNotAvailableToast = "The run sheet is not synced to this device" }
+            return
+        }
+        fileSheetDocument = OpenedDocument(document: document, answerOnly: true)
     }
 
     private func startObservingQueuedPrompts() {
@@ -949,7 +991,7 @@ public struct SessionDetailView: View {
         // Fast path: the doc is already synced to this device -- open immediately.
         if let document = try? db.document(forProject: projectId, relativePath: relativePath) {
             logger.info("handleOpenFile: found document id=\(document.id), title=\(document.title)")
-            fileSheetDocument = document
+            fileSheetDocument = OpenedDocument(document: document)
             return
         }
 
@@ -968,7 +1010,7 @@ public struct SessionDetailView: View {
                 if let document {
                     logger.info("handleOpenFile: resolved document id=\(document.id) after sync")
                     withAnimation { fileNotAvailableToast = nil }
-                    fileSheetDocument = document
+                    fileSheetDocument = OpenedDocument(document: document)
                 } else {
                     logger.info("handleOpenFile: doc '\(relativePath)' did not sync in time")
                     withAnimation { fileNotAvailableToast = "This file is not synced to this device" }
@@ -1188,15 +1230,16 @@ struct PromptEntry: Identifiable {
 #if canImport(UIKit)
 /// Extracted to reduce type-checker complexity in SessionDetailView.body.
 private struct FileSheetModifier: ViewModifier {
-    @Binding var document: SyncedDocument?
+    @Binding var document: OpenedDocument?
     @Binding var toast: String?
     var appState: AppState
 
     func body(content: Content) -> some View {
         content
-            .sheet(item: $document) { doc in
+            .sheet(item: $document) { opened in
+                let doc = opened.document
                 NavigationStack {
-                    DocumentEditorView(document: doc)
+                    DocumentEditorView(document: doc, answerOnly: opened.answerOnly)
                         .environmentObject(appState)
                         .navigationTitle(doc.displayName)
                         .navigationBarTitleDisplayMode(.inline)

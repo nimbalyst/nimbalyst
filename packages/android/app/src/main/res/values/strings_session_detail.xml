@@ -4,6 +4,7 @@
     <string name="session_detail_back">Back</string>
     <string name="session_detail_more">More</string>
     <string name="session_detail_scroll_to_top">Scroll to Top</string>
+    <string name="session_detail_overview">Overview</string>
     <string name="session_detail_jump_to_prompt">Jump to Prompt</string>
     <string name="session_detail_executing">Executing…</string>
     <string name="session_detail_waiting">Waiting for response</string>

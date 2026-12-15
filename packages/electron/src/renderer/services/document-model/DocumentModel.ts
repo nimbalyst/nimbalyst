@@ -32,6 +32,7 @@ import type {
 import { diffTrace } from '@nimbalyst/runtime/utils/debugFlags';
 import { DiffSession } from './DiffSession';
 import { SerialMutationQueue } from './SerialMutationQueue';
+import { isRunSheetDocument } from '../../../shared/runSheet';
 
 let nextAttachmentId = 0;
 
@@ -950,28 +951,45 @@ export class DocumentModel {
     // Echo suppression: skip if content matches last-persisted.
     // This catches our own saves echoing back through the file watcher.
     const isEcho = this.isEcho(info);
-    if (isEcho && !info.checkPendingTags) {
+    const runSheet = isRunSheetDocument(this.filePath, info.content);
+    if (isEcho && !info.checkPendingTags && !runSheet) {
       diffTrace('DocumentModel.handleExternalChange echo-skip', { path: this.filePath, sequence, t: performance.now() });
       return;
     }
 
-    // Check for pending AI edit tags.
-    // For echoed content: only reached when checkPendingTags is set (tag-created signal).
-    // For changed content: always check.
-    const pendingTags = await this.options.getPendingTags(this.filePath);
-    const activeTags = activeTagsOf(pendingTags);
+    // An unchanged sheet still supersedes older reads. Only query history
+    // for changed bytes or an explicit pending-tag signal.
+    const activeTags = isEcho && !info.checkPendingTags
+      ? []
+      : activeTagsOf(await this.options.getPendingTags(this.filePath));
     diffTrace('DocumentModel.handleExternalChange tags', {
       path: this.filePath,
       sequence,
       activeTagCount: activeTags.length,
       isEcho,
       checkPendingTags: info.checkPendingTags,
-      branch: activeTags.length > 0 ? 'diff' : 'fileChanged',
+      branch: !runSheet && activeTags.length > 0 ? 'diff' : 'fileChanged',
       t: performance.now(),
     });
 
-    if (activeTags.length === 0) {
-      await this.mutations.run(() => { if (source === this.backingStore) this.commitExternalContent(sequence, info); });
+    if (runSheet || activeTags.length === 0) {
+      const applied = await this.mutations.run(() => {
+        if (source !== this.backingStore || this.disposed || this.isStaleObservation(sequence)) return false;
+        if (runSheet) {
+          // A ledger may have become a sheet while it was open in Files.
+          // Retire its review before notifying editors of the new content.
+          this.runClearDiffState(undefined, true);
+          // A pre-edit tag can arrive before the actual write. Acknowledge
+          // it without reloading the same bytes over a draft.
+          if (this.isEcho(info)) {
+            this.lastCommittedExternalSequence = sequence;
+            return true;
+          }
+        }
+        this.commitExternalContent(sequence, info, runSheet);
+        return true;
+      });
+      if (applied && runSheet) await this.markSheetTagsReviewed(activeTags);
       return;
     }
 
@@ -1000,11 +1018,19 @@ export class DocumentModel {
     await this.mutations.run(() => { if (source === this.backingStore) this.commitDiffPayload(sequence, info, tag, baselineContent); });
   }
 
+  // Agent changes to a run sheet are already on disk. Clear the history
+  // entries once per document, without creating a review or writing the file.
+  private async markSheetTagsReviewed(tags: PendingTag[]): Promise<void> {
+    for (const tag of tags) {
+      await this.options.updateTagStatus(this.filePath, tag.id, 'reviewed');
+    }
+  }
+
   /**
-   * Commit half for a change with no pending AI edit tag. Runs on the mutation
-   * queue; must not await.
+   * Commit half for a change with no pending AI edit tag, or a followed agent
+   * edit (`agentEdit`). Runs on the mutation queue; must not await.
    */
-  private commitExternalContent(sequence: number, info: ExternalChangeInfo): void {
+  private commitExternalContent(sequence: number, info: ExternalChangeInfo, agentEdit = false): void {
     if (this.disposed) return;
     if (this.isStaleObservation(sequence)) {
       diffTrace('DocumentModel.commitExternalContent stale-drop', {
@@ -1045,7 +1071,7 @@ export class DocumentModel {
     if (this.notifyFileChanged(info.content)) {
       this.lastPersistedContent = info.content;
     } else {
-      if (typeof info.content === 'string') this.emit('external-conflict', info.content);
+      if (typeof info.content === 'string') this.emit('external-conflict', info.content, agentEdit);
     }
   }
 
@@ -1609,6 +1635,12 @@ export class DocumentModel {
     const activeTags = activeTagsOf(await this.options.getPendingTags(this.filePath));
     if (this.disposed) return;
     if (activeTags.length === 0) return;
+    if (isRunSheetDocument(this.filePath, loadedContent)) {
+      if (this.lastCommittedExternalSequence === observedWatermark) {
+        await this.markSheetTagsReviewed(activeTags);
+      }
+      return;
+    }
 
     const tag = activeTags[0];
     const baseline = await this.options.getDiffBaseline(this.filePath);
@@ -1979,13 +2011,12 @@ export class DocumentModel {
     this.clearGenerationTracking();
     this.emit('diff-state-changed');
 
-    // Clear dirty flags on all editors -- only when this attempt is the one that
-    // put `finalContent` on disk, so their buffers really are what was written.
+    // A resolution only includes the resolving attachment's buffer. A sibling
+    // can have unsaved typing, including input made during the write.
     if (wroteThisAttempt && this.isDirty()) {
-      for (const att of this.attachments.values()) {
-        att.isDirty = false;
-      }
-      this.emit('dirty-changed');
+      const resolving = this.attachments.get(editorId);
+      if (resolving) resolving.isDirty = false;
+      if (!this.isDirty()) this.emit('dirty-changed');
     }
 
     // Notify all OTHER editors that diff was resolved
@@ -2128,8 +2159,13 @@ export class DocumentModel {
     };
   }
 
-  private emit(type: DocumentModelEventType, diskContent?: string): void {
-    const event: DocumentModelEvent = { type, filePath: this.filePath, ...(diskContent !== undefined ? { diskContent } : {}) };
+  private emit(type: DocumentModelEventType, diskContent?: string, agentEdit = false): void {
+    const event: DocumentModelEvent = {
+      type,
+      filePath: this.filePath,
+      ...(diskContent !== undefined ? { diskContent } : {}),
+      ...(agentEdit ? { agentEdit: true as const } : {}),
+    };
     const listeners = this.eventListeners.get(type);
     if (listeners) {
       for (const listener of listeners) {

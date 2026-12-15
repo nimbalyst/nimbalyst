@@ -181,3 +181,8 @@ export const TextSelectionIndicator: React.FC<TextSelectionIndicatorProps> = ({
     </div>
   );
 };
+
+/** Subscribe to changes of document only, without rerendering on every range change. */
+export function useSelectedTextPath(): string | undefined {
+  return useSyncExternalStore(subscribe, () => getTextSelection()?.filePath);
+}

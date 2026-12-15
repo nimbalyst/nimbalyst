@@ -70,6 +70,9 @@ struct NimbalystAppMain: App {
         if CommandLine.arguments.contains("--screenshot-mode"), CommandLine.arguments.contains("--session-creation-fixture") {
             _appState = StateObject(wrappedValue: AppState.forSessionCreationTesting())
         } else if CommandLine.arguments.contains("--screenshot-mode"),
+           let server = CommandLine.arguments.first(where: { $0.hasPrefix("--run-sheet-fixture=") }) {
+            _appState = StateObject(wrappedValue: AppState.forRunSheetTesting(serverUrl: String(server.dropFirst("--run-sheet-fixture=".count))))
+        } else if CommandLine.arguments.contains("--screenshot-mode"),
            let server = CommandLine.arguments.first(where: { $0.hasPrefix("--document-sync-fixture=") }) {
             _appState = StateObject(wrappedValue: AppState.forDocumentSyncTesting(serverUrl: String(server.dropFirst("--document-sync-fixture=".count))))
         } else if CommandLine.arguments.contains("--screenshot-mode") {

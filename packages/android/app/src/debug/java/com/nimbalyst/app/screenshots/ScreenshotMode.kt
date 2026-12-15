@@ -27,6 +27,9 @@ enum class ScreenshotScreen {
     /** A document open in the editor (the script opens it from the Files tab). */
     DOCUMENT,
 
+    /** The showcase session with a synced run sheet, for its Overview entry (the script opens it). */
+    RUN_SHEET,
+
     /** The whole app with real navigation over demo data -- used for video capture. */
     WALKTHROUGH,
 }
@@ -62,6 +65,7 @@ object ScreenshotMode {
             "computers" -> ScreenshotScreen.COMPUTERS
             "files" -> ScreenshotScreen.FILES
             "document" -> ScreenshotScreen.DOCUMENT
+            "runsheet" -> ScreenshotScreen.RUN_SHEET
             "walkthrough" -> ScreenshotScreen.WALKTHROUGH
             else -> ScreenshotScreen.PROJECTS
         }
@@ -78,7 +82,7 @@ object ScreenshotMode {
         // The push opt-in dialog would cover the first capture.
         app.notificationManager.markOptInOffered()
         seedDesktopSettings(app, now)
-        ScreenshotDocuments.install(app, credentials, now)
+        ScreenshotDocuments.install(app, credentials, now, withRunSheet = screen == ScreenshotScreen.RUN_SHEET)
 
         app.applicationScope.launch {
             app.repository.reconcileIndexSnapshot(

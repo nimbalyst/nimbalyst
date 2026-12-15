@@ -114,6 +114,18 @@
       "import": "./dist/core/TrackerRecord.js",
       "types": "./dist/core/TrackerRecord.d.ts"
     },
+    "./core/runSheet": {
+      "import": "./dist/core/runSheet.js",
+      "types": "./dist/core/runSheet.d.ts"
+    },
+    "./core/decisionFence": {
+      "import": "./dist/core/decisionFence.js",
+      "types": "./dist/core/decisionFence.d.ts"
+    },
+    "./core/runSheetTypes": {
+      "import": "./dist/core/runSheetTypes.js",
+      "types": "./dist/core/runSheetTypes.d.ts"
+    },
     "./plugins/shared/fixedTabHeader": {
       "import": "./dist/plugins/shared/fixedTabHeader/index.js",
       "types": "./dist/plugins/shared/fixedTabHeader/index.d.ts"

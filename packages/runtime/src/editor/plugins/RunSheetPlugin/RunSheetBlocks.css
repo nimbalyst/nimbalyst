@@ -1,0 +1,505 @@
+/*
+ * The run sheet blocks (```steps, ```findings, ```ship). They render both in
+ * the Progress pane (about 480px) and in a full-width document tab,
+ * so layout follows the block's own width through container queries.
+ * Theme colors come only from the --nim-* variables.
+ */
+
+.run-sheet-container {
+  width: 100%;
+  min-width: 0;
+}
+
+.run-sheet-block {
+  container-type: inline-size;
+  container-name: run-sheet;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 8px 0;
+  color: var(--nim-text);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.run-sheet-block--loading {
+  min-height: 96px;
+}
+
+.run-sheet-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-bottom: 3px;
+}
+
+.run-sheet-kind {
+  font-weight: 600;
+  color: var(--nim-text-muted);
+}
+
+.run-sheet-summary {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--nim-text-muted);
+}
+
+.run-sheet-edit {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--nim-link);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.run-sheet-edit:hover {
+  color: var(--nim-link-hover);
+  text-decoration: underline;
+}
+
+.run-sheet-source {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 140px;
+  padding: 8px;
+  resize: vertical;
+  border: 1px solid var(--nim-border);
+  border-radius: 6px;
+  background: var(--nim-bg-tertiary);
+  color: var(--nim-text);
+  font-family: var(--nim-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.run-sheet-source:focus {
+  border-color: var(--nim-border-focus);
+  outline: none;
+}
+
+.run-sheet-faint {
+  color: var(--nim-text-faint);
+}
+
+.run-sheet-warning {
+  color: var(--nim-warning);
+}
+
+.run-sheet-empty {
+  padding: 4px 0;
+  font-size: 11.5px;
+  color: var(--nim-text-faint);
+}
+
+/* Broken body ------------------------------------------------------------ */
+
+.run-sheet-broken {
+  padding: 8px 10px;
+  border: 1px dashed var(--nim-border);
+  border-radius: 6px;
+}
+
+.run-sheet-broken-note {
+  font-size: 11.5px;
+  color: var(--nim-warning);
+}
+
+.run-sheet-broken-body {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--nim-bg);
+  color: var(--nim-text-muted);
+  font-family: var(--nim-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-x: auto;
+}
+
+/* Owner chip ------------------------------------------------------------- */
+
+.run-sheet-owner {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: var(--nim-bg-tertiary);
+  color: var(--nim-text-muted);
+  font: inherit;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+button.run-sheet-owner {
+  cursor: pointer;
+}
+
+button.run-sheet-owner:hover {
+  border-color: var(--nim-border);
+  background: var(--nim-bg-hover);
+  color: var(--nim-text);
+}
+
+.run-sheet-owner-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.run-sheet-owner-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--nim-text-disabled);
+}
+
+.run-sheet-owner--running .run-sheet-owner-dot {
+  background: var(--nim-success);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--nim-success) 25%, transparent);
+}
+
+.run-sheet-owner--waiting .run-sheet-owner-dot {
+  background: var(--nim-warning);
+}
+
+.run-sheet-owner--error .run-sheet-owner-dot {
+  background: var(--nim-error);
+}
+
+.run-sheet-owner--missing {
+  color: var(--nim-text-faint);
+  border-style: dashed;
+  border-color: var(--nim-border);
+  background: transparent;
+}
+
+/* Steps ------------------------------------------------------------------ */
+
+.run-sheet-steps,
+.run-sheet-children,
+.run-sheet-findings {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.run-sheet-step-summary,
+.run-sheet-ship-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 0;
+  cursor: pointer;
+  list-style: none;
+  border-radius: 4px;
+}
+
+.run-sheet-step-summary:hover,
+.run-sheet-ship-summary:hover {
+  background: var(--nim-bg-hover);
+}
+
+.run-sheet-step-summary::after,
+.run-sheet-ship-summary::after {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 5px 0 auto;
+  align-self: center;
+  border: solid var(--nim-text-faint);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+
+.run-sheet-block details[open] > summary::after {
+  transform: rotate(45deg);
+}
+
+.run-sheet-glyph {
+  flex: none;
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  border: 1.5px solid var(--nim-text-disabled);
+  border-radius: 4px;
+  color: var(--nim-bg);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.run-sheet-glyph--accepted {
+  border-color: var(--nim-success);
+  background: var(--nim-success);
+}
+
+.run-sheet-glyph--active {
+  border-color: var(--nim-primary);
+}
+
+.run-sheet-glyph--active::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 1px;
+  background: var(--nim-primary);
+}
+
+.run-sheet-active-label {
+  flex: none;
+  font-size: 11px;
+  color: var(--nim-link);
+}
+
+.run-sheet-glyph--waiting {
+  border-color: var(--nim-warning);
+  color: var(--nim-warning);
+}
+
+.run-sheet-step-title {
+  min-width: 0;
+  font-size: 13px;
+  color: var(--nim-text);
+}
+
+.run-sheet-step--accepted .run-sheet-step-title {
+  color: var(--nim-text-muted);
+}
+
+.run-sheet-step-title .run-sheet-warning {
+  display: block;
+  font-size: 11.5px;
+}
+
+.run-sheet-step-meta,
+.run-sheet-ship-details {
+  margin: 0 0 6px 6px;
+  padding: 3px 0 3px 15px;
+  border-left: 1px solid var(--nim-border);
+  color: var(--nim-text-muted);
+  font-size: 11.5px;
+}
+
+.run-sheet-step-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.run-sheet-evidence,
+.run-sheet-files {
+  flex-basis: 100%;
+}
+
+.run-sheet-files,
+.run-sheet-commit {
+  font-family: var(--nim-font-mono, ui-monospace, monospace);
+  font-size: 11px;
+}
+
+.run-sheet-children {
+  padding-left: 22px;
+}
+
+.run-sheet-child-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 2px 0;
+  cursor: pointer;
+}
+
+.run-sheet-child-check {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin: 2px 0 0;
+  accent-color: var(--nim-success);
+  cursor: pointer;
+}
+
+.run-sheet-child-check:disabled {
+  cursor: default;
+}
+
+.run-sheet-child-title {
+  font-size: 11.5px;
+  color: var(--nim-text-muted);
+}
+
+.run-sheet-child--done .run-sheet-child-title {
+  color: var(--nim-text-faint);
+}
+
+/* Findings --------------------------------------------------------------- */
+
+.run-sheet-finding {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: baseline;
+  padding: 4px 0;
+  font-size: 11.5px;
+}
+
+.run-sheet-finding-id {
+  color: var(--nim-primary);
+  font-weight: 600;
+}
+
+.run-sheet-finding-text {
+  color: var(--nim-text);
+  line-height: 1.45;
+}
+
+.run-sheet-findings--resolved .run-sheet-finding-text {
+  color: var(--nim-text-muted);
+}
+
+.run-sheet-finding-state {
+  font-size: 10.5px;
+  color: var(--nim-text-faint);
+  white-space: nowrap;
+}
+
+.run-sheet-finding--open .run-sheet-finding-state {
+  color: var(--nim-warning);
+}
+
+.run-sheet-finding-reason {
+  display: block;
+  margin-top: 1px;
+  color: var(--nim-text-muted);
+  font-style: italic;
+}
+
+.run-sheet-finding-actions {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.run-sheet-finding-form {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.run-sheet-finding-reason-input {
+  min-width: 0;
+  width: 220px;
+  max-width: 100%;
+  padding: 2px 6px;
+  border: 1px solid var(--nim-border);
+  border-radius: 4px;
+  background: var(--nim-bg);
+  color: var(--nim-text);
+  font: inherit;
+  font-size: 11px;
+}
+
+.run-sheet-finding-reason-input:focus {
+  outline: none;
+  border-color: var(--nim-border-focus);
+}
+
+.run-sheet-action-error {
+  display: block;
+  font-size: 10.5px;
+  color: var(--nim-error);
+}
+
+.run-sheet-severity {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  vertical-align: 1px;
+  color: var(--nim-text-muted);
+  background: var(--nim-bg-tertiary);
+}
+
+.run-sheet-severity--blocker {
+  color: var(--nim-error);
+  background: color-mix(in srgb, var(--nim-error) 12%, transparent);
+}
+
+@container run-sheet (max-width: 360px) {
+  .run-sheet-finding {
+    grid-template-columns: 30px minmax(0, 1fr);
+  }
+
+  .run-sheet-finding-state {
+    grid-column: 2;
+    white-space: normal;
+  }
+}
+
+/* Ship ------------------------------------------------------------------- */
+
+.run-sheet-ship-summary {
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: var(--nim-text-muted);
+}
+
+.run-sheet-ship-summary > :first-child {
+  color: var(--nim-text);
+  font-weight: 500;
+}
+
+.run-sheet-ship-gate--green {
+  color: var(--nim-success);
+}
+
+.run-sheet-ship-gate--red {
+  color: var(--nim-error);
+}
+
+/* Fix round and edit conflict ---------------------------- */
+
+.run-sheet-glyph--fix {
+  border-color: var(--nim-warning);
+  color: var(--nim-warning);
+}
+
+.run-sheet-edit-conflict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-bottom: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--nim-warning);
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--nim-warning);
+}
