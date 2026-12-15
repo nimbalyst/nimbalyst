@@ -146,20 +146,30 @@ export async function runUnsavedCloseFlow(flow: {
   askUnsynced: (status: DocumentSyncStatus) => Promise<boolean>;
   saveDirtyTabs: () => Promise<boolean>;
 }): Promise<'close-window-save' | 'close-window-discard' | null> {
-  const anyDirty = () => flow.getTabs().some((tab) => !!tab?.filePath && isTabDirty(tab.filePath));
+  const dirtyPaths = () => new Set(
+    flow.getTabs().flatMap((tab) => (tab?.filePath && isTabDirty(tab.filePath) ? [tab.filePath] : [])),
+  );
   let saved = false;
-  if (anyDirty()) {
+  // The files an explicit "Don't Save" covered. Nothing else may be dropped.
+  let discarded = new Set<string>();
+  const dirtyAtStart = dirtyPaths();
+  if (dirtyAtStart.size > 0) {
     const choice = await flow.askUnsaved();
     if (choice === 'cancel') return null;
     if (choice === 'save') {
       if (!(await flow.saveDirtyTabs())) return null;
       saved = true;
+    } else {
+      discarded = dirtyAtStart;
     }
   }
   const unsynced = firstUnsyncedCollabStatus(flow.getTabs());
   if (unsynced && !(await flow.askUnsynced(unsynced))) return null;
-  // The last check before the window goes: an edit made after Save, or while
-  // the shared-document prompt was up, keeps it open.
-  if (saved && anyDirty()) return null;
+  // The last check before the window goes. An edit made after Save, after
+  // "Don't Save", or while the shared-document prompt was up was never
+  // answered for, so it keeps the window open.
+  for (const path of dirtyPaths()) {
+    if (!discarded.has(path)) return null;
+  }
   return saved ? 'close-window-save' : 'close-window-discard';
 }

@@ -172,6 +172,45 @@ describe('closing a window with unsaved changes', () => {
     expect(action).toBeNull();
   });
 
+  it('does not discard a local edit made while only a shared document was being confirmed', async () => {
+    const files = owner([{ id: 'f1', filePath: filesA }]);
+    owner([{ id: 'p1', filePath: shared }]);
+    store.set(collabConnectionStatusAtom(shared), 'offline-unsynced' as never);
+
+    const action = await runUnsavedCloseFlow({
+      getTabs: listWindowEditorTabs,
+      askUnsaved: async () => 'discard',
+      askUnsynced: async () => { dirty(filesA); return true; },
+      saveDirtyTabs: saveDirtyWindowTabs,
+    });
+    expect(action).toBeNull();
+    expect(files.saved).toEqual([]);
+    expect(isDirty(filesA)).toBe(true);
+  });
+
+  it("does not let Don't Save cover a tab that became dirty after the choice", async () => {
+    owner([{ id: 'f1', filePath: filesA }, { id: 'f2', filePath: filesB }]);
+    owner([{ id: 'p1', filePath: shared }]);
+    dirty(filesA);
+    store.set(collabConnectionStatusAtom(shared), 'offline-unsynced' as never);
+
+    const coveredOnly = await runUnsavedCloseFlow({
+      getTabs: listWindowEditorTabs,
+      askUnsaved: async () => 'discard',
+      askUnsynced: async () => true,
+      saveDirtyTabs: saveDirtyWindowTabs,
+    });
+    expect(coveredOnly).toBe('close-window-discard');
+
+    const widened = await runUnsavedCloseFlow({
+      getTabs: listWindowEditorTabs,
+      askUnsaved: async () => 'discard',
+      askUnsynced: async () => { dirty(filesB); return true; },
+      saveDirtyTabs: saveDirtyWindowTabs,
+    });
+    expect(widened).toBeNull();
+  });
+
   it.each([
     ['finishes', true, 'close-window-save'],
     ['fails', false, null],
