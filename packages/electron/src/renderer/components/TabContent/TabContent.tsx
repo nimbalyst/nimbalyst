@@ -42,6 +42,7 @@ import {
 } from '../../utils/collabDocumentOpener';
 import { getPersistedCollabDocMetadata } from '../../utils/collabOpenDocsPersistence';
 import { store, editorDirtyAtom, editorHasUnacceptedChangesAtom, makeEditorKey } from '@nimbalyst/runtime/store';
+import { registerWindowEditorOwner } from '../../utils/windowEditedState';
 import { clearMockupAnnotationsForFile, getMockupFilePath } from '../UnifiedAI/MockupAnnotationIndicator';
 import { resolveDesktopCollabScope } from '../../store/atoms/collabDocuments';
 import { usePageScrollMemory } from './pageScroll';
@@ -841,6 +842,16 @@ const TabContentComponent: React.FC<TabContentProps> = ({
       onSaveTabByIdReady(saveTabById);
     }
   }, [onSaveTabByIdReady, saveTabById]);
+
+  // Every mounted editor set (Files, each Agent workstream, Pages) answers
+  // for its own tabs when the window asks about unsaved changes on close.
+  useEffect(() => registerWindowEditorOwner({
+    listTabs: () => Array.from(tabInstancesRef.current, ([id, instance]) => ({
+      id,
+      filePath: instance.tabData.filePath,
+    })),
+    saveTab: saveTabById,
+  }), [saveTabById]);
 
   // Cleanup on unmount -- save dirty editors before destroying them
   useEffect(() => {

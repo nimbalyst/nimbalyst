@@ -21,7 +21,6 @@ import { handleWorkspaceFileSelect as handleWorkspaceFileSelectUtil } from '../.
 import { createInitialFileContent, createMockupContent } from '../../utils/fileUtils';
 import { getFileName } from '../../utils/pathUtils';
 import { canPersistWorkspaceHydratedState } from '../../utils/workspaceHydration';
-import { saveDirtyTabs } from '../../utils/windowEditedState';
 import { isCollabUri } from '@nimbalyst/collab-protocol';
 import { aiToolService } from '../../services/AIToolService';
 import { editorRegistry } from '@nimbalyst/runtime/ai/EditorRegistry';
@@ -56,8 +55,6 @@ import { openFileAsWikiPage } from '../../utils/agentEditedPage';
 
 export interface EditorModeRef {
   closeActiveTab: () => void;
-  /** Save every open tab with unsaved edits; true when none is left dirty. */
-  saveDirtyTabs: () => Promise<boolean>;
   reopenLastClosedTab: () => Promise<void>;
   handleOpen: () => Promise<void>;
   handleSaveAs: () => Promise<void>;
@@ -1019,14 +1016,6 @@ const EditorMode = forwardRef<EditorModeRef, EditorModeProps>(function EditorMod
   // The useImperativeHandle re-runs when tabs changes, but the methods it creates
   // can still be called with stale data if tabs changes between creation and invocation
   useImperativeHandle(ref, () => ({
-    saveDirtyTabs: async () => {
-      const snapshot = tabsRef.current?.getSnapshot();
-      const tabs = snapshot
-        ? snapshot.tabOrder.map((tabId: string) => snapshot.tabs.get(tabId)).filter(Boolean)
-        : [];
-      // Without TabContent's saver nothing can be saved; report what is dirty.
-      return saveDirtyTabs(tabs, saveTabByIdRef.current ?? (async () => {}));
-    },
     closeActiveTab: () => {
       const currentTabs = tabsRef.current;
       const snapshot = currentTabs?.getSnapshot();

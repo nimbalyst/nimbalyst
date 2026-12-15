@@ -1,7 +1,15 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it } from 'vitest';
 import { store, editorDirtyAtom, makeEditorKey } from '@nimbalyst/runtime/store';
-import { hasUnsavedOrUnsyncedTabs, runUnsavedCloseFlow, saveDirtyTabs, type UnsavedCloseChoice } from '../windowEditedState';
+import {
+  hasUnsavedOrUnsyncedTabs,
+  listWindowEditorTabs,
+  registerWindowEditorOwner,
+  runUnsavedCloseFlow,
+  saveDirtyWindowTabs,
+  type UnsavedCloseChoice,
+  type WindowEditorTab,
+} from '../windowEditedState';
 import { collabConnectionStatusAtom } from '../../store/atoms/collabEditor';
 
 describe('hasUnsavedOrUnsyncedTabs', () => {
@@ -22,26 +30,43 @@ describe('hasUnsavedOrUnsyncedTabs', () => {
 });
 
 describe('closing a window with unsaved changes', () => {
-  const first = '/ws/first.md';
-  const second = '/ws/second.md';
+  const filesA = '/ws/files-a.md';
+  const filesB = '/ws/files-b.md';
+  const agentDoc = '/ws/agent.md';
+  const newTab = '/ws/opened-while-saving.md';
   const shared = 'collab://org/doc-1';
+  const unregister: Array<() => void> = [];
 
   afterEach(() => {
-    store.set(editorDirtyAtom(makeEditorKey(first)), false);
-    store.set(editorDirtyAtom(makeEditorKey(second)), false);
+    for (const path of [filesA, filesB, agentDoc, newTab]) store.set(editorDirtyAtom(makeEditorKey(path)), false);
     store.set(collabConnectionStatusAtom(shared), 'connected' as never);
+    unregister.splice(0).forEach((fn) => fn());
   });
 
-  /** Stands in for TabContent's saveTabById: saving clears the tab's dirty flag. */
-  function saver(paths: Record<string, string>, failing: string[] = []) {
+  const dirty = (path: string) => store.set(editorDirtyAtom(makeEditorKey(path)), true);
+  const isDirty = (path: string) => store.get(editorDirtyAtom(makeEditorKey(path)));
+
+  /**
+   * One mounted editor owner (a TabContent). Saving clears the tab's dirty
+   * flag after a tick, unless the tab is in `failing` or the owner has no saver.
+   */
+  function owner(tabs: WindowEditorTab[], options: { failing?: string[]; canSave?: boolean; onSave?: (tabId: string) => void } = {}) {
     const saved: string[] = [];
-    const saveTabById = async (tabId: string) => {
-      await new Promise(resolve => setTimeout(resolve, 0));
-      if (failing.includes(tabId)) throw new Error('disk full');
-      saved.push(tabId);
-      store.set(editorDirtyAtom(makeEditorKey(paths[tabId])), false);
+    const instance = {
+      tabs,
+      saved,
+      listTabs: () => [...tabs],
+      saveTab: async (tabId: string) => {
+        if (options.canSave === false) return;
+        await new Promise(resolve => setTimeout(resolve, 0));
+        options.onSave?.(tabId);
+        if (options.failing?.includes(tabId)) throw new Error('disk full');
+        saved.push(tabId);
+        store.set(editorDirtyAtom(makeEditorKey(tabs.find(tab => tab.id === tabId)!.filePath)), false);
+      },
     };
-    return { saved, saveTabById };
+    unregister.push(registerWindowEditorOwner(instance));
+    return instance;
   }
 
   function prompts(answers: { unsaved?: UnsavedCloseChoice; unsynced?: boolean }) {
@@ -53,57 +78,88 @@ describe('closing a window with unsaved changes', () => {
     };
   }
 
-  it('saves every dirty tab, including inactive ones, before closing', async () => {
-    store.set(editorDirtyAtom(makeEditorKey(first)), true);
-    store.set(editorDirtyAtom(makeEditorKey(second)), true);
-    // The active tab is the clean third one.
-    const tabs = [{ id: 't1', filePath: first }, { id: 't2', filePath: second }, { id: 't3', filePath: '/ws/clean.md' }];
-    const { saved, saveTabById } = saver({ t1: first, t2: second });
-    const ask = prompts({ unsaved: 'save' });
+  const close = (answers: { unsaved?: UnsavedCloseChoice; unsynced?: boolean }) => {
+    const ask = prompts(answers);
+    return { ask, run: () => runUnsavedCloseFlow({ getTabs: listWindowEditorTabs, ...ask, saveDirtyTabs: saveDirtyWindowTabs }) };
+  };
 
-    const action = await runUnsavedCloseFlow({ tabs, ...ask, saveDirtyTabs: () => saveDirtyTabs(tabs, saveTabById) });
-    expect(saved).toEqual(['t1', 't2']);
-    expect(ask.asked).toEqual(['unsaved']);
-    expect(action).toBe('close-window-save');
+  it('counts an Agent-only dirty editor in the window edited flag', () => {
+    owner([{ id: 'f1', filePath: filesA }]);
+    owner([{ id: 'a1', filePath: agentDoc }]);
+    dirty(agentDoc);
+    expect(hasUnsavedOrUnsyncedTabs(listWindowEditorTabs())).toBe(true);
   });
 
-  it('keeps the window open when a dirty tab fails to save', async () => {
-    store.set(editorDirtyAtom(makeEditorKey(first)), true);
-    store.set(editorDirtyAtom(makeEditorKey(second)), true);
-    const tabs = [{ id: 't1', filePath: first }, { id: 't2', filePath: second }];
-    const { saved, saveTabById } = saver({ t1: first, t2: second }, ['t1']);
+  it('saves dirty Files and Agent tabs, with a clean active Files tab, before closing', async () => {
+    const files = owner([{ id: 'f1', filePath: filesA }, { id: 'f2', filePath: filesB }, { id: 'f3', filePath: '/ws/clean.md' }]);
+    const agent = owner([{ id: 'a1', filePath: agentDoc }]);
+    dirty(filesA);
+    dirty(filesB);
+    dirty(agentDoc);
+    const { ask, run } = close({ unsaved: 'save' });
 
-    const action = await runUnsavedCloseFlow({
-      tabs, ...prompts({ unsaved: 'save' }), saveDirtyTabs: () => saveDirtyTabs(tabs, saveTabById),
+    expect(await run()).toBe('close-window-save');
+    expect(files.saved).toEqual(['f1', 'f2']);
+    expect(agent.saved).toEqual(['a1']);
+    expect(ask.asked).toEqual(['unsaved']);
+  });
+
+  it('saves a tab opened and edited while an earlier save was still running', async () => {
+    const files = owner([{ id: 'f1', filePath: filesA }], {
+      onSave: (tabId) => {
+        if (tabId !== 'f1') return;
+        files.tabs.push({ id: 'f-new', filePath: newTab });
+        dirty(newTab);
+      },
     });
-    expect(saved).toEqual(['t2']);
-    expect(store.get(editorDirtyAtom(makeEditorKey(first)))).toBe(true);
-    expect(action).toBeNull();
+    dirty(filesA);
+
+    expect(await close({ unsaved: 'save' }).run()).toBe('close-window-save');
+    expect(files.saved).toEqual(['f1', 'f-new']);
+    expect(isDirty(newTab)).toBe(false);
+  });
+
+  it('keeps the window open when a dirty tab fails to save or its owner cannot save it', async () => {
+    owner([{ id: 'f1', filePath: filesA }], { failing: ['f1'] });
+    dirty(filesA);
+    expect(await close({ unsaved: 'save' }).run()).toBeNull();
+    expect(isDirty(filesA)).toBe(true);
+
+    unregister.splice(0).forEach((fn) => fn());
+    owner([{ id: 'a1', filePath: agentDoc }], { canSave: false });
+    dirty(agentDoc);
+    expect(await close({ unsaved: 'save' }).run()).toBeNull();
   });
 
   it('keeps the window open when the prompt is dismissed, and discards only on an explicit choice', async () => {
-    store.set(editorDirtyAtom(makeEditorKey(first)), true);
-    const tabs = [{ id: 't1', filePath: first }];
-    let saves = 0;
-    const saveAll = async () => { saves += 1; return true; };
+    const files = owner([{ id: 'f1', filePath: filesA }]);
+    dirty(filesA);
 
-    expect(await runUnsavedCloseFlow({ tabs, ...prompts({ unsaved: 'cancel' }), saveDirtyTabs: saveAll })).toBeNull();
-    expect(await runUnsavedCloseFlow({ tabs, ...prompts({ unsaved: 'discard' }), saveDirtyTabs: saveAll })).toBe('close-window-discard');
-    expect(saves).toBe(0);
+    expect(await close({ unsaved: 'cancel' }).run()).toBeNull();
+    expect(await close({ unsaved: 'discard' }).run()).toBe('close-window-discard');
+    expect(files.saved).toEqual([]);
   });
 
-  it('asks about an inactive shared document with unconfirmed edits after the file tabs are saved', async () => {
-    store.set(editorDirtyAtom(makeEditorKey(first)), true);
+  it('asks about an inactive Pages document with unconfirmed edits after the file tabs are saved', async () => {
+    owner([{ id: 'f1', filePath: filesA }]);
+    owner([{ id: 'p1', filePath: shared }]);
+    dirty(filesA);
     store.set(collabConnectionStatusAtom(shared), 'offline-unsynced' as never);
-    const tabs = [{ id: 't1', filePath: first }, { id: 'c1', filePath: shared }];
-    const { saveTabById } = saver({ t1: first });
 
-    const keep = prompts({ unsaved: 'save', unsynced: false });
-    expect(await runUnsavedCloseFlow({ tabs, ...keep, saveDirtyTabs: () => saveDirtyTabs(tabs, saveTabById) })).toBeNull();
-    expect(keep.asked).toEqual(['unsaved', 'unsynced']);
+    const keep = close({ unsaved: 'save', unsynced: false });
+    expect(await keep.run()).toBeNull();
+    expect(keep.ask.asked).toEqual(['unsaved', 'unsynced']);
 
-    const close = prompts({ unsynced: true });
-    expect(await runUnsavedCloseFlow({ tabs, ...close, saveDirtyTabs: async () => true })).toBe('close-window-discard');
-    expect(close.asked).toEqual(['unsynced']);
+    const leave = close({ unsynced: true });
+    expect(await leave.run()).toBe('close-window-discard');
+    expect(leave.ask.asked).toEqual(['unsynced']);
+  });
+
+  it('forgets an owner that unmounted, as on a project switch', () => {
+    const stop = registerWindowEditorOwner({ listTabs: () => [{ id: 'x', filePath: agentDoc }], saveTab: async () => {} });
+    dirty(agentDoc);
+    expect(hasUnsavedOrUnsyncedTabs(listWindowEditorTabs())).toBe(true);
+    stop();
+    expect(listWindowEditorTabs()).toEqual([]);
   });
 });

@@ -258,7 +258,12 @@ import {
 import { registerBuiltinCustomEditors } from './components/CustomEditors/registerBuiltinCustomEditors';
 import { setStorageBackend, getExtensionEditorAPI } from '@nimbalyst/runtime';
 import { store } from '@nimbalyst/runtime/store';
-import { hasUnsavedOrUnsyncedTabs, runUnsavedCloseFlow } from './utils/windowEditedState';
+import {
+  hasUnsavedOrUnsyncedTabs,
+  listWindowEditorTabs,
+  runUnsavedCloseFlow,
+  saveDirtyWindowTabs,
+} from './utils/windowEditedState';
 import { useCloseRequestOnce } from './hooks/useCloseRequestOnce';
 import { extensionPanelAIContextAtom } from './store/atoms/extensionPanels';
 import { setDiffTreeGroupByDirectoryAtom, setAgentFileScopeModeAtom, hydrateFileGutterCollapsedAtom } from './store/atoms/projectState';
@@ -1600,9 +1605,9 @@ export default function App() {
     if (!window.electronAPI?.setDocumentEdited) return;
 
     const syncWindowEditedState = () => {
-      // EditorMode owns the tabs; read them through its ref.
-      const tabs = editorModeRef.current?.tabs.tabs ?? [];
-      window.electronAPI?.setDocumentEdited(hasUnsavedOrUnsyncedTabs(tabs));
+      // Every mounted editor set, not only Files mode: an Agent or Pages
+      // editor with unsaved edits keeps the window marked edited.
+      window.electronAPI?.setDocumentEdited(hasUnsavedOrUnsyncedTabs(listWindowEditorTabs()));
     };
 
     syncWindowEditedState();
@@ -2725,9 +2730,8 @@ export default function App() {
   useCloseRequestOnce(confirmCloseUnsavedVersion, async () => {
     if (!window.electronAPI) return;
     console.log('[WINDOW CLOSE] Has unsaved changes');
-    const snapshot = editorModeRef.current?.tabs;
     const action = await runUnsavedCloseFlow({
-      tabs: snapshot?.tabs ?? [],
+      getTabs: listWindowEditorTabs,
       askUnsaved: async () => {
         const choice = await confirmDialog.choose({
           title: 'Unsaved Changes',
@@ -2748,7 +2752,7 @@ export default function App() {
         cancelLabel: 'Keep Editing',
         destructive: true
       }),
-      saveDirtyTabs: () => editorModeRef.current?.saveDirtyTabs() ?? Promise.resolve(false),
+      saveDirtyTabs: saveDirtyWindowTabs,
     });
     if (action) window.electronAPI?.send?.(action);
   });

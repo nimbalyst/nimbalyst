@@ -24,26 +24,65 @@ function isTabDirty(filePath: string): boolean {
   return store.get(editorDirtyAtom(makeEditorKey(filePath)));
 }
 
+export interface WindowEditorTab {
+  id: string;
+  filePath: string;
+}
+
 /**
- * Save every open tab with unsaved edits, in tab order. A failing save is
- * logged and the rest still save.
+ * Something in this window that holds open editors: each mounted TabContent
+ * (Files, every Agent workstream, Pages). The close prompt and the window's
+ * edited flag read every owner, so an editor outside Files mode is never
+ * closed unsaved.
+ */
+export interface WindowEditorOwner {
+  listTabs(): WindowEditorTab[];
+  /** Save one tab. An owner that cannot save it leaves it dirty, which keeps the window open. */
+  saveTab(tabId: string): Promise<void>;
+}
+
+const windowEditorOwners = new Set<WindowEditorOwner>();
+
+/** Returns the unregister function. */
+export function registerWindowEditorOwner(owner: WindowEditorOwner): () => void {
+  windowEditorOwners.add(owner);
+  return () => {
+    windowEditorOwners.delete(owner);
+  };
+}
+
+/** Every editor tab open in this window, across all owners, read now. */
+export function listWindowEditorTabs(): WindowEditorTab[] {
+  return [...windowEditorOwners].flatMap((owner) => owner.listTabs());
+}
+
+const SAVE_ALL_PASSES = 3;
+
+/**
+ * Save every dirty editor tab in the window. Each pass re-reads every owner,
+ * so a tab opened or edited while an earlier save was in flight is saved
+ * too. A failing save is logged and the rest still save.
  *
  * Returns:
- *     boolean: True when no tab is left with unsaved edits.
+ *     boolean: True when no tab in the window is left with unsaved edits.
  */
-export async function saveDirtyTabs(
-  tabs: ReadonlyArray<{ id?: string; filePath?: string | null } | null | undefined>,
-  saveTabById: (tabId: string) => Promise<void>,
-): Promise<boolean> {
-  for (const tab of tabs) {
-    if (!tab?.id || !tab.filePath || !isTabDirty(tab.filePath)) continue;
-    try {
-      await saveTabById(tab.id);
-    } catch (err) {
-      console.error('[WINDOW CLOSE] Failed to save tab before close:', tab.filePath, err);
+export async function saveDirtyWindowTabs(): Promise<boolean> {
+  for (let pass = 0; pass < SAVE_ALL_PASSES; pass += 1) {
+    let foundDirty = false;
+    for (const owner of [...windowEditorOwners]) {
+      for (const tab of owner.listTabs()) {
+        if (!isTabDirty(tab.filePath)) continue;
+        foundDirty = true;
+        try {
+          await owner.saveTab(tab.id);
+        } catch (err) {
+          console.error('[WINDOW CLOSE] Failed to save tab before close:', tab.filePath, err);
+        }
+      }
     }
+    if (!foundDirty) return true;
   }
-  return !tabs.some((tab) => !!tab?.filePath && isTabDirty(tab.filePath));
+  return !listWindowEditorTabs().some((tab) => isTabDirty(tab.filePath));
 }
 
 export type UnsavedCloseChoice = 'save' | 'discard' | 'cancel';
@@ -72,13 +111,15 @@ function firstUnsyncedCollabStatus(tabs: ReadonlyArray<CloseFlowTab>): DocumentS
  *     The IPC channel that ends the window, or null to keep it open.
  */
 export async function runUnsavedCloseFlow(flow: {
-  tabs: ReadonlyArray<CloseFlowTab>;
+  /** Read again at every step: tabs can open and change while the prompts are up. */
+  getTabs: () => ReadonlyArray<CloseFlowTab>;
   askUnsaved: () => Promise<UnsavedCloseChoice>;
   askUnsynced: (status: DocumentSyncStatus) => Promise<boolean>;
   saveDirtyTabs: () => Promise<boolean>;
 }): Promise<'close-window-save' | 'close-window-discard' | null> {
+  const anyDirty = () => flow.getTabs().some((tab) => !!tab?.filePath && isTabDirty(tab.filePath));
   let saved = false;
-  if (flow.tabs.some((tab) => !!tab?.filePath && isTabDirty(tab.filePath))) {
+  if (anyDirty()) {
     const choice = await flow.askUnsaved();
     if (choice === 'cancel') return null;
     if (choice === 'save') {
@@ -86,7 +127,10 @@ export async function runUnsavedCloseFlow(flow: {
       saved = true;
     }
   }
-  const unsynced = firstUnsyncedCollabStatus(flow.tabs);
+  const unsynced = firstUnsyncedCollabStatus(flow.getTabs());
   if (unsynced && !(await flow.askUnsynced(unsynced))) return null;
+  // The last check before the window goes: an edit made after Save, or while
+  // the shared-document prompt was up, keeps it open.
+  if (saved && anyDirty()) return null;
   return saved ? 'close-window-save' : 'close-window-discard';
 }
