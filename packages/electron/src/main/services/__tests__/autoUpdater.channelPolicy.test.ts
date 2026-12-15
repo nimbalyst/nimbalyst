@@ -72,6 +72,7 @@ vi.mock('electron-updater', async () => {
 
 import { autoUpdater } from 'electron-updater';
 import { AutoUpdaterService } from '../autoUpdater';
+import { isInstallingUpdate } from '../../window/windowState';
 
 const realPlatform = process.platform;
 function setPlatform(platform: NodeJS.Platform) {
@@ -141,6 +142,19 @@ it('stops extension-started commands before installing an update', async () => {
 
   await vi.waitFor(() => expect(order).toContain('install'));
   expect(order).toEqual(['commands stopped', 'analytics stopped', 'install']);
+});
+
+// quit-and-install strips before-quit, so the window close guard needs its own
+// signal or an unsaved-changes prompt holds the install back.
+it('turns off the unsaved-changes close prompt before installing an update', async () => {
+  let promptOffAtInstall: boolean | undefined;
+  const install = vi.spyOn(autoUpdater, 'quitAndInstall').mockImplementation(() => {
+    promptOffAtInstall = isInstallingUpdate();
+  });
+  const service = new AutoUpdaterService();
+  (service as unknown as { performQuitAndInstall(): void }).performQuitAndInstall();
+  await vi.waitFor(() => expect(install).toHaveBeenCalledOnce());
+  expect(promptOffAtInstall).toBe(true);
 });
 
 

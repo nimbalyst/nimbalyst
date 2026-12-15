@@ -17,6 +17,8 @@ import {
   listScheduledProjectPaths,
   getProjectWindows,
   getEmptyWindow,
+  setWindowDocumentEdited,
+  shouldPromptOnClose,
 } from '../windowState';
 import type { BrowserWindow } from 'electron';
 import type { WindowState } from '../../types';
@@ -264,6 +266,45 @@ describe('windowState helpers', () => {
       windows.set(1, fakeWindow());
       windowStates.set(1, makeState({ workspacePath: '/ws/a' }));
       expect(listWindowsWithProject('/ws/zzz')).toEqual([]);
+    });
+  });
+
+  describe('setWindowDocumentEdited', () => {
+    afterEach(() => {
+      windows.clear();
+    });
+
+    it('records the renderer dirty flag on the window state the close guard reads', () => {
+      const win = { isDestroyed: () => false } as unknown as BrowserWindow;
+      windows.set(7, win);
+      windowStates.set(7, makeState({ workspacePath: '/ws/a' }));
+
+      setWindowDocumentEdited(win, true);
+      expect(windowStates.get(7)?.documentEdited).toBe(true);
+
+      setWindowDocumentEdited(win, false);
+      expect(windowStates.get(7)?.documentEdited).toBe(false);
+    });
+
+    it('ignores a window that has no managed state', () => {
+      const stray = { isDestroyed: () => false } as unknown as BrowserWindow;
+      windowStates.set(7, makeState());
+
+      setWindowDocumentEdited(stray, true);
+      expect(windowStates.get(7)?.documentEdited).toBe(false);
+    });
+  });
+
+  describe('shouldPromptOnClose', () => {
+    it('asks only for a user close of a window with unsaved changes', () => {
+      expect(shouldPromptOnClose({ isQuitting: false, isInstallingUpdate: false, documentEdited: true })).toBe(true);
+      expect(shouldPromptOnClose({ isQuitting: false, isInstallingUpdate: false, documentEdited: false })).toBe(false);
+      expect(shouldPromptOnClose({ isQuitting: false, isInstallingUpdate: false, documentEdited: undefined })).toBe(false);
+    });
+
+    it('never holds back app quit or an update install', () => {
+      expect(shouldPromptOnClose({ isQuitting: true, isInstallingUpdate: false, documentEdited: true })).toBe(false);
+      expect(shouldPromptOnClose({ isQuitting: false, isInstallingUpdate: true, documentEdited: true })).toBe(false);
     });
   });
 

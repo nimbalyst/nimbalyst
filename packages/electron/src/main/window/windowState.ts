@@ -132,6 +132,46 @@ export function getWindowIdForWindow(browserWindow: BrowserWindow | null | undef
 }
 
 /**
+ * Record the renderer's "has unsaved changes" flag on the window's state, so
+ * the close handler in WindowManager can ask before the window closes.
+ */
+export function setWindowDocumentEdited(browserWindow: BrowserWindow | null | undefined, edited: boolean): void {
+    const windowId = getWindowIdForWindow(browserWindow);
+    if (windowId === null) return;
+    const state = windowStates.get(windowId);
+    if (state) state.documentEdited = edited;
+}
+
+let installingUpdate = false;
+
+/**
+ * Set by the auto-updater just before quit-and-install. That path removes the
+ * `before-quit` listeners, so WindowManager's `isQuitting` never turns true,
+ * and the unsaved-changes prompt must not hold the install back.
+ * `setRestarting` in index.ts is not enough: the updater sets it inside a try
+ * block that can throw first, and this module must not import index.ts.
+ */
+export function markInstallingUpdate(): void {
+    installingUpdate = true;
+}
+
+export function isInstallingUpdate(): boolean {
+    return installingUpdate;
+}
+
+/**
+ * Decision for the window `close` handler: ask about unsaved changes only for
+ * a close the user started, never while the app quits or installs an update.
+ */
+export function shouldPromptOnClose(opts: {
+    isQuitting: boolean;
+    isInstallingUpdate: boolean;
+    documentEdited: boolean | undefined;
+}): boolean {
+    return !opts.isQuitting && !opts.isInstallingUpdate && opts.documentEdited === true;
+}
+
+/**
  * Resolve the visible workspace path for a window id, honoring the project
  * rail's active selection. Returns the active rail project when set, falling
  * back to the window's primary/startup path, or `undefined` when the window
