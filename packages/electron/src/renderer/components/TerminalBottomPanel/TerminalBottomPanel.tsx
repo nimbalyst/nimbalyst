@@ -31,6 +31,7 @@ import {
   setTerminalCommandRunning,
   terminalCommandRunningAtom,
   orderTerminalTabs,
+  bottomPanelTerminals,
   type TerminalInstance,
 } from '../../store/atoms/terminals';
 import { activeExtensionBottomPanelAtom } from '../../store/atoms/extensionPanels';
@@ -96,7 +97,7 @@ export const TerminalBottomPanel: React.FC<TerminalBottomPanelProps> = ({
   const loadedTerminals = useAtomValue(terminalListAtom);
   const terminalListWorkspace = useAtomValue(terminalListWorkspaceAtom);
   const terminals = useMemo(
-    () => orderTerminalTabs(terminalsForWorkspace(loadedTerminals, terminalListWorkspace, workspacePath)),
+    () => orderTerminalTabs(bottomPanelTerminals(terminalsForWorkspace(loadedTerminals, terminalListWorkspace, workspacePath))),
     [loadedTerminals, terminalListWorkspace, workspacePath]
   );
   // Extension bottom panels that own a command terminal here get a tab that

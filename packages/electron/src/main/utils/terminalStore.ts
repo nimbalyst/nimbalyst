@@ -67,6 +67,11 @@ export interface TerminalInstance {
   command?: string;
   /** Status dot the owner put on the tab. Absent means no dot. */
   statusTone?: TerminalStatusTone;
+  /**
+   * The agent session whose right panel shows this terminal. A session
+   * terminal is not a bottom panel tab.
+   */
+  sessionId?: string;
 }
 
 export interface TerminalOwner {
@@ -301,6 +306,41 @@ export function listTerminals(workspacePath: string): TerminalInstance[] {
   return state.tabOrder
     .map(id => state.terminals[id])
     .filter((t): t is TerminalInstance => t !== undefined);
+}
+
+/**
+ * Add the terminal an agent session's right panel shows. It is not a bottom
+ * panel tab, so it never becomes the active tab.
+ */
+export function addSessionTerminalInstance(workspacePath: string, terminal: TerminalInstance): TerminalInstance {
+  return updateWorkspaceTerminalState(workspacePath, (state) => {
+    state.terminals[terminal.id] = terminal;
+    if (!state.tabOrder.includes(terminal.id)) state.tabOrder.push(terminal.id);
+  }).terminals[terminal.id];
+}
+
+/**
+ * The terminal an agent session's right panel shows, if one was created.
+ */
+export function findSessionTerminal(workspacePath: string, sessionId: string): TerminalInstance | undefined {
+  const state = getWorkspaceTerminalState(workspacePath);
+  return Object.values(state.terminals).find((t) => t.sessionId === sessionId);
+}
+
+/**
+ * Every terminal a session owns, in any project. A deleted session's terminal
+ * is found this way, since the caller may not know the session's project.
+ */
+export function findSessionTerminalsEverywhere(sessionId: string): Array<{ workspacePath: string; terminalId: string }> {
+  const workspaces = getTerminalStore().get('workspaces', {});
+  const found: Array<{ workspacePath: string; terminalId: string }> = [];
+  for (const [key, state] of Object.entries(workspaces)) {
+    const workspacePath = Buffer.from(key, 'base64url').toString();
+    for (const terminal of Object.values(state.terminals ?? {})) {
+      if (terminal.sessionId === sessionId) found.push({ workspacePath, terminalId: terminal.id });
+    }
+  }
+  return found;
 }
 
 /**

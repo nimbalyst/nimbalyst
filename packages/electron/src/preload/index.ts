@@ -2208,7 +2208,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Terminal operations
   terminal: {
     // New terminal store API
-    create: (workspacePath: string, options?: { cwd?: string; worktreeId?: string; title?: string }) =>
+    create: (workspacePath: string, options?: { cwd?: string; worktreeId?: string; title?: string; source?: 'panel' | 'worktree' | 'session'; sessionId?: string }) =>
       ipcRenderer.invoke('terminal:create', { workspacePath, ...options }),
     list: (workspacePath: string) =>
       ipcRenderer.invoke('terminal:list', workspacePath),

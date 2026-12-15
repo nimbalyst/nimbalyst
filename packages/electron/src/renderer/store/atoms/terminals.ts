@@ -41,6 +41,21 @@ export interface TerminalInstance {
   command?: string;
   /** Status dot the owning extension set on the tab. */
   statusTone?: 'success' | 'warning' | 'error';
+  /** Agent session whose right panel shows this terminal. Not a bottom panel tab. */
+  sessionId?: string;
+}
+
+/**
+ * The terminals that are bottom panel tabs: everything except the terminals
+ * agent sessions show in their right panel.
+ */
+export function bottomPanelTerminals(terminals: TerminalInstance[]): TerminalInstance[] {
+  return terminals.some((t) => t.sessionId) ? terminals.filter((t) => !t.sessionId) : terminals;
+}
+
+/** The terminal an agent session's right panel shows, if it has one. */
+export function sessionTerminal(terminals: TerminalInstance[], sessionId: string): TerminalInstance | undefined {
+  return terminals.find((t) => t.sessionId === sessionId);
 }
 
 /**
