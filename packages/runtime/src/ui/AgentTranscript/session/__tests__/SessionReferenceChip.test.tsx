@@ -25,6 +25,22 @@ function renderChip(meta?: SessionRefMeta, onOpen?: (id: string) => void) {
 
 afterEach(cleanup);
 
+/** Select `node`'s contents, fire a copy, and return what went to text/plain. */
+function copySelectionOf(node: Node): string | undefined {
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  const selection = window.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(range);
+  const written: Record<string, string> = {};
+  const event = new Event('copy', { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'clipboardData', {
+    value: { setData: (type: string, value: string) => { written[type] = value; } },
+  });
+  node.dispatchEvent(event);
+  return written['text/plain'];
+}
+
 describe('SessionReferenceChip', () => {
   it('renders the session provider glyph instead of the generic icon', () => {
     renderChip({ id: SESSION_ID, title: 'PR 978 contribution review', provider: 'claude-code' });
@@ -68,5 +84,38 @@ describe('SessionReferenceChip', () => {
       dispatch.mock.calls.some(([event]) => (event as CustomEvent).type === 'open-ai-session'),
     ).toBe(true);
     dispatch.mockRestore();
+  });
+
+  // Copied chips used to reach the prompt as their label ("Title\nPlanning"),
+  // which names no session. They copy as the mention the composer sends.
+  it('copies as a session mention, not its visible title and phase', () => {
+    const store = createStore();
+    store.set(sessionRefMapAtom, new Map([[SESSION_ID, { id: SESSION_ID, title: 'Scan-to-model leaps brainstorming', phase: 'planning' }]]));
+    const { container } = render(
+      <JotaiProvider store={store}>
+        <p>See <SessionReferenceChip sessionId={SESSION_ID} /> next</p>
+      </JotaiProvider>,
+    );
+
+    expect(copySelectionOf(container.querySelector('p')!)).toBe(
+      `See @@[Scan-to-model leaps brainstorming](${SESSION_ID}) next`,
+    );
+  });
+
+  it('copies a sent mention, rendered as "@@" plus a chip, as one mention', () => {
+    const store = createStore();
+    store.set(sessionRefMapAtom, new Map([[SESSION_ID, { id: SESSION_ID, title: 'Floor scan', phase: 'planning' }]]));
+    const { container } = render(
+      <JotaiProvider store={store}>
+        <p>ask @@<SessionReferenceChip sessionId={SESSION_ID} /></p>
+      </JotaiProvider>,
+    );
+
+    expect(copySelectionOf(container.querySelector('p')!)).toBe(`ask @@[Floor scan](${SESSION_ID})`);
+  });
+
+  it('leaves a copy that contains no chip to the browser', () => {
+    const { container } = render(<p>plain text</p>);
+    expect(copySelectionOf(container.querySelector('p')!)).toBeUndefined();
   });
 });

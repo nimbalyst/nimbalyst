@@ -13,9 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 <!-- Changes to existing functionality go here -->
+- With the Antigravity CLI installed, the Gemini model menu lists only the CLI's models, and Gemini coordinator sessions and read- or write-scoped child sessions run on the CLI
 
 ### Fixed
 <!-- Bug fixes go here -->
+- A Gemini session saved or spawned with an Antigravity desktop model id runs on the Antigravity CLI when it is installed, instead of on the desktop server, which dropped every earlier turn from the conversation
+- Gemini sessions on the Antigravity desktop server keep their earlier turns in context
+- A session chip copied from a transcript pastes as a session mention instead of its title and phase
 - Installed builds no longer open the Chrome DevTools debugging port, unless `NIMBALYST_CDP_PORT` is set.
 - Resetting or replacing a tracker type in a second project window asks for confirmation again, instead of deleting it unasked
 - A team tracker item that failed to save during sync is fetched again on the next connect, instead of staying missing on that device

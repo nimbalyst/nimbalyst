@@ -111,6 +111,22 @@ describe('GeminiAntigravityProvider edit snapshots', () => {
     expect(pre?.preEditSnapshot?.authoritative).toBe(true);
   });
 
+  // The host passes session.messages as projected transcript rows (type/text);
+  // read as role/content they were all dropped, so every turn started blank.
+  it('replays earlier turns from the transcript rows the host passes', async () => {
+    getModelResponse.mockResolvedValueOnce('done');
+    const history = [
+      { id: 1, sequence: 1, createdAt: new Date(1), type: 'user_message', text: 'scan the floor plan', subagentId: null },
+      { id: 2, sequence: 2, createdAt: new Date(2), type: 'assistant_message', text: 'read three files so far', subagentId: null },
+    ];
+
+    await collect(provider.sendMessage('do it', undefined, 'h1', history as any, '/ws'));
+
+    const sent = JSON.stringify(getModelResponse.mock.calls[0]);
+    expect(sent).toContain('scan the floor plan');
+    expect(sent).toContain('read three files so far');
+  });
+
   it('emits a post-edit snapshot carrying the content the write produced', async () => {
     mockWriteTurn({
       absPath: '/ws/src/a.ts',

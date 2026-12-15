@@ -417,6 +417,44 @@ describe('MetaAgentService loose model names', () => {
     expect(result.modelResolution).toBeUndefined();
   });
 
+  // A bare Gemini id is the desktop language-server catalog. With
+  // the agy CLI installed it must run on agy, at the effort the id names.
+  it('maps a bare Gemini id onto its agy model and effort when agy is offered', async () => {
+    const service = MetaAgentService.getInstance();
+    (service as any).aiService = { queuePromptForSession: vi.fn() };
+    vi.mocked(AISessionsRepository.get).mockResolvedValue(CLAUDE_PARENT as any);
+    vi.mocked(loadAgentModelCatalog).mockResolvedValue([NEON, OPUS]);
+
+    const result = JSON.parse(
+      await (service as any).createChildSession('parent-claude-session', '/workspace/path', {
+        model: 'antigravity-gemini-agent:gemini-4-neon-high',
+      }),
+    );
+
+    const created = vi.mocked(AISessionsRepository.create).mock.calls[0][0] as any;
+    expect(created.provider).toBe('antigravity-gemini-agent');
+    expect(created.model).toBe(NEON.id);
+    expect(created.metadata?.effortLevel).toBe('high');
+    expect(result.modelResolution).toEqual({
+      requested: 'antigravity-gemini-agent:gemini-4-neon-high',
+      resolved: NEON.id,
+    });
+  });
+
+  it('rejects a bare Gemini id with no agy equivalent instead of running it on the desktop server', async () => {
+    const service = MetaAgentService.getInstance();
+    (service as any).aiService = { queuePromptForSession: vi.fn() };
+    vi.mocked(AISessionsRepository.get).mockResolvedValue(CLAUDE_PARENT as any);
+    vi.mocked(loadAgentModelCatalog).mockResolvedValue([NEON, OPUS]);
+
+    const attempt = (service as any).createChildSession('parent-claude-session', '/workspace/path', {
+      model: 'antigravity-gemini-agent:gemini-3-flash-agent',
+    });
+
+    await expect(attempt).rejects.toThrow(NEON.id);
+    expect(AISessionsRepository.create).not.toHaveBeenCalled();
+  });
+
   it('keeps accepting a raw model id from a non-Claude caller that no offered model matches', async () => {
     const service = MetaAgentService.getInstance();
     (service as any).aiService = { queuePromptForSession: vi.fn() };

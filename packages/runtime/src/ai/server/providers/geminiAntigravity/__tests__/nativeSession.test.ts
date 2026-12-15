@@ -6,12 +6,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BaseAgentProvider } from '../../BaseAgentProvider';
-import { GeminiCodingAgentProvider } from '../../GeminiCodingAgentProvider';
+import { GeminiCodingAgentProvider, agyScopeDenies } from '../../GeminiCodingAgentProvider';
 import { McpConfigService } from '../../../services/McpConfigService';
 import { configureMcpServers } from '../../../services/mcpServerConfig';
 import type { StreamChunk } from '../../../types';
 import { agyInlineEffortLevel, parseAgyModels } from '../agyModels';
 import { agyEffortFamilyModelId } from '../../../agentCapabilities';
+import { ModelRegistry } from '../../../ModelRegistry';
 
 const fixture = fileURLToPath(new URL('../../../protocols/__tests__/fixtures/mockAgyAcpAgent.mjs', import.meta.url));
 
@@ -217,7 +218,8 @@ describe('native Antigravity sessions', () => {
     expect(rows.find(r => r.method === 'session/new').params.systemPromptAppend).toContain('saved context');
   });
 
-  it('reports no native commands for a desktop language-server model', async () => {
+  it('reports no native commands for a desktop language-server model when agy is not installed', async () => {
+    vi.spyOn(GeminiCodingAgentProvider, 'cliPath').mockReturnValue(null);
     await provider.initialize({ model: 'antigravity-gemini-agent:gemini-3-pro' });
     expect(provider.getAgentCapabilities().slashCommands).toBe(false);
     expect(provider.getSlashCommands()).toEqual([]);
@@ -237,6 +239,38 @@ describe('native Antigravity sessions', () => {
     expect(prompts[1]).toBe('again');
   });
 
+  // A desktop language-server id (no agy/) is a prompt-emulated tool loop with
+  // no provider session. With agy installed, a session saved or spawned with
+  // one runs on agy at the effort the id names.
+  it('runs a desktop id on agy at the effort it names when agy is installed', async () => {
+    vi.spyOn(GeminiCodingAgentProvider, 'cliPath').mockReturnValue('/usr/local/bin/agy');
+    vi.spyOn(ModelRegistry, 'getCachedModels').mockReturnValue([
+      { id: 'antigravity-gemini-agent:agy/gemini-4-argon', name: 'Gemini 4 Argon', provider: 'antigravity-gemini-agent' },
+    ]);
+    await provider.initialize({ model: 'antigravity-gemini-agent:gemini-4-argon-high' });
+    const turn = await collect(provider.sendMessage('hello', undefined, 'host', [], workspace));
+    expect(turn.at(-1)?.type).toBe('complete');
+    const prompt = (await auditRows()).find(r => r.method === 'session/prompt').params;
+    expect([prompt.model, prompt.thoughtLevel]).toEqual(['gemini-4-argon', 'high']);
+    expect(provider.getProviderSessionData('host')?.providerSessionId).toBeTruthy();
+    expect(provider.getAgentCapabilities().slashCommands).toBe(true);
+  });
+
+  // The host passes session.messages as projected transcript rows
+  // (type/text), not role/content.
+  it('carries earlier desktop messages in the transcript-row shape the host sends', async () => {
+    const history = [
+      { id: 1, sequence: 1, createdAt: new Date(1), type: 'user_message', text: 'scan the floor plan', subagentId: null },
+      { id: 2, sequence: 2, createdAt: new Date(2), type: 'assistant_message', text: 'read three files so far', subagentId: null },
+      { id: 3, sequence: 3, createdAt: new Date(3), type: 'user_message', text: 'do it', subagentId: null },
+    ];
+    await collect(provider.sendMessage('do it', undefined, 'host', history as any, workspace));
+    const prompt = (await auditRows()).find(r => r.method === 'session/prompt').params.prompt;
+    expect(prompt).toContain('scan the floor plan');
+    expect(prompt).toContain('read three files so far');
+    expect(prompt.match(/do it/g)).toHaveLength(1);
+  });
+
   it('keeps a persisted conversation ID when the CLI cannot load it', async () => {
     provider.setProviderSessionData('host', { providerSessionId: 'unavailable' });
     const turn = await collect(provider.sendMessage('hello', undefined, 'host', [], workspace));
@@ -244,11 +278,47 @@ describe('native Antigravity sessions', () => {
     expect(provider.getProviderSessionData('host')?.providerSessionId).toBe('unavailable');
   });
 
-  it('keeps scoped or untrusted turns from starting the native agent', async () => {
-    expect((await collect(provider.sendMessage('hello', { agentToolScope: 'read' }, 'host', [], workspace)))[0].type).toBe('error');
+  it('keeps untrusted turns from starting the native agent', async () => {
     BaseAgentProvider.setTrustChecker(() => ({ trusted: false, mode: 'ask' }));
     expect((await collect(provider.sendMessage('hello', undefined, 'host', [], workspace)))[0].error).toMatch(/trust/i);
     expect(launches).toEqual([]);
+  });
+
+  // A read-scoped child must not edit even when the workspace bypasses
+  // approvals: agy runs in its asking mode and the scope refuses the edit
+  // without presenting it.
+  it('runs a read-scoped turn on agy and refuses an edit without asking, even under bypass-all', async () => {
+    BaseAgentProvider.setTrustChecker(() => ({ trusted: true, mode: 'bypass-all' }));
+    const requested = vi.fn();
+    provider.on('toolPermission:pending', requested);
+    const turn = await collect(provider.sendMessage('request permission', { agentToolScope: 'read' }, 'host', [], workspace));
+    expect(turn.at(-1)?.type).toBe('complete');
+    expect(requested).not.toHaveBeenCalled();
+    const rows = await auditRows();
+    expect(rows.find(r => r.method === 'permission').params.optionId).toBe('no');
+    expect(rows.find(r => r.method === 'session/new').params.systemPromptAppend).toContain('Tool scope: read');
+    expect(rows.filter(r => r.method === 'session/set_mode' || (r.method === 'session/set_config_option' && r.params.configId === 'mode'))
+      .map(r => r.params.modeId ?? r.params.value)).not.toContain('auto');
+  });
+
+  it('runs a coordinator on agy with the orchestration prompt, letting its session tools through and refusing edits', async () => {
+    BaseAgentProvider.setTrustChecker(() => ({ trusted: true, mode: 'bypass-all' }));
+    await provider.initialize({ model: 'antigravity-gemini-agent:agy/gemini-4-argon', agentRole: 'meta-agent' } as any);
+    await collect(provider.sendMessage('request proxy permission for create_session', undefined, 'host', [], workspace));
+    await collect(provider.sendMessage('request permission', undefined, 'host', [], workspace));
+    const rows = await auditRows();
+    expect(rows.find(r => r.method === 'session/new').params.systemPromptAppend).toContain('create_session');
+    expect(rows.filter(r => r.method === 'permission').map(r => r.params.optionId)).toEqual(['yes', 'no']);
+  });
+
+  it('scopes agy tools by what they do, never refusing Nimbalyst MCP calls', () => {
+    expect(agyScopeDenies(undefined, 'Bash', 'execute')).toBe(false);
+    expect(agyScopeDenies('write', 'Write', 'edit')).toBe(false);
+    expect(agyScopeDenies('write', 'Bash', 'execute')).toBe(true);
+    expect(agyScopeDenies('read', 'Edit', 'edit')).toBe(true);
+    expect(agyScopeDenies('read', 'Read', 'read')).toBe(false);
+    expect(agyScopeDenies('coordinator', 'Run mcp_nimbalyst-host_call_tool', 'edit')).toBe(false);
+    expect(agyScopeDenies('coordinator', 'Write', 'edit')).toBe(true);
   });
 
   it('does not prompt when the user cancels as the conversation ID is assigned', async () => {

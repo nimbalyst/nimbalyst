@@ -20,6 +20,7 @@ import {
   openSessionReference,
   type SessionRefMeta,
 } from './sessionRefAtoms';
+import { ensureSessionChipCopyHandler } from './sessionChipCopy';
 
 /** Phase -> presentation. Falls back to neutral for unknown phases. */
 const PHASE_PRESENTATION: Record<string, { color: string; label: string }> = {
@@ -85,6 +86,9 @@ export function SessionReferenceChip({
     ? `${meta.title || 'Session'}${phase ? ` · ${phase}` : ''} — open session`
     : `Session ${shortSessionId(sessionId)} — open session`;
 
+  // Copying a chip puts its session mention on the clipboard, not its label.
+  React.useEffect(ensureSessionChipCopyHandler, []);
+
   const onOpen = React.useCallback(
     (event: React.MouseEvent) => {
       event.preventDefault();
@@ -101,6 +105,7 @@ export function SessionReferenceChip({
       onClick={onOpen}
       className="session-reference-chip"
       data-session-id={sessionId}
+      data-session-title={label}
       data-resolved={meta ? 'true' : 'false'}
       data-phase={meta?.phase}
       title={tooltip}

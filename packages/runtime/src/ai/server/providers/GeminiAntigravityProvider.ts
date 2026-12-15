@@ -50,6 +50,7 @@ import {
   startGeminiServerForDiscovery,
 } from './geminiAntigravity/geminiAntigravityModels';
 import { workflowPromptForMessage } from './explicitWorkflowInvocation';
+import { providerHistoryFromMessages } from '../transcript/providerHistory';
 import type { ProviderSessionData } from './ProviderSessionManager';
 import type {
   AgentToolDefinition,
@@ -203,8 +204,8 @@ export class GeminiAntigravityProvider extends BaseAgentProvider {
     // Re-seed the loop from the host's canonical history. The turn's own user
     // message is appended by run(), so a trailing duplicate of it is dropped
     // rather than sent twice.
-    if (messages && messages.length > 0) {
-      const prior = [...messages];
+    const prior = providerHistoryFromMessages(messages);
+    if (prior.length > 0) {
       const last = prior[prior.length - 1];
       if (last?.role === 'user' && typeof last.content === 'string'
         && last.content.trim() === message.trim()) {

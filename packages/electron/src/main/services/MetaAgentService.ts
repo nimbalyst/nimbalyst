@@ -7,6 +7,7 @@ import { safeHandle } from '../utils/ipcRegistry';
 import { SessionManager } from '@nimbalyst/runtime/ai/server';
 import type { AIProviderType, PromptProvenance } from '@nimbalyst/runtime/ai/server/types';
 import { ModelIdentifier } from '@nimbalyst/runtime/ai/server/types';
+import { agyModelForDesktopId, isAntigravityCliModel } from '@nimbalyst/runtime/ai/server/agentCapabilities';
 import {
   EFFORT_LEVELS,
   clampEffortLevel,
@@ -479,6 +480,7 @@ export class MetaAgentService {
       ...args,
       model: requested.model,
       provider: requested.provider,
+      effortLevel: args.effortLevel ?? requested.effortLevel,
       childReporting,
     });
     return JSON.stringify({
@@ -507,9 +509,13 @@ export class MetaAgentService {
       callerProvider?: string | null;
       workspacePath: string;
     }
-  ): Promise<{ model?: string; provider?: string; report?: ModelResolutionReport }> {
+  ): Promise<{ model?: string; provider?: string; effortLevel?: string; report?: ModelResolutionReport }> {
     const { provider } = options;
-    if (!requested || ModelIdentifier.tryParse(requested)) {
+    const parsed = requested ? ModelIdentifier.tryParse(requested) : null;
+    if (requested && parsed?.provider === 'antigravity-gemini-agent' && !isAntigravityCliModel(requested)) {
+      return this.resolveDesktopGeminiModel(requested, provider, options.workspacePath);
+    }
+    if (!requested || parsed) {
       return { model: requested, provider };
     }
 
@@ -550,6 +556,42 @@ export class MetaAgentService {
       throw new Error(`${error instanceof Error ? error.message : String(error)}. ${guidance}`);
     }
     return { model: requested, provider, report: { requested, note: guidance } };
+  }
+
+  /**
+   * A Gemini id without `agy/` is the desktop language-server catalog. When
+   * this install offers agy models, the child runs on agy instead: the matching
+   * family at the effort the id names, or an error naming the agy ids. Without
+   * agy the id is used as given, since the desktop server is the only Gemini.
+   */
+  private async resolveDesktopGeminiModel(
+    requested: string,
+    provider: string | undefined,
+    workspacePath: string,
+  ): Promise<{ model?: string; provider?: string; effortLevel?: string; report?: ModelResolutionReport }> {
+    let agyIds: string[];
+    try {
+      agyIds = (await loadAgentModelCatalog(workspacePath || undefined))
+        .map(model => model.id)
+        .filter(id => isAntigravityCliModel(id));
+    } catch (error) {
+      console.warn('[MetaAgentService] Could not list offered models to map a desktop Gemini id:', error);
+      return { model: requested, provider };
+    }
+    if (agyIds.length === 0) return { model: requested, provider };
+    const mapped = agyModelForDesktopId(requested, agyIds);
+    if (!mapped) {
+      throw new Error(
+        `${requested} is an Antigravity desktop model, and Gemini sessions run on the Antigravity CLI. `
+        + `Pass one of: ${agyIds.join(', ')}.`,
+      );
+    }
+    return {
+      model: mapped.model,
+      provider,
+      ...(mapped.effortLevel ? { effortLevel: mapped.effortLevel } : {}),
+      report: { requested, resolved: mapped.model },
+    };
   }
 
   private async createChildSessionInternal(
@@ -904,7 +946,7 @@ export class MetaAgentService {
       worktreeId: inheritedWorktreeId,
       model: effectiveModel,
       provider: requested.provider,
-      effortLevel: args.effortLevel,
+      effortLevel: args.effortLevel ?? requested.effortLevel,
       parentSessionIdOverride: workstreamId,
       besideCaller: args.besideCaller === true,
       // Default is fire-and-forget: kicking off work in a fresh session is the

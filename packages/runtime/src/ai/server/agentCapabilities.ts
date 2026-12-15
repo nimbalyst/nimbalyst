@@ -218,6 +218,35 @@ export function isAntigravityCliModel(model?: string | null): boolean {
 /** Effort suffixes `agy models` appends to a family id (`gemini-4-neon-xhigh`). */
 export const AGY_EFFORT_SUFFIX = /^(.+)-(low|medium|high|xhigh)$/;
 
+const AGY_MODEL_PREFIX = 'antigravity-gemini-agent:agy/';
+
+/**
+ * The agy model a desktop language-server id stands for, given the agy ids
+ * this install offers. Both catalogs list the same `gemini-*` keys, so
+ * `gemini-4-neon-high` is agy's `gemini-4-neon` family at `high`; the desktop
+ * default (`flash-auto`) is agy's default. Undefined for an `agy/*` id and for
+ * a desktop key agy does not list.
+ *
+ * With agy installed a desktop id is a trap: the language server is a
+ * prompt-emulated tool loop with no provider session, so sessions saved or
+ * spawned with one are moved onto agy instead of offered as a second Gemini.
+ */
+export function agyModelForDesktopId(
+  modelId: string | null | undefined,
+  offeredAgyIds: readonly string[],
+): { model: string; effortLevel?: 'low' | 'medium' | 'high' | 'xhigh' } | undefined {
+  const key = (modelId ?? '').replace(/^antigravity-gemini-agent:/, '');
+  if (!key || key.startsWith('agy/')) return undefined;
+  const offered = new Set(offeredAgyIds);
+  if (key === 'flash-auto') return offered.has(`${AGY_MODEL_PREFIX}default`) ? { model: `${AGY_MODEL_PREFIX}default` } : undefined;
+  if (offered.has(AGY_MODEL_PREFIX + key)) return { model: AGY_MODEL_PREFIX + key };
+  const suffix = AGY_EFFORT_SUFFIX.exec(key);
+  if (suffix && offered.has(AGY_MODEL_PREFIX + suffix[1])) {
+    return { model: AGY_MODEL_PREFIX + suffix[1], effortLevel: suffix[2] as 'low' | 'medium' | 'high' | 'xhigh' };
+  }
+  return undefined;
+}
+
 /**
  * The effort a saved combined agy id carries (`agy/gemini-4-neon-high` ->
  * `high`), for sessions saved before the picker collapsed effort families.

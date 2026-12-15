@@ -24,7 +24,7 @@
  *   - MessageStreamingHandler createProvider   (routes to createExtensionAgentProvider)
  */
 
-import { isAntigravityCliModel } from '@nimbalyst/runtime/ai/server/agentCapabilities';
+import { GeminiCodingAgentProvider } from '@nimbalyst/runtime/ai/server/providers/GeminiCodingAgentProvider';
 import { getAgentProviderRegistry } from '../../extensions/AgentProviderRegistry';
 
 /** Composite ref for an extension-contributed agent provider. */
@@ -72,6 +72,8 @@ export function resolveExtensionAgentRef(provider: string): ExtensionAgentRef | 
  * contribution, resolved through the registry.
  */
 export function usesHostSuppliedToolLoop(provider: string, model?: string | null): boolean {
-  if (provider === 'antigravity-gemini-agent') return !isAntigravityCliModel(model);
+  // A desktop Gemini id runs on agy whenever agy is installed, and agy finds
+  // Nimbalyst's tools over MCP like the other CLI agents.
+  if (provider === 'antigravity-gemini-agent') return !GeminiCodingAgentProvider.runsOnAgy(model);
   return isExtensionAgentProvider(provider);
 }

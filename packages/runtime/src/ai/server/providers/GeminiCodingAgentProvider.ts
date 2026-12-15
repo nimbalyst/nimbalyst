@@ -6,7 +6,7 @@ import type { GrokAskUserQuestionHandler } from '../protocols/GrokACPProtocol';
 import { geminiMcpProxyTarget, geminiMcpResult, geminiMcpToolName } from "../transcript/geminiMcpTool";
 import { presentAgyQuestion } from './geminiAntigravity/agyQuestion';
 import type { spawn } from 'node:child_process';
-import { agentCapabilitiesForProviderType, isAntigravityCliModel } from '../agentCapabilities';
+import { agentCapabilitiesForProviderType, agyModelForDesktopId, isAntigravityCliModel } from '../agentCapabilities';
 import { GeminiAntigravityProvider } from './GeminiAntigravityProvider';
 import { listAgyModels, resolveAgyBinaryPath } from './geminiAntigravity/agyModels';
 import { BaseAgentProvider } from './BaseAgentProvider';
@@ -19,7 +19,8 @@ import { generateToolPattern } from '../permissions/toolPermissionHelpers';
 import { handleToolPermissionFallback } from './claudeCode/toolAuthorization';
 import { describeUnusableWorkspacePath } from './workspacePreconditions';
 import { buildUserMessageAddition } from './documentContextUtils';
-import { buildClaudeCodeSystemPrompt } from '../../prompt';
+import { providerHistoryFromMessages } from '../transcript/providerHistory';
+import { buildClaudeCodeSystemPrompt, buildMetaAgentSystemPrompt } from '../../prompt';
 import type { ClaudeInstructionPreference } from '../../claudeInstructions';
 import type { AIModel, AgentToolDefinition, ChatAttachment, DocumentContext, Message, StreamChunk } from '../types';
 
@@ -40,6 +41,38 @@ const NATIVE_CATALOG_WAIT_MS = 2000;
 const MAX_CACHED_CATALOG_WORKSPACES = 32;
 
 const AGY_FILE_TOOLS = new Set(['Edit', 'Write', 'ApplyPatch', 'Read', 'Glob', 'Grep', 'LS', 'NotebookEdit']);
+
+/**
+ * What a restricted session may not do on agy. `read` (an analyze child) runs
+ * no commands and edits nothing; `write` edits but runs no commands; a
+ * coordinator orchestrates through Nimbalyst's tools and leaves edits and
+ * commands to its children, as on the other providers.
+ */
+export type AgyToolScope = 'read' | 'write' | 'coordinator';
+
+const AGY_WRITE_TOOLS = new Set(['Edit', 'Write', 'ApplyPatch', 'NotebookEdit', 'MultiEdit']);
+const AGY_WRITE_KINDS = new Set(['edit', 'delete', 'move']);
+
+/**
+ * True when `scope` excludes an agy tool. MCP calls (Nimbalyst's own tools,
+ * through the proxy or directly) are never excluded: they are how a
+ * coordinator spawns and how any session reports. agy tags those calls with
+ * an `edit` kind, so they are recognized by name before the kind is read.
+ */
+export function agyScopeDenies(scope: AgyToolScope | undefined, toolName: string, toolKind?: string | null): boolean {
+  if (!scope) return false;
+  if (/^(?:Run )?mcp_/.test(toolName) || toolName.startsWith('mcp__')) return false;
+  const runsCommand = toolKind === 'execute' || toolName === 'Bash';
+  if (runsCommand) return true;
+  if (scope === 'write') return false;
+  return AGY_WRITE_TOOLS.has(toolName) || AGY_WRITE_KINDS.has(toolKind ?? '');
+}
+
+const AGY_SCOPE_INSTRUCTIONS: Record<AgyToolScope, string> = {
+  read: 'Tool scope: read. This session cannot run commands or change files; those tool calls are refused. Do not claim to have built, run, or edited anything.',
+  write: 'Tool scope: write. This session can read and edit files but cannot run commands; those tool calls are refused. Do not claim to have built, run, or tested anything.',
+  coordinator: 'You coordinate through the Nimbalyst session tools. Edits and commands are refused in this session; hand that work to the sessions you create.',
+};
 
 /**
  * Map Nimbalyst workspace permission modes to Antigravity ACP (`agy acp`)
@@ -72,7 +105,7 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
    * the workspace's own skills.
    */
   private static readonly cachedSlashCommands = new Map<string, ACPAvailableCommand[]>();
-  private activeTurn?: { id: string; sessionId: string; permissionsPath: string; proxyKey?: string; signal: AbortSignal };
+  private activeTurn?: { id: string; sessionId: string; permissionsPath: string; proxyKey?: string; scope?: AgyToolScope; signal: AbortSignal };
   /** ACP session of this provider's most recent native turn; its catalog is what `getSlashCommands` reports. */
   private currentAcpSessionId?: string;
   /** Workspace each ACP session's catalog is cached under (the one agy ran in). */
@@ -153,12 +186,12 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
    * not "none". A published empty catalog is authoritative.
    */
   isSlashCommandCatalogPending(): boolean {
-    if (!isAntigravityCliModel(this.config?.model)) return false;
+    if (!this.runsOnAgy()) return false;
     return !this.currentAcpSessionId || !this.protocol.hasAvailableCommands(this.currentAcpSessionId);
   }
 
   private getSlashCommandDetails(): ACPAvailableCommand[] {
-    if (!isAntigravityCliModel(this.config?.model) || !this.currentAcpSessionId) return [];
+    if (!this.runsOnAgy() || !this.currentAcpSessionId) return [];
     return this.protocol.getAvailableCommands(this.currentAcpSessionId);
   }
 
@@ -180,16 +213,56 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
   static async getModels(): Promise<AIModel[]> {
     const cli = this.cliPath();
     if (!cli) return super.getModels();
-    const native = await listAgyModels(cli, this.childEnvironment());
-    return super.isInstalled() ? [...native, ...await super.getModels()] : native;
+    // One Gemini: with agy installed its catalog is the only one offered. The
+    // desktop language-server ids still run, mapped onto agy per turn.
+    return listAgyModels(cli, this.childEnvironment());
   }
 
   static getDefaultModel(): string {
     return this.cliPath() ? 'antigravity-gemini-agent:agy/default' : super.getDefaultModel();
   }
 
+  /**
+   * The agy model this turn runs on. A desktop language-server id (no `agy/`)
+   * runs on agy whenever agy is installed: the matching family at the effort
+   * the id names, else agy's default. Only without agy does it stay on the
+   * desktop server. Checked against the cached agy catalog, never by
+   * spawning `agy models` on the turn path.
+   */
+  private async resolveTurnModel(): Promise<{ model: string; effortLevel?: string } | undefined> {
+    const model = this.config?.model?.replace(/^antigravity-gemini-agent:/, '');
+    if (!model || isAntigravityCliModel(model) || !GeminiCodingAgentProvider.cliPath()) {
+      return model ? { model } : undefined;
+    }
+    const { ModelRegistry } = await import('../ModelRegistry');
+    const offered = (ModelRegistry.getCachedModels('antigravity-gemini-agent') ?? [])
+      .map(entry => entry.id)
+      .filter(id => isAntigravityCliModel(id));
+    const mapped = agyModelForDesktopId(model, offered);
+    if (mapped) return { ...mapped, model: mapped.model.replace(/^antigravity-gemini-agent:/, '') };
+    // Catalog not fetched yet: agy lists the same gemini-* keys the desktop does.
+    if (!offered.length && /^gemini-/.test(model)) return { model: `agy/${model}` };
+    return { model: 'agy/default' };
+  }
+
+  /**
+   * True when a session on `model` runs over `agy acp`: an `agy/*` id, or any
+   * desktop id once agy is installed (see resolveTurnModel). The host asks
+   * this to decide whether it supplies a tool loop.
+   */
+  static runsOnAgy(model?: string | null): boolean {
+    return isAntigravityCliModel(model) || (!!model && !!this.cliPath());
+  }
+
+  private runsOnAgy(): boolean {
+    return GeminiCodingAgentProvider.runsOnAgy(this.config?.model);
+  }
+
   getAgentCapabilities() {
-    return agentCapabilitiesForProviderType(this.getProviderName(), this.config?.model);
+    return agentCapabilitiesForProviderType(
+      this.getProviderName(),
+      this.runsOnAgy() ? 'antigravity-gemini-agent:agy/default' : this.config?.model,
+    );
   }
 
   getProviderSessionData(sessionId: string) {
@@ -212,7 +285,8 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
     messages?: Message[], workspacePath?: string, attachments?: ChatAttachment[],
     tools?: AgentToolDefinition[], systemPrompt?: string,
   ): AsyncIterableIterator<StreamChunk> {
-    const model = this.config?.model?.replace(/^antigravity-gemini-agent:/, '');
+    const turnModel = await this.resolveTurnModel();
+    const model = turnModel?.model;
     if (!model || !isAntigravityCliModel(model)) {
       if (sessionId && this.sessions.hasSession(sessionId)) this.sessions.expireSession(sessionId);
       yield* super.sendMessage(message, documentContext, sessionId, messages, workspacePath, attachments, tools, systemPrompt);
@@ -223,11 +297,6 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
       yield { type: 'error', error: workspaceError ?? 'Antigravity CLI requires a workspace and a session.' };
       return;
     }
-    if (documentContext?.agentToolScope === 'read' || documentContext?.agentToolScope === 'write' || this.config?.agentRole === 'meta-agent') {
-      yield { type: 'error', error: 'This session limits which tools can run. Select a Gemini language-server model to use the scoped tools.' };
-      return;
-    }
-
     const permissionsPath = documentContext?.permissionsPath || workspacePath;
     const trust = BaseAgentProvider.trustChecker?.(permissionsPath);
     if (!trust?.trusted) {
@@ -243,11 +312,16 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
       pendingText = '';
     };
     try {
-      if (await this.getAgentRole(sessionId) === 'meta-agent') {
-        yield { type: 'error', error: 'Select a Gemini language-server model for a coordinator session with scoped tools.' };
-        return;
-      }
-      const prompt = await this.buildTurnSystemPrompt(documentContext, sessionId);
+      const isCoordinator = this.config?.agentRole === 'meta-agent' || await this.getAgentRole(sessionId) === 'meta-agent';
+      const scope: AgyToolScope | undefined = isCoordinator ? 'coordinator'
+        : documentContext?.agentToolScope === 'read' || documentContext?.agentToolScope === 'write' ? documentContext.agentToolScope
+        : undefined;
+      const basePrompt = isCoordinator
+        ? buildMetaAgentSystemPrompt('codex', await this.getWorkflowPreset(sessionId), {
+          provider: this.getProviderName(), model: this.config?.model ?? undefined, sessionDirective: await this.getSessionDirective(sessionId),
+        })
+        : await this.buildTurnSystemPrompt(documentContext, sessionId);
+      const prompt = scope ? `${basePrompt}\n\n${AGY_SCOPE_INSTRUCTIONS[scope]}` : basePrompt;
       const { messageWithContext } = buildUserMessageAddition(message, documentContext);
       await this.logAgentMessageBestEffort(sessionId, 'input', messageWithContext, {
         metadata: { ...this.withPromptProvenanceMetadata(documentContext), role: 'user', mode: documentContext?.mode, attachments },
@@ -258,12 +332,12 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
         claudeSettingsEnvLoader: null,
       }).getMcpServersConfig({
         sessionId, workspacePath: documentContext?.mcpConfigWorkspacePath || workspacePath,
-        internalTransport: 'http', toolProxy: true,
+        internalTransport: 'http', toolProxy: true, profile: isCoordinator ? 'meta-agent' : 'standard',
       });
       if (controller.signal.aborted) return;
       const prior = this.sessions.getSessionId(sessionId);
       // A chat switching from the desktop model has a transcript but no ACP thread.
-      const history = prior ? [] : (messages ?? []).filter(m => (m.role === 'user' || m.role === 'assistant') && m.content);
+      const history = prior ? [] : providerHistoryFromMessages(messages).filter(m => (m.role === 'user' || m.role === 'assistant') && m.content);
       if (history.at(-1)?.role === 'user' && history.at(-1)?.content.trim() === message.trim()) history.pop();
       const earlier = history.length
         ? 'Earlier conversation before switching to Antigravity CLI:\n' + JSON.stringify(history.map(({ role, content }) => ({ role, content })))
@@ -283,11 +357,15 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
       // the turn's text (and any `/command` in it) reaches agy first.
       const options = {
         workspacePath, mcpServers, model: key === 'default' ? undefined : key,
-        permissionMode: documentContext?.mode === 'planning' ? 'planning' : trust.mode ?? 'ask',
+        // A scoped session runs in agy's `default` mode so every tool asks
+        // first and the permission handler can refuse the ones the scope
+        // excludes; `auto` would run them without asking.
+        permissionMode: documentContext?.mode === 'planning' ? 'planning' : scope ? 'ask' : trust.mode ?? 'ask',
         systemPrompt: sessionPrompt,
         // The separate effort selector; applied as agy's `thought_level` and
         // clamped by the protocol to the levels the session offers.
-        ...(this.config?.effortLevel ? { raw: { effortLevel: this.config.effortLevel } } : {}),
+        ...(this.config?.effortLevel ?? turnModel?.effortLevel
+          ? { raw: { effortLevel: this.config?.effortLevel ?? turnModel?.effortLevel } } : {}),
       };
       const session = prior ? await this.protocol.resumeSession(prior, options) : await this.protocol.createSession(options);
       this.sessions.captureSessionId(sessionId, session.id);
@@ -307,7 +385,7 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
         const name = documentContext!.workflowInvocation!.name;
         if (!native?.some(command => command.name === name)) turnText = workflowPrompt;
       }
-      this.activeTurn = { id: session.id, sessionId, permissionsPath, proxyKey: connectedProxyKey, signal: controller.signal };
+      this.activeTurn = { id: session.id, sessionId, permissionsPath, proxyKey: connectedProxyKey, scope, signal: controller.signal };
       const content = earlier && !historyOutOfBand ? `${earlier}\n\n${turnText}` : turnText;
       const input = { content, systemPrompt: sessionPrompt, attachments, sessionId, abortSignal: controller.signal };
       for await (const event of this.protocol.sendMessage(session, input)) {
@@ -374,6 +452,12 @@ export class GeminiCodingAgentProvider extends GeminiAntigravityProvider {
     const { permissionsPath } = ctx;
     const trust = BaseAgentProvider.trustChecker?.(permissionsPath);
     if (!trust?.trusted) return { decision: 'deny', scope: 'once' };
+    if (agyScopeDenies(ctx.scope, request.toolName, request.toolKind)) {
+      this.logSecurity('[GeminiCodingAgentProvider] Denied a tool outside the session scope', {
+        scope: ctx.scope, toolName: request.toolName, toolKind: request.toolKind,
+      });
+      return { decision: 'deny', scope: 'once' };
+    }
     if (trust.mode === 'bypass-all') {
       return { decision: 'allow', scope: 'once' };
     }
