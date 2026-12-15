@@ -424,4 +424,39 @@ describe('TrackerSchemaService cross-workspace isolation (#1035)', () => {
       expect(service.getTrackerSchema('gadget')).toBeUndefined();
     });
   });
+
+  it("guards a reset in another workspace against that workspace's own schema", async () => {
+    // A is active and has no `gadget`. Resetting B's `gadget` removes every
+    // field, so it must need confirmation. Reading the active view found no
+    // `gadget`, skipped the guard, and deleted B's file.
+    service.initTrackerSchemaService(wsA);
+    const gadgetFile = path.join(wsB, '.nimbalyst', 'trackers', 'gadget.yaml');
+
+    await expect(service.resetWorkspaceTrackerSchemaOverride(wsB, 'gadget')).rejects.toMatchObject({
+      code: 'TRACKER_SCHEMA_CHANGE_BLOCKED',
+    });
+    await expect(fs.access(gadgetFile)).resolves.toBeUndefined();
+
+    // The confirm surface prices the same change for B.
+    const preview = await service.previewWorkspaceTrackerSchemaChange(wsB, 'gadget');
+    expect(preview.verdict.allowed).toBe(false);
+
+    await service.resetWorkspaceTrackerSchemaOverride(wsB, 'gadget', { confirmDestructive: true });
+    await expect(fs.access(gadgetFile)).rejects.toThrow();
+  });
+
+  it("guards an overwrite in another workspace against that workspace's own schema", async () => {
+    // A is active and has no `gadget`. Replacing B's `gadget` with a model that
+    // drops its title field is a removal and must need confirmation.
+    service.initTrackerSchemaService(wsA);
+    const gadgetFile = path.join(wsB, '.nimbalyst', 'trackers', 'gadget.yaml');
+    const before = await fs.readFile(gadgetFile, 'utf-8');
+    const stripped = gadgetYaml()
+      .replace(/fields:[\s\S]*?roles:\n  title: title\n/, 'fields:\n  - name: summary\n    type: string\n\nroles:\n  title: summary\n');
+
+    await expect(
+      service.upsertWorkspaceTrackerSchema(wsB, stripped, { overwrite: true }),
+    ).rejects.toMatchObject({ code: 'TRACKER_SCHEMA_CHANGE_BLOCKED' });
+    expect(await fs.readFile(gadgetFile, 'utf-8')).toBe(before);
+  });
 });

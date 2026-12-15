@@ -927,7 +927,7 @@ export async function previewWorkspaceTrackerSchemaChange(
 ): Promise<TrackerSchemaChangeDecision> {
   if (!workspacePath) throw new Error('workspacePath is required');
   ensureWorkspaceTrackerSchemasLoaded(workspacePath);
-  const previous = globalRegistry.get(type);
+  const previous = await readSchemasForWorkspace(workspacePath, () => globalRegistry.get(type));
   const target = next ?? (previous ? schemaResetTarget(type, previous) : undefined);
   if (!target) throw new Error(`Unknown tracker type '${type}'`);
   const isTeam = previous?.sharing === 'team' || target.sharing === 'team';
@@ -979,7 +979,8 @@ export async function upsertWorkspaceTrackerSchema(
   // Before the backup, before the write: a refused change leaves no trace. Keyed
   // on the model in force rather than on the file, so a team-synced type this
   // workspace has no YAML for is gated too.
-  await gateSchemaWrite(workspacePath, globalRegistry.get(model.type), model, options);
+  const inForce = await readSchemasForWorkspace(workspacePath, () => globalRegistry.get(model.type));
+  await gateSchemaWrite(workspacePath, inForce, model, options);
 
   let backupPath: string | undefined;
   if (existingFilePath) {
@@ -1013,7 +1014,8 @@ export async function upsertWorkspaceTrackerSchemaPatch(
   if (!workspacePath) throw new Error('workspacePath is required');
   if (!patch?.type) throw new Error('patch.type is required');
 
-  const seed = globalRegistry.getBuiltinModel(patch.type) ?? globalRegistry.get(patch.type);
+  const inForce = await readSchemasForWorkspace(workspacePath, () => globalRegistry.get(patch.type));
+  const seed = globalRegistry.getBuiltinModel(patch.type) ?? inForce;
   if (!seed) throw new Error(`Cannot patch unknown tracker type '${patch.type}'`);
 
   // Resolve now to validate the patch and produce the resolved model. Throws on a
@@ -1023,7 +1025,7 @@ export async function upsertWorkspaceTrackerSchemaPatch(
   // Diff against what is IN FORCE, not against the builtin seed: a patch that
   // drops a field an earlier patch added is a removal to the items that already
   // carry it, however small the delta against the builtin looks.
-  await gateSchemaWrite(workspacePath, globalRegistry.get(patch.type), model, options);
+  await gateSchemaWrite(workspacePath, inForce, model, options);
 
   const trackersDir = path.join(workspacePath, '.nimbalyst', 'trackers');
   await fsPromises.mkdir(trackersDir, { recursive: true });
@@ -1098,7 +1100,10 @@ export async function resetWorkspaceTrackerSchemaOverride(
   type: string,
   options?: TrackerSchemaWriteGuardOptions,
 ): Promise<{ reset: boolean; filePath?: string }> {
-  const previous = globalRegistry.get(type);
+  // Read the type from THIS workspace's schema. The live registry belongs to
+  // the active workspace; in another project's window it can miss the type
+  // and skip the guard, so the reset deleted the file unconfirmed.
+  const previous = await readSchemasForWorkspace(workspacePath, () => globalRegistry.get(type));
   if (previous) {
     await gateSchemaWrite(workspacePath, previous, schemaResetTarget(type, previous), options);
   }

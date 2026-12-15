@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 <!-- Bug fixes go here -->
 - Installed builds no longer open the Chrome DevTools debugging port, unless `NIMBALYST_CDP_PORT` is set.
+- Resetting or replacing a tracker type in a second project window asks for confirmation again, instead of deleting it unasked
 
 ### Removed
 <!-- Removed features go here -->
