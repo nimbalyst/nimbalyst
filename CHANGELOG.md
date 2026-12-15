@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A team tracker item that failed to save during sync is fetched again on the next connect, instead of staying missing on that device
 - A deleted team tracker item no longer comes back when an edit and the delete arrive close together
 - A team tracker edit the server refuses after an app restart is replaced with the team's version, instead of staying on that device
+- Shared documents show as synced again after the app reconnects on wake, and an edit waiting for the server is sent again
 
 ### Removed
 <!-- Removed features go here -->
