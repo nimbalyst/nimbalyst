@@ -98,6 +98,17 @@ function unsavedPaths(tabs: ReadonlyArray<CloseFlowTab>): Set<string> {
   return paths;
 }
 
+/**
+ * The window's "has unsaved changes" flag, which main's close handler needs
+ * before it asks: any mounted editor with unsaved or unsynced edits, and any
+ * unmounted editor whose own save is still running or failed.
+ */
+export function hasUnsavedWindowChanges(): boolean {
+  return pendingWindowSaves.size > 0
+    || failedWindowSavePaths.size > 0
+    || hasUnsavedOrUnsyncedTabs(listWindowEditorTabs());
+}
+
 const SAVE_ALL_PASSES = 3;
 
 /**

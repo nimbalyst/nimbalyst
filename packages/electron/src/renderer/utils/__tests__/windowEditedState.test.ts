@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { store, editorDirtyAtom, makeEditorKey } from '@nimbalyst/runtime/store';
 import {
   hasUnsavedOrUnsyncedTabs,
+  hasUnsavedWindowChanges,
   listWindowEditorTabs,
   registerWindowEditorOwner,
   runUnsavedCloseFlow,
@@ -283,6 +284,35 @@ describe('closing a window with unsaved changes', () => {
     });
     expect(action).toBeNull();
     expect(await close({ unsaved: 'discard', unsynced: true }).run()).toBe('close-window-discard');
+  });
+
+  it('keeps the window marked edited while an unmounted editor save is pending or failed', async () => {
+    // The only dirty editor unmounts; its tabs leave the inventory.
+    const stop = registerWindowEditorOwner({ listTabs: () => [{ id: 'a1', filePath: agentDoc }], saveTab: async () => {} });
+    dirty(agentDoc);
+    stop();
+    store.set(editorDirtyAtom(makeEditorKey(agentDoc)), false);
+    let fail!: () => void;
+    trackWindowSave(agentDoc, new Promise<void>((_, reject) => { fail = () => reject(new Error('disk full')); }));
+
+    // What App sends to main as the window's edited flag, which main's close
+    // handler requires before it asks.
+    expect(hasUnsavedWindowChanges()).toBe(true);
+    fail();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(hasUnsavedWindowChanges()).toBe(true);
+
+    expect(await close({ unsaved: 'discard' }).run()).toBe('close-window-discard');
+    expect(hasUnsavedWindowChanges()).toBe(false);
+  });
+
+  it('clears the edited flag once an unmounted editor save succeeds', async () => {
+    let finish!: () => void;
+    trackWindowSave(agentDoc, new Promise<void>((resolve) => { finish = resolve; }));
+    expect(hasUnsavedWindowChanges()).toBe(true);
+    finish();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(hasUnsavedWindowChanges()).toBe(false);
   });
 
   it('forgets an owner that unmounted, as on a project switch', () => {

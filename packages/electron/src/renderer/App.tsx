@@ -259,7 +259,7 @@ import { registerBuiltinCustomEditors } from './components/CustomEditors/registe
 import { setStorageBackend, getExtensionEditorAPI } from '@nimbalyst/runtime';
 import { store } from '@nimbalyst/runtime/store';
 import {
-  hasUnsavedOrUnsyncedTabs,
+  hasUnsavedWindowChanges,
   listWindowEditorTabs,
   runUnsavedCloseFlow,
   saveDirtyWindowTabs,
@@ -1607,7 +1607,7 @@ export default function App() {
     const syncWindowEditedState = () => {
       // Every mounted editor set, not only Files mode: an Agent or Pages
       // editor with unsaved edits keeps the window marked edited.
-      window.electronAPI?.setDocumentEdited(hasUnsavedOrUnsyncedTabs(listWindowEditorTabs()));
+      window.electronAPI?.setDocumentEdited(hasUnsavedWindowChanges());
     };
 
     syncWindowEditedState();
