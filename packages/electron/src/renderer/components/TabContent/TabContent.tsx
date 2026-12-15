@@ -42,7 +42,7 @@ import {
 } from '../../utils/collabDocumentOpener';
 import { getPersistedCollabDocMetadata } from '../../utils/collabOpenDocsPersistence';
 import { store, editorDirtyAtom, editorHasUnacceptedChangesAtom, makeEditorKey } from '@nimbalyst/runtime/store';
-import { registerWindowEditorOwner } from '../../utils/windowEditedState';
+import { registerWindowEditorOwner, trackWindowSave } from '../../utils/windowEditedState';
 import { clearMockupAnnotationsForFile, getMockupFilePath } from '../UnifiedAI/MockupAnnotationIndicator';
 import { resolveDesktopCollabScope } from '../../store/atoms/collabDocuments';
 import { usePageScrollMemory } from './pageScroll';
@@ -863,9 +863,11 @@ const TabContentComponent: React.FC<TabContentProps> = ({
         if (isDirty) {
           const saveFn = saveFunctionsRef.current.get(tabId);
           if (saveFn) {
-            saveFn().catch((err) => {
+            // Tracked so a window close already in progress waits for it.
+            trackWindowSave(saveFn().catch((err) => {
               console.error('[TabContent] Failed to save before unmount:', instance.tabData.filePath, err);
-            });
+              throw err;
+            }));
           }
         }
       });

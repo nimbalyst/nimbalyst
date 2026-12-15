@@ -7,6 +7,7 @@ import {
   registerWindowEditorOwner,
   runUnsavedCloseFlow,
   saveDirtyWindowTabs,
+  trackWindowSave,
   type UnsavedCloseChoice,
   type WindowEditorTab,
 } from '../windowEditedState';
@@ -153,6 +154,54 @@ describe('closing a window with unsaved changes', () => {
     const leave = close({ unsynced: true });
     expect(await leave.run()).toBe('close-window-discard');
     expect(leave.ask.asked).toEqual(['unsynced']);
+  });
+
+  it('refuses to close when an editor is edited while the shared-document prompt is up', async () => {
+    const files = owner([{ id: 'f1', filePath: filesA }, { id: 'f2', filePath: filesB }]);
+    owner([{ id: 'p1', filePath: shared }]);
+    dirty(filesA);
+    store.set(collabConnectionStatusAtom(shared), 'offline-unsynced' as never);
+
+    const action = await runUnsavedCloseFlow({
+      getTabs: listWindowEditorTabs,
+      askUnsaved: async () => 'save',
+      askUnsynced: async () => { dirty(filesB); return true; },
+      saveDirtyTabs: saveDirtyWindowTabs,
+    });
+    expect(files.saved).toEqual(['f1']);
+    expect(action).toBeNull();
+  });
+
+  it.each([
+    ['finishes', true, 'close-window-save'],
+    ['fails', false, null],
+  ] as const)('waits for the save an editor started as it unmounted (project switch), and closes only if it %s', async (_label, succeeds, expected) => {
+    owner([{ id: 'f1', filePath: filesA }]);
+    dirty(filesA);
+    // The Agent editor unmounts during the close: it leaves the inventory and
+    // starts its own save of the dirty tab, as TabContent's cleanup does.
+    const agent = { listTabs: () => [{ id: 'a1', filePath: agentDoc }], saveTab: async () => {} };
+    const stop = registerWindowEditorOwner(agent);
+    dirty(agentDoc);
+    stop();
+    let finish!: () => void;
+    trackWindowSave(new Promise<void>((resolve, reject) => {
+      finish = () => {
+        if (succeeds) {
+          store.set(editorDirtyAtom(makeEditorKey(agentDoc)), false);
+          resolve();
+        } else {
+          reject(new Error('disk full'));
+        }
+      };
+    }));
+
+    let settled = false;
+    const result = close({ unsaved: 'save' }).run().then((action) => { settled = true; return action; });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(settled).toBe(false);
+    finish();
+    expect(await result).toBe(expected);
   });
 
   it('forgets an owner that unmounted, as on a project switch', () => {

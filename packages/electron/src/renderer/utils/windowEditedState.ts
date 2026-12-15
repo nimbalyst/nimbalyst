@@ -56,6 +56,31 @@ export function listWindowEditorTabs(): WindowEditorTab[] {
   return [...windowEditorOwners].flatMap((owner) => owner.listTabs());
 }
 
+const pendingWindowSaves = new Set<Promise<unknown>>();
+
+/**
+ * Register a save an editor started on its own, such as when it unmounts on
+ * a project or mode switch. Its tabs have already left the inventory, so the
+ * close barrier waits for this instead.
+ */
+export function trackWindowSave(save: Promise<unknown>): void {
+  pendingWindowSaves.add(save);
+  save.then(
+    () => pendingWindowSaves.delete(save),
+    () => pendingWindowSaves.delete(save),
+  );
+}
+
+/** Wait for every tracked save; false when any of them failed. */
+async function settleTrackedSaves(): Promise<boolean> {
+  let allSaved = true;
+  while (pendingWindowSaves.size > 0) {
+    const results = await Promise.allSettled([...pendingWindowSaves]);
+    if (results.some((result) => result.status === 'rejected')) allSaved = false;
+  }
+  return allSaved;
+}
+
 const SAVE_ALL_PASSES = 3;
 
 /**
@@ -67,6 +92,9 @@ const SAVE_ALL_PASSES = 3;
  *     boolean: True when no tab in the window is left with unsaved edits.
  */
 export async function saveDirtyWindowTabs(): Promise<boolean> {
+  // An editor that unmounted and failed its own save lost its tab from the
+  // inventory with the edit unwritten; keep the window open.
+  if (!(await settleTrackedSaves())) return false;
   for (let pass = 0; pass < SAVE_ALL_PASSES; pass += 1) {
     let foundDirty = false;
     for (const owner of [...windowEditorOwners]) {
@@ -80,8 +108,9 @@ export async function saveDirtyWindowTabs(): Promise<boolean> {
         }
       }
     }
-    if (!foundDirty) return true;
+    if (!foundDirty) return settleTrackedSaves();
   }
+  if (!(await settleTrackedSaves())) return false;
   return !listWindowEditorTabs().some((tab) => isTabDirty(tab.filePath));
 }
 
