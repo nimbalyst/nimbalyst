@@ -7,7 +7,7 @@
 
 import React, { useRef, useEffect, useState, useCallback } from 'react';
 import { useAtomValue } from 'jotai';
-import { toGhosttyThemeColor } from './terminalTheme';
+import { toGhosttyThemeColor, readTerminalFont, DEFAULT_TERMINAL_FONT, type TerminalFont } from './terminalTheme';
 import { isMacPlatform, isTerminalClearChord } from './terminalKeys';
 import { Terminal, FitAddon, OSC8LinkProvider, UrlRegexProvider, type ITheme, type ILinkProvider, type ILink } from 'ghostty-web';
 import { themeIdAtom } from '@nimbalyst/runtime/store';
@@ -80,6 +80,13 @@ function getVisibleScreenLines(terminal: Terminal): string[] {
 
 function escapeScreenLineForReplay(line: string): string {
   return line.replace(/\x1b/g, '').replace(/\r/g, '').replace(/\n/g, '');
+}
+
+// The terminal font from the theme's CSS variables (see readTerminalFont)
+function getTerminalFont(): TerminalFont {
+  if (typeof document === 'undefined') return DEFAULT_TERMINAL_FONT;
+  const style = getComputedStyle(document.documentElement);
+  return readTerminalFont((name) => style.getPropertyValue(name));
 }
 
 // Get terminal theme colors from CSS variables
@@ -447,8 +454,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
         // Create Ghostty Terminal instance
         terminal = new Terminal({
           ghostty,
-          fontSize: 13,
-          fontFamily: '"SF Mono", Monaco, "Courier New", monospace',
+          ...getTerminalFont(),
           scrollback: 50000,
           cursorBlink: false,
           cursorStyle: 'bar',
@@ -938,7 +944,19 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
   const currentThemeId = useAtomValue(themeIdAtom);
   useEffect(() => {
     if (terminalInstanceRef.current) {
-      terminalInstanceRef.current.options.theme = getTerminalTheme();
+      const terminal = terminalInstanceRef.current;
+      terminal.options.theme = getTerminalTheme();
+      const font = getTerminalFont();
+      let fontChanged = false;
+      for (const key of Object.keys(font) as Array<keyof TerminalFont>) {
+        const options = terminal.options as unknown as Record<string, unknown>;
+        if (options[key] !== font[key]) {
+          options[key] = font[key];
+          fontChanged = true;
+        }
+      }
+      // New cell metrics change how many columns and rows fit.
+      if (fontChanged) fitAddonRef.current?.fit();
     }
   }, [currentThemeId]);
 
