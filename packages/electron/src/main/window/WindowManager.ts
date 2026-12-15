@@ -47,6 +47,13 @@ export { windows, windowStates };
 export const savingWindows = new Set<number>();
 export const windowFocusOrder = new Map<number, number>(); // Track focus order for each window
 export const windowDevToolsState = new Map<number, boolean>(); // Track dev tools state for each window
+/**
+ * Per-window close bookkeeping (window state, navigation history, session
+ * save). The unsaved-changes prompt prevents the first `close` and later ends
+ * the window with `destroy()`, which emits no `close`, so the confirm handlers
+ * run this before destroying.
+ */
+const windowCloseFinalizers = new Map<number, () => void>();
 
 /**
  * Lifecycle-bound deletion tracking.
@@ -362,14 +369,23 @@ export function createWindow(
         let savedState: WindowState | undefined;
 
         window.on('close', (event) => {
-            // Save workspace-specific window state before closing
-            const state = windowStates.get(windowId);
-            savedState = state; // Preserve for 'closed' handler
             console.info('[WindowLifecycle] Project close requested', {
                 windowId: electronWindowId, managedWindowId: windowId, isQuitting,
                 prevented: event.defaultPrevented, focused: window.isFocused(),
                 visible: window.isVisible(), minimized: window.isMinimized(),
             });
+            // The unsaved-changes prompt kept the window open. Unregistering it
+            // now would drop its state while it stays on screen, and a second
+            // close would no longer ask.
+            if (event.defaultPrevented) return;
+            finalizeClose();
+        });
+
+        const finalizeClose = () => {
+            windowCloseFinalizers.delete(windowId);
+            // Save workspace-specific window state before closing
+            const state = windowStates.get(windowId);
+            savedState = state; // Preserve for 'closed' handler
 
             if (state?.mode === 'workspace' && state.workspacePath) {
                 const bounds = window.getBounds();
@@ -414,9 +430,11 @@ export function createWindow(
                     saveSessionState();
                 });
             });
-        });
+        };
+        windowCloseFinalizers.set(windowId, finalizeClose);
 
         window.on('closed', () => {
+            windowCloseFinalizers.delete(windowId);
             // destroy() skips 'close', so the state may still be registered.
             const state = savedState ?? windowStates.get(windowId);
             windowStates.delete(windowId);
@@ -952,28 +970,20 @@ safeHandle('window:force-focus', (event) => {
     return false;
 });
 
-// Handle close-window responses from renderer's custom dialog
+// Handle close-window responses from renderer's custom dialog. The renderer
+// sends `close-window-save` only after every dirty tab saved, so both end the
+// window the same way.
+function closeConfirmedWindow(window: BrowserWindow | null): void {
+    if (!window || window.isDestroyed()) return;
+    const windowId = getWindowId(window);
+    if (windowId !== null) windowCloseFinalizers.get(windowId)?.();
+    window.destroy();
+}
+
 safeOn('close-window-save', (event) => {
-    const window = BrowserWindow.fromWebContents(event.sender);
-    if (window && !window.isDestroyed()) {
-        const windowId = getWindowId(window);
-        if (windowId !== null) {
-            // Send save request
-            window.webContents.send('save-before-close');
-            // Wait for save to complete, then close
-            setTimeout(() => {
-                const currentState = windowStates.get(windowId);
-                if (!currentState?.documentEdited && !window.isDestroyed()) {
-                    window.destroy();
-                }
-            }, 100);
-        }
-    }
+    closeConfirmedWindow(BrowserWindow.fromWebContents(event.sender));
 });
 
 safeOn('close-window-discard', (event) => {
-    const window = BrowserWindow.fromWebContents(event.sender);
-    if (window && !window.isDestroyed()) {
-        window.destroy();
-    }
+    closeConfirmedWindow(BrowserWindow.fromWebContents(event.sender));
 });

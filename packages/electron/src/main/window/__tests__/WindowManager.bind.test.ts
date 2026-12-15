@@ -8,6 +8,9 @@ const mocks = vi.hoisted(() => ({
   startWatchingWorkspaceConfig: vi.fn(),
   recoverAfterWindowClosed: vi.fn(),
   getWorkspaceWindowState: vi.fn((): unknown => undefined),
+  // Registered once at import, so kept out of vi.clearAllMocks.
+  ipcOn: new Map<string, (event: { sender: unknown }) => void>(),
+  fromWebContents: { current: null as unknown },
 }));
 
 vi.mock('electron', async () => {
@@ -27,7 +30,8 @@ vi.mock('electron', async () => {
     constructor(public options: unknown) { super(); mocks.created.push(this); }
     static getFocusedWindow() { return null; }
     static getAllWindows() { return mocks.created; }
-    static fromWebContents() { return null; }
+    static fromWebContents() { return mocks.fromWebContents.current; }
+    destroy = vi.fn();
   }
   return {
     BrowserWindow: FakeBrowserWindow,
@@ -42,7 +46,10 @@ vi.mock('electron', async () => {
     Menu: { buildFromTemplate: vi.fn() },
   };
 });
-vi.mock('../../utils/ipcRegistry', () => ({ safeHandle: vi.fn(), safeOn: vi.fn() }));
+vi.mock('../../utils/ipcRegistry', () => ({
+  safeHandle: vi.fn(),
+  safeOn: (channel: string, handler: (event: { sender: unknown }) => void) => { mocks.ipcOn.set(channel, handler); },
+}));
 vi.mock('../windowIcon', () => ({ resolveWindowIconPath: () => null }));
 vi.mock('../../utils/store', () => ({
   getTheme: () => 'dark', saveWorkspaceWindowState: vi.fn(), getWorkspaceNavigationHistory: () => null,
@@ -76,6 +83,7 @@ vi.mock('../windowChrome', () => ({ registerCustomTitleBarWindow: vi.fn(), regis
 vi.mock('../../mcp/httpServer', () => ({ unregisterWindow: vi.fn() }));
 
 import { bindWorkspaceToWindow, createWindow } from '../WindowManager';
+import { saveWorkspaceWindowState } from '../../utils/store';
 import { getEmptyWindow, getWindowIdForWindow, onWorkspaceBoundToWindow, setWorkspaceBackgroundInit, windows, windowStates } from '../windowState';
 
 const originalEnv = process.env.NODE_ENV;
@@ -180,5 +188,47 @@ describe('the empty window and bindWorkspaceToWindow', () => {
     project.emit('closed');
 
     expect(mocks.recoverAfterWindowClosed.mock.calls).toEqual([['empty'], ['project']]);
+  });
+
+  describe('closing a window with unsaved changes', () => {
+    function closeEvent() {
+      return { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    }
+    function promptsSent(window: any): number {
+      return window.webContents.send.mock.calls.filter(([channel]: [string]) => channel === 'confirm-close-unsaved').length;
+    }
+
+    it('keeps the window registered while the prompt is up, so a second close asks again', () => {
+      const project: any = createWindow(false, true, '/projects/delta');
+      const windowId = getWindowIdForWindow(project)!;
+      windowStates.get(windowId)!.documentEdited = true;
+
+      project.emit('close', closeEvent());
+      expect(promptsSent(project)).toBe(1);
+      expect(windowStates.get(windowId)).toMatchObject({ workspacePath: '/projects/delta', documentEdited: true });
+      expect(saveWorkspaceWindowState).not.toHaveBeenCalled();
+
+      project.emit('close', closeEvent());
+      expect(promptsSent(project)).toBe(2);
+    });
+
+    it.each(['close-window-save', 'close-window-discard'])('%s saves the window state that the prevented close skipped', (channel) => {
+      const project: any = createWindow(false, true, '/projects/delta');
+      const windowId = getWindowIdForWindow(project)!;
+      windowStates.get(windowId)!.documentEdited = true;
+      project.emit('close', closeEvent());
+
+      mocks.fromWebContents.current = project;
+      try {
+        mocks.ipcOn.get(channel)!({ sender: project.webContents });
+      } finally {
+        mocks.fromWebContents.current = null;
+      }
+
+      // destroy() emits no `close`, so this work must run before it.
+      expect(saveWorkspaceWindowState).toHaveBeenCalledWith('/projects/delta', expect.objectContaining({ workspacePath: '/projects/delta' }));
+      expect(windowStates.has(windowId)).toBe(false);
+      expect(project.destroy).toHaveBeenCalledTimes(1);
+    });
   });
 });

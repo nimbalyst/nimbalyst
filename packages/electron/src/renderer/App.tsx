@@ -258,7 +258,7 @@ import {
 import { registerBuiltinCustomEditors } from './components/CustomEditors/registerBuiltinCustomEditors';
 import { setStorageBackend, getExtensionEditorAPI } from '@nimbalyst/runtime';
 import { store } from '@nimbalyst/runtime/store';
-import { hasUnsavedOrUnsyncedTabs } from './utils/windowEditedState';
+import { hasUnsavedOrUnsyncedTabs, resolveUnsavedClose } from './utils/windowEditedState';
 import { extensionPanelAIContextAtom } from './store/atoms/extensionPanels';
 import { setDiffTreeGroupByDirectoryAtom, setAgentFileScopeModeAtom, hydrateFileGutterCollapsedAtom } from './store/atoms/projectState';
 import {
@@ -2727,9 +2727,12 @@ export default function App() {
   // in store/listeners/appCommandListeners.ts.
   const confirmCloseUnsavedVersion = useAtomValue(confirmCloseUnsavedRequestAtom);
   const confirmCloseUnsavedInitialRef = useRef(confirmCloseUnsavedVersion);
+  // Another close click while the prompt is up must not stack a second prompt.
+  const confirmCloseInProgressRef = useRef(false);
   useEffect(() => {
     if (confirmCloseUnsavedVersion === confirmCloseUnsavedInitialRef.current) return;
     if (!window.electronAPI) return;
+    if (confirmCloseInProgressRef.current) return;
 
     const handleConfirmClose = async () => {
       console.log('[WINDOW CLOSE] Has unsaved changes');
@@ -2756,27 +2759,28 @@ export default function App() {
         return;
       }
 
-      const confirmed = await confirmDialog.confirm({
+      const choice = await confirmDialog.choose({
         title: 'Unsaved Changes',
         message: 'Do you want to save the changes you made? Your changes will be lost if you don\'t save them.',
         confirmLabel: 'Save',
-        cancelLabel: 'Don\'t Save',
+        alternateLabel: 'Don\'t Save',
+        cancelLabel: 'Cancel',
         destructive: false
       });
 
-      if (confirmed) {
-        // Save
-        if (handleSaveRef.current) {
-          await handleSaveRef.current();
-        }
-        window.electronAPI?.send?.('close-window-save');
-      } else {
-        // Discard
-        window.electronAPI?.send?.('close-window-discard');
-      }
+      // Dismissing the prompt keeps the window open. Save writes every dirty
+      // tab, and the window stays open if any of them did not save.
+      const action = await resolveUnsavedClose(
+        choice === 'confirm' ? 'save' : choice === 'alternate' ? 'discard' : 'cancel',
+        () => editorModeRef.current?.saveDirtyTabs() ?? Promise.resolve(false),
+      );
+      if (action) window.electronAPI?.send?.(action);
     };
 
-    void handleConfirmClose();
+    confirmCloseInProgressRef.current = true;
+    void handleConfirmClose().finally(() => {
+      confirmCloseInProgressRef.current = false;
+    });
   }, [confirmCloseUnsavedVersion, confirmDialog]);
 
   // React to close-active-tab from the menu. IPC subscription lives in
@@ -3364,9 +3368,11 @@ export default function App() {
         message={confirmDialog.options.message}
         confirmLabel={confirmDialog.options.confirmLabel}
         cancelLabel={confirmDialog.options.cancelLabel}
+        alternateLabel={confirmDialog.options.alternateLabel}
         destructive={confirmDialog.options.destructive}
         onConfirm={confirmDialog.handleConfirm}
         onCancel={confirmDialog.handleCancel}
+        onAlternate={confirmDialog.handleAlternate}
       />
       {/* DiscordInvitation is now managed by DialogProvider */}
       {/* ClaudeCommandsToast removed - commands now via extension-based plugins */}

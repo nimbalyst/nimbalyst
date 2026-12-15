@@ -5,8 +5,13 @@ export interface ConfirmDialogOptions {
   message: string;
   confirmLabel?: string;
   cancelLabel?: string;
+  /** A third button between cancel and confirm; only `choose` offers it. */
+  alternateLabel?: string;
   destructive?: boolean;
 }
+
+/** `cancel` also covers dismissing the dialog by its backdrop. */
+export type ConfirmDialogChoice = 'confirm' | 'alternate' | 'cancel';
 
 export function useConfirmDialog() {
   const [isOpen, setIsOpen] = useState(false);
@@ -17,9 +22,9 @@ export function useConfirmDialog() {
     cancelLabel: 'Cancel',
     destructive: false
   });
-  const [resolvePromise, setResolvePromise] = useState<((value: boolean) => void) | null>(null);
+  const [resolvePromise, setResolvePromise] = useState<((value: ConfirmDialogChoice) => void) | null>(null);
 
-  const confirm = useCallback((opts: ConfirmDialogOptions): Promise<boolean> => {
+  const choose = useCallback((opts: ConfirmDialogOptions): Promise<ConfirmDialogChoice> => {
     setOptions({
       confirmLabel: 'OK',
       cancelLabel: 'Cancel',
@@ -28,32 +33,34 @@ export function useConfirmDialog() {
     });
     setIsOpen(true);
 
-    return new Promise<boolean>((resolve) => {
+    return new Promise<ConfirmDialogChoice>((resolve) => {
       setResolvePromise(() => resolve);
     });
   }, []);
 
-  const handleConfirm = useCallback(() => {
+  const confirm = useCallback(async (opts: ConfirmDialogOptions): Promise<boolean> => {
+    return (await choose({ ...opts, alternateLabel: undefined })) === 'confirm';
+  }, [choose]);
+
+  const settle = useCallback((choice: ConfirmDialogChoice) => {
     setIsOpen(false);
     if (resolvePromise) {
-      resolvePromise(true);
+      resolvePromise(choice);
       setResolvePromise(null);
     }
   }, [resolvePromise]);
 
-  const handleCancel = useCallback(() => {
-    setIsOpen(false);
-    if (resolvePromise) {
-      resolvePromise(false);
-      setResolvePromise(null);
-    }
-  }, [resolvePromise]);
+  const handleConfirm = useCallback(() => settle('confirm'), [settle]);
+  const handleAlternate = useCallback(() => settle('alternate'), [settle]);
+  const handleCancel = useCallback(() => settle('cancel'), [settle]);
 
   return {
     isOpen,
     options,
     confirm,
+    choose,
     handleConfirm,
+    handleAlternate,
     handleCancel
   };
 }
