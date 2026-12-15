@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- A running session no longer keeps the GPU busy: spinners and pulsing status indicators now animate at about 10 frames a second and pause while the window is in the background.
 
 ### Removed
 <!-- Removed features go here -->

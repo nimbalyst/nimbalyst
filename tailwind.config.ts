@@ -120,9 +120,16 @@ const config: Config = {
           },
         },
       },
+      // Looping animations tick at about 10 fps instead of the display refresh
+      // rate. A continuous loop makes Chromium present a frame on every vsync,
+      // which kept the GPU and the OS compositor busy for as long as a session
+      // ran (#2191). Each steps() count makes every keyframe segment tick every
+      // ~100 ms; a no-change frame between ticks is never presented.
       animation: {
-        'bash-dot-pulse': 'bash-dot-pulse 1.4s ease-in-out infinite',
-        'mockup-spin': 'mockup-spin 0.8s linear infinite',
+        spin: 'spin 1s steps(10) infinite',
+        pulse: 'pulse 2s steps(10) infinite',
+        'bash-dot-pulse': 'bash-dot-pulse 1.4s steps(4) infinite',
+        'mockup-spin': 'mockup-spin 0.8s steps(8) infinite',
         'focus-flash': 'focus-flash 0.4s ease-out',
       },
     },

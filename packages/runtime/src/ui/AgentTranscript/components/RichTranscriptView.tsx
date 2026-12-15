@@ -180,7 +180,8 @@ const injectRichTranscriptStyles = () => {
       }
     }
     .rich-transcript-waiting-dot {
-      animation: thinking-pulse 1.4s ease-in-out infinite;
+      /* Stepped to ~10 fps: a smooth loop presents a frame every vsync (#2191). */
+      animation: thinking-pulse 1.4s steps(7) infinite;
     }
     .rich-transcript-waiting-dot:nth-child(1) { animation-delay: 0s; }
     .rich-transcript-waiting-dot:nth-child(2) { animation-delay: 0.2s; }
