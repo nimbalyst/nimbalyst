@@ -1224,6 +1224,96 @@ describe.each(PERSISTENCE_BACKENDS)('TrackerSyncEngine ($name)', backend => {
     b.engine.destroy();
   });
 
+  it('a bootstrap that was writing when access ended does not report connected', async () => {
+    const server = createFakeServer();
+    const a = await buildEngine({ room: server.room, serverConnect: server.connect, encryptionKey: key });
+    await a.engine.connect();
+    await waitUntil(() => a.engine.getStatus() === 'connected');
+    await a.engine.upsertItem(basePayload('one'));
+
+    const b = await buildEngine({ room: server.room, serverConnect: server.connect, encryptionKey: key });
+    const apply = b.persistence.applyRemoteItem.bind(b.persistence);
+    const gate: { release?: () => void } = {};
+    b.persistence.applyRemoteItem = async (envelope, payload) => {
+      if (!gate.release) await new Promise<void>(resolve => { gate.release = resolve; });
+      return apply(envelope, payload);
+    };
+    await b.engine.connect();
+    await waitUntil(() => gate.release !== undefined);
+
+    b.engine.terminateAccess({ reason: 'tracker-access-revoked', closeCode: 4003, message: 'revoked' });
+    gate.release!();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(b.engine.getStatus()).toBe('error');
+
+    a.engine.destroy();
+    b.engine.destroy();
+  });
+
+  it.each(['single', 'batch'] as const)('does not roll a refused %s edit back into a store purged while the refusal was recorded', async (shape) => {
+    const server = createFakeServer();
+    const a = await buildEngine({ room: server.room, serverConnect: server.connect, encryptionKey: key });
+    const b = await buildEngine({ room: server.room, serverConnect: server.connect, encryptionKey: key });
+    await a.engine.connect();
+    await b.engine.connect();
+    await waitUntil(() => a.engine.getStatus() === 'connected' && b.engine.getStatus() === 'connected');
+    await a.engine.upsertItem(basePayload('kept'));
+    await waitUntil(async () => !!await b.persistence.getItem('kept'));
+
+    server.room.setRejectAll(true);
+    const reject = b.persistence.rejectTransaction.bind(b.persistence);
+    const gate: { release?: () => void } = {};
+    b.persistence.rejectTransaction = async (...args: Parameters<typeof reject>) => {
+      await new Promise<void>(resolve => { gate.release = resolve; });
+      return reject(...args);
+    };
+    const edit = basePayload('kept', { fields: { title: 'Refused edit', status: 'to-do' } });
+    if (shape === 'single') await b.engine.upsertItem(edit);
+    else await b.engine.upsertItems([edit]);
+    await waitUntil(() => gate.release !== undefined);
+
+    b.engine.terminateAccess({ reason: 'tracker-access-revoked', closeCode: 4003, message: 'revoked' });
+    await b.persistence.purgeAll();
+    gate.release!();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(await b.persistence.listItems()).toEqual([]);
+
+    a.engine.destroy();
+    b.engine.destroy();
+  });
+
+  it('does not roll a refused edit back over a delete that arrived while the refusal was recorded', async () => {
+    const server = createFakeServer();
+    const a = await buildEngine({ room: server.room, serverConnect: server.connect, encryptionKey: key });
+    const b = await buildEngine({ room: server.room, serverConnect: server.connect, encryptionKey: key });
+    await a.engine.connect();
+    await b.engine.connect();
+    await waitUntil(() => a.engine.getStatus() === 'connected' && b.engine.getStatus() === 'connected');
+    await a.engine.upsertItem(basePayload('contested'));
+    await waitUntil(async () => !!await b.persistence.getItem('contested'));
+
+    server.room.setRejectAll(true);
+    const reject = b.persistence.rejectTransaction.bind(b.persistence);
+    const gate: { release?: () => void } = {};
+    b.persistence.rejectTransaction = async (...args: Parameters<typeof reject>) => {
+      await new Promise<void>(resolve => { gate.release = resolve; });
+      return reject(...args);
+    };
+    await b.engine.upsertItem(basePayload('contested', { fields: { title: 'Refused edit', status: 'to-do' } }));
+    await waitUntil(() => gate.release !== undefined);
+
+    // Another member deletes the item while the refusal is being recorded.
+    server.room.setRejectAll(false);
+    await a.engine.deleteItem('contested');
+    await waitUntil(async () => (await b.persistence.getItem('contested'))?.envelope.encryptedPayload === null);
+    gate.release!();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect((await b.persistence.getItem('contested'))?.envelope.encryptedPayload).toBeNull();
+
+    a.engine.destroy();
+    b.engine.destroy();
+  });
+
   // ==========================================================================
   // Offline enqueue + reconnect replay
   // ==========================================================================
@@ -2049,6 +2139,75 @@ describe('IndexedDbTrackerPersistence durability', () => {
     await new Promise(resolve => setTimeout(resolve, 20));
     // Socket 2 carries only its own bootstrap and its own two-page refetch.
     expect(syncsBySocket).toEqual([[10, 8], [10, 8, 9]]);
+
+    afterReload.destroy();
+    await resumed.close();
+  });
+
+  it('stops a bootstrap whose connection was replaced before it pages on, replays or refetches', async () => {
+    const { resumed, envelopes } = await storeWithReplayedEditAfterReload();
+    const server = createFakeServer({ rejectAll: true, syncPageSize: 1 });
+    for (const envelope of envelopes) server.room.injectStoredEnvelope(envelope);
+    for (const [itemId, syncId] of [['extra', 11], ['extra-2', 12]] as const) {
+      server.room.injectStoredEnvelope({
+        itemId,
+        syncId,
+        encryptedPayload: encodeTrackerPayloadPlaintext(basePayload(itemId)),
+        updatedAt: Date.now(),
+        deletedAt: null,
+        orgKeyFingerprint: null,
+      });
+    }
+    const gate = holdFirstWrite(resumed, 'extra');
+    // Per socket: the `sinceSyncId` of every item sync sent. Socket 2 holds
+    // them until released, so the old bootstrap's tail runs first.
+    const relays: Array<{ sent: number[]; held: Array<() => void>; holding: boolean }> = [];
+    const rejections: string[] = [];
+    const afterReload = new TrackerSyncEngine({
+      serverUrl: 'ws://fake',
+      orgId: 'test-org',
+      teamProjectId: 'no-copy-rejection',
+      teamMemberId: asTeamMemberId('same-member'),
+      persistence: resumed,
+      getJwt: async () => asTeamJwt('same-member-jwt'),
+      onRejection: rejection => rejections.push(rejection.clientMutationId),
+      createWebSocket: () => {
+        const ws = server.connect();
+        const relay = { sent: [] as number[], held: [] as Array<() => void>, holding: relays.length === 1 };
+        relays.push(relay);
+        const socket = ws as unknown as { onSendFromClient: ((data: string) => void) | null };
+        const forward = socket.onSendFromClient;
+        socket.onSendFromClient = (data) => {
+          const msg = JSON.parse(data) as { type: string; sinceSyncId?: number };
+          if (msg.type === 'trackerSync') {
+            relay.sent.push(msg.sinceSyncId ?? -1);
+            if (relay.holding) {
+              relay.held.push(() => forward?.(data));
+              return;
+            }
+          }
+          forward?.(data);
+        };
+        return ws;
+      },
+    });
+
+    // Socket 1's bootstrap hangs writing its first page, [extra@11].
+    await afterReload.connect();
+    await waitUntil(() => gate.release !== undefined, 1000);
+    afterReload.disconnect();
+    await afterReload.connect();
+    await waitUntil(() => relays[1]?.sent.length === 1, 1000);
+
+    gate.release!();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    relays[1].holding = false;
+    for (const release of relays[1].held.splice(0)) release();
+
+    await waitUntil(async () => (await resumed.getItem('replayed'))?.payload?.fields.title === 'Server-confirmed title', 1000);
+    expect(rejections).toHaveLength(1);
+    // Socket 2: its own two-page bootstrap, then its own four-page refetch.
+    expect(relays.map(relay => relay.sent)).toEqual([[10], [10, 11, 8, 9, 10, 11]]);
 
     afterReload.destroy();
     await resumed.close();

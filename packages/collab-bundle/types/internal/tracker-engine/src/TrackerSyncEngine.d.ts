@@ -366,8 +366,8 @@ export declare class TrackerSyncEngine {
     private refetchCursor;
     /** The socket a refetch run is paging on, or null when none is. */
     private refetchSocket;
-    /** Rejects the refetch requests still waiting on a socket being torn down. */
-    private readonly refetchRequestCancels;
+    /** Rejects the item sync requests still waiting on a socket being torn down. */
+    private readonly syncRequestCancels;
     private readonly pendingConfigChanges;
     constructor(config: TrackerSyncEngineConfig);
     /**
@@ -512,7 +512,9 @@ export declare class TrackerSyncEngine {
      * leaves the cursor in place, and the next bootstrap starts the run again.
      */
     private runItemRefetch;
-    private cancelRefetchRequests;
+    /** True while `socket` is still this engine's live, permitted connection. */
+    private ownsConnection;
+    private cancelSyncRequests;
     private handleSchemaDelta;
     private handleSchemaAck;
     private notifySchemaSettled;
@@ -552,6 +554,14 @@ export declare class TrackerSyncEngine {
      * Unserialized, a slow content write can finish after the delete that
      * followed it and bring the item back. Same pattern as `applySchemaEnvelope`.
      */
+    /**
+     * Undo a refused optimistic write, in order with remote applies. Skipped
+     * once access ended (the host may have purged the store) and when this
+     * engine already wrote a newer row for the item than the snapshot holds,
+     * such as a later delete: that row is the room's, and the snapshot would
+     * bring older content back over it.
+     */
+    private rollbackItem;
     private applyEnvelope;
     /**
      * Decrypt (if needed) and project a server envelope. Tolerant of
