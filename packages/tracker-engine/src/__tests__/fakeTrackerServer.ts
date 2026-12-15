@@ -211,6 +211,8 @@ export interface FakeTrackerRoomOptions {
   rejectAll?: boolean;
   /** Prefix to reject through trackerError, exercising config correlation. */
   rejectConfigPrefix?: string;
+  /** Rows per `trackerSyncResponse` page; all remaining rows when unset. */
+  syncPageSize?: number;
 }
 
 /**
@@ -235,6 +237,7 @@ export class FakeTrackerRoom {
   private rejectAll: boolean;
   private rejectCode: TrackerMutationRejectCode = 'forbidden';
   private readonly rejectConfigPrefix?: string;
+  private readonly syncPageSize?: number;
 
   /** Mutation log for test assertions. */
   readonly receivedMutations: Array<{ itemId: string; clientMutationId: string }> = [];
@@ -247,6 +250,7 @@ export class FakeTrackerRoom {
     this.config = options.config ?? { issueKeyPrefix: 'NIM' };
     this.rejectAll = options.rejectAll ?? false;
     this.rejectConfigPrefix = options.rejectConfigPrefix;
+    this.syncPageSize = options.syncPageSize;
   }
 
   /** Stop rejecting (used after the "first attempt fails, retry succeeds" tests). */
@@ -350,16 +354,17 @@ export class FakeTrackerRoom {
   }
 
   private handleSync(ws: FakeWebSocket, sinceSyncId: SyncId): void {
-    const items: TrackerItemEnvelope[] = [...this.items.values()]
+    const pending: TrackerItemEnvelope[] = [...this.items.values()]
       .filter(row => row.syncId > sinceSyncId)
       .sort((a, b) => a.syncId - b.syncId)
       .map(toEnvelope);
+    const items = this.syncPageSize ? pending.slice(0, this.syncPageSize) : pending;
 
     const response: TrackerSyncResponseMessage = {
       type: 'trackerSyncResponse',
       items,
       cursorSyncId: items.length > 0 ? items[items.length - 1].syncId : sinceSyncId,
-      hasMore: false,
+      hasMore: items.length < pending.length,
     };
     if (sinceSyncId === 0) {
       response.config = this.config;

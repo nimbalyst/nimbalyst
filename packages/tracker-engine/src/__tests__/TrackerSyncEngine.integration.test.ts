@@ -89,6 +89,7 @@ interface InspectableTrackerPersistence extends TrackerPersistence {
   getItem(itemId: string): Promise<StoredTrackerItem | undefined>;
   listItems(): Promise<StoredTrackerItem[]>;
   putItem(item: StoredTrackerItem): Promise<void>;
+  purgeAll(): Promise<void>;
   getTransaction(clientMutationId: string): Promise<import('../trackerProtocol').TrackerTransactionRow | undefined>;
   close(): Promise<void>;
 }
@@ -106,6 +107,11 @@ class InspectableInMemoryTrackerPersistence
 
   async putItem(item: StoredTrackerItem): Promise<void> {
     this.items.set(item.envelope.itemId, item);
+  }
+
+  async purgeAll(): Promise<void> {
+    this.items.clear();
+    this.transactions.clear();
   }
 
   async getTransaction(clientMutationId: string) {
@@ -1086,6 +1092,138 @@ describe.each(PERSISTENCE_BACKENDS)('TrackerSyncEngine ($name)', backend => {
     b.engine.destroy();
   });
 
+  it('keeps a refetch an older bootstrap records after a newer one has started', async () => {
+    const server = createFakeServer();
+    const a = await buildEngine({ room: server.room, serverConnect: server.connect, encryptionKey: key });
+    await a.engine.connect();
+    await waitUntil(() => a.engine.getStatus() === 'connected');
+    await a.engine.upsertItem(basePayload('first'));
+    await a.engine.upsertItem(basePayload('second'));
+    await waitUntil(async () => (await a.persistence.getItem('second'))?.envelope.syncId === 2);
+
+    // Socket 2 holds its item sync until the test lets it through.
+    const held: { failFirst?: (err: Error) => void; releaseSync?: () => void } = {};
+    let sockets = 0;
+    const b = await buildEngine({
+      room: server.room,
+      encryptionKey: key,
+      serverConnect: () => {
+        const ws = server.connect();
+        sockets += 1;
+        if (sockets === 2) {
+          const relay = ws as unknown as { onSendFromClient: ((data: string) => void) | null };
+          const forward = relay.onSendFromClient;
+          relay.onSendFromClient = (data) => {
+            if (!held.releaseSync && (JSON.parse(data) as { type: string }).type === 'trackerSync') {
+              held.releaseSync = () => forward?.(data);
+              return;
+            }
+            forward?.(data);
+          };
+        }
+        return ws;
+      },
+    });
+    // Socket 1's write of `first` hangs, and fails only once socket 2's
+    // bootstrap is under way.
+    const apply = b.persistence.applyRemoteItem.bind(b.persistence);
+    b.persistence.applyRemoteItem = async (envelope, payload) => {
+      if (envelope.itemId === 'first' && !held.failFirst) {
+        return new Promise<void>((_, reject) => { held.failFirst = reject; });
+      }
+      return apply(envelope, payload);
+    };
+    await b.engine.connect();
+    await waitUntil(() => held.failFirst !== undefined);
+
+    // Stands in for a write outside this engine's apply order that moved the
+    // local high-water mark past `first`, so socket 2 starts after it.
+    const maxSyncId = b.persistence.getMaxSyncId.bind(b.persistence);
+    b.persistence.getMaxSyncId = async () => Math.max(await maxSyncId(), 2);
+    b.engine.disconnect();
+    await b.engine.connect();
+    await waitUntil(() => held.releaseSync !== undefined);
+
+    held.failFirst!(new Error('transient store failure'));
+    await waitUntil(async () => !!await b.persistence.getItem('second'));
+    // Socket 2's bootstrap finishes after socket 1 recorded the failure.
+    held.releaseSync!();
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    b.engine.disconnect();
+    await b.engine.connect();
+    await waitUntil(() => sockets === 3);
+    await waitUntil(async () => !!await b.persistence.getItem('first'), 2_000);
+
+    a.engine.destroy();
+    b.engine.destroy();
+  });
+
+  it('drops item writes still queued when access is revoked and the store is purged', async () => {
+    const server = createFakeServer();
+    const a = await buildEngine({ room: server.room, serverConnect: server.connect, encryptionKey: key });
+    const b = await buildEngine({ room: server.room, serverConnect: server.connect, encryptionKey: key });
+    await a.engine.connect();
+    await b.engine.connect();
+    await waitUntil(() => a.engine.getStatus() === 'connected' && b.engine.getStatus() === 'connected');
+
+    // The first write finishes in the store, then holds the apply queue.
+    const apply = b.persistence.applyRemoteItem.bind(b.persistence);
+    const gate: { release?: () => void } = {};
+    let writes = 0;
+    b.persistence.applyRemoteItem = async (envelope, payload) => {
+      writes += 1;
+      await apply(envelope, payload);
+      if (writes === 1) await new Promise<void>(resolve => { gate.release = resolve; });
+    };
+    await a.engine.upsertItem(basePayload('one'));
+    await a.engine.upsertItem(basePayload('two'));
+    await waitUntil(() => gate.release !== undefined);
+
+    // `two` is queued behind `one`. Revoke, then purge as the browser host does.
+    b.engine.terminateAccess({ reason: 'tracker-access-revoked', closeCode: 4003, message: 'revoked' });
+    await b.persistence.purgeAll();
+    gate.release!();
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    expect(writes).toBe(1);
+    expect(await b.persistence.listItems()).toEqual([]);
+    a.engine.destroy();
+    b.engine.destroy();
+  });
+
+  it('keeps a live delete when an older bootstrap row is written after it', async () => {
+    const server = createFakeServer();
+    const a = await buildEngine({ room: server.room, serverConnect: server.connect, encryptionKey: key });
+    await a.engine.connect();
+    await waitUntil(() => a.engine.getStatus() === 'connected');
+    await a.engine.upsertItem(basePayload('slow'));
+    await a.engine.upsertItem(basePayload('later'));
+    await waitUntil(async () => (await a.persistence.getItem('later'))?.envelope.syncId === 2);
+
+    // Like the desktop store: writes whatever it is handed, with no sync-id check.
+    const b = await buildEngine({ room: server.room, serverConnect: server.connect, encryptionKey: key });
+    const gate: { release?: () => void } = {};
+    b.persistence.applyRemoteItem = async (envelope, payload) => {
+      if (envelope.itemId === 'slow' && !gate.release) {
+        await new Promise<void>(resolve => { gate.release = resolve; });
+      }
+      await b.persistence.putItem({ envelope, payload });
+    };
+    // The bootstrap page is [slow@1, later@2]; `slow` hangs.
+    await b.engine.connect();
+    await waitUntil(() => gate.release !== undefined);
+    await a.engine.deleteItem('later');
+    await waitUntil(() => server.room.getStoredItems().some(item => item.itemId === 'later' && item.encryptedPayload === null));
+    gate.release!();
+    await waitUntil(() => b.engine.getStatus() === 'connected');
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    expect((await b.persistence.getItem('later'))?.envelope.encryptedPayload).toBeNull();
+    a.engine.destroy();
+    b.engine.destroy();
+  });
+
   // ==========================================================================
   // Offline enqueue + reconnect replay
   // ==========================================================================
@@ -1753,6 +1891,164 @@ describe('IndexedDbTrackerPersistence durability', () => {
     await waitUntil(() => rejections.length === 1, 1000);
     expect(rejections).toEqual([{ clientMutationId, itemId: original.itemId }]);
     await waitUntil(async () => (await resumed.getItem(original.itemId))?.payload?.fields.title === 'Server-confirmed title', 1000);
+
+    afterReload.destroy();
+    await resumed.close();
+  });
+
+  /**
+   * A store reopened after a restart, holding an unacknowledged edit of
+   * `replayed` (based on version 9) beside `neighbour` at version 10. Like
+   * `TrackerPGLiteStore`, it keeps no rollback copy and writes whatever it is
+   * handed, with no sync-id check.
+   */
+  async function storeWithReplayedEditAfterReload(): Promise<{
+    resumed: IndexedDbTrackerPersistence;
+    envelopes: TrackerItemEnvelope[];
+  }> {
+    const payloads = [
+      basePayload('replayed', { fields: { title: 'Server-confirmed title', status: 'to-do' } }),
+      basePayload('neighbour', { fields: { title: 'Neighbour', status: 'to-do' } }),
+    ];
+    const envelopes: TrackerItemEnvelope[] = payloads.map((payload, index) => ({
+      itemId: payload.itemId,
+      syncId: 9 + index,
+      encryptedPayload: encodeTrackerPayloadPlaintext(payload),
+      updatedAt: Date.now(),
+      deletedAt: null,
+      orgKeyFingerprint: null,
+    }));
+    const first = createPersistence();
+    const databaseName = first.databaseName;
+    for (let index = 0; index < envelopes.length; index += 1) {
+      await first.applyRemoteItem(envelopes[index], payloads[index]);
+    }
+    const beforeReload = new TrackerSyncEngine({
+      serverUrl: 'ws://fake',
+      orgId: 'test-org',
+      teamProjectId: 'no-copy-rejection',
+      teamMemberId: asTeamMemberId('same-member'),
+      persistence: first,
+      getJwt: async () => asTeamJwt('same-member-jwt'),
+    });
+    await beforeReload.upsertItem(
+      basePayload('replayed', { fields: { title: 'Optimistic title', status: 'in-progress' } }),
+      { persistedEnqueue: true },
+    );
+    beforeReload.destroy();
+    await first.close();
+
+    const resumed = openPersistence(databaseName);
+    const load = resumed.loadPendingTransactions.bind(resumed);
+    resumed.loadPendingTransactions = async (owner) =>
+      (await load(owner)).map(({ rollbackSnapshot, ...row }) => ({
+        ...row,
+        expectedSyncId: row.expectedSyncId ?? rollbackSnapshot?.syncId ?? undefined,
+      }));
+    resumed.applyRemoteItem = async (envelope, payload) => resumed.putItem({ envelope, payload });
+    return { resumed, envelopes };
+  }
+
+  /** Hold the first write of `itemId` until `gate.release` is called. */
+  function holdFirstWrite(persistence: IndexedDbTrackerPersistence, itemId: string): { release?: () => void } {
+    const gate: { release?: () => void } = {};
+    const write = persistence.applyRemoteItem;
+    persistence.applyRemoteItem = async (envelope, payload) => {
+      if (envelope.itemId === itemId && !gate.release) {
+        await new Promise<void>(resolve => { gate.release = resolve; });
+      }
+      await write(envelope, payload);
+    };
+    return gate;
+  }
+
+  it('keeps a live delete when a refetch page writes an older copy after it', async () => {
+    const { resumed, envelopes } = await storeWithReplayedEditAfterReload();
+    const server = createFakeServer({ rejectAll: true });
+    for (const envelope of envelopes) server.room.injectStoredEnvelope(envelope);
+    const gate = holdFirstWrite(resumed, 'replayed');
+    const afterReload = new TrackerSyncEngine({
+      serverUrl: 'ws://fake',
+      orgId: 'test-org',
+      teamProjectId: 'no-copy-rejection',
+      teamMemberId: asTeamMemberId('same-member'),
+      persistence: resumed,
+      getJwt: async () => asTeamJwt('same-member-jwt'),
+      createWebSocket: () => server.connect(),
+    });
+
+    // The refusal starts a refetch from version 8: [replayed@9, neighbour@10].
+    await afterReload.connect();
+    await waitUntil(() => gate.release !== undefined, 1000);
+
+    // Another member deletes `neighbour` while `replayed` is being written.
+    server.room.setRejectAll(false);
+    const peer = new TrackerSyncEngine({
+      serverUrl: 'ws://fake',
+      orgId: 'test-org',
+      teamProjectId: 'no-copy-rejection',
+      teamMemberId: asTeamMemberId('peer-member'),
+      persistence: new InspectableInMemoryTrackerPersistence(),
+      getJwt: async () => asTeamJwt('peer-member-jwt'),
+      createWebSocket: () => server.connect(),
+    });
+    await peer.connect();
+    await waitUntil(() => peer.getStatus() === 'connected', 1000);
+    await peer.deleteItem('neighbour');
+    await waitUntil(() => server.room.getStoredItems().some(item => item.itemId === 'neighbour' && item.encryptedPayload === null), 1000);
+
+    gate.release!();
+    await waitUntil(async () => (await resumed.getItem('replayed'))?.payload?.fields.title === 'Server-confirmed title', 1000);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect((await resumed.getItem('neighbour'))?.envelope.encryptedPayload).toBeNull();
+
+    peer.destroy();
+    afterReload.destroy();
+    await resumed.close();
+  });
+
+  it('stops a refetch that lost its connection mid-page from paging on the replacement', async () => {
+    const { resumed, envelopes } = await storeWithReplayedEditAfterReload();
+    const server = createFakeServer({ rejectAll: true, syncPageSize: 1 });
+    for (const envelope of envelopes) server.room.injectStoredEnvelope(envelope);
+    const gate = holdFirstWrite(resumed, 'replayed');
+    // The `sinceSyncId` of every item sync, per socket.
+    const syncsBySocket: number[][] = [];
+    const afterReload = new TrackerSyncEngine({
+      serverUrl: 'ws://fake',
+      orgId: 'test-org',
+      teamProjectId: 'no-copy-rejection',
+      teamMemberId: asTeamMemberId('same-member'),
+      persistence: resumed,
+      getJwt: async () => asTeamJwt('same-member-jwt'),
+      createWebSocket: () => {
+        const ws = server.connect();
+        const sent: number[] = [];
+        syncsBySocket.push(sent);
+        const relay = ws as unknown as { onSendFromClient: ((data: string) => void) | null };
+        const forward = relay.onSendFromClient;
+        relay.onSendFromClient = (data) => {
+          const msg = JSON.parse(data) as { type: string; sinceSyncId?: number };
+          if (msg.type === 'trackerSync') sent.push(msg.sinceSyncId ?? -1);
+          forward?.(data);
+        };
+        return ws;
+      },
+    });
+
+    // Socket 1 bootstraps from 10, then the refetch's first page from 8
+    // hangs writing `replayed`. The connection is replaced meanwhile.
+    await afterReload.connect();
+    await waitUntil(() => gate.release !== undefined, 1000);
+    afterReload.disconnect();
+    await afterReload.connect();
+    await waitUntil(() => afterReload.getStatus() === 'connected', 1000);
+
+    gate.release!();
+    await waitUntil(async () => (await resumed.getItem('replayed'))?.payload?.fields.title === 'Server-confirmed title', 1000);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    // Socket 2 carries only its own bootstrap and its own two-page refetch.
+    expect(syncsBySocket).toEqual([[10, 8], [10, 8, 9]]);
 
     afterReload.destroy();
     await resumed.close();

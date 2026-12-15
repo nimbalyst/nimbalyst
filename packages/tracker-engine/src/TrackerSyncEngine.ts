@@ -450,6 +450,14 @@ export class TrackerSyncEngine {
   private schemaApplyChain: Promise<unknown> = Promise.resolve();
   /** Serializes item applies; see `applyEnvelope`. */
   private itemApplyChain: Promise<unknown> = Promise.resolve();
+  /**
+   * Newest sync id this engine has written each item at. Serialized applies
+   * still run in the order they were queued, and a bootstrap or refetch page
+   * queues its rows one at a time, so a live delta for a later row of the
+   * page can be queued ahead of that row's older copy. The desktop store
+   * writes whatever it is handed, so the older copy must be dropped here.
+   */
+  private readonly appliedItemSyncIds = new Map<string, SyncId>();
 
   private readonly schemaOutbox = new TrackerSchemaOutbox({
     hooks: () => this.config.schemaSync,
@@ -470,12 +478,16 @@ export class TrackerSyncEngine {
   /** Set once `consolidatePendingUpdates` has run for this engine. */
   private outboxConsolidated = false;
   /**
-   * The cursor the next bootstrap must start from to fetch an item that did
-   * not apply. The local high-water mark is `MAX(sync_id)`, which a later item
-   * in the same batch moves past the skipped one, so without this the skipped
-   * item is never requested again until a full resync.
+   * Cursors the next bootstrap must start from to fetch an item that did not
+   * apply, each tagged with the order it was recorded in. The local
+   * high-water mark is `MAX(sync_id)`, which a later item in the same batch
+   * moves past the skipped one, so without these the skipped item is never
+   * requested again until a full resync. A finishing bootstrap drops only the
+   * ones recorded before it started: an older bootstrap's write can fail after
+   * a newer one began past that item.
    */
-  private bootstrapRetryCursor: SyncId | null = null;
+  private bootstrapRetries: Array<{ cursor: SyncId; seq: number }> = [];
+  private bootstrapRetrySeq = 0;
   /**
    * Failed store writes per item id. A write that keeps failing (for example
    * a unique-key clash) stops asking for a rewind after
@@ -491,7 +503,10 @@ export class TrackerSyncEngine {
   private readonly replayedWithoutSnapshot = new Map<string, { itemId: string; expectedSyncId: SyncId }>();
   /** Lowest cursor still owed a refetch; see `runItemRefetch`. */
   private refetchCursor: SyncId | null = null;
-  private refetchRunning = false;
+  /** The socket a refetch run is paging on, or null when none is. */
+  private refetchSocket: WebSocket | null = null;
+  /** Rejects the refetch requests still waiting on a socket being torn down. */
+  private readonly refetchRequestCancels = new Set<() => void>();
 
   private readonly pendingConfigChanges = new Map<string, {
     requestedPrefix: string;
@@ -658,6 +673,7 @@ export class TrackerSyncEngine {
       try { this.ws.close(); } catch { /* already closed */ }
       this.ws = null;
     }
+    this.cancelRefetchRequests();
     this.connecting = false;
     this.synced = false;
     this.schemaOutbox.reset();
@@ -852,11 +868,11 @@ export class TrackerSyncEngine {
       // The kept cursor is replaced only once the item pages below finish: a
       // socket that drops mid-sync leaves its request unanswered, so this
       // bootstrap never reaches its catch and the next one must still rewind.
-      const retryCursor = this.bootstrapRetryCursor;
+      const retriesRecordedBefore = this.bootstrapRetrySeq;
+      const retryCursor = this.lowestBootstrapRetryCursor();
       if (retryCursor !== null && retryCursor < cursor) {
         cursor = retryCursor;
       }
-      let retryAfterThisSync: SyncId | null = null;
       let receivedItems = false;
       let initialConfig: TrackerRoomConfig | undefined;
       // eslint-disable-next-line no-constant-condition
@@ -864,10 +880,7 @@ export class TrackerSyncEngine {
         const response = await this.requestSync(cursor);
         receivedItems ||= response.items.length > 0;
 
-        const batchRetry = await this.applyBootstrapBatch(response);
-        if (batchRetry !== null && (retryAfterThisSync === null || batchRetry < retryAfterThisSync)) {
-          retryAfterThisSync = batchRetry;
-        }
+        await this.applyBootstrapBatch(response);
         if (isFirstBatch && response.config) {
           initialConfig = response.config;
           this.config.onConfigChange?.(response.config);
@@ -876,7 +889,12 @@ export class TrackerSyncEngine {
         cursor = response.cursorSyncId;
         if (!response.hasMore) break;
       }
-      if (this.ws === socket) this.bootstrapRetryCursor = retryAfterThisSync;
+      // This bootstrap fetched again everything recorded before it started.
+      // Anything recorded since, by this bootstrap or by an older one that
+      // finished a write late, still needs the next one.
+      if (this.ws === socket) {
+        this.bootstrapRetries = this.bootstrapRetries.filter(retry => retry.seq > retriesRecordedBefore);
+      }
 
       const desiredPrefix = this.config.initializeIssueKeyPrefix;
       if (
@@ -969,19 +987,39 @@ export class TrackerSyncEngine {
     }
   }
 
-  private requestSync(sinceSyncId: SyncId): Promise<TrackerSyncResponseMessage> {
+  /**
+   * Ask the room for item rows after `sinceSyncId` on `socket`, which must
+   * still be the engine's socket. A caller that pages across awaits passes the
+   * socket it started on, so it can never send on, or take a response from,
+   * a replacement connection. `cancels` lets the socket teardown reject a
+   * request that will never be answered.
+   */
+  private requestSync(
+    sinceSyncId: SyncId,
+    socket: WebSocket | null = this.ws,
+    cancels?: Set<() => void>,
+  ): Promise<TrackerSyncResponseMessage> {
     return new Promise((resolve, reject) => {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      if (!socket || socket !== this.ws || socket.readyState !== WebSocket.OPEN) {
         reject(new Error('WebSocket not open'));
         return;
       }
+      const settle = () => {
+        socket.removeEventListener('message', handler);
+        cancels?.delete(cancel);
+      };
       const handler = (event: MessageEvent) => {
         const msg = parseServerMessage(event.data);
         if (!msg || msg.type !== 'trackerSyncResponse') return;
-        this.ws?.removeEventListener('message', handler);
+        settle();
         resolve(msg);
       };
-      this.ws.addEventListener('message', handler);
+      const cancel = () => {
+        settle();
+        reject(new Error('WebSocket closed before the sync response'));
+      };
+      cancels?.add(cancel);
+      socket.addEventListener('message', handler);
       this.send({
         type: 'trackerSync',
         sinceSyncId,
@@ -1145,15 +1183,8 @@ export class TrackerSyncEngine {
     });
   }
 
-  /**
-   * Apply one page of a bootstrap.
-   *
-   * Returns:
-   *     SyncId | null: The cursor the next bootstrap must start from to fetch
-   *         again an item whose store write threw, or null when none did.
-   */
-  private async applyBootstrapBatch(batch: TrackerSyncResponseMessage): Promise<SyncId | null> {
-    let retryCursor: SyncId | null = null;
+  /** Apply one page of a bootstrap, keeping a retry cursor for any write that throws. */
+  private async applyBootstrapBatch(batch: TrackerSyncResponseMessage): Promise<void> {
     for (const envelope of batch.items) {
       // Return value (applied true/false) is informational only here: a
       // still-unreadable envelope is left out of the projection.
@@ -1178,17 +1209,23 @@ export class TrackerSyncEngine {
         if (failures >= MAX_BOOTSTRAP_APPLY_ATTEMPTS) {
           console.warn(`[TrackerSync] item ${envelope.itemId} failed to apply ${failures} times; not fetching it again until restart`);
         } else {
-          const before = Math.max(SYNC_ID_INITIAL, envelope.syncId - 1);
-          if (retryCursor === null || before < retryCursor) retryCursor = before;
-          // Kept now as well: if this bootstrap never finishes, the next one
-          // still starts before this item.
-          if (this.bootstrapRetryCursor === null || before < this.bootstrapRetryCursor) {
-            this.bootstrapRetryCursor = before;
-          }
+          // Kept now: if this bootstrap never finishes, the next one still
+          // starts before this item.
+          this.bootstrapRetries.push({
+            cursor: Math.max(SYNC_ID_INITIAL, envelope.syncId - 1),
+            seq: ++this.bootstrapRetrySeq,
+          });
         }
       }
     }
-    return retryCursor;
+  }
+
+  private lowestBootstrapRetryCursor(): SyncId | null {
+    let lowest: SyncId | null = null;
+    for (const retry of this.bootstrapRetries) {
+      if (lowest === null || retry.cursor < lowest) lowest = retry.cursor;
+    }
+    return lowest;
   }
 
   private async replayPending(): Promise<void> {
@@ -1477,16 +1514,21 @@ export class TrackerSyncEngine {
    * leaves the cursor in place, and the next bootstrap starts the run again.
    */
   private async runItemRefetch(): Promise<void> {
-    if (this.refetchRunning || !this.synced || this.destroyed) return;
-    this.refetchRunning = true;
     const socket = this.ws;
+    if (!socket || this.refetchSocket === socket || !this.synced || this.destroyed) return;
+    this.refetchSocket = socket;
+    // Checked after every await: a run that lost its socket stops where it is
+    // and leaves the cursor for the next bootstrap's run.
+    const owns = () => this.ws === socket && this.synced && !this.destroyed && !this.accessTermination;
     try {
-      while (this.refetchCursor !== null && this.ws === socket && this.synced) {
+      while (this.refetchCursor !== null && owns()) {
         const target = this.refetchCursor;
         let cursor = target;
         for (;;) {
-          const response = await this.requestSync(cursor);
+          const response = await this.requestSync(cursor, socket, this.refetchRequestCancels);
+          if (!owns()) return;
           await this.applyBootstrapBatch(response);
+          if (!owns()) return;
           cursor = response.cursorSyncId;
           if (!response.hasMore) break;
         }
@@ -1494,10 +1536,14 @@ export class TrackerSyncEngine {
         if (this.refetchCursor !== null && this.refetchCursor >= target) this.refetchCursor = null;
       }
     } catch (err) {
-      this.config.onBootstrapError?.(err);
+      if (owns()) this.config.onBootstrapError?.(err);
     } finally {
-      if (this.ws === socket) this.refetchRunning = false;
+      if (this.refetchSocket === socket) this.refetchSocket = null;
     }
+  }
+
+  private cancelRefetchRequests(): void {
+    for (const cancel of [...this.refetchRequestCancels]) cancel();
   }
 
   private async handleSchemaDelta(msg: TrackerSchemaDeltaMessage): Promise<void> {
@@ -1757,6 +1803,12 @@ export class TrackerSyncEngine {
    * this signal to detect a stale-key bootstrap and trigger `refreshKey()`.
    */
   private async applyEnvelopeNow(envelope: TrackerItemEnvelope): Promise<boolean> {
+    // A write queued before access ended or the engine was destroyed starts
+    // after the host may have purged the store. Writing it then would put
+    // plaintext back into storage this client is no longer allowed to keep.
+    if (this.destroyed || this.accessTermination) return true;
+    const newest = this.appliedItemSyncIds.get(envelope.itemId);
+    if (newest !== undefined && envelope.syncId < newest) return true;
     const isTombstone = envelope.encryptedPayload === null;
     let payload: TrackerItemPayload | null = null;
     if (!isTombstone) {
@@ -1769,6 +1821,7 @@ export class TrackerSyncEngine {
     }
 
     await this.persistence.applyRemoteItem(envelope, payload);
+    this.appliedItemSyncIds.set(envelope.itemId, envelope.syncId);
     this.config.onItemApplied?.({
       itemId: envelope.itemId,
       syncId: envelope.syncId,
@@ -2047,7 +2100,7 @@ export class TrackerSyncEngine {
     this.synced = false;
     // A refetch waiting on this socket never hears back; the next bootstrap
     // starts it again from the kept cursor.
-    this.refetchRunning = false;
+    this.cancelRefetchRequests();
     this.connecting = false;
     if (this.presence.size > 0) {
       this.presence.clear();

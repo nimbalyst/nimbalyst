@@ -324,6 +324,14 @@ export declare class TrackerSyncEngine {
     private schemaApplyChain;
     /** Serializes item applies; see `applyEnvelope`. */
     private itemApplyChain;
+    /**
+     * Newest sync id this engine has written each item at. Serialized applies
+     * still run in the order they were queued, and a bootstrap or refetch page
+     * queues its rows one at a time, so a live delta for a later row of the
+     * page can be queued ahead of that row's older copy. The desktop store
+     * writes whatever it is handed, so the older copy must be dropped here.
+     */
+    private readonly appliedItemSyncIds;
     private readonly schemaOutbox;
     /** Whether this connection's room advertised `schemaCreateOnly`; re-learned every bootstrap. */
     private schemaCreateOnlySupported;
@@ -331,12 +339,16 @@ export declare class TrackerSyncEngine {
     /** Set once `consolidatePendingUpdates` has run for this engine. */
     private outboxConsolidated;
     /**
-     * The cursor the next bootstrap must start from to fetch an item that did
-     * not apply. The local high-water mark is `MAX(sync_id)`, which a later item
-     * in the same batch moves past the skipped one, so without this the skipped
-     * item is never requested again until a full resync.
+     * Cursors the next bootstrap must start from to fetch an item that did not
+     * apply, each tagged with the order it was recorded in. The local
+     * high-water mark is `MAX(sync_id)`, which a later item in the same batch
+     * moves past the skipped one, so without these the skipped item is never
+     * requested again until a full resync. A finishing bootstrap drops only the
+     * ones recorded before it started: an older bootstrap's write can fail after
+     * a newer one began past that item.
      */
-    private bootstrapRetryCursor;
+    private bootstrapRetries;
+    private bootstrapRetrySeq;
     /**
      * Failed store writes per item id. A write that keeps failing (for example
      * a unique-key clash) stops asking for a rewind after
@@ -352,7 +364,10 @@ export declare class TrackerSyncEngine {
     private readonly replayedWithoutSnapshot;
     /** Lowest cursor still owed a refetch; see `runItemRefetch`. */
     private refetchCursor;
-    private refetchRunning;
+    /** The socket a refetch run is paging on, or null when none is. */
+    private refetchSocket;
+    /** Rejects the refetch requests still waiting on a socket being torn down. */
+    private readonly refetchRequestCancels;
     private readonly pendingConfigChanges;
     constructor(config: TrackerSyncEngineConfig);
     /**
@@ -439,6 +454,13 @@ export declare class TrackerSyncEngine {
      * diagnosable from the warning below.
      */
     private runIdentityRecovery;
+    /**
+     * Ask the room for item rows after `sinceSyncId` on `socket`, which must
+     * still be the engine's socket. A caller that pages across awaits passes the
+     * socket it started on, so it can never send on, or take a response from,
+     * a replacement connection. `cancels` lets the socket teardown reject a
+     * request that will never be answered.
+     */
     private requestSync;
     /**
      * Bootstrap schemas from ZERO, not from the local cursor.
@@ -459,14 +481,9 @@ export declare class TrackerSyncEngine {
     private runSavedViewBootstrap;
     private requestSavedViewSync;
     private requestNavigationSync;
-    /**
-     * Apply one page of a bootstrap.
-     *
-     * Returns:
-     *     SyncId | null: The cursor the next bootstrap must start from to fetch
-     *         again an item whose store write threw, or null when none did.
-     */
+    /** Apply one page of a bootstrap, keeping a retry cursor for any write that throws. */
     private applyBootstrapBatch;
+    private lowestBootstrapRetryCursor;
     private replayPending;
     private handleMessage;
     /**
@@ -495,6 +512,7 @@ export declare class TrackerSyncEngine {
      * leaves the cursor in place, and the next bootstrap starts the run again.
      */
     private runItemRefetch;
+    private cancelRefetchRequests;
     private handleSchemaDelta;
     private handleSchemaAck;
     private notifySchemaSettled;
