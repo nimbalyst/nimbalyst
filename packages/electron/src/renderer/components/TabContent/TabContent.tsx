@@ -864,7 +864,7 @@ const TabContentComponent: React.FC<TabContentProps> = ({
           const saveFn = saveFunctionsRef.current.get(tabId);
           if (saveFn) {
             // Tracked so a window close already in progress waits for it.
-            trackWindowSave(saveFn().catch((err) => {
+            trackWindowSave(instance.tabData.filePath, saveFn().catch((err) => {
               console.error('[TabContent] Failed to save before unmount:', instance.tabData.filePath, err);
               throw err;
             }));

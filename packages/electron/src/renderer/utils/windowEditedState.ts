@@ -56,29 +56,46 @@ export function listWindowEditorTabs(): WindowEditorTab[] {
   return [...windowEditorOwners].flatMap((owner) => owner.listTabs());
 }
 
-const pendingWindowSaves = new Set<Promise<unknown>>();
+const pendingWindowSaves = new Map<Promise<unknown>, string>();
+/**
+ * Files whose tracked save failed. Kept after the promise settles, until a
+ * later save of the file succeeds or an explicit "Don't Save" covers it, so
+ * a failure between two checks is never forgotten.
+ */
+const failedWindowSavePaths = new Set<string>();
 
 /**
  * Register a save an editor started on its own, such as when it unmounts on
  * a project or mode switch. Its tabs have already left the inventory, so the
- * close barrier waits for this instead.
+ * close decision waits for this and counts its failure instead.
  */
-export function trackWindowSave(save: Promise<unknown>): void {
-  pendingWindowSaves.add(save);
+export function trackWindowSave(filePath: string, save: Promise<unknown>): void {
+  pendingWindowSaves.set(save, filePath);
   save.then(
-    () => pendingWindowSaves.delete(save),
-    () => pendingWindowSaves.delete(save),
+    () => {
+      pendingWindowSaves.delete(save);
+      failedWindowSavePaths.delete(filePath);
+    },
+    () => {
+      pendingWindowSaves.delete(save);
+      failedWindowSavePaths.add(filePath);
+    },
   );
 }
 
-/** Wait for every tracked save; false when any of them failed. */
-async function settleTrackedSaves(): Promise<boolean> {
-  let allSaved = true;
+async function settleTrackedSaves(): Promise<void> {
   while (pendingWindowSaves.size > 0) {
-    const results = await Promise.allSettled([...pendingWindowSaves]);
-    if (results.some((result) => result.status === 'rejected')) allSaved = false;
+    await Promise.allSettled([...pendingWindowSaves.keys()]);
   }
-  return allSaved;
+}
+
+/** Every file in the window with an edit not yet on disk: dirty editors plus failed tracked saves. */
+function unsavedPaths(tabs: ReadonlyArray<CloseFlowTab>): Set<string> {
+  const paths = new Set(failedWindowSavePaths);
+  for (const tab of tabs) {
+    if (tab?.filePath && isTabDirty(tab.filePath)) paths.add(tab.filePath);
+  }
+  return paths;
 }
 
 const SAVE_ALL_PASSES = 3;
@@ -89,13 +106,12 @@ const SAVE_ALL_PASSES = 3;
  * too. A failing save is logged and the rest still save.
  *
  * Returns:
- *     boolean: True when no tab in the window is left with unsaved edits.
+ *     boolean: True when nothing in the window is left unsaved, including
+ *         the saves of editors that unmounted meanwhile.
  */
 export async function saveDirtyWindowTabs(): Promise<boolean> {
-  // An editor that unmounted and failed its own save lost its tab from the
-  // inventory with the edit unwritten; keep the window open.
-  if (!(await settleTrackedSaves())) return false;
   for (let pass = 0; pass < SAVE_ALL_PASSES; pass += 1) {
+    await settleTrackedSaves();
     let foundDirty = false;
     for (const owner of [...windowEditorOwners]) {
       for (const tab of owner.listTabs()) {
@@ -103,15 +119,16 @@ export async function saveDirtyWindowTabs(): Promise<boolean> {
         foundDirty = true;
         try {
           await owner.saveTab(tab.id);
+          if (!isTabDirty(tab.filePath)) failedWindowSavePaths.delete(tab.filePath);
         } catch (err) {
           console.error('[WINDOW CLOSE] Failed to save tab before close:', tab.filePath, err);
         }
       }
     }
-    if (!foundDirty) return settleTrackedSaves();
+    if (!foundDirty) break;
   }
-  if (!(await settleTrackedSaves())) return false;
-  return !listWindowEditorTabs().some((tab) => isTabDirty(tab.filePath));
+  await settleTrackedSaves();
+  return unsavedPaths(listWindowEditorTabs()).size === 0;
 }
 
 export type UnsavedCloseChoice = 'save' | 'discard' | 'cancel';
@@ -146,30 +163,32 @@ export async function runUnsavedCloseFlow(flow: {
   askUnsynced: (status: DocumentSyncStatus) => Promise<boolean>;
   saveDirtyTabs: () => Promise<boolean>;
 }): Promise<'close-window-save' | 'close-window-discard' | null> {
-  const dirtyPaths = () => new Set(
-    flow.getTabs().flatMap((tab) => (tab?.filePath && isTabDirty(tab.filePath) ? [tab.filePath] : [])),
-  );
+  await settleTrackedSaves();
   let saved = false;
   // The files an explicit "Don't Save" covered. Nothing else may be dropped.
   let discarded = new Set<string>();
-  const dirtyAtStart = dirtyPaths();
-  if (dirtyAtStart.size > 0) {
+  const unsavedAtStart = unsavedPaths(flow.getTabs());
+  if (unsavedAtStart.size > 0) {
     const choice = await flow.askUnsaved();
     if (choice === 'cancel') return null;
     if (choice === 'save') {
       if (!(await flow.saveDirtyTabs())) return null;
       saved = true;
     } else {
-      discarded = dirtyAtStart;
+      discarded = unsavedAtStart;
     }
   }
   const unsynced = firstUnsyncedCollabStatus(flow.getTabs());
   if (unsynced && !(await flow.askUnsynced(unsynced))) return null;
-  // The last check before the window goes. An edit made after Save, after
-  // "Don't Save", or while the shared-document prompt was up was never
-  // answered for, so it keeps the window open.
-  for (const path of dirtyPaths()) {
+  // The last check before the window goes, after any save an editor started
+  // while the prompts were up. An edit made after Save, after "Don't Save",
+  // or while the shared-document prompt was up was never answered for, so
+  // it keeps the window open.
+  await settleTrackedSaves();
+  for (const path of unsavedPaths(flow.getTabs())) {
     if (!discarded.has(path)) return null;
   }
+  // "Don't Save" acknowledged these failures; a later close need not ask again.
+  for (const path of discarded) failedWindowSavePaths.delete(path);
   return saved ? 'close-window-save' : 'close-window-discard';
 }

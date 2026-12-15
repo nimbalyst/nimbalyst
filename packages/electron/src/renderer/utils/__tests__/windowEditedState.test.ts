@@ -224,7 +224,7 @@ describe('closing a window with unsaved changes', () => {
     dirty(agentDoc);
     stop();
     let finish!: () => void;
-    trackWindowSave(new Promise<void>((resolve, reject) => {
+    trackWindowSave(agentDoc, new Promise<void>((resolve, reject) => {
       finish = () => {
         if (succeeds) {
           store.set(editorDirtyAtom(makeEditorKey(agentDoc)), false);
@@ -241,6 +241,48 @@ describe('closing a window with unsaved changes', () => {
     expect(settled).toBe(false);
     finish();
     expect(await result).toBe(expected);
+  });
+
+  it('remembers an unmounting editor whose save failed while another save was running', async () => {
+    const stopAgent = registerWindowEditorOwner({ listTabs: () => [{ id: 'a1', filePath: agentDoc }], saveTab: async () => {} });
+    unregister.push(stopAgent);
+    owner([{ id: 'f1', filePath: filesA }], {
+      onSave: () => {
+        // The Agent editor unmounts while f1 is saving; its own save fails.
+        stopAgent();
+        store.set(editorDirtyAtom(makeEditorKey(agentDoc)), false);
+        trackWindowSave(agentDoc, Promise.reject(new Error('disk full')));
+      },
+    });
+    dirty(filesA);
+    dirty(agentDoc);
+
+    expect(await close({ unsaved: 'save' }).run()).toBeNull();
+    // A later close still knows, until Don't Save covers it.
+    const again = close({ unsaved: 'save' });
+    expect(await again.run()).toBeNull();
+    expect(again.ask.asked).toEqual(['unsaved']);
+    expect(await close({ unsaved: 'discard' }).run()).toBe('close-window-discard');
+    const after = close({ unsaved: 'cancel' });
+    expect(await after.run()).toBe('close-window-discard');
+    expect(after.ask.asked).toEqual([]);
+  });
+
+  it('waits for and counts a save an editor started while the shared-document prompt was up', async () => {
+    owner([{ id: 'p1', filePath: shared }]);
+    store.set(collabConnectionStatusAtom(shared), 'offline-unsynced' as never);
+
+    const action = await runUnsavedCloseFlow({
+      getTabs: listWindowEditorTabs,
+      askUnsaved: async () => 'discard',
+      askUnsynced: async () => {
+        trackWindowSave(agentDoc, new Promise<void>((_, reject) => setTimeout(() => reject(new Error('disk full')), 5)));
+        return true;
+      },
+      saveDirtyTabs: saveDirtyWindowTabs,
+    });
+    expect(action).toBeNull();
+    expect(await close({ unsaved: 'discard', unsynced: true }).run()).toBe('close-window-discard');
   });
 
   it('forgets an owner that unmounted, as on a project switch', () => {
