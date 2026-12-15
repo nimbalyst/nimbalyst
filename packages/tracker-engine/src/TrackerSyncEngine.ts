@@ -448,6 +448,8 @@ export class TrackerSyncEngine {
   private readonly pendingLaneIds = new Map<string, string>();
 
   private schemaApplyChain: Promise<unknown> = Promise.resolve();
+  /** Serializes item applies; see `applyEnvelope`. */
+  private itemApplyChain: Promise<unknown> = Promise.resolve();
 
   private readonly schemaOutbox = new TrackerSchemaOutbox({
     hooks: () => this.config.schemaSync,
@@ -1647,6 +1649,18 @@ export class TrackerSyncEngine {
   // --------------------------------------------------------------------------
 
   /**
+   * Socket messages are dispatched without awaiting each other, and the
+   * desktop store writes whatever it is handed without comparing sync ids.
+   * Unserialized, a slow content write can finish after the delete that
+   * followed it and bring the item back. Same pattern as `applySchemaEnvelope`.
+   */
+  private applyEnvelope(envelope: TrackerItemEnvelope): Promise<boolean> {
+    const run = this.itemApplyChain.then(() => this.applyEnvelopeNow(envelope));
+    this.itemApplyChain = run.catch(() => undefined);
+    return run;
+  }
+
+  /**
    * Decrypt (if needed) and project a server envelope. Tolerant of
    * per-item decryption failures: a single unreadable envelope (e.g. a
    * stale-key-epoch payload arriving before our `staleKeyEpoch` rejection
@@ -1656,7 +1670,7 @@ export class TrackerSyncEngine {
    * `false` when decryption failed and the row was skipped. Callers use
    * this signal to detect a stale-key bootstrap and trigger `refreshKey()`.
    */
-  private async applyEnvelope(envelope: TrackerItemEnvelope): Promise<boolean> {
+  private async applyEnvelopeNow(envelope: TrackerItemEnvelope): Promise<boolean> {
     const isTombstone = envelope.encryptedPayload === null;
     let payload: TrackerItemPayload | null = null;
     if (!isTombstone) {
