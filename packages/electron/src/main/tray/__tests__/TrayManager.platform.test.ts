@@ -358,6 +358,19 @@ describe('TrayManager unread actions', () => {
     isShowTrayIconMock.mockReturnValue(false);
   });
 
+  it('prioritizes a pending question over unread activity until it is answered', () => {
+    const tm = TrayManager.getInstance();
+    const internals = tm as unknown as {
+      sessionCache: Map<string, { hasUnread: boolean; hasPendingPrompt: boolean }>;
+      computeIconState(): string;
+    };
+    internals.sessionCache.set('done', { hasUnread: true, hasPendingPrompt: false });
+    internals.sessionCache.set('ask', { hasUnread: false, hasPendingPrompt: true });
+    expect(internals.computeIconState()).toBe('attention');
+    internals.sessionCache.delete('ask');
+    expect(internals.computeIconState()).toBe('unread');
+  });
+
   it('adds a Clear All Unread menu item and clears unread sessions through the shared read-state path', async () => {
     const tm = TrayManager.getInstance();
     const unreadA = {

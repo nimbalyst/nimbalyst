@@ -268,7 +268,7 @@ extension FleetActivityAttributes: ActivityAttributes {}
 /// green = running, amber = waiting on you, blue = finished / unread.
 public enum FleetActivityPalette {
     public static let approval = Color(hex: 0xFBBF24)
-    public static let decision = Color(hex: 0xF0ABFC)
+    public static let decision = approval
     public static let failed = Color(hex: 0xEF4444)
     public static let stalled = Color(hex: 0x94A3B8)
     public static let running = Color(hex: 0x4ADE80)

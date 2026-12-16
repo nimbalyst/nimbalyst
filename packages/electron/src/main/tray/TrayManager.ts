@@ -6,7 +6,7 @@ import { warnIfUnpublished } from '@nimbalyst/runtime/sync/pushOutcome';
  * Subscribes to SessionStateManager events for real-time updates and listens
  * to prompt events from AIService for blocked state detection.
  *
- * Icon states (priority order): Error > Needs Attention > Running > Idle
+ * Icon states (priority order): Error > Needs Attention > Unread > Running > Idle
  */
 
 import path from 'node:path';
@@ -18,6 +18,7 @@ import { findWindowByWorkspace } from '../window/WindowManager';
 import { getProjectWindows } from '../window/windowState';
 import { getRestorableProjectWindow, restoreApplicationWindow } from '../window/ApplicationWindowRecovery';
 import { getPackageRoot } from '../utils/appPaths';
+import { FLEET_STRIP_COLORS } from '../../shared/fleetStripColors';
 import {
   isShowTrayIcon,
   setShowTrayIcon,
@@ -76,7 +77,8 @@ export type { TraySessionInfo, PromptKind } from './fleetSnapshot';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
-type TrayIconState = 'idle' | 'running' | 'attention' | 'error';
+type TrayIconState = 'idle' | 'running' | 'unread' | 'attention' | 'error';
+const BLUE_DOT = '#3B82F6';
 
 // ─── Database interface (same as SessionStateManager) ───────────────────────
 
@@ -313,7 +315,7 @@ export class TrayManager {
       this.onSessionStateEvent(event);
     });
 
-    // Re-render icon when system appearance changes (needed for non-template icons with blue dots).
+    // Re-render icon when system appearance changes (needed for non-template icons with colored dots).
     // `nativeTheme.on('updated', ...)` is cross-platform and remains the primary signal on
     // every OS. `systemPreferences.subscribeNotification` is macOS-only (it wraps
     // NSDistributedNotificationCenter and throws on Linux/Windows), so guard it. Without the
@@ -945,7 +947,7 @@ export class TrayManager {
   private buildSessionMenuItems(feed: TrayPanelFeed): Electron.MenuItemConstructorOptions[] {
     const menuItems: Electron.MenuItemConstructorOptions[] = [];
 
-    const blueDot = this.getDotIcon('#3B82F6');
+    const blueDot = this.getDotIcon(BLUE_DOT);
     const orangeDot = this.getDotIcon('#F97316');
     const redDot = this.getDotIcon('#EF4444');
 
@@ -1509,17 +1511,19 @@ export class TrayManager {
   private computeIconState(): TrayIconState {
     let hasError = false;
     let hasAttention = false;
+    let hasUnread = false;
     let hasRunning = false;
 
     for (const session of this.sessionCache.values()) {
       if (session.status === 'error') hasError = true;
-      if (session.hasPendingPrompt || session.hasUnread) hasAttention = true;
+      if (session.hasPendingPrompt) hasAttention = true;
+      if (session.hasUnread) hasUnread = true;
       if (session.status === 'running') hasRunning = true;
     }
 
-    // Priority order: Error > Needs Attention > Running > Idle
     if (hasError) return 'error';
     if (hasAttention) return 'attention';
+    if (hasUnread) return 'unread';
     if (hasRunning) return 'running';
     return 'idle';
   }
@@ -1560,7 +1564,7 @@ export class TrayManager {
 
   private getIconForState(state: TrayIconState): Electron.NativeImage {
     const baseIcon = this.loadTemplateIcon();
-    const needsColorDot = state === 'attention' || state === 'error';
+    const needsColorDot = state === 'attention' || state === 'unread' || state === 'error';
 
     // For states without a colored dot, use the template image directly.
     // macOS automatically tints template images white on dark menu bars and
@@ -1573,7 +1577,7 @@ export class TrayManager {
       return baseIcon;
     }
 
-    // For attention/error states, we need a colored blue dot overlay.
+    // Overlay the status dot on the template.
     // Template images are monochrome so we must render manually.
     //
     // Work at @2x (32x32 pixels) for retina crispness.
@@ -1584,7 +1588,7 @@ export class TrayManager {
     const baseBitmap = baseIcon.toBitmap({ scaleFactor });
     const canvas = Buffer.from(baseBitmap);
 
-    // Always use white (255) foreground for the attention/error icon.
+    // Always use white (255) foreground for the icon.
     //
     // Why not detect dark vs light menu bar?
     // - systemPreferences.getEffectiveAppearance() returns the system appearance
@@ -1593,7 +1597,7 @@ export class TrayManager {
     //   the actual menu bar background luminance.
     // - Template images handle this automatically (macOS tints them at the
     //   NSStatusBar level), but we can't use template mode here because we have
-    //   colored pixels (the blue dot).
+    //   colored pixels (the status dot).
     // - White foreground matches what other apps (ChatGPT, Slack) use for their
     //   status bar icons when they include colored elements.
     const fg = 255;
@@ -1606,7 +1610,9 @@ export class TrayManager {
       }
     }
 
-    // Draw blue dot in bottom-right (BGRA byte order)
+    // Draw the status dot in the bottom-right (BGRA byte order).
+    const color = state === 'attention' ? FLEET_STRIP_COLORS.approval : BLUE_DOT;
+    const [r, g, b] = Buffer.from(color.slice(1), 'hex');
     const dotCx = Math.floor(physicalSize * 0.78);
     const dotCy = Math.floor(physicalSize * 0.78);
     const dotR = Math.floor(physicalSize * 0.14);
@@ -1616,9 +1622,9 @@ export class TrayManager {
         const dx = x - dotCx, dy = y - dotCy;
         if (dx * dx + dy * dy <= dotR * dotR) {
           const offset = (y * physicalSize + x) * 4;
-          canvas[offset] = 246;     // B: #F6
-          canvas[offset + 1] = 130;  // G: #82
-          canvas[offset + 2] = 59;   // R: #3B
+          canvas[offset] = b;
+          canvas[offset + 1] = g;
+          canvas[offset + 2] = r;
           canvas[offset + 3] = 255;
         }
       }
@@ -1629,7 +1635,7 @@ export class TrayManager {
       height: physicalSize,
       scaleFactor,
     });
-    // Must NOT be template -- we have colored pixels (blue dot)
+    // Must NOT be template -- we have colored pixels (status dot)
     image.setTemplateImage(false);
     return image;
   }

@@ -85,6 +85,7 @@ final class FleetActivityTests: XCTestCase {
         XCTAssertEqual(FleetActivityRow.State.running.color, FleetActivityPalette.running)
         XCTAssertEqual(FleetActivityRow.State.completed.color, FleetActivityPalette.completed)
         XCTAssertEqual(FleetActivityRow.State.approval.color, FleetActivityPalette.approval)
+        XCTAssertEqual(FleetActivityRow.State.decision.color, FleetActivityRow.State.approval.color)
         XCTAssertEqual(FleetActivityPalette.running, Color(hex: 0x4ADE80))
         XCTAssertEqual(FleetActivityPalette.completed, Color(hex: 0x60A5FA))
         XCTAssertEqual(FleetActivityPalette.approval, Color(hex: 0xFBBF24))

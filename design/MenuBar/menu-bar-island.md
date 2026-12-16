@@ -42,7 +42,7 @@ When the fleet is busy the island shows a dot-and-digit pair per bucket, in a fi
 | Red | Failed |
 | Green | Finished, unread |
 
-Approval and decision collapse into a single amber count at resting width: two near-identical dot-and-digit pairs cost width to say less. The distinction still exists in the data and comes back as a color the moment a session is named.
+Approvals and decisions share one amber count. When the island names a session, the dot stays amber so it matches the Needs attention section and the iOS Live Activity.
 
 The age label turns amber when something has been waiting on you for a while.
 
@@ -54,13 +54,10 @@ A name is only news once: a session that has already been announced does not get
 
 | | |
 | --- | --- |
-| ![Needs approval](images/island-named-approval.png "width=420") | **Amber, needs approval.** A tool permission is pending. |
-| ![Needs a decision](images/island-named-decision.png "width=420") | **Violet, needs a decision.** An AskUserQuestion or plan approval is pending. |
+| ![Needs attention](images/island-named-approval.png "width=420") | **Amber, needs attention.** A tool permission, question, or plan approval is pending. |
 | ![Failed](images/island-named-failed.png "width=420") | **Red, failed.** The session errored. |
 | ![Started](images/island-named-running.png "width=420") | **Blue, started.** A session just began. |
 | ![Finished](images/island-named-completed.png "width=420") | **Green, finished.** A session just completed. |
-
-The dot does work the title cannot: a session name does not tell you whether responding costs three seconds or ten minutes, and the state color does, at zero width.
 
 When several sessions compete for the slot, the most recently changed one wins. Two refinements on top of that:
 
