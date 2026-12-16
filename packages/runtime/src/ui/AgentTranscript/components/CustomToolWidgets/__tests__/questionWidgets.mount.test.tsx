@@ -187,6 +187,65 @@ describe('a prompt pending in main with no transcript row loaded', () => {
     createdAt: 2,
   };
 
+  it('Codex: a draft follows the prompt from fallback to mounted row and back without a second form', async () => {
+    const raw = 'exec-form';
+    const id = 'nimtc|exec-form|100|1';
+    const row = toolMessage('PromptForUserInput', id, FORM_ARGS);
+    const prompt = { ...formPrompt, promptId: raw, data: { promptId: raw, args: FORM_ARGS } };
+    const panel = (loaded: boolean, mounted: boolean) => (
+      <JotaiProvider store={store}>
+        {mounted && <RequestUserInputWidget message={row} sessionId={SESSION_ID} isExpanded onToggle={() => {}} />}
+        <PendingQuestionFallback sessionId={SESSION_ID} prompts={[prompt]} messages={loaded ? [row] : []} />
+      </JotaiProvider>
+    );
+    const view = render(panel(false, false));
+    fireEvent.click(screen.getByTestId('request-user-input-confirm-ok-no'));
+    view.rerender(panel(true, true));
+    expect(screen.queryByTestId('pending-question-fallback')).toBeNull();
+    expect(screen.getByTestId('request-user-input-confirm-ok-no').getAttribute('aria-checked')).toBe('true');
+    view.rerender(panel(true, false));
+    expect(screen.getByTestId('request-user-input-confirm-ok-no').getAttribute('aria-checked')).toBe('true');
+    view.rerender(panel(true, true));
+    await act(async () => { fireEvent.click(screen.getByTestId('request-user-input-submit')); });
+    expect(host.requestUserInputSubmit).toHaveBeenCalledWith(id, { ok: { type: 'confirm', value: false } });
+    view.rerender(panel(true, false));
+    expect(screen.queryByTestId('request-user-input-submit')).toBeNull();
+    expect(host.requestUserInputSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it('Codex: a mounted AskUserQuestion suppresses only its own session’s fallback', async () => {
+    const raw = 'call_ask/1';
+    const row = toolMessage('AskUserQuestion', 'nimtc|call_ask%2F1|101|2', ASK_ARGS);
+    const prompt = { ...askPrompt, promptId: raw, data: { questionId: raw, questions: ASK_ARGS.questions } };
+    const panel = (rowSession: string) => (
+      <JotaiProvider store={store}>
+        <AskUserQuestionWidget message={row} sessionId={rowSession} isExpanded onToggle={() => {}} />
+        <PendingQuestionFallback sessionId={SESSION_ID} prompts={[prompt]} messages={rowSession === SESSION_ID ? [row] : []} />
+      </JotaiProvider>
+    );
+    const view = render(panel('another-session'));
+    const fallback = screen.getByTestId('pending-question-fallback');
+    const blue = fallback.querySelector('[data-option-label="Blue"]')!;
+    fireEvent.click(blue.querySelector('button') ?? blue);
+    view.rerender(panel(SESSION_ID));
+    expect(screen.queryByTestId('pending-question-fallback')).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByTestId('ask-user-question-submit')); });
+    expect(host.askUserQuestionSubmit).toHaveBeenCalledWith(row.toolCall.providerToolCallId, { 'Which color?': 'Blue' });
+    expect(host.askUserQuestionSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it('a superseded Codex row cannot hide a new question that reuses the raw item id', () => {
+    const old = toolMessage('AskUserQuestion', 'nimtc|item_0|100|1', ASK_ARGS);
+    const prompt = { ...askPrompt, promptId: 'item_0', data: { questionId: 'item_0', questions: ASK_ARGS.questions } };
+    render(
+      <JotaiProvider store={store}>
+        <AskUserQuestionWidget message={old} sessionId={SESSION_ID} isExpanded superseded onToggle={() => {}} />
+        <PendingQuestionFallback sessionId={SESSION_ID} prompts={[prompt]} messages={[old]} />
+      </JotaiProvider>,
+    );
+    expect(screen.getByTestId('pending-question-fallback').contains(screen.getByTestId('ask-user-question-submit'))).toBe(true);
+  });
+
   it('only prompts no row widget is showing are orphaned, and other prompt kinds are ignored', () => {
     const permission: PendingQuestionPrompt = { promptId: 'perm', promptType: 'permission_request', data: {}, createdAt: 3 };
     const mounted = new Set(['ask-orphan']);

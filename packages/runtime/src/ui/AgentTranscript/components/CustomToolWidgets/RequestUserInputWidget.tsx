@@ -47,7 +47,7 @@ import {
 } from 'lexical';
 
 import type { CustomToolWidgetProps } from './index';
-import { useRegisterQuestionWidget } from './questionWidgetMounts';
+import { questionStateKey, useRegisterQuestionWidget } from './questionWidgetMounts';
 import { interactiveWidgetHostAtom } from '../../../../store/atoms/interactiveWidgetHost';
 import {
   clearRequestUserInputDraft,
@@ -755,7 +755,7 @@ export const RequestUserInputWidget: React.FC<CustomToolWidgetProps> = ({ messag
   const lastPromptIdRef = useRef('');
   if (toolCall?.providerToolCallId) lastPromptIdRef.current = toolCall.providerToolCallId;
   const promptId = toolCall?.providerToolCallId || lastPromptIdRef.current;
-  useRegisterQuestionWidget(promptId);
+  const stateKey = questionStateKey(sessionId, promptId);
 
   const host = useAtomValue(interactiveWidgetHostAtom(sessionId));
   const args = useMemo(() => parseArgs(toolCall?.arguments), [toolCall?.arguments]);
@@ -778,8 +778,9 @@ export const RequestUserInputWidget: React.FC<CustomToolWidgetProps> = ({ messag
   const isSkipped = parsedResult?.reason === 'superseded' || (parsedResult === null && !isBlocked && superseded === true);
   const isCompleted = parsedResult !== null || isSkipped || isBlocked;
   const isPending = !isCompleted;
+  useRegisterQuestionWidget(sessionId, promptId, isPending);
 
-  const [draft, setDraft] = useAtom(requestUserInputDraftAtom(promptId));
+  const [draft, setDraft] = useAtom(requestUserInputDraftAtom(stateKey));
 
   // Prime the draft once per prompt KEY. Tracking which key was primed (not a
   // bare "primed once" boolean) keeps this key-aware: if the atom key changes
@@ -808,10 +809,10 @@ export const RequestUserInputWidget: React.FC<CustomToolWidgetProps> = ({ messag
   // Shared per tool call id, so every instance of this form agrees (#2126).
   const jotaiStore = useStore();
   const hasTranscriptResult = parsedResult !== null;
-  const submission = useAtomValue(hasTranscriptResult ? settledQuestionSubmissionAtom : questionSubmissionAtom(promptId));
+  const submission = useAtomValue(hasTranscriptResult ? settledQuestionSubmissionAtom : questionSubmissionAtom(stateKey));
   useEffect(() => {
-    if (hasTranscriptResult && promptId) retireQuestionSubmission(promptId);
-  }, [hasTranscriptResult, promptId]);
+    if (hasTranscriptResult && stateKey) retireQuestionSubmission(stateKey);
+  }, [hasTranscriptResult, stateKey]);
   const isSubmitting = submission.isSubmitting;
   const localResult = submission.localResult as { answers: Record<string, RequestUserInputAnswer>; cancelled?: boolean } | null;
   const hasResponded = localResult !== null;
@@ -825,13 +826,13 @@ export const RequestUserInputWidget: React.FC<CustomToolWidgetProps> = ({ messag
     if (!host || !args || hasResponded || !isPending || !allValid) return;
     const answers = draftToAnswers(args, draft);
     // Recorded as submitted only after main accepted it (#2126).
-    await runQuestionSubmission(jotaiStore, promptId, { answers }, () => host.requestUserInputSubmit(promptId, answers), () => clearRequestUserInputDraft(promptId));
-  }, [host, args, draft, promptId, hasResponded, isPending, allValid, jotaiStore]);
+    await runQuestionSubmission(jotaiStore, stateKey, { answers }, () => host.requestUserInputSubmit(promptId, answers), () => clearRequestUserInputDraft(stateKey));
+  }, [host, args, draft, promptId, stateKey, hasResponded, isPending, allValid, jotaiStore]);
 
   const handleCancel = useCallback(async () => {
     if (!host || hasResponded || !isPending) return;
-    await runQuestionSubmission(jotaiStore, promptId, { answers: {}, cancelled: true }, () => host.requestUserInputCancel(promptId), () => clearRequestUserInputDraft(promptId));
-  }, [host, promptId, hasResponded, isPending, jotaiStore]);
+    await runQuestionSubmission(jotaiStore, stateKey, { answers: {}, cancelled: true }, () => host.requestUserInputCancel(promptId), () => clearRequestUserInputDraft(stateKey));
+  }, [host, promptId, stateKey, hasResponded, isPending, jotaiStore]);
 
   if (!toolCall || !promptId) {
     if (toolCall) {

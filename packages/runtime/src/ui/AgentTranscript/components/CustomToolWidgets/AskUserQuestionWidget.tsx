@@ -31,7 +31,7 @@ import {
   WidgetStatusPill,
 } from './shared/InteractiveWidgetChrome';
 import { erroredQuestionOutcome, parseAnswers, parseCancelledResult } from './askUserQuestionResult';
-import { useRegisterQuestionWidget } from './questionWidgetMounts';
+import { questionStateKey, useRegisterQuestionWidget } from './questionWidgetMounts';
 
 // Shared with the feedback surfaces via InteractiveWidgetChrome; the glyph
 // itself stays local because it is this widget's identity.
@@ -118,7 +118,7 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
   const lastQuestionIdRef = useRef('');
   if (toolCall?.providerToolCallId) lastQuestionIdRef.current = toolCall.providerToolCallId;
   const questionId = toolCall?.providerToolCallId || lastQuestionIdRef.current;
-  useRegisterQuestionWidget(questionId);
+  const stateKey = questionStateKey(sessionId, questionId);
 
   // Get host from atom (set by SessionTranscript)
   const host = useAtomValue(interactiveWidgetHostAtom(sessionId));
@@ -156,10 +156,11 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
 
   const isCompleted = hasResult || isSkipped || isBlocked;
   const isPending = !isCompleted;
+  useRegisterQuestionWidget(sessionId, questionId, isPending);
 
   // Draft state lives in a jotai atomFamily keyed by questionId so it survives
   // component unmount -- session switches and virtual-scroll churn no longer lose it.
-  const [draft, setDraft] = useAtom(askUserQuestionDraftAtom(questionId));
+  const [draft, setDraft] = useAtom(askUserQuestionDraftAtom(stateKey));
   const { selections, otherSelected, otherText } = draft;
 
   // Prime the draft from parsed answers the first time we see this tool call.
@@ -194,10 +195,10 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
 
   // Shared per tool call id, so every instance of this form agrees (#2126).
   const jotaiStore = useStore();
-  const submission = useAtomValue(hasResult ? settledQuestionSubmissionAtom : questionSubmissionAtom(questionId));
+  const submission = useAtomValue(hasResult ? settledQuestionSubmissionAtom : questionSubmissionAtom(stateKey));
   useEffect(() => {
-    if (hasResult && questionId) retireQuestionSubmission(questionId);
-  }, [hasResult, questionId]);
+    if (hasResult && stateKey) retireQuestionSubmission(stateKey);
+  }, [hasResult, stateKey]);
   const isSubmitting = submission.isSubmitting;
   const localResult = submission.localResult as { answers: Record<string, string>; cancelled?: boolean } | null;
   const hasResponded = localResult !== null;
@@ -292,15 +293,15 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
     }
 
     // Recorded as submitted only after main accepted it (#2126).
-    await runQuestionSubmission(jotaiStore, questionId, { answers }, () => host.askUserQuestionSubmit(questionId, answers), () => clearAskUserQuestionDraft(questionId));
-  }, [host, questionId, questions, selections, otherSelected, otherText, hasResponded, isPending, jotaiStore]);
+    await runQuestionSubmission(jotaiStore, stateKey, { answers }, () => host.askUserQuestionSubmit(questionId, answers), () => clearAskUserQuestionDraft(stateKey));
+  }, [host, questionId, stateKey, questions, selections, otherSelected, otherText, hasResponded, isPending, jotaiStore]);
 
   // Handle cancel
   const handleCancel = useCallback(async () => {
     if (!host || hasResponded || !isPending) return;
 
-    await runQuestionSubmission(jotaiStore, questionId, { answers: {}, cancelled: true }, () => host.askUserQuestionCancel(questionId), () => clearAskUserQuestionDraft(questionId));
-  }, [host, questionId, hasResponded, isPending, jotaiStore]);
+    await runQuestionSubmission(jotaiStore, stateKey, { answers: {}, cancelled: true }, () => host.askUserQuestionCancel(questionId), () => clearAskUserQuestionDraft(stateKey));
+  }, [host, questionId, stateKey, hasResponded, isPending, jotaiStore]);
 
   // A question without a stable ID can't be submitted (host.askUserQuestionSubmit
   // keys off it) and draft state would collide with other no-ID widgets.
