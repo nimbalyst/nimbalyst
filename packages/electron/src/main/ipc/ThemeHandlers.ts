@@ -238,6 +238,20 @@ function reconcileActiveTheme(): void {
   updateWindowTitleBars();
 }
 
+/**
+ * Rediscover the user and built-in themes from scratch.
+ *
+ * `ThemeLoader.reload` clears every discovered theme and scans only the one
+ * folder it is given, so the built-in folder must be scanned again after it.
+ *
+ * Args:
+ *     userThemesDir (string): The user themes folder.
+ */
+async function rescanThemes(userThemesDir: string): Promise<void> {
+  await themeLoader.reload(userThemesDir);
+  await themeLoader.discoverThemes(await getBuiltInThemesDir());
+}
+
 /** Broadcast that the theme list changed so panels can refresh. */
 function broadcastThemeListChanged(): void {
   for (const win of BrowserWindow.getAllWindows()) {
@@ -378,7 +392,7 @@ export async function registerThemeHandlers() {
       await fs.cp(sourcePath, targetPath, { recursive: true });
 
       // Reload themes
-      await themeLoader.reload(userThemesDir);
+      await rescanThemes(userThemesDir);
 
       // Load the newly installed theme
       const result = await themeLoader.loadTheme(manifest.id);
@@ -420,7 +434,7 @@ export async function registerThemeHandlers() {
       await shell.trashItem(theme.path);
 
       // Reload themes
-      await themeLoader.reload(userThemesDir);
+      await rescanThemes(userThemesDir);
 
       return { success: true };
     } catch (err) {
@@ -434,10 +448,7 @@ export async function registerThemeHandlers() {
   // Reload themes (rescan directories)
   safeHandle('theme:reload', async () => {
     const userThemesDir = await getUserThemesDir();
-    const builtInThemesDir = await getBuiltInThemesDir();
-
-    await themeLoader.reload(userThemesDir);
-    await themeLoader.discoverThemes(builtInThemesDir);
+    await rescanThemes(userThemesDir);
 
     return { success: true };
   });

@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Installing or removing a theme no longer hides the built-in themes until a restart
 - Installed builds no longer open the Chrome DevTools debugging port, unless `NIMBALYST_CDP_PORT` is set.
 - Resetting or replacing a tracker type in a second project window asks for confirmation again, instead of deleting it unasked
 - A team tracker item that failed to save during sync is fetched again on the next connect, instead of staying missing on that device
