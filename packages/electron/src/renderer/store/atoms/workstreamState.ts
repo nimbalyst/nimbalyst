@@ -29,6 +29,7 @@ import { atomFamily } from '../debug/atomFamilyRegistry';
 import { store } from '@nimbalyst/runtime/store';
 import { isSameWorkstreamResource } from '../../../shared/workstreamResourceAppend';
 import { agentFilePlacementAtom, setAgentFilePlacementAtom } from './agentFilePlacement';
+import { agentRightPanelVisibleAtom, rememberAgentRightPanelVisibleAtom } from './agentRightPanelVisibility';
 
 // ============================================================
 // Utilities
@@ -307,7 +308,7 @@ export interface WorkstreamState {
 /**
  * Create default workstream state for a session ID.
  */
-function createDefaultState(id: string): WorkstreamState {
+function createDefaultState(id: string, filesSidebarVisible: boolean): WorkstreamState {
   return {
     id,
     type: 'single',
@@ -318,7 +319,7 @@ function createDefaultState(id: string): WorkstreamState {
     treeExpanded: null,
     layoutMode: 'transcript', // Start with transcript maximized
     splitRatio: 0.5,
-    filesSidebarVisible: true,
+    filesSidebarVisible,
     rightPanelMode: 'edited-files',
     lastAuxiliaryPanelMode: 'edited-files',
     fileViewerWidth: null,
@@ -453,7 +454,10 @@ export const workstreamStateAtom = atomFamily((workstreamId: string) =>
       const stored = map.get(workstreamId);
       // Deep merge with defaults ensures all fields have values, even nested ones.
       // This handles old persisted state that's missing newly added fields.
-      let state = deepMergeWorkstreamState(createDefaultState(workstreamId), stored);
+      let state = deepMergeWorkstreamState(
+        createDefaultState(workstreamId, get(agentRightPanelVisibleAtom)),
+        stored
+      );
 
       // Normalize/migrate editor tabs into typed resources. Legacy state stored
       // openFilePaths/activeFilePath; migrate it into kind:'file' resources so
@@ -482,7 +486,8 @@ export const workstreamStateAtom = atomFamily((workstreamId: string) =>
     // Write (supports partial updates)
     (get, set, update: Partial<WorkstreamState>) => {
       const map = new Map(get(workstreamStatesAtom));
-      const current = map.get(workstreamId) ?? createDefaultState(workstreamId);
+      const current = map.get(workstreamId)
+        ?? createDefaultState(workstreamId, get(agentRightPanelVisibleAtom));
       const updated = { ...current, ...update };
       // console.log(`[workstreamState] Updating workstream ${workstreamId}:`, JSON.stringify(update), '→', JSON.stringify(updated));
       map.set(workstreamId, updated);
@@ -526,11 +531,12 @@ export const setTreeExpandedForAtom = atom(
   (get, set, { ids, expanded }: { ids: readonly string[]; expanded: boolean }) => {
     const current = get(workstreamStatesAtom);
     const map = new Map(current);
+    const panelVisible = get(agentRightPanelVisibleAtom);
     const changed: string[] = [];
     for (const id of new Set(ids)) {
       const existing = map.get(id);
       if (existing?.treeExpanded === expanded) continue;
-      map.set(id, { ...(existing ?? createDefaultState(id)), treeExpanded: expanded });
+      map.set(id, { ...(existing ?? createDefaultState(id, panelVisible)), treeExpanded: expanded });
       changed.push(id);
     }
     if (!changed.length) return;
@@ -826,13 +832,14 @@ export const setWorkstreamSplitRatioAtom = atom(
 );
 
 /**
- * Toggle the files sidebar visibility for a workstream.
+ * The user showed or hid the files sidebar. New sessions start the same way.
  */
 export const toggleWorkstreamFilesSidebarAtom = atom(
   null,
   (get, set, workstreamId: string) => {
-    const current = get(workstreamFilesSidebarVisibleAtom(workstreamId));
-    set(workstreamStateAtom(workstreamId), { filesSidebarVisible: !current });
+    const visible = !get(workstreamFilesSidebarVisibleAtom(workstreamId));
+    set(workstreamStateAtom(workstreamId), { filesSidebarVisible: visible });
+    set(rememberAgentRightPanelVisibleAtom, visible);
   }
 );
 
@@ -1286,7 +1293,7 @@ export const transferSessionStateToWrapperAtom = atom(
 
     // Initialize sibling state (only when a sibling was created)
     if (siblingId) {
-      set(workstreamStateAtom(siblingId), createDefaultState(siblingId));
+      set(workstreamStateAtom(siblingId), createDefaultState(siblingId, get(agentRightPanelVisibleAtom)));
     }
   }
 );
@@ -1512,7 +1519,8 @@ export async function loadWorkstreamState(workstreamId: string): Promise<void> {
     const saved = workspaceState?.workstreamStates?.[workstreamId];
     if (saved) {
       const map = new Map(store.get(workstreamStatesAtom));
-      const current = map.get(workstreamId) ?? createDefaultState(workstreamId);
+      const current = map.get(workstreamId)
+        ?? createDefaultState(workstreamId, store.get(agentRightPanelVisibleAtom));
 
       // Only restore UI state fields, preserve hierarchy state
       // This prevents race conditions where persisted state overwrites

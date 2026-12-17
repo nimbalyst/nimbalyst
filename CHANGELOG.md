@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 <!-- Changes to existing functionality go here -->
+- In Agent Mode, a new session starts with the right pane open or closed, whichever you last chose, instead of always open
 - Gemini runs only on the Antigravity CLI, including coordinator sessions and read- or write-scoped child sessions; the Gemini usage meter shows the CLI's weekly and 5-hour quota per model group
 
 ### Fixed
