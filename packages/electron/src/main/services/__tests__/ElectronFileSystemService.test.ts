@@ -105,6 +105,57 @@ describe('ElectronFileSystemService', () => {
       );
     });
 
+    // promisified execFile rejects on any non-zero exit, with the exit code
+    // and the output it already printed on the error.
+    const exitError = (code: number, stdout: string) =>
+      Object.assign(new Error(`Command failed: rg (exit ${code})`), { code, stdout, stderr: '' });
+
+    // What ripgrep's --json prints after a search that ran, even with no match.
+    const summary = JSON.stringify({ type: 'summary', data: { stats: { matches: 0 } } });
+
+    it('reports no matches as an empty success (ripgrep exits 1)', async () => {
+      mockExecAsync.mockRejectedValue(exitError(1, `${summary}\n`));
+
+      const result = await service.searchFiles('nothing-matches', {});
+
+      expect(result).toEqual({ success: true, results: [], totalResults: 0 });
+    });
+
+    it('keeps the matches ripgrep found when some files could not be read (exit 2)', async () => {
+      const match = JSON.stringify({
+        type: 'match',
+        data: { path: { text: '/test/workspace/a.ts' }, line_number: 3, lines: { text: 'found\n' } },
+      });
+      mockExecAsync.mockRejectedValue(exitError(2, `${match}\n`));
+
+      const result = await service.searchFiles('found', {});
+
+      expect(result).toEqual({
+        success: true,
+        results: [{ file: 'a.ts', line: 3, content: 'found' }],
+        totalResults: 1,
+      });
+    });
+
+    it('keeps a bad pattern an error (ripgrep exits 2 and prints nothing)', async () => {
+      mockExecAsync.mockRejectedValue(exitError(2, ''));
+
+      const result = await service.searchFiles('foo[', {});
+
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('Command failed');
+    });
+
+    it('keeps a timed-out search an error', async () => {
+      mockExecAsync.mockRejectedValue(
+        Object.assign(new Error('Command failed: rg'), { code: null, signal: 'SIGTERM', killed: true, stdout: '' }),
+      );
+
+      const result = await service.searchFiles('slow', {});
+
+      expect(result.success).toBe(false);
+    });
+
     it('should handle search errors', async () => {
       mockExecAsync.mockRejectedValue(new Error('Command failed'));
 
