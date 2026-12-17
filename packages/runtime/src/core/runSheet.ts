@@ -123,6 +123,8 @@ function readStep(raw: unknown, index: number): RunSheetStep {
   if (owner !== undefined) step.owner = owner;
   const stage = text(raw.stage);
   if (stage !== undefined) step.stage = stage;
+  const progress = int(raw.progress);
+  if (progress !== undefined && progress >= 0 && progress <= 100) step.progress = progress;
   const evidence = text(raw.evidence);
   if (evidence !== undefined) step.evidence = evidence;
   if (raw.files !== undefined) step.files = textList(raw.files);
@@ -426,26 +428,35 @@ export function isUnresolvedFinding(finding: RunSheetFinding): boolean {
   return RUN_SHEET_UNRESOLVED_FINDING_STATES.includes(finding.state);
 }
 
+/** Keep the checklist and the document header in agreement, including for sheets with custom gates. */
+export function rollupRunSheetStep(block: RunSheetStepsBlock, step: RunSheetStep, inFixRound: boolean): RunSheetStepRollup {
+  const reached = stagesReached(block, step);
+  const blocked = step.stage === 'blocked';
+  const acceptedIndex = acceptedStageIndex(block);
+  // A full estimate can finish a simple checklist, but cannot certify a project-specific stage.
+  const simpleChecklist = block.stages.length === 2 && block.stages[0] === 'started' && block.stages[1] === 'done';
+  const complete = reached > acceptedIndex || (simpleChecklist && step.progress === 100);
+  const rollup: RunSheetStepRollup = {
+    id: step.id,
+    title: step.title,
+    reached,
+    stageCount: block.stages.length,
+    accepted: complete && !blocked && !inFixRound,
+    blocked,
+    inFixRound,
+  };
+  if (step.owner !== undefined) rollup.owner = step.owner;
+  if (!complete && !blocked && !inFixRound && step.progress && step.progress < 100) rollup.progress = step.progress;
+  return rollup;
+}
+
 export function rollupRunSheet(doc: RunSheetDoc): RunSheetRollup {
   const findings = doc.findings.flatMap((block) => block.items);
   const fixRound = new Set(findings.filter((finding) => isUnresolvedFinding(finding) && finding.step !== undefined).map((finding) => finding.step as string));
 
-  const steps: RunSheetStepRollup[] = doc.steps.flatMap((block) => {
-    const acceptedIndex = acceptedStageIndex(block);
-    return block.items.map((step) => {
-      const reached = stagesReached(block, step);
-      const rollup: RunSheetStepRollup = {
-        id: step.id,
-        title: step.title,
-        reached,
-        stageCount: block.stages.length,
-        accepted: reached > acceptedIndex && !fixRound.has(step.id),
-        inFixRound: fixRound.has(step.id),
-      };
-      if (step.owner !== undefined) rollup.owner = step.owner;
-      return rollup;
-    });
-  });
+  const steps = doc.steps.flatMap((block) =>
+    block.items.map((step) => rollupRunSheetStep(block, step, fixRound.has(step.id))),
+  );
 
   const rounds = new Map<number, number>();
   for (const finding of findings) {

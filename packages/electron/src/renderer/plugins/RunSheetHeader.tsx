@@ -23,13 +23,15 @@ function StepLink({ step, filePath, editor, index }: {
 }) {
   const live = useRunSheetSession(step.owner, filePath);
   const state = live?.state === 'waiting' ? 'Waiting'
+    : step.blocked ? 'Blocked'
     : step.inFixRound ? 'Needs review'
     : step.accepted ? 'Complete'
+    : step.progress !== undefined ? `${step.progress}%`
     : live?.state === 'running' ? 'Running'
     : step.reached ? 'In progress' : 'Planned';
   const label = `${step.title} — ${state}`;
   const color = state === 'Complete' ? 'bg-nim-success'
-    : state === 'Waiting' || state === 'Needs review' ? 'bg-nim-warning'
+    : state === 'Waiting' || state === 'Blocked' || state === 'Needs review' ? 'bg-nim-warning'
     : state === 'Planned' ? 'bg-nim-tertiary' : 'bg-nim-primary';
   return (
     <button type="button" title={label} aria-label={label} className="flex-1 min-w-0 py-2"

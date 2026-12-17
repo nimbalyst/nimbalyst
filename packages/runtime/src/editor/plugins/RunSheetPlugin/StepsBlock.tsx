@@ -5,13 +5,13 @@ import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext
 import { useLexicalEditable } from '@lexical/react/useLexicalEditable';
 import type { NodeKey } from 'lexical';
 
-import { acceptedStageIndex, parseStepsFence, runSheetEditTargets, setStepChildDone, stagesReached } from '../../../core/runSheet';
+import { acceptedStageIndex, parseStepsFence, rollupRunSheetStep, runSheetEditTargets, setStepChildDone } from '../../../core/runSheet';
 import type { RunSheetStep, RunSheetStepsBlock } from '../../../core/runSheetTypes';
 import { CheckGlyph, OwnerChip, RunSheetBroken, RunSheetFrame, writeBlockSource } from './RunSheetShared';
 import { useRunSheetSession } from './runSheetLive';
 import type { StepFixRound } from './editorFindings';
 
-type StepState = 'fix' | 'accepted' | 'active' | 'waiting' | 'planned';
+type StepState = 'fix' | 'accepted' | 'active' | 'waiting' | 'blocked' | 'planned';
 
 const CANNOT_WRITE_BACK = 'This child is written in a layout that cannot be changed from here. Edit the block to change it.';
 const CHILD_CHANGED = 'This child changed before your change was saved.';
@@ -46,39 +46,39 @@ function StepRow({
   onToggle: (stepId: string, index: number, done: boolean, title: string) => void;
 }): JSX.Element {
   const live = useRunSheetSession(step.owner, filePath);
-  const reached = stagesReached(block, step);
-  const accepted = reached > acceptedStageIndex(block);
-  // A person is needed first; then an open finding outranks any stage reached,
-  // including the accepted one, because the step is back in review.
-  const state: StepState =
-    live?.state === 'waiting'
-      ? 'waiting'
-      : fix
-        ? 'fix'
-        : accepted
-          ? 'accepted'
-          : reached > 0 || live?.state === 'running'
-            ? 'active'
-            : 'planned';
+  const { reached, accepted, blocked, progress } = rollupRunSheetStep(block, step, !!fix);
+  const state: StepState = live?.state === 'waiting' ? 'waiting'
+    : blocked ? 'blocked'
+    : fix ? 'fix'
+    : accepted ? 'accepted'
+    : reached > 0 || progress !== undefined || live?.state === 'running' ? 'active'
+    : 'planned';
+  const stage = accepted && reached <= acceptedStageIndex(block) ? 'done'
+    : step.stage ?? (progress !== undefined ? 'started' : 'planned');
   const children = step.steps ?? [];
-  const unknown = step.stage && !reached && step.stage !== 'planned';
+  const unknown = step.stage && !blocked && !reached && step.stage !== 'planned';
   return (
     <li className={`run-sheet-step run-sheet-step--${state}`} data-step-id={step.id} data-state={state} data-testid="run-sheet-step">
       <details className="run-sheet-step-details">
         <summary className="run-sheet-step-summary">
           <span className={`run-sheet-glyph run-sheet-glyph--${state}`} aria-label={state === 'accepted' ? 'Complete' : state}>
-            {state === 'accepted' ? <CheckGlyph /> : state === 'waiting' ? '?' : state === 'fix' ? '!' : null}
+            {state === 'accepted' ? <CheckGlyph />
+              : state === 'waiting' ? '?'
+              : state === 'fix' || state === 'blocked' ? '!'
+              : progress !== undefined ? <span className="run-sheet-progress-fill" style={{ height: `${progress}%` }} />
+              : null}
           </span>
           <span className="run-sheet-step-title select-text">
             {step.title || 'Untitled step'}
             {state === 'waiting' ? <span className="run-sheet-warning">Needs input</span> : null}
+            {state === 'blocked' ? <span className="run-sheet-warning">Blocked</span> : null}
             {fix ? <span className="run-sheet-warning run-sheet-fix-round">{fixRoundText(fix)}</span> : null}
             {unknown ? <span className="run-sheet-warning">Unknown stage &ldquo;{step.stage}&rdquo;</span> : null}
           </span>
-          {state === 'active' ? <span className="run-sheet-active-label">In progress</span> : null}
+          {state === 'active' ? <span className="run-sheet-active-label">{progress === undefined ? 'In progress' : `${progress}%`}</span> : null}
         </summary>
         <div className="run-sheet-step-meta">
-          <span>Step {step.id} · {step.stage || 'planned'}</span>
+          <span>Step {step.id} · {stage}</span>
           {step.owner ? <OwnerChip owner={step.owner} filePath={filePath} role="Owner" /> : null}
           {step.evidence ? <span className="run-sheet-evidence select-text">{step.evidence}</span> : null}
           {step.files?.length ? <span className="run-sheet-files select-text">{step.files.join(', ')}</span> : null}

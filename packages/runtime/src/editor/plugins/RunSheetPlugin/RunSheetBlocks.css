@@ -254,10 +254,17 @@ button.run-sheet-owner:hover {
 }
 
 .run-sheet-glyph--active {
+  overflow: hidden;
   border-color: var(--nim-primary);
 }
 
-.run-sheet-glyph--active::after {
+.run-sheet-progress-fill {
+  align-self: flex-end;
+  width: 100%;
+  background: var(--nim-primary);
+}
+
+.run-sheet-glyph--active:empty::after {
   content: '';
   width: 6px;
   height: 6px;
@@ -271,6 +278,7 @@ button.run-sheet-owner:hover {
   color: var(--nim-link);
 }
 
+.run-sheet-glyph--blocked,
 .run-sheet-glyph--waiting {
   border-color: var(--nim-warning);
   color: var(--nim-warning);

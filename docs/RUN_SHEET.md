@@ -30,7 +30,7 @@ runSheet: {}
 stages: [started, done]
 items:
   - { id: 1, title: Export selected notes, stage: done }
-  - { id: 2, title: Keep the folder structure, stage: started }
+  - { id: 2, title: Keep the folder structure, stage: started, progress: 60 }
   - { id: 3, title: Make links work offline, stage: planned }
 ```
 
@@ -52,7 +52,13 @@ If the user writes “Keep private notes out of the export,” preserve the note
 
 ## Checklist
 
-Use a `steps` block. Keep future work at `planned`, use `started` for work underway and mark an outcome `done` once verified. Group related tasks by outcome. Projects can customize stages and completion in `.nimbalyst/templates/run-sheet.md`. For example, a project can set `stages: [built, reviewed, gated, committed]` and `acceptedAt: gated`.
+Use a `steps` block. Keep future work at `planned`, use `started` for work underway and mark an outcome `done` once verified. Group related tasks by outcome.
+
+Estimate how much of a longer outcome is ready. Update only at milestones, usually by 10 points or more. Skip estimates when uncertain. An active step then reads “In progress”. A blocker, request for input or unresolved finding takes priority over the estimate.
+
+Use 100 only after verification. On the default checklist it shows a checkmark, just like `stage: done`. The header counts completed outcomes regardless of their size. Custom workflows still require their acceptance stage.
+
+Projects can customize stages and completion in `.nimbalyst/templates/run-sheet.md`. For example, a project can set `stages: [built, reviewed, gated, committed]` and `acceptedAt: gated`.
 
 | Field | Meaning |
 | --- | --- |
@@ -61,7 +67,8 @@ Use a `steps` block. Keep future work at `planned`, use `started` for work under
 | `items[].id` | Stable id. Read as a string. Findings and change markers refer to it. |
 | `items[].title` | One line. |
 | `items[].owner` | Optional session link. Use a session id or `this` for the coordinator when the user would want to open that conversation. |
-| `items[].stage` | The highest stage reached. Absent, `planned`, or a name not in `stages` means none. |
+| `items[].stage` | The highest stage reached. Use `planned` before starting or `blocked` when work cannot continue. |
+| `items[].progress` | Optional whole percentage from 0 to 100. For example, `progress: 60` shows a partially filled checkbox and 60%. |
 | `items[].evidence` | Optional short result that helps the user verify the outcome. |
 | `items[].files` | Optional paths or globs for the user to inspect, relative to the folder that holds `nimbalyst-local/` (the worktree, when the sheet lives in one). A sibling repository is `../name/...`. |
 | `items[].steps` | Child steps, one level only: `title` and `done`. |

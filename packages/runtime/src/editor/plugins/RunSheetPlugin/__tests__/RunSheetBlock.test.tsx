@@ -143,6 +143,33 @@ describe('run sheet blocks', () => {
     ]);
   });
 
+  it('shows estimates on active steps, keeping completion, blockers and requests for input visible', () => {
+    onPage(PATH);
+    const source = `stages: [started, done]
+items:
+  - {id: a, title: Export, progress: 70}
+  - {id: b, title: Check, stage: started}
+  - {id: c, title: Publish, progress: 100}
+  - {id: d, title: Confirm, stage: blocked, progress: 60}
+  - {id: e, title: Review, owner: reviewer, stage: started, progress: 40}`;
+    renderBlock('steps', source);
+    const [active, unknown, complete, blocked, review] = screen.getAllByTestId('run-sheet-step');
+    expect(active.textContent).toContain('70%');
+    expect(unknown.textContent).toContain('In progress');
+    expect(complete.getAttribute('data-state')).toBe('accepted');
+    expect(complete.textContent).not.toContain('%');
+    expect(blocked.textContent).toContain('Blocked');
+    expect(blocked.textContent).not.toContain('%');
+    expect(review.textContent).toContain('40%');
+    const { host } = makeHost({ reviewer: { sessionId: 'reviewer', exists: true, state: 'waiting' } });
+    act(() => setRunSheetHost(host));
+    expect(review.textContent).toContain('Needs input');
+    expect(review.textContent).not.toContain('%');
+    act(() => setRunSheetHost(null));
+    expect(review.textContent).toContain('40%');
+    expect(editorState.nodes.get('k1')?.source).toBe(source);
+  });
+
   it('disables a child checkbox whose layout cannot be written back', () => {
     renderBlock('steps', 'stages: [a]\nkids: &kids\n  - { title: Shared }\nitems:\n  - id: 1\n    title: T\n    steps: *kids');
     const check = screen.getByTestId('run-sheet-child-check') as HTMLInputElement;
@@ -213,7 +240,7 @@ describe('run sheet blocks', () => {
 
   it('marks a step with an unresolved finding as in a fix round, even past the accepted stage, with no host', () => {
     addNode('f1', 'findings', 'items:\n  - { id: R8, round: 3, step: 2, state: open, text: Pruned }');
-    renderBlock('steps', STEPS);
+    renderBlock('steps', STEPS.replace('stage: built', 'stage: built\n    progress: 60'));
     const [server, contract] = screen.getAllByTestId('run-sheet-step');
     expect(server.getAttribute('data-state')).toBe('fix');
     expect(server.textContent).toContain('Fix round 3, 1 open finding');
@@ -222,8 +249,10 @@ describe('run sheet blocks', () => {
     mutateFindings('f1', 'items:\n  - { id: R8, round: 3, step: 2, state: verified, text: Pruned }');
     expect(screen.getAllByTestId('run-sheet-step')[0].getAttribute('data-state')).toBe('accepted');
 
+    expect(contract.textContent).toContain('60%');
     mutateFindings('f2', 'items:\n  - { id: R9, step: 3, state: fixed, text: Again }');
     expect(screen.getAllByTestId('run-sheet-step')[1].getAttribute('data-state')).toBe('fix');
+    expect(contract.textContent).not.toContain('60%');
   });
 
   it('does not let an open Edit draft overwrite a body that changed meanwhile', () => {

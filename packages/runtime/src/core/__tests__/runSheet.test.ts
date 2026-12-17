@@ -118,6 +118,14 @@ describe('fence parsers', () => {
     ]);
   });
 
+  it('reads whole percentages and ignores bad estimates without losing the checklist', () => {
+    const values = ['0', '70', '100', '-1', '101', '3.5', 'abc', '70%'];
+    const parsed = parseStepsFence('stages: [started, done]\nitems:\n' +
+      values.map((value, id) => `  - {id: ${id}, progress: ${value}}`).join('\n'));
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(parsed.value.items.map(step => step.progress)).toEqual([0, 70, 100, undefined, undefined, undefined, undefined, undefined]);
+  });
+
   it('keeps an unquoted gate time and an all-digit commit id as strings', () => {
     const parsed = parseShipFence(`repos:
   - repo: nimbalyst-collab
@@ -193,6 +201,32 @@ describe('parseRunSheet', () => {
 });
 
 describe('rollupRunSheet', () => {
+  it('counts completed outcomes without averaging estimates or bypassing blockers and custom gates', () => {
+    const doc = parseRunSheet(`\`\`\`steps
+stages: [started, done]
+items:
+  - {id: a, progress: 70}
+  - {id: b, stage: started, progress: 100}
+  - {id: c, stage: done, progress: 30}
+  - {id: d, stage: blocked, progress: 100}
+  - {id: e, progress: 100}
+\`\`\`
+\`\`\`findings
+items:
+  - {id: R1, step: e, state: open, text: Check output}
+\`\`\`
+\`\`\`steps
+stages: [built, gated, committed]
+acceptedAt: gated
+items:
+  - {id: f, stage: built, progress: 100}
+\`\`\``);
+    const rollup = rollupRunSheet(doc);
+    expect(rollup.acceptedSteps).toBe(2);
+    expect(rollup.steps.filter(step => step.accepted).map(step => step.id)).toEqual(['b', 'c']);
+    expect(rollup.steps[0].progress).toBe(70);
+  });
+
   it('counts accepted steps per block against that block’s own stages and acceptedAt', () => {
     const doc = parseRunSheet(`# E
 

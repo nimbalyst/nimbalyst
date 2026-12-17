@@ -38,6 +38,8 @@ export interface RunSheetStep {
    * `planned`, or a name not in `stages` all mean no stage reached.
    */
   stage?: string;
+  /** Optional coordinator estimate, in whole percentage points (0–100). */
+  progress?: number;
   evidence?: string;
   /**
    * Paths or globs this step owns, relative to the root the sheet lives in
@@ -150,6 +152,9 @@ export interface RunSheetStepRollup {
   reached: number;
   stageCount: number;
   accepted: boolean;
+  blocked: boolean;
+  /** Partial estimate for an active step, when available. */
+  progress?: number;
   /** An unresolved finding names this step. */
   inFixRound: boolean;
 }
