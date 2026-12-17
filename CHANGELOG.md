@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- Extensions can show their own widget for their tool calls in the agent transcript
 
 ### Changed
 <!-- Changes to existing functionality go here -->

@@ -154,6 +154,7 @@ import { autoCommitEnabledAtom, setAutoCommitEnabledAtom } from '../../store/ato
 import { settingAtom } from '../../store/atoms/settingAtomFamily';
 import { diffPeekSizeAtom, setDiffPeekSizeAtom } from '../../store/atoms/diffPeekSizeAtoms';
 import { registerSessionWorkspace, loadInitialSessionFileState } from '../../store/listeners/fileStateListeners';
+import { openProjectsAtom } from '../../store/atoms/openProjects';
 import { sessionFileEditsAtom } from '../../store/atoms/sessionFiles';
 import { SESSION_PHASE_COLUMNS, setSessionPhaseAtom, type SessionPhase } from '../../store/atoms/sessionKanban';
 import { mergeRestoredPromptIntoDraft } from '../../../shared/restoredDraft';
@@ -435,6 +436,8 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   const [currentModel, setCurrentModel] = useAtom(sessionModelAtom(sessionId));
   const [isArchived, setIsArchived] = useAtom(sessionArchivedAtom(sessionId));
   const [isProcessing, setIsProcessing] = useAtom(sessionProcessingAtom(sessionId));
+  const openProjects = useAtomValue(openProjectsAtom);
+  const ownsExtensionToolTurn = openProjects.some(project => project.path === workspacePath);
   const hasPendingInteractivePrompt = useAtomValue(sessionHasPendingInteractivePromptAtom(sessionId));
   const backgroundTasks = useAtomValue(sessionBackgroundTasksAtom(sessionId));
   const worktreeId = useAtomValue(sessionWorktreeIdAtom(sessionId));
@@ -2325,6 +2328,9 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       },
 
       // Common operations
+      ownsExtensionToolWindow: () => window.electronAPI.invoke(
+        'extensions:owns-tool-window', workspacePath, sessionWorktreePath ?? undefined,
+      ),
       openFile: async (filePath: string) => {
         if (onFileClick) {
           onFileClick(filePath);
@@ -2376,6 +2382,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       getAttachmentStagingGitignoreStatus: (...args) => liveHostRef.current!.getAttachmentStagingGitignoreStatus!(...args),
       retryAttachmentStaging: (...args) => liveHostRef.current!.retryAttachmentStaging!(...args),
       openAttachmentSettings: (...args) => liveHostRef.current!.openAttachmentSettings!(...args),
+      ownsExtensionToolWindow: () => liveHostRef.current!.ownsExtensionToolWindow!(),
       openFile: (...args) => liveHostRef.current!.openFile(...args),
       openPage: (...args) => liveHostRef.current!.openPage!(...args),
       revealCommandTerminal: (...args) => liveHostRef.current!.revealCommandTerminal!(...args),
@@ -2386,7 +2393,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     return () => {
       unregisterInteractiveWidgetHost(sessionId, proxy);
     };
-  }, [sessionId, workspacePath, worktreeId]);
+  }, [sessionId, workspacePath, worktreeId, sessionWorktreePath]);
 
   // Feature flags
   const enableSlashCommands = supportsWorkspaceSlashCommands(provider);
@@ -2755,6 +2762,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
             sessionData={sessionData}
             todos={todos}
             isProcessing={isLoading}
+            ownsExtensionToolTurn={ownsExtensionToolTurn}
             hasPendingInteractivePrompt={hasPendingInteractivePrompt}
             pendingQuestionPrompts={pendingPrompts}
             apiRetry={apiRetry}

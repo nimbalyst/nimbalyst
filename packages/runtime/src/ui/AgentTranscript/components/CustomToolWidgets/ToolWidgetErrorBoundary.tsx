@@ -3,27 +3,39 @@ import React from 'react';
 interface Props {
   children: React.ReactNode;
   toolName?: string;
+  fallback?: React.ReactNode;
+  resetKey?: unknown;
 }
 
 interface State {
   error: Error | null;
   showDetails: boolean;
+  resetKey?: unknown;
 }
 
 export class ToolWidgetErrorBoundary extends React.Component<Props, State> {
   constructor(props: Props) {
     super(props);
-    this.state = { error: null, showDetails: false };
+    this.state = { error: null, showDetails: false, resetKey: props.resetKey };
   }
 
-  static getDerivedStateFromError(error: Error): Partial<State> {
-    return { error };
+  static getDerivedStateFromProps(props: Props, state: State): Partial<State> | null {
+    return props.resetKey === state.resetKey ? null :
+      { error: null, showDetails: false, resetKey: props.resetKey };
   }
 
-  componentDidCatch(error: Error, errorInfo: React.ErrorInfo): void {
+  static getDerivedStateFromError(error: unknown): Partial<State> {
+    return { error: error instanceof Error ? error : new Error(typeof error === 'string' ? error : 'Unknown widget error') };
+  }
+
+  componentDidCatch(error: unknown, errorInfo: React.ErrorInfo): void {
     console.error(
       `[ToolWidgetErrorBoundary] Widget "${this.props.toolName ?? 'unknown'}" crashed:`,
-      { error: error.message, stack: error.stack, componentStack: errorInfo.componentStack }
+      {
+        error: error instanceof Error ? error.message : error,
+        stack: error instanceof Error ? error.stack : undefined,
+        componentStack: errorInfo.componentStack,
+      }
     );
   }
 
@@ -49,6 +61,7 @@ export class ToolWidgetErrorBoundary extends React.Component<Props, State> {
   render(): React.ReactNode {
     const { error, showDetails } = this.state;
     if (!error) return this.props.children;
+    if (this.props.fallback !== undefined) return this.props.fallback;
 
     return (
       <div

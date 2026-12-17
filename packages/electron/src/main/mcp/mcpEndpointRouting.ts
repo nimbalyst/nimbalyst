@@ -20,6 +20,8 @@ import {
   MCP_CORE,
   CORE_ALWAYS_LOAD_TOOLS,
 } from "@nimbalyst/runtime/ai/server";
+import { extensionShortNameFromId } from "@nimbalyst/runtime/ai/server/services/mcpTopology";
+export { extensionShortNameFromId };
 
 /** Which server a given endpoint path is serving. */
 export type McpEndpointSelection =
@@ -71,12 +73,6 @@ export function resolveMcpEndpoint(
 
   // Unknown /mcp/<x> — be forgiving and serve the full surface.
   return { kind: "legacy" };
-}
-
-/** Extension id (`com.nimbalyst.excalidraw`) → short-name (`excalidraw`). */
-export function extensionShortNameFromId(extensionId: string): string {
-  const parts = extensionId.split(".");
-  return parts[parts.length - 1] || extensionId;
 }
 
 interface NamedToolSchema {

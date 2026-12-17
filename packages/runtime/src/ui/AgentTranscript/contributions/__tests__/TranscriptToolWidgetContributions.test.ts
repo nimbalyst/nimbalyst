@@ -31,6 +31,25 @@ describe('TranscriptToolWidgetContributions', () => {
     expect(getTranscriptToolWidget('Foo')).toBe(Foo);
   });
 
+  it('resolves extension widgets only by their exact advertised name', () => {
+    const extensionWidget = widget('Extension');
+    const builtIn = widget('Built-in');
+    const toolName = 'mcp__nimbalyst-fixture__AskUserQuestion';
+    setTranscriptToolWidgets('built-in', { AskUserQuestion: builtIn });
+    setTranscriptToolWidgets('extension:com.test.fixture', { [toolName]: extensionWidget });
+
+    expect(getTranscriptToolWidget(toolName)).toBe(extensionWidget);
+    expect(getTranscriptToolWidget('AskUserQuestion')).toBe(builtIn);
+    expect(getTranscriptToolWidget('mcp__nimbalyst__AskUserQuestion')).toBe(builtIn);
+    const otherToolName = 'mcp__nimbalyst-other__AskUserQuestion';
+    const otherWidget = widget('Other extension');
+    setTranscriptToolWidgets('extension:com.test.other', { [otherToolName]: otherWidget });
+    expect(getTranscriptToolWidget(otherToolName)).toBe(otherWidget);
+    expect(getTranscriptToolWidget(`mcp__nimbalyst__${toolName}`)).toBeUndefined();
+    expect(getTranscriptToolWidget(`mcp__external__${toolName}`)).toBeUndefined();
+    expect(getTranscriptToolWidget('mcp__external__AskUserQuestion')).toBe(builtIn);
+  });
+
   it('strips the mcp__nimbalyst__ prefix before looking up', () => {
     const Foo = widget('Foo');
     setTranscriptToolWidgets('built-in', { Foo });

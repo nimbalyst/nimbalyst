@@ -81,6 +81,16 @@ hidden-editor lifecycle while preserving useful editor-writing tools like
 Excalidraw diagram edits. New extension tools should always set
 `ExtensionAITool.access`; `readOnly` is a deprecated compatibility flag.
 
+## AI Tool Transcript Widgets
+
+Add a React component as `transcriptWidget` on a tool in the renderer module's `aiTools` export. Desktop transcripts render it for that tool's exact advertised MCP name. The host removes its registration when the extension is disabled or reloaded. A widget render error falls back to the ordinary tool card. OpenCode, mobile, web, and exported transcripts use the ordinary card. A user MCP server configured with the same `nimbalyst-<short>` key replaces the extension server for that session.
+
+On unload, the host awaits the renderer extension's `deactivate()` hook for at most 5 seconds before disposing its subscriptions and other resources.
+
+The extension SDK exports `ExtensionToolWidgetProps` and `ExtensionToolWidgetHost`. Widgets receive tool arguments and the available result text, plus session and workspace context. `isLive` identifies the current, still-running call in its execution window. Inherited calls use the ordinary history card. `host.openFile(path)` works on historical cards too. `submit` and `cancel` are optional and reserved for calls awaiting input. `sendMessage` currently rejects with a “not available yet” error. The `status` union can gain new values.
+
+Transcript rows can unmount when scrolled out of view. Use the call's arguments and result to reconstruct the widget after remounting. See the [extension SDK AI tools reference](../packages/extension-sdk-docs/api-reference.md#ai-tools).
+
 ## Which Project a Call Acts On
 
 A window can have several projects open in its rail, so the on-screen project is a guess for anything that is not a direct click. Background and agent-initiated work names its project (#544, #1299).

@@ -90,6 +90,12 @@ export interface CustomToolWidgetProps {
    * the question is closed even if no terminal result was written for it.
    */
   superseded?: boolean;
+  /** A newer event carries the same provider call id. */
+  supersededToolCall?: boolean;
+  /** Open a file from this transcript when a session host is unavailable. */
+  onOpenFile?: (path: string) => void;
+  /** The ordinary card to show if an extension widget throws. */
+  fallback?: React.ReactNode;
   // Note: Interactive widgets read their host from interactiveWidgetHostAtom(sessionId)
   // No host prop needed - avoids prop drilling through the component tree
 }
@@ -277,8 +283,8 @@ export const CUSTOM_TOOL_WIDGETS: CustomToolWidgetRegistry = BUILT_IN_TOOL_WIDGE
  *     / `powershell -Command` invocation persisted from a historical
  *     session, render it with the bash widget.
  *
- * Steps 1-3 are delegated to the transcript widget registry so extensions
- * can override or add widgets; step 4 stays local because it is bash-only
+ * Steps 1-3 are delegated to the transcript widget registry. Extension widgets
+ * only match a full name; step 4 stays local because it is bash-only
  * back-compat tied to the regex constants in this file.
  *
  * @param toolName The name of the tool from the message

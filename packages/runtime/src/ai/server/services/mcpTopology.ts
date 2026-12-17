@@ -348,6 +348,28 @@ export function extensionServerConfigKey(extensionShortName: string): string {
   return `${MCP_SERVER_CONFIG_PREFIX}${extensionShortName}`;
 }
 
+/** Extension id (`com.nimbalyst.excalidraw`) to its MCP server's short name. */
+export function extensionShortNameFromId(extensionId: string): string {
+  const parts = extensionId.split('.');
+  return parts[parts.length - 1] || extensionId;
+}
+
+/** Extension renderer tools with bare names acquire the extension's namespace. */
+export function namespaceExtensionToolName(extensionId: string, toolName: string): string {
+  return toolName.includes('.') ? toolName : `${extensionShortNameFromId(extensionId)}.${toolName}`;
+}
+
+/** The advertised MCP tool schema name replaces namespace dots with underscores. */
+export function sanitizeExtensionMcpToolName(name: string): string {
+  return name.replace(/\./g, '_');
+}
+
+/** Fully-qualified MCP name for an already namespaced extension tool. */
+export function extensionMcpToolFullName(extensionId: string, namespacedName: string): string {
+  const configKey = extensionServerConfigKey(extensionShortNameFromId(extensionId));
+  return `mcp__${configKey}__${sanitizeExtensionMcpToolName(namespacedName)}`;
+}
+
 /** Endpoint path for an extension's server, e.g. `/mcp/ext/excalidraw`. */
 export function extensionServerEndpointPath(extensionShortName: string): string {
   return `${MCP_EXTENSION_ENDPOINT_PREFIX}${extensionShortName}`;

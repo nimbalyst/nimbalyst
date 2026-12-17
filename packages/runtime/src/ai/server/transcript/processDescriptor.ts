@@ -32,6 +32,7 @@ export function stampPromptSource(desc: CanonicalEventDescriptor, msg: Pick<RawM
   }
   const origin = msg.metadata.promptOrigin;
   if (typeof origin === 'string' && origin) desc.promptOrigin = origin;
+  else if (msg.metadata.deliveredMidTurn === true) desc.promptOrigin = 'steer';
   return desc;
 }
 

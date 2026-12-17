@@ -19,6 +19,7 @@ import {
 } from './CustomToolWidgets';
 import { InheritedToolCard } from './InheritedToolCard';
 import { useTranscriptToolWidgetRegistryVersion } from '../contributions';
+import { isExtensionTranscriptToolWidget } from '../contributions/TranscriptToolWidgetContributions';
 import { ToolCallChanges } from './ToolCallChanges';
 
 /**
@@ -86,6 +87,8 @@ export interface TranscriptToolCardProps {
   skipped?: boolean;
   shared: TranscriptToolShared;
   subagentContext?: SubagentChildContext;
+  /** Render the ordinary card when an extension widget crashes. */
+  skipCustomWidget?: boolean;
 }
 
 /** The id `expandedTools` is keyed by. */
@@ -608,6 +611,7 @@ export const TranscriptToolCard = React.memo(function TranscriptToolCard({
   skipped,
   shared,
   subagentContext,
+  skipCustomWidget,
 }: TranscriptToolCardProps): JSX.Element | null {
   // The card is memoized, so it subscribes to the widget registry itself:
   // extension enable/disable must swap widgets without a session reload.
@@ -636,7 +640,7 @@ export const TranscriptToolCard = React.memo(function TranscriptToolCard({
     [providerToolCallId, createdAtMs, loadToolCallDiffs]
   );
 
-  const CustomWidget = tool?.toolName ? getCustomToolWidget(tool.toolName) : undefined;
+  const CustomWidget = !skipCustomWidget && tool?.toolName ? getCustomToolWidget(tool.toolName) : undefined;
 
   // Codex `file_change` carries its patch text in the tool arguments, so it
   // renders as a red/green diff without any main-side enrichment.
@@ -675,23 +679,43 @@ export const TranscriptToolCard = React.memo(function TranscriptToolCard({
   }
 
   if (CustomWidget) {
+    const isExtension = isExtensionTranscriptToolWidget(tool.toolName);
+    const fallback = isExtension ? (
+      <TranscriptToolCard
+        toolMsg={toolMsg}
+        toolIndex={toolIndex}
+        depth={depth}
+        isExpanded={isExpanded}
+        superseded={superseded}
+        skipped={skipped}
+        shared={shared}
+        subagentContext={subagentContext}
+        skipCustomWidget
+      />
+    ) : undefined;
+    const widget = (
+      <CustomWidget
+        message={widgetMsg}
+        isExpanded={isExpanded}
+        onToggle={onToggle}
+        workspacePath={workspacePath}
+        sessionId={sessionId}
+        readFile={readFile}
+        loadToolCallDiffs={lazyDiffLoader}
+        superseded={skipped}
+        supersededToolCall={superseded}
+        onOpenFile={onOpenFile}
+        fallback={fallback}
+      />
+    );
     return (
       <div
         data-transcript-tool-id={depth === 0 && !superseded ? tool.providerToolCallId : undefined}
         className={`rich-transcript-tool-container mb-2 ${depth > 0 ? 'nested ml-0' : ''}`}
         style={{ marginLeft: depth > 0 ? '1rem' : '0' }}
       >
-        <ToolWidgetErrorBoundary toolName={tool.toolName}>
-          <CustomWidget
-            message={widgetMsg}
-            isExpanded={isExpanded}
-            onToggle={onToggle}
-            workspacePath={workspacePath}
-            sessionId={sessionId}
-            readFile={readFile}
-            loadToolCallDiffs={lazyDiffLoader}
-            superseded={skipped}
-          />
+        <ToolWidgetErrorBoundary toolName={tool.toolName} fallback={fallback} resetKey={CustomWidget}>
+          {widget}
         </ToolWidgetErrorBoundary>
       </div>
     );

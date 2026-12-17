@@ -838,7 +838,7 @@ export interface ExtensionModule {
   /** Called when extension is activated */
   activate?: (context: ExtensionContext) => void | Promise<void>;
 
-  /** Called when extension is deactivated */
+  /** Called on unload. The host waits up to 5 seconds before disposing resources. */
   deactivate?: () => void | Promise<void>;
 
   /** React components exported by the extension */
@@ -948,6 +948,38 @@ export type ExtensionAIToolAccess =
       kind: 'editor-write';
     };
 
+/** Session-scoped operations exposed to an extension's transcript widget. */
+export interface ExtensionToolWidgetHost {
+  /** Present only while the host accepts input for this call. */
+  submit?(result: unknown): Promise<void>;
+  /** Present only while the host accepts input for this call. */
+  cancel?(reason?: string): Promise<void>;
+  /** Rejects until widget-to-session messaging is supported. */
+  sendMessage(text: string): Promise<{ queuedPromptId: string }>;
+  openFile(path: string): void;
+}
+
+/** Stable props for an extension's transcript tool widget. */
+export interface ExtensionToolWidgetProps {
+  toolCall: {
+    id: string;
+    arguments: Record<string, unknown>;
+    /** This status union can gain new values. */
+    status: 'running' | 'awaiting-input' | 'completed' | 'error' | 'cancelled';
+    /** Handler output for interactive tools. */
+    presented?: unknown;
+    result?: string;
+    isError?: boolean;
+  };
+  sessionId: string;
+  workspacePath?: string;
+  /** Whether this is the current, still-running call in its execution window. */
+  isLive: boolean;
+  isExpanded: boolean;
+  onToggle(): void;
+  host: ExtensionToolWidgetHost;
+}
+
 /**
  * AI tool definition from an extension.
  */
@@ -957,6 +989,9 @@ export interface ExtensionAITool {
 
   /** Description for the AI */
   description: string;
+
+  /** Renders calls to this tool in the desktop transcript. */
+  transcriptWidget?: ComponentType<ExtensionToolWidgetProps>;
 
   /**
    * JSON Schema for tool parameters.

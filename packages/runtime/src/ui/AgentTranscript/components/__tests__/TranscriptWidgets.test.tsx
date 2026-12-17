@@ -23,6 +23,9 @@ import { createStore, Provider as JotaiProvider } from 'jotai';
 import type { TranscriptViewMessage } from '../../../../ai/server/transcript/TranscriptProjector';
 import type { CustomToolWidgetProps } from '../CustomToolWidgets/index';
 import type { InteractiveWidgetHost } from '../CustomToolWidgets/InteractiveWidgetHost';
+import type { ExtensionToolWidgetProps } from '@nimbalyst/extension-sdk';
+import { adaptExtensionToolWidget } from '../../contributions/ExtensionToolWidgetAdapter';
+import { clearTranscriptToolWidgets, setTranscriptToolWidgets } from '../../contributions/TranscriptToolWidgetContributions';
 import { exitPlanModeDenialReason } from '../../../../ai/exitPlanModeDeferral';
 import { store as globalStore } from '../../../../store/store';
 import { setInteractiveWidgetHost } from '../../../../store/atoms/interactiveWidgetHost';
@@ -2203,6 +2206,106 @@ describe('ToolCallChanges', () => {
 // ============================================================================
 // UpdateSessionMetaWidget Tests
 // ============================================================================
+
+describe('extension transcript tool widgets', () => {
+  const source = 'extension:com.example.fixture';
+  const name = 'mcp__nimbalyst-fixture__fixture_inspect';
+
+  it('renders the ordinary tool arguments and result after an extension widget crashes', async () => {
+    const { TranscriptToolCard } = await import('../TranscriptToolCard');
+    const crash = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const widget = adaptExtensionToolWidget(() => { throw new Error('fixture widget crashed'); });
+    setTranscriptToolWidgets(source, { [name]: widget });
+    try {
+      render(<Wrapper><TranscriptToolCard
+        toolMsg={makeToolMessage(name, { item: 'fixture input' }, 'fixture tool result')}
+        toolIndex={0}
+        depth={0}
+        isExpanded
+        superseded={false}
+        shared={{ sessionId: 'fixture', onToggleTool: () => {} }}
+      /></Wrapper>);
+
+      expect((await screen.findByText('fixture tool result')).textContent).toBe('fixture tool result');
+      expect(screen.getByText('fixture input').textContent).toBe('fixture input');
+      expect(crash).toHaveBeenCalledWith(
+        expect.stringContaining(`Widget "${name}" crashed`),
+        expect.objectContaining({ error: 'fixture widget crashed' }),
+      );
+    } finally {
+      rtl.act(() => clearTranscriptToolWidgets(source));
+      crash.mockRestore();
+    }
+  });
+
+  it('passes stable call data and opens files from historical cards', async () => {
+    const { TranscriptToolCard } = await import('../TranscriptToolCard');
+    const seen = vi.fn<(props: ExtensionToolWidgetProps) => null>(() => null);
+    const widget = adaptExtensionToolWidget(seen);
+    const tool = makeToolMessage(name, { item: 'fixture input' }, undefined, { sequence: 10 });
+    const store = createStore();
+    const openFile = vi.fn(async () => undefined);
+    const sessionId = 'fixture-local';
+    const onToggleTool = vi.fn();
+    const card = (message: TranscriptViewMessage) => (
+      <JotaiProvider store={store}>
+        <TranscriptToolCard toolMsg={message} toolIndex={0} depth={0} isExpanded={false} superseded={false}
+          shared={{ sessionId, workspacePath: '/fixture', onToggleTool }} />
+      </JotaiProvider>
+    );
+    const { interactiveWidgetHostAtom } = await import('../../../../store/atoms/interactiveWidgetHost');
+    setTranscriptToolWidgets(source, { [name]: widget });
+    try {
+      const { rerender } = render(card(tool));
+      expect(seen.mock.lastCall?.[0].isLive).toBe(false);
+      const local = { openFile };
+      await rtl.act(async () => store.set(interactiveWidgetHostAtom(sessionId), local as unknown as InteractiveWidgetHost));
+      const live = seen.mock.lastCall![0];
+      expect(live).toMatchObject({
+        sessionId,
+        workspacePath: '/fixture',
+        isLive: false,
+        isExpanded: false,
+        toolCall: { id: tool.toolCall?.providerToolCallId, arguments: { item: 'fixture input' }, status: 'running' },
+      });
+      live.onToggle();
+      expect(onToggleTool).toHaveBeenCalledWith(tool.toolCall?.providerToolCallId);
+      live.host.openFile('/fixture/file.md');
+      expect(openFile).toHaveBeenCalledWith('/fixture/file.md');
+      expect(live.host.submit).toBeUndefined();
+      expect(live.host.cancel).toBeUndefined();
+      await expect(live.host.sendMessage('next')).rejects.toThrow('not available yet');
+
+      rerender(card({ ...tool, toolCall: { ...tool.toolCall!, status: 'error', result: 'fixture failed', isError: true } }));
+      expect(seen.mock.lastCall?.[0]).toMatchObject({
+        isLive: false,
+        toolCall: { status: 'error', result: 'fixture failed', isError: true },
+      });
+    } finally {
+      rtl.act(() => clearTranscriptToolWidgets(source));
+    }
+  });
+
+  it('uses the ordinary card when the extension adapter itself throws', async () => {
+    const { TranscriptToolCard } = await import('../TranscriptToolCard');
+    const crash = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    setTranscriptToolWidgets(source, { [name]: () => { throw new Error('adapter failed'); } });
+    try {
+      render(<Wrapper><TranscriptToolCard
+        toolMsg={makeToolMessage(name, {}, 'adapter fallback result')}
+        toolIndex={0}
+        depth={0}
+        isExpanded
+        superseded={false}
+        shared={{ sessionId: 'fixture', onToggleTool: () => {} }}
+      /></Wrapper>);
+      expect((await screen.findByText('adapter fallback result')).textContent).toBe('adapter fallback result');
+    } finally {
+      rtl.act(() => clearTranscriptToolWidgets(source));
+      crash.mockRestore();
+    }
+  });
+});
 
 describe('saved Gemini tool widgets', () => {
   async function renderCard(name: string, text: string, args: Record<string, unknown> = {}) {

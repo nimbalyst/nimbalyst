@@ -10,6 +10,11 @@ import * as metaAgent from "../metaAgentServer";
 import { resolveMcpEndpoint } from "../mcpEndpointRouting";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { createSharedMcpServer, ensureMcpAcceptHeader } from "../httpServer";
+import { getExtensionLoader } from "@nimbalyst/runtime/extensions/ExtensionLoader";
+import { getMCPToolDefinitions } from "@nimbalyst/runtime/extensions/ExtensionAIToolsBridge";
+import { setExtensionPlatformService } from "@nimbalyst/runtime/extensions/ExtensionPlatformService";
+import { getRegisteredTranscriptToolNames } from "@nimbalyst/runtime/ui/AgentTranscript/contributions/TranscriptToolWidgetContributions";
+import { extensionServerConfigKey } from "@nimbalyst/runtime/ai/server/services/mcpTopology";
 
 describe("ensureMcpAcceptHeader", () => {
   it("passes through an already-compliant header", () => {
@@ -64,6 +69,48 @@ async function searchTools(client: Client, query: string): Promise<Array<{ name:
 function callTool(client: Client, name: string, args: object = {}) {
   return client.callTool({ name: "call_tool", arguments: { name, arguments_json: JSON.stringify(args) } });
 }
+
+it("uses the direct endpoint's advertised MCP name for the loader's widget key", async () => {
+  const loader = getExtensionLoader();
+  const id = "example.fixture";
+  setExtensionPlatformService({
+    getExtensionsDirectory: async () => "/extensions",
+    getAllExtensionsDirectories: async () => ["/extensions"],
+    listDirectories: async () => [],
+    readFile: async () => "",
+    writeFile: async () => {},
+    fileExists: async () => true,
+    loadModule: async () => ({
+      aiTools: [{
+        name: "inspect",
+        description: "Fixture tool",
+        handler: async () => ({ success: true }),
+        transcriptWidget: () => null,
+      }],
+    }),
+    injectStyles: () => () => {},
+    resolvePath: (root, relative) => `${root}/${relative}`,
+    findFiles: async () => [],
+    isExtensionVisibleForChannel: async () => true,
+  });
+  const prior = getRegisteredTranscriptToolNames();
+  try {
+    expect((await loader.loadExtension({
+      path: "/extensions/fixture",
+      manifest: { id, name: "Fixture", version: "1.0.0", main: "index.js" },
+    })).success).toBe(true);
+    vi.spyOn(workspaceTools, "getAvailableExtensionTools").mockResolvedValue(getMCPToolDefinitions());
+    const server = createSharedMcpServer("/project", undefined, { kind: "extension", extensionShortName: "fixture" });
+    const { tools } = await withMcpClient(server, client => client.listTools());
+    expect(tools).toHaveLength(1);
+    expect(getRegisteredTranscriptToolNames().filter(name => !prior.includes(name))).toEqual(
+      tools.map(tool => `mcp__${extensionServerConfigKey("fixture")}__${tool.name}`),
+    );
+  } finally {
+    await loader.unloadExtension(id);
+    vi.restoreAllMocks();
+  }
+});
 
 describe("Gemini tool proxy", () => {
   afterEach(() => {

@@ -17,6 +17,7 @@ import { useElapsedTimeRef } from './CustomToolWidgets/useElapsedTime';
 import type { SubagentChildContext, TranscriptToolShared } from './TranscriptToolCard';
 import { TranscriptMessageRow, computeTranscriptRowInfos, type TranscriptRowInfo } from './TranscriptMessageRow';
 import { TranscriptImageGalleryProvider } from './TranscriptImageGallery';
+import { ExtensionToolWidgetProvider, getExtensionToolTurnStartSequence } from '../contributions/ExtensionToolWidgetContext';
 import { PendingQuestionFallback, type PendingQuestionPrompt } from './CustomToolWidgets/PendingQuestionFallback';
 import { formatApiRetryText } from '../utils/apiRetryText';
 import type { ApiRetryInfo } from '../../../ai/server/providers/claudeCode/apiRetry';
@@ -368,6 +369,8 @@ interface RichTranscriptViewProps {
   sessionId: string;
   sessionStatus?: string;
   isProcessing?: boolean; // Whether the session is currently processing a request
+  /** The session's project belongs to this desktop window. */
+  ownsExtensionToolTurn?: boolean;
   /** When true, session is waiting for user input — suppresses the "Thinking..." indicator */
   hasPendingInteractivePrompt?: boolean;
   /**
@@ -552,7 +555,7 @@ const getTranscriptMessageKey = (
 export const RichTranscriptView = React.forwardRef<
   { scrollToMessage: (index: number, toolCallId?: string) => void; scrollToTop: () => void },
   RichTranscriptViewProps
->(({ sessionId, sessionStatus, isProcessing, hasPendingInteractivePrompt, pendingQuestionPrompts, apiRetry, messages: ownMessages, forkHistory, onForkFromMessage, provider, settings: propsSettings, onSettingsChange, showSettings, documentContext, workspacePath, renderEmptyExtra, hideEmptyHelp, readFile, onOpenFile, onOpenSession, onCompact, promptAdditions, currentTeammates, waitingForNoun, backgroundTasks, appStartTime, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, onSearchBarVisibilityChange, persistScrollState = true }, ref) => {
+>(({ sessionId, sessionStatus, isProcessing, ownsExtensionToolTurn, hasPendingInteractivePrompt, pendingQuestionPrompts, apiRetry, messages: ownMessages, forkHistory, onForkFromMessage, provider, settings: propsSettings, onSettingsChange, showSettings, documentContext, workspacePath, renderEmptyExtra, hideEmptyHelp, readFile, onOpenFile, onOpenSession, onCompact, promptAdditions, currentTeammates, waitingForNoun, backgroundTasks, appStartTime, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, onSearchBarVisibilityChange, persistScrollState = true }, ref) => {
   // A fork shows its ancestors' rows first; they are never part of `ownMessages` (#2117).
   const messages = useMemo(
     () => (forkHistory && forkHistory.length > 0 ? [...forkHistory, ...ownMessages] : ownMessages),
@@ -1126,6 +1129,11 @@ export const RichTranscriptView = React.forwardRef<
     [expandedTools, skippedQuestionIds, currentTeammates]
   );
 
+  const liveTurnStartSequence = useMemo(
+    () => getExtensionToolTurnStartSequence(ownMessages, isProcessing, ownsExtensionToolTurn),
+    [isProcessing, ownMessages, ownsExtensionToolTurn],
+  );
+
   const toolShared = useMemo<TranscriptToolShared>(
     () => ({
       sessionId,
@@ -1201,6 +1209,7 @@ export const RichTranscriptView = React.forwardRef<
   ));
 
   return (
+    <ExtensionToolWidgetProvider sessionId={sessionId} workspacePath={workspacePath} turnStartSequence={liveTurnStartSequence}>
     <TranscriptImageGalleryProvider messages={messages} readFile={readFile}>
       <div ref={viewRootRef} className="rich-transcript-view h-full flex flex-col bg-[var(--nim-bg)] relative overflow-x-hidden select-text">
         {/* Search Bar */}
@@ -1425,6 +1434,7 @@ export const RichTranscriptView = React.forwardRef<
         )}
       </div>
     </TranscriptImageGalleryProvider>
+    </ExtensionToolWidgetProvider>
   );
 });
 

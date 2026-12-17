@@ -292,6 +292,8 @@ export interface InteractiveWidgetHost {
      * Open a file in the editor
      */
     openFile(filePath: string): Promise<void>;
+    /** Whether this window is the renderer that executes this project's extension tools. */
+    ownsExtensionToolWindow?(): Promise<boolean>;
     /**
      * Open a page an agent edited: a shared page (`collab://`), a typed page
      * (`tracker://<itemId>` or `collab://tracker-content/<itemId>`) or a Personal

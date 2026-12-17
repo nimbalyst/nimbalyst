@@ -460,6 +460,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Manifest-based extension registration
 - Custom editor contribution
 - AI tool (MCP) contribution
+- Transcript tool widgets (`transcriptWidget` on an AI tool): an extension renders its own tool calls in the desktop transcript instead of the default card. A widget matches only its tool's exact advertised name and is withheld when that name is ambiguous across extensions. It falls back to the default card if it crashes. Mobile, web and OpenCode sessions show the default card
 - Document header contribution
 - File icon contribution
 - New file menu contribution

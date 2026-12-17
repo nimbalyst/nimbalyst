@@ -48,8 +48,31 @@ import { getExtensionPlatformService } from './ExtensionPlatformService';
 import { registerThemeContribution } from '../editor/themes/registry';
 import { registerCollabContentAdapter } from '@nimbalyst/collab-adapters';
 import { createDeferredExtensionEditor } from './DeferredExtensionEditor';
+import {
+  extensionMcpToolFullName,
+  extensionServerConfigKey,
+  extensionShortNameFromId,
+  getFirstPartyServer,
+  namespaceExtensionToolName,
+  sanitizeExtensionMcpToolName,
+} from '../ai/server/services/mcpTopology';
+import { adaptExtensionToolWidget } from '../ui/AgentTranscript/contributions/ExtensionToolWidgetAdapter';
+import {
+  clearTranscriptToolWidgets,
+  setTranscriptToolWidgets,
+  type TranscriptToolWidgetRegistry,
+} from '../ui/AgentTranscript/contributions/TranscriptToolWidgetContributions';
 
 const MANIFEST_FILENAME = 'manifest.json';
+const EXTENSION_DEACTIVATION_TIMEOUT_MS = 5_000;
+
+export function getValidExtensionAITools(module: ExtensionModule): ExtensionAITool[] {
+  if (!Array.isArray(module.aiTools)) return [];
+  return module.aiTools.filter(tool =>
+    tool !== null && typeof tool === 'object' &&
+    typeof tool.name === 'string' && tool.name.trim().length > 0
+  );
+}
 
 const DEFERRED_EDITOR_MANIFEST_KEYS = new Set([
   'customEditors',
@@ -1281,9 +1304,15 @@ export class ExtensionLoader {
   private loadedExtensions = new Map<string, LoadedExtension>();
   private deferredExtensions = new Map<string, DiscoveredExtension>();
   private loadingExtensions = new Map<string, Promise<ExtensionLoadResult>>();
+  private unloadingExtensions = new Map<string, Promise<void>>();
   private deferredEditorComponents = new Map<string, ComponentType<EditorHostProps>>();
   private listeners = new Set<() => void>();
   private loadSequence = 0;
+  private transcriptToolWidgets = new Map<string, TranscriptToolWidgetRegistry>();
+  private transcriptWidgetAdapters = new WeakMap<
+    NonNullable<ExtensionAITool['transcriptWidget']>,
+    ReturnType<typeof adaptExtensionToolWidget>
+  >();
 
   /**
    * Discover all extensions in both user and built-in extensions directories
@@ -1640,6 +1669,8 @@ export class ExtensionLoader {
    * Unload an extension by ID
    */
   async unloadExtension(extensionId: string): Promise<void> {
+    const pending = this.unloadingExtensions.get(extensionId);
+    if (pending) return pending;
     const loaded = this.loadedExtensions.get(extensionId);
     if (!loaded) {
       if (this.deferredExtensions.delete(extensionId)) {
@@ -1653,55 +1684,52 @@ export class ExtensionLoader {
       return;
     }
 
+    const unloading = Promise.resolve().then(() => this.finishUnload(loaded));
+    this.unloadingExtensions.set(extensionId, unloading);
+    const source = `extension:${extensionId}`;
+    this.transcriptToolWidgets.delete(source);
+    clearTranscriptToolWidgets(source);
     try {
-      // Call deactivate if it exists
-      if (loaded.module.deactivate) {
-        await loaded.module.deactivate();
-      }
-
-      // Dispose all subscriptions
-      for (const subscription of loaded.context.subscriptions) {
-        try {
-          subscription.dispose();
-        } catch (error) {
-          console.error(
-            `[ExtensionLoader] Error disposing subscription for ${extensionId}:`,
-            error
-          );
-        }
-      }
-
-      // Remove injected styles
-      loaded.disposeStyles?.();
-
-      // Unregister theme contributions
-      if (loaded.themeUnregisters) {
-        for (const fn of loaded.themeUnregisters) {
-          try {
-            fn();
-          } catch (error) {
-            console.error(
-              `[ExtensionLoader] Error unregistering theme for ${extensionId}:`,
-              error
-            );
-          }
-        }
-        loaded.themeUnregisters = [];
-      }
-
-      // Remove from loaded extensions
-      this.loadedExtensions.delete(extensionId);
-      this.notifyListeners();
-
-      console.info(
-        `[ExtensionLoader] Unloaded extension: ${loaded.manifest.name}`
-      );
-    } catch (error) {
-      console.error(
-        `[ExtensionLoader] Error unloading extension ${extensionId}:`,
-        error
-      );
+      await unloading;
+    } finally {
+      this.unloadingExtensions.delete(extensionId);
     }
+  }
+
+  private async finishUnload(loaded: LoadedExtension): Promise<void> {
+    const extensionId = loaded.manifest.id;
+    if (loaded.module.deactivate) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const timeout = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(
+            `deactivate() timed out after ${EXTENSION_DEACTIVATION_TIMEOUT_MS} ms`,
+          )), EXTENSION_DEACTIVATION_TIMEOUT_MS);
+        });
+        await Promise.race([loaded.module.deactivate(), timeout]);
+      } catch (error) {
+        console.error(`[ExtensionLoader] Error deactivating ${extensionId}:`, error);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    const cleanup = [
+      ...loaded.context.subscriptions.map(subscription => () => subscription.dispose()),
+      ...(loaded.disposeStyles ? [loaded.disposeStyles] : []),
+      ...(loaded.themeUnregisters ?? []),
+    ];
+    for (const dispose of cleanup) {
+      try {
+        dispose();
+      } catch (error) {
+        console.error(`[ExtensionLoader] Error disposing resources for ${extensionId}:`, error);
+      }
+    }
+    loaded.themeUnregisters = [];
+    this.loadedExtensions.delete(extensionId);
+    this.notifyListeners();
+    console.info(`[ExtensionLoader] Unloaded extension: ${loaded.manifest.name}`);
   }
 
   /**
@@ -1812,7 +1840,7 @@ export class ExtensionLoader {
     for (const loaded of this.loadedExtensions.values()) {
       if (!loaded.enabled) continue;
 
-      const extensionTools = loaded.module.aiTools || [];
+      const extensionTools = getValidExtensionAITools(loaded.module);
       for (const tool of extensionTools) {
         tools.push({
           extensionId: loaded.manifest.id,
@@ -2299,6 +2327,11 @@ export class ExtensionLoader {
   }
 
   private notifyListeners(): void {
+    try {
+      this.syncTranscriptToolWidgets();
+    } catch (error) {
+      console.error('[ExtensionLoader] Error syncing transcript tool widgets:', error);
+    }
     for (const listener of this.listeners) {
       try {
         listener();
@@ -2306,6 +2339,53 @@ export class ExtensionLoader {
         console.error('[ExtensionLoader] Error in listener:', error);
       }
     }
+  }
+
+  private syncTranscriptToolWidgets(): void {
+    const candidates = this.getAITools().map(({ extensionId, tool }) => {
+      const namespaced = namespaceExtensionToolName(extensionId, tool.name);
+      return {
+        extensionId,
+        widget: tool.transcriptWidget,
+        name: extensionMcpToolFullName(extensionId, namespaced),
+        dispatchName: sanitizeExtensionMcpToolName(namespaced),
+      };
+    });
+    const occurrences = new Map<string, number>();
+    for (const { dispatchName } of candidates) {
+      occurrences.set(dispatchName, (occurrences.get(dispatchName) ?? 0) + 1);
+    }
+
+    const next = new Map<string, Record<string, ReturnType<typeof adaptExtensionToolWidget>>>();
+    for (const { extensionId, widget, name, dispatchName } of candidates) {
+      if (!widget || occurrences.get(dispatchName) !== 1 || this.unloadingExtensions.has(extensionId)) continue;
+      if (typeof widget !== 'function' && typeof widget !== 'object') continue;
+      // The first-party config keys already own these transcript namespaces.
+      if (getFirstPartyServer(extensionServerConfigKey(extensionShortNameFromId(extensionId)))) continue;
+
+      const source = `extension:${extensionId}`;
+      let adapter = this.transcriptWidgetAdapters.get(widget);
+      if (!adapter) {
+        adapter = adaptExtensionToolWidget(widget);
+        this.transcriptWidgetAdapters.set(widget, adapter);
+      }
+      const registry = next.get(source) ?? {};
+      registry[name] = adapter;
+      next.set(source, registry);
+    }
+
+    for (const source of this.transcriptToolWidgets.keys()) {
+      if (!next.has(source)) clearTranscriptToolWidgets(source);
+    }
+    for (const [source, registry] of next) {
+      const previous = this.transcriptToolWidgets.get(source);
+      const names = Object.keys(registry);
+      if (!previous || names.length !== Object.keys(previous).length ||
+          names.some(name => registry[name] !== previous[name])) {
+        setTranscriptToolWidgets(source, registry);
+      }
+    }
+    this.transcriptToolWidgets = next;
   }
 
   /**

@@ -47,6 +47,8 @@ interface ExtensionModule {
 }
 ```
 
+On unload, the host awaits `deactivate()` for at most 5 seconds before disposing the extension's subscriptions and other resources.
+
 ### Editor and Transcript Contribution Points
 
 Extensions can contribute to the built-in markdown editor and transcript
@@ -346,12 +348,46 @@ interface ExtensionAITool {
   editorFilePatterns?: string[];
   access?: ExtensionAIToolAccess;
   readOnly?: boolean; // deprecated alias for editor-read compatibility
+  transcriptWidget?: React.ComponentType<ExtensionToolWidgetProps>;
   handler: (
     params: Record<string, unknown>,
     context: AIToolContext
   ) => Promise<ExtensionToolResult>;
 }
 ```
+
+### Transcript widgets
+
+Set `transcriptWidget` on a renderer tool exported in `aiTools`. The component replaces that tool's default card in desktop transcripts. For example, `reports.summary` from `com.example.reports` is registered as `mcp__nimbalyst-reports__reports_summary`. Disabling or reloading the extension clears its widget registration. If a widget crashes while rendering, the transcript displays the default card.
+
+Use your extension's short name as the prefix for explicit dotted tool names, such as `reports.summary` for `com.example.reports`. The host uses the default card when several tools share a sanitized dispatch name. Some MCP dispatch paths resolve that name without the server prefix.
+
+```tsx
+import type { ExtensionAITool, ExtensionToolWidgetProps } from '@nimbalyst/extension-sdk';
+
+function SummaryWidget({ toolCall, isExpanded, onToggle }: ExtensionToolWidgetProps) {
+  return (
+    <div>
+      <button type="button" aria-expanded={isExpanded} onClick={onToggle}>
+        Summary
+      </button>
+      {isExpanded && <pre>{toolCall.result ?? toolCall.status}</pre>}
+    </div>
+  );
+}
+
+export const aiTools: ExtensionAITool[] = [{
+  name: 'reports.summary',
+  description: 'Return a short report summary',
+  access: { kind: 'filesystem' },
+  transcriptWidget: SummaryWidget,
+  handler: async () => ({ success: true, message: 'Report summary' }),
+}];
+```
+
+`ExtensionToolWidgetProps` includes `toolCall` (ID, arguments, status, optional result text and error flag), `sessionId`, `workspacePath`, `isLive`, `isExpanded`, `onToggle` and `host`. `isLive` identifies the current, still-running call in its execution window. Inherited calls keep the history card. Rows can unmount as the transcript scrolls. The `status` union can gain new values.
+
+`ExtensionToolWidgetHost.openFile(path)` works on historical cards too. Optional `submit(result)` and `cancel(reason?)` are reserved for calls awaiting input and are currently absent. `sendMessage(text)` currently rejects with a “not available yet” error. The public types reserve `toolCall.presented`, `awaiting-input` and `cancelled` for interactive tools.
 
 ```ts
 type ExtensionAIToolAccess =

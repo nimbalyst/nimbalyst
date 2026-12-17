@@ -3,6 +3,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { FIRST_PARTY_TOOL_TO_SERVER, MCP_CORE, MCP_EXTENSION_DEV, MCP_PROXY_TOOL_NAMES, extensionServerConfigKey, isExtensionServerConfigKey, parseMcpProxyCall } from "@nimbalyst/runtime/ai/server";
+import { extensionMcpToolFullName, sanitizeExtensionMcpToolName } from "@nimbalyst/runtime/ai/server/services/mcpTopology";
 import { activeExtensionDevTools, proxyToolSchemas, searchProxyCatalog, validateProxyArguments } from "./mcpToolProxy";
 import { connectMcpTransport } from "./connectMcpTransport";
 import {
@@ -17,7 +18,7 @@ import * as path from "path";
 import { BrowserWindow } from "electron";
 import { getMostRecentlyFocusedWorkspaceWindow, windowStates, windowFocusOrder } from "../window/WindowManager";
 import { windows } from "../window/windowState";
-import { workspaceToWindowMap } from "./mcpWorkspaceResolver";
+import { notifyTranscriptToolCatalogChanged, workspaceToWindowMap } from "./mcpWorkspaceResolver";
 import { requireMcpAuth } from "./mcpAuth";
 import { closeMcpRemoteGatewayIfStarted, getMcpRemoteGateway } from "../services/mcpOAuth";
 import { handleGatewayRequest, isGatewayPath } from "../services/mcpOAuth/gatewayRoute";
@@ -211,7 +212,8 @@ export function registerExtensionTools(
 // When a backend module (re)registers its MCP tools, tell connected sessions to
 // re-fetch their tool list. Notifying all connected servers is cheap and
 // idempotent (clients just re-list), so we skip per-workspace path resolution.
-setBackendToolsChangeNotifier((_workspacePath: string) => {
+setBackendToolsChangeNotifier((workspacePath: string) => {
+  notifyTranscriptToolCatalogChanged(workspacePath);
   for (const servers of serversByWorkspace.values()) {
     for (const server of servers) {
       server.sendToolListChanged().catch(() => {
@@ -374,15 +376,6 @@ export async function startMcpHttpServer(
 }
 
 /**
- * Sanitize a tool name so it matches the Claude API pattern ^[a-zA-Z0-9_-]{1,128}$.
- * Extension tools use dots as namespace separators (e.g. "automations.list"),
- * which Claude API rejects. Replace dots with underscores.
- */
-function sanitizeToolName(name: string): string {
-  return name.replace(/\./g, '_');
-}
-
-/**
  * Log (but do not drop) any duplicate tool names in an endpoint's ListTools
  * result. Duplicates indicate a topology/schema wiring bug; we surface them in
  * the logs rather than silently shipping a malformed surface to the agent.
@@ -498,7 +491,7 @@ export function createSharedMcpServer(
         const owner = extensionServerConfigKey(extensionShortNameFromId(tool.extensionId));
         if (!extensionServers.has(owner)) continue;
         targets.push({
-          name: `mcp__${owner}__${sanitizeToolName(tool.name)}`,
+          name: extensionMcpToolFullName(tool.extensionId, tool.name),
           description: tool.description,
           inputSchema: tool.inputSchema,
           route: { kind: "moduleId" in tool ? "backend" : "renderer", extensionId: tool.extensionId, name: tool.name },
@@ -534,7 +527,7 @@ export function createSharedMcpServer(
       // would otherwise run (and be discarded) on every extension endpoint.
       const extensionTools = await listExtensionTools();
       allTools = selectExtensionToolsForEndpoint(extensionTools, endpoint.extensionShortName).map(tool => ({
-        name: sanitizeToolName(tool.name),
+        name: sanitizeExtensionMcpToolName(tool.name),
         description: tool.description,
         inputSchema: tool.inputSchema,
       }));
