@@ -3,7 +3,7 @@ runSheetTemplate:
   guidance: |
     Start a new sheet at nimbalyst-local/orchestration/<your session id>.md. Copy this template and remove the runSheetTemplate key and its guidance. Keep runSheet: {}. Replace the placeholders. See references/run-sheet-format.md for optional blocks.
 
-    Write for the person following the work. Use their words for the goal. List outcomes they can recognize and change, in priority order. Group related work across agents. Keep each title short, e.g. "Keep folders in the export". Use planned, started, then done once the outcome is verified.
+    Write for the person following the work. Use their words for the goal. List outcomes they can recognize and change, in priority order. Give each deliverable the person named (a PR, issue, page or file) its own step and fold its review, fixes and verification into that step. Never group steps by worker batch. Keep each title short, e.g. "Keep folders in the export". Use planned, started, then done once the outcome is verified.
 
     For a long step, add progress: 70 if you can estimate it. Update at milestones, usually by 10 points or more. Omit uncertain estimates. Use stage: blocked when stuck. Reserve 100 for verified completion.
 

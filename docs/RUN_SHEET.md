@@ -52,7 +52,7 @@ If the user writes “Keep private notes out of the export,” preserve the note
 
 ## Checklist
 
-Use a `steps` block. Keep future work at `planned`, use `started` for work underway and mark an outcome `done` once verified. Group related tasks by outcome.
+Use a `steps` block. Keep future work at `planned`, use `started` for work underway and mark an outcome `done` once verified. Write one step per outcome. Each deliverable the user named (a PR, issue, page or file) gets its own step, and its review, repairs and verification count toward that step instead of becoming separate steps. Never group steps by worker batch or slice; batching belongs in the sessions.
 
 Estimate how much of a longer outcome is ready. Update only at milestones, usually by 10 points or more. Skip estimates when uncertain. An active step then reads “In progress”. A blocker, request for input or unresolved finding takes priority over the estimate.
 
