@@ -113,4 +113,21 @@ describe('useOrgRoster', () => {
     // which is what keeps an admin from being bounced off their own panels.
     expect(rosterEl().getAttribute('data-caller-role')).toBe('unresolved');
   });
+
+  it('does not demote to member when the roster read answers with a failure', async () => {
+    // The `team:list-members` handler never rejects: it reports a failure as
+    // `{ success: false }`, so this is the shape a real failed read has.
+    stubElectronAPI({
+      organization: {
+        listMembers: async () => ({ success: false, error: 'offline' }),
+      },
+      stytch: { getAccounts: async () => [{ email: 'greg@example.com' }] },
+    });
+
+    render(<Probe orgId="org-a" />);
+
+    await waitFor(() =>
+      expect(rosterEl().getAttribute('data-loading')).toBe('false'));
+    expect(rosterEl().getAttribute('data-caller-role')).toBe('unresolved');
+  });
 });
