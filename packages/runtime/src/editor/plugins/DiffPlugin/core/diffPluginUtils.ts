@@ -25,6 +25,7 @@ import {
 import {initializeHandlers} from './diffUtils';
 import {diffHandlerRegistry, DiffHandlerContext} from '../handlers';
 import {$getDiffState, $clearDiffState} from './DiffState';
+import { $cannotResolveDeletions } from './removedTextGuard';
 
 // Commands
 export const APPLY_DIFF_COMMAND: LexicalCommand<Change> =
@@ -59,6 +60,7 @@ export type Change = {
  * - AddNode/RemoveNode instances: handle them for backward compatibility
  */
 export function $approveDiffs(): void {
+  if ($cannotResolveDeletions()) return;
   // Initialize handlers if not already done
   initializeHandlers();
 
@@ -487,6 +489,7 @@ export function $approveChangeGroup(editor: LexicalEditor, nodes: LexicalNode[])
   initializeHandlers();
 
   editor.update(() => {
+    if ($cannotResolveDeletions()) return;
     const ancestors: Array<{ node: ElementNode; depth: number }> = [];
 
     for (const node of nodes) {

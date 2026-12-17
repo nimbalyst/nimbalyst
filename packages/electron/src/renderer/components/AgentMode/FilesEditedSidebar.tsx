@@ -1,4 +1,5 @@
 import { ShellTrackingNotice } from './ShellTrackingNotice';
+import { keepSessionReviews } from '../../services/bulkReview';
 /**
  * FilesEditedSidebar - Shows files edited by AI in the current workstream.
  *
@@ -16,8 +17,9 @@ import { ShellTrackingNotice } from './ShellTrackingNotice';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { getWorktreeNameFromPath } from '../../utils/pathUtils';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
-import { FileEditsSidebar as FileEditsSidebarComponent, MaterialSymbol } from '@nimbalyst/runtime';
-import type { FileEditSummary } from '@nimbalyst/runtime';
+import { FileEditsSidebar as FileEditsSidebarComponent } from '@nimbalyst/runtime/ui/AgentTranscript/components/FileEditsSidebar';
+import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
+import type { FileEditSummary } from '@nimbalyst/runtime/ui/AgentTranscript/types';
 import {
   diffTreeGroupByDirectoryAtom,
   setDiffTreeGroupByDirectoryAtom,
@@ -497,21 +499,11 @@ export const FilesEditedSidebar: React.FC<FilesEditedSidebarProps> = React.memo(
 
   // Handle "Keep All" button click - clear pending for all sessions in workstream
   const handleKeepAll = async () => {
-    if (!workspacePath || isClearing || workstreamSessions.length === 0) return;
+    if (!effectiveWorkspacePath || isClearing) return;
 
     setIsClearing(true);
     try {
-      if (typeof window !== 'undefined' && (window as any).electronAPI) {
-        // Clear pending for all sessions in the workstream
-        await Promise.all(
-          workstreamSessions.map(async (sessionId) => {
-            await (window as any).electronAPI.history.clearPendingForSession(workspacePath, sessionId);
-          })
-        );
-        // Pending files state will be updated via the event listener
-      }
-    } catch (error) {
-      console.error('[FilesEditedSidebar] Failed to clear pending for workstream:', error);
+      await keepSessionReviews(effectiveWorkspacePath, [workstreamId, ...workstreamSessions]);
     } finally {
       setIsClearing(false);
     }

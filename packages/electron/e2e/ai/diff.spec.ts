@@ -86,6 +86,11 @@ const TEST_FILES = {
   incrementalBaseline: 'incremental-baseline.md',
   // Reject then accept all
   rejectThenAccept: 'reject-then-accept.md',
+  keepEditedDocument: 'keep-edited-document.md',
+  keepEditedSession: 'keep-edited-session.md',
+  keepEditedManual: 'keep-edited-manual.md',
+  keepEditedConflict: 'keep-edited-conflict.md',
+  joinedDeletions: 'joined-deletions.md',
   // NIM-5359 incident shape: repeated agent writes into a live diff, two
   // attachments, remounts, autosave.
   remountRevert: 'remount-revert.md',
@@ -115,6 +120,10 @@ const TEST_FILES = {
 
 // Content templates
 const SIMPLE_CONTENT = '# Test\n\nOriginal content.\n';
+const EDITABLE_REVIEW = [
+  '# Review', 'The first decision is original.', 'An unchanged paragraph.',
+  'Another unchanged paragraph.', '- The slow fox runs home today.', 'End of document.',
+].join('\n\n');
 const INITIAL_CONTENT = '# Test\n\nInitial content.\n';
 const MULTI_SECTION_CONTENT = `# Document Title
 
@@ -188,6 +197,8 @@ let page: Page;
 let workspaceDir: string;
 
 test.beforeAll(async () => {
+  // A cold Electron launch can outlast the default 15-second hook timeout.
+  test.setTimeout(45_000);
   workspaceDir = await createTempWorkspace();
 
   // Create all test files upfront
@@ -224,6 +235,11 @@ This is the third paragraph.
     [TEST_FILES.incrementalMixed]: MULTI_SECTION_CONTENT,
     [TEST_FILES.incrementalBaseline]: MULTI_SECTION_CONTENT,
     [TEST_FILES.rejectThenAccept]: THREE_SECTION_CONTENT,
+    [TEST_FILES.keepEditedDocument]: EDITABLE_REVIEW,
+    [TEST_FILES.keepEditedSession]: EDITABLE_REVIEW,
+    [TEST_FILES.keepEditedManual]: EDITABLE_REVIEW,
+    [TEST_FILES.keepEditedConflict]: EDITABLE_REVIEW,
+    [TEST_FILES.joinedDeletions]: 'The slow brown fuzzy fox runs home today.',
     [TEST_FILES.remountRevert]: generationContent(GENERATIONS.c0),
     [TEST_FILES.remountRevertSibling]: SIMPLE_CONTENT,
     [TEST_FILES.manualSaveMidApply]: generationContent(GENERATIONS.c0),
@@ -252,7 +268,7 @@ This is the third paragraph.
 
   electronApp = await launchElectronApp({ workspace: workspaceDir });
   page = await electronApp.firstWindow();
-  await waitForAppReady(page);
+  await waitForAppReady(page, 30_000);
   await dismissProjectTrustToast(page);
 
   // Make window wider so diff header buttons render properly
@@ -729,6 +745,162 @@ test.describe('Manual Delete Cleanup', () => {
 // ============================================================
 
 test.describe('Group Approval', () => {
+  test('Keep All preserves a deletion that joins two red spans', async () => {
+    const name = TEST_FILES.joinedDeletions;
+    const filePath = path.join(workspaceDir, name);
+    const original = await fs.readFile(filePath, 'utf8');
+    const tab = page.locator(`.file-tabs-container .multi-editor-instance[data-file-path="${filePath}"]`);
+    const editor = tab.locator('.editor [contenteditable="true"]').first();
+    const keepAll = tab.locator(PLAYWRIGHT_TEST_SELECTORS.diffAcceptAllButton);
+    await openFileFromTree(page, name);
+    await expect(editor).toHaveText(original);
+    await page.evaluate(({ workspaceDir, filePath, original }) =>
+      window.electronAPI.history.createTag(workspaceDir, filePath, 'tag-join', original, 'join', 'synthetic-edit'),
+    { workspaceDir, filePath, original });
+    await fs.writeFile(filePath, original.replace('slow brown fuzzy', 'brown'));
+    await expect(keepAll).toBeVisible();
+    const deleted = editor.locator('span.nim-diff-remove');
+    await expect(deleted).toHaveText(['slow', 'fuzzy']);
+    await editor.focus();
+    await editor.locator('span').filter({ hasText: /^brown\s+$/ }).evaluate(element => {
+      const node = element.firstChild!;
+      window.getSelection()!.setBaseAndExtent(node, 0, node, node.textContent!.length);
+    });
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+    await page.keyboard.press('Backspace');
+    await expect(deleted).toHaveText('slow fuzzy');
+    await keepAll.click();
+    await expect(keepAll).toHaveCount(0);
+    await expect(tab.getByTestId('save-failure-banner')).toHaveCount(0);
+    expect(await getPendingTags(electronApp, filePath)).toEqual([]);
+    expect((await fs.readFile(filePath, 'utf8')).trim()).toBe('The fox runs home today.');
+    await closeTabByFileName(page, name);
+    await openFileFromTree(page, name);
+    await expect(editor).toHaveText('The fox runs home today.');
+    await closeTabByFileName(page, name);
+  });
+
+  for (const [scope, name] of [
+    ['document', TEST_FILES.keepEditedDocument],
+    ['session', TEST_FILES.keepEditedSession],
+    ['manual save', TEST_FILES.keepEditedManual],
+    ['confirmed conflict resolution', TEST_FILES.keepEditedConflict],
+  ] as const) {
+    test(`Keep All preserves manual edits after a revert via ${scope}`, async () => {
+      test.setTimeout(45_000);
+      const filePath = path.join(workspaceDir, name);
+      const sessionId = `manual-review-${scope}`;
+      const tab = page.locator(`.file-tabs-container .multi-editor-instance[data-file-path="${filePath}"]`);
+      const editor = tab.locator('.editor [contenteditable="true"]').first();
+      const keepAll = tab.locator(PLAYWRIGHT_TEST_SELECTORS.diffAcceptAllButton);
+      await openFileFromTree(page, name);
+      await expect(editor).toContainText('End of document.');
+      // Use the real file watcher so a refused write, stale tag or bulk reload is observable.
+      await page.evaluate(async ({ workspaceDir, filePath, sessionId, original }) => {
+        const history = window.electronAPI.history;
+        if (!history.onBulkReview) throw new Error('Rebuild the Electron main and preload bundles for bulk review');
+        await history.createTag(workspaceDir, filePath, `tag-${sessionId}`, original, sessionId, 'synthetic-edit');
+      }, { workspaceDir, filePath, sessionId, original: EDITABLE_REVIEW });
+      await fs.writeFile(filePath, EDITABLE_REVIEW.replace('original', 'revised').replace('slow', 'fast'));
+      await expect(keepAll).toBeVisible();
+      await expect(tab.locator('.unified-diff-header-change-counter')).toContainText('1 of 2');
+      await tab.locator(PLAYWRIGHT_TEST_SELECTORS.diffRejectButton).click();
+      await expect.poll(async () => (await getPendingTags(electronApp, filePath))[0]?.type)
+        .toBe('incremental-approval');
+      await expect(editor).toContainText('decision is original.');
+      await expect(editor).not.toContainText('revised');
+      await expect(keepAll).toBeVisible();
+      await expect(tab.getByTestId('save-failure-banner')).toHaveCount(0);
+
+      // Set the caret only. All mutations go through Chromium's keyboard input.
+      async function placeCaret(selector: string, text: string, offset: number) {
+        const span = editor.locator(selector).filter({ hasText: text }).last();
+        await expect(span).toBeVisible();
+        await editor.focus();
+        await span.evaluate((element, index) => {
+          const node = element.firstChild!;
+          window.getSelection()!.collapse(node, index < 0 ? node.textContent!.length : index);
+        }, offset);
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+      }
+      await placeCaret('span.nim-diff-remove', 'slow', 2);
+      if (scope === 'manual save') {
+        const chromium = await page.context().newCDPSession(page);
+        try {
+          await chromium.send('Input.imeSetComposition', { text: 'ver', selectionStart: 3, selectionEnd: 3 });
+          await chromium.send('Input.insertText', { text: 'very ' });
+        } finally {
+          await chromium.detach();
+        }
+      } else {
+        await page.keyboard.type('very ');
+      }
+      await expect(editor.locator('span.nim-diff-remove')).toHaveText('slow');
+      await expect(editor.locator('span.nim-diff-add')).toHaveText('very fast');
+      await placeCaret('span.nim-diff-add', 'fast', -1);
+      await page.keyboard.type(' indeed');
+      await placeCaret('span', 'End of document.', -1);
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('## My extra section');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('This is my paragraph.');
+      await expect(editor).toContainText('This is my paragraph.');
+      await expect(tab.getByTestId('save-failure-banner')).toHaveCount(0);
+      const external = '# External version\n\nAnother writer changed the file.';
+      if (scope === 'document') {
+        await keepAll.click();
+      } else if (scope === 'manual save') {
+        await page.keyboard.press('ControlOrMeta+s');
+      } else if (scope === 'confirmed conflict resolution') {
+        await fs.writeFile(filePath, external);
+        const keepDraft = tab.getByTestId('autosave-conflict-banner-keep-draft');
+        await expect(keepDraft).toBeVisible();
+        const result = await page.evaluate(({ workspaceDir, sessionId }) =>
+          window.electronAPI.history.clearPendingForSession(workspaceDir, sessionId), { workspaceDir, sessionId });
+        expect(result.skippedFiles).toEqual([filePath]);
+        expect(result.clearedFiles).toEqual([]);
+        await keepDraft.click();
+        await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+        expect(await fs.readFile(filePath, 'utf8')).toBe(external);
+        expect(await getPendingTags(electronApp, filePath)).toHaveLength(1);
+        await expect(editor).toContainText('This is my paragraph.');
+        await expect(editor.locator('span.nim-diff-add')).toHaveText('very fast indeed');
+        await keepDraft.click();
+        await page.getByRole('button', { name: 'Overwrite', exact: true }).click();
+        await expect(keepDraft).toHaveCount(0);
+      } else {
+        const result = await page.evaluate(({ workspaceDir, sessionId }) =>
+          window.electronAPI.history.clearPendingForSession(workspaceDir, sessionId), { workspaceDir, sessionId });
+        expect(result.skippedFiles).toEqual([]);
+        expect(result.clearedFiles).toEqual([filePath]);
+      }
+      await expect(keepAll).toHaveCount(0);
+      await expect.poll(() => getPendingTags(electronApp, filePath)).toEqual([]);
+      const saved = await fs.readFile(filePath, 'utf8');
+      expect(saved).toContain('The first decision is original.');
+      expect(saved).toContain('The very fast indeed fox runs home today.');
+      expect(saved).not.toMatch(/slow|revised/);
+      expect(saved.match(/## My extra section/g)).toHaveLength(1);
+      expect(saved.match(/This is my paragraph\./g)).toHaveLength(1);
+      const copies = await page.evaluate(async fp => {
+        const history = window.electronAPI.history;
+        const snapshots = (await history.listSnapshots(fp)).filter(s => s.metadata.description === 'Draft before review decision');
+        return Promise.all(snapshots.map(snapshot => history.loadSnapshot(fp, snapshot.timestamp)));
+      }, filePath);
+      const draft = copies.find(content => content?.includes('This is my paragraph.'));
+      expect(draft).toContain('This is my paragraph.');
+      expect(draft).toContain('very fast indeed');
+      if (scope === 'confirmed conflict resolution') expect(copies).toContain(external);
+      await closeTabByFileName(page, name);
+      await openFileFromTree(page, name);
+      await expect(editor).toContainText('The very fast indeed fox runs home today.');
+      await expect(editor).toContainText('This is my paragraph.');
+      await expect(keepAll).toHaveCount(0);
+      expect(await fs.readFile(filePath, 'utf8')).toBe(saved);
+      await closeTabByFileName(page, name);
+    });
+  }
+
   test('should decrease change count after approving individual group', async () => {
     const filePath = path.join(workspaceDir, TEST_FILES.groupApproval);
     await openFileFromTree(page, TEST_FILES.groupApproval);

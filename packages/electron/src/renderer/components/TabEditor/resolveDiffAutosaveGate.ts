@@ -127,6 +127,12 @@ export function resolveDiffAutosaveGate(
 // -- Manual save (Cmd+S) while a review is open ------------------------------
 
 export interface ManualSaveReviewGateInput {
+  /** True for a flushed Markdown editor with no local work to persist. */
+  cleanMarkdown?: boolean;
+  /** No user changes or reload since this attachment completed its review. */
+  justReviewed?: boolean;
+  /** A failed ordinary save cannot authorize acceptance of a later review. */
+  staleRetry?: boolean;
   /** This tab is tracking a pending AI-edit tag. */
   hasPendingTag: boolean;
   /** A diff resolution owns the decision, or wrote bytes it has not finished. */
@@ -142,12 +148,15 @@ export interface ManualSaveReviewGateInput {
 }
 
 export type ManualSaveRefusalReason =
+  | 'stale-retry'
   | 'resolution-in-flight'
   | 'resolution-incomplete'
   | 'apply-in-flight'
   | 'presentation-unverified';
 
 export type ManualSaveReviewDecision =
+  /** Already durable. Do not write or ask to overwrite a newer file. */
+  | { kind: 'skip' }
   /** No review is in the way; save normally. */
   | { kind: 'save' }
   /**
@@ -181,8 +190,11 @@ export function resolveManualSaveReviewGate(
     return { kind: 'refuse', reason: 'resolution-incomplete' };
   }
   if (!input.hasPendingTag) {
-    return { kind: 'save' };
+    // The watcher may still be delivering another agent write. A clean
+    // re-export can differ from the exact bytes just accepted on disk.
+    return input.cleanMarkdown && input.justReviewed ? { kind: 'skip' } : { kind: 'save' };
   }
+  if (input.staleRetry) return { kind: 'refuse', reason: 'stale-retry' };
   if (input.resolutionInFlight) {
     return { kind: 'refuse', reason: 'resolution-in-flight' };
   }

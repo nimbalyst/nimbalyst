@@ -22,7 +22,7 @@ import {
   $getDiffState,
   $hasDiffNodes,
   $clearResidualDiffMarkers
-} from '../../editor';
+} from '../../editor/plugins/DiffPlugin/core/exports';
 
 const HIGHLIGHT_CLASS_REMOVED = 'diff-group-highlight-removed';
 const HIGHLIGHT_CLASS_ADDED = 'diff-group-highlight-added';
@@ -49,7 +49,12 @@ export interface LexicalDiffState {
   rejectCurrent: () => void;
 }
 
-export function useLexicalDiffState(editor: LexicalEditor | undefined): LexicalDiffState {
+export function useLexicalDiffState(
+  editor: LexicalEditor | undefined,
+  // A disk-backed review projects the group on a scratch editor before
+  // changing the live nodes. Other hosts retain the local-only behavior.
+  claimGroup?: (accepted: boolean, nodes: DiffChangeGroup['nodes']) => boolean,
+): LexicalDiffState {
   const [changeGroups, setChangeGroups] = useState<DiffChangeGroup[]>([]);
   const [currentGroupIndex, setCurrentGroupIndex] = useState(-1);
   const isNavigatingRef = useRef(false);
@@ -313,6 +318,7 @@ export function useLexicalDiffState(editor: LexicalEditor | undefined): LexicalD
     const indexBeforeApproval = currentGroupIndex;
     const currentGroup = changeGroups[indexBeforeApproval];
 
+    if (claimGroup?.(true, currentGroup.nodes)) return;
     $approveChangeGroup(editor, currentGroup.nodes);
 
     setTimeout(() => {
@@ -349,7 +355,7 @@ export function useLexicalDiffState(editor: LexicalEditor | undefined): LexicalD
         }
       });
     }, 100);
-  }, [editor, changeGroups, currentGroupIndex]);
+  }, [editor, changeGroups, currentGroupIndex, claimGroup]);
 
   const rejectCurrent = useCallback(() => {
     if (!editor || currentGroupIndex < 0 || currentGroupIndex >= changeGroups.length) return;
@@ -357,6 +363,7 @@ export function useLexicalDiffState(editor: LexicalEditor | undefined): LexicalD
     const indexBeforeRejection = currentGroupIndex;
     const currentGroup = changeGroups[indexBeforeRejection];
 
+    if (claimGroup?.(false, currentGroup.nodes)) return;
     $rejectChangeGroup(editor, currentGroup.nodes);
 
     setTimeout(() => {
@@ -390,7 +397,7 @@ export function useLexicalDiffState(editor: LexicalEditor | undefined): LexicalD
         }
       });
     }, 100);
-  }, [editor, changeGroups, currentGroupIndex]);
+  }, [editor, changeGroups, currentGroupIndex, claimGroup]);
 
   return {
     hasDiffs: changeGroups.length > 0,

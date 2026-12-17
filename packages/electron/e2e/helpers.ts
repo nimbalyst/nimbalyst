@@ -437,9 +437,9 @@ export async function setupPageWithLogging(page: Page): Promise<void> {
   });
 }
 
-export async function waitForAppReady(page: Page): Promise<void> {
+export async function waitForAppReady(page: Page, timeout = TEST_TIMEOUTS.SIDEBAR_LOAD): Promise<void> {
   await page.waitForLoadState('domcontentloaded');
-  await page.waitForSelector('.workspace-sidebar', { timeout: TEST_TIMEOUTS.SIDEBAR_LOAD });
+  await page.waitForSelector('.workspace-sidebar', { timeout });
 }
 
 /**

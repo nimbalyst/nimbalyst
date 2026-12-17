@@ -74,7 +74,7 @@ const query = vi.fn(async (sql: string, params: any[] = []) => {
         speculative: params[6],
       };
     }
-    return { rows: [] };
+    return { rows: row ? [{ id: 1 }] : [] };
   }
 
   // updateTagContent: upgrade an empty baseline in place.
@@ -103,7 +103,7 @@ const query = vi.fn(async (sql: string, params: any[] = []) => {
         updatedAt: params[2],
       };
     }
-    return { rows: [] };
+    return { rows: row ? [{ id: 1 }] : [] };
   }
 
   return { rows: [] };

@@ -181,6 +181,19 @@ export interface DiffResolutionSnapshot {
  * newer agent write has already outdated (NIM-5359, defects C/F/I).
  */
 export interface DiffResolutionRequest {
+  /** Claim only the tag and editor revision captured with this projection. */
+  tagId?: string;
+  isCurrent?: () => boolean;
+  /** Block unsafe input during the disk write or before a tag-only retry. */
+  canCommit?: () => boolean;
+  /** Auto-accepting a wiki edit does not persist the attachment's unsaved draft. */
+  preserveDirty?: boolean;
+  /** Only an explicit conflict confirmation can authorize this exact disk version. */
+  confirmedDiskContent?: string;
+  /** The same closure (including its operation ID) survives a tag-only retry. */
+  partial?: { newBaseline: string; rotateTag: () => Promise<string> };
+  /** Runs before queued watcher events, including on a successful tag-only retry. */
+  onCommitted?: (content: string, remaining: DiffState | null) => void;
   /**
    * Bytes to write. Omitted for a plain accept/reject, where the model uses the
    * session's applied (accept) or baseline (reject) content.
@@ -240,7 +253,7 @@ export interface DocumentModelEditorHandle {
    * Subscribe to diff mode requests.
    * Called when DocumentModel detects pending AI edits.
    */
-  onDiffRequested(callback: (state: DiffState) => void): () => void;
+  onDiffRequested(callback: (state: DiffState) => void, options?: { acceptAgentEdits: boolean }): () => void;
 
   /**
    * Subscribe to diff resolution by another editor.
@@ -288,14 +301,6 @@ export interface DocumentModelEditorHandle {
    * the conflict baseline or mark the generation applied.
    */
   completeDiffApply(input: Omit<DiffApplyCompletion, 'editorId'>): void;
-
-  /**
-   * Notify the DocumentModel that the user has just accepted/rejected a single change
-   * group and a new incremental-approval tag has been written. The session is rotated
-   * onto the new tag id and re-baselined so a subsequent file-watcher event for the same
-   * file diffs against the post-partial state, not the original baseline.
-   */
-  completePartialResolve(input: { newTagId: string; newBaseline: string }): void;
 
   /**
    * Detach this editor from the DocumentModel.

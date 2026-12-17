@@ -504,11 +504,18 @@ When an AI edits a file that's currently open:
 3. TabEditor checks for pending tags in `document_history` (status = `'pending-review'`)
 4. If pending tag found: enters diff mode (Monaco diff or Lexical diff with red/green nodes)
 5. **DiffApprovalBar** appears with accept/reject controls and session info
-6. User accepts or rejects -> tag status updated to `'reviewed'`
-7. `history:pending-cleared` event fires
-8. TabEditor exits diff mode, reloads content from disk
+6. A partial decision saves the accepted version and rotates the pending tag to track the remaining changes. The document model advances its expected disk contents to the bytes it just wrote.
+7. A final decision saves the resolved document and retires the matching tag. A failed write leaves the draft open. If the write succeeded but the tag update failed, retry the tag update alone.
+8. Session Keep All asks the windows which editor owns each draft. One edited Markdown buffer can save through the same path as the document button. Divergent drafts, unavailable windows and failed saves leave affected reviews pending. Workspace cleanup skips edited drafts.
+9. A bulk `history:pending-cleared` notification identifies completed tags and their recipients. Only matching, unchanged editors may refresh after checking again at readback.
 
-What a Lexical review writes (`lexicalReviewResolution.ts`): at resolution, the buffer's export is compared with how the agent's bytes and the baseline bytes load (and, for accept, with Keep All replayed on the diff tree captured right after it rendered). A match writes those bytes unchanged; anything else, including any typing during the review, writes the editor's markdown export, which does not round-trip front matter, math or table formatting (#1734).
+In Lexical, Keep All recursively resolves the remaining marks on a copy of the current editor state. Typing in a red deletion goes into adjacent live text. If an edit reached a deletion anyway, approval stops before export. The editor verifies a recovery snapshot in local history before replacing an edited review. A newer edit during the save stays in the editor.
+
+If the file changes again during an edited review, the conflict banner keeps the draft open. **Keep my draft** and Cmd+S both preserve the draft and the external version in local history before asking to overwrite. The save checks that the external version still matches the one the user confirmed. Cancel leaves the file and review alone. On large documents without inline marks, Revert All asks before discarding unsaved typing.
+
+Local wiki pages still accept agent edits automatically. If the page has unsaved typing, the editor keeps the draft visible and shows the conflict while the agent's version remains on disk.
+
+For untouched reviews, `lexicalReviewResolution.ts` compares the export with the loaded agent and baseline versions and the original Keep All result. A match preserves the original Markdown bytes. Edited content uses the editor's Markdown export, which can normalize front matter, math and table formatting (#1734).
 
 ---
 
@@ -570,8 +577,8 @@ FilesEditedSidebar provides toggle-staging UI via `worktree:stage-file` IPC. The
 
 ### User Reviews Change
 1. DiffApprovalBar shows accept/reject controls
-2. User accepts -> tag marked `'reviewed'` -> `history:pending-cleared` event
-3. TabEditor exits diff mode, reloads from disk
+2. The document model saves the user's decision against the expected disk version and updates the matching review tag.
+3. TabEditor exits a completed review when it is safe to apply the saved version. A conflicting version leaves the draft available for recovery.
 4. GitRefWatcher auto-approves remaining pending reviews for the files in a
    detected commit -- but only for the workspace whose own branch ref moved, and
    only if the tag already existed when the sweep ran

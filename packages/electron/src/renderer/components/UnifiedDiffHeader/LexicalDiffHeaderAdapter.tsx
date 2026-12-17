@@ -6,13 +6,14 @@
  */
 
 import React from 'react';
-import type { LexicalEditor } from 'lexical';
-import { useLexicalDiffState } from '@nimbalyst/runtime';
+import type { LexicalEditor, LexicalNode } from 'lexical';
+import { useLexicalDiffState } from '@nimbalyst/runtime/plugins/DiffApprovalBar/useLexicalDiffState';
 import { UnifiedDiffHeader } from './UnifiedDiffHeader';
 import type { SessionInfo } from './DiffCapabilities';
 
 export interface LexicalDiffHeaderAdapterProps {
   editor: LexicalEditor | undefined;
+  claimGroup?: (accepted: boolean, nodes: LexicalNode[]) => boolean;
   filePath: string;
   fileName: string;
   sessionInfo?: SessionInfo;
@@ -21,12 +22,13 @@ export interface LexicalDiffHeaderAdapterProps {
 
 export const LexicalDiffHeaderAdapter: React.FC<LexicalDiffHeaderAdapterProps> = ({
   editor,
+  claimGroup,
   filePath,
   fileName,
   sessionInfo,
   onGoToSession,
 }) => {
-  const diffState = useLexicalDiffState(editor);
+  const diffState = useLexicalDiffState(editor, claimGroup);
 
   if (!diffState.hasDiffs) {
     return null;

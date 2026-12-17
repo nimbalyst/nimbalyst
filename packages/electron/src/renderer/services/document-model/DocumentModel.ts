@@ -190,9 +190,11 @@ interface ResolutionEntry {
 interface EditorAttachment {
   id: string;
   isDirty: boolean;
+  revision: number;
   fileChangedCallbacks: Set<(content: string | ArrayBuffer) => unknown>;
   saveRequestedCallbacks: Set<() => void | Promise<void>>;
   diffRequestedCallbacks: Set<(state: DiffState) => void>;
+  autoAcceptCallbacks: Set<(state: DiffState) => void>;
   diffResolvedCallbacks: Set<(accepted: boolean) => void>;
 }
 
@@ -301,7 +303,14 @@ export class DocumentModel {
    * Retained state for an in-flight or half-finished resolution. Survives a
    * failure of either half so recovery can retry only what did not land.
    */
-  private resolutionSnapshot: DiffResolutionSnapshot | null = null;
+  private resolutionSnapshot: (DiffResolutionSnapshot & {
+    owner: string;
+    revision: number | undefined;
+    generation: number;
+    request: DiffResolutionRequest;
+  }) | null = null;
+  /** A watcher lookup started during our write can still carry the previous tag. */
+  private readonly retiredTags = new Set<string>();
 
   /** The resolution currently owning the decision, or `null` when idle. */
   private inFlightResolution: ResolutionEntry | null = null;
@@ -406,9 +415,11 @@ export class DocumentModel {
     const attachment: EditorAttachment = {
       id,
       isDirty: false,
+      revision: 0,
       fileChangedCallbacks: new Set(),
       saveRequestedCallbacks: new Set(),
       diffRequestedCallbacks: new Set(),
+      autoAcceptCallbacks: new Set(),
       diffResolvedCallbacks: new Set(),
     };
     this.attachments.set(id, attachment);
@@ -423,6 +434,7 @@ export class DocumentModel {
         const wasDirty = this.isDirty();
         att.isDirty = isDirty;
         if (isDirty) {
+          att.revision++;
           this.lastEditTime = Date.now();
         }
         const nowDirty = this.isDirty();
@@ -468,16 +480,18 @@ export class DocumentModel {
         };
       },
 
-      onDiffRequested: (callback) => {
+      onDiffRequested: (callback, options) => {
         const att = this.attachments.get(id);
         if (!att) return () => {};
         att.diffRequestedCallbacks.add(callback);
+        if (options?.acceptAgentEdits) att.autoAcceptCallbacks.add(callback);
         // Registering a diff callback IS the readiness signal: a parked
         // generation publishes now, and a live one gains this attachment as a
         // recipient it must wait on.
         this.mutate('presenterRegistered', () => this.onPresenterRegistered(id, callback));
         return () => {
           att.diffRequestedCallbacks.delete(callback);
+          att.autoAcceptCallbacks.delete(callback);
           // Unsubscribing is how an attachment stops being a presenter without
           // detaching -- source mode entry is the everyday case. It has to
           // release the generation the same way detach does, or the model waits
@@ -516,10 +530,6 @@ export class DocumentModel {
 
       completeDiffApply: (input) => {
         this.completeDiffApply({ ...input, editorId: id });
-      },
-
-      completePartialResolve: (input: { newTagId: string; newBaseline: string }) => {
-        this.applyPartialResolve(input);
       },
 
       detach: () => {
@@ -649,7 +659,7 @@ export class DocumentModel {
 
       // Fan out to siblings so they exit diff mode too.
       for (const [attId, att] of this.attachments) {
-        if (attId === excludeEditorId) continue;
+        if (attId === excludeEditorId || att.isDirty) continue;
         for (const cb of att.diffResolvedCallbacks) {
           try {
             cb(accepted);
@@ -734,7 +744,7 @@ export class DocumentModel {
       throw new FileDeletedError(this.filePath);
     }
 
-    if (this.isSaveBlockedByPendingResolution()) {
+    if (this.isResolutionInFlight() || this.isSaveBlockedByPendingResolution()) {
       // Bytes are on disk under a tag that still reads as an unreviewed edit.
       // Writing again now would bury the half-finished transaction.
       throw new DiffResolutionIncompleteError(this.filePath);
@@ -753,6 +763,7 @@ export class DocumentModel {
     }
 
     this.isSaving = true;
+    const revision = this.attachments.get(editorId)?.revision;
     try {
       const persisted = this.lastPersistedContent;
       const seen = this.lastSeenDiskContent;
@@ -774,7 +785,7 @@ export class DocumentModel {
 
       // Clear dirty flag for the saving editor
       const att = this.attachments.get(editorId);
-      if (att) {
+      if (att && att.revision === revision) {
         const wasDirty = this.isDirty();
         att.isDirty = false;
         if (wasDirty !== this.isDirty()) {
@@ -1107,6 +1118,13 @@ export class DocumentModel {
       return;
     }
 
+    if (this.retiredTags.has(tag.id)) {
+      // Never reopen a resolved tag from a delayed lookup. A concurrent
+      // external write must be reclassified against the current history.
+      if (!this.isEcho(info)) throw new Error('Watcher lookup returned a retired review tag');
+      return;
+    }
+    if (this.isSaveBlockedByPendingResolution() && this.isEcho(info) && tag.id === this.resolutionSnapshot?.tagId) return;
     const newContentString = typeof info.content === 'string' ? info.content : '';
     let oldContent = baselineContent ?? this.currentSession!.baselineContent;
 
@@ -1227,10 +1245,11 @@ export class DocumentModel {
   }
 
   /** Fire onDiffRequested callbacks on every attached editor with the current diffState. */
-  private notifyDiffRequested(): void {
+  private notifyDiffRequested(excludeEditorId?: string): void {
     if (!this.diffState) return;
     for (const att of this.attachments.values()) {
-      for (const cb of att.diffRequestedCallbacks) {
+      if (att.id === excludeEditorId) continue;
+      for (const cb of att.isDirty ? att.autoAcceptCallbacks : att.diffRequestedCallbacks) {
         try {
           cb(this.diffState);
         } catch (err) {
@@ -1249,7 +1268,7 @@ export class DocumentModel {
   private capablePresenterIds(): string[] {
     const ids: string[] = [];
     for (const [attId, att] of this.attachments) {
-      if (att.diffRequestedCallbacks.size > 0) ids.push(attId);
+      if ((att.isDirty ? att.autoAcceptCallbacks : att.diffRequestedCallbacks).size > 0) ids.push(attId);
     }
     return ids;
   }
@@ -1267,6 +1286,9 @@ export class DocumentModel {
     const session = this.currentSession;
     if (!session || !this.diffState) return;
 
+    if ([...this.attachments.values()].some(att => att.isDirty && !att.autoAcceptCallbacks.size)) {
+      this.emit('external-conflict', this.diffState.newContent);
+    }
     const recipients = this.capablePresenterIds();
     if (recipients.length === 0) {
       if (session.phase === 'applying') session.markAwaitingPresenter();
@@ -1303,6 +1325,8 @@ export class DocumentModel {
    * receives the current state directly.
    */
   private onPresenterRegistered(editorId: string, callback: (state: DiffState) => void): void {
+    const att = this.attachments.get(editorId);
+    if (!att || !(att.isDirty ? att.autoAcceptCallbacks : att.diffRequestedCallbacks).has(callback)) return;
     const session = this.currentSession;
     if (!session || !this.diffState) return;
 
@@ -1516,7 +1540,9 @@ export class DocumentModel {
    * gate -- a retained snapshot whose write was refused blocks nothing.
    */
   getResolutionSnapshot(): DiffResolutionSnapshot | null {
-    return this.resolutionSnapshot ? { ...this.resolutionSnapshot } : null;
+    if (!this.resolutionSnapshot) return null;
+    const { decision, tagId, finalContent, expectedDiskContent, diskCommitted, tagCommitted } = this.resolutionSnapshot;
+    return { decision, tagId, finalContent, expectedDiskContent, diskCommitted, tagCommitted };
   }
 
   /**
@@ -1751,28 +1777,41 @@ export class DocumentModel {
     }
   }
 
-  /**
-   * Rotate the active tag and re-baseline after a partial accept/reject. The editor has
-   * already created the new incremental-approval tag and persisted the post-partial
-   * content; we update the session so subsequent file-watcher events compute against the
-   * new baseline. The visible diff stays on screen (un-resolved groups remain).
-   */
-  private applyPartialResolve(input: { newTagId: string; newBaseline: string }): void {
-    this.mutate('applyPartialResolve', () => this.runPartialResolve(input));
+  /** A confirmed reload after preserving the draft can wake a parked review.
+   * Re-present it to this attachment only when disk and the model still agree. */
+  async reloadReview(editorId: string, current: () => boolean, discard: () => void): Promise<void> {
+    await this.mutations.run(async () => {
+      const session = this.currentSession;
+      const att = this.attachments.get(editorId);
+      if (!session || !att || !att.diffRequestedCallbacks.size || this.isSaveBlockedByPendingResolution()) return;
+      const content = await this.backingStore.load();
+      if (!current() || this.disposed || this.deleted || typeof content !== 'string' ||
+          this.isResolutionInFlight() || this.attachments.get(editorId) !== att) return;
+      discard();
+      if (content !== session.appliedContent || session.phase === 'awaiting-presenter') {
+        session.adoptRecoveredTarget(content);
+        this.refreshDiffStateFromSession();
+        this.publishCurrentGeneration();
+      } else {
+        for (const callback of att.diffRequestedCallbacks) this.onPresenterRegistered(editorId, callback);
+      }
+    });
   }
 
-  private runPartialResolve(input: { newTagId: string; newBaseline: string }): void {
-    if (!this.currentSession || this.currentSession.phase !== 'applied') {
-      diffTrace('DocumentModel.applyPartialResolve ignored', {
-        path: this.filePath,
-        hasSession: !!this.currentSession,
-        phase: this.currentSession?.phase,
-      });
-      return;
-    }
-    this.currentSession.beginPartialResolve();
-    this.currentSession.completePartialResolve(input);
-    this.refreshDiffStateFromSession();
+  /** Retire a confirmed bulk decision only if all local buffers stayed clean. */
+  async acknowledgeReview(tagId: string, current: () => boolean): Promise<void> {
+    await this.mutations.run(async () => {
+      const session = this.currentSession;
+      const canApply = () => !this.disposed && !this.deleted && !this.isDirty() && current() &&
+        !this.isResolutionInFlight() && !this.isSaveBlockedByPendingResolution() &&
+        session === this.currentSession && session?.tagId === tagId && this.canResolveNow();
+      if (!canApply()) return;
+      const content = await this.backingStore.load();
+      if (!canApply() || typeof content !== 'string') return;
+      this.retiredTags.add(tagId);
+      this.runClearDiffState(undefined, true);
+      if (this.notifyFileChanged(content)) this.setLastPersistedContent(content);
+    });
   }
 
   // -- Diff resolution ------------------------------------------------------
@@ -1792,7 +1831,8 @@ export class DocumentModel {
 
     const active = this.inFlightResolution;
     if (active) {
-      if (active.decision !== decision) {
+      if (active.decision !== decision || request.partial || active.request.partial ||
+          request.finalContent !== active.request.finalContent || request.onCommitted || active.request.onCommitted) {
         return Promise.reject(
           new DiffResolutionConflictError(this.filePath, active.decision, decision),
         );
@@ -1885,11 +1925,56 @@ export class DocumentModel {
     // A previous attempt already wrote the bytes; only the idempotent tag update
     // is outstanding, and it is the only half that may be retried.
     if (this.isSaveBlockedByPendingResolution()) {
-      await this.commitResolutionTag(entry.editorId, false);
+      if (entry.request.tagId || entry.request.partial) throw new DiffResolutionIncompleteError(this.filePath);
+      await this.commitResolutionTag();
       return 'done';
     }
 
-    if (!this.diffState || !this.currentSession) return 'done';
+    if (this.deleted) throw new FileDeletedError(this.filePath);
+    if (entry.request.tagId && entry.request.tagId !== this.currentSession?.tagId) {
+      throw new DiffResolutionSupersededError(this.filePath, entry.request.generation ?? null, this.getCurrentDiffGeneration());
+    }
+    const confirmed = entry.request.confirmedDiskContent;
+    if (confirmed !== undefined) {
+      // A pre-edit tag can change before its watcher event or its bytes arrive.
+      // Never apply confirmation to another pending edit, even with equal bytes.
+      const tags = activeTagsOf(await this.options.getPendingTags(this.filePath));
+      const matches = this.currentSession
+        ? tags.length === 1 && tags[0].id === entry.request.tagId && entry.request.generation !== undefined
+        : !tags.length && !entry.request.tagId && entry.request.generation === undefined;
+      if (!matches || entry.request.partial || entry.decision !== 'accept' ||
+          entry.request.finalContent === undefined || !entry.request.isCurrent || !entry.request.onCommitted ||
+          this.isSaving || this.disposed || this.deleted) {
+        throw new Error('Cannot confirm overwrite of this review');
+      }
+    }
+    if (confirmed === undefined && (!this.diffState || !this.currentSession)) return 'done';
+    if (entry.request.isCurrent?.() === false || (entry.editorId && !this.attachments.has(entry.editorId))) {
+      throw new Error('Review attachment or draft changed before save');
+    }
+    if (entry.request.onCommitted && [...this.attachments.values()].some(att => att.id !== entry.editorId && att.isDirty)) {
+      throw new Error('Another editor has unsaved changes');
+    }
+    if (!this.currentSession) {
+      // Typing during a Revert may outlive its tag. The user has confirmed
+      // saving that retained draft, with no tag left to retire.
+      const { finalContent, onCommitted } = entry.request;
+      if (confirmed === undefined || finalContent === undefined || !onCommitted) return 'done';
+      try {
+        await this.backingStore.save(finalContent, confirmed);
+      } catch (error) {
+        const disk = await this.backingStore.load().catch(() => null);
+        if (typeof disk === 'string' && disk !== confirmed) this.emit('external-conflict', disk);
+        throw error;
+      }
+      this.setLastPersistedContent(finalContent);
+      onCommitted(finalContent, null);
+      this.notifyFileChanged(finalContent, entry.editorId);
+      return 'done';
+    }
+    if (entry.request.partial && (entry.request.generation === undefined || entry.request.finalContent === undefined)) {
+      throw new Error('A partial decision needs the approved bytes and generation');
+    }
 
     // The buffer the editor serialized describes one specific generation. If the
     // agent wrote again in between, writing it would drop that write and pass the
@@ -1929,16 +2014,23 @@ export class DocumentModel {
     }
 
     const session = this.currentSession;
+    if (entry.request.partial && session.phase !== 'applied') {
+      throw new DiffResolutionSupersededError(this.filePath, decidedGeneration ?? null, session.generation);
+    }
     const accepted = entry.decision === 'accept';
     // Disk holds the agent's latest write, so that -- not lastPersistedContent --
     // is the honest conflict baseline. Rejecting writes the pre-edit content back
     // over it, which is exactly the path that must not clobber blind (#3684).
-    const snapshot: DiffResolutionSnapshot = {
+    const snapshot = {
+      owner: entry.editorId,
+      revision: this.attachments.get(entry.editorId)?.revision,
+      generation: session.generation,
+      request: entry.request,
       decision: entry.decision,
       tagId: session.tagId,
       finalContent:
         entry.request.finalContent ?? (accepted ? session.appliedContent : session.baselineContent),
-      expectedDiskContent: session.appliedContent,
+      expectedDiskContent: confirmed ?? session.appliedContent,
       diskCommitted: false,
       tagCommitted: false,
     };
@@ -1947,13 +2039,20 @@ export class DocumentModel {
     // Bytes first. The tag update used to run ahead of the write, so a refused
     // write left a `reviewed` tag over content the user never accepted and wedged
     // the model mid-resolution (NIM-5359, defect C).
+    const observedBeforeWrite = this.nextExternalSequence;
     try {
       await this.backingStore.save(snapshot.finalContent, snapshot.expectedDiskContent);
     } catch (err) {
-      // Tag untouched: an edit the user could not commit has not been reviewed.
-      // Recovery re-reads disk and republishes it through the same serial queue,
-      // which returns the session to a state the user can act on again.
-      await this.recoverLatestFromDisk('diff resolution write refused');
+      if (this.isDirty() || entry.request.onCommitted) {
+        // Never authorize a retry with a newly read baseline. The editor still
+        // holds the marked draft and the old expectation is the only safe one.
+        const disk = await this.backingStore.load().catch(() => null);
+        if (typeof disk === 'string' && disk !== snapshot.expectedDiskContent) {
+          this.emit('external-conflict', disk);
+        }
+      } else {
+        await this.recoverLatestFromDisk('diff resolution write refused');
+      }
       throw err;
     }
 
@@ -1961,7 +2060,8 @@ export class DocumentModel {
     this.lastPersistedContent = snapshot.finalContent;
     this.lastSeenDiskContent = snapshot.finalContent;
 
-    await this.commitResolutionTag(entry.editorId, true);
+    this.lastCommittedExternalSequence = Math.max(this.lastCommittedExternalSequence, observedBeforeWrite);
+    await this.commitResolutionTag();
     return 'done';
   }
 
@@ -1971,57 +2071,77 @@ export class DocumentModel {
    * lands the session stays up and every save is blocked -- a cleared session over
    * a still-pending tag is an invisible pending diff on reopen.
    */
-  private async commitResolutionTag(editorId: string, wroteThisAttempt: boolean): Promise<void> {
+  private async commitResolutionTag(): Promise<void> {
     const snapshot = this.resolutionSnapshot;
     if (!snapshot) return;
-    // The tag captured when the decision was claimed, never the live session's:
-    // a retry can run after a second agent session replaced it, and marking that
-    // tag reviewed ends a review the user never saw.
-    if (snapshot.tagId) {
-      await this.options.updateTagStatus(this.filePath, snapshot.tagId, 'reviewed');
+    const { request, owner, finalContent, tagId } = snapshot;
+    const session = this.currentSession;
+    const sameGeneration = session?.generation === snapshot.generation;
+    // A second write can reuse a tag. It did not participate in this decision.
+    if (!sameGeneration && (request.partial || session?.tagId === tagId)) {
+      this.resolutionSnapshot = null;
+      throw new DiffResolutionSupersededError(this.filePath, snapshot.generation, this.getCurrentDiffGeneration());
+    }
+    // A tag-only retry can arrive after another writer, even before its
+    // watcher event. Never retire that writer's pending review.
+    if (sameGeneration && request.tagId && await this.backingStore.load() !== finalContent) {
+      this.resolutionSnapshot = null;
+      await this.recoverLatestFromDisk('newer write during review');
+      throw new DiffResolutionSupersededError(this.filePath, snapshot.generation, this.getCurrentDiffGeneration());
+    }
+    if (sameGeneration && request.canCommit?.() === false) {
+      throw new Error('Review input is not ready to commit');
+    }
+    let newTagId: string | undefined;
+    if (request.partial) {
+      newTagId = await request.partial.rotateTag();
+      if (!newTagId) throw new Error('Missing incremental approval tag');
+    } else if (tagId) {
+      try {
+        await this.options.updateTagStatus(this.filePath, tagId, 'reviewed');
+      } catch (err) {
+        if (!sameGeneration) this.resolutionSnapshot = null;
+        throw err;
+      }
     }
     snapshot.tagCommitted = true;
-    this.completeResolution(editorId, snapshot, wroteThisAttempt);
-  }
+    this.resolutionSnapshot = null;
+    this.retiredTags.add(tagId);
+    // A tag-only retry may finish after a different review has taken over.
+    if (!sameGeneration || !session || this.disposed) return;
+    const resolving = this.attachments.get(owner);
+    if (!request.preserveDirty && resolving?.isDirty && resolving.revision === snapshot.revision) {
+      resolving.isDirty = false;
+      if (!this.isDirty()) this.emit('dirty-changed');
+    }
+    if ([...this.attachments.values()].some(att => att.id !== owner && att.isDirty)) {
+      this.emit('external-conflict', finalContent);
+    }
+    if (request.partial && newTagId) {
+      session.beginPartialResolve();
+      session.completePartialResolve({
+        newTagId, newBaseline: request.partial.newBaseline, approvedContent: finalContent,
+      });
+      this.refreshDiffStateFromSession();
+      request.onCommitted?.(finalContent, this.diffState);
+      this.notifyDiffRequested(owner);
+      return;
+    }
 
-  /**
-   * Both halves confirmed: end the session and tell everyone else.
-   *
-   * `wroteThisAttempt` is false for a tag-only retry, where the bytes reached
-   * disk on an earlier attempt. Time passed in between -- saves were blocked, but
-   * typing was not -- so an editor that went dirty since then holds edits nothing
-   * else has. Clearing its flag and replaying the old resolved content over it is
-   * silent data loss, so those buffers are left alone (NIM-5359, finding 4).
-   */
-  private completeResolution(
-    editorId: string,
-    snapshot: DiffResolutionSnapshot,
-    wroteThisAttempt: boolean,
-  ): void {
     const accepted = snapshot.decision === 'accept';
-    const session = this.currentSession;
-    if (session?.phase === 'applied') {
+    if (session.phase === 'applied') {
       session.beginResolveAll(accepted);
       session.completeResolveAll();
     }
-
     this.currentSession = null;
     this.diffState = null;
-    this.resolutionSnapshot = null;
     this.clearGenerationTracking();
     this.emit('diff-state-changed');
-
-    // A resolution only includes the resolving attachment's buffer. A sibling
-    // can have unsaved typing, including input made during the write.
-    if (wroteThisAttempt && this.isDirty()) {
-      const resolving = this.attachments.get(editorId);
-      if (resolving) resolving.isDirty = false;
-      if (!this.isDirty()) this.emit('dirty-changed');
-    }
+    request.onCommitted?.(finalContent, null);
 
     // Notify all OTHER editors that diff was resolved
     for (const [attId, att] of this.attachments) {
-      if (attId === editorId) continue;
+      if (attId === owner || att.isDirty) continue;
       for (const cb of att.diffResolvedCallbacks) {
         try {
           cb(accepted);
@@ -2034,7 +2154,7 @@ export class DocumentModel {
     // Notify all editors of the final content. `notifyFileChanged` skips dirty
     // attachments, which is what preserves a buffer that was typed into while a
     // tag-only retry was outstanding.
-    this.notifyFileChanged(snapshot.finalContent);
+    this.notifyFileChanged(finalContent, request.onCommitted ? owner : undefined);
   }
 
   // -- Autosave timer -------------------------------------------------------
@@ -2053,7 +2173,7 @@ export class DocumentModel {
 
       // Same for a resolution that reached disk but not the history tag: no
       // autosave may land on top of the unfinished half.
-      if (this.isSaveBlockedByPendingResolution()) return;
+      if (this.isResolutionInFlight() || this.isSaveBlockedByPendingResolution()) return;
 
       // NOTE: We do NOT skip when in diff mode. The editor callback handles
       // diff-mode checks (e.g. checking $hasDiffNodes to auto-clear resolved diffs).

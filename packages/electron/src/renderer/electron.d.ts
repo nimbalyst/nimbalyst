@@ -496,10 +496,11 @@ interface ElectronAPI {
     getPendingCount: (workspacePath: string) => Promise<number>;
     getPendingCountForSession: (workspacePath: string, sessionId: string) => Promise<number>;
     getPendingFilesForSession: (workspacePath: string, sessionId: string) => Promise<string[]>;
-    clearAllPending: (workspacePath: string) => Promise<void>;
-    clearPendingForSession: (workspacePath: string, sessionId: string) => Promise<void>;
+    clearAllPending: (workspacePath: string) => Promise<import('../shared/ipc/bulkReview').BulkReviewResult>;
+    clearPendingForSession: (workspacePath: string, sessionId: string) => Promise<import('../shared/ipc/bulkReview').BulkReviewResult>;
+    onBulkReview: (callback: (request: import('../shared/ipc/bulkReview').ReviewRequest) => Promise<import('../shared/ipc/bulkReview').ReviewResponse>) => () => void;
     onPendingCountChanged: (callback: (data: { workspacePath: string; count: number }) => void) => () => void;
-    onPendingCleared: (callback: (data: { workspacePath: string; sessionId?: string; clearedFiles: string[] }) => void) => () => void;
+    onPendingCleared: (callback: (data: import('../shared/ipc/bulkReview').PendingCleared) => void) => () => void;
   };
 
   // Session operations

@@ -46,10 +46,8 @@ function readDiskContent(filePath: string): { fileExists: boolean; diskContent: 
 /**
  * Reconcile the pending tags for one file and return the ones that survive.
  *
- * Takes the manager rather than the module singleton: `HistoryHandlers`
- * constructs its own `HistoryManager`, and retiring through a different
- * instance would leave that one's `pendingFilesCache` serving the tag it just
- * dropped.
+ * Retire through the same manager that served the read so its pending-files
+ * cache cannot keep serving the tag it just dropped.
  *
  * Retirements are logged with their reason so the distribution is visible in
  * `main.log` — the observability the destructive-paths rule asks for, and the
@@ -59,7 +57,7 @@ export async function reconcilePendingTagsForFile(
   manager: HistoryManager,
   filePath: string,
 ): Promise<HistoryTag[]> {
-  const tags = await manager.getPendingTags(filePath);
+  const tags = await manager.getPendingTags(filePath, { strict: true });
   if (tags.length === 0) return tags;
 
   const { fileExists, diskContent } = readDiskContent(filePath);

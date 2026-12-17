@@ -56,7 +56,7 @@ test('an agent-edited wiki page opens with the edit applied, not under review', 
   }, { wp: workspace, fp: pageFile, before: BEFORE });
 
   const modeButton = page.getByTestId('collab-mode-button');
-  await expect(modeButton).toBeVisible({ timeout: 15_000 });
+  await expect(modeButton).toBeVisible({ timeout: 30_000 });
   if ((await modeButton.getAttribute('aria-pressed')) !== 'true') await modeButton.click();
   const sidebar = page.locator('[data-testid="collab-sidebar-personal"]:visible');
   const row = sidebar.locator('.file-tree-file', { has: page.locator('.file-tree-name', { hasText: /^Plans(\.md)?$/ }) });
@@ -71,4 +71,33 @@ test('an agent-edited wiki page opens with the edit applied, not under review', 
   await expect(tab.locator('.unified-diff-header')).toHaveCount(0);
   await expect(editor).not.toContainText('March');
   expect(await fs.readFile(pageFile, 'utf8')).toBe(AFTER);
+  const pending = () => page.evaluate(fp => window.electronAPI.history.getPendingTags(fp), pageFile);
+  await expect.poll(pending).toHaveLength(0);
+
+  // The next agent write races with an unsaved local edit. Wiki pages still
+  // accept the agent's tag but must keep both versions available.
+  await page.evaluate(({ workspace, pageFile, before }) =>
+    window.electronAPI.history.createTag(workspace, pageFile, 'wiki-second-edit', before, 'wiki-second-session', 'wiki-second-tool'),
+  { workspace, pageFile, before: AFTER });
+  await expect.poll(pending).toHaveLength(1);
+  await editor.click();
+  await page.keyboard.press('End');
+  await page.keyboard.insertText(' My private draft.');
+  await expect(editor).toContainText('My private draft.');
+  const latest = AFTER.replace('April', 'May');
+  await fs.writeFile(pageFile, latest);
+  await expect(tab.getByTestId('autosave-conflict-banner')).toBeVisible();
+  await expect.poll(pending).toHaveLength(0);
+  await expect(tab.locator('.unified-diff-header')).toHaveCount(0);
+  await expect(editor).toContainText('My private draft.');
+  expect(await fs.readFile(pageFile, 'utf8')).toBe(latest);
+  const recovered = await page.evaluate(async fp => {
+    const history = window.electronAPI.history;
+    for (const snapshot of await history.listSnapshots(fp)) {
+      const content = await history.loadSnapshot(fp, snapshot.timestamp);
+      if (content?.includes('My private draft.')) return content;
+    }
+    return null;
+  }, pageFile);
+  expect(recovered).toContain('April');
 });

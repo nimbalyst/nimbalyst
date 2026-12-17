@@ -29,13 +29,18 @@ const WS = '/ws';
 const SHEET = '/ws/nimbalyst-local/orchestration/coord.md';
 
 let savedWorkspaceState: Record<string, unknown> = {};
+// Debounced workstream persistence can share the IPC bridge with a lookup.
+// Only a request on the discovery channel should consume its next response.
+const resolveSheet = vi.fn<() => Promise<unknown>>();
 const invoke = vi.fn(async (channel: string, ...args: any[]) => {
+  if (channel === 'run-sheet:resolve') return resolveSheet();
   if (channel === 'workspace:get-state') return savedWorkspaceState;
   return undefined;
 });
 
 beforeEach(() => {
   invoke.mockClear();
+  resolveSheet.mockReset();
   savedWorkspaceState = {};
   (globalThis as any).window = {
     electronAPI: {
@@ -171,7 +176,7 @@ describe('Overview mode in workstream state', () => {
 describe('live run sheet discovery', () => {
   it('keeps the sheet visible when returning to a known session in the same workspace', async () => {
     const select = (workspacePath: string) => runSheetLookupAtom({ workspacePath, sessionId: 'returning-child' });
-    invoke.mockResolvedValueOnce({ filePath: SHEET, coordinatorSessionId: 'coord', candidatePaths: [SHEET] });
+    resolveSheet.mockResolvedValueOnce({ filePath: SHEET, coordinatorSessionId: 'coord', candidatePaths: [SHEET] });
     const lookup = select(WS);
     const leave = store.sub(lookup, () => {});
     await vi.waitFor(() => expect(store.get(lookup).status).toBe('found'));
@@ -179,7 +184,7 @@ describe('live run sheet discovery', () => {
     // Kept for the return, but marked unconfirmed until the next look refreshes it.
     expect(store.get(select(WS))).toMatchObject({ status: 'found', filePath: SHEET, stale: true });
     expect(store.get(select('/other')).status).toBe('pending');
-    invoke.mockResolvedValueOnce({ filePath: SHEET, coordinatorSessionId: 'coord', candidatePaths: [SHEET] });
+    resolveSheet.mockResolvedValueOnce({ filePath: SHEET, coordinatorSessionId: 'coord', candidatePaths: [SHEET] });
     const back = store.sub(lookup, () => {});
     await vi.waitFor(() => expect(store.get(lookup)).not.toHaveProperty('stale'));
     back();
@@ -188,10 +193,10 @@ describe('live run sheet discovery', () => {
   it('reports a failed lookup as an error and retries on request', async () => {
     const request = { workspacePath: WS, sessionId: 'erroring' };
     const lookup = runSheetLookupAtom(request);
-    invoke.mockRejectedValueOnce(new Error('boom'));
+    resolveSheet.mockRejectedValueOnce(new Error('boom'));
     const leave = store.sub(lookup, () => {});
     await vi.waitFor(() => expect(store.get(lookup).status).toBe('error'));
-    invoke.mockResolvedValueOnce({ filePath: SHEET, coordinatorSessionId: 'coord', candidatePaths: [SHEET] });
+    resolveSheet.mockResolvedValueOnce({ filePath: SHEET, coordinatorSessionId: 'coord', candidatePaths: [SHEET] });
     retryRunSheetLookup(request);
     await vi.waitFor(() => expect(store.get(lookup).status).toBe('found'));
     leave();
@@ -202,13 +207,13 @@ describe('live run sheet discovery', () => {
     const lookup = runSheetLookupAtom({ workspacePath: WS, sessionId: 'external' });
     const candidatePaths = [SHEET, outside];
     const registrations = () => invoke.mock.calls.filter(([name]) => name === 'file:register-open');
-    invoke.mockResolvedValueOnce({ filePath: null, candidatePaths });
+    resolveSheet.mockResolvedValueOnce({ filePath: null, candidatePaths });
     const leave = store.sub(lookup, () => {});
     const leaveSecond = store.sub(lookup, () => {});
     try {
       await vi.waitFor(() => expect(store.get(lookup).status).toBe('none'));
       expect(registrations()).toEqual([['file:register-open', expect.any(String), outside, 'observe']]);
-      invoke.mockResolvedValueOnce({ filePath: outside, coordinatorSessionId: 'coordinator', candidatePaths });
+      resolveSheet.mockResolvedValueOnce({ filePath: outside, coordinatorSessionId: 'coordinator', candidatePaths });
       store.set(fileChangedOnDiskAtomFamily(outside), n => n + 1);
       await vi.waitFor(() => expect(store.get(lookup).status).toBe('found'));
       expect(registrations()).toHaveLength(1);
@@ -226,7 +231,7 @@ describe('live run sheet discovery', () => {
     const child = SHEET.replace('coord.md', 'child.md');
     const lookup = runSheetLookupAtom({ workspacePath: WS, sessionId: 'child' });
     const changed = (path: string) => store.set(fileChangedOnDiskAtomFamily(path), n => n + 1);
-    invoke.mockResolvedValueOnce({ filePath: null, candidatePaths: [child, SHEET] });
+    resolveSheet.mockResolvedValueOnce({ filePath: null, candidatePaths: [child, SHEET] });
     vi.useFakeTimers();
     const leave = store.sub(lookup, () => {});
     const leaveSecond = store.sub(runSheetLookupAtom({ workspacePath: WS, sessionId: 'child' }), () => {});
@@ -237,13 +242,13 @@ describe('live run sheet discovery', () => {
       changed(SHEET.replace('coord.md', 'notes.md'));
       await vi.advanceTimersByTimeAsync(200);
       expect(resolves()).toBe(1);
-      invoke.mockResolvedValueOnce({ filePath: SHEET, coordinatorSessionId: 'coord', candidatePaths: [child, SHEET] });
+      resolveSheet.mockResolvedValueOnce({ filePath: SHEET, coordinatorSessionId: 'coord', candidatePaths: [child, SHEET] });
       changed(SHEET);
       changed(SHEET);
       await vi.advanceTimersByTimeAsync(200);
       expect(store.get(lookup)).toMatchObject({ status: 'found', filePath: SHEET });
       // Progress can be unmounted here. Removing the marker still removes the choice.
-      invoke.mockResolvedValueOnce({ filePath: null, candidatePaths: [child, SHEET] });
+      resolveSheet.mockResolvedValueOnce({ filePath: null, candidatePaths: [child, SHEET] });
       changed(SHEET);
       await vi.advanceTimersByTimeAsync(200);
       expect(store.get(lookup).status).toBe('none');

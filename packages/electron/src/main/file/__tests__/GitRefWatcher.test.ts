@@ -278,6 +278,19 @@ describe('GitRefWatcher - pending-review broadcast scope', () => {
     vi.clearAllMocks();
   });
 
+  it('continues the commit sweep after a failed read and a superseded review', async () => {
+    const watcher = new GitRefWatcher();
+    const updateTagStatus = vi.fn().mockRejectedValueOnce(new Error('superseded'));
+    const getPendingTags = vi.fn()
+      .mockRejectedValueOnce(new Error('read failed'))
+      .mockResolvedValueOnce([{ id: 'old' }])
+      .mockResolvedValueOnce([{ id: 'live' }]);
+    await (watcher as any).autoApprovePendingReviews('/repo', ['/repo/a', '/repo/b', '/repo/c'], {
+      getPendingTags, updateTagStatus,
+    });
+    expect(updateTagStatus).toHaveBeenLastCalledWith('/repo/c', 'live', 'reviewed', '/repo');
+  });
+
   it('attributes auto-approvals to the owning workspace, not the repo root', async () => {
     mockStatus.mockResolvedValue({ current: 'main' });
     mockLog.mockResolvedValue({ latest: { hash: 'abc123', message: 'Initial commit' } });

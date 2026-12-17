@@ -176,6 +176,7 @@ describe('DiffSession', () => {
       expect(s.phase).toBe('resolving-partial');
 
       s.completePartialResolve({
+        approvedContent: 'approved with typing',
         newBaseline: 'baseline-after-partial\n',
         newTagId: 'tag-2',
       });
@@ -183,8 +184,8 @@ describe('DiffSession', () => {
       expect(s.phase).toBe('applied');
       expect(s.tagId).toBe('tag-2');
       expect(s.baselineContent).toBe('baseline-after-partial\n');
-      // appliedContent should NOT change -- the un-resolved groups remain on screen.
-      expect(s.appliedContent).toBe('baseline\nai-edit\n');
+      expect(s.appliedContent).toBe('approved with typing');
+      expect(s.ingest('approved with typing').kind).toBe('duplicate');
     });
 
     it('beginPartialResolve is illegal outside applied phase', () => {
@@ -196,7 +197,7 @@ describe('DiffSession', () => {
     it('completePartialResolve is illegal outside resolving-partial', () => {
       const s = DiffSession.create(baseInput);
       s.markApplied();
-      expect(() => s.completePartialResolve({ newBaseline: 'x', newTagId: 't' })).toThrow();
+      expect(() => s.completePartialResolve({ newBaseline: 'x', newTagId: 't', approvedContent: 'y' })).toThrow();
     });
 
     it('queues incoming content while in resolving-partial', () => {

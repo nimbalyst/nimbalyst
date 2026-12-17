@@ -24,6 +24,15 @@ function makeDeps(
 describe('resolveSaveAttempt', () => {
   const incoming = { success: false, conflict: true, filePath: PARAMS.filePath, diskContent: 'incoming' };
 
+  it('refuses a previously confirmed draft after typing or a new review arrived during the prompt', async () => {
+    const deps = makeDeps([incoming, { success: true, filePath: PARAMS.filePath }]);
+    const result = await resolveSaveAttempt(PARAMS, {
+      ...deps, preserveConflict: async () => {}, canOverwrite: async () => false,
+    });
+    expect(deps.saveFile).toHaveBeenCalledTimes(1);
+    expect(result.kind).toBe('autosave-conflict');
+  });
+
   it('retains an unsaved draft when cancelling a shared document save', async () => {
     const deps = makeDeps([incoming], false);
     const preserveConflict = vi.fn(async () => {});

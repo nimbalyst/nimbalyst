@@ -1,6 +1,8 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { HistoryManager } from '../HistoryManager';
+import { historyManager, type TagStatus } from '../HistoryManager';
+import { reviewFromEditor, receiveReviewResponse } from '../history/bulkReview';
+import type { IncrementalApproval, ReviewResponse } from '../../shared/ipc/bulkReview';
 import { safeHandle, safeOn } from '../utils/ipcRegistry';
 import { getAppSetting } from '../utils/store';
 import { BrowserWindow, type IpcMainInvokeEvent } from 'electron';
@@ -9,13 +11,11 @@ import { listWindowsWithProject } from '../window/windowState';
 import { resolveProjectFileRoot } from '../window/captureWindowWorkspace';
 import { dirtyEditorRegistry } from '../services/DirtyEditorRegistry';
 import { ProjectFileService } from '../services/ProjectFileService';
-import { jsonKeyAccessor } from '../database/jsonKeyExpr';
+import { database } from '../database/PGLiteDatabaseWorker';
 import { reconcilePendingTagsForFile } from '../history/pendingTagReconciler';
 import { scheduleDailyMaintenance } from '../services/databaseRetentionMaintenance';
 import type { ProjectFileEdit, ProjectFileWriteReceipt } from '@nimbalyst/runtime';
 
-// Initialize history manager
-const historyManager = new HistoryManager();
 const projectFiles = new ProjectFileService(
     historyManager,
     (filePath) => dirtyEditorRegistry.isDirty(filePath),
@@ -131,8 +131,18 @@ export async function registerHistoryHandlers() {
     });
 
     // PHASE 5: Update tag status
-    safeHandle('history:update-tag-status', async (event, filePath: string, tagId: string, status: string, workspacePath?: string) => {
-        await historyManager.updateTagStatus(filePath, tagId, status as any, workspacePath);
+    safeOn('history:bulk-review-response', (event, requestId: string, response: ReviewResponse) => {
+        receiveReviewResponse(event.sender, requestId, response);
+    });
+
+    safeHandle('history:update-tag-status', async (
+        event, filePath: string, tagId: string, status: TagStatus, workspacePath?: string, requestId?: string,
+    ) => {
+        if (status === 'reviewed') {
+            return reviewFromEditor(event.sender, filePath, tagId, requestId, capture =>
+                historyManager.updateTagStatus(filePath, tagId, status, workspacePath, capture));
+        }
+        await historyManager.updateTagStatus(filePath, tagId, status, workspacePath);
     });
 
     // PHASE 5: Update tag content
@@ -146,7 +156,7 @@ export async function registerHistoryHandlers() {
         filePath: string,
         content: string,
         sessionId: string,
-        metadata?: { acceptedGroups?: string[], rejectedGroups?: string[], remainingGroups?: string[] }
+        metadata: IncrementalApproval
     ) => {
         return await historyManager.createIncrementalApprovalTag(filePath, content, sessionId, metadata);
     });
@@ -187,7 +197,6 @@ export async function registerHistoryHandlers() {
 
     // Debug helper: get all tags with full metadata
     safeHandle('history:get-all-tags', async (event, filePath: string) => {
-        const { database } = await import('../database/PGLiteDatabaseWorker');
 
         const result = await database.query(`
             SELECT metadata, timestamp
@@ -204,24 +213,6 @@ export async function registerHistoryHandlers() {
                 timestamp: row.timestamp
             };
         });
-    });
-
-    // Mark all incremental-approval tags for a session as reviewed
-    safeHandle('history:mark-incremental-tags-reviewed', async (event, filePath: string, sessionId: string) => {
-        const { database } = await import('../database/PGLiteDatabaseWorker');
-        const now = Date.now();
-        const md = jsonKeyAccessor(database.getEngine(), 'metadata');
-
-        await database.query(`
-            UPDATE document_history
-            SET metadata = jsonb_set(
-                  jsonb_set(metadata, '{status}', to_jsonb('reviewed'::text)),
-                  '{updatedAt}', to_jsonb($1::bigint)
-                )
-            WHERE file_path = $2
-              AND ${md('type')} = 'incremental-approval'
-              AND ${md('sessionId')} = $3
-        `, [now, filePath, sessionId]);
     });
 
     // List all files with history in a workspace

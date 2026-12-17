@@ -612,7 +612,7 @@ export class GitRefWatcher {
       // Pending reviews are workspace-scoped, but this watcher is keyed by repo.
       // `updateTagStatus`'s last argument becomes the key of the debounced
       // `history:pending-count-changed` broadcast, and the renderer matches
-      // sessions on exact workspace equality -- so passing the repo root here
+      // sessions by workspace path -- so passing the repo root here
       // would silently drop the badge refresh for any repo that is not itself
       // the workspace root.
       const owningWorkspace =
@@ -625,30 +625,22 @@ export class GitRefWatcher {
       // });
 
       let approvedCount = 0;
+      let failed = false;
       for (const filePath of committedFiles) {
-        const pendingTags = await historyManager.getPendingTags(filePath);
-
-        logger.main.debug('[GitRefWatcher] Checking file for pending tags:', {
-          file: path.basename(filePath),
-          fullPath: filePath,
-          pendingTagCount: pendingTags.length,
-        });
-
-        if (pendingTags.length > 0) {
-          // logger.main.info('[GitRefWatcher] Auto-approving pending review:', {
-          //   file: path.basename(filePath),
-          //   tags: pendingTags.length,
-          //   tagIds: pendingTags.map(t => t.id),
-          // });
-
+        try {
+          const pendingTags = await historyManager.getPendingTags(filePath, { strict: true });
           for (const tag of pendingTags) {
             await historyManager.updateTagStatus(filePath, tag.id, 'reviewed', owningWorkspace);
             approvedCount++;
           }
+        } catch (error) {
+          // A superseded tag or an unreadable baseline affects this file only.
+          failed = true;
+          logger.main.warn('[GitRefWatcher] Could not auto-approve committed file', { filePath, error });
         }
       }
 
-      if (approvedCount === 0) {
+      if (!failed && approvedCount === 0) {
         logger.main.info('[GitRefWatcher] No pending reviews found for committed files');
       }
       // No explicit pending-count emit here: each updateTagStatus above schedules

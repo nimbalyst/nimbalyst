@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Keep All preserves your edits to Markdown, including new sections and changes to green text, even after you revert an earlier change
 - Codex sessions no longer show the same question twice in a row
 - A decision block written without an `id` shows the same id each time the document opens, and that id is the one saved when the block is answered; a numeric `id` is kept instead of being replaced
 - A 2x2 block left open in Edit no longer writes its older text over a change made to the block in the meantime; it keeps the draft and says the block changed

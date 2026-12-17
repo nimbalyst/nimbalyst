@@ -23,15 +23,13 @@ import {
   $convertToEnhancedMarkdownString,
   getEditorTransformers,
   APPLY_MARKDOWN_REPLACE_COMMAND,
-  APPROVE_DIFF_COMMAND,
-  REJECT_DIFF_COMMAND,
-  CLEAR_DIFF_TAG_COMMAND,
-  INCREMENTAL_APPROVAL_COMMAND,
   $hasDiffNodes,
   $approveDiffs,
   $rejectDiffs
 } from '@nimbalyst/runtime';
-import { $getRoot, $getSelection, $isRangeSelection, $setSelection, SKIP_SCROLL_INTO_VIEW_TAG, SKIP_DOM_SELECTION_TAG, COMMAND_PRIORITY_LOW } from 'lexical';
+import { $getRoot, $getSelection, $isRangeSelection, $setSelection, SKIP_SCROLL_INTO_VIEW_TAG, SKIP_DOM_SELECTION_TAG, type LexicalNode } from 'lexical';
+import { EXTERNAL_CONTENT_UPDATE_TAG } from '@nimbalyst/runtime/editor/applyExternalMarkdown';
+import { registerBulkReviewParticipant } from '../../services/bulkReview';
 import '../../plugins/RunSheetHeader';
 import { isRunSheetDocument, runSheetCoordinatorIdFromPath } from '../../../shared/runSheet';
 import { DocumentHeaderContainer } from '@nimbalyst/runtime/plugins/TrackerPlugin/documentHeader';
@@ -67,13 +65,15 @@ import { markdownHeadingLine, revealMarkdownHeading } from '@nimbalyst/runtime/e
 import { useSuppressedDocumentHeaderProviderIds } from './DocumentHeaderSuppressionContext';
 import { createCollectionItem } from '../TrackerMode/createCollectionItem';
 import { loadTrackerTeamMembers } from '../TrackerMode/useTrackerTeamMembers';
-import { assertFileSaveSucceeded, getSaveFailureMessage, resolveSaveFailureType, type FileSaveResult } from '../../utils/fileSaveResult';
+import { FileSaveRejectedError, assertFileSaveSucceeded, getSaveFailureMessage, resolveSaveFailureType, type FileSaveResult } from '../../utils/fileSaveResult';
 import { customEditorSaveBaseline, resolveSaveAttempt } from './resolveSaveAttempt';
 import { acceptAgentEditForWikiPage, keepDraftForFollowedAgentEdit } from './acceptAgentEditForWikiPage';
 import { requestConfirmation } from '../../dialogs/requestConfirmation';
-import { editorReloadKind, reloadFromDisk, type ReloadOutcome } from './reloadFromDisk';
-import { resolveDiffResolutionSave } from './resolveDiffResolutionSave';
-import { captureRenderedReview, readResolvedContent, resolveLexicalReview, type RenderedLexicalReview } from './lexicalReviewResolution';
+import { reloadFromDisk, type ReloadOutcome } from './reloadFromDisk';
+import {
+  captureRenderedReview, readReviewInput, registerReviewCommands, reviewDraft, saveLexicalReview, verifyReviewDraft,
+  type RenderedLexicalReview,
+} from './lexicalReviewResolution';
 import { resolveCustomEditorReview } from './resolveCustomEditorReview';
 import { localWikiUploadAssetFor } from '../../services/localWikiAttachments';
 import { findTabEditorRegistration } from './tabEditorRegistration';
@@ -117,7 +117,7 @@ function normalizePathForCompare(p: string): string {
  * behavior so selection stays in sync.
  */
 function externalContentUpdateTags(editor: { getRootElement?: () => HTMLElement | null }): string[] {
-  const tags: string[] = [SKIP_SCROLL_INTO_VIEW_TAG];
+  const tags: string[] = [SKIP_SCROLL_INTO_VIEW_TAG, EXTERNAL_CONTENT_UPDATE_TAG];
   const root = editor.getRootElement?.();
   const editorHasFocus =
     !!root && typeof document !== 'undefined' && root.contains(document.activeElement);
@@ -422,7 +422,18 @@ export const TabEditor: React.FC<TabEditorProps> = ({
   const unverifiedReloadRef = useRef<{ incoming: string; attempts: number } | null>(null);
   const selfHealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isApplyingExternalContentRef = useRef<boolean>(false); // Guard: programmatic content update from sibling save
-  const isClearingDiffTagRef = useRef<boolean>(false); // Guard against pending-cleared reload race
+  const isClearingDiffTagRef = useRef(false);
+  const reviewConflictRef = useRef(false);
+  const conflictDiskRef = useRef<string | null>(null);
+  conflictDiskRef.current = autosaveConflictDiskContent;
+  const editRevisionRef = useRef(0);
+  const reviewedRevisionRef = useRef<number | null>(null);
+  const retryDecisionRef = useRef<{ accepted: boolean; nodes?: LexicalNode[]; generation: number; tagId: string } | null>(null);
+  const reviewOwner = useMemo(() => ({ mounted: false }), [filePath, documentModelHandle]);
+  useEffect(() => {
+    reviewOwner.mounted = true;
+    return () => { reviewOwner.mounted = false; };
+  }, [reviewOwner]);
   const editorHostFileChangeCallbackRef = useRef<((newContent: string) => void) | null>(null); // For EditorHost file change subscription
   const diffRequestCallbackRef = useRef<((config: DiffConfig) => void) | null>(null); // For EditorHost diff request subscription
   const customEditorFindCallbackRef = useRef<(() => void) | null>(null); // Custom editor's own find UI (see EditorHost.onFindRequested)
@@ -792,13 +803,14 @@ export const TabEditor: React.FC<TabEditorProps> = ({
   }, [documentModel, initialContent, isEditorReady, sourceMode]);
 
   // Helper: Save file with history snapshot
-  // skipDiffCheck: Set to true when saving during AI operations (accept/reject/streaming)
   const saveWithHistory = useCallback(async (
       contentToSave: string,
       snapshotType: 'auto' | 'manual' = 'auto',
-      skipDiffCheck: boolean = false
   ) => {
     if (!window.electronAPI) return;
+    const saveRevision = editRevisionRef.current;
+    const savingEditor = editorRef.current;
+    if (reviewConflictRef.current || (isMarkdown && hasUnresolvedReview())) return;
     // Source mode is not a diff presenter, so this buffer has never been shown
     // the agent's write -- writing it back is the revert the whole plan is
     // about. Blocked at the entry rather than in the autosave gate because
@@ -852,7 +864,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
       // content as "ours" to avoid unnecessary getPendingTags calls.
       setPersistedBaseline(contentToSave);
 
-      logger.ui.info(`[TabEditor] Saving ${fileName}, saveId=${thisSaveId}, skipDiffCheck=${skipDiffCheck}`);
+      logger.ui.info(`[TabEditor] Saving ${fileName}, saveId=${thisSaveId}`);
 
       // Save to disk with conflict detection. Always pass lastKnownContent so
       // the main process can detect external changes and refuse to overwrite
@@ -864,9 +876,24 @@ export const TabEditor: React.FC<TabEditorProps> = ({
         {
           saveFile: (content, path, lastKnown, source) =>
             window.electronAPI.saveFile(content, path, lastKnown, source),
-          preserveConflict: sheetPath ? async (draft, disk) => {
+          preserveConflict: sheetPath || isMarkdown ? async (draft, disk) => {
+            if (isMarkdown && !sheetPath) {
+              await verifyReviewDraft(filePath, draft);
+              await verifyReviewDraft(filePath, disk);
+              return;
+            }
             await window.electronAPI.history.createSnapshot(filePath, draft, 'manual', 'Unsaved changes before resolving conflict');
             await window.electronAPI.history.createSnapshot(filePath, disk, 'manual', 'External changes before resolving conflict');
+          } : undefined,
+          canOverwrite: isMarkdown && !sheetPath ? async () => {
+            const pending = await window.electronAPI.history.getPendingTags(filePath);
+            if (!sourceMode && savingEditor?.read) {
+              const input = readReviewInput(savingEditor);
+              if (input.composing || input.editedDeletion) return false;
+            }
+            return !pending.length && reviewOwner.mounted && !hasUnresolvedReview() &&
+              savingEditor === editorRef.current && saveRevision === editRevisionRef.current &&
+              getContentFnRef.current?.() === contentToSave;
           } : undefined,
           confirmOverwrite: () => {
             logger.ui.info('[TabEditor] Save conflict detected, prompting user');
@@ -875,7 +902,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
               message:
                 'The file has been modified externally since you opened it.\n\n' +
                 'Do you want to overwrite the external changes with your edits?\n\n' +
-                (sheetPath ? 'Overwrite saves your draft. Cancel keeps both versions open for review.' :
+                (sheetPath || isMarkdown ? 'Overwrite saves your draft. Cancel keeps both versions open for review.' :
                   'Click OK to overwrite, or Cancel to reload the file from disk.'),
               confirmLabel: 'Overwrite',
               destructive: true,
@@ -944,7 +971,13 @@ export const TabEditor: React.FC<TabEditorProps> = ({
       }
       contentReachedDisk = true;
 
-      // IMMEDIATE: Clear dirty flag as soon as save succeeds
+      // A keystroke after capture belongs to the next save.
+      if (saveRevision !== editRevisionRef.current || !reviewOwner.mounted) {
+        pendingSaveIdsRef.current.delete(thisSaveId);
+        isSavingRef.current = pendingSaveIdsRef.current.size > 0;
+        if (reviewOwner.mounted) documentModelHandleRef.current?.notifySiblingsSaved(contentToSave);
+        return;
+      }
       isDirtyRef.current = false;
       documentModelHandleRef.current?.setDirty(false);
       // Notify clean sibling editors (e.g. same file open in AgentMode)
@@ -974,41 +1007,8 @@ export const TabEditor: React.FC<TabEditorProps> = ({
           }
         }
 
-        // Check if we should clear pending-review tags after save.
-        // Only for user-initiated saves (skipDiffCheck=false), not AI operations.
-        // Only for Lexical editors that have getEditorState.
-        if (!skipDiffCheck && editorRef.current && typeof editorRef.current.getEditorState === 'function') {
-          const hasDiffs = editorRef.current.getEditorState().read(() => {
-            return $hasDiffNodes(editorRef.current!);
-          });
-
-          if (!hasDiffs) {
-            // Clear from ref if set
-            if (pendingAIEditTagRef.current?.tagId) {
-              logger.ui.info('[TabEditor] No diffs remaining after user save, clearing pending tag');
-              const { tagId, filePath: tagFilePath } = pendingAIEditTagRef.current;
-              await window.electronAPI.invoke('history:update-tag-status', tagFilePath, tagId, 'reviewed');
-              setPendingAIEditTag(null);
-              // Exclude self: clearDiffState fans out to siblings via
-              // onDiffResolved; recursing back into our own subscription
-              // would re-clear the (already-cleared) tag state.
-              documentModel?.clearDiffState(documentModelHandleRef.current?.id, true);
-            } else if (window.electronAPI?.history) {
-              // Also check database for pending tags (may exist from simulateApplyDiff path
-              // where the tag was created in DB but pendingAIEditTagRef was never set)
-              try {
-                const dbTags = await window.electronAPI.history.getPendingTags(filePath);
-                const unreviewedTags = (dbTags || []).filter((t: any) => t.status !== 'reviewed' && t.status !== 'rejected');
-                for (const tag of unreviewedTags) {
-                  await window.electronAPI.invoke('history:update-tag-status', filePath, tag.id, 'reviewed');
-                }
-              } catch {
-                // Ignore -- best effort cleanup
-              }
-            }
-          }
-        }
-
+        // Only the model transaction can retire a review. A tag created
+        // while an ordinary save awaited history belongs to another edit.
         // Notify parent
         onSaveComplete?.(finalResult.filePath);
 
@@ -1031,7 +1031,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
       isSavingRef.current = false;
       throw error;
     }
-  }, [filePath, fileName, onSaveComplete, hasUnresolvedReview, isCustom, sourceMode, documentModel]);
+  }, [filePath, fileName, onSaveComplete, hasUnresolvedReview, isCustom, sourceMode, documentModel, isMarkdown, reviewOwner]);
 
   /**
    * Push external content into the editor and verify it landed (#3684).
@@ -1071,7 +1071,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
           const root = $getRoot();
           root.clear();
           $convertFromEnhancedMarkdownString(content, transformers);
-        }, { tag: externalContentUpdateTags(editor) });
+        }, { discrete: true, tag: externalContentUpdateTags(editor) });
         setReloadVersion((v) => v + 1);
       };
     } else if (canUseSetContent) {
@@ -1117,6 +1117,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
     initialContentRef.current = outcome.next.buffer;
 
     if (outcome.verified) {
+      reviewedRevisionRef.current = null;
       lastSavedContentRef.current = outcome.next.baseline;
       isDirtyRef.current = outcome.next.dirty;
       documentModelHandleRef.current?.setDirty(outcome.next.dirty);
@@ -1178,6 +1179,11 @@ export const TabEditor: React.FC<TabEditorProps> = ({
         const result = await window.electronAPI.readFileContent(filePath);
         if (!result?.success || typeof result.content !== 'string') return;
         if (!unverifiedReloadRef.current) return;
+        if (isDirtyRef.current) {
+          reviewConflictRef.current = true;
+          setAutosaveConflictDiskContent(result.content);
+          return;
+        }
         isApplyingExternalContentRef.current = true;
         const outcome = applyVerifiedReload(result.content);
         commitReloadOutcome(outcome, result.content);
@@ -1197,45 +1203,6 @@ export const TabEditor: React.FC<TabEditorProps> = ({
   useEffect(() => () => {
     if (selfHealTimerRef.current) clearTimeout(selfHealTimerRef.current);
   }, []);
-
-  /**
-   * Write the outcome of a diff resolution (accept, reject, partial) to disk.
-   *
-   * All six of these call sites used to pass `undefined` for `lastKnownContent`,
-   * which switches the conflict check off entirely (#3684). The honest baseline
-   * here is not the pre-diff content but the agent's write, which is what disk
-   * holds while a diff is pending -- so a *second* agent write landing after the
-   * diff was computed is now caught instead of being discarded silently by a
-   * reject. On conflict this surfaces the existing banner and aborts rather
-   * than throwing, matching the source-mode flush path.
-   *
-   * Returns true when the bytes reached disk.
-   */
-  const saveDiffResolutionToDisk = useCallback(async (
-    content: string,
-    clearDiffState?: () => void,
-  ): Promise<boolean> => {
-    const outcome = await resolveDiffResolutionSave(content, {
-      readDiffBaseline: () => documentModel?.getDiffState()?.newContent,
-      fallbackBaseline: lastSavedContentRef.current,
-      clearDiffState,
-      saveFile: (toWrite, lastKnown) =>
-        window.electronAPI.saveFile(toWrite, filePath, lastKnown, 'manual'),
-    });
-
-    if (outcome.kind === 'conflict') {
-      logger.ui.warn(
-        `[TabEditor] Diff resolution refused for ${fileName}: disk changed since the diff was computed`,
-      );
-      setAutosaveConflictDiskContent(outcome.diskContent);
-      return false;
-    }
-    if (outcome.kind === 'failed') {
-      assertManualSaveSucceeded(outcome.result);
-      return false;
-    }
-    return true;
-  }, [filePath, fileName, documentModel, assertManualSaveSucceeded]);
 
   /**
    * How this tab is presenting the generation the model currently holds.
@@ -1270,13 +1237,6 @@ export const TabEditor: React.FC<TabEditorProps> = ({
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     return !isApplyingDiffRef.current;
-  }, []);
-
-  /** Whether the editor still shows diff nodes right now. */
-  const editorStillShowsDiff = useCallback((): boolean => {
-    const current = editorRef.current;
-    if (!current || typeof current.getEditorState !== 'function') return false;
-    return current.getEditorState().read(() => $hasDiffNodes(current));
   }, []);
 
   const clearCustomEditorDiff = useCallback(() => {
@@ -1326,26 +1286,186 @@ export const TabEditor: React.FC<TabEditorProps> = ({
     return true;
   }, [documentModel, fileName]);
 
-  /**
-   * Decide whether an autosave may proceed while an AI edit tag is pending.
-   *
-   * Between `$approveDiffs` removing the diff nodes and `CLEAR_DIFF_TAG_COMMAND`
-   * arriving there is a window -- a 100ms timer plus several IPC round-trips --
-   * where the tab looks like an ordinary dirty buffer but disk holds the
-   * agent's write and `lastSavedContentRef` still holds the pre-AI content. An
-   * autosave landing there is refused as a conflict and raises the banner on a
-   * change the user just accepted (#1408). Same shape when the user resolves
-   * every diff by hand instead.
-   *
-   * So: never race a resolution that is already in flight, and when this is the
-   * thing that ends diff mode, adopt the agent's content as the baseline before
-   * dropping the diff state that names it.
-   *
-   * The decision table itself is `resolveDiffAutosaveGate`, which is where "no
-   * inline diff" stops being confusable with "manually resolved".
-   */
+  // Refuse before MarkdownEditor serializes a save or a retry retires a tag.
+  // Never replay a click automatically when composition ends. The next save
+  // must flush and inspect the finished input again.
+  const [recoveredDeletions] = useState(() => new WeakSet<import('lexical').EditorState>());
+  const reviewInputBlocked = useCallback((editor: import('lexical').LexicalEditor, source: 'manual' | 'auto') => {
+    const { state, composing, editedDeletion } = readReviewInput(editor);
+    if (composing) {
+      if (source === 'manual') setSaveFailure({ errorType: 'unknown', source });
+      return true;
+    }
+    if (!editedDeletion) return false;
+    if (!isDirtyRef.current) {
+      isDirtyRef.current = true;
+      documentModelHandle.setDirty(true);
+      onDirtyChange?.(true);
+    }
+    if (source === 'manual' || !recoveredDeletions.has(state)) {
+      setSaveFailure({ errorType: 'unknown', source });
+      recoveredDeletions.add(state);
+      const draft = state.read(() => $getRoot().getTextContent());
+      void verifyReviewDraft(filePath, draft).catch(() => {
+        recoveredDeletions.delete(state);
+        logger.ui.warn('[TabEditor] Could not verify the unfiltered review draft');
+      });
+    }
+    return true;
+  }, [documentModelHandle, filePath, onDirtyChange, recoveredDeletions]);
+
+  // Claim synchronously, before Lexical can strip markers or an autosave
+  // can mistake a delayed clear for an untouched file.
+  const decideReview = useCallback(async (
+    accepted: boolean, nodes?: LexicalNode[], bulkRevision?: number, conflictDisk?: string,
+  ): Promise<boolean> => {
+    const overwrite = conflictDisk !== undefined;
+    if (isClearingDiffTagRef.current || documentModel.isResolutionInFlight() ||
+        reviewConflictRef.current !== overwrite) return false;
+    const handle = documentModelHandleRef.current;
+    const editor = editorRef.current;
+    const diff = documentModel.getDiffState();
+    const visibleTag = pendingAIEditTagRef.current;
+    // A dirty presenter keeps its old tree. The pending tag on the model
+    // can therefore be newer than the one rendered (or never rendered at all).
+    const pending = overwrite && diff ? { tagId: diff.tagId, sessionId: diff.sessionId, filePath } : visibleTag;
+    if (!handle || !editor || (!overwrite && (!diff || !pending)) || diff?.tagId !== pending?.tagId) return false;
+    const attached = () => reviewOwner.mounted && handle === documentModelHandleRef.current &&
+      editor === editorRef.current && pendingAIEditTagRef.current === visibleTag;
+    isClearingDiffTagRef.current = true;
+    retryDecisionRef.current = !overwrite && diff ? { accepted, nodes, generation: diff.generation, tagId: diff.tagId } : null;
+    try {
+      // Called inside a Lexical command. Leave that update before flushing.
+      if (!(await waitForDiffApplyToSettle()) || !attached() ||
+          documentModel.getCurrentDiffGeneration() !== (diff?.generation ?? null) ||
+          unverifiedReloadRef.current || sourceModeRef.current) return false;
+      const mode = currentPresentationMode();
+      if (!overwrite && mode !== 'inline' && mode !== 'presented-without-inline') return false;
+      if (reviewInputBlocked(editor, 'manual')) return false;
+      if (documentModel.isSaveBlockedByPendingResolution()) {
+        await documentModel.retryPendingResolution();
+        return !documentModel.getDiffState() && !isDirtyRef.current;
+      }
+      const revision = editRevisionRef.current;
+      if (bulkRevision !== undefined && revision !== bulkRevision) return false;
+      const unchanged = () => revision === editRevisionRef.current &&
+        (!overwrite || conflictDisk === conflictDiskRef.current);
+      const dirty = isDirtyRef.current;
+      let completed = false;
+      let cancelled = false;
+      const committed = (content: string, remaining: DiffState | null, newer: boolean, conflict: boolean) => {
+        completed = true;
+        retryDecisionRef.current = null;
+        lastSavedContentRef.current = content;
+        initialContentRef.current = content;
+        if (!newer && !conflict) contentRef.current = content;
+        renderedReviewRef.current = null;
+        if (remaining) {
+          presentedGenerationRef.current = { generation: remaining.generation, mode: 'inline' };
+          setPendingAIEditTag({ filePath, sessionId: remaining.sessionId, tagId: remaining.tagId });
+        } else {
+          setPendingAIEditTag(null);
+          setDiffSessionInfo(null);
+        }
+        isDirtyRef.current = newer || conflict;
+        reviewedRevisionRef.current = remaining || isDirtyRef.current ? null : revision;
+        handle.setDirty(isDirtyRef.current);
+        onDirtyChange?.(isDirtyRef.current);
+        reviewConflictRef.current = conflict;
+        setAutosaveConflictDiskContent(conflict ? content : null);
+        setSaveFailure(null);
+        if (pending?.sessionId) {
+          void window.electronAPI.invoke('ai:advance-diff-baseline', pending.sessionId, filePath, content)
+            .catch(() => logger.ui.warn('[TabEditor] Could not advance review baseline'));
+        }
+        if (!remaining) {
+          void window.electronAPI.history.createSnapshot(filePath, content, 'manual', 'Review decision')
+            .catch(() => logger.ui.warn('[TabEditor] Could not record review decision'));
+        }
+      };
+
+      const result = await saveLexicalReview({
+        editor, handle, diff, accepted, nodes, attached, unchanged, dirty,
+        conflict: conflictDisk === undefined ? undefined : {
+          diskContent: conflictDisk,
+          confirmOverwrite: async () => {
+            cancelled = !await requestConfirmation({
+              title: 'Overwrite external changes?',
+              message: 'Both versions are saved in local history. Overwrite saves your current draft, keeps the remaining changes as displayed and replaces the external version. Cancel keeps both versions open for review.',
+              confirmLabel: 'Overwrite', destructive: true,
+            });
+            return !cancelled;
+          },
+        },
+        fallback: mode !== 'presented-without-inline' ? undefined : {
+          confirmDiscard: async () => {
+            cancelled = !await requestConfirmation({
+              title: 'Revert and discard your edits?',
+              message: 'Your draft is saved in local history. Reverting this file replaces the whole document, including your unsaved edits.',
+              confirmLabel: 'Revert', destructive: true,
+            });
+            return !cancelled;
+          },
+          reload: content => commitReloadOutcome(applyVerifiedReload(content), content),
+        },
+        transformers: getEditorTransformers(), rendered: renderedReviewRef.current,
+        snapshot: draft => verifyReviewDraft(filePath, draft),
+        rotate: (baseline, operationId) => {
+          if (!diff) throw new Error('Missing review for partial decision');
+          return window.electronAPI.invoke(
+            'history:create-incremental-approval-tag', filePath, baseline, diff.sessionId,
+            { expectedTagId: diff.tagId, operationId },
+          );
+        },
+        committed,
+      });
+      if (!completed && !cancelled && attached()) setSaveFailure({ errorType: 'unknown', source: 'manual' });
+      return result;
+    } catch (error) {
+      if (attached()) {
+        const errorType = error instanceof FileSaveRejectedError ? error.errorType : 'unknown';
+        if (errorType !== 'conflict' || !reviewConflictRef.current) {
+          setSaveFailure({ errorType, source: 'manual' });
+        }
+      }
+      logger.ui.warn('[TabEditor] Review save refused, preserving draft');
+      return false;
+    } finally {
+      isClearingDiffTagRef.current = false;
+    }
+  }, [documentModel, filePath, reviewOwner, currentPresentationMode, waitForDiffApplyToSettle,
+    setPendingAIEditTag, onDirtyChange, commitReloadOutcome, applyVerifiedReload, reviewInputBlocked]);
+
+  const claimReview = useCallback((accepted: boolean, nodes?: LexicalNode[]) => {
+    if (!pendingAIEditTagRef.current && !documentModel.getDiffState()) return false;
+    void decideReview(accepted, nodes);
+    return true;
+  }, [documentModel, decideReview]);
+
+  useEffect(() => {
+    if (!isMarkdown || sourceMode || isCustom || !editorInstance?.registerCommand) return;
+    return registerReviewCommands(editorInstance, claimReview, () => {
+      // The ordinary dirty hook can ignore its first non-external update.
+      // Cover the first keystroke after approval as well as the review itself.
+      if (!pendingAIEditTagRef.current && !reviewConflictRef.current &&
+          reviewedRevisionRef.current !== editRevisionRef.current) return;
+      editRevisionRef.current++;
+      documentModelHandle.setDirty(true);
+      if (!isDirtyRef.current) {
+        isDirtyRef.current = true;
+        onDirtyChange?.(true);
+      }
+    });
+  }, [editorInstance, claimReview, isMarkdown, sourceMode, isCustom, documentModelHandle, onDirtyChange]);
+
+  // A manual deletion of all groups can also end a review. Save that
+  // projection through the same transaction and consume this autosave tick.
   const settleDiffBeforeAutosave = useCallback(async (): Promise<'proceed' | 'skip'> => {
-    if (isClearingDiffTagRef.current) return 'skip';
+    if (isClearingDiffTagRef.current || reviewConflictRef.current ||
+        (!pendingAIEditTagRef.current && documentModel.getDiffState())) return 'skip';
+
+    if (pendingAIEditTagRef.current && editorRef.current?.read && !sourceModeRef.current &&
+        isMarkdown && !isCustom && reviewInputBlocked(editorRef.current, 'auto')) return 'skip';
 
     // A resolution already wrote its bytes but could not mark the tag reviewed.
     // Until that half lands, nothing may be written on top of it.
@@ -1377,51 +1497,11 @@ export const TabEditor: React.FC<TabEditorProps> = ({
       return 'skip';
     }
 
-    // `settle`: the user reduced a rendered inline diff to zero groups by hand.
-    const diskBaseline = decision.adoptedBaseline;
-    if (typeof diskBaseline === 'string') {
-      lastSavedContentRef.current = diskBaseline;
-      documentModel?.setLastPersistedContent(diskBaseline);
-    }
-
-    logger.ui.info(`[TabEditor] No diffs remaining, clearing pending tag: ${fileName}`);
-
-    // End the review through the model's awaited resolution: the disk write and
-    // the tag update are one ordered, recoverable transaction there. The old
-    // fire-and-forget `history:update-tag-status` IPC could fail silently, which
-    // left the baseline on disk under a still-pending tag (NIM-5359, defect I).
-    const handle = documentModelHandleRef.current;
-    if (handle && documentModel?.getDiffState()) {
-      try {
-        await handle.resolveDiff(true);
-      } catch (err) {
-        logger.ui.warn(
-          `[TabEditor] Diff resolution before autosave failed for ${fileName}; holding the write:`,
-          err,
-        );
-        return 'skip';
-      }
-      setPendingAIEditTag(null);
-      return 'proceed';
-    }
-
-    // The model's diff state went away between the gate and here -- its
-    // resolution already ran, and the baseline above is the one it wrote. All
-    // that is left is the tag. (A settle decision requires model disk truth, so
-    // this can no longer be the mount path's "diff mode without a model".)
-    if (!pending) return 'proceed';
-    try {
-      await window.electronAPI.invoke('history:update-tag-status', pending.filePath, pending.tagId, 'reviewed');
-    } catch (err) {
-      logger.ui.warn(`[TabEditor] Clearing pending tag failed for ${fileName}; holding the write:`, err);
-      return 'skip';
-    }
-    setPendingAIEditTag(null);
-    // Exclude self from the diffResolved fan-out -- siblings still need to
-    // exit diff mode, but we already did our local cleanup.
-    documentModel?.clearDiffState(documentModelHandleRef.current?.id, true);
-    return 'proceed';
-  }, [documentModel, fileName, currentPresentationMode, setPendingAIEditTag]);
+    // Resolve the live projection here. Do not follow it with a second,
+    // potentially stale write from the autosave callback.
+    await decideReview(true);
+    return 'skip';
+  }, [documentModel, fileName, currentPresentationMode, decideReview, reviewInputBlocked, isMarkdown, isCustom]);
 
   const settleDiffBeforeAutosaveRef = useRef(settleDiffBeforeAutosave);
   useEffect(() => {
@@ -1438,93 +1518,61 @@ export const TabEditor: React.FC<TabEditorProps> = ({
   }, [saveWithHistory]);
 
   // Manual save function
-  const handleManualSave = useCallback(async () => {
+  const handleManualSave = useCallback(async (staleRetry = false) => {
     // A close request checks the whole file. Never save a clean sibling over
     // the attachment which actually has the draft.
-    if (!isDirtyRef.current && documentModel.isDirty()) return;
+    if (isClearingDiffTagRef.current || documentModel.isResolutionInFlight() ||
+        (!isDirtyRef.current && documentModel.isDirty())) return;
+    if (documentModel.isSaveBlockedByPendingResolution()) {
+      if (isMarkdown && !isCustom && !sourceModeRef.current) {
+        if (!editorRef.current?.read || reviewInputBlocked(editorRef.current, 'manual')) return;
+      }
+      try {
+        await documentModel.retryPendingResolution();
+      } catch {
+        setSaveFailure({ errorType: 'unknown', source: 'manual' });
+      }
+      return;
+    }
+    if (reviewConflictRef.current) {
+      const disk = conflictDiskRef.current;
+      if (isMarkdown && !sourceModeRef.current && !staleRetry && disk !== null &&
+          isDirtyRef.current) {
+        await decideReview(true, undefined, undefined, disk);
+      }
+      return;
+    }
     if (!getContentFnRef.current) {
       logger.ui.warn('[TabEditor] No getContent function available for manual save');
       return;
     }
 
-    // If in diff mode (e.g. tab being closed), approve all diffs first so we
-    // save clean content without diff markers. This prevents data loss when
-    // the user closes a tab or the app quits while diffs are showing.
-    //
-    // This is the one keystroke that could reproduce the whole NIM-5359
-    // incident: it used to approve whatever diff nodes it found -- none, if an
-    // apply was mid-flight with the buffer reset to the pre-edit baseline --
-    // clear the model's state, fire an un-awaited tag update, and write that
-    // baseline over the agent's content with a conflict check that passed. So
-    // the review is settled first, through the model, and only a generation
-    // this tab verifiably rendered may be settled at all (finding 2).
-    if (pendingAIEditTagRef.current || documentModel?.isSaveBlockedByPendingResolution()) {
-      // Let an apply that is mid-flight finish rather than refusing a click
-      // that landed a moment early.
-      await waitForDiffApplyToSettle();
-
-      // Same for a resolution another path already owns -- clicking Approve and
-      // then hitting Cmd+S is ordinary. It owns the write; join it and then save
-      // on top, rather than dropping the user's save on the floor.
-      if (documentModel?.isResolutionInFlight()) {
-        await documentModel.retryPendingResolution().catch(() => {});
+    // Flush a pending keystroke before consulting this attachment's dirty flag.
+    // A clean review is still actionable, but the next Cmd+S has no draft.
+    const richMarkdown = isMarkdown && !sourceModeRef.current && !isCustom;
+    if (richMarkdown) editorRef.current?.read?.(() => {});
+    const decision = resolveManualSaveReviewGate({
+      cleanMarkdown: richMarkdown && !isDirtyRef.current,
+      justReviewed: reviewedRevisionRef.current === editRevisionRef.current,
+      staleRetry,
+      hasPendingTag: !!pendingAIEditTagRef.current && !!documentModel.getDiffState(),
+      resolutionInFlight: documentModel.isResolutionInFlight(),
+      resolutionIncomplete: documentModel.isSaveBlockedByPendingResolution(),
+      applyInFlight: isApplyingDiffRef.current,
+      presentation: currentPresentationMode(),
+    });
+    if (hasUnresolvedReview()) {
+      if (richMarkdown && !staleRetry &&
+          (decision.kind === 'resolve-then-save' || isApplyingDiffRef.current || noInlineFallbackReview)) {
+        await decideReview(true);
       }
-
-      const decision = resolveManualSaveReviewGate({
-        // The model's diff state, not just this tab's ref: once the review is
-        // resolved there is nothing left to gate, and the ref is cleared a tick
-        // later by whoever resolved it.
-        hasPendingTag: !!pendingAIEditTagRef.current && !!documentModel?.getDiffState(),
-        resolutionInFlight: documentModel?.isResolutionInFlight() ?? false,
-        resolutionIncomplete: documentModel?.isSaveBlockedByPendingResolution() ?? false,
-        applyInFlight: isApplyingDiffRef.current,
-        presentation: currentPresentationMode(),
-      });
-
-      if (decision.kind === 'refuse') {
-        logger.ui.warn(
-          `[TabEditor] Manual save held for ${fileName}: ${decision.reason}. ` +
-            `The buffer is preserved and the review stays open.`,
-        );
-        return;
-      }
-
-      if (decision.kind === 'resolve-then-save') {
-        const editor = editorRef.current;
-        if (!editor || typeof editor.update !== 'function' || !getContentFnRef.current) {
-          logger.ui.warn(
-            `[TabEditor] Manual save held for ${fileName}: no editor to settle the review with`,
-          );
-          return;
-        }
-        logger.ui.info(`[TabEditor] Approving diffs before manual save for ${fileName}`);
-        // Captured before the approve: the decision belongs to the generation
-        // that was live when the keystroke arrived, not to whatever the agent
-        // publishes while we serialize.
-        const decidedGeneration = documentModel?.getCurrentDiffGeneration() ?? undefined;
-        editor.update(() => {
-          $approveDiffs();
-        });
-        const approvedContent = getContentFnRef.current();
-        if (!(await resolveReviewThroughModel(true, {
-          finalContent: approvedContent,
-          generation: decidedGeneration,
-        }))) {
-          return;
-        }
-        setPendingAIEditTag(null);
-        lastSavedContentRef.current = approvedContent;
-        contentRef.current = approvedContent;
-        initialContentRef.current = approvedContent;
-      }
+      return;
     }
+    if (decision.kind !== 'save') return;
 
-    if (!getContentFnRef.current) return;
     const currentContent = getContentFnRef.current();
-    // Use skipDiffCheck=false so saveWithHistory checks for leftover diff nodes
-    // and clears pending tags if all diffs have been resolved
     try {
-      await saveWithHistory(currentContent, 'manual', false);
+      await saveWithHistory(currentContent, 'manual');
     } catch (error) {
       logger.ui.error(`[TabEditor] Manual save failed for ${filePath}:`, error);
     }
@@ -1533,10 +1581,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
     fileName,
     filePath,
     documentModel,
-    waitForDiffApplyToSettle,
-    currentPresentationMode,
-    resolveReviewThroughModel,
-    setPendingAIEditTag,
+    hasUnresolvedReview, currentPresentationMode, decideReview, isMarkdown, isCustom, noInlineFallbackReview, reviewInputBlocked,
   ]);
 
   // Periodic snapshots
@@ -1548,14 +1593,13 @@ export const TabEditor: React.FC<TabEditorProps> = ({
     const timer = setInterval(async () => {
       if (!getContentFnRef.current) return;
 
-      // Skip periodic snapshots if we're in diff mode
-      if (pendingAIEditTagRef.current) {
-        logger.ui.info(`[TabEditor] Skipping periodic snapshot - diff mode active for ${fileName}`);
-        return;
-      }
+      const reviewing = !!pendingAIEditTagRef.current;
+      if (reviewing && (!isDirtyRef.current || !editorRef.current?.read || editorRef.current.isComposing?.())) return;
 
       try {
-        const currentContent = getContentFnRef.current();
+        const currentContent = reviewing
+          ? reviewDraft(editorRef.current.read(() => editorRef.current.getEditorState()), getEditorTransformers())
+          : getContentFnRef.current();
         const lastContent = lastSnapshotContentRef.current;
 
         // Only create snapshot if content changed since last periodic snapshot
@@ -1606,7 +1650,19 @@ export const TabEditor: React.FC<TabEditorProps> = ({
     const cleanups: Array<() => void> = [];
 
     if (documentModel) cleanups.push(documentModel.on('external-conflict', event => {
-      if (!isDirtyRef.current || typeof event.diskContent !== 'string') return;
+      if (typeof event.diskContent !== 'string') return;
+      // Wiki presenters snapshot and retain their own draft on auto-accept.
+      if (acceptAgentEdits && !isCustom && !sourceMode && documentModel.getDiffState()) return;
+      if ((isDirtyRef.current || isClearingDiffTagRef.current) && (pendingAIEditTagRef.current || documentModel.getDiffState())) {
+        reviewConflictRef.current = true;
+        setAutosaveConflictDiskContent(event.diskContent);
+        if (isMarkdown && editorRef.current?.read) {
+          const draft = reviewDraft(editorRef.current.read(() => editorRef.current.getEditorState()), getEditorTransformers());
+          void verifyReviewDraft(filePath, draft).catch(() => setSaveFailure({ errorType: 'unknown', source: 'manual' }));
+        }
+        return;
+      }
+      if (!isDirtyRef.current) return;
       if (isCustom || (!event.agentEdit && !isRunSheetDocument(filePath, lastSavedContentRef.current))) {
         setAutosaveConflictDiskContent(event.diskContent);
         return;
@@ -1771,10 +1827,9 @@ export const TabEditor: React.FC<TabEditorProps> = ({
         // The same outcome the model gets is what the autosave gate reads back:
         // "zero diff nodes" only means "the user resolved this" for a generation
         // this tab verifiably rendered inline.
-        presentedGenerationRef.current = {
-          generation,
-          mode: PRESENTATION_FOR_OUTCOME[outcome],
-        };
+        if (current()) {
+          presentedGenerationRef.current = { generation, mode: PRESENTATION_FOR_OUTCOME[outcome] };
+        }
         try {
           handle.completeDiffApply({ generation, outcome });
         } catch (err) {
@@ -1782,7 +1837,11 @@ export const TabEditor: React.FC<TabEditorProps> = ({
         }
       };
 
+      const applyingEditor = editorRef.current;
+      const current = () => reviewOwner.mounted && handle === documentModelHandleRef.current &&
+        editorRef.current === applyingEditor && documentModel.getCurrentDiffGeneration() === generation;
       isApplyingDiffRef.current = true;
+      retryDecisionRef.current = null;
       setPendingAIEditTag(tagInfo);
 
       try {
@@ -1802,6 +1861,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
               }
             };
             const buffer = readBuffer();
+            if (isDirtyRef.current && buffer === null) throw new Error('Wiki draft unavailable');
             await acceptAgentEditForWikiPage(
               {
                 isDirty: isDirtyRef.current,
@@ -1811,20 +1871,29 @@ export const TabEditor: React.FC<TabEditorProps> = ({
               },
               {
                 resolveDiff: async (accepted) => {
-                  await handle.resolveDiff(accepted);
+                  await handle.resolveDiff(accepted, {
+                    generation, tagId, preserveDirty: isDirtyRef.current,
+                    isCurrent: () => current() && !applyingEditor?.isComposing?.(),
+                  });
                   reported = true;
+                  if (!reviewOwner.mounted || handle !== documentModelHandleRef.current ||
+                      applyingEditor !== editorRef.current || pendingAIEditTagRef.current !== tagInfo) {
+                    throw new Error('Wiki page changed while accepting an edit');
+                  }
                 },
                 clearPendingTag: () => setPendingAIEditTag(null),
                 readBuffer,
-                applyDiskContent: (content) => { applyDiskContent(content); },
-                snapshotUnsaved: async (content) => {
-                  await window.electronAPI?.history?.createSnapshot(
-                    filePath,
-                    content,
-                    'manual',
-                    'Unsaved edits kept when an agent edit arrived',
-                  );
+                applyDiskContent: (content) => {
+                  if (applyingEditor?.isComposing?.() || (isDirtyRef.current && readBuffer() === null)) {
+                    handle.setDirty(true);
+                    isDirtyRef.current = true;
+                    onDirtyChange(true);
+                    setAutosaveConflictDiskContent(content);
+                    return;
+                  }
+                  applyDiskContent(content);
                 },
+                snapshotUnsaved: content => verifyReviewDraft(filePath, content),
                 keepBufferDirty: () => {
                   isDirtyRef.current = true;
                   handle.setDirty(true);
@@ -1916,12 +1985,6 @@ export const TabEditor: React.FC<TabEditorProps> = ({
                 setTimeout(() => {
                   isApplyingExternalContentRef.current = false;
                 }, 0);
-                // The restore round-trip is a reparse, not a user edit -- don't
-                // let the trailing Lexical onChange leave the tab dirty.
-                setTimeout(() => {
-                  isDirtyRef.current = false;
-                  onDirtyChange?.(false);
-                }, 100);
                 fetchDiffSessionInfo(sessionId, createdAt);
                 if (!outcome.verified) {
                   // commitReloadOutcome already blocked writes and started
@@ -1949,7 +2012,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
                 root.clear();
                 $convertFromEnhancedMarkdownString(oldContent, transformers);
                 oldRootNodeCount = root.getChildren().length;
-              }, { tag: externalContentUpdateTags(editorRef.current) });
+              }, { discrete: true, tag: externalContentUpdateTags(editorRef.current) });
 
               // Bytes are only a pre-filter -- 194KB of prose is a handful of
               // nodes, 194KB of bullets is thousands -- so the real guard runs
@@ -1963,37 +2026,30 @@ export const TabEditor: React.FC<TabEditorProps> = ({
 
               await new Promise((resolve) => setTimeout(resolve, 250));
 
-              // Snapshot what's actually in the editor right before we dispatch,
-              // to catch races where onFileChanged replaced the content during the wait.
-              let preDispatchMarkdown = '';
-              try {
-                preDispatchMarkdown = editorRef.current.getEditorState().read(() => {
-                  return $convertToEnhancedMarkdownString(transformers);
-                });
-              } catch (err) {
-                diffTrace('TabEditor pre-dispatch read failed', err);
+              if (!current() || reviewInputBlocked(applyingEditor, 'auto') || isDirtyRef.current) {
+                if (isDirtyRef.current || applyingEditor?.isComposing?.()) {
+                  reviewConflictRef.current = true;
+                  setAutosaveConflictDiskContent(newContent);
+                }
+                report('detached');
+                return;
               }
-              diffTrace('TabEditor.applyDiffState pre-dispatch editor state', {
-                filePath,
-                preDispatchLen: preDispatchMarkdown.length,
-                preDispatchHead: preDispatchMarkdown.slice(0, 80),
-                matchesOld: preDispatchMarkdown === oldContent,
-                matchesNew: preDispatchMarkdown === newContent,
-                t: performance.now(),
-              });
 
               // Lexical swallows listener throws; the synchronous outcome arrives via `onResult`.
               let applyResult: LexicalDiffApplyResult | null = null;
-              editorRef.current.dispatchCommand(APPLY_MARKDOWN_REPLACE_COMMAND, {
-                replacements: [{ newText: newContent }],
-                onResult: (result: LexicalDiffApplyResult) => { applyResult = result; },
-              });
+              editorRef.current.update(() => {
+                editorRef.current.dispatchCommand(APPLY_MARKDOWN_REPLACE_COMMAND, {
+                  replacements: [{ newText: newContent }],
+                  onResult: (result: LexicalDiffApplyResult) => { applyResult = result; },
+                });
+              }, { discrete: true, tag: EXTERNAL_CONTENT_UPDATE_TAG });
               renderedReviewRef.current = captureRenderedReview(editorRef.current, generation); // before any await
               const tooLarge = lexicalDiffTooLargeReason(applyResult);
               if (tooLarge) { presentWithoutInline(tooLarge); return; }
               fetchDiffSessionInfo(sessionId, createdAt);
 
               await new Promise((resolve) => setTimeout(resolve, 100));
+              if (!current()) { report('detached'); return; }
               diffTrace('TabEditor.applyDiffState post-dispatch settle done', { filePath, t: performance.now() });
 
               // #3684 (hole 2): we have just reset the buffer to `oldContent`
@@ -2035,15 +2091,13 @@ export const TabEditor: React.FC<TabEditorProps> = ({
             }
           }
 
-          isDirtyRef.current = false;
-          onDirtyChange?.(false);
           setReloadVersion((v) => v + 1);
         }
       } catch (error) {
         logger.ui.error(`[TabEditor] Failed to apply DocumentModel diff:`, error);
         report('failed');
       } finally {
-        isApplyingDiffRef.current = false;
+        if (current() || !documentModel.getDiffState()) isApplyingDiffRef.current = false;
         // Backstop only: every branch above names its own outcome. An unreported
         // generation means we fell through a path that presented nothing, and
         // `failed` is the outcome that cannot advance the conflict baseline.
@@ -2100,8 +2154,15 @@ export const TabEditor: React.FC<TabEditorProps> = ({
           return;
         }
 
+        const inputBlocked = isMarkdown && editorRef.current?.read && reviewInputBlocked(editorRef.current, 'auto');
+        if (inputBlocked || (isDirtyRef.current && !acceptAgentEdits)) {
+          reviewConflictRef.current = true;
+          setAutosaveConflictDiskContent(newContent);
+          handle.completeDiffApply({ generation: diffState.generation, outcome: 'detached' });
+          return;
+        }
         void applyDiffState(diffState);
-      }),
+      }, { acceptAgentEdits: acceptAgentEdits && !isCustom }),
     );
 
     // --- Sibling diff resolution: another attachment accepted/rejected the diff ---
@@ -2111,7 +2172,9 @@ export const TabEditor: React.FC<TabEditorProps> = ({
     // delivers the post-resolution content.
     cleanups.push(
       handle.onDiffResolved((accepted) => {
-        if (!pendingAIEditTagRef.current) return;
+        if (!pendingAIEditTagRef.current || isDirtyRef.current) return;
+        if (isMarkdown && !isCustom && editorRef.current?.read &&
+            (reviewInputBlocked(editorRef.current, 'auto') || isDirtyRef.current)) return;
         logger.ui.info('[TabEditor] Sibling editor resolved diff -- exiting diff mode', { filePath, accepted });
         if (isCustom) clearCustomEditorDiff();
 
@@ -2125,37 +2188,14 @@ export const TabEditor: React.FC<TabEditorProps> = ({
         setDiffSessionInfo(null);
         setMonacoDiffChangeCount(0);
 
-        // Visually clean up any leftover diff nodes/decorations. We wrap in
-        // isApplyingDiffRef so the resulting Lexical updates don't mark the
-        // editor dirty.
-        if (editorRef.current) {
-          isApplyingDiffRef.current = true;
-          try {
-            if (isMarkdown && typeof editorRef.current.update === 'function') {
-              editorRef.current.update(() => {
-                if ($hasDiffNodes(editorRef.current!)) {
-                  if (accepted) {
-                    $approveDiffs();
-                  } else {
-                    $rejectDiffs();
-                  }
-                }
-              });
-            } else if (typeof editorRef.current.exitDiffMode === 'function') {
-              // Monaco diff editor
-              try {
-                editorRef.current.exitDiffMode();
-              } catch (err) {
-                logger.ui.warn('[TabEditor] exitDiffMode failed for sibling diff resolution:', err);
-              }
-            }
-          } finally {
-            // Defer clearing so the Lexical update listener that runs after
-            // the editor.update() above has the flag set when it fires.
-            setTimeout(() => {
-              isApplyingDiffRef.current = false;
-            }, 0);
-          }
+        // The next notification carries the exact committed bytes, including
+        // another tab's typing. Do not suppress it behind a cleanup timer.
+        isApplyingDiffRef.current = false;
+        if (isMarkdown && editorRef.current?.update) {
+          editorRef.current.update(accepted ? $approveDiffs : $rejectDiffs,
+            { discrete: true, tag: EXTERNAL_CONTENT_UPDATE_TAG });
+        } else {
+          editorRef.current?.exitDiffMode?.();
         }
       }),
     );
@@ -2181,74 +2221,60 @@ export const TabEditor: React.FC<TabEditorProps> = ({
   ]);
 
 
-  // Listen for "Clear All Pending" event to exit diff mode when this file's pending tag is cleared
   useEffect(() => {
-    if (!window.electronAPI?.history?.onPendingCleared) {
-      return;
-    }
-
-    const unsubscribe = window.electronAPI.history.onPendingCleared((data: { workspacePath: string; clearedFiles: string[] }) => {
-      // Check if this file was in the list of cleared files
-      const normalizedFilePath = normalizePathForCompare(filePath);
-      if (data.clearedFiles.some(f => normalizePathForCompare(f) === normalizedFilePath)) {
-        if (isClearingDiffTagRef.current) {
-          logger.ui.info('[TabEditor] Skipping onPendingCleared reload during local diff clear flow:', filePath);
-          return;
-        }
-
-        logger.ui.info('[TabEditor] Pending tag cleared for this file, exiting diff mode:', filePath);
-        if (isCustom) clearCustomEditorDiff();
-
-        // Clear pending tag ref
-        setPendingAIEditTag(null);
-
-        // Hide the diff approval bar and clear session info
-        setShowMonacoDiffBar(false);
-        setDiffSessionInfo(null);
-
-        // Reload from disk to get the content that was kept (AI already wrote to disk)
-        // This is needed for both Monaco and Lexical to sync editor content with disk
-        window.electronAPI.readFileContent(filePath).then((result) => {
-          if (result?.success && result.content !== undefined) {
-            const newContent = result.content;
-            contentRef.current = newContent;
-            initialContentRef.current = newContent;
-            lastSavedContentRef.current = newContent;
-            isDirtyRef.current = false;
-            onDirtyChange?.(false);
-
-            const editor = editorRef.current;
-            const reloadKind = editorReloadKind(editor); // Not isMarkdown alone: source mode is Monaco (#1672).
-            if (isMarkdown && reloadKind === 'lexical') {
-              // For Lexical (markdown), we need to clear diff nodes and reload content
-              const transformers = getEditorTransformers();
-              editor.update(() => {
-                // Clearing a selected node without moving selection first makes
-                // Lexical throw "selection has been lost ..." (NIM-2005).
-                $setSelection(null);
-                const root = $getRoot();
-                root.clear();
-                $convertFromEnhancedMarkdownString(newContent, transformers);
-              }, { tag: SKIP_SCROLL_INTO_VIEW_TAG });
-            } else if (reloadKind !== 'none') {
-              // For Monaco, exit diff mode and update content
-              if (editor.exitDiffMode) {
-                editor.exitDiffMode();
-              }
-              // Update Monaco editor content to match what's on disk
-              if (editor.setContent) {
-                editor.setContent(newContent, { force: true });
-              }
-            }
-          }
-        }).catch((err) => logger.ui.error('[TabEditor] Reload after pending tag cleared failed:', err));
-      }
-    });
-
-    return () => {
-      unsubscribe();
+    const inspect = () => {
+      const input = editorRef.current?.read && isMarkdown && !sourceMode && !isCustom
+        ? readReviewInput(editorRef.current) : null;
+      const diff = documentModel.getDiffState();
+      const tagId = pendingAIEditTagRef.current?.tagId ?? null;
+      return {
+        tagId, dirty: isDirtyRef.current || !!input?.editedDeletion, revision: editRevisionRef.current,
+        busy: !!input?.composing || isClearingDiffTagRef.current || isApplyingDiffRef.current ||
+          !!unverifiedReloadRef.current || reviewConflictRef.current ||
+          documentModel.isResolutionInFlight() || documentModel.isSaveBlockedByPendingResolution() ||
+          (diff?.tagId ?? null) !== tagId || (!!tagId && currentPresentationMode() === 'failed'),
+      };
     };
-  }, [filePath, isMarkdown, isCustom, clearCustomEditorDiff]);
+    return registerBulkReviewParticipant(filePath, {
+      inspect,
+      async keep(tagId, revision) {
+        const live = inspect();
+        if (live.busy || live.tagId !== tagId || live.revision !== revision || sourceMode) return false;
+        if (isMarkdown && !isCustom) return decideReview(true, undefined, revision);
+        // A custom view cannot supply the editable projection of a dirty review.
+        if (live.dirty) return false;
+        const diff = documentModel.getDiffState();
+        if (!diff || diff.tagId !== tagId) return false;
+        const unchanged = () => reviewOwner.mounted && editRevisionRef.current === revision && !isDirtyRef.current;
+        await documentModelHandle.resolveDiff(true, {
+          generation: diff.generation, tagId, isCurrent: unchanged,
+          onCommitted: content => {
+            if (!unchanged()) return;
+            if (isCustom) clearCustomEditorDiff();
+            else {
+              editorRef.current?.exitDiffMode?.();
+              setShowMonacoDiffBar(false);
+              setPendingAIEditTag(null);
+              setDiffSessionInfo(null);
+            }
+            lastSavedContentRef.current = content;
+            initialContentRef.current = content;
+            contentRef.current = content;
+            if (isCustom) editorHostFileChangeCallbackRef.current?.(content);
+            else editorRef.current?.setContent?.(content, { force: true });
+          },
+        });
+        return unchanged() && !documentModel.getDiffState();
+      },
+      async cleared(tagId, revision) {
+        await documentModel.acknowledgeReview(tagId, () => {
+          const live = inspect();
+          return reviewOwner.mounted && !live.dirty && !live.busy && live.revision === revision && live.tagId === tagId;
+        });
+      },
+    });
+  }, [filePath, reviewOwner, documentModel, documentModelHandle, decideReview, isMarkdown, sourceMode,
+    isCustom, clearCustomEditorDiff, currentPresentationMode, setPendingAIEditTag]);
 
   // Handle conflict dialog actions
   const handleReloadFromDisk = useCallback(async () => {
@@ -2330,6 +2356,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
 
           // Update working copy ref and mark as dirty so autosave will persist
           contentRef.current = newContent;
+          editRevisionRef.current++;
           isDirtyRef.current = true;
           documentModelHandleRef.current?.setDirty(true);
 
@@ -2341,272 +2368,6 @@ export const TabEditor: React.FC<TabEditorProps> = ({
       })();
     }
   }, [isMarkdown]);
-
-  // PHASE 5: Listen for diff approve/reject commands to update tag status
-  useEffect(() => {
-    if (!editorRef.current) return;
-
-    const editor = editorRef.current;
-
-    // NOTE: handleApprove and handleReject have been removed.
-    // APPROVE_DIFF_COMMAND and REJECT_DIFF_COMMAND are now handled solely by DiffPlugin.
-    // TabEditor only handles CLEAR_DIFF_TAG_COMMAND which is dispatched by DiffPlugin after all diffs are processed.
-
-    // `waitForDiffApplyToSettle` and `editorStillShowsDiff` are component-level:
-    // manual save applies the same two checks before it may settle a review.
-
-    // Handle incremental approval - create tag for partial accept/reject
-    const handleIncrementalApproval = async () => {
-      try {
-        if (!pendingAIEditTagRef.current) {
-          return;
-        }
-        // The generation this decision belongs to, read before anything awaits.
-        const decidedGeneration = documentModel?.getCurrentDiffGeneration() ?? undefined;
-        // A partial decision deliberately leaves the other groups on screen, so
-        // only the mid-apply wait applies here.
-        if (!(await waitForDiffApplyToSettle())) {
-          logger.ui.warn(
-            `[TabEditor] Ignoring partial diff resolution for ${fileName}: the buffer is still mid-apply`,
-          );
-          return;
-        }
-
-        const { tagId, sessionId, filePath } = pendingAIEditTagRef.current;
-
-        // Get current editor content (includes the accepted/rejected changes)
-        if (editorRef.current) {
-          const transformers = getEditorTransformers();
-
-          // Get the APPROVED content (normal export - what's actually in the editor)
-          const approvedContent = editorRef.current.getEditorState().read(() => {
-            return $convertToEnhancedMarkdownString(transformers);
-          });
-
-          // Get the REJECTED content (what-if we rejected all remaining diffs)
-          // This becomes the baseline for comparing remaining diffs
-          const rejectedContent = editorRef.current.getEditorState().read(() => {
-            return $convertToEnhancedMarkdownString(transformers, { rejectMode: true });
-          });
-
-          // A partial resolve rotates the tag rather than ending the session, so
-          // it does not go through the model's resolution transaction -- but it
-          // still may not write a buffer the agent has already outrun.
-          if (documentModel?.getCurrentDiffGeneration() !== decidedGeneration) {
-            logger.ui.warn(
-              `[TabEditor] Ignoring partial diff resolution for ${fileName}: the agent wrote again ` +
-                `while the decision was being serialized`,
-            );
-            return;
-          }
-
-          // Save the approved content to disk
-          if (!(await saveDiffResolutionToDisk(approvedContent))) return;
-
-          // Create incremental-approval tag with the REJECTED version
-          // This is the baseline: it shows what we've decided so far (approved + rejected)
-          const newTagId = await window.electronAPI.invoke('history:create-incremental-approval-tag',
-            filePath,
-            rejectedContent,
-            sessionId,
-            {}  // Can optionally track which groups were accepted/rejected
-          );
-
-          logger.ui.info(`[TabEditor] Created incremental-approval tag for session: ${sessionId}, tagId: ${newTagId}`);
-
-          // Advance the Codex cache so subsequent edits use the approved state as baseline
-          window.electronAPI.invoke('ai:advance-diff-baseline', sessionId, filePath, approvedContent);
-
-          // CRITICAL: Update pendingAIEditTagRef to point to the NEW incremental-approval tag
-          // This ensures that when CLEAR_DIFF_TAG_COMMAND is dispatched later, it marks the correct tag as reviewed
-          setPendingAIEditTag({
-            tagId: newTagId,
-            sessionId,
-            filePath
-          });
-
-          // Tell DocumentModel about the rotation so its DiffSession re-baselines onto the new
-          // tag and the next file-watcher event diffs against the post-partial state.
-          documentModelHandleRef.current?.completePartialResolve({
-            newTagId,
-            newBaseline: rejectedContent,
-          });
-
-          // Update our state. The model's baseline has to move with the local
-          // one -- leaving it on the pre-AI content makes the next external
-          // change look like a divergence the model has to hold the line on.
-          contentRef.current = approvedContent;
-          lastSavedContentRef.current = approvedContent;
-          documentModel?.setLastPersistedContent(approvedContent);
-        }
-      } catch (error) {
-        logger.ui.error('[TabEditor] Failed to create incremental-approval tag:', error);
-      }
-    };
-
-    // Handle clearing diff tag without accept/reject (for incremental operations)
-    const handleClearDiffTag = async () => {
-      // The generation this decision belongs to: read before the waits below, so
-      // anything the agent publishes while we settle and serialize makes the
-      // model refuse rather than accept a buffer that predates it.
-      const decidedGeneration = documentModel?.getCurrentDiffGeneration() ?? undefined;
-      // This command means "every group is resolved", so diff nodes surviving
-      // the wait mean the decision never reached this buffer: the click landed
-      // while an apply had it on the pre-edit baseline with nothing rendered
-      // (the ~350ms a recovery republish opens), and the approve was a no-op.
-      // Serializing now writes that baseline over the agent's content --
-      // byte-for-byte the NIM-5359 incident. Leave the review pending instead.
-      if (!(await waitForDiffApplyToSettle()) || editorStillShowsDiff()) {
-        logger.ui.warn(
-          `[TabEditor] Ignoring diff resolution for ${fileName}: the buffer is mid-apply and still ` +
-            `holds an unrendered generation`,
-        );
-        return;
-      }
-      isClearingDiffTagRef.current = true;
-      try {
-        if (!pendingAIEditTagRef.current) {
-          logger.ui.warn('[TabEditor] handleClearDiffTag called but no pendingAIEditTagRef');
-          return;
-        }
-
-        const { tagId, sessionId: clearSessionId, filePath } = pendingAIEditTagRef.current;
-        logger.ui.info('[TabEditor] handleClearDiffTag START:', { tagId, filePath });
-
-        // The write, the tag update and the session teardown all belong to the
-        // model: it holds them on one serial queue, with the agent's latest
-        // write as the conflict baseline. This used to be three steps here --
-        // tag first, then a write whose baseline was read from the model
-        // afterwards -- so an agent write arriving in between was handed over as
-        // the expected disk content and this buffer overwrote it clean
-        // (NIM-5359, finding 1).
-        if (editorRef.current) {
-            // The reviewed bytes when the buffer is exactly one side, else its export (#1734).
-            const resolution = resolveLexicalReview(editorRef.current, getEditorTransformers(), documentModel?.getDiffState(), decidedGeneration, renderedReviewRef.current);
-            if (!(await resolveReviewThroughModel(resolution.accepted, resolution.request))) return;
-
-            // Clear the pending tag reference so the file watcher won't re-enter
-            // diff mode. After the resolution, so the model's own
-            // notifyFileChanged is still suppressed locally.
-            setPendingAIEditTag(null);
-
-            const writtenContent = await readResolvedContent(resolution, () => window.electronAPI.readFileContent(filePath));
-            // Create history snapshot
-            await window.electronAPI.invoke('history:create-snapshot', filePath, writtenContent, 'manual', 'Incremental diff acceptance');
-
-            // Advance the Codex cache so subsequent AI edits diff against post-review state
-            if (clearSessionId) {
-              window.electronAPI.invoke('ai:advance-diff-baseline', clearSessionId, filePath, writtenContent);
-            }
-
-            // Update our state
-            contentRef.current = writtenContent;
-            initialContentRef.current = writtenContent;
-            lastSavedContentRef.current = writtenContent;
-          } else {
-            // No editor to serialize: the model resolves from the session's own
-            // accepted content, and siblings still leave diff mode.
-            if (!(await resolveReviewThroughModel(true, { generation: decidedGeneration }))) return;
-            setPendingAIEditTag(null);
-          }
-
-          // Reload editor to exit diff mode and show clean final state
-          const result = await window.electronAPI.readFileContent(filePath);
-          if (result && result.success) {
-            const finalContent = result.content;
-
-            if (editorRef.current) {
-              const transformers = getEditorTransformers();
-
-              // This reparse is the resolution's own bytes coming back, not a
-              // user edit. Without the guard the tab is left showing "unsaved
-              // changes" the moment a review is approved, and whether that
-              // clears at all depends on a save happening to land afterwards.
-              isApplyingExternalContentRef.current = true;
-              editorRef.current.update(() => {
-                // Clearing a selected node without moving selection first makes
-                // Lexical throw "selection has been lost ..." (NIM-2005).
-                $setSelection(null);
-                const root = $getRoot();
-                root.clear();
-                $convertFromEnhancedMarkdownString(finalContent, transformers);
-              }, { tag: SKIP_SCROLL_INTO_VIEW_TAG });
-              isDirtyRef.current = false;
-              documentModelHandleRef.current?.setDirty(false);
-              onDirtyChange?.(false);
-              setTimeout(() => {
-                isApplyingExternalContentRef.current = false;
-              }, 0);
-            }
-          }
-      } catch (error) {
-        logger.ui.error(`[TabEditor] Failed to clear diff tag:`, error);
-      } finally {
-        isClearingDiffTagRef.current = false;
-      }
-    };
-
-    // Safety check - editor must have registerCommand method
-    if (!editor || typeof editor.registerCommand !== 'function') {
-      logger.ui.warn('[TabEditor] Editor instance is invalid, skipping command registration');
-      return;
-    }
-
-    // Register command listeners
-    // NOTE: APPROVE_DIFF_COMMAND and REJECT_DIFF_COMMAND are handled by DiffPlugin.
-    // DiffPlugin dispatches CLEAR_DIFF_TAG_COMMAND when all diffs are processed.
-    // handleClearDiffTag then saves the content to disk and clears the pending tag.
-    // DO NOT clear pendingAIEditTagRef in these handlers - handleClearDiffTag needs it.
-
-      // Handle APPROVE_DIFF_COMMAND - let DiffPlugin handle it
-      const unregisterApprove = editor.registerCommand(
-        APPROVE_DIFF_COMMAND,
-        () => {
-          // Let DiffPlugin handle the approval, then CLEAR_DIFF_TAG_COMMAND will save
-          return false;
-        },
-        COMMAND_PRIORITY_LOW
-      );
-
-      // Handle REJECT_DIFF_COMMAND - let DiffPlugin handle it
-      const unregisterReject = editor.registerCommand(
-        REJECT_DIFF_COMMAND,
-        () => {
-          // Let DiffPlugin handle the rejection, then CLEAR_DIFF_TAG_COMMAND will save
-          return false;
-        },
-        COMMAND_PRIORITY_LOW
-      );
-
-      const unregisterIncremental = editor.registerCommand(
-        INCREMENTAL_APPROVAL_COMMAND,
-        () => {
-          handleIncrementalApproval().catch(err => {
-            logger.ui.error('[TabEditor] Error in handleIncrementalApproval:', err);
-          });
-          return false; // Let other handlers run
-        },
-        COMMAND_PRIORITY_LOW
-      );
-
-      const unregisterClear = editor.registerCommand(
-        CLEAR_DIFF_TAG_COMMAND,
-        () => {
-          handleClearDiffTag().catch(err => {
-            logger.ui.error('[TabEditor] Error in handleClearDiffTag:', err);
-          });
-          return false; // Let other handlers run
-        },
-        COMMAND_PRIORITY_LOW
-      );
-
-    return () => {
-      unregisterApprove();
-      unregisterReject();
-      unregisterIncremental();
-      unregisterClear();
-    };
-  }, [filePath, isEditorReady]);
 
   const uploadLocalWikiAsset = useMemo(() => localWikiUploadAssetFor(workspaceId, filePath), [workspaceId, filePath]);
 
@@ -2804,39 +2565,6 @@ export const TabEditor: React.FC<TabEditorProps> = ({
   const handleCustomEditorDiffAccept = useCallback(() => handleCustomEditorDiffDecision(true), [handleCustomEditorDiffDecision]);
   const handleCustomEditorDiffReject = useCallback(() => handleCustomEditorDiffDecision(false), [handleCustomEditorDiffDecision]);
 
-  /**
-   * Accept/reject for a review that was deliberately presented without an
-   * inline diff (#4821 large-document fallback). There is nothing on screen to
-   * approve group by group, so both decisions go straight through the model's
-   * single-flight resolution, which owns the disk write and the tag update as
-   * one recoverable transaction.
-   */
-  const resolveNoInlineFallbackReview = useCallback(async (accepted: boolean) => {
-    const handle = documentModelHandleRef.current;
-    const state = documentModel?.getDiffState();
-    if (!handle || !state) {
-      logger.ui.warn(`[TabEditor] No model diff state to resolve for ${fileName}`);
-      return;
-    }
-    const finalContent = accepted ? state.newContent : state.oldContent;
-    try {
-      await handle.resolveDiff(accepted);
-    } catch (err) {
-      logger.ui.error(`[TabEditor] Failed to resolve the no-inline review for ${fileName}:`, err);
-      return;
-    }
-    setPendingAIEditTag(null);
-    setDiffSessionInfo(null);
-    // resolveDiff's notifyFileChanged fired while the pending tag was still set,
-    // so onFileChanged dropped it and onDiffResolved excludes the resolver.
-    // Put the resolved bytes in the buffer here, verified like any other reload.
-    isApplyingExternalContentRef.current = true;
-    commitReloadOutcome(applyVerifiedReload(finalContent), finalContent);
-    setTimeout(() => {
-      isApplyingExternalContentRef.current = false;
-    }, 0);
-  }, [documentModel, fileName, setPendingAIEditTag, applyVerifiedReload, commitReloadOutcome]);
-
   // Create extension storage for custom editors
   // Uses the extension ID from the registered custom editor (if any)
   const extensionStorage = useMemo(() => {
@@ -2958,16 +2686,18 @@ export const TabEditor: React.FC<TabEditorProps> = ({
       // Delegates to DocumentModel handle when available, which aggregates dirty state
       // across all editors viewing this file.
       onDirtyChange: (isDirty: boolean) => {
-        // Suppress dirty during programmatic content updates (sibling save sync, diff application).
-        // Lexical's onChange fires after programmatic $getRoot().clear() + $convertFromMarkdown,
-        // which would re-mark the editor dirty, creating a save-overwrite cycle between siblings.
-        if (isDirty && (isApplyingExternalContentRef.current || isApplyingDiffRef.current)) {
-          return;
+        // The review listener uses Lexical update tags so edits during
+        // asynchronous presentation are counted even while programmatic
+        // changes are suppressed here.
+        if (isDirty && pendingAIEditTagRef.current && typeof editorRef.current?.getEditorState === 'function') return;
+        if (isDirty && (isApplyingExternalContentRef.current || isApplyingDiffRef.current)) return;
+        if (isDirty) {
+          editRevisionRef.current++;
+          documentModelHandleRef.current?.setDirty(true);
         }
         if (isDirtyRef.current !== isDirty) {
           isDirtyRef.current = isDirty;
-          // Report to DocumentModel for aggregation
-          documentModelHandleRef.current?.setDirty(isDirty);
+          if (!isDirty) documentModelHandleRef.current?.setDirty(false);
           // Update tab dirty indicator via DOM (no React state cascade)
           onDirtyChange?.(isDirty);
           // Update macOS window dirty indicator if this is the active tab
@@ -2985,14 +2715,10 @@ export const TabEditor: React.FC<TabEditorProps> = ({
       // history snapshotting, and the autosave-conflict banner.
       saveContent: async (content: string | ArrayBuffer): Promise<void> => {
         if (typeof content === 'string') {
-          // Diff-mode guard: while AI diff nodes are still in the editor, the
-          // disk holds the AI-written content and lastSavedContentRef holds the
-          // pre-AI baseline -- Layer D would flag every autosave as a conflict
-          // and interfere with the APPROVE_DIFF_COMMAND -> CLEAR_DIFF_TAG_COMMAND
-          // chain. Same guard TabEditor's own onSaveRequested handler applies,
-          // so built-in editors honor diff mode too.
+          const revision = editRevisionRef.current;
           if ((await settleDiffBeforeAutosaveRef.current()) === 'skip') return;
-          await saveWithHistoryRef.current(content, 'auto', false);
+          if (revision !== editRevisionRef.current) return;
+          await saveWithHistoryRef.current(content, 'auto');
           return;
         }
 
@@ -3014,13 +2740,18 @@ export const TabEditor: React.FC<TabEditorProps> = ({
       // Subscribe to save requests from host (autosave timer, manual save)
       // DocumentModel's autosave timer calls this when it's time to save.
       subscribeToSaveRequests: (callback: () => void): (() => void) => {
-        editorHostSaveRequestCallbackRef.current = callback;
-        // Also register with DocumentModel handle for coordinated save requests
-        if (documentModelHandleRef.current) {
-          return documentModelHandleRef.current.onSaveRequested(callback);
-        }
+        // MarkdownEditor's callback exports filtered Markdown before saveContent.
+        // Run the review gate first so an unsafe deletion never gets exported.
+        const save = async () => {
+          if (pendingAIEditTagRef.current && editorRef.current?.read &&
+              await settleDiffBeforeAutosaveRef.current() === 'skip') return;
+          await callback();
+        };
+        editorHostSaveRequestCallbackRef.current = save;
+        const unsubscribe = documentModelHandleRef.current?.onSaveRequested(save);
         return () => {
-          editorHostSaveRequestCallbackRef.current = null;
+          unsubscribe?.();
+          if (editorHostSaveRequestCallbackRef.current === save) editorHostSaveRequestCallbackRef.current = null;
         };
       },
 
@@ -3121,7 +2852,16 @@ export const TabEditor: React.FC<TabEditorProps> = ({
 
       // Toggle source mode - works for both markdown and custom editors
       toggleSourceMode: async () => {
+        if (isClearingDiffTagRef.current || documentModel.isResolutionInFlight() ||
+            documentModel.isSaveBlockedByPendingResolution()) return;
         const currentlyInSourceMode = sourceModeRef.current;
+        if (!currentlyInSourceMode && pendingAIEditTagRef.current && editorRef.current?.read &&
+            isMarkdown && !isCustom && reviewInputBlocked(editorRef.current, 'manual')) return;
+        const revision = editRevisionRef.current;
+        const generation = documentModel.getCurrentDiffGeneration();
+        const stillCurrent = () => !editorRef.current?.isComposing?.() && editRevisionRef.current === revision &&
+          generation === documentModel.getCurrentDiffGeneration() && !isClearingDiffTagRef.current &&
+          currentFilePathRef.current === filePath;
 
         // Pre-toggle save with Layer D conflict detection. If the file changed
         // on disk since we loaded/saved it, the dirty buffer about to be flushed
@@ -3140,6 +2880,17 @@ export const TabEditor: React.FC<TabEditorProps> = ({
           // ask. Cancel keeps the buffer and the editor exactly as they are
           // (NIM-5359, finding 3).
           if (hasUnresolvedReview()) {
+            try {
+              const editor = editorRef.current;
+              const draft = editor?.read && !currentlyInSourceMode
+                ? reviewDraft(editor.read(() => editor.getEditorState()), getEditorTransformers())
+                : content;
+              await verifyReviewDraft(filePath, draft);
+              if (!stillCurrent()) return false;
+            } catch {
+              setSaveFailure({ errorType: 'unknown', source: 'manual' });
+              return false;
+            }
             const discard = await requestConfirmation({
               title: 'Discard unsaved edits?',
               message:
@@ -3149,7 +2900,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
               confirmLabel: 'Discard',
               destructive: true,
             });
-            if (!discard) {
+            if (!discard || !stillCurrent()) {
               logger.ui.info(
                 `[TabEditor] Editor-mode toggle cancelled for ${fileName}: unsaved edits kept`,
               );
@@ -3173,6 +2924,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
             return false;
           }
           assertManualSaveSucceeded(result);
+          if (!stillCurrent()) return false;
           lastSavedContentRef.current = content;
           contentRef.current = content;
           isDirtyRef.current = false;
@@ -3236,6 +2988,12 @@ export const TabEditor: React.FC<TabEditorProps> = ({
           }
         }
 
+        if (!stillCurrent()) return;
+        if (hasUnresolvedReview()) {
+          isDirtyRef.current = false;
+          documentModelHandleRef.current?.setDirty(false);
+          onDirtyChange?.(false);
+        }
         // Reset editor ready state for the newly mounted editor.
         setIsEditorReady(false);
         setEditorInstance(null);
@@ -3372,7 +3130,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
           isSourceModeActive={sourceMode}
           showPageInfoAction={isMarkdown && !sourceMode && !isCustom}
           onDirtyChange={(isDirty) => {
-            if (isDirty && (isApplyingExternalContentRef.current || isApplyingDiffRef.current)) return;
+            if (isDirty) editRevisionRef.current++;
             isDirtyRef.current = isDirty;
             documentModelHandleRef.current?.setDirty(isDirty);
             onDirtyChange?.(isDirty);
@@ -3399,7 +3157,15 @@ export const TabEditor: React.FC<TabEditorProps> = ({
             <button
               type="button"
               onClick={() => {
-                void handleManualSave();
+                const retry = retryDecisionRef.current;
+                if (retry && !documentModel.isSaveBlockedByPendingResolution()) {
+                  if (documentModel.getCurrentDiffGeneration() === retry.generation &&
+                      documentModel.getDiffState()?.tagId === retry.tagId) {
+                    void decideReview(retry.accepted, retry.nodes);
+                  }
+                } else {
+                  void handleManualSave(true);
+                }
               }}
               className="px-2 py-1 rounded border border-nim text-nim hover:bg-nim-active"
               data-testid="save-failure-banner-retry"
@@ -3417,40 +3183,73 @@ export const TabEditor: React.FC<TabEditorProps> = ({
             <span className="flex-1">
               File changed on disk. Your unsaved edits are kept until you reload.
             </span>
+            {reviewConflictRef.current && isMarkdown && !sourceMode && isDirtyRef.current && !unverifiedReloadRef.current && (
+              <button
+                type="button"
+                onClick={() => void decideReview(true, undefined, undefined, autosaveConflictDiskContent)}
+                className="px-2 py-1 rounded border border-nim text-nim hover:bg-nim-active"
+                data-testid="autosave-conflict-banner-keep-draft"
+              >
+                Keep my draft…
+              </button>
+            )}
             <button
               type="button"
               onClick={async () => {
-                if (hasUnresolvedReview()) return;
                 const handle = documentModelHandleRef.current;
+                if (!handle || isClearingDiffTagRef.current || documentModel.isSaveBlockedByPendingResolution()) return;
+                const editor = editorRef.current;
+                if (editor?.isComposing?.()) return;
+                const readDraft = () => editor?.read && isMarkdown
+                  ? reviewDraft(editor.read(() => editor.getEditorState()), getEditorTransformers())
+                  : getContentFnRef.current?.();
                 try {
-                  const result = await window.electronAPI.readFileContent(filePath);
-                  if (!handle || handle !== documentModelHandleRef.current || currentFilePathRef.current !== filePath) return;
-                  if (!result?.success || typeof result.content !== 'string' || hasUnresolvedReview()) return;
-                  if (sheetPath && isDirtyRef.current) {
-                    const draft = getContentFnRef.current?.();
-                    if (typeof draft !== 'string') return;
-                    try {
-                      await window.electronAPI.history.createSnapshot(filePath, draft, 'manual', 'Draft before reload');
-                    } catch {
-                      const discard = await requestConfirmation({
-                        title: 'Discard unsaved changes?',
-                        message: 'History could not save a copy. Reloading will discard your draft.',
-                        confirmLabel: 'Discard draft',
-                        destructive: true,
-                      });
-                      if (!discard) return;
-                    }
-                    if (handle !== documentModelHandleRef.current || draft !== getContentFnRef.current?.() || hasUnresolvedReview()) return;
+                  const draft = isDirtyRef.current ? readDraft() : undefined;
+                  const revision = editRevisionRef.current;
+                  const generation = documentModel.getCurrentDiffGeneration();
+                  const current = () => !editor?.isComposing?.() && reviewOwner.mounted && handle === documentModelHandleRef.current &&
+                    editor === editorRef.current && currentFilePathRef.current === filePath &&
+                    generation === documentModel.getCurrentDiffGeneration() && !isClearingDiffTagRef.current &&
+                    (draft === undefined ? !isDirtyRef.current : draft === readDraft()) &&
+                    revision === editRevisionRef.current;
+                  if (isDirtyRef.current) {
+                    if (draft === undefined) return;
+                    await verifyReviewDraft(filePath, draft);
+                    if (!current() || !await requestConfirmation({
+                      title: 'Reload from disk?',
+                      message: 'Your draft is saved in local history. Reloading replaces your unsaved changes.',
+                      confirmLabel: 'Reload',
+                      destructive: true,
+                    })) return;
                   }
+                  if (!current()) return;
+                  if (generation !== null) {
+                    await documentModel.reloadReview(handle.id, current, () => {
+                      isDirtyRef.current = false;
+                      handle.setDirty(false);
+                      onDirtyChange?.(false);
+                      reviewConflictRef.current = false;
+                      unverifiedReloadRef.current = null;
+                      setAutosaveConflictDiskContent(null);
+                      setSaveFailure(null);
+                    });
+                    return;
+                  }
+                  const result = await window.electronAPI.readFileContent(filePath);
+                  if (!current() || !result?.success || typeof result.content !== 'string') return;
                   const outcome = applyVerifiedReload(result.content);
                   commitReloadOutcome(outcome, result.content);
                   if (outcome.verified) {
+                    reviewConflictRef.current = false;
+                    setPendingAIEditTag(null);
+                    setSaveFailure(null);
                     documentModel?.setLastPersistedContent(result.content);
                     documentModelHandleRef.current?.setDirty(false);
                     setAutosaveConflictDiskContent(null);
                   }
                 } catch (error) {
-                  logger.ui.error('[TabEditor] Failed to reload disk content:', error);
+                  setSaveFailure({ errorType: 'unknown', source: 'manual' });
+                  logger.ui.warn('[TabEditor] Reload or draft verification failed');
                 }
               }}
               className="px-2 py-1 rounded border border-nim text-nim hover:bg-nim-active"
@@ -3460,7 +3259,11 @@ export const TabEditor: React.FC<TabEditorProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setAutosaveConflictDiskContent(null)}
+              onClick={() => {
+                // Keep blocked drafts recoverable via Reload after dismissal.
+                if (!reviewConflictRef.current) setAutosaveConflictDiskContent(null);
+              }}
+              hidden={reviewConflictRef.current}
               className="px-2 py-1 rounded border border-nim text-nim hover:bg-nim-active"
               data-testid="autosave-conflict-banner-dismiss"
             >
@@ -3618,6 +3421,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
           ) : isMarkdown && !sourceMode ? (
               <>
               <LexicalDiffHeaderAdapter
+                claimGroup={claimReview}
                 editor={editorRef.current as any}
                 filePath={filePath}
                 fileName={fileName}
@@ -3632,8 +3436,8 @@ export const TabEditor: React.FC<TabEditorProps> = ({
                   filePath={filePath}
                   fileName={fileName}
                   capabilities={{
-                    onAcceptAll: () => { void resolveNoInlineFallbackReview(true); },
-                    onRejectAll: () => { void resolveNoInlineFallbackReview(false); },
+                    onAcceptAll: () => { void decideReview(true); },
+                    onRejectAll: () => { void decideReview(false); },
                   }}
                   sessionInfo={diffSessionInfo || undefined}
                   onGoToSession={onOpenSessionInChat ? handleGoToSession : undefined}

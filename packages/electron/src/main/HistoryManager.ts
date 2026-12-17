@@ -9,6 +9,8 @@ import { logger } from './utils/logger';
 import { parseJsonObjectColumn } from './utils/jsonColumn';
 import { jsonKeyExpr } from './database/jsonKeyExpr';
 import { getWorkspaceRoots } from './utils/store';
+import type { IncrementalApproval, BulkReviewResult } from '../shared/ipc/bulkReview';
+import { coordinateBulkReview, type CapturedReview } from './history/bulkReview';
 
 const gzip = promisify(zlib.gzip);
 const gunzip = promisify(zlib.gunzip);
@@ -77,6 +79,11 @@ export function isNonTextSnapshotPath(filePath: string): boolean {
   return NON_TEXT_SNAPSHOT_EXTENSIONS.has(path.extname(filePath).toLowerCase());
 }
 
+// A textual prefix alone cannot establish scope across a parent traversal.
+function hasParentTraversal(filePath: string): boolean {
+  return /[/\\]\.\.(?:[/\\]|$)/.test(filePath);
+}
+
 export class HistoryManager {
   private maxSnapshots = 250;
   private maxAgeDays = 30;
@@ -92,9 +99,13 @@ export class HistoryManager {
   private readonly PENDING_FILES_TTL_MS = 2000;
 
   private invalidatePendingFilesForWorkspace(workspacePath: string): void {
-    const prefix = `${workspacePath}|`;
-    for (const key of this.pendingFilesCache.keys()) {
-      if (key.startsWith(prefix)) this.pendingFilesCache.delete(key);
+    // Evict potential aliases too. Never share values between spellings:
+    // on a case-sensitive volume those can be distinct workspaces.
+    const prefix = `${workspacePath.toLowerCase()}|`;
+    for (const cache of [this.pendingFilesCache, this.pendingFilesInFlight]) {
+      for (const key of cache.keys()) {
+        if (key.toLowerCase().startsWith(prefix)) cache.delete(key);
+      }
     }
   }
 
@@ -146,13 +157,44 @@ export class HistoryManager {
   private workspaceScope(
     workspacePath: string,
     firstParam: number,
-  ): { sql: string; params: string[] } {
+  ) {
     // An unknown key (a worktree root, say) yields just itself, so callers
     // outside the workspace-settings world keep their plain prefix behavior.
     const roots = getWorkspaceRoots(workspacePath);
+    const params = roots.map(root => root.endsWith(path.sep) ? root : root + path.sep);
+    // Roots and stored paths retain their original spelling. SQL only finds
+    // candidates: '_' and '%' are literal, and case variants must resolve to
+    // the same directory on this volume before we count or act on them.
+    const resolved = new Map<string, Promise<string | null>>();
+    function resolve(prefix: string) {
+      if (!resolved.has(prefix)) resolved.set(prefix, fs.realpath(prefix).catch(() => null));
+      return resolved.get(prefix)!;
+    }
     return {
-      sql: `(${roots.map((_, i) => `file_path LIKE $${firstParam + i}`).join(' OR ')})`,
-      params: roots.map((root) => `${root.replace(/[/\\]+$/, '')}${path.sep}%`),
+      params,
+      sql: `(${params.map((_, i) =>
+        `lower(substr(file_path, 1, length($${firstParam + i}))) = lower($${firstParam + i})`).join(' OR ')})`,
+      async filter<T>(rows: T[], pathOf: (row: T) => string): Promise<T[]> {
+        const accepted: T[] = [];
+        for (const row of rows) {
+          const file = pathOf(row);
+          if (hasParentTraversal(file)) continue;
+          if (params.some(root => file.startsWith(root))) {
+            accepted.push(row);
+            continue;
+          }
+          for (const root of params) {
+            const prefix = file.slice(0, root.length);
+            if (prefix.toLowerCase() !== root.toLowerCase()) continue;
+            const actual = await resolve(prefix);
+            if (actual && actual === await resolve(root)) {
+              accepted.push(row);
+              break;
+            }
+          }
+        }
+        return accepted;
+      },
     };
   }
 
@@ -197,7 +239,7 @@ export class HistoryManager {
   /** Run the actual count query and broadcast it to all windows. */
   private async flushPendingCountChanged(workspacePath: string): Promise<void> {
     try {
-      const count = await this.getPendingCount(workspacePath);
+      const count = await this.getPendingCount(workspacePath, { strict: true });
       const windows = BrowserWindow.getAllWindows();
       for (const window of windows) {
         if (!window.isDestroyed()) {
@@ -380,7 +422,7 @@ export class HistoryManager {
       return result.rows.map(row => {
         const metadata = parseJsonObjectColumn(row.metadata);
         return {
-          timestamp: new Date(row.timestamp).toISOString(),
+          timestamp: new Date(Number(row.timestamp)).toISOString(),
           type: metadata.type || 'manual',
           size: row.size_bytes,
           baseMarkdownHash: metadata.baseMarkdownHash || '',
@@ -389,6 +431,8 @@ export class HistoryManager {
       });
     } catch (error) {
       logger.main.error('[HistoryManager] Failed to list snapshots:', error);
+      // Draft verification requires a matching hash and loaded bytes, so an
+      // empty list still fails verification while the history UI can recover.
       return [];
     }
   }
@@ -554,7 +598,8 @@ export class HistoryManager {
         ORDER BY latest DESC
       `, scope.params);
 
-      return result.rows.map(row => ({
+      const files = await scope.filter(result.rows, row => row.file_path);
+      return files.map(row => ({
         path: row.file_path,
         latestTimestamp: Number(row.latest),
         snapshotCount: Number(row.count)
@@ -684,8 +729,9 @@ export class HistoryManager {
             existingWasSpeculative: existingIsSpeculative,
             replacedBaselineContent: replaceContent,
           });
+          let updated;
           if (replaceContent) {
-            await database.query(`
+            updated = await database.query(`
               UPDATE document_history
               SET content = $1,
                   size_bytes = $2,
@@ -701,12 +747,13 @@ export class HistoryManager {
                     '{speculative}', to_jsonb($7::boolean)
                   )
               WHERE file_path = $8
-                AND metadata->>'tagId' = $9
+                AND ${this.md('tagId')} = $9 AND ${this.md('status')} = 'pending-review'
+              RETURNING id
             `, [compressed, compressed.length, now, tagId, toolUseId, now, false, filePath, existingTagId]);
           } else {
             // Attribution only -- content, size and timestamp stay put so the
             // baseline keeps describing the pre-first-edit state.
-            await database.query(`
+            updated = await database.query(`
               UPDATE document_history
               SET metadata = jsonb_set(
                     jsonb_set(
@@ -716,21 +763,31 @@ export class HistoryManager {
                     '{updatedAt}', to_jsonb($3::bigint)
                   )
               WHERE file_path = $4
-                AND metadata->>'tagId' = $5
+                AND ${this.md('tagId')} = $5 AND ${this.md('status')} = 'pending-review'
+              RETURNING id
             `, [tagId, toolUseId, now, filePath, existingTagId]);
           }
 
-          const windows = BrowserWindow.getAllWindows();
-          for (const window of windows) {
-            if (!window.isDestroyed()) {
-              window.webContents.send('history:pending-tag-created', { path: filePath });
-              window.webContents.send('file-changed-on-disk', { path: filePath });
+          // Keep All can retire the baseline while gunzip runs. Never retag a
+          // reviewed row: insert a new pending review unless one already won.
+          if (updated.rows.length > 0) {
+            for (const window of BrowserWindow.getAllWindows()) {
+              if (!window.isDestroyed()) {
+                window.webContents.send('history:pending-tag-created', { path: filePath });
+                window.webContents.send('file-changed-on-disk', { path: filePath });
+              }
             }
+            return;
           }
-          return;
-        }
-
-        if (existingIsEmpty && content.length > 0) {
+          // Another authoritative edit may have won the same comparison.
+          // Preserve its attribution (or a newer session's) without inserting.
+          const winner = await database.query(`
+            SELECT 1 FROM document_history
+            WHERE file_path = $1 AND ${this.md('status')} = 'pending-review'
+            LIMIT 1
+          `, [filePath]);
+          if (winner.rows.length) return;
+        } else if (existingIsEmpty && content.length > 0) {
           // Upgrade the empty tag with real baseline content
           logger.main.info('[HistoryManager] Upgrading empty pre-edit tag with real baseline:', {
             filePath,
@@ -748,51 +805,41 @@ export class HistoryManager {
             }
           }
           return;
+        } else {
+          return;
         }
-
-        // logger.main.debug('[HistoryManager] Keeping existing pre-edit tag for same session:', { filePath, sessionId });
-        return;
-      }
-
-      // Clear pending tags from OTHER sessions (different session taking over this file)
-      if (existing.rows.length > 0) {
-        await database.query(`
-          UPDATE document_history
-          SET metadata = jsonb_set(metadata, '{status}', to_jsonb('reviewed'::text))
-          WHERE file_path = $1
-            AND ${this.md('status')} = 'pending-review'
-        `, [filePath]);
       }
 
       // Store tag as a special history entry with tag metadata
-      await database.query(`
-        INSERT INTO document_history (
-          workspace_id,
-          file_path,
-          content,
-          size_bytes,
-          timestamp,
-          version,
-          metadata
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7)
-      `, [
-        workspaceId,
-        filePath,
-        compressed,
-        compressed.length,
-        now,
-        1,
-        {
-          type: 'pre-edit',
-          tagId,
-          status: 'pending-review' as TagStatus,
-          sessionId,
-          toolUseId,
-          createdAt: now,
-          updatedAt: now,
-          ...(options?.speculative === true ? { speculative: true } : {})
-        }
-      ]);
+      const insert = {
+        sql: `INSERT INTO document_history (workspace_id, file_path, content, size_bytes, timestamp, version, metadata)
+              VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        params: [workspaceId, filePath, compressed, compressed.length, now, 1, {
+          type: 'pre-edit', tagId, status: 'pending-review', sessionId, toolUseId,
+          createdAt: now, updatedAt: now,
+          ...(options?.speculative === true ? { speculative: true } : {}),
+        }],
+      };
+
+      const prior = existing.rows[0];
+      if (prior && prior.session_id !== sessionId) {
+        // A failed session takeover must not retire the previous baseline.
+        await database.runTransaction([{
+          sql: `UPDATE document_history SET metadata = jsonb_set(metadata, '{status}', '"reviewed"')
+                WHERE file_path = $1 AND ${this.md('status')} = 'pending-review'
+                  AND ${this.md('sessionId')} = $2 AND ${this.md('tagId')} = $3`,
+          params: [filePath, prior.session_id, prior.tag_id],
+        }, insert]);
+      } else if (prior) {
+        // Approval won the race. Recreate pending state unless a writer
+        // installed another baseline between the re-read and this insert.
+        const inserted = await database.query(`${insert.sql}
+          ON CONFLICT (file_path) WHERE ${this.md('status')} = 'pending-review'
+          DO NOTHING RETURNING id`, insert.params);
+        if (!inserted.rows.length) return;
+      } else {
+        await database.query(insert.sql, insert.params);
+      }
 
       // logger.main.info('[HistoryManager] Created tag:', { filePath, tagId, sessionId, toolUseId });
 
@@ -922,7 +969,9 @@ export class HistoryManager {
    * @param status - New status value
    * @param workspacePath - Optional workspace path for event emission (uses file directory if not provided)
    */
-  async updateTagStatus(filePath: string, tagId: string, status: TagStatus, workspacePath?: string): Promise<void> {
+  async updateTagStatus(
+    filePath: string, tagId: string, status: TagStatus, workspacePath?: string, capture?: CapturedReview,
+  ): Promise<void> {
     try {
       // Ensure database is initialized
       if (!database.isInitialized()) {
@@ -931,36 +980,40 @@ export class HistoryManager {
 
       const now = Date.now();
 
-      // logger.main.info('[HistoryManager] BEFORE updateTagStatus:', { filePath, tagId, status });
-
-      const result = await database.query(`
+      if (!filePath || !tagId) throw new Error('Missing review identity');
+      const result = await database.query<{ id: number; workspace_id: string }>(`
         UPDATE document_history
         SET metadata = jsonb_set(
               jsonb_set(metadata, '{status}', to_jsonb($1::text)),
               '{updatedAt}', to_jsonb($2::bigint)
             )
         WHERE file_path = $3
-          AND metadata->>'tagId' = $4
-      `, [status, now, filePath, tagId]);
+          AND ${this.md('tagId')} = $4
+          ${status === 'reviewed' ? `AND ${this.md('status')} = 'pending-review'` : ''}
+          ${capture ? `AND id = $5 AND ${this.md('sessionId')} = $6` : ''}
+        RETURNING id, workspace_id
+      `, [status, now, filePath, tagId, ...(capture ? [capture.id, capture.sessionId] : [])]);
 
-      // logger.main.info('[HistoryManager] AFTER updateTagStatus - rows affected:', (result as any).rowCount || 0);
-
-      // Verify the update worked
-      const checkResult = await database.query(`
-        SELECT metadata->>'status' as status, metadata->>'tagId' as tag_id, metadata->>'type' as type
-        FROM document_history
-        WHERE file_path = $1
-          AND (${this.md('type')} = 'pre-edit' OR ${this.md('type')} = 'incremental-approval')
-      `, [filePath]);
-
-      // logger.main.info('[HistoryManager] All tags for file after update:',
-      //   checkResult.rows.map((r: any) => ({ tagId: r.tag_id, type: r.type, status: r.status }))
-      // );
+      if (status === 'reviewed' && !result.rows.length) {
+        // An acknowledgement can be lost after commit. Retry is successful
+        // only while this is still the last review and no newer tag is live.
+        const latest = await database.query<{ id: number; tag_id: string; status: string }>(`
+          SELECT id, ${this.md('tagId')} AS tag_id, ${this.md('status')} AS status
+          FROM document_history
+          WHERE file_path = $1 AND ${this.md('type')} IN ('pre-edit', 'incremental-approval')
+          ORDER BY (${this.md('status')} = 'pending-review') DESC, id DESC LIMIT 1
+        `, [filePath]);
+        if (latest.rows[0]?.tag_id !== tagId || latest.rows[0].status !== 'reviewed'
+          || (capture && latest.rows[0].id !== capture.id)) {
+          throw new Error('Review tag is missing or superseded');
+        }
+      }
 
       // Emit pending count changed event when status changes away from pending-review
-      if (status === 'reviewed' || status === 'archived') {
+      // A bulk action invalidates the project once, after all its files settle.
+      if (!capture && (status === 'reviewed' || status === 'archived')) {
         // Use provided workspace path, or fall back to file's directory
-        const eventPath = workspacePath || path.dirname(filePath);
+        const eventPath = workspacePath || result.rows[0]?.workspace_id || path.dirname(filePath);
         if (eventPath !== '/' && eventPath !== path.parse(eventPath).root) {
           this.emitPendingCountChanged(eventPath);
         }
@@ -974,7 +1027,7 @@ export class HistoryManager {
   /**
    * Get all pending tags (status='pending-review') for a file or all files
    */
-  async getPendingTags(filePath?: string): Promise<HistoryTag[]> {
+  async getPendingTags(filePath?: string, options?: { strict: boolean }): Promise<HistoryTag[]> {
     try {
       // Ensure database is initialized
       if (!database.isInitialized()) {
@@ -1038,6 +1091,9 @@ export class HistoryManager {
       return tags;
     } catch (error) {
       logger.main.error('[HistoryManager] Failed to get pending tags:', error);
+      // Background attribution has always been best effort. Review reads
+      // must distinguish unavailable history from a confirmed empty result.
+      if (options?.strict) throw error;
       return [];
     }
   }
@@ -1075,73 +1131,47 @@ export class HistoryManager {
     filePath: string,
     content: string,
     sessionId: string,
-    metadata?: { acceptedGroups?: string[], rejectedGroups?: string[], remainingGroups?: string[] }
+    metadata: IncrementalApproval,
   ): Promise<string> {
-    try {
-      // Ensure database is initialized
-      if (!database.isInitialized()) {
-        await database.initialize();
-      }
-
-      const now = Date.now();
-      const compressed = await gzip(Buffer.from(content, 'utf-8'));
-
-      // Generate unique tag ID
-      const tagId = `incremental-${sessionId}-${now}`;
-
-      // Determine workspace ID
-      let workspaceId: string | null = null;
-      const dirPath = path.dirname(filePath);
-      if (dirPath !== '/' && dirPath !== path.parse(dirPath).root) {
-        workspaceId = dirPath;
-      }
-
-      // CRITICAL: Mark any existing pending tag as reviewed
-      // The unique index ensures only ONE can be pending-review at a time
-      // When creating a new incremental-approval, the previous state (whether pre-edit or
-      // previous incremental-approval) has been reviewed and accepted by the user
-      await database.query(`
-        UPDATE document_history
-        SET metadata = jsonb_set(metadata, '{status}', to_jsonb('reviewed'::text))
-        WHERE file_path = $1
-          AND ${this.md('status')} = 'pending-review'
-      `, [filePath]);
-
-      // Store as history entry with incremental-approval type and status = pending-review
-      await database.query(`
-        INSERT INTO document_history (
-          workspace_id,
-          file_path,
-          content,
-          size_bytes,
-          timestamp,
-          version,
-          metadata
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7)
-      `, [
-        workspaceId,
-        filePath,
-        compressed,
-        compressed.length,
-        now,
-        1,
-        {
-          type: 'incremental-approval',
-          tagId,
-          status: 'pending-review',
-          sessionId,
-          createdAt: now,
-          updatedAt: now,
-          ...metadata
-        }
-      ]);
-
-      logger.main.info('[HistoryManager] Created incremental-approval tag:', { filePath, sessionId, tagId });
-      return tagId;
-    } catch (error) {
-      logger.main.error('[HistoryManager] Failed to create incremental-approval tag:', error);
-      throw error;
+    if (!filePath || !sessionId || !metadata?.expectedTagId || !metadata.operationId) {
+      throw new Error('Missing incremental review identity');
     }
+    await this.initialize();
+    const { expectedTagId, operationId } = metadata;
+    // Retrying the same operation after a lost IPC response must find exactly
+    // its own baseline. A new decision or different content cannot reuse it.
+    const digest = crypto.createHash('sha256')
+      .update(JSON.stringify([filePath, sessionId, expectedTagId, operationId])).update(content).digest('hex');
+    const tagId = `incremental-${sessionId}-${digest}`;
+    const compressed = await gzip(Buffer.from(content, 'utf-8'));
+    const now = Date.now();
+    try {
+      await database.runTransaction([{
+        sql: `UPDATE document_history
+              SET metadata = jsonb_set(jsonb_set(metadata, '{status}', '"reviewed"'), '{updatedAt}', to_jsonb($1::bigint))
+              WHERE file_path = $2 AND ${this.md('sessionId')} = $3
+                AND ${this.md('tagId')} = $4 AND ${this.md('status')} = 'pending-review'
+              RETURNING id`,
+        params: [now, filePath, sessionId, expectedTagId],
+        expectedRows: 1,
+      }, {
+        sql: `INSERT INTO document_history (workspace_id, file_path, content, size_bytes, timestamp, version, metadata)
+              VALUES ($1, $2, $3, $4, $5, 1, $6) RETURNING id`,
+        params: [path.dirname(filePath), filePath, compressed, compressed.length, now, {
+          ...metadata, type: 'incremental-approval', tagId, status: 'pending-review', sessionId,
+          createdAt: now, updatedAt: now,
+        }],
+        expectedRows: 1,
+      }]);
+    } catch (error) {
+      const current = await database.query(`
+        SELECT id FROM document_history
+        WHERE file_path = $1 AND ${this.md('sessionId')} = $2 AND ${this.md('tagId')} = $3
+          AND ${this.md('status')} = 'pending-review' AND ${this.md('type')} = 'incremental-approval'
+      `, [filePath, sessionId, tagId]);
+      if (!current.rows.length) throw error;
+    }
+    return tagId;
   }
 
   /**
@@ -1155,33 +1185,32 @@ export class HistoryManager {
   /**
    * Get count of files with pending-review tags in a workspace
    */
-  async getPendingCount(workspacePath: string): Promise<number> {
+  async getPendingCount(workspacePath: string, options?: { strict: boolean }): Promise<number> {
     try {
-      if (!database.isInitialized()) {
-        await database.initialize();
-      }
-
-      // The status predicate must textually match the partial index
-      // idx_history_one_pending_per_file or the planner falls back to a full
-      // table scan (~100ms).
-      const scope = this.workspaceScope(workspacePath, 1);
-      const result = await database.query<{ count: string }>(`
-        SELECT COUNT(DISTINCT file_path) as count
-        FROM document_history
-        WHERE ${scope.sql}
-          AND ${this.md('status')} = 'pending-review'
-      `, scope.params);
-
-      return parseInt(result.rows[0]?.count || '0', 10);
+      return (await this.pendingFiles(workspacePath)).length;
     } catch (error) {
       logger.main.error('[HistoryManager] Failed to get pending count:', error);
+      if (options?.strict) throw error;
       return 0;
     }
   }
 
-  /**
-   * Get list of files with pending-review tags for a specific session
-   */
+  private async pendingFiles(workspacePath: string, sessionId?: string): Promise<string[]> {
+    await this.initialize();
+    const scoped = sessionId !== undefined;
+    const scope = this.workspaceScope(workspacePath, scoped ? 2 : 1);
+    // Preserve the predicates used by idx_history_one_pending_per_file and
+    // idx_history_pending_session_file for both counts and file lists.
+    const result = await database.query<{ file_path: string }>(`
+      SELECT DISTINCT file_path FROM document_history
+      WHERE ${this.md('status')} = 'pending-review'
+        ${scoped ? `AND ${this.md('sessionId')} = $1` : ''}
+        AND ${scope.sql}
+    `, scoped ? [sessionId, ...scope.params] : scope.params);
+    return scope.filter(result.rows.map(row => row.file_path), file => file);
+  }
+
+  /** A rejected read must leave the renderer's last known pending list intact. */
   async getPendingFilesForSession(workspacePath: string, sessionId: string): Promise<string[]> {
     const cacheKey = `${workspacePath}|${sessionId}`;
     const now = Date.now();
@@ -1190,38 +1219,17 @@ export class HistoryManager {
     const inFlight = this.pendingFilesInFlight.get(cacheKey);
     if (inFlight) return inFlight;
 
-    const promise = (async () => {
-      try {
-        if (!database.isInitialized()) {
-          await database.initialize();
-        }
-
-        // Both predicates must match idx_history_pending_session_file
-        // (migration 2) -- the indexed sessionId expression and the partial
-        // index's own status clause.
-        const scope = this.workspaceScope(workspacePath, 2);
-        const result = await database.query<{ file_path: string }>(`
-          SELECT DISTINCT file_path
-          FROM document_history
-          WHERE ${this.md('sessionId')} = $1
-            AND ${this.md('status')} = 'pending-review'
-            AND ${scope.sql}
-        `, [sessionId, ...scope.params]);
-
-        return result.rows.map((row: { file_path: string }) => row.file_path);
-      } catch (error) {
-        logger.main.error('[HistoryManager] Failed to get pending files for session:', error);
-        return [];
-      }
-    })();
+    const promise = this.pendingFiles(workspacePath, sessionId);
 
     this.pendingFilesInFlight.set(cacheKey, promise);
     try {
       const value = await promise;
-      this.pendingFilesCache.set(cacheKey, { value, expiresAt: Date.now() + this.PENDING_FILES_TTL_MS });
+      if (this.pendingFilesInFlight.get(cacheKey) === promise) {
+        this.pendingFilesCache.set(cacheKey, { value, expiresAt: Date.now() + this.PENDING_FILES_TTL_MS });
+      }
       return value;
     } finally {
-      this.pendingFilesInFlight.delete(cacheKey);
+      if (this.pendingFilesInFlight.get(cacheKey) === promise) this.pendingFilesInFlight.delete(cacheKey);
     }
   }
 
@@ -1244,7 +1252,7 @@ export class HistoryManager {
           AND ${this.md('type')} IN ('pre-edit', 'incremental-approval')
       `, [sessionId, ...scope.params]);
 
-      return result.rows.map((row: { file_path: string }) => row.file_path);
+      return await scope.filter(result.rows.map(row => row.file_path), file => file);
     } catch (error) {
       logger.main.error('[HistoryManager] Failed to get tagged files for session:', error);
       return [];
@@ -1282,20 +1290,7 @@ export class HistoryManager {
    */
   async getPendingCountForSession(workspacePath: string, sessionId: string): Promise<number> {
     try {
-      if (!database.isInitialized()) {
-        await database.initialize();
-      }
-
-      const scope = this.workspaceScope(workspacePath, 2);
-      const result = await database.query<{ count: string }>(`
-        SELECT COUNT(DISTINCT file_path) as count
-        FROM document_history
-        WHERE ${scope.sql}
-          AND ${this.md('status')} = 'pending-review'
-          AND ${this.md('sessionId')} = $1
-      `, [sessionId, ...scope.params]);
-
-      return parseInt(result.rows[0]?.count || '0', 10);
+      return (await this.pendingFiles(workspacePath, sessionId)).length;
     } catch (error) {
       logger.main.error('[HistoryManager] Failed to get pending count for session:', error);
       return 0;
@@ -1303,135 +1298,82 @@ export class HistoryManager {
   }
 
   /**
-   * Clear all pending tags in a workspace by marking them as reviewed
-   * Returns an object with the count and list of cleared file paths
+   * Called only after GitWorktreeService removes this root. Retire obsolete
+   * metadata without saving, clearing or reloading any attached editor.
+   * Never expand attached workspace folders or guess at missing file paths.
    */
-  async clearAllPending(workspacePath: string): Promise<{ count: number; clearedFiles: string[] }> {
+  async retireRemovedWorktree(worktreePath: string): Promise<number> {
+    const root = path.resolve(worktreePath);
+    if (!path.isAbsolute(worktreePath) || root === path.parse(root).root) return 0;
+    await this.initialize();
+    const result = await database.query<CapturedReview>(`
+      SELECT id, file_path AS "filePath", ${this.md('tagId')} AS "tagId", ${this.md('sessionId')} AS "sessionId"
+      FROM document_history WHERE ${this.md('status')} = 'pending-review'
+        AND substr(file_path, 1, length($1)) = $1
+    `, [root + path.sep]);
+    const rows = result.rows.filter(row => !hasParentTraversal(row.filePath));
+    let count = 0;
     try {
-      if (!database.isInitialized()) {
-        await database.initialize();
-      }
-
-      const now = Date.now();
-
-      // First get the list of files we're clearing (for notifying tabs)
-      const scope = this.workspaceScope(workspacePath, 1);
-      const filesResult = await database.query<{ file_path: string }>(`
-        SELECT DISTINCT file_path
-        FROM document_history
-        WHERE ${scope.sql}
-          AND ${this.md('status')} = 'pending-review'
-      `, scope.params);
-
-      const clearedFiles = filesResult.rows.map((row: { file_path: string }) => row.file_path);
-      const clearedCount = clearedFiles.length;
-
-      if (clearedCount > 0) {
-        // Update all pending tags to reviewed
-        const updateScope = this.workspaceScope(workspacePath, 2);
-        await database.query(`
-          UPDATE document_history
-          SET metadata = jsonb_set(
-                jsonb_set(metadata, '{status}', '"reviewed"'),
-                '{updatedAt}', to_jsonb($1::bigint)
-              )
-          WHERE ${updateScope.sql}
-            AND ${this.md('status')} = 'pending-review'
-        `, [now, ...updateScope.params]);
-
-        logger.main.info('[HistoryManager] Cleared all pending tags:', { workspacePath, clearedCount, clearedFiles });
-
-        // Emit pending count changed event (count is now 0)
-        this.emitPendingCountChanged(workspacePath);
-
-        // Emit event to notify tabs to exit diff mode for cleared files
-        const windows = BrowserWindow.getAllWindows();
-        for (const window of windows) {
-          if (!window.isDestroyed()) {
-            window.webContents.send('history:pending-cleared', {
-              workspacePath,
-              clearedFiles
-            });
-          }
+      for (let i = 0; i < rows.length; i += 100) {
+        // Stop if the root was recreated, its parent disappeared, or the
+        // filesystem cannot confirm absence. lstat also sees dangling links.
+        if (!(await fs.stat(path.dirname(root))).isDirectory()) break;
+        try {
+          await fs.lstat(root);
+          break;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
         }
+        count += (await this.reviewCaptured(rows.slice(i, i + 100))).size;
       }
-
-      return { count: clearedCount, clearedFiles };
-    } catch (error) {
-      logger.main.error('[HistoryManager] Failed to clear all pending:', error);
-      return { count: 0, clearedFiles: [] };
+    } finally {
+      if (count) this.emitPendingCountChanged(worktreePath);
     }
+    return count;
   }
 
-  /**
-   * Clear pending tags for a specific session by marking them as reviewed
-   * Returns an object with the count and list of cleared file paths
-   */
-  async clearPendingForSession(workspacePath: string, sessionId: string): Promise<{ count: number; clearedFiles: string[] }> {
-    try {
-      if (!database.isInitialized()) {
-        await database.initialize();
-      }
-
-      const now = Date.now();
-
-      // First get the list of files we're clearing (for notifying tabs)
-      const scope = this.workspaceScope(workspacePath, 2);
-      const filesResult = await database.query<{ file_path: string }>(`
-        SELECT DISTINCT file_path
-        FROM document_history
-        WHERE ${scope.sql}
-          AND ${this.md('status')} = 'pending-review'
-          AND ${this.md('sessionId')} = $1
-      `, [sessionId, ...scope.params]);
-
-      const clearedFiles = filesResult.rows.map((row: { file_path: string }) => row.file_path);
-      const clearedCount = clearedFiles.length;
-
-      if (clearedCount > 0) {
-        // Update pending tags for this session to reviewed
-        const updateScope = this.workspaceScope(workspacePath, 3);
-        await database.query(`
-          UPDATE document_history
-          SET metadata = jsonb_set(
-                jsonb_set(metadata, '{status}', '"reviewed"'),
-                '{updatedAt}', to_jsonb($1::bigint)
-              )
-          WHERE ${updateScope.sql}
-            AND ${this.md('status')} = 'pending-review'
-            AND ${this.md('sessionId')} = $2
-        `, [now, sessionId, ...updateScope.params]);
-
-        logger.main.info('[HistoryManager] Cleared pending tags for session:', { workspacePath, sessionId, clearedCount, clearedFiles });
-
-        // Emit pending count changed event
-        this.emitPendingCountChanged(workspacePath);
-
-        // Emit event to notify tabs to exit diff mode for cleared files
-        const windows = BrowserWindow.getAllWindows();
-        for (const window of windows) {
-          if (!window.isDestroyed()) {
-            window.webContents.send('history:pending-cleared', {
-              workspacePath,
-              sessionId,
-              clearedFiles
-            });
-          }
-        }
-      }
-
-      return { count: clearedCount, clearedFiles };
-    } catch (error) {
-      logger.main.error('[HistoryManager] Failed to clear pending for session:', error);
-      return { count: 0, clearedFiles: [] };
-    }
+  async clearAllPending(workspacePath: string): Promise<BulkReviewResult> {
+    return this.clearPending(workspacePath);
   }
 
-  /**
-   * Get the baseline content for diff comparison
-   * With the unique constraint, there's only ONE pending tag per file.
-   * It will be either a pre-edit tag or an incremental-approval tag.
-   */
+  async clearPendingForSession(workspacePath: string, sessionId: string): Promise<BulkReviewResult> {
+    if (!sessionId) throw new Error('Missing review session');
+    return this.clearPending(workspacePath, sessionId);
+  }
+
+  private async clearPending(workspacePath: string, sessionId?: string): Promise<BulkReviewResult> {
+    if (!workspacePath) throw new Error('Missing review workspace');
+    await this.initialize();
+    const scope = this.workspaceScope(workspacePath, sessionId ? 2 : 1);
+    const resultSet = await database.query<CapturedReview>(`
+      SELECT id, file_path AS "filePath", ${this.md('tagId')} AS "tagId", ${this.md('sessionId')} AS "sessionId"
+      FROM document_history
+      WHERE ${this.md('status')} = 'pending-review' AND ${scope.sql}
+        ${sessionId ? `AND ${this.md('sessionId')} = $1` : ''}
+    `, sessionId ? [sessionId, ...scope.params] : scope.params);
+
+    const rows = await scope.filter(resultSet.rows, row => row.filePath);
+    const result = await coordinateBulkReview(workspacePath, sessionId, rows, files => this.reviewCaptured(files));
+    if (rows.length) this.emitPendingCountChanged(workspacePath);
+    return result;
+  }
+
+  // Files can be re-attributed or acquire new tags during editor or disk checks.
+  private async reviewCaptured(files: CapturedReview[]): Promise<Set<number>> {
+    const params: (string | number)[] = [Date.now()];
+    const predicates = files.map(({ id, filePath, tagId, sessionId }) => {
+      const n = params.push(id, filePath, tagId, sessionId);
+      return `(id = $${n - 3} AND file_path = $${n - 2} AND ${this.md('tagId')} = $${n - 1} AND ${this.md('sessionId')} = $${n})`;
+    });
+    const updated = await database.query<{ id: number }>(`
+      UPDATE document_history
+      SET metadata = jsonb_set(jsonb_set(metadata, '{status}', '"reviewed"'), '{updatedAt}', to_jsonb($1::bigint))
+      WHERE ${this.md('status')} = 'pending-review' AND (${predicates.join(' OR ')})
+      RETURNING id
+    `, params);
+    return new Set(updated.rows.map(row => row.id));
+  }
+
   /**
    * Fetch the most recent snapshot content for (filePath, sessionId,
    * snapshotType). Used by session-aware diff IPC to retrieve the pre-edit
@@ -1475,7 +1417,7 @@ export class HistoryManager {
       // - A pre-edit tag (if no acceptances have happened yet)
       // - An incremental-approval tag (if user has accepted some changes)
       // Just return whichever one is pending
-      const pendingTags = await this.getPendingTags(filePath);
+      const pendingTags = await this.getPendingTags(filePath, { strict: true });
       if (pendingTags.length === 0) {
         return null; // No AI session in progress
       }
@@ -1496,7 +1438,7 @@ export class HistoryManager {
       };
     } catch (error) {
       logger.main.error('[HistoryManager] Failed to get diff baseline:', error);
-      return null;
+      throw error;
     }
   }
 }

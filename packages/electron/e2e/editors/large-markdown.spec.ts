@@ -138,7 +138,7 @@ test.beforeAll(async () => {
   electronApp = await launchElectronApp({ workspace: workspaceDir });
   page = await electronApp.firstWindow();
   await page.waitForLoadState('domcontentloaded');
-  await waitForAppReady(page);
+  await waitForAppReady(page, 30_000);
   await dismissProjectTrustToast(page);
 });
 
@@ -320,6 +320,22 @@ test('large-document fallback keeps the approval bar pending through an autosave
   // And disk still holds the agent's content -- the fallback must never let an
   // autosave write the baseline back over it.
   expect(await fs.readFile(filePath, 'utf8')).toBe(largeMarkdown);
+
+  // With no inline marks, reverting replaces the entire buffer. Cancel must
+  // preserve the draft and leave the review actionable.
+  const editor = page.locator(ACTIVE_EDITOR_SELECTOR).first();
+  await editor.getByText('All notable changes documented here.', { exact: true }).first().click();
+  await page.keyboard.press('End');
+  await page.keyboard.insertText(' Retain this note.');
+  await expect(editor).toContainText('Retain this note.');
+  await page.locator(PLAYWRIGHT_TEST_SELECTORS.diffRejectAllButton).click();
+  await expect(page.getByRole('heading', { name: 'Revert and discard your edits?' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(editor).toContainText('Retain this note.');
+  expect(await fs.readFile(filePath, 'utf8')).toBe(largeMarkdown);
+  await page.locator(PLAYWRIGHT_TEST_SELECTORS.diffAcceptAllButton).click();
+  await expect(page.locator(PLAYWRIGHT_TEST_SELECTORS.unifiedDiffHeader)).toHaveCount(0);
+  expect(await fs.readFile(filePath, 'utf8')).toContain('Retain this note.');
 
   await closeTabByFileName(page, TEST_FILES.fallbackPending);
 });

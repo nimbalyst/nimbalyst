@@ -8,6 +8,7 @@ import * as os from 'os';
 import { GitWorktreeService, WorkspaceHasNoCommitsError } from '../GitWorktreeService';
 import { gitOperationLock } from '../GitOperationLock';
 import * as operationLog from '../GitOperationLogService';
+import { historyManager } from '../../HistoryManager';
 import {
   assertGitSandbox,
   FIXTURE_IDENTITY_ARGS,
@@ -15,6 +16,13 @@ import {
   snapshotGitFixture,
   type GitFixtureSnapshot,
 } from '../testSupport/gitTestSandbox';
+
+vi.mock('../../HistoryManager', () => ({
+  historyManager: {
+    retireRemovedWorktree: vi.fn(async () => 1),
+    clearAllPending: vi.fn(async () => ({ count: 0 })),
+  },
+}));
 
 // createWorktree/deleteWorktree record each command in the persisted git
 // activity log, which is bookkeeping these tests do not exercise.
@@ -332,6 +340,8 @@ describe('GitWorktreeService under an inherited repository-selection env', () =>
 
     await service.deleteWorktree(worktree.path, repo);
     expect(fs.existsSync(worktree.path)).toBe(false);
+    expect(historyManager.clearAllPending).not.toHaveBeenCalled();
+    expect(historyManager.retireRemovedWorktree).toHaveBeenCalledWith(worktree.path);
     expect(await fixtureGit(repo).raw(['branch', '--list', worktree.branch])).toBe('');
     expect(await snapshot(decoy)).toEqual(decoyBefore);
   });

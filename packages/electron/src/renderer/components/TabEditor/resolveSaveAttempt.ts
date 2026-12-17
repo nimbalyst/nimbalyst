@@ -44,6 +44,8 @@ export interface SaveAttemptDeps {
   confirmOverwrite(): Promise<boolean>;
   /** For a shared document, preserve both versions before resolving a manual conflict. */
   preserveConflict?(draft: string, disk: string): Promise<void>;
+  /** Recheck the captured editor and any new review after the confirmation dialog. */
+  canOverwrite?(): Promise<boolean>;
 }
 
 export interface SaveAttemptParams {
@@ -87,7 +89,7 @@ export async function resolveSaveAttempt(
       await deps.preserveConflict(contentToSave, diskContent);
       // Cancel must leave the attachment and its edits intact. Recheck against
       // the version the person saw, in case another write arrived meanwhile.
-      if (!(await deps.confirmOverwrite())) {
+      if (!(await deps.confirmOverwrite()) || (deps.canOverwrite && !await deps.canOverwrite())) {
         return { kind: 'autosave-conflict', diskContent, baseline: expectedDiskContent };
       }
       const retry = await deps.saveFile(contentToSave, filePath, diskContent, 'manual');

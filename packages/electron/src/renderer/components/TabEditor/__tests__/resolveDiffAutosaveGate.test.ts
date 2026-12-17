@@ -114,6 +114,16 @@ function manualSaveInput(
 }
 
 describe('resolveManualSaveReviewGate', () => {
+  it('retains ordinary explicit saves on a clean Markdown tab outside the just-reviewed revision', () => {
+    expect(resolveManualSaveReviewGate(manualSaveInput({
+      hasPendingTag: false, presentation: 'none', cleanMarkdown: true, justReviewed: false,
+    }))).toEqual({ kind: 'save' });
+  });
+
+  it('does not turn Retry without a matching decision into Keep All on a new review', () => {
+    expect(resolveManualSaveReviewGate(manualSaveInput({ staleRetry: true })).kind).toBe('refuse');
+  });
+
   it('saves normally when no review is pending', () => {
     expect(resolveManualSaveReviewGate(manualSaveInput({ hasPendingTag: false, presentation: 'none' })))
       .toEqual({ kind: 'save' });

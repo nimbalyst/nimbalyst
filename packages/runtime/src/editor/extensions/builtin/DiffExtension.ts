@@ -43,6 +43,8 @@ import { diffTrace } from '../../../utils/debugFlags';
 import { $convertToEnhancedMarkdownString } from '../../markdown';
 import { getAllExtensionTransformers } from '../extensionContributionsStore';
 import { CORE_TRANSFORMERS } from '../../markdown/core-transformers';
+import { registerRemovedTextEditing } from '../../plugins/DiffPlugin/core/removedTextEditing';
+import { $cannotResolveDeletions } from '../../plugins/DiffPlugin/core/removedTextGuard';
 
 const NAME = '@nimbalyst/editor/diff';
 
@@ -83,6 +85,7 @@ export const DiffExtension = defineExtension({
     };
 
     const commandInProgress = { current: false };
+    const removeEditing = registerRemovedTextEditing(editor);
     const removeUpdateListener = editor.registerUpdateListener(() => updateDiffStyling());
     updateDiffStyling();
 
@@ -214,6 +217,7 @@ export const DiffExtension = defineExtension({
     const approveDiffUnregister = editor.registerCommand(
       APPROVE_DIFF_COMMAND,
       () => {
+        if ($cannotResolveDeletions()) return true;
         commandInProgress.current = true;
         $approveDiffs();
         setTimeout(() => updateDiffStyling(), 0);
@@ -248,6 +252,7 @@ export const DiffExtension = defineExtension({
     );
 
     return () => {
+      removeEditing();
       removeUpdateListener();
       applyDiffUnregister();
       applyMarkdownReplaceUnregister();
