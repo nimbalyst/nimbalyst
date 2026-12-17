@@ -112,6 +112,14 @@ describe('sessionFilesLoader', () => {
     expect(result).toEqual({ success: false, files: [] });
   });
 
+  it('reports a failed batch query as success:false, so callers keep the list they have', async () => {
+    // The main process answers a failed query with { success: false } rather
+    // than rejecting. That must not read as "this session edited no files".
+    invoke.mockResolvedValue({ success: false, error: 'database busy' });
+
+    await expect(loadSessionFilesResult('s1', 'edited')).resolves.toEqual({ success: false, files: [] });
+  });
+
   it('starts a fresh batch after the previous one flushes', async () => {
     invoke.mockResolvedValue({ success: true, files: [link('s1', 'a.ts')] });
 
