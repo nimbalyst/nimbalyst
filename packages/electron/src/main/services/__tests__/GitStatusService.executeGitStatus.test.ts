@@ -56,7 +56,7 @@ describe('GitStatusService executeGitStatus', () => {
     expect(execFileMock).toHaveBeenCalledWith(
       'git',
       // `--no-optional-locks` keeps this read-only call off `.git/index` (NIM-2285).
-      ['--no-optional-locks', 'status', '--porcelain'],
+      ['-c', 'core.quotePath=false', '--no-optional-locks', 'status', '--porcelain'],
       expect.objectContaining({ cwd: '/workspace', encoding: 'utf8', timeout: 5000 }),
       expect.any(Function),
     );

@@ -194,7 +194,8 @@ describe('migrated call sites through the runner', () => {
     const uncommitted = await service.getUncommittedFiles(repo);
     expect(uncommitted.map((f) => path.relative(repo, path.resolve(repo, f)).split(path.sep).join('/')).sort())
       .toEqual(['collapsed/inside.md', 'tracked.md']);
-    const subcommands = runnerSpawns().map((s) => s.args.find((a) => !a.startsWith('-') && a !== repo));
+    // The first word that is not a flag, a `-c` value or the repo path.
+    const subcommands = runnerSpawns().map((s) => s.args.find((a, i) => !a.startsWith('-') && s.args[i - 1] !== '-c' && a !== repo));
     expect(subcommands).toEqual(expect.arrayContaining(['worktree', 'rev-parse', 'diff', 'ls-files', 'status']));
     expect(mainSpawns()).toEqual([]);
     h.runner.stop();
