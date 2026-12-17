@@ -2252,7 +2252,9 @@ describe('IndexedDbTrackerPersistence durability', () => {
     relays[1].holding = false;
     for (const release of relays[1].held.splice(0)) release();
 
-    await waitUntil(async () => (await resumed.getItem('replayed'))?.payload?.fields.title === 'Server-confirmed title', 1000);
+    // The first refetch page restores the title. Wait for all six requests before checking their order.
+    await waitUntil(() => relays[1].sent.length >= 6, 1000);
+    expect((await resumed.getItem('replayed'))?.payload?.fields.title).toBe('Server-confirmed title');
     expect(rejections).toHaveLength(1);
     // Socket 2: its own two-page bootstrap, then its own four-page refetch.
     expect(relays.map(relay => relay.sent)).toEqual([[10], [10, 11, 8, 9, 10, 11]]);
