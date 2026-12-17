@@ -1,5 +1,5 @@
 ---
-description: Coordinate Nimbalyst sibling sessions with explicit model routing, file ownership, independent review, and run retrospectives.
+description: Coordinate Nimbalyst sibling sessions with explicit model routing, sequencing of overlapping work, independent review, and run retrospectives.
 ---
 # /orchestrate
 
@@ -34,11 +34,11 @@ Otherwise, keep a run sheet at `nimbalyst-local/orchestration/<orchestrator-sess
 
 ## Decompose and launch
 
-Follow the [parallel-session rules](../rules/parallel-sessions.md). Ownership includes tests, shared types, registries, barrels, manifests, generated artifacts, and docs. If two writers need the same file, sequence them as one slice. Reserve integration files for one named owner. The orchestrator may implement its own reserved slice, but must not edit a worker's files concurrently.
+Follow the [parallel-session rules](../rules/parallel-sessions.md). Assign each worker an outcome and an area, not a file list; the worker edits whatever the outcome needs and reports the files it changed. When two concurrent workers would clearly land in the same file, make them one worker or run them in sequence. The orchestrator does not edit files a running worker is editing.
 
 Establish one minimal real user journey before expanding a large batch: entry point, actual production callers, persistence/authority where relevant, and the result arriving at its intended user or agent. Give each transition an owner. A response component that is never mounted, or a notification pointing to an unavailable read API, is not a working journey.
 
-Launch only disjoint, ready work that helps completion. Use the policy's concurrency limit as a starting point, not a quota; count active workers, not lifetime launches. Do not create another session for a trivial local action or spawn recursively without an agreed slice and ownership. Investigators may disprove the brief's suspected cause with evidence.
+Launch only ready work that helps completion. Use the policy's concurrency limit as a starting point, not a quota; count active workers, not lifetime launches. Sequential phases need no coordination beyond the previous phase's handoff. Do not create another session for a trivial local action or spawn recursively without an agreed outcome. Investigators may disprove the brief's suspected cause with evidence.
 
 Use Nimbalyst `spawn_session`, not provider-native subagents as a substitute for visible managed siblings. Pass `model`, `effortLevel`, and `notifyOnComplete: true` explicitly. Omitted model uses the app default; omitted effort does not inherit; notifications default off. Discover the current tool schema and supported models rather than guessing aliases. Record effective settings when observable, including clamping. Do not set `isolated` for work that belongs in this workstream; inherit the working directory unless the user requests a separate worktree.
 
@@ -48,15 +48,16 @@ Each brief must be self-contained and include:
 Task ID / role / contract revision:
 Orchestrator session ID / plan / relevant prior decisions:
 Goal and observable acceptance:
-Repository / owned files / forbidden files / dependencies:
+Repository / area / other live writers in this effort and their areas:
 Integration contract and current artifact revision:
 Focused checks; no broad gate, commit, or changelog edits:
+Edit any file the goal needs; do not stop to ask permission for a file.
 Report blockers or contract changes immediately. Otherwise finish with one
-concise handoff: changed files, evidence, findings, remaining work, ownership.
+concise handoff: changed files, evidence, findings, remaining work.
 Completion is delivered automatically; do not send a duplicate final prompt.
 ```
 
-## Communicate and transfer ownership
+## Communicate and hand off work
 
 Use `send_prompt` for actionable changes, blockers, decisions, or a request for work. Keep messages readable and concise; link detailed evidence. Do not send repeated status requests, FYIs to closed workers, or acknowledgement-only replies. An explicit follow-up to an idle worker starts another provider turn, even when it says “no further work.”
 
@@ -64,7 +65,7 @@ Queued messages reach a session only between its turns. After dispatching, end t
 
 Automatic child updates report provider state, not accepted completion. Read every message in a delivered batch before acting; later reports can supersede earlier ones. Confirm current source before applying a stale handoff. Prefer completion notifications over polling; inspect status/result when making a dependency decision or resolving an actual stall.
 
-On an ownership collision, stop affected edits. Before reassignment, get the old writer's terminal handoff and establish that its turn has settled, inspect current files, and record the new owner and revision in the handoff. A sent stop message is not proof that editing has stopped. Use `interrupt: true` only when the old task is obsolete; interruption drives the existing FIFO queue and does not give the new prompt priority.
+When two live workers turn out to be editing the same file, pause one of them. Before handing its work to another session, get the old writer's terminal handoff and establish that its turn has settled, and inspect the current files. A sent stop message is not proof that editing has stopped. Use `interrupt: true` only when the old task is obsolete; interruption drives the existing FIFO queue and does not give the new prompt priority.
 
 ## Review, fix, and verify
 

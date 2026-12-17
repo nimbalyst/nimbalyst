@@ -33,7 +33,7 @@
 
 ## Parallel sessions
 
-- Slices own disjoint file sets, including `CHANGELOG.md`, `package.json`, barrels, registries, and `docs/FEATURE_INVENTORY.md`. If two slices need one file, they are one slice. No whole-file `Write` on a file you did not create. See [parallel-sessions](./.claude/rules/parallel-sessions.md).
+- No whole-file `Write` on a file you did not create, and stage only your own changes by path. Otherwise edit whatever the task needs and list the files in your handoff; there are no per-file permissions to ask for. Coordinators sequence concurrent writers that would land in the same file instead of handing out file lists. See [parallel-sessions](./.claude/rules/parallel-sessions.md).
 
 ## Domain rules
 
