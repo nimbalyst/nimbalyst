@@ -180,7 +180,7 @@ describe('GitStatusService untracked-directory expansion', () => {
     const service = new GitStatusService();
     await service.getAllFileStatuses(repo);
 
-    expect(gitCalls('status')[0]).toEqual(['--no-optional-locks', 'status', '--porcelain']);
+    expect(gitCalls('status')[0]).toEqual(['-c', 'core.quotePath=false', '--no-optional-locks', 'status', '--porcelain']);
     expect(gitCalls('ls-files')[0].slice(0, 5)).toEqual([
       '--no-optional-locks', 'ls-files', '--others', '--exclude-standard', '-z',
     ]);
@@ -224,6 +224,23 @@ describe('GitStatusService untracked-directory expansion', () => {
 
     // Still one expansion, for the one directory that actually needed it.
     expect(gitCalls('ls-files')).toHaveLength(1);
+  });
+
+  it('reports a modified file whose name has non-ASCII letters', async () => {
+    // By default git quotes such names in `status --porcelain` with octal
+    // escapes ("caf\303\251.md"), which never match the real file name.
+    await fs.writeFile(path.join(repo, 'café.md'), 'one\n');
+    await fs.writeFile(path.join(repo, '日本.md'), 'one\n');
+    git(['add', 'café.md', '日本.md'], repo);
+    git(['commit', '-m', 'non-ascii names'], repo);
+    await fs.writeFile(path.join(repo, 'café.md'), 'two\n');
+    await fs.writeFile(path.join(repo, '日本.md'), 'two\n');
+
+    const service = new GitStatusService();
+    const statuses = await service.getFileStatus(repo, ['café.md', '日本.md']);
+
+    expect(statuses['café.md']).toMatchObject({ status: 'modified' });
+    expect(statuses['日本.md']).toMatchObject({ status: 'modified' });
   });
 
   it('splits a pathological directory count across argv-sized chunks', async () => {
