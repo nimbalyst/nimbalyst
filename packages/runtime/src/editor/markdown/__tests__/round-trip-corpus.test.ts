@@ -136,6 +136,31 @@ describe('Markdown round-trip corpus', () => {
     expect(secondExport).toBe(firstExport);
   });
 
+  it('never writes "undefined" for a line of four backticks', () => {
+    const {firstExport, secondExport} = doubleRoundTrip('````');
+
+    expect(firstExport).not.toContain('undefined');
+    expect(secondExport).toBe(firstExport);
+  });
+
+  it('keeps a four-backtick fence that wraps a three-backtick example as one code block', () => {
+    const markdown = '````md\n```js\nconst a = 1;\n```\n````';
+    const {firstExport, secondExport} = doubleRoundTrip(markdown);
+
+    expect(firstExport).toBe(markdown);
+    expect(secondExport).toBe(firstExport);
+  });
+
+  it('exports a fence longer than any backtick run inside the code', () => {
+    const editor = createMarkdownEditor();
+    importMarkdown(editor, '````md\n```\ninner\n```\n````');
+    const exported = exportMarkdown(editor);
+
+    // A three-backtick fence here would close on the inner ``` line.
+    expect(exported.startsWith('````')).toBe(true);
+    expect(roundTripOnce(exported)).toBe(exported);
+  });
+
   it('closes bold that spans a link before the following plain text', () => {
     const markdown = '**See [a.md](./a.md)** for the plan: an `ipc/` directory.';
     const {firstExport, secondExport} = doubleRoundTrip(markdown);

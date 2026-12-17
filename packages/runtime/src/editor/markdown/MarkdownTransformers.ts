@@ -67,6 +67,7 @@ import {
   getListConfig,
   type ListConfig,
 } from './ListTransformers';
+import { fenceDelimiterFor } from '../plugins/fencedBlock/fencedBlockTransformer';
 
 // Re-export list configuration functions
 export { setListConfig, getListConfig, type ListConfig };
@@ -75,6 +76,9 @@ const HEADING_REGEX = /^(#{1,6})\s/;
 const QUOTE_REGEX = /^>\s/;
 const CODE_START_REGEX = /^[ \t]*```([\w-]+)?/;
 const CODE_END_REGEX = /[ \t]*```$/;
+// A fence of four or more backticks, which CODE_START_REGEX only sees the first
+// three of. CommonMark lets a longer fence wrap text that holds ``` lines.
+const LONG_CODE_START_REGEX = /^[ \t]*(`{4,})([\w-]+)?[^`]*$/;
 
 const createBlockNode = (
   createNode: (match: Array<string>) => ElementNode,
@@ -188,12 +192,14 @@ export const CODE: MultilineElementTransformer = {
     const language = node.getLanguage();
     // If language is our marker for no language, export without language
     const langOutput = (language === NO_LANGUAGE_MARKER) ? '' : (language || '');
+    // A fence longer than any backtick run in the code, so no code line closes it.
+    const fence = fenceDelimiterFor(textContent);
     return (
-      '```' +
+      fence +
       langOutput +
       (textContent ? '\n' + textContent : '') +
       '\n' +
-      '```'
+      fence
     );
   },
   regExpEnd: {
@@ -201,6 +207,26 @@ export const CODE: MultilineElementTransformer = {
     regExp: CODE_END_REGEX,
   },
   regExpStart: CODE_START_REGEX,
+  // A four-or-more backtick fence closes only on a line of at least as many
+  // backticks, as CommonMark says. A three-backtick fence takes the default
+  // path below (`undefined` here means "not handled").
+  handleImportAfterStartMatch: ({lines, rootNode, startLineIndex}) => {
+    const opener = lines[startLineIndex].match(LONG_CODE_START_REGEX);
+    if (!opener) {
+      return undefined;
+    }
+    const closer = new RegExp(`^[ \\t]*\`{${opener[1].length},}[ \\t]*$`);
+    let end = startLineIndex + 1;
+    while (end < lines.length && !closer.test(lines[end])) {
+      end += 1;
+    }
+    // The leading '' stands for the rest of the opener line, as on the default
+    // path; the trailing '' keeps an empty block on the multi-line branch.
+    const linesInBetween = ['', ...lines.slice(startLineIndex + 1, end), ''];
+    const startMatch = [opener[0], opener[2]] as unknown as RegExpMatchArray;
+    CODE.replace(rootNode, null, startMatch, null, linesInBetween, true);
+    return [true, Math.min(end, lines.length - 1)];
+  },
   replace: (
     rootNode,
     children,
@@ -218,7 +244,7 @@ export const CODE: MultilineElementTransformer = {
         if (endMatch) {
           // End match on same line. Example: ```markdown hello```. markdown should not be considered the language here.
           codeBlockNode = $createCodeNode(NO_LANGUAGE_MARKER);
-          code = startMatch[1] + linesInBetween[0];
+          code = (startMatch[1] ?? '') + linesInBetween[0];
         } else {
           // No end match. We should assume the language is next to the backticks and that code will be typed on the next line in the future
           codeBlockNode = $createCodeNode(startMatch[1] || NO_LANGUAGE_MARKER);
