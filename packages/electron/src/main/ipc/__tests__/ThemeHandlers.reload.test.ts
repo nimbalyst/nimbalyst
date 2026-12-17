@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -73,6 +73,11 @@ describe('theme install and uninstall keep the built-in themes', () => {
     await registerThemeHandlers();
   });
 
+  afterEach(async () => {
+    rmSync(join(dirs.userData, 'themes', 'my-theme'), { recursive: true, force: true });
+    await handlers.get('theme:reload')!({});
+  });
+
   afterAll(() => {
     rmSync(root, { recursive: true, force: true });
   });
@@ -87,6 +92,9 @@ describe('theme install and uninstall keep the built-in themes', () => {
   });
 
   it('lists the built-in themes after a user theme is uninstalled', async () => {
+    expect(await handlers.get('theme:install')!({}, source)).toMatchObject({ success: true });
+    expect(await listedIds()).toEqual(['dark', 'light', 'my-theme']);
+
     const result = await handlers.get('theme:uninstall')!({}, 'my-theme');
     expect(result).toEqual({ success: true });
 
