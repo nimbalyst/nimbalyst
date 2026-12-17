@@ -66,8 +66,10 @@ export function boundSyncOutputs(parsed: unknown): boolean {
       if (result) content(result, 'content');
     }
   }
-  // OpenCode: { rawEvent: { properties: { part: { type: 'tool', tool, state: { output } } } } }
-  const part = record(record(record(root.rawEvent)?.properties)?.part);
+  // OpenCode: OpenCodeProvider stores the bare SSE event
+  // { type, properties: { part: { type: 'tool', tool, state: { output } } } };
+  // the { rawEvent: { properties } } wrapper is still read for older rows.
+  const part = record((record(record(root.rawEvent)?.properties) ?? record(root.properties))?.part);
   const state = record(part?.state);
   if (part?.type === 'tool' && state && !isInteractiveSyncItem(part)) {
     add(state, 'output');
