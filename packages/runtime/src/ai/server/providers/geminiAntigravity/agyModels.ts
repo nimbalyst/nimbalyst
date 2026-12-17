@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import { scrubProviderApiKeys } from '../../providerApiKeyScrub';
 import type { AIModel } from '../../types';
 import { EFFORT_LEVELS, type EffortLevel } from '../../effortLevels';
@@ -18,7 +18,12 @@ export type AgyExecFile = (
   options: { timeout: number; windowsHide: boolean; env: NodeJS.ProcessEnv },
 ) => Promise<{ stdout: string }>;
 
-const inFlightAgyModelListings = new Map<string, Promise<AIModel[]>>();
+const inFlightAgyModelListings = new Set<{
+  command: string;
+  env: NodeJS.ProcessEnv;
+  exec: AgyExecFile;
+  promise: Promise<AIModel[]>;
+}>();
 
 export function resolveAgyBinaryPath(options?: {
   enhancedPath?: string | null;
@@ -129,8 +134,14 @@ export function listAgyModels(
   env: NodeJS.ProcessEnv,
   exec: AgyExecFile = execFileAsync,
 ): Promise<AIModel[]> {
-  const existing = inFlightAgyModelListings.get(command);
-  if (existing) return existing;
+  // The same binary can serve different profiles. Only share an equivalent
+  // invocation, and never serialize the child environment into a cache key.
+  const childEnv = scrubProviderApiKeys({ ...process.env, ...env });
+  for (const pending of inFlightAgyModelListings) {
+    if (pending.command === command && pending.exec === exec && isDeepStrictEqual(pending.env, childEnv)) {
+      return pending.promise;
+    }
+  }
 
   const defaultModel: AIModel = {
     id: 'antigravity-gemini-agent:agy/default',
@@ -142,7 +153,7 @@ export function listAgyModels(
       const { stdout } = await exec(command, ['models'], {
         timeout: 10000,
         windowsHide: true,
-        env: scrubProviderApiKeys({ ...process.env, ...env }),
+        env: childEnv,
       });
       return [defaultModel, ...parseAgyModels(stdout)];
     } catch {
@@ -150,11 +161,10 @@ export function listAgyModels(
     }
     return [defaultModel];
   })().finally(() => {
-    if (inFlightAgyModelListings.get(command) === promise) {
-      inFlightAgyModelListings.delete(command);
-    }
+    inFlightAgyModelListings.delete(listing);
   });
 
-  inFlightAgyModelListings.set(command, promise);
+  const listing = { command, env: childEnv, exec, promise };
+  inFlightAgyModelListings.add(listing);
   return promise;
 }

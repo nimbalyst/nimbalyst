@@ -31,6 +31,19 @@ describe('listAgyModels', () => {
     ]);
   });
 
+  it('does not reuse an in-flight catalog from another CLI profile', async () => {
+    const exec = vi.fn<AgyExecFile>(async (_command, _args, { env }) => ({
+      stdout: `gemini-${env.USERPROFILE}\tFixture\n`,
+    }));
+    const [a, b] = await Promise.all([
+      listAgyModels('agy', { USERPROFILE: 'first' }, exec),
+      listAgyModels('agy', { USERPROFILE: 'second' }, exec),
+    ]);
+    expect(exec).toHaveBeenCalledTimes(2);
+    expect(a[1].id).toBe('antigravity-gemini-agent:agy/gemini-first');
+    expect(b[1].id).toBe('antigravity-gemini-agent:agy/gemini-second');
+  });
+
   it('starts a fresh subprocess after the previous in-flight call settles', async () => {
     const exec = vi.fn<AgyExecFile>()
       .mockRejectedValueOnce(new Error('not signed in'))
