@@ -96,6 +96,8 @@ export class ClaudeProvider extends BaseAIProvider {
     // need the aborted signal.
     const abortController = new AbortController();
     this.abortController = abortController;
+    const { signal } = abortController;
+    let editOpen = false;
 
     // Build messages array for Anthropic API
     const apiMessages: any[] = [];
@@ -378,14 +380,13 @@ export class ClaudeProvider extends BaseAIProvider {
       let conversationComplete = false;
 
       while (!conversationComplete) {
+        signal.throwIfAborted();
         const currentRequest = {
           ...apiRequest,
           messages: continuationMessages
         };
 
-        const stream = this.anthropic.messages.stream(currentRequest, {
-          signal: abortController.signal,
-        });
+        const stream = this.anthropic.messages.stream(currentRequest, { signal });
 
         let fullContent = '';
         let currentToolUse: any = null;
@@ -399,6 +400,8 @@ export class ClaudeProvider extends BaseAIProvider {
 
         // Stream the response
         for await (const rawChunk of stream as AsyncIterable<any>) {
+        // The SDK can have buffered an entire tool call before Stop arrives.
+        signal.throwIfAborted();
         const chunk = rawChunk as any;
 
         console.log('[ClaudeProvider] Chunk received:', {
@@ -480,10 +483,12 @@ export class ClaudeProvider extends BaseAIProvider {
 
                 console.log('[ClaudeProvider] 🚀 Emitting stream_edit_start with config:', JSON.stringify(streamConfig, null, 2));
 
+                editOpen = true;
                 yield {
                   type: 'stream_edit_start',
                   config: streamConfig
                 };
+                signal.throwIfAborted();
 
                 // Track how much of the content we've already streamed
                 streamContentBuffer = '';
@@ -694,6 +699,7 @@ export class ClaudeProvider extends BaseAIProvider {
 
               if (currentToolUse.name === 'streamContent' && isStreamingContent) {
                 // streamContent handled separately through streaming events
+                editOpen = false;
                 yield {
                   type: 'stream_edit_end'
                 };
@@ -716,6 +722,7 @@ export class ClaudeProvider extends BaseAIProvider {
 
               // If we were streaming, end with error
               if (isStreamingContent) {
+                editOpen = false;
                 yield {
                   type: 'stream_edit_end',
                   error: 'Failed to parse tool input'
@@ -746,8 +753,10 @@ export class ClaudeProvider extends BaseAIProvider {
             console.log('[ClaudeProvider] Usage data from finalMessage:', usageData);
           }
         } catch (e) {
+          signal.throwIfAborted();
           console.error('[ClaudeProvider] Failed to get final message:', e);
         }
+        signal.throwIfAborted();
 
         // Accumulate usage data
         if (usageData) {
@@ -906,8 +915,9 @@ export class ClaudeProvider extends BaseAIProvider {
 
     } catch (error: any) {
       // The SDK reports a cancelled request as APIUserAbortError, not AbortError.
-      if (error instanceof Anthropic.APIUserAbortError || error.name === 'AbortError') {
+      if (signal.aborted || error instanceof Anthropic.APIUserAbortError || error.name === 'AbortError') {
         console.log('Request was aborted');
+        if (editOpen) yield { type: 'stream_edit_end', error: 'Cancelled' };
         yield {
           type: 'complete',
           isComplete: true
@@ -924,7 +934,7 @@ export class ClaudeProvider extends BaseAIProvider {
         };
       }
     } finally {
-      this.abortController = null;
+      if (this.abortController === abortController) this.abortController = null;
     }
   }
 

@@ -17,7 +17,7 @@ let requests: { url: string; init: RequestInit; body: any }[];
 const key = 'dummy-provider-key';
 const frame = (data: any) => `event: ${data.type}\ndata: ${JSON.stringify(data)}\n\n`;
 const usage = { input_tokens: 10, output_tokens: 0, cache_read_input_tokens: 3, cache_creation_input_tokens: 2 };
-function frames(text: string, stop = 'end_turn', tool = false, input = 10, output = 4) {
+function frames(text: string, stop = 'end_turn', tool: boolean | 'streamContent' = false, input = 10, output = 4) {
   const events: any[] = [
     { type: 'message_start', message: { id: 'fixture-message', type: 'message', role: 'assistant', model: 'fixture-model', content: [], stop_reason: null, stop_sequence: null, usage: { ...usage, input_tokens: input } } },
     { type: 'ping' },
@@ -28,9 +28,9 @@ function frames(text: string, stop = 'end_turn', tool = false, input = 10, outpu
     { type: 'future_optional_event', tools_changed: true },
   ];
   if (tool) events.push(
-    { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'tool-1', name: 'fixtureTool', input: {} } },
-    { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"value":' } },
-    { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '7}' } },
+    { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'tool-1', name: tool === true ? 'fixtureTool' : tool, input: {} } },
+    { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: tool === true ? '{"value":' : '{"content": "buffered' } },
+    { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: tool === true ? '7}' : '"}' } },
     { type: 'content_block_stop', index: 1 },
   );
   events.push({ type: 'message_delta', delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: output }, future_optional: true }, { type: 'message_stop' });
@@ -135,6 +135,71 @@ describe('ClaudeProvider through actual SDK MessageStream', () => {
     expect(bodyCancelled).toBe(true);
     expect((instance as any).abortController).toBeNull();
     expect(requests).toHaveLength(1);
+  });
+
+  it('discards an already buffered tool block on Stop without starting a continuation', async () => {
+    const instance = await provider();
+    const executeTool = vi.fn(async () => ({ success: true }));
+    instance.registerToolHandler({ executeTool });
+    respond = () => response(requests.length === 1 ? frames('first', 'tool_use', true) : frames('unexpected'));
+    const stream = vi.spyOn((instance as any).anthropic.messages, 'stream');
+    const turn = instance.sendMessage('hello');
+    expect((await turn.next()).value).toMatchObject({ type: 'text', content: 'fi' });
+    // The SDK has received the whole answer while our consumer is paused.
+    const firstStream = stream.mock.results[0].value as { finalMessage(): Promise<unknown> };
+    await firstStream.finalMessage();
+    instance.abort();
+    const rest = await collect(turn);
+    expect(executeTool).not.toHaveBeenCalled();
+    expect(stream).toHaveBeenCalledTimes(1);
+    expect(requests).toHaveLength(1);
+    expect(rest).toEqual([{ type: 'complete', isComplete: true }]);
+  });
+
+  it('ends an open streaming edit without emitting buffered content after Stop', async () => {
+    const instance = await provider();
+    respond = () => response(frames('first', 'tool_use', 'streamContent'));
+    const turn = instance.sendMessage('hello');
+    for (let step = await turn.next(); !step.done; step = await turn.next()) {
+      if (step.value.type === 'stream_edit_start') {
+        instance.abort();
+        expect(await collect(turn)).toEqual([
+          expect.objectContaining({ type: 'stream_edit_end' }),
+          { type: 'complete', isComplete: true },
+        ]);
+        return;
+      }
+    }
+    throw new Error('Expected a streaming edit');
+  });
+
+  it('does not start another SDK stream when Stop arrives during a tool call', async () => {
+    const instance = await provider();
+    const executeTool = vi.fn(async () => {
+      instance.abort();
+      return { success: true };
+    });
+    instance.registerToolHandler({ executeTool });
+    respond = () => response(requests.length === 1 ? frames('first', 'tool_use', true) : frames('unexpected'));
+    const stream = vi.spyOn((instance as any).anthropic.messages, 'stream');
+    const chunks = await collect(instance.sendMessage('hello'));
+    expect(executeTool).toHaveBeenCalledOnce();
+    expect(stream).toHaveBeenCalledOnce();
+    expect(requests).toHaveLength(1);
+    expect(chunks.at(-1)).toEqual({ type: 'complete', isComplete: true });
+  });
+
+  it('keeps the replacement turn cancellable when the stopped turn finishes later', async () => {
+    const instance = await provider();
+    const first = instance.sendMessage('old');
+    await first.next();
+    instance.abort();
+    const next = instance.sendMessage('new');
+    await next.next();
+    await collect(first);
+    instance.abort();
+    expect(await collect(next)).toEqual([{ type: 'complete', isComplete: true }]);
+    expect(requests).toHaveLength(2);
   });
 
   it('cancels the HTTP request on Stop and ends without an error', async () => {
