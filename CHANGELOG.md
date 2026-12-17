@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- A Claude settings file that cannot be read is no longer replaced when Nimbalyst saves a permission or env var, so its hooks and rules are kept
 
 ### Removed
 <!-- Removed features go here -->
