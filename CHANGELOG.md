@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- Bug fixes go here -->
 - Looping status indicators animate in steps at about 10 frames per second and pause when the window is unfocused or minimized
 - Installing or removing a theme keeps the built-in themes available
-- Double-click a local image in the editor to open it in its default app, or drag it out of the editor
+- Double-clicking a local image in the editor opens it in its default app
 - Project file sync retries when it temporarily can't get a sign-in token
 - Tracker type changes pending when the connection drops are sent again on reconnect
 - Stop cancels the active request in Claude chats using an API key
