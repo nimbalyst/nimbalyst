@@ -16,6 +16,8 @@ import { resolveWorkspaceAttachmentStagingDirectory } from '../services/attachme
 import { registerConsoleLinkHandlers, routeConsoleLink } from '../services/consoleLinks/consoleLinkHandlers';
 import { getOnboardingState } from '../utils/store';
 import { isStartPageFirstRunPreview, isStartPageSafeMode } from '../window/startPageState';
+import { fileURLToPath } from 'url';
+import { decodeNimAssetUrl, resolveAuthorizedNimAssetPath } from '../protocols/nimAssetProtocol';
 
 /** Timestamp of last app_foregrounded event, used to throttle to once per 30 minutes */
 let lastForegroundedEventAt = 0;
@@ -31,6 +33,32 @@ const FOREGROUND_THROTTLE_MS = 30 * 60 * 1000; // 30 minutes
  * about how fast a rolled-over day is noticed, not about volume.
  */
 const DAILY_ACTIVE_CHECK_MS = 10 * 60 * 1000; // 10 minutes
+
+/**
+ * Turn the image link the editor passes into a file path the shell can open.
+ *
+ * Args:
+ *     imagePath (string): A `nim-asset://` link (how the editor shows local
+ *         images), a `file://` URL, or a plain path.
+ *
+ * Returns:
+ *     { path: string } | { error: string }: The file path, or why it cannot
+ *         be opened. A `nim-asset://` link is held to the same allowed
+ *         folders the protocol serves from.
+ */
+async function resolveImageLinkPath(imagePath: string): Promise<{ path: string } | { error: string }> {
+    if (imagePath.startsWith('nim-asset:')) {
+        const decoded = decodeNimAssetUrl(imagePath);
+        if (!decoded) return { error: 'Invalid image link' };
+        const authorized = await resolveAuthorizedNimAssetPath(decoded);
+        if (authorized === 'not-found') return { error: 'File does not exist' };
+        if (!authorized) return { error: 'Image is outside the allowed folders' };
+        return { path: authorized };
+    }
+    const filePath = imagePath.startsWith('file:') ? fileURLToPath(imagePath) : imagePath;
+    if (!existsSync(filePath)) return { error: 'File does not exist' };
+    return { path: filePath };
+}
 
 export function registerWindowHandlers() {
     // Get initial window state
@@ -170,16 +198,9 @@ export function registerWindowHandlers() {
                 }
             }
 
-            // Handle file:// URLs
-            let filePath = imagePath;
-            if (filePath.startsWith('file://')) {
-                filePath = filePath.replace('file://', '');
-            }
-
-            // Check if file exists
-            if (!existsSync(filePath)) {
-                return { success: false, error: 'File does not exist' };
-            }
+            const resolved = await resolveImageLinkPath(imagePath);
+            if ('error' in resolved) return { success: false, error: resolved.error };
+            const filePath = resolved.path;
 
             // Open in default application
             const result = await systemShell.openPath(filePath);
@@ -211,16 +232,9 @@ export function registerWindowHandlers() {
                 imagePath = tempPath;
             }
 
-            // Handle file:// URLs
-            let filePath = imagePath;
-            if (filePath.startsWith('file://')) {
-                filePath = filePath.replace('file://', '');
-            }
-
-            // Check if file exists
-            if (!existsSync(filePath)) {
-                return { success: false, error: 'File does not exist' };
-            }
+            const resolved = await resolveImageLinkPath(imagePath);
+            if ('error' in resolved) return { success: false, error: resolved.error };
+            const filePath = resolved.path;
 
             // Create icon for drag preview
             const icon = nativeImage.createFromPath(filePath);

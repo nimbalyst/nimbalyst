@@ -187,6 +187,36 @@ export function encodeNimAssetUrl(absolutePath: string): string {
 }
 
 /**
+ * Decode a `nim-asset://local/<encoded>` URL back into the path it names.
+ *
+ * Args:
+ *     url (string): The URL the renderer shows the image with.
+ *
+ * Returns:
+ *     string | null: The decoded path, or null when the URL is not a
+ *         `nim-asset://local/` URL or carries no path. The path is not
+ *         authorized here; pass it to `resolveAuthorizedNimAssetPath`.
+ */
+export function decodeNimAssetUrl(url: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== `${NIM_ASSET_SCHEME}:` || parsed.host !== NIM_ASSET_HOST) return null;
+  let encoded: string;
+  try {
+    encoded = decodeURIComponent(parsed.pathname.replace(/^\/+/, ""));
+  } catch {
+    return null;
+  }
+  if (!encoded) return null;
+  const decoded = Buffer.from(encoded, "base64url").toString("utf8");
+  return decoded || null;
+}
+
+/**
  * Pure-function path validator. Exposed for unit tests.
  *
  * Rejects with `null` if:

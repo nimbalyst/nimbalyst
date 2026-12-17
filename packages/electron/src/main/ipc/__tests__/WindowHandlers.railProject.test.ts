@@ -20,6 +20,8 @@ vi.mock('electron', () => ({
   app: { on: vi.fn() },
   powerMonitor: { on: vi.fn() },
   nativeImage: {},
+  protocol: { handle: vi.fn(), registerSchemesAsPrivileged: vi.fn() },
+  net: { fetch: vi.fn() },
 }));
 vi.mock('../../utils/ipcRegistry', () => ({
   safeHandle: (name: string, fn: any) => handlers.set(name, fn),
@@ -59,6 +61,9 @@ vi.mock('../../services/consoleLinks/consoleLinkHandlers', () => ({
 }));
 
 import { registerWindowHandlers } from '../WindowHandlers';
+import { addNimAssetRoot, clearNimAssetRoots, encodeNimAssetUrl } from '../../protocols/nimAssetProtocol';
+import { writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { setStartPageFirstRunPreview } from '../../window/startPageState';
 
 describe('window handlers in a project-rail window', () => {
@@ -99,6 +104,48 @@ describe('window handlers in a project-rail window', () => {
     const tempPath = (openPath.mock.calls[0] as unknown as [string])[0];
     expect(dirname(tempPath)).toBe(join(projectB, 'staging', 'images'));
     expect(existsSync(tempPath)).toBe(true);
+  });
+
+  // The editor shows local images through `nim-asset://` links and passes
+  // that link back when the user double-clicks the image.
+  it('opens a local image the editor passes as a nim-asset link', async () => {
+    const image = join(projectB, 'photo one.png');
+    writeFileSync(image, 'png');
+    addNimAssetRoot(projectB);
+    try {
+      const result = await handlers.get('image:open-in-default-app')!({ sender: {} }, encodeNimAssetUrl(image));
+      expect(result).toEqual({ success: true });
+      expect(openPath).toHaveBeenCalledWith(expect.stringMatching(/photo one\.png$/));
+    } finally {
+      clearNimAssetRoots();
+    }
+  });
+
+  it('refuses a nim-asset link to a file outside the allowed folders', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'nim-outside-'));
+    const image = join(outside, 'secret.png');
+    writeFileSync(image, 'png');
+    try {
+      const result = await handlers.get('image:open-in-default-app')!({ sender: {} }, encodeNimAssetUrl(image));
+      expect(result).toMatchObject({ success: false });
+      expect(openPath).not.toHaveBeenCalled();
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a malformed nim-asset link without throwing', async () => {
+    const result = await handlers.get('image:open-in-default-app')!({ sender: {} }, 'nim-asset://local/%E0%A4%A');
+    expect(result).toEqual({ success: false, error: 'Invalid image link' });
+    expect(openPath).not.toHaveBeenCalled();
+  });
+
+  it('opens a file link whose name has an escaped space', async () => {
+    const image = join(projectB, 'photo two.png');
+    writeFileSync(image, 'png');
+    const result = await handlers.get('image:open-in-default-app')!({ sender: {} }, pathToFileURL(image).href);
+    expect(result).toEqual({ success: true });
+    expect(openPath).toHaveBeenCalledWith(image);
   });
 });
 
