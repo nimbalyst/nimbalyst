@@ -91,8 +91,11 @@ export class ClaudeProvider extends BaseAIProvider {
       });
     }
 
-    // Create abort controller for this request
-    this.abortController = new AbortController();
+    // Create abort controller for this request. Keep a local reference:
+    // abort() clears the field, and later requests in the tool loop still
+    // need the aborted signal.
+    const abortController = new AbortController();
+    this.abortController = abortController;
 
     // Build messages array for Anthropic API
     const apiMessages: any[] = [];
@@ -380,10 +383,9 @@ export class ClaudeProvider extends BaseAIProvider {
           messages: continuationMessages
         };
 
-        const stream = this.anthropic.messages.stream(currentRequest);
-
-        // Note: Cannot directly set abort controller on stream due to protected access
-        // The stream will be aborted through the provider's abort() method if needed
+        const stream = this.anthropic.messages.stream(currentRequest, {
+          signal: abortController.signal,
+        });
 
         let fullContent = '';
         let currentToolUse: any = null;
@@ -903,7 +905,8 @@ export class ClaudeProvider extends BaseAIProvider {
       }
 
     } catch (error: any) {
-      if (error.name === 'AbortError') {
+      // The SDK reports a cancelled request as APIUserAbortError, not AbortError.
+      if (error instanceof Anthropic.APIUserAbortError || error.name === 'AbortError') {
         console.log('Request was aborted');
         yield {
           type: 'complete',

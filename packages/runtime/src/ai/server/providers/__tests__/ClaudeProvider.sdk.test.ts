@@ -107,7 +107,7 @@ describe('ClaudeProvider through actual SDK MessageStream', () => {
     expect((instance as any).logError).toHaveBeenCalledOnce();
   });
 
-  it('characterizes unforwarded baseURL/unattached abort and closes HTTP on consumer return', async () => {
+  it('characterizes unforwarded baseURL and closes HTTP on consumer return', async () => {
     const instance = await provider();
     let signal!: AbortSignal;
     let bodyCancelled = false;
@@ -129,17 +129,43 @@ describe('ClaudeProvider through actual SDK MessageStream', () => {
     expect(requests[0].url).toBe('https://api.anthropic.com/v1/messages');
     expect(new Headers(requests[0].init.headers).get('x-api-key')).toBe(key);
     expect(new Headers(requests[0].init.headers).get('anthropic-beta')).toBe('fine-grained-tool-streaming-2025-05-14');
-    const providerController = (instance as any).abortController as AbortController;
-    expect(signal).not.toBe(providerController.signal);
-    instance.abort();
-    expect(providerController.signal.aborted).toBe(true);
-    expect(signal.aborted).toBe(false);
-    expect(bodyCancelled).toBe(false);
     expect(iter.return).toBeTypeOf('function');
     await iter.return!(undefined);
     await vi.waitFor(() => expect(signal.aborted).toBe(true), { timeout: 500, interval: 1 });
     expect(bodyCancelled).toBe(true);
     expect((instance as any).abortController).toBeNull();
+    expect(requests).toHaveLength(1);
+  });
+
+  it('cancels the HTTP request on Stop and ends without an error', async () => {
+    const instance = await provider();
+    let signal!: AbortSignal;
+    let bodyCancelled = false;
+    respond = init => {
+      signal = init.signal!;
+      let controller: ReadableStreamDefaultController<Uint8Array>;
+      const abort = () => { bodyCancelled = true; controller.error(new DOMException('Body aborted', 'AbortError')); };
+      const body = new ReadableStream<Uint8Array>({ start(c) {
+        controller = c;
+        const prefix = frames('first').split('event: content_block_stop')[0];
+        c.enqueue(new TextEncoder().encode(prefix));
+        signal.addEventListener('abort', abort, { once: true });
+      }, cancel() { bodyCancelled = true; signal.removeEventListener('abort', abort); } });
+      return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+    };
+    const iter = instance.sendMessage('hello');
+    expect((await iter.next()).value).toMatchObject({ type: 'text', content: 'fi' });
+
+    instance.abort();
+
+    await vi.waitFor(() => expect(signal.aborted).toBe(true), { timeout: 500, interval: 1 });
+    expect(bodyCancelled).toBe(true);
+    const rest: any[] = [];
+    for (let next = await iter.next(); !next.done; next = await iter.next()) rest.push(next.value);
+    // Text already received may still arrive; the turn then ends as complete, not as an error.
+    expect(rest.at(-1)).toEqual({ type: 'complete', isComplete: true });
+    expect(rest.filter(chunk => chunk.type === 'error')).toEqual([]);
+    expect((instance as any).logError).not.toHaveBeenCalled();
     expect(requests).toHaveLength(1);
   });
 });
