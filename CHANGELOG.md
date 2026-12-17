@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Looping status indicators animate in steps at about 10 frames per second and pause when the window is unfocused or minimized
 - Installing or removing a theme keeps the built-in themes available
 - Double-click a local image in the editor to open it in its default app, or drag it out of the editor
 - Project file sync retries when it temporarily can't get a sign-in token

@@ -186,7 +186,7 @@ const BlockedFeedbackCard: React.FC<{ args: ProgressUpdateArgs; sessionId: strin
           borderBottom: '1px solid rgba(249,115,22,0.4)',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', color: '#f97316', animation: 'pulse 2s cubic-bezier(0.4,0,0.6,1) infinite' }}>
+        <div className="animate-pulse" style={{ display: 'flex', alignItems: 'center', color: '#f97316' }}>
           <MaterialSymbol icon="help" size={14} />
         </div>
         <span style={{ fontWeight: 600, color: '#f97316' }}>

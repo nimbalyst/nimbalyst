@@ -293,6 +293,10 @@ const TabContentComponent: React.FC<TabContentProps> = ({
       @keyframes tab-spinner-spin {
         to { transform: rotate(360deg); }
       }
+      /* A class rule, not inline, so index.css can pause it in a background window (#2191). */
+      .tab-loading-spinner {
+        animation: tab-spinner-spin 0.8s steps(8) infinite;
+      }
     `;
     document.head.appendChild(style);
   }, []);
@@ -321,7 +325,6 @@ const TabContentComponent: React.FC<TabContentProps> = ({
       border: 2px solid var(--text-color-muted, #666);
       border-top-color: transparent;
       border-radius: 50%;
-      animation: tab-spinner-spin 0.8s linear infinite;
     `;
     placeholder.appendChild(spinner);
 

@@ -43,7 +43,8 @@ const injectInteractivePromptStyles = () => {
       }
     }
     .interactive-prompt--pending {
-      animation: interactive-prompt-pulse 2s ease-in-out infinite;
+      /* Stepped to ~10 fps: a smooth loop presents a frame every vsync (#2191). */
+      animation: interactive-prompt-pulse 2s steps(10) infinite;
     }
     .interactive-prompt__option--selected {
       background: rgba(59, 130, 246, 0.1);

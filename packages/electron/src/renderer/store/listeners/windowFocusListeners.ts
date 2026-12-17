@@ -13,23 +13,38 @@
 
 import { store } from '../index';
 import { windowFocusedAtom } from '../atoms/windowFocus';
+import { installLoopingAnimationAlignment, realignLoopingAnimations } from '../../utils/loopingAnimations';
+
+/** Set on <html> while this window is in the background; index.css pauses looping animations under it (#2191). */
+export const WINDOW_INACTIVE_CLASS = 'nim-window-inactive';
+
+function applyWindowFocus(focused: boolean): void {
+  store.set(windowFocusedAtom, focused);
+  document.documentElement.classList.toggle(WINDOW_INACTIVE_CLASS, !focused);
+  // Loops that were paused in the background resume on their own clocks; put them back on the shared one.
+  // getAnimations() flushes style first, so the resumed loops already read as running here.
+  if (focused) realignLoopingAnimations();
+}
 
 export function initWindowFocusListeners(): () => void {
+  const stopAlignment = installLoopingAnimationAlignment();
+
   // Seed the initial state — the foreground window resolves true, background
   // windows false — so the launch gate is correct before any focus event fires.
   window.electronAPI
     .invoke('window:is-focused')
-    .then((focused: boolean) => store.set(windowFocusedAtom, !!focused))
+    .then((focused: boolean) => applyWindowFocus(!!focused))
     .catch(() => {
       // best-effort seed; the focus-changed subscription below still keeps us live
     });
 
   const handler = (focused: boolean) => {
-    store.set(windowFocusedAtom, !!focused);
+    applyWindowFocus(!!focused);
   };
   const unsubscribe = window.electronAPI.on('window:focus-changed', handler);
 
   return () => {
     unsubscribe();
+    stopAlignment();
   };
 }
