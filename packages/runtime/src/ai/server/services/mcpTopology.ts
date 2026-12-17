@@ -364,6 +364,13 @@ export function sanitizeExtensionMcpToolName(name: string): string {
   return name.replace(/\./g, '_');
 }
 
+export function isEligibleExtensionTranscriptWidget(
+  extensionId: string, hasWidget: boolean, dispatchOccurrences: number, hasBackendCollision = false,
+): boolean {
+  return hasWidget && dispatchOccurrences === 1 && !hasBackendCollision &&
+    !getFirstPartyServer(extensionServerConfigKey(extensionShortNameFromId(extensionId)));
+}
+
 /** Fully-qualified MCP name for an already namespaced extension tool. */
 export function extensionMcpToolFullName(extensionId: string, namespacedName: string): string {
   const configKey = extensionServerConfigKey(extensionShortNameFromId(extensionId));

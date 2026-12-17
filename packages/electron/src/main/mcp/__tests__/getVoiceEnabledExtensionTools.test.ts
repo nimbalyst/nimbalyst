@@ -21,6 +21,7 @@ import * as path from 'path';
 import {
   registerExtensionTools,
   getActiveExtensionShortNames,
+  getActiveExtensionMcpServers,
   getVoiceEnabledExtensionTools,
   getAvailableExtensionTools,
   type ExtensionToolDefinition,
@@ -84,9 +85,10 @@ describe('getActiveExtensionShortNames for a worktree nobody has resolved yet', 
       fs.mkdirSync(worktree, { recursive: true });
       fs.writeFileSync(path.join(worktree, '.git'), `gitdir: ${path.join(project, '.git', 'worktrees', 'first')}\n`);
       fs.writeFileSync(path.join(project, '.git', 'worktrees', 'first', 'commondir'), '../..\n');
-      registerExtensionTools(project, [{ ...tool('excalidraw.draw', undefined), extensionId: 'com.nimbalyst.excalidraw' }], new Map());
+      registerExtensionTools(project, [{ ...tool('excalidraw.draw', undefined), extensionId: 'com.nimbalyst.excalidraw', interactive: true }], new Map());
 
       expect(getActiveExtensionShortNames(worktree)).toEqual(['excalidraw']);
+      expect(getActiveExtensionMcpServers(worktree)).toEqual([{ shortName: 'excalidraw', interactive: true }]);
       // The worktree store does not know this worktree (its lookup answers null).
       // Once that answer lands, later lookups must still advertise the same tools
       // the first one did, sync and async alike.

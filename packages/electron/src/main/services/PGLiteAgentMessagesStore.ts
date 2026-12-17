@@ -58,6 +58,24 @@ const INSERT_COLUMNS = `INSERT INTO ai_agent_messages (
 
 const UPDATE_SESSION_SQL = `UPDATE ai_sessions SET updated_at = $2, is_archived = FALSE WHERE id = $1`;
 
+/** Append host-owned output without advancing or reopening the owning session. */
+export async function appendAgentMessagePreservingArchive(
+  db: PGliteLike,
+  message: Pick<CreateAgentMessageInput, 'sessionId' | 'source' | 'direction' | 'content' | 'createdAt'> & {
+    providerMessageId: string;
+  },
+): Promise<void> {
+  // The waiter's single main-process writer is the authority. The identity
+  // check makes a retry safe when a database reply was lost after the insert.
+  await db.query(`INSERT INTO ai_agent_messages
+    (session_id, source, direction, content, created_at, provider_message_id, hidden)
+    SELECT $1, $2, $3, $4, $5, $6, FALSE
+    WHERE NOT EXISTS (
+      SELECT 1 FROM ai_agent_messages
+      WHERE session_id = $1 AND source = $2 AND direction = $3 AND provider_message_id = $6
+    )`, [message.sessionId, message.source, message.direction, message.content, message.createdAt, message.providerMessageId]);
+}
+
 type EnsureReadyFn = () => Promise<void>;
 
 export function createPGLiteAgentMessagesStore(db: PGliteLike, ensureDbReady?: EnsureReadyFn): AgentMessagesStore {

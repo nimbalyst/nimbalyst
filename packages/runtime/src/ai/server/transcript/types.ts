@@ -312,6 +312,7 @@ export interface ITranscriptEventStore {
   findByProviderToolCallId(
     providerToolCallId: string,
     sessionId: string,
+    order?: 'oldest' | 'latest',
   ): Promise<TranscriptEvent | null>;
   /**
    * Find the most recent active (running/pending) tool_call event whose

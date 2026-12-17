@@ -43,6 +43,11 @@ function requireLiteralConfig(serverName: string, value: unknown, key = ''): voi
  */
 export const INTERACTIVE_TOOL_TIMEOUT_SEC = 604800;
 
+export interface ExtensionMcpServerRegistration {
+  shortName: string;
+  interactive: boolean;
+}
+
 export interface McpConfigServiceDeps {
   /** Port for the unified internal Nimbalyst MCP HTTP server (all endpoints). */
   mcpServerPort: number | null;
@@ -69,13 +74,12 @@ export interface McpConfigServiceDeps {
   trackersAgentToolsDisabledLoader?: ((workspacePath?: string) => boolean) | null;
 
   /**
-   * Returns the short-names of currently-active extensions that contribute MCP
-   * tools for the given workspace (e.g. `['excalidraw', 'slides']`). Each
-   * becomes its own deferred `nimbalyst-<ext>` server (see mcpTopology
-   * `extensionServerConfigKey`). Read on every config build so newly-loaded
-   * extensions get a server on the next session start.
+   * Returns the active extension MCP servers for the workspace. A plain short
+   * name declares a server with the ordinary timeout. Each becomes a deferred
+   * `nimbalyst-<ext>` server. Read on session config build so newly loaded
+   * extensions get their server and timeout at the next session start.
    */
-  extensionMcpServerNamesLoader?: ((workspacePath?: string) => string[]) | null;
+  extensionMcpServerNamesLoader?: ((workspacePath?: string) => readonly (string | ExtensionMcpServerRegistration)[]) | null;
 
   /**
    * Per-launch bearer token for the internal Nimbalyst MCP HTTP servers.
@@ -262,19 +266,25 @@ export class McpConfigService {
 
       // Extension servers have no allowlist key, so an allowlist drops them.
       if (!toolAllowlist && this.deps.extensionMcpServerNamesLoader) {
-        let extensionShortNames: string[] = [];
+        let extensionServers: readonly (string | ExtensionMcpServerRegistration)[] = [];
         try {
-          extensionShortNames =
+          extensionServers =
             this.deps.extensionMcpServerNamesLoader(workspacePath) ?? [];
         } catch {
-          extensionShortNames = [];
+          extensionServers = [];
         }
-        for (const shortName of extensionShortNames) {
+        for (const server of extensionServers) {
+          const shortName = typeof server === 'string' ? server : server.shortName;
           if (!shortName) continue;
+          const interactive = typeof server !== 'string' && server.interactive;
           config[extensionServerConfigKey(shortName)] = {
             type: 'sse',
             transport: 'sse',
             url: endpointUrl(extensionServerEndpointPath(shortName)),
+            ...(interactive ? {
+              tool_timeout_sec: INTERACTIVE_TOOL_TIMEOUT_SEC,
+              timeout: INTERACTIVE_TOOL_TIMEOUT_SEC * 1000,
+            } : {}),
             ...(authHeaders ? { headers: { ...authHeaders } } : {}),
           };
         }

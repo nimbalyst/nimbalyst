@@ -1,5 +1,6 @@
+// @vitest-environment node
 import { describe, it, expect } from 'vitest';
-import { McpConfigService, McpConfigServiceDeps } from '../McpConfigService';
+import { INTERACTIVE_TOOL_TIMEOUT_SEC, McpConfigService, McpConfigServiceDeps } from '../McpConfigService';
 import {
   MCP_FIRST_PARTY_TOPOLOGY,
   MCP_CORE,
@@ -177,6 +178,20 @@ describe('getMcpServersConfig consolidated topology', () => {
       workspacePath: '/test/workspace',
     });
     expect(config['nimbalyst-excalidraw']).toBeUndefined();
+  });
+
+  it('sets the long client timeout only on extension servers with interactive tools', async () => {
+    const config = await new McpConfigService({
+      ...baseDeps(),
+      extensionMcpServerNamesLoader: () => ['slides', { shortName: 'forms', interactive: true }],
+    }).getMcpServersConfig({ sessionId: 'session123', workspacePath: '/test/workspace' });
+
+    expect(config['nimbalyst-slides'].timeout).toBeUndefined();
+    expect(config['nimbalyst-slides'].tool_timeout_sec).toBeUndefined();
+    expect(config['nimbalyst-forms']).toMatchObject({
+      tool_timeout_sec: INTERACTIVE_TOOL_TIMEOUT_SEC,
+      timeout: INTERACTIVE_TOOL_TIMEOUT_SEC * 1000,
+    });
   });
 
   it('does not register the retired legacy nimbalyst-mcp monolith', async () => {

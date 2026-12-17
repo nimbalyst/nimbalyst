@@ -356,8 +356,8 @@ export class TranscriptTransformer {
         return false;
       },
       hasSubagent: (id: string) => subagentEventIds.has(id),
-      findByProviderToolCallId: (id: string) =>
-        this.transcriptStore.findByProviderToolCallId(id, sessionId),
+      findByProviderToolCallId: (id, order) =>
+        this.transcriptStore.findByProviderToolCallId(id, sessionId, order),
       findActiveToolCallByRawProviderId: (rawId: string) =>
         this.transcriptStore.findActiveToolCallByRawProviderId(rawId, sessionId),
     };
@@ -684,8 +684,8 @@ export class TranscriptTransformer {
       sessionId,
       hasToolCall: (id: string) => toolEventIds.has(id),
       hasSubagent: (id: string) => subagentEventIds.has(id),
-      findByProviderToolCallId: (id: string) =>
-        targetStore.findByProviderToolCallId(id, sessionId),
+      findByProviderToolCallId: (id, order) =>
+        targetStore.findByProviderToolCallId(id, sessionId, order),
       findActiveToolCallByRawProviderId: (rawId: string) =>
         targetStore.findActiveToolCallByRawProviderId(rawId, sessionId),
     };

@@ -27,15 +27,23 @@ import { projectRawMessagesToViewMessages } from '../../../../ai/server/transcri
 beforeEach(() => vi.stubGlobal('CSS', { highlights: { delete: vi.fn(), set: vi.fn() } }));
 afterEach(() => vi.unstubAllGlobals());
 
+const virtualList = vi.hoisted(() => ({ renders: 0, setHideWaiting: undefined as undefined | ((hide: boolean) => void) }));
 vi.mock('virtua', async () => {
   const ReactModule = await import('react');
   return {
     VList: ReactModule.forwardRef(({ children }: { children: React.ReactNode }, ref) => {
+      virtualList.renders++;
+      const [hideWaiting, setHideWaiting] = ReactModule.useState(false);
+      ReactModule.useEffect(() => {
+        virtualList.setHideWaiting = setHideWaiting;
+        return () => { virtualList.setHideWaiting = undefined; };
+      }, []);
       ReactModule.useImperativeHandle(ref, () => ({
         cache: undefined, scrollOffset: 0, scrollSize: 300, viewportSize: 100,
         findItemIndex: () => 0, scrollToIndex: vi.fn(), scrollBy: vi.fn(),
       }));
-      return <div>{children}</div>;
+      const rows = ReactModule.Children.toArray(children);
+      return <div>{hideWaiting ? rows.slice(0, 1) : rows}</div>;
     }),
   };
 });
@@ -60,6 +68,40 @@ const CountingWidget: React.FC<CustomToolWidgetProps> = ({ isExpanded }) => {
 const shared: TranscriptToolShared = { sessionId: 's1', onToggleTool: () => {} };
 const subagentContext: SubagentChildContext = { expandedTools: new Set(), skippedQuestionIds: new Set() };
 const noop = () => {};
+
+it('keeps the virtual list render stable during focus and footer changes as a waiting card scrolls', async () => {
+  const sessionId = 'extension-footer-render-cost';
+  const extensionId = 'example.footer';
+  const toolName = 'mcp__nimbalyst-footer__footer_choose';
+  const identity = { version: 1 as const, extensionId, toolName, callId: 'call-footer', waitId: 'wait-footer' };
+  const waiting = msg(1, { type: 'tool_call', toolCall: {
+    ...toolMsg.toolCall!, toolName, toolDisplayName: 'Choose', status: 'running', providerToolCallId: identity.callId,
+    extensionInteraction: { identity, presented: null },
+  } });
+  const invoke = vi.fn(async (channel: string) => channel === 'mcp:extension-tool-awaiting' ? true : [identity]);
+  vi.stubGlobal('electronAPI', { invoke });
+  const source = `extension:${extensionId}`;
+  setTranscriptToolWidgets(source, { [toolName]: adaptExtensionToolWidget(({ host }) =>
+    <button disabled={!host.submit}>Choose</button>, extensionId) });
+  try {
+    const { container } = render(transcript([msg(0, { type: 'user_message', text: 'Choose one' }), waiting], true, undefined, sessionId));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Choose' }) as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect(container.querySelector('.rich-transcript-messages.scroll-ready')).not.toBeNull());
+    const before = virtualList.renders;
+    fireEvent.focus(window);
+    await waitFor(() => expect(invoke.mock.calls.filter(([channel]) => channel === 'mcp:extension-tool-awaiting').length).toBeGreaterThan(1));
+    expect(virtualList.renders).toBe(before);
+    act(() => virtualList.setHideWaiting!(true));
+    expect(await screen.findByRole('button', { name: 'Cancel' })).toBeDefined();
+    expect(virtualList.renders).toBe(before + 1);
+    act(() => virtualList.setHideWaiting!(false));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull());
+    expect(virtualList.renders).toBe(before + 2);
+  } finally {
+    cleanup();
+    act(() => clearTranscriptToolWidgets(source));
+  }
+});
 
 function transcript(messages: TranscriptViewMessage[], isProcessing: boolean, forkHistory?: TranscriptViewMessage[], sessionId = 'widget-turn', workspacePath = '/fixture') {
   return (

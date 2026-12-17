@@ -1,6 +1,39 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
+import { PGlite } from '@electric-sql/pglite';
 
-import { createPGLiteAgentMessagesStore } from '../PGLiteAgentMessagesStore';
+import { appendAgentMessagePreservingArchive, createPGLiteAgentMessagesStore } from '../PGLiteAgentMessagesStore';
+
+it('appends a terminal row once without changing an archived session or its existing messages', async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(`
+      CREATE TABLE ai_sessions (id TEXT PRIMARY KEY, is_archived BOOLEAN, updated_at TIMESTAMPTZ);
+      CREATE TABLE ai_agent_messages (
+        id SERIAL PRIMARY KEY, session_id TEXT REFERENCES ai_sessions(id), source TEXT,
+        direction TEXT, content TEXT, created_at TIMESTAMPTZ, provider_message_id TEXT, hidden BOOLEAN
+      );
+      INSERT INTO ai_sessions VALUES ('archived', TRUE, '2026-12-01T00:00:00Z');
+      INSERT INTO ai_agent_messages (session_id, source, direction, content)
+        VALUES ('archived', 'claude-code', 'input', 'Existing prompt');
+    `);
+    const row = {
+      sessionId: 'archived', source: 'extension-tool-response', direction: 'output' as const,
+      content: '{"cancelled":true,"reason":"session-archived"}', createdAt: new Date(), providerMessageId: 'wait-1',
+    };
+    await appendAgentMessagePreservingArchive(db, row);
+    await appendAgentMessagePreservingArchive(db, row);
+
+    expect((await db.query('SELECT is_archived, updated_at FROM ai_sessions')).rows).toEqual([
+      { is_archived: true, updated_at: new Date('2026-12-01T00:00:00Z') },
+    ]);
+    expect((await db.query('SELECT content FROM ai_agent_messages ORDER BY id')).rows).toEqual([
+      { content: 'Existing prompt' }, { content: row.content },
+    ]);
+  } finally {
+    await db.close();
+  }
+});
 
 describe('PGLiteAgentMessagesStore.listTail', () => {
   it('queries the newest rows and returns them in chronological order', async () => {

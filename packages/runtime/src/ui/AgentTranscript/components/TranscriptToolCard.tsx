@@ -20,6 +20,7 @@ import {
 import { InheritedToolCard } from './InheritedToolCard';
 import { useTranscriptToolWidgetRegistryVersion } from '../contributions';
 import { isExtensionTranscriptToolWidget } from '../contributions/TranscriptToolWidgetContributions';
+import { ExtensionToolCancel } from '../contributions/ExtensionToolWidgetContext';
 import { ToolCallChanges } from './ToolCallChanges';
 
 /**
@@ -764,6 +765,9 @@ export const TranscriptToolCard = React.memo(function TranscriptToolCard({
   return (
     <div className={`rich-transcript-tool-container mb-2 ${depth > 0 ? 'nested ml-0' : ''}`} style={{ marginLeft: depth > 0 ? '1rem' : '0' }}>
       <div className={cardClass}>
+        {tool.status === 'running' && tool.extensionInteraction && !tool.extensionInteraction.answer && !shared.inherited && !superseded && (
+          <ExtensionToolCancel sessionId={sessionId} identity={tool.extensionInteraction.identity} inline />
+        )}
         <button onClick={onToggle} className="rich-transcript-tool-button w-full py-1 px-2 flex items-center gap-1.5 text-left border-none cursor-pointer text-sm bg-transparent">
           {isTeammate ? (
             // Group icon for team teammates

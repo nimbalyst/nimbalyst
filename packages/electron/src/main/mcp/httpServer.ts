@@ -117,6 +117,7 @@ import {
   feedbackToolSchemas,
 } from "./tools/feedbackToolHandlers";
 import { handleExtensionTool } from "./tools/extensionToolHandler";
+import { initializeExtensionToolInteractions } from "./tools/extensionToolInteractions";
 // Host + core tool surfaces folded onto the unified server (MCP consolidation
 // Phase 5). Each standalone server still runs (legacy ports, retired in Phase 7)
 // but exports its schemas + a dispatch fn so the unified `/mcp/host` (and core
@@ -372,6 +373,7 @@ export async function startMcpHttpServer(
   }
 
   httpServerInstance = httpServer;
+  initializeExtensionToolInteractions();
   return { httpServer, port };
 }
 
@@ -595,7 +597,7 @@ export function createSharedMcpServer(
         return dev.call({ ...request, params: { ...request.params, name: route.name, arguments: call.args } });
       }
       if (route?.kind === "renderer") {
-        return handleExtensionTool(route.name, call.name, call.args, sessionId, workspacePath, route.extensionId);
+        return handleExtensionTool(route.name, call.name, call.args, sessionId, workspacePath, route.extensionId, request, extra);
       }
       if (route?.kind === "backend") {
         const workspace = workspacePath && await resolveBackendWorkspacePath(workspacePath);
@@ -832,7 +834,7 @@ export function createSharedMcpServer(
               });
             }
           }
-          return handleExtensionTool(toolName, name, args, sessionId, workspacePath);
+          return handleExtensionTool(toolName, name, args, sessionId, workspacePath, undefined, request, extra);
       }
     } catch (error) {
       console.error(`[MCP:${serverName}] Tool "${name}" failed:`, error);

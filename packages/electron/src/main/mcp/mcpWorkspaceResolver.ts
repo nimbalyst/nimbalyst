@@ -2,6 +2,7 @@ import { BrowserWindow } from "electron";
 import { readFileSync } from "fs";
 import * as path from "path";
 import { extensionShortNameFromId } from "@nimbalyst/runtime/ai/server/services/mcpTopology";
+import type { ExtensionMcpServerRegistration } from "@nimbalyst/runtime/ai/server/services/McpConfigService";
 import { findWindowByWorkspace } from "../window/WindowManager";
 import { notifyWorkspaceWindowAvailable } from "../window/workspaceWindowAvailability";
 import {
@@ -52,6 +53,8 @@ export interface ExtensionToolDefinition {
   editorFilePatterns?: string[];
   /** When true, the tool is also exposed to the voice agent (OpenAI Realtime). */
   voiceAgent?: boolean;
+  interactive?: boolean | { timeoutMs?: number };
+  hasTranscriptWidget?: boolean;
 }
 const extensionToolsByWorkspace = new Map<string, ExtensionToolDefinition[]>();
 
@@ -607,20 +610,24 @@ export async function getVoiceEnabledBackendToolsForWorkspace(
 export function getActiveExtensionShortNames(
   workspacePath: string | undefined
 ): string[] {
+  return getActiveExtensionMcpServers(workspacePath).map(server => server.shortName);
+}
+
+export function getActiveExtensionMcpServers(workspacePath?: string): ExtensionMcpServerRegistration[] {
   if (!workspacePath) return [];
   const resolvedPath = resolveExtensionToolsWorkspacePathSync(workspacePath);
-  const shortNames = new Set<string>();
-  const addFrom = (extensionId: string) => {
+  const servers = new Map<string, boolean>();
+  const addFrom = (extensionId: string, interactive: boolean) => {
     const shortName = extensionShortNameFromId(extensionId);
-    if (shortName) shortNames.add(shortName);
+    if (shortName) servers.set(shortName, interactive || servers.get(shortName) === true);
   };
   for (const tool of extensionToolsByWorkspace.get(resolvedPath) || []) {
-    addFrom(tool.extensionId);
+    addFrom(tool.extensionId, !!tool.interactive);
   }
   for (const tool of registryGetBackendTools(resolvedPath)) {
-    addFrom(tool.extensionId);
+    addFrom(tool.extensionId, false);
   }
-  return Array.from(shortNames);
+  return Array.from(servers, ([shortName, interactive]) => ({ shortName, interactive }));
 }
 
 /**

@@ -1,3 +1,5 @@
+import { parseExtensionToolRow } from './extensionToolRows';
+
 /**
  * ClaudeCodeRawParser -- parses Claude Code SDK raw messages into
  * canonical event descriptors.
@@ -80,6 +82,8 @@ export class ClaudeCodeRawParser implements IRawMessageParser {
     msg: RawMessage,
     context: ParseContext,
   ): Promise<CanonicalEventDescriptor[]> {
+    const extensionTool = parseExtensionToolRow(msg);
+    if (extensionTool) return extensionTool;
     if (msg.hidden) return [];
 
     if (msg.direction === 'input') {

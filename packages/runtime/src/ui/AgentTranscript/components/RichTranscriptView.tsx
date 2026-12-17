@@ -17,7 +17,7 @@ import { useElapsedTimeRef } from './CustomToolWidgets/useElapsedTime';
 import type { SubagentChildContext, TranscriptToolShared } from './TranscriptToolCard';
 import { TranscriptMessageRow, computeTranscriptRowInfos, type TranscriptRowInfo } from './TranscriptMessageRow';
 import { TranscriptImageGalleryProvider } from './TranscriptImageGallery';
-import { ExtensionToolWidgetProvider, getExtensionToolTurnStartSequence } from '../contributions/ExtensionToolWidgetContext';
+import { ExtensionToolFallbackFooter, ExtensionToolWidgetProvider, getExtensionToolTurnStartSequence } from '../contributions/ExtensionToolWidgetContext';
 import { PendingQuestionFallback, type PendingQuestionPrompt } from './CustomToolWidgets/PendingQuestionFallback';
 import { formatApiRetryText } from '../utils/apiRetryText';
 import type { ApiRetryInfo } from '../../../ai/server/providers/claudeCode/apiRetry';
@@ -1417,6 +1417,7 @@ export const RichTranscriptView = React.forwardRef<
             </button>
           </div>
         </div>
+        <ExtensionToolFallbackFooter />
         {pendingQuestions.length > 0 && (
           <div className="rich-transcript-question-navigation shrink-0 flex justify-end border-t border-[var(--nim-border)] bg-[var(--nim-bg)] px-3 py-2">
             <button

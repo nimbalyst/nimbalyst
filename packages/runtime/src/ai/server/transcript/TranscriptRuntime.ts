@@ -180,8 +180,8 @@ class RoutingStore implements ITranscriptEventStore {
     return this.storeFor(sessionId).getNextSequence(sessionId);
   }
 
-  findByProviderToolCallId(providerToolCallId: string, sessionId: string): Promise<TranscriptEvent | null> {
-    return this.storeFor(sessionId).findByProviderToolCallId(providerToolCallId, sessionId);
+  findByProviderToolCallId(providerToolCallId: string, sessionId: string, order?: 'oldest' | 'latest'): Promise<TranscriptEvent | null> {
+    return this.storeFor(sessionId).findByProviderToolCallId(providerToolCallId, sessionId, order);
   }
 
   findActiveToolCallByRawProviderId(rawProviderToolCallId: string, sessionId: string): Promise<TranscriptEvent | null> {

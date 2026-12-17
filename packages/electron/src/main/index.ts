@@ -187,7 +187,8 @@ import {
 } from './services/attachments/attachmentStagingRoot';
 import { cliManager } from './services/CLIManager';
 import { initEnhancedPath, getEnhancedPath, getShellEnvironment } from './services/shellEnvironment';
-import { registerWorkspaceWindow, registerExtensionTools, shutdownHttpServer, startMcpHttpServer, updateDocumentState, getActiveExtensionShortNames } from './mcp/httpServer';
+import { registerWorkspaceWindow, registerExtensionTools, shutdownHttpServer, startMcpHttpServer, updateDocumentState } from './mcp/httpServer';
+import { getActiveExtensionMcpServers } from './mcp/mcpWorkspaceResolver';
 import { writeMcpEndpointDescriptor, removeMcpEndpointDescriptor, type EndpointWorkspace } from './mcp/mcpEndpointDescriptor';
 import {
   WorkspaceBackendLifecycle,
@@ -2824,8 +2825,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
         // `nimbalyst-trackers`); default on.
         configureMcpServers({
             mcpServerPort: result.port,
-            extensionMcpServerNamesLoader: (workspacePath?: string) =>
-                getActiveExtensionShortNames(workspacePath),
+            extensionMcpServerNamesLoader: getActiveExtensionMcpServers,
             trackersAgentToolsDisabledLoader: (workspacePath?: string) =>
                 workspacePath ? !isTrackersAgentToolsEnabled(workspacePath) : false,
         });

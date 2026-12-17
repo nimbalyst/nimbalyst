@@ -11,6 +11,7 @@
  */
 
 import type { RawMessage } from '../TranscriptTransformer';
+import type { ExtensionToolPresented, ExtensionToolResponse } from './extensionToolRows';
 import type { TranscriptEvent, InteractivePromptPayload, TurnEndedPayload, UserMessagePayload, PermissionDeniedReasonType } from '../types';
 
 // ---------------------------------------------------------------------------
@@ -28,7 +29,7 @@ export interface ParseContext {
    * Scoped to the current session so that providers that reuse short item IDs
    * (e.g. Codex `item_1`) don't collide with events from other sessions.
    */
-  findByProviderToolCallId(id: string): Promise<TranscriptEvent | null>;
+  findByProviderToolCallId(id: string, order?: 'oldest' | 'latest'): Promise<TranscriptEvent | null>;
   /**
    * Find the most recent active (running/pending) tool_call event whose
    * canonical providerToolCallId is either the raw id directly or a Codex
@@ -121,6 +122,7 @@ export interface ToolCallStartedDescriptor {
   mcpServer?: string | null;
   mcpTool?: string | null;
   providerToolCallId?: string | null;
+  providerToolCallAliases?: string[];
   subagentId?: string | null;
   createdAt?: Date;
 }
@@ -192,6 +194,7 @@ export interface TurnEndedDescriptor {
 }
 
 export type CanonicalEventDescriptor =
+  | { type: 'extension_tool_interaction'; row: ExtensionToolPresented | ExtensionToolResponse; createdAt: Date }
   | UserMessageDescriptor
   | AssistantMessageDescriptor
   | SystemMessageDescriptor

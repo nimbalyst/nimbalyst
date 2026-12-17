@@ -950,7 +950,7 @@ export type ExtensionAIToolAccess =
 
 /** Session-scoped operations exposed to an extension's transcript widget. */
 export interface ExtensionToolWidgetHost {
-  /** Present only while the host accepts input for this call. */
+  /** Present while awaiting input. Rejects values other than plain JSON up to 64 KiB UTF-8. */
   submit?(result: unknown): Promise<void>;
   /** Present only while the host accepts input for this call. */
   cancel?(reason?: string): Promise<void>;
@@ -966,7 +966,7 @@ export interface ExtensionToolWidgetProps {
     arguments: Record<string, unknown>;
     /** This status union can gain new values. */
     status: 'running' | 'awaiting-input' | 'completed' | 'error' | 'cancelled';
-    /** Handler output for interactive tools. */
+    /** The successful handler result of an interactive tool, as plain JSON. */
     presented?: unknown;
     result?: string;
     isError?: boolean;
@@ -992,6 +992,19 @@ export interface ExtensionAITool {
 
   /** Renders calls to this tool in the desktop transcript. */
   transcriptWidget?: ComponentType<ExtensionToolWidgetProps>;
+
+  /**
+   * On supported desktop MCP sessions, present the successful handler result
+   * and await the widget's `submit` or `cancel`. Defaults to `false`.
+   * A wait has no host deadline unless `timeoutMs` is a positive safe integer
+   * in milliseconds. The deadline begins when the host presents the result.
+   * The handler still has 30 seconds. Return `success: true` with plain JSON
+   * data to start the wait. Undefined object properties are omitted. A
+   * handler failure returns a tool error.
+   * Cancellation returns `{ cancelled: true, reason? }` as a successful tool
+   * result. A deadline supplies the reason `timeout`.
+   */
+  interactive?: boolean | { timeoutMs?: number };
 
   /**
    * JSON Schema for tool parameters.

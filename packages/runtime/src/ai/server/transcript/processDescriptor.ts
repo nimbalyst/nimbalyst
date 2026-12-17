@@ -12,6 +12,10 @@ import type { ITranscriptEventStore, TranscriptEvent } from './types';
 import type { CanonicalEventDescriptor } from './parsers/IRawMessageParser';
 import type { RawMessage } from './TranscriptTransformer';
 import { reconcileClaudeCommitProposal, reconcileCodexCommitProposal } from './reconcileCodexCommitProposal';
+import {
+  CODEX_UNBOUND_EXTENSION_HOST_ALIAS_PREFIX, codexExtensionToolTurnAlias, extensionToolWaitAlias,
+  type ExtensionToolInteraction,
+} from './parsers/extensionToolRows';
 
 const PROMPT_ACTORS = new Set(['human', 'agent', 'system']);
 
@@ -47,7 +51,7 @@ function isDuplicateToolStart(
   toolName: string,
 ): boolean {
   const existingToolName = (existing.payload as Record<string, unknown>).toolName;
-  return existingToolName === toolName && isActiveToolCallEvent(existing);
+  return existingToolName === toolName && (isActiveToolCallEvent(existing) || !!existing.payload.extensionInteraction);
 }
 
 /**
@@ -65,6 +69,16 @@ function isSyntheticCodexLookupId(id: string): boolean {
   return id.startsWith('nimtc|');
 }
 
+async function recordProviderAliases(store: ITranscriptEventStore, event: TranscriptEvent, aliases?: string[]): Promise<void> {
+  if (!aliases?.length) return;
+  const previous = event.payload.providerToolCallAliases;
+  const existing = Array.isArray(previous) ? previous : [];
+  const retained = existing.filter(alias => typeof alias === 'string' && !alias.startsWith(CODEX_UNBOUND_EXTENSION_HOST_ALIAS_PREFIX));
+  if (retained.length !== existing.length || aliases.some(alias => !retained.includes(alias))) {
+    await store.mergeEventPayload(event.id, { providerToolCallAliases: [...new Set([...retained, ...aliases])] });
+  }
+}
+
 export async function processDescriptor(
   writer: TranscriptWriter,
   store: ITranscriptEventStore,
@@ -74,6 +88,47 @@ export async function processDescriptor(
   subagentEventIds: Map<string, number>,
 ): Promise<TranscriptEvent | null> {
   switch (desc.type) {
+    case 'extension_tool_interaction': {
+      const { row } = desc;
+      const waitAlias = extensionToolWaitAlias(row.waitId);
+      const byWait = await store.findByProviderToolCallId(waitAlias, sessionId);
+      if (row.type === 'extension_tool_response') {
+        const previous = byWait?.payload.extensionInteraction as ExtensionToolInteraction | undefined;
+        if (!byWait || !previous || previous.answer || previous.identity.waitId !== row.waitId ||
+          previous.identity.extensionId !== row.extensionId || previous.identity.toolName !== row.toolName ||
+          previous.identity.callId !== row.callId) return null;
+        const answer = row.status === 'submitted' ? { status: row.status, value: row.value } :
+          { status: row.status, ...(row.reason !== undefined && { reason: row.reason }) };
+        await writer.updateExtensionToolInteraction(byWait, { ...previous, answer });
+        return store.getEventById(byWait.id);
+      }
+      if (byWait) return null;
+      const { version, callId, waitId, extensionId, toolName, codexEditGroupId, codexTurnId } = row;
+      const turnAlias = codexTurnId && codexExtensionToolTurnAlias(callId, codexTurnId);
+      const scoped = (codexEditGroupId ? await store.findByProviderToolCallId(codexEditGroupId, sessionId) : null)
+        ?? (turnAlias ? await store.findByProviderToolCallId(turnAlias, sessionId) : null)
+      const active = !codexEditGroupId && !turnAlias ? await store.findActiveToolCallByRawProviderId(callId, sessionId) : null;
+      // An active native card with another wait belongs to an earlier
+      // generation. A new Codex publication can still enter the binding queue.
+      const existing = scoped ?? (writer.provider === 'openai-codex' && active?.payload.extensionInteraction ? null : active);
+      if (existing && (existing.payload.toolName !== toolName || existing.payload.extensionInteraction)) return null;
+      const extensionInteraction: ExtensionToolInteraction = {
+        identity: { version, callId, waitId, extensionId, toolName,
+          ...(codexTurnId && { codexTurnId }), ...(codexEditGroupId && { codexEditGroupId }) }, presented: row.presented,
+      };
+      if (existing) {
+        await writer.updateExtensionToolInteraction(existing, extensionInteraction);
+        toolEventIds.set(writer.provider === 'openai-codex' ? waitAlias : callId, existing.id);
+        return store.getEventById(existing.id);
+      }
+      const event = await writer.createToolCall(sessionId, {
+        toolName, toolDisplayName: toolName, arguments: row.arguments, providerToolCallId: codexEditGroupId || turnAlias || callId,
+        createdAt: desc.createdAt, extensionInteraction,
+      });
+      toolEventIds.set(event.providerToolCallId ?? callId, event.id);
+      return event;
+    }
+
     case 'user_message': {
       return writer.appendUserMessage(sessionId, desc.text, {
         mode: desc.mode,
@@ -141,6 +196,7 @@ export async function processDescriptor(
         if (existingId !== undefined) {
           const existing = await store.getEventById(existingId);
           if (existing && (isDuplicateToolStart(existing, desc.toolName) || isSynthetic)) {
+            await recordProviderAliases(store, existing, desc.providerToolCallAliases);
             return null;
           }
         } else {
@@ -149,6 +205,7 @@ export async function processDescriptor(
           // earlier batch.
           const existing = await store.findByProviderToolCallId(desc.providerToolCallId, sessionId);
           if (existing && (isDuplicateToolStart(existing, desc.toolName) || isSynthetic)) {
+            await recordProviderAliases(store, existing, desc.providerToolCallAliases);
             toolEventIds.set(desc.providerToolCallId, existing.id);
             return null;
           }
@@ -162,6 +219,7 @@ export async function processDescriptor(
         mcpServer: desc.mcpServer,
         mcpTool: desc.mcpTool,
         providerToolCallId: desc.providerToolCallId,
+        providerToolCallAliases: desc.providerToolCallAliases,
         subagentId: desc.subagentId,
         createdAt: desc.createdAt,
       });

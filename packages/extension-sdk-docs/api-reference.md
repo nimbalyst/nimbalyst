@@ -349,6 +349,7 @@ interface ExtensionAITool {
   access?: ExtensionAIToolAccess;
   readOnly?: boolean; // deprecated alias for editor-read compatibility
   transcriptWidget?: React.ComponentType<ExtensionToolWidgetProps>;
+  interactive?: boolean | { timeoutMs?: number };
   handler: (
     params: Record<string, unknown>,
     context: AIToolContext
@@ -387,7 +388,15 @@ export const aiTools: ExtensionAITool[] = [{
 
 `ExtensionToolWidgetProps` includes `toolCall` (ID, arguments, status, optional result text and error flag), `sessionId`, `workspacePath`, `isLive`, `isExpanded`, `onToggle` and `host`. `isLive` identifies the current, still-running call in its execution window. Inherited calls keep the history card. Rows can unmount as the transcript scrolls. The `status` union can gain new values.
 
-`ExtensionToolWidgetHost.openFile(path)` works on historical cards too. Optional `submit(result)` and `cancel(reason?)` are reserved for calls awaiting input and are currently absent. `sendMessage(text)` currently rejects with a “not available yet” error. The public types reserve `toolCall.presented`, `awaiting-input` and `cancelled` for interactive tools.
+`ExtensionToolWidgetHost.openFile(path)` works on historical cards too. `sendMessage(text)` currently rejects with a “not available yet” error.
+
+### Interactive tools
+
+Renderer tools that declare `interactive: true` and `transcriptWidget` can pause an agent for the user's response. `interactive` defaults to `false`. The handler runs with the usual 30-second deadline and must return `{ success: true, ... }` to start a wait. That result becomes `toolCall.presented`. Use plain JSON data. Object properties with an `undefined` value are omitted, and `undefined` array elements become `null`, as in JSON serialization. A failed handler returns a tool error. The widget receives `host.submit(value)` and `host.cancel(reason?)` while it has an answerable call. Both methods reject if the host no longer accepts answers for that call. The call reports `awaiting-input` in the owning window and `cancelled` when the wait ends in cancellation. The transcript offers Cancel if the widget cannot render or is out of view.
+
+`submit` accepts plain JSON values up to 64 KiB encoded as UTF-8. A malformed or oversized value rejects the promise and leaves the call open. A successful submission becomes the tool result. `cancel` returns `{ cancelled: true, reason? }` with a cancellation flag in the MCP structured result and `isError: false`. A wait has no host deadline unless you specify a positive safe integer `timeoutMs`, measured from presentation. A deadline returns a cancellation with reason `"timeout"`.
+
+Both the handler result and the response are persisted in the desktop transcript. An app restart cancels outstanding waits. Desktop Claude Code, Claude Code CLI, Codex, and Gemini proxy sessions support interactive extension tools. Codex needs provider call metadata from its MCP client. OpenCode shows the ordinary result card because it shares one MCP endpoint per workspace. Start a new session once the renderer has registered the extension tools to get the long client timeout. This also applies to sessions started by automation during app launch.
 
 ```ts
 type ExtensionAIToolAccess =

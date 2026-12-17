@@ -45,6 +45,8 @@ export interface MCPToolDefinition {
   readOnly?: boolean;
   /** When true, the tool is also exposed to the voice agent (OpenAI Realtime). */
   voiceAgent?: boolean;
+  interactive?: ExtensionAITool['interactive'];
+  hasTranscriptWidget?: boolean;
 }
 
 const missingAccessWarnings = new Set<string>();
@@ -133,6 +135,10 @@ export function getMCPToolDefinitions(): MCPToolDefinition[] {
         access: resolveToolAccess(tool),
         readOnly: tool.readOnly,
         voiceAgent: tool.voiceAgent === true,
+        ...(tool.interactive && {
+          interactive: tool.interactive,
+          hasTranscriptWidget: !!tool.transcriptWidget && ['function', 'object'].includes(typeof tool.transcriptWidget),
+        }),
       });
     }
   }

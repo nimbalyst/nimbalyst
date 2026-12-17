@@ -170,7 +170,7 @@ describe('migration 57 repairs pre-fix databases', () => {
       const before = baseSnapshot(d);
       expect(mirrorDiff(d)).not.toEqual(CLEAN_DIFF);
 
-      expect(runMigrations(d, SCHEMA_DIR).applied).toEqual([57]);
+      expect(runMigrations(d, SCHEMA_DIR).applied).toContain(57); // the ledger is rewound to before 57, so later migrations reapply too
 
       expect(baseSnapshot(d)).toEqual(before);
       expect(mirrorTriggerNames(d)).toEqual(['ai_agent_messages_ad', 'ai_agent_messages_ai', 'ai_agent_messages_au']);
@@ -190,7 +190,7 @@ describe('migration 57 repairs pre-fix databases', () => {
     tmpDirs.push(dir);
     const file = path.join(dir, 'db.sqlite');
     const { d } = damagedLegacyDb('mixed', file);
-    expect(runMigrations(d, SCHEMA_DIR).applied).toEqual([57]);
+    expect(runMigrations(d, SCHEMA_DIR).applied).toContain(57); // the ledger is rewound to before 57, so later migrations reapply too
     const rows = baseSnapshot(d);
     d.close();
 
@@ -226,7 +226,7 @@ describe('migration 57 repairs pre-fix databases', () => {
     expect(baseSnapshot(relaunch)).toEqual(rows);
 
     relaunch.exec('DROP TRIGGER inject_fail');
-    expect(runMigrations(relaunch, SCHEMA_DIR).applied).toEqual([57]);
+    expect(runMigrations(relaunch, SCHEMA_DIR).applied).toContain(57); // the ledger is rewound to before 57, so later migrations reapply too
     expect(mirrorDiff(relaunch)).toEqual(CLEAN_DIFF);
     expect(baseSnapshot(relaunch)).toEqual(rows);
   });

@@ -50,9 +50,7 @@ import { registerCollabContentAdapter } from '@nimbalyst/collab-adapters';
 import { createDeferredExtensionEditor } from './DeferredExtensionEditor';
 import {
   extensionMcpToolFullName,
-  extensionServerConfigKey,
-  extensionShortNameFromId,
-  getFirstPartyServer,
+  isEligibleExtensionTranscriptWidget,
   namespaceExtensionToolName,
   sanitizeExtensionMcpToolName,
 } from '../ai/server/services/mcpTopology';
@@ -1311,8 +1309,14 @@ export class ExtensionLoader {
   private transcriptToolWidgets = new Map<string, TranscriptToolWidgetRegistry>();
   private transcriptWidgetAdapters = new WeakMap<
     NonNullable<ExtensionAITool['transcriptWidget']>,
-    ReturnType<typeof adaptExtensionToolWidget>
+    Map<string, ReturnType<typeof adaptExtensionToolWidget>>
   >();
+
+  private withdrawInteractiveTools(extension: LoadedExtension, reason: 'extension-reloaded' | 'extension-disabled'): void {
+    if (typeof window === 'undefined' || !getValidExtensionAITools(extension.module).some(tool => tool.interactive)) return;
+    const { electronAPI } = window as Window & { electronAPI?: { send(channel: string, ...args: unknown[]): void } };
+    electronAPI?.send('mcp:extension-tool-withdrawn', extension.manifest.id, reason);
+  }
 
   /**
    * Discover all extensions in both user and built-in extensions directories
@@ -1686,6 +1690,7 @@ export class ExtensionLoader {
 
     const unloading = Promise.resolve().then(() => this.finishUnload(loaded));
     this.unloadingExtensions.set(extensionId, unloading);
+    this.withdrawInteractiveTools(loaded, 'extension-reloaded');
     const source = `extension:${extensionId}`;
     this.transcriptToolWidgets.delete(source);
     clearTranscriptToolWidgets(source);
@@ -1750,6 +1755,7 @@ export class ExtensionLoader {
     const loaded = this.loadedExtensions.get(extensionId);
     if (loaded) {
       loaded.enabled = false;
+      this.withdrawInteractiveTools(loaded, 'extension-disabled');
       this.notifyListeners();
       return;
     }
@@ -2358,16 +2364,19 @@ export class ExtensionLoader {
 
     const next = new Map<string, Record<string, ReturnType<typeof adaptExtensionToolWidget>>>();
     for (const { extensionId, widget, name, dispatchName } of candidates) {
-      if (!widget || occurrences.get(dispatchName) !== 1 || this.unloadingExtensions.has(extensionId)) continue;
-      if (typeof widget !== 'function' && typeof widget !== 'object') continue;
-      // The first-party config keys already own these transcript namespaces.
-      if (getFirstPartyServer(extensionServerConfigKey(extensionShortNameFromId(extensionId)))) continue;
+      if (!widget || this.unloadingExtensions.has(extensionId)) continue;
+      if (!isEligibleExtensionTranscriptWidget(extensionId, typeof widget === 'function' || typeof widget === 'object', occurrences.get(dispatchName) ?? 0)) continue;
 
       const source = `extension:${extensionId}`;
-      let adapter = this.transcriptWidgetAdapters.get(widget);
+      let adapters = this.transcriptWidgetAdapters.get(widget);
+      if (!adapters) {
+        adapters = new Map();
+        this.transcriptWidgetAdapters.set(widget, adapters);
+      }
+      let adapter = adapters.get(extensionId);
       if (!adapter) {
-        adapter = adaptExtensionToolWidget(widget);
-        this.transcriptWidgetAdapters.set(widget, adapter);
+        adapter = adaptExtensionToolWidget(widget, extensionId);
+        adapters.set(extensionId, adapter);
       }
       const registry = next.get(source) ?? {};
       registry[name] = adapter;

@@ -4,13 +4,15 @@
  * Subscribes ONCE to:
  * - `mcp-config:test-progress` -> mcpTestProgressAtom (MCPServersPanel)
  * - `ai:mcp-status:changed`    -> mcpSessionStatusAtomFamily (session chip)
+ * - `mcp:extension-tool-waits-changed` -> extensionToolWaitsRevisionAtom (transcript footer)
  *
- * Components never subscribe to either channel directly (IPC_LISTENERS rule).
+ * Components read the atoms (IPC_LISTENERS rule).
  *
  * Call initMcpListeners() once at app startup.
  */
 
 import { store } from '@nimbalyst/runtime/store';
+import { extensionToolWaitsRevisionAtom } from '@nimbalyst/runtime/store/atoms/extensionToolWaits';
 import type { McpSessionStatusSnapshot } from '@nimbalyst/runtime/types/MCPServerConfig';
 import { mcpSessionStatusAtomFamily, mcpTestProgressAtom } from '../atoms/mcpStatus';
 
@@ -45,6 +47,14 @@ export function initMcpListeners(): () => void {
     },
   );
 
+  const unsubscribeExtensionToolWaits = window.electronAPI?.on?.(
+    'mcp:extension-tool-waits-changed',
+    (sessionId: string) => {
+      if (typeof sessionId !== 'string' || !sessionId) return;
+      store.set(extensionToolWaitsRevisionAtom(sessionId), revision => revision + 1);
+    },
+  );
+
   return () => {
     initialized = false;
     if (typeof unsubscribe === 'function') {
@@ -52,6 +62,9 @@ export function initMcpListeners(): () => void {
     }
     if (typeof unsubscribeSessionStatus === 'function') {
       unsubscribeSessionStatus();
+    }
+    if (typeof unsubscribeExtensionToolWaits === 'function') {
+      unsubscribeExtensionToolWaits();
     }
   };
 }

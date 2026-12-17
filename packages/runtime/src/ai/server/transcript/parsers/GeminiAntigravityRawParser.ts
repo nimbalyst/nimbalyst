@@ -29,6 +29,7 @@
  */
 
 import { geminiMcpResult, geminiMcpCall } from "../geminiMcpTool";
+import { parseExtensionToolRow } from './extensionToolRows';
 import { parseGitCommitProposalResponse, parseQuestionResponse, parseNimbalystToolResult, parseNimbalystToolUse } from './interactivePromptRows';
 import type { RawMessage } from '../TranscriptTransformer';
 import type { UserMessagePayload } from '../types';
@@ -46,6 +47,8 @@ export class GeminiAntigravityRawParser implements IRawMessageParser {
     msg: RawMessage,
     context: ParseContext,
   ): Promise<CanonicalEventDescriptor[]> {
+    const extensionTool = parseExtensionToolRow(msg);
+    if (extensionTool) return extensionTool;
     if (msg.hidden) return [];
     // Host-owned requests and answers also arrive between ACP updates.
     if (!msg.metadata?.role && (msg.source === 'mcp' || msg.source === 'nimbalyst')) {
@@ -75,7 +78,7 @@ export class GeminiAntigravityRawParser implements IRawMessageParser {
       if (record?.type === 'nimbalyst_tool_use') return parseNimbalystToolUse(record, msg, context);
       if (record?.type === 'nimbalyst_tool_result') return parseNimbalystToolResult(record);
     }
-    return this.parseOutput(msg);
+    return this.parseOutput(msg, context);
   }
 
   private parseInput(msg: RawMessage): CanonicalEventDescriptor[] {
@@ -93,9 +96,9 @@ export class GeminiAntigravityRawParser implements IRawMessageParser {
     }];
   }
 
-  private parseOutput(msg: RawMessage): CanonicalEventDescriptor[] {
+  private async parseOutput(msg: RawMessage, context: ParseContext): Promise<CanonicalEventDescriptor[]> {
     if (msg.metadata?.role === 'tool') {
-      return this.parseToolRow(msg);
+      return this.parseToolRow(msg, context);
     }
 
     // Assistant text is stored verbatim, not wrapped. A row whose role says
@@ -106,7 +109,7 @@ export class GeminiAntigravityRawParser implements IRawMessageParser {
     return text ? [{ type: 'assistant_message', text, createdAt: msg.createdAt }] : [];
   }
 
-  private parseToolRow(msg: RawMessage): CanonicalEventDescriptor[] {
+  private async parseToolRow(msg: RawMessage, context: ParseContext): Promise<CanonicalEventDescriptor[]> {
     let row: { name?: unknown; args?: unknown; result?: unknown };
     try {
       row = JSON.parse(msg.content) as typeof row;
@@ -119,6 +122,14 @@ export class GeminiAntigravityRawParser implements IRawMessageParser {
       typeof row.name === 'string' && row.name ? row.name : 'unknown',
       (row.args && typeof row.args === 'object' ? row.args : {}) as Record<string, unknown>,
     );
+    // ACP reports the proxy call after MCP has already returned. When it
+    // carries the MCP sidecar, join it to the host's authoritative card.
+    const output = row.result as { output?: { structuredContent?: { extensionToolCallId?: unknown } } } | null;
+    const extensionToolCallId = output?.output?.structuredContent?.extensionToolCallId;
+    if (typeof extensionToolCallId === 'string' && extensionToolCallId.startsWith('extension-gemini-')) {
+      const existing = await context.findByProviderToolCallId(extensionToolCallId);
+      if (existing?.payload.extensionInteraction && existing.payload.toolName === toolName) return [];
+    }
     const providerToolCallId = typeof msg.metadata?.toolUseId === 'string'
       ? msg.metadata.toolUseId
       : `gemini-tool-${msg.id}`;

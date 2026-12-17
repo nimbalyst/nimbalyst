@@ -66,8 +66,8 @@ async function searchTools(client: Client, query: string): Promise<Array<{ name:
   return JSON.parse((result.content as Array<{ text: string }>)[0].text);
 }
 
-function callTool(client: Client, name: string, args: object = {}) {
-  return client.callTool({ name: "call_tool", arguments: { name, arguments_json: JSON.stringify(args) } });
+function callTool(client: Client, name: string, args: object = {}, meta?: Record<string, string>) {
+  return client.callTool({ name: "call_tool", arguments: { name, arguments_json: JSON.stringify(args) }, _meta: meta });
 }
 
 it("uses the direct endpoint's advertised MCP name for the loader's widget key", async () => {
@@ -86,6 +86,7 @@ it("uses the direct endpoint's advertised MCP name for the loader's widget key",
         description: "Fixture tool",
         handler: async () => ({ success: true }),
         transcriptWidget: () => null,
+        interactive: { timeoutMs: 25_000 },
       }],
     }),
     injectStyles: () => () => {},
@@ -99,7 +100,9 @@ it("uses the direct endpoint's advertised MCP name for the loader's widget key",
       path: "/extensions/fixture",
       manifest: { id, name: "Fixture", version: "1.0.0", main: "index.js" },
     })).success).toBe(true);
-    vi.spyOn(workspaceTools, "getAvailableExtensionTools").mockResolvedValue(getMCPToolDefinitions());
+    const definitions = getMCPToolDefinitions();
+    expect(definitions).toContainEqual(expect.objectContaining({ extensionId: id, interactive: { timeoutMs: 25_000 }, hasTranscriptWidget: true }));
+    vi.spyOn(workspaceTools, "getAvailableExtensionTools").mockResolvedValue(definitions);
     const server = createSharedMcpServer("/project", undefined, { kind: "extension", extensionShortName: "fixture" });
     const { tools } = await withMcpClient(server, client => client.listTools());
     expect(tools).toHaveLength(1);
@@ -109,6 +112,25 @@ it("uses the direct endpoint's advertised MCP name for the loader's widget key",
   } finally {
     await loader.unloadExtension(id);
     vi.restoreAllMocks();
+  }
+});
+
+it("forwards provider call metadata and abort to the direct extension tool handler", async () => {
+  const dispatch = vi.spyOn(rendererTools, "handleExtensionTool")
+    .mockResolvedValue({ content: [{ type: "text", text: "done" }], isError: false });
+  const server = createSharedMcpServer("/project", "origin", { kind: "extension", extensionShortName: "fixture" });
+  const meta = { "claudecode/toolUseId": "toolu_direct", progressToken: "progress-direct" };
+  try {
+    await withMcpClient(server, async client => {
+      await client.callTool({ name: "fixture_choose", arguments: {}, _meta: meta });
+    });
+    expect(dispatch).toHaveBeenCalledWith(
+      "fixture_choose", "fixture_choose", {}, "origin", "/project", undefined,
+      expect.objectContaining({ method: "tools/call", params: expect.objectContaining({ _meta: meta }) }),
+      expect.objectContaining({ signal: expect.anything(), sendNotification: expect.any(Function) }),
+    );
+  } finally {
+    dispatch.mockRestore();
   }
 });
 
@@ -160,8 +182,13 @@ describe("Gemini tool proxy", () => {
       expect(await search("mcp__nimbalyst-first__send_prompt")).toEqual([]);
       expect(await search("tracker_ready")).toEqual([]);
       expect(await search("settings_get_overview")).toEqual([]);
-      expect((await callTool(client, name)).isError).toBe(false);
-      expect(dispatch).toHaveBeenCalledWith("send_prompt", name, {}, "origin", "/project", "example.second");
+      const meta = { "claudecode/toolUseId": "toolu_fixture", progressToken: "progress-fixture" };
+      expect((await callTool(client, name, {}, meta)).isError).toBe(false);
+      expect(dispatch).toHaveBeenCalledWith(
+        "send_prompt", name, {}, "origin", "/project", "example.second",
+        expect.objectContaining({ method: "tools/call", params: expect.objectContaining({ _meta: meta }) }),
+        expect.objectContaining({ signal: expect.anything(), sendNotification: expect.any(Function) }),
+      );
       listed.mockResolvedValue([]);
       expect((await callTool(client, name)).isError).toBe(true);
       expect(dispatch).toHaveBeenCalledTimes(1);

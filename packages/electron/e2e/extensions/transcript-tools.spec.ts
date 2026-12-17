@@ -1,0 +1,90 @@
+import { expect, test, type ElectronApplication } from '@playwright/test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
+import { createTempWorkspace, launchElectronApp, waitForAppReady } from '../helpers';
+import { createTestSession, insertMessage, insertUserPrompt } from '../utils/interactivePromptTestHelpers';
+import { dismissAPIKeyDialog, switchToAgentMode } from '../utils/testHelpers';
+
+const shortName = 'transcript-tools-fixture';
+let app: ElectronApplication;
+let workspace: string;
+
+test.beforeAll(async () => {
+  workspace = await createTempWorkspace();
+  await fs.writeFile(path.join(workspace, 'README.md'), '# Transcript tools\n');
+  const extensions = path.join(workspace, 'test-extensions');
+  await fs.mkdir(extensions);
+  await fs.cp(path.join(__dirname, '../_fixtures/transcript-tools'), path.join(extensions, shortName), { recursive: true });
+  app = await launchElectronApp({ workspace, recordVideo: false, env: { NIMBALYST_E2E_EXTENSIONS_DIR: extensions } });
+});
+
+test.afterAll(async () => {
+  await app?.close();
+  if (workspace) await fs.rm(workspace, { recursive: true, force: true });
+});
+
+test('renders an extension tool widget and returns the submitted answer through MCP', async () => {
+  const page = await app.firstWindow();
+  await waitForAppReady(page);
+  await dismissAPIKeyDialog(page);
+  await switchToAgentMode(page);
+  const sessionId = await createTestSession(page, workspace, { title: 'Test Session Extension Tools' });
+  await insertUserPrompt(page, sessionId, 'Inspect the first label and ask about the second.');
+
+  // Stand in for the provider stream, while calls and replies travel through the real MCP endpoint.
+  const callNames = ['inspect', 'choose'] as const;
+  const toolName = (name: typeof callNames[number]) => `${shortName}_${name}`;
+  const callId = (name: typeof callNames[number]) => `toolu_fixture_${name}`;
+  await insertMessage(page, sessionId, 'output', JSON.stringify({
+    type: 'assistant',
+    message: { id: 'msg-fixture-tools', content: callNames.map(name => ({
+      type: 'tool_use', id: callId(name), name: `mcp__nimbalyst-${shortName}__${toolName(name)}`,
+      input: { label: name === 'inspect' ? 'first' : 'second' },
+    })) },
+  }), { source: 'claude-code' });
+  await page.locator(`#session-list-item-${sessionId}`).click();
+
+  const { port, token } = await page.evaluate(async () => {
+    const api = (window as any).electronAPI;
+    const [portResult, tokenResult] = await Promise.all([api.invoke('mcp:get-server-port'), api.invoke('mcp:get-auth-token')]);
+    return { port: portResult.port, token: tokenResult.token };
+  });
+  expect(port).toBeGreaterThan(0);
+  expect(token).toBeTruthy();
+
+  const url = new URL(`http://127.0.0.1:${port}/mcp/ext/${shortName}`);
+  url.search = new URLSearchParams({ sessionId, workspacePath: workspace }).toString();
+  const transport = new SSEClientTransport(url, { requestInit: { headers: { Authorization: `Bearer ${token}` } } });
+  const client = new Client({ name: 'transcript-tools-e2e', version: '1.0.0' });
+  await client.connect(transport);
+  try {
+    await expect.poll(async () => (await client.listTools()).tools.map(tool => tool.name)).toContain(toolName('choose'));
+    const inspect = await client.callTool({ name: toolName('inspect'), arguments: { label: 'first' } });
+    expect(inspect.content).toEqual([{ type: 'text', text: 'Inspected first' }]);
+    await expect(page.getByTestId('fixture-inspect-widget')).toHaveText('Inspected first');
+
+    // Keep the response observable even if the widget never renders.
+    const answerPromise = client.callTool({
+      name: toolName('choose'), arguments: { label: 'second' }, _meta: { 'claudecode/toolUseId': callId('choose') },
+    }, undefined, { timeout: 8_000 }).then(result => ({ result }), (error: unknown) => ({ error }));
+    const approve = page.getByRole('button', { name: 'Approve second', exact: true });
+    await Promise.race([
+      expect(approve).toBeEnabled({ timeout: 5_000 }),
+      answerPromise.then(answer => {
+        if ('error' in answer) throw answer.error;
+        throw new Error(`Interactive call returned before a submission: ${JSON.stringify(answer.result.content)}`);
+      }),
+    ]);
+    await approve.click({ timeout: 5_000 });
+    const answer = await answerPromise;
+    if ('error' in answer) throw answer.error;
+    expect(answer.result.isError).toBeFalsy();
+    expect(answer.result.content).toEqual([{ type: 'text', text: expect.any(String) }]);
+    const [content] = answer.result.content as Array<{ text: string }>;
+    expect(JSON.parse(content.text)).toEqual({ choice: 'approved' });
+  } finally {
+    await client.close();
+  }
+});

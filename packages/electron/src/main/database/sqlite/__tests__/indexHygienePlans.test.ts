@@ -26,6 +26,7 @@ vi.mock('electron', async () => ({
 import { SQLiteDatabase } from '../SQLiteDatabase';
 import { latestAssistantTextSql } from '../../../tray/sessionSnippets';
 import { createPGLiteSessionFileStore } from '../../../services/PGLiteSessionFileStore';
+import { EXTENSION_TOOL_ORPHANS_SQL } from '../../../mcp/tools/extensionToolPersistence';
 
 const SCHEMA_DIR = path.resolve(__dirname, '..', 'schemas');
 
@@ -68,6 +69,38 @@ beforeAll(async () => {
 afterAll(async () => {
   await sqlite.close();
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+it('seeks directly into the sparse extension tool reconciliation rows', async () => {
+  const plan = await planFor(EXTENSION_TOOL_ORPHANS_SQL, ['extension-tool-response', 0]);
+  expectSearch(plan, 'p', 'idx_ai_agent_messages_extension_tool_presented');
+  expectSearch(plan, 'r', 'idx_ai_agent_messages_provider_identity');
+});
+
+it('keeps the extension wait reconciliation plan indexed in the PGLite mirror', async () => {
+  const { PGlite } = await import('@electric-sql/pglite');
+  const pglite = new PGlite();
+  try {
+    const worker = fs.readFileSync(path.resolve(__dirname, '..', '..', 'worker.js'), 'utf8');
+    const mirror = worker.match(/CREATE INDEX IF NOT EXISTS idx_ai_agent_messages_extension_tool_presented[\s\S]*?;/)?.[0];
+    if (!mirror) throw new Error('Extension-tool index mirror is missing');
+    await pglite.exec(`
+      CREATE TABLE ai_sessions (id TEXT PRIMARY KEY, workspace_id TEXT);
+      CREATE TABLE ai_agent_messages (id SERIAL PRIMARY KEY, session_id TEXT, source TEXT, direction TEXT, content TEXT, provider_message_id TEXT);
+      CREATE INDEX idx_ai_agent_messages_provider_identity ON ai_agent_messages (session_id, source, direction, provider_message_id)
+        WHERE provider_message_id IS NOT NULL;
+      ${mirror}
+      INSERT INTO ai_sessions VALUES ('s', 'workspace');
+      INSERT INTO ai_agent_messages (session_id, source, direction, content)
+        SELECT 's', 'claude-code', 'output', 'ordinary history' FROM generate_series(1, 2000);
+      INSERT INTO ai_agent_messages (session_id, source, direction, content, provider_message_id)
+        VALUES ('s', 'extension-tool-presented', 'output', '{}', 'old-wait');
+    `);
+    const { rows } = await pglite.query<{ 'QUERY PLAN': string }>(`EXPLAIN ${EXTENSION_TOOL_ORPHANS_SQL}`, ['extension-tool-response', 0]);
+    expect(rows.map(row => row['QUERY PLAN']).join('\n')).toContain('idx_ai_agent_messages_extension_tool_presented');
+  } finally {
+    await pglite.close();
+  }
 });
 
 describe('schema 0053 indexes', () => {

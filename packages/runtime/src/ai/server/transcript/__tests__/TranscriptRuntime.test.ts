@@ -10,11 +10,12 @@
  * incremental processNewMessages, MRU eviction.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { TranscriptRuntime } from '../TranscriptRuntime';
 import { InMemoryTranscriptEventStore } from '../InMemoryTranscriptEventStore';
 import { LIVE_EVENT_NOTIFY_LIMIT, RAW_MESSAGE_PAGE_SIZE, type IRawMessageStore, type RawMessage } from '../TranscriptTransformer';
 import type { TranscriptEvent } from '../types';
+import { EXTENSION_TOOL_PRESENTED_SOURCE, EXTENSION_TOOL_RESPONSE_SOURCE } from '../parsers/extensionToolRows';
 
 function makeRawStore(messages: RawMessage[]): IRawMessageStore {
   // Hold the live array so tests that push after construction see new rows.
@@ -38,6 +39,184 @@ function userInput(id: number, sessionId: string, text: string, createdAt = new 
 }
 
 describe('TranscriptRuntime', () => {
+  const codexPublicationOrders = [
+    { name: 'A starts after B publishes', events: ['publishA', 'answerA', 'publishB', 'startA', 'finishA'], waiting: 'B' },
+    { name: 'A starts before B publishes and finishes late', events: ['publishA', 'answerA', 'startA', 'publishB', 'finishA'], waiting: 'B' },
+    { name: 'three publications with every native row delayed', events: [
+      'publishA', 'answerA', 'publishB', 'answerB', 'publishC', 'answerC', 'startA', 'finishA', 'startB', 'finishB', 'startC', 'finishC',
+    ] },
+    { name: 'three delayed native generations have edit groups without turn IDs', groupOnly: true, events: [
+      'publishA', 'answerA', 'publishB', 'answerB', 'publishC', 'answerC', 'startA', 'finishA', 'startB', 'finishB', 'startC', 'finishC',
+    ] },
+    { name: 'three publications with interleaved starts and out-of-order completions', events: [
+      'publishA', 'answerA', 'publishB', 'startA', 'answerB', 'startB', 'publishC', 'finishB', 'startC', 'finishA', 'answerC', 'finishC',
+    ] },
+    { name: 'an unscoped completion with a different generation queued', events: [
+      'publishA', 'answerA', 'startA', 'publishB', 'finishUnknown', 'startB',
+    ], waiting: 'B', unresolved: true },
+    { name: 'a new turn reports an already bound edit group', events: [
+      'publishA', 'answerA', 'startA', 'publishB', 'startConflict', 'startB',
+    ], waiting: 'B', unresolved: true },
+  ];
+
+  it.each(codexPublicationOrders)('preserves raw-only Codex generations when $name', async ({ events, waiting, unresolved, groupOnly }) => {
+    const provider = 'openai-codex';
+    const sessionId = 'extension-generations';
+    const callId = 'item_0';
+    const toolName = 'mcp__nimbalyst-forms__forms_choose';
+    const editGroup = (label: string) => `nimtc|${callId}|0|${label.charCodeAt(0)}`;
+    const rows: RawMessage[] = [];
+    const runtime = new TranscriptRuntime(makeRawStore(rows));
+    const cards = async (view: TranscriptRuntime) => (await view.getViewMessages(sessionId, provider)).map(message => message.toolCall);
+    const append = async (source: string, content: unknown, metadata?: Record<string, unknown>) => {
+      const id = rows.length + 1;
+      rows.push({ id, sessionId, source, direction: 'output', createdAt: new Date(id), content: JSON.stringify(content), metadata });
+      await runtime.processNewMessages(sessionId, provider);
+    };
+    const warn = unresolved ? vi.spyOn(console, 'warn').mockImplementation(() => {}) : undefined;
+    try {
+      const pending = new Set<string>();
+      for (const step of events) {
+        const [, action, label] = /^(publish|answer|start|finish)(.+)$/.exec(step)!;
+        const identity = { version: 1, callId, waitId: `wait-${label}`, extensionId: 'example.forms', toolName };
+        if (action === 'publish') {
+          await append(EXTENSION_TOOL_PRESENTED_SOURCE, { type: 'extension_tool_presented', ...identity, arguments: {}, presented: label });
+          pending.add(label);
+        } else if (action === 'answer') {
+          await append(EXTENSION_TOOL_RESPONSE_SOURCE, { type: 'extension_tool_response', ...identity, status: 'submitted', value: label });
+          pending.delete(label);
+        } else {
+          const started = action === 'start';
+          const group = label === 'Conflict' ? editGroup('A') : editGroup(label);
+          await append(provider, { method: started ? 'item/started' : 'item/completed', params: {
+            ...(label !== 'Unknown' && !groupOnly && { turnId: `turn-${label}` }), item: { id: callId, type: 'mcpToolCall',
+              server: 'nimbalyst-forms', tool: 'forms_choose', arguments: {}, status: started ? 'inProgress' : 'completed', result: 'native echo' },
+          } }, { transport: 'app-server', ...(label !== 'Unknown' && { editGroupId: group }) });
+        }
+        const replay = new TranscriptRuntime(makeRawStore(rows));
+        const live = await runtime.getViewMessages(sessionId, provider);
+        expect(await cards(replay), step).toEqual(live.map(message => message.toolCall));
+        if (action === 'start' && label !== 'Conflict') {
+          for (const projected of [runtime, replay]) {
+            const bound = await projected.findToolCallByProviderId(sessionId, editGroup(label), provider);
+            expect(bound?.payload.extensionInteraction, step).toMatchObject({ identity: { waitId: `wait-${label}` } });
+          }
+        }
+        for (const pendingLabel of pending) {
+          const waitingCard = live.find(message => message.toolCall?.extensionInteraction?.identity.waitId === `wait-${pendingLabel}`);
+          expect(waitingCard?.toolCall?.status, step).toBe('running');
+        }
+      }
+      const calls = (await runtime.getViewMessages(sessionId, provider)).flatMap(message => message.toolCall ? [message.toolCall] : []);
+      expect(calls.map(call => ({ wait: call.extensionInteraction?.identity.waitId, status: call.status, answer: call.extensionInteraction?.answer })))
+        .toEqual(events.filter(step => step.startsWith('publish')).map(step => {
+          const label = step.at(-1)!;
+          return { wait: `wait-${label}`, status: label === waiting ? 'running' : 'completed',
+            answer: label === waiting ? undefined : { status: 'submitted', value: label } };
+        }));
+      if (warn) expect(warn).toHaveBeenCalledWith(expect.stringContaining('Unresolved Codex extension tool'), expect.anything());
+    } finally {
+      warn?.mockRestore();
+    }
+  });
+
+  it('binds a late native start to an already answered raw-only Codex publication once', async () => {
+    const rows: RawMessage[] = [];
+    const runtime = new TranscriptRuntime(makeRawStore(rows));
+    const sessionId = 'late-native-start';
+    const provider = 'openai-codex';
+    const identity = { version: 1, callId: 'item_0', waitId: 'host-wait', extensionId: 'example.forms',
+      toolName: 'mcp__nimbalyst-forms__forms_choose' };
+    const append = async (source: string, content: unknown, metadata?: Record<string, unknown>) => {
+      rows.push({ id: rows.length + 1, sessionId, source, direction: 'output', createdAt: new Date(rows.length + 1),
+        content: JSON.stringify(content), metadata });
+      await runtime.processNewMessages(sessionId, provider);
+    };
+    await append(EXTENSION_TOOL_PRESENTED_SOURCE, { type: 'extension_tool_presented', ...identity, arguments: {}, presented: null });
+    await append(EXTENSION_TOOL_RESPONSE_SOURCE, { type: 'extension_tool_response', ...identity, status: 'submitted', value: 'kept answer' });
+    const native = (turnId: string, editGroupId: string, method: string) => append(provider, { method, params: { turnId, item: {
+      id: identity.callId, type: 'mcpToolCall', server: 'nimbalyst-forms', tool: 'forms_choose', arguments: {},
+      status: method === 'item/completed' ? 'completed' : 'inProgress', result: 'native echo',
+    } } }, { transport: 'app-server', editGroupId });
+    await native('original', 'nimtc|item_0|0|1', 'item/started');
+    await native('original', 'nimtc|item_0|0|1', 'item/completed');
+    const calls = async (view: TranscriptRuntime) => (await view.getViewMessages(sessionId, provider)).filter(message => message.type === 'tool_call');
+    for (const view of [runtime, new TranscriptRuntime(makeRawStore(rows))]) {
+      expect(await calls(view)).toEqual([expect.objectContaining({
+        toolCall: expect.objectContaining({ status: 'completed', result: '"kept answer"' }),
+      })]);
+    }
+    await native('next', 'nimtc|item_0|1|2', 'item/started');
+    expect((await calls(runtime)).map(card => card.toolCall?.status)).toEqual(['completed', 'running']);
+  });
+
+  it.each([false, true])('keeps reused Codex raw IDs distinct in live projection and cold replay (native first: %s)', async nativeFirst => {
+    const rows: RawMessage[] = [];
+    const runtime = new TranscriptRuntime(makeRawStore(rows));
+    const sessionId = 'reuse-extension';
+    const provider = 'openai-codex';
+    const callId = 'item_0';
+    const toolName = 'mcp__nimbalyst-forms__forms_choose';
+    const append = async (source: string, content: unknown, metadata?: Record<string, unknown>) => {
+      rows.push({ id: rows.length + 1, sessionId, source, direction: 'output', createdAt: new Date(rows.length + 1), content: JSON.stringify(content), metadata });
+      await runtime.processNewMessages(sessionId, provider);
+    };
+    const identity = (turn: number) => ({ version: 1, callId, waitId: `wait-${turn}`, extensionId: 'example.forms',
+      toolName, codexTurnId: `turn-${turn}`, ...(turn === 1 && { codexEditGroupId: `nimtc|item_0|0|${turn}` }) });
+    const native = (turn: number, method: string) => append(provider, { method, params: { turnId: `turn-${turn}`, item: {
+      id: callId, type: 'mcpToolCall', server: 'nimbalyst-forms', tool: 'forms_choose', arguments: { turn },
+      status: method === 'item/completed' ? 'completed' : 'inProgress', result: 'provider echo',
+    } } }, { transport: 'app-server', editGroupId: `nimtc|item_0|0|${turn}` });
+    for (const turn of [1, 2]) {
+      if (nativeFirst) await native(turn, 'item/started');
+      await append(EXTENSION_TOOL_PRESENTED_SOURCE, { type: 'extension_tool_presented', ...identity(turn), arguments: { turn }, presented: { turn } });
+      if (!nativeFirst) await native(turn, 'item/started');
+      if (turn === 1) await append(EXTENSION_TOOL_RESPONSE_SOURCE, { type: 'extension_tool_response', ...identity(turn), status: 'submitted', value: 'first answer' });
+    }
+    await native(1, 'item/completed');
+    for (const view of [runtime, new TranscriptRuntime(makeRawStore(rows))]) {
+      const calls = (await view.getViewMessages(sessionId, provider)).filter(message => message.type === 'tool_call');
+      expect(calls.map(message => message.toolCall?.extensionInteraction?.identity.waitId)).toEqual(['wait-1', 'wait-2']);
+      expect(calls[0].toolCall).toMatchObject({ status: 'completed', result: '"first answer"' });
+      expect(calls[1].toolCall).toMatchObject({ status: 'running', arguments: { turn: 2 } });
+    }
+  });
+
+  it.each([false, true])('projects one durable Codex extension call across reload (native first: %s)', async nativeFirst => {
+    const rows: RawMessage[] = [];
+    const runtime = new TranscriptRuntime(makeRawStore(rows));
+    const sessionId = 'extension-forms';
+    const provider = 'openai-codex';
+    const identity = { version: 1, callId: 'call_extension_test', waitId: 'wait-forms',
+      extensionId: 'example.forms', toolName: 'mcp__nimbalyst-forms__forms_choose' };
+    const append = async (source: string, content: unknown, metadata?: Record<string, unknown>) => {
+      rows.push({ id: rows.length + 1, sessionId, source, direction: 'output', createdAt: new Date(rows.length + 1),
+        content: JSON.stringify(content), metadata });
+      await runtime.processNewMessages(sessionId, provider);
+    };
+    const item = { id: identity.callId, type: 'mcpToolCall', server: 'nimbalyst-forms', tool: 'forms_choose', arguments: { label: 'Form' } };
+    const metadata = { transport: 'app-server', editGroupId: 'nimtc|call_extension_test|0|1' };
+    const started = () => append(provider, { method: 'item/started', params: { turnId: 'turn', item } }, metadata);
+    if (nativeFirst) await started();
+    await append(EXTENSION_TOOL_PRESENTED_SOURCE, { type: 'extension_tool_presented', ...identity, arguments: item.arguments, presented: { choices: ['Yes'] } });
+    if (!nativeFirst) await started();
+    const live = (await runtime.getViewMessages(sessionId, provider)).filter(message => message.type === 'tool_call');
+    expect(live).toHaveLength(1);
+    expect(live[0].toolCall?.extensionInteraction).toEqual({ identity, presented: { choices: ['Yes'] } });
+    await append(EXTENSION_TOOL_RESPONSE_SOURCE, { type: 'extension_tool_response', ...identity, status: 'cancelled', reason: 'timeout' });
+    await append(provider, { method: 'item/completed', params: { turnId: 'turn', item: {
+      ...item, result: { content: [{ type: 'text', text: 'provider echo' }] },
+    } } }, metadata);
+
+    const reloaded = new TranscriptRuntime(makeRawStore(rows));
+    const cards = (await reloaded.getViewMessages(sessionId, provider)).filter(message => message.type === 'tool_call');
+    expect(cards).toHaveLength(1);
+    expect(cards[0].toolCall).toMatchObject({
+      status: 'completed', isError: false, result: '{"cancelled":true,"reason":"timeout"}',
+      extensionInteraction: { identity, presented: { choices: ['Yes'] }, answer: { status: 'cancelled', reason: 'timeout' } },
+    });
+  });
+
   describe('Codex commit proposal identity', () => {
     for (const nativeFirst of [false, true]) {
       it(`keeps one completed card across batches and replay (nativeFirst=${nativeFirst})`, async () => {

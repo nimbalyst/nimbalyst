@@ -68,8 +68,8 @@ export async function rawMessagesToCanonicalEvents(
     sessionId,
     hasToolCall: (id: string) => toolEventIds.has(id),
     hasSubagent: (id: string) => subagentEventIds.has(id),
-    findByProviderToolCallId: (id: string) =>
-      store.findByProviderToolCallId(id, sessionId),
+    findByProviderToolCallId: (id, order) =>
+      store.findByProviderToolCallId(id, sessionId, order),
     findActiveToolCallByRawProviderId: (rawId: string) =>
       store.findActiveToolCallByRawProviderId(rawId, sessionId),
   };

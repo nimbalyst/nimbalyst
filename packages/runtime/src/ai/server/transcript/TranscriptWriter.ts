@@ -18,6 +18,10 @@ import type {
   SubagentPayload,
   TurnEndedPayload,
 } from './types';
+import {
+  codexExtensionHostAlias, codexUnboundExtensionHostAlias, extensionToolCallAliases, extensionToolWaitAlias,
+  type ExtensionToolInteraction,
+} from './parsers/extensionToolRows';
 
 export class TranscriptWriter {
   private seededSequence: number | null = null;
@@ -31,7 +35,7 @@ export class TranscriptWriter {
 
   constructor(
     private store: ITranscriptEventStore,
-    private provider: string,
+    readonly provider: string,
   ) {}
 
   /**
@@ -201,6 +205,8 @@ export class TranscriptWriter {
       mcpServer?: string | null;
       mcpTool?: string | null;
       providerToolCallId?: string | null;
+      providerToolCallAliases?: string[];
+      extensionInteraction?: ExtensionToolInteraction;
       subagentId?: string | null;
       createdAt?: Date;
     },
@@ -215,15 +221,39 @@ export class TranscriptWriter {
       mcpServer: params.mcpServer ?? null,
       mcpTool: params.mcpTool ?? null,
     };
+    const identity = params.extensionInteraction?.identity;
+    const aliases = identity ? extensionToolCallAliases(identity) : params.providerToolCallAliases;
+    const codexIdentity = this.provider === 'openai-codex' ? identity : undefined;
+    if (codexIdentity) {
+      aliases?.push(codexExtensionHostAlias(codexIdentity.callId, codexIdentity.toolName));
+      if (!codexIdentity.codexTurnId && !codexIdentity.codexEditGroupId) {
+        aliases?.push(codexUnboundExtensionHostAlias(codexIdentity.callId, codexIdentity.toolName));
+      }
+    }
 
     return this.insertEvent(sessionId, {
       eventType: 'tool_call',
       searchableText: null,
       searchable: false,
-      payload: payload as unknown as Record<string, unknown>,
-      providerToolCallId: params.providerToolCallId ?? null,
+      payload: { ...payload, ...(aliases && { providerToolCallAliases: aliases }),
+        ...(params.extensionInteraction && { extensionInteraction: params.extensionInteraction }) },
+      providerToolCallId: codexIdentity ? extensionToolWaitAlias(codexIdentity.waitId) : params.providerToolCallId ?? null,
       subagentId: params.subagentId ?? null,
       createdAt: params.createdAt,
+    });
+  }
+
+  async updateExtensionToolInteraction(event: TranscriptEvent, interaction: ExtensionToolInteraction): Promise<void> {
+    const currentAliases = event.payload.providerToolCallAliases;
+    const aliases = new Set([...(Array.isArray(currentAliases) ? currentAliases : []), ...extensionToolCallAliases(interaction.identity)]);
+    if (this.provider === 'openai-codex') {
+      const { callId, toolName } = interaction.identity;
+      aliases.add(codexExtensionHostAlias(callId, toolName));
+    }
+    await this.store.mergeEventPayload(event.id, {
+      extensionInteraction: interaction,
+      providerToolCallAliases: [...aliases],
+      ...(interaction.answer && { status: 'completed' }),
     });
   }
 

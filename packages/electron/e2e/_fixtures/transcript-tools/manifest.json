@@ -1,0 +1,8 @@
+{
+  "id": "com.nimbalyst.transcript-tools-fixture",
+  "name": "Transcript Tools Fixture",
+  "version": "1.0.0",
+  "apiVersion": "1.0",
+  "defaultEnabled": true,
+  "main": "index.js"
+}

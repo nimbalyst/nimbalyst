@@ -461,6 +461,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Custom editor contribution
 - AI tool (MCP) contribution
 - Transcript tool widgets (`transcriptWidget` on an AI tool): an extension renders its own tool calls in the desktop transcript instead of the default card. A widget matches only its tool's exact advertised name and is withheld when that name is ambiguous across extensions. It falls back to the default card if it crashes. Mobile, web and OpenCode sessions show the default card
+- Interactive extension tools (`interactive` on an AI tool): the call waits for an answer from the tool's widget, with no deadline unless the tool sets `timeoutMs`. A wait settles once on submit, cancel, stop, archive, extension disable or reload, or window close; answers survive a renderer reload, and a wait left open at restart gets a cancelled result. A call whose widget is not showing can be cancelled from the transcript footer. Claude, Codex and Gemini sessions; OpenCode shows the default card
 - Document header contribution
 - File icon contribution
 - New file menu contribution

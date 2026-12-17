@@ -1,3 +1,5 @@
+import { extensionToolAnswerText, type ExtensionToolInteraction } from './parsers/extensionToolRows';
+
 /**
  * TranscriptProjector -- pure function that reads canonical transcript events
  * and produces UI view models.
@@ -96,6 +98,7 @@ export interface TranscriptViewMessage {
     changes?: Array<{ path: string; patch: string }>;
     fileDiffs?: ToolCallDiffResult[];
     providerToolCallId: string | null;
+    extensionInteraction?: ExtensionToolInteraction;
     progress: Array<{
       elapsedSeconds: number;
       progressContent: string;
@@ -289,6 +292,8 @@ function projectEvent(
     }
     case 'tool_call': {
       const p = event.payload as unknown as ToolCallPayload;
+      const extensionInteraction = event.payload.extensionInteraction as ExtensionToolInteraction | undefined;
+      const answer = extensionInteraction?.answer;
       const progressEvents = progressByParent.get(event.id) ?? [];
       // #1341: the harness's "moved to the background" acknowledgement is not
       // an answer. Every interactive widget reads pending vs answered off this
@@ -300,18 +305,19 @@ function projectEvent(
       base.toolCall = {
         toolName: p.toolName,
         toolDisplayName: p.toolDisplayName,
-        status: isStrandedPromptAck ? 'running' : p.status,
+        status: answer ? 'completed' : isStrandedPromptAck ? 'running' : p.status,
         description: p.description,
         arguments: p.arguments,
         targetFilePath: p.targetFilePath,
         mcpServer: p.mcpServer,
         mcpTool: p.mcpTool,
-        result: isStrandedPromptAck ? undefined : p.result,
-        isError: p.isError,
+        result: answer ? extensionToolAnswerText(answer) : isStrandedPromptAck ? undefined : p.result,
+        isError: answer ? false : p.isError,
         exitCode: p.exitCode,
         durationMs: p.durationMs,
         changes: p.changes,
         providerToolCallId: event.providerToolCallId,
+        ...(extensionInteraction && { extensionInteraction }),
         progress: progressEvents.map((pe) => {
           const pp = pe.payload as unknown as ToolProgressPayload;
           return {

@@ -18,12 +18,15 @@ import type { RawMessage } from '../TranscriptTransformer';
 import type { IRawMessageParser, ParseContext, CanonicalEventDescriptor } from './IRawMessageParser';
 import { CodexRawParser } from './CodexRawParser';
 import { CodexAppServerRawParser } from './CodexAppServerRawParser';
+import { parseExtensionToolRow } from './extensionToolRows';
 
 export class CodexRawParserDispatcher implements IRawMessageParser {
   private readonly sdkParser = new CodexRawParser();
   private readonly appServerParser = new CodexAppServerRawParser();
 
   async parseMessage(msg: RawMessage, context: ParseContext): Promise<CanonicalEventDescriptor[]> {
+    const extensionTool = parseExtensionToolRow(msg);
+    if (extensionTool) return extensionTool;
     if (msg.hidden) return [];
 
     const syntheticToolResult = await this.parseNimbalystToolResult(msg, context);
