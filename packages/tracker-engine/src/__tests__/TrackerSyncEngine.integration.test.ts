@@ -447,6 +447,54 @@ describe.each(PERSISTENCE_BACKENDS)('TrackerSyncEngine ($name)', backend => {
       b.engine.destroy();
       expect(b.settled).toEqual([expect.objectContaining({ type: 'customer', accepted: false })]);
     });
+
+    it('is sent again after the connection drops before the ack', async () => {
+      // The first socket swallows the mutation and then drops, as a network
+      // loss does. The next socket must carry the same change again.
+      const server = createFakeServer();
+      const settled: Array<{ type: string; accepted: boolean }> = [];
+      let schemaSends = 0;
+      let firstSocket: { close(): void } | null = null;
+      const built = await buildEngine({
+        room: server.room,
+        encryptionKey: key,
+        serverConnect: () => {
+          const ws = server.connect();
+          const relay = ws as unknown as { onSendFromClient: ((data: string) => void) | null; close(): void };
+          const isFirst = firstSocket === null;
+          if (isFirst) firstSocket = relay;
+          const forward = relay.onSendFromClient;
+          relay.onSendFromClient = (data) => {
+            if ((JSON.parse(data) as { type: string }).type === 'trackerSchemaMutation') {
+              schemaSends += 1;
+              if (isFirst) return;
+            }
+            forward?.(data);
+          };
+          return ws;
+        },
+      });
+      const pending = [{ type: 'customer', model: schemaModelJson('customer'), deleted: false }];
+      built.config.schemaSync = {
+        listUnsynced: async () => pending,
+        applyRemote: async () => {},
+        onSettled: (outcome) => { settled.push(outcome); },
+      };
+      await built.engine.connect();
+      await waitUntil(() => schemaSends === 1);
+
+      firstSocket!.close();
+
+      await waitUntil(() => schemaSends === 2, 5_000);
+      // The drop is reported as a temporary refusal, which the desktop host does
+      // not retire; the second send then reaches the room and is accepted.
+      await waitUntil(() => settled.length === 2, 5_000);
+      expect(settled).toEqual([
+        expect.objectContaining({ type: 'customer', accepted: false, error: expect.objectContaining({ code: 'closed' }) }),
+        expect.objectContaining({ type: 'customer', accepted: true }),
+      ]);
+      built.engine.destroy();
+    }, 10_000);
   });
 
   it('applies schema deliveries one at a time, in arrival order', async () => {

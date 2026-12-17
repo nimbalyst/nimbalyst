@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 <!-- Bug fixes go here -->
 - Project file sync retries when it temporarily can't get a sign-in token
+- Tracker type changes pending when the connection drops are sent again on reconnect
 
 ### Removed
 <!-- Removed features go here -->
