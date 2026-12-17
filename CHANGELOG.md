@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- During bursts of session activity, the desktop keeps its scheduled send time for iPhone Live Activity updates about sessions waiting on you
 - Keep All preserves your edits to Markdown, including new sections and changes to green text, even after you revert an earlier change
 - Codex sessions no longer show the same question twice in a row
 - A decision block written without an `id` shows the same id each time the document opens, and that id is the one saved when the block is answered; a numeric `id` is kept instead of being replaced

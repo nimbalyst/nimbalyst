@@ -313,6 +313,30 @@ describe('FleetActivityPublisher', () => {
     publisher.stop();
   });
 
+  it('sends the latest urgent snapshot at the original deadline during a steady stream', async () => {
+    const send = vi.fn();
+    const publisher = new FleetActivityPublisher({ send });
+    const running = session({ sessionId: 'running' });
+    publisher.submit(payload([running], 1));
+    await vi.advanceTimersByTimeAsync(FLEET_PUBLISH_URGENT_DEBOUNCE_MS);
+    send.mockClear();
+
+    const approval = blocked('ask', 'approval', Date.now());
+    publisher.submit(payload([running, approval], 2));
+    for (let elapsed = 1_000; elapsed < FLEET_PUBLISH_MIN_INTERVAL_MS; elapsed += 1_000) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      publisher.submit(payload([running, { ...approval, title: 'Latest approval' }], 3));
+    }
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(send).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0].rows[0].title).toBe('Latest approval');
+
+    publisher.stop();
+  });
+
   it('drops a change and its undo rather than sending a push that says nothing', async () => {
     const send = vi.fn();
     const publisher = new FleetActivityPublisher({ send });
