@@ -388,6 +388,7 @@ export function SettingsView({
   // Ref to track if we need to save (for debounce)
   const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const pendingSaveRef = useRef(false);
+  const pendingModelRefreshRef = useRef(false);
   const performSaveRef = useRef<(() => Promise<void>) | undefined>(undefined);
   // NOTE: Notification settings (Phase 2), Advanced settings (Phase 3), Sync settings (Phase 4),
   // AI debug settings (Phase 5), AI provider settings (Phase 5b), and Voice mode settings (Phase 7)
@@ -637,6 +638,8 @@ export function SettingsView({
   const performSave = useCallback(async () => {
     if (!pendingSaveRef.current) return;
     pendingSaveRef.current = false;
+    const shouldRefreshModels = pendingModelRefreshRef.current;
+    pendingModelRefreshRef.current = false;
 
     try {
       setSaveStatus('saving');
@@ -645,22 +648,24 @@ export function SettingsView({
       // Notification settings (Phase 2), Advanced settings (Phase 3), Sync settings (Phase 4),
       // AI debug settings (Phase 5), and Voice mode settings are all saved via atom setters
 
-      // Clear the model cache to force refresh with new API keys
-      await window.electronAPI.aiClearModelCache?.();
+      if (shouldRefreshModels) {
+        // Clear the model cache to force refresh with new API keys
+        await window.electronAPI.aiClearModelCache?.();
+      }
 
       setSaveStatus('saved');
 
       // Reset status after a delay
       setTimeout(() => setSaveStatus('idle'), 2000);
 
-      // Refresh models for all enabled providers in the background
-      Promise.all(
-        Object.entries(providers)
-          .filter(([_, config]) => config.enabled)
-          .map(([provider, _]) => fetchModels(provider, { background: true }))
-      ).catch(error => {
-        console.error('Failed to refresh models in background:', error);
-      });
+      // Refresh the catalog once in the background when a setting that can
+      // affect discovery changed (API key, provider toggle, endpoint config).
+      // Model visibility and default-effort toggles only filter or annotate the
+      // existing catalog, and calling fetchModels per enabled provider fanned
+      // out redundant ai:getAllModels calls that each cleared the cache.
+      if (shouldRefreshModels && Object.values(providers).some(config => config.enabled)) {
+        void fetchModels('all', { background: true });
+      }
     } catch (error) {
       console.error('Failed to save settings:', error);
       setSaveStatus('error');
@@ -673,8 +678,11 @@ export function SettingsView({
 
   // Debounced save - call this when settings change
   // Uses a ref to avoid stale closure issues with the timeout
-  const debouncedSave = useCallback(() => {
+  const debouncedSave = useCallback((options?: { refreshModels?: boolean }) => {
     pendingSaveRef.current = true;
+    if (options?.refreshModels !== false) {
+      pendingModelRefreshRef.current = true;
+    }
 
     // Clear any existing timeout
     if (saveTimeoutRef.current) {
@@ -762,7 +770,7 @@ export function SettingsView({
             [selectedCategory]: { ...prev[selectedCategory], models: updated }
           };
         });
-        debouncedSave();
+        debouncedSave({ refreshModels: false });
       },
       onSelectAllModels: (selectAll: boolean) => {
         // OpenAI Codex, OpenCode, and Copilot don't support user model selection - models are discovered dynamically
@@ -782,7 +790,7 @@ export function SettingsView({
             [selectedCategory]: { ...prev[selectedCategory], models: [] }
           }));
         }
-        debouncedSave();
+        debouncedSave({ refreshModels: false });
       },
       onTestConnection: async () => {
         setProviders(prev => ({
@@ -850,7 +858,7 @@ export function SettingsView({
             [providerId]: { ...prev[providerId], hiddenModels: updated },
           };
         });
-        debouncedSave();
+        debouncedSave({ refreshModels: false });
       },
       onSetAllVisible: (visible: boolean) => {
         setProviders(prev => {
@@ -862,7 +870,7 @@ export function SettingsView({
             [providerId]: { ...prev[providerId], hiddenModels: hidden },
           };
         });
-        debouncedSave();
+        debouncedSave({ refreshModels: false });
       },
       // Bulk toggle over an explicit subset, so a panel showing a filtered or
       // dynamically discovered list can act on exactly what the user sees
@@ -879,7 +887,7 @@ export function SettingsView({
             [providerId]: { ...prev[providerId], hiddenModels: Array.from(hidden) },
           };
         });
-        debouncedSave();
+        debouncedSave({ refreshModels: false });
       },
     });
 
@@ -899,7 +907,7 @@ export function SettingsView({
               [providerId]: { ...prev[providerId], modelEffortDefaults: next },
             };
           });
-          debouncedSave();
+          debouncedSave({ refreshModels: false });
         },
       };
     };
