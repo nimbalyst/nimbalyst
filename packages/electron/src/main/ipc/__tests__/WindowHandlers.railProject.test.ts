@@ -1,10 +1,10 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-const { handlers, windows, windowStates, fakeWindow, openPath } = vi.hoisted(() => {
+const { handlers, windows, windowStates, fakeWindow, openPath, createFromPath } = vi.hoisted(() => {
   const fakeWindow = { isDestroyed: () => false };
   return {
     handlers: new Map<string, (...args: any[]) => any>(),
@@ -12,6 +12,7 @@ const { handlers, windows, windowStates, fakeWindow, openPath } = vi.hoisted(() 
     windowStates: new Map<number, Record<string, any>>(),
     fakeWindow,
     openPath: vi.fn(async () => ''),
+    createFromPath: vi.fn(),
   };
 });
 
@@ -19,7 +20,7 @@ vi.mock('electron', () => ({
   BrowserWindow: { fromWebContents: () => fakeWindow },
   app: { on: vi.fn() },
   powerMonitor: { on: vi.fn() },
-  nativeImage: {},
+  nativeImage: { createFromPath },
   protocol: { handle: vi.fn(), registerSchemesAsPrivileged: vi.fn() },
   net: { fetch: vi.fn() },
 }));
@@ -62,7 +63,6 @@ vi.mock('../../services/consoleLinks/consoleLinkHandlers', () => ({
 
 import { registerWindowHandlers } from '../WindowHandlers';
 import { addNimAssetRoot, clearNimAssetRoots, encodeNimAssetUrl } from '../../protocols/nimAssetProtocol';
-import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { setStartPageFirstRunPreview } from '../../window/startPageState';
 
@@ -82,10 +82,12 @@ describe('window handlers in a project-rail window', () => {
     });
     handlers.clear();
     openPath.mockClear();
+    createFromPath.mockReset();
     registerWindowHandlers();
   });
 
   afterEach(() => {
+    clearNimAssetRoots();
     windowStates.clear();
     rmSync(projectA, { recursive: true, force: true });
     rmSync(projectB, { recursive: true, force: true });
@@ -112,13 +114,37 @@ describe('window handlers in a project-rail window', () => {
     const image = join(projectB, 'photo one.png');
     writeFileSync(image, 'png');
     addNimAssetRoot(projectB);
-    try {
-      const result = await handlers.get('image:open-in-default-app')!({ sender: {} }, encodeNimAssetUrl(image));
-      expect(result).toEqual({ success: true });
-      expect(openPath).toHaveBeenCalledWith(expect.stringMatching(/photo one\.png$/));
-    } finally {
-      clearNimAssetRoots();
-    }
+    const result = await handlers.get('image:open-in-default-app')!({ sender: {} }, encodeNimAssetUrl(image));
+    expect(result).toEqual({ success: true });
+    expect(openPath).toHaveBeenCalledWith(realpathSync(image));
+  });
+
+  it('starts a native drag with the authorized real path and the image preview', async () => {
+    const image = join(projectB, 'drag me.png');
+    writeFileSync(image, 'png');
+    addNimAssetRoot(projectB);
+    const icon = { preview: true };
+    createFromPath.mockReturnValue({ resize: () => icon });
+    const startDrag = vi.fn();
+
+    const result = await handlers.get('image:start-drag')!({ sender: { startDrag } }, encodeNimAssetUrl(image));
+
+    expect(result).toEqual({ success: true });
+    expect(createFromPath).toHaveBeenCalledWith(realpathSync(image));
+    expect(startDrag).toHaveBeenCalledExactlyOnceWith({ file: realpathSync(image), icon });
+  });
+
+  it('refuses a drag outside the allowed root before creating a native preview', async () => {
+    const image = join(projectA, 'outside.png');
+    writeFileSync(image, 'png');
+    addNimAssetRoot(projectB);
+    const startDrag = vi.fn();
+
+    const result = await handlers.get('image:start-drag')!({ sender: { startDrag } }, encodeNimAssetUrl(image));
+
+    expect(result).toMatchObject({ success: false, error: 'Image is outside the allowed folders' });
+    expect(createFromPath).not.toHaveBeenCalled();
+    expect(startDrag).not.toHaveBeenCalled();
   });
 
   it('refuses a nim-asset link to a file outside the allowed folders', async () => {
