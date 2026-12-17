@@ -5,6 +5,7 @@ import {
   setAgentFilePlacementAtom,
   type AgentFilePlacement,
 } from "./agentFilePlacement";
+import { rememberAgentRightPanelVisibleAtom } from "./agentRightPanelVisibility";
 import {
   workstreamStateAtom,
   setWorkstreamRightPanelModeAtom,
@@ -81,6 +82,7 @@ export const selectAgentRightPanelModeAtom = atom(
     { workstreamId, mode }: { workstreamId: string; mode: AgentRightPanelMode }
   ) => {
     set(recordRightPanelPickAtom, workstreamId);
+    set(rememberAgentRightPanelVisibleAtom, true);
     if (mode === "file-viewer") {
       set(moveWorkstreamEditorAtom, { workstreamId, placement: "right" });
       return;

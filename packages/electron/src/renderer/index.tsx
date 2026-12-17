@@ -27,6 +27,7 @@ import './styles/components.css';
 import { initMonacoEditor } from './utils/monacoConfig';
 import { store } from '@nimbalyst/runtime/store';
 import { initAgentFilePlacement } from './store/atoms/agentFilePlacement';
+import { initAgentRightPanelVisibility } from './store/atoms/agentRightPanelVisibility';
 import { registerLocalAssetUrlConverter } from '@nimbalyst/runtime';
 import { nimAssetUrl } from './utils/assetUrl';
 import { initializeTheme } from './hooks/useTheme';
@@ -202,6 +203,7 @@ await Promise.allSettled([
     store.set(aiProviderSettingsAtom, settings);
   }),
   initAgentFilePlacement(),
+  initAgentRightPanelVisibility(),
   initAgentModeSettings().then((settings) => {
     store.set(agentModeSettingsAtom, settings);
   }),

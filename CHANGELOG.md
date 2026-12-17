@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 <!-- Changes to existing functionality go here -->
+- New Agent sessions start with the right pane open or closed as you last chose
 
 ### Fixed
 <!-- Bug fixes go here -->
