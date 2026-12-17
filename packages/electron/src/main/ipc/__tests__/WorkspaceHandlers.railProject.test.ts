@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -117,6 +117,32 @@ describe('workspace handlers in a project-rail window', () => {
     writeFileSync(file, 'x');
     await mocks.handlers.get('delete-file')!({ sender: {} }, file);
     expect(mocks.getSyncId).toHaveBeenCalledWith(file, projectB);
+  });
+
+  it('move-file refuses to replace a different file with the same name', async () => {
+    mkdirSync(join(projectB, 'a'));
+    mkdirSync(join(projectB, 'b'));
+    const source = join(projectB, 'a', 'notes.md');
+    const existing = join(projectB, 'b', 'notes.md');
+    writeFileSync(source, 'from a');
+    writeFileSync(existing, 'from b');
+
+    const result = await mocks.handlers.get('move-file')!({ sender: {} }, source, join(projectB, 'b'));
+
+    expect(result.success).toBe(false);
+    expect(readFileSync(existing, 'utf8')).toBe('from b');
+    expect(readFileSync(source, 'utf8')).toBe('from a');
+  });
+
+  it('move-file still moves into a folder with a free name', async () => {
+    mkdirSync(join(projectB, 'b'));
+    const source = join(projectB, 'notes.md');
+    writeFileSync(source, 'moved');
+
+    const result = await mocks.handlers.get('move-file')!({ sender: {} }, source, join(projectB, 'b'));
+
+    expect(result.success).toBe(true);
+    expect(readFileSync(join(projectB, 'b', 'notes.md'), 'utf8')).toBe('moved');
   });
 
   it('workspace:open-file tells the renderer which rail project the file belongs to', async () => {
