@@ -26,6 +26,9 @@ interface FakeRow {
 }
 
 const rows: FakeRow[] = [];
+// How `metadata->>'speculative'` reads back a stored JSON `true`: PGLite gives
+// the text 'true'; SQLite gives the integer 1.
+let speculativeReadShape: 'pglite' | 'sqlite' = 'pglite';
 
 const query = vi.fn(async (sql: string, params: any[] = []) => {
   const s = sql.replace(/\s+/g, ' ').trim();
@@ -41,7 +44,11 @@ const query = vi.fn(async (sql: string, params: any[] = []) => {
         content: row.content,
         tag_id: row.metadata.tagId,
         speculative:
-          row.metadata.speculative === undefined ? null : String(row.metadata.speculative),
+          row.metadata.speculative === undefined
+            ? null
+            : speculativeReadShape === 'sqlite'
+              ? (row.metadata.speculative === true ? 1 : 0)
+              : String(row.metadata.speculative),
       }],
     };
   }
@@ -153,6 +160,7 @@ describe('HistoryManager pre-edit baseline stability', () => {
   beforeEach(async () => {
     rows.length = 0;
     query.mockClear();
+    speculativeReadShape = 'pglite';
     historyManager = (await import('../HistoryManager')).historyManager;
   });
 
@@ -202,6 +210,21 @@ describe('HistoryManager pre-edit baseline stability', () => {
     );
     expect(await pendingBaseline()).toBe('real baseline');
     expect(pendingMetadata().tagId).toBe('tag-real-2');
+  });
+
+  it('lets an authoritative writer replace a speculative baseline read back from SQLite', async () => {
+    speculativeReadShape = 'sqlite';
+    await historyManager.createTag(
+      WORKSPACE, FILE, 'tag-watcher', 'guessed baseline', SESSION, 'nimtc|bash',
+      { speculative: true },
+    );
+    await historyManager.createTag(
+      WORKSPACE, FILE, 'tag-real', 'real baseline', SESSION, 'tool-real',
+      { replaceSpeculative: true },
+    );
+
+    expect(await pendingBaseline()).toBe('real baseline');
+    expect(pendingMetadata().tagId).toBe('tag-real');
   });
 
   it('still upgrades an empty baseline with real content', async () => {
