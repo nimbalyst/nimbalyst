@@ -119,6 +119,8 @@ function sharedTrackerProvenanceBody(itemId: string): string {
  *
  * Resolution order:
  *   1. the file's declared `trackerId` (exact row id) -- survives a rename,
+ *      and also matches a copy of the file, so a caller that rewrites the
+ *      file must check `isPromotedOriginPath` first,
  *   2. `source_ref` match regardless of `source`.
  */
 export async function findRowForFrontmatterFile(
@@ -169,6 +171,26 @@ export function isPromotedTrackerRow(
   if (!row) return false;
   if (declaredId && row.id === declaredId) return true;
   return row.source === 'native' && typeof row.source_ref === 'string' && row.source_ref.length > 0;
+}
+
+/**
+ * Whether `relativePath` may be the origin file of a promoted row, so the
+ * scan may collapse it into a provenance pointer.
+ *
+ * A copied plan keeps the original's `trackerId`, so the declared id alone
+ * does not prove the file is the origin. When the row still records its
+ * origin in `source_ref`, only that path qualifies. When the sync round-trip
+ * has cleared `source_ref`, the declared id is the only link left, and the
+ * file counts as the origin as before. A renamed origin file no longer
+ * matches `source_ref` either; it is deliberately left as it is, since
+ * keeping a stale body loses nothing.
+ */
+export function isPromotedOriginPath(
+  row: { source_ref?: string | null } | null,
+  relativePath: string,
+): boolean {
+  const sourceRef = row?.source_ref;
+  return typeof sourceRef !== 'string' || sourceRef.length === 0 || sourceRef === relativePath;
 }
 
 /**
