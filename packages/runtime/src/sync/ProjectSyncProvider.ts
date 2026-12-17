@@ -283,6 +283,12 @@ export class ProjectSyncProvider {
       };
     } catch (err) {
       console.error(`[ProjectSync] Failed to connect project ${projectId}:`, err);
+      // No socket was created, so no close event will start the next attempt.
+      // Schedule it here, as DocumentSync does, unless the project was
+      // disconnected while the token fetch was in flight.
+      if (this.manifestProviders.has(projectId) && !this.reconnectTimers.has(projectId)) {
+        this.scheduleReconnect(projectId);
+      }
     }
   }
 
