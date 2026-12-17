@@ -1,5 +1,5 @@
 /**
- * Puts every looping CSS animation on one shared clock (#2191).
+ * Aligns looping CSS animations on the document timeline (#2191).
  *
  * Looping indicators are stepped to ~10 fps (tailwind.config.ts, index.css), but
  * each CSS animation keeps its own clock from the moment its element mounted, so
@@ -12,30 +12,31 @@
  * when the window regains focus to line up loops that were paused.
  */
 
-type AnimationLike = Pick<Animation, 'playState' | 'startTime' | 'effect'>;
-
-function isRunningLoop(animation: AnimationLike): boolean {
-  return animation.playState === 'running' && animation.effect?.getTiming().iterations === Infinity;
-}
-
-function snap(animations: Iterable<AnimationLike>): void {
+function snap(animations: Iterable<Animation>, timeline: DocumentTimeline): void {
   for (const animation of animations) {
-    if (isRunningLoop(animation)) animation.startTime = 0;
+    if (!(animation instanceof CSSAnimation) || animation.timeline !== timeline) continue;
+    if (animation.playState !== 'running' || animation.effect?.getTiming().iterations !== Infinity) continue;
+    try {
+      animation.startTime = 0;
+    } catch {
+      // A loop that cannot be retimed can keep its own clock without affecting the rest.
+      continue;
+    }
   }
 }
 
-/** Lines up every running looping animation in the document. */
-export function realignLoopingAnimations(doc: Pick<Document, 'getAnimations'> = document): void {
-  snap(doc.getAnimations());
+/** Leave script-driven animations and scroll timelines under their owner's control. */
+export function realignLoopingAnimations(doc: Document = document): void {
+  snap(doc.getAnimations(), doc.timeline);
 }
 
 /** Lines up each looping animation as it starts. Returns a function that stops listening. */
-export function installLoopingAnimationAlignment(doc: Pick<Document, 'addEventListener' | 'removeEventListener' | 'getAnimations'> = document): () => void {
+export function installLoopingAnimationAlignment(doc: Document = document): () => void {
   const onStart = (event: Event) => {
     const target = event.target as Element | null;
-    if (target && typeof target.getAnimations === 'function') snap(target.getAnimations());
+    if (target && typeof target.getAnimations === 'function') snap(target.getAnimations(), doc.timeline);
   };
-  doc.addEventListener('animationstart', onStart, true);
   realignLoopingAnimations(doc);
+  doc.addEventListener('animationstart', onStart, true);
   return () => doc.removeEventListener('animationstart', onStart, true);
 }
