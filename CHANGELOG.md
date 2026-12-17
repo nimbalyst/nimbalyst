@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- A session's Files Edited list no longer goes empty when loading its file links fails
 - During bursts of session activity, the desktop keeps its scheduled send time for iPhone Live Activity updates about sessions waiting on you
 - Keep All preserves your edits to Markdown, including new sections and changes to green text, even after you revert an earlier change
 - Codex sessions no longer show the same question twice in a row
