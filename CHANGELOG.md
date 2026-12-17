@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Project file sync retries when it temporarily can't get a sign-in token
 - Tracker type changes pending when the connection drops are sent again on reconnect
 - Stop cancels the active request in Claude chats using an API key
+- Tracker field edits, kanban card moves and archive actions that fail to save show an error with the reason, instead of appearing to do nothing
 - Changing model visibility or default effort in Settings skips a redundant model list refresh
 
 ### Removed
