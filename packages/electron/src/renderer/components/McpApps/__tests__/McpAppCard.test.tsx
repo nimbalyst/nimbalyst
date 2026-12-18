@@ -34,11 +34,15 @@ const display = {
   blockedConnectDomains: ['http://localhost:5173'], blockedResourceDomains: ['https://printer.local'],
 };
 
-it('keeps the ordinary text rendered above the app and preserves the history fallback', () => {
+it('collapses the text result below a live app and preserves the history fallback', () => {
   const { rerender } = render(<McpAppCardContent display={display} height={160} resultText="Tool text" fallback={<>History text</>} />);
   const result = screen.getByText('Tool text');
   const app = screen.getByTestId('mcp-app-anchor');
-  expect(result.compareDocumentPosition(app) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  // Below the anchor, so opening it cannot shift the fixed-position frame.
+  expect(app.compareDocumentPosition(result) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(result).not.toBeVisible();
+  fireEvent.click(screen.getByText('Text result'));
+  expect(result).toBeVisible();
   expect(screen.getByText('fixture (project)')).toBeVisible();
   expect(screen.getByText('Blocked connections to http://localhost:5173')).toBeVisible();
   expect(screen.getByText('Blocked resources from https://printer.local')).toBeVisible();

@@ -29,13 +29,14 @@ export function McpAppCardContent({ display, height, resultText, fallback, ancho
       {messageLimitReached && (
         <div role="status" className="px-2 py-1 text-xs text-[var(--nim-text-muted)]">App message limit reached. Send a prompt to continue.</div>
       )}
-      <McpAppTextResult text={resultText} />
       <div
         ref={anchorRef}
         data-testid="mcp-app-anchor"
         aria-owns={`mcp-app-${display.handle}`}
         style={{ height }}
       />
+      {/* Below the anchor: opening it must not move the fixed-position frame. */}
+      <McpAppTextResult text={resultText} collapsed />
     </section>
   );
 }
@@ -98,7 +99,7 @@ export function McpAppCard({ workspacePath, sessionId, callId, toolName, enabled
           <strong>{tab.serverName}</strong>
           <McpAppHeaderButton onClick={openTab}>Return to tab</McpAppHeaderButton>
         </header>
-        <McpAppTextResult text={resultText} />
+        <McpAppTextResult text={resultText} collapsed />
       </section>
     );
   }
@@ -115,7 +116,15 @@ export function McpAppCard({ workspacePath, sessionId, callId, toolName, enabled
   );
 }
 
-export function McpAppTextResult({ text }: { text: string | null }) {
-  return text === null ? null :
-    <pre className="px-2 py-1 m-0 select-text whitespace-pre-wrap break-words text-xs" data-testid="mcp-app-text-result">{text}</pre>;
+/** While the app is live the text result is what the model saw, often raw JSON,
+ * so it stays collapsed. Where no app can show, it is the whole answer. */
+export function McpAppTextResult({ text, collapsed = false }: { text: string | null; collapsed?: boolean }) {
+  if (text === null) return null;
+  const body = <pre className="px-2 py-1 m-0 select-text whitespace-pre-wrap break-words text-xs" data-testid="mcp-app-text-result">{text}</pre>;
+  return collapsed ? (
+    <details className="mcp-app-text-result border-t border-nim">
+      <summary className="px-2 py-1 text-xs cursor-pointer text-[var(--nim-text-muted)]">Text result</summary>
+      {body}
+    </details>
+  ) : body;
 }
