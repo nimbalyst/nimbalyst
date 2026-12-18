@@ -23,8 +23,6 @@ export interface TranscriptFileOpeners {
   onFileClick?: (filePath: string, location?: TranscriptFileLocation) => void;
   /** Opens an absolute path in the window's Files editor (`workspace:open-file`). */
   openInWorkspace: (absolutePath: string) => void;
-  /** Queues a scroll for the editor that mounts for `absolutePath`. */
-  revealPosition: (absolutePath: string, location: TranscriptFileLocation) => void;
 }
 
 /**
@@ -32,6 +30,10 @@ export interface TranscriptFileOpeners {
  * passes `onFileClick`. One that does not (the meta-agent view) falls back to
  * the Files editor, the way the transcript's tool cards already do through the
  * widget host's `openFile`; before, its markdown file links did nothing.
+ *
+ * The fallback opens the file at the top and drops any `:line` or `#heading`.
+ * A reveal queued here would be used up by the Files editor while Files mode
+ * is still hidden, so it would not land anyway.
  */
 export function openTranscriptFile(
   filePath: string,
@@ -44,6 +46,5 @@ export function openTranscriptFile(
     openers.onFileClick(absolutePath, location);
     return;
   }
-  if (location) openers.revealPosition(absolutePath, location);
   openers.openInWorkspace(absolutePath);
 }

@@ -148,7 +148,6 @@ import { setAgentModeSettingsAtom, showPromptAdditionsAtom, hasExternalEditorAto
 import { persistSessionMetadataUpdate, supportsEffortLevel, supportsThinkingToggle, parseEffortLevel, resolveThinkingMode, type EffortLevel, type ThinkingMode } from '../../utils/modelUtils';
 import { buildPlanImplementationPrompt, resolvePlanFilePath } from '../../utils/pathUtils';
 import { openTranscriptFile } from '../../utils/resolveTranscriptClickPath';
-import { revealEditorPosition } from '../TabEditor/editorRevealCommand';
 import { openAgentEditedPage } from '../../utils/agentEditedPage';
 import { saveSessionArchived } from '../../utils/saveSessionArchived';
 import { autoCommitEnabledAtom, setAutoCommitEnabledAtom } from '../../store/atoms/autoCommitAtoms';
@@ -1557,7 +1556,6 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         window.electronAPI.invoke('workspace:open-file', { workspacePath, filePath: absolutePath })
           .catch((error: unknown) => console.error('[SessionTranscript] Failed to open file:', absolutePath, error));
       },
-      revealPosition: revealEditorPosition,
     });
   }, [onFileClick, sessionWorktreePath, workspacePath]);
 
