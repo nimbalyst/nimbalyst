@@ -38,6 +38,8 @@ import {
   sessionLastReadAtom,
   sessionHasPendingInteractivePromptAtom,
   sessionPendingPromptsAtom,
+  promptsAtTurnEndAtom,
+  refreshPendingPromptsAtom,
   sessionRegistryAtom,
   sessionChildrenAtom,
   sessionStoreAtom,
@@ -346,6 +348,7 @@ export function initSessionStateListeners(): () => void {
       // away, taking every claim it carried with it.
       canvasWorkingSetRegistry.apply({ type: 'disconnect', sessionId });
       store.set(sessionProcessingAtom(sessionId), false);
+      store.set(promptsAtTurnEndAtom(sessionId), new WeakSet(store.get(sessionPendingPromptsAtom(sessionId))));
       store.set(sessionHasPendingInteractivePromptAtom(sessionId), false);
       // Also clear the workspace-scoped streaming flag. The atom looks up
       // workspacePath from `sessionActivityIndexAtom` when not provided, so
@@ -895,10 +898,8 @@ export function initSessionStateListeners(): () => void {
    */
   const handleToolPermissionResolved = (data: { sessionId: string; requestId: string }) => {
     const { sessionId, requestId } = data;
-    if (!sessionId) return;
-    store.set(sessionHasPendingInteractivePromptAtom(sessionId), false);
-    const current = store.get(sessionPendingPromptsAtom(sessionId));
-    store.set(sessionPendingPromptsAtom(sessionId), current.filter(p => p.promptId !== requestId));
+    if (!sessionId || !requestId) return;
+    store.set(refreshPendingPromptsAtom, sessionId, requestId);
   };
 
   /**
