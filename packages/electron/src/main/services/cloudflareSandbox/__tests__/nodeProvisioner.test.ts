@@ -162,6 +162,69 @@ describe("buildNodeProvisionPlan", () => {
     expect(JSON.parse(plan.files[2].content)).toEqual({ workspaces: [INPUT.workspace] });
   });
 
+  it("keeps the sandbox's files byte-identical to what shipped before the serve-file split", () => {
+    // Golden text taken from the pre-refactor builder (11f674d76). The node reads
+    // these files, so key order, indentation and modes are part of the contract.
+    const plan = buildNodeProvisionPlan({
+      ...INPUT,
+      credential: CREDENTIAL,
+      claudeCredential: CLAUDE_CREDENTIAL,
+    });
+
+    expect(plan.files[0].content).toBe(
+      [
+        "{",
+        '  "databasePath": "./nimbalyst.sqlite",',
+        '  "trust": {',
+        '    "mode": "bypass-all"',
+        "  },",
+        '  "sync": {',
+        '    "serverUrl": "https://sync.nimbalyst.com",',
+        '    "credentialPath": "./node-credential.json",',
+        '    "encryptionKeySeed": "seed-abc",',
+        '    "personalOrgId": "org-7",',
+        '    "personalUserId": "member-9",',
+        '    "deviceId": "sandbox-dep-1",',
+        '    "deviceName": "Cloudflare sandbox"',
+        "  },",
+        '  "workspacesPath": "./workspaces.json"',
+        "}",
+        "",
+      ].join("\n"),
+    );
+    expect(plan.files[1].content).toBe(
+      [
+        "{",
+        '  "nodeId": "node-1",',
+        '  "userId": "member-9",',
+        '  "orgId": "org-7",',
+        '  "refreshToken": "refresh-abc",',
+        '  "refreshExpiresAt": 4000000,',
+        '  "accessToken": "nimnode_v1~kid~payload~sig",',
+        '  "accessTokenExpiresAt": 1900000',
+        "}",
+        "",
+      ].join("\n"),
+    );
+    expect(plan.files[2].content).toBe(
+      [
+        "{",
+        '  "workspaces": [',
+        "    {",
+        '      "projectId": "/Users/me/sources/stravu-editor",',
+        '      "repoUrl": "https://github.com/nimbalyst/nimbalyst.git",',
+        '      "branch": "main",',
+        '      "checkoutDir": "/workspace/stravu-editor"',
+        "    }",
+        "  ]",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    expect(plan.files.map((f) => f.mode)).toEqual([0o600, 0o600, undefined, 0o600]);
+    expect(plan.files[0].content).not.toContain("checkoutRoot");
+  });
+
   it("copies the Claude credential through byte for byte", () => {
     const exotic = '{"claudeAiOauth":{"accessToken":"a","futureField":{"nested":true}}}';
     const plan = buildNodeProvisionPlan({

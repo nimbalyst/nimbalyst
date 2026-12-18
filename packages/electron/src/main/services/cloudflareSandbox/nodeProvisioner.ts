@@ -95,17 +95,31 @@ export function nodeDeviceId(deploymentId: string): string {
   return `sandbox-${deploymentId}`;
 }
 
-/**
- * Build the exact file set for the container.
- *
- * Pure on purpose. The interesting failure here — a config the node cannot
- * read, a credential written to the wrong path — is invisible from the desktop
- * and only shows up as a container that quietly does nothing, so it is worth
- * being able to assert on the bytes directly.
- */
-export function buildNodeProvisionPlan(input: NodeProvisionInput): NodeProvisionPlan {
-  const deviceId = nodeDeviceId(input.deploymentId);
+/** Inputs for the three JSON files `nimbalyst-node serve` reads. */
+export interface NodeServeFilesInput {
+  identity: Pick<NodeSyncIdentity, "serverUrl" | "encryptionKeySeed">;
+  credential: NodeCredential;
+  workspace: NodeWorkspaceMapping;
+  deviceId: string;
+  deviceName: string;
+  /** Written to the config only when set. The sandbox leaves it to the node's default. */
+  checkoutRoot?: string;
+}
 
+/** The node's config, credential and workspace map, each as JSON plus a newline. */
+export interface NodeServeFiles {
+  config: string;
+  credential: string;
+  workspaces: string;
+}
+
+/**
+ * The bytes of the three files a `serve` node reads, independent of where they
+ * end up (the sandbox container or a directory the user copies to a server).
+ *
+ * Pure on purpose: a config the node cannot read is invisible from the desktop.
+ */
+export function buildNodeServeFiles(input: NodeServeFilesInput): NodeServeFiles {
   const config = {
     databasePath: "./nimbalyst.sqlite",
     trust: { mode: "bypass-all" },
@@ -118,10 +132,11 @@ export function buildNodeProvisionPlan(input: NodeProvisionInput): NodeProvision
       // the config disagrees with the token.
       personalOrgId: input.credential.orgId,
       personalUserId: input.credential.userId,
-      deviceId,
-      deviceName: "Cloudflare sandbox",
+      deviceId: input.deviceId,
+      deviceName: input.deviceName,
     },
     workspacesPath: "./workspaces.json",
+    ...(input.checkoutRoot !== undefined ? { checkoutRoot: input.checkoutRoot } : {}),
   };
 
   const credential = {
@@ -137,19 +152,67 @@ export function buildNodeProvisionPlan(input: NodeProvisionInput): NodeProvision
   const workspaces = { workspaces: [{ ...input.workspace }] };
 
   return {
+    config: `${JSON.stringify(config, null, 2)}\n`,
+    credential: `${JSON.stringify(credential, null, 2)}\n`,
+    workspaces: `${JSON.stringify(workspaces, null, 2)}\n`,
+  };
+}
+
+/**
+ * Build the exact file set for the container.
+ *
+ * Pure on purpose. The interesting failure here — a config the node cannot
+ * read, a credential written to the wrong path — is invisible from the desktop
+ * and only shows up as a container that quietly does nothing, so it is worth
+ * being able to assert on the bytes directly.
+ */
+export function buildNodeProvisionPlan(input: NodeProvisionInput): NodeProvisionPlan {
+  const deviceId = nodeDeviceId(input.deploymentId);
+  const serve = buildNodeServeFiles({
+    identity: input.identity,
+    credential: input.credential,
+    workspace: input.workspace,
+    deviceId,
+    deviceName: "Cloudflare sandbox",
+  });
+
+  return {
     deviceId,
     configPath: NODE_CONFIG_PATH,
     // 0600 on all three of the files that carry replayable material. The
     // container runs as one uid today, but a mode that says what the file is
     // costs nothing and survives that changing.
     files: [
-      { path: NODE_CONFIG_PATH, content: `${JSON.stringify(config, null, 2)}\n`, mode: 0o600 },
-      { path: NODE_CREDENTIAL_PATH, content: `${JSON.stringify(credential, null, 2)}\n`, mode: 0o600 },
-      { path: NODE_WORKSPACES_PATH, content: `${JSON.stringify(workspaces, null, 2)}\n` },
+      { path: NODE_CONFIG_PATH, content: serve.config, mode: 0o600 },
+      { path: NODE_CREDENTIAL_PATH, content: serve.credential, mode: 0o600 },
+      { path: NODE_WORKSPACES_PATH, content: serve.workspaces },
       { path: CLAUDE_CREDENTIAL_PATH, content: input.claudeCredential, mode: 0o600 },
     ],
     allowedHosts: extraAllowedHosts(input.workspace.repoUrl),
   };
+}
+
+/**
+ * Refuse a grant that names a different user or org than this desktop.
+ *
+ * The grant decides who the node is. If that is not who this desktop thinks it
+ * is, the node would join a different user's personal rooms, or more likely be
+ * refused with AUTH_MISMATCH and look like a broken node. Which side disagreed
+ * is logged; the ids themselves never are.
+ */
+export function assertGrantIdentity(
+  credential: NodeCredential,
+  identity: NodeSyncIdentity,
+  log: (event: string) => void,
+): void {
+  if (credential.userId !== identity.expectedPersonalUserId) {
+    log("node-grant-identity-mismatch-user");
+    throw new SandboxOperationError("grant-failed", "node-grant-identity-mismatch-user");
+  }
+  if (credential.orgId !== identity.expectedPersonalOrgId) {
+    log("node-grant-identity-mismatch-org");
+    throw new SandboxOperationError("grant-failed", "node-grant-identity-mismatch-org");
+  }
 }
 
 /**
@@ -276,18 +339,7 @@ export async function provisionAndStartNode(
   // to take it back down, or the user is left paying for a live credential that
   // nothing on this desktop knows about.
   try {
-    // The grant decides who the node is. If that is not who this desktop thinks
-    // it is, the node would join a different user's personal rooms, or more
-    // likely be refused with AUTH_MISMATCH and look like a broken sandbox.
-    // Which side disagreed is logged; the ids themselves never are.
-    if (credential.userId !== input.identity.expectedPersonalUserId) {
-      log("node-grant-identity-mismatch-user");
-      throw new SandboxOperationError("grant-failed", "node-grant-identity-mismatch-user");
-    }
-    if (credential.orgId !== input.identity.expectedPersonalOrgId) {
-      log("node-grant-identity-mismatch-org");
-      throw new SandboxOperationError("grant-failed", "node-grant-identity-mismatch-org");
-    }
+    assertGrantIdentity(credential, input.identity, log);
 
     const plan = buildNodeProvisionPlan({ ...input, credential, claudeCredential });
 
@@ -427,12 +479,12 @@ export function toHttpsRemote(remote: string): string {
   return parsed.toString().replace(/\/$/, "");
 }
 
-/** `/Users/me/sources/stravu-editor` -> `/workspace/stravu-editor`. */
-export function checkoutDirFor(workspacePath: string): string {
+/** `/Users/me/sources/stravu-editor` -> `<root>/stravu-editor` (root defaults to `/workspace`). */
+export function checkoutDirFor(workspacePath: string, root = "/workspace"): string {
   const segments = workspacePath.split(/[\\/]+/).filter(Boolean);
   const base = segments[segments.length - 1] ?? "workspace";
   const slug = base.replace(/[^A-Za-z0-9._-]/g, "-").replace(/^[-.]+/, "") || "workspace";
-  return `/workspace/${slug}`;
+  return `${root.replace(/\/+$/, "")}/${slug}`;
 }
 
 export interface WorkspaceGitReader {

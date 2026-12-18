@@ -25,6 +25,12 @@ import {
   type WakeRequest,
 } from "../../shared/cloudflareSandbox";
 import { getCloudflareSandboxService } from "../services/cloudflareSandbox/CloudflareSandboxService";
+import {
+  SELF_HOSTED_NODE_CHANNELS,
+  type ExportSelfHostedNodeRequest,
+  type RemoveSelfHostedNodeRequest,
+} from "../../shared/selfHostedNode";
+import { getSelfHostedNodeService } from "../services/selfHostedNode/selfHostedNode";
 
 export function registerCloudflareSandboxHandlers(): void {
   app.on("will-quit", killInFlightHelpers);
@@ -100,5 +106,23 @@ export function registerCloudflareSandboxHandlers(): void {
     CLOUDFLARE_SANDBOX_CHANNELS.startRemoteSession,
     (_event, request: StartRemoteSessionRequest) =>
       service().startRemoteSession(request)
+  );
+
+  // "Your own server": same grant, files exported for a machine the user owns.
+  // Registered here because the panel that drives it lives next to the sandbox.
+  safeHandle(SELF_HOSTED_NODE_CHANNELS.list, () =>
+    getSelfHostedNodeService().list()
+  );
+
+  safeHandle(
+    SELF_HOSTED_NODE_CHANNELS.export,
+    (_event, request: ExportSelfHostedNodeRequest) =>
+      getSelfHostedNodeService().exportBundle(request)
+  );
+
+  safeHandle(
+    SELF_HOSTED_NODE_CHANNELS.remove,
+    (_event, request: RemoveSelfHostedNodeRequest) =>
+      getSelfHostedNodeService().remove(request)
   );
 }
