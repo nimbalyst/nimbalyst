@@ -10,17 +10,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as os from 'os';
 import * as path from 'path';
 import { createHash } from 'crypto';
-import { chmod, mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'fs/promises';
+import { chmod, mkdtemp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'fs/promises';
 
-// readFile passes through, so a test can fail one path with the EACCES Node gives where chmod cannot (root, Windows).
+// readFile and writeFile pass through, so a test can fail one path with the EACCES Node gives where chmod cannot
+// (root, Windows), or hold one call in progress.
 const { fsMock, buildFsMock } = vi.hoisted(() => {
-  const fsMock = { real: null as any, readFile: null as any, module: null as Record<string, unknown> | null };
+  const fsMock = { real: null as any, readFile: null as any, realWriteFile: null as any, writeFile: null as any, module: null as Record<string, unknown> | null };
   const buildFsMock = async (importOriginal: () => Promise<Record<string, any>>) => {
     if (fsMock.module) return fsMock.module;
     const real = await importOriginal();
     fsMock.real = real.readFile;
     fsMock.readFile = vi.fn(real.readFile);
-    fsMock.module = { ...real, readFile: fsMock.readFile, default: { ...real.default, readFile: fsMock.readFile } };
+    fsMock.realWriteFile = real.writeFile;
+    fsMock.writeFile = vi.fn(real.writeFile);
+    const spies = { readFile: fsMock.readFile, writeFile: fsMock.writeFile };
+    fsMock.module = { ...real, ...spies, default: { ...real.default, ...spies } };
     return fsMock.module;
   };
   return { fsMock, buildFsMock };
@@ -102,9 +106,11 @@ describe('project file sync inside a Local wiki', () => {
 
   afterEach(async () => {
     fsMock.readFile.mockImplementation(fsMock.real);
+    fsMock.writeFile.mockImplementation(fsMock.realWriteFile);
     for (const p of locked.splice(0)) await chmod(p, 0o644).catch(() => undefined);
     service.shutdown();
     await rm(ws, { recursive: true, force: true });
+    await rm(`${ws}-moved`, { recursive: true, force: true });
   });
 
   const noChmod = process.getuid?.() === 0 || process.platform === 'win32';
@@ -600,6 +606,83 @@ describe('project file sync inside a Local wiki', () => {
 
     expect((await readdir(wiki)).filter((n) => n.endsWith('.md'))).toEqual(['Apple.md']);
     expect(deleteFile).toHaveBeenCalledWith('proj', old.syncId);
+  });
+
+  /** The first `spy` call for `target` waits until `open()`; `reached` resolves when it does. */
+  function holdFirst(spy: ReturnType<typeof vi.fn>, real: (...args: any[]) => any, target: string) {
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    let reach!: () => void;
+    const reached = new Promise<void>((resolve) => { reach = resolve; });
+    let seen = false;
+    const previous = (spy.getMockImplementation() ?? real) as (...args: unknown[]) => unknown;
+    spy.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+      if (String(p) === target && !seen) {
+        seen = true;
+        reach();
+        await gate;
+      }
+      return previous(p, ...rest);
+    });
+    return { reached, open };
+  }
+
+  /** Zebra.md synced at A, then renamed to Apple.md here while sync was not running (as above). */
+  async function movedHere() {
+    const old = await seedSynced(`${WIKI}/Zebra.md`, page(ID));
+    await rm(old.abs);
+    await writeFile(path.join(wiki, 'Apple.md'), page(ID), 'utf-8');
+    return { ...old, a: remoteFile(`${WIKI}/Zebra.md`, page(ID)), b: remoteFile(`${WIKI}/Zebra.md`, page(ID, '# Zebra\n\nNewer, from the phone.\n')) };
+  }
+  const offerNew = (file: ReturnType<typeof remoteFile>) => (service as any).handleSyncResponse('proj', {
+    updatedFiles: [], newFiles: [file], deletedSyncIds: [], needFromClient: [], yjsUpdates: [],
+  });
+
+  it('FU-32 (A5): a newer version arriving during the moved-away look of the old path, and still being written, stops its delete', async () => {
+    const zebra = await movedHere();
+    const apple = path.join(wiki, 'Apple.md');
+    const looking = holdFirst(fsMock.readFile, fsMock.real, apple); // the move rules read the page that carries the id
+    const fromResponse = offerNew(zebra.a);
+    await looking.reached;
+    const writing = holdFirst(fsMock.writeFile, fsMock.realWriteFile, zebra.abs);
+    const fromPhone = (service as any).handleRemoteFileUpdate('proj', zebra.b);
+    await writing.reached; // B is being written, not failed: no record of an unwritten version stands
+    looking.open();
+    await fromResponse;
+    expect(deleteFile).not.toHaveBeenCalled();
+    writing.open();
+    await fromPhone;
+    expect(deleteFile).not.toHaveBeenCalled();
+    expect(await readFile(zebra.abs, 'utf-8')).toBe(zebra.b.content);
+  });
+
+  it('FU-19 (moved away): with a newer version of the old path that could not be written here, its moved-away delete is refused and nothing is written back', async () => {
+    const zebra = await movedHere();
+    fsMock.writeFile.mockImplementation(async (p: unknown, ...rest: unknown[]) => {
+      if (String(p) === zebra.abs) throw Object.assign(new Error(`ENOSPC: no space left on device, write`), { code: 'ENOSPC', errno: -28, syscall: 'write' });
+      return fsMock.realWriteFile(p, ...rest);
+    });
+    expect(await (service as any).writeRemoteFileToDisk('proj', ws, zebra.b)).toBe('failed');
+    fsMock.writeFile.mockImplementation(fsMock.realWriteFile);
+    const holds = vi.spyOn(service as any, 'holdDelete');
+    await offerNew(zebra.a);
+    expect(deleteFile).not.toHaveBeenCalled();
+    expect(holds).not.toHaveBeenCalled();
+    expect((await readdir(wiki)).filter((n) => n.endsWith('.md'))).toEqual(['Apple.md']);
+    expect(await trashEntries()).toEqual([]);
+  });
+
+  it('FU-6 (e): a remote delete of a page that moved, in a workspace replaced at its path, moves nothing to the wiki trash', async () => {
+    const old = await seedSynced(`${WIKI}/Zebra.md`, page(ID));
+    await (service as any).buildManifest(ws, 'proj', { seedBaseline: true }); // the first sweep remembers the folder
+    await rename(ws, `${ws}-moved`);
+    await mkdir(wiki, { recursive: true }); // a re-clone: the same pages, older or not, in a new folder
+    await writeFile(path.join(wiki, '.nimbalyst-wiki.yaml'), 'formatVersion: 1\n');
+    await writeFile(old.abs, page(ID), 'utf-8');
+    await writeFile(path.join(wiki, 'Apple.md'), page(ID), 'utf-8');
+    await (service as any).handleRemoteFileDelete('proj', old.syncId);
+    expect(await trashEntries()).toEqual([]);
+    expect((await readdir(wiki)).filter((n) => n.endsWith('.md')).sort()).toEqual(['Apple.md', 'Zebra.md']);
   });
 
   for (const [how, skip] of [['chmod', noChmod], ['injected', false]] as const) {
