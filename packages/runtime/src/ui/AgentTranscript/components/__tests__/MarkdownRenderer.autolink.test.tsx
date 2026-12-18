@@ -52,6 +52,37 @@ describe('MarkdownRenderer file-path autolinking', () => {
     expect(onOpenFile).toHaveBeenCalledWith('packages/a/foo.ts', undefined);
   });
 
+  // A markdown link with a relative href used to render as an external link
+  // (`target="_blank"`), which the app's window-open guard denies: no tab, no
+  // error. It now opens like an autolinked bare path.
+  it('opens a markdown link with a relative file href in the app', () => {
+    const onOpenFile = vi.fn();
+    render(
+      <MarkdownRenderer
+        content="See [the plan](local-dev/plans/x.md:12) and [notes](./notes.md#todo)."
+        onOpenFile={onOpenFile}
+      />,
+    );
+
+    const plan = screen.getByText('the plan');
+    expect(plan.getAttribute('target')).toBeNull();
+    fireEvent.click(plan);
+    expect(onOpenFile).toHaveBeenLastCalledWith('local-dev/plans/x.md', { line: 12 });
+
+    fireEvent.click(screen.getByText('notes'));
+    expect(onOpenFile).toHaveBeenLastCalledWith('notes.md', { anchor: 'todo' });
+  });
+
+  it('keeps a relative href that is not a file path an external link', () => {
+    const onOpenFile = vi.fn();
+    render(<MarkdownRenderer content="Read [the docs](docs) first." onOpenFile={onOpenFile} />);
+
+    const link = screen.getByText('the docs');
+    expect(link.getAttribute('target')).toBe('_blank');
+    fireEvent.click(link);
+    expect(onOpenFile).not.toHaveBeenCalled();
+  });
+
   it('does NOT autolink paths inside fenced code blocks', () => {
     const onOpenFile = vi.fn();
     const { container } = render(
