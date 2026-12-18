@@ -136,9 +136,11 @@ test('relative file links open a tab like absolute links', async () => {
   await attachScreenshot('relative-links');
 });
 
-// A link to a file that is not there must say so, as an absolute link does,
-// not do nothing.
-test('a relative link to a missing file reports it like an absolute one', async () => {
+// A link to a file that is not there does what an absolute link to a missing
+// file does, instead of nothing. In an agent session that is a tab that opens
+// and closes again at once, with no toast (absolute links behave so on main
+// too), so what appears is recorded as it happens, not polled for.
+test('a relative link to a missing file does what an absolute one does', async () => {
   const absoluteMissing = path.join(workspacePath, PLANS, 'MISSING-ABS.md');
   await openSeededSession(
     'Missing links',
@@ -151,32 +153,42 @@ test('a relative link to a missing file reports it like an absolute one', async 
     ].join('\n'),
   );
 
-  // A toast naming the file, or a tab for it: whichever an absolute link gives.
-  const notice = (name: string) =>
-    page.locator('.error-toast', { hasText: name }).or(tab(name)).first();
-  // What the user sees, with the file name taken out so the two links compare.
-  const seen = async (name: string) => {
-    const toasts = await page.locator('.error-toast', { hasText: name }).allInnerTexts();
-    return {
-      toasts: toasts.map((text) => text.replaceAll(name, '<file>')),
-      tabs: await tab(name).count(),
+  // Every tab title and toast text that appears from now on.
+  await page.evaluate((tabs) => {
+    const w = window as unknown as { __relLinksSeen: string[] };
+    w.__relLinksSeen = [];
+    const record = () => {
+      for (const el of document.querySelectorAll(`${tabs} .tab-title, .error-toast`)) {
+        const text = `${el.classList.contains('error-toast') ? 'toast' : 'tab'}: ${(el as HTMLElement).innerText}`;
+        if (!w.__relLinksSeen.includes(text)) w.__relLinksSeen.push(text);
+      }
     };
+    new MutationObserver(record).observe(document.body, { childList: true, subtree: true, characterData: true });
+  }, TABS);
+  const seen = async (name: string) => {
+    const all = await page.evaluate(() => (window as unknown as { __relLinksSeen: string[] }).__relLinksSeen);
+    return all.filter((text) => text.includes(name)).map((text) => text.replaceAll(name, '<file>'));
   };
 
   await clickLink('MISSING-ABS');
-  await expect(notice('MISSING-ABS.md'), 'an absolute link to a missing file shows something').toBeVisible({
-    timeout: 5000,
-  });
-  const absolute = await seen('MISSING-ABS.md');
-  console.log(`[relative-links] absolute missing link shows ${JSON.stringify(absolute)}`);
+  await expect
+    .poll(() => seen('MISSING-ABS.md'), { message: 'an absolute link to a missing file shows something', timeout: 5000 })
+    .not.toEqual([]);
+  // Let it settle: the tab closes again, a toast stays a few seconds.
+  await page.waitForTimeout(1500);
+  const absolute = { seen: await seen('MISSING-ABS.md'), tabsLeft: await tab('MISSING-ABS.md').count() };
+  console.log(`[relative-links] absolute missing link: ${JSON.stringify(absolute)}`);
 
   await clickLink('MISSING-REL');
-  await expect(notice('MISSING-REL.md'), 'a relative link to a missing file shows something').toBeVisible({
-    timeout: 5000,
-  });
+  await expect
+    .poll(() => seen('MISSING-REL.md'), { message: 'a relative link to a missing file shows something', timeout: 5000 })
+    .not.toEqual([]);
+  // Same outcome; a toast would carry the joined path, so it also checks the folder.
+  await expect
+    .poll(async () => ({ seen: await seen('MISSING-REL.md'), tabsLeft: await tab('MISSING-REL.md').count() }), {
+      timeout: 5000,
+    })
+    .toEqual(absolute);
+  console.log(`[relative-links] relative missing link: ${JSON.stringify(await seen('MISSING-REL.md'))}`);
   await attachScreenshot('missing-links');
-  const relative = await seen('MISSING-REL.md');
-  console.log(`[relative-links] relative missing link shows ${JSON.stringify(relative)}`);
-  // Same toast, down to the folder it looked in.
-  expect(relative).toEqual(absolute);
 });
