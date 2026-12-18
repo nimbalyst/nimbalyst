@@ -59,6 +59,7 @@
     "@excalidraw/excalidraw": "0.18.1",
     "@floating-ui/react": "^0.27.19",
     "@huggingface/transformers": "^3.8.1",
+    "@modelcontextprotocol/ext-apps": "1.1.2",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@monaco-editor/react": "^4.7.0",
     "@nimbalyst/collab-adapters": "workspace:*",

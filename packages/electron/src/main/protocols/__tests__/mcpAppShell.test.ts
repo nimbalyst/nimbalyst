@@ -1,0 +1,558 @@
+// @vitest-environment node
+import { EventEmitter } from 'node:events';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { ClaudeMcpAppCapture, mcpAppRecords } from '@nimbalyst/runtime/ai/server/providers/claudeCode/mcpAppCapture';
+import type { McpAppCall, McpAppDisplay } from '../../../shared/mcpAppDisplay';
+import { applySessionArchivePin } from '../../mcp/sessionBoardArchivePin';
+import { createPGLiteSessionStore } from '../../services/PGLiteSessionStore';
+
+const mocks = vi.hoisted(() => ({
+  handlers: new Map<string, (...args: any[]) => any>(),
+  on: vi.fn(),
+  resolveHost: vi.fn<(host: string) => Promise<Electron.ResolvedHost>>(),
+  request: undefined as undefined | ((details: Record<string, unknown>, callback: (reply: unknown) => void) => void),
+  urls: [] as string[],
+  sendUrls: [] as string[],
+  beforeSend: undefined as undefined | ((details: { id: number }, reply: (result: unknown) => void) => void),
+  headers: undefined as undefined | ((details: { id: number }, reply: (result: unknown) => void) => void),
+  responseUrls: [] as string[],
+  completed: undefined as undefined | ((details: { id: number }) => void),
+  error: undefined as undefined | ((details: { id: number }) => void),
+}));
+vi.mock('electron', async () => ({
+  app: {
+    ...(await import('../../../../test-stubs/privateUserData')).testApp,
+    on: mocks.on,
+  },
+  session: {
+    defaultSession: { resolveHost: mocks.resolveHost, webRequest: {
+      onBeforeRequest: (filter: Electron.WebRequestFilter | null, callback: typeof mocks.request) => {
+        mocks.urls = filter?.urls ?? [];
+        mocks.request = callback;
+      },
+      onBeforeSendHeaders: (filter: Electron.WebRequestFilter | null, callback: typeof mocks.beforeSend) => {
+        mocks.sendUrls = filter?.urls ?? [];
+        mocks.beforeSend = callback;
+      },
+      onHeadersReceived: (filter: Electron.WebRequestFilter | null, callback: typeof mocks.headers) => {
+        mocks.responseUrls = filter?.urls ?? [];
+        mocks.headers = callback;
+      },
+      onCompleted: (_filter: Electron.WebRequestFilter | null, callback: typeof mocks.completed) => { mocks.completed = callback; },
+      onErrorOccurred: (_filter: Electron.WebRequestFilter | null, callback: typeof mocks.error) => { mocks.error = callback; },
+    } },
+  },
+}));
+vi.mock('../../utils/ipcRegistry', () => ({
+  safeHandle: (channel: string, handler: (...args: any[]) => any) => { mocks.handlers.set(channel, handler); },
+}));
+
+import { installMcpAppNavigationGuard, mcpAppShellResponse, registerMcpAppDisplay } from '../mcpAppShell';
+import { defaultSessionRequestGuards } from '../defaultSessionRequestGuards';
+
+const top = {
+  frames: [] as Array<{ url: string; frameTreeNodeId: number }>,
+  framesInSubtree: [] as Array<{ url: string; frameTreeNodeId: number; processId: number; routingId: number }>,
+};
+const owner = Object.assign(new EventEmitter(), { id: 12, mainFrame: top, isDestroyed: () => false, send: vi.fn() });
+const event = { sender: owner, senderFrame: top };
+const scope = (callId: string, sessionId = 's'): McpAppCall => ({
+  workspacePath: '/project', sessionId, toolName: 'mcp__fixture__show', callId,
+});
+beforeAll(() => registerMcpAppDisplay(() => owner as never));
+beforeEach(() => vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] }));
+afterEach(() => {
+  vi.advanceTimersByTime(2_001);
+  vi.useRealTimers();
+});
+
+function setupNetworkFrame(sessionId: string, transport: 'remote' | 'stdio') {
+  const callId = transport;
+  const call = scope(callId, sessionId);
+  const entry = mcpAppRecords.begin(call, Symbol())!;
+  mcpAppRecords.publish(entry, {
+    ...call, serverName: 'fixture', serverIdentity: 'test-server', serverTransport: transport, resourceUri: 'ui://fixture/view',
+    html: '<p>Test</p>', input: {}, result: { content: [] },
+    csp: { connectDomains: ['https://resolved.example.test', 'wss://*.allowed.example.test'],
+      resourceDomains: ['https://assets.example.test'] },
+  });
+  const display = mocks.handlers.get('mcp-app:open')!(event, call) as McpAppDisplay;
+  mocks.request!({ url: display.url, webContentsId: owner.id, resourceType: 'subFrame' }, vi.fn());
+  expect(mcpAppShellResponse(new URL(display.url))?.status).toBe(200);
+  return display.url;
+}
+
+const addresses = (...ips: string[]): Electron.ResolvedHost => ({
+  endpoints: ips.map(address => ({ address, family: address.includes(':') ? 'ipv6' : 'ipv4' })),
+});
+
+let nextId = 0;
+function request(source: string | null, url = 'https://resolved.example.test/path', id = ++nextId) {
+  return new Promise(resolve => mocks.request!({
+    id, url, webContentsId: owner.id, initiatorOrigin: 'null', frame: source && { url: source },
+  }, resolve));
+}
+
+function matchesFilter(url: string, patterns: string[]) {
+  return patterns.some(pattern => pattern === '<all_urls>' || url.startsWith(pattern.split('*')[0]));
+}
+
+it('binds each shell response and private payload to its own app, window and first frame generation', async () => {
+  const other = { ...owner, id: 13 };
+  const open = mocks.handlers.get('mcp-app:open')!;
+  const connect = mocks.handlers.get('mcp-app:connect')!;
+  const shellRequest = (display: McpAppDisplay, webContentsId: number, resourceType = 'subFrame') => {
+    const callback = vi.fn();
+    mocks.request!({ url: display.url, webContentsId, resourceType }, callback);
+    return callback.mock.calls[0][0];
+  };
+
+  for (const [callId, domain, serverTransport] of [
+    ['first', 'https://first.test', 'remote'], ['second', 'https://second.test', 'stdio'],
+  ] as const) {
+    const call = scope(callId);
+    const entry = mcpAppRecords.begin(call, Symbol())!;
+    mcpAppRecords.publish(entry, {
+      ...call, serverName: 'fixture', serverIdentity: 'test-server', serverTransport, resourceUri: 'ui://fixture/view',
+      html: '<p>' + callId + '</p>', csp: { connectDomains: [domain] }, input: { callId },
+      result: { content: [{ type: 'text', text: 'Visible text' }] },
+    });
+  }
+
+  const first = open(event, scope('first')) as McpAppDisplay;
+  const second = open(event, scope('second')) as McpAppDisplay;
+  expect(first.handle).not.toBe(second.handle);
+  expect(open({ ...event, sender: other }, scope('first'))).toBeNull();
+  expect(open({ ...event, senderFrame: {} }, scope('first'))).toBeNull();
+  expect(shellRequest(first, other.id)).toEqual({ cancel: true });
+  expect(shellRequest(first, owner.id, 'mainFrame')).toEqual({ cancel: true });
+  expect(mcpAppShellResponse(new URL(first.url))?.status).toBe(404);
+
+  expect(shellRequest(first, owner.id)).toEqual({});
+  expect(shellRequest(second, owner.id)).toEqual({});
+  const firstPage = mcpAppShellResponse(new URL(first.url))!;
+  const secondPage = mcpAppShellResponse(new URL(second.url))!;
+  expect(await firstPage.text()).toBe('<p>first</p>');
+  expect(firstPage.headers.get('Content-Security-Policy')).toContain('connect-src https://first.test;');
+  expect(firstPage.headers.get('Content-Security-Policy')).not.toContain('second.test');
+  expect(secondPage.headers.get('Content-Security-Policy')).toContain('connect-src https://second.test;');
+  expect(secondPage.headers.get('Content-Security-Policy')).not.toContain('first.test');
+  expect(mcpAppShellResponse(new URL(first.url))?.status).toBe(404);
+  expect(shellRequest(first, owner.id)).toEqual({ cancel: true });
+
+  top.frames = [{ url: first.url, frameTreeNodeId: 111 }, { url: second.url, frameTreeNodeId: 222 }];
+  expect(connect(event, scope('second'), first.handle)).toBeNull();
+  expect(connect(event, scope('first'), first.handle)).toMatchObject({ input: { callId: 'first' } });
+  top.frames[0] = { url: first.url, frameTreeNodeId: 333 };
+  expect(connect(event, scope('first'), first.handle)).toBeNull();
+
+  mcpAppRecords.revokeSession('s');
+  expect(connect(event, scope('second'), second.handle)).toBeNull();
+  expect(owner.send).toHaveBeenCalledWith('mcp-app:changed', {
+    sessionId: 's', callId: 'second', handle: second.handle,
+  });
+});
+
+it('checks each remote request with the session resolver and leaves stdio and other frames alone', async () => {
+  const remote = setupNetworkFrame('network', 'remote');
+  const stdio = setupNetworkFrame('network', 'stdio');
+  mocks.resolveHost.mockClear()
+    .mockResolvedValueOnce(addresses('93.184.215.14'))
+    .mockResolvedValueOnce(addresses('93.184.215.14', '::ffff:127.0.0.1'))
+    .mockRejectedValueOnce(new Error('DNS error'));
+  expect(await request(stdio)).toEqual({});
+  expect(await request('https://renderer.example.test')).toEqual({});
+  expect(mocks.resolveHost).not.toHaveBeenCalled();
+  expect(await request(remote)).toEqual({});
+  mocks.completed?.({ id: nextId });
+  expect(await request(remote)).toEqual({ cancel: true });
+  mocks.error?.({ id: nextId });
+  expect(await request(remote, 'wss://child.example.test/socket')).toEqual({ cancel: true });
+  mocks.error?.({ id: nextId });
+  expect(await request(`${remote}#changed`)).toEqual({ cancel: true });
+  expect(mocks.resolveHost.mock.calls).toEqual([
+    ['resolved.example.test'], ['resolved.example.test'], ['child.example.test'],
+  ]);
+  mcpAppRecords.revokeSession('network');
+  expect(await request(remote)).toEqual({ cancel: true });
+});
+
+it('delivers zero ordinary requests to main before a remote shell opens and after the last grace period', async () => {
+  const deliverOrdinaryRequests = async () => {
+    let delivered = 0;
+    for (let index = 0; index < 20; index++) {
+      const url = `https://renderer.example.test/image-${index}`;
+      if (matchesFilter(url, mocks.urls)) {
+        delivered++;
+        expect(await request('https://renderer.example.test', url)).toEqual({});
+      }
+    }
+    return delivered;
+  };
+  setupNetworkFrame('idle-stdio', 'stdio');
+  expect(await deliverOrdinaryRequests()).toBe(0);
+  expect(mocks.responseUrls).toEqual([]);
+  setupNetworkFrame('active-one', 'remote');
+  setupNetworkFrame('active-two', 'remote');
+  expect(await deliverOrdinaryRequests()).toBe(20);
+  mcpAppRecords.revokeSession('active-one');
+  vi.advanceTimersByTime(2_001);
+  expect(await deliverOrdinaryRequests()).toBe(20);
+  mcpAppRecords.revokeSession('active-two');
+  expect(await deliverOrdinaryRequests()).toBe(20);
+  vi.advanceTimersByTime(2_001);
+  expect(await deliverOrdinaryRequests()).toBe(0);
+  expect(mocks.responseUrls).toEqual([]);
+  mcpAppRecords.revokeSession('idle-stdio');
+});
+
+it('delivers zero ordinary requests to either blocking header hook while a remote app has a protected request', async () => {
+  const remote = setupNetworkFrame('open-header-filters', 'remote');
+  const protectedId = ++nextId;
+  mocks.resolveHost.mockResolvedValueOnce(addresses('93.184.215.14'));
+  expect(await request(remote, undefined, protectedId)).toEqual({});
+  try {
+    const beforeSend = vi.fn(mocks.beforeSend);
+    const headers = vi.fn(mocks.headers);
+    for (let index = 0; index < 20; index++) {
+      const url = `https://renderer.example.test/image-${index}`;
+      const id = ++nextId;
+      if (matchesFilter(url, mocks.sendUrls)) beforeSend({ id }, vi.fn());
+      if (matchesFilter(url, mocks.responseUrls)) headers({ id }, vi.fn());
+    }
+    expect(beforeSend).not.toHaveBeenCalled();
+    expect(headers).not.toHaveBeenCalled();
+    expect(mocks.sendUrls).toEqual(['https://resolved.example.test/*']);
+    expect(mocks.responseUrls).toEqual(['https://resolved.example.test/*']);
+  } finally {
+    mocks.completed?.({ id: protectedId });
+    mcpAppRecords.revokeSession('open-header-filters');
+  }
+});
+
+it('cancels an approved redirect followed to another declared host after its shell grace expires', async () => {
+  const remote = setupNetworkFrame('late-redirect', 'remote');
+  const id = ++nextId;
+  mocks.resolveHost.mockResolvedValueOnce(addresses('93.184.215.14'));
+  expect(await request(remote, undefined, id)).toEqual({});
+  const approved = vi.fn();
+  mocks.headers?.({ id }, approved);
+  expect(approved).toHaveBeenCalledExactlyOnceWith({});
+  mcpAppRecords.revokeSession('late-redirect');
+  vi.advanceTimersByTime(2_001);
+  const redirect = 'https://assets.example.test/redirect-target';
+  try {
+    const decision = matchesFilter(redirect, mocks.urls) ? await request(null, redirect, id) : undefined;
+    expect(decision).toEqual({ cancel: true });
+  } finally {
+    mocks.error?.({ id });
+  }
+  expect(matchesFilter(redirect, mocks.urls)).toBe(false);
+});
+
+it('cancels an unattributed DNS check before a public answer that arrives after retirement grace', async () => {
+  setupNetworkFrame('pending-null-frame', 'remote');
+  const id = ++nextId;
+  const resolution = Promise.withResolvers<Electron.ResolvedHost>();
+  mocks.resolveHost.mockClear().mockReturnValueOnce(resolution.promise);
+  const reply = vi.fn();
+  mocks.request!({
+    id, url: 'https://resolved.example.test/path', frame: null, webContentsId: owner.id, initiatorOrigin: 'null',
+  }, reply);
+  expect(mocks.resolveHost).toHaveBeenCalledTimes(1);
+  mcpAppRecords.revokeSession('pending-null-frame');
+  await vi.advanceTimersByTimeAsync(2_001);
+  const repliesBeforeAnswer = reply.mock.calls.slice();
+  resolution.resolve(addresses('93.184.215.14'));
+  await vi.advanceTimersByTimeAsync(0);
+  mocks.error?.({ id });
+  expect(reply).toHaveBeenCalledExactlyOnceWith({ cancel: true });
+  expect(repliesBeforeAnswer).toEqual([[{ cancel: true }]]);
+});
+
+it('lets a main-process request through while an app DNS check for the same host is pending', async () => {
+  const sessionId = 'main-process-during-dns';
+  setupNetworkFrame(sessionId, 'remote');
+  const resolution = Promise.withResolvers<Electron.ResolvedHost>();
+  mocks.resolveHost.mockClear().mockReturnValue(resolution.promise);
+  const appRequest = request(null);
+  const id = ++nextId;
+  const reply = vi.fn();
+  mocks.request!({ id, url: 'https://resolved.example.test/path', frame: null }, reply);
+  const repliesBeforeRetirement = reply.mock.calls.slice();
+  mcpAppRecords.revokeSession(sessionId);
+  await expect(appRequest).resolves.toEqual({ cancel: true });
+  resolution.resolve(addresses('93.184.215.14'));
+  await resolution.promise;
+  await vi.advanceTimersByTimeAsync(0);
+  mocks.completed?.({ id });
+  expect(repliesBeforeRetirement).toEqual([[{}]]);
+  expect(reply).toHaveBeenCalledExactlyOnceWith({});
+  expect(mocks.resolveHost).toHaveBeenCalledTimes(1);
+});
+
+it('allows main-process response headers after a remote app using the same host retires', async () => {
+  const sessionId = 'main-process-before-headers';
+  setupNetworkFrame(sessionId, 'remote');
+  mocks.resolveHost.mockClear().mockResolvedValue(addresses('93.184.215.14'));
+  const appId = ++nextId;
+  const mainId = ++nextId;
+  expect(await request(null, undefined, appId)).toEqual({});
+  const mainRequest = await new Promise(resolve => mocks.request!({
+    id: mainId, url: 'https://resolved.example.test/path', frame: null,
+  }, resolve));
+  expect(mainRequest).toEqual({});
+  mcpAppRecords.revokeSession(sessionId);
+  const mainReply = vi.fn();
+  const appReply = vi.fn();
+  mocks.headers?.({ id: mainId }, mainReply);
+  mocks.completed?.({ id: mainId });
+  mocks.headers?.({ id: appId }, appReply);
+  expect(mainReply).toHaveBeenCalledExactlyOnceWith({});
+  expect(appReply).toHaveBeenCalledExactlyOnceWith({ cancel: true });
+  expect(mocks.resolveHost).toHaveBeenCalledTimes(1);
+});
+
+it('skips frame-less requests with missing or non-opaque initiators or a foreign window', async () => {
+  const sessionId = 'unrelated-window-or-origin';
+  setupNetworkFrame(sessionId, 'remote');
+  mocks.resolveHost.mockClear().mockResolvedValue(addresses('127.0.0.1'));
+  const foreign = [
+    { webContentsId: owner.id, initiatorOrigin: 'https://renderer.example.test' },
+    { webContentsId: owner.id },
+    { webContentsId: owner.id + 1, initiatorOrigin: 'null' },
+  ];
+  try {
+    for (const attribution of foreign) {
+      const id = ++nextId;
+      const decision = await new Promise(resolve => mocks.request!({
+        id, url: 'https://resolved.example.test/path', frame: null, ...attribution,
+      }, resolve));
+      expect(decision).toEqual({});
+    }
+    expect(mocks.resolveHost).not.toHaveBeenCalled();
+  } finally {
+    mcpAppRecords.revokeSession(sessionId);
+  }
+});
+
+it.each([
+  { outcome: 'allows a public destination', address: '93.184.215.14', decision: {} },
+  { outcome: 'cancels a loopback destination', address: '127.0.0.1', decision: { cancel: true } },
+])('checks an opaque request without a frame or window ID and $outcome', async ({ address, decision }) => {
+  const sessionId = 'opaque-without-window';
+  setupNetworkFrame(sessionId, 'remote');
+  mocks.resolveHost.mockClear().mockResolvedValueOnce(addresses(address));
+  const id = ++nextId;
+  try {
+    const reply = await new Promise(resolve => mocks.request!({
+      id, url: 'https://resolved.example.test/path', frame: null, initiatorOrigin: 'null',
+    }, resolve));
+    expect(reply).toEqual(decision);
+    expect(mocks.resolveHost).toHaveBeenCalledExactlyOnceWith('resolved.example.test');
+  } finally {
+    mocks.resolveHost.mockReset();
+    mocks.completed?.({ id });
+    mcpAppRecords.revokeSession(sessionId);
+  }
+});
+
+it('keeps ownership across redirects without a frame and checks declared hosts when attribution is missing', async () => {
+  const remote = setupNetworkFrame('attribution', 'remote');
+  mocks.resolveHost.mockClear().mockResolvedValue(addresses('127.0.0.1'))
+    .mockResolvedValueOnce(addresses('93.184.215.14'))
+    .mockResolvedValueOnce(addresses('93.184.215.14'));
+  const missingFrameId = ++nextId;
+  const changedFrameId = ++nextId;
+  expect(await request(remote, undefined, missingFrameId)).toEqual({});
+  expect(await request(remote, undefined, changedFrameId)).toEqual({});
+  expect(await request(null, 'https://redirect.example.test/path', missingFrameId)).toEqual({ cancel: true });
+  expect(await request('https://unrelated.example.test', 'https://another.example.test/path', changedFrameId)).toEqual({ cancel: true });
+  expect(await request(null, 'https://redirect.example.test/path', missingFrameId)).toEqual({});
+  expect(await request(null)).toEqual({ cancel: true });
+  expect(await request(null, 'wss://child.allowed.example.test/socket')).toEqual({ cancel: true });
+  expect(await request(null, 'https://assets.example.test/image')).toEqual({ cancel: true });
+  expect(await request(null, 'wss://notallowed.example.test/socket')).toEqual({});
+  expect(await request(null, 'wss://allowed.example.test/socket')).toEqual({});
+  expect(mocks.resolveHost.mock.calls.flat()).toEqual([
+    'resolved.example.test', 'resolved.example.test', 'redirect.example.test', 'another.example.test', 'resolved.example.test',
+    'child.allowed.example.test', 'assets.example.test',
+  ]);
+  mcpAppRecords.revokeSession('attribution');
+  expect(await request(null)).toEqual({ cancel: true });
+});
+
+it('cancels held checks immediately on retirement and rejects headers from an already released request', async () => {
+  const remote = setupNetworkFrame('retirement', 'remote');
+  const unsentId = ++nextId;
+  const releasedId = ++nextId;
+  mocks.resolveHost.mockResolvedValueOnce(addresses('93.184.215.14'));
+  expect(await request(remote, undefined, unsentId)).toEqual({});
+  mocks.resolveHost.mockResolvedValueOnce(addresses('93.184.215.14'));
+  expect(await request(remote, undefined, releasedId)).toEqual({});
+  const resolution = Promise.withResolvers<Electron.ResolvedHost>();
+  mocks.resolveHost.mockReturnValueOnce(resolution.promise);
+  const waitingId = ++nextId;
+  const waiting = request(remote, 'https://pending.example.test/path', waitingId);
+  mcpAppRecords.revokeSession('retirement');
+  await expect(waiting).resolves.toEqual({ cancel: true });
+  const beforeSendReply = vi.fn();
+  mocks.beforeSend?.({ id: unsentId }, beforeSendReply);
+  expect(beforeSendReply).toHaveBeenCalledExactlyOnceWith({ cancel: true });
+  mocks.error?.({ id: waitingId });
+  resolution.resolve(addresses('93.184.215.14'));
+  vi.advanceTimersByTime(2_001);
+  expect(matchesFilter('https://redirect.example.test/path', mocks.urls)).toBe(true);
+  expect(mocks.responseUrls).toEqual(['https://resolved.example.test/*']);
+  const reply = vi.fn();
+  mocks.headers?.({ id: releasedId }, reply);
+  expect(reply).toHaveBeenCalledExactlyOnceWith({ cancel: true });
+  mocks.error?.({ id: releasedId });
+  expect(mocks.responseUrls).toEqual([]);
+  expect(mocks.urls).toEqual(['nim-preview://mcp-app/*']);
+});
+
+it('moves both header filters to the protected redirect host and releases them on completion', async () => {
+  const remote = setupNetworkFrame('redirect-filters', 'remote');
+  const id = ++nextId;
+  mocks.resolveHost.mockResolvedValueOnce(addresses('93.184.215.14'))
+    .mockResolvedValueOnce(addresses('93.184.215.15'));
+  expect(await request(remote, undefined, id)).toEqual({});
+  const destination = 'https://assets.example.test/image';
+  expect(await request(null, destination, id)).toEqual({});
+  expect(mocks.sendUrls).toEqual(['https://assets.example.test/*']);
+  expect(mocks.responseUrls).toEqual(['https://assets.example.test/*']);
+  mocks.completed?.({ id });
+  expect(mocks.sendUrls).toEqual([]);
+  expect(mocks.responseUrls).toEqual([]);
+  expect(mocks.completed).toBeUndefined();
+  expect(mocks.error).toBeUndefined();
+  mcpAppRecords.revokeSession('redirect-filters');
+});
+
+it('coalesces twenty concurrent hostname checks and resolves the next request again', async () => {
+  const remote = setupNetworkFrame('coalescing', 'remote');
+  const resolution = Promise.withResolvers<Electron.ResolvedHost>();
+  mocks.resolveHost.mockClear().mockReturnValueOnce(resolution.promise)
+    .mockRejectedValueOnce(new Error('DNS error'));
+  const requests = Array.from({ length: 20 }, () => {
+    const id = ++nextId;
+    return { id, reply: request(remote, undefined, id) };
+  });
+  expect(mocks.resolveHost).toHaveBeenCalledTimes(1);
+  resolution.resolve(addresses('93.184.215.14'));
+  for (const { id, reply } of requests) {
+    expect(await reply).toEqual({});
+    mocks.completed?.({ id });
+  }
+  expect(await request(remote)).toEqual({ cancel: true });
+  mocks.error?.({ id: nextId });
+  expect(mocks.resolveHost).toHaveBeenCalledTimes(2);
+  mcpAppRecords.revokeSession('coalescing');
+});
+
+it('rejects a second registration of the shell request guard', () => {
+  const original = mocks.request;
+  expect(() => registerMcpAppDisplay(() => owner as never)).toThrow('already registered: mcp-app-shell');
+  expect(mocks.request).toBe(original);
+});
+
+it('rejects duplicate guard names at each network request stage', () => {
+  const name = 'remote-mcp-app-network';
+  for (const register of [
+    defaultSessionRequestGuards.beforeRequest,
+    defaultSessionRequestGuards.beforeSendHeaders,
+    defaultSessionRequestGuards.headersReceived,
+  ]) {
+    expect(() => register(name, { urls: [], shouldCancel: () => false })).toThrow('already registered');
+  }
+  for (const register of [defaultSessionRequestGuards.completed, defaultSessionRequestGuards.errorOccurred]) {
+    expect(() => register(name, { urls: [], observe: vi.fn() })).toThrow('already registered');
+  }
+});
+
+it('revokes retained and pending apps on committed self-archive without destroying the provider', async () => {
+  const sessionId = 'self-archiving';
+  const uri = 'ui://fixture/app';
+  const resource = { contents: [{ uri, mimeType: 'text/html;profile=mcp-app', text: '<p>app</p>' }] };
+  let resolveResource!: (reply: typeof resource) => void;
+  const readMcpResource = vi.fn(async () => resource)
+    .mockImplementationOnce(async () => resource)
+    .mockImplementationOnce(() => new Promise(resolve => { resolveResource = resolve; }));
+  const capture = new ClaudeMcpAppCapture(mcpAppRecords, scope('ready', sessionId), {
+    mcpServerStatus: async () => [{ name: 'fixture', status: 'connected', tools: [{ name: 'show', _meta: { ui: { resourceUri: uri } } }] }],
+    readMcpResource,
+  });
+  capture.observe({ type: 'system', subtype: 'init', capabilities: ['mcp_tool_ui_meta_v1', 'mcp_read_resource_v1'] });
+  const observeCall = (id: string) => {
+    capture.observe({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'mcp__fixture__show' }] } });
+    capture.observe({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'Visible text' }] } });
+  };
+  observeCall('ready');
+  await capture.settle();
+  const call = scope('ready', sessionId);
+  const open = mocks.handlers.get('mcp-app:open')!;
+  const connect = mocks.handlers.get('mcp-app:connect')!;
+  const display = open(event, call) as McpAppDisplay;
+  mocks.request!({ url: display.url, webContentsId: owner.id, resourceType: 'subFrame' }, vi.fn());
+  expect(mcpAppShellResponse(new URL(display.url))?.status).toBe(200);
+  top.frames = [{ url: display.url, frameTreeNodeId: 71 }];
+  expect(connect(event, call, display.handle)).toBeDefined();
+  observeCall('pending');
+  await vi.waitFor(() => expect(readMcpResource).toHaveBeenCalledTimes(2));
+  const db = { query: vi.fn(async () => ({ rows: [{ id: sessionId }] })), runTransaction: vi.fn(async () => {}) };
+  const store = createPGLiteSessionStore(db as never);
+  const destroyProvider = vi.fn();
+  try {
+    await applySessionArchivePin({
+      getSession: async () => ({ workspacePath: '/project' }),
+      updateMetadata: (id, update) => store.updateMetadata(id, update),
+      readSubtreeIds: async () => [sessionId],
+      destroyProvider,
+      broadcast: vi.fn(),
+    }, { archived: true, callerSessionId: sessionId, sessionId, workspaceId: '/project' });
+    expect(db.runTransaction).toHaveBeenCalledOnce();
+    expect(destroyProvider).not.toHaveBeenCalled();
+    expect(connect(event, call, display.handle)).toBeNull();
+    expect(owner.send).toHaveBeenCalledWith('mcp-app:changed', { sessionId, callId: 'ready', handle: display.handle });
+    resolveResource(resource);
+    observeCall('after-archive');
+    await capture.settle();
+    expect(mcpAppRecords.get(sessionId, 'pending')).toBeUndefined();
+    expect(mcpAppRecords.get(sessionId, 'after-archive')).toBeUndefined();
+    expect(readMcpResource).toHaveBeenCalledTimes(2);
+  } finally {
+    resolveResource(resource);
+    mcpAppRecords.revokeSession(sessionId);
+  }
+});
+
+it('blocks a redirect by bound frame id and retires in-page navigations via Electron events', () => {
+  installMcpAppNavigationGuard();
+  mocks.on.mock.calls.at(-1)?.[1](null, owner);
+  for (const method of ['will-redirect', 'did-navigate-in-page']) {
+    const call = scope(method, 'navigation');
+    const entry = mcpAppRecords.begin(call, Symbol())!;
+    mcpAppRecords.publish(entry, {
+      ...call, serverName: 'fixture', serverIdentity: 'server', serverTransport: 'remote', resourceUri: 'ui://fixture/app',
+      html: '<p>app</p>', input: {}, result: { content: [] },
+    });
+    const display = mocks.handlers.get('mcp-app:open')!(event, call) as McpAppDisplay;
+    mocks.request!({ url: display.url, webContentsId: owner.id, resourceType: 'subFrame' }, vi.fn());
+    mcpAppShellResponse(new URL(display.url));
+    const frame = { url: display.url, frameTreeNodeId: 30, processId: 2, routingId: 3 };
+    top.frames = [frame];
+    expect(mocks.handlers.get('mcp-app:connect')!(event, call, display.handle)).not.toBeNull();
+    // After navigation starts, lookup must use the frame id after the URL changes.
+    frame.url += '#new';
+    if (method === 'will-redirect') {
+      const redirect = { frame, preventDefault: vi.fn() };
+      owner.emit(method, redirect);
+      expect(redirect.preventDefault).toHaveBeenCalledOnce();
+    } else {
+      top.framesInSubtree = [frame];
+      owner.emit(method, {}, frame.url, false, frame.processId, frame.routingId);
+    }
+    expect(mcpAppRecords.get(call.sessionId, call.callId)).toBeUndefined();
+  }
+});

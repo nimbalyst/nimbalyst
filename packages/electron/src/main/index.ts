@@ -160,7 +160,7 @@ import {
     store
 } from './utils/store';
 import { getAIProviderOverridesWithWorktreeFallback } from './utils/aiSettingsMerge';
-import { registerMCPConfigHandlers } from './ipc/MCPConfigHandlers';
+import { refreshMcpAppConfigs, registerMCPConfigHandlers } from './ipc/MCPConfigHandlers';
 import { registerMcpSessionStatusHandlers } from './ipc/McpSessionStatusHandlers';
 import { getOpenCodeConfigService, registerOpenCodeConfigHandlers } from './ipc/OpenCodeConfigHandlers';
 import { createOpenCodeModelCatalogCacheKey } from './services/OpenCodeModelCatalogService';
@@ -356,6 +356,8 @@ import { TrayManager } from './tray/TrayManager';
 import { pathToFileURL } from 'url';
 import { registerLinuxAppImageProtocolHandler } from './services/LinuxProtocolRegistration';
 import { installWindowOpenGuard } from './window/windowOpenGuard';
+import { installMcpAppNavigationGuard, registerMcpAppDisplay } from './protocols/mcpAppShell';
+import { mcpAppRecords } from '@nimbalyst/runtime/ai/server/providers/claudeCode/mcpAppCapture';
 import { openConsoleDeepLink } from './services/consoleLinks/consoleLinkHandlers';
 import { resolveClaudeConfigDir } from '@nimbalyst/runtime/ai/server/providers/claudeCode/claudeConfigDir';
 import { parseConversationDeepLink } from '../shared/conversationDeepLinks';
@@ -422,6 +424,7 @@ registerCollabAssetSchemeAsPrivileged();
 // file links that slip past the renderer's link routing used to open blank
 // white child windows.
 installWindowOpenGuard();
+installMcpAppNavigationGuard();
 
 // NOTE: User data directory configuration is handled in bootstrap.ts
 // which runs BEFORE this file is imported, ensuring electron-store
@@ -1648,6 +1651,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     // BrowserSessionService's WebContentsView. Workspaces are added to the
     // allowlist alongside nim-asset below.
     registerNimPreviewProtocolHandler();
+    registerMcpAppDisplay(workspacePath => findWindowByWorkspace(workspacePath)?.webContents);
 
     // Browser session IPC handlers + state-changed event broadcast. The
     // service itself owns the WebContentsView pool.
@@ -1941,6 +1945,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
 
     // Register change callback to notify all windows when MCP config changes
     mcpConfigService.onChange((scope, workspacePath) => {
+        void refreshMcpAppConfigs(scope === 'workspace' ? workspacePath : undefined);
         logger.mcp.info('[MCP] Config changed:', { scope, workspacePath });
 
         // Notify all windows
@@ -1976,6 +1981,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
         }
         const mergedConfig = await mcpConfigService.getMergedConfig(workspacePath);
         const allServers = mergedConfig.mcpServers || {};
+        if (workspacePath) mcpAppRecords.reconcileConfig(workspacePath, allServers);
 
         // Filter to servers enabled for Claude Agent and process for runtime
         // (On Windows, converts npm/npx/etc commands to .cmd equivalents)

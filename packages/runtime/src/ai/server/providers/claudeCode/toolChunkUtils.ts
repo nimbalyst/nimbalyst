@@ -58,24 +58,28 @@ export function slimClaudeCodeChunkForStorage(chunk: unknown): unknown {
   // 263 MB, where sidecar and message.content differed only by the 82-byte
   // tool_use_id wrapper. The row was exactly twice the picture.
   //
-  // Only image blocks are dropped. Text blocks are left alone here and bounded
-  // downstream by `capClaudeCodeChunkForStorage`.
+  // Text stays and is bounded downstream by `capClaudeCodeChunkForStorage`.
+  // Private MCP metadata belongs only to the live app capture.
   const tur = c.tool_use_result;
   if (Array.isArray(tur)) {
-    const withoutImages = tur.filter((b) => !isImageBlock(b));
-    if (withoutImages.length !== tur.length) {
-      ensureClone().tool_use_result = withoutImages;
+    const content = tur.filter((b) => !isImageBlock(b)).map((block: unknown) => {
+      if (!block || typeof block !== 'object' || !('_meta' in block)) return block;
+      const { _meta, ...visible } = block;
+      return visible;
+    });
+    if (content.length !== tur.length || content.some((block, index) => block !== tur[index])) {
+      ensureClone().tool_use_result = content;
     }
   } else if (tur && typeof tur === 'object') {
     const turObj = tur as Record<string, unknown>;
     let trimmed = false;
     const slim: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(turObj)) {
-      const isSmallScalar =
+      const isSmallScalar = k !== 'structuredContent' && k !== '_meta' && (
         v == null ||
         typeof v === 'boolean' ||
         typeof v === 'number' ||
-        (typeof v === 'string' && v.length <= STORAGE_KEEP_SCALAR_MAX_CHARS);
+        (typeof v === 'string' && v.length <= STORAGE_KEEP_SCALAR_MAX_CHARS));
       if (isSmallScalar) {
         slim[k] = v;
       } else {

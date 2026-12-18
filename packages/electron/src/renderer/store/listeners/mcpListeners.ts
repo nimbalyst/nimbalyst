@@ -15,6 +15,7 @@ import { store } from '@nimbalyst/runtime/store';
 import { extensionToolWaitsRevisionAtom } from '@nimbalyst/runtime/store/atoms/extensionToolWaits';
 import type { McpSessionStatusSnapshot } from '@nimbalyst/runtime/types/MCPServerConfig';
 import { mcpSessionStatusAtomFamily, mcpTestProgressAtom } from '../atoms/mcpStatus';
+import { onMcpAppChange } from '../../services/mcpAppDisplays';
 
 let initialized = false;
 let counter = 0;
@@ -54,9 +55,11 @@ export function initMcpListeners(): () => void {
       store.set(extensionToolWaitsRevisionAtom(sessionId), revision => revision + 1);
     },
   );
+  const unsubscribeAppChange = window.electronAPI?.on?.('mcp-app:changed', onMcpAppChange);
 
   return () => {
     initialized = false;
+    unsubscribeAppChange?.();
     if (typeof unsubscribe === 'function') {
       unsubscribe();
     }

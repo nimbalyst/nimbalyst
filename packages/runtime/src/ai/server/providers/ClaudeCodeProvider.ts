@@ -4,6 +4,7 @@
  */
 
 import { query, type SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import { ClaudeMcpAppCapture, mcpAppRecords, type McpAppServer } from './claudeCode/mcpAppCapture';
 
 // Query interface not properly exported by SDK, so we define it inline
 interface Query extends AsyncGenerator<SDKMessage, void> {
@@ -12,20 +13,21 @@ interface Query extends AsyncGenerator<SDKMessage, void> {
   setModel(model?: string): Promise<void>;
   streamInput(stream: AsyncIterable<any>): Promise<void>;
   mcpServerStatus(): Promise<McpServerStatusInfo[]>;
+  readMcpResource: ReturnType<typeof query>['readMcpResource'];
   reconnectMcpServer(serverName: string): Promise<void>;
   /** Close the query and terminate the underlying CLI subprocess. */
   close(): void;
 }
 
 /** MCP server status as reported by the SDK */
-export interface McpServerStatusInfo {
+export interface McpServerStatusInfo extends McpAppServer {
   name: string;
   status: 'connected' | 'failed' | 'needs-auth' | 'pending' | 'disabled';
   error?: string;
   /** project | user | local | claudeai | managed */
   scope?: string;
   serverInfo?: { name: string; version: string };
-  tools?: { name: string; description?: string }[];
+  tools?: { name: string; description?: string; _meta?: Record<string, unknown> }[];
 }
 import { parse as parseShellCommand } from 'shell-quote';
 import { randomUUID } from 'crypto';
@@ -55,6 +57,7 @@ import { withClaudeCustomModels } from '../../claudeCustomModels';
 import type { InterruptTurnResult, SteerTurnResult } from '../AIProvider';
 import { isBedrockToolSearchError } from '../utils/errorDetection';
 import { AgentMessagesRepository } from '../../../storage/repositories/AgentMessagesRepository';
+import { AISessionsRepository } from '../../../storage/repositories/AISessionsRepository';
 import { TranscriptMigrationRepository } from '../../../storage/repositories/TranscriptMigrationRepository';
 import { TeammateManager, type TeammateToLeadMessage } from './TeammateManager';
 import path from 'path';
@@ -563,6 +566,8 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
   // Protocol capabilities from the latest system/init frame. Empty on CLIs that
   // predate the field, so feature-gated behavior stays off for them.
   private cliCapabilities: ReadonlySet<string> = new Set();
+  private readonly mcpAppCaptures = new WeakMap<Query, ClaudeMcpAppCapture>();
+  private mcpAppSessionId?: string;
 
   static readonly DEFAULT_MODEL = ClaudeCodeDeps.DEFAULT_MODEL;
 
@@ -787,6 +792,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     // it no longer owns the provider's live fields.
     const turnController = this.abortController;
     let turnQuery: Query | null = null;
+    let mcpAppCapture: ClaudeMcpAppCapture | undefined;
     // The grace timer belongs to this turn too: once superseded it must neither
     // outlive the turn nor end the newer turn's prompt stream.
     let turnPromptController: PromptStreamController | null = null;
@@ -887,6 +893,16 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
 
       this.leadQuery = leadQuery as unknown as Query;
       turnQuery = this.leadQuery;
+      if (sessionId && workspacePath && !hideMessages && typeof turnQuery.readMcpResource === 'function') {
+        this.mcpAppSessionId = sessionId;
+        mcpAppCapture = this.mcpAppCaptures.get(turnQuery);
+        if (!mcpAppCapture) {
+          mcpAppCapture = new ClaudeMcpAppCapture(mcpAppRecords, {
+            sessionId, workspacePath: documentContext?.worktreeProjectPath || workspacePath,
+          }, turnQuery, async () => (await AISessionsRepository.get(sessionId))?.isArchived !== true);
+          this.mcpAppCaptures.set(turnQuery, mcpAppCapture);
+        }
+      }
       this.adoptionPending = false;
       ClaudeCodeProvider.streamingInstances.add(this);
       this.teammateIdleMessagePending = false;
@@ -1339,6 +1355,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           // auth_status, rate_limit_event): the live dispatch loop above already
           // reacted to them, and the persistent reparse path (ClaudeCodeRawParser)
           // ignores them, so persisting just inflates ai_agent_messages + sync churn.
+          if (!turnController?.signal.aborted && (!beforeOwnReply || (chunk?.type === 'system' && chunk.subtype === 'init'))) {
+            mcpAppCapture?.observe(chunk);
+          }
           if (sessionId && !isTransientClaudeCodeChunk(chunk)) {
             // Two storage passes, both on clones -- the live dispatch loop below
             // still uses the untouched `chunk`:
@@ -1983,6 +2002,16 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         return;
       }
     } finally {
+      const handingOff = this.drainExitCause === 'handoff' && this.drainHandoff && !this.drainHandoff.cancelled;
+      if (!handingOff && mcpAppCapture) {
+        if (turnController?.signal.aborted || this.drainExitCause === 'aborted' || this.drainExitCause === 'iterator-error' ||
+            (this.abortController !== null && this.abortController !== turnController)) {
+          mcpAppCapture.abort();
+        } else {
+          const savedPendingApps = mcpAppCapture.finishTurn();
+          if (savedPendingApps) await savedPendingApps;
+        }
+      }
       if (this.drainExitCause === 'handoff' && this.drainHandoff && !this.drainHandoff.cancelled) {
         this.releaseToFollowUpTurn(this.drainHandoff, sessionId);
       } else if (this.abortController !== null && this.abortController !== turnController) {
@@ -2115,6 +2144,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
   }
 
   abort(): void {
+    if (this.leadQuery) this.mcpAppCaptures.get(this.leadQuery)?.abort();
     if (!this.abortIsTurnlessInterrupt) this.stopCount++;
     console.log('[CLAUDE-CODE] Abort called, abortController:', this.abortController ? 'exists' : 'NULL');
     this.streamClosedRetryCount = 0;
@@ -2659,6 +2689,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
    */
   destroy(): void {
     console.log('[CLAUDE-CODE] Destroying provider');
+    if (this.mcpAppSessionId) mcpAppRecords.revokeSession(this.mcpAppSessionId);
 
     // Clean up permission service
     if (this.permissionService) {
@@ -3327,7 +3358,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     }
 
     try {
-      const statuses: McpServerStatusInfo[] = await q.mcpServerStatus();
+      const statuses: McpServerStatusInfo[] = await (this.mcpAppCaptures.get(q)?.refreshStatuses() ?? q.mcpServerStatus());
+      if (q !== this.mcpQuery) return;
+      if (this.mcpAppSessionId) mcpAppRecords.reconcileServers(this.mcpAppSessionId, statuses);
       const changes: McpServerStatusInfo[] = [];
 
       for (const server of statuses) {
@@ -3382,6 +3415,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       throw new Error('No active session to reconnect MCP server');
     }
     console.log(`[CLAUDE-CODE] Reconnecting MCP server: ${serverName}`);
+    if (this.mcpAppSessionId) mcpAppRecords.revokeServer(serverName, this.mcpAppSessionId);
     await q.reconnectMcpServer(serverName);
     // Re-check statuses immediately after reconnect attempt
     await this.checkMcpServerStatuses();

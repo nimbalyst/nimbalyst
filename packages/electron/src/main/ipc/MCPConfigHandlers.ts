@@ -18,8 +18,22 @@ import { getDefaultClaudeCliInstructions } from '../services/ai/claudeCliSpawnCo
 import { getToolBudgetSnapshot } from '../mcp/toolBudgetService';
 import { hasEnterpriseManagedMcpConfig } from '@nimbalyst/runtime/ai/server/providers/claudeCode/enterpriseMcpConfig';
 import { getWindowIdForWindow, resolveActiveWorkspacePathForWindowId } from '../window/windowState';
+import { mcpAppRecords } from '@nimbalyst/runtime/ai/server/providers/claudeCode/mcpAppCapture';
 
 const mcpConfigService = new MCPConfigService();
+
+/** Claude also writes non-MCP state to its config file between turns. */
+export async function refreshMcpAppConfigs(workspacePath?: string): Promise<void> {
+  const active = mcpAppRecords.activeWorkspaces().filter(path => !workspacePath || path === workspacePath);
+  await Promise.all(active.map(async path => {
+    try {
+      const config = await mcpConfigService.getMergedConfig(path);
+      mcpAppRecords.reconcileConfig(path, config.mcpServers ?? {});
+    } catch {
+      logger.mcp.warn('[MCP Apps] Could not compare server configuration for the workspace');
+    }
+  }));
+}
 
 /**
  * The project a Settings write should project its disable state into (NIM-2372).
@@ -56,6 +70,7 @@ export function registerMCPConfigHandlers() {
     try {
       await mcpConfigService.writeUserMCPConfig(config);
       await mcpConfigService.projectClaudeCodeDisabledServers(senderWorkspacePath(event));
+      await refreshMcpAppConfigs();
       return { success: true };
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Unknown error';
@@ -85,6 +100,7 @@ export function registerMCPConfigHandlers() {
     try {
       await mcpConfigService.writeWorkspaceMCPConfig(workspacePath, config);
       await mcpConfigService.projectClaudeCodeDisabledServers(workspacePath);
+      await refreshMcpAppConfigs(workspacePath);
       return { success: true };
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Unknown error';

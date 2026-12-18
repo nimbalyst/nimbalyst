@@ -53,6 +53,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
 
 import os from 'os';
 import { ClaudeCodeProvider } from '../ClaudeCodeProvider';
+import { mcpAppRecords } from '../claudeCode/mcpAppCapture';
 import { ClaudeCodeTranscriptAdapter } from '../claudeCode/ClaudeCodeTranscriptAdapter';
 import type { StreamChunk } from '../../types';
 import { AISessionsRepository } from '../../../../storage/repositories/AISessionsRepository';
@@ -179,6 +180,38 @@ const INIT_CHUNK = {
 describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
   beforeEach(() => {
     queryMock.mockReset();
+  });
+
+  it('retains an MCP App when its resource arrives after the final model result', async () => {
+    const { provider } = await makeProvider();
+    const sessionId = 'nimbalyst-session-1';
+    const callId = 'late-app';
+    const uri = 'ui://fixture/late';
+    const resource = { contents: [{ uri, mimeType: 'text/html;profile=mcp-app', text: '<p>late app</p>' }] };
+    let resolveResource!: (reply: typeof resource) => void;
+    const pendingResource = new Promise<typeof resource>(resolve => { resolveResource = resolve; });
+    const readMcpResource = vi.fn(() => pendingResource);
+    const mcpServerStatus = vi.fn(async () => [{
+      name: 'fixture', status: 'connected',
+      tools: [{ name: 'show', _meta: { ui: { resourceUri: uri } } }],
+    }]);
+    queryMock.mockReturnValue(Object.assign(scriptQuery([
+      { ...INIT_CHUNK, capabilities: ['mcp_tool_ui_meta_v1', 'mcp_read_resource_v1'], mcp_servers: [{ name: 'fixture' }] },
+      { type: 'assistant', message: { id: 'app-call', content: [{ type: 'tool_use', name: 'mcp__fixture__show', id: callId, input: {} }] } },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: callId, content: 'Visible text' }] } },
+      { type: 'result', subtype: 'success', is_error: false, num_turns: 1 },
+    ]), { mcpServerStatus, readMcpResource }));
+    try {
+      await runTurn(provider, 'Show the app', chunk => {
+        if (chunk.type === 'complete') setImmediate(() => resolveResource(resource));
+      });
+      expect(readMcpResource).toHaveBeenCalledWith('fixture', uri);
+      expect(mcpAppRecords.get(sessionId, callId)?.html).toBe('<p>late app</p>');
+      expect(mcpServerStatus).toHaveBeenCalledTimes(1);
+    } finally {
+      provider.abort();
+      mcpAppRecords.revokeSession(sessionId);
+    }
   });
 
   it('emits per-step context usage, text, then a terminal complete carrying usage', async () => {

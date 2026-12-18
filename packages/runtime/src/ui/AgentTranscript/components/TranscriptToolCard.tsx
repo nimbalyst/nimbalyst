@@ -22,6 +22,7 @@ import { useTranscriptToolWidgetRegistryVersion } from '../contributions';
 import { isExtensionTranscriptToolWidget } from '../contributions/TranscriptToolWidgetContributions';
 import { ExtensionToolCancel } from '../contributions/ExtensionToolWidgetContext';
 import { ToolCallChanges } from './ToolCallChanges';
+import { McpAppToolCardContext } from '../contributions/McpAppToolCardContext';
 
 /**
  * One tool call in the transcript: a registered custom widget, an edit diff
@@ -603,7 +604,28 @@ const extractResultText = (result: any): string | null => {
   return null;
 };
 
-export const TranscriptToolCard = React.memo(function TranscriptToolCard({
+export const TranscriptToolCard = React.memo(function TranscriptToolCard(props: TranscriptToolCardProps) {
+  const appHost = React.useContext(McpAppToolCardContext);
+  const fallback = <TranscriptToolCardBody {...props} />;
+  const { shared, toolMsg, superseded } = props;
+  const tool = toolMsg.toolCall;
+  if (!appHost || shared.provider !== 'claude-code' ||
+      !shared.workspacePath || !tool?.providerToolCallId || !tool.toolName?.startsWith('mcp__')) return fallback;
+  const { Card: McpAppCard, enabled } = appHost;
+  return (
+    <McpAppCard
+      workspacePath={shared.workspacePath}
+      sessionId={shared.sessionId}
+      callId={tool.providerToolCallId}
+      toolName={tool.toolName}
+      enabled={enabled && !shared.inherited && !superseded && tool.status !== 'running'}
+      resultText={extractResultText(tool.result)}
+      fallback={fallback}
+    />
+  );
+});
+
+function TranscriptToolCardBody({
   toolMsg,
   toolIndex,
   depth,
@@ -1002,4 +1024,4 @@ export const TranscriptToolCard = React.memo(function TranscriptToolCard({
       </div>
     </div>
   );
-});
+}

@@ -45,6 +45,8 @@ verifyDepsBeforeRun: warn
 # fails the install (strictDepBuilds) until it is listed here as true or false.
 allowBuilds:
   '@fortawesome/fontawesome-free': true
+  # postinstall only installs bun for the package's own development; the published dist is prebuilt
+  '@modelcontextprotocol/ext-apps': false
   '@vscode/ripgrep': true
   better-sqlite3: true
   bufferutil: true

@@ -30,6 +30,7 @@ import { realpath } from 'fs/promises';
 import { resolve, sep, extname, join } from 'path';
 import { pathToFileURL } from 'url';
 import { HTML_EMBED_SHELL_CSP, HTML_EMBED_SHELL_HTML } from '@nimbalyst/runtime/ui/htmlEmbed/htmlEmbedShell';
+import { mcpAppShellResponse } from './mcpAppShell';
 
 export const NIM_PREVIEW_SCHEME = 'nim-preview';
 /** Host of the two legacy URL forms; current URLs carry the hex root as host. */
@@ -309,7 +310,7 @@ export function htmlEmbedShellResponse(url: URL): Response | null {
 async function handleNimPreviewRequest(request: Request): Promise<Response> {
   try {
     const url = new URL(request.url);
-    const shell = htmlEmbedShellResponse(url);
+    const shell = htmlEmbedShellResponse(url) ?? mcpAppShellResponse(url);
     if (shell) return shell;
     const parsed = decodePreviewRequest(url);
     if (!parsed) {

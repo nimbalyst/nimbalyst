@@ -26,6 +26,8 @@ import type { ExitPlanModeDeferral } from '@nimbalyst/runtime/ai/exitPlanModeDef
 import { agentCapabilitiesForProviderType } from '@nimbalyst/runtime/ai/server/agentCapabilities';
 import type { ToolCallDiffLoadResult } from '@nimbalyst/runtime/ai/server/transcript';
 import { AgentTranscriptPanel } from '@nimbalyst/runtime/ui/AgentTranscript/components/AgentTranscriptPanel';
+import { McpAppToolCardContext } from '@nimbalyst/runtime/ui/AgentTranscript/contributions/McpAppToolCardContext';
+import { McpAppCard } from '../McpApps/McpAppCard';
 import type { TranscriptFileLocation } from '@nimbalyst/runtime/ui/AgentTranscript/components/MarkdownRenderer';
 import { ClaudeCliTerminalStrip } from './ClaudeCliTerminalStrip';
 import { ClaudeCliNotInstalledNotice } from './ClaudeCliNotInstalledNotice';
@@ -158,6 +160,9 @@ import { openProjectsAtom } from '../../store/atoms/openProjects';
 import { sessionFileEditsAtom } from '../../store/atoms/sessionFiles';
 import { SESSION_PHASE_COLUMNS, setSessionPhaseAtom, type SessionPhase } from '../../store/atoms/sessionKanban';
 import { mergeRestoredPromptIntoDraft } from '../../../shared/restoredDraft';
+
+const activeMcpApps = { Card: McpAppCard, enabled: true };
+const archivedMcpApps = { Card: McpAppCard, enabled: false };
 
 /**
  * Detect a metadata value that's the artifact of `{...stringValue, ...}` -
@@ -2756,6 +2761,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
                 : 0,
           }}
         >
+          <McpAppToolCardContext.Provider value={isArchived ? archivedMcpApps : activeMcpApps}>
           <AgentTranscriptPanel
             ref={transcriptPanelRef}
             sessionId={sessionId}
@@ -2811,6 +2817,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
             phaseColumns={SESSION_PHASE_COLUMNS}
             onSetPhase={handleSetPhase}
           />
+          </McpAppToolCardContext.Provider>
         </div>
       )}
 

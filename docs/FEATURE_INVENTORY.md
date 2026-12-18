@@ -102,6 +102,7 @@ Thirteen built-in provider lanes, plus any agent an extension contributes. Every
 - AI auto-naming of sessions after first turn
 - Drag-and-drop session reparenting and searchable move actions, with Undo; moves are organizational only and never make a session another session's manager or message either session
 - Session launch history links orchestrating sessions to the sessions they created
+- MCP Apps in Claude Code sessions (Claude Agent provider): when an MCP tool declares a `ui://` app resource, its tool card shows the app in a sandboxed, opaque-origin frame below the text result. The card header lists the network sources the app declared, and separately any that were blocked. An app reaches only the connect and resource domains declared in its resource CSP. For remote (HTTP/SSE) servers, loopback, private, link-local, `.local`, `100.64.0.0/10` and unspecified addresses and plain `http`/`ws` are also refused, both in the CSP and by a request guard that checks where each declared host resolves; stdio servers keep what they declare. The app record lives in memory only: after a restart, or once the in-memory cache drops it, the card shows the text result. Codex, OpenCode, Gemini and Claude CLI terminal sessions show text only. App tool calls, Open in tab and app messages to the session are not built yet
 
 ## Workstreams
 

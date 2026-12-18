@@ -54,6 +54,8 @@ import {
 } from '../extensions/backendModuleLifecycle';
 import { validateBackendModules } from '@nimbalyst/extension-sdk/electronMain';
 import { ModelIdentifier } from '@nimbalyst/runtime/ai/server/types';
+import { mcpAppRecords } from '@nimbalyst/runtime/ai/server/providers/claudeCode/mcpAppCapture';
+import { extensionServerConfigKey, extensionShortNameFromId } from '@nimbalyst/runtime/ai/server/services/mcpTopology';
 import type { ReleaseChannel } from '../utils/store';
 import { buildExtensionFindFilesPlan } from './extensionFindFilesPlan';
 import { database } from '../database/PGLiteDatabaseWorker';
@@ -1339,6 +1341,7 @@ export function registerExtensionHandlers(): void {
           logger.main.error(`[ExtensionHandlers] backend-module start failed for ${extensionId}:`, err)
         );
       } else {
+        mcpAppRecords.revokeServer(extensionServerConfigKey(extensionShortNameFromId(extensionId)));
         void stopExtensionBackendModules(extensionId, lifecycleDeps).catch((err) =>
           logger.main.error(`[ExtensionHandlers] backend-module stop failed for ${extensionId}:`, err)
         );
