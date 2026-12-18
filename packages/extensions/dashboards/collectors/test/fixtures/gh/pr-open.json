@@ -1,0 +1,215 @@
+[
+ {
+  "number": 42,
+  "title": "Review the update",
+  "url": "https://github.com/example/demo/pull/42",
+  "isDraft": false,
+  "author": {
+   "login": "contrib-a"
+  },
+  "createdAt": "2026-12-13T10:00:00Z",
+  "updatedAt": "2026-12-14T08:00:00Z",
+  "additions": 84,
+  "deletions": 12,
+  "changedFiles": 3,
+  "labels": [
+   {
+    "name": "area:git"
+   }
+  ],
+  "body": "PRIVATE-BODY-TEXT must never be copied into a report",
+  "comments": [
+   {
+    "author": {
+     "login": "maint-1"
+    },
+    "authorAssociation": "MEMBER",
+    "createdAt": "2026-12-13T12:00:00Z",
+    "body": "PRIVATE-COMMENT"
+   }
+  ],
+  "reviews": [],
+  "commits": [
+   {
+    "committedDate": "2026-12-13T09:50:00Z",
+    "authors": [
+     {
+      "login": "contrib-a"
+     }
+    ]
+   },
+   {
+    "committedDate": "2026-12-14T08:00:00Z",
+    "authors": [
+     {
+      "login": "contrib-a"
+     }
+    ]
+   }
+  ],
+  "statusCheckRollup": [
+   {
+    "__typename": "CheckRun",
+    "status": "COMPLETED",
+    "conclusion": "SUCCESS"
+   },
+   {
+    "__typename": "CheckRun",
+    "status": "COMPLETED",
+    "conclusion": "SUCCESS"
+   },
+   {
+    "__typename": "CheckRun",
+    "status": "COMPLETED",
+    "conclusion": "SKIPPED"
+   }
+  ]
+ },
+ {
+  "number": 43,
+  "title": "Draft: experiment",
+  "url": "https://github.com/example/demo/pull/43",
+  "isDraft": true,
+  "author": {
+   "login": "contrib-b"
+  },
+  "createdAt": "2026-12-10T10:00:00Z",
+  "updatedAt": "2026-12-10T10:00:00Z",
+  "additions": 1,
+  "deletions": 1,
+  "changedFiles": 1,
+  "labels": [],
+  "comments": [],
+  "reviews": [],
+  "commits": [],
+  "statusCheckRollup": []
+ },
+ {
+  "number": 44,
+  "title": "Speed up the file tree",
+  "url": "https://github.com/example/demo/pull/44",
+  "isDraft": false,
+  "author": {
+   "login": "contrib-c"
+  },
+  "createdAt": "2026-12-15T10:00:00Z",
+  "updatedAt": "2026-12-16T10:00:00Z",
+  "additions": 20,
+  "deletions": 5,
+  "changedFiles": 2,
+  "labels": [],
+  "comments": [],
+  "reviews": [
+   {
+    "author": {
+     "login": "maint-2"
+    },
+    "authorAssociation": "COLLABORATOR",
+    "state": "CHANGES_REQUESTED",
+    "submittedAt": "2026-12-16T10:00:00Z"
+   }
+  ],
+  "commits": [
+   {
+    "committedDate": "2026-12-15T09:00:00Z",
+    "authors": [
+     {
+      "login": "contrib-c"
+     }
+    ]
+   }
+  ],
+  "statusCheckRollup": [
+   {
+    "__typename": "StatusContext",
+    "state": "PENDING"
+   }
+  ]
+ },
+ {
+  "number": 45,
+  "title": "<img src=x onerror=alert(1)> \"quoted\" & tags",
+  "url": "javascript:alert(1)",
+  "isDraft": false,
+  "author": {
+   "login": "contrib-d"
+  },
+  "createdAt": "2026-12-17T20:00:00Z",
+  "updatedAt": "2026-12-17T20:00:00Z",
+  "additions": 3,
+  "deletions": 0,
+  "changedFiles": 1,
+  "labels": [
+   {
+    "name": "priority:high"
+   }
+  ],
+  "comments": [],
+  "reviews": [],
+  "commits": [
+   {
+    "committedDate": "2026-12-17T19:00:00Z",
+    "authors": [
+     {
+      "login": "contrib-d"
+     }
+    ]
+   }
+  ],
+  "statusCheckRollup": [
+   {
+    "__typename": "CheckRun",
+    "status": "COMPLETED",
+    "conclusion": "FAILURE"
+   },
+   {
+    "__typename": "CheckRun",
+    "status": "IN_PROGRESS",
+    "conclusion": ""
+   }
+  ]
+ },
+ {
+  "number": 46,
+  "title": "Approved, not merged yet",
+  "url": "https://github.com/example/demo/pull/46",
+  "isDraft": false,
+  "author": {
+   "login": "contrib-e"
+  },
+  "createdAt": "2026-12-14T10:00:00Z",
+  "updatedAt": "2026-12-16T12:00:00Z",
+  "additions": 5,
+  "deletions": 1,
+  "changedFiles": 1,
+  "labels": [],
+  "comments": [],
+  "reviews": [
+   {
+    "author": {
+     "login": "maint-2"
+    },
+    "authorAssociation": "COLLABORATOR",
+    "state": "APPROVED",
+    "submittedAt": "2026-12-16T12:00:00Z"
+   }
+  ],
+  "commits": [
+   {
+    "committedDate": "2026-12-14T09:00:00Z",
+    "authors": [
+     {
+      "login": "contrib-e"
+     }
+    ]
+   }
+  ],
+  "statusCheckRollup": [
+   {
+    "__typename": "CheckRun",
+    "status": "COMPLETED",
+    "conclusion": "SUCCESS"
+   }
+  ]
+ }
+]

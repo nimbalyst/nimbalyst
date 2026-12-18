@@ -50,6 +50,8 @@ export const EDITOR_IDS: Readonly<Record<string, string>> = {
   canvas: 'com.nimbalyst.canvas',
   // A host-owned page type with no extension; desktop and the web console edit it.
   html: 'builtin.html',
+  // A host-owned page type: readers show its source or a placeholder and never run it.
+  dashboard: 'builtin.dashboard',
 };
 
 /** A file a markdown page links to (an image, an attachment), as written and where it is on disk. */

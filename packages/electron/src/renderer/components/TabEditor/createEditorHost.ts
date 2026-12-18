@@ -79,6 +79,9 @@ export interface EditorHostOptions {
   /** Open an already host-reviewed URL outside the renderer. */
   openExternal?: (url: string) => Promise<void>;
 
+  /** Mount the isolated view of this tab's dashboard. Only dashboard file tabs pass it. */
+  mountDashboardView?: EditorHost['mountDashboardView'];
+
   /** Optional: Subscribe to diff requests */
   subscribeToDiffRequests?: (
     callback: (config: DiffConfig) => void
@@ -212,6 +215,8 @@ export function createEditorHost(options: EditorHostOptions): EditorHost {
           await options.openExternal!(normalizeExternalHttpsUrl(url));
         }
       : undefined,
+
+    mountDashboardView: options.mountDashboardView,
 
     // ============ ASSET URL ============
     // Virtual tabs have no file behind them, so there is nothing to serve.

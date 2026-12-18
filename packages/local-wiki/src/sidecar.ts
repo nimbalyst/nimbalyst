@@ -26,6 +26,7 @@ export const DEFAULT_EDITOR_TYPES: Readonly<Record<string, string>> = {
   '.calc.md': 'calc.md',
   '.canvas': 'canvas',
   '.html': 'html',
+  '.dashboard.html': 'dashboard',
 };
 
 /** Normalized suffix table: lower-case keys with a leading dot; markdown and empty entries dropped. */
@@ -38,11 +39,53 @@ export function normalizeEditorTypes(table: Readonly<Record<string, string>>): M
     if (suffix === '.md' || suffix === '.markdown' || documentType === 'markdown') continue;
     out.set(suffix, documentType);
   }
+  // No host table can remap a dashboard (see isDashboardFileName).
+  out.set(DASHBOARD_SUFFIX, DASHBOARD_DOCUMENT_TYPE);
   return out;
 }
 
-/** The longest suffix of `fileName` in the table, or null. */
+/** A Nimbalyst dashboard's file suffix and the document type its page always has. */
+export const DASHBOARD_SUFFIX = '.dashboard.html';
+export const DASHBOARD_DOCUMENT_TYPE = 'dashboard';
+
+/**
+ * A Nimbalyst dashboard (`*.dashboard.html`, any case) runs only in the
+ * desktop dashboard viewer. It is a page of type `dashboard`, never `html`:
+ * an `html` page renders in a sandbox that allows remote assets and popups,
+ * and readers show a dashboard page as source or a placeholder.
+ */
+export function isDashboardFileName(fileName: string): boolean {
+  return fileName.toLowerCase().endsWith(DASHBOARD_SUFFIX);
+}
+
+/**
+ * Where a page's children live: the folder named after its stem, except a
+ * dashboard's, `<stem>.dashboard/`. Before dashboards had a suffix of their
+ * own, `Queue.dashboard.html` was an `html` page with the stem
+ * `Queue.dashboard`, so that is where its children are. It also leaves
+ * `Queue/` to `Queue.md`, `Queue.html` or `Queue.mockup.html` beside it.
+ */
+export const DASHBOARD_FOLDER_SUFFIX = '.dashboard';
+
+export function childFolderName(stem: string, fileExtension: string | null | undefined): string {
+  return fileExtension?.toLowerCase() === DASHBOARD_SUFFIX ? `${stem}${DASHBOARD_FOLDER_SUFFIX}` : stem;
+}
+
+/**
+ * Names a dashboard's stem cannot take: each taken name, and for each taken
+ * `X.dashboard` also `X`, whose folder that would be.
+ */
+export function dashboardOccupiedNames(occupied: ReadonlySet<string>): Set<string> {
+  const out = new Set(occupied);
+  for (const name of occupied) {
+    if (name.length > DASHBOARD_FOLDER_SUFFIX.length && name.endsWith(DASHBOARD_FOLDER_SUFFIX)) out.add(name.slice(0, -DASHBOARD_FOLDER_SUFFIX.length));
+  }
+  return out;
+}
+
+/** The longest suffix of `fileName` in the table, or null. A dashboard's is always its own. */
 export function editorSuffix(fileName: string, types: ReadonlyMap<string, string>): string | null {
+  if (isDashboardFileName(fileName)) return fileName.length > DASHBOARD_SUFFIX.length ? DASHBOARD_SUFFIX : null;
   const lower = fileName.toLowerCase();
   let best: string | null = null;
   for (const suffix of types.keys()) {

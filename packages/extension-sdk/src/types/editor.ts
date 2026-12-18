@@ -714,6 +714,29 @@ export interface EditorHost {
    */
   getAssetUrl?(): string | null;
 
+  // ============ DASHBOARD VIEW (OPTIONAL, DESKTOP) ============
+
+  /**
+   * Mount the host-owned view of this tab's dashboard (`*.dashboard.html`)
+   * into `container`: a Nimbalyst toolbar for source access, and below it the
+   * document in an isolated frame.
+   *
+   * The host reads the file from disk, hashes those exact bytes and serves
+   * them once into an opaque-origin sandboxed frame with scripts allowed and
+   * every network request, navigation, popup, form, download, nested frame and
+   * worker denied, whatever policy the document declares. The page gets
+   * `window.nimbalystDashboard` (`read(alias)`, `subscribe(alias, callback)`)
+   * and nothing else: it receives only fields of local reports the user chose
+   * and approved in the toolbar, for these exact bytes.
+   *
+   * Calling it again, or `dispose()`, destroys the previous frame before the
+   * next one mounts. Call it again when the file changes. Only desktop file
+   * tabs whose path is a dashboard provide it; embeds, transcript previews,
+   * offscreen renders, mobile and web omit it, and an editor must then show an
+   * inert placeholder instead of rendering the HTML another way.
+   */
+  mountDashboardView?(container: HTMLElement, options: DashboardViewOptions): DashboardViewHandle;
+
   // ============ DIFF MODE (OPTIONAL) ============
 
   /**
@@ -1034,6 +1057,18 @@ export interface ProjectFileWriteReceipt {
    * failure as a thrown error, never a partial receipt.
    */
   atomic: false;
+}
+
+export interface DashboardViewOptions {
+  /** Accessible title for the frame. */
+  title?: string;
+}
+
+export interface DashboardViewHandle {
+  /** Resolves once the frame has been bound and pointed at its document; rejects if the host refused it. */
+  readonly ready: Promise<void>;
+  /** Destroy the frame and revoke its one-use document URL. */
+  dispose(): void;
 }
 
 export interface EditorHostFileSystem {

@@ -1,0 +1,8 @@
+{
+  "items": [
+    {"id":"t4","primaryType":"task","typeTags":["task"],"issueKey":"DEMO-20","source":"native","archived":false,"syncStatus":"synced",
+     "system":{"workspace":"/private/path/demo","createdAt":"2026-12-10T10:00:00Z","updatedAt":"2026-12-10T10:00:00Z"},
+     "fields":{"title":"Keyboard reorder for columns","status":"to-do","priority":"medium"}}
+  ],
+  "count": 1
+}

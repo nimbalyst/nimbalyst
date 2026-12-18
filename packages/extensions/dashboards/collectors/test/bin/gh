@@ -1,0 +1,3 @@
+#!/usr/bin/env node
+// Fake `gh` for collector tests. Serves fixtures; never reaches a network.
+import("../fake-cli.mjs").then((m) => m.runFake("gh"));

@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Review queue (sample)</title>
+<style>
+  :root {
+    --bg: #ffffff; --panel: #f6f7f9; --text: #1d2125; --muted: #5e6670; --border: #d9dde3;
+    --accent: #2f6fde; --warn: #b4540a; --row: #eef3fc;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1a1a1a; --panel: #2d2d2d; --text: #e6e6e6; --muted: #a0a4aa; --border: #3a3a3a; --accent: #6ea0ff; --warn: #f0a35a; --row: #24324a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: baseline; gap: 12px; padding: 16px 20px 8px; }
+  h1 { font-size: 18px; margin: 0; }
+  .sample { font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 4px; padding: 1px 6px; }
+  .summary { display: flex; gap: 12px; padding: 0 20px 12px; }
+  .stat { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; min-width: 140px; }
+  .stat b { display: block; font-size: 20px; }
+  .stat span { color: var(--muted); font-size: 12px; }
+  .controls { display: flex; gap: 8px; align-items: center; padding: 0 20px 8px; }
+  .controls button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 4px; padding: 4px 10px; cursor: pointer; }
+  .controls button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; padding: 0 20px 20px; }
+  @media (max-width: 760px) { main { grid-template-columns: minmax(0, 1fr); } }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; }
+  th { font-weight: 600; color: var(--muted); font-size: 12px; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover, tbody tr[aria-selected="true"] { background: var(--row); }
+  .wait { white-space: nowrap; }
+  .wait.long { color: var(--warn); font-weight: 600; }
+  aside { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 12px; align-self: start; }
+  aside h2 { font-size: 14px; margin: 0 0 8px; word-break: break-word; }
+  aside dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; }
+  aside dt { color: var(--muted); }
+  aside dd { margin: 0; word-break: break-word; }
+  .empty { color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Review queue</h1>
+  <span class="sample" id="as-of">Sample data</span>
+  <span class="sample" id="visit" hidden></span>
+</header>
+<section class="summary">
+  <div class="stat"><b id="open-count">-</b><span>open PRs waiting for review</span></div>
+  <div class="stat"><b id="long-count">-</b><span>waiting more than 3 days</span></div>
+  <div class="stat"><b id="oldest-wait">-</b><span>oldest wait</span></div>
+</section>
+<div class="controls" role="toolbar" aria-label="Filter">
+  <button type="button" id="filter-all" aria-pressed="true">All waiting</button>
+  <button type="button" id="filter-long" aria-pressed="false">Waiting &gt; 3 days</button>
+  <span id="shown-count" class="empty"></span>
+</div>
+<main>
+  <table aria-label="Pull requests waiting for review">
+    <thead><tr><th>PR</th><th>Title</th><th>Author</th><th>Waiting</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <aside id="detail" aria-live="polite">
+    <p class="empty">Select a row to inspect it.</p>
+  </aside>
+</main>
+<script>
+(function () {
+  'use strict';
+  // Synthetic fixtures only. No request leaves this page: Nimbalyst blocks
+  // every network fetch, navigation and popup, and gives the page no data.
+  var AS_OF = Date.parse('2026-12-18T09:00:00Z');
+  var DAY = 86400000;
+  var PRS = [
+    { number: 2101, title: 'Fix tracker sync retry when the socket closes mid-flush', author: 'sample-alex', waitingSince: '2026-12-14T08:30:00Z', checks: 'passing', lastUpdate: 'Contributor rebased on main', linked: 'Tracker item SAMPLE-12' },
+    { number: 2107, title: '<img src=x onerror=alert(1)> Render titles as text', author: 'sample-bo', waitingSince: '2026-12-16T15:10:00Z', checks: 'passing', lastUpdate: 'Added a test for tag-like titles', linked: 'None' },
+    { number: 2093, title: 'Add "quoted" & <b>bold</b> labels to the release table', author: 'sample-cy', waitingSince: '2026-12-11T10:00:00Z', checks: 'failing: lint', lastUpdate: 'Asked for review after fixing lint', linked: 'Plan: release notes' },
+    { number: 2112, title: 'Docs: explain project-scoped settings', author: 'sample-dee', waitingSince: '2026-12-17T19:45:00Z', checks: 'pending', lastUpdate: 'Opened', linked: 'None' },
+    { number: 2088, title: 'Speed up file tree refresh for large folders', author: 'sample-eli', waitingSince: '2026-12-13T12:00:00Z', checks: 'passing', lastUpdate: 'Responded to review comments', linked: 'Bug SAMPLE-7' }
+  ];
+
+  function waitDays(pr) { return (AS_OF - Date.parse(pr.waitingSince)) / DAY; }
+  function waitLabel(days) {
+    var hours = Math.round(days * 24);
+    return hours >= 24 ? Math.floor(hours / 24) + 'd ' + (hours % 24) + 'h' : hours + 'h';
+  }
+  function text(tag, value, className) {
+    var node = document.createElement(tag);
+    node.textContent = value;
+    if (className) node.className = className;
+    return node;
+  }
+
+  var state = { longOnly: false, selected: null };
+  var rows = document.getElementById('rows');
+  var detail = document.getElementById('detail');
+
+  function renderDetail() {
+    var pr = PRS.filter(function (p) { return p.number === state.selected; })[0];
+    if (!pr) {
+      detail.replaceChildren(text('p', 'Select a row to inspect it.', 'empty'));
+      return;
+    }
+    var list = document.createElement('dl');
+    [['Author', pr.author], ['Waiting', waitLabel(waitDays(pr))], ['Waiting since', pr.waitingSince],
+      ['Checks', pr.checks], ['Last update', pr.lastUpdate], ['Linked work', pr.linked]].forEach(function (pair) {
+      list.append(text('dt', pair[0]), text('dd', pair[1]));
+    });
+    detail.replaceChildren(text('h2', '#' + pr.number + ' ' + pr.title), list);
+    detail.dataset.selected = String(pr.number);
+  }
+
+  function render() {
+    var waiting = PRS.slice().sort(function (a, b) { return waitDays(b) - waitDays(a); });
+    var long = waiting.filter(function (pr) { return waitDays(pr) > 3; });
+    var shown = state.longOnly ? long : waiting;
+    document.getElementById('open-count').textContent = String(waiting.length);
+    document.getElementById('long-count').textContent = String(long.length);
+    document.getElementById('oldest-wait').textContent = waiting.length ? waitLabel(waitDays(waiting[0])) : '-';
+    document.getElementById('shown-count').textContent = 'Showing ' + shown.length + ' of ' + waiting.length;
+    document.getElementById('filter-all').setAttribute('aria-pressed', String(!state.longOnly));
+    document.getElementById('filter-long').setAttribute('aria-pressed', String(state.longOnly));
+    rows.replaceChildren.apply(rows, shown.map(function (pr) {
+      var row = document.createElement('tr');
+      var days = waitDays(pr);
+      row.dataset.pr = String(pr.number);
+      row.setAttribute('aria-selected', String(pr.number === state.selected));
+      row.append(text('td', '#' + pr.number), text('td', pr.title), text('td', pr.author),
+        text('td', waitLabel(days), days > 3 ? 'wait long' : 'wait'));
+      row.addEventListener('click', function () {
+        state.selected = pr.number;
+        render();
+      });
+      return row;
+    }));
+    renderDetail();
+  }
+
+  document.getElementById('filter-all').addEventListener('click', function () { state.longOnly = false; render(); });
+  document.getElementById('filter-long').addEventListener('click', function () { state.longOnly = true; render(); });
+  document.getElementById('as-of').textContent = 'Sample data as of 2026-12-18 09:00 UTC';
+  render();
+
+  // Inside Nimbalyst, an approved "reviews" report replaces the samples. Rows
+  // arrive as plain values; they are rendered with textContent like the rest.
+  function text0(value) { return value === null || value === undefined || value === '' ? '-' : String(value); }
+  function applyReviews(snapshot) {
+    if (!snapshot || snapshot.status !== 'ok') return;
+    var asOf = Date.parse(snapshot.sourceTime);
+    if (!isFinite(asOf)) return;
+    AS_OF = asOf;
+    PRS = snapshot.rows.filter(function (row) {
+      return (row.kind === undefined || row.kind === 'pr') && typeof row.number === 'number' && typeof row.waitingHours === 'number';
+    }).map(function (row) {
+      return {
+        number: row.number, title: text0(row.title), author: text0(row.author),
+        waitingSince: new Date(asOf - row.waitingHours * 3600000).toISOString(),
+        checks: text0(row.checks), lastUpdate: text0(row.lastUpdate), linked: text0(row.url)
+      };
+    });
+    document.getElementById('as-of').textContent = 'Report as of ' + snapshot.sourceTime +
+      (snapshot.complete ? '' : ' (partial)') + (snapshot.stale ? ' (stale)' : '');
+    var visit = document.getElementById('visit');
+    visit.hidden = false;
+    visit.textContent = snapshot.previousVisit ? 'Previous visit ' + snapshot.previousVisit : 'First visit';
+    // Keep the open row and the filter across updates.
+    render();
+  }
+  var source = window.nimbalystDashboard;
+  if (source) {
+    source.subscribe('reviews', applyReviews);
+    source.read('reviews').then(applyReviews);
+  }
+})();
+</script>
+</body>
+</html>

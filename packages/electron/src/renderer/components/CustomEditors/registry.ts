@@ -7,6 +7,7 @@
 
 import type { CustomEditorComponent, CustomEditorRegistration } from './types';
 import { logger } from '../../utils/logger';
+import { DASHBOARDS_EXTENSION_ID, isDashboardFilePath } from '@nimbalyst/runtime/utils/dashboardFiles';
 
 class CustomEditorRegistry {
   private registrations: Map<string, CustomEditorRegistration> = new Map();
@@ -133,8 +134,12 @@ class CustomEditorRegistry {
     const lastSlash = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
     const basename = (lastSlash >= 0 ? filePath.substring(lastSlash + 1) : filePath).toLowerCase();
 
+    // A dashboard opens only in the dashboards viewer. Without it the file
+    // opens as source, never in a more permissive HTML preview.
+    const dashboard = isDashboardFilePath(basename);
     let bestKey: string | undefined;
-    for (const key of this.registrations.keys()) {
+    for (const [key, registration] of this.registrations) {
+      if (dashboard && registration.extensionId !== DASHBOARDS_EXTENSION_ID) continue;
       if (basename.endsWith(key) && (!bestKey || key.length > bestKey.length)) {
         bestKey = key;
       }

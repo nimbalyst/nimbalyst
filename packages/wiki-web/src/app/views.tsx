@@ -20,6 +20,7 @@ import type { WikiRoute } from '../host/LocalCollabHost';
 import type { LocalTrackerDataSource } from '../host/LocalTrackerDataSource';
 import { ExtensionPageEditor } from '../editors/ExtensionPageEditor';
 import { editorForFile } from '../editors/wikiEditors';
+import { DASHBOARD_DOCUMENT_TYPE } from '../editors/editorPageTypes';
 import { PageEditor, saveStateLabel, type SaveState } from './PageEditor';
 import { typedPageEditing } from './typedPageEditing';
 
@@ -121,7 +122,9 @@ export function PageView({ pageId, filePath, navigate }: { pageId: string; fileP
   }
   const markdown = document.documentType === 'markdown';
   // An editor page's tree title carries its suffix (`Plan.excalidraw`), which is what picks the editor.
-  const editor = markdown ? null : editorForFile(document.title);
+  // A dashboard runs only in the desktop dashboard viewer, never in the browser view.
+  const dashboard = document.documentType === DASHBOARD_DOCUMENT_TYPE;
+  const editor = markdown || dashboard ? null : editorForFile(document.title);
   return (
     <article className={`wiki-web-page flex flex-col ${editor ? 'min-h-0 flex-1' : 'min-h-full'}`} data-testid="wiki-web-page" data-page-id={pageId}>
       <ViewHeader
@@ -140,8 +143,8 @@ export function PageView({ pageId, filePath, navigate }: { pageId: string; fileP
       ) : editor ? (
         <ExtensionPageEditor key={pageId} pageId={pageId} fileName={document.title} filePath={filePath ?? document.title} editor={editor} onSaveState={onSaveState} />
       ) : (
-        // A page type no editor in the browser view handles (a custom suffix mapped in the wiki's settings).
-        <TrackerSurfaceMessage icon="open_in_new" message="Open this page in Nimbalyst" hint={filePath ?? undefined} testId="wiki-web-editor-page" />
+        // A page type no editor in the browser view handles (a custom suffix mapped in the wiki's settings), or a dashboard.
+        <TrackerSurfaceMessage icon="open_in_new" message={dashboard ? 'This is a Nimbalyst dashboard. Open it in Nimbalyst on desktop.' : 'Open this page in Nimbalyst'} hint={filePath ?? undefined} testId="wiki-web-editor-page" />
       )}
     </article>
   );

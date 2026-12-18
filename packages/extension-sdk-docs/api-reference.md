@@ -312,8 +312,15 @@ interface EditorHost {
 
   getConfig?<T>(key: string, defaultValue?: T): T;
   registerMenuItems(items: EditorMenuItem[]): void;
+
+  // Desktop dashboard tabs only (*.dashboard.html)
+  mountDashboardView?(container: HTMLElement, options: DashboardViewOptions): DashboardViewHandle;
 }
 ```
+
+`mountDashboardView(container, { title })` mounts the current desktop dashboard file in a host-owned frame with an opaque origin. The optional `title` labels the frame for accessibility. Await the returned handle's `ready` promise to detect a refused mount. Call `dispose()` on unmount. Reusing the same container replaces its previous view. Hosts without this capability show source or a placeholder.
+
+The frame runs inline scripts with network access, navigation, popups, forms, downloads, nested frames, workers and dynamic evaluation disabled. The page can call `window.nimbalystDashboard.read(alias)` for a snapshot or `window.nimbalystDashboard.subscribe(alias, callback)` for updates. The second call returns an unsubscribe function. A page without access receives `{ status: "unavailable" }`. The user chooses reports and fields in the host toolbar. Refresh rereads those files without launching a collector.
 
 Supporting editor types:
 

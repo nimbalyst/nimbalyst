@@ -93,6 +93,116 @@ describe('move and rename', () => {
 });
 
 describe('scan', () => {
+  it('keeps a dashboard a page of its own type, never an HTML page, whatever table the host passes', async () => {
+    // A dashboard runs only in its isolated viewer; an `html` page renders in
+    // a sandbox that allows remote assets and popups. It stays a page, with
+    // its sidecar id and its bytes, so readers can show its source.
+    await put('Queue.dashboard.html', '<script>1</script>');
+    await put('Reports.md', '---\nid: R\n---\n');
+    await put('Reports/Old.DASHBOARD.HTML', '<script>2</script>');
+    // A sidecar from before dashboards had a type records it as `html`.
+    await put('Reports/.Old.DASHBOARD.HTML.wiki.yaml', 'id: D1\ndocumentType: html\n');
+    // Its children from then sit in the folder named after its old stem.
+    await put('Reports/Old.DASHBOARD/Child.md', '---\nid: C1\n---\n');
+    await put('Map.html', '<p>map</p>');
+    // A host table cannot map the suffix to another type.
+    await open({ editorTypes: { '.html': 'html', '.dashboard.html': 'html' } });
+    const pages = (await wiki!.snapshot()).pages;
+    const summary = (title: string) => {
+      const page = pages.find((p) => p.title === title);
+      return page && { documentType: page.documentType, fileExtension: page.fileExtension, path: page.path };
+    };
+    expect(summary('Map')).toEqual({ documentType: 'html', fileExtension: '.html', path: 'Map.html' });
+    expect(summary('Queue')).toEqual({ documentType: 'dashboard', fileExtension: '.dashboard.html', path: 'Queue.dashboard.html' });
+    expect(summary('Old')).toEqual({ documentType: 'dashboard', fileExtension: '.dashboard.html', path: 'Reports/Old.DASHBOARD.HTML' });
+    expect(pages.find((p) => p.title === 'Old')!.id).toBe('D1');
+    expect(pages.find((p) => p.title === 'Old')!.parentId).toBe('R');
+    expect(pages.find((p) => p.id === 'C1')!.parentId).toBe('D1');
+    expect(pages.some((p) => p.title === 'Old.DASHBOARD')).toBe(false);
+    expect(pages.some((p) => p.documentType === 'html' && /dashboard/i.test(p.path ?? ''))).toBe(false);
+    // Reading a dashboard returns its bytes; nothing rewrote the files.
+    expect((await wiki!.readBody(await idOf('Queue'))).markdown).toBe('<script>1</script>');
+    expect(await read('Reports/Old.DASHBOARD.HTML')).toBe('<script>2</script>');
+    expect(await read('Reports/.Old.DASHBOARD.HTML.wiki.yaml')).toBe('id: D1\ndocumentType: html\n');
+  });
+
+  describe('a dashboard keeps its own children folder, `<stem>.dashboard/`', () => {
+    const issues = async () => (await wiki!.snapshot()).issues.map((issue) => issue.code);
+    const pages = async () => (await wiki!.snapshot()).pages.filter((p) => p.trashedAt === null);
+    const parentOf = async (id: string) => {
+      const matches = (await pages()).filter((p) => p.id === id);
+      expect(matches).toHaveLength(1);
+      return matches[0]!.parentId;
+    };
+
+    for (const sibling of ['Queue.html', 'Queue.mockup.html', 'Queue.md', null] as const) {
+      it(`never takes ${sibling ?? 'a folder page'}'s folder, and its children follow it through rename, move and restore`, async () => {
+        if (sibling === 'Queue.md') await put(sibling, '---\nid: H\n---\n');
+        else if (sibling) {
+          await put(sibling, '<p>h</p>');
+          await put(`.${sibling}.wiki.yaml`, 'id: H\n');
+        }
+        await put('Queue/Child.md', '---\nid: N\n---\n');
+        await put('Queue.dashboard.html', '<p>d</p>');
+        await put('.Queue.dashboard.html.wiki.yaml', 'id: D\n');
+        await put('Queue.dashboard/Child.md', '---\nid: C\n---\n');
+        await put('Archive.md', '---\nid: R\n---\n');
+        await open();
+
+        expect(await issues()).not.toContain('duplicate-id');
+        expect(await parentOf('C')).toBe('D');
+        const owner = sibling ? 'H' : (await pages()).find((p) => p.dir === 'Queue' && p.id !== 'D')!.id;
+        expect(await parentOf('N')).toBe(owner);
+        expect((await pages()).some((p) => p.title === 'Queue.dashboard')).toBe(false);
+        expect((await pages()).find((p) => p.id === 'D')!.dir).toBe('Queue.dashboard');
+
+        await wiki!.command({ type: 'update-document-title', documentId: 'D', title: 'Board' });
+        expect(await exists(path.join(root, 'Board.dashboard/Child.md'))).toBe(true);
+        expect(await exists(path.join(root, 'Queue/Child.md'))).toBe(true);
+        expect(await exists(path.join(root, 'Queue.dashboard'))).toBe(false);
+        expect((await pages()).find((p) => p.id === 'D')).toMatchObject({ title: 'Board', documentType: 'dashboard', path: 'Board.dashboard.html' });
+        expect(await parentOf('C')).toBe('D');
+        expect(await parentOf('N')).toBe(owner);
+
+        await wiki!.command({ type: 'move-document', documentId: 'D', parentFolderId: 'R' });
+        expect(await exists(path.join(root, 'Archive/Board.dashboard/Child.md'))).toBe(true);
+        expect(await parentOf('C')).toBe('D');
+
+        await wiki!.command({ type: 'trash-document', documentId: 'D' });
+        await wiki!.command({ type: 'restore-document', documentId: 'D' });
+        expect(await exists(path.join(root, 'Archive/Board.dashboard/Child.md'))).toBe(true);
+        expect(await parentOf('C')).toBe('D');
+        expect(await issues()).not.toContain('duplicate-id');
+      });
+    }
+
+    it('puts a new child of a dashboard beside a same-named page in its own folder', async () => {
+      await put('Queue.html', '<p>h</p>');
+      await put('.Queue.html.wiki.yaml', 'id: H\n');
+      await put('Queue/Child.md', '---\nid: N\n---\n');
+      await put('Queue.dashboard.html', '<p>d</p>');
+      await put('.Queue.dashboard.html.wiki.yaml', 'id: D\n');
+      await open();
+      expect(await parentOf('N')).toBe('H');
+      const id = (await wiki!.command({ type: 'register-document', title: 'Notes', parentFolderId: 'D', body: 'n\n' })).id!;
+      expect(await exists(path.join(root, 'Queue.dashboard/Notes.md'))).toBe(true);
+      expect(await parentOf(id)).toBe('D');
+      expect(await parentOf('N')).toBe('H');
+    });
+
+    it('does not rename a dashboard onto a folder another page owns', async () => {
+      await put('Board.dashboard.md', '---\nid: B\n---\n');
+      await put('Board.dashboard/Kid.md', '---\nid: K\n---\n');
+      await put('Queue.dashboard.html', '<p>d</p>');
+      await put('.Queue.dashboard.html.wiki.yaml', 'id: D\n');
+      await open();
+      await wiki!.command({ type: 'update-document-title', documentId: 'D', title: 'Board' });
+      const renamed = (await pages()).find((p) => p.id === 'D')!;
+      expect(renamed.path).not.toBe('Board.dashboard.html');
+      expect(await parentOf('K')).toBe('B');
+    });
+  });
+
   it('adopts files without ids in place, reads README as a folder body, and repairs a link moved outside the library', async () => {
     await put('Plain.md', '---\n# keep me\nstatus: draft\n---\nBody\n');
     await put('Imported/README.md', 'Folder body\n');

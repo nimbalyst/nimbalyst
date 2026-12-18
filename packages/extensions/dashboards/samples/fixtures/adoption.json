@@ -1,0 +1,314 @@
+{
+  "sourceTime": "2026-12-18T15:02:00Z",
+  "complete": true,
+  "rows": [
+    {
+      "kind": "source",
+      "target": "usercurrent:demo-app"
+    },
+    {
+      "kind": "window",
+      "start": "2026-11-18",
+      "end": "2026-12-17",
+      "timezone": "UTC",
+      "excludedPartial": "2026-12-18"
+    },
+    {
+      "kind": "day",
+      "date": "2026-11-18",
+      "activeInstalls": 3136,
+      "agentSenders": 1674,
+      "previousActiveInstalls": 3009,
+      "previousAgentSenders": 1565
+    },
+    {
+      "kind": "day",
+      "date": "2026-11-19",
+      "activeInstalls": 3189,
+      "agentSenders": 1704,
+      "previousActiveInstalls": 3031,
+      "previousAgentSenders": 1576
+    },
+    {
+      "kind": "day",
+      "date": "2026-11-20",
+      "activeInstalls": 3207,
+      "agentSenders": 1710,
+      "previousActiveInstalls": 3031,
+      "previousAgentSenders": 1576
+    },
+    {
+      "kind": "day",
+      "date": "2026-11-21",
+      "activeInstalls": 2937,
+      "agentSenders": 1586,
+      "previousActiveInstalls": 2803,
+      "previousAgentSenders": 1458
+    },
+    {
+      "kind": "day",
+      "date": "2026-11-22",
+      "activeInstalls": 2942,
+      "agentSenders": 1580,
+      "previousActiveInstalls": 2829,
+      "previousAgentSenders": 1471
+    },
+    {
+      "kind": "day",
+      "date": "2026-11-23",
+      "activeInstalls": 3245,
+      "agentSenders": 1743,
+      "previousActiveInstalls": 3003,
+      "previousAgentSenders": 1562
+    },
+    {
+      "kind": "day",
+      "date": "2026-11-24",
+      "activeInstalls": 3199,
+      "agentSenders": 1738,
+      "previousActiveInstalls": 3076,
+      "previousAgentSenders": 1600
+    },
+    {
+      "kind": "day",
+      "date": "2026-11-25",
+      "activeInstalls": 3241,
+      "agentSenders": 1752,
+      "previousActiveInstalls": 3060,
+      "previousAgentSenders": 1591
+    },
+    {
+      "kind": "day",
+      "date": "2026-11-26",
+      "activeInstalls": 3235,
+      "agentSenders": 1752,
+      "previousActiveInstalls": 3086,
+      "previousAgentSenders": 1605
+    },
+    {
+      "kind": "day",
+      "date": "2026-11-27",
+      "activeInstalls": 3266,
+      "agentSenders": 1781,
+      "previousActiveInstalls": 3087,
+      "previousAgentSenders": 1605
+    },
+    {
+      "kind": "day",
+      "date": "2026-11-28",
+      "activeInstalls": 3026,
+      "agentSenders": 1644,
+      "previousActiveInstalls": 2825,
+      "previousAgentSenders": 1469
+    },
+    {
+      "kind": "day",
+      "date": "2026-11-29",
+      "activeInstalls": 3018,
+      "agentSenders": 1655,
+      "previousActiveInstalls": 2849,
+      "previousAgentSenders": 1481
+    },
+    {
+      "kind": "day",
+      "date": "2026-11-30",
+      "activeInstalls": 3283,
+      "agentSenders": 1792,
+      "previousActiveInstalls": 3111,
+      "previousAgentSenders": 1618
+    },
+    {
+      "kind": "day",
+      "date": "2026-12-01",
+      "activeInstalls": 3294,
+      "agentSenders": 1818,
+      "previousActiveInstalls": 3142,
+      "previousAgentSenders": 1634
+    },
+    {
+      "kind": "day",
+      "date": "2026-12-02",
+      "activeInstalls": 3300,
+      "agentSenders": 1813,
+      "previousActiveInstalls": 3117,
+      "previousAgentSenders": 1621
+    },
+    {
+      "kind": "day",
+      "date": "2026-12-03",
+      "activeInstalls": 3305,
+      "agentSenders": 1825,
+      "previousActiveInstalls": 3125,
+      "previousAgentSenders": 1625
+    },
+    {
+      "kind": "day",
+      "date": "2026-12-04",
+      "activeInstalls": 3266,
+      "agentSenders": 1812,
+      "previousActiveInstalls": 3157,
+      "previousAgentSenders": 1642
+    },
+    {
+      "kind": "day",
+      "date": "2026-12-05",
+      "activeInstalls": 3091,
+      "agentSenders": 1721,
+      "previousActiveInstalls": 2881,
+      "previousAgentSenders": 1498
+    },
+    {
+      "kind": "day",
+      "date": "2026-12-06",
+      "activeInstalls": 3097,
+      "agentSenders": 1726,
+      "previousActiveInstalls": 2910,
+      "previousAgentSenders": 1513
+    },
+    {
+      "kind": "day",
+      "date": "2026-12-07",
+      "activeInstalls": 3307,
+      "agentSenders": 1843,
+      "previousActiveInstalls": 3131,
+      "previousAgentSenders": 1628
+    },
+    {
+      "kind": "day",
+      "date": "2026-12-08",
+      "activeInstalls": 3335,
+      "agentSenders": 1866,
+      "previousActiveInstalls": 3124,
+      "previousAgentSenders": 1624
+    },
+    {
+      "kind": "day",
+      "date": "2026-12-09",
+      "activeInstalls": 3371,
+      "agentSenders": 1880,
+      "previousActiveInstalls": 3195,
+      "previousAgentSenders": 1661
+    },
+    {
+      "kind": "day",
+      "date": "2026-12-10",
+      "activeInstalls": 3342,
+      "agentSenders": 1875,
+      "previousActiveInstalls": 3185,
+      "previousAgentSenders": 1656
+    },
+    {
+      "kind": "day",
+      "date": "2026-12-11",
+      "activeInstalls": 3352,
+      "agentSenders": 1878,
+      "previousActiveInstalls": 3167,
+      "previousAgentSenders": 1647
+    },
+    {
+      "kind": "day",
+      "date": "2026-12-12",
+      "activeInstalls": 3106,
+      "agentSenders": 1756,
+      "previousActiveInstalls": 2947,
+      "previousAgentSenders": 1532
+    },
+    {
+      "kind": "day",
+      "date": "2026-12-13",
+      "activeInstalls": 3125,
+      "agentSenders": 1766,
+      "previousActiveInstalls": 2963,
+      "previousAgentSenders": 1541
+    },
+    {
+      "kind": "day",
+      "date": "2026-12-14",
+      "activeInstalls": 3404,
+      "agentSenders": 1938,
+      "previousActiveInstalls": 3240,
+      "previousAgentSenders": 1685
+    },
+    {
+      "kind": "day",
+      "date": "2026-12-15",
+      "activeInstalls": 3400,
+      "agentSenders": 1941,
+      "previousActiveInstalls": 3243,
+      "previousAgentSenders": 1686
+    },
+    {
+      "kind": "day",
+      "date": "2026-12-16",
+      "activeInstalls": 3424,
+      "agentSenders": 1952,
+      "previousActiveInstalls": 3216,
+      "previousAgentSenders": 1672
+    },
+    {
+      "kind": "day",
+      "date": "2026-12-17",
+      "activeInstalls": 3385,
+      "agentSenders": 1922,
+      "previousActiveInstalls": 3215,
+      "previousAgentSenders": 1672
+    },
+    {
+      "kind": "version",
+      "date": "2026-12-10",
+      "version": "0.86.1",
+      "installs": 1738,
+      "share": 0.52
+    },
+    {
+      "kind": "version",
+      "date": "2026-12-10",
+      "version": "0.86.0",
+      "installs": 1203,
+      "share": 0.36
+    },
+    {
+      "kind": "version",
+      "date": "2026-12-10",
+      "version": "older",
+      "installs": 401,
+      "share": 0.12
+    },
+    {
+      "kind": "version",
+      "date": "2026-12-17",
+      "version": "0.86.1",
+      "installs": 2065,
+      "share": 0.61
+    },
+    {
+      "kind": "version",
+      "date": "2026-12-17",
+      "version": "0.86.0",
+      "installs": 982,
+      "share": 0.2901
+    },
+    {
+      "kind": "version",
+      "date": "2026-12-17",
+      "version": "older",
+      "installs": 339,
+      "share": 0.1001
+    },
+    {
+      "kind": "definition",
+      "metric": "activeInstalls",
+      "text": "Distinct installs sending the daily_active heartbeat on a complete day."
+    },
+    {
+      "kind": "definition",
+      "metric": "agentSenders",
+      "text": "Distinct installs sending at least one ai_message_sent on a complete day."
+    },
+    {
+      "kind": "definition",
+      "metric": "share",
+      "text": "Installs whose latest version on that day is this version, divided by that day's active installs."
+    }
+  ]
+}

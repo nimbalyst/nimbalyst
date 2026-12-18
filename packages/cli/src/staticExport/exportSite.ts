@@ -462,7 +462,12 @@ export async function exportStaticSite(options: StaticExportOptions): Promise<St
       const render = (prefix: string) => layout(nav(prefix, page.id), [
         `<h1>${escapeHtml(page.title || 'Untitled')}</h1>`,
         page.type ? renderFields(pageFields.get(page.id) ?? {}, typeById.get(page.type)?.fields ?? [], fieldLink(prefix)) : '',
-        page.documentType === 'markdown' ? renderBodyHtml(body, page, site, prefix) : `<p>This page is a ${escapeHtml(page.documentType)} file. It shows once the site's scripts load.</p>`,
+        page.documentType === 'markdown'
+          ? renderBodyHtml(body, page, site, prefix)
+          // A dashboard runs only in the desktop dashboard viewer; the site never runs it.
+          : page.documentType === 'dashboard'
+            ? '<p>This page is a Nimbalyst dashboard. Open it in Nimbalyst on desktop to see it.</p>'
+            : `<p>This page is a ${escapeHtml(page.documentType)} file. It shows once the site's scripts load.</p>`,
         renderBacklinks(links.get(page.id) ?? [], prefix, sitePaths.pages),
       ].join('\n'));
       const sitePath = sitePaths.pages[page.id];

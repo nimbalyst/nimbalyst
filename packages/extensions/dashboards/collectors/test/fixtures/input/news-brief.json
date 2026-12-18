@@ -1,0 +1,45 @@
+{
+  "format": "nimbalyst-dashboards/news-brief@1",
+  "name": "ai-sdk",
+  "writtenAt": "2026-12-18T06:10:00Z",
+  "failed": false,
+  "items": [
+    {
+      "date": "2026-12-17",
+      "title": "Agent SDK 0.2.142 release notes",
+      "source": "Provider changelog",
+      "url": "https://github.com/example-org/agent-sdk/releases/tag/v0.2.142",
+      "primary": true,
+      "affects": "Claude provider",
+      "relevance": "Changes background task notifications. Check how completed tasks are detected.",
+      "id": "agent-sdk-0.2.142"
+    },
+    {
+      "date": "2026-12-16",
+      "title": "MCP Apps draft: host-initiated tool calls",
+      "source": "Specification repository",
+      "url": "https://example.org/spec/mcp-apps#draft",
+      "primary": true,
+      "affects": "MCP Apps",
+      "relevance": "Relevant to mounting a server's app in an editor."
+    },
+    {
+      "date": "2026-12-15",
+      "title": "Rumour with no source",
+      "source": "Unknown",
+      "url": "",
+      "primary": false,
+      "affects": "",
+      "relevance": "Uncited, must be dropped."
+    },
+    {
+      "date": "2026-12-15",
+      "title": "<img src=x onerror=alert(1)>",
+      "source": "Blog",
+      "url": "javascript:alert(1)",
+      "primary": false,
+      "affects": "",
+      "relevance": "Bad scheme, must be dropped."
+    }
+  ]
+}

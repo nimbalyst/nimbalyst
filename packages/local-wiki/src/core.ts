@@ -25,6 +25,7 @@ import {
 } from './scan.js';
 import { loadTypeDefs, type WikiTypeDef } from './typeDefs.js';
 import {
+  childFolderName,
   DEFAULT_EDITOR_TYPES,
   editorSuffix,
   isSidecarName,
@@ -417,17 +418,23 @@ export class WikiCore {
       const entries = await readdir(this.abs(dir), { withFileTypes: true });
       const sidecarTargets = new Set(entries.filter((e) => e.isFile() && isSidecarName(e.name)).map((e) => sidecarTarget(e.name)));
       const tableFiles = new Set([...this.state.tables.values()].map((table) => nameKey(table.path)));
-      names = entries.filter((e) => !e.name.startsWith('.')).map((e) => {
-        if (e.isDirectory()) return e.name;
-        if (!e.isFile() || tableFiles.has(nameKey(relJoin(dir, e.name)))) return '';
+      names = entries.filter((e) => !e.name.startsWith('.')).flatMap((e) => {
+        if (e.isDirectory()) return [e.name];
+        if (!e.isFile() || tableFiles.has(nameKey(relJoin(dir, e.name)))) return [];
         const suffix = this.pageSuffix(e.name, sidecarTargets.has(e.name));
-        return suffix ? e.name.slice(0, -suffix.length) : '';
-      }).filter(Boolean);
+        if (!suffix) return [];
+        // A page also holds its children folder's name, which for a dashboard is not its stem.
+        const stem = e.name.slice(0, -suffix.length);
+        const folder = childFolderName(stem, suffix);
+        return folder === stem ? [stem] : [stem, folder];
+      });
     } catch {
       // folder does not exist yet
     }
-    const skip = self && nameKey(self.parentDir) === nameKey(dir) ? nameKey(self.stem) : null;
-    for (const name of names) if (nameKey(name) !== skip) occupied.add(nameKey(name));
+    const skip = self && nameKey(self.parentDir) === nameKey(dir)
+      ? new Set([nameKey(self.stem), nameKey(path.posix.basename(self.dir))])
+      : new Set<string>();
+    for (const name of names) if (!skip.has(nameKey(name))) occupied.add(nameKey(name));
     // In a folder whose page has no `Name.md`, a child called README or index would become the parent's body.
     const owner = dir === '' ? null : this.state.pages.get(this.state.byDir.get(nameKey(dir)) ?? '');
     if (owner && owner.bodySource !== 'file') {

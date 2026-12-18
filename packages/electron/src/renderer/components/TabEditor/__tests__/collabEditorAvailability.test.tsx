@@ -20,7 +20,7 @@ import type { CustomEditorRegistration } from '../../CustomEditors/types';
 
 vi.mock('../../CustomEditors', () => ({ customEditorRegistry: { findRegistrationForFile: vi.fn() } }));
 import { customEditorRegistry } from '../../CustomEditors';
-import { findPageEditorRegistration, HTML_PAGE_EDITOR_REGISTRATION } from '../../HtmlPage/htmlPageRegistration';
+import { DASHBOARD_PAGE_EDITOR_REGISTRATION, findPageEditorRegistration, HTML_PAGE_EDITOR_REGISTRATION } from '../../HtmlPage/htmlPageRegistration';
 
 vi.mock('@nimbalyst/runtime/ui/icons/MaterialSymbol', () => ({
   MaterialSymbol: ({ icon }: { icon: string }) => <span data-icon={icon} />,
@@ -104,6 +104,39 @@ describe('resolveCollabEditorAvailability', () => {
     expect(result).toEqual({ kind: 'ready', registration: HTML_PAGE_EDITOR_REGISTRATION });
     // Anything else still resolves through the registry.
     expect(findPageEditorRegistration('deck.slides.md', { documentType: 'slides.md' })).toBe(browser);
+  });
+
+  it('opens a dashboard page as source in the host editor, never in the Dashboards extension or the HTML page editor', () => {
+    const dashboards = slidesRegistration({ extensions: ['.dashboard.html'], extensionId: 'com.nimbalyst.dashboards', collaboration: undefined });
+    vi.mocked(customEditorRegistry.findRegistrationForFile).mockReturnValue(dashboards);
+    const result = resolveCollabEditorAvailability({
+      documentType: 'dashboard',
+      fileName: 'Queue.dashboard.html',
+      fileExtension: '.dashboard.html',
+      editorId: 'builtin.dashboard',
+      findRegistration: (name) => findPageEditorRegistration(name, { documentType: 'dashboard', editorId: 'builtin.dashboard' }),
+    });
+    expect(result).toEqual({ kind: 'ready', registration: DASHBOARD_PAGE_EDITOR_REGISTRATION });
+    // A Personal page passes only its type.
+    expect(findPageEditorRegistration('Weekly.dashboard.html', { documentType: 'dashboard' })).toBe(DASHBOARD_PAGE_EDITOR_REGISTRATION);
+    expect(DASHBOARD_PAGE_EDITOR_REGISTRATION).not.toBe(HTML_PAGE_EDITOR_REGISTRATION);
+    expect(DASHBOARD_PAGE_EDITOR_REGISTRATION.collaboration?.supported).toBe(true);
+  });
+
+  it('never opens an html page whose recorded extension is .dashboard.html in the HTML page editor', () => {
+    const find = (name: string) => findPageEditorRegistration(name, { documentType: 'html', editorId: 'builtin.html', fileExtension: '.DASHBOARD.html' });
+    expect(find('document.dashboard.html')).toBe(DASHBOARD_PAGE_EDITOR_REGISTRATION);
+    const result = resolveCollabEditorAvailability({
+      documentType: 'html',
+      fileName: 'Queue',
+      fileExtension: '.dashboard.html',
+      editorId: 'builtin.html',
+      findRegistration: find,
+    });
+    // The recorded editor is the HTML page editor, so nothing binds: an inert notice.
+    expect(result.kind).toBe('extension-cannot-collaborate');
+    // No title heuristic: an html page with no recorded extension is an html page.
+    expect(findPageEditorRegistration('Queue.dashboard.html', { documentType: 'html', editorId: 'builtin.html' })).toBe(HTML_PAGE_EDITOR_REGISTRATION);
   });
 
   it('rebuilds a lookup name for a doc shared under a bare title', () => {

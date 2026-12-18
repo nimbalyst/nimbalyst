@@ -1,0 +1,10 @@
+{
+  "name": "dashboards",
+  "version": "1.0.0",
+  "description": "Authoring guidance for Nimbalyst dashboards (*.dashboard.html) and their local report collectors",
+  "author": {
+    "name": "Nimbalyst",
+    "url": "https://nimbalyst.com"
+  },
+  "keywords": ["dashboard", "html", "report", "collector", "charts"]
+}

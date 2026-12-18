@@ -30,7 +30,7 @@ import type { WikiTypeDef } from './typeDefs.js';
 import { FORMAT_VERSION, LocalWikiError, MARKER_HEADER, type MarkerData } from './core.js';
 import { WikiTables } from './tables.js';
 import { defaultWatchFactory, watchWikiFolders } from './watch.js';
-import { normalizeEditorTypes, parseSidecar, sidecarName, suffixForDocumentType, SIDECAR_RESERVED_KEYS } from './sidecar.js';
+import { childFolderName, DASHBOARD_SUFFIX, dashboardOccupiedNames, normalizeEditorTypes, parseSidecar, sidecarName, suffixForDocumentType, SIDECAR_RESERVED_KEYS } from './sidecar.js';
 
 export { FORMAT_VERSION, LocalWikiError, type LocalWikiErrorCode } from './core.js';
 
@@ -618,8 +618,10 @@ export class LocalWiki extends WikiTables {
     }
     const targetDir = parent?.dir ?? '';
     const sameDir = nameKey(targetDir) === nameKey(page.parentDir);
-    const stem = uniqueStem(fileStemForTitle(title), await this.occupiedNames(targetDir, sameDir ? page : null));
-    const newDir = relJoin(targetDir, stem);
+    const occupied = await this.occupiedNames(targetDir, sameDir ? page : null);
+    const dashboard = page.sidecar !== null && page.fileExtension.toLowerCase() === DASHBOARD_SUFFIX;
+    const stem = uniqueStem(fileStemForTitle(title), dashboard ? dashboardOccupiedNames(occupied) : occupied);
+    const newDir = relJoin(targetDir, page.bodySource === 'file' && page.path ? childFolderName(stem, page.fileExtension) : stem);
 
     // Link plan, taken before anything moves: who points at the moved pages, and where each link points.
     const moved = this.subtree(page);
@@ -752,7 +754,8 @@ export class LocalWiki extends WikiTables {
       const oldStem = entries.file
         ? entries.file.slice(0, entries.file.length - fileSuffix.length)
         : entries.md && !entries.md.includes('/') ? entries.md.slice(0, -3) : entries.dir ?? fileStemForTitle(manifest.title);
-      const stem = uniqueStem(oldStem, await this.occupiedNames(targetDir, null));
+      const restoreOccupied = await this.occupiedNames(targetDir, null);
+      const stem = uniqueStem(oldStem, fileSuffix.toLowerCase() === DASHBOARD_SUFFIX ? dashboardOccupiedNames(restoreOccupied) : restoreOccupied);
       if (entries.file) {
         const fileName = stem + fileSuffix;
         await movePath(this.abs(relJoin(entryDir, entries.file)), this.abs(relJoin(targetDir, fileName)));
@@ -767,7 +770,7 @@ export class LocalWiki extends WikiTables {
         }
       }
       if (entries.md && !entries.md.includes('/')) await movePath(this.abs(relJoin(entryDir, entries.md)), this.abs(relJoin(targetDir, `${stem}.md`)));
-      if (entries.dir) await movePath(this.abs(relJoin(entryDir, entries.dir)), this.abs(relJoin(targetDir, stem)));
+      if (entries.dir) await movePath(this.abs(relJoin(entryDir, entries.dir)), this.abs(relJoin(targetDir, entries.file ? childFolderName(stem, fileSuffix) : stem)));
       if (entries.activity) await movePath(this.abs(relJoin(entryDir, entries.activity)), this.abs(relJoin(targetDir, stem + ACTIVITY_SUFFIX)));
       if (stem !== oldStem && entries.md && !entries.md.includes('/')) {
         // Restored under a clash suffix: keep the title it had.

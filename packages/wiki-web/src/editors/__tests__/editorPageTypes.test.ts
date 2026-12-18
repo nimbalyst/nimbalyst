@@ -22,11 +22,15 @@ describe('editor page types', () => {
     // The longest suffix wins: a mockup is not an HTML page.
     expect(matchEditor(manifests, 'Screen.mockup.html')?.extensionId).toBe('com.nimbalyst.mockuplm');
     expect(matchEditor(manifests, 'Product map.html')?.component).toBe('HtmlPageEditor');
+    // A dashboard is never an HTML page: no built-in editor here runs it.
+    expect(matchEditor(manifests, 'Queue.dashboard.html')).toBeNull();
+    expect(matchEditor(manifests, 'Old.DASHBOARD.HTML')).toBeNull();
 
     const created = editorPageDescriptors(manifests).map((descriptor) => [descriptor.defaultExtension, descriptor.documentType, descriptor.editor.componentName]);
     const expected = Object.entries(WIKI_EDITOR_PAGE_TYPES)
-      // The mind map has its own repo; canvas is the app's own manifest, not an extension's.
-      .filter(([suffix]) => suffix !== '.mindmap' && suffix !== '.canvas')
+      // The mind map has its own repo; canvas is the app's own manifest, not an extension's;
+      // a dashboard is not created here.
+      .filter(([suffix]) => suffix !== '.mindmap' && suffix !== '.canvas' && suffix !== '.dashboard.html')
       .map(([suffix, documentType]) => [suffix, documentType, matchEditor(manifests, `x${suffix}`)?.component]);
     expect(created.sort()).toEqual(expected.sort());
     for (const [, , component] of created) expect(component).toBeTruthy();

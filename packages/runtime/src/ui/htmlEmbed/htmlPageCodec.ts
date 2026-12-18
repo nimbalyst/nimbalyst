@@ -14,6 +14,7 @@
 
 // The `/collab` entry, not the SDK barrel; see codeCollabCodec.ts.
 import { createTextCollabContentAdapter } from '@nimbalyst/extension-sdk/collab';
+import { isDashboardFilePath } from '../../utils/dashboardFiles';
 
 export const HTML_PAGE_DOCUMENT_TYPE = 'html';
 export const HTML_PAGE_FILE_EXTENSION = '.html';
@@ -23,6 +24,22 @@ export const HTML_PAGE_TEXT_FIELD = 'content';
 export const HtmlPageCollabContentAdapter = createTextCollabContentAdapter({
   documentType: HTML_PAGE_DOCUMENT_TYPE,
   fileExtensions: [HTML_PAGE_FILE_EXTENSION],
+  mimeType: 'text/html',
+  textField: HTML_PAGE_TEXT_FIELD,
+});
+
+/**
+ * A Nimbalyst dashboard (`*.dashboard.html`) as a Team or Personal page: the
+ * same plain text as an HTML page under its own type, so no reader that only
+ * knows `html` pages renders it. It runs only in the desktop dashboard viewer;
+ * every page reader shows its source or a placeholder.
+ */
+export const DASHBOARD_PAGE_DOCUMENT_TYPE = 'dashboard';
+export const DASHBOARD_PAGE_FILE_EXTENSION = '.dashboard.html';
+
+export const DashboardPageCollabContentAdapter = createTextCollabContentAdapter({
+  documentType: DASHBOARD_PAGE_DOCUMENT_TYPE,
+  fileExtensions: [DASHBOARD_PAGE_FILE_EXTENSION],
   mimeType: 'text/html',
   textField: HTML_PAGE_TEXT_FIELD,
 });
@@ -45,5 +62,7 @@ export const HTML_PAGE_DEFAULT_CONTENT = `<!doctype html>
 
 export function isHtmlPagePath(path: string): boolean {
   const lower = path.toLowerCase();
-  return lower.endsWith(HTML_PAGE_FILE_EXTENSION) && !lower.endsWith('.mockup.html');
+  // A dashboard runs only in its own isolated viewer, never this sandbox,
+  // which allows remote assets and popups.
+  return lower.endsWith(HTML_PAGE_FILE_EXTENSION) && !lower.endsWith('.mockup.html') && !isDashboardFilePath(path);
 }

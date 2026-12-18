@@ -2898,6 +2898,24 @@ export function getAgentPermissions(workspacePath: string): AgentPermissions | u
   return permissions;
 }
 
+const workspaceTrustListeners = new Set<() => void>();
+
+/**
+ * Run after every write of a project's agent permissions (trust granted, revoked or
+ * changed mode), from any path. Listeners re-check trust themselves with the
+ * worktree-aware check; errors are isolated.
+ */
+export function onWorkspaceTrustChanged(listener: () => void): () => void {
+  workspaceTrustListeners.add(listener);
+  return () => { workspaceTrustListeners.delete(listener); };
+}
+
+function notifyWorkspaceTrustChanged(): void {
+  for (const listener of workspaceTrustListeners) {
+    try { listener(); } catch (error) { console.error('[store] workspace trust listener failed:', error); }
+  }
+}
+
 export function saveAgentPermissions(workspacePath: string, permissions: AgentPermissions): void {
   updateWorkspaceState(workspacePath, (state) => {
     state.agentPermissions = {
@@ -2915,6 +2933,7 @@ export function saveAgentPermissions(workspacePath: string, permissions: AgentPe
       }),
     };
   });
+  notifyWorkspaceTrustChanged();
 }
 
 export function isWorkspaceTrusted(workspacePath: string): boolean {
@@ -2938,6 +2957,7 @@ export function setWorkspaceTrusted(
       ...(classifier !== undefined && { allowAllUsesClassifier: classifier }),
     };
   });
+  notifyWorkspaceTrustChanged();
 }
 
 // Walkthrough Guide System State Management
@@ -3127,9 +3147,25 @@ export function getAppSetting<T>(key: string): T | undefined {
  * Set a generic app setting by key.
  * Used by extension storage to persist global data.
  */
+const extensionSettingsListeners = new Set<() => void>();
+
+/**
+ * Run after every write of extension settings (enable/disable from Settings or the
+ * settings MCP tool). Listeners read current state themselves; errors are isolated.
+ */
+export function onExtensionSettingsChanged(listener: () => void): () => void {
+  extensionSettingsListeners.add(listener);
+  return () => { extensionSettingsListeners.delete(listener); };
+}
+
 export function setAppSetting<T>(key: string, value: T): void {
   getAppStore().set(key as keyof AppStoreSchema, value as any);
-  if (key === 'extensionSettings') invalidateExtensionManifestCache();
+  if (key === 'extensionSettings') {
+    invalidateExtensionManifestCache();
+    for (const listener of extensionSettingsListeners) {
+      try { listener(); } catch (error) { console.error('[store] extension settings listener failed:', error); }
+    }
+  }
 }
 
 /**

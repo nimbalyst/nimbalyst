@@ -1,0 +1,68 @@
+{
+  "id": "com.nimbalyst.dashboards",
+  "name": "Dashboards",
+  "version": "0.1.0",
+  "description": "Interactive previews of ordinary HTML dashboards (*.dashboard.html) in an isolated view with no network or project access",
+  "author": "Nimbalyst",
+  "main": "dist/index.js",
+  "styles": "dist/style.css",
+  "apiVersion": "1.0.0",
+  "marketplace": {
+    "categories": [
+      "data"
+    ],
+    "tags": [
+      "dashboard",
+      "html",
+      "preview"
+    ],
+    "icon": "dashboard",
+    "tagline": "Open *.dashboard.html files as isolated interactive previews",
+    "longDescription": "A dashboard is an ordinary self-contained HTML file named *.dashboard.html. Nimbalyst runs its bundled scripts and styles in an isolated view with no network, navigation, popups, downloads or project access. Switch to source mode to edit the same HTML by hand or with an agent.",
+    "highlights": [
+      "Ordinary HTML, CSS and JavaScript, no document format to learn",
+      "Isolated preview: no network, navigation, popups or project access",
+      "Source mode for editing the raw HTML"
+    ],
+    "fileTypes": [
+      ".dashboard.html"
+    ]
+  },
+  "permissions": {},
+  "contributions": {
+    "customEditors": [
+      {
+        "filePatterns": [
+          "*.dashboard.html"
+        ],
+        "displayName": "Dashboard",
+        "component": "DashboardEditor",
+        "supportsSourceMode": true,
+        "supportsDiffMode": false,
+        "supportsTranscriptEmbed": false
+      }
+    ],
+    "fileIcons": {
+      "*.dashboard.html": "dashboard"
+    },
+    "backendModules": [
+      {
+        "id": "dashboards-reports",
+        "entry": "dist/backend.js",
+        "runtime": "utility-process",
+        "permissions": [],
+        "enablement": {
+          "default": "disabled",
+          "promptOn": "firstUse",
+          "purpose": "Read the local report files you choose for a dashboard's sources, after you approve access in the dashboard toolbar."
+        }
+      }
+    ],
+    "claudePlugin": {
+      "path": "claude-plugin",
+      "displayName": "Dashboards",
+      "description": "Author self-contained *.dashboard.html dashboards and the local reports they read",
+      "enabledByDefault": true
+    }
+  }
+}

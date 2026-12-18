@@ -1,0 +1,38 @@
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      '@anthropic-ai/claude-agent-sdk':
+        specifier: ^0.2.140
+        version: 0.2.140(zod@3.25.76)
+      '@modelcontextprotocol/sdk':
+        specifier: ^1.24.1
+        version: 1.24.1
+
+  packages/other:
+    dependencies:
+      '@openai/codex-sdk':
+        specifier: 0.158.0
+        version: 0.158.0
+
+packages:
+
+  '@anthropic-ai/claude-agent-sdk@0.2.140':
+    resolution: {integrity: sha512-synthetic}
+
+  '@modelcontextprotocol/sdk@1.24.1':
+    resolution: {integrity: sha512-synthetic}
+
+  '@openai/codex-sdk@0.158.0':
+    resolution: {integrity: sha512-synthetic}
+
+  '@openai/codex-sdk@0.159.0':
+    resolution: {integrity: sha512-synthetic}
+
+snapshots:
+
+  '@anthropic-ai/claude-agent-sdk@0.2.140(zod@3.25.76)':
+    dependencies:
+      zod: 3.25.76

@@ -357,6 +357,8 @@ import { pathToFileURL } from 'url';
 import { registerLinuxAppImageProtocolHandler } from './services/LinuxProtocolRegistration';
 import { installWindowOpenGuard } from './window/windowOpenGuard';
 import { installMcpAppNavigationGuard, registerMcpAppDisplay } from './protocols/mcpAppShell';
+import { installDashboardNavigationGuard, registerDashboardViews } from './protocols/dashboardShell';
+import { dashboardViewDeps } from './dashboards/dashboardReportReader';
 import { mcpAppRecords } from '@nimbalyst/runtime/ai/server/providers/claudeCode/mcpAppCapture';
 import { openConsoleDeepLink } from './services/consoleLinks/consoleLinkHandlers';
 import { resolveClaudeConfigDir } from '@nimbalyst/runtime/ai/server/providers/claudeCode/claudeConfigDir';
@@ -425,6 +427,7 @@ registerCollabAssetSchemeAsPrivileged();
 // white child windows.
 installWindowOpenGuard();
 installMcpAppNavigationGuard();
+installDashboardNavigationGuard();
 
 // NOTE: User data directory configuration is handled in bootstrap.ts
 // which runs BEFORE this file is imported, ensuring electron-store
@@ -1652,6 +1655,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     // allowlist alongside nim-asset below.
     registerNimPreviewProtocolHandler();
     registerMcpAppDisplay(workspacePath => findWindowByWorkspace(workspacePath)?.webContents);
+    registerDashboardViews(workspacePath => findWindowByWorkspace(workspacePath)?.webContents, dashboardViewDeps);
 
     // Browser session IPC handlers + state-changed event broadcast. The
     // service itself owns the WebContentsView pool.

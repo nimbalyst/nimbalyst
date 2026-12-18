@@ -65,6 +65,16 @@ host.setEditorContextItems(null);
 
 Structured `data` is opt-in and must be JSON-serializable. The host strips it unless `includeData` is true, and safely omits cyclic, non-JSON, or payloads larger than 32 KiB. Descriptions should therefore remain sufficient on their own.
 
+### Dashboard files
+
+The desktop file registry reserves `*.dashboard.html` (any case) for `com.nimbalyst.dashboards`. With the extension disabled, a file opens as source. The general `nim-preview://` file route returns 403 for dashboard files. See `isDashboardFilePath` in `@nimbalyst/runtime/utils/dashboardFiles`.
+
+The extension calls `host.mountDashboardView` for the current file. The [dashboard shell](../packages/electron/src/main/protocols/dashboardShell.ts) in the main process reads and hashes the file, inserts a fixed bootstrap and serves the result once to an opaque-origin frame with `sandbox="allow-scripts"`. The host restricts resources with a content security policy and blocks navigation and requests attributed to the frame.
+
+The page can read and subscribe to named snapshots through `window.nimbalystDashboard`. The [host toolbar](../packages/electron/src/renderer/components/Dashboard/DashboardAccessBar.tsx) handles file selection, field review, one-time or recurring access and disconnection. The [main process](../packages/electron/src/main/dashboards/dashboardViewAccess.ts) checks the approval and projects rows onto the approved fields. Refresh rereads a local report. Collectors run independently and the page cannot start them.
+
+Local wiki dashboards retain their project files and keep children under `<name>.dashboard/`. New Team and Personal copies use the `dashboard` document type and open as editable source on desktop. Dashboard embeds and the web wiki show placeholders. Sharing the HTML leaves local grants and report snapshots behind. Older shares carrying only generic HTML metadata retain their HTML viewer.
+
 ## AI Tool Document Access
 
 AI tools do not automatically get editor access just because a tool call has a

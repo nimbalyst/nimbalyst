@@ -23,4 +23,6 @@ export type {
   ProjectFileWriteReceipt,
   ProjectFileActor,
   EditorHostFileSystem,
+  DashboardViewOptions,
+  DashboardViewHandle,
 } from '@nimbalyst/extension-sdk';

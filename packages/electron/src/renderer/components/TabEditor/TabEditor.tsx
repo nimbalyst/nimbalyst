@@ -77,6 +77,9 @@ import {
 import { resolveCustomEditorReview } from './resolveCustomEditorReview';
 import { localWikiUploadAssetFor } from '../../services/localWikiAttachments';
 import { findTabEditorRegistration } from './tabEditorRegistration';
+import { mountDashboardView } from '../../services/dashboardView';
+import { isDashboardFilePath } from '@nimbalyst/runtime/utils/dashboardFiles';
+import type { DashboardViewOptions } from '@nimbalyst/runtime';
 import {
   decideLexicalDiffByBytes,
   decideLexicalDiffByRootNodes,
@@ -2774,6 +2777,19 @@ export const TabEditor: React.FC<TabEditorProps> = ({
 
       // Open only host-normalized HTTPS references outside the renderer.
       openExternal: (url: string) => window.electronAPI.openExternal(url),
+
+      // A dashboard file tab mounts its document in the host-owned isolated
+      // view. Main re-checks the window, project, path and suffix.
+      ...(workspaceId && isDashboardFilePath(filePath) && !filePath.includes('://') ? {
+        mountDashboardView: (container: HTMLElement, options: DashboardViewOptions) =>
+          mountDashboardView(container, { workspacePath: workspaceId, filePath }, options, {
+            getVisible: () => visibleRef.current,
+            subscribeVisibility: (callback: (visible: boolean) => void) => {
+              visibilityCallbacksRef.current.add(callback);
+              return () => { visibilityCallbacksRef.current.delete(callback); };
+            },
+          }),
+      } : {}),
 
       // Subscribe to diff requests (optional - for editors that support diff mode)
       subscribeToDiffRequests: customEditorSupportsDiffMode

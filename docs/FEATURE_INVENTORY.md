@@ -13,6 +13,7 @@ Maintain this when notable capabilities are added, significantly expanded, or re
 - **Excalidraw diagram editor** (`.excalidraw`) -- whiteboard-style diagramming with Mermaid import, AI tools, and real-time multi-client Share-to-Team collab
 - **DataModelLM editor** (`.prisma`) -- visual ER diagrams with relationship and layout editing and export to SQL/JSON/DBML
 - **MockupLM editor** (`.mockup.html`) -- visual HTML/CSS mockup rendering with annotation layer
+- **Dashboards** (`.dashboard.html`, desktop) -- open a self-contained HTML dashboard in an isolated preview or edit its source. Choose which fields from local JSON reports to share once or on a refresh schedule. Refresh rereads the files. Collectors run separately. Team and Personal dashboard copies open as source on desktop, and embeds show a placeholder.
 - **PDF viewer** (`.pdf`)
 - **SQLite browser** (`.db`, `.sqlite`, `.sqlite3`, `.db3`) -- table browsing, SQL query runner, AI tools
 - **Browser** (`.html`, `.htm`, `.browser.json`) -- native Chromium `WebContentsView` (not an iframe, so frame-blocking sites load), URL bar / back-forward / reload, workspace-scoped `nim-preview://` local preview, source-mode toggle, and agentic control AI tools (navigate, click, type, evaluate, scroll, get_page_info, screenshot) over editor-backed or agent-owned headless sessions
@@ -488,6 +489,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - CSV Spreadsheet
 - Calc Sheets
 - Crew (Alpha) -- off by default; persistent agent personas (for example a PM) defined as markdown files in `nimbalyst-local/crew/`, each with a role directive, notes, a journal, weekly/interval shift schedules, notification limits, and token budgets counted across all tokens including cache. Shifts run as ordinary agent sessions grouped under the member's workstream, in the project's normal permission mode. Fullscreen panel with roster, per-member desk (embedded transcript), feed, and hiring from templates or by cloning a member; `/crew:hire` designs a new member from a job description in any agent session. Desktop only; schedules run only while the project is open, and a missed run fires once on reopen
+- Dashboards
 - DataModelLM
 - Developer Tools
 - Excalidraw

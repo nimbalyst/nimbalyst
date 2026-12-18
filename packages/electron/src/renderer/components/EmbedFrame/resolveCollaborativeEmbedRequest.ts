@@ -101,7 +101,7 @@ export function resolveCollaborativeEmbedRequest(
   if (isLexical) {
     editor = { kind: 'lexical' };
   } else {
-    const registration = findPageEditorRegistration(`embedded${fileExtension}`, { documentType: input.sharedDocumentType ?? descriptor.documentType, editorId });
+    const registration = findPageEditorRegistration(`embedded${fileExtension}`, { documentType: input.sharedDocumentType ?? descriptor.documentType, editorId, fileExtension: input.sharedFileExtension });
     if (!registration || registration.collaboration?.supported !== true) {
       return { status: 'unavailable', error: 'The installed editor does not support collaborative embeds.' };
     }

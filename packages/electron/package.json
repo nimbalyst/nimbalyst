@@ -427,6 +427,10 @@
           "**/package.json",
           "**/dist/**",
           "**/claude-plugin/**",
+          "dashboards/samples/*.dashboard.html",
+          "dashboards/collectors/*.mjs",
+          "dashboards/collectors/lib/*.mjs",
+          "dashboards/collectors/README.md",
           "!**/node_modules/**"
         ]
       },
