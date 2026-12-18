@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- Right-click a local file link in a desktop chat to copy its path, reveal it in its folder, or open it in the default app (#1258).
 
 ### Changed
 <!-- Changes to existing functionality go here -->
