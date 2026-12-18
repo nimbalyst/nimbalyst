@@ -165,6 +165,7 @@ function openFrame(entry: DisplayEntry, display: McpAppDisplay): void {
     let lastShellScheme: typeof hostContext.theme | undefined;
     iframe.style.colorScheme = hostContext.theme;
     const bridge = new AppBridge(null, { name: 'Nimbalyst', version: '1.0.0' }, {
+      openLinks: {},
       ...(display.serverTools && { serverTools: {}, message: { text: {} } }),
     }, {
       hostContext,
@@ -188,6 +189,15 @@ function openFrame(entry: DisplayEntry, display: McpAppDisplay): void {
     const themeObserver = new MutationObserver(updateTheme);
     themeObserver.observe(root, { attributes: true, attributeFilter: ['class', 'style'] });
     bridge.onrequestdisplaymode = async () => ({ mode: 'inline' });
+    bridge.onopenlink = async ({ url }) => {
+      if (!current() || !connected) return { isError: true };
+      try {
+        await window.electronAPI.invoke('mcp-app:open-link', entry.call, display.handle, url);
+        return current() ? {} : { isError: true };
+      } catch {
+        return { isError: true };
+      }
+    };
     if (display.serverTools) {
       bridge.oncalltool = async ({ name, arguments: args }) => {
         try {

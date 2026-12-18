@@ -23,7 +23,7 @@ function html({ origin, denied, probe }) {
 <p id="status">Starting</p>
 <p id="arguments"></p><p id="result"></p><p id="policy"></p><p id="mode"></p><p id="resolved-policy"></p>
 <button id="navigate">Navigate</button>
-${probe === 'stdio' ? '<button id="app-action">Call tool</button><button id="app-message">Send message</button><p id="action-reply"></p><p id="message-reply"></p>' : ''}
+${probe === 'stdio' ? '<button id="app-action">Call tool</button><button id="app-message">Send message</button><button id="app-link">Open link</button><p id="action-reply"></p><p id="message-reply"></p><p id="link-reply"></p>' : ''}
 <script>
 const send = (fields) => parent.postMessage({ jsonrpc: '2.0', ...fields }, '*');
 const request = (id, method, params) => send({ id, method, params });
@@ -36,15 +36,20 @@ document.getElementById('app-action')?.addEventListener('click', () => {
 document.getElementById('app-message')?.addEventListener('click', () => {
   request(10 + ++messageCount, 'ui/message', { role: 'user', content: [{ type: 'text', text: 'Fixture message from the app' }] });
 });
+document.getElementById('app-link')?.addEventListener('click', () => {
+  request(3, 'ui/open-link', { url: 'https://example.test/mcp-app-link' });
+});
 addEventListener('message', ({ source, data }) => {
   if (source !== parent || data?.jsonrpc !== '2.0') return;
   if (data.id === 1 && data.result) {
     text('status', self.origin + ' / ' + data.result.hostContext.availableDisplayModes.join(',') +
       ' / ' + ('serverTools' in data.result.hostCapabilities ? 'tools enabled' : 'display only'));
+    document.body.dataset.openLinks = String('openLinks' in data.result.hostCapabilities);
     send({ method: 'ui/notifications/initialized' });
     request(2, 'ui/request-display-mode', { mode: 'fullscreen' });
   }
   if (data.id === 2 && data.result) text('mode', data.result.mode);
+  if (data.id === 3) text('link-reply', data.error || data.result?.isError ? 'Link rejected' : 'Link opened');
   if (data.id === 10) text('action-reply', data.result?.isError ? data.result.content[0].text :
     (data.error?.message ?? data.result?.structuredContent?.marker + ' / ' + data.result?._meta?.marker));
   if (data.id > 10) text('message-reply', (data.error || data.result?.isError ? 'Failed ' : 'Queued ') + (data.id - 10));

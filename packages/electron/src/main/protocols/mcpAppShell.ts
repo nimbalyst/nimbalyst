@@ -10,6 +10,7 @@ import { TranscriptMigrationRepository } from '@nimbalyst/runtime/storage/reposi
 import type { McpAppCall, McpAppCallReference, McpAppChange, McpAppData, McpAppDisplay, McpAppTabResult } from '../../shared/mcpAppDisplay';
 import { MCP_APP_SESSIONS_ENDED, MCP_APP_THEME_UPDATE } from '../../shared/mcpAppDisplay';
 import { safeHandle } from '../utils/ipcRegistry';
+import { systemShell } from '../utils/systemShell';
 import { onSessionDeleted, onSubtreeArchive } from '../services/sessionHierarchy';
 import { onMcpAppMessagesReset } from '../services/ai/mcpAppMessageLimit';
 import { defaultSessionRequestGuards } from './defaultSessionRequestGuards';
@@ -84,19 +85,28 @@ function matchesDocument(frame: AppFrame, child: WebFrameMain): boolean {
     child.routingId === frame.frameRoutingId && child.processId === frame.frameProcessId;
 }
 
-/** The trusted renderer relays the RPC, but main owns the grant and document identity. */
-export async function runMcpAppFrameAction<T>(event: IpcMainInvokeEvent, call: McpAppCall, handle: string,
-  run: (record: McpAppRecord, assertCurrent: () => void, signal: AbortSignal) => Promise<T>): Promise<T> {
+function requireBoundFrame(call: McpAppCall, handle: string): AppFrame {
   const frame = frames.get(handle);
   if (!frame || !call?.workspacePath || !matchesCall(frame.record, call) || frame.frameTreeNodeId === undefined) {
     throw new Error('MCP App frame was revoked');
   }
+  return frame;
+}
+
+function assertCurrentFrame(event: IpcMainInvokeEvent, frame: AppFrame): void {
+  frame.actions.signal.throwIfAborted();
+  if (frame.owner !== event.sender || !isCurrent(frame) || event.senderFrame !== event.sender.mainFrame ||
+      !event.sender.mainFrame.frames.some(child => matchesDocument(frame, child))) {
+    throw new Error('MCP App frame was revoked');
+  }
+}
+
+/** The trusted renderer relays the RPC, but main owns the grant and document identity. */
+export async function runMcpAppFrameAction<T>(event: IpcMainInvokeEvent, call: McpAppCall, handle: string,
+  run: (record: McpAppRecord, assertCurrent: () => void, signal: AbortSignal) => Promise<T>): Promise<T> {
+  const frame = requireBoundFrame(call, handle);
   const assertCurrent = () => {
-    frame.actions.signal.throwIfAborted();
-    if (frame.owner !== event.sender || !isCurrent(frame) || !owns(event, call.workspacePath) ||
-        !event.sender.mainFrame.frames.some(child => matchesDocument(frame, child))) {
-      throw new Error('MCP App frame was revoked');
-    }
+    assertCurrentFrame(event, frame);
     if (!appProvider(frame.record.sessionId)?.supportsMcpAppTools()) {
       throw new Error('MCP App actions are unavailable for this session');
     }
@@ -330,6 +340,23 @@ export function registerMcpAppDisplay(resolveOwner: typeof ownerForWorkspace): v
       if (!provider?.supportsMcpAppTools()) throw new Error('MCP App tool calls are unavailable for this session');
       return provider.callAppTool(record, { name: input.name, arguments: input.arguments }, assertCurrent, signal);
     }));
+
+  safeHandle('mcp-app:open-link', async (event, call: McpAppCall, handle: string, input: unknown) => {
+    const frame = requireBoundFrame(call, handle);
+    assertCurrentFrame(event, frame);
+    let url: URL;
+    try {
+      if (typeof input !== 'string') throw new Error('Expected a URL');
+      url = new URL(input);
+    } catch {
+      throw new Error('MCP App links require an absolute HTTP or HTTPS URL');
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      throw new Error('MCP App links require an absolute HTTP or HTTPS URL');
+    }
+    // Use the transcript's system opener without console-link routing into a window.
+    await systemShell.openExternal(url.href);
+  });
 
   safeHandle('mcp-app:close', (event, call: McpAppCall, handle: string) => {
     if (!call?.workspacePath || !owns(event, call.workspacePath)) return;

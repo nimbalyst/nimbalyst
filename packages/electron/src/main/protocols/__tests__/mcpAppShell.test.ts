@@ -14,6 +14,7 @@ import { createPGLiteSessionStore } from '../../services/PGLiteSessionStore';
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: any[]) => any>(),
   getProvider: vi.fn(),
+  openExternal: vi.fn(),
   on: vi.fn(),
   resolveHost: vi.fn<(host: string) => Promise<Electron.ResolvedHost>>(),
   request: undefined as undefined | ((details: Record<string, unknown>, callback: (reply: unknown) => void) => void),
@@ -56,6 +57,9 @@ vi.mock('../../utils/ipcRegistry', () => ({
 vi.mock('@nimbalyst/runtime/ai/server/ProviderFactory', () => ({
   ProviderFactory: { getProvider: mocks.getProvider },
 }));
+vi.mock('../../utils/systemShell', () => ({
+  systemShell: { openExternal: mocks.openExternal },
+}));
 vi.mock('parse5', async importOriginal => {
   const original = await importOriginal<typeof import('parse5')>();
   return { ...original, parse: vi.fn(original.parse) };
@@ -95,6 +99,34 @@ function setupNetworkFrame(sessionId: string, transport: 'remote' | 'stdio') {
   expect(mcpAppShellResponse(new URL(display.url))?.status).toBe(200);
   return display.url;
 }
+
+it('opens only HTTP(S) links through the system opener for the bound live frame', async () => {
+  const sessionId = 'app-link';
+  const call = scope('remote', sessionId);
+  const url = setupNetworkFrame(sessionId, 'remote');
+  const handle = new URL(url).searchParams.get('handle')!;
+  const openLink = mocks.handlers.get('mcp-app:open-link');
+  mocks.openExternal.mockReset().mockResolvedValue(undefined);
+  try {
+    expect(openLink).toBeTypeOf('function');
+    const link = 'https://127.0.0.1:4130/guide';
+    top.frames = [{ url, frameTreeNodeId: 74 }];
+    await expect(openLink!(event, call, handle, link)).rejects.toThrow('revoked');
+    expect(mocks.handlers.get('mcp-app:connect')!(event, call, handle)).not.toBeNull();
+    await expect(openLink!(event, call, handle, link)).resolves.toBeUndefined();
+    expect(mocks.openExternal).toHaveBeenCalledExactlyOnceWith(link);
+    for (const target of ['file:///tmp/secret', 'javascript:void(0)', 'nimbalyst://session', 'custom:destination', '/relative']) {
+      await expect(openLink!(event, call, handle, target)).rejects.toThrow('HTTP');
+    }
+    await expect(openLink!({ ...event, senderFrame: {} }, call, handle, link)).rejects.toThrow('revoked');
+    mocks.handlers.get('mcp-app:close')!(event, call, handle);
+    await expect(openLink!(event, call, handle, link)).rejects.toThrow('revoked');
+    expect(mocks.openExternal).toHaveBeenCalledTimes(1);
+  } finally {
+    mcpAppRecords.revokeSession(sessionId);
+    top.frames = [];
+  }
+});
 
 it('parses a record once when reopening its shell with a different theme', async () => {
   const call = scope('theme-reopen', 'theme-reopen-session');

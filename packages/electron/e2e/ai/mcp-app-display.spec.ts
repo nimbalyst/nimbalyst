@@ -39,6 +39,7 @@ async function endpoint(body: string, tls?: { key: Buffer; cert: Buffer }) {
 
 const exactHost = 'resolved.mcp-app.test';
 const wildcardChild = 'child.nested.mcp-app.test';
+const fixtureLink = 'https://example.test/mcp-app-link';
 
 test('renders an MCP App, routes its actions, and enforces network and navigation policies', async () => {
   test.setTimeout(55_000);
@@ -85,6 +86,13 @@ test('renders an MCP App, routes its actions, and enforces network and navigatio
       ],
       env: { ANTHROPIC_API_KEY: '', NIMBALYST_USER_DATA_DIR: join(workspace, 'app-data') },
     });
+    await app.evaluate(({ shell }) => {
+      const urls: string[] = [];
+      Object.assign(globalThis, { mcpAppExternalUrls: urls });
+      shell.openExternal = async url => { urls.push(url); };
+    });
+    const openedLinks = () => app!.evaluate(() =>
+      (globalThis as typeof globalThis & { mcpAppExternalUrls: string[] }).mcpAppExternalUrls);
     const page = await app.firstWindow();
     const workspaceCspViolations: string[] = [];
     page.on('console', message => {
@@ -241,6 +249,11 @@ test('renders an MCP App, routes its actions, and enforces network and navigatio
     await expect(iframe).toHaveAttribute('src', originalSrc!);
     await setTheme('dark');
     await expect(scheme).toHaveAttribute('content', 'dark');
+    await expect(guest.locator('body')).toHaveAttribute('data-open-links', 'true');
+    await clickGuest('#app-link');
+    await expect(guest.locator('#link-reply')).toHaveText('Link opened');
+    expect(await openedLinks()).toEqual([fixtureLink]);
+    await expect(iframe).toHaveAttribute('src', originalSrc!);
     const screenshotPath = process.env.MCP_APP_DARK_SCREENSHOT;
     if (screenshotPath) {
       await primaryCard.scrollIntoViewIfNeeded();
@@ -259,6 +272,11 @@ test('renders an MCP App, routes its actions, and enforces network and navigatio
     await expect(tabFrame.contentFrame().locator('#arguments')).toHaveText('original input');
     await expect(tabFrame.contentFrame().locator('#result')).toHaveText('original structured result / original sidecar');
     await expect(tabFrame.contentFrame().locator('meta[name="color-scheme"]')).toHaveAttribute('content', 'dark');
+    const tabGuest = tabFrame.contentFrame();
+    await expect(tabGuest.locator('body')).toHaveAttribute('data-open-links', 'true');
+    await tabGuest.locator('#app-link').evaluate((button: HTMLButtonElement) => button.click());
+    await expect(tabGuest.locator('#link-reply')).toHaveText('Link opened');
+    expect(await openedLinks()).toEqual([fixtureLink, fixtureLink]);
     await expect(appTab.getByText('fixture.app', { exact: true })).toBeVisible();
     const tabButton = page.locator('[data-tab-type="mcp-app"]');
     await expect(tabButton.getByText('fixture.app', { exact: true })).toBeVisible();
