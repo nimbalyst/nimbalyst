@@ -43,8 +43,10 @@ describe('resolveTranscriptFilePathFromHref', () => {
     expect(resolveTranscriptFilePathFromHref('https://nimbalyst.com/docs')).toBeNull();
   });
 
-  it('returns null for non-absolute local paths', () => {
-    expect(resolveTranscriptFilePathFromHref('src/ai/prompt.ts')).toBeNull();
+  // A relative href stays relative: the host joins it to the session's
+  // directory, the same as an autolinked bare path.
+  it('keeps a relative file path relative', () => {
+    expect(resolveTranscriptFilePathFromHref('src/ai/prompt.ts')).toBe('src/ai/prompt.ts');
   });
 
   // Claude Code emits markdown links with an `/abs/path/` prefix on
@@ -272,5 +274,81 @@ describe('resolveTranscriptFileTargetFromHref', () => {
       path: '/Users/test/plans/guide.md',
     });
     expect(resolveTranscriptFileTargetFromHref('#install-steps')).toBeNull();
+  });
+});
+
+// Agents link reports they wrote with a relative href
+// (`[REPORT.md](local-dev/plans/REPORT.md)`). Such a link used to resolve to
+// null, so it rendered as an external link and the click did nothing.
+describe('resolveTranscriptFileTargetFromHref with a relative href', () => {
+  it('treats a relative path into a folder as a file', () => {
+    expect(resolveTranscriptFileTargetFromHref('local-dev/plans/x.md')).toEqual({
+      path: 'local-dev/plans/x.md',
+    });
+  });
+
+  // `./notes.md` must come out as the same path as `<base>/notes.md`, or the
+  // file opens in a second tab beside the one an absolute link opened.
+  it('drops a leading ./ so the path matches the absolute one', () => {
+    expect(resolveTranscriptFileTargetFromHref('./notes.md')).toEqual({ path: 'notes.md' });
+    expect(resolveTranscriptFileTargetFromHref('./docs/./a.md')).toEqual({ path: 'docs/a.md' });
+    expect(resolveTranscriptFileTargetFromHref('docs/old/../a.md')).toEqual({ path: 'docs/a.md' });
+  });
+
+  it('keeps a leading ../ for the host to resolve against the session directory', () => {
+    expect(resolveTranscriptFileTargetFromHref('../sibling/a.md')).toEqual({
+      path: '../sibling/a.md',
+    });
+  });
+
+  it('keeps the :line and :line:col suffix', () => {
+    expect(resolveTranscriptFileTargetFromHref('docs/a.md:12')).toEqual({ path: 'docs/a.md', line: 12 });
+    expect(resolveTranscriptFileTargetFromHref('src/a.ts:12:3')).toEqual({
+      path: 'src/a.ts',
+      line: 12,
+      column: 3,
+    });
+  });
+
+  it('keeps a #heading fragment as the anchor', () => {
+    expect(resolveTranscriptFileTargetFromHref('docs/a.md#heading')).toEqual({
+      path: 'docs/a.md',
+      anchor: 'heading',
+    });
+  });
+
+  it('decodes the path and drops a query string', () => {
+    expect(resolveTranscriptFileTargetFromHref('local-dev/plans/my%2Dplan.md?raw=1')).toEqual({
+      path: 'local-dev/plans/my-plan.md',
+    });
+  });
+
+  // The rule is the bare-path autolinker's: a path separator and a file
+  // extension. Anything else keeps its old routing.
+  it('leaves hrefs that do not look like a file path alone', () => {
+    const notFiles = [
+      'https://example.com/a.md',
+      'http://localhost:5273/x.md',
+      'mailto:a@b.c',
+      'nimbalyst://NIM-12',
+      'nimbalyst://foo/bar.md',
+      '0e7a6b3c-1d2e-4f5a-8b9c-0d1e2f3a4b5c',
+      '//cdn.example.com/x.js',
+      'javascript:alert(1)',
+      'data:text/html,x',
+      'vscode://file/a/b.md',
+      '#heading',
+      'notes.md',
+      'docs',
+      'docs/README',
+      'local-dev/plans/',
+    ];
+    for (const href of notFiles) {
+      expect(resolveTranscriptFileTargetFromHref(href), href).toBeNull();
+    }
+  });
+
+  it('still leaves an /abs/path/ wrapper around a relative remainder alone', () => {
+    expect(resolveTranscriptFileTargetFromHref('/abs/path/relative/file.ts')).toBeNull();
   });
 });

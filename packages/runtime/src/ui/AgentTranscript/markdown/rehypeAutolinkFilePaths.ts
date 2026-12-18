@@ -77,6 +77,17 @@ const FILE_PATH_RE =
   // eslint-disable-next-line no-useless-escape
   /(?<![\w@:./\\-])(@?(?:[A-Za-z]:[\\/]|\\\\|~\/|\.\.?\/|\/)?(?:[\w.@-]+[\\/])+[\w.@-]+\.[A-Za-z0-9]{1,16})(:\d+(?::\d+)?)?/g;
 
+const WHOLE_FILE_PATH_RE = new RegExp(`^(?:${FILE_PATH_RE.source})$`);
+
+/**
+ * True when all of `text` is one path this plugin would autolink. The
+ * transcript renderer holds a relative markdown link href to the same rule, so
+ * a link and a bare mention of a path agree on what is a file.
+ */
+export function isAutolinkableFilePath(text: string): boolean {
+  return WHOLE_FILE_PATH_RE.test(text);
+}
+
 function makeAnchor(fullMatch: string): HastElement {
   // `@docs/plan.md` is how a chat box points at a file. The "@" is not part of
   // the real path, so the link drops ONE leading "@"; the shown text keeps it.
