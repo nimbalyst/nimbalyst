@@ -35,6 +35,7 @@ import { createTrailingSingleFlight } from '../utils/asyncCache';
 import { createUncommittedSessionLookup } from './uncommittedSessionLookup';
 import { TrayManager } from '../tray/TrayManager';
 import { forkClaudeProviderSession, forkSessionFromMessage } from '../services/ai/forkFromMessage';
+import { closeSessionTerminals } from './TerminalHandlers';
 
 // Several listeners refresh the list on one event; eight identical calls in the
 // same millisecond each materialized every session row before the OOM abort.
@@ -219,6 +220,7 @@ export async function registerSessionHandlers() {
     safeHandle('session:delete', async (event, sessionId: string) => {
         ProviderFactory.destroyProvider(sessionId);
         await sessionManager.deleteSession(sessionId);
+        await closeSessionTerminals(sessionId);
     });
 
     // Update session title
@@ -740,6 +742,7 @@ export async function registerSessionHandlers() {
             const external = await externalIdentityForSession(database, sessionId);
             if (external) recordDeletedExternalSession(external.providerId, external.externalId);
             await AISessionsRepository.delete(sessionId);
+            await closeSessionTerminals(sessionId);
             if (session?.workspacePath) {
                 for (const window of BrowserWindow.getAllWindows()) {
                     if (!window.isDestroyed()) window.webContents.send('sessions:refresh-list', { workspacePath: session.workspacePath });

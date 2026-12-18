@@ -24,6 +24,7 @@ import { loadForkHistory } from '../forkTranscriptHistory';
 import { database } from '../../../database/PGLiteDatabaseWorker';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { replaceDeprecatedSelection } from '@nimbalyst/runtime/ai/retiredProviders';
+import { closeSessionTerminals } from '../../../ipc/TerminalHandlers';
 
 /**
  * Session CRUD and the send-message entry point.
@@ -515,6 +516,7 @@ export function registerSessionHandlers(ctx: AIServiceContext): void {
       ctx.documentContextService.clearSessionState(sessionId);
       // Clean up the agent file watcher if one was active.
       await ctx.hooklessWatcher.stopForSession(sessionId);
+      await closeSessionTerminals(sessionId);
     }
 
     return { success };

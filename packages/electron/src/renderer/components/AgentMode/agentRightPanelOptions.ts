@@ -17,6 +17,7 @@ export const AGENT_RIGHT_PANEL_MODES: ReadonlyArray<{
   { id: "session-chat", label: "Chat", title: "Chat with Session", icon: "forum" },
   { id: "overview", label: "Progress", title: "Progress", icon: "space_dashboard" },
   { id: "file-viewer", label: "Files", title: "File viewer", icon: "tab" },
+  { id: "terminal", label: "Terminal", title: "Terminal", icon: "terminal" },
 ];
 
 export function agentRightPanelModeTitle(mode: AgentRightPanelMode): string {

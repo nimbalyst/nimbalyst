@@ -1187,7 +1187,7 @@ interface ElectronAPI {
     };
 
     // New terminal store API
-    create: (workspacePath: string, options?: { cwd?: string; worktreeId?: string; title?: string; source?: 'panel' | 'worktree' }) => Promise<{
+    create: (workspacePath: string, options?: { cwd?: string; worktreeId?: string; title?: string; source?: 'panel' | 'worktree' | 'session'; sessionId?: string }) => Promise<{
       success: boolean;
       terminalId?: string;
       shell?: { name: string; path: string };

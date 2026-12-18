@@ -27,7 +27,10 @@ import { ulid } from 'ulid';
 import { AnalyticsService } from '../services/analytics/AnalyticsService';
 import {
   createTerminalInstance,
+  addSessionTerminalInstance,
   deleteTerminalInstance,
+  findSessionTerminal,
+  findSessionTerminalsEverywhere,
   getTerminalInstance,
   insertTerminalInstance,
   listTerminals,
@@ -78,7 +81,9 @@ type CreateTerminalPayload = {
   cwd?: string;
   worktreeId?: string;
   title?: string;
-  source?: 'panel' | 'worktree';
+  source?: 'panel' | 'worktree' | 'session';
+  /** Agent session that owns the terminal; at most one per session. */
+  sessionId?: string;
 };
 
 /** Create both the store entry and the PTY process for a workspace terminal. */
@@ -119,9 +124,11 @@ async function createWorkspaceTerminal(
       historyFile: terminalInfo?.historyFile,
       cols: terminalInfo?.cols,
       rows: terminalInfo?.rows,
+      ...(payload.sessionId ? { sessionId: payload.sessionId } : {}),
     };
 
-    createTerminalInstance(payload.workspacePath, instance);
+    if (payload.sessionId) addSessionTerminalInstance(payload.workspacePath, instance);
+    else createTerminalInstance(payload.workspacePath, instance);
 
     console.log(`[TerminalHandlers] Created terminal ${terminalId}`);
 
@@ -140,6 +147,22 @@ async function createWorkspaceTerminal(
   } catch (error) {
     console.error('[TerminalHandlers] Error creating terminal:', error);
     return { success: false, error: String(error) };
+  }
+}
+
+/**
+ * Close the terminal a session's right panel showed: stop its shell and remove
+ * it. Called when the session is deleted, so no shell outlives its session.
+ */
+export async function closeSessionTerminals(sessionId: string): Promise<void> {
+  const manager = getTerminalSessionManager();
+  for (const { workspacePath, terminalId } of findSessionTerminalsEverywhere(sessionId)) {
+    try {
+      if (manager.isTerminalActive(terminalId)) await manager.destroyTerminal(terminalId);
+      deleteTerminalInstance(workspacePath, terminalId);
+    } catch (error) {
+      console.error(`[TerminalHandlers] Failed to close terminal ${terminalId} of session ${sessionId}:`, error);
+    }
   }
 }
 
@@ -177,11 +200,26 @@ export function registerTerminalHandlers(): void {
     },
   });
 
+  // A session's create that is still spawning, so a second create for the
+  // same session (React runs mount effects twice in development) gets the same
+  // terminal instead of starting a second shell.
+  const pendingSessionCreates = new Map<string, Promise<unknown>>();
+
   /**
    * Create a new terminal
    * Creates both the store entry and the PTY process
    */
-  safeHandle('terminal:create', (_event, payload: CreateTerminalPayload) => createWorkspaceTerminal(manager, payload));
+  safeHandle('terminal:create', async (_event, payload: CreateTerminalPayload) => {
+    if (!payload.sessionId) return createWorkspaceTerminal(manager, payload);
+    const existing = findSessionTerminal(payload.workspacePath, payload.sessionId);
+    if (existing) return { success: true, terminalId: existing.id, instance: existing };
+    const key = `${payload.workspacePath}\0${payload.sessionId}`;
+    const pending = pendingSessionCreates.get(key);
+    if (pending) return pending;
+    const created = createWorkspaceTerminal(manager, payload).finally(() => pendingSessionCreates.delete(key));
+    pendingSessionCreates.set(key, created);
+    return created;
+  });
 
   /**
    * Open a terminal with a command typed in but not submitted, for the user

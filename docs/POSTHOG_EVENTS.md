@@ -302,7 +302,7 @@ Health-event caps apply to **every outcome equally**. Suppressing only successes
 
 | Event Name | File(s) | Trigger | Properties | First Added (Public) | Significant Changes |
 | --- | --- | --- | --- | --- | --- |
-| `terminal_created` | `TerminalHandlers.ts:118` | User creates a new terminal session | `shell` (zsh/bash/fish/unknown)<br/>`source` (panel/worktree) | (pending release as of 9830e6b0) | (pending release): Added source property |
+| `terminal_created` | `TerminalHandlers.ts:118` | User creates a new terminal session | `shell` (zsh/bash/fish/unknown)<br/>`source` (panel/worktree/session) | (pending release as of 9830e6b0) | (pending release): Added source property; `session` for an agent session's right panel terminal |
 
 ### AI Tool Execution
 

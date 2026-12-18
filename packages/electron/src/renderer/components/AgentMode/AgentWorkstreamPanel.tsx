@@ -50,6 +50,7 @@ import { saveSessionArchived } from '../../utils/saveSessionArchived';
 import { WorkstreamSessionTabs } from './WorkstreamSessionTabs';
 import { stepWorkstreamSessionTabAtom } from '../../store/actions/workstreamSessionTabNavigation';
 import { FilesEditedSidebar } from './FilesEditedSidebar';
+import { SessionTerminalPanel } from './SessionTerminalPanel';
 import { AgentReviewPanel } from './AgentReviewPanel';
 import { OverviewPanel } from './Overview/OverviewPanel';
 import { useProgressActivation, useWorkstreamRunSheet } from './Overview/useOverviewAutoSelect';
@@ -118,7 +119,7 @@ import { ArchiveWorktreeDialog } from './ArchiveWorktreeDialog';
 import { useArchiveWorktreeDialog } from '../../hooks/useArchiveWorktreeDialog';
 import { detectFileType, type SerializableDocumentContext } from '../../hooks/useDocumentContext';
 import { getTextSelection, useSelectedTextPath } from '../UnifiedAI/TextSelectionIndicator';
-import { terminalListAtom, terminalListWorkspaceAtom, terminalsForWorkspace, setActiveTerminal, loadTerminals } from '../../store/atoms/terminals';
+import { terminalListAtom, terminalListWorkspaceAtom, terminalsForWorkspace, bottomPanelTerminals, setActiveTerminal, loadTerminals } from '../../store/atoms/terminals';
 import {
   sessionKanbanTagsAtom,
   setSessionTagsAtom,
@@ -1312,7 +1313,8 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
   // switch the shared list still holds the old project's terminals (#1818).
   const loadedTerminals = useAtomValue(terminalListAtom);
   const terminalListWorkspace = useAtomValue(terminalListWorkspaceAtom);
-  const terminals = terminalsForWorkspace(loadedTerminals, terminalListWorkspace, workspacePath);
+  // Session terminals live in the right panel, so the worktree's Open terminal never reuses one.
+  const terminals = bottomPanelTerminals(terminalsForWorkspace(loadedTerminals, terminalListWorkspace, workspacePath));
 
   // Open a terminal in the worktree directory (reuses existing if available)
   const handleOpenTerminal = useCallback(async () => {
@@ -1738,6 +1740,15 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
               worktreePath={worktreePath}
               onWorktreeArchived={onWorktreeArchived}
               isGitRepo={isGitRepo}
+            />
+          )}
+          {rightPanelMode === 'terminal' && (
+            <SessionTerminalPanel
+              workspacePath={workspacePath}
+              sessionId={chatTargetId}
+              cwd={worktreePath || workspacePath}
+              worktreeId={sessionWorktreeId ?? undefined}
+              visible={isActive}
             />
           )}
           {rightPanelMode === 'review' && (

@@ -115,12 +115,14 @@ export type FileScopeMode = 'current-changes' | 'session-files' | 'all-changes';
  * - review: collapsed inline diffs for the workstream's changes
  * - session-chat: a paired conversation that can inspect and interact with the active session
  * - overview: Progress, the run sheet of the selected session's coordinator, with live session state
+ * - terminal: a shell of the active session's own, in its worktree or project folder
  */
-export type AgentRightPanelMode = 'edited-files' | 'review' | 'session-chat' | 'file-viewer' | 'overview';
+export type AgentRightPanelMode = 'edited-files' | 'review' | 'session-chat' | 'file-viewer' | 'overview' | 'terminal';
 export type AgentAuxiliaryPanelMode = Exclude<AgentRightPanelMode, 'file-viewer'>;
 
 export function normalizeRightPanelMode(value: unknown): AgentRightPanelMode {
   return value === 'review' || value === 'session-chat' || value === 'file-viewer' || value === 'overview'
+    || value === 'terminal'
     ? value : 'edited-files';
 }
 

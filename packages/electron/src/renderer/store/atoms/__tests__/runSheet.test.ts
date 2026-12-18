@@ -90,8 +90,8 @@ describe('Overview mode in workstream state', () => {
     const modes = (lookup: any, selected: any = 'edited-files', filesOnRight = true) =>
       availableAgentRightPanelModes({ selected, filesOnRight, lookup });
     const found = { status: 'found', filePath: SHEET, coordinatorSessionId: 'coord' };
-    expect(modes(found)).toEqual(['edited-files', 'review', 'session-chat', 'overview', 'file-viewer']);
-    expect(modes({ status: 'none' })).toEqual(['edited-files', 'review', 'session-chat', 'file-viewer']);
+    expect(modes(found)).toEqual(['edited-files', 'review', 'session-chat', 'overview', 'file-viewer', 'terminal']);
+    expect(modes({ status: 'none' })).toEqual(['edited-files', 'review', 'session-chat', 'file-viewer', 'terminal']);
     expect(modes({ status: 'pending' })).not.toContain('overview');
     expect(modes({ status: 'pending' }, 'overview')).toContain('overview');
     expect(modes({ status: 'error' }, 'overview')).toContain('overview');
