@@ -4,7 +4,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { promisify } from 'util';
 import { getAppSetting } from '../utils/store';
-import { getEnhancedWindowsPath } from './WindowsPathResolver';
+import { getEnhancedWindowsPath, refreshWindowsRegistryPath } from './WindowsPathResolver';
 
 /**
  * PATH and login-shell environment detection for spawning external tools.
@@ -191,6 +191,10 @@ function parseNullSeparatedEnv(output: string): Record<string, string> {
  */
 async function detectPaths(): Promise<DetectedPaths> {
   const detected: DetectedPaths = {};
+  if (process.platform === 'win32') {
+    await refreshWindowsRegistryPath();
+    return detected;
+  }
   const homeDir = os.homedir();
 
   if (process.platform === 'darwin' || process.platform === 'linux') {
