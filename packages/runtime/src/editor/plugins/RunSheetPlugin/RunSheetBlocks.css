@@ -70,7 +70,7 @@
   min-height: 140px;
   padding: 8px;
   resize: vertical;
-  border: 1px solid var(--nim-border);
+  border: 1px solid var(--nim-text-muted);
   border-radius: 6px;
   background: var(--nim-bg-tertiary);
   color: var(--nim-text);
@@ -85,17 +85,20 @@
 }
 
 .run-sheet-faint {
-  color: var(--nim-text-faint);
+  color: var(--nim-text-muted);
 }
 
-.run-sheet-warning {
-  color: var(--nim-warning);
+.run-sheet-warning,
+.run-sheet-broken-note,
+.run-sheet-finding--open .run-sheet-finding-state,
+.run-sheet-edit-conflict {
+  color: var(--nim-text-color-yellow);
 }
 
 .run-sheet-empty {
   padding: 4px 0;
   font-size: 11.5px;
-  color: var(--nim-text-faint);
+  color: var(--nim-text-muted);
 }
 
 /* Broken body ------------------------------------------------------------ */
@@ -108,7 +111,6 @@
 
 .run-sheet-broken-note {
   font-size: 11.5px;
-  color: var(--nim-warning);
 }
 
 .run-sheet-broken-body {
@@ -138,7 +140,7 @@
   border: 1px solid transparent;
   border-radius: 4px;
   background: var(--nim-bg-tertiary);
-  color: var(--nim-text-muted);
+  color: color-mix(in srgb, var(--nim-text-muted) 80%, var(--nim-text));
   font: inherit;
   font-size: 10.5px;
   white-space: nowrap;
@@ -164,24 +166,24 @@ button.run-sheet-owner:hover {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--nim-text-disabled);
+  background: var(--nim-text-muted);
 }
 
 .run-sheet-owner--running .run-sheet-owner-dot {
-  background: var(--nim-success);
+  background: var(--nim-text-color-green);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--nim-success) 25%, transparent);
 }
 
 .run-sheet-owner--waiting .run-sheet-owner-dot {
-  background: var(--nim-warning);
+  background: var(--nim-text-color-yellow);
 }
 
 .run-sheet-owner--error .run-sheet-owner-dot {
-  background: var(--nim-error);
+  background: var(--nim-text-color-red);
 }
 
 .run-sheet-owner--missing {
-  color: var(--nim-text-faint);
+  color: var(--nim-text-muted);
   border-style: dashed;
   border-color: var(--nim-border);
   background: transparent;
@@ -221,7 +223,7 @@ button.run-sheet-owner:hover {
   height: 6px;
   margin: 0 5px 0 auto;
   align-self: center;
-  border: solid var(--nim-text-faint);
+  border: solid var(--nim-text-muted);
   border-width: 0 1.5px 1.5px 0;
   transform: rotate(-45deg);
 }
@@ -240,7 +242,7 @@ button.run-sheet-owner:hover {
   width: 14px;
   height: 14px;
   margin-top: 2px;
-  border: 1.5px solid var(--nim-text-disabled);
+  border: 1.5px solid var(--nim-text-muted);
   border-radius: 4px;
   color: var(--nim-bg);
   font-size: 9px;
@@ -249,8 +251,8 @@ button.run-sheet-owner:hover {
 }
 
 .run-sheet-glyph--accepted {
-  border-color: var(--nim-success);
-  background: var(--nim-success);
+  border-color: var(--nim-text-color-green);
+  background: var(--nim-text-color-green);
 }
 
 .run-sheet-glyph--active {
@@ -275,13 +277,14 @@ button.run-sheet-owner:hover {
 .run-sheet-active-label {
   flex: none;
   font-size: 11px;
-  color: var(--nim-link);
+  color: color-mix(in srgb, var(--nim-link) 85%, var(--nim-text));
 }
 
 .run-sheet-glyph--blocked,
-.run-sheet-glyph--waiting {
-  border-color: var(--nim-warning);
-  color: var(--nim-warning);
+.run-sheet-glyph--waiting,
+.run-sheet-glyph--fix {
+  border-color: var(--nim-text-color-yellow);
+  color: var(--nim-text-color-yellow);
 }
 
 .run-sheet-step-title {
@@ -292,6 +295,16 @@ button.run-sheet-owner:hover {
 
 .run-sheet-step--accepted .run-sheet-step-title {
   color: var(--nim-text-muted);
+}
+
+.run-sheet-step-summary:hover .run-sheet-owner--missing,
+.run-sheet-step--accepted .run-sheet-step-summary:hover .run-sheet-step-title,
+.run-sheet-ship-summary:hover {
+  color: color-mix(in srgb, var(--nim-text-muted) 80%, var(--nim-text));
+}
+
+.run-sheet-step-summary:hover .run-sheet-warning {
+  color: color-mix(in srgb, var(--nim-text-color-yellow) 85%, var(--nim-text));
 }
 
 .run-sheet-step-title .run-sheet-warning {
@@ -339,25 +352,49 @@ button.run-sheet-owner:hover {
 }
 
 .run-sheet-child-check {
+  appearance: none;
   flex: none;
+  display: grid;
+  place-items: center;
   width: 12px;
   height: 12px;
   margin: 2px 0 0;
-  accent-color: var(--nim-success);
+  border: 1px solid var(--nim-text-muted);
+  border-radius: 3px;
+  background: var(--nim-bg);
+  color: var(--nim-bg);
   cursor: pointer;
 }
 
+.run-sheet-child-check:checked {
+  border-color: var(--nim-text-color-green);
+  background: var(--nim-text-color-green);
+}
+
+.run-sheet-child-check:checked::after {
+  content: '';
+  width: 6px;
+  height: 3px;
+  border: solid currentColor;
+  border-width: 0 0 1.5px 1.5px;
+  transform: translateY(-1px) rotate(-45deg);
+}
+
+.run-sheet-child-check:focus-visible {
+  outline: 2px solid var(--nim-border-focus);
+  outline-offset: 2px;
+}
+
 .run-sheet-child-check:disabled {
+  border-color: var(--nim-text-muted);
+  background: var(--nim-bg-tertiary);
+  color: var(--nim-text-muted);
   cursor: default;
 }
 
 .run-sheet-child-title {
   font-size: 11.5px;
   color: var(--nim-text-muted);
-}
-
-.run-sheet-child--done .run-sheet-child-title {
-  color: var(--nim-text-faint);
 }
 
 /* Findings --------------------------------------------------------------- */
@@ -372,7 +409,7 @@ button.run-sheet-owner:hover {
 }
 
 .run-sheet-finding-id {
-  color: var(--nim-primary);
+  color: var(--nim-link);
   font-weight: 600;
 }
 
@@ -387,12 +424,8 @@ button.run-sheet-owner:hover {
 
 .run-sheet-finding-state {
   font-size: 10.5px;
-  color: var(--nim-text-faint);
+  color: var(--nim-text-muted);
   white-space: nowrap;
-}
-
-.run-sheet-finding--open .run-sheet-finding-state {
-  color: var(--nim-warning);
 }
 
 .run-sheet-finding-reason {
@@ -422,7 +455,7 @@ button.run-sheet-owner:hover {
   width: 220px;
   max-width: 100%;
   padding: 2px 6px;
-  border: 1px solid var(--nim-border);
+  border: 1px solid var(--nim-text-muted);
   border-radius: 4px;
   background: var(--nim-bg);
   color: var(--nim-text);
@@ -435,10 +468,14 @@ button.run-sheet-owner:hover {
   border-color: var(--nim-border-focus);
 }
 
+.run-sheet-finding-reason-input::placeholder {
+  color: var(--nim-text-muted);
+}
+
 .run-sheet-action-error {
   display: block;
   font-size: 10.5px;
-  color: var(--nim-error);
+  color: var(--nim-text-color-red);
 }
 
 .run-sheet-severity {
@@ -451,13 +488,13 @@ button.run-sheet-owner:hover {
   letter-spacing: 0.02em;
   text-transform: uppercase;
   vertical-align: 1px;
-  color: var(--nim-text-muted);
+  color: color-mix(in srgb, var(--nim-text-muted) 80%, var(--nim-text));
   background: var(--nim-bg-tertiary);
 }
 
 .run-sheet-severity--blocker {
-  color: var(--nim-error);
-  background: color-mix(in srgb, var(--nim-error) 12%, transparent);
+  color: var(--nim-text-color-red);
+  background: color-mix(in srgb, var(--nim-error) 8%, transparent);
 }
 
 @container run-sheet (max-width: 360px) {
@@ -485,18 +522,11 @@ button.run-sheet-owner:hover {
 }
 
 .run-sheet-ship-gate--green {
-  color: var(--nim-success);
+  color: var(--nim-text-color-green);
 }
 
 .run-sheet-ship-gate--red {
-  color: var(--nim-error);
-}
-
-/* Fix round and edit conflict ---------------------------- */
-
-.run-sheet-glyph--fix {
-  border-color: var(--nim-warning);
-  color: var(--nim-warning);
+  color: var(--nim-text-color-red);
 }
 
 .run-sheet-edit-conflict {
@@ -506,8 +536,7 @@ button.run-sheet-owner:hover {
   gap: 4px 12px;
   margin-bottom: 6px;
   padding: 6px 8px;
-  border: 1px solid var(--nim-warning);
+  border: 1px solid var(--nim-text-color-yellow);
   border-radius: 6px;
   font-size: 11.5px;
-  color: var(--nim-warning);
 }

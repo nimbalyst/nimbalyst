@@ -30,9 +30,9 @@ function StepLink({ step, filePath, editor, index }: {
     : live?.state === 'running' ? 'Running'
     : step.reached ? 'In progress' : 'Planned';
   const label = `${step.title} — ${state}`;
-  const color = state === 'Complete' ? 'bg-nim-success'
-    : state === 'Waiting' || state === 'Blocked' || state === 'Needs review' ? 'bg-nim-warning'
-    : state === 'Planned' ? 'bg-nim-tertiary' : 'bg-nim-primary';
+  const color = state === 'Complete' ? 'bg-[var(--nim-text-color-green)]'
+    : state === 'Waiting' || state === 'Blocked' || state === 'Needs review' ? 'bg-[var(--nim-text-color-yellow)]'
+    : state === 'Planned' ? 'bg-[var(--nim-text-muted)]' : 'bg-nim-primary';
   return (
     <button type="button" title={label} aria-label={label} className="flex-1 min-w-0 py-2"
       onClick={() => editor.getRootElement()?.querySelectorAll('[data-step-id]')[index]?.scrollIntoView({ block: 'center' })}>
