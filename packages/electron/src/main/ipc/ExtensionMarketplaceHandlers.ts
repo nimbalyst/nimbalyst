@@ -35,6 +35,7 @@ import {
   type GitHubReleaseAsset,
 } from './extensionReleaseAsset';
 import { getAgentProviderRegistry } from '../extensions/AgentProviderRegistry';
+import { invalidateExtensionManifestCache } from '../extensions/extensionManifestCache';
 
 // Import mock registry data (used as fallback when live registry is unreachable)
 import mockRegistry from '../data/extensionRegistry.json';
@@ -403,8 +404,12 @@ async function installFromPackageUrl(opts: InstallFromPackageUrlOptions): Promis
 
     // 5. Replace any existing installation by moving staging to final
     progress({ stage: 'installing', message: `Installing ${extensionId}...` });
-    await fs.rm(finalInstallPath, { recursive: true, force: true });
-    await fs.rename(stagingPath, finalInstallPath);
+    try {
+      await fs.rm(finalInstallPath, { recursive: true, force: true });
+      await fs.rename(stagingPath, finalInstallPath);
+    } finally {
+      invalidateExtensionManifestCache();
+    }
     stagingPath = null; // Moved successfully; do not clean up in finally
 
     // 6. Track + notify
@@ -620,8 +625,12 @@ async function installFromGitHubCloneSource(
 
     // Validation passed -- safe to replace any existing installation.
     progress({ stage: 'installing', message: `Installing ${extensionId}...` });
-    await fs.rm(installPath, { recursive: true, force: true });
-    await copyDirectory(sourceDir, installPath);
+    try {
+      await fs.rm(installPath, { recursive: true, force: true });
+      await copyDirectory(sourceDir, installPath);
+    } finally {
+      invalidateExtensionManifestCache();
+    }
 
     // Track the install
     addMarketplaceInstall({
@@ -755,7 +764,7 @@ async function uninstallExtension(extensionId: string): Promise<InstallResult> {
 
     // Remove the extension directory
     try {
-      await fs.rm(installPath, { recursive: true, force: true });
+      await fs.rm(installPath, { recursive: true, force: true }).finally(invalidateExtensionManifestCache);
     } catch (err) {
       logger.main.warn(`[ExtMarketplace] Could not remove extension directory: ${err}`);
     }
@@ -877,7 +886,7 @@ async function migrateRenamedExtensions(registry: RegistryData): Promise<void> {
     }
 
     try {
-      await fs.rm(legacyInstallPath, { recursive: true, force: true });
+      await fs.rm(legacyInstallPath, { recursive: true, force: true }).finally(invalidateExtensionManifestCache);
     } catch (err) {
       logger.main.warn(`[ExtMarketplace] Failed to remove legacy extension directory ${legacyId}:`, err);
     }

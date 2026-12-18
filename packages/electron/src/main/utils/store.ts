@@ -34,6 +34,7 @@ import type { WorktreeDefaultBaseSetting } from '../services/worktreeBaseBranch'
 import type { OpenCodeModelCatalogCache } from '@nimbalyst/runtime/ai/server';
 import { replaceDeprecatedModel } from '@nimbalyst/runtime/ai/retiredProviders';
 import type { ProjectSyncMode } from '../../shared/sync/projectSyncMode';
+import { invalidateExtensionManifestCache } from '../extensions/extensionManifestCache';
 
 // Theme can be a built-in theme or an extension theme ID (format: "extensionId:themeId")
 export type AppTheme = 'dark' | 'light' | 'system' | 'auto' | 'crystal-dark' | string;
@@ -2524,7 +2525,7 @@ export function getExtensionSettings(): Record<string, ExtensionSettings> {
 }
 
 export function setExtensionSettings(settings: Record<string, ExtensionSettings>): void {
-  getAppStore().set('extensionSettings', settings);
+  setAppSetting('extensionSettings', settings);
 }
 
 /**
@@ -3128,6 +3129,7 @@ export function getAppSetting<T>(key: string): T | undefined {
  */
 export function setAppSetting<T>(key: string, value: T): void {
   getAppStore().set(key as keyof AppStoreSchema, value as any);
+  if (key === 'extensionSettings') invalidateExtensionManifestCache();
 }
 
 /**

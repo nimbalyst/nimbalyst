@@ -1,4 +1,4 @@
-import type { ExtensionWidgetPromptSource, McpAppPromptSource } from './types';
+import type { ExtensionPanelPromptSource, ExtensionWidgetPromptSource, McpAppPromptSource } from './types';
 
 export function getExtensionWidgetPromptSource(value: unknown): ExtensionWidgetPromptSource | undefined {
   const source = value as Partial<ExtensionWidgetPromptSource> | null | undefined;
@@ -22,6 +22,29 @@ export function extensionWidgetSenderLabel(extensionId: string): string {
   return `From ${extensionId} widget`;
 }
 
+export function getExtensionPanelPromptSource(value: unknown): ExtensionPanelPromptSource | undefined {
+  const source = value as Partial<ExtensionPanelPromptSource> | null | undefined;
+  if (source?.actor === 'extension' && source.origin === 'extension-panel' &&
+      typeof source.extensionId === 'string' && typeof source.panelId === 'string') {
+    return { actor: source.actor, origin: source.origin, extensionId: source.extensionId, panelId: source.panelId };
+  }
+  return undefined;
+}
+
+export function extensionPanelPromptPrefix(extensionId: string, panelId: string): string {
+  return `[Nimbalyst: Message from extension ${JSON.stringify(extensionId)} panel ${JSON.stringify(panelId)}.]`;
+}
+
+export function extensionPanelSenderLabel(extensionId: string): string {
+  return `From ${extensionId} panel`;
+}
+
+export function attributeExtensionPrompt(text: string, provenance: unknown, separator = '\n'): string {
+  const panel = getExtensionPanelPromptSource(provenance);
+  return panel ? `${extensionPanelPromptPrefix(panel.extensionId, panel.panelId)}${separator}${text}`
+    : attributeExtensionWidgetPrompt(text, provenance, separator);
+}
+
 export function getMcpAppPromptSource(value: unknown): McpAppPromptSource | undefined {
   const source = value as Partial<McpAppPromptSource> | null | undefined;
   if (source?.actor === 'mcp-app' && source.origin === 'mcp-app' &&
@@ -41,14 +64,16 @@ export function mcpAppSenderLabel(serverName: string): string {
 
 export function attributeQueuedPrompt(text: string, provenance: unknown): string {
   const app = getMcpAppPromptSource(provenance);
-  return app ? `${mcpAppPromptPrefix(app.serverName)}\n${text}` : attributeExtensionWidgetPrompt(text, provenance);
+  return app ? `${mcpAppPromptPrefix(app.serverName)}\n${text}` : attributeExtensionPrompt(text, provenance);
 }
 
 export function transcriptPromptSenderLabel(message: {
   extensionWidget?: { extensionId: string };
+  extensionPanel?: { extensionId: string };
   mcpApp?: { serverName: string };
 }): string | undefined {
   if (message.mcpApp) return mcpAppSenderLabel(message.mcpApp.serverName);
+  if (message.extensionPanel) return extensionPanelSenderLabel(message.extensionPanel.extensionId);
   if (message.extensionWidget) return extensionWidgetSenderLabel(message.extensionWidget.extensionId);
   return undefined;
 }

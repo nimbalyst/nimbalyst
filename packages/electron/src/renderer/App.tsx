@@ -821,6 +821,7 @@ export default function App() {
     visible: false,
     mode: 'edited-files',
     modes: [],
+    extensionPanels: [],
     filesOnRight: false,
   });
   const [collabPanelState, setCollabPanelState] = useState({
@@ -840,7 +841,7 @@ export default function App() {
   useEffect(() => {
     setCollabPanelState({ sidebarCollapsed: false, chatCollapsed: false });
     setPrPanelState({ chatCollapsed: false });
-    setAgentPanelState({ available: false, visible: false, mode: 'edited-files', modes: [], filesOnRight: false });
+    setAgentPanelState({ available: false, visible: false, mode: 'edited-files', modes: [], extensionPanels: [], filesOnRight: false });
     setGitActionByRepo({});
   }, [workspacePath]);
 
@@ -1329,7 +1330,7 @@ export default function App() {
             agentPanelState.modes,
             agentPanelState.mode,
             (mode) => agentModeRef.current?.showRightPanel(mode),
-            { filesOnRight: agentPanelState.filesOnRight },
+            { filesOnRight: agentPanelState.filesOnRight, extensionPanels: agentPanelState.extensionPanels },
           ),
         } : undefined,
       };

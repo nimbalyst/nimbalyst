@@ -97,6 +97,10 @@ The host persists presented data and the response in the desktop transcript. A r
 
 Transcript rows can unmount when scrolled out of view. Use the call's arguments and result to reconstruct the widget after remounting. See the [extension SDK AI tools reference](../packages/extension-sdk-docs/api-reference.md#ai-tools).
 
+### Agent right-panel modes
+
+Extensions can declare `contributions.agentPanels` and export matching React components from the renderer module's `agentPanels` record. Each contribution appears in the Agent right-panel switcher and the window menu while its extension is enabled. The component receives the session beside the panel, the project path, and a `host.sendMessage` function that queues an attributed message for that session. See the [extension SDK Agent right-panel reference](../packages/extension-sdk-docs/api-reference.md#agent-right-panel-modes).
+
 ## Which Project a Call Acts On
 
 A window can have several projects open in its rail, so the on-screen project is a guess for anything that is not a direct click. Background and agent-initiated work names its project (#544, #1299).

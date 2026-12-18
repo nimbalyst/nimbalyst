@@ -31,6 +31,7 @@ import { isSameWorkstreamResource } from '../../../shared/workstreamResourceAppe
 import { mcpAppTabId, type McpAppCallReference } from '../../../shared/mcpAppDisplay';
 import { agentFilePlacementAtom, setAgentFilePlacementAtom } from './agentFilePlacement';
 import { agentRightPanelVisibleAtom, rememberAgentRightPanelVisibleAtom } from './agentRightPanelVisibility';
+import { extensionAgentPanelsAtom } from './extensionAgentPanels';
 
 // ============================================================
 // Utilities
@@ -66,8 +67,8 @@ function deepMergeWorkstreamState(
   }
 
   result.treeExpanded = typeof result.treeExpanded === 'boolean' ? result.treeExpanded : null;
-  result.rightPanelMode = normalizeRightPanelMode(result.rightPanelMode);
-  const previousMode = normalizeRightPanelMode(result.lastAuxiliaryPanelMode);
+  result.rightPanelMode = savedRightPanelMode(result.rightPanelMode);
+  const previousMode = savedRightPanelMode(result.lastAuxiliaryPanelMode);
   result.lastAuxiliaryPanelMode = previousMode === 'file-viewer' ? 'edited-files' : previousMode;
   result.fileViewerWidth = typeof result.fileViewerWidth === 'number' && Number.isFinite(result.fileViewerWidth)
     ? Math.max(150, result.fileViewerWidth) : null;
@@ -117,12 +118,28 @@ export type FileScopeMode = 'current-changes' | 'session-files' | 'all-changes';
  * - session-chat: a paired conversation that can inspect and interact with the active session
  * - overview: Progress, the run sheet of the selected session's coordinator, with live session state
  */
-export type AgentRightPanelMode = 'edited-files' | 'review' | 'session-chat' | 'file-viewer' | 'overview';
+export type AgentRightPanelMode = 'edited-files' | 'review' | 'session-chat' | 'file-viewer' | 'overview'
+  | `ext:${string}:${string}`;
 export type AgentAuxiliaryPanelMode = Exclude<AgentRightPanelMode, 'file-viewer'>;
 
-export function normalizeRightPanelMode(value: unknown): AgentRightPanelMode {
+function isExtensionRightPanelMode(value: unknown): value is `ext:${string}:${string}` {
+  return typeof value === 'string' && /^ext:.+:.+$/.test(value);
+}
+
+export function normalizeRightPanelMode(
+  value: unknown,
+  panels: readonly { id: AgentRightPanelMode }[] = [],
+): AgentRightPanelMode {
+  if (isExtensionRightPanelMode(value)) {
+    return panels.some(panel => panel.id === value) ? value : 'edited-files';
+  }
   return value === 'review' || value === 'session-chat' || value === 'file-viewer' || value === 'overview'
     ? value : 'edited-files';
+}
+
+// Keep the preference across startup and reloads, when the renderer may not have the bundle yet.
+function savedRightPanelMode(value: unknown): AgentRightPanelMode {
+  return isExtensionRightPanelMode(value) ? value : normalizeRightPanelMode(value);
 }
 
 /** Progress pane width before the operator resizes it. */
@@ -609,16 +626,16 @@ export const workstreamFilesSidebarVisibleAtom = atomFamily((id: string) =>
 export const overviewPanelAvailableAtom = atom(false);
 
 /**
- * Active content mode for the Agent right panel. A persisted `overview` reads
- * as `edited-files` while Progress is unavailable; the stored value is kept,
- * so enabling the extension again brings it back.
+ * Active content mode for the Agent right panel. A saved Progress or extension
+ * mode stays in workstream state while its contribution is unavailable.
  */
 export const workstreamRightPanelModeAtom = atomFamily((id: string) =>
   atom((get) => {
     const state = get(workstreamStateAtom(id));
     const mode = state.rightPanelMode === 'file-viewer' && get(agentFilePlacementAtom) === 'above'
       ? state.lastAuxiliaryPanelMode : state.rightPanelMode;
-    return mode === 'overview' && !get(overviewPanelAvailableAtom) ? 'edited-files' : mode;
+    if (mode === 'overview' && !get(overviewPanelAvailableAtom)) return 'edited-files';
+    return normalizeRightPanelMode(mode, isExtensionRightPanelMode(mode) ? get(extensionAgentPanelsAtom) : []);
   })
 );
 
@@ -863,12 +880,14 @@ export const setWorkstreamRightPanelModeAtom = atom(
     set,
     { workstreamId, mode }: { workstreamId: string; mode: AgentRightPanelMode }
   ) => {
-    const previous = get(workstreamRightPanelModeAtom(workstreamId));
+    const previous = get(workstreamStateAtom(workstreamId));
+    const previousMode = isExtensionRightPanelMode(previous.rightPanelMode)
+      ? previous.rightPanelMode : get(workstreamRightPanelModeAtom(workstreamId));
     if (mode === 'file-viewer') set(setAgentFilePlacementAtom, 'right');
     set(workstreamStateAtom(workstreamId), {
       rightPanelMode: mode,
       lastAuxiliaryPanelMode: mode !== 'file-viewer' ? mode
-        : previous !== 'file-viewer' ? previous : get(workstreamStateAtom(workstreamId)).lastAuxiliaryPanelMode,
+        : previousMode !== 'file-viewer' ? previousMode : previous.lastAuxiliaryPanelMode,
     });
   }
 );
@@ -1547,7 +1566,7 @@ export async function loadWorkstreamState(workstreamId: string): Promise<void> {
         layoutMode: (saved as WorkstreamState).layoutMode ?? current.layoutMode,
         splitRatio: (saved as WorkstreamState).splitRatio ?? current.splitRatio,
         filesSidebarVisible: (saved as WorkstreamState).filesSidebarVisible ?? current.filesSidebarVisible,
-        rightPanelMode: normalizeRightPanelMode((saved as WorkstreamState).rightPanelMode ?? current.rightPanelMode),
+        rightPanelMode: savedRightPanelMode((saved as WorkstreamState).rightPanelMode ?? current.rightPanelMode),
         lastAuxiliaryPanelMode: restored.lastAuxiliaryPanelMode,
         fileViewerWidth: restored.fileViewerWidth,
         overviewWidth: restored.overviewWidth,

@@ -165,6 +165,70 @@ describe("ExtensionLoader settings routes", () => {
   });
 });
 
+describe("ExtensionLoader Agent panels", () => {
+  const panel = { id: "inspector", title: "Inspector", icon: "dashboard", component: "InspectorPanel" };
+  const extensionPath = "/extensions/memory";
+  const component = () => null;
+  const module = { agentPanels: { InspectorPanel: component } };
+
+  it("rejects a duplicate Agent panel id with the conflicting entry's field path", async () => {
+    const manifest = makeManifest();
+    manifest.contributions = { agentPanels: [panel, { ...panel, component: "OtherPanel" }] };
+    const loader = new ExtensionLoader();
+    setExtensionPlatformService(makePlatform(manifest, module));
+    const result = await loader.loadExtensionFromPath(extensionPath);
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining("contributions.agentPanels[1].id") });
+    expect(loader.getAgentPanels()).toEqual([]);
+  });
+
+  it("allows different extensions to contribute the same panel id", async () => {
+    const manifest = makeManifest();
+    manifest.contributions = { agentPanels: [panel] };
+    const otherManifest = { ...manifest, id: "com.example.other" };
+    const loader = new ExtensionLoader();
+    setExtensionPlatformService(makePlatform(manifest, module));
+    try {
+      expect((await loader.loadExtensionFromPath(extensionPath)).success).toBe(true);
+      setExtensionPlatformService(makePlatform(otherManifest, module));
+      expect((await loader.loadExtensionFromPath("/extensions/other")).success).toBe(true);
+      expect(loader.getAgentPanels().map(panel => panel.id)).toEqual([
+        "ext:com.example.memory:inspector", "ext:com.example.other:inspector",
+      ]);
+    } finally {
+      await loader.unloadAll();
+    }
+  });
+
+  it("publishes only declared panels with an export and withdraws them on disable or unload", async () => {
+    const manifest = makeManifest();
+    manifest.contributions = {
+      agentPanels: [panel, { ...panel, id: "missing", component: "MissingPanel" }],
+    };
+    setExtensionPlatformService(makePlatform(manifest, module));
+    const loader = new ExtensionLoader();
+    const snapshot = vi.fn(() => loader.getAgentPanels());
+    const unsubscribe = loader.subscribe(snapshot);
+    try {
+      expect((await loader.loadExtensionFromPath(extensionPath)).success).toBe(true);
+      const expected = [{
+        id: `ext:${manifest.id}:inspector`, extensionId: manifest.id, contribution: panel, component,
+      }];
+      expect(snapshot.mock.results.at(-1)?.value).toEqual(expected);
+      loader.disableExtension(manifest.id);
+      expect(snapshot.mock.results.at(-1)?.value).toEqual([]);
+      loader.enableExtension(manifest.id);
+      expect(snapshot.mock.results.at(-1)?.value).toEqual(expected);
+      const unload = loader.unloadExtension(manifest.id);
+      expect(snapshot.mock.results.at(-1)?.value).toEqual([]);
+      await unload;
+      expect(loader.getAgentPanels()).toEqual([]);
+    } finally {
+      unsubscribe();
+      await loader.unloadAll();
+    }
+  });
+});
+
 describe("ExtensionLoader transcript widgets", () => {
   const extensionPath = "/extensions/memory";
   const manifest = makeManifest();

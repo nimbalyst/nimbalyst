@@ -1,5 +1,9 @@
 // @vitest-environment node
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
+import { mkdir, writeFile } from 'node:fs/promises';
+import * as extensionFs from 'fs/promises';
+import { join } from 'node:path';
+import { app } from 'electron';
 
 /**
  * Channel-set gate for the AIService IPC extraction.
@@ -27,8 +31,12 @@ vi.mock('electron', async () => ({
   BrowserWindow: { getAllWindows: () => [], fromWebContents: () => senderWindow },
   ipcMain: { on: vi.fn(), handle: vi.fn() },
 }));
+vi.mock('fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('fs/promises')>();
+  return { ...fs, readdir: vi.fn(fs.readdir) };
+});
 
-// Only `safeHandle` is recorded — all 52 AI channels are invoke-style. `safeOn`
+// Only `safeHandle` is recorded. `safeOn`
 // and friends are stubbed because unrelated services (NavigationHistoryService
 // via WindowManager) construct singletons at module load and register through
 // this module; recording those would pollute the list.
@@ -55,7 +63,7 @@ vi.mock('@nimbalyst/runtime/ai/server', () => ({
   SessionManager: class {},
   isAskUserQuestionProvider: () => false,
 }));
-vi.mock('../../../utils/logger', () => ({ logger: { main: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, ai: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } }));
+vi.mock('../../../utils/logger', () => ({ logger: { main: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }, ai: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } }));
 vi.mock('../../../utils/privateSettingsStore', () => ({ default: class {
   store: Record<string, unknown>;
   constructor(options: { defaults?: Record<string, unknown> } = {}) { this.store = options.defaults ?? {}; }
@@ -157,6 +165,7 @@ const EXPECTED_CHANNELS: Record<string, string[]> = {
     'ai:failQueuedPrompt',
     'ai:listPendingPrompts',
     'ai:createQueuedPrompt',
+    'ai:queueExtensionPanelMessage',
     'mcp-app:message',
     'ai:queueExtensionWidgetMessage',
     'ai:deleteQueuedPrompt',
@@ -265,12 +274,12 @@ describe('AIService IPC registrars', () => {
     });
   }
 
-  it('registers all 73 channels across the modules, with no duplicates', () => {
+  it('registers all 74 channels across the modules, with no duplicates', () => {
     for (const register of Object.values(REGISTRARS)) {
       register(stubContext);
     }
-    expect(registered).toHaveLength(73);
-    expect(new Set(registered).size).toBe(73);
+    expect(registered).toHaveLength(74);
+    expect(new Set(registered).size).toBe(74);
   });
 });
 
@@ -282,6 +291,135 @@ describe('extension widget queued messages', () => {
   const provider = 'claude-code';
   const callId = 'toolu_colors';
   const provenance = { actor: 'extension', origin: 'extension-widget', extensionId, toolCallId: callId };
+
+  async function writePanelManifest(id: string, options: { defaultEnabled?: boolean; panelId?: string } = {}) {
+    const extensionPath = join(app.getPath('userData'), 'extensions', id);
+    await mkdir(extensionPath, { recursive: true });
+    await writeFile(join(extensionPath, 'manifest.json'), JSON.stringify({
+      id,
+      name: 'Colors fixture',
+      version: '1.0.0',
+      main: 'index.js',
+      defaultEnabled: options.defaultEnabled,
+      contributions: {
+        agentPanels: [{ id: options.panelId ?? 'palette', title: 'Palette', icon: 'palette', component: 'Palette' }],
+      },
+    }));
+  }
+
+  beforeAll(async () => {
+    await writePanelManifest(extensionId);
+  });
+
+  it('reuses a successful manifest lookup for repeated panel messages', async () => {
+    const fixture = await setup(true);
+    const readdir = vi.mocked(extensionFs.readdir);
+    readdir.mockClear();
+    try {
+      const scope = { extensionId, panelId: 'palette', workspacePath };
+      await fixture.enqueuePanel(target, scope, 'First panel message');
+      expect(readdir).toHaveBeenCalled();
+      readdir.mockClear();
+      await fixture.enqueuePanel(target, scope, 'Second panel message');
+      expect(readdir).not.toHaveBeenCalled();
+      expect(await fixture.list(target)).toHaveLength(2);
+    } finally {
+      readdir.mockClear();
+      fixture.dispose();
+    }
+  });
+
+  it('discovers a later manifest, honors its opt-in default, and refreshes it on enable or disable', async () => {
+    const fixture = await setup(true);
+    const extensionId = 'com.test.late-discovery';
+    const scope = { extensionId, panelId: 'palette', workspacePath };
+    try {
+      await expect(fixture.enqueuePanel(target, scope, 'Missing')).rejects.toThrow('This extension panel is unavailable.');
+      await writePanelManifest(extensionId, { defaultEnabled: false });
+      await expect(fixture.enqueuePanel(target, scope, 'Opted out')).rejects.toThrow('This extension is disabled.');
+
+      await writePanelManifest(extensionId, { defaultEnabled: false, panelId: 'renamed' });
+      setExtensionEnabled(extensionId, true);
+      await expect(fixture.enqueuePanel(target, scope, 'Stale declaration')).rejects.toThrow('This extension panel is unavailable.');
+      const renamed = { ...scope, panelId: 'renamed' };
+      await expect(fixture.enqueuePanel(target, renamed, 'Enabled')).resolves.toHaveProperty('queuedPromptId');
+      setExtensionEnabled(extensionId, false);
+      await expect(fixture.enqueuePanel(target, renamed, 'Disabled again')).rejects.toThrow('This extension is disabled.');
+      setExtensionEnabled(extensionId, true);
+      await expect(fixture.enqueuePanel(target, renamed, 'Re-enabled')).resolves.toHaveProperty('queuedPromptId');
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  it('queues and delivers a panel message with its own session and extension attribution', async () => {
+    const fixture = await setup(true);
+    try {
+      const panelId = 'palette';
+      const text = 'Selected blue from the panel';
+      const receipt = await fixture.enqueuePanel(target, { extensionId, panelId, workspacePath }, text);
+      const promptProvenance = {
+        actor: 'extension', origin: 'extension-panel', extensionId, panelId, queuedPromptId: receipt.queuedPromptId,
+      };
+      expect(await fixture.list(target)).toEqual([expect.objectContaining({
+        id: receipt.queuedPromptId, prompt: text, panelSender: { extensionId },
+      })]);
+      expect(await fixture.list(other)).toEqual([]);
+      await fixture.firstDrive();
+      fixture.kick();
+      await vi.waitFor(() => expect(fixture.send).toHaveBeenCalledExactlyOnceWith(
+        expect.anything(), '[Nimbalyst: Message from extension "com.test.colors" panel "palette".]\nSelected blue from the panel',
+        expect.objectContaining({ promptProvenance }), target, workspacePath,
+      ));
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  it('rejects panel queue requests from another project or a disabled extension', async () => {
+    const fixture = await setup(true);
+    const scope = { extensionId, panelId: 'palette', workspacePath };
+    try {
+      await expect(fixture.enqueuePanel(target, { ...scope, workspacePath: '/elsewhere' }, 'Wrong project'))
+        .rejects.toThrow('The panel project does not match this session.');
+      setExtensionEnabled(extensionId, false);
+      await expect(fixture.enqueuePanel(target, scope, 'Disabled')).rejects.toThrow('This extension is disabled.');
+      expect(fixture.create).not.toHaveBeenCalled();
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  it.each([
+    { extensionId: 'com.test.unknown', panelId: 'palette' },
+    { extensionId, panelId: 'undeclared' },
+  ])('rejects a panel identity not declared by an installed extension ($extensionId:$panelId)', async identity => {
+    const fixture = await setup(true);
+    try {
+      await expect(fixture.enqueuePanel(target, { ...identity, workspacePath }, 'Selected blue'))
+        .rejects.toThrow('This extension panel is unavailable.');
+      expect(fixture.create).not.toHaveBeenCalled();
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  it('admits a declared panel in an open project for a session in its worktree', async () => {
+    const fixture = await setup(true);
+    const worktreePath = join(workspacePath, 'worktree');
+    vi.mocked(AISessionsRepository.get).mockResolvedValue({
+      provider, workspacePath: worktreePath, worktreeProjectPath: workspacePath,
+    } as never);
+    try {
+      const receipt = await fixture.enqueuePanel(target, { extensionId, panelId: 'palette', workspacePath }, 'Worktree prompt');
+      expect(await fixture.list(target)).toEqual([
+        expect.objectContaining({ id: receipt.queuedPromptId, prompt: 'Worktree prompt', panelSender: { extensionId } }),
+      ]);
+      expect(fixture.driveQueuedPrompts).toHaveBeenCalledWith(target, worktreePath, 'renderer-trigger');
+    } finally {
+      fixture.dispose();
+    }
+  });
 
   it.each(['idle', 'busy'])('delivers a message from a historical card to its own session (%s)', async state => {
     const fixture = await setup(state === 'busy');
@@ -584,6 +722,8 @@ describe('extension widget queued messages', () => {
       scope: { workspacePath, extensionId, rawReference: tool!.toolCall?.rawReference },
       enqueue: (sessionId: string, scope: unknown, prompt: string) =>
         handlers.get('ai:queueExtensionWidgetMessage')!(sender, sessionId, scope, prompt),
+      enqueuePanel: (sessionId: string, scope: unknown, prompt: string) =>
+        handlers.get('ai:queueExtensionPanelMessage')!(sender, sessionId, scope, prompt),
       enqueueTyped: (prompt: string, documentContext?: object) =>
         handlers.get('ai:createQueuedPrompt')!(sender, target, prompt, undefined, documentContext),
       enqueueAppMessage: (message: unknown, appCallId = callId) => handlers.get('mcp-app:message')!(sender,

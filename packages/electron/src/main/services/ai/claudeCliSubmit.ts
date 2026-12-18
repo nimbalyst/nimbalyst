@@ -17,7 +17,7 @@
  */
 
 import type { ChatAttachment, PromptProvenance } from '@nimbalyst/runtime/ai/server/types';
-import { getExtensionWidgetPromptSource } from '@nimbalyst/runtime/ai/server/promptAttribution';
+import { getExtensionPanelPromptSource, getExtensionWidgetPromptSource } from '@nimbalyst/runtime/ai/server/promptAttribution';
 import { beginClaudeCliTyping } from './claudeCliTurnTracker';
 import {
   composeClaudeCliPtySubmission,
@@ -131,7 +131,8 @@ export async function submitClaudeCliPrompt(
     // attachment-free prompts (paths after a command make no sense).
     const isTuiTrigger =
       (prompt.startsWith('/') || prompt.startsWith('#')) && attachments.length === 0 &&
-      !getExtensionWidgetPromptSource(input.documentContext?.promptProvenance);
+      !getExtensionWidgetPromptSource(input.documentContext?.promptProvenance) &&
+      !getExtensionPanelPromptSource(input.documentContext?.promptProvenance);
 
     if (isTuiTrigger) {
       const answer = startTyping();

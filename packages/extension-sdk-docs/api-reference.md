@@ -43,6 +43,7 @@ interface ExtensionModule {
   hostComponents?: Record<string, React.ComponentType>;
 
   panels?: Record<string, PanelExport>;
+  agentPanels?: Record<string, React.ComponentType<AgentPanelProps>>;
   settingsPanel?: Record<string, React.ComponentType<SettingsPanelProps>>;
 }
 ```
@@ -586,6 +587,7 @@ interface ExtensionContributions {
   configuration?: ExtensionConfigurationContribution;
   claudePlugin?: ClaudePluginContribution;
   panels?: PanelContribution[];
+  agentPanels?: AgentPanelContribution[];
   settingsPanel?: SettingsPanelContribution;
   settingsRoutes?: SettingsRouteContribution[];
   documentHeaders?: DocumentHeaderContribution[];
@@ -593,6 +595,39 @@ interface ExtensionContributions {
   backendModules?: BackendModuleContribution[];
 }
 ```
+
+### Agent right-panel modes
+
+Declare `contributions.agentPanels` to add a mode to the desktop Agent right panel. The panel's `id` identifies the saved mode, and `component` names a component in the renderer module's `agentPanels` export.
+
+```json
+{
+  "contributions": {
+    "agentPanels": [
+      { "id": "inspector", "title": "Inspector", "icon": "dashboard", "component": "InspectorPanel" }
+    ]
+  }
+}
+```
+
+```tsx
+import type { AgentPanelProps } from '@nimbalyst/extension-sdk';
+
+function InspectorPanel({ sessionId, host }: AgentPanelProps) {
+  return <button onClick={() => void host.sendMessage(`Inspect session ${sessionId}`).catch(console.error)}>
+    Inspect this session
+  </button>;
+}
+
+export const agentPanels = { InspectorPanel };
+```
+
+- `AgentPanelProps.sessionId` identifies the session beside the panel. `workspacePath` always identifies the project root, including for a session running in a worktree.
+- The panel remounts when the adjacent session changes. Switching away from the mode or hiding the pane unmounts it. An old host stops working when its panel unmounts. Persist component state yourself if it should survive a remount.
+- With no session selected, the right panel shows “Select a session to open this panel.” The component mounts when a session is selected.
+- `host.sendMessage(text)` queues text for the bound session and returns `{ queuedPromptId }`. The model receives `[Nimbalyst: Message from extension "<id>" panel "<panelId>".]` on a line before the text. The queue and transcript label the message “From <extensionId> panel.”
+- `sendMessage` rejects blank text, an unavailable session, a project mismatch, or a window that no longer has the project open. It also rejects if the host is stale, the extension is disabled, or the panel is unavailable. Handle rejections from delayed actions as well as from direct user actions.
+- The selected mode is restored when its extension loads. Disabling or uninstalling the extension removes its mode and shows Edited Files if the mode was selected.
 
 ## Permissions and Backend Modules
 

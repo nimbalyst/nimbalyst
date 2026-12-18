@@ -21,7 +21,7 @@
 import { BrowserWindow } from 'electron';
 import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
 import type { ChatAttachment, PromptProvenance } from '@nimbalyst/runtime/ai/server/types';
-import { attributeExtensionWidgetPrompt } from '@nimbalyst/runtime/ai/server/promptAttribution';
+import { attributeExtensionPrompt } from '@nimbalyst/runtime/ai/server/promptAttribution';
 
 export interface LogClaudeCliUserPromptInput {
   sessionId: string;
@@ -94,7 +94,7 @@ export async function logClaudeCliUserPrompt(
       sessionId: input.sessionId,
       source: 'claude-code',
       direction: 'input',
-      content: JSON.stringify({ prompt: attributeExtensionWidgetPrompt(prompt, input.promptProvenance) }),
+      content: JSON.stringify({ prompt: attributeExtensionPrompt(prompt, input.promptProvenance) }),
       hidden: false,
       createdAt: deps.now(),
       ...(Object.keys(metadata).length > 0 ? { metadata } : {}),

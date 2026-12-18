@@ -17,6 +17,8 @@ import { selectAgentRightPanelModeAtom } from '../../store/atoms/agentFileViewer
 import { agentFilePlacementAtom } from '../../store/atoms/agentFilePlacement';
 import { useWorkstreamRunSheet } from './Overview/useOverviewAutoSelect';
 import { availableAgentRightPanelModes } from './agentRightPanelOptions';
+import { extensionAgentPanelsAtom } from '../../store/atoms/extensionAgentPanels';
+import type { LoadedAgentPanel } from '@nimbalyst/runtime/extensions/ExtensionLoader';
 import { ResizablePanel } from '../AgenticCoding/ResizablePanel';
 import { SessionHistory } from '../AgenticCoding/SessionHistory';
 import { SessionKanbanBoard } from '../TrackerMode/SessionKanbanBoard';
@@ -109,6 +111,7 @@ export interface AgentModePanelState {
   mode: AgentRightPanelMode;
   /** The modes the pane switcher offers, in order; the window menu lists the same. */
   modes: AgentRightPanelMode[];
+  extensionPanels: LoadedAgentPanel[];
   filesOnRight: boolean;
 }
 
@@ -191,9 +194,10 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
     workspacePath,
     selectedWorkstreamId && !isSelectedMetaAgent ? selectedWorkstreamId : '',
   );
+  const extensionPanels = useAtomValue(extensionAgentPanelsAtom);
   const rightPanelModes = useMemo(
-    () => availableAgentRightPanelModes({ selected: rightPanelMode, filesOnRight, lookup: runSheetLookup }),
-    [rightPanelMode, filesOnRight, runSheetLookup],
+    () => availableAgentRightPanelModes({ selected: rightPanelMode, filesOnRight, lookup: runSheetLookup, extensionPanels }),
+    [rightPanelMode, filesOnRight, runSheetLookup, extensionPanels],
   );
 
   useEffect(() => {
@@ -202,9 +206,11 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
       visible: selectedWorkstreamId !== null && !isSelectedMetaAgent && rightPanelVisible,
       mode: rightPanelMode,
       modes: rightPanelModes,
+      extensionPanels,
       filesOnRight,
     });
   }, [
+    extensionPanels,
     filesOnRight,
     isSelectedMetaAgent,
     onPanelStateChange,

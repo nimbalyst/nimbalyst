@@ -85,11 +85,27 @@ test('renders an extension tool widget and returns the submitted answer through 
         throw new Error(`Interactive call returned before a submission: ${JSON.stringify(answer.result.content)}`);
       }),
     ]);
+    const extensionId = `com.nimbalyst.${shortName}`;
+    await page.getByRole('button', { name: /^Choose Agent right panel:/ }).click();
+    const inspectorOption = page.getByTestId('window-top-bar-right-pane-menu')
+      .locator(`[data-option-id="ext:${extensionId}:inspector"]`);
+    await expect(inspectorOption).toHaveText(/Fixture inspector/, { timeout: 4_000 });
+    await inspectorOption.click();
+    const panel = page.locator(`[data-session-id="${sessionId}"][data-workspace-path]`);
+    await expect(panel).toHaveAttribute('data-workspace-path', workspace);
+    await panel.getByRole('button', { name: 'Send from inspector' }).click();
+    const panelPrompt = page.locator('.prompt-queue-item').filter({ hasText: 'The inspector sent this message.' });
+    await expect(panelPrompt.getByText(`From ${extensionId} panel`, { exact: true })).toBeVisible();
+    const otherPending = await page.evaluate(async (other) =>
+      window.electronAPI.invoke('ai:listPendingPrompts', other), otherSessionId);
+    expect(otherPending).toEqual([]);
+    await panelPrompt.getByTitle('Cancel this prompt').click();
+    await expect(panelPrompt).toHaveCount(0);
+
     const send = page.getByRole('button', { name: 'Send selection', exact: true });
     await expect(send).toHaveAttribute('data-live', 'false');
     await send.click();
     const queued = page.locator('.prompt-queue-item').filter({ hasText: widgetText });
-    const extensionId = `com.nimbalyst.${shortName}`;
     await expect(queued.getByText(`From ${extensionId} widget`, { exact: true })).toBeVisible({ timeout: 4_000 });
     const queues = await page.evaluate(async ([target, other]) => {
       const api = (window as any).electronAPI;

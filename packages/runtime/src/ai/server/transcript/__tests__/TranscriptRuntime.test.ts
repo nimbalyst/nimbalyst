@@ -16,6 +16,7 @@ import { InMemoryTranscriptEventStore } from '../InMemoryTranscriptEventStore';
 import { LIVE_EVENT_NOTIFY_LIMIT, RAW_MESSAGE_PAGE_SIZE, type IRawMessageStore, type RawMessage } from '../TranscriptTransformer';
 import type { TranscriptEvent } from '../types';
 import { EXTENSION_TOOL_PRESENTED_SOURCE, EXTENSION_TOOL_RESPONSE_SOURCE } from '../parsers/extensionToolRows';
+import { transcriptPromptSenderLabel } from '../../promptAttribution';
 
 function makeRawStore(messages: RawMessage[]): IRawMessageStore {
   // Hold the live array so tests that push after construction see new rows.
@@ -39,6 +40,23 @@ function userInput(id: number, sessionId: string, text: string, createdAt = new 
 }
 
 describe('TranscriptRuntime', () => {
+  it('restores the panel sender and the original message text from a queued prompt log', async () => {
+    const sessionId = 'extension-panel-session';
+    const row = userInput(1, sessionId, '[Nimbalyst: Message from extension "com.test.colors" panel "palette".]\nSelected blue');
+    row.metadata = { promptProvenance: {
+      actor: 'extension', origin: 'extension-panel', extensionId: 'com.test.colors', panelId: 'palette',
+    } };
+    const runtime = new TranscriptRuntime(makeRawStore([row]));
+    const [message] = await runtime.getViewMessages(sessionId, 'claude-code');
+    expect(message).toMatchObject({
+      text: 'Selected blue',
+      promptActor: 'extension',
+      promptOrigin: 'extension-panel',
+      extensionPanel: { extensionId: 'com.test.colors', panelId: 'palette' },
+    });
+    expect(transcriptPromptSenderLabel(message)).toBe('From com.test.colors panel');
+  });
+
   it('resolves the same tool among multiple calls in a raw row when replay omits the preceding prose', async () => {
     const sessionId = 'raw-widget-sources';
     const provider = 'claude-code';

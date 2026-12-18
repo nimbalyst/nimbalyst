@@ -12,7 +12,7 @@ import type { ITranscriptEventStore, TranscriptEvent } from './types';
 import type { CanonicalEventDescriptor, UserMessageDescriptor } from './parsers/IRawMessageParser';
 import type { RawMessage } from './TranscriptTransformer';
 import { reconcileClaudeCommitProposal, reconcileCodexCommitProposal } from './reconcileCodexCommitProposal';
-import { extensionWidgetPromptPrefix, getExtensionWidgetPromptSource, getMcpAppPromptSource, mcpAppPromptPrefix } from '../promptAttribution';
+import { extensionPanelPromptPrefix, extensionWidgetPromptPrefix, getExtensionPanelPromptSource, getExtensionWidgetPromptSource, getMcpAppPromptSource, mcpAppPromptPrefix } from '../promptAttribution';
 import {
   CODEX_UNBOUND_EXTENSION_HOST_ALIAS_PREFIX, codexExtensionToolTurnAlias, extensionToolWaitAlias,
   type ExtensionToolInteraction,
@@ -36,6 +36,15 @@ function stampPromptSource(desc: UserMessageDescriptor, msg: RawMessage): void {
     desc.promptOrigin = app.origin;
     desc.mcpApp = { serverName: app.serverName, toolCallId: app.toolCallId };
     const prefix = `${mcpAppPromptPrefix(app.serverName)}\n`;
+    if (desc.text.startsWith(prefix)) desc.text = desc.text.slice(prefix.length);
+    return;
+  }
+  const panel = getExtensionPanelPromptSource(msg.metadata.promptProvenance);
+  if (panel) {
+    desc.promptActor = panel.actor;
+    desc.promptOrigin = panel.origin;
+    desc.extensionPanel = { extensionId: panel.extensionId, panelId: panel.panelId };
+    const prefix = `${extensionPanelPromptPrefix(panel.extensionId, panel.panelId)}\n`;
     if (desc.text.startsWith(prefix)) desc.text = desc.text.slice(prefix.length);
     return;
   }
@@ -167,6 +176,7 @@ export async function processDescriptor(
         promptActor: desc.promptActor,
         promptOrigin: desc.promptOrigin,
         extensionWidget: desc.extensionWidget,
+        extensionPanel: desc.extensionPanel,
         mcpApp: desc.mcpApp,
         rawMessageId: desc.rawMessageId,
       });

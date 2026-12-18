@@ -48,6 +48,11 @@ import {
 } from '../extensions/staleExtensionBundle';
 import { rebuildExtensionForDev } from '../extensions/extensionDevRebuild';
 import {
+  getCachedExtensionManifest,
+  invalidateExtensionManifestCache,
+  type ManifestForGating,
+} from '../extensions/extensionManifestCache';
+import {
   startExtensionBackendModules,
   stopExtensionBackendModules,
   getDefaultBackendModuleLifecycleDeps,
@@ -1465,7 +1470,7 @@ export function registerExtensionHandlers(): void {
       }
 
       // Create symlink
-      await fs.symlink(normalizedPath, symlinkPath, 'junction');
+      await fs.symlink(normalizedPath, symlinkPath, 'junction').finally(invalidateExtensionManifestCache);
       logger.main.info(`[ExtensionHandlers] Created dev extension symlink: ${symlinkPath} -> ${normalizedPath}`);
 
       return { success: true, extensionId, symlinkPath };
@@ -1494,7 +1499,7 @@ export function registerExtensionHandlers(): void {
 
           if (manifest.id === extensionId) {
             // Found it - remove the symlink/directory
-            await fs.rm(entryPath, { recursive: true, force: true });
+            await fs.rm(entryPath, { recursive: true, force: true }).finally(invalidateExtensionManifestCache);
             // Evict any aiAgentProviders the extension had registered so
             // the dropdown stops listing them. The PrivilegedExtensionHost
             // handles its own teardown via handleExtensionUninstalled.
@@ -1541,6 +1546,7 @@ export function registerExtensionHandlers(): void {
         { extensionId, extensionPath: normalizedPath },
         {
           broadcastReload: async (request) => {
+            invalidateExtensionManifestCache();
             logger.main.info(
               `[ExtensionHandlers] Broadcasting extension reload: ${request.extensionId} from ${request.extensionPath}`,
             );
@@ -1561,6 +1567,7 @@ export function registerExtensionHandlers(): void {
   // Notify all renderer processes to unload an extension
   safeHandle('extensions:dev-unload', async (_event, extensionId: string) => {
     try {
+      invalidateExtensionManifestCache();
       const windows = BrowserWindow.getAllWindows();
 
       logger.main.info(`[ExtensionHandlers] Broadcasting extension unload: ${extensionId}`);
@@ -1755,19 +1762,10 @@ export function registerExtensionHandlers(): void {
   logger.main.info('[ExtensionHandlers] Extension handlers registered');
 }
 
-/**
- * Shape of the bits of an extension manifest we read for permission gating.
- * `permissions.filesystem` / `network` / `ai` are the legacy boolean object;
- * `permissions.catalog` is the catalog ids the renderer-side surface uses.
- */
-interface ManifestForGating {
-  id?: string;
-  permissions?: {
-    filesystem?: boolean;
-    ai?: boolean;
-    network?: boolean;
-    catalog?: string[];
-  };
+/** Resolve a manifest with the same directory precedence and channel visibility as discovery. */
+export async function getDiscoveredExtensionManifest(extensionId: string): Promise<ManifestForGating | null> {
+  const manifest = await getCachedExtensionManifest(extensionId, readExtensionManifest);
+  return manifest && isExtensionVisibleForChannel(manifest, getReleaseChannel()) ? manifest : null;
 }
 
 /**

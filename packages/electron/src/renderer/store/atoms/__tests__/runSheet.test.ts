@@ -4,9 +4,11 @@ import { store } from '@nimbalyst/runtime/store';
 import { agentRightPanelOptions, availableAgentRightPanelModes } from '../../../components/AgentMode/agentRightPanelOptions';
 import { selectAgentRightPanelModeAtom } from '../agentFileViewer';
 import { setAgentFilePlacementAtom } from '../agentFilePlacement';
+import { extensionAgentPanelsAtom, syncExtensionAgentPanelsAtom } from '../extensionAgentPanels';
 import {
   initWorkstreamState,
   loadWorkstreamState,
+  loadWorkstreamStates,
   normalizeRightPanelMode,
   overviewPanelAvailableAtom,
   recordRightPanelPickAtom,
@@ -52,7 +54,87 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  store.set(extensionAgentPanelsAtom, []);
   delete (globalThis as any).window;
+});
+
+describe('Extension Agent right-panel modes', () => {
+  const mode = 'ext:com.example.inspector:inspector' as const;
+  const panel = {
+    id: mode,
+    extensionId: 'com.example.inspector',
+    contribution: { id: 'inspector', title: 'Inspector', icon: 'dashboard', component: 'Inspector' },
+    component: () => null,
+  };
+
+  it('publishes changes to extension panels only when the list or an entry changes', () => {
+    const changed = vi.fn();
+    const unsubscribe = store.sub(extensionAgentPanelsAtom, changed);
+    try {
+      store.set(syncExtensionAgentPanelsAtom, []);
+      expect(changed).not.toHaveBeenCalled();
+      store.set(syncExtensionAgentPanelsAtom, [panel]);
+      store.set(syncExtensionAgentPanelsAtom, [{ ...panel, contribution: { ...panel.contribution } }]);
+      expect(changed).toHaveBeenCalledTimes(1);
+      expect(store.get(extensionAgentPanelsAtom)[0]).toBe(panel);
+
+      const renamed = { ...panel, contribution: { ...panel.contribution, title: 'New title' } };
+      const reloaded = { ...renamed, component: () => null };
+      store.set(syncExtensionAgentPanelsAtom, [renamed]);
+      expect(store.get(extensionAgentPanelsAtom)[0]).toBe(renamed);
+      store.set(syncExtensionAgentPanelsAtom, [reloaded]);
+      expect(store.get(extensionAgentPanelsAtom)[0]).toBe(reloaded);
+      store.set(syncExtensionAgentPanelsAtom, []);
+      expect(changed).toHaveBeenCalledTimes(4);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it.each([true, false])('restores a saved extension selection when the bundle loads first: %s', async bundleFirst => {
+    const workstreamId = `restored-panel-${bundleFirst}`;
+    savedWorkspaceState = {
+      workstreamStates: { [workstreamId]: { rightPanelMode: mode, lastAuxiliaryPanelMode: mode } },
+    };
+    if (bundleFirst) store.set(extensionAgentPanelsAtom, [panel]);
+    await loadWorkstreamStates(WS);
+    const selected = workstreamRightPanelModeAtom(workstreamId);
+    expect(store.get(selected)).toBe(bundleFirst ? mode : 'edited-files');
+
+    store.set(extensionAgentPanelsAtom, [panel]);
+    expect(store.get(selected)).toBe(mode);
+    // The per-workstream restore path can also run before an extension reload.
+    store.set(extensionAgentPanelsAtom, []);
+    await loadWorkstreamState(workstreamId);
+    expect(store.get(selected)).toBe('edited-files');
+    expect(store.get(workstreamStateAtom(workstreamId))).toMatchObject({
+      rightPanelMode: mode, lastAuxiliaryPanelMode: mode,
+    });
+    store.set(extensionAgentPanelsAtom, [panel]);
+    expect(store.get(selected)).toBe(mode);
+  });
+
+  it('offers registered panels after the built-ins and falls back when they are withdrawn', () => {
+    const workstreamId = 'panel-menu-workstream';
+    const select = vi.fn();
+    store.set(extensionAgentPanelsAtom, [panel]);
+    store.set(selectAgentRightPanelModeAtom, { workstreamId, mode });
+    const menu = () => {
+      const selected = store.get(workstreamRightPanelModeAtom(workstreamId));
+      const extensionPanels = store.get(extensionAgentPanelsAtom);
+      const modes = availableAgentRightPanelModes({ selected, filesOnRight: true, lookup: { status: 'none' }, extensionPanels });
+      return agentRightPanelOptions(modes, selected, select, { filesOnRight: true, extensionPanels });
+    };
+    expect(menu().map(option => option.id)).toEqual(['edited-files', 'review', 'session-chat', 'file-viewer', mode]);
+    const entry = menu().find(option => option.id === mode);
+    expect(entry).toMatchObject({ label: 'Inspector', icon: 'dashboard', selected: true });
+    entry?.onSelect();
+    expect(select).toHaveBeenCalledWith(mode);
+
+    store.set(extensionAgentPanelsAtom, []);
+    expect(menu().some(option => option.id === mode)).toBe(false);
+    expect(menu().find(option => option.selected)?.id).toBe('edited-files');
+  });
 });
 
 describe('Overview mode in workstream state', () => {

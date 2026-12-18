@@ -420,6 +420,9 @@ export interface ExtensionContributions {
    */
   panels?: PanelContribution[];
 
+  /** Session-scoped modes in Agent mode's right panel. */
+  agentPanels?: AgentPanelContribution[];
+
   /**
    * Settings panel shown in the Settings screen under "Extensions" section.
    */
@@ -877,6 +880,9 @@ export interface ExtensionModule {
    */
   panels?: Record<string, PanelExport>;
 
+  /** Agent panel components keyed by `contributions.agentPanels[].component`. */
+  agentPanels?: Record<string, ComponentType<AgentPanelProps>>;
+
   /**
    * Settings components for the Settings screen.
    * Keys match `settingsPanel.component` and `settingsRoutes[].component` in
@@ -947,6 +953,26 @@ export type ExtensionAIToolAccess =
        */
       kind: 'editor-write';
     };
+
+/** A mode in the Agent right-panel switcher and window menu. */
+export interface AgentPanelContribution {
+  id: string;
+  title: string;
+  /** Material Symbols icon name. */
+  icon: string;
+  /** Key in the extension module's `agentPanels` export. */
+  component: string;
+}
+
+/** The panel is mounted for the session shown beside it. */
+export interface AgentPanelProps {
+  sessionId: string;
+  workspacePath: string;
+  host: {
+    /** Queue an attributed message for this session. */
+    sendMessage(text: string): Promise<{ queuedPromptId: string }>;
+  };
+}
 
 /** Session-scoped operations exposed to an extension's transcript widget. */
 export interface ExtensionToolWidgetHost {

@@ -55,6 +55,9 @@ import { OverviewPanel } from './Overview/OverviewPanel';
 import { useProgressActivation, useWorkstreamRunSheet } from './Overview/useOverviewAutoSelect';
 import { AgentRightPanelSwitcher } from './AgentRightPanelSwitcher';
 import { availableAgentRightPanelModes } from './agentRightPanelOptions';
+import { extensionAgentPanelsAtom } from '../../store/atoms/extensionAgentPanels';
+import { ExtensionAgentPanel } from './ExtensionAgentPanel';
+import { ErrorBoundary } from '../ErrorBoundary';
 import { overviewWidthAtom } from '../../store/atoms/runSheet';
 import { DEFAULT_OVERVIEW_WIDTH } from '../../store/atoms/workstreamState';
 import { ChatSidebar } from '../ChatSidebar/ChatSidebar';
@@ -902,11 +905,14 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
   useProgressActivation(workstreamId, workspacePath, isActive);
   const progress = useWorkstreamRunSheet(workspacePath, workstreamId);
   const selectRightPanelMode = useSetAtom(selectAgentRightPanelModeAtom);
+  const extensionPanels = useAtomValue(extensionAgentPanelsAtom);
+  const selectedExtensionPanel = extensionPanels.find(panel => panel.id === rightPanelMode);
   const rightPanelModes = useMemo(() => availableAgentRightPanelModes({
     selected: rightPanelMode,
     filesOnRight: filePlacement === 'right',
     lookup: progress.lookup,
-  }), [rightPanelMode, filePlacement, progress.lookup]);
+    extensionPanels,
+  }), [rightPanelMode, filePlacement, progress.lookup, extensionPanels]);
   const handleSelectRightPanelMode = useCallback(
     (mode: AgentRightPanelMode) => selectRightPanelMode({ workstreamId, mode }),
     [selectRightPanelMode, workstreamId],
@@ -1679,6 +1685,7 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
         switcher={
           <AgentRightPanelSwitcher
             modes={rightPanelModes}
+            extensionPanels={extensionPanels}
             selected={rightPanelMode}
             onSelect={handleSelectRightPanelMode}
             onHide={() => toggleSidebar(workstreamId)}
@@ -1726,6 +1733,15 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
             visible={sidebarVisible && overviewSelected}
           />
           {sidebarVisible && <>
+          {selectedExtensionPanel && (
+            chatTargetId ? (
+              <ErrorBoundary key={JSON.stringify([selectedExtensionPanel.id, workspacePath, chatTargetId])}>
+                <ExtensionAgentPanel panel={selectedExtensionPanel} sessionId={chatTargetId} workspacePath={workspacePath} />
+              </ErrorBoundary>
+            ) : (
+              <div className="p-4 text-sm text-nim-muted">Select a session to open this panel.</div>
+            )
+          )}
           {rightPanelMode === 'edited-files' && (
             <FilesEditedSidebar
               workstreamId={workstreamId}

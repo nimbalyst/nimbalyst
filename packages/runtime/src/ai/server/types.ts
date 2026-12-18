@@ -106,6 +106,7 @@ export type PromptProvenanceOrigin =
   | 'mobile'
   | 'automation'
   | 'extension-widget'
+  | 'extension-panel'
   | 'mcp-app';
 
 export type OrchestrationMessageKind = 'instruction' | 'report' | 'status' | 'question' | 'error';
@@ -117,6 +118,13 @@ export interface ExtensionWidgetPromptSource {
   toolCallId: string;
 }
 
+export interface ExtensionPanelPromptSource {
+  actor: 'extension';
+  origin: 'extension-panel';
+  extensionId: string;
+  panelId: string;
+}
+
 export interface McpAppPromptSource {
   actor: 'mcp-app';
   origin: 'mcp-app';
@@ -125,8 +133,9 @@ export interface McpAppPromptSource {
 }
 
 export type PromptProvenance = (
-  | { actor: Exclude<PromptActor, 'extension' | 'mcp-app'>; origin: Exclude<PromptProvenanceOrigin, 'extension-widget' | 'mcp-app'> }
+  | { actor: Exclude<PromptActor, 'extension' | 'mcp-app'>; origin: Exclude<PromptProvenanceOrigin, 'extension-widget' | 'extension-panel' | 'mcp-app'> }
   | ExtensionWidgetPromptSource
+  | ExtensionPanelPromptSource
   | McpAppPromptSource
 ) & {
   messageKind?: OrchestrationMessageKind;

@@ -4,5 +4,10 @@
   "version": "1.0.0",
   "apiVersion": "1.0",
   "defaultEnabled": true,
-  "main": "index.js"
+  "main": "index.js",
+  "contributions": {
+    "agentPanels": [
+      { "id": "inspector", "title": "Fixture inspector", "icon": "dashboard", "component": "InspectorPanel" }
+    ]
+  }
 }

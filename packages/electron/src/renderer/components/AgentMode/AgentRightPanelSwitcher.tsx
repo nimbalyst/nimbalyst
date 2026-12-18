@@ -1,8 +1,9 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
 import { useFloatingMenu } from "../../hooks/useFloatingMenu";
 import type { AgentRightPanelMode } from "../../store/atoms/workstreamState";
+import type { LoadedAgentPanel } from "@nimbalyst/runtime/extensions/ExtensionLoader";
 import { PanelOptionsMenu } from "../WindowTopBar/WindowTopBar";
-import { AGENT_RIGHT_PANEL_MODES, agentRightPanelOptions } from "./agentRightPanelOptions";
+import { agentRightPanelEntries, agentRightPanelOptions } from "./agentRightPanelOptions";
 
 /**
  * Which modes keep a tab in `room` px: all when they fit, else the selection,
@@ -39,11 +40,13 @@ export function visibleSwitcherModes(
  */
 export function AgentRightPanelSwitcher({
   modes,
+  extensionPanels = [],
   selected,
   onSelect,
   onHide,
 }: {
   modes: AgentRightPanelMode[];
+  extensionPanels?: readonly LoadedAgentPanel[];
   selected: AgentRightPanelMode;
   onSelect: (mode: AgentRightPanelMode) => void;
   onHide: () => void;
@@ -53,7 +56,7 @@ export function AgentRightPanelSwitcher({
   const [room, setRoom] = useState(Number.POSITIVE_INFINITY);
   const [visible, setVisible] = useState<Set<AgentRightPanelMode>>(() => new Set(modes));
   const menu = useFloatingMenu({ placement: "bottom-end" });
-  const entries = AGENT_RIGHT_PANEL_MODES.filter((entry) => modes.includes(entry.id));
+  const entries = agentRightPanelEntries(modes, extensionPanels);
 
   useLayoutEffect(() => {
     const element = tabsRef.current;
@@ -79,7 +82,7 @@ export function AgentRightPanelSwitcher({
     setVisible((previous) =>
       previous.size === next.size && [...next].every((mode) => previous.has(mode)) ? previous : next
     );
-  }, [modes, selected, room]);
+  }, [modes, selected, room, extensionPanels]);
 
   const overflow = modes.filter((mode) => !visible.has(mode));
   const shown = entries.filter((entry) => visible.has(entry.id));
@@ -156,7 +159,7 @@ export function AgentRightPanelSwitcher({
       {menu.isOpen && overflow.length > 0 && (
         <PanelOptionsMenu
           menu={menu}
-          options={agentRightPanelOptions(overflow, selected, onSelect, { filesOnRight: true })}
+          options={agentRightPanelOptions(overflow, selected, onSelect, { filesOnRight: true, extensionPanels })}
           testId="agent-right-panel-more-menu"
         />
       )}

@@ -380,6 +380,25 @@ Register non-file-based panels.
 - `"fullscreen"`
 - `"floating"`
 
+### `agentPanels`
+
+Add session-bound modes to the desktop Agent right panel.
+
+```json
+"agentPanels": [
+  { "id": "inspector", "title": "Inspector", "icon": "dashboard", "component": "InspectorPanel" }
+]
+```
+
+Each entry requires four fields:
+
+- `id` identifies the saved mode and must be unique in this manifest.
+- `title` appears in the right-panel switcher and window menu.
+- `icon` is a Material Symbols name.
+- `component` names a component in the renderer module's `agentPanels` export.
+
+The loader silently skips entries whose component lacks a matching export. See the [Agent panel API](./api-reference.md#agent-right-panel-modes).
+
 ### `settingsPanel`
 
 Add a compact settings UI under Settings → Extensions → Installed.

@@ -9,6 +9,10 @@ Nimbalyst provides MCP tools for building, installing, and hot-reloading extensi
 
 The recommended in-app scaffold flow uses `File > New Extension Project`, `Developer > New Extension Project`, or the Extension Developer Kit's `/new-extension` command. Enable Extension Dev Tools in Settings > Advanced before using the build/install workflow.
 
+To add a mode to the Agent right panel, declare `contributions.agentPanels` entries with `id`, `title`, `icon` (a Material Symbols name), and `component`. Export an `agentPanels` record from the renderer module keyed by the declared component names. Components take `AgentPanelProps` from `@nimbalyst/extension-sdk`, including the adjacent session's ID, workspace path, and a `host.sendMessage(text)` function bound to that session.
+
+The panel remounts when the adjacent session changes. Hiding the pane or choosing a different mode unmounts it and revokes its old host. Handle `sendMessage` rejections for stale hosts, disabled or unavailable panels, blank text, unavailable sessions, and a project the window no longer has open or that does not match the session. The model gets `[Nimbalyst: Message from extension "<id>" panel "<panelId>".]` before the text. `workspacePath` is the project path for worktree sessions too. Without a selected session, the host shows “Select a session to open this panel.”
+
 ## Available MCP Tools
 
 ### Build Extension

@@ -341,6 +341,16 @@ describe('per-tab tracker content focus', () => {
 });
 
 describe('Agent right panel mode', () => {
+  it('retains the saved extension mode while the extension has yet to load', () => {
+    const testStore = createStore();
+    const workstreamId = 'restored-extension-panel';
+    const mode = 'ext:example.panels:inspector' as const;
+    testStore.set(workstreamStateAtom(workstreamId), { rightPanelMode: mode });
+
+    expect(testStore.get(workstreamRightPanelModeAtom(workstreamId))).toBe('edited-files');
+    expect(testStore.get(workstreamStateAtom(workstreamId)).rightPanelMode).toBe(mode);
+  });
+
   it('defaults to Edited Files and switches modes without hiding the panel', () => {
     const testStore = createStore();
     const workstreamId = 'right-panel-workstream';

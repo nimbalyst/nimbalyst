@@ -1,5 +1,5 @@
 import React from 'react';
-import { extensionWidgetSenderLabel, mcpAppSenderLabel } from '@nimbalyst/runtime/ai/server/promptAttribution';
+import { extensionPanelSenderLabel, extensionWidgetSenderLabel, mcpAppSenderLabel } from '@nimbalyst/runtime/ai/server/promptAttribution';
 
 interface QueuedPromptAttachment {
   id: string;
@@ -13,6 +13,7 @@ export interface QueuedPrompt {
   timestamp: number;
   attachments?: QueuedPromptAttachment[];
   widgetSender?: { extensionId: string };
+  panelSender?: { extensionId: string };
   mcpAppSender?: { serverName: string };
 }
 
@@ -29,6 +30,7 @@ interface PromptQueueListProps {
 
 function PromptSender({ prompt }: { prompt: QueuedPrompt }) {
   const sender = prompt.mcpAppSender ? mcpAppSenderLabel(prompt.mcpAppSender.serverName)
+    : prompt.panelSender ? extensionPanelSenderLabel(prompt.panelSender.extensionId)
     : prompt.widgetSender ? extensionWidgetSenderLabel(prompt.widgetSender.extensionId) : undefined;
   return sender
     ? <span className="prompt-queue-sender shrink-0 text-[11px] text-nim-muted">{sender}</span>
@@ -143,12 +145,12 @@ export function PromptQueueList({ queue, onCancel, onEdit, onSendNow, stopped = 
                 )}
                 {onEditStopped && (
                   <button
-                    className={`prompt-queue-edit shrink-0 h-5 flex items-center justify-center bg-transparent border-none rounded text-nim-muted cursor-pointer leading-none transition-all duration-150 hover:bg-nim-hover hover:text-nim-primary ${item.widgetSender || item.mcpAppSender ? 'px-1.5 text-[11px] whitespace-nowrap' : 'w-5 p-0 text-sm'}`}
+                    className={`prompt-queue-edit shrink-0 h-5 flex items-center justify-center bg-transparent border-none rounded text-nim-muted cursor-pointer leading-none transition-all duration-150 hover:bg-nim-hover hover:text-nim-primary ${item.widgetSender || item.panelSender || item.mcpAppSender ? 'px-1.5 text-[11px] whitespace-nowrap' : 'w-5 p-0 text-sm'}`}
                     onClick={() => onEditStopped(item.id, item.prompt)}
-                    title={item.widgetSender || item.mcpAppSender ? 'Put this text in the input to send as your own message' : 'Put this prompt back in the input'}
+                    title={item.widgetSender || item.panelSender || item.mcpAppSender ? 'Put this text in the input to send as your own message' : 'Put this prompt back in the input'}
                     type="button"
                   >
-                    {item.widgetSender || item.mcpAppSender ? 'Edit as your message' : '\u270E'}
+                    {item.widgetSender || item.panelSender || item.mcpAppSender ? 'Edit as your message' : '\u270E'}
                   </button>
                 )}
                 {onDismissStopped && (

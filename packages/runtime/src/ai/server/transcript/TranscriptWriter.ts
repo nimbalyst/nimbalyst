@@ -62,6 +62,7 @@ export class TranscriptWriter {
       promptActor?: UserMessagePayload['promptActor'];
       promptOrigin?: string;
       extensionWidget?: UserMessagePayload['extensionWidget'];
+      extensionPanel?: UserMessagePayload['extensionPanel'];
       mcpApp?: UserMessagePayload['mcpApp'];
       rawMessageId?: number;
     },
@@ -73,6 +74,7 @@ export class TranscriptWriter {
       ...(options?.promptActor ? { promptActor: options.promptActor } : {}),
       ...(options?.promptOrigin ? { promptOrigin: options.promptOrigin } : {}),
       ...(options?.extensionWidget ? { extensionWidget: options.extensionWidget } : {}),
+      ...(options?.extensionPanel ? { extensionPanel: options.extensionPanel } : {}),
       ...(options?.mcpApp ? { mcpApp: options.mcpApp } : {}),
       ...(options?.rawMessageId ? { rawMessageId: options.rawMessageId } : {}),
     };

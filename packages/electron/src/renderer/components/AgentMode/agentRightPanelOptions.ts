@@ -1,6 +1,9 @@
 import type { AgentRightPanelMode } from "../../store/atoms/workstreamState";
 import type { RunSheetLookup } from "../../store/atoms/runSheet";
 import type { WindowTopBarPanelOption } from "../WindowTopBar/WindowTopBar";
+import type { LoadedAgentPanel } from "@nimbalyst/runtime/extensions/ExtensionLoader";
+
+type AgentPanelOption = Pick<LoadedAgentPanel, "id" | "contribution">;
 
 /**
  * The right-panel modes, shared by the pane switcher (short label) and the
@@ -23,6 +26,16 @@ export function agentRightPanelModeTitle(mode: AgentRightPanelMode): string {
   return AGENT_RIGHT_PANEL_MODES.find((entry) => entry.id === mode)?.title ?? mode;
 }
 
+export function agentRightPanelEntries(
+  modes: AgentRightPanelMode[],
+  extensionPanels: readonly AgentPanelOption[],
+) {
+  return [
+    ...AGENT_RIGHT_PANEL_MODES,
+    ...extensionPanels.map(({ id, contribution: { title, icon } }) => ({ id, label: title, title, icon })),
+  ].filter((entry) => modes.includes(entry.id));
+}
+
 /**
  * The modes both lists offer. Files only while files already live on the
  * right (moving them is a separate layout command). Progress only for a found
@@ -33,16 +46,19 @@ export function availableAgentRightPanelModes({
   selected,
   filesOnRight,
   lookup,
+  extensionPanels = [],
 }: {
   selected: AgentRightPanelMode;
   filesOnRight: boolean;
   lookup: RunSheetLookup;
+  extensionPanels?: readonly AgentPanelOption[];
 }): AgentRightPanelMode[] {
   const progress = lookup.status === "found"
     || (selected === "overview" && (lookup.status === "pending" || lookup.status === "error" || !!lookup.stale));
-  return AGENT_RIGHT_PANEL_MODES.map((entry) => entry.id).filter((id) =>
+  const builtIns = AGENT_RIGHT_PANEL_MODES.map((entry) => entry.id).filter((id) =>
     id === "overview" ? progress : id === "file-viewer" ? filesOnRight : true
   );
+  return [...builtIns, ...extensionPanels.map(panel => panel.id)];
 }
 
 /** Window menu entries, by full name, plus the placement command while files live above. */
@@ -50,10 +66,9 @@ export function agentRightPanelOptions(
   modes: AgentRightPanelMode[],
   selected: AgentRightPanelMode,
   onSelect: (mode: AgentRightPanelMode) => void,
-  { filesOnRight }: { filesOnRight: boolean },
+  { filesOnRight, extensionPanels = [] }: { filesOnRight: boolean; extensionPanels?: readonly AgentPanelOption[] },
 ): WindowTopBarPanelOption[] {
-  const options: WindowTopBarPanelOption[] = AGENT_RIGHT_PANEL_MODES
-    .filter((entry) => modes.includes(entry.id))
+  const options: WindowTopBarPanelOption[] = agentRightPanelEntries(modes, extensionPanels)
     .map((entry) => ({
       id: entry.id,
       label: entry.title,

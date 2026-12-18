@@ -4,8 +4,8 @@ import { resolve } from 'node:path';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { TranscriptMigrationRepository } from '@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository';
 import { extensionMcpToolFullName, isEligibleExtensionTranscriptWidget, sanitizeExtensionMcpToolName } from '@nimbalyst/runtime/ai/server/services/mcpTopology';
-import { getExtensionWidgetPromptSource, getMcpAppPromptSource } from '@nimbalyst/runtime/ai/server/promptAttribution';
-import type { DocumentContext, ExtensionWidgetPromptSource, McpAppPromptSource } from '@nimbalyst/runtime/ai/server/types';
+import { getExtensionPanelPromptSource, getExtensionWidgetPromptSource, getMcpAppPromptSource } from '@nimbalyst/runtime/ai/server/promptAttribution';
+import type { DocumentContext, ExtensionPanelPromptSource, ExtensionWidgetPromptSource, McpAppPromptSource } from '@nimbalyst/runtime/ai/server/types';
 import type { ToolCallPayload, ToolCallRawReference } from '@nimbalyst/runtime/ai/server/transcript/types';
 import type { ExtensionToolInteraction } from '@nimbalyst/runtime/ai/server/transcript/parsers/extensionToolRows';
 import { getAvailableExtensionTools, getBackendToolCatalogForWorkspace } from '../../../mcp/mcpWorkspaceResolver';
@@ -113,6 +113,7 @@ export function registerQueuedPromptHandlers(ctx: AIServiceContext): void {
     const pending = await queueStore.listPending(sessionId);
     return pending.map(p => {
       const widget = getExtensionWidgetPromptSource(p.documentContext?.promptProvenance);
+      const panel = getExtensionPanelPromptSource(p.documentContext?.promptProvenance);
       const app = getMcpAppPromptSource(p.documentContext?.promptProvenance);
       return {
         id: p.id,
@@ -120,6 +121,7 @@ export function registerQueuedPromptHandlers(ctx: AIServiceContext): void {
         timestamp: p.createdAt,
         attachments: p.attachments,
         ...(widget && { widgetSender: { extensionId: widget.extensionId } }),
+        ...(panel && { panelSender: { extensionId: panel.extensionId } }),
         ...(app && { mcpAppSender: { serverName: app.serverName } }),
       };
     });
@@ -132,7 +134,7 @@ export function registerQueuedPromptHandlers(ctx: AIServiceContext): void {
     attachments?: any[],
     documentContext?: DocumentContext,
     source?: {
-      provenance: ExtensionWidgetPromptSource | McpAppPromptSource;
+      provenance: ExtensionWidgetPromptSource | ExtensionPanelPromptSource | McpAppPromptSource;
       session: { provider?: string; workspacePath: string };
       assertCurrent?: () => void;
       onAdmitted?: () => void;
@@ -264,6 +266,9 @@ export function registerQueuedPromptHandlers(ctx: AIServiceContext): void {
 
   safeHandle('ai:createQueuedPrompt', async (event, sessionId: string, prompt: string, attachments?: any[], documentContext?: DocumentContext) => {
     const provenance = documentContext?.promptProvenance as { actor?: string; origin?: string } | undefined;
+    if (provenance?.origin === 'extension-panel') {
+      throw new Error('Panel messages require an extension panel scope.');
+    }
     if (provenance?.actor === 'extension' || provenance?.origin === 'extension-widget') {
       throw new Error('Widget messages require a transcript tool call.');
     }
@@ -271,6 +276,44 @@ export function registerQueuedPromptHandlers(ctx: AIServiceContext): void {
       throw new Error('MCP App messages require a live app frame.');
     }
     return createQueuedPrompt(event, sessionId, prompt, attachments, documentContext);
+  });
+
+  safeHandle('ai:queueExtensionPanelMessage', async (event, sessionId: string, scope: {
+    extensionId: string;
+    panelId: string;
+    workspacePath: string;
+  }, prompt: string) => {
+    if (typeof sessionId !== 'string' || !sessionId ||
+        typeof scope?.extensionId !== 'string' || !scope.extensionId ||
+        typeof scope.panelId !== 'string' || !scope.panelId ||
+        typeof scope.workspacePath !== 'string' || !scope.workspacePath ||
+        typeof prompt !== 'string' || !prompt.trim()) {
+      throw new Error('A panel message requires a session, project, panel and text.');
+    }
+    const session = await AISessionsRepository.get(sessionId);
+    if (!session?.workspacePath) throw new Error('This session is unavailable.');
+    const allowedPaths = [session.workspacePath, ...(session.worktreeProjectPath ? [session.worktreeProjectPath] : [])];
+    if (!allowedPaths.some(path => resolve(path) === resolve(scope.workspacePath))) {
+      throw new Error('The panel project does not match this session.');
+    }
+    const windowId = getWindowIdForWindow(BrowserWindow.fromWebContents(event.sender));
+    if (windowId === null || !allowedPaths.some(path => windowReferencesWorkspace(windowStates.get(windowId), path))) {
+      throw new Error('This window does not have the panel project open.');
+    }
+    const { getDiscoveredExtensionManifest } = await import('../../../ipc/ExtensionHandlers');
+    const manifest = await getDiscoveredExtensionManifest(scope.extensionId);
+    const panels = manifest?.contributions?.agentPanels;
+    const panel = Array.isArray(panels) ? panels.find(panel => panel?.id === scope.panelId) : undefined;
+    if (!manifest?.id || !panel) throw new Error('This extension panel is unavailable.');
+    if (!getExtensionEnabled(manifest.id, manifest.defaultEnabled)) throw new Error('This extension is disabled.');
+
+    const created = await createQueuedPrompt(event, sessionId, prompt, undefined, undefined, {
+      session: { workspacePath: session.workspacePath, provider: session.provider },
+      provenance: {
+        actor: 'extension', origin: 'extension-panel', extensionId: manifest.id, panelId: panel.id,
+      },
+    });
+    return { queuedPromptId: created.id };
   });
 
   safeHandle('mcp-app:message', (event, call: McpAppCall, handle: string, message: {

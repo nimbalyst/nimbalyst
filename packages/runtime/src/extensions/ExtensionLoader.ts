@@ -41,7 +41,7 @@ import type {
   VoiceContextProvider,
 } from './types';
 import type { CollabContentAdapter } from '@nimbalyst/extension-sdk';
-import type { EditorHostProps } from '@nimbalyst/extension-sdk';
+import type { AgentPanelContribution, AgentPanelProps, EditorHostProps } from '@nimbalyst/extension-sdk';
 import { registerVoiceContextProvider } from './VoiceContextProviderRegistry';
 import { MONACO_BASE_THEMES } from '@nimbalyst/extension-sdk';
 import { getExtensionPlatformService } from './ExtensionPlatformService';
@@ -122,6 +122,13 @@ export function shouldDeferExtensionBundle(manifest: ExtensionManifest): boolean
   }
 
   return true;
+}
+
+export interface LoadedAgentPanel {
+  id: `ext:${string}:${string}`;
+  extensionId: string;
+  contribution: AgentPanelContribution;
+  component: ComponentType<AgentPanelProps>;
 }
 
 /**
@@ -207,6 +214,7 @@ function validateManifest(
     !contributions?.transformers &&
     !contributions?.hostComponents &&
     !contributions?.panels &&
+    !contributions?.agentPanels &&
     !contributions?.settingsPanel &&
     !contributions?.settingsRoutes &&
     !contributions?.newFileMenu &&
@@ -224,6 +232,7 @@ function validateManifest(
     !contributions?.transformers &&
     !contributions?.hostComponents &&
     !contributions?.panels &&
+    !contributions?.agentPanels &&
     !contributions?.settingsPanel &&
     !contributions?.settingsRoutes &&
     !contributions?.newFileMenu &&
@@ -801,6 +810,33 @@ function validateManifest(
                 }
               }
             }
+          });
+        }
+      }
+
+      if (contributions.agentPanels !== undefined) {
+        if (!Array.isArray(contributions.agentPanels)) {
+          errors.push({
+            error: "Invalid 'contributions.agentPanels' - should be an array",
+            field: 'contributions.agentPanels',
+          });
+        } else {
+          const panelIds = new Set<string>();
+          contributions.agentPanels.forEach((panel, index) => {
+            if (!panel || typeof panel !== 'object' ||
+                !(['id', 'title', 'icon', 'component'] as const).every(key =>
+                  typeof panel[key] === 'string' && panel[key].trim())) {
+              errors.push({
+                error: 'An Agent panel requires an id, title, icon and component',
+                field: `contributions.agentPanels[${index}]`,
+              });
+              return;
+            }
+            if (panelIds.has(panel.id)) {
+              const field = `contributions.agentPanels[${index}].id`;
+              errors.push({ error: `Duplicate Agent panel id '${panel.id}' at ${field}`, field });
+            }
+            panelIds.add(panel.id);
           });
         }
       }
@@ -1537,6 +1573,7 @@ export class ExtensionLoader {
       !contributions?.transformers &&
       !contributions?.hostComponents &&
       !contributions?.panels &&
+      !contributions?.agentPanels &&
       !contributions?.settingsPanel &&
       !contributions?.settingsRoutes &&
       !contributions?.newFileMenu &&
@@ -1555,6 +1592,7 @@ export class ExtensionLoader {
       !contributions?.transformers &&
       !contributions?.hostComponents &&
       !contributions?.panels &&
+      !contributions?.agentPanels &&
       !contributions?.settingsPanel &&
       !contributions?.settingsRoutes &&
       !contributions?.newFileMenu &&
@@ -1694,6 +1732,7 @@ export class ExtensionLoader {
     const source = `extension:${extensionId}`;
     this.transcriptToolWidgets.delete(source);
     clearTranscriptToolWidgets(source);
+    if (loaded.manifest.contributions?.agentPanels?.length) this.notifyListeners();
     try {
       await unloading;
     } finally {
@@ -2224,6 +2263,24 @@ export class ExtensionLoader {
     panels.sort((a, b) => (a.contribution.order ?? 100) - (b.contribution.order ?? 100));
 
     return panels;
+  }
+
+  /** Agent panel modes are available only while their extension is loaded and enabled. */
+  getAgentPanels(): LoadedAgentPanel[] {
+    const panels = new Map<LoadedAgentPanel['id'], LoadedAgentPanel>();
+    for (const { manifest, module, enabled } of this.loadedExtensions.values()) {
+      if (!enabled || this.unloadingExtensions.has(manifest.id)) continue;
+      const components = module.agentPanels ?? {};
+      for (const contribution of manifest.contributions?.agentPanels ?? []) {
+        const component = Object.hasOwn(components, contribution.component)
+          ? components[contribution.component] : undefined;
+        if (component) {
+          const id = `ext:${manifest.id}:${contribution.id}` as const;
+          panels.set(id, { id, extensionId: manifest.id, contribution, component });
+        }
+      }
+    }
+    return [...panels.values()];
   }
 
   /**

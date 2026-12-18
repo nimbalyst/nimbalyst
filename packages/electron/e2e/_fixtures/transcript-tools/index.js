@@ -1,5 +1,18 @@
 import { createElement, useState } from 'react';
 
+function InspectorPanel({ sessionId, workspacePath, host }) {
+  const [error, setError] = useState('');
+  return createElement('div', { 'data-session-id': sessionId, 'data-workspace-path': workspacePath },
+    createElement('button', {
+      type: 'button',
+      onClick: () => { void host.sendMessage('The inspector sent this message.').catch(error => setError(error.message)); },
+    }, 'Send from inspector'),
+    error && createElement('span', { role: 'alert' }, error),
+  );
+}
+
+export const agentPanels = { InspectorPanel };
+
 function InspectWidget({ toolCall, host, isLive }) {
   const { label, action } = toolCall.arguments;
   const [error, setError] = useState('');
