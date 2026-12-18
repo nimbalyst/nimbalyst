@@ -112,6 +112,11 @@ test('renders an MCP App, routes its actions, and enforces network and navigatio
     }, { workspace, cli });
     expect(config).toMatchObject({ saved: { success: true }, trust: { permissionMode: 'allow-all', allowAllUsesClassifier: false } });
 
+    const setTheme = async (theme: 'light' | 'dark') => {
+      await page.evaluate(theme => (window as any).electronAPI.send('set-theme', theme), theme);
+      await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}-theme\\b`));
+    };
+    await setTheme('dark');
     const turn = page.evaluate(async ({ workspace, sessionId }) => {
       return (window as any).electronAPI.invoke('ai:sendMessage', 'Show the fixture app.', { mode: 'agent' }, sessionId, workspace);
     }, { workspace, sessionId });
@@ -131,6 +136,8 @@ test('renders an MCP App, routes its actions, and enforces network and navigatio
     await expect(guest.locator('#status')).toHaveText('null / inline / tools enabled');
     await expect(guest.locator('#arguments')).toHaveText('original input');
     await expect(guest.locator('#result')).toHaveText('original structured result / original sidecar');
+    const scheme = guest.locator('meta[name="color-scheme"]');
+    await expect(scheme).toHaveAttribute('content', 'dark');
     const clickGuest = (selector: string) => guest.locator(selector).evaluate((button: HTMLButtonElement) => button.click());
     await clickGuest('#app-action');
     await expect(page.getByText('Allow this tool?', { exact: true })).toBeVisible();
@@ -229,10 +236,49 @@ test('renders an MCP App, routes its actions, and enforces network and navigatio
     expect(allowed.requests).toEqual(['/start']);
     expect(alternate.requests).toEqual(['/start']);
 
+    await setTheme('light');
+    await expect(scheme).toHaveAttribute('content', 'light');
+    await expect(iframe).toHaveAttribute('src', originalSrc!);
+    await setTheme('dark');
+    await expect(scheme).toHaveAttribute('content', 'dark');
+    const screenshotPath = process.env.MCP_APP_DARK_SCREENSHOT;
+    if (screenshotPath) {
+      await primaryCard.scrollIntoViewIfNeeded();
+      await expect(iframe).toBeVisible();
+      await primaryCard.screenshot({ path: screenshotPath });
+    }
+
+    await primaryCard.getByRole('button', { name: 'Open in tab' }).click();
+    const appTab = page.getByRole('region', { name: 'MCP App tab' });
+    const tabAnchor = appTab.getByTestId('mcp-app-tab-anchor');
+    await expect(tabAnchor).toHaveCount(1);
+    const tabFrame = page.locator(`[id="${await tabAnchor.getAttribute('aria-owns')}"]`);
+    await expect(iframe).toHaveCount(0);
+    await expect(tabFrame).toBeVisible();
+    await expect(tabFrame.contentFrame().locator('#status')).toHaveText('null / inline / tools enabled');
+    await expect(tabFrame.contentFrame().locator('#arguments')).toHaveText('original input');
+    await expect(tabFrame.contentFrame().locator('#result')).toHaveText('original structured result / original sidecar');
+    await expect(tabFrame.contentFrame().locator('meta[name="color-scheme"]')).toHaveAttribute('content', 'dark');
+    await expect(appTab.getByText('fixture.app', { exact: true })).toBeVisible();
+    const tabButton = page.locator('[data-tab-type="mcp-app"]');
+    await expect(tabButton.getByText('fixture.app', { exact: true })).toBeVisible();
+    await tabButton.dblclick();
+    await expect(primaryCard.getByRole('button', { name: 'Return to tab' })).toBeHidden();
+    await appTab.getByRole('button', { name: 'Back to conversation' }).click();
+    await expect(primaryCard.getByRole('button', { name: 'Return to tab' })).toBeVisible();
+    await expect(primaryCard.getByTestId('mcp-app-text-result')).toHaveText('Original tool text');
+    await primaryCard.getByRole('button', { name: 'Return to tab' }).click();
+    await expect(tabFrame.contentFrame().locator('#result')).toHaveText('original structured result / original sidecar');
+    await tabButton.getByTitle('Close tab').click();
+    await expect(tabFrame).toHaveCount(0);
+    await expect(anchor).toHaveCount(1);
+    const returnedFrame = page.locator(`[id="${await anchor.getAttribute('aria-owns')}"]`);
+    await expect(returnedFrame.contentFrame().locator('#result')).toHaveText('original structured result / original sidecar');
+
     await anchor.scrollIntoViewIfNeeded();
     // Exercise navigation in the guest independent of overlay positioning.
-    await clickGuest('#navigate');
-    await expect(iframe).toHaveCount(0);
+    await returnedFrame.contentFrame().locator('#navigate').evaluate((button: HTMLButtonElement) => button.click());
+    await expect(returnedFrame).toHaveCount(0);
     expect(alternate.requests).toEqual(['/start']);
     await expect(comparisonFrame).toHaveCount(1);
     // The ordinary card is still usable after authority is revoked.

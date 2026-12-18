@@ -73,14 +73,19 @@ import { DocumentModelRegistry } from './services/document-model/DocumentModelRe
 import {
   addWorkstreamFileAtom,
   addWorkstreamTrackerAtom,
+  mcpAppResource,
+  openWorkstreamResourceAtom,
   workstreamStateAtom,
 } from './store/atoms/workstreamState';
 import {
   addSessionFullAtom,
+  selectedActiveSessionIdAtom,
   setSelectedWorkstreamAtom,
   initSessionList,
 } from './store/atoms/sessions';
 import { sessionTreeRootId } from './components/AgenticCoding/sessionTreeModel';
+import { MCP_APP_TAB_NAVIGATE, MCP_APP_TAB_OPEN, type McpAppCall, type McpAppTabOpenDetail } from '../shared/mcpAppDisplay';
+import { moveMcpAppToTab } from './services/mcpAppDisplays';
 import {
   initAgentBrowserTabListeners,
   parseAgentBrowserTabPath,
@@ -2505,6 +2510,31 @@ export default function App() {
       await agentModeRef.current.openSessionInTab(sessionId);
     }
   }, [setActiveMode]);
+
+  useEffect(() => {
+    const open = async (event: Event) => {
+      const { call, resultText } = (event as CustomEvent<{ call: McpAppCall; resultText: string | null }>).detail;
+      if (!workspacePath) return;
+      const before = store.get(selectedWorkstreamAtom(workspacePath));
+      if (activeModeStateRef.current !== 'agent' || !before || store.get(selectedActiveSessionIdAtom(before.id)) !== call.sessionId) {
+        await handleSessionQuickOpenSelect(call.sessionId);
+      }
+      const selection = store.get(selectedWorkstreamAtom(workspacePath));
+      if (store.get(activeWorkspacePathAtom) !== workspacePath || !selection ||
+          store.get(selectedActiveSessionIdAtom(selection.id)) !== call.sessionId) return;
+      const serverName = moveMcpAppToTab(call, resultText);
+      if (serverName === null) return;
+      const workstreamId = selection.id;
+      const resource = mcpAppResource(call);
+      const openTab = new CustomEvent<McpAppTabOpenDetail>(MCP_APP_TAB_OPEN, {
+        detail: { workstreamId, resourceId: resource.resourceId, serverName }, cancelable: true,
+      });
+      if (window.dispatchEvent(openTab)) store.set(openWorkstreamResourceAtom, { workstreamId, resource });
+      store.set(revealWorkstreamEditorAtom, workstreamId);
+    };
+    window.addEventListener(MCP_APP_TAB_NAVIGATE, open);
+    return () => window.removeEventListener(MCP_APP_TAB_NAVIGATE, open);
+  }, [handleSessionQuickOpenSelect, workspacePath]);
 
   // Handle PromptQuickOpen session selection - opens session and scrolls to the selected prompt
   const handlePromptQuickOpenSelect = useCallback(async (sessionId: string, messageTimestamp?: number) => {

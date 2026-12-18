@@ -28,6 +28,7 @@ import { atom } from 'jotai';
 import { atomFamily } from '../debug/atomFamilyRegistry';
 import { store } from '@nimbalyst/runtime/store';
 import { isSameWorkstreamResource } from '../../../shared/workstreamResourceAppend';
+import { mcpAppTabId, type McpAppCallReference } from '../../../shared/mcpAppDisplay';
 import { agentFilePlacementAtom, setAgentFilePlacementAtom } from './agentFilePlacement';
 import { agentRightPanelVisibleAtom, rememberAgentRightPanelVisibleAtom } from './agentRightPanelVisibility';
 
@@ -141,7 +142,7 @@ function normalizeOverviewWidth(value: unknown): number | null {
  * - tracker: a tracker item rendered as a host resource (not a fake file)
  * - feedbackRequest: a sent request's results, rendered as a host resource
  */
-export type WorkstreamResourceKind = 'file' | 'tracker' | 'feedbackRequest';
+export type WorkstreamResourceKind = 'file' | 'tracker' | 'feedbackRequest' | 'mcpApp';
 
 /**
  * A typed resource that can live in the shared workstream editor tab strip.
@@ -152,6 +153,7 @@ export type WorkstreamResourceKind = 'file' | 'tracker' | 'feedbackRequest';
  * scheme so they can never be mistaken for a file/virtual-document path.
  */
 export type WorkstreamResource =
+  | ({ kind: 'mcpApp'; resourceId: string } & McpAppCallReference)
   | {
       kind: 'file';
       /** Canonical absolute file path (also the resourceId). */
@@ -209,6 +211,10 @@ export function fileResource(filePath: string): WorkstreamResource {
 /** Build a tracker resource descriptor. */
 export function trackerResource(trackerItemId: string): WorkstreamResource {
   return { kind: 'tracker', resourceId: trackerResourceId(trackerItemId), trackerItemId };
+}
+
+export function mcpAppResource({ sessionId, callId }: McpAppCallReference): WorkstreamResource {
+  return { kind: 'mcpApp', resourceId: mcpAppTabId({ sessionId, callId }), sessionId, callId };
 }
 
 /**
@@ -382,6 +388,10 @@ export function migrateWorkstreamResources(
           resource: trackerResource((resource as { trackerItemId: string }).trackerItemId),
           presentation: (entry as PersistedWorkstreamTab).presentation,
         });
+      } else if (resource.kind === 'mcpApp' &&
+        typeof resource.sessionId === 'string' && resource.sessionId &&
+        typeof resource.callId === 'string' && resource.callId) {
+        openResources.push({ resource: mcpAppResource(resource) });
       } else if (
         resource.kind === 'feedbackRequest' &&
         typeof (resource as { orgId?: unknown }).orgId === 'string' &&
@@ -1457,7 +1467,7 @@ export async function loadWorkstreamStates(workspacePath: string): Promise<void>
   appendsDuringLoad = [];
 
   try {
-    const workspaceState = await window.electronAPI.invoke('workspace:get-state', workspacePath);
+    const workspaceState = await window.electronAPI.invoke('workspace:get-state', workspacePath, { pruneMcpAppTabs: true });
     // console.log('[workstreamState] Full workspace state:', JSON.stringify(workspaceState, null, 2));
 
     // Load workstream states
@@ -1513,7 +1523,8 @@ export async function loadWorkstreamState(workstreamId: string): Promise<void> {
   try {
     const workspaceState = await window.electronAPI.invoke(
       'workspace:get-state',
-      currentWorkspacePath
+      currentWorkspacePath,
+      { pruneMcpAppTabs: true, workstreamId }
     );
 
     const saved = workspaceState?.workstreamStates?.[workstreamId];

@@ -120,6 +120,7 @@
     "onnxruntime-common": "1.21.0",
     "onnxruntime-node": "1.21.0",
     "openai": "^6.9.1",
+    "parse5": "7.3.0",
     "pathe": "^2.0.3",
     "pdfjs-dist": "^4.10.38",
     "pkce-challenge": "^5.0.0",

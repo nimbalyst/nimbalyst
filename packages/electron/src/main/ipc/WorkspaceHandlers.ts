@@ -38,6 +38,7 @@ import {
     store,
     getWorkspaceState,
     getWorkspaceRoots,
+    setWorkspaceState,
     updateWorkspaceState,
     getAppSetting
 } from '../utils/store';
@@ -52,6 +53,8 @@ import { database } from '../database/PGLiteDatabaseWorker';
 import { findWorkspaceFiles, listContentSearchRoots, searchFileContent } from '../file/QuickOpenFileScanner';
 import { quickOpenFileNameCache } from '../file/QuickOpenFileNameCache';
 import { notifyContentModeChanged } from '../menu/menuShortcuts';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { findEndedMcpAppSessions, pruneEndedMcpAppTabs } from '../utils/workstreamStatePrune';
 
 /**
  * Deep merge utility for workspace state updates.
@@ -509,8 +512,25 @@ export function registerWorkspaceHandlers() {
     });
 
     // Get entire workspace state - no routing, no BS
-    safeHandle('workspace:get-state', async (event, workspacePath: string) => {
-        const state = structuredClone(getWorkspaceState(workspacePath));
+    safeHandle('workspace:get-state', async (event, workspacePath: string, options?: { pruneMcpAppTabs?: boolean; workstreamId?: string }) => {
+        let state = getWorkspaceState(workspacePath);
+        if (options?.pruneMcpAppTabs && state.workstreamStates) {
+            const { workstreamId } = options;
+            const candidates = workstreamId === undefined
+                ? Object.values(state.workstreamStates) : [state.workstreamStates[workstreamId]];
+            try {
+                const ended = await findEndedMcpAppSessions(candidates, ids => AISessionsRepository.getMany(ids));
+                if (ended.size) {
+                    // The lookup can overlap layout writes. Apply the removals to the latest state.
+                    state = getWorkspaceState(workspacePath);
+                    if (state.workstreamStates && pruneEndedMcpAppTabs(state.workstreamStates, ended, workstreamId)) {
+                        state = setWorkspaceState(workspacePath, state);
+                    }
+                }
+            } catch (error) {
+                console.warn('[WorkspaceHandlers] Could not validate saved MCP App tabs:', error);
+            }
+        }
         for (const config of Object.values(state.aiProviderOverrides?.providers ?? {})) delete config.apiKey;
         return state;
     });

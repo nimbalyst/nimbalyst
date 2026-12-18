@@ -853,6 +853,9 @@ importers:
       openai:
         specifier: ^6.9.1
         version: 6.44.0(ws@8.23.0(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
+      parse5:
+        specifier: 7.3.0
+        version: 7.3.0
       pathe:
         specifier: ^2.0.3
         version: 2.0.3

@@ -24,6 +24,8 @@ import type { DocumentSessionActions } from '../TabEditor/DocumentSessionControl
 import { TabEditorErrorBoundary } from '../TabEditorErrorBoundary';
 import { logger } from '../../utils/logger';
 import { useTabsActions, type TabData, notifyDirtyStateChange, isNonFilesystemTab, isTrackerTabPath, isTypeTabPath, TYPE_TAB_PREFIX, isPersonalPageTabPath, PERSONAL_PAGE_TAB_PREFIX } from '../../contexts/TabsContext';
+import { parseMcpAppTabId } from '../../../shared/mcpAppDisplay';
+import { McpAppTab } from '../McpApps/McpAppTab';
 import { PersonalPageTab } from '../CollabMode/PersonalPageTab';
 import { TrackerResourceEditor } from '../AgentMode/TrackerResourceEditor';
 import { TrackerPageView } from '../TrackerMode/TrackerPageView';
@@ -68,6 +70,7 @@ interface TabContentProps {
   onRenameDocument?: () => void;
   onSwitchToAgentMode?: (planDocumentPath?: string, sessionId?: string) => void;
   onOpenSessionInChat?: (sessionId: string) => void;
+  onOpenMcpAppConversation?: (sessionId: string) => void;
 
   // Tab management
   onTabClose?: (tabId: string) => void;
@@ -90,6 +93,7 @@ interface TabContentProps {
 
   // Document metadata
   workspaceId?: string;
+  projectPath?: string;
   collabScope?: CollabScope;
 }
 
@@ -110,12 +114,14 @@ const TabContentComponent: React.FC<TabContentProps> = ({
   onRenameDocument,
   onSwitchToAgentMode,
   onOpenSessionInChat,
+  onOpenMcpAppConversation,
   onTabClose,
   onOpenTracker,
   trackerPageHeader,
   documentSessionActions,
   workstreamId,
   workspaceId,
+  projectPath,
   collabScope,
 }) => {
   // Debug: trace re-renders - THIS SHOULD ONLY LOG ONCE ON MOUNT
@@ -145,12 +151,14 @@ const TabContentComponent: React.FC<TabContentProps> = ({
     onRenameDocument,
     onSwitchToAgentMode,
     onOpenSessionInChat,
+    onOpenMcpAppConversation,
     onTabClose,
     onOpenTracker,
     trackerPageHeader,
     documentSessionActions,
     workstreamId,
     workspaceId,
+    projectPath,
     collabScope,
   });
   propsRef.current = {
@@ -161,12 +169,14 @@ const TabContentComponent: React.FC<TabContentProps> = ({
     onRenameDocument,
     onSwitchToAgentMode,
     onOpenSessionInChat,
+    onOpenMcpAppConversation,
     onTabClose,
     onOpenTracker,
     trackerPageHeader,
     documentSessionActions,
     workstreamId,
     workspaceId,
+    projectPath,
     collabScope,
   };
 
@@ -182,7 +192,7 @@ const TabContentComponent: React.FC<TabContentProps> = ({
   const loadContent = useCallback(async (filePath: string, title?: string): Promise<string> => {
     // Tracker resources don't load from disk -- the tracker body is owned by
     // TrackerItemDetail (PGLite or collaborative Y.Doc).
-    if (isTrackerTabPath(filePath) || isTypeTabPath(filePath) || isPersonalPageTabPath(filePath)) {
+    if (isTrackerTabPath(filePath) || isTypeTabPath(filePath) || isPersonalPageTabPath(filePath) || parseMcpAppTabId(filePath)) {
       return '';
     }
 
@@ -403,6 +413,25 @@ const TabContentComponent: React.FC<TabContentProps> = ({
             />
           </TabEditorErrorBoundary>
         </JotaiProvider>
+      );
+      tabInstancesRef.current.set(tab.id, { root, element, tabData: tab, content });
+      return;
+    }
+
+    const mcpAppCall = parseMcpAppTabId(tab.filePath);
+    if (mcpAppCall && propsRef.current.projectPath) {
+      root.render(
+        <McpAppTab
+          call={mcpAppCall}
+          workspacePath={propsRef.current.projectPath}
+          onBackToConversation={() => propsRef.current.onOpenMcpAppConversation?.(mcpAppCall.sessionId)}
+          onResolveServerName={(serverName) => {
+            const current = tabsActions.getTabState(tab.id);
+            if (current?.filePath === tab.filePath && current.fileName !== serverName) {
+              tabsActions.updateTab(tab.id, { fileName: serverName });
+            }
+          }}
+        />
       );
       tabInstancesRef.current.set(tab.id, { root, element, tabData: tab, content });
       return;

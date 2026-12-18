@@ -1,8 +1,13 @@
 // @vitest-environment node
 import { EventEmitter } from 'node:events';
+import { runInNewContext } from 'node:vm';
+import { parse } from 'parse5';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { ClaudeMcpAppCapture, mcpAppRecords } from '@nimbalyst/runtime/ai/server/providers/claudeCode/mcpAppCapture';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { TranscriptMigrationRepository } from '@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository';
 import type { McpAppCall, McpAppDisplay } from '../../../shared/mcpAppDisplay';
+import { MCP_APP_SESSIONS_ENDED, MCP_APP_THEME_UPDATE } from '../../../shared/mcpAppDisplay';
 import { applySessionArchivePin } from '../../mcp/sessionBoardArchivePin';
 import { createPGLiteSessionStore } from '../../services/PGLiteSessionStore';
 
@@ -21,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   error: undefined as undefined | ((details: { id: number }) => void),
 }));
 vi.mock('electron', async () => ({
+  BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: owner }] },
   app: {
     ...(await import('../../../../test-stubs/privateUserData')).testApp,
     on: mocks.on,
@@ -50,6 +56,10 @@ vi.mock('../../utils/ipcRegistry', () => ({
 vi.mock('@nimbalyst/runtime/ai/server/ProviderFactory', () => ({
   ProviderFactory: { getProvider: mocks.getProvider },
 }));
+vi.mock('parse5', async importOriginal => {
+  const original = await importOriginal<typeof import('parse5')>();
+  return { ...original, parse: vi.fn(original.parse) };
+});
 
 import { installMcpAppNavigationGuard, mcpAppShellResponse, registerMcpAppDisplay } from '../mcpAppShell';
 import { defaultSessionRequestGuards } from '../defaultSessionRequestGuards';
@@ -85,6 +95,59 @@ function setupNetworkFrame(sessionId: string, transport: 'remote' | 'stdio') {
   expect(mcpAppShellResponse(new URL(display.url))?.status).toBe(200);
   return display.url;
 }
+
+it('parses a record once when reopening its shell with a different theme', async () => {
+  const call = scope('theme-reopen', 'theme-reopen-session');
+  const html = '<!DOCTYPE html><p>Reopen this app</p>';
+  const entry = mcpAppRecords.begin(call, Symbol())!;
+  mcpAppRecords.publish(entry, {
+    ...call, serverName: 'fixture', serverIdentity: 'test-server', serverTransport: 'stdio',
+    resourceUri: 'ui://fixture/view', html, input: {}, result: { content: [] },
+  });
+  const open = mocks.handlers.get('mcp-app:open')!;
+  const close = mocks.handlers.get('mcp-app:close')!;
+  try {
+    const handles: string[] = [];
+    for (const theme of ['dark', 'light']) {
+      const display = open(event, call, theme) as McpAppDisplay;
+      handles.push(display.handle);
+      mocks.request!({ url: display.url, webContentsId: owner.id, resourceType: 'subFrame' }, vi.fn());
+      const response = mcpAppShellResponse(new URL(display.url))!;
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain(`<meta name="color-scheme" content="${theme}">`);
+      close(event, call, display.handle);
+    }
+    expect(new Set(handles).size).toBe(2);
+    expect(vi.mocked(parse).mock.calls.filter(([source]) => source === html)).toHaveLength(1);
+  } finally {
+    mcpAppRecords.revokeSession(call.sessionId);
+  }
+});
+
+it('returns only saved transcript text for an inert tab owned by this project', async () => {
+  const get = vi.spyOn(AISessionsRepository, 'get').mockResolvedValue({
+    workspacePath: '/project', provider: 'claude-code',
+  } as NonNullable<Awaited<ReturnType<typeof AISessionsRepository.get>>>);
+  const lookup = vi.fn().mockResolvedValue({
+    payload: { mcpServer: 'fixture', result: 'Transcript text', arguments: { private: true } },
+  });
+  const getTranscript = vi.spyOn(TranscriptMigrationRepository, 'getService').mockReturnValue({
+    findToolCallByProviderId: lookup,
+  } as unknown as ReturnType<typeof TranscriptMigrationRepository.getService>);
+  try {
+    const reference = { sessionId: 'inert', callId: 'saved-call' };
+    const result = mocks.handlers.get('mcp-app:tab-result')!;
+    expect(mcpAppRecords.get(reference.sessionId, reference.callId)).toBeUndefined();
+    expect(await result(event, '/other-project', reference)).toBeNull();
+    expect(await result({ ...event, senderFrame: {} }, '/project', reference)).toBeNull();
+    expect(lookup).not.toHaveBeenCalled();
+    expect(await result(event, '/project', reference)).toEqual({ serverName: 'fixture', resultText: 'Transcript text' });
+    expect(lookup).toHaveBeenCalledWith('inert', 'saved-call', 'claude-code');
+  } finally {
+    get.mockRestore();
+    getTranscript.mockRestore();
+  }
+});
 
 it('returns an app-visible tool result to the bound frame', async () => {
   const call = scope('action', 'action-session');
@@ -175,12 +238,14 @@ it('binds each shell response and private payload to its own app, window and fir
     const entry = mcpAppRecords.begin(call, Symbol())!;
     mcpAppRecords.publish(entry, {
       ...call, serverName: 'fixture', serverIdentity: 'test-server', serverTransport, resourceUri: 'ui://fixture/view',
-      html: '<p>' + callId + '</p>', csp: { connectDomains: [domain] }, input: { callId },
+      html: callId === 'first' ? '<!DOCTYPE html><html><head data-fixture><title>App</title></head><p>first</p>'
+        : '\uFEFF<!DOCTYPE html><meta name="color-scheme" content="only light"><p>second</p>',
+      csp: { connectDomains: [domain] }, input: { callId },
       result: { content: [{ type: 'text', text: 'Visible text' }] },
     });
   }
 
-  const first = open(event, scope('first')) as McpAppDisplay;
+  const first = open(event, scope('first'), 'dark') as McpAppDisplay;
   const second = open(event, scope('second')) as McpAppDisplay;
   expect(first.handle).not.toBe(second.handle);
   expect(open({ ...event, sender: other }, scope('first'))).toBeNull();
@@ -193,7 +258,29 @@ it('binds each shell response and private payload to its own app, window and fir
   expect(shellRequest(second, owner.id)).toEqual({});
   const firstPage = mcpAppShellResponse(new URL(first.url))!;
   const secondPage = mcpAppShellResponse(new URL(second.url))!;
-  expect(await firstPage.text()).toBe('<p>first</p>');
+  const html = await firstPage.text();
+  const declaration = html.match(/<meta name="color-scheme" content="(light|dark)"><script>([\s\S]*?)<\/script>/);
+  expect(declaration).not.toBeNull();
+  const [injected, content, bootstrap] = declaration!;
+  expect(html.replace(injected, '')).toBe('<!DOCTYPE html><html><head data-fixture><title>App</title></head><p>first</p>');
+  const scheme = { content };
+  const guestWindow = Object.assign(new EventTarget(), { parent: {} });
+  runInNewContext(bootstrap, {
+    window: guestWindow,
+    document: { currentScript: { previousElementSibling: scheme } },
+  });
+  const sendTheme = (theme: string, source: object | null) => guestWindow.dispatchEvent(
+    Object.assign(new Event('message'), { data: { type: MCP_APP_THEME_UPDATE, theme }, source }),
+  );
+  expect(scheme.content).toBe('dark');
+  sendTheme('light', null);
+  expect(scheme.content).toBe('dark');
+  sendTheme('auto', guestWindow.parent);
+  expect(scheme.content).toBe('dark');
+  sendTheme('light', guestWindow.parent);
+  expect(scheme.content).toBe('light');
+  // Response.text() strips the leading UTF-8 BOM.
+  expect(await secondPage.text()).toBe('<!DOCTYPE html><meta name="color-scheme" content="only light"><p>second</p>');
   expect(firstPage.headers.get('Content-Security-Policy')).toContain('connect-src https://first.test;');
   expect(firstPage.headers.get('Content-Security-Policy')).not.toContain('second.test');
   expect(secondPage.headers.get('Content-Security-Policy')).toContain('connect-src https://second.test;');
@@ -561,7 +648,13 @@ it('revokes retained and pending apps on committed self-archive without destroyi
   expect(connect(event, call, display.handle)).toBeDefined();
   observeCall('pending');
   await vi.waitFor(() => expect(readMcpResource).toHaveBeenCalledTimes(2));
-  const db = { query: vi.fn(async () => ({ rows: [{ id: sessionId }] })), runTransaction: vi.fn(async () => {}) };
+  const childId = 'archived-descendant';
+  const db = {
+    query: vi.fn(async (sql: string) => ({
+      rows: sql.includes('SELECT id FROM session_subtree') ? [{ id: sessionId }, { id: childId }] : [{ id: sessionId }],
+    })),
+    runTransaction: vi.fn(async () => {}),
+  };
   const store = createPGLiteSessionStore(db as never);
   const destroyProvider = vi.fn();
   try {
@@ -576,6 +669,7 @@ it('revokes retained and pending apps on committed self-archive without destroyi
     expect(destroyProvider).not.toHaveBeenCalled();
     expect(connect(event, call, display.handle)).toBeNull();
     expect(owner.send).toHaveBeenCalledWith('mcp-app:changed', { sessionId, callId: 'ready', handle: display.handle });
+    expect(owner.send).toHaveBeenCalledWith(MCP_APP_SESSIONS_ENDED, [sessionId, childId]);
     resolveResource(resource);
     observeCall('after-archive');
     await capture.settle();
@@ -586,6 +680,22 @@ it('revokes retained and pending apps on committed self-archive without destroyi
     resolveResource(resource);
     mcpAppRecords.revokeSession(sessionId);
   }
+});
+
+it('publishes MCP App cleanup after a committed session deletion', async () => {
+  const sessionId = 'deleted-app-origin';
+  const db = {
+    query: vi.fn(async (sql: string) => ({
+      rows: sql.includes('SELECT id, workspace_id, parent_session_id')
+        ? [{ id: sessionId, workspace_id: '/project', parent_session_id: null }] : [],
+    })),
+    runTransaction: vi.fn().mockRejectedValueOnce(new Error('transaction failed')).mockResolvedValueOnce(undefined),
+  };
+  const store = createPGLiteSessionStore(db as never);
+  await expect(store.delete(sessionId)).rejects.toThrow('transaction failed');
+  expect(owner.send).not.toHaveBeenCalledWith(MCP_APP_SESSIONS_ENDED, [sessionId]);
+  await store.delete(sessionId);
+  expect(owner.send).toHaveBeenCalledWith(MCP_APP_SESSIONS_ENDED, [sessionId]);
 });
 
 it('blocks a redirect by bound frame id and retires in-page navigations via Electron events', () => {

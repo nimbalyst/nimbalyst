@@ -136,7 +136,7 @@ const TabItem: React.FC<TabItemProps> = ({
     <div
       ref={(el) => onTabRef(tab.id, el)}
       className={`tab group flex items-center h-[30px] px-3 mr-px cursor-pointer relative min-w-[120px] max-w-[200px] shrink-0 rounded-t-md border border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] transition-all duration-200 hover:bg-[var(--nim-bg-tertiary)] ${tab.id === activeTabId ? 'active z-[1] border-b-0 bg-[var(--nim-bg)]' : ''} ${isDirty || hasCollabUnsyncedChanges ? 'dirty' : ''} ${tab.isPinned ? 'pinned min-w-[40px] max-w-[150px]' : ''} ${draggedIndex === index ? 'dragging opacity-50 cursor-grabbing' : ''} ${dragOverIndex === index ? 'drag-over border-l-2 border-l-[var(--nim-primary)]' : ''}`}
-      data-tab-type={tab.kind === 'tracker' ? 'tracker' : tab.isVirtual ? 'session' : 'document'}
+      data-tab-type={tab.kind === 'mcpApp' ? 'mcp-app' : tab.kind === 'tracker' ? 'tracker' : tab.isVirtual ? 'session' : 'document'}
       data-tab-id={tab.id}
       data-filename={tab.fileName}
       draggable={true}
@@ -806,13 +806,12 @@ export const TabBar: React.FC<TabBarProps> = ({
           <div className="context-menu-item px-4 py-2 text-[13px] text-[var(--nim-text-muted)] cursor-pointer transition-colors duration-150 hover:bg-[var(--nim-bg-hover)]" onClick={handleTogglePin}>
             {tabs.find(t => t.id === contextMenuTab)?.isPinned ? 'Unpin' : 'Pin'} Tab
           </div>
-          <div className="context-menu-separator h-px bg-[var(--nim-border)] my-1" />
-          <div className="context-menu-item px-4 py-2 text-[13px] text-[var(--nim-text-muted)] cursor-pointer transition-colors duration-150 hover:bg-[var(--nim-bg-hover)]" onClick={handleViewHistory}>
-            View History...
-          </div>
-          {/* Common file actions (Open in Default App, External Editor, Finder, Copy Path, Share) */}
-          {contextMenuTabData && (
+          {contextMenuTabData && contextMenuTabData.kind !== 'mcpApp' && (
             <>
+              <div className="context-menu-separator h-px bg-[var(--nim-border)] my-1" />
+              <div className="context-menu-item px-4 py-2 text-[13px] text-[var(--nim-text-muted)] cursor-pointer transition-colors duration-150 hover:bg-[var(--nim-bg-hover)]" onClick={handleViewHistory}>
+                View History...
+              </div>
               <div className="context-menu-separator h-px bg-[var(--nim-border)] my-1" />
               <CommonFileActions
                 filePath={contextMenuTabData.filePath}

@@ -16,7 +16,9 @@ import {
   sessionChildrenAtom,
   sessionParentIdAtom,
 } from '../atoms/sessions';
-import { workstreamStateAtom } from '../atoms/workstreamState';
+import { dropWorkstreamResources, workstreamStateAtom } from '../atoms/workstreamState';
+import { MCP_APP_SESSIONS_ENDED, MCP_APP_TABS_CLOSE, parseMcpAppTabId } from '../../../shared/mcpAppDisplay';
+import { closeMcpAppTabsForSessions } from '../../services/mcpAppDisplays';
 import { sessionRefMapAtom, type SessionRefMeta } from '@nimbalyst/runtime/ui/AgentTranscript/session/sessionRefAtoms';
 
 // Track pending refresh to debounce rapid-fire events
@@ -29,6 +31,16 @@ const DEBOUNCE_MS = 150; // Debounce rapid refreshes within 150ms
  */
 export function initSessionListListeners(): () => void {
   const cleanups: Array<() => void> = [];
+
+  cleanups.push(window.electronAPI.on(MCP_APP_SESSIONS_ENDED, (ids: string[]) => {
+    const sessionIds = new Set(ids);
+    window.dispatchEvent(new CustomEvent(MCP_APP_TABS_CLOSE, { detail: sessionIds }));
+    dropWorkstreamResources(id => {
+      const call = parseMcpAppTabId(id);
+      return !!call && sessionIds.has(call.sessionId);
+    });
+    closeMcpAppTabsForSessions(sessionIds);
+  }));
 
   // Handle session list refresh requests (e.g., from mobile sync, session creation)
   const handleRefreshRequest = (data: { workspacePath: string; sessionId?: string }) => {

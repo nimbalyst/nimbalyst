@@ -204,6 +204,11 @@ export async function findSessionTreeRoot(db: HierarchyDatabase, sessionId: stri
 export interface HierarchyMove { source?: 'remote' | 'system'; sessionId: string; workspaceId: string; title: string; previousParentId: string | null; previousManagerId: string | null; parentId: string | null; managerId: string | null }
 const moveListeners = new Set<(move: HierarchyMove) => Promise<void>>();
 const archiveListeners = new Set<(sessionIds: string[], archived: boolean) => Promise<void>>();
+const deletionListeners = new Set<(sessionId: string) => void>();
+export function onSessionDeleted(listener: (sessionId: string) => void): () => void {
+  deletionListeners.add(listener);
+  return () => { deletionListeners.delete(listener); };
+}
 export function onSubtreeArchive(listener: (sessionIds: string[], archived: boolean) => Promise<void>): () => void {
   archiveListeners.add(listener);
   return () => { archiveListeners.delete(listener); };
@@ -312,6 +317,9 @@ export async function deleteSessionAndLiftChildren(db: HierarchyDatabase, sessio
     }),
     { sql: 'DELETE FROM ai_sessions WHERE id=$1', params: [sessionId] },
   ]);
+  if (deleted) for (const listener of deletionListeners) {
+    try { listener(sessionId); } catch (error) { console.error('[SessionHierarchy] Failed to publish deletion:', error); }
+  }
   if (deleted) for (const { child, parentId, managerId } of changes) await publishHierarchyMove({ sessionId: child.id, workspaceId: child.workspace_id, title: child.title || 'Untitled Session',
     previousParentId: child.parent_session_id ?? null, previousManagerId: child.created_by_session_id ?? null, parentId, managerId, source: 'system' });
 }

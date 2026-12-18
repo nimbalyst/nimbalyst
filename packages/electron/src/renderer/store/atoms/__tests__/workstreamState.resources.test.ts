@@ -38,6 +38,18 @@ import {
  */
 
 describe('migrateWorkstreamResources', () => {
+  it('restores MCP App tabs by session and call reference only', () => {
+    const reference = { kind: 'mcpApp', sessionId: 'origin', callId: 'tool/call', resourceId: 'mcp-app://origin/tool%2Fcall' };
+    const persisted = migrateWorkstreamResources({
+      openResources: [{
+        resource: { ...reference, html: '<script />', input: { private: true }, result: 'private result' },
+        presentation: { trackerContentFocus: true },
+      }],
+      activeResourceId: reference.resourceId,
+    });
+    expect(persisted).toEqual({ openResources: [{ resource: reference }], activeResourceId: reference.resourceId });
+  });
+
   it('returns empty for undefined/null input', () => {
     expect(migrateWorkstreamResources(undefined)).toEqual({
       openResources: [],

@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import { app, type IpcMainInvokeEvent, type WebContents, type WebFrameMain } from 'electron';
+import { defaultTreeAdapter, parse } from 'parse5';
+import { app, BrowserWindow, type IpcMainInvokeEvent, type WebContents, type WebFrameMain } from 'electron';
 import { mcpAppRecords, type McpAppRecord } from '@nimbalyst/runtime/ai/server/providers/claudeCode/mcpAppCapture';
 import { cancelMcpAppActions, MCP_APP_MAX_ARGUMENT_BYTES, type McpAppToolCall } from '@nimbalyst/runtime/ai/server/providers/claudeCode/mcpAppActions';
 import { ProviderFactory } from '@nimbalyst/runtime/ai/server/ProviderFactory';
 import type { ClaudeCodeProvider } from '@nimbalyst/runtime/ai/server/providers/ClaudeCodeProvider';
-import type { McpAppCall, McpAppChange, McpAppData, McpAppDisplay } from '../../shared/mcpAppDisplay';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { TranscriptMigrationRepository } from '@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository';
+import type { McpAppCall, McpAppCallReference, McpAppChange, McpAppData, McpAppDisplay, McpAppTabResult } from '../../shared/mcpAppDisplay';
+import { MCP_APP_SESSIONS_ENDED, MCP_APP_THEME_UPDATE } from '../../shared/mcpAppDisplay';
 import { safeHandle } from '../utils/ipcRegistry';
-import { onSubtreeArchive } from '../services/sessionHierarchy';
+import { onSessionDeleted, onSubtreeArchive } from '../services/sessionHierarchy';
 import { onMcpAppMessagesReset } from '../services/ai/mcpAppMessageLimit';
 import { defaultSessionRequestGuards } from './defaultSessionRequestGuards';
 import { compileMcpAppCsp } from './mcpAppCsp';
@@ -18,6 +22,7 @@ interface AppFrame {
   owner: WebContents;
   record: McpAppRecord;
   policy: string;
+  colorScheme: 'light' | 'dark';
   admitResponse: boolean;
   responseServed: boolean;
   frameTreeNodeId?: number;
@@ -29,10 +34,22 @@ interface AppFrame {
 }
 
 const frames = new Map<string, AppFrame>();
+const schemePlacements = new WeakMap<McpAppRecord, { offset: number; hasScheme: boolean }>();
 let ownerForWorkspace: (workspacePath: string) => WebContents | undefined = () => undefined;
 
 function notify(owner: WebContents | undefined, change: McpAppChange): void {
   if (owner && !owner.isDestroyed()) owner.send('mcp-app:changed', change);
+}
+
+function endMcpAppSessions(sessionIds: string[]): void {
+  if (!sessionIds.length) return;
+  for (const sessionId of sessionIds) {
+    mcpAppRecords.revokeSession(sessionId);
+    cancelMcpAppActions(sessionId);
+  }
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed()) window.webContents.send(MCP_APP_SESSIONS_ENDED, sessionIds);
+  }
 }
 
 function owns(event: IpcMainInvokeEvent, workspacePath: string): boolean {
@@ -108,6 +125,44 @@ function lookup(url: string): AppFrame | undefined {
   return frame && frame.display.url === url ? frame : undefined;
 }
 
+function findSchemePlacement(html: string) {
+  const start = html.charCodeAt(0) === 0xfeff ? 1 : 0;
+  const document = parse(html.slice(start), { sourceCodeLocationInfo: true });
+  const root = document.childNodes.filter(defaultTreeAdapter.isElementNode).find(node => node.tagName === 'html');
+  const head = root?.childNodes.filter(defaultTreeAdapter.isElementNode).find(node => node.tagName === 'head');
+  const hasScheme = head?.childNodes.some(node => defaultTreeAdapter.isElementNode(node) && node.tagName === 'meta' &&
+    node.attrs.some(attr => attr.name === 'name' && attr.value.toLowerCase() === 'color-scheme'));
+  const doctype = document.childNodes.find(defaultTreeAdapter.isDocumentTypeNode);
+  const offset = start + (head?.sourceCodeLocation?.startTag?.endOffset ??
+    root?.sourceCodeLocation?.startTag?.endOffset ??
+    doctype?.sourceCodeLocation?.endOffset ?? 0);
+  return { offset, hasScheme: hasScheme ?? false };
+}
+
+function withHostColorScheme(record: McpAppRecord, colorScheme: 'light' | 'dark'): string {
+  const html = record.html;
+  let placement = schemePlacements.get(record);
+  if (!placement) {
+    placement = findSchemePlacement(html);
+    schemePlacements.set(record, placement);
+  }
+  const { offset, hasScheme } = placement;
+  if (hasScheme) return html;
+
+  // Keep the original markup intact and update only the host's metadata.
+  // Opaque sandboxed documents cannot read the embedding page's theme.
+  const declaration = `<meta name="color-scheme" content="${colorScheme}"><script>
+(() => {
+  const scheme = document.currentScript.previousElementSibling;
+  window.addEventListener('message', ({ source, data }) => {
+    if (source === window.parent && data?.type === '${MCP_APP_THEME_UPDATE}' &&
+        (data.theme === 'light' || data.theme === 'dark')) scheme.content = data.theme;
+  });
+})();
+</script>`;
+  return html.slice(0, offset) + declaration + html.slice(offset);
+}
+
 export function mcpAppShellResponse(url: URL): Response | null {
   if (url.hostname !== MCP_APP_HOST) return null;
   const frame = lookup(url.href);
@@ -120,7 +175,7 @@ export function mcpAppShellResponse(url: URL): Response | null {
       [...frame.display.connectDomains, ...frame.display.resourceDomains],
       () => frames.get(frame.display.handle) === frame && isCurrent(frame));
   }
-  return new Response(frame.record.html, {
+  return new Response(withHostColorScheme(frame.record, frame.colorScheme), {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
       'Content-Security-Policy': frame.policy,
@@ -199,11 +254,9 @@ export function registerMcpAppDisplay(resolveOwner: typeof ownerForWorkspace): v
     }
   });
   onSubtreeArchive(async (sessionIds, archived) => {
-    if (archived) for (const sessionId of sessionIds) {
-      mcpAppRecords.revokeSession(sessionId);
-      cancelMcpAppActions(sessionId);
-    }
+    if (archived) endMcpAppSessions(sessionIds);
   });
+  onSessionDeleted(sessionId => endMcpAppSessions([sessionId]));
 
   mcpAppRecords.subscribe(({ workspacePath, sessionId, callId }, record) => {
     if (!record) {
@@ -214,7 +267,22 @@ export function registerMcpAppDisplay(resolveOwner: typeof ownerForWorkspace): v
     notify(ownerForWorkspace(workspacePath), { sessionId, callId });
   });
 
-  safeHandle('mcp-app:open', (event, call: McpAppCall): McpAppDisplay | null => {
+  safeHandle('mcp-app:tab-result', async (event, workspacePath: string, call: McpAppCallReference): Promise<McpAppTabResult | null> => {
+    if (typeof workspacePath !== 'string' || !workspacePath || !owns(event, workspacePath) ||
+        typeof call?.sessionId !== 'string' || !call.sessionId || typeof call.callId !== 'string' || !call.callId) return null;
+    const session = await AISessionsRepository.get(call.sessionId);
+    if (session?.workspacePath !== workspacePath || session.provider !== 'claude-code') return null;
+    const tool = await TranscriptMigrationRepository.getService()
+      .findToolCallByProviderId(call.sessionId, call.callId, session.provider);
+    if (!tool || !owns(event, workspacePath)) return null;
+    const { mcpServer, result } = tool.payload;
+    return {
+      serverName: typeof mcpServer === 'string' ? mcpServer : null,
+      resultText: typeof result === 'string' ? result : null,
+    };
+  });
+
+  safeHandle('mcp-app:open', (event, call: McpAppCall, theme?: unknown): McpAppDisplay | null => {
     if (!call || !call.workspacePath || !call.sessionId || !call.callId || !call.toolName) return null;
     if (!owns(event, call.workspacePath)) return null;
     const record = mcpAppRecords.get(call.sessionId, call.callId);
@@ -232,7 +300,7 @@ export function registerMcpAppDisplay(resolveOwner: typeof ownerForWorkspace): v
       serverLabel: record.serverLabel, serverSource: record.serverSource, ...domains,
       serverTools: appProvider(record.sessionId)?.supportsMcpAppTools() === true,
     };
-    frames.set(handle, { display, record, owner: event.sender, policy: header, admitResponse: false,
+    frames.set(handle, { display, record, owner: event.sender, policy: header, colorScheme: theme === 'dark' ? 'dark' : 'light', admitResponse: false,
       responseServed: false, actions: new AbortController(), pendingActions: 0 });
     return display;
   });
