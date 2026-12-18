@@ -15,8 +15,8 @@
  *   report again (on approval, Refresh, or the interval while visible).
  */
 import { randomUUID } from 'node:crypto';
-import { realpath } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { lstat, readFile, realpath } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import type { DashboardAccessState, DashboardAliasState, DashboardReportReview } from '../../shared/dashboardView';
 import { DASHBOARD_ACCESS_CHANGED_EVENT, DASHBOARD_ACCESS_EVENT, DASHBOARD_SNAPSHOT_EVENT } from '../../shared/dashboardView';
 import {
@@ -38,6 +38,7 @@ export type DashboardReportRead = { ok: true; report: unknown } | { ok: false; m
 
 export interface DashboardAccessDeps {
   store: DashboardGrantStore;
+  reportsDirectory?: string;
   /** Trusted file selection in main; resolves to the chosen path or null. */
   chooseReport: (alias: string) => Promise<string | null>;
   /** The extension backend reader. */
@@ -88,10 +89,36 @@ interface Entry {
   visitRecorded: boolean;
 }
 
+// Only the local host can prepare connections. Neither the page nor a project
+// file supplies paths. The mapping is a convenience for review, never a grant.
+async function connectionsFor(directory: string, doc: DashboardDocumentIdentity) {
+  const connections = new Map<string, { label: string; path: string }>();
+  try {
+    const root = await realpath(directory);
+    const file = join(root, 'connections.json');
+    const info = await lstat(file);
+    if (!info.isFile() || info.size > 256 * 1024) return connections;
+    const config: unknown = JSON.parse(await readFile(file, 'utf8'));
+    if (!Array.isArray(config)) return connections;
+    const match = config.find(entry => entry?.projectPath === doc.projectPath && entry?.documentPath === doc.documentPath);
+    if (!Array.isArray(match?.sources)) return connections;
+    for (const source of match.sources) {
+      if (!isDashboardAlias(source?.alias) || typeof source.label !== 'string' || !source.label.trim()
+        || source.label.length > 80 || typeof source.file !== 'string'
+        || !/^(?:[\w-]+\/)*[\w-]+\.json$/.test(source.file) || source.file === 'connections.json') continue;
+      connections.set(source.alias, { label: source.label, path: join(root, source.file) });
+    }
+  } catch {
+    // A missing or unreadable optional mapping leaves the native picker available.
+  }
+  return connections;
+}
+
 export function createDashboardAccess(deps: DashboardAccessDeps) {
   return {
     attach(view: DashboardViewBinding) {
       const entries = new Map<string, Entry>();
+      let connections: Awaited<ReturnType<typeof connectionsFor>> | undefined;
       let visible = false;
       let disposed = false;
       let timer: ReturnType<typeof setInterval> | undefined;
@@ -108,6 +135,7 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
 
       // Recheck saved grants for these exact bytes on open.
       const ready = (async () => {
+        if (deps.reportsDirectory) connections = await connectionsFor(deps.reportsDirectory, view.doc);
         for (const alias of await deps.store.aliasesFor(view.doc)) {
           if (!isDashboardAlias(alias) || entries.size >= DASHBOARD_LIMITS.aliasesPerView) continue;
           const item = entry(alias);
@@ -136,6 +164,7 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
         const grant = item.grant;
         return {
           alias: item.alias,
+          connectionLabel: connections?.get(item.alias)?.label,
           mode: grant?.mode ?? 'none',
           intervalMs: grant?.intervalMs ?? intervalForAlias(item.alias),
           ...(grant ? { report: { name: basename(grant.reportPath), path: grant.reportPath }, target: grant.target, fields: [...grant.fields] } : {}),
@@ -342,13 +371,17 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
           schedule();
         },
 
-        async choose(alias: unknown): Promise<DashboardReportReview | { error: string }> {
+        async choose(alias: unknown, prepared = false): Promise<DashboardReportReview | { error: string }> {
           if (!isDashboardAlias(alias)) return { error: 'Unknown source.' };
           await ready;
-          const chosen = await deps.chooseReport(alias);
+          if (prepared && (!entries.has(alias) || !connections?.has(alias) || !live())) return { error: 'No local connection for this source.' };
+          const chosen = prepared ? connections?.get(alias)?.path : await deps.chooseReport(alias);
           if (!chosen || !live()) return { error: 'No report was chosen.' };
           const path = await realpath(chosen).catch(() => null);
           if (!path) return { error: 'The chosen report cannot be found.' };
+          if (prepared && (path !== chosen || !(await lstat(path).catch(() => null))?.isFile())) {
+            return { error: 'The configured report must be a regular file in the reports folder.' };
+          }
           const result = await readValidated(path);
           if (!live()) return { error: 'This dashboard was closed.' };
           if ('error' in result) return { error: result.error };

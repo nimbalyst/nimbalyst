@@ -9,7 +9,7 @@ import { useEffect, useState, type JSX } from 'react';
 import type { DashboardAccessState, DashboardAliasState, DashboardReportReview } from '../../../shared/dashboardView';
 
 export interface DashboardAccessActions {
-  choose(alias: string): Promise<DashboardReportReview | { error: string }>;
+  choose(alias: string, prepared?: boolean): Promise<DashboardReportReview | { error: string }>;
   cancelReview(alias: string): void;
   grant(alias: string, mode: 'once' | 'refresh', fields: string[], reviewId: string): Promise<void>;
   refresh(alias: string): void;
@@ -19,6 +19,7 @@ export interface DashboardAccessActions {
 }
 
 const BUTTON = 'dashboard-access-button px-2 py-0.5 rounded border border-nim bg-nim text-nim cursor-pointer disabled:opacity-50 disabled:cursor-default';
+const PRIMARY = 'px-3 py-1 rounded font-medium bg-nim-primary text-white hover:bg-nim-primary-hover disabled:opacity-50';
 
 function every(ms: number): string {
   const minutes = Math.round(ms / 60_000);
@@ -155,6 +156,15 @@ function DeclaredTarget({ target, testId }: { target: string | null; testId: str
   );
 }
 
+interface Connection {
+  alias: string;
+  label: string;
+  review?: DashboardReportReview;
+  error?: string;
+  selected: boolean;
+  fields: string[];
+}
+
 export function DashboardAccessBar({ state, notice, closed = false, actions }: {
   state: DashboardAccessState | null;
   notice: string | null;
@@ -163,7 +173,52 @@ export function DashboardAccessBar({ state, notice, closed = false, actions }: {
   actions: DashboardAccessActions;
 }): JSX.Element {
   const [open, setOpen] = useState<string | null>(null);
+  const [batch, setBatch] = useState<Connection[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
   const aliases = state?.aliases ?? [];
+  const available = aliases.filter(entry => entry.connectionLabel && entry.mode === 'none');
+  const selected = batch?.filter(item => item.selected && item.review) ?? [];
+  const connect = async () => {
+    setOpen(null);
+    setBatch([]);
+    setBusy(true);
+    setMessage('');
+    const rows = await Promise.all(available.map(async entry => {
+      const base = { alias: entry.alias, label: entry.connectionLabel! };
+      try {
+        const review = await actions.choose(entry.alias, true);
+        if ('error' in review) return { ...base, selected: false, fields: [], error: review.error };
+        return { ...base, review, selected: review.fields.length > 0, fields: review.fields };
+      } catch (error) {
+        return { ...base, selected: false, fields: [], error: String(error) };
+      }
+    }));
+    setBatch(rows);
+    setBusy(false);
+  };
+  const change = (row: Connection, update: Partial<Connection>) =>
+    setBatch(current => current?.map(item => item.alias === row.alias ? { ...item, ...update } : item) ?? null);
+  const finish = async (mode?: 'once' | 'refresh') => {
+    setBusy(true);
+    const errors: string[] = [];
+    for (const item of batch ?? []) {
+      if (!item.review) continue;
+      if (!mode || !item.selected) {
+        actions.cancelReview(item.alias);
+        continue;
+      }
+      try {
+        await actions.grant(item.alias, mode, item.fields, item.review.id);
+      } catch (error) {
+        actions.cancelReview(item.alias);
+        errors.push(item.label + ' — ' + (error instanceof Error ? error.message : String(error)));
+      }
+    }
+    setBatch(null);
+    setBusy(false);
+    setMessage(errors.join(' '));
+  };
   // A saved grant that cannot be used right now (untrusted project) is not a connection.
   const connected = !state?.blocked && aliases.some(entry => entry.mode !== 'none');
   const refreshable = aliases.filter(entry => entry.mode === 'refresh');
@@ -171,8 +226,8 @@ export function DashboardAccessBar({ state, notice, closed = false, actions }: {
   // Open the review automatically when the user just chose a report.
   useEffect(() => {
     const reviewing = aliases.find(entry => entry.review);
-    if (reviewing) setOpen(reviewing.alias);
-  }, [aliases]);
+    if (reviewing && !batch) setOpen(reviewing.alias);
+  }, [aliases, batch]);
   const current = aliases.find(entry => entry.alias === open) ?? null;
   return (
     <div className="dashboard-access-bar flex flex-col bg-nim-secondary border-b border-nim text-[12px]" data-testid="dashboard-access-bar"
@@ -181,27 +236,77 @@ export function DashboardAccessBar({ state, notice, closed = false, actions }: {
         <span className="dashboard-access-badge px-1.5 rounded border border-nim text-nim font-medium" data-testid="dashboard-access-badge">
           {connected ? 'Connected' : 'Preview only'}
         </span>
+        {available.length > 0 && !state?.blocked && !closed && !batch && (
+          <button type="button" className={PRIMARY} data-testid="dashboard-connect" onClick={connect}>
+            Connect dashboard
+          </button>
+        )}
         <span className="text-nim-muted">
           {connected ? 'Approved local reports only. No network.' : 'No project data or network.'}
         </span>
-        {connected && !closed && refreshable.length > 0 && (
+        {connected && !closed && !batch && refreshable.length > 0 && (
           <button type="button" className={BUTTON} data-testid="dashboard-refresh-all"
             title="Reread all local reports approved for refresh. Collectors run separately."
             disabled={reading} onClick={() => refreshable.forEach(entry => actions.refresh(entry.alias))}>
             {reading ? 'Refreshing…' : 'Refresh all'}
           </button>
         )}
-        {aliases.map(entry => (
+        {!batch && aliases.map(entry => (
           <button key={entry.alias} type="button"
             className={`dashboard-access-source px-2 py-0.5 rounded border ${open === entry.alias ? 'border-nim-focus' : 'border-nim'} text-nim`}
             data-testid="dashboard-access-source" data-alias={entry.alias} data-mode={entry.mode} data-stale={entry.stale ? 'true' : 'false'}
             aria-expanded={open === entry.alias}
             onClick={() => setOpen(open === entry.alias ? null : entry.alias)}>
-            <code>{entry.alias}</code>
+            {entry.connectionLabel ?? <code>{entry.alias}</code>}
             <span className="text-nim-muted"> · {entry.mode === 'none' ? (entry.review ? 'review' : 'not connected') : entry.stale ? 'stale' : entry.mode === 'once' ? 'once' : 'connected'}</span>
           </button>
         ))}
       </div>
+      {batch && !closed && (
+        <div className="flex flex-col gap-2 px-3 pb-2" data-testid="dashboard-connection-review">
+          <strong className="text-nim">{busy && !batch.length ? 'Checking local sources…' : 'Choose what to share with this dashboard'}</strong>
+          <span className="text-nim-muted">Only selected fields are shared. Expand a source to see its file and change fields. Recurring access rereads local files while this tab is visible.</span>
+          {batch.map(item => {
+            const { review } = item;
+            return (
+              <div key={item.alias} className="flex items-start gap-2">
+                <input type="checkbox" aria-label={item.label} data-connection={item.alias} checked={item.selected}
+                  disabled={busy || !review} onChange={() => change(item, { selected: !item.selected })} />
+                {review ? (
+                  <details className="min-w-0 grow" data-connection-fields={item.alias}>
+                    <summary className="cursor-pointer text-nim">
+                      <strong>{item.label}</strong> · {item.fields.length} of {review.fields.length} fields · {every(review.intervalMs)}
+                      {review.complete ? '' : ' · partial'}
+                      {review.target && <span className="text-nim-muted break-all"> · Declared by file: {review.target}</span>}
+                    </summary>
+                    <div className="break-all select-text text-nim-muted">{review.path}</div>
+                    <div className="text-nim-muted">{review.rowCount} rows · {when(review.sourceTime)}</div>
+                    <fieldset disabled={busy || !item.selected} className="flex flex-wrap gap-x-3 gap-y-1">
+                      {review.fields.map(field => (
+                        <label key={field} className="inline-flex gap-1 items-center text-nim">
+                          <input type="checkbox" data-field={field} checked={item.fields.includes(field)}
+                            onChange={event => change(item, { fields: event.target.checked
+                              ? [...item.fields, field] : item.fields.filter(f => f !== field) })} />
+                          {field}
+                        </label>
+                      ))}
+                    </fieldset>
+                  </details>
+                ) : <span className="text-nim-warning">{item.label} — {item.error}</span>}
+              </div>
+            );
+          })}
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={PRIMARY} data-testid="dashboard-allow-selected"
+              disabled={busy || !!state?.blocked || !selected.length || selected.some(row => !row.fields.length)}
+              onClick={() => finish('refresh')}>Allow refresh for {selected.length} {selected.length === 1 ? 'source' : 'sources'}</button>
+            <button type="button" className={BUTTON} disabled={busy || !!state?.blocked || !selected.length || selected.some(row => !row.fields.length)}
+              onClick={() => finish('once')}>Allow once</button>
+            <button type="button" className={BUTTON} disabled={busy} onClick={() => finish()}>Cancel</button>
+          </div>
+        </div>
+      )}
+      {message && <div className="px-3 pb-2 text-nim-error" role="alert">{message}</div>}
       {state?.blocked ? <div className="px-3 pb-1.5 text-nim-warning" data-testid="dashboard-access-blocked">{state.blocked}</div> : null}
       {notice || closed ? (
         <div className="flex items-center gap-2 px-3 pb-1.5">
@@ -209,7 +314,7 @@ export function DashboardAccessBar({ state, notice, closed = false, actions }: {
           {closed ? <button type="button" className={BUTTON} onClick={() => actions.reload()}>Reload dashboard</button> : null}
         </div>
       ) : null}
-      {current ? <Detail entry={current} actions={actions} onClose={() => setOpen(null)} /> : null}
+      {current && !batch ? <Detail entry={current} actions={actions} onClose={() => setOpen(null)} /> : null}
     </div>
   );
 }

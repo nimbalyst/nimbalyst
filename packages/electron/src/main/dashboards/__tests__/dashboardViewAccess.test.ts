@@ -77,6 +77,44 @@ it('gives an unapproved alias nothing, lists it for review, and reads no report'
   expect((await view.state()).aliases.map(entry => [entry.alias, entry.mode])).toEqual([['reviews', 'none']]);
 });
 
+it('offers local connections only for the configured project and file, without reading or granting on open', async () => {
+  const h = harness();
+  h.deps.reportsDirectory = dir;
+  h.deps.chooseReport = vi.fn(async () => null);
+  await symlink(reportPath, join(dir, 'linked.json'));
+  await writeFile(join(dir, 'connections.json'), JSON.stringify([{
+    projectPath: doc.projectPath, documentPath: doc.documentPath,
+    sources: [
+      { alias: 'reviews', label: 'GitHub', file: 'reviews.json' },
+      { alias: 'news', label: 'News', file: '../reviews.json' },
+      { alias: 'work', label: 'Tracker', file: 'linked.json' },
+    ],
+  }]));
+  const access = createDashboardAccess(h.deps);
+  for (const other of [{ ...doc, projectPath: '/' }, { ...doc, documentPath: '/p/copy.dashboard.html' }]) {
+    const copy = access.attach({ ...h.view, doc: other });
+    await copy.read('reviews');
+    expect((await copy.state()).aliases[0].connectionLabel).toBeUndefined();
+    expect(await copy.choose('reviews', true)).toHaveProperty('error');
+  }
+  const view = access.attach(h.view);
+  expect(await view.read('reviews')).toEqual({ status: 'unavailable' });
+  await view.read('news');
+  await view.read('work');
+  expect((await view.state()).aliases.map(x => x.connectionLabel)).toEqual(['GitHub', undefined, 'Tracker']);
+  expect(await view.choose('work', true)).toHaveProperty('error');
+  h.deps.blockedReason = async () => 'Trust required';
+  expect(await view.choose('reviews', true)).toHaveProperty('error');
+  expect(h.reads).toEqual([]);
+  h.deps.blockedReason = async () => null;
+  expect(await view.choose('reviews', true)).toMatchObject({ path: reportPath });
+  expect(h.deps.chooseReport).not.toHaveBeenCalled();
+  expect(await view.read('reviews')).toEqual({ status: 'unavailable' });
+  await grantSeen(view, 'reviews', { mode: 'refresh', fields: ['number'] });
+  expect(await view.read('reviews')).toMatchObject({ rows: [{ number: 42 }] });
+  expect(JSON.stringify(await view.read('reviews'))).not.toContain('private');
+});
+
 it('delivers approved fields after review, repeats from the snapshot, and refreshes on demand', async () => {
   const h = harness();
   const view = createDashboardAccess(h.deps).attach(h.view);

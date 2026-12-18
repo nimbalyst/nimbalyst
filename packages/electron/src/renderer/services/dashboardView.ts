@@ -127,7 +127,7 @@ export function mountDashboardView(
   const isCurrent = (expected: string) => !disposed && handle === expected;
 
   const actions: DashboardAccessActions = {
-    choose: alias => handle ? call<DashboardReportReview | { error: string }>('dashboard:choose-report', handle, alias)
+    choose: (alias, prepared = false) => handle ? call<DashboardReportReview | { error: string }>('dashboard:choose-report', handle, alias, prepared)
       : Promise.resolve({ error: 'This dashboard is not open.' }),
     cancelReview: alias => { if (handle) void call('dashboard:cancel-review', handle, alias); },
     grant: async (alias, mode, fields, reviewId) => {
@@ -160,7 +160,7 @@ export function mountDashboardView(
   function render(): void {
     if (disposed) return;
     bar ??= createRoot(barHost);
-    bar.render(createElement(DashboardAccessBar, { state: access, notice, closed, actions }));
+    bar.render(createElement(DashboardAccessBar, { key: access?.handle, state: access, notice, closed, actions }));
   }
 
   function setAccess(next: DashboardAccessState): void {

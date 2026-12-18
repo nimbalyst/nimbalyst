@@ -25,7 +25,26 @@ The helpers for all of this are in [lib/report.mjs](lib/report.mjs). A new colle
 
 ## Where to keep reports
 
-Keep reports outside the project, or in a folder that is gitignored and excluded from sync. They hold private data, and the dashboard HTML must stay shareable. The examples below use `~/dashboard-reports/<project>/`. In Nimbalyst you choose the file for each alias when you review access.
+Keep reports outside the project, or in a folder that is gitignored and excluded from sync. They hold private data, and the dashboard HTML must stay shareable. The examples below use `~/dashboard-reports/<project>/`.
+
+### Connect several sources together
+
+To prepare a dashboard for one review, add an entry to the array in `~/dashboard-reports/connections.json`. Keep this file on the local machine. Use the absolute, canonical paths of the project and dashboard. Report names are relative to `~/dashboard-reports/`. Use letters, digits, hyphens and underscores in folder and file names, with a `.json` extension.
+
+```json
+[
+  {
+    "projectPath": "/Users/me/demo",
+    "documentPath": "/Users/me/demo/maintainer.dashboard.html",
+    "sources": [
+      { "alias": "reviews", "label": "GitHub", "file": "demo/github.json" },
+      { "alias": "work", "label": "Tracker", "file": "demo/tracker.json" }
+    ]
+  }
+]
+```
+
+Reopen the dashboard. When it requests a matching source, the desktop toolbar offers **Connect dashboard**. Review the sources, expand any row to choose fields, then allow access once or on a refresh schedule. The mapping itself grants no access. You can still choose an individual file from a source in the toolbar.
 
 ## The collectors
 

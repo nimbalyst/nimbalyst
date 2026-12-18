@@ -27,6 +27,38 @@ function bridge(displays: Array<{ handle: string; url: string } | null>, reads: 
 
 afterEach(() => { document.body.replaceChildren(); });
 
+it('reviews prepared sources together without granting until confirmation, respecting source and field exclusions', async () => {
+  const container = document.createElement('div');
+  const ipc = bridge([{ handle: 'set', url: 'nim-preview://dashboard/shell?handle=set' }]);
+  const view = mountDashboardView(container, scope, {}, { bridge: ipc });
+  await act(() => view.ready);
+  const aliases = ['reviews', 'work', 'news'].map(alias => ({ alias, connectionLabel: alias.toUpperCase(), mode: 'none' }));
+  const publish = async () => act(async () => ipc.emit('dashboard:access-state', { handle: 'set', aliases }));
+  await publish();
+  ipc.invoke.mockImplementation(async (channel, ...args) => {
+    ipc.calls.push([channel, ...args]);
+    if (channel === 'dashboard:choose-report') return {
+      id: String(args[1]), fields: ['title', 'author'], path: '/local/' + args[1], target: null, intervalMs: 60000,
+    };
+    return undefined;
+  });
+  const click = async (selector: string) => act(async () => { container.querySelector<HTMLElement>(selector)!.click(); });
+  await click('[data-testid="dashboard-connect"]');
+  expect(ipc.calls.filter(([c]) => c === 'dashboard:choose-report')).toEqual(
+    aliases.map(({ alias }) => ['dashboard:choose-report', 'set', alias, true]));
+  expect(ipc.calls.some(([c]) => c === 'dashboard:grant')).toBe(false);
+  await click('[data-connection="news"]');
+  await click('[data-connection-fields="reviews"] [data-field="author"]');
+  await publish();
+  await click('[data-testid="dashboard-allow-selected"]');
+  expect(ipc.calls.filter(([c]) => c === 'dashboard:grant')).toEqual([
+    ['dashboard:grant', 'set', 'reviews', { mode: 'refresh', fields: ['title'], reviewId: 'reviews' }],
+    ['dashboard:grant', 'set', 'work', { mode: 'refresh', fields: ['title', 'author'], reviewId: 'work' }],
+  ]);
+  expect(ipc.calls).toContainEqual(['dashboard:cancel-review', 'set', 'news']);
+  await act(async () => view.dispose());
+});
+
 it('refreshes only recurring sources from the host toolbar and respects blocked or busy states', async () => {
   const container = document.createElement('div');
   const ipc = bridge([{ handle: 'live', url: 'nim-preview://dashboard/shell?handle=live' }]);

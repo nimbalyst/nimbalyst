@@ -43,6 +43,8 @@ export type DashboardAccessMode = 'none' | 'once' | 'refresh';
 /** What the trusted host toolbar shows for one alias. Never sent to the page. */
 export interface DashboardAliasState {
   alias: string;
+  /** A host-local suggestion for this document. Does not imply consent. */
+  connectionLabel?: string;
   mode: DashboardAccessMode;
   intervalMs: number;
   report?: { name: string; path: string };

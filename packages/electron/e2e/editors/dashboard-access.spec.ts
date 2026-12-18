@@ -151,6 +151,8 @@ test.beforeAll(async () => {
   const authored = doctype + EARLY_PROBE + sample.slice(doctype.length);
   await fs.writeFile(path.join(workspace, 'queue.dashboard.html'), authored, 'utf8');
   await fs.writeFile(path.join(workspace, 'copy.dashboard.html'), authored, 'utf8');
+  await fs.writeFile(path.join(workspace, 'prepared.dashboard.html'), `<!doctype html>
+    <script>for (const alias of ['reviews','work','releases','adoption','news']) window.nimbalystDashboard.read(alias)</script>`);
   await launch();
 });
 
@@ -432,4 +434,48 @@ test('disconnect clears the grant and reloads the page without data; nothing eve
   expect(await frame.evaluate(() => window.nimbalystDashboard.read('reviews'))).toEqual({ status: 'unavailable' });
   expect(await accessFile()).not.toContain('"alias": "reviews"');
   expect(hits).toEqual([]);
+});
+
+test('Connect dashboard reviews five prepared sources together without file pickers or early delivery', async () => {
+  const projectPath = await fs.realpath(workspace);
+  const sources = ['reviews', 'work', 'releases', 'adoption', 'news'].map(alias => ({
+    alias, label: alias === 'reviews' ? 'GitHub' : alias, file: alias + '.json',
+  }));
+  const directory = path.join(reportsDir, 'dashboard-reports');
+  await fs.mkdir(directory);
+  for (const source of sources) {
+    await fs.writeFile(path.join(directory, source.file), JSON.stringify(reportV1()));
+  }
+  await fs.writeFile(path.join(directory, 'connections.json'), JSON.stringify([{
+    projectPath, documentPath: path.join(projectPath, 'prepared.dashboard.html'), sources,
+  }]));
+  const originalHome = await electronApp.evaluate(({ app }, home) => {
+    const original = app.getPath('home');
+    app.setPath('home', home);
+    return original;
+  }, reportsDir);
+  try {
+    await openFile('prepared.dashboard.html');
+    const frame = await dashboardFrame();
+    await expect(tab().getByTestId('dashboard-access-source')).toHaveCount(5);
+    const connect = tab().getByRole('button', { name: 'Connect dashboard' });
+    await connect.click();
+    const allow = tab().getByRole('button', { name: 'Allow refresh for 5 sources' });
+    await expect(allow).toBeEnabled();
+    expect(await frame.evaluate(() => window.nimbalystDashboard.read('reviews'))).toEqual({ status: 'unavailable' });
+    await tab().getByRole('button', { name: 'Cancel', exact: true }).click();
+    await connect.click();
+    await expect(allow).toBeEnabled();
+    await tab().locator('[data-connection-fields="reviews"] summary').click();
+    await tab().locator('[data-connection-fields="reviews"] [data-field="secretToken"]').uncheck();
+    await allow.click();
+    await expect(tab().locator('[data-testid="dashboard-access-source"][data-mode="refresh"]')).toHaveCount(5);
+    const result = await frame.evaluate(() => window.nimbalystDashboard.read('reviews'));
+    expect(result).toMatchObject({ status: 'ok' });
+    expect(JSON.stringify(result)).not.toContain('secretToken');
+    await expect(connect).toHaveCount(0);
+    await expect(tab().getByRole('button', { name: 'Refresh all' })).toBeVisible();
+  } finally {
+    await electronApp.evaluate(({ app }, home) => app.setPath('home', home), originalHome);
+  }
 });

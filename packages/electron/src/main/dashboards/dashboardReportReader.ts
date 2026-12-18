@@ -95,6 +95,7 @@ export async function chooseDashboardReport(owner: WebContents, alias: string): 
 /** Everything the dashboard shell needs from the rest of main. */
 export const dashboardViewDeps = {
   store: getDashboardGrantStore,
+  reportsDirectory: () => join(app.getPath('home'), 'dashboard-reports'),
   readReport: readDashboardReport,
   chooseReport: chooseDashboardReport,
   extensionEnabled: dashboardsExtensionEnabled,

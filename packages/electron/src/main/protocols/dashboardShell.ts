@@ -74,6 +74,7 @@ const PERMISSIONS_POLICY = [
 
 export interface DashboardViewDeps {
   store: () => DashboardGrantStore;
+  reportsDirectory?: () => string;
   readReport: (workspacePath: string, path: string) => Promise<DashboardReportRead>;
   chooseReport: (owner: WebContents, alias: string) => Promise<string | null>;
   extensionEnabled: () => boolean;
@@ -326,6 +327,7 @@ export function registerDashboardViews(resolveOwner: typeof ownerForWorkspace, d
     };
     frame.access = createDashboardAccess({
       store: deps.store(),
+      reportsDirectory: deps.reportsDirectory?.(),
       readReport: path => deps.readReport(workspacePath, path),
       chooseReport: alias => deps.chooseReport(owner, alias),
       now: deps.now ?? (() => new Date()),
@@ -373,9 +375,9 @@ export function registerDashboardViews(resolveOwner: typeof ownerForWorkspace, d
     ownedFrame(event, handle)?.access.setVisible(visible === true);
   });
 
-  safeHandle('dashboard:choose-report', async (event, handle: unknown, alias: unknown) => {
+  safeHandle('dashboard:choose-report', async (event, handle: unknown, alias: unknown, prepared: unknown) => {
     const frame = ownedFrame(event, handle);
-    return frame ? frame.access.choose(alias) : { error: 'This dashboard was closed.' };
+    return frame ? frame.access.choose(alias, prepared === true) : { error: 'This dashboard was closed.' };
   });
 
   safeHandle('dashboard:cancel-review', (event, handle: unknown, alias: unknown) => {
