@@ -1057,6 +1057,52 @@ describe('an unreadable message keeps a deferred remote write newer than the bas
   });
 });
 
+describe('an unreadable message keeps a deferred remote write for a doc with no baseline (adversary r3 R3-1, R3-2)', () => {
+  const x = 'docs/x.md';
+  const deletes = () => FakeSocket.log.filter((m) => m.type === 'fileDelete').map((m) => m.syncId);
+  const deferredContents = () => [...(service as any).deferredRemoteWrites.values()].map((w: any) => w.file.content);
+  const baselineOf = (syncId: string) => (service as any).projectStates.get('proj')?.get(syncId)?.contentHash;
+  async function closeEditor(filePath: string) {
+    dirtyEditorRegistry.setDirty(filePath, false);
+    await settle();
+    return { deletes: deletes(), onDisk: await readFile(filePath, 'utf-8').catch(() => null) };
+  }
+
+  it('R3-1 (doc new here, no baseline): an unreadable newer message keeps the deferred first offer, which is written when the editor closes; nothing is sent', async () => {
+    await connectWith({ 'docs/a.md': 'a\n' });
+    const n = 'docs/n.md';
+    const filePath = path.join(ws, n);
+    dirtyEditorRegistry.setDirty(filePath, true);
+    await broadcast(await entry(n, 'n v1 from phone\n', T0 + 60_000));
+    expect(deferredContents()).toEqual(['n v1 from phone\n']);
+    expect(baselineOf(idOf(n))).toBeUndefined();
+    await broadcast(await entry(n, 'n v2 corrupt\n', T0 + 120_000, ['content']));
+    expect(deferredContents()).toEqual(['n v1 from phone\n']);
+    const mark = marks();
+    expect(await closeEditor(filePath)).toEqual({ deletes: [], onDisk: 'n v1 from phone\n' });
+    expect(sentSince(mark.sent)).toEqual([]);
+  });
+
+  for (const unreadable of [true, false]) {
+    it(`R3-2${unreadable ? '' : ' control'} (baseline removed by a local delete that went out${unreadable ? ', then an unreadable v2' : ', no later message'}): the stale deferred offer is kept and restores x when the editor closes; no second delete`, async () => {
+      await connectWith({ [x]: 'x v1\n' });
+      const filePath = path.join(ws, x);
+      dirtyEditorRegistry.setDirty(filePath, true);
+      await broadcast(await entry(x, 'x v1\n', T0 + 30_000));
+      await unlink(filePath);
+      await service.handleFileDeletedByPath(filePath, ws, 'proj');
+      await settle();
+      expect(deletes()).toEqual([idOf(x)]);
+      expect(baselineOf(idOf(x))).toBeUndefined();
+      if (unreadable) await broadcast(await entry(x, 'x v2 from phone\n', T0 + 60_000, ['content']));
+      expect(deferredContents()).toEqual(['x v1\n']);
+      const mark = marks();
+      expect(await closeEditor(filePath)).toEqual({ deletes: [idOf(x)], onDisk: 'x v1\n' });
+      expect(sentSince(mark.sent)).toEqual([]);
+    });
+  }
+});
+
 describe('a deferred remote write an unreadable message overtook neither re-pushes nor deletes when replayed (review P1-1)', () => {
   const x = 'docs/x.md';
   const deferredContents = () => [...(service as any).deferredRemoteWrites.values()].map((w: any) => w.file.content);
