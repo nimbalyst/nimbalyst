@@ -429,6 +429,8 @@ it('sizes the card to the app content past one screen and keeps that height when
   const view = renderCard('tall');
   await act(async () => {});
   const anchor = screen.getByTestId('mcp-app-anchor');
+  // Apps cap themselves unless the host declares how tall it lets them grow.
+  expect(bridgeTheme.initial).toHaveBeenLastCalledWith(expect.objectContaining({ containerDimensions: { maxHeight: 10_000 } }));
   // A dashboard taller than the old 720px cap must not scroll inside the transcript.
   await act(async () => bridges.at(-1)!.onsizechange!({ height: 3200 }));
   expect(anchor.style.height).toBe('3200px');

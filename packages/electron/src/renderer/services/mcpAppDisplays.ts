@@ -144,6 +144,9 @@ function readHostTheme(root: HTMLElement) {
     styles: { variables },
     displayMode: 'inline',
     availableDisplayModes: ['inline'],
+    // Flexible height up to the card's bound. Without it, apps fall back to
+    // their own small cap and scroll inside the transcript.
+    containerDimensions: { maxHeight: MAX_APP_HEIGHT },
   } satisfies McpUiHostContext;
 }
 
