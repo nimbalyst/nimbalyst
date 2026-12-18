@@ -246,6 +246,29 @@ function gateDeleteRecheck() {
   return { entered, release };
 }
 
+/** Track the looks and deferred-delete resolves a save's redo (or a retry timer) starts, so settle() waits for them. */
+function trackReplays() {
+  for (const name of ['writeRemoteFileToDisk', 'resolveDeferredDelete']) {
+    const real = (service as any)[name].bind(service);
+    (service as any)[name] = (...args: unknown[]) => { const p = real(...args); pending.push(p); return p; };
+  }
+}
+
+/**
+ * Run a save of `abs` and hold its end, so the save stays in progress until the returned function ends it (then
+ * waits for the work its redos start). Copied from the adversary's round 1 N1 repro.
+ */
+async function saveHeldInProgress(abs: string) {
+  let open!: () => void;
+  const gate = new Promise<void>((r) => { open = r; });
+  let ended: Promise<void> = Promise.resolve();
+  const realEnd = (service as any).endSave.bind(service);
+  (service as any).endSave = (...a: unknown[]) => { ended = gate.then(() => realEnd(...a)); };
+  await service.handleFileSaved(abs, ws, 'proj');
+  return async () => { open(); await ended; await settle(); };
+}
+const saveRedos = (rel: string) => (service as any).pendingSaves.get(`proj\0${idOf(rel)}`)?.redo.length;
+
 beforeEach(async () => {
   ws = await mkdtemp(path.join(os.tmpdir(), 'decrypt-skip-'));
   vi.stubGlobal('WebSocket', FakeSocket);
@@ -1235,6 +1258,56 @@ describe('a deferred remote write an unreadable message overtook neither re-push
   });
 });
 
+describe('an unreadable message during an unchanged save in progress keeps the paused newer offer, as it keeps a deferred write (adversary N1)', () => {
+  const x = 'docs/x.md';
+  const conflictCopies = async () => (await tree(ws)).filter(([rel]) => rel.includes('(conflict'));
+
+  /**
+   * docs/x.md synced at v1 (its mtime moved to `mtime` first, as a re-save does). An unchanged save of x is in
+   * progress when the phone's readable v2 arrives, so v2 is paused for the save. Then `during` runs, then the
+   * save ends. Returns x on disk and the content pushes since v2 arrived.
+   */
+  async function v2PausedBySave(during: () => Promise<void>, mtime = T0) {
+    await connectWith({ [x]: 'x v1\n' });
+    const filePath = path.join(ws, x);
+    await utimes(filePath, new Date(mtime), new Date(mtime));
+    trackReplays();
+    const endSave = await saveHeldInProgress(filePath);
+    await broadcast(await entry(x, 'x v2 from phone\n', T0 + 60_000));
+    expect(saveRedos(x)).toBe(1);
+    const mark = marks();
+    await during();
+    await endSave();
+    return { onDisk: await readFile(filePath, 'utf-8'), pushed: (await pushesSince(mark.sent)).map((p) => [p.relativePath, p.content]), sent: sentSince(mark.sent, ['fileDelete']) };
+  }
+  const unreadableV3 = async () => { await broadcast(await entry(x, 'x v3 from tablet\n', T0 + 120_000, ['content'])); };
+
+  it('N1-open control: with no later message, the readable v2 paused by the save is written when the save ends', async () => {
+    expect(await v2PausedBySave(async () => {})).toEqual({ onDisk: 'x v2 from phone\n', pushed: [], sent: [] });
+  });
+
+  it('N1-open: after an unreadable v3 during the save, the readable v2 is still written when the save ends (as a kept deferred write is), and nothing is sent', async () => {
+    expect(await v2PausedBySave(unreadableV3)).toEqual({ onDisk: 'x v2 from phone\n', pushed: [], sent: [] });
+  });
+
+  it('N1 next attempt: the v2 written at the save\'s end is the agreed version, so a later readable v3 is written over it with no conflict copy, and nothing is sent', async () => {
+    await v2PausedBySave(unreadableV3);
+    const mark = marks();
+    await broadcast(await entry(x, 'x v3 from tablet\n', T0 + 120_000));
+    expect(await readFile(path.join(ws, x), 'utf-8')).toBe('x v3 from tablet\n');
+    expect(await conflictCopies()).toEqual([]);
+    expect(sentSince(mark.sent)).toEqual([]);
+  });
+
+  it('N1 (mtime) control: an unchanged save that left x newer than v2 keeps x and re-pushes v1 when the save ends (mtime last-writer-wins)', async () => {
+    expect(await v2PausedBySave(async () => {}, T0 + 90_000)).toEqual({ onDisk: 'x v1\n', pushed: [[x, 'x v1\n']], sent: [] });
+  });
+
+  it('N1 (mtime): after an unreadable v3 during the save, the kept v2 keeps x when the save ends and pushes nothing over v3', async () => {
+    expect(await v2PausedBySave(unreadableV3, T0 + 90_000)).toEqual({ onDisk: 'x v1\n', pushed: [], sent: [] });
+  });
+});
+
 describe('an unreadable message cancels a remote delete deferred for a dirty editor (review P1-2)', () => {
   const x = 'docs/x.md';
   const deferredDeletes = () => [...(service as any).deferredRemoteDeletes.keys()];
@@ -1320,6 +1393,34 @@ describe('an unreadable message cancels a remote delete deferred for a dirty edi
       const mark = marks();
       dirtyEditorRegistry.setDirty(filePath, false);
       await settle();
+      expect(await trashed()).toEqual([]);
+      expect(await readFile(filePath, 'utf-8')).toBe(page);
+      expect(sentSince(mark.sent)).toEqual([]);
+    });
+
+    /** Zebra's deferred delete is resolved while an unchanged save of Zebra is in progress, so the save pauses it; then `during` runs and the save ends. */
+    async function deleteResolvePausedBySave(during: () => Promise<void>) {
+      const filePath = await movedPageTombstoneDeferred();
+      trackReplays();
+      const endSave = await saveHeldInProgress(filePath);
+      dirtyEditorRegistry.setDirty(filePath, false);
+      await settle();
+      expect(saveRedos(zebra)).toBe(1);
+      await during();
+      const mark = marks();
+      await endSave();
+      return { filePath, mark };
+    }
+
+    it('N1 control (a delete paused by a save): the deferred delete of Zebra, paused by an unchanged save, moves Zebra to the wiki trash when the save ends', async () => {
+      await deleteResolvePausedBySave(async () => {});
+      expect(await trashed()).toHaveLength(1);
+    });
+
+    it('N1 (a delete paused by a save): an unreadable update of Zebra during the save still cancels the paused delete, so the save\'s end trashes nothing and sends nothing', async () => {
+      const { filePath, mark } = await deleteResolvePausedBySave(async () => {
+        await broadcast(await entry(zebra, page.replace('Notes.', 'Newer notes.'), T0 + 120_000, ['content']));
+      });
       expect(await trashed()).toEqual([]);
       expect(await readFile(filePath, 'utf-8')).toBe(page);
       expect(sentSince(mark.sent)).toEqual([]);
