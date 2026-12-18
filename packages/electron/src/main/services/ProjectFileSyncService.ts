@@ -126,11 +126,12 @@ export class ProjectFileSyncService {
   /** Reads local copies and remembers each workspace's folder for the life of the process; never reset. */
   private localCopies = new LocalCopyReader();
   /**
-   * Versions offered here that could not be written (unknown local copy, a write that failed, or one deferred for
-   * a dirty editor), as content hash -> lastModifiedAt, by project and syncId. While one stands, a delete planned
-   * for any other version of the doc is refused: `fileDelete` carries no version and would remove it. Cleared
-   * when the doc's baseline moves or goes, the server deletes the doc, the version is found here, or the
-   * project disconnects.
+   * Versions offered here that are not written yet, from the start of their first look (an unknown local copy, a
+   * write that failed, or one deferred for a dirty editor keeps them), as content hash -> the `messageSeq` of the
+   * latest look that noted it, by project and syncId. While one stands, a delete planned for any other version of
+   * the doc is refused: `fileDelete` carries no version and would remove it. A write ends its own version and those
+   * noted by looks that began no later than its own; a version found here, or a push the server says it holds, ends
+   * only its own; a push the server just stored, a baseline that goes, a server delete or a disconnect end them all.
    */
   private unwritten = new Map<string, Map<string, number>>();
   /** Remote versions already kept as a conflict copy in this app run, by project, syncId and content hash. */
@@ -717,9 +718,12 @@ export class ProjectFileSyncService {
     const overtaken = (syncId: string) => (this.lastUnreadableAbout.get(this.docKey(projectId, syncId)) ?? -1) > arrivedAt;
     // Pushes whose ack was lost and which the server says it holds are agreed
     // content; settle them before the diff below consults the baseline.
+    // A version handed over before this response may be newer than a push it
+    // confirms (saved elsewhere after the server built the response), so a
+    // confirmed push ends only its own recorded version (ADV-R2-1).
     for (const p of response.confirmedPushes ?? []) {
       if (!live()) return;
-      await this.setBaseline(projectId, p.syncId, p.contentHash, p.lastModifiedAt);
+      await this.setBaseline(projectId, p.syncId, p.contentHash, p.lastModifiedAt, 'own');
     }
     const cache = this.fileMapFor(projectId);
     if (!cache || !live()) return;
@@ -991,13 +995,14 @@ export class ProjectFileSyncService {
     // first look of the doc that began before it.
     const held = typeof deletes === 'object' && !Array.isArray(deletes) ? deletes : null;
     if (!held) this.supersedeHeldDelete(projectId, file.syncId);
-    // The offered version counts as not written here from its first look until
-    // it is written or found here (or the server deletes the doc, or the
-    // project disconnects): a newer message may overtake this look, and a
-    // delete planned for an older offer must not remove this version.
-    if (!held) this.noteUnwritten(projectId, file);
     const key = this.docKey(projectId, file.syncId);
     const lookBegan = this.lastMessageAbout.get(key);
+    // The offered version counts as not written here from its first look until
+    // it, or a version offered after it, is written, or it is found here (or the
+    // server deletes the doc, or the project disconnects): a newer message may
+    // overtake this look, and a delete planned for an older offer must not
+    // remove this version.
+    if (!held) this.noteUnwritten(projectId, file, lookBegan);
     const life = held ? held.life : responseLife ?? this.lifeOf(projectId);
     const since = held ? held.since : arrivedAt ?? lookBegan!;
     // A message that could not be decrypted came after this offer: see lastUnreadableAbout.
@@ -1045,7 +1050,7 @@ export class ProjectFileSyncService {
         // runs this whole guard again. A newer message about the doc since this
         // look began decides for itself, so nothing is retried for it.
         if (local.kind === 'unknown') this.unknownLocalWarnings.warn(workspacePath, filePath, local);
-        this.noteUnwritten(projectId, file);
+        this.noteUnwritten(projectId, file, lookBegan);
         if (this.lastMessageAbout.get(key) === lookBegan) {
           this.retryUnknownLater(projectId, file.syncId, attempt, (next) => this.writeRemoteFileToDisk(projectId, workspacePath, file, 'wait', next, undefined, since));
         }
@@ -1151,7 +1156,9 @@ export class ProjectFileSyncService {
       }
 
       // The two sides now agree on this content -- record it as the baseline.
-      await this.setBaseline(projectId, file.syncId, file.contentHash, file.lastModifiedAt);
+      // Versions offered before this look began are older and end with it; one
+      // whose look began later may be newer and stays recorded (ADV-R2-1).
+      await this.setBaseline(projectId, file.syncId, file.contentHash, file.lastModifiedAt, { notedBy: lookBegan ?? -1 });
       // Stamp what was written so the next manifest build does not read it back.
       const written = await fs.stat(filePath);
       await this.recordDiskStamps(projectId, [{
@@ -1169,17 +1176,21 @@ export class ProjectFileSyncService {
       return 'written';
     } catch (err) {
       logger.main.error(`[ProjectFileSync] Failed to write remote file: ${file.relativePath}`, err);
-      this.noteUnwritten(projectId, file);
+      this.noteUnwritten(projectId, file, lookBegan);
       return 'failed';
     }
   }
 
-  /** Records an offered version that was not written here, unless it is the agreed one. */
-  private noteUnwritten(projectId: string, file: ProjectSyncFileUpdate): void {
+  /**
+   * Records an offered version that was not written here by the look that began at `lookBegan` (the latest
+   * message number when it has none), unless it is the agreed one.
+   */
+  private noteUnwritten(projectId: string, file: ProjectSyncFileUpdate, lookBegan: number | undefined): void {
     if (file.contentHash === this.projectStates.get(projectId)?.get(file.syncId)?.contentHash) return;
     const key = this.docKey(projectId, file.syncId);
     const versions = this.unwritten.get(key) ?? new Map<string, number>();
-    versions.set(file.contentHash, file.lastModifiedAt);
+    const noted = lookBegan ?? this.messageSeq;
+    versions.set(file.contentHash, Math.max(versions.get(file.contentHash) ?? noted, noted));
     this.unwritten.set(key, versions);
   }
 
@@ -1192,12 +1203,18 @@ export class ProjectFileSyncService {
     return versions !== undefined && [...versions.keys()].some((hash) => hash !== file.contentHash);
   }
 
-  private forgetUnwritten(projectId: string, syncId: string, contentHash?: string): void {
+  /**
+   * Ends recorded versions of the doc: every one when no hash is given, else `contentHash`'s own and those noted by
+   * looks that began no later than `notedBy`.
+   */
+  private forgetUnwritten(projectId: string, syncId: string, contentHash?: string, notedBy = -1): void {
     const key = this.docKey(projectId, syncId);
     const versions = this.unwritten.get(key);
     if (!versions) return;
-    if (contentHash !== undefined) versions.delete(contentHash);
-    if (contentHash === undefined || versions.size === 0) this.unwritten.delete(key);
+    for (const [hash, noted] of [...versions]) {
+      if (contentHash === undefined || hash === contentHash || noted <= notedBy) versions.delete(hash);
+    }
+    if (versions.size === 0) this.unwritten.delete(key);
   }
 
   /** One conflict copy per remote version per app run: each resync offers the same version again. */
@@ -1277,15 +1294,23 @@ export class ProjectFileSyncService {
    * Record the last-synced baseline (content hash + mtime) for a file, both
    * in the in-memory cache and the durable `project_file_sync_baseline` table so
    * it survives a restart.
+   *
+   * @param ends which recorded unwritten versions of the doc it ends (see
+   *   `unwritten`): all of them (a push the server just stored, a first sweep),
+   *   only its own (`'own'`), or its own and those noted by looks that began no
+   *   later than `notedBy` (a write).
    */
-  private async setBaseline(projectId: string, syncId: string, contentHash: string, mtime: number): Promise<void> {
+  private async setBaseline(
+    projectId: string, syncId: string, contentHash: string, mtime: number, ends: 'all' | 'own' | { notedBy: number } = 'all',
+  ): Promise<void> {
     let state = this.projectStates.get(projectId);
     if (!state) {
       state = new Map();
       this.projectStates.set(projectId, state);
     }
     state.set(syncId, { syncId, contentHash, lastSyncedMtime: mtime });
-    this.forgetUnwritten(projectId, syncId);
+    if (ends === 'all') this.forgetUnwritten(projectId, syncId);
+    else this.forgetUnwritten(projectId, syncId, contentHash, ends === 'own' ? -1 : ends.notedBy);
 
     try {
       await database.query(

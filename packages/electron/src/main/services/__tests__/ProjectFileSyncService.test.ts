@@ -3470,7 +3470,7 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
           }
           expect(provider.deleteFile).not.toHaveBeenCalled();
           await expect(stat(a.abs)).rejects.toMatchObject({ code: 'ENOENT' });
-          expect([...(unwrittenOf(a.syncId) ?? [])]).toEqual([[phone.contentHash, phone.lastModifiedAt]]);
+          expect([...(unwrittenOf(a.syncId)?.keys() ?? [])]).toEqual([phone.contentHash]);
         });
       }
     }
@@ -4212,13 +4212,18 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
       return a;
     }
 
-    const OVERTAKEN_EXITS = ['B written', 'B found in sync', 'a local save stored', 'server delete (response)', 'server delete (live)', 'disconnect', 'the person\'s own delete'] as const;
+    const OVERTAKEN_EXITS = ['B written', 'a newer C written', 'B found in sync', 'a local save stored', 'server delete (response)', 'server delete (live)', 'disconnect', 'the person\'s own delete'] as const;
     for (const exit of OVERTAKEN_EXITS) {
       it(`ADV-V1 (exit: ${exit}): the record of an overtaken B ends, and a later delete of the doc goes out exactly once`, async () => {
         const a = await overtakenB();
         let agreed = offer(a.rel, a.content);
         if (exit === 'B written') {
           agreed = phoneB(a.rel);
+          expect(await write(agreed)).toBe('written');
+          await rm(a.abs);
+        } else if (exit === 'a newer C written') {
+          // B was noted before C's look began, so writing C ends it (SPEC: "or a newer one").
+          agreed = offer(a.rel, 'C from the phone\n', Date.now());
           expect(await write(agreed)).toBe('written');
           await rm(a.abs);
         } else if (exit === 'B found in sync') {
@@ -4265,6 +4270,80 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
       await rm(path.join(ws, 'docs'), { recursive: true });
       await respond({ newFiles: agreedNow });
       expect(provider.deleteFile.mock.calls.map(([, id]) => id).sort()).toEqual(agreedNow.map((o) => o.syncId).sort());
+    });
+
+    // ADV-R2-1: a baseline that settles an older version must not end the record of a newer one whose look began
+    // after the older one's. The reviewer's repros X1 and X5 (reviews/sync-followups/r2/repros/r2-attacks.patch).
+
+    it('ADV-R2-1 (X1): a newer B handed over first is not deleted when the same response confirms an older push L of the doc and offers L back; the next offer of B writes it and ends the record', async () => {
+      // a.md synced at A. This desktop saved L and pushed it; the ack was lost, so L is unconfirmed and the
+      // baseline is still A. The doc was then removed here with no per-file unlink reaching sync. On reconnect the
+      // server, holding L, builds a response that confirms L and offers L back (the manifest lacks the doc). The
+      // phone saves B just after that, and B's broadcast is handed over first, as in ADV-V1 (a).
+      const a = await syncedThenRemoved();
+      const L = 'L saved here, ack lost\n';
+      const phone = phoneB(a.rel);
+      const looks = vi.spyOn(service as any, 'writeRemoteFileToDisk');
+      const fromPhone = (service as any).handleRemoteFileUpdate('proj', phone);
+      const recordAtResponse = [...(unwrittenOf(a.syncId)?.keys() ?? [])];
+      const fromResponse = respond({
+        confirmedPushes: [{ syncId: a.syncId, contentHash: sha256(L), lastModifiedAt: T0 + 1000 }],
+        newFiles: [offer(a.rel, L, T0 + 1000)],
+      });
+      await Promise.all([fromPhone, fromResponse]);
+      const outcomes = await Promise.all(looks.mock.results.map((r) => r.value));
+      measure(`ADV-R2-1 X1: record when the response began ${JSON.stringify(recordAtResponse.map((h) => h === phone.contentHash ? 'B' : h))}, outcomes ${JSON.stringify(outcomes)}, deletes ${JSON.stringify(provider.deleteFile.mock.calls)}, record after ${JSON.stringify([...(unwrittenOf(a.syncId)?.keys() ?? [])])}`);
+      expect(recordAtResponse).toEqual([phone.contentHash]);
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect([...(unwrittenOf(a.syncId)?.keys() ?? [])]).toEqual([phone.contentHash]);
+      // The exit: the next sync offers the server's B, which is written, and the record ends.
+      expect(await write(phone)).toBe('written');
+      expect(await readFile(a.abs, 'utf-8')).toBe('B from the phone\n');
+      expect(unwrittenOf(a.syncId)).toBeUndefined();
+    });
+
+    /** The first `call` of `p` after arming waits until `open()`; `reached` resolves when it does. */
+    function gateOnce(call: 'stat' | 'utimes', p: string, after?: (rest: unknown[]) => boolean) {
+      let open!: () => void;
+      const gate = new Promise<void>((resolve) => { open = resolve; });
+      let reach!: () => void;
+      const reached = new Promise<void>((resolve) => { reach = resolve; });
+      let seen = false;
+      const previous = fsMock.spies[call].getMockImplementation()!;
+      fsMock.spies[call].mockImplementation(async (q: unknown, ...rest: unknown[]) => {
+        if (!seen && String(q) === p && (after?.(rest) ?? true)) { seen = true; reach(); await gate; }
+        return previous(q, ...rest);
+      });
+      return { reached, open };
+    }
+
+    it('ADV-R2-1 (X5): an older A written while the newer B\'s look runs does not end B\'s record, so a delayed offer of A deletes nothing; the next offer of B writes it', async () => {
+      const a = await seed(path.join('docs', 'a.md'), 'A0\n'); // synced at A0
+      const A = offer(a.rel, 'A from the phone\n', Date.now() - 2000); // the phone's first edit
+      const B = offer(a.rel, 'B from the phone\n', Date.now()); // its second edit, a moment later
+      // A's look writes its bytes and is at utimes when B's broadcast arrives.
+      const aUtimes = gateOnce('utimes', a.abs);
+      const lookA = write(A);
+      await aUtimes.reached;
+      // B's look records B and probes the doc; its probe is slow (held at its stat).
+      const bProbe = gateOnce('stat', a.abs, (rest) => (rest[0] as { bigint?: boolean } | undefined)?.bigint !== true);
+      const lookB = (service as any).handleRemoteFileUpdate('proj', B);
+      await bProbe.reached;
+      const recordWhileB = [...(unwrittenOf(a.syncId)?.keys() ?? [])];
+      aUtimes.open();
+      expect(await lookA).toBe('written'); // the baseline moves to A
+      const recordAfterA = [...(unwrittenOf(a.syncId)?.keys() ?? [])];
+      await rm(a.abs); // removed here with no per-file unlink reaching sync
+      await respond({ newFiles: [A] }); // a delayed (stale) offer of A
+      bProbe.open();
+      await lookB;
+      measure(`ADV-R2-1 X5: record while B ${JSON.stringify(recordWhileB.map((h) => h === B.contentHash ? 'B' : h))}, after A written ${JSON.stringify(recordAfterA.map((h) => h === B.contentHash ? 'B' : h))}, deletes ${JSON.stringify(provider.deleteFile.mock.calls)}, summaries ${JSON.stringify(summaries())}`);
+      expect(recordWhileB).toContain(B.contentHash);
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect(recordAfterA).toEqual([B.contentHash]);
+      // The exit: the next sync offers the server's B, which is written, and the record ends.
+      expect(await write(B)).toBe('written');
+      expect(unwrittenOf(a.syncId)).toBeUndefined();
     });
   });
 });
