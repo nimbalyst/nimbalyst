@@ -8,6 +8,7 @@ import { createPGLiteSessionStore } from '../../services/PGLiteSessionStore';
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: any[]) => any>(),
+  getProvider: vi.fn(),
   on: vi.fn(),
   resolveHost: vi.fn<(host: string) => Promise<Electron.ResolvedHost>>(),
   request: undefined as undefined | ((details: Record<string, unknown>, callback: (reply: unknown) => void) => void),
@@ -46,6 +47,9 @@ vi.mock('electron', async () => ({
 vi.mock('../../utils/ipcRegistry', () => ({
   safeHandle: (channel: string, handler: (...args: any[]) => any) => { mocks.handlers.set(channel, handler); },
 }));
+vi.mock('@nimbalyst/runtime/ai/server/ProviderFactory', () => ({
+  ProviderFactory: { getProvider: mocks.getProvider },
+}));
 
 import { installMcpAppNavigationGuard, mcpAppShellResponse, registerMcpAppDisplay } from '../mcpAppShell';
 import { defaultSessionRequestGuards } from '../defaultSessionRequestGuards';
@@ -81,6 +85,63 @@ function setupNetworkFrame(sessionId: string, transport: 'remote' | 'stdio') {
   expect(mcpAppShellResponse(new URL(display.url))?.status).toBe(200);
   return display.url;
 }
+
+it('returns an app-visible tool result to the bound frame', async () => {
+  const call = scope('action', 'action-session');
+  const entry = mcpAppRecords.begin(call, Symbol())!;
+  mcpAppRecords.publish(entry, {
+    ...call, serverName: 'fixture', serverIdentity: 'test-server', serverTransport: 'stdio',
+    resourceUri: 'ui://fixture/view', html: '<p>Test</p>', input: {}, result: { content: [] },
+  });
+  const result = { content: [{ type: 'text', text: 'Private result' }], structuredContent: { marker: true } };
+  const callAppTool = vi.fn().mockResolvedValue(result);
+  mocks.getProvider.mockReturnValue({ supportsMcpAppTools: () => true, callAppTool });
+  try {
+    const display = mocks.handlers.get('mcp-app:open')!(event, call) as McpAppDisplay;
+    expect(display.serverTools).toBe(true);
+    mocks.request!({ url: display.url, webContentsId: owner.id, resourceType: 'subFrame' }, vi.fn());
+    expect(mcpAppShellResponse(new URL(display.url))?.status).toBe(200);
+    top.frames = [{ url: display.url, frameTreeNodeId: 444 }];
+    expect(mocks.handlers.get('mcp-app:connect')!(event, call, display.handle)).not.toBeNull();
+    const invoke = mocks.handlers.get('mcp-app:call-tool');
+    expect(invoke).toBeTypeOf('function');
+    expect(await invoke!(event, call, display.handle, { name: 'app_only', arguments: {} })).toEqual(result);
+    expect(callAppTool).toHaveBeenCalledOnce();
+    await expect(invoke!(event, call, display.handle, { name: 'app_only', arguments: { text: 'x'.repeat(65_536) } }))
+      .rejects.toThrow('oversized');
+    await expect(invoke!({ ...event, senderFrame: {} }, call, display.handle, { name: 'app_only' })).rejects.toThrow('revoked');
+    top.frames[0] = { url: display.url, frameTreeNodeId: 445 };
+    await expect(invoke!(event, call, display.handle, { name: 'app_only' })).rejects.toThrow('revoked');
+    top.frames[0] = { url: display.url, frameTreeNodeId: 444 };
+    mcpAppRecords.revokeSession(call.sessionId);
+    await expect(invoke!(event, call, display.handle, { name: 'app_only' })).rejects.toThrow('revoked');
+    expect(callAppTool).toHaveBeenCalledOnce();
+  } finally {
+    mcpAppRecords.revokeSession(call.sessionId);
+    mocks.getProvider.mockReset();
+    top.frames = [];
+  }
+});
+
+it('keeps records display-only without a capable provider and refuses historical calls', async () => {
+  const call = scope('stdio', 'display-only');
+  const url = setupNetworkFrame(call.sessionId, 'stdio');
+  const open = mocks.handlers.get('mcp-app:open')!;
+  const display = open(event, call) as McpAppDisplay;
+  expect(display.serverTools).toBe(false);
+  top.frames = [{ url, frameTreeNodeId: 460 }];
+  try {
+    expect(mocks.handlers.get('mcp-app:connect')!(event, call, display.handle)).not.toBeNull();
+    const invoke = mocks.handlers.get('mcp-app:call-tool')!;
+    await expect(invoke(event, call, display.handle, { name: 'app_only' })).rejects.toThrow('unavailable');
+    await expect(invoke(event, scope('previous-call', call.sessionId), display.handle, { name: 'app_only' }))
+      .rejects.toThrow('revoked');
+    expect(open(event, scope('previous-call', call.sessionId))).toBeNull();
+  } finally {
+    mcpAppRecords.revokeSession(call.sessionId);
+    top.frames = [];
+  }
+});
 
 const addresses = (...ips: string[]): Electron.ResolvedHost => ({
   endpoints: ips.map(address => ({ address, family: address.includes(':') ? 'ipv6' : 'ipv4' })),

@@ -55,6 +55,7 @@ export interface QueuedPrompt {
   prompt: string;
   timestamp: number;
   widgetSender?: { extensionId: string };
+  mcpAppSender?: { serverName: string };
   attachments?: any[];
 }
 

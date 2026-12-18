@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect, vi } from 'vitest';
 import { ingestMobileQueuedPrompts } from '../mobileQueuedPromptIngest';
+import { onMcpAppMessagesReset, reserveMcpAppMessage, resetMcpAppMessages } from '../mcpAppMessageLimit';
 
 function makeDeps(overrides: Partial<Parameters<typeof ingestMobileQueuedPrompts>[0]> = {}) {
   const existing = new Set<string>();
@@ -27,6 +28,22 @@ function makeDeps(overrides: Partial<Parameters<typeof ingestMobileQueuedPrompts
 }
 
 describe('ingestMobileQueuedPrompts', () => {
+  it('resets the app message limit and clears its notice when a typed mobile prompt is admitted', async () => {
+    const sessionId = 'mobile-app-limit';
+    const notify = vi.fn();
+    onMcpAppMessagesReset(notify);
+    try {
+      for (let index = 0; index < 5; index++) expect(reserveMcpAppMessage(sessionId)).toBeTypeOf('function');
+      expect(reserveMcpAppMessage(sessionId)).toBeUndefined();
+      expect(await ingestMobileQueuedPrompts(makeDeps().deps, sessionId, [{ id: 'mobile-app-reset', prompt: 'Typed on phone' }])).toBe(1);
+      expect(notify).toHaveBeenCalledWith(sessionId);
+      expect(reserveMcpAppMessage(sessionId)).toBeTypeOf('function');
+    } finally {
+      onMcpAppMessagesReset(undefined);
+      resetMcpAppMessages(sessionId);
+    }
+  });
+
   it('publishes the pending queue back to sync before driving, so the phone sees its own prompt as queued', async () => {
     // #1193: the phone inserts no local row when it sends, and the index room
     // excludes the sender from its own broadcast, so this push is the only thing

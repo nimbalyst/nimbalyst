@@ -20,6 +20,7 @@ import type { TrustChecker } from '../providers/ProviderPermissionMixin';
 import { agentToolActivity } from '../agentToolActivity';
 import { claudeShellPost, claudeShellPre, isClaudeShellTrackingActive } from '../claudeShellTracking';
 import { exitPlanModeDenialReason, type ExitPlanModeResponse } from '../../exitPlanModeDeferral';
+import { MCP_APP_CONTROL_PERMISSION_PREFIX } from './permissionPromptPolicy';
 
 /** Identifies one exact tool call so the model's retry can be matched to the approval. */
 function blockedCallKey(toolName: string, toolInput: unknown): string {
@@ -44,6 +45,9 @@ export interface AgentToolHooksOptions {
    * Event emitter function for notifying about hook events
    */
   emit: (event: string, data: any) => void;
+  controlOnlyPermission?: boolean;
+  isMcpAppApproval?: (tool: string, toolUseId: string | undefined) => boolean;
+  waitForMcpAppApproval?: (tool: string, toolUseId: string | undefined) => (() => void) | undefined;
 
   /**
    * Function to log agent messages to database
@@ -164,6 +168,9 @@ export class AgentToolHooks {
   private readonly workspacePath: string;
   private readonly sessionId?: string;
   private readonly emit: (event: string, data: any) => void;
+  private readonly controlOnlyPermission: boolean;
+  private readonly isMcpAppApproval?: AgentToolHooksOptions['isMcpAppApproval'];
+  private readonly waitForMcpAppApproval?: AgentToolHooksOptions['waitForMcpAppApproval'];
   private readonly logAgentMessage: (
     sessionId: string,
     source: string,
@@ -221,6 +228,9 @@ export class AgentToolHooks {
     this.workspacePath = options.workspacePath;
     this.sessionId = options.sessionId;
     this.emit = options.emit;
+    this.controlOnlyPermission = options.controlOnlyPermission === true;
+    this.isMcpAppApproval = options.isMcpAppApproval;
+    this.waitForMcpAppApproval = options.waitForMcpAppApproval;
     this.logAgentMessage = options.logAgentMessage;
     this.logSecurity = options.logSecurity;
     this.trustChecker = options.trustChecker;
@@ -421,7 +431,7 @@ export class AgentToolHooks {
    * headless auto-deny keep their existing terminal behaviour.
    */
   createPermissionDeniedHook() {
-    return async (input: any, _toolUseID: string | undefined, options: { signal: AbortSignal }) => {
+    return async (input: any, toolUseID: string | undefined, options: { signal: AbortSignal }) => {
       if (this.getCurrentMode?.() !== 'auto') {
         return {};
       }
@@ -435,7 +445,9 @@ export class AgentToolHooks {
         return {};
       }
 
-      const requestId = `auto-denied-${this.sessionId || 'unknown'}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const approvalToolId = toolUseID ?? input.tool_use_id;
+      const controlOnly = this.controlOnlyPermission || this.isMcpAppApproval?.(toolName, approvalToolId) === true;
+      const requestId = `${controlOnly ? MCP_APP_CONTROL_PERMISSION_PREFIX : ''}auto-denied-${this.sessionId || 'unknown'}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const pattern = generateToolPattern(toolName, toolInput);
       const toolDescription = buildToolDescription(toolName, toolInput);
       const patternDisplay = getPatternDisplayName(pattern);
@@ -518,22 +530,25 @@ export class AgentToolHooks {
         }
       });
 
+      const endApprovalWait = this.waitForMcpAppApproval?.(toolName, approvalToolId);
       this.emit('toolPermission:pending', {
         requestId,
         sessionId: this.sessionId,
         workspacePath: this.workspacePath,
         request,
         timestamp: Date.now(),
+        ...(controlOnly && { controlOnly }),
       });
 
       try {
-        const response = await responsePromise;
+        const response = await responsePromise.finally(endApprovalWait);
 
         this.emit('toolPermission:resolved', {
           requestId,
           sessionId: this.sessionId,
           response,
           timestamp: Date.now(),
+          ...(controlOnly && { controlOnly }),
         });
 
         if (response.decision !== 'allow') {
@@ -560,7 +575,7 @@ export class AgentToolHooks {
           }
         }
 
-        if (this.sendApprovalToModel) {
+        if (this.sendApprovalToModel && !controlOnly) {
           const approvedCall = toolName === 'Bash'
             ? `\`\`\`\n${rawCommand}\n\`\`\``
             : `${toolName}: ${toolDescription}`;
@@ -585,6 +600,7 @@ export class AgentToolHooks {
           sessionId: this.sessionId,
           response: { decision: 'deny', scope: 'once' },
           timestamp: Date.now(),
+          ...(controlOnly && { controlOnly }),
         });
         // Without a result row the widget stays clickable after the turn is
         // gone, and a later click resolves nothing.

@@ -2,8 +2,9 @@
 // process over its real stdin/stdout wire. MCP replies come from a stdio server.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 if (process.argv.includes('--version')) {
@@ -42,8 +43,14 @@ const waitingForReads = new Promise(resolve => { allRequested = resolve; });
 let emitComplete;
 const finalResult = new Promise(resolve => { emitComplete = resolve; });
 const tracePath = new URL('./control.jsonl', import.meta.url);
-const sessionId = randomUUID();
-const capabilities = ['mcp_tool_ui_meta_v1', 'mcp_read_resource_v1'];
+const resumeFlag = process.argv.find(arg => arg.startsWith('--resume='))?.slice('--resume='.length)
+  ?? (process.argv.includes('--resume') ? process.argv[process.argv.indexOf('--resume') + 1] : undefined);
+const controlOnly = process.argv.includes('--no-session-persistence');
+const sessionId = resumeFlag ?? randomUUID();
+const actionCapabilities = ['mcp_call_result_not_for_model_v1', 'mcp_call_check_permissions_v1'];
+const capabilities = ['mcp_tool_ui_meta_v1', 'mcp_read_resource_v1', ...actionCapabilities];
+const trace = data => appendFileSync(tracePath, JSON.stringify(data) + '\n');
+const permissions = new Map();
 const connected = mcp('initialize', {
   protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fixture CLI', version: '1.0.0' },
 }).then(async ({ serverInfo }) => {
@@ -66,11 +73,12 @@ async function control({ request, request_id }) {
     case 'initialize':
       response = { commands: [], models: [], agents: [], account: {}, output_style: 'default',
         available_output_styles: [], hooks_applied: true, hook_on_failure_supported: true,
-        mcp_servers_applied: true, plugins_applied: true };
+        mcp_servers_applied: true, plugins_applied: true, capabilities: actionCapabilities };
+      if (controlOnly) trace({ kind: 'control-start', pid: process.pid, resume: resumeFlag, persistSession: false });
       break;
     case 'mcp_status':
       response = { mcpServers: await connected };
-      appendFileSync(tracePath, JSON.stringify({ kind: 'mcp_status', bytes: Buffer.byteLength(JSON.stringify(response)) }) + '\n');
+      trace({ kind: 'mcp_status', bytes: Buffer.byteLength(JSON.stringify(response)) });
       break;
     case 'mcp_read_resource':
       if (request.serverName !== (request.uri.endsWith('/remote.html') ? remoteServerName : serverName)) {
@@ -83,6 +91,24 @@ async function control({ request, request_id }) {
       if (request.uri.endsWith('/compare.html')) await finalResult;
       response = await mcp('resources/read', { uri: request.uri });
       break;
+    case 'mcp_call': {
+      if (request.tool !== 'mcp__fixture_app__private_action' || !request.result_not_for_model || !request.check_permissions) {
+        throw new Error('Expected a checked, private call to the app-only tool');
+      }
+      const permissionId = randomUUID();
+      const decision = new Promise(resolve => permissions.set(permissionId, resolve));
+      trace({ kind: 'permission-request', controlOnly, tool: request.tool });
+      emit({ type: 'control_request', request_id: permissionId, request: {
+        subtype: 'can_use_tool', tool_name: request.tool, input: request.arguments,
+        tool_use_id: `toolu_mcp_call_${permissionId}`, permission_suggestions: [],
+      } });
+      const permission = await decision;
+      if (permission?.behavior !== 'allow') throw new Error('Expected existing workspace auto-approve');
+      response = await mcp('tools/call', { name: 'private_action', arguments: permission.updatedInput });
+      trace({ kind: 'app-call', pid: process.pid, sessionId, controlOnly, tool: request.tool,
+        permission: permission.behavior, marker: response.structuredContent.marker });
+      break;
+    }
   }
   emit({ type: 'control_response', response: { subtype: 'success', request_id, response } });
 }
@@ -93,16 +119,25 @@ async function turn() {
     tools: tools.map(tool => tool.fullName), slash_commands: [], skills: [], plugins: [],
     mcp_servers: servers.map(({ name, status }) => ({ name, status })) });
   const input = { marker: 'original input' };
-  emit({ type: 'assistant', parent_tool_use_id: null, message: { id: randomUUID(), role: 'assistant', usage,
-    model: 'claude-sonnet-4-6', stop_reason: 'tool_use',
-    content: tools.map(tool => ({ type: 'tool_use', id: tool.id, name: tool.fullName, input })) } });
-  for (const tool of tools) {
-    const result = await mcp('tools/call', { name: tool.name, arguments: input });
-    const content = result.content[0].text;
-    emit({ type: 'user', parent_tool_use_id: null, tool_use_result: { ...result, content }, message: {
-      role: 'user', content: [{ type: 'tool_result', tool_use_id: tool.id, content }],
-    } });
+  async function showApps(batch) {
+    emit({ type: 'assistant', parent_tool_use_id: null, message: { id: randomUUID(), role: 'assistant', usage,
+      model: 'claude-sonnet-4-6', stop_reason: 'tool_use',
+      content: batch.map(tool => ({ type: 'tool_use', id: tool.id, name: tool.fullName, input })) } });
+    for (const tool of batch) {
+      const result = await mcp('tools/call', { name: tool.name, arguments: input });
+      const content = result.content[0].text;
+      emit({ type: 'user', parent_tool_use_id: null, tool_use_result: { ...result, content }, message: {
+        role: 'user', content: [{ type: 'tool_result', tool_use_id: tool.id, content }],
+      } });
+    }
   }
+  await showApps(tools.filter(tool => tool.name !== 'compare'));
+  const release = new URL('./release-turn', import.meta.url);
+  for (let tries = 0; !existsSync(release) && tries < 1500; tries++) await delay(20);
+  if (!existsSync(release)) throw new Error('Test did not release the fixture turn');
+  // Start the late resource only after the interactive assertions finish so
+  // the deliberately withheld reply does not exceed the capture deadline.
+  await showApps(tools.filter(tool => tool.name === 'compare'));
   await waitingForReads;
   emit({ type: 'assistant', parent_tool_use_id: null, message: { id: randomUUID(), role: 'assistant', usage,
     model: 'claude-sonnet-4-6', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Fixture turn complete' }] } });
@@ -122,7 +157,12 @@ try {
   for await (const line of createInterface({ input: process.stdin })) {
     const message = JSON.parse(line);
     if (message.type === 'control_request') void control(message).catch(fail);
+    if (message.type === 'control_response') {
+      permissions.get(message.response.request_id)?.(message.response.response);
+      permissions.delete(message.response.request_id);
+    }
     if (message.type === 'user' && !started) {
+      if (controlOnly) fail(new Error('Control-only process received a model prompt'));
       started = true;
       void turn().catch(fail);
     }

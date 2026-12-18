@@ -9,9 +9,10 @@ interface CardContentProps {
   resultText: string | null;
   fallback: ReactNode;
   anchorRef?: Ref<HTMLDivElement>;
+  messageLimitReached?: boolean;
 }
 
-export function McpAppCardContent({ display, height, resultText, fallback, anchorRef }: CardContentProps) {
+export function McpAppCardContent({ display, height, resultText, fallback, anchorRef, messageLimitReached }: CardContentProps) {
   if (!display) return fallback;
   const { serverName, serverLabel, serverSource, connectDomains, resourceDomains, blockedConnectDomains, blockedResourceDomains } = display;
   const name = serverLabel && serverLabel !== serverName ? `${serverLabel} · ${serverName}` : serverName;
@@ -35,6 +36,9 @@ export function McpAppCardContent({ display, height, resultText, fallback, ancho
           <div className="text-xs text-[var(--nim-text-muted)]">No network domains</div>
         )}
       </header>
+      {messageLimitReached && (
+        <div role="status" className="px-2 py-1 text-xs text-[var(--nim-text-muted)]">App message limit reached. Send a prompt to continue.</div>
+      )}
       {resultText !== null && (
         <pre className="px-2 py-1 m-0 select-text whitespace-pre-wrap break-words text-xs" data-testid="mcp-app-text-result">{resultText}</pre>
       )}
@@ -71,6 +75,7 @@ export function McpAppCard({ workspacePath, sessionId, callId, toolName, enabled
       anchorRef={anchor}
       resultText={resultText}
       fallback={fallback}
+      messageLimitReached={snapshot?.messageLimitReached}
     />
   );
 }

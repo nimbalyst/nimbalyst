@@ -1,4 +1,4 @@
-import type { ExtensionWidgetPromptSource, PromptActor } from '../types';
+import type { ExtensionWidgetPromptSource, McpAppPromptSource, PromptActor } from '../types';
 
 /**
  * Canonical Transcript Event Types
@@ -37,6 +37,7 @@ export interface UserMessagePayload {
   promptActor?: PromptActor;
   promptOrigin?: string;
   extensionWidget?: Pick<ExtensionWidgetPromptSource, 'extensionId' | 'toolCallId'>;
+  mcpApp?: Pick<McpAppPromptSource, 'serverName' | 'toolCallId'>;
   /**
    * In memory only: the `ai_agent_messages` row id of the prompt's input row.
    * A fork from this message uses it as its boundary (#2117).

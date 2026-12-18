@@ -24,6 +24,7 @@ import { loadForkHistory } from '../forkTranscriptHistory';
 import { database } from '../../../database/PGLiteDatabaseWorker';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { replaceDeprecatedSelection } from '@nimbalyst/runtime/ai/retiredProviders';
+import { resetMcpAppMessages } from '../mcpAppMessageLimit';
 
 /**
  * Session CRUD and the send-message entry point.
@@ -304,6 +305,7 @@ export function registerSessionHandlers(ctx: AIServiceContext): void {
   safeHandle('ai:recordPendingSubmission', async (_event, sessionId: string, prompt: string) => {
     if (!sessionId) throw new Error('ai:recordPendingSubmission requires a sessionId');
     const pending = await getPendingSubmissionStore().record(sessionId, prompt);
+    if (prompt.trim()) resetMcpAppMessages(sessionId);
     return { submissionId: pending.id };
   });
 
@@ -311,6 +313,11 @@ export function registerSessionHandlers(ctx: AIServiceContext): void {
     if (args[3]) await remoteSessions.assertLocalExecution(args[3]);
     const sessionId = args[3];
     const submissionId = (args[2] as { submissionId?: unknown } | undefined)?.submissionId;
+    const source = args[2]?.promptProvenance;
+    if (sessionId && typeof submissionId !== 'string' && typeof args[1] === 'string' && args[1].trim() &&
+        !args[2]?.promptOrigin && source?.actor === 'human' && source.origin === 'composer') {
+      resetMcpAppMessages(sessionId);
+    }
     try {
       return await ctx.sendMessageHandler!(...args);
     } finally {

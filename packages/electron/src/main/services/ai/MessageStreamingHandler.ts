@@ -1201,18 +1201,20 @@ export class MessageStreamingHandler {
     this.installListener(provider, 'askUserQuestion:cancelled', askUserQuestionListeners.onCancelled);
 
     // Listen for tool permission requests and forward to renderer
-    const onToolPermissionPending = async (data: { requestId: string; sessionId: string; workspacePath: string; request: any; timestamp: number }) => {
+    const onToolPermissionPending = async (data: { requestId: string; sessionId: string; workspacePath: string; request: any; timestamp: number; controlOnly?: boolean }) => {
       logger.main.info('[AIService] Tool permission requested:', data.requestId);
       safeSend(event, 'ai:toolPermission', data);
       openPrompt(data.sessionId, data.requestId, 'approval');
 
       // Update session status so all windows show the pending indicator
-      getSessionStateManager().updateActivity({
-        sessionId: data.sessionId,
-        status: 'waiting_for_input',
-      }).catch((err) => {
-        logger.main.error('[AIService] Failed to update session status to waiting_for_input:', err);
-      });
+      if (!data.controlOnly) {
+        getSessionStateManager().updateActivity({
+          sessionId: data.sessionId,
+          status: 'waiting_for_input',
+        }).catch((err) => {
+          logger.main.error('[AIService] Failed to update session status to waiting_for_input:', err);
+        });
+      }
 
       // Play permission request sound (don't block on async title lookup)
       const soundService = SoundNotificationService.getInstance();
@@ -1230,11 +1232,13 @@ export class MessageStreamingHandler {
     this.installListener(provider, 'toolPermission:pending', onToolPermissionPending);
 
     // Listen for tool permission resolved and forward to renderer
-    const onToolPermissionResolved = (data: { requestId: string; sessionId: string; response: any; timestamp: number }) => {
+    const onToolPermissionResolved = (data: { requestId: string; sessionId: string; response: any; timestamp: number; controlOnly?: boolean }) => {
       logger.main.info('[AIService] Tool permission resolved:', data.requestId);
       safeSend(event, 'ai:toolPermissionResolved', { ...data, workspacePath: effectiveWorkspacePath });
       resolvePrompt(data.sessionId, data.requestId);
-      if (hasOpenPrompts(data.sessionId)) return;
+      // A permission response for a control-only query must not create a
+      // streaming turn or keep queued prompts waiting for a completion event.
+      if (data.controlOnly || hasOpenPrompts(data.sessionId)) return;
 
       // Update session status back to running so all windows clear the pending indicator
       getSessionStateManager().updateActivity({

@@ -15,9 +15,11 @@ import { agentCapabilitiesForProviderType } from '@nimbalyst/runtime/ai/server/a
 import { safeSend } from '../aiServiceUtils';
 import { cancelTurnSetup } from '../turnSetupStages';
 import { stopSessionQueuedWork } from '../stopSessionQueuedWork';
+import { cancelMcpAppActions } from '@nimbalyst/runtime/ai/server/providers/claudeCode/mcpAppActions';
 import { beginSessionStop } from '../sessionStopGeneration';
 import { claudeCliTypingSettled } from '../claudeCliTurnTracker';
 import type { AIServiceContext } from './AIServiceContext';
+import { resetMcpAppMessages } from '../mcpAppMessageLimit';
 
 /**
  * Stopping and compacting an in-flight turn.
@@ -56,7 +58,9 @@ export function registerTurnControlHandlers(ctx: AIServiceContext): void {
       return { delivered: false };
     }
     try {
-      return await provider.steerCurrentTurn(sessionId, message);
+      const result = await provider.steerCurrentTurn(sessionId, message);
+      if (result.delivered) resetMcpAppMessages(sessionId);
+      return result;
     } catch (error) {
       logger.main.warn(`[AIService] steerCurrentTurn failed for session ${sessionId} (#1978):`, error);
       return { delivered: false };
@@ -175,6 +179,7 @@ export async function cancelSessionRequest(
   // the session while it is held; see sessionStopEventOrder.md.
   const endStop = beginSessionStop(sessionId);
   try {
+    cancelMcpAppActions(sessionId);
     return await runSessionStop(ctx, sessionId, chunksReceived);
   } finally {
     endStop();

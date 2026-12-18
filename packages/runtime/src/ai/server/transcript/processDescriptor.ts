@@ -12,7 +12,7 @@ import type { ITranscriptEventStore, TranscriptEvent } from './types';
 import type { CanonicalEventDescriptor, UserMessageDescriptor } from './parsers/IRawMessageParser';
 import type { RawMessage } from './TranscriptTransformer';
 import { reconcileClaudeCommitProposal, reconcileCodexCommitProposal } from './reconcileCodexCommitProposal';
-import { extensionWidgetPromptPrefix, getExtensionWidgetPromptSource } from '../promptAttribution';
+import { extensionWidgetPromptPrefix, getExtensionWidgetPromptSource, getMcpAppPromptSource, mcpAppPromptPrefix } from '../promptAttribution';
 import {
   CODEX_UNBOUND_EXTENSION_HOST_ALIAS_PREFIX, codexExtensionToolTurnAlias, extensionToolWaitAlias,
   type ExtensionToolInteraction,
@@ -30,6 +30,15 @@ function stampPromptSource(desc: UserMessageDescriptor, msg: RawMessage): void {
   // The input row's id is the fork point when the user forks from this prompt (#2117).
   if (msg.id > 0) desc.rawMessageId = msg.id;
   if (!msg.metadata) return;
+  const app = getMcpAppPromptSource(msg.metadata.promptProvenance);
+  if (app) {
+    desc.promptActor = app.actor;
+    desc.promptOrigin = app.origin;
+    desc.mcpApp = { serverName: app.serverName, toolCallId: app.toolCallId };
+    const prefix = `${mcpAppPromptPrefix(app.serverName)}\n`;
+    if (desc.text.startsWith(prefix)) desc.text = desc.text.slice(prefix.length);
+    return;
+  }
   const widget = getExtensionWidgetPromptSource(msg.metadata.promptProvenance);
   if (widget) {
     desc.promptActor = widget.actor;
@@ -158,6 +167,7 @@ export async function processDescriptor(
         promptActor: desc.promptActor,
         promptOrigin: desc.promptOrigin,
         extensionWidget: desc.extensionWidget,
+        mcpApp: desc.mcpApp,
         rawMessageId: desc.rawMessageId,
       });
     }

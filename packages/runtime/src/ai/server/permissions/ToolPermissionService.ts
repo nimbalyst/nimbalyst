@@ -296,7 +296,7 @@ export class ToolPermissionService {
    * @param requestId - Request ID to reject
    * @param error - Error to reject with
    */
-  rejectPermission(requestId: string, error: Error): void {
+  rejectPermission(requestId: string, error: Error): boolean {
     const pending = this.pendingPermissions.get(requestId);
     if (pending) {
       pending.reject(error);
@@ -305,7 +305,9 @@ export class ToolPermissionService {
         requestId,
         error: error.message,
       });
+      return true;
     }
+    return false;
   }
 
   /**
@@ -419,6 +421,9 @@ export class ToolPermissionService {
     signal: AbortSignal;
     /** Name of the teammate requesting permission (undefined for lead agent) */
     teammateName?: string;
+    /** The SDK is handling an app action without a model turn. */
+    controlOnly?: boolean;
+    beginApprovalWait?: () => (() => void) | undefined;
     /**
      * The caller already decided the user must answer. 'escalated' skips the bypass-all
      * shortcut (#1740); 'hook-ask' also skips the allow-edits shortcut and every remembered
@@ -440,6 +445,7 @@ export class ToolPermissionService {
       warnings = [],
       signal,
       teammateName,
+      controlOnly,
       requiresUserDecision,
     } = options;
 
@@ -498,6 +504,7 @@ export class ToolPermissionService {
     }
 
     const rawCommand = toolName === 'Bash' ? toolInput?.command || '' : toolDescription;
+    if (signal?.aborted) throw new Error(PERMISSION_ABORTED_MESSAGE);
 
     this.securityLogger('[ToolPermissionService] Requesting tool permission', {
       requestId,
@@ -557,6 +564,8 @@ export class ToolPermissionService {
       }
     });
 
+    // Pause a checked app action only now that a human decision is needed.
+    const endApprovalWait = options.beginApprovalWait?.();
     // Emit pending event for UI
     this.emit('toolPermission:pending', {
       requestId,
@@ -564,6 +573,7 @@ export class ToolPermissionService {
       workspacePath,
       request,
       teammateName,
+      ...(controlOnly && { controlOnly }),
       timestamp: Date.now(),
     });
 
@@ -574,7 +584,7 @@ export class ToolPermissionService {
 
     try {
       // Wait for user response
-      const response = constrainPermissionResponse(await responsePromise, options);
+      const response = constrainPermissionResponse(await responsePromise.finally(endApprovalWait), options);
 
       this.securityLogger('[ToolPermissionService] User response received', {
         toolName,
@@ -627,6 +637,7 @@ export class ToolPermissionService {
         requestId,
         sessionId,
         response,
+        ...(controlOnly && { controlOnly }),
         timestamp: Date.now(),
       });
 
@@ -637,6 +648,7 @@ export class ToolPermissionService {
         requestId,
         sessionId,
         response: { decision: 'deny', scope: 'once' },
+        ...(controlOnly && { controlOnly }),
         timestamp: Date.now(),
       });
       this.securityLogger('[ToolPermissionService] Permission request failed', {

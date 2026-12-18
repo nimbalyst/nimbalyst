@@ -18,6 +18,8 @@
  */
 
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { EventEmitter } from 'node:events';
+import type { Options } from '@anthropic-ai/claude-agent-sdk';
 
 vi.mock('electron', async () => ({
   app: { ...(await import('../../../../../../electron/test-stubs/privateUserData')).testApp, isPackaged: false },
@@ -53,7 +55,9 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
 
 import os from 'os';
 import { ClaudeCodeProvider } from '../ClaudeCodeProvider';
-import { mcpAppRecords } from '../claudeCode/mcpAppCapture';
+import { mcpAppRecords, mcpAppServerIdentity, type McpAppRecord, type McpAppServer } from '../claudeCode/mcpAppCapture';
+import * as mcpAppControl from '../claudeCode/mcpAppControlQuery';
+import { mcpAppActionsForSession } from '../claudeCode/mcpAppActions';
 import { ClaudeCodeTranscriptAdapter } from '../claudeCode/ClaudeCodeTranscriptAdapter';
 import type { StreamChunk } from '../../types';
 import { AISessionsRepository } from '../../../../storage/repositories/AISessionsRepository';
@@ -134,6 +138,58 @@ async function makeProvider(): Promise<{ provider: ClaudeCodeProvider; stubs: St
   return { provider, stubs };
 }
 
+it('rebuilds a resumed control query and preserves the workspace auto-approve decision', async () => {
+  const { provider } = await makeProvider();
+  const sessionId = 'mcp-app-permission-session';
+  const workspacePath = os.tmpdir();
+  const server: McpAppServer = {
+    name: 'fixture', status: 'connected', source: 'project', config: { type: 'stdio', command: 'fixture' },
+    tools: [{ name: 'private_action', _meta: { ui: { visibility: ['app'] } } }],
+  };
+  const record = { sessionId, workspacePath, callId: 'call', serverName: server.name, serverIdentity: mcpAppServerIdentity(server) } as McpAppRecord;
+  const snapshot = vi.fn(async () => ({ fixture: { command: 'fixture' } }));
+  const internals = provider as unknown as Record<string, unknown>;
+  Object.assign(internals, {
+    mcpAppSessionId: sessionId, mcpAppToolsAvailable: true, mcpAppExecutable: '/fake/claude',
+    mcpConfigService: { getMcpServersConfig: snapshot },
+    sessions: { ...internals.sessions as object, getSessionId: () => 'resumed-conversation', clear: vi.fn() },
+  });
+  AISessionsRepository.setStore({ get: async () => ({ sessionId, provider: 'claude-code', workspacePath, mode: 'agent' }) } as never);
+  ClaudeCodeProvider.setTrustChecker(() => ({ trusted: true, mode: 'bypass-all' }));
+  const open = vi.spyOn(mcpAppControl, 'openMcpAppControlQuery').mockImplementation(async (built, signal, attach) => {
+    expect(built.options).toMatchObject({ resume: 'resumed-conversation', permissionMode: 'default', mcpServers: { fixture: { command: 'fixture' } } });
+    expect(built.options.hooks).not.toHaveProperty('PostToolBatch');
+    const prompt = built.promptInput[Symbol.asyncIterator]().next();
+    built.promptController.end('test');
+    expect(await prompt).toMatchObject({ done: true });
+    attach(async () => {});
+    return {
+      capabilities: ['mcp_call_result_not_for_model_v1', 'mcp_call_check_permissions_v1'],
+      query: {
+        mcpServerStatus: async () => [server], reconnectMcpServer: async () => {},
+        request: async (request: { tool: string; arguments: Record<string, unknown>; check_permissions: boolean }) => {
+          expect(request.check_permissions).toBe(true);
+          const decision = await built.options.canUseTool!(request.tool, request.arguments, {
+            signal, toolUseID: 'toolu_private_action', requestId: 'private_action_permission',
+          });
+          expect(decision).toEqual({ behavior: 'allow', updatedInput: { selected: true } });
+          return { response: { content: [{ type: 'text', text: 'app response' }] } };
+        },
+      },
+    };
+  });
+  try {
+    await expect(provider.callAppTool(record, { name: 'private_action', arguments: { selected: true } }, () => {}, new AbortController().signal))
+      .resolves.toEqual({ content: [{ type: 'text', text: 'app response' }] });
+    expect(snapshot).toHaveBeenCalledWith({ sessionId, workspacePath, profile: 'standard' });
+    expect(open).toHaveBeenCalledOnce();
+  } finally {
+    provider.abort();
+    open.mockRestore();
+    ClaudeCodeProvider.setTrustChecker(null);
+  }
+});
+
 /** Drop volatile fields so the sequence is comparable across runs. */
 function normalize(chunks: StreamChunk[]): unknown[] {
   return chunks.map((chunk) => {
@@ -176,6 +232,247 @@ const INIT_CHUNK = {
   mcp_servers: [],
   tools: [],
 };
+
+const APP_CAPABILITIES = ['mcp_tool_ui_meta_v1', 'mcp_read_resource_v1', 'mcp_call_result_not_for_model_v1', 'mcp_call_check_permissions_v1'];
+const APP_SERVER: McpAppServer = {
+  name: 'fixture', status: 'connected', config: { type: 'stdio', command: 'fixture' },
+  tools: [{ name: 'show', _meta: { ui: { resourceUri: 'ui://fixture/view', visibility: ['model', 'app'] } } }],
+};
+
+function saveEarlierApp(sessionId: string) {
+  const scope = { sessionId, callId: 'earlier-app', workspacePath: os.tmpdir(), toolName: 'mcp__fixture__show' };
+  const record: McpAppRecord = {
+    ...scope, serverName: APP_SERVER.name, serverIdentity: mcpAppServerIdentity(APP_SERVER),
+    serverTransport: 'stdio', resourceUri: 'ui://fixture/view', html: '<p>Fixture</p>', input: {}, result: { content: [] },
+  };
+  mcpAppRecords.publish(mcpAppRecords.begin(scope, Symbol())!, record);
+  return record;
+}
+
+function setAppSession(provider: ClaudeCodeProvider, sessionId: string) {
+  const internals = provider as unknown as Record<string, unknown>;
+  Object.assign(internals, {
+    mcpAppSessionId: sessionId, mcpAppToolsAvailable: true, mcpAppExecutable: '/fake/claude',
+    mcpConfigService: { getMcpServersConfig: async () => ({}) },
+    sessions: { ...internals.sessions as object, getSessionId: () => 'fixture-resume' },
+  });
+  const session = { provider: 'claude-code', workspacePath: os.tmpdir(), worktreePath: os.tmpdir(), mode: 'agent' };
+  AISessionsRepository.setStore({ get: async () => ({ ...session }) } as never);
+  return session;
+}
+
+function appPipe(request: (body: any) => Promise<unknown>) {
+  return { capabilities: APP_CAPABILITIES, query: { mcpServerStatus: async () => [APP_SERVER], reconnectMcpServer: async () => {}, request } };
+}
+
+it('resolves queued app calls against the worktree and mode current at dispatch', async () => {
+  const { provider } = await makeProvider();
+  const sessionId = 'mcp-app-fresh-policy';
+  const session = setAppSession(provider, sessionId);
+  const record = saveEarlierApp(sessionId);
+  const first = Promise.withResolvers<void>();
+  const executing = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  const close = vi.fn(async () => {});
+  const open = vi.spyOn(mcpAppControl, 'openMcpAppControlQuery').mockImplementation(async ({ options }, _signal, attach) => {
+    attach(close);
+    return appPipe(async ({ arguments: args }) => {
+      calls.push(`${options.cwd}:${options.permissionMode}`);
+      if (args.first) { executing.resolve(); await first.promise; }
+      return { response: { content: [] } };
+    });
+  });
+  const call = (isFirst: boolean) => provider.callAppTool(record, { name: 'show', arguments: { first: isFirst } }, () => {}, new AbortController().signal);
+  try {
+    const running = call(true);
+    await executing.promise;
+    const queued = call(false);
+    session.worktreePath = '/new-worktree';
+    session.mode = 'planning';
+    first.resolve();
+    await Promise.all([running, queued]);
+    expect(calls).toEqual([`${os.tmpdir()}:default`, '/new-worktree:plan']);
+    expect(close).toHaveBeenCalledOnce();
+  } finally {
+    provider.abort();
+    mcpAppRecords.revokeSession(sessionId);
+    open.mockRestore();
+  }
+});
+
+it('holds the control lane after a normal iterator error until the child emits exit', async () => {
+  const { provider } = await makeProvider();
+  const sessionId = 'nimbalyst-session-1';
+  setAppSession(provider, sessionId);
+  const record = saveEarlierApp(sessionId);
+  const child = Object.assign(new EventEmitter(), {
+    pid: 123, exitCode: null, signalCode: null,
+  });
+  let iteratorFailed = false;
+  queryMock.mockImplementation(({ options }: { options: Options & {
+    onProcessSpawned: (pid: number) => void; onProcessExit: (code: number | null) => void;
+  } }) => {
+    expect(options.spawnClaudeCodeProcess).toBeUndefined();
+    options.onProcessSpawned(child.pid);
+    child.once('exit', options.onProcessExit);
+    return Object.assign(scriptQuery([
+      { ...INIT_CHUNK, session_id: 'fixture-resume', capabilities: APP_CAPABILITIES },
+      () => { iteratorFailed = true; throw new Error('synthetic iterator read error'); },
+    ]), appPipe(async () => ({ response: { content: [] } })).query);
+  });
+  const open = vi.spyOn(mcpAppControl, 'openMcpAppControlQuery').mockImplementation(async (_built, _signal, attach) => {
+    attach(async () => {});
+    return appPipe(async () => ({ response: { content: [] } }));
+  });
+  try {
+    await runTurn(provider, 'normal turn throws');
+    expect(iteratorFailed).toBe(true);
+    const pending = provider.callAppTool(record, { name: 'show' }, () => {}, new AbortController().signal);
+    void pending.catch(() => {});
+    await new Promise(resolve => setImmediate(resolve));
+    expect(open).not.toHaveBeenCalled();
+    expect(child.exitCode).toBeNull();
+    expect(child.signalCode).toBeNull();
+    child.emit('exit', 1, null);
+    await expect(pending).resolves.toEqual({ content: [] });
+    expect(open).toHaveBeenCalledOnce();
+  } finally {
+    child.emit('exit', 1, null);
+    provider.abort();
+    mcpAppRecords.revokeSession(sessionId);
+    open.mockRestore();
+    queryMock.mockReset();
+  }
+});
+
+it('keeps the SDK default process lifecycle for a normal turn with no app', async () => {
+  const { provider } = await makeProvider();
+  queryMock.mockReturnValue(scriptQuery([INIT_CHUNK]));
+  await runTurn(provider, 'plain normal turn');
+  const options: Options = queryMock.mock.lastCall?.[0].options;
+  expect(options.spawnClaudeCodeProcess).toBeUndefined();
+});
+
+it('waits 500 ms before opening control when the SDK reports neither spawn nor exit', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const { provider } = await makeProvider();
+  const sessionId = 'nimbalyst-session-1';
+  setAppSession(provider, sessionId);
+  const record = saveEarlierApp(sessionId);
+  queryMock.mockReturnValue(Object.assign(
+    scriptQuery([{ ...INIT_CHUNK, session_id: 'fixture-resume', capabilities: APP_CAPABILITIES }]),
+    appPipe(async () => ({ response: { content: [] } })).query,
+  ));
+  const open = vi.spyOn(mcpAppControl, 'openMcpAppControlQuery').mockImplementation(async (_built, _signal, attach) => {
+    attach(async () => {});
+    return appPipe(async () => ({ response: { content: [] } }));
+  });
+  try {
+    await runTurn(provider, 'normal turn without process callbacks');
+    const pending = provider.callAppTool(record, { name: 'show' }, () => {}, new AbortController().signal);
+    void pending.catch(() => {});
+    await vi.advanceTimersByTimeAsync(499);
+    expect(open).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(pending).resolves.toEqual({ content: [] });
+    expect(open).toHaveBeenCalledOnce();
+  } finally {
+    provider.abort();
+    mcpAppRecords.revokeSession(sessionId);
+    open.mockRestore();
+    queryMock.mockReset();
+    vi.useRealTimers();
+  }
+});
+
+it('provider abort preserves ready apps from earlier queries and closes an idle control', async () => {
+  const { provider } = await makeProvider();
+  const sessionId = 'mcp-app-abort';
+  setAppSession(provider, sessionId);
+  const record = saveEarlierApp(sessionId);
+  const close = vi.fn(async () => {});
+  const lane = mcpAppActionsForSession(sessionId);
+  try {
+    await lane.call(record, { name: 'show' }, () => {}, async () => ({ key: 'agent', start: async (_signal, attach) => {
+      attach(close);
+      return appPipe(async () => ({ response: { content: [] } }));
+    } }));
+    provider.abort();
+    expect(close).toHaveBeenCalledOnce();
+    expect(provider.getStopCount()).toBe(1);
+    expect(mcpAppRecords.get(sessionId, record.callId)).toBe(record);
+  } finally {
+    mcpAppRecords.revokeSession(sessionId);
+  }
+});
+
+it('provider abort cancels app calls admitted before control initialization completes', async () => {
+  const { provider } = await makeProvider();
+  const sessionId = 'mcp-app-abort-initialize';
+  setAppSession(provider, sessionId);
+  const record = saveEarlierApp(sessionId);
+  const started = Promise.withResolvers<void>();
+  const initialized = Promise.withResolvers<void>();
+  const request = vi.fn(async () => ({ response: { content: [] } }));
+  const open = vi.spyOn(mcpAppControl, 'openMcpAppControlQuery').mockImplementation(async (_built, _signal, attach) => {
+    attach(async () => {});
+    started.resolve();
+    await initialized.promise;
+    return appPipe(request);
+  });
+  const call = () => provider.callAppTool(record, { name: 'show' }, () => {}, new AbortController().signal);
+  try {
+    const initializing = call().catch(error => error.message);
+    await started.promise;
+    const queued = call().catch(error => error.message);
+    provider.abort();
+    initialized.resolve();
+    expect(await Promise.all([initializing, queued])).toEqual(['MCP App actions were stopped', 'MCP App actions were stopped']);
+    expect(request).not.toHaveBeenCalled();
+    expect(mcpAppRecords.get(sessionId, record.callId)).toBe(record);
+    await expect(call()).resolves.toEqual({ content: [] });
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledOnce();
+  } finally {
+    initialized.resolve();
+    provider.abort();
+    mcpAppRecords.revokeSession(sessionId);
+    open.mockRestore();
+  }
+});
+
+it('provider abort revokes the active query generation and preserves the earlier one', async () => {
+  const { provider } = await makeProvider();
+  const sessionId = 'nimbalyst-session-1';
+  setAppSession(provider, sessionId);
+  const earlier = saveEarlierApp(sessionId);
+  const ending = Promise.withResolvers<void>();
+  const currentId = 'current-app';
+  queryMock.mockReturnValue({
+    ...appPipe(async () => ({ response: { content: [] } })).query,
+    readMcpResource: async () => ({ contents: [{ uri: 'ui://fixture/view', mimeType: 'text/html;profile=mcp-app', text: '<p>Current</p>' }] }),
+    close: () => {},
+    async *[Symbol.asyncIterator]() {
+      yield { ...INIT_CHUNK, session_id: 'fixture-resume', capabilities: APP_CAPABILITIES, mcp_servers: [{ name: 'fixture' }] };
+      yield { type: 'assistant', message: { id: 'fixture-tool', content: [{ type: 'tool_use', id: currentId, name: 'mcp__fixture__show', input: {} }] } };
+      yield { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: currentId, content: 'Ready' }] } };
+      await ending.promise;
+    },
+  });
+  const running = runTurn(provider, 'Show a second app');
+  void running.catch(() => {});
+  try {
+    await vi.waitFor(() => expect(mcpAppRecords.get(sessionId, currentId)?.html).toBe('<p>Current</p>'));
+    provider.abort();
+    expect(mcpAppRecords.get(sessionId, currentId)).toBeUndefined();
+    expect(mcpAppRecords.get(sessionId, earlier.callId)).toBe(earlier);
+  } finally {
+    ending.resolve();
+    await running;
+    mcpAppRecords.revokeSession(sessionId);
+    queryMock.mockReset();
+  }
+});
 
 describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
   beforeEach(() => {

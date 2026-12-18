@@ -4,8 +4,8 @@ import { resolve } from 'node:path';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { TranscriptMigrationRepository } from '@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository';
 import { extensionMcpToolFullName, isEligibleExtensionTranscriptWidget, sanitizeExtensionMcpToolName } from '@nimbalyst/runtime/ai/server/services/mcpTopology';
-import { getExtensionWidgetPromptSource } from '@nimbalyst/runtime/ai/server/promptAttribution';
-import type { DocumentContext, ExtensionWidgetPromptSource } from '@nimbalyst/runtime/ai/server/types';
+import { getExtensionWidgetPromptSource, getMcpAppPromptSource } from '@nimbalyst/runtime/ai/server/promptAttribution';
+import type { DocumentContext, ExtensionWidgetPromptSource, McpAppPromptSource } from '@nimbalyst/runtime/ai/server/types';
 import type { ToolCallPayload, ToolCallRawReference } from '@nimbalyst/runtime/ai/server/transcript/types';
 import type { ExtensionToolInteraction } from '@nimbalyst/runtime/ai/server/transcript/parsers/extensionToolRows';
 import { getAvailableExtensionTools, getBackendToolCatalogForWorkspace } from '../../../mcp/mcpWorkspaceResolver';
@@ -21,6 +21,12 @@ import { type AIServiceContext } from './AIServiceContext';
 import { getSessionStateManager } from '@nimbalyst/runtime/ai/server/SessionStateManager';
 import { remoteSessions } from '../remoteSessions';
 import { canDispatchIntoDrain } from '../drainFollowUp';
+import { runMcpAppFrameAction } from '../../../protocols/mcpAppShell';
+import type { McpAppCall } from '../../../../shared/mcpAppDisplay';
+import { reserveMcpAppMessage, resetMcpAppMessages } from '../mcpAppMessageLimit';
+import { sessionStopGeneration, stoppedSince } from '../sessionStopGeneration';
+
+const MAX_MCP_APP_MESSAGE_BYTES = 64 * 1024;
 
 /**
  * Queued-prompt lifecycle: claim, complete, fail, list, create, delete, and the
@@ -107,12 +113,14 @@ export function registerQueuedPromptHandlers(ctx: AIServiceContext): void {
     const pending = await queueStore.listPending(sessionId);
     return pending.map(p => {
       const widget = getExtensionWidgetPromptSource(p.documentContext?.promptProvenance);
+      const app = getMcpAppPromptSource(p.documentContext?.promptProvenance);
       return {
         id: p.id,
         prompt: p.prompt,
         timestamp: p.createdAt,
         attachments: p.attachments,
         ...(widget && { widgetSender: { extensionId: widget.extensionId } }),
+        ...(app && { mcpAppSender: { serverName: app.serverName } }),
       };
     });
   });
@@ -123,12 +131,18 @@ export function registerQueuedPromptHandlers(ctx: AIServiceContext): void {
     prompt: string,
     attachments?: any[],
     documentContext?: DocumentContext,
-    widget?: { provenance: ExtensionWidgetPromptSource; session: { provider?: string; workspacePath: string } },
+    source?: {
+      provenance: ExtensionWidgetPromptSource | McpAppPromptSource;
+      session: { provider?: string; workspacePath: string };
+      assertCurrent?: () => void;
+      onAdmitted?: () => void;
+    },
   ) {
     await remoteSessions.assertLocalExecution(sessionId);
     const { getQueuedPromptsStore } = await import('../../RepositoryManager');
     const queueStore = getQueuedPromptsStore();
-    if (widget && !getExtensionEnabled(widget.provenance.extensionId)) {
+    source?.assertCurrent?.();
+    if (source?.provenance.actor === 'extension' && !getExtensionEnabled(source.provenance.extensionId)) {
       throw new Error('This extension is disabled.');
     }
 
@@ -140,27 +154,33 @@ export function registerQueuedPromptHandlers(ctx: AIServiceContext): void {
       promptProvenance: {
         actor: 'human' as const,
         origin: 'composer' as const,
-        ...(widget?.provenance ?? documentContext?.promptProvenance),
+        ...(source?.provenance ?? documentContext?.promptProvenance),
         queuedPromptId: promptId,
       },
     };
 
-    const created = await queueStore.create({
+    const input = {
       id: promptId,
       sessionId,
       prompt,
       attachments,
       documentContext: queuedDocumentContext,
-    });
+    };
+    const created = source?.assertCurrent ? await queueStore.create(input, source.assertCurrent) : await queueStore.create(input);
+    source?.onAdmitted?.();
+    source?.assertCurrent?.();
+    const { actor, origin } = queuedDocumentContext.promptProvenance;
+    if (actor === 'human' && origin === 'composer' && typeof prompt === 'string' && prompt.trim()) resetMcpAppMessages(sessionId);
 
     logger.main.info(`[AIService] createQueuedPrompt: created ${promptId} for session ${sessionId}`);
 
     // Mirror the new depth to mobile so a desktop-queued prompt shows there too.
     await ctx.publishQueueStateToSync(sessionId);
+    source?.assertCurrent?.();
 
     // Look up the session once (lightweight — no message log) for both the
     // analytics event and the claude-code-cli idle-flush kick below.
-    let queuedSession: { provider?: string; workspacePath?: string } | null = widget?.session ?? null;
+    let queuedSession: { provider?: string; workspacePath?: string } | null = source?.session ?? null;
     if (!queuedSession) {
       try {
         queuedSession = await AISessionsRepository.get(sessionId);
@@ -196,8 +216,8 @@ export function registerQueuedPromptHandlers(ctx: AIServiceContext): void {
     // takes this prompt on its live query now, not when the task finishes.
     if (queuedSession?.provider === 'claude-code' && queuedSession.workspacePath && canDispatchIntoDrain(sessionId)) {
       void ctx.driveQueuedPrompts(sessionId, queuedSession.workspacePath, 'drain-follow-up');
-    } else if (widget && queuedSession?.provider !== 'claude-code-cli' && queuedSession?.workspacePath) {
-      // The widget may unmount before the renderer observes the queue change.
+    } else if (source && queuedSession?.provider !== 'claude-code-cli' && queuedSession?.workspacePath) {
+      // The sender may unmount before the renderer observes the queue change.
       void ctx.driveQueuedPrompts(sessionId, queuedSession.workspacePath, 'renderer-trigger');
     }
 
@@ -247,8 +267,53 @@ export function registerQueuedPromptHandlers(ctx: AIServiceContext): void {
     if (provenance?.actor === 'extension' || provenance?.origin === 'extension-widget') {
       throw new Error('Widget messages require a transcript tool call.');
     }
+    if (provenance?.actor === 'mcp-app' || provenance?.origin === 'mcp-app') {
+      throw new Error('MCP App messages require a live app frame.');
+    }
     return createQueuedPrompt(event, sessionId, prompt, attachments, documentContext);
   });
+
+  safeHandle('mcp-app:message', (event, call: McpAppCall, handle: string, message: {
+    role?: unknown; content?: { type?: unknown; text?: unknown }[];
+  }) => runMcpAppFrameAction(event, call, handle, async (record, assertFrameCurrent) => {
+    const generation = sessionStopGeneration(record.sessionId);
+    const assertCurrent = () => {
+      assertFrameCurrent();
+      if (stoppedSince(record.sessionId, generation)) throw new Error('MCP App message was stopped before it could be queued');
+    };
+    assertCurrent();
+    if (message?.role !== 'user' || !Array.isArray(message.content) ||
+        !message.content.every(block => block?.type === 'text' && typeof block.text === 'string') ||
+        Buffer.byteLength(JSON.stringify(message.content)) > MAX_MCP_APP_MESSAGE_BYTES) {
+      throw new Error('Invalid or oversized MCP App message');
+    }
+    const prompt = message.content.map(block => block.text).join('\n');
+    if (!prompt.trim()) throw new Error('An MCP App message requires text');
+    const session = await AISessionsRepository.get(record.sessionId);
+    assertCurrent();
+    if (session?.provider !== 'claude-code' || session.isArchived || !session.workspacePath ||
+        (session.worktreeProjectPath || session.workspacePath) !== record.workspacePath) {
+      throw new Error('This Claude Code session is unavailable');
+    }
+    const undo = reserveMcpAppMessage(record.sessionId);
+    if (!undo) {
+      event.sender.send('mcp-app:message-limit', { sessionId: record.sessionId, handle });
+      return { isError: true };
+    }
+    let admitted = false;
+    try {
+      await createQueuedPrompt(event, record.sessionId, prompt, undefined, undefined, {
+        provenance: { actor: 'mcp-app', origin: 'mcp-app', serverName: record.serverName, toolCallId: record.callId },
+        session: { workspacePath: session.workspacePath, provider: session.provider },
+        assertCurrent,
+        onAdmitted: () => { admitted = true; },
+      });
+    } catch (error) {
+      if (!admitted) undo();
+      throw error;
+    }
+    return {};
+  }));
 
   safeHandle('ai:queueExtensionWidgetMessage', async (event, sessionId: string, scope: {
     rawReference: ToolCallRawReference;

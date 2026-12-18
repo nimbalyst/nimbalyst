@@ -76,6 +76,8 @@ vi.mock('../../../tray/TrayManager', () => ({ TrayManager: { getInstance: () => 
 import { registerInitHandlers } from '../ipc/registerInitHandlers';
 import { registerSessionHandlers } from '../ipc/registerSessionHandlers';
 import { registerQueuedPromptHandlers } from '../ipc/registerQueuedPromptHandlers';
+import * as mcpAppShell from '../../../protocols/mcpAppShell';
+import { McpAppApproval } from '@nimbalyst/runtime/ai/server/providers/claudeCode/mcpAppActions';
 import { registerInteractivePromptHandlers } from '../ipc/registerInteractivePromptHandlers';
 import { registerTurnControlHandlers } from '../ipc/registerTurnControlHandlers';
 import { registerSettingsHandlers } from '../ipc/registerSettingsHandlers';
@@ -103,6 +105,9 @@ import { AnalyticsService } from '../../analytics/AnalyticsService';
 import { AIService } from '../AIService';
 import { logger } from '../../../utils/logger';
 import { resetPushOutcomeWarnings } from '@nimbalyst/runtime/sync/pushOutcome';
+import { ClaudeCodeProvider } from '@nimbalyst/runtime/ai/server/providers/ClaudeCodeProvider';
+import { mcpAppRecords } from '@nimbalyst/runtime/ai/server/providers/claudeCode/mcpAppCapture';
+import { sessionStopGeneration } from '../sessionStopGeneration';
 
 /**
  * A context whose every member throws when called. Registration must only
@@ -152,6 +157,7 @@ const EXPECTED_CHANNELS: Record<string, string[]> = {
     'ai:failQueuedPrompt',
     'ai:listPendingPrompts',
     'ai:createQueuedPrompt',
+    'mcp-app:message',
     'ai:queueExtensionWidgetMessage',
     'ai:deleteQueuedPrompt',
     'ai:triggerQueueProcessing',
@@ -259,12 +265,12 @@ describe('AIService IPC registrars', () => {
     });
   }
 
-  it('registers all 72 channels across the modules, with no duplicates', () => {
+  it('registers all 73 channels across the modules, with no duplicates', () => {
     for (const register of Object.values(REGISTRARS)) {
       register(stubContext);
     }
-    expect(registered).toHaveLength(72);
-    expect(new Set(registered).size).toBe(72);
+    expect(registered).toHaveLength(73);
+    expect(new Set(registered).size).toBe(73);
   });
 });
 
@@ -414,6 +420,58 @@ describe('extension widget queued messages', () => {
     }
   });
 
+  it('queues a frame message under its app identity and dispatches it separately from typed text', async () => {
+    const fixture = await setup(true);
+    const serverName = 'fixture.app';
+    const record = { sessionId: target, workspacePath, callId, serverName } as never;
+    const authorize = vi.spyOn(mcpAppShell, 'runMcpAppFrameAction').mockImplementation(async (_event, _call, _handle, run) =>
+      run(record, () => {}, new AbortController().signal));
+    try {
+      await fixture.enqueueAppMessage({ role: 'user', content: [{ type: 'text', text: 'App message' }] });
+      await fixture.enqueueTyped('Typed text');
+      expect(await fixture.list(target)).toEqual([
+        expect.objectContaining({ prompt: 'App message', mcpAppSender: { serverName } }),
+        expect.objectContaining({ prompt: 'Typed text' }),
+      ]);
+      expect((await fixture.queue.listPending(target))[0].documentContext?.promptProvenance).toMatchObject({
+        actor: 'mcp-app', origin: 'mcp-app', serverName, toolCallId: callId,
+      });
+      expect(await fixture.list(other)).toEqual([]);
+      await fixture.firstDrive();
+      fixture.kick();
+      await vi.waitFor(() => expect(fixture.send).toHaveBeenCalledTimes(2));
+      expect(fixture.send.mock.calls.map(call => call[1])).toEqual([
+        '[Nimbalyst: Message from MCP App "fixture.app".]\nApp message', 'Typed text',
+      ]);
+    } finally {
+      authorize.mockRestore();
+      fixture.dispose();
+    }
+  });
+
+  it('limits consecutive app messages across frames and resets on a typed prompt', async () => {
+    const fixture = await setup(true);
+    const authorize = vi.spyOn(mcpAppShell, 'runMcpAppFrameAction').mockImplementation(async (_event, call, _handle, run) =>
+      run({ sessionId: target, workspacePath, callId: call.callId, serverName: call.callId } as never, () => {}, new AbortController().signal));
+    const message = { role: 'user', content: [{ type: 'text', text: 'App message' }] };
+    try {
+      fixture.publishQueueStateToSync.mockRejectedValueOnce(new Error('Queue sync unavailable'));
+      await expect(fixture.enqueueAppMessage(message, 'frame-0')).rejects.toThrow('Queue sync unavailable');
+      // The row was admitted before the failed sync, so it still uses a slot.
+      for (let index = 1; index < 5; index++) await fixture.enqueueAppMessage(message, `frame-${index % 2}`);
+      await fixture.enqueue(target, fixture.scope, 'Widget message');
+      expect(await fixture.enqueueAppMessage(message, 'another-frame')).toMatchObject({ isError: true });
+      expect(fixture.create).toHaveBeenCalledTimes(6);
+      await fixture.enqueueTyped('Typed text');
+      expect(await fixture.enqueueAppMessage(message)).toEqual({});
+      expect(fixture.create).toHaveBeenCalledTimes(8);
+    } finally {
+      await fixture.enqueueTyped('Reset fixture');
+      authorize.mockRestore();
+      fixture.dispose();
+    }
+  });
+
   it('refuses a retained widget host after the extension is disabled', async () => {
     const fixture = await setup(false);
     try {
@@ -515,18 +573,21 @@ describe('extension widget queued messages', () => {
       drive = attempt;
       return attempt;
     });
+    const publishQueueStateToSync = vi.fn(async () => {});
     const queueContext: Pick<AIServiceContext, 'publishQueueStateToSync' | 'driveQueuedPrompts'> = {
-      publishQueueStateToSync: async () => {}, driveQueuedPrompts,
+      publishQueueStateToSync, driveQueuedPrompts,
     };
     registerQueuedPromptHandlers(queueContext as AIServiceContext);
     const sender = { sender: { isDestroyed: () => false, send: vi.fn() } };
     return {
-      create, send, onIdle, queue, driveQueuedPrompts, runtime, renderedTool: tool!,
+      create, send, onIdle, queue, driveQueuedPrompts, publishQueueStateToSync, runtime, renderedTool: tool!,
       scope: { workspacePath, extensionId, rawReference: tool!.toolCall?.rawReference },
       enqueue: (sessionId: string, scope: unknown, prompt: string) =>
         handlers.get('ai:queueExtensionWidgetMessage')!(sender, sessionId, scope, prompt),
       enqueueTyped: (prompt: string, documentContext?: object) =>
         handlers.get('ai:createQueuedPrompt')!(sender, target, prompt, undefined, documentContext),
+      enqueueAppMessage: (message: unknown, appCallId = callId) => handlers.get('mcp-app:message')!(sender,
+        { workspacePath, sessionId: target, callId: appCallId }, `handle-${appCallId}`, message),
       list: (id: string) => handlers.get('ai:listPendingPrompts')!(sender, id),
       firstDrive: async () => { await drive; },
       kick: () => { busy = false; idle?.(); },
@@ -543,6 +604,68 @@ describe('extension widget queued messages', () => {
       },
     };
   }
+});
+
+it('cancelling an idle app permission preserves earlier apps and both Stop counters', async () => {
+  const sessionId = 'idle-app-cancel';
+  const provider = new ClaudeCodeProvider();
+  const abort = vi.spyOn(provider, 'abort');
+  const log = vi.spyOn(provider as any, 'logAgentMessage').mockResolvedValue(undefined);
+  const scope = { sessionId, workspacePath: '/app-fixture', callId: 'old-app', toolName: 'mcp__fixture__show' };
+  const record = { ...scope, serverName: 'fixture', serverIdentity: 'fixture', serverTransport: 'stdio' as const,
+    resourceUri: 'ui://fixture/view', html: 'Fixture', input: {}, result: { content: [] } };
+  mcpAppRecords.publish(mcpAppRecords.begin(scope, Symbol())!, record);
+  const pending = Promise.withResolvers<unknown>();
+  void pending.promise.catch(() => {});
+  const requestId = 'app-control-tool-idle-app-cancel-fixture';
+  (provider as any).permissions.pendingToolPermissions.set(requestId, pending);
+  getProvider.mockReturnValueOnce(provider);
+  const stopGeneration = sessionStopGeneration(sessionId);
+  registerInteractivePromptHandlers(stubContext);
+  try {
+    const cancel = handlers.get('claude-code:cancel-tool-permission')!;
+    expect(await cancel({}, { requestId, sessionId })).toEqual({ success: true });
+    await expect(pending.promise).rejects.toThrow('User cancelled');
+    expect(abort).not.toHaveBeenCalled();
+    expect(provider.getStopCount()).toBe(0);
+    expect(log).toHaveBeenCalledWith(sessionId, 'claude-code', 'output', expect.stringContaining(requestId));
+    expect(sessionStopGeneration(sessionId)).toBe(stopGeneration);
+    expect(mcpAppRecords.get(sessionId, scope.callId)).toBe(record);
+  } finally {
+    mcpAppRecords.revokeSession(sessionId);
+  }
+});
+
+it('cancels a checked app approval on the normal pipe without aborting the turn', async () => {
+  const sessionId = 'normal-pipe-app-cancel';
+  const provider = new ClaudeCodeProvider();
+  const internals = provider as any;
+  vi.spyOn(internals, 'logAgentMessage').mockResolvedValue(undefined);
+  vi.spyOn(internals, 'resolveImmediateToolDecision').mockResolvedValue(null);
+  vi.spyOn(internals, 'pollForPermissionResponse').mockResolvedValue(undefined);
+  const controller = new AbortController();
+  internals.abortController = controller;
+  const abort = vi.spyOn(provider, 'abort');
+  const approval = new McpAppApproval();
+  const tool = 'mcp__fixture__show';
+  const finishWait = vi.fn();
+  approval.active = { tool, wait: () => finishWait };
+  const pending = Promise.withResolvers<{ requestId: string }>();
+  provider.once('toolPermission:pending', pending.resolve);
+  getProvider.mockReturnValueOnce(provider);
+  registerInteractivePromptHandlers(stubContext);
+  const generation = sessionStopGeneration(sessionId);
+  const canUseTool = internals.createCanUseToolHandler(sessionId, '/fixture', undefined, undefined, undefined, false, approval);
+  const result = canUseTool(tool, {}, { signal: controller.signal, toolUseID: 'toolu_mcp_call_test' });
+  const { requestId } = await pending.promise;
+  const cancel = handlers.get('claude-code:cancel-tool-permission')!;
+  await expect(cancel({}, { requestId, sessionId })).resolves.toEqual({ success: true });
+  await expect(result).resolves.toMatchObject({ behavior: 'deny' });
+  expect(finishWait).toHaveBeenCalledOnce();
+  expect(abort).not.toHaveBeenCalled();
+  expect(controller.signal.aborted).toBe(false);
+  expect(provider.getStopCount()).toBe(0);
+  expect(sessionStopGeneration(sessionId)).toBe(generation);
 });
 
 // #1978: steering hands a message to the running turn. `delivered: false`

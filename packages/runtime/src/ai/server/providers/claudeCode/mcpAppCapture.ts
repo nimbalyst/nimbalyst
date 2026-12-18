@@ -68,7 +68,7 @@ const isMcpUse = (name: unknown): name is string => typeof name === 'string' && 
 const fingerprint = (value: unknown): string =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-function serverIdentity(server: McpAppServer): string {
+export function mcpAppServerIdentity(server: McpAppServer): string {
   // Status configuration may contain credentials. Retain only its fingerprint.
   return fingerprint([server.name, server.source, server.scope, server.config]);
 }
@@ -176,7 +176,7 @@ export class McpAppRecords {
 
   reconcileServers(sessionId: string, statuses: McpAppServer[]): void {
     const connected = new Map(statuses.filter(server => server.status === 'connected')
-      .map(server => [server.name, serverIdentity(server)]));
+      .map(server => [server.name, mcpAppServerIdentity(server)]));
     this.revoke(({ scope, record }) => scope.sessionId === sessionId && !!record
       && connected.has(record.serverName) && connected.get(record.serverName) !== record.serverIdentity);
   }
@@ -219,7 +219,7 @@ function resolveDescriptor(name: string, servers: McpAppServer[]): Descriptor | 
   const config = object(server.config);
   return {
     serverName: server.name, serverSource: server.source ?? server.scope,
-    serverLabel: server.serverInfo?.name, serverIdentity: serverIdentity(server), resourceUri: uri,
+    serverLabel: server.serverInfo?.name, serverIdentity: mcpAppServerIdentity(server), resourceUri: uri,
     serverTransport: config?.type === 'stdio' || (config?.type === undefined && typeof config?.command === 'string')
       ? 'stdio' : 'remote',
   };

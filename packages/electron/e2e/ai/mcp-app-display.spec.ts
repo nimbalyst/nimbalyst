@@ -40,7 +40,7 @@ async function endpoint(body: string, tls?: { key: Buffer; cert: Buffer }) {
 const exactHost = 'resolved.mcp-app.test';
 const wildcardChild = 'child.nested.mcp-app.test';
 
-test('renders a captured MCP App and enforces its network and navigation policies', async () => {
+test('renders an MCP App, routes its actions, and enforces network and navigation policies', async () => {
   test.setTimeout(55_000);
   const allowed = await endpoint('declared network OK');
   const alternate = await endpoint('comparison network OK');
@@ -78,7 +78,7 @@ test('renders a captured MCP App and enforces its network and navigation policie
     await writeFile(cli, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(join(fixture, 'claude-stream.mjs'))} "$@"\n`);
     await chmod(cli, 0o700);
     app = await launchElectronApp({
-      workspace, recordVideo: false,
+      workspace, recordVideo: false, permissionMode: 'none',
       chromiumArgs: [
         `--host-resolver-rules=MAP ${exactHost} 127.0.0.1, MAP ${wildcardChild} 127.0.0.1`,
         `--ignore-certificate-errors-spki-list=${certificatePin}`,
@@ -100,37 +100,98 @@ test('renders a captured MCP App and enforces its network and navigation policie
     await page.locator(`#session-list-item-${sessionId}`).click();
     const config = await page.evaluate(async ({ workspace, cli }) => {
       const api = (window as any).electronAPI;
+      // Use the launcher's usual permission mode through real settings so the
+      // test can change it after exercising the existing approval dialog.
+      await api.invoke('permissions:setPermissionMode', workspace, 'allow-all');
+      await api.invoke('permissions:setAllowAllUsesClassifier', workspace, false);
+      const trust = await api.invoke('permissions:getTrustState', workspace);
       const saved = await api.invoke('ai:saveProjectSettings', workspace, { customClaudeCodePath: cli });
       // Guard against silently exercising the installed main bundle.
       await api.invoke('mcp-app:open', { workspacePath: workspace, sessionId: 'absent', callId: 'absent', toolName: 'mcp__fixture_app__show' });
-      return saved;
+      return { saved, trust };
     }, { workspace, cli });
-    expect(config).toMatchObject({ success: true });
+    expect(config).toMatchObject({ saved: { success: true }, trust: { permissionMode: 'allow-all', allowAllUsesClassifier: false } });
 
-    const turn = await page.evaluate(async ({ workspace, sessionId }) => {
+    const turn = page.evaluate(async ({ workspace, sessionId }) => {
       return (window as any).electronAPI.invoke('ai:sendMessage', 'Show the fixture app.', { mode: 'agent' }, sessionId, workspace);
     }, { workspace, sessionId });
-    expect(turn.content).toContain('Fixture turn complete');
-    const statuses = (await readFile(join(fixture, 'control.jsonl'), 'utf8')).trim().split('\n')
+    void turn.catch(() => {});
+    const getTrace = async () => (await readFile(join(fixture, 'control.jsonl'), 'utf8')).trim().split('\n')
       .map(line => JSON.parse(line));
-    expect(statuses).toHaveLength(1);
-    expect(statuses[0]).toMatchObject({ kind: 'mcp_status', bytes: expect.any(Number) });
-    console.log(`Fixture MCP status RPCs: ${statuses.length}, response bytes: ${statuses[0].bytes}`);
 
     const primaryCard = page.locator('.mcp-app-card').filter({ hasText: 'Original tool text' });
     const comparisonCard = page.locator('.mcp-app-card').filter({ hasText: 'Comparison tool text' });
     const anchor = primaryCard.getByTestId('mcp-app-anchor');
     const comparisonAnchor = comparisonCard.getByTestId('mcp-app-anchor');
     await expect(anchor).toHaveCount(1);
-    await expect(comparisonAnchor).toHaveCount(1);
     await expect(primaryCard.getByText(allowed.origin, { exact: false })).toBeVisible();
     expect(await anchor.evaluate(el => el.previousElementSibling?.textContent)).toBe('Original tool text');
     const iframe = page.locator(`[id="${await anchor.getAttribute('aria-owns')}"]`);
-    const comparisonFrame = page.locator(`[id="${await comparisonAnchor.getAttribute('aria-owns')}"]`);
     const guest = iframe.contentFrame();
-    await expect(guest.locator('#status')).toHaveText('null / inline / display only');
+    await expect(guest.locator('#status')).toHaveText('null / inline / tools enabled');
     await expect(guest.locator('#arguments')).toHaveText('original input');
     await expect(guest.locator('#result')).toHaveText('original structured result / original sidecar');
+    const clickGuest = (selector: string) => guest.locator(selector).evaluate((button: HTMLButtonElement) => button.click());
+    await clickGuest('#app-action');
+    await expect(page.getByText('Allow this tool?', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Allow Once', exact: true }).click();
+    await expect(guest.locator('#action-reply')).toHaveText('app click 1 / app-only result');
+    expect((await getTrace()).filter(row => row.kind === 'app-call')).toEqual([
+      expect.objectContaining({ controlOnly: false, permission: 'allow', marker: 'app click 1' }),
+    ]);
+    await page.evaluate(async workspace => {
+      await (window as any).electronAPI.invoke('permissions:setPermissionMode', workspace, 'bypass-all');
+    }, workspace);
+
+    const queued = page.locator('.prompt-queue-item').filter({ hasText: 'Fixture message from the app' });
+    for (let index = 1; index <= 5; index++) {
+      await clickGuest('#app-message');
+      await expect(guest.locator('#message-reply')).toHaveText(`Queued ${index}`);
+    }
+    await clickGuest('#app-message');
+    await expect(guest.locator('#message-reply')).toHaveText('Failed 6');
+    await expect(primaryCard.getByRole('status')).toHaveText('App message limit reached. Send a prompt to continue.');
+    await expect(queued.getByText('From fixture.app MCP App', { exact: true })).toHaveCount(5);
+    const composer = page.locator('.ai-chat-input-field:visible');
+    await composer.pressSequentially('Reset app messages');
+    await clickGuest('#app-message');
+    await expect(guest.locator('#message-reply')).toHaveText('Failed 7');
+    await expect(primaryCard.getByRole('status')).toBeVisible();
+    await composer.press('ControlOrMeta+Shift+Enter');
+    const typedQueued = page.locator('.prompt-queue-item').filter({ hasText: 'Reset app messages' });
+    await expect(typedQueued).toHaveCount(1);
+    await expect(primaryCard.getByRole('status')).toHaveCount(0);
+    await clickGuest('#app-message');
+    await expect(guest.locator('#message-reply')).toHaveText('Queued 8');
+    await expect(queued).toHaveCount(6);
+    // The queue proof is complete. Cancel the queued follow-up to isolate the
+    // control-only resume on the same Claude Code conversation.
+    for (let index = 6; index > 0; index--) {
+      await queued.first().getByTitle('Cancel this prompt').click();
+      await expect(queued).toHaveCount(index - 1);
+    }
+    await typedQueued.getByTitle('Cancel this prompt').click();
+    await expect(typedQueued).toHaveCount(0);
+    await expect(queued).toHaveCount(0);
+    await writeFile(join(fixture, 'release-turn'), 'ready');
+    expect((await turn).content).toContain('Fixture turn complete');
+
+    await clickGuest('#app-action');
+    await expect(guest.locator('#action-reply')).toHaveText('app click 2 / app-only result');
+    await clickGuest('#app-action');
+    await expect(guest.locator('#action-reply')).toHaveText('app click 3 / app-only result');
+    const trace = await getTrace();
+    const starts = trace.filter(row => row.kind === 'control-start');
+    const actions = trace.filter(row => row.kind === 'app-call');
+    expect(starts).toEqual([expect.objectContaining({ resume: actions[0].sessionId, persistSession: false })]);
+    expect(actions.slice(1)).toEqual([2, 3].map(click => expect.objectContaining({
+      pid: starts[0].pid, controlOnly: true, permission: 'allow', marker: `app click ${click}`,
+    })));
+    expect(actions[0].pid).not.toBe(starts[0].pid);
+    expect(await page.locator('.rich-transcript-message').filter({ hasText: 'app-only result' }).count()).toBe(0);
+
+    await expect(comparisonAnchor).toHaveCount(1);
+    const comparisonFrame = page.locator(`[id="${await comparisonAnchor.getAttribute('aria-owns')}"]`);
     await expect(guest.locator('#mode')).toHaveText('inline');
     await expect(guest.locator('#policy')).toHaveText('declared network OK / denied');
     await expect(guest.locator('body')).toHaveAttribute('data-csp', 'blocked');
@@ -149,7 +210,7 @@ test('renders a captured MCP App and enforces its network and navigation policie
     const remoteFrame = page.locator(`[id="${await remoteAnchor.getAttribute('aria-owns')}"]`).contentFrame();
     await expect(remoteCard.getByText(loopbackOrigins.exact, { exact: false })).toBeVisible();
     await expect(remoteCard.getByText(loopbackOrigins.wildcard, { exact: false })).toBeVisible();
-    await expect(remoteFrame.locator('#status')).toHaveText('null / inline / display only');
+    await expect(remoteFrame.locator('#status')).toHaveText('null / inline / tools enabled');
     await expect(remoteFrame.locator('#resolved-policy')).toHaveText('denied / denied');
     await expect(remoteFrame.locator('body')).toHaveAttribute('data-socket', 'denied');
     await expect(guest.locator('#resolved-policy')).toHaveText('resolved endpoint OK / resolved endpoint OK');
@@ -170,7 +231,7 @@ test('renders a captured MCP App and enforces its network and navigation policie
 
     await anchor.scrollIntoViewIfNeeded();
     // Exercise navigation in the guest independent of overlay positioning.
-    await guest.locator('#navigate').evaluate((button: HTMLButtonElement) => button.click());
+    await clickGuest('#navigate');
     await expect(iframe).toHaveCount(0);
     expect(alternate.requests).toEqual(['/start']);
     await expect(comparisonFrame).toHaveCount(1);

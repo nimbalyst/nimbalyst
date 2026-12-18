@@ -72,6 +72,7 @@ export interface TranscriptViewMessage {
   /** user_message only: automated origin such as `interactive-question`. */
   promptOrigin?: string;
   extensionWidget?: UserMessagePayload['extensionWidget'];
+  mcpApp?: UserMessagePayload['mcpApp'];
   /** user_message only: id of the prompt's `ai_agent_messages` input row (in memory, #2117). */
   rawMessageId?: number;
   /** Set on rows read from an ancestor session into a fork's transcript: that session's id. */
@@ -269,6 +270,7 @@ function projectEvent(
       if (p.promptActor) base.promptActor = p.promptActor;
       if (p.promptOrigin) base.promptOrigin = p.promptOrigin;
       if (p.extensionWidget) base.extensionWidget = p.extensionWidget;
+      if (p.mcpApp) base.mcpApp = p.mcpApp;
       if (p.rawMessageId) base.rawMessageId = p.rawMessageId;
       break;
     }

@@ -7,6 +7,7 @@ import { createMcpAppTransport, mountMcpAppFrame, watchMcpAppAnchor, type McpApp
 interface Snapshot {
   display: McpAppDisplay;
   height: number;
+  messageLimitReached?: boolean;
 }
 
 interface DisplayEntry {
@@ -86,18 +87,47 @@ function openFrame(entry: DisplayEntry, display: McpAppDisplay): void {
     let revoked = false;
     let listening = true;
     let initialized = false;
+    let connected = false;
     let documentLoaded = false;
     const initTimer = setTimeout(() => { if (current()) close(entry, 'failed'); }, 5000);
     const current = () => !revoked && entry.snapshot?.display.handle === display.handle;
     const transport = createMcpAppTransport(source, () => listening && source === iframe.contentWindow);
-    const bridge = new AppBridge(null, { name: 'Nimbalyst', version: '1.0.0' }, {}, {
+    const bridge = new AppBridge(null, { name: 'Nimbalyst', version: '1.0.0' }, {
+      ...(display.serverTools && { serverTools: {}, message: { text: {} } }),
+    }, {
       hostContext: { theme: theme(), displayMode: 'inline', availableDisplayModes: ['inline'] },
     });
     bridge.onrequestdisplaymode = async () => ({ mode: 'inline' });
+    if (display.serverTools) {
+      bridge.oncalltool = async ({ name, arguments: args }) => {
+        try {
+          if (!current() || !connected) throw new Error('MCP App frame is unavailable');
+          const result: McpAppData['result'] = await window.electronAPI.invoke('mcp-app:call-tool', entry.call, display.handle, { name, arguments: args });
+          if (!current()) throw new Error('MCP App frame was revoked');
+          const content = result.content.flatMap(block => {
+            const parsed = ContentBlockSchema.safeParse(block);
+            return parsed.success ? [parsed.data] : [];
+          });
+          return { ...result, content };
+        } catch (error) {
+          const message = error instanceof Error ? error.message.slice(0, 2048) : 'MCP App tool call failed';
+          return { isError: true, content: [{ type: 'text', text: message }] };
+        }
+      };
+      bridge.onmessage = async ({ role, content }) => {
+        if (!current() || !connected) return { isError: true };
+        try {
+          const result = await window.electronAPI.invoke('mcp-app:message', entry.call, display.handle, { role, content }) as { isError?: boolean };
+          return !current() || result.isError ? { isError: true } : {};
+        } catch {
+          return { isError: true };
+        }
+      };
+    }
     bridge.onsizechange = ({ height }) => {
       if (!current() || !initialized || typeof height !== 'number' || !Number.isFinite(height)) return;
       const size = Math.max(80, Math.min(720, Math.ceil(height)));
-      if (size !== entry.snapshot?.height) publish(entry, { display, height: size });
+      if (entry.snapshot && size !== entry.snapshot.height) publish(entry, { ...entry.snapshot, height: size });
     };
     // AppBridge handles ui/initialize. Private data is released only after the
     // guest acknowledges it, and main has verified the committed shell frame.
@@ -111,6 +141,7 @@ function openFrame(entry: DisplayEntry, display: McpAppDisplay): void {
           close(entry, 'failed');
           return;
         }
+        connected = true;
         clearTimeout(initTimer);
         await bridge.sendToolInput({ arguments: data.input });
         const content = data.result.content.flatMap(block => {
@@ -209,6 +240,15 @@ export function onMcpAppChange(change: McpAppChange): void {
   if (change.handle) entry.revokedHandle = change.handle;
   if (change.handle && change.handle === entry.snapshot?.display.handle) close(entry, 'revoked');
   if (!change.handle) refresh(entry);
+}
+
+export function onMcpAppMessageLimit({ sessionId, handle }: { sessionId: string; handle?: string }): void {
+  for (const entry of entries.values()) {
+    const snapshot = entry.snapshot;
+    if (entry.call.sessionId !== sessionId || !snapshot || (handle && snapshot.display.handle !== handle)) continue;
+    const messageLimitReached = Boolean(handle);
+    if (messageLimitReached !== Boolean(snapshot.messageLimitReached)) publish(entry, { ...snapshot, messageLimitReached });
+  }
 }
 
 export function subscribeMcpApp(call: McpAppCall, listener: () => void): () => void {

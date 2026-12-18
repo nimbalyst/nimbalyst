@@ -83,6 +83,7 @@ export interface BuildSdkOptionsParams {
   permissionsPath?: string;
   mcpConfigWorkspacePath?: string;
   isMetaAgent?: boolean;
+  controlOnly?: boolean;
 }
 
 /**
@@ -126,7 +127,7 @@ export interface BuildSdkOptionsResult {
 }
 
 export function createPersistentPromptStream(
-  initialMessage: SDKUserMessage,
+  initialMessage?: SDKUserMessage,
 ): { iterable: AsyncIterable<SDKUserMessage>; controller: PromptStreamController } {
   let ended = false;
   const pushed: Array<{ message: SDKUserMessage; taken?: () => void }> = [];
@@ -138,7 +139,7 @@ export function createPersistentPromptStream(
   };
 
   async function* generator(): AsyncGenerator<SDKUserMessage> {
-    yield initialMessage;
+    if (initialMessage) yield initialMessage;
     // Block here so the SDK's streamInput() doesn't finish iterating and
     // doesn't call transport.endInput() to close the binary's stdin. The
     // ClaudeCodeProvider arms a grace-period timer on the first `result`
@@ -307,6 +308,7 @@ export async function buildSdkOptions(
     permissionsPath,
     mcpConfigWorkspacePath,
     isMetaAgent,
+    controlOnly,
   } = params;
 
   let helperMethod: 'native' | 'custom' = 'native';
@@ -374,7 +376,7 @@ export async function buildSdkOptions(
     settingSources: explicitOnly ? [] : settingSources,
     // Agent Features toggle, human-sent prompts only. The SDK then emits one `prompt_suggestion`
     // frame after each turn's `result`; see promptSuggestionWait.ts for how it is read.
-    ...(wantsPromptSuggestion(ClaudeCodeDeps.promptSuggestionsEnabledLoader?.() === true, documentContext)
+    ...(!controlOnly && wantsPromptSuggestion(ClaudeCodeDeps.promptSuggestionsEnabledLoader?.() === true, documentContext)
       ? { promptSuggestions: true }
       : {}),
     // Claude in Chrome: the CLI only registers its browser MCP server when started
@@ -443,7 +445,7 @@ export async function buildSdkOptions(
       'PostToolUse': [{ hooks: [toolHooksService.createPostToolUseHook()] }],
       // Widget answers queued while this turn runs, delivered before the next
       // model request instead of after the turn ends.
-      'PostToolBatch': [{ hooks: [createLateAnswerHook(sessionId, () => promptStreamForHooks)] }],
+      ...(!controlOnly && { 'PostToolBatch': [{ hooks: [createLateAnswerHook(sessionId, () => promptStreamForHooks)] }] }),
       // PermissionDenied fires when the SDK denies a tool call without
       // escalating through canUseTool (auto-mode classifier confident deny,
       // headless auto-deny, deny rules, dontAsk mode). In auto-mode sessions
@@ -729,7 +731,7 @@ export async function buildSdkOptions(
   };
 
   const { iterable: promptInput, controller: promptController } =
-    createPersistentPromptStream(initialMessage);
+    createPersistentPromptStream(controlOnly ? undefined : initialMessage);
   promptStreamForHooks = promptController;
 
   return { options, promptInput, promptController, helperMethod };

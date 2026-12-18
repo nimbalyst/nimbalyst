@@ -8,10 +8,20 @@ import {
   type QueuedPromptStoreLike,
 } from '../queuedPromptDispatcher';
 import { MAX_COALESCED_PROMPTS, mergeClaimedRun, selectCoalescibleRun } from '../coalesceQueuedPrompts';
+import { attributeQueuedPrompt } from '@nimbalyst/runtime/ai/server/promptAttribution';
 import { beginSessionStop } from '../sessionStopGeneration';
 import { QUEUED_PROMPT_STOPPED_MESSAGE } from '../../PGLiteQueuedPromptsStore';
 
 describe('queuedPromptDispatcher', () => {
+  it('preserves the MCP App sender and keeps its text separate from the composer', () => {
+    const provenance = { actor: 'mcp-app', origin: 'mcp-app', serverName: 'fixture.app', toolCallId: 'tool-1' };
+    const app = { id: 'app', prompt: 'Selected blue', documentContext: { promptProvenance: provenance } };
+    const user = { id: 'user', prompt: 'My text', documentContext: { promptProvenance: { actor: 'human', origin: 'composer' } } };
+    expect(selectCoalescibleRun([user, app] as ClaimedQueuedPrompt[])).toEqual([user]);
+    expect(selectCoalescibleRun([app, user] as ClaimedQueuedPrompt[])).toEqual([app]);
+    expect(attributeQueuedPrompt(app.prompt, provenance))
+      .toBe('[Nimbalyst: Message from MCP App "fixture.app".]\nSelected blue');
+  });
   it.each([false, true])('keeps the widget and composer apart in either FIFO order (widget first: %s)', widgetFirst => {
     const widget = { id: 'widget', prompt: 'Selected blue', documentContext: {
       promptProvenance: { actor: 'extension', origin: 'extension-widget', extensionId: 'com.test.colors', toolCallId: 'call-1' },

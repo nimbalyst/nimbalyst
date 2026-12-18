@@ -1,9 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { app, type IpcMainInvokeEvent, type WebContents, type WebFrameMain } from 'electron';
 import { mcpAppRecords, type McpAppRecord } from '@nimbalyst/runtime/ai/server/providers/claudeCode/mcpAppCapture';
+import { cancelMcpAppActions, MCP_APP_MAX_ARGUMENT_BYTES, type McpAppToolCall } from '@nimbalyst/runtime/ai/server/providers/claudeCode/mcpAppActions';
+import { ProviderFactory } from '@nimbalyst/runtime/ai/server/ProviderFactory';
+import type { ClaudeCodeProvider } from '@nimbalyst/runtime/ai/server/providers/ClaudeCodeProvider';
 import type { McpAppCall, McpAppChange, McpAppData, McpAppDisplay } from '../../shared/mcpAppDisplay';
 import { safeHandle } from '../utils/ipcRegistry';
 import { onSubtreeArchive } from '../services/sessionHierarchy';
+import { onMcpAppMessagesReset } from '../services/ai/mcpAppMessageLimit';
 import { defaultSessionRequestGuards } from './defaultSessionRequestGuards';
 import { compileMcpAppCsp } from './mcpAppCsp';
 import { MCP_APP_HOST, MCP_APP_SHELL, shouldBlockMcpAppNavigation } from './mcpAppNavigation';
@@ -17,6 +21,10 @@ interface AppFrame {
   admitResponse: boolean;
   responseServed: boolean;
   frameTreeNodeId?: number;
+  frameRoutingId?: number;
+  frameProcessId?: number;
+  actions: AbortController;
+  pendingActions: number;
   stopWatchingRequests?: () => void;
 }
 
@@ -41,7 +49,51 @@ function isCurrent(frame: AppFrame): boolean {
 
 function retire(frame: AppFrame): void {
   frames.delete(frame.display.handle);
+  frame.actions.abort(new Error('MCP App frame was revoked'));
   frame.stopWatchingRequests?.();
+}
+
+function matchesCall(record: McpAppRecord, call: McpAppCall): boolean {
+  return record.sessionId === call.sessionId && record.callId === call.callId &&
+    record.toolName === call.toolName && record.workspacePath === call.workspacePath;
+}
+
+function appProvider(sessionId: string) {
+  return ProviderFactory.getProvider('claude-code', sessionId) as ClaudeCodeProvider | null;
+}
+
+function matchesDocument(frame: AppFrame, child: WebFrameMain): boolean {
+  return child.url === frame.display.url && child.frameTreeNodeId === frame.frameTreeNodeId &&
+    child.routingId === frame.frameRoutingId && child.processId === frame.frameProcessId;
+}
+
+/** The trusted renderer relays the RPC, but main owns the grant and document identity. */
+export async function runMcpAppFrameAction<T>(event: IpcMainInvokeEvent, call: McpAppCall, handle: string,
+  run: (record: McpAppRecord, assertCurrent: () => void, signal: AbortSignal) => Promise<T>): Promise<T> {
+  const frame = frames.get(handle);
+  if (!frame || !call?.workspacePath || !matchesCall(frame.record, call) || frame.frameTreeNodeId === undefined) {
+    throw new Error('MCP App frame was revoked');
+  }
+  const assertCurrent = () => {
+    frame.actions.signal.throwIfAborted();
+    if (frame.owner !== event.sender || !isCurrent(frame) || !owns(event, call.workspacePath) ||
+        !event.sender.mainFrame.frames.some(child => matchesDocument(frame, child))) {
+      throw new Error('MCP App frame was revoked');
+    }
+    if (!appProvider(frame.record.sessionId)?.supportsMcpAppTools()) {
+      throw new Error('MCP App actions are unavailable for this session');
+    }
+  };
+  assertCurrent();
+  if (frame.pendingActions >= 4) throw new Error('This MCP App has too many pending actions');
+  frame.pendingActions++;
+  try {
+    const value = await run(frame.record, assertCurrent, frame.actions.signal);
+    assertCurrent();
+    return value;
+  } finally {
+    frame.pendingActions--;
+  }
 }
 
 function revoke(frame: AppFrame): void {
@@ -140,8 +192,17 @@ export function registerMcpAppDisplay(resolveOwner: typeof ownerForWorkspace): v
     },
   });
   ownerForWorkspace = resolveOwner;
+  onMcpAppMessagesReset(sessionId => {
+    const owners = new Set([...frames.values()].filter(frame => frame.record.sessionId === sessionId).map(frame => frame.owner));
+    for (const owner of owners) {
+      if (!owner.isDestroyed()) owner.send('mcp-app:message-limit', { sessionId });
+    }
+  });
   onSubtreeArchive(async (sessionIds, archived) => {
-    if (archived) for (const sessionId of sessionIds) mcpAppRecords.revokeSession(sessionId);
+    if (archived) for (const sessionId of sessionIds) {
+      mcpAppRecords.revokeSession(sessionId);
+      cancelMcpAppActions(sessionId);
+    }
   });
 
   mcpAppRecords.subscribe(({ workspacePath, sessionId, callId }, record) => {
@@ -169,8 +230,10 @@ export function registerMcpAppDisplay(resolveOwner: typeof ownerForWorkspace): v
       handle, url: `${MCP_APP_SHELL}?handle=${handle}${record.serverTransport === 'remote' ? '&network=remote' : ''}`,
       serverName: record.serverName,
       serverLabel: record.serverLabel, serverSource: record.serverSource, ...domains,
+      serverTools: appProvider(record.sessionId)?.supportsMcpAppTools() === true,
     };
-    frames.set(handle, { display, record, owner: event.sender, policy: header, admitResponse: false, responseServed: false });
+    frames.set(handle, { display, record, owner: event.sender, policy: header, admitResponse: false,
+      responseServed: false, actions: new AbortController(), pendingActions: 0 });
     return display;
   });
 
@@ -179,13 +242,26 @@ export function registerMcpAppDisplay(resolveOwner: typeof ownerForWorkspace): v
     const frame = frames.get(handle);
     if (!frame?.responseServed || frame.owner !== event.sender || !isCurrent(frame)) return null;
     const { record } = frame;
-    if (record.sessionId !== call.sessionId || record.callId !== call.callId
-      || record.toolName !== call.toolName || record.workspacePath !== call.workspacePath) return null;
+    if (!matchesCall(record, call)) return null;
     const document = event.sender.mainFrame.frames.find(child => child.url === frame.display.url);
-    if (!document || (frame.frameTreeNodeId !== undefined && frame.frameTreeNodeId !== document.frameTreeNodeId)) return null;
+    if (!document || (frame.frameTreeNodeId !== undefined && !matchesDocument(frame, document))) return null;
     frame.frameTreeNodeId = document.frameTreeNodeId;
+    frame.frameRoutingId = document.routingId;
+    frame.frameProcessId = document.processId;
     return { input: record.input, result: record.result };
   });
+
+  safeHandle('mcp-app:call-tool', (event, call: McpAppCall, handle: string, input: McpAppToolCall) =>
+    runMcpAppFrameAction(event, call, handle, async (record, assertCurrent, signal) => {
+      if (typeof input?.name !== 'string' || !input.name || input.name.length > 512 ||
+          (input.arguments !== undefined && (!input.arguments || typeof input.arguments !== 'object' || Array.isArray(input.arguments))) ||
+          Buffer.byteLength(JSON.stringify(input.arguments ?? {})) > MCP_APP_MAX_ARGUMENT_BYTES) {
+        throw new Error('Invalid or oversized MCP App tool arguments');
+      }
+      const provider = appProvider(record.sessionId);
+      if (!provider?.supportsMcpAppTools()) throw new Error('MCP App tool calls are unavailable for this session');
+      return provider.callAppTool(record, { name: input.name, arguments: input.arguments }, assertCurrent, signal);
+    }));
 
   safeHandle('mcp-app:close', (event, call: McpAppCall, handle: string) => {
     if (!call?.workspacePath || !owns(event, call.workspacePath)) return;

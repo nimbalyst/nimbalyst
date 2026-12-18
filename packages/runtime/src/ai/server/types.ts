@@ -97,7 +97,7 @@ export interface DocumentContext {
   };
 }
 
-export type PromptActor = 'human' | 'agent' | 'system' | 'extension';
+export type PromptActor = 'human' | 'agent' | 'system' | 'extension' | 'mcp-app';
 
 export type PromptProvenanceOrigin =
   | 'composer'
@@ -105,7 +105,8 @@ export type PromptProvenanceOrigin =
   | 'child-session-update'
   | 'mobile'
   | 'automation'
-  | 'extension-widget';
+  | 'extension-widget'
+  | 'mcp-app';
 
 export type OrchestrationMessageKind = 'instruction' | 'report' | 'status' | 'question' | 'error';
 
@@ -116,9 +117,17 @@ export interface ExtensionWidgetPromptSource {
   toolCallId: string;
 }
 
+export interface McpAppPromptSource {
+  actor: 'mcp-app';
+  origin: 'mcp-app';
+  serverName: string;
+  toolCallId: string;
+}
+
 export type PromptProvenance = (
-  | { actor: Exclude<PromptActor, 'extension'>; origin: Exclude<PromptProvenanceOrigin, 'extension-widget'> }
+  | { actor: Exclude<PromptActor, 'extension' | 'mcp-app'>; origin: Exclude<PromptProvenanceOrigin, 'extension-widget' | 'mcp-app'> }
   | ExtensionWidgetPromptSource
+  | McpAppPromptSource
 ) & {
   messageKind?: OrchestrationMessageKind;
   originSessionId?: string;

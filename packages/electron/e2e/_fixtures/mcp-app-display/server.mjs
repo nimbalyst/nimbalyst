@@ -12,16 +12,30 @@ const tools = apps.map(({ name, uri }) => ({
   inputSchema: { type: 'object', properties: { marker: { type: 'string' } } },
   _meta: { ui: { resourceUri: uri, visibility: ['model', 'app'] } },
 }));
+tools.push({
+  name: 'private_action', description: 'Echo an app action',
+  inputSchema: { type: 'object', properties: { marker: { type: 'string' } } },
+  _meta: { ui: { visibility: ['app'] } },
+});
 
 function html({ origin, denied, probe }) {
   return `<!doctype html><title>Fixture app</title>
 <p id="status">Starting</p>
 <p id="arguments"></p><p id="result"></p><p id="policy"></p><p id="mode"></p><p id="resolved-policy"></p>
 <button id="navigate">Navigate</button>
+${probe === 'stdio' ? '<button id="app-action">Call tool</button><button id="app-message">Send message</button><p id="action-reply"></p><p id="message-reply"></p>' : ''}
 <script>
 const send = (fields) => parent.postMessage({ jsonrpc: '2.0', ...fields }, '*');
 const request = (id, method, params) => send({ id, method, params });
 const text = (id, body) => { document.getElementById(id).textContent = body };
+let actionCount = 0;
+let messageCount = 0;
+document.getElementById('app-action')?.addEventListener('click', () => {
+  request(10, 'tools/call', { name: 'private_action', arguments: { marker: 'app click ' + ++actionCount } });
+});
+document.getElementById('app-message')?.addEventListener('click', () => {
+  request(10 + ++messageCount, 'ui/message', { role: 'user', content: [{ type: 'text', text: 'Fixture message from the app' }] });
+});
 addEventListener('message', ({ source, data }) => {
   if (source !== parent || data?.jsonrpc !== '2.0') return;
   if (data.id === 1 && data.result) {
@@ -31,10 +45,13 @@ addEventListener('message', ({ source, data }) => {
     request(2, 'ui/request-display-mode', { mode: 'fullscreen' });
   }
   if (data.id === 2 && data.result) text('mode', data.result.mode);
+  if (data.id === 10) text('action-reply', data.result?.isError ? data.result.content[0].text :
+    (data.error?.message ?? data.result?.structuredContent?.marker + ' / ' + data.result?._meta?.marker));
+  if (data.id > 10) text('message-reply', (data.error || data.result?.isError ? 'Failed ' : 'Queued ') + (data.id - 10));
   if (data.method === 'ui/notifications/tool-input') text('arguments', data.params.arguments.marker);
   if (data.method === 'ui/notifications/tool-result') {
     text('result', data.params.structuredContent.marker + ' / ' + data.params._meta.marker);
-    send({ method: 'ui/notifications/size-changed', params: { height: 180 } });
+    send({ method: 'ui/notifications/size-changed', params: { height: ${probe === 'stdio' ? 275 : 180} } });
   }
   if (data.method === 'ui/resource-teardown') send({ id: data.id, result: {} });
 });
@@ -101,6 +118,11 @@ function respond(method, params) {
         ] } } } }] };
     }
     case 'tools/call': {
+      if (params.name === 'private_action') return {
+        content: [{ type: 'text', text: 'Private tool result' }],
+        structuredContent: { marker: params.arguments.marker },
+        _meta: { marker: 'app-only result' },
+      };
       const app = apps.find(app => app.name === params.name);
       if (!app) throw new Error('Unknown tool');
       return {

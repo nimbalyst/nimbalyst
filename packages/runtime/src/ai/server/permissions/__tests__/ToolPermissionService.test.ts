@@ -163,6 +163,18 @@ describe('one answer settles every waiting request for the same rule', () => {
   const settledOrStillWaiting = (promise: Promise<unknown>) =>
     Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve('still waiting'), 100))]);
 
+  it('keeps control-only permission events attributable through resolution', async () => {
+    const { service, emit } = createService();
+    const context = { controlOnly: true, isDestructive: false };
+    const pending = ask(service, 'app-action', mcpTool, context);
+    await vi.waitFor(() => expect(waitingCount(service)).toBe(1));
+    service.resolvePermission('app-action', { decision: 'allow', scope: 'once' });
+    expect(await pending).toEqual({ decision: 'allow', scope: 'once' });
+    for (const event of ['toolPermission:pending', 'toolPermission:resolved']) {
+      expect(emit).toHaveBeenCalledWith(event, expect.objectContaining({ requestId: 'app-action', controlOnly: true }));
+    }
+  });
+
   it.each(['always', 'session'] as const)('a %s answer lets the other waiting call for the same tool through', async (scope) => {
     const { service, emit, patternSaver, recordReleasedPermission } = createService();
     const first = ask(service, 'first');

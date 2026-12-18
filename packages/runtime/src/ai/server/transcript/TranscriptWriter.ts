@@ -62,6 +62,7 @@ export class TranscriptWriter {
       promptActor?: UserMessagePayload['promptActor'];
       promptOrigin?: string;
       extensionWidget?: UserMessagePayload['extensionWidget'];
+      mcpApp?: UserMessagePayload['mcpApp'];
       rawMessageId?: number;
     },
   ): Promise<TranscriptEvent> {
@@ -72,6 +73,7 @@ export class TranscriptWriter {
       ...(options?.promptActor ? { promptActor: options.promptActor } : {}),
       ...(options?.promptOrigin ? { promptOrigin: options.promptOrigin } : {}),
       ...(options?.extensionWidget ? { extensionWidget: options.extensionWidget } : {}),
+      ...(options?.mcpApp ? { mcpApp: options.mcpApp } : {}),
       ...(options?.rawMessageId ? { rawMessageId: options.rawMessageId } : {}),
     };
 

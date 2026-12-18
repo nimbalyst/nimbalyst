@@ -63,7 +63,7 @@ export interface CreateQueuedPromptInput {
 
 export interface QueuedPromptsStore {
   /** Create a new queued prompt */
-  create(input: CreateQueuedPromptInput): Promise<QueuedPrompt>;
+  create(input: CreateQueuedPromptInput, assertAdmission?: () => void): Promise<QueuedPrompt>;
 
   /** Get a specific queued prompt by ID */
   get(id: string): Promise<QueuedPrompt | null>;
@@ -248,6 +248,9 @@ export function createPGLiteQueuedPromptsStore(
   ensureDbReady?: EnsureReadyFn,
   automaticChildReporting: () => boolean = () => true,
 ): QueuedPromptsStore {
+  // A frame can retire while the worker is writing its row. Keep that row
+  // invisible to queue consumers until main has acknowledged its admission.
+  const admitting = new Set<string>();
   const ensureReady = async () => {
     if (ensureDbReady) {
       await ensureDbReady();
@@ -255,8 +258,9 @@ export function createPGLiteQueuedPromptsStore(
   };
 
   return {
-    async create(input: CreateQueuedPromptInput): Promise<QueuedPrompt> {
+    async create(input: CreateQueuedPromptInput, assertAdmission?: () => void): Promise<QueuedPrompt> {
       await ensureReady();
+      assertAdmission?.();
 
       // Every queue route (composer, voice, phone, agents) lands here. A
       // workstream container only groups sessions and has no agent, so a
@@ -268,26 +272,50 @@ export function createPGLiteQueuedPromptsStore(
       if (target[0]?.session_type === 'workstream') {
         throw new Error(`Cannot queue a prompt for workstream ${input.sessionId}; start a session inside it instead`);
       }
+      assertAdmission?.();
+      if (assertAdmission) admitting.add(input.id);
 
-      const { rows } = await db.query<any>(
-        `INSERT INTO queued_prompts (id, session_id, prompt, attachments, document_context)
-         VALUES ($1, $2, $3, $4, $5)
-         RETURNING *`,
-        [
-          input.id,
-          input.sessionId,
-          input.prompt,
-          input.attachments ? JSON.stringify(input.attachments) : null,
-          input.documentContext ? JSON.stringify(input.documentContext) : null,
-        ]
-      );
+      try {
+        // An interrupted enqueue leaves a terminal row on disk, including
+        // when the app exits before main can acknowledge the insert.
+        const { rows } = await db.query<any>(
+          `INSERT INTO queued_prompts (id, session_id, prompt, attachments, document_context, status, error_message)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING *`,
+          [
+            input.id,
+            input.sessionId,
+            input.prompt,
+            input.attachments ? JSON.stringify(input.attachments) : null,
+            input.documentContext ? JSON.stringify(input.documentContext) : null,
+            assertAdmission ? 'failed' : 'pending',
+            assertAdmission ? QUEUED_PROMPT_STOPPED_MESSAGE : null,
+          ]
+        );
 
-      if (rows.length === 0) {
-        throw new Error('Failed to create queued prompt');
+        if (rows.length === 0) throw new Error('Failed to create queued prompt');
+        let created = rows[0];
+        if (assertAdmission) {
+          assertAdmission();
+          const published = await db.query(`UPDATE queued_prompts SET status = 'pending', error_message = NULL
+                                            WHERE id = $1 AND status = 'failed' AND error_message = $2
+                                            RETURNING *`, [input.id, QUEUED_PROMPT_STOPPED_MESSAGE]);
+          if (!published.rows.length) throw new Error('MCP App message could not be queued');
+          try {
+            assertAdmission();
+          } catch (error) {
+            await db.query(`UPDATE queued_prompts
+                            SET status = 'failed', completed_at = CURRENT_TIMESTAMP, error_message = $2
+                            WHERE id = $1 AND status = 'pending'`, [input.id, QUEUED_PROMPT_STOPPED_MESSAGE]);
+            throw error;
+          }
+          created = published.rows[0];
+        }
+        console.log(`[QueuedPromptsStore] Created prompt ${input.id} for session ${input.sessionId}`);
+        return rowToQueuedPrompt(created);
+      } finally {
+        admitting.delete(input.id);
       }
-
-      console.log(`[QueuedPromptsStore] Created prompt ${input.id} for session ${input.sessionId}`);
-      return rowToQueuedPrompt(rows[0]);
     },
 
     async get(id: string): Promise<QueuedPrompt | null> {
@@ -316,7 +344,7 @@ export function createPGLiteQueuedPromptsStore(
       query += ` ORDER BY created_at ASC, id ASC`;
 
       const { rows } = await db.query<any>(query, [sessionId]);
-      return rows.map(rowToQueuedPrompt);
+      return rows.filter(row => !admitting.has(row.id)).map(rowToQueuedPrompt);
     },
 
     async listPending(sessionId: string): Promise<QueuedPrompt[]> {
@@ -329,7 +357,7 @@ export function createPGLiteQueuedPromptsStore(
         [sessionId]
       );
 
-      return rows.map(rowToQueuedPrompt);
+      return rows.filter(row => !admitting.has(row.id)).map(rowToQueuedPrompt);
     },
 
     async listSessionIdsWithPending(): Promise<string[]> {
@@ -380,6 +408,7 @@ export function createPGLiteQueuedPromptsStore(
 
     async claim(id: string): Promise<QueuedPrompt | null> {
       await ensureReady();
+      if (admitting.has(id)) return null;
 
       // ATOMIC: Only update if status is still 'pending'
       // This is the key operation that prevents duplicate execution

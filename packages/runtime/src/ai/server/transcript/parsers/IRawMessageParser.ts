@@ -57,6 +57,7 @@ export interface UserMessageDescriptor {
   promptActor?: UserMessagePayload['promptActor'];
   promptOrigin?: string;
   extensionWidget?: UserMessagePayload['extensionWidget'];
+  mcpApp?: UserMessagePayload['mcpApp'];
   rawMessageId?: number;
 }
 

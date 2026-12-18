@@ -1,6 +1,6 @@
 import { getPatternDisplayName } from '../../types';
 import { buildToolDescription, generateToolPattern, getCommandDescription } from '../../permissions/toolPermissionHelpers';
-import { constrainPermissionResponse, isHookAsk, permissionPromptHints, type PermissionPromptHints, type UserDecisionRequirement } from '../../permissions/permissionPromptPolicy';
+import { constrainPermissionResponse, isHookAsk, MCP_APP_CONTROL_PERMISSION_PREFIX, permissionPromptHints, type PermissionPromptHints, type UserDecisionRequirement } from '../../permissions/permissionPromptPolicy';
 import { createPermissionExpiredMessage, permissionExpiryReason } from '../../permissions/permissionExpiry';
 import { hasShellChainingOperators, splitOnShellOperators, stripHeredocs } from '../../permissions/BashCommandAnalyzer';
 
@@ -50,6 +50,7 @@ interface ServicePermissionParams {
   warnings?: string[];
   /** Auto mode escalated this call (classifier or a hook "ask"); skip the bypass-all shortcut. */
   requiresUserDecision?: boolean;
+  controlOnly?: boolean;
 }
 
 export const COMPOUND_PART_WARNING = 'This is part of a compound command - each part is checked separately';
@@ -151,7 +152,7 @@ export async function handleToolPermissionWithService(
   // Set once the prompt card is in the transcript, so an expiry can close it.
   let loggedRequestId: string | undefined;
   try {
-    const requestId = `tool-${sessionId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const requestId = `${params.controlOnly ? MCP_APP_CONTROL_PERMISSION_PREFIX : ''}tool-${sessionId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const pattern = generateToolPattern(toolName, input);
     const toolDescription = buildToolDescription(toolName, input);
     const isDestructive = ['Write', 'Edit', 'MultiEdit', 'Bash'].includes(toolName);
@@ -253,6 +254,8 @@ interface FallbackPermissionParams {
   sessionId: string | undefined;
   workspacePath: string | undefined;
   warnings?: string[];
+  controlOnly?: boolean;
+  beginApprovalWait?: () => (() => void) | undefined;
 }
 
 export async function handleToolPermissionFallback(
@@ -273,7 +276,7 @@ export async function handleToolPermissionFallback(
     return { behavior: 'allow', updatedInput: input };
   }
 
-  const requestId = `tool-${sessionId || 'unknown'}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const requestId = `${params.controlOnly ? MCP_APP_CONTROL_PERMISSION_PREFIX : ''}tool-${sessionId || 'unknown'}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const toolDescription = buildToolDescription(toolName, input);
   const isDestructive = ['Write', 'Edit', 'MultiEdit', 'Bash'].includes(toolName);
   const rawCommand = toolName === 'Bash' ? input?.command || '' : toolDescription;
@@ -353,6 +356,7 @@ export async function handleToolPermissionFallback(
     deps.pollForPermissionResponse(sessionId, requestId, options.signal).catch(() => {});
   }
 
+  const endApprovalWait = params.beginApprovalWait?.();
   deps.emit('toolPermission:pending', {
     requestId,
     sessionId,
@@ -362,7 +366,7 @@ export async function handleToolPermissionFallback(
   });
 
   try {
-    const response = constrainPermissionResponse(await responsePromise, options);
+    const response = constrainPermissionResponse(await responsePromise.finally(endApprovalWait), options);
 
     deps.logSecurity('[canUseTool] User response received (fallback):', {
       toolName,

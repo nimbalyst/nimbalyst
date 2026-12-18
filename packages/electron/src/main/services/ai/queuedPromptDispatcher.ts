@@ -1,5 +1,5 @@
 import type { DocumentContext } from '@nimbalyst/runtime/ai/server/types';
-import { attributeExtensionWidgetPrompt } from '@nimbalyst/runtime/ai/server/promptAttribution';
+import { attributeQueuedPrompt } from '@nimbalyst/runtime/ai/server/promptAttribution';
 import { releaseUndeliveredClaim } from './releaseUndeliveredClaim';
 import { mergeClaimedRun, selectCoalescibleRun } from './coalesceQueuedPrompts';
 import {
@@ -225,7 +225,7 @@ export async function dispatchClaimedQueuedPrompt(
         await markClaimedRowsStopped(queueStore, sessionId, rows, logError, options.onPromptsStopped);
         return;
       }
-      const prompt = attributeExtensionWidgetPrompt(claimed.prompt, docContext.promptProvenance);
+      const prompt = attributeQueuedPrompt(claimed.prompt, docContext.promptProvenance);
       const result = await sendMessageHandler(mockEvent, prompt, docContext, sessionId, workspacePath);
       if (result?.stopped) {
         // handle() noticed the Stop before recording the message: nothing was

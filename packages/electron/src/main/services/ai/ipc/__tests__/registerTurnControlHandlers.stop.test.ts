@@ -82,6 +82,9 @@ import { ptyWriteDelay, submitClaudeCliPrompt } from '../../claudeCliSubmit';
 import { flushNextClaudeCliQueuedPromptForSession } from '../../claudeCliQueueFlushSingleton';
 import { beginClaudeCliTyping, noteClaudeCliTurnState, noteClaudeCliUserTerminalInput } from '../../claudeCliTurnTracker';
 import { escalateClaudeCliInterrupt } from '../../claudeCliInterrupt';
+import { ClaudeCodeProvider } from '@nimbalyst/runtime/ai/server/providers/ClaudeCodeProvider';
+import { mcpAppRecords, mcpAppServerIdentity } from '@nimbalyst/runtime/ai/server/providers/claudeCode/mcpAppCapture';
+import { mcpAppActionsForSession } from '@nimbalyst/runtime/ai/server/providers/claudeCode/mcpAppActions';
 
 describe('ai:cancelRequest (#1744)', () => {
   let tmp: string;
@@ -113,6 +116,62 @@ describe('ai:cancelRequest (#1744)', () => {
     SessionWakeupScheduler.getInstance().stop();
     try { await sqlite.close(); } catch { /* ignore */ }
     fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('cancels running and queued app calls across async Stop and preserves earlier app records', async () => {
+    const provider = new ClaudeCodeProvider();
+    mocks.provider.abort.mockImplementationOnce(() => provider.abort());
+    const scope = { sessionId: 's1', workspacePath: '/app-fixture', callId: 'earlier', toolName: 'mcp__fixture__show' };
+    const server = { name: 'fixture', status: 'connected' as const, tools: [{ name: 'show' }] };
+    const record = { ...scope, serverName: 'fixture', serverIdentity: mcpAppServerIdentity(server), serverTransport: 'stdio' as const,
+      resourceUri: 'ui://fixture/view', html: 'Fixture', input: {}, result: { content: [] } };
+    mcpAppRecords.publish(mcpAppRecords.begin(scope, Symbol())!, record);
+    const close = vi.fn(async () => {});
+    const executing = Promise.withResolvers<void>();
+    const stopPaused = Promise.withResolvers<void>();
+    const finishStop = Promise.withResolvers<void>();
+    const request = vi.fn(async (body: { arguments: Record<string, unknown> }) => {
+      if (body.arguments.hang) {
+        executing.resolve();
+        return new Promise<never>(() => {});
+      }
+      return { response: { content: [] } };
+    });
+    try {
+      const call = (hang = false) => mcpAppActionsForSession(scope.sessionId).call(record, { name: 'show', arguments: { hang } }, () => {}, async () => ({ key: 'default', start: async (_signal, attach) => {
+        attach(close);
+        const query = { mcpServerStatus: async () => [server], reconnectMcpServer: async () => {}, request };
+        return { query, capabilities: ['mcp_call_result_not_for_model_v1', 'mcp_call_check_permissions_v1'] };
+      } }));
+      registerTurnControlHandlers({
+        analytics: { sendEvent: vi.fn() }, sessionsProcessingQueue: new Set(),
+        publishQueueStateToSync: vi.fn(() => {
+          stopPaused.resolve();
+          return finishStop.promise;
+        }), forceSessionIdleOnCancel: vi.fn(async () => {}),
+      } as unknown as AIServiceContext);
+      await mocks.queueStore.create({ id: 'app-stop-barrier', sessionId: scope.sessionId, prompt: 'pending' });
+      const running = call(true).catch(error => error.message);
+      await executing.promise;
+      const queued = call().catch(error => error.message);
+      const stopping = mocks.handlers.get('ai:cancelRequest')!({}, scope.sessionId);
+      await stopPaused.promise;
+      expect(await running).toMatch(/revoked|stopped/i);
+      expect(await queued).toMatch(/revoked|stopped/i);
+      expect(request).toHaveBeenCalledOnce();
+      expect(provider.getStopCount()).toBe(0);
+      finishStop.resolve();
+      expect(await stopping).toMatchObject({ success: true });
+      expect(provider.getStopCount()).toBe(1);
+      expect(close).toHaveBeenCalledOnce();
+      expect(mcpAppRecords.get(scope.sessionId, scope.callId)).toBe(record);
+      await expect(call()).resolves.toEqual({ content: [] });
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally {
+      finishStop.resolve();
+      await mcpAppActionsForSession(scope.sessionId).closeControl('test cleanup');
+      mcpAppRecords.revokeSession(scope.sessionId);
+    }
   });
 
   it('marks queued prompts stopped and cancels scheduled wakeups, leaving other sessions alone', async () => {

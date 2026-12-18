@@ -1,5 +1,5 @@
 import { BrowserWindow } from 'electron';
-import { getExtensionWidgetPromptSource } from '@nimbalyst/runtime/ai/server/promptAttribution';
+import { getExtensionWidgetPromptSource, getMcpAppPromptSource } from '@nimbalyst/runtime/ai/server/promptAttribution';
 import { logger } from '../../utils/logger';
 import { beginSessionStop } from './sessionStopGeneration';
 import {
@@ -76,12 +76,14 @@ export function broadcastStoppedPrompts(
     sessionId,
     prompts: rows.map((row) => {
       const widget = getExtensionWidgetPromptSource(row.documentContext?.promptProvenance);
+      const app = getMcpAppPromptSource(row.documentContext?.promptProvenance);
       return {
         id: row.id,
         prompt: row.prompt ?? '',
         timestamp: row.createdAt,
         attachments: row.attachments,
         ...(widget && { widgetSender: { extensionId: widget.extensionId } }),
+        ...(app && { mcpAppSender: { serverName: app.serverName } }),
       };
     }),
   };

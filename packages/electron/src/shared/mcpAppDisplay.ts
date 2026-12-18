@@ -12,6 +12,7 @@ export interface McpAppDisplay {
   url: string;
   serverName: string;
   serverSource?: string;
+  serverTools?: boolean;
   serverLabel?: string;
   connectDomains: string[];
   resourceDomains: string[];

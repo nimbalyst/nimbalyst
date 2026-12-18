@@ -15,7 +15,7 @@ import { store } from '@nimbalyst/runtime/store';
 import { extensionToolWaitsRevisionAtom } from '@nimbalyst/runtime/store/atoms/extensionToolWaits';
 import type { McpSessionStatusSnapshot } from '@nimbalyst/runtime/types/MCPServerConfig';
 import { mcpSessionStatusAtomFamily, mcpTestProgressAtom } from '../atoms/mcpStatus';
-import { onMcpAppChange } from '../../services/mcpAppDisplays';
+import { onMcpAppChange, onMcpAppMessageLimit } from '../../services/mcpAppDisplays';
 
 let initialized = false;
 let counter = 0;
@@ -56,10 +56,12 @@ export function initMcpListeners(): () => void {
     },
   );
   const unsubscribeAppChange = window.electronAPI?.on?.('mcp-app:changed', onMcpAppChange);
+  const unsubscribeAppMessageLimit = window.electronAPI?.on?.('mcp-app:message-limit', onMcpAppMessageLimit);
 
   return () => {
     initialized = false;
     unsubscribeAppChange?.();
+    unsubscribeAppMessageLimit?.();
     if (typeof unsubscribe === 'function') {
       unsubscribe();
     }

@@ -1,5 +1,5 @@
 import React from 'react';
-import { extensionWidgetSenderLabel } from '@nimbalyst/runtime/ai/server/promptAttribution';
+import { extensionWidgetSenderLabel, mcpAppSenderLabel } from '@nimbalyst/runtime/ai/server/promptAttribution';
 
 interface QueuedPromptAttachment {
   id: string;
@@ -13,6 +13,7 @@ export interface QueuedPrompt {
   timestamp: number;
   attachments?: QueuedPromptAttachment[];
   widgetSender?: { extensionId: string };
+  mcpAppSender?: { serverName: string };
 }
 
 interface PromptQueueListProps {
@@ -26,10 +27,11 @@ interface PromptQueueListProps {
   onEditStopped?: (id: string, prompt: string) => void;
 }
 
-function WidgetPromptSender({ prompt }: { prompt: QueuedPrompt }) {
-  const widget = prompt.widgetSender;
-  return widget
-    ? <span className="prompt-queue-sender shrink-0 text-[11px] text-nim-muted">{extensionWidgetSenderLabel(widget.extensionId)}</span>
+function PromptSender({ prompt }: { prompt: QueuedPrompt }) {
+  const sender = prompt.mcpAppSender ? mcpAppSenderLabel(prompt.mcpAppSender.serverName)
+    : prompt.widgetSender ? extensionWidgetSenderLabel(prompt.widgetSender.extensionId) : undefined;
+  return sender
+    ? <span className="prompt-queue-sender shrink-0 text-[11px] text-nim-muted">{sender}</span>
     : null;
 }
 
@@ -83,7 +85,7 @@ export function PromptQueueList({ queue, onCancel, onEdit, onSendNow, stopped = 
         {queue.map((item, index) => (
           <div key={item.id} className="prompt-queue-item flex items-center gap-2 px-2 py-1.5 bg-nim-tertiary border border-nim rounded text-[13px]">
             <span className="prompt-queue-number shrink-0 w-[18px] h-[18px] flex items-center justify-center bg-nim-tertiary rounded-full text-[11px] font-medium text-nim-muted">{index + 1}</span>
-            <WidgetPromptSender prompt={item} />
+            <PromptSender prompt={item} />
             <span className="prompt-queue-text flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-nim-primary" title={item.prompt}>{item.prompt}</span>
             {item.attachments && item.attachments.length > 0 && (
               <AttachmentIndicator attachments={item.attachments} />
@@ -134,19 +136,19 @@ export function PromptQueueList({ queue, onCancel, onEdit, onSendNow, stopped = 
                 key={item.id}
                 className="prompt-queue-item prompt-queue-item-stopped flex items-center gap-2 px-2 py-1.5 border border-dashed border-nim rounded text-[13px] opacity-70"
               >
-                <WidgetPromptSender prompt={item} />
+                <PromptSender prompt={item} />
                 <span className="prompt-queue-text flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-nim-muted line-through" title={item.prompt}>{item.prompt}</span>
                 {item.attachments && item.attachments.length > 0 && (
                   <AttachmentIndicator attachments={item.attachments} />
                 )}
                 {onEditStopped && (
                   <button
-                    className={`prompt-queue-edit shrink-0 h-5 flex items-center justify-center bg-transparent border-none rounded text-nim-muted cursor-pointer leading-none transition-all duration-150 hover:bg-nim-hover hover:text-nim-primary ${item.widgetSender ? 'px-1.5 text-[11px] whitespace-nowrap' : 'w-5 p-0 text-sm'}`}
+                    className={`prompt-queue-edit shrink-0 h-5 flex items-center justify-center bg-transparent border-none rounded text-nim-muted cursor-pointer leading-none transition-all duration-150 hover:bg-nim-hover hover:text-nim-primary ${item.widgetSender || item.mcpAppSender ? 'px-1.5 text-[11px] whitespace-nowrap' : 'w-5 p-0 text-sm'}`}
                     onClick={() => onEditStopped(item.id, item.prompt)}
-                    title={item.widgetSender ? 'Put this text in the input to send as your own message' : 'Put this prompt back in the input'}
+                    title={item.widgetSender || item.mcpAppSender ? 'Put this text in the input to send as your own message' : 'Put this prompt back in the input'}
                     type="button"
                   >
-                    {item.widgetSender ? 'Edit as your message' : '\u270E'}
+                    {item.widgetSender || item.mcpAppSender ? 'Edit as your message' : '\u270E'}
                   </button>
                 )}
                 {onDismissStopped && (

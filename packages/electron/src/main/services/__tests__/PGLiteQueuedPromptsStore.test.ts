@@ -8,6 +8,7 @@ import { createPGLiteAgentMessagesStore } from '../PGLiteAgentMessagesStore';
 import { SQLiteDatabase } from '../../database/sqlite/SQLiteDatabase';
 import { attributeExtensionWidgetPrompt } from '@nimbalyst/runtime/ai/server/promptAttribution';
 import { projectRawMessagesToViewMessages } from '@nimbalyst/runtime/ai/server/transcript/projectRawMessages';
+import { beginSessionStop, sessionStopGeneration, stoppedSince } from '../ai/sessionStopGeneration';
 
 type DbStub = { query: <T = any>(sql: string, params?: any[]) => Promise<{ rows: T[] }> };
 
@@ -400,6 +401,51 @@ describe('PGLiteQueuedPromptsStore.cleanup', () => {
 });
 
 describe('PGLiteQueuedPromptsStore.create', () => {
+  it.each(['before insert', 'during insert', 'during promotion'] as const)('keeps app work out of the queue when revoked %s', async phase => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nim-app-admission-'));
+    const sqlite = new SQLiteDatabase({ dbDir: dir, schemaDir: path.resolve(__dirname, '..', '..', 'database', 'sqlite', 'schemas') });
+    const paused = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    const sessionId = `app-stop-${phase}`;
+    let current = true;
+    try {
+      await sqlite.initialize();
+      sqlite.getRawHandle()!.prepare('INSERT INTO ai_sessions(id, provider, title) VALUES (?, ?, ?)').run(sessionId, 'claude-code', 'App');
+      const store = createPGLiteQueuedPromptsStore({ query: async (sql, params) => {
+        const result = await sqlite.query(sql, params);
+        const barrier = phase === 'before insert' ? 'SELECT session_type' : phase === 'during insert'
+          ? 'INSERT INTO queued_prompts' : "UPDATE queued_prompts SET status = 'pending', error_message = NULL";
+        if (sql.startsWith(barrier)) {
+          reached.resolve();
+          await paused.promise;
+        }
+        return result as never;
+      } });
+      const generation = sessionStopGeneration(sessionId);
+      const queued = store.create({ id: 'app', sessionId, prompt: 'From app' }, () => {
+        if (!current || stoppedSince(sessionId, generation)) throw new Error('revoked app grant');
+      });
+      void queued.catch(() => {});
+      await reached.promise;
+      expect(await store.listPending(sessionId)).toEqual([]);
+      expect(await store.claim('app')).toBeNull();
+      if (phase === 'before insert') {
+        const endStop = beginSessionStop(sessionId);
+        await store.stopAllPendingForSession(sessionId);
+        endStop();
+      } else current = false;
+      paused.resolve();
+      await expect(queued).rejects.toThrow('revoked app grant');
+      expect(await store.listPending(sessionId)).toEqual([]);
+      expect(await store.claim('app')).toBeNull();
+      if (phase === 'before insert') expect(await store.get('app')).toBeNull();
+      else expect(await store.get('app')).toMatchObject({ status: 'stopped' });
+    } finally {
+      paused.resolve();
+      await sqlite.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
   it('recovers widget authorship from the queued and delivered rows after reopening SQLite', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nim-queued-widget-'));
     const options = { dbDir: tmp, schemaDir: path.resolve(__dirname, '..', '..', 'database', 'sqlite', 'schemas') };

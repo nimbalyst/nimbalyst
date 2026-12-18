@@ -11,6 +11,15 @@ const widget = {
 
 afterEach(cleanup);
 
+it('shows a queued app message with its MCP App sender beside the typed prompt', () => {
+  const app = { id: 'app', prompt: 'Selected blue', timestamp: 1, mcpAppSender: { serverName: 'fixture.app' } };
+  const typed = { id: 'typed', prompt: 'Typed prompt', timestamp: 2 };
+  render(<PromptQueueList queue={[app, typed]} onCancel={vi.fn()} />);
+  const sender = screen.getByText('From fixture.app MCP App');
+  expect(sender.closest('.prompt-queue-item')?.textContent).toContain(app.prompt);
+  expect(screen.getByText(typed.prompt).closest('.prompt-queue-item')?.textContent).not.toContain(sender.textContent);
+});
+
 it('shows the extension sender on a stopped widget prompt', () => {
   render(<PromptQueueList queue={[]} stopped={[widget]} onCancel={vi.fn()} />);
 

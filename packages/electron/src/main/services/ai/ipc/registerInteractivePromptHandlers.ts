@@ -343,7 +343,9 @@ export function registerInteractivePromptHandlers(ctx: AIServiceContext): void {
     // SDK path: reject via the in-process provider and abort the turn.
     const provider = ProviderFactory.getProvider(session.provider as AIProviderType, sessionId);
     if (provider && typeof (provider as any).rejectToolPermission === 'function') {
-      (provider as any).rejectToolPermission(requestId, new Error('User cancelled'));
+      const error = new Error('User cancelled');
+      if ((provider as any).cancelMcpAppToolPermission?.(requestId, error, sessionId)) return { success: true };
+      (provider as any).rejectToolPermission(requestId, error);
       provider.abort();
       return { success: true };
     }
