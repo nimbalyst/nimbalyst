@@ -12,11 +12,14 @@ import { initSessionListListeners } from '../../../store/listeners/sessionListLi
 import { initWorkstreamState, mcpAppResource, workstreamStateAtom } from '../../../store/atoms/workstreamState';
 
 const bridgeTheme = vi.hoisted(() => ({ initial: vi.fn(), update: vi.fn() }));
+const bridges = vi.hoisted(() => [] as { onsizechange?: (size: { height?: number }) => void }[]);
 vi.mock('@modelcontextprotocol/ext-apps/app-bridge', () => ({
   AppBridge: class {
     oninitialized?: () => void;
+    onsizechange?: (size: { height?: number }) => void;
     constructor(_client: unknown, _info: unknown, _capabilities: unknown, options: { hostContext: unknown }) {
       bridgeTheme.initial(options.hostContext);
+      bridges.push(this);
     }
     setHostContext = bridgeTheme.update;
     async connect() { await Promise.resolve(); this.oninitialized?.(); }
@@ -417,5 +420,28 @@ it('reopens an overscan card when it scrolls into view after its hidden deadline
   expect(document.querySelector('iframe')?.id).toBe('mcp-app-overscan-2');
   expect(invoke.mock.calls.filter(([channel]) => channel === 'mcp-app:open')).toHaveLength(2);
   await act(async () => onMcpAppChange({ ...call('overscan'), handle: 'overscan-2' }));
+  view.unmount();
+});
+
+it('sizes the card to the app content past one screen and keeps that height when the frame reopens', async () => {
+  vi.useFakeTimers();
+  fixtureIpc();
+  const view = renderCard('tall');
+  await act(async () => {});
+  const anchor = screen.getByTestId('mcp-app-anchor');
+  // A dashboard taller than the old 720px cap must not scroll inside the transcript.
+  await act(async () => bridges.at(-1)!.onsizechange!({ height: 3200 }));
+  expect(anchor.style.height).toBe('3200px');
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_001); });
+  expect(document.querySelector('iframe')).toBeNull();
+  vi.spyOn(anchor, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 30, 100, 100));
+  await act(async () => {
+    anchor.parentElement?.dispatchEvent(new Event('scroll'));
+    vi.advanceTimersToNextFrame();
+  });
+  expect(document.querySelector('iframe')?.id).toBe('mcp-app-tall-2');
+  // The reopened app has not reported yet; the card must not collapse to the default.
+  expect(screen.getByTestId('mcp-app-anchor').style.height).toBe('3200px');
+  await act(async () => onMcpAppChange({ ...call('tall'), handle: 'tall-2' }));
   view.unmount();
 });

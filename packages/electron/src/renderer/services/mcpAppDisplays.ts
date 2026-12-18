@@ -26,6 +26,8 @@ interface DisplayEntry {
   revokedHandle?: string;
   anchor?: HTMLElement;
   position?: McpAppFramePosition;
+  /** The app's last reported height, reused when a retired frame reopens. */
+  height?: number;
 }
 
 const entries = new Map<string, DisplayEntry>();
@@ -33,6 +35,10 @@ const tabListeners = new Map<string, Set<() => void>>();
 const misses = new Set<string>();
 const hiddenFrames = new Map<DisplayEntry, ReturnType<typeof setTimeout>>();
 const MAX_HIDDEN_FRAMES = 4;
+const DEFAULT_APP_HEIGHT = 240;
+// The card grows to the app's content so the transcript is the only scroller.
+// This bound only stops a runaway size report; past it the app scrolls itself.
+const MAX_APP_HEIGHT = 10_000;
 const HIDDEN_FRAME_TIMEOUT_MS = 30_000;
 const MAX_CACHED_MISSES = 512;
 const key = ({ sessionId, callId }: Pick<McpAppCall, 'sessionId' | 'callId'>) => JSON.stringify([sessionId, callId]);
@@ -226,7 +232,8 @@ function openFrame(entry: DisplayEntry, display: McpAppDisplay): void {
     }
     bridge.onsizechange = ({ height }) => {
       if (!current() || !initialized || typeof height !== 'number' || !Number.isFinite(height)) return;
-      const size = Math.max(80, Math.min(720, Math.ceil(height)));
+      const size = Math.max(80, Math.min(MAX_APP_HEIGHT, Math.ceil(height)));
+      entry.height = size;
       if (entry.snapshot && size !== entry.snapshot.height) publish(entry, { ...entry.snapshot, height: size });
     };
     // AppBridge handles ui/initialize. Private data is released only after the
@@ -290,7 +297,7 @@ function openFrame(entry: DisplayEntry, display: McpAppDisplay): void {
       }
     }).catch(() => { if (current()) close(entry, 'failed'); });
   });
-  publish(entry, { display, height: 240, messageLimitReached: entry.messageLimitReached });
+  publish(entry, { display, height: entry.height ?? DEFAULT_APP_HEIGHT, messageLimitReached: entry.messageLimitReached });
   updateVisibility(entry);
 }
 
