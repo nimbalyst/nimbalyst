@@ -346,6 +346,154 @@ describe('CodexAppServerProtocol', () => {
     expect(child.stdin.writableEnded).toBe(false);
   });
 
+  describe('turn/steer', () => {
+    async function runningTurn(sessionId = 's1') {
+      const protocol = new CodexAppServerProtocol();
+      const creating = protocol.createSession({ workspacePath: '/tmp/ws' });
+      child.emitLine({ id: (await nextWrittenMatching(child, 'initialize')).id, result: {} });
+      child.emitLine({ id: (await nextWrittenMatching(child, 'thread/start')).id, result: { thread: { id: 'root' } } });
+      const session = await creating;
+      const controller = new AbortController();
+      const stream = protocol.sendMessage(session, { content: 'start', sessionId, abortSignal: controller.signal })[Symbol.asyncIterator]();
+      const first = stream.next();
+      const request = await nextWrittenMatching(child, 'turn/start');
+      const steer = () => protocol.steerCurrentTurn(session, 'use v2');
+      await expect(steer()).resolves.toEqual({ delivered: false });
+      child.emitLine({ id: request.id, result: { turn: { id: 'one' } } });
+      const notify = (method: string, item?: object, turnId = 'one') =>
+        child.emitLine({ method, params: { threadId: 'root', turnId, item } });
+      notify('turn/started');
+      await first;
+      const close = async () => {
+        await stream.return?.();
+        protocol.cleanupSession(session);
+      };
+      return { steer, notify, controller, close, compact: () => protocol.compactSession(session) };
+    }
+
+    it('targets the original turn once, even if completion races the acknowledgement', async () => {
+      const { steer, notify, close } = await runningTurn();
+      notify('turn/completed', undefined, 'other');
+      const pending = steer();
+      const request = await nextWrittenMatching(child, 'turn/steer');
+      expect(request.params).toEqual({
+        threadId: 'root', expectedTurnId: 'one', input: [{ type: 'text', text: 'use v2' }],
+      });
+      notify('turn/completed');
+      await expect(steer()).resolves.toEqual({ delivered: false });
+      child.emitLine({ id: request.id, result: { turnId: 'one' } });
+      await expect(pending).resolves.toEqual({ delivered: true });
+      expect(child.writtenLines.map((line: any) => line.method).filter(m => m?.startsWith('turn/')))
+        .toEqual(['turn/start', 'turn/steer']);
+      await close();
+    });
+
+    // Codex rust-v0.177.1 turn_steer_inner returns invalid_request without data.
+    it.each([
+      'no active turn to steer',
+      'expected active turn id `one` but found `two`',
+    ])('allows queue fallback on a server refusal: %s', async message => {
+      const { steer, close } = await runningTurn();
+      const pending = steer();
+      const request = await nextWrittenMatching(child, 'turn/steer');
+      child.emitLine({ id: request.id, error: { code: -32600, message } });
+      await expect(pending).resolves.toEqual({ delivered: false });
+      expect(child.writtenLines.filter((line: any) => line.method === 'turn/steer')).toHaveLength(1);
+      await close();
+    });
+
+    it('pauses steering during compaction and stops it immediately on abort', async () => {
+      const { steer, notify, controller, close } = await runningTurn();
+      notify('item/started', { type: 'contextCompaction', id: 'compact' });
+      await expect(steer()).resolves.toEqual({ delivered: false });
+      notify('item/completed', { type: 'contextCompaction', id: 'compact' });
+      const pending = steer();
+      const request = await nextWrittenMatching(child, 'turn/steer');
+      child.emitLine({ id: request.id, result: { turnId: 'one' } });
+      await expect(pending).resolves.toEqual({ delivered: true });
+      controller.abort();
+      await expect(steer()).resolves.toEqual({ delivered: false });
+      expect(child.writtenLines.filter((line: any) => line.method === 'turn/steer')).toHaveLength(1);
+      await close();
+    });
+
+    it('does not target a separate explicit compact turn', async () => {
+      const { steer, close, compact } = await runningTurn();
+      const pending = compact();
+      const request = await nextWrittenMatching(child, 'thread/compact/start');
+      await expect(steer()).resolves.toEqual({ delivered: false });
+      child.emitLine({ id: request.id, result: {} });
+      await pending;
+      await expect(steer()).resolves.toEqual({ delivered: false });
+      await close();
+    });
+
+    it('never steers an internal naming turn without a session id', async () => {
+      const { steer, close } = await runningTurn('');
+      await expect(steer()).resolves.toEqual({ delivered: false });
+      expect(child.writtenLines.some((line: any) => line.method === 'turn/steer')).toBe(false);
+      await close();
+    });
+
+    it.each(['closed client', 'destroyed stdin'])('allows queue fallback before any write: %s', async failure => {
+      const { steer, close } = await runningTurn();
+      vi.useFakeTimers();
+      try {
+        const timers = vi.getTimerCount();
+        if (failure === 'closed client') child.kill();
+        else child.stdin.destroy();
+        const write = vi.spyOn(child.stdin, 'write');
+        await expect(steer()).resolves.toEqual({ delivered: false });
+        expect(write).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(timers);
+      } finally {
+        vi.useRealTimers();
+        await close();
+      }
+    });
+
+    it.each(['partial', 'complete'])('does not authorize a retry when write throws after a %s transfer', async transfer => {
+      const { steer, close } = await runningTurn();
+      const received = vi.fn();
+      child.stdin.on('data', received);
+      const write = child.stdin.write.bind(child.stdin);
+      vi.spyOn(child.stdin, 'write').mockImplementationOnce((chunk: string | Uint8Array) => {
+        write(transfer === 'partial' ? chunk.slice(0, 10) : chunk);
+        // Even the same message as the preflight failure is not proof of non-delivery.
+        throw new Error('[CodexAppServer] child stdin is unavailable');
+      });
+      vi.useFakeTimers();
+      try {
+        const timers = vi.getTimerCount();
+        await expect(steer()).rejects.toThrow(/stdin/);
+        expect(received).toHaveBeenCalledTimes(1);
+        expect(child.writtenLines.filter((line: any) => line.method === 'turn/steer'))
+          .toHaveLength(transfer === 'complete' ? 1 : 0);
+        expect(vi.getTimerCount()).toBe(timers);
+      } finally {
+        vi.useRealTimers();
+        await close();
+      }
+    });
+
+    it.each(['timeout', 'exit', 'wrong turn', 'malformed', 'internal error'])('does not authorize a retry after %s', async failure => {
+      const { steer, close } = await runningTurn();
+      vi.useFakeTimers();
+      try {
+        const pending = expect(steer()).rejects.toThrow();
+        const request = await nextWrittenMatching(child, 'turn/steer');
+        if (failure === 'timeout') await vi.advanceTimersByTimeAsync(5000);
+        else if (failure === 'exit') child.kill();
+        else if (failure === 'internal error') child.emitLine({ id: request.id, error: { code: -32603, message: 'internal' } });
+        else child.emitLine({ id: request.id, result: failure === 'malformed' ? {} : { turnId: 'two' } });
+        await pending;
+      } finally {
+        vi.useRealTimers();
+        await close();
+      }
+    });
+  });
+
   it('streams agentMessage deltas as text events and emits complete on turn/completed', async () => {
     const protocol = new CodexAppServerProtocol();
     const sessionPromise = protocol.createSession({ workspacePath: '/tmp/ws' });

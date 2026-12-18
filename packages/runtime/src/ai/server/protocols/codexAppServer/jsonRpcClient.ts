@@ -39,6 +39,17 @@ interface Pending {
   timer: NodeJS.Timeout | null;
 }
 
+/** Only for checks before stdin.write. Even a synchronous throw from write
+ * can follow a partial transfer. */
+export class JsonRpcNotSentError extends Error {}
+
+/** A peer's explicit RPC error is distinct from losing the connection after a write. */
+export class JsonRpcError extends Error {
+  constructor(readonly code: number, message: string) {
+    super(`[CodexAppServer] RPC error ${code}: ${message}`);
+  }
+}
+
 export class JsonRpcClient {
   private nextId = 1;
   private readonly pending = new Map<RpcId, Pending>();
@@ -92,9 +103,9 @@ export class JsonRpcClient {
    * Send a request and await its response.
    */
   async request<R = unknown>(method: string, params: unknown, timeoutMs?: number): Promise<R> {
-    if (this.closed) throw new Error('[CodexAppServer] client is closed');
+    if (this.closed) throw new JsonRpcNotSentError('[CodexAppServer] client is closed');
     const id = this.nextId++;
-    const promise = new Promise<R>((resolve, reject) => {
+    return new Promise<R>((resolve, reject) => {
       const timer = timeoutMs === 0
         ? null
         : setTimeout(() => {
@@ -103,10 +114,15 @@ export class JsonRpcClient {
             }
           }, timeoutMs ?? this.defaultTimeoutMs);
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
+      const payload: RpcRequest = { jsonrpc: '2.0', id, method, params };
+      try {
+        this.writeLine(JSON.stringify(payload));
+      } catch (error) {
+        if (timer) clearTimeout(timer);
+        this.pending.delete(id);
+        reject(error);
+      }
     });
-    const payload: RpcRequest = { jsonrpc: '2.0', id, method, params };
-    this.writeLine(JSON.stringify(payload));
-    return promise;
   }
 
   /**
@@ -134,7 +150,7 @@ export class JsonRpcClient {
 
   private writeLine(line: string): void {
     if (!this.child.stdin || this.child.stdin.destroyed) {
-      throw new Error('[CodexAppServer] child stdin is unavailable');
+      throw new JsonRpcNotSentError('[CodexAppServer] child stdin is unavailable');
     }
     this.child.stdin.write(line + '\n');
   }
@@ -166,7 +182,9 @@ export class JsonRpcClient {
       if (pending.timer) clearTimeout(pending.timer);
       if (hasError) {
         const errObj = (obj as unknown as RpcResponseErr).error;
-        pending.reject(new Error(`[CodexAppServer] RPC error ${errObj.code}: ${errObj.message}`));
+        pending.reject(!hasResult && typeof errObj?.code === 'number' && typeof errObj.message === 'string'
+          ? new JsonRpcError(errObj.code, errObj.message)
+          : new Error('[CodexAppServer] Invalid RPC error response'));
       } else {
         pending.resolve((obj as unknown as RpcResponseOk).result);
       }

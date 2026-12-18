@@ -42,7 +42,8 @@ import {
   ProtocolEvent,
   ToolResult,
 } from './ProtocolInterface';
-import { JsonRpcClient } from './codexAppServer/jsonRpcClient';
+import { JsonRpcClient, JsonRpcError, JsonRpcNotSentError } from './codexAppServer/jsonRpcClient';
+import type { SteerTurnResult } from '../AIProvider';
 import { observeCodexShellTracking, prepareCodexShellTracking, type CodexShellTrackingRegistration } from './codexAppServer/shellTracking';
 import {
   getCodexVendorPathEntries,
@@ -143,6 +144,8 @@ interface AppServerSessionRaw {
   dynamicTools: DynamicToolSpec[];
   /** Snapshot of any uncompleted turn for abort handling. */
   activeTurnId: string | null;
+  /** Only a user turn accepts input. Terminal frames can precede iterator cleanup. */
+  steerTarget?: { turnId: string; compacting: boolean };
   /** stderr buffer for diagnostic surface on failure. */
   stderrTail: string[];
   /** Prevent duplicate cleanup from re-targeting a PID after it exits. */
@@ -273,6 +276,7 @@ export class CodexAppServerProtocol implements AgentProtocol {
     const queue: Array<{ kind: 'event'; event: ProtocolEvent } | { kind: 'end' } | { kind: 'fail'; error: Error } | { kind: 'abort' }> = [];
     let waiters: Array<(v: unknown) => void> = [];
     const push = (entry: typeof queue[number]) => {
+      if (entry.kind !== 'event') raw.steerTarget = undefined;
       queue.push(entry);
       const w = waiters;
       waiters = [];
@@ -305,6 +309,12 @@ export class CodexAppServerProtocol implements AgentProtocol {
       }
       if (routing.turnId && raw.activeTurnId && routing.turnId !== raw.activeTurnId) {
         return;
+      }
+
+      const item = (params as { item?: { type?: string } } | undefined)?.item;
+      if (raw.steerTarget && item?.type === 'contextCompaction') {
+        if (method === 'item/started') raw.steerTarget.compacting = true;
+        if (method === 'item/completed') raw.steerTarget.compacting = false;
       }
 
       try {
@@ -377,11 +387,15 @@ export class CodexAppServerProtocol implements AgentProtocol {
       } as TurnStartParams);
       turnStartResultId = turnStart?.turn?.id ?? null;
       raw.activeTurnId = turnStartResultId;
+      // The provider's internal naming reminder omits sessionId.
+      raw.steerTarget = typeof turnStartResultId === 'string' && turnStartResultId && message.sessionId && !abortSignal?.aborted
+        ? { turnId: turnStartResultId, compacting: false } : undefined;
       turnStartResolved = true;
       for (const pending of pendingTurnNotifications.splice(0)) {
         dispatchOwnedNotification(pending.method, pending.params);
       }
     } catch (err) {
+      for (const unsub of unsubscribers) unsub();
       const baseMsg = err instanceof Error ? err.message : String(err);
       yield {
         type: 'error',
@@ -431,7 +445,34 @@ export class CodexAppServerProtocol implements AgentProtocol {
         try { unsub(); } catch { /* noop */ }
       }
       raw.activeTurnId = null;
+      raw.steerTarget = undefined;
       raw.shellTracking?.endTurn();
+    }
+  }
+
+  async steerCurrentTurn(session: ProtocolSession, text: string): Promise<SteerTurnResult> {
+    const raw = this.assertRaw(session);
+    const target = raw.steerTarget;
+    if (!target || target.compacting || raw.cleanupStarted || target.turnId !== raw.activeTurnId || !text.trim()) {
+      return { delivered: false };
+    }
+    // No await before writing. A timeout, disconnect or bad acknowledgement
+    // must escape, since returning false would resubmit possibly accepted work.
+    try {
+      const result = await raw.client.request<{ turnId: string }>('turn/steer', {
+        threadId: raw.threadId,
+        expectedTurnId: target.turnId,
+        input: [{ type: 'text', text }],
+      }, 5_000);
+      if (result?.turnId !== target.turnId) throw new Error('Unconfirmed Codex steer');
+      return { delivered: true };
+    } catch (error) {
+      if (error instanceof JsonRpcNotSentError) return { delivered: false };
+      // Invalid request (including stale turn), unknown method or invalid params.
+      if (error instanceof JsonRpcError && [-32600, -32601, -32602].includes(error.code)) {
+        return { delivered: false };
+      }
+      throw error;
     }
   }
 
@@ -450,6 +491,8 @@ export class CodexAppServerProtocol implements AgentProtocol {
     if (!raw.threadId) {
       throw new Error('[CodexAppServer] cannot compact: no active thread');
     }
+    // Explicit compact starts a separate turn. Never target it or the old turn.
+    raw.steerTarget = undefined;
     try {
       await raw.client.request('thread/compact/start', { threadId: raw.threadId });
     } catch (err) {
@@ -460,6 +503,7 @@ export class CodexAppServerProtocol implements AgentProtocol {
 
   abortSession(session: ProtocolSession): void {
     const raw = this.assertRaw(session);
+    raw.steerTarget = undefined;
     raw.shellTracking?.endTurn();
     if (raw.activeTurnId && raw.threadId) {
       const params: TurnInterruptParams = { threadId: raw.threadId, turnId: raw.activeTurnId };

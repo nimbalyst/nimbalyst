@@ -19,6 +19,7 @@ import {
   sessionStoreAtom,
   setSessionWorkspaceOpenAtom,
   sessionHasPendingInteractivePromptAtom,
+  sessionHostTurnIdAtom,
   sessionProcessingAtom,
   sessionProcessingStateAtom,
   sessionPendingPromptsAtom,
@@ -714,6 +715,21 @@ describe('notification click navigation', () => {
 });
 
 describe('lifecycle: session:streaming', () => {
+  it('keeps the last observed turn per session and forgets it on completion', () => {
+    const sessionId = uniqueSessionId('steer-target');
+    const handle = handlers.get('ai-session-state:event')!;
+    const turn = sessionHostTurnIdAtom(sessionId);
+    handle({ type: 'session:started', sessionId, workspacePath: WS, hostTurnId: 'A' });
+    const atSubmit = store.get(turn);
+    handle({ type: 'session:completed', sessionId, workspacePath: WS });
+    expect(store.get(turn)).toBeNull();
+    handle({ type: 'session:streaming', sessionId, workspacePath: WS, hostTurnId: 'B' });
+    expect(store.get(turn)).toBe('B');
+    expect(atSubmit).toBe('A');
+    handle({ type: 'session:started', sessionId, workspacePath: WS });
+    expect(store.get(turn)).toBeNull();
+  });
+
   it('does NOT clear sessionHasPendingInteractivePromptAtom (regression: PR #188)', () => {
     const sid = uniqueSessionId('streaming-noclear');
     store.set(sessionHasPendingInteractivePromptAtom(sid), true);
