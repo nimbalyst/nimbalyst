@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Local file links in the desktop Markdown editor open the adjacent file and offer file actions on right-click. WAV, MP3, FLAC, M4A, AAC and OGG recordings open in the default player when no editor handles them.
 - Looping status indicators animate in steps at about 10 frames per second and pause when the window is unfocused or minimized
 - Installing or removing a theme keeps the built-in themes available
 - Double-clicking a local image in the editor opens it in its default app
