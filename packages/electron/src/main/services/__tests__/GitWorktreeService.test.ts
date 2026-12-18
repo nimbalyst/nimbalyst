@@ -1036,6 +1036,108 @@ describe('GitWorktreeService.deleteWorktree ownership', () => {
   });
 });
 
+/**
+ * Pending AI reviews of a removed worktree's files are retired (#1403) only
+ * after a removal this call made: its delete of the directory, or git dropping
+ * the registration of a directory that was already gone. A directory that
+ * only looks gone may be one this process cannot read.
+ */
+describe('GitWorktreeService.deleteWorktree review retirement', () => {
+  const service = new GitWorktreeService();
+  let root: string;
+  let repo: string;
+
+  const retire = () => vi.mocked(historyManager.retireRemovedWorktree);
+  const registrations = (dir: string) => fixtureGit(dir).raw(['worktree', 'list', '--porcelain']);
+
+  beforeEach(async () => {
+    root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'nimbalyst-gws-retire-')));
+    repo = path.join(root, 'repo');
+    await initRepo(repo);
+    retire().mockClear();
+    vi.mocked(historyManager.clearAllPending).mockClear();
+    vi.mocked(removeDirectoryTree).mockClear();
+  });
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('retires the reviews of a deleted worktree once, and clears no other pending review', async () => {
+    const worktree = await service.createWorktree(repo, { name: 'everyday' });
+
+    await service.deleteWorktree(worktree.path, repo, { expectedBranch: worktree.branch });
+
+    expect(retire()).toHaveBeenCalledTimes(1);
+    expect(retire()).toHaveBeenCalledWith(worktree.path);
+    expect(historyManager.clearAllPending).not.toHaveBeenCalled();
+  });
+
+  it('retires a registered worktree whose directory is gone only after git drops its registration', async () => {
+    const worktree = await service.createWorktree(repo, { name: 'gone' });
+    fs.rmSync(worktree.path, { recursive: true, force: true });
+    // The service swallows a failed retirement, so the state is read here and checked below
+    let registeredAtRetirement: boolean | undefined;
+    retire().mockImplementationOnce(async () => {
+      registeredAtRetirement = (await registrations(repo)).includes(worktree.path);
+      return 1;
+    });
+
+    await service.deleteWorktree(worktree.path, repo, { expectedBranch: worktree.branch });
+
+    expect(retire()).toHaveBeenCalledTimes(1);
+    expect(retire()).toHaveBeenCalledWith(worktree.path);
+    expect(registeredAtRetirement).toBe(false);
+  });
+
+  it('retires nothing for a worktree that is gone and already pruned, as this call removed nothing', async () => {
+    const worktree = await service.createWorktree(repo, { name: 'pruned' });
+    fs.rmSync(worktree.path, { recursive: true, force: true });
+    assertGitSandbox(repo);
+    await fixtureGit(repo).raw(['worktree', 'prune']);
+
+    await service.deleteWorktree(worktree.path, repo, { expectedBranch: worktree.branch });
+
+    expect(retire()).not.toHaveBeenCalled();
+  });
+
+  it('retires nothing when the delete fails, even if the directory then looks gone', async () => {
+    const worktree = await service.createWorktree(repo, { name: 'failing' });
+    vi.mocked(removeDirectoryTree).mockImplementationOnce(async (target: string) => {
+      fs.rmSync(target, { recursive: true, force: true });
+      throw new Error('EACCES: permission denied');
+    });
+
+    await service.deleteWorktree(worktree.path, repo, { expectedBranch: worktree.branch });
+
+    expect(retire()).not.toHaveBeenCalled();
+  });
+
+  it('retires nothing when the directory is left behind, and reports the failed delete', async () => {
+    const worktree = await service.createWorktree(repo, { name: 'stuck' });
+    vi.mocked(removeDirectoryTree).mockImplementationOnce(async () => {
+      throw new Error('EBUSY: resource busy or locked');
+    });
+
+    await expect(service.deleteWorktree(worktree.path, repo, { expectedBranch: worktree.branch }))
+      .rejects.toThrow(/still exists after all cleanup attempts/);
+
+    expect(retire()).not.toHaveBeenCalled();
+  });
+
+  it('removes the worktree even when retiring its reviews fails', async () => {
+    const worktree = await service.createWorktree(repo, { name: 'history-down' });
+    retire().mockRejectedValueOnce(new Error('database closed'));
+
+    await expect(service.deleteWorktree(worktree.path, repo, { expectedBranch: worktree.branch }))
+      .resolves.toBeUndefined();
+
+    expect(retire()).toHaveBeenCalledTimes(1);
+    expect(fs.existsSync(worktree.path)).toBe(false);
+    expect(await registrations(repo)).not.toContain(worktree.path);
+  });
+});
+
 describe('worktree ownership decisions', () => {
   it('compares win32 paths regardless of separators, trailing separators and case', () => {
     const key = (p: string) => worktreePathKey(p, 'win32');
