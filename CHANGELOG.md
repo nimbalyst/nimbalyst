@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Agent Mode now shows Changes, Review and Chat directly in the right pane, plus Files when tabs are on the right. With Planning enabled, Progress opens a shared checklist where you can see estimates for active steps, answer questions, correct a requirement or change priorities. The first sheet opens once in a visible pane still on the default Changes view. Agent edits to run sheets appear without approval in Progress and Files. Use the progress strip to jump to a step or open question. The orchestration skill respects projects that track tasks exclusively in Beads or another system.
 - In the iOS and Android apps, a session that belongs to an orchestrated effort with a synced run sheet has an Overview entry in its menu. It opens the run sheet with its steps, findings, ship state and questions; a question can be answered there, which syncs back like any other edit to the file, and nothing else in the sheet can be changed from the phone
 - Settings > Gemini and Gemini chats offer to install the Antigravity CLI, opening a terminal with Google's install command ready to run, and to sign in with `agy login`
+- Themes can set the terminal's font, size, weight, line height and letter spacing, so the terminal can match the rest of a theme.
 
 ### Changed
 <!-- Changes to existing functionality go here -->

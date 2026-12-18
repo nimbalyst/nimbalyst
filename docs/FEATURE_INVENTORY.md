@@ -573,6 +573,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Extension-contributed themes
 - CSS variable system (`--nim-*`)
 - Terminal ANSI color theming
+- Terminal font theming: `--terminal-font-family`, `--terminal-font-size`, `--terminal-font-weight`, `--terminal-font-weight-bold`, `--terminal-line-height` and `--terminal-letter-spacing` CSS variables, read like the terminal colors and reapplied on theme change
 - Syntax highlighting colors per theme
 - Diff colors per theme
 
