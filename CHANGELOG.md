@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
-- On desktop, you can open `*.dashboard.html` files in an isolated preview and choose which fields from local reports to share once or on a refresh schedule
+- On desktop, you can open `*.dashboard.html` files in an isolated preview and choose which fields from local reports to share once or on a refresh schedule. **Refresh all** rereads all scheduled reports immediately
 - Extensions can show their own widget for their tool calls in the agent transcript, an extension tool can wait for you to answer in that widget, and a widget can send a message to its session
 - Extensions can add their own mode to the Agent mode right panel. It works with the session beside it and can send that session messages labelled as from the extension
 - Claude Code sessions show an MCP tool's app inside its tool card, below the text result, with the network sources it may reach listed in the card header. The app can call its own server's tools and send messages to the session, also after the agent has replied, can open in its own tab, can open http and https links in your browser, and follows the light or dark theme

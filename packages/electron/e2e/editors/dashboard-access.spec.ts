@@ -226,8 +226,7 @@ test('refresh reads the changed report in place: counts and rows change, the ope
   await frame.locator('#filter-long').click();
   await frame.locator('#rows tr[data-pr="42"]').click();
   await writeReport(reportV2());
-  await openSource();
-  await tab().getByRole('button', { name: 'Refresh', exact: true }).click();
+  await tab().getByRole('button', { name: 'Refresh all', exact: true }).click();
   await expect(frame.locator('#as-of')).toHaveText('Report as of 2026-12-18T08:30:00Z');
   await expect(frame.locator('#long-count')).toHaveText('2');
   await expect(frame.locator('#rows tr')).toHaveCount(2);
@@ -235,6 +234,7 @@ test('refresh reads the changed report in place: counts and rows change, the ope
   await expect(frame.locator('#detail')).toHaveAttribute('data-selected', '42');
   // Same document: the page was not reloaded.
   expect(await tab().locator('iframe.dashboard-view-frame').getAttribute('data-dashboard-handle')).toBe(handle);
+  await openSource();
   await expect(tab().getByTestId('dashboard-access-new-fields')).toContainText('newField');
   expect(JSON.stringify(await frame.evaluate(() => window.nimbalystDashboard.read('reviews')))).not.toContain('not-approved');
   // Repeated page reads use the snapshot; they do not read the report again.

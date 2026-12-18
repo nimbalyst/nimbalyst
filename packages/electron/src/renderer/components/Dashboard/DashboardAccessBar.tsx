@@ -166,6 +166,8 @@ export function DashboardAccessBar({ state, notice, closed = false, actions }: {
   const aliases = state?.aliases ?? [];
   // A saved grant that cannot be used right now (untrusted project) is not a connection.
   const connected = !state?.blocked && aliases.some(entry => entry.mode !== 'none');
+  const refreshable = aliases.filter(entry => entry.mode === 'refresh');
+  const reading = refreshable.some(entry => entry.reading);
   // Open the review automatically when the user just chose a report.
   useEffect(() => {
     const reviewing = aliases.find(entry => entry.review);
@@ -182,6 +184,13 @@ export function DashboardAccessBar({ state, notice, closed = false, actions }: {
         <span className="text-nim-muted">
           {connected ? 'Approved local reports only. No network.' : 'No project data or network.'}
         </span>
+        {connected && !closed && refreshable.length > 0 && (
+          <button type="button" className={BUTTON} data-testid="dashboard-refresh-all"
+            title="Reread all local reports approved for refresh. Collectors run separately."
+            disabled={reading} onClick={() => refreshable.forEach(entry => actions.refresh(entry.alias))}>
+            {reading ? 'Refreshing…' : 'Refresh all'}
+          </button>
+        )}
         {aliases.map(entry => (
           <button key={entry.alias} type="button"
             className={`dashboard-access-source px-2 py-0.5 rounded border ${open === entry.alias ? 'border-nim-focus' : 'border-nim'} text-nim`}

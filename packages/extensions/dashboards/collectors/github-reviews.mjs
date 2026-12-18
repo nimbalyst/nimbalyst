@@ -229,6 +229,51 @@ function urlFor(value, repoPrefix) {
   return url && url.toLowerCase().startsWith(repoPrefix.toLowerCase()) ? url : null;
 }
 
+// gh pr list requests 100 PRs × 100 commits × 100 authors, exceeding
+// GitHub's GraphQL node limit even if very few commits have co-authors.
+const PULLS = `query DashboardPulls($owner:String!, $name:String!, $first:Int!, $after:String) {
+  repository(owner:$owner, name:$name) {
+    pullRequests(states:OPEN, first:$first, after:$after, orderBy:{field:CREATED_AT,direction:DESC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number title url author { login } isDraft createdAt additions deletions changedFiles
+        labels(first:100) { nodes { name } }
+        comments(last:100) { nodes { author { login } authorAssociation createdAt } }
+        reviews(last:100) { nodes { author { login } authorAssociation submittedAt state } }
+        commits(last:100) { nodes { commit { committedDate authors(first:100) { nodes { user { login } } } } } }
+        head: commits(last:1) { nodes { commit { statusCheckRollup { contexts(first:100) {
+          nodes { __typename ... on CheckRun { conclusion status } ... on StatusContext { state } }
+        } } } } }
+      }
+    }
+  }
+}`;
+
+async function openPulls(owner, name, limit) {
+  const pulls = new Map();
+  let after;
+  while (pulls.size < limit) {
+    const result = await runJson('gh', ['api', 'graphql', '-f', 'query=' + PULLS,
+      '-f', 'owner=' + owner, '-f', 'name=' + name, '-F', 'first=' + Math.min(25, limit - pulls.size),
+      ...(after ? ['-f', 'after=' + after] : [])]);
+    const page = result.data?.repository?.pullRequests;
+    if (result.errors?.length || !Array.isArray(page?.nodes)) throw new Error('Missing PR list');
+    const before = pulls.size;
+    for (const pr of page.nodes) {
+      pulls.set(pr.number, {
+        ...pr, labels: pr.labels?.nodes, comments: pr.comments.nodes, reviews: pr.reviews.nodes,
+        commits: pr.commits.nodes.map(({ commit }) => ({
+          committedDate: commit.committedDate, authors: commit.authors.nodes.map(a => a.user).filter(Boolean),
+        })),
+        statusCheckRollup: pr.head.nodes[0]?.commit.statusCheckRollup?.contexts.nodes,
+      });
+    }
+    if (!page.pageInfo.hasNextPage || !page.pageInfo.endCursor || pulls.size === before) break;
+    after = page.pageInfo.endCursor;
+  }
+  return [...pulls.values()];
+}
+
 async function collect(options) {
   const repo = options.repo;
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error('--repo must look like owner/name');
@@ -264,8 +309,11 @@ async function collect(options) {
   }
 
   const [prs, issues, issuesOpened, issuesClosed, prsOpened, prsMerged] = await Promise.all([
-    part('open_prs', ['pr', 'list', '--repo', repo, '--state', 'open', '--limit', String(prLimit), '--json',
-      'number,title,url,author,isDraft,createdAt,updatedAt,additions,deletions,changedFiles,labels,comments,reviews,commits,statusCheckRollup']),
+    openPulls(owner, name, prLimit).catch(error => {
+      console.error('Could not read open PRs:', error.message);
+      gaps.push('open_prs');
+      return null;
+    }),
     part('open_issues', ['issue', 'list', '--repo', repo, '--state', 'open', '--limit', String(issueLimit), '--json',
       'number,title,url,author,createdAt,updatedAt,labels,comments,reactionGroups']),
     part('issue_opened', ['issue', 'list', '--repo', repo, '--state', 'all', '--search', `created:>=${since}`, '--limit', String(eventLimit), '--json', 'number,createdAt']),

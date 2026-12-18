@@ -72,7 +72,11 @@ test('writes the review queue, totals and flow from gh output with only selected
   }
 
   const repoArgs = result.calls.filter((call) => call[0] === 'gh').map((call) => call.join(' '));
-  assert.equal(repoArgs.length, 7);
+  const pages = repoArgs.filter(call => call.includes('DashboardPulls'));
+  assert.equal(pages.length, 3); // Five PRs, at most two per fixture page.
+  assert.match(pages[0], /first=25\b/);
+  assert.match(pages[1], /after=2\b/);
+  assert.match(pages[2], /after=4\b/);
   assert.ok(
     repoArgs.every((call) => call.includes('--repo example/demo') || (call.includes('owner=example') && call.includes('name=demo'))),
     'every gh call names the selected repository',

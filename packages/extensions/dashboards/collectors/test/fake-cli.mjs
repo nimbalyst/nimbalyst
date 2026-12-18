@@ -16,7 +16,7 @@ function has(args, flag, value) {
 function route(tool, args) {
   if (tool === 'gh') {
     const [noun, verb] = args;
-    if (noun === 'api' && verb === 'graphql') return 'totals';
+    if (noun === 'api' && verb === 'graphql') return args.some(a => a.includes('DashboardPulls')) ? 'pr-open' : 'totals';
     if (noun === 'pr' && verb === 'list') {
       if (has(args, '--search', 'merged:')) return 'pr-merged';
       if (has(args, '--search', 'created:')) return 'pr-created';
@@ -61,6 +61,22 @@ export function runFake(tool) {
   const text = readFileSync(file, 'utf8');
   const limitAt = args.indexOf('--limit');
   const value = JSON.parse(text);
+  if (name === 'pr-open' && args[0] === 'api') {
+    const arg = key => args.find(a => a.startsWith(key + '='))?.split('=')[1];
+    const start = Number(arg('after') || 0);
+    const limit = Math.min(Number(arg('first')), 2);
+    const nodes = value.slice(start, start + limit).map(pr => ({
+      ...pr, labels: { nodes: pr.labels }, comments: { nodes: pr.comments }, reviews: { nodes: pr.reviews },
+      commits: { nodes: (pr.commits || []).map(c => ({ commit: {
+        committedDate: c.committedDate, authors: { nodes: c.authors.map(user => ({ user })) },
+      } })) },
+      head: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: pr.statusCheckRollup } } } }] },
+    }));
+    const end = start + nodes.length;
+    const pageInfo = { hasNextPage: end < value.length, endCursor: String(end) };
+    process.stdout.write(JSON.stringify({ data: { repository: { pullRequests: { nodes, pageInfo } } } }));
+    return;
+  }
   if (limitAt >= 0 && Array.isArray(value)) {
     process.stdout.write(JSON.stringify(value.slice(0, Number(args[limitAt + 1]))));
     return;

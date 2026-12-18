@@ -2,6 +2,8 @@
 
 Small Node scripts that write the local JSON reports a dashboard reads. A collector is ordinary project code. You run it yourself, from a terminal, a Run Manager target or a scheduled job. A dashboard page cannot start one, and reading a report again in Nimbalyst does not rerun it.
 
+After updating the files, click **Refresh all** in the desktop toolbar to reread every source you approved with **Allow refresh**. One-time approvals are excluded. To reread just one report, open its source in the toolbar and click **Refresh**.
+
 Every script runs with Node 20 or later and has no dependencies. Each prints its options with `--help`.
 
 ## Report format
@@ -53,7 +55,7 @@ Definitions:
 - A maintainer is anyone with an OWNER, MEMBER or COLLABORATOR association on a comment or review in the data read, plus `--maintainer LOGIN`.
 - Drafts are not in the review queue.
 - Review decisions come before reply times. Each maintainer's latest `APPROVED`, `CHANGES_REQUESTED` or `DISMISSED` review is their decision. `reviewState` is `changes_requested` (an outstanding change request is newer than the author's latest update; `waitingOn: contributor`), `approved` (an approval is newer and no change request is; `waitingOn: maintainer`, to merge), `commented` (a maintainer comment or `COMMENTED` review is the latest word with no decision; `waitingOn: unknown`) or `awaiting_review` (the author's opening, commit, comment or review is the latest word; `waitingOn: maintainer`). `awaiting_review` and `approved_unmerged` count those states.
-- Not covered: inline review-thread replies, and comment or review lists longer than one page of the GitHub CLI's nested results.
+- The collector reads open PRs in pages of 25 up to `--pr-limit`. It uses the latest 100 comments, 100 reviews and 100 commits per PR. It skips inline review-thread replies.
 - An issue is an unanswered report when its author is not a maintainer and no maintainer has commented.
 - `open_issues` and `open_prs` are GitHub's own totals and stay complete. `draft_prs`, `awaiting_review` and `unanswered_reports` are counted from lists, and are marked incomplete (and the report partial) whenever the list returned fewer items than GitHub's total, even when it stopped below the limit. Raise `--issue-limit` or `--pr-limit` to cover more.
 - `waitingHours` is measured at `sourceTime`.

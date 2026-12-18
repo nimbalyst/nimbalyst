@@ -13,7 +13,7 @@ Maintain this when notable capabilities are added, significantly expanded, or re
 - **Excalidraw diagram editor** (`.excalidraw`) -- whiteboard-style diagramming with Mermaid import, AI tools, and real-time multi-client Share-to-Team collab
 - **DataModelLM editor** (`.prisma`) -- visual ER diagrams with relationship and layout editing and export to SQL/JSON/DBML
 - **MockupLM editor** (`.mockup.html`) -- visual HTML/CSS mockup rendering with annotation layer
-- **Dashboards** (`.dashboard.html`, desktop) -- open a self-contained HTML dashboard in an isolated preview or edit its source. Choose which fields from local JSON reports to share once or on a refresh schedule. Refresh rereads the files. Collectors run separately. Team and Personal dashboard copies open as source on desktop, and embeds show a placeholder.
+- **Dashboards** (`.dashboard.html`, desktop) -- open a self-contained HTML dashboard in an isolated preview or edit its source. Choose which fields from local JSON reports to share once or on a refresh schedule. Reread one report with **Refresh** or all recurring reports with **Refresh all**. Collectors run separately. Team and Personal dashboard copies open as source on desktop, and embeds show a placeholder.
 - **PDF viewer** (`.pdf`)
 - **SQLite browser** (`.db`, `.sqlite`, `.sqlite3`, `.db3`) -- table browsing, SQL query runner, AI tools
 - **Browser** (`.html`, `.htm`, `.browser.json`) -- native Chromium `WebContentsView` (not an iframe, so frame-blocking sites load), URL bar / back-forward / reload, workspace-scoped `nim-preview://` local preview, source-mode toggle, and agentic control AI tools (navigate, click, type, evaluate, scroll, get_page_info, screenshot) over editor-backed or agent-owned headless sessions

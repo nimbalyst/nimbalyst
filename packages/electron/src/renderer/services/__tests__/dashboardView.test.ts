@@ -27,6 +27,32 @@ function bridge(displays: Array<{ handle: string; url: string } | null>, reads: 
 
 afterEach(() => { document.body.replaceChildren(); });
 
+it('refreshes only recurring sources from the host toolbar and respects blocked or busy states', async () => {
+  const container = document.createElement('div');
+  const ipc = bridge([{ handle: 'live', url: 'nim-preview://dashboard/shell?handle=live' }]);
+  const view = mountDashboardView(container, scope, {}, { bridge: ipc });
+  await act(() => view.ready);
+  const publish = async (blocked = '', reading = false) => act(async () => {
+    ipc.emit('dashboard:access-state', { handle: 'live', blocked, aliases:
+      ['reviews', 'work', 'adoption', 'news'].map((alias, i) => ({
+        alias, mode: ['refresh', 'once', 'refresh', 'none'][i], intervalMs: 60000, reading: !i && reading,
+      })),
+    });
+  });
+  const control = () => container.querySelector<HTMLButtonElement>('[data-testid="dashboard-refresh-all"]');
+  await publish();
+  expect(control()?.textContent).toBe('Refresh all');
+  await act(async () => { control()!.click(); });
+  expect(ipc.calls.filter(([channel]) => channel === 'dashboard:refresh')).toEqual([
+    ['dashboard:refresh', 'live', 'reviews'], ['dashboard:refresh', 'live', 'adoption'],
+  ]);
+  await publish('', true);
+  expect(control()?.disabled).toBe(true);
+  await publish('Untrusted');
+  expect(control()).toBeNull();
+  await act(async () => view.dispose());
+});
+
 it('frames the bound shell URL with scripts only, under a host toolbar, and replaces the previous generation', async () => {
   const container = document.createElement('div');
   const ipc = bridge([
