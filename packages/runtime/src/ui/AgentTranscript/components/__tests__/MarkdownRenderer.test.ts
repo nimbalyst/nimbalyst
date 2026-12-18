@@ -299,6 +299,7 @@ describe('resolveTranscriptFileTargetFromHref with a relative href', () => {
     expect(resolveTranscriptFileTargetFromHref('../sibling/a.md')).toEqual({
       path: '../sibling/a.md',
     });
+    expect(resolveTranscriptFileTargetFromHref('../../up/a.md')).toEqual({ path: '../../up/a.md' });
   });
 
   it('keeps the :line and :line:col suffix', () => {
