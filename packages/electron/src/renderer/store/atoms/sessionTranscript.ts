@@ -54,7 +54,7 @@ export interface QueuedPrompt {
   id: string;
   prompt: string;
   timestamp: number;
-  documentContext?: any;
+  widgetSender?: { extensionId: string };
   attachments?: any[];
 }
 

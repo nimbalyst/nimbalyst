@@ -47,8 +47,11 @@ type Author = { kind: 'user' } | { kind: 'agent'; originSessionId?: string } | {
  * own.
  */
 function authorOf(prompt: CoalescibleQueuedPrompt): Author | null {
-  if (prompt.documentContext?.promptOrigin === 'wakeup_resume') return { kind: 'wakeup' };
   const provenance = prompt.documentContext?.promptProvenance;
+  // A widget row keeps its own turn and call identity even beside user text
+  // or another message from the same widget.
+  if (provenance?.origin === 'extension-widget') return null;
+  if (prompt.documentContext?.promptOrigin === 'wakeup_resume') return { kind: 'wakeup' };
   if (provenance?.actor === 'human') return { kind: 'user' };
   if (provenance?.actor === 'agent') return { kind: 'agent', originSessionId: provenance.originSessionId };
   return null;

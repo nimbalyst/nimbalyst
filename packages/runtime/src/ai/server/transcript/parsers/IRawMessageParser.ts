@@ -12,7 +12,7 @@
 
 import type { RawMessage } from '../TranscriptTransformer';
 import type { ExtensionToolPresented, ExtensionToolResponse } from './extensionToolRows';
-import type { TranscriptEvent, InteractivePromptPayload, TurnEndedPayload, UserMessagePayload, PermissionDeniedReasonType } from '../types';
+import type { TranscriptEvent, InteractivePromptPayload, TurnEndedPayload, UserMessagePayload, PermissionDeniedReasonType, ToolCallRawReference } from '../types';
 
 // ---------------------------------------------------------------------------
 // Parse context (provided by the transformer to parsers)
@@ -53,9 +53,10 @@ export interface UserMessageDescriptor {
   inputType?: 'user' | 'system_message';
   attachments?: UserMessagePayload['attachments'];
   createdAt?: Date;
-  /** Stamped from the raw row's metadata by `stampPromptSource`, not by parsers. */
+  /** Stamped from the raw row's metadata after provider parsing. */
   promptActor?: UserMessagePayload['promptActor'];
   promptOrigin?: string;
+  extensionWidget?: UserMessagePayload['extensionWidget'];
   rawMessageId?: number;
 }
 
@@ -116,6 +117,7 @@ export interface SystemMessageDescriptor {
 export interface ToolCallStartedDescriptor {
   type: 'tool_call_started';
   toolName: string;
+  rawReference?: ToolCallRawReference;
   toolDisplayName: string;
   arguments: Record<string, unknown>;
   targetFilePath?: string | null;
@@ -194,7 +196,7 @@ export interface TurnEndedDescriptor {
 }
 
 export type CanonicalEventDescriptor =
-  | { type: 'extension_tool_interaction'; row: ExtensionToolPresented | ExtensionToolResponse; createdAt: Date }
+  | { type: 'extension_tool_interaction'; row: ExtensionToolPresented | ExtensionToolResponse; createdAt: Date; rawReference?: ToolCallRawReference }
   | UserMessageDescriptor
   | AssistantMessageDescriptor
   | SystemMessageDescriptor

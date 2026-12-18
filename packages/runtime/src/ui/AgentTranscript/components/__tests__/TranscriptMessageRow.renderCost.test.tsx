@@ -69,6 +69,25 @@ const shared: TranscriptToolShared = { sessionId: 's1', onToggleTool: () => {} }
 const subagentContext: SubagentChildContext = { expandedTools: new Set(), skippedQuestionIds: new Set() };
 const noop = () => {};
 
+it('attributes a widget prompt replayed from persisted history beside a typed prompt', async () => {
+  const makeInput = (id: number, prompt: string, metadata?: Record<string, unknown>) => ({
+    id, sessionId: 's1', source: 'claude-code', direction: 'input' as const,
+    content: JSON.stringify({ prompt }), createdAt: new Date(id), metadata,
+  });
+  const messages = await projectRawMessagesToViewMessages([
+    makeInput(1, 'My typed text'),
+    makeInput(2, '[Nimbalyst: Message from extension widget "com.test.colors".]\nSelected blue', {
+      promptProvenance: { actor: 'extension', origin: 'extension-widget', extensionId: 'com.test.colors', toolCallId: 'call-1' },
+    }),
+  ], 'claude-code');
+  expect(messages[1]).toMatchObject({ text: 'Selected blue', promptActor: 'extension', promptOrigin: 'extension-widget',
+    extensionWidget: { extensionId: 'com.test.colors', toolCallId: 'call-1' } });
+  const { unmount } = render(<JotaiProvider store={store}><RichTranscriptView messages={messages} sessionId="s1" /></JotaiProvider>);
+  expect(screen.getByText('My typed text').closest('.rich-transcript-message')?.querySelector('.rich-transcript-message-sender')?.textContent).toBe('You');
+  expect(screen.getByText('Selected blue').closest('.rich-transcript-message')?.querySelector('.rich-transcript-message-sender')?.textContent).toBe('From com.test.colors widget');
+  unmount();
+});
+
 it('keeps the virtual list render stable during focus and footer changes as a waiting card scrolls', async () => {
   const sessionId = 'extension-footer-render-cost';
   const extensionId = 'example.footer';

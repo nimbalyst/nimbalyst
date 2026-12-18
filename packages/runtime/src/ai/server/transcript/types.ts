@@ -1,3 +1,5 @@
+import type { ExtensionWidgetPromptSource, PromptActor } from '../types';
+
 /**
  * Canonical Transcript Event Types
  *
@@ -32,8 +34,9 @@ export interface UserMessagePayload {
    * `promptProvenance.actor` / `promptOrigin`. Absent on rows written before
    * provenance existed and on queued prompts that were never classified.
    */
-  promptActor?: 'human' | 'agent' | 'system';
+  promptActor?: PromptActor;
   promptOrigin?: string;
+  extensionWidget?: Pick<ExtensionWidgetPromptSource, 'extensionId' | 'toolCallId'>;
   /**
    * In memory only: the `ai_agent_messages` row id of the prompt's input row.
    * A fork from this message uses it as its boundary (#2117).
@@ -121,8 +124,15 @@ export interface SystemMessagePayload {
   attachmentDetection?: 'reactive' | 'preflight';
 }
 
+/** A tool call's location in the persisted input/output log. */
+export interface ToolCallRawReference {
+  messageId: number;
+  ordinal: number;
+}
+
 export interface ToolCallPayload {
   toolName: string;
+  rawReference?: ToolCallRawReference;
   toolDisplayName: string;
   status: 'running' | 'completed' | 'error';
   description: string | null;

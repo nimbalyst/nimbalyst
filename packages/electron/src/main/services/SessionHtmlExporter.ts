@@ -12,6 +12,7 @@
 import { marked, type MarkedOptions, type Tokens } from 'marked';
 import hljs from 'highlight.js';
 import type { TranscriptViewMessage, SessionData } from '@nimbalyst/runtime/ai/server/types';
+import { extensionWidgetSenderLabel } from '@nimbalyst/runtime/ai/server/promptAttribution';
 
 // ---------------------------------------------------------------------------
 // Markdown setup – configure once
@@ -301,7 +302,11 @@ function renderMessage(msg: TranscriptViewMessage, workspacePath: string): strin
 
   const isUser = msg.type === 'user_message';
   const roleClass = isUser ? 'user' : 'assistant';
-  const avatarLabel = isUser ? 'U' : 'A';
+  const widget = msg.extensionWidget;
+  const avatarLabel = widget ? 'W' : isUser ? 'U' : 'A';
+  const senderLabel = widget
+    ? `<span class="message-sender">${escapeHtml(extensionWidgetSenderLabel(widget.extensionId))}</span>`
+    : '';
   const timeStr = msg.createdAt ? formatShortTime(msg.createdAt.getTime()) : '';
 
   let contentHtml = '';
@@ -354,6 +359,7 @@ function renderMessage(msg: TranscriptViewMessage, workspacePath: string): strin
       <div class="message-avatar ${roleClass}">${avatarLabel}</div>
       <div class="message-body">
         <div class="message-meta">
+          ${senderLabel}
           <span class="message-time">${timeStr}</span>
           ${modeBadge}
         </div>

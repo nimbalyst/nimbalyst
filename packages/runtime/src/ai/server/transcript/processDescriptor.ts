@@ -9,9 +9,10 @@
 
 import type { TranscriptWriter } from './TranscriptWriter';
 import type { ITranscriptEventStore, TranscriptEvent } from './types';
-import type { CanonicalEventDescriptor } from './parsers/IRawMessageParser';
+import type { CanonicalEventDescriptor, UserMessageDescriptor } from './parsers/IRawMessageParser';
 import type { RawMessage } from './TranscriptTransformer';
 import { reconcileClaudeCommitProposal, reconcileCodexCommitProposal } from './reconcileCodexCommitProposal';
+import { extensionWidgetPromptPrefix, getExtensionWidgetPromptSource } from '../promptAttribution';
 import {
   CODEX_UNBOUND_EXTENSION_HOST_ALIAS_PREFIX, codexExtensionToolTurnAlias, extensionToolWaitAlias,
   type ExtensionToolInteraction,
@@ -25,11 +26,19 @@ const PROMPT_ACTORS = new Set(['human', 'agent', 'system']);
  * the transcript uses it to tell a human turn from an agent send or the answer
  * auto-resume, which must not close open questions.
  */
-export function stampPromptSource(desc: CanonicalEventDescriptor, msg: Pick<RawMessage, 'metadata'> & { id?: number }): CanonicalEventDescriptor {
-  if (desc.type !== 'user_message') return desc;
+function stampPromptSource(desc: UserMessageDescriptor, msg: RawMessage): void {
   // The input row's id is the fork point when the user forks from this prompt (#2117).
-  if (typeof msg.id === 'number' && msg.id > 0) desc.rawMessageId = msg.id;
-  if (!msg.metadata) return desc;
+  if (msg.id > 0) desc.rawMessageId = msg.id;
+  if (!msg.metadata) return;
+  const widget = getExtensionWidgetPromptSource(msg.metadata.promptProvenance);
+  if (widget) {
+    desc.promptActor = widget.actor;
+    desc.promptOrigin = widget.origin;
+    desc.extensionWidget = { extensionId: widget.extensionId, toolCallId: widget.toolCallId };
+    const prefix = `${extensionWidgetPromptPrefix(widget.extensionId)}\n`;
+    if (desc.text.startsWith(prefix)) desc.text = desc.text.slice(prefix.length);
+    return;
+  }
   const actor = (msg.metadata.promptProvenance as { actor?: unknown } | undefined)?.actor;
   if (typeof actor === 'string' && PROMPT_ACTORS.has(actor)) {
     desc.promptActor = actor as 'human' | 'agent' | 'system';
@@ -37,7 +46,19 @@ export function stampPromptSource(desc: CanonicalEventDescriptor, msg: Pick<RawM
   const origin = msg.metadata.promptOrigin;
   if (typeof origin === 'string' && origin) desc.promptOrigin = origin;
   else if (msg.metadata.deliveredMidTurn === true) desc.promptOrigin = 'steer';
-  return desc;
+}
+
+export function stampDescriptorSources(descriptors: CanonicalEventDescriptor[], msg: RawMessage): void {
+  // Count calls independently of text and thinking descriptors, which can
+  // disappear when an older raw row is slimmed.
+  let ordinal = 0;
+  for (const desc of descriptors) {
+    if (desc.type === 'user_message') stampPromptSource(desc, msg);
+    if (msg.id > 0 && (desc.type === 'extension_tool_interaction' ||
+        (desc.type === 'tool_call_started' && desc.toolName.startsWith('mcp__')))) {
+      desc.rawReference = { messageId: msg.id, ordinal: ordinal++ };
+    }
+  }
 }
 
 function isActiveToolCallEvent(event: TranscriptEvent): boolean {
@@ -123,7 +144,7 @@ export async function processDescriptor(
       }
       const event = await writer.createToolCall(sessionId, {
         toolName, toolDisplayName: toolName, arguments: row.arguments, providerToolCallId: codexEditGroupId || turnAlias || callId,
-        createdAt: desc.createdAt, extensionInteraction,
+        createdAt: desc.createdAt, extensionInteraction, rawReference: desc.rawReference,
       });
       toolEventIds.set(event.providerToolCallId ?? callId, event.id);
       return event;
@@ -136,6 +157,7 @@ export async function processDescriptor(
         createdAt: desc.createdAt,
         promptActor: desc.promptActor,
         promptOrigin: desc.promptOrigin,
+        extensionWidget: desc.extensionWidget,
         rawMessageId: desc.rawMessageId,
       });
     }
@@ -220,6 +242,7 @@ export async function processDescriptor(
         mcpTool: desc.mcpTool,
         providerToolCallId: desc.providerToolCallId,
         providerToolCallAliases: desc.providerToolCallAliases,
+        rawReference: desc.rawReference,
         subagentId: desc.subagentId,
         createdAt: desc.createdAt,
       });

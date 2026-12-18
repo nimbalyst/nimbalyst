@@ -2383,8 +2383,10 @@ describe('extension transcript tool widgets', () => {
   it('passes stable call data and opens files from historical cards', async () => {
     const { TranscriptToolCard } = await import('../TranscriptToolCard');
     const seen = vi.fn<(props: ExtensionToolWidgetProps) => null>(() => null);
-    const widget = adaptExtensionToolWidget(seen);
+    const extensionId = 'com.example.fixture';
+    const widget = adaptExtensionToolWidget(seen, extensionId);
     const tool = makeToolMessage(name, { item: 'fixture input' }, undefined, { sequence: 10 });
+    tool.toolCall!.rawReference = { messageId: 123, ordinal: 1 };
     const store = createStore();
     const openFile = vi.fn(async () => undefined);
     const sessionId = 'fixture-local';
@@ -2396,6 +2398,8 @@ describe('extension transcript tool widgets', () => {
       </JotaiProvider>
     );
     const { interactiveWidgetHostAtom } = await import('../../../../store/atoms/interactiveWidgetHost');
+    const invoke = vi.fn().mockResolvedValue({ queuedPromptId: 'local-widget-prompt' });
+    vi.stubGlobal('electronAPI', { invoke });
     setTranscriptToolWidgets(source, { [name]: widget });
     try {
       const { rerender } = render(card(tool));
@@ -2416,15 +2420,19 @@ describe('extension transcript tool widgets', () => {
       expect(openFile).toHaveBeenCalledWith('/fixture/file.md');
       expect(live.host.submit).toBeUndefined();
       expect(live.host.cancel).toBeUndefined();
-      await expect(live.host.sendMessage('next')).rejects.toThrow('not available yet');
 
       rerender(card({ ...tool, toolCall: { ...tool.toolCall!, status: 'error', result: 'fixture failed', isError: true } }));
       expect(seen.mock.lastCall?.[0]).toMatchObject({
         isLive: false,
         toolCall: { status: 'error', result: 'fixture failed', isError: true },
       });
+      await expect(seen.mock.lastCall![0].host.sendMessage('next')).resolves.toEqual({ queuedPromptId: 'local-widget-prompt' });
+      expect(invoke).toHaveBeenCalledWith('ai:queueExtensionWidgetMessage', sessionId, {
+        rawReference: { messageId: 123, ordinal: 1 }, extensionId, workspacePath: '/fixture',
+      }, 'next');
     } finally {
       rtl.act(() => clearTranscriptToolWidgets(source));
+      vi.unstubAllGlobals();
     }
   });
 

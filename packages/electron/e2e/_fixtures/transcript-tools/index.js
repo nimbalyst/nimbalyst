@@ -1,7 +1,17 @@
-import { createElement } from 'react';
+import { createElement, useState } from 'react';
 
-function InspectWidget({ toolCall }) {
-  return createElement('div', { 'data-testid': 'fixture-inspect-widget' }, `Inspected ${toolCall.arguments.label}`);
+function InspectWidget({ toolCall, host, isLive }) {
+  const { label, action } = toolCall.arguments;
+  const [error, setError] = useState('');
+  return createElement('div', null,
+    createElement('span', { 'data-testid': 'fixture-inspect-widget' }, `Inspected ${label}`),
+    action?.type === 'button' && createElement('button', {
+      type: 'button',
+      'data-live': String(isLive),
+      onClick: () => { void host.sendMessage(action.message).catch(error => setError(error.message)); },
+    }, action.label),
+    error && createElement('span', { role: 'alert' }, error),
+  );
 }
 
 function ChooseWidget({ toolCall, host }) {
@@ -29,7 +39,17 @@ export const aiTools = [
     description: 'Inspect a label and show its transcript widget',
     scope: 'global',
     access: { kind: 'filesystem' },
-    inputSchema,
+    inputSchema: {
+      ...inputSchema,
+      properties: {
+        ...inputSchema.properties,
+        action: {
+          type: 'object',
+          properties: { type: { const: 'button' }, label: { type: 'string' }, message: { type: 'string' } },
+          required: ['type', 'label', 'message'],
+        },
+      },
+    },
     transcriptWidget: InspectWidget,
     async handler({ label }) { return { success: true, message: `Inspected ${label}` }; },
   },

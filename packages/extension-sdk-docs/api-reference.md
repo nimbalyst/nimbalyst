@@ -388,7 +388,7 @@ export const aiTools: ExtensionAITool[] = [{
 
 `ExtensionToolWidgetProps` includes `toolCall` (ID, arguments, status, optional result text and error flag), `sessionId`, `workspacePath`, `isLive`, `isExpanded`, `onToggle` and `host`. `isLive` identifies the current, still-running call in its execution window. Inherited calls keep the history card. Rows can unmount as the transcript scrolls. The `status` union can gain new values.
 
-`ExtensionToolWidgetHost.openFile(path)` works on historical cards too. `sendMessage(text)` currently rejects with a “not available yet” error.
+`ExtensionToolWidgetHost.openFile(path)` and `sendMessage(text)` work on finished cards. `sendMessage` returns `Promise<{ queuedPromptId: string }>` and queues the text for the session that rendered the widget. It follows the same delivery order and timing as a composer prompt. The queue, transcript and model identify the extension widget as the sender. Ownership follows the persisted tool call across transcript reloads and card unmounts. The call rejects if the extension has been disabled.
 
 ### Interactive tools
 

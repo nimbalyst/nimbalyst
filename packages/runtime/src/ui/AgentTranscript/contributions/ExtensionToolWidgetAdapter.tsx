@@ -6,7 +6,7 @@ import { interactiveWidgetHostAtom } from '../../../store/atoms/interactiveWidge
 import { getCodexToolLookupAliases } from '../../../ai/server/toolLookupIds';
 import { codexExtensionToolTurnAlias, extensionToolWaitAlias } from '../../../ai/server/transcript/parsers/extensionToolRows';
 import type { CustomToolWidgetComponent, CustomToolWidgetProps } from '../components/CustomToolWidgets';
-import { ExtensionToolWidgetContext, useExtensionToolResponse } from './ExtensionToolWidgetContext';
+import { ExtensionToolWidgetContext, getExtensionToolIpc, useExtensionToolResponse } from './ExtensionToolWidgetContext';
 
 export function adaptExtensionToolWidget(
   Widget: ComponentType<ExtensionToolWidgetProps>,
@@ -44,11 +44,18 @@ export function adaptExtensionToolWidget(
       !message.inheritedFrom && context?.sessionId === sessionId &&
       start !== undefined && message.sequence > start;
     const isLive = interaction ? !!responseHost : running;
+    const { messageId, ordinal } = call?.rawReference ?? {};
 
     const host = useMemo<ExtensionToolWidgetHost>(() => ({
       ...responseHost,
-      async sendMessage() {
-        throw new Error('Extension widget sendMessage is not available yet');
+      async sendMessage(text) {
+        const ipc = getExtensionToolIpc();
+        if (!ipc || !extensionId || !workspacePath || messageId === undefined || ordinal === undefined) {
+          throw new Error('This widget has no desktop tool call to send from.');
+        }
+        return await ipc.invoke('ai:queueExtensionWidgetMessage', sessionId, {
+          rawReference: { messageId, ordinal }, extensionId, workspacePath,
+        }, text) as { queuedPromptId: string };
       },
       openFile(path) {
         if (onOpenFile) {
@@ -59,7 +66,7 @@ export function adaptExtensionToolWidget(
           });
         }
       },
-    }), [onOpenFile, sessionHost, responseHost]);
+    }), [onOpenFile, sessionHost, responseHost, sessionId, workspacePath, extensionId, messageId, ordinal]);
     if (!call) return null;
     if (withhold || (interaction && !matchingInteraction)) return fallback;
 

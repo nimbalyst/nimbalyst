@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
-- Extensions can show their own widget for their tool calls in the agent transcript, and an extension tool can wait for you to answer in that widget
+- Extensions can show their own widget for their tool calls in the agent transcript, an extension tool can wait for you to answer in that widget, and a widget can send a message to its session
 
 ### Changed
 <!-- Changes to existing functionality go here -->

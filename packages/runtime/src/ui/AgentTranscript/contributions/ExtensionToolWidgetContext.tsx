@@ -38,7 +38,7 @@ interface ExtensionToolWidgetContextValue {
 export const ExtensionToolWidgetContext = createContext<ExtensionToolWidgetContextValue | null>(null);
 const MountedExtensionToolAnswers = createContext<ReadonlyMap<string, number>>(new Map());
 
-function getExtensionToolIpc() {
+export function getExtensionToolIpc() {
   return typeof window === 'undefined' ? undefined : (window as Window & { electronAPI?: {
     invoke(channel: string, ...args: unknown[]): Promise<unknown>;
   } }).electronAPI;

@@ -1,4 +1,5 @@
 import type { DocumentContext } from '@nimbalyst/runtime/ai/server/types';
+import { attributeExtensionWidgetPrompt } from '@nimbalyst/runtime/ai/server/promptAttribution';
 import { releaseUndeliveredClaim } from './releaseUndeliveredClaim';
 import { mergeClaimedRun, selectCoalescibleRun } from './coalesceQueuedPrompts';
 import {
@@ -224,7 +225,8 @@ export async function dispatchClaimedQueuedPrompt(
         await markClaimedRowsStopped(queueStore, sessionId, rows, logError, options.onPromptsStopped);
         return;
       }
-      const result = await sendMessageHandler(mockEvent, claimed.prompt, docContext, sessionId, workspacePath);
+      const prompt = attributeExtensionWidgetPrompt(claimed.prompt, docContext.promptProvenance);
+      const result = await sendMessageHandler(mockEvent, prompt, docContext, sessionId, workspacePath);
       if (result?.stopped) {
         // handle() noticed the Stop before recording the message: nothing was
         // sent, so the rows end stopped rather than completed.

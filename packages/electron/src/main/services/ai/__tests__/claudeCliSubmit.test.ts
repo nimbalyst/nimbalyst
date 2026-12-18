@@ -33,6 +33,19 @@ const img = (filepath: string): ChatAttachment => ({
 });
 
 describe('submitClaudeCliPrompt', () => {
+  it('sends widget slash-looking text as attributed model input and logs its provenance', async () => {
+    const h = harness();
+    const provenance = { actor: 'extension', origin: 'extension-widget', extensionId: 'com.test.colors', toolCallId: 'call-1' } as const;
+    await submitClaudeCliPrompt({
+      sessionId: 's1', workspacePath: '/w', prompt: '/blue',
+      documentContext: { promptProvenance: provenance },
+    }, h.deps);
+    expect(h.writes).toEqual([
+      ['s1', pasted('[Nimbalyst: Message from extension widget "com.test.colors".] /blue')],
+      ['s1', '\r'],
+    ]);
+    expect(h.logUserPrompt).toHaveBeenCalledWith(expect.objectContaining({ prompt: '/blue', promptProvenance: provenance }));
+  });
   it('writes the composed PTY line, then a separate Enter', async () => {
     const h = harness();
     await submitClaudeCliPrompt(

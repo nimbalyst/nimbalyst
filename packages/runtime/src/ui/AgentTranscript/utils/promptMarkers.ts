@@ -1,4 +1,5 @@
 import type { TranscriptViewMessage } from '../../../ai/server/types';
+import { extensionWidgetSenderLabel } from '../../../ai/server/promptAttribution';
 import { isAnswerResumePrompt, isQuestionTool, stripMcpPrefix } from '../../../ai/server/interactivePromptTools';
 import type { RequestUserInputAnswer, RequestUserInputField } from '../../../ai/server/providers/shared/requestUserInputTypes';
 import { formatISO } from '../../../utils/dateUtils';
@@ -124,11 +125,12 @@ export function buildPromptMarkers(
     if (msg.type === 'user_message') {
       if (msg.promptActor === 'system' || isAnswerResumePrompt(msg)) return;
       const fromAgent = msg.promptActor === 'agent';
+      const widget = msg.extensionWidget;
       markers.push({
         id: markers.length + 1,
         sessionId,
-        kind: fromAgent ? 'agentPrompt' : 'prompt',
-        ...(fromAgent ? {} : { promptNumber: ++promptNumber }),
+        kind: widget ? 'widgetPrompt' : fromAgent ? 'agentPrompt' : 'prompt',
+        ...(widget ? { senderLabel: extensionWidgetSenderLabel(widget.extensionId) } : fromAgent ? {} : { promptNumber: ++promptNumber }),
         promptText: msg.text ?? '',
         outputIndex: index,
         timestamp,

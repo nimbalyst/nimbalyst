@@ -1,4 +1,16 @@
 import { safeHandle } from '../../../utils/ipcRegistry';
+import { BrowserWindow } from 'electron';
+import { resolve } from 'node:path';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { TranscriptMigrationRepository } from '@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository';
+import { extensionMcpToolFullName, isEligibleExtensionTranscriptWidget, sanitizeExtensionMcpToolName } from '@nimbalyst/runtime/ai/server/services/mcpTopology';
+import { getExtensionWidgetPromptSource } from '@nimbalyst/runtime/ai/server/promptAttribution';
+import type { DocumentContext, ExtensionWidgetPromptSource } from '@nimbalyst/runtime/ai/server/types';
+import type { ToolCallPayload, ToolCallRawReference } from '@nimbalyst/runtime/ai/server/transcript/types';
+import type { ExtensionToolInteraction } from '@nimbalyst/runtime/ai/server/transcript/parsers/extensionToolRows';
+import { getAvailableExtensionTools, getBackendToolCatalogForWorkspace } from '../../../mcp/mcpWorkspaceResolver';
+import { getExtensionEnabled } from '../../../utils/store';
+import { getWindowIdForWindow, windowReferencesWorkspace, windowStates } from '../../../window/windowState';
 import { logger } from '../../../utils/logger';
 import { getTerminalSessionManager } from '../../TerminalSessionManager';
 import { AnalyticsService } from '../../analytics/AnalyticsService.ts';
@@ -93,26 +105,32 @@ export function registerQueuedPromptHandlers(ctx: AIServiceContext): void {
     const { getQueuedPromptsStore } = await import('../../RepositoryManager');
     const queueStore = getQueuedPromptsStore();
     const pending = await queueStore.listPending(sessionId);
-    return pending.map(p => ({
-      id: p.id,
-      prompt: p.prompt,
-      timestamp: p.createdAt,
-      attachments: p.attachments,
-      documentContext: p.documentContext,
-    }));
+    return pending.map(p => {
+      const widget = getExtensionWidgetPromptSource(p.documentContext?.promptProvenance);
+      return {
+        id: p.id,
+        prompt: p.prompt,
+        timestamp: p.createdAt,
+        attachments: p.attachments,
+        ...(widget && { widgetSender: { extensionId: widget.extensionId } }),
+      };
+    });
   });
 
-  // Create a new queued prompt (for local queuing)
-  safeHandle('ai:createQueuedPrompt', async (
-    event,
+  async function createQueuedPrompt(
+    event: Electron.IpcMainInvokeEvent,
     sessionId: string,
     prompt: string,
     attachments?: any[],
-    documentContext?: any
-  ) => {
+    documentContext?: DocumentContext,
+    widget?: { provenance: ExtensionWidgetPromptSource; session: { provider?: string; workspacePath: string } },
+  ) {
     await remoteSessions.assertLocalExecution(sessionId);
     const { getQueuedPromptsStore } = await import('../../RepositoryManager');
     const queueStore = getQueuedPromptsStore();
+    if (widget && !getExtensionEnabled(widget.provenance.extensionId)) {
+      throw new Error('This extension is disabled.');
+    }
 
     // Generate a unique ID with 'local-' prefix to identify locally-created prompts
     // This prevents the mobile sync handler from re-broadcasting these prompts
@@ -122,7 +140,7 @@ export function registerQueuedPromptHandlers(ctx: AIServiceContext): void {
       promptProvenance: {
         actor: 'human' as const,
         origin: 'composer' as const,
-        ...documentContext?.promptProvenance,
+        ...(widget?.provenance ?? documentContext?.promptProvenance),
         queuedPromptId: promptId,
       },
     };
@@ -142,12 +160,13 @@ export function registerQueuedPromptHandlers(ctx: AIServiceContext): void {
 
     // Look up the session once (lightweight — no message log) for both the
     // analytics event and the claude-code-cli idle-flush kick below.
-    let queuedSession: { provider?: string; workspacePath?: string } | null = null;
-    try {
-      const { AISessionsRepository } = await import('@nimbalyst/runtime/storage/repositories/AISessionsRepository');
-      queuedSession = await AISessionsRepository.get(sessionId);
-    } catch (lookupError) {
-      logger.main.warn('[AIService] createQueuedPrompt: session lookup failed:', lookupError);
+    let queuedSession: { provider?: string; workspacePath?: string } | null = widget?.session ?? null;
+    if (!queuedSession) {
+      try {
+        queuedSession = await AISessionsRepository.get(sessionId);
+      } catch (lookupError) {
+        logger.main.warn('[AIService] createQueuedPrompt: session lookup failed:', lookupError);
+      }
     }
 
     // Track ai_message_queued analytics event
@@ -177,6 +196,9 @@ export function registerQueuedPromptHandlers(ctx: AIServiceContext): void {
     // takes this prompt on its live query now, not when the task finishes.
     if (queuedSession?.provider === 'claude-code' && queuedSession.workspacePath && canDispatchIntoDrain(sessionId)) {
       void ctx.driveQueuedPrompts(sessionId, queuedSession.workspacePath, 'drain-follow-up');
+    } else if (widget && queuedSession?.provider !== 'claude-code-cli' && queuedSession?.workspacePath) {
+      // The widget may unmount before the renderer observes the queue change.
+      void ctx.driveQueuedPrompts(sessionId, queuedSession.workspacePath, 'renderer-trigger');
     }
 
     // claude-code-cli (NIM-806): the CLI queue normally drains on the PID
@@ -218,6 +240,73 @@ export function registerQueuedPromptHandlers(ctx: AIServiceContext): void {
       attachments: created.attachments,
       documentContext: created.documentContext,
     };
+  }
+
+  safeHandle('ai:createQueuedPrompt', async (event, sessionId: string, prompt: string, attachments?: any[], documentContext?: DocumentContext) => {
+    const provenance = documentContext?.promptProvenance as { actor?: string; origin?: string } | undefined;
+    if (provenance?.actor === 'extension' || provenance?.origin === 'extension-widget') {
+      throw new Error('Widget messages require a transcript tool call.');
+    }
+    return createQueuedPrompt(event, sessionId, prompt, attachments, documentContext);
+  });
+
+  safeHandle('ai:queueExtensionWidgetMessage', async (event, sessionId: string, scope: {
+    rawReference: ToolCallRawReference;
+    extensionId: string;
+    workspacePath: string;
+  }, prompt: string) => {
+    if (typeof sessionId !== 'string' || !sessionId ||
+        typeof scope?.extensionId !== 'string' || !scope.extensionId ||
+        typeof scope.workspacePath !== 'string' || !scope.workspacePath ||
+        !scope.rawReference || !Number.isSafeInteger(scope.rawReference.messageId) || scope.rawReference.messageId <= 0 ||
+        !Number.isSafeInteger(scope.rawReference.ordinal) || scope.rawReference.ordinal < 0 ||
+        typeof prompt !== 'string' || !prompt.trim()) {
+      throw new Error('A widget message requires a session, project, tool call and text.');
+    }
+    const session = await AISessionsRepository.get(sessionId);
+    if (!session?.workspacePath) throw new Error('This session is unavailable.');
+    const [tools, backend] = await Promise.all([
+      getAvailableExtensionTools(session.workspacePath, undefined),
+      getBackendToolCatalogForWorkspace(session.workspacePath),
+    ]);
+    const allowedPaths = [session.workspacePath, backend.workspacePath];
+    if (!allowedPaths.some(path => resolve(path) === resolve(scope.workspacePath))) {
+      throw new Error('The widget project does not match this session.');
+    }
+    const windowId = getWindowIdForWindow(BrowserWindow.fromWebContents(event.sender));
+    if (windowId === null || !allowedPaths.some(path => windowReferencesWorkspace(windowStates.get(windowId), path))) {
+      throw new Error('This window does not have the widget project open.');
+    }
+
+    const call = await TranscriptMigrationRepository.getService().findToolCallByRawReference(sessionId, session.provider, scope.rawReference);
+    if (!call || call.sessionId !== sessionId) {
+      throw new Error('The widget tool call does not belong to this session.');
+    }
+    const { toolName } = call.payload as unknown as ToolCallPayload;
+    const extensionInteraction = call.payload.extensionInteraction as ExtensionToolInteraction | undefined;
+    const tool = tools.find(tool =>
+      tool.extensionId === scope.extensionId && extensionMcpToolFullName(tool.extensionId, tool.name) === toolName);
+    if (!tool || (extensionInteraction && extensionInteraction.identity.extensionId !== tool.extensionId)) {
+      throw new Error('The extension does not own this widget.');
+    }
+    const dispatchName = sanitizeExtensionMcpToolName(tool.name);
+    if (!isEligibleExtensionTranscriptWidget(
+      tool.extensionId, tool.hasTranscriptWidget === true,
+      tools.filter(candidate => sanitizeExtensionMcpToolName(candidate.name) === dispatchName).length,
+      backend.tools.some(candidate => sanitizeExtensionMcpToolName(candidate.name) === dispatchName),
+    )) {
+      throw new Error('This extension widget is unavailable.');
+    }
+    const created = await createQueuedPrompt(event, sessionId, prompt, undefined, undefined, {
+      session: { workspacePath: session.workspacePath, provider: session.provider },
+      provenance: {
+        actor: 'extension', origin: 'extension-widget',
+        extensionId: tool.extensionId,
+        toolCallId: extensionInteraction?.identity.callId ?? call.providerToolCallId ??
+          `raw:${scope.rawReference.messageId}:${scope.rawReference.ordinal}`,
+      },
+    });
+    return { queuedPromptId: created.id };
   });
 
   // Delete a queued prompt (for user cancellation)

@@ -28,6 +28,7 @@ import { TranscriptProjector, type TranscriptViewMessage } from './TranscriptPro
 import { InMemoryTranscriptEventStore } from './InMemoryTranscriptEventStore';
 import type {
   ITranscriptEventStore,
+  ToolCallRawReference,
   TranscriptEvent,
   TranscriptEventType,
 } from './types';
@@ -297,6 +298,14 @@ export class TranscriptRuntime {
     const events = await this.getCanonicalEvents(sessionId, provider);
     const viewModel = TranscriptProjector.project(events);
     return viewModel.messages;
+  }
+
+  /** Resolve a call from the session's raw log, rebuilding its projection if it was evicted. */
+  findToolCallByRawReference(sessionId: string, provider: string, reference: ToolCallRawReference): Promise<TranscriptEvent | null> {
+    return this.whileBusy(sessionId, async () => {
+      await this.transformer.ensureUpToDate(sessionId, provider);
+      return this.cache.get(sessionId)?.findToolCallByRawReference(sessionId, reference) ?? null;
+    });
   }
 
   async ensureTransformed(sessionId: string, provider: string): Promise<void> {

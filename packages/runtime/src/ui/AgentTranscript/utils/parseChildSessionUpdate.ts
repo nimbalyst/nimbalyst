@@ -100,7 +100,7 @@ export function parseChildSessionUpdate(text: string, promptActor?: string): Chi
     });
     return segments.some(segment => segment.report) ? { kind: 'coalesced', segments } : null;
   }
-  if (promptActor === 'human' || promptActor === 'system') return null;
+  if (promptActor !== undefined && promptActor !== 'agent') return null;
   const report = parseReport(content);
   return report ? { kind: 'single', segments: [{ text: content, report }] } : null;
 }
@@ -118,7 +118,7 @@ const SYSTEM_MESSAGE_OPEN = '<NIMBALYST_SYSTEM_MESSAGE>';
  * message must not be stripped and split each tick.
  */
 export function isStandaloneChildSessionUpdate(text: string, promptActor?: string): boolean {
-  if (promptActor === 'human' || promptActor === 'system') return false;
+  if (promptActor !== undefined && promptActor !== 'agent') return false;
   let start = 0;
   while (start < text.length && /\s/.test(text[start])) start++;
   if (!text.startsWith(SINGLE_REPORT_PREFIX, start) && !text.startsWith(SYSTEM_MESSAGE_OPEN, start)) return false;

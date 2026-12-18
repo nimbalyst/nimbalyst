@@ -39,6 +39,28 @@ function userInput(id: number, sessionId: string, text: string, createdAt = new 
 }
 
 describe('TranscriptRuntime', () => {
+  it('resolves the same tool among multiple calls in a raw row when replay omits the preceding prose', async () => {
+    const sessionId = 'raw-widget-sources';
+    const provider = 'claude-code';
+    const toolName = 'mcp__nimbalyst-colors__colors_pick';
+    const calls = ['first', 'second'].map(id => ({ type: 'tool_use', id, name: toolName, input: { id } }));
+    const row: RawMessage = {
+      id: 100, sessionId, source: provider, direction: 'output', createdAt: new Date(),
+      content: JSON.stringify({ type: 'assistant', message: {
+        id: 'assistant-row', content: [{ type: 'text', text: 'Here are the choices.' }, ...calls],
+      } }),
+    };
+    const runtime = new TranscriptRuntime(makeRawStore([row]));
+    const tools = (await runtime.getViewMessages(sessionId, provider)).filter(msg => msg.type === 'tool_call');
+    const [first, second] = tools.map(msg => msg.toolCall!.rawReference!);
+    expect(first).not.toEqual(second);
+
+    row.content = JSON.stringify({ type: 'assistant', message: { id: 'assistant-row', content: calls } });
+    await runtime.forceReparseSession(sessionId, provider);
+    expect((await runtime.findToolCallByRawReference(sessionId, provider, second))?.providerToolCallId).toBe('second');
+    expect((await runtime.findToolCallByRawReference(sessionId, provider, first))?.providerToolCallId).toBe('first');
+  });
+
   const codexPublicationOrders = [
     { name: 'A starts after B publishes', events: ['publishA', 'answerA', 'publishB', 'startA', 'finishA'], waiting: 'B' },
     { name: 'A starts before B publishes and finishes late', events: ['publishA', 'answerA', 'startA', 'publishB', 'finishA'], waiting: 'B' },

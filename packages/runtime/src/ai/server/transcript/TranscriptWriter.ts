@@ -61,6 +61,7 @@ export class TranscriptWriter {
       createdAt?: Date;
       promptActor?: UserMessagePayload['promptActor'];
       promptOrigin?: string;
+      extensionWidget?: UserMessagePayload['extensionWidget'];
       rawMessageId?: number;
     },
   ): Promise<TranscriptEvent> {
@@ -70,6 +71,7 @@ export class TranscriptWriter {
       ...(options?.attachments ? { attachments: options.attachments } : {}),
       ...(options?.promptActor ? { promptActor: options.promptActor } : {}),
       ...(options?.promptOrigin ? { promptOrigin: options.promptOrigin } : {}),
+      ...(options?.extensionWidget ? { extensionWidget: options.extensionWidget } : {}),
       ...(options?.rawMessageId ? { rawMessageId: options.rawMessageId } : {}),
     };
 
@@ -206,6 +208,7 @@ export class TranscriptWriter {
       mcpTool?: string | null;
       providerToolCallId?: string | null;
       providerToolCallAliases?: string[];
+      rawReference?: ToolCallPayload['rawReference'];
       extensionInteraction?: ExtensionToolInteraction;
       subagentId?: string | null;
       createdAt?: Date;
@@ -213,6 +216,7 @@ export class TranscriptWriter {
   ): Promise<TranscriptEvent> {
     const payload: ToolCallPayload = {
       toolName: params.toolName,
+      ...(params.rawReference && { rawReference: params.rawReference }),
       toolDisplayName: params.toolDisplayName,
       status: 'running',
       description: params.description ?? null,

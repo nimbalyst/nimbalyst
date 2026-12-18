@@ -97,27 +97,36 @@ export interface DocumentContext {
   };
 }
 
-export type PromptActor = 'human' | 'agent' | 'system';
+export type PromptActor = 'human' | 'agent' | 'system' | 'extension';
 
 export type PromptProvenanceOrigin =
   | 'composer'
   | 'session-orchestration'
   | 'child-session-update'
   | 'mobile'
-  | 'automation';
+  | 'automation'
+  | 'extension-widget';
 
 export type OrchestrationMessageKind = 'instruction' | 'report' | 'status' | 'question' | 'error';
 
-export interface PromptProvenance {
+export interface ExtensionWidgetPromptSource {
+  actor: 'extension';
+  origin: 'extension-widget';
+  extensionId: string;
+  toolCallId: string;
+}
+
+export type PromptProvenance = (
+  | { actor: Exclude<PromptActor, 'extension'>; origin: Exclude<PromptProvenanceOrigin, 'extension-widget'> }
+  | ExtensionWidgetPromptSource
+) & {
   messageKind?: OrchestrationMessageKind;
-  actor: PromptActor;
-  origin: PromptProvenanceOrigin;
   originSessionId?: string;
   queuedPromptId?: string;
   originOrgId?: string;
   originConversationId?: string;
   originMessageId?: string;
-}
+};
 
 export interface AgentWakePromptOrigin {
   policyKey: string;

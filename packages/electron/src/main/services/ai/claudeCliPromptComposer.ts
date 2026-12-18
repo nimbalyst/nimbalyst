@@ -23,6 +23,7 @@
  * paths, the readCollabDoc MCP tool for collab:// URIs).
  */
 import type { PromptProvenance } from '@nimbalyst/runtime/ai/server/types';
+import { attributeExtensionWidgetPrompt } from '@nimbalyst/runtime/ai/server/promptAttribution';
 import { isCollabDocumentFileType, isCollabUri } from '@nimbalyst/collab-protocol';
 
 export interface ClaudeCliDocumentContext {
@@ -129,5 +130,6 @@ export function composeClaudeCliPtySubmission(input: ComposeClaudeCliInput): str
 
   const preamble = composeClaudeCliContextPreamble(input.documentContext);
 
-  return [trimmed, preamble, ...paths].filter((part) => part.length > 0).join(' ');
+  const prompt = attributeExtensionWidgetPrompt(trimmed, input.documentContext?.promptProvenance, ' ');
+  return [prompt, preamble, ...paths].filter((part) => part.length > 0).join(' ');
 }

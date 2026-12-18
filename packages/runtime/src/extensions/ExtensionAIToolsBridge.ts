@@ -135,10 +135,8 @@ export function getMCPToolDefinitions(): MCPToolDefinition[] {
         access: resolveToolAccess(tool),
         readOnly: tool.readOnly,
         voiceAgent: tool.voiceAgent === true,
-        ...(tool.interactive && {
-          interactive: tool.interactive,
-          hasTranscriptWidget: !!tool.transcriptWidget && ['function', 'object'].includes(typeof tool.transcriptWidget),
-        }),
+        ...(tool.interactive && { interactive: tool.interactive }),
+        ...(tool.transcriptWidget && ['function', 'object'].includes(typeof tool.transcriptWidget) && { hasTranscriptWidget: true }),
       });
     }
   }

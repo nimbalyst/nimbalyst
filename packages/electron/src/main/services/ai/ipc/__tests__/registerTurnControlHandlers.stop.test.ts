@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { BrowserWindow } from 'electron';
 
 /**
  * #1744: Stop must stop the session, not just the running turn. Before this,
@@ -159,6 +160,45 @@ describe('ai:cancelRequest (#1744)', () => {
 
     // Another session's queue is untouched.
     expect((await store.listPending('other')).map((r: { id: string }) => r.id)).toEqual(['q-other']);
+  });
+
+  it('broadcasts the widget sender when Stop removes a widget prompt from the queue', async () => {
+    const store = mocks.queueStore;
+    await store.create({ id: 'typed', sessionId: 's1', prompt: 'Typed text', documentContext: {
+      content: 'Private document',
+      promptProvenance: { actor: 'human', origin: 'composer' },
+    } });
+    await store.create({ id: 'widget', sessionId: 's1', prompt: 'Selected blue', documentContext: {
+      content: 'Private widget context',
+      promptProvenance: { actor: 'extension', origin: 'extension-widget', extensionId: 'com.test.colors', toolCallId: 'call-1' },
+    } });
+    const send = vi.fn();
+    const windows = vi.spyOn(BrowserWindow, 'getAllWindows').mockReturnValue([
+      { isDestroyed: () => false, webContents: { send } } as unknown as BrowserWindow,
+    ]);
+    try {
+      registerTurnControlHandlers({
+        analytics: { sendEvent: vi.fn() },
+        sessionsProcessingQueue: new Set<string>(),
+        publishQueueStateToSync: vi.fn(async () => {}),
+        forceSessionIdleOnCancel: vi.fn(async () => {}),
+      } as unknown as AIServiceContext);
+      await mocks.handlers.get('ai:cancelRequest')!({}, 's1');
+
+      const broadcast = send.mock.calls.find(([channel]) => channel === 'ai:queuedPromptsStopped');
+      expect(broadcast?.[1]).toEqual({
+        sessionId: 's1',
+        prompts: expect.arrayContaining([
+          { id: 'typed', prompt: 'Typed text', timestamp: expect.any(Number), attachments: null },
+          {
+            id: 'widget', prompt: 'Selected blue', timestamp: expect.any(Number), attachments: null,
+            widgetSender: { extensionId: 'com.test.colors' },
+          },
+        ]),
+      });
+    } finally {
+      windows.mockRestore();
+    }
   });
 
   // The Stop button on a Claude Code CLI (terminal) session goes through the

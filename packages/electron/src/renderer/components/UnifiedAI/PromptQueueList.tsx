@@ -1,4 +1,5 @@
 import React from 'react';
+import { extensionWidgetSenderLabel } from '@nimbalyst/runtime/ai/server/promptAttribution';
 
 interface QueuedPromptAttachment {
   id: string;
@@ -11,6 +12,7 @@ export interface QueuedPrompt {
   prompt: string;
   timestamp: number;
   attachments?: QueuedPromptAttachment[];
+  widgetSender?: { extensionId: string };
 }
 
 interface PromptQueueListProps {
@@ -22,6 +24,13 @@ interface PromptQueueListProps {
   stopped?: QueuedPrompt[];
   onDismissStopped?: (id: string) => void;
   onEditStopped?: (id: string, prompt: string) => void;
+}
+
+function WidgetPromptSender({ prompt }: { prompt: QueuedPrompt }) {
+  const widget = prompt.widgetSender;
+  return widget
+    ? <span className="prompt-queue-sender shrink-0 text-[11px] text-nim-muted">{extensionWidgetSenderLabel(widget.extensionId)}</span>
+    : null;
 }
 
 function AttachmentIndicator({ attachments }: { attachments: QueuedPromptAttachment[] }) {
@@ -74,6 +83,7 @@ export function PromptQueueList({ queue, onCancel, onEdit, onSendNow, stopped = 
         {queue.map((item, index) => (
           <div key={item.id} className="prompt-queue-item flex items-center gap-2 px-2 py-1.5 bg-nim-tertiary border border-nim rounded text-[13px]">
             <span className="prompt-queue-number shrink-0 w-[18px] h-[18px] flex items-center justify-center bg-nim-tertiary rounded-full text-[11px] font-medium text-nim-muted">{index + 1}</span>
+            <WidgetPromptSender prompt={item} />
             <span className="prompt-queue-text flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-nim-primary" title={item.prompt}>{item.prompt}</span>
             {item.attachments && item.attachments.length > 0 && (
               <AttachmentIndicator attachments={item.attachments} />
@@ -124,18 +134,19 @@ export function PromptQueueList({ queue, onCancel, onEdit, onSendNow, stopped = 
                 key={item.id}
                 className="prompt-queue-item prompt-queue-item-stopped flex items-center gap-2 px-2 py-1.5 border border-dashed border-nim rounded text-[13px] opacity-70"
               >
+                <WidgetPromptSender prompt={item} />
                 <span className="prompt-queue-text flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-nim-muted line-through" title={item.prompt}>{item.prompt}</span>
                 {item.attachments && item.attachments.length > 0 && (
                   <AttachmentIndicator attachments={item.attachments} />
                 )}
                 {onEditStopped && (
                   <button
-                    className="prompt-queue-edit shrink-0 w-5 h-5 flex items-center justify-center bg-transparent border-none rounded text-nim-muted cursor-pointer text-sm leading-none p-0 transition-all duration-150 hover:bg-nim-hover hover:text-nim-primary"
+                    className={`prompt-queue-edit shrink-0 h-5 flex items-center justify-center bg-transparent border-none rounded text-nim-muted cursor-pointer leading-none transition-all duration-150 hover:bg-nim-hover hover:text-nim-primary ${item.widgetSender ? 'px-1.5 text-[11px] whitespace-nowrap' : 'w-5 p-0 text-sm'}`}
                     onClick={() => onEditStopped(item.id, item.prompt)}
-                    title="Put this prompt back in the input"
+                    title={item.widgetSender ? 'Put this text in the input to send as your own message' : 'Put this prompt back in the input'}
                     type="button"
                   >
-                    &#x270E;
+                    {item.widgetSender ? 'Edit as your message' : '\u270E'}
                   </button>
                 )}
                 {onDismissStopped && (

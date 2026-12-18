@@ -17,13 +17,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // vi.mock factories are hoisted above module-level consts, so the collector
 // array has to be hoisted with them.
-const { registered, handlers, pushChange, getProvider } = vi.hoisted(() => ({
+const { registered, handlers, pushChange, getProvider, senderWindow } = vi.hoisted(() => ({
   registered: [] as string[], handlers: new Map<string, (...args: any[]) => any>(),
   pushChange: vi.fn(), getProvider: vi.fn(),
+  senderWindow: { isDestroyed: () => false, webContents: { mainFrame: {} } },
 }));
 vi.mock('electron', async () => ({
   app: (await import('../../../../../test-stubs/privateUserData')).testApp,
-  BrowserWindow: { getAllWindows: () => [], fromWebContents: () => ({}) },
+  BrowserWindow: { getAllWindows: () => [], fromWebContents: () => senderWindow },
   ipcMain: { on: vi.fn(), handle: vi.fn() },
 }));
 
@@ -64,7 +65,7 @@ vi.mock('../../../utils/privateSettingsStore', () => ({ default: class {
   onDidAnyChange() { return () => {}; }
 } }));
 vi.mock('../../../window/WindowManager', () => ({ getWindowId: () => 1, findWindowByWorkspace: vi.fn() }));
-vi.mock('../../TerminalSessionManager', () => ({ getTerminalSessionManager: () => undefined }));
+vi.mock('../../TerminalSessionManager', () => ({ getTerminalSessionManager: vi.fn() }));
 vi.mock('../../../mcp/tools/backendToolHandler', () => ({ handleBackendTool: () => undefined }));
 vi.mock('../../SyncManager', () => ({ getSyncProvider: () => ({ pushChange }) }));
 vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
@@ -82,12 +83,23 @@ import { registerModelHandlers } from '../ipc/registerModelHandlers';
 import { registerProjectSettingsHandlers } from '../ipc/registerProjectSettingsHandlers';
 import { registerExtensionChatHandlers } from '../ipc/registerExtensionChatHandlers';
 import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
-import { windowStates } from '../../../window/windowState';
+import { windows, windowStates } from '../../../window/windowState';
 import type { AIServiceContext } from '../ipc/AIServiceContext';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import * as stores from '../../RepositoryManager';
 import { getSessionStateManager } from '@nimbalyst/runtime/ai/server/SessionStateManager';
-import { SessionProcessingGuard } from '../queuedPromptDispatcher';
+import { SessionProcessingGuard, tryClaimAndDispatchNextQueuedPrompt, type ClaimedQueuedPrompt } from '../queuedPromptDispatcher';
+import { QueueDriveService } from '../QueueDriveService';
+import { getTerminalSessionManager } from '../../TerminalSessionManager';
+import * as cliQueue from '../claudeCliQueueFlushSingleton';
+import { flushNextClaudeCliQueuedPrompt } from '../claudeCliQueueFlush';
+import { submitClaudeCliPrompt } from '../claudeCliSubmit';
+import { runQueueDriveAttempt } from '../queueDriveAttempt';
+import { TranscriptRuntime } from '@nimbalyst/runtime/ai/server/transcript/TranscriptRuntime';
+import { TranscriptMigrationRepository } from '@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository';
+import { registerExtensionTools, unregisterExtensionTools } from '../../../mcp/mcpWorkspaceResolver';
+import { setExtensionEnabled } from '../../../utils/store';
+import { AnalyticsService } from '../../analytics/AnalyticsService';
 import { AIService } from '../AIService';
 import { logger } from '../../../utils/logger';
 import { resetPushOutcomeWarnings } from '@nimbalyst/runtime/sync/pushOutcome';
@@ -140,6 +152,7 @@ const EXPECTED_CHANNELS: Record<string, string[]> = {
     'ai:failQueuedPrompt',
     'ai:listPendingPrompts',
     'ai:createQueuedPrompt',
+    'ai:queueExtensionWidgetMessage',
     'ai:deleteQueuedPrompt',
     'ai:triggerQueueProcessing',
   ],
@@ -246,13 +259,290 @@ describe('AIService IPC registrars', () => {
     });
   }
 
-  it('registers all 71 channels across the modules, with no duplicates', () => {
+  it('registers all 72 channels across the modules, with no duplicates', () => {
     for (const register of Object.values(REGISTRARS)) {
       register(stubContext);
     }
-    expect(registered).toHaveLength(71);
-    expect(new Set(registered).size).toBe(71);
+    expect(registered).toHaveLength(72);
+    expect(new Set(registered).size).toBe(72);
   });
+});
+
+describe('extension widget queued messages', () => {
+  const extensionId = 'com.test.colors';
+  const workspacePath = '/widget-project';
+  const target = 'widget-session';
+  const other = 'other-session';
+  const provider = 'claude-code';
+  const callId = 'toolu_colors';
+  const provenance = { actor: 'extension', origin: 'extension-widget', extensionId, toolCallId: callId };
+
+  it.each(['idle', 'busy'])('delivers a message from a historical card to its own session (%s)', async state => {
+    const fixture = await setup(state === 'busy');
+    try {
+      const { enqueue, list, send, scope, kick, onIdle, firstDrive } = fixture;
+      const receipt = await enqueue(target, scope, 'Selected blue');
+      expect(receipt.queuedPromptId).toMatch(/^local-/);
+      expect(fixture.create).toHaveBeenCalledWith(expect.objectContaining({
+        id: receipt.queuedPromptId, sessionId: target, prompt: 'Selected blue',
+        documentContext: { promptProvenance: { ...provenance, queuedPromptId: receipt.queuedPromptId } },
+      }));
+      expect(await list(other)).toEqual([]);
+      await firstDrive();
+      if (state === 'busy') {
+        expect(send).not.toHaveBeenCalled();
+        expect(await list(target)).toEqual([expect.objectContaining({ id: receipt.queuedPromptId, prompt: 'Selected blue' })]);
+        expect(onIdle).toHaveBeenCalledWith(target, expect.any(Function));
+        kick();
+      }
+      await vi.waitFor(() => expect(send).toHaveBeenCalledExactlyOnceWith(
+        expect.anything(), '[Nimbalyst: Message from extension widget "com.test.colors".]\nSelected blue',
+        expect.objectContaining({ promptProvenance: { ...provenance, queuedPromptId: receipt.queuedPromptId } }),
+        target, workspacePath,
+      ));
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  it('refuses a different session even when the same extension tool and provider id appear there', async () => {
+    const fixture = await setup(false);
+    try {
+      await expect(fixture.enqueue(other, fixture.scope, 'Selected blue')).rejects.toThrow('does not belong to this session');
+      expect(fixture.create).not.toHaveBeenCalled();
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  it('enqueues from the original historical card after actual cache eviction and a session reparse', async () => {
+    const fixture = await setup(true);
+    try {
+      for (let index = 0; index < 16; index++) {
+        await fixture.runtime.getViewMessages(`other-tab-${index}`, provider);
+      }
+      expect(await fixture.runtime.needsTransformation(target)).toBe(true);
+      const recovered = await fixture.enqueue(target, fixture.scope, 'After eviction');
+      const rebuilt = await fixture.runtime.getViewMessages(target, provider);
+      expect(rebuilt[0].id).not.toBe(fixture.renderedTool.id);
+      await fixture.runtime.forceReparseSession(target, provider);
+      expect(await fixture.runtime.needsTransformation(target)).toBe(true);
+
+      const receipt = await fixture.enqueue(target, fixture.scope, 'Still the same card');
+      const reparsed = await fixture.runtime.getViewMessages(target, provider);
+      expect(reparsed[0].id).not.toBe(rebuilt[0].id);
+      expect(await fixture.list(target)).toEqual([
+        expect.objectContaining({ id: recovered.queuedPromptId }), expect.objectContaining({ id: receipt.queuedPromptId }),
+      ]);
+      expect(fixture.create).toHaveBeenCalledTimes(2);
+      expect(fixture.create).toHaveBeenLastCalledWith(expect.objectContaining({
+        sessionId: target, documentContext: { promptProvenance: { ...provenance, queuedPromptId: receipt.queuedPromptId } },
+      }));
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  it.each([true, false])('uses the composer terminal path when the CLI terminal is active: %s', async active => {
+    const fixture = await setup(true, false, 'claude-code-cli');
+    const readLiveState = vi.fn(async () => 'idle');
+    const snapshot = vi.spyOn(getSessionStateManager(), 'getSessionState').mockReturnValue({ status: 'running' } as never);
+    vi.mocked(getTerminalSessionManager).mockReturnValue({
+      isTerminalActive: () => active, getClaudeCliLiveTurnState: readLiveState,
+    } as never);
+    const writes = vi.fn();
+    const flush = vi.spyOn(cliQueue, 'flushNextClaudeCliQueuedPromptForSession').mockImplementation(
+      (sessionId, workspacePath) => flushNextClaudeCliQueuedPrompt({ sessionId, workspacePath }, {
+        ...fixture.queue,
+        isIdleNow: () => true,
+        submit: input => submitClaudeCliPrompt(input, {
+          writeToTerminal: writes, logUserPrompt: async () => {}, sendAnalytics: vi.fn(), delay: async () => {},
+        }),
+      }),
+    );
+    try {
+      await fixture.enqueue(target, fixture.scope, 'Selected blue');
+      if (active) {
+        await vi.waitFor(() => expect(writes).toHaveBeenCalledWith(target,
+          expect.stringContaining('[Nimbalyst: Message from extension widget "com.test.colors".] Selected blue')));
+        expect(readLiveState).toHaveBeenCalledExactlyOnceWith(target);
+        expect(flush).toHaveBeenCalledExactlyOnceWith(target, workspacePath);
+      } else {
+        expect(await fixture.list(target)).toHaveLength(1);
+        expect(readLiveState).not.toHaveBeenCalled();
+        expect(flush).not.toHaveBeenCalled();
+      }
+      expect(fixture.driveQueuedPrompts).not.toHaveBeenCalled();
+    } finally {
+      flush.mockRestore();
+      snapshot.mockRestore();
+      vi.mocked(getTerminalSessionManager).mockReset();
+      fixture.dispose();
+    }
+  });
+
+  it('keeps widget then composer FIFO order while the current turn drains', async () => {
+    const fixture = await setup(true, true);
+    try {
+      await fixture.enqueue(target, fixture.scope, 'Selected blue');
+      await fixture.enqueueTyped('Typed text');
+      await vi.waitFor(() => expect(fixture.send).toHaveBeenCalledTimes(2));
+      expect(fixture.send.mock.calls.map(call => call[1])).toEqual([
+        '[Nimbalyst: Message from extension widget "com.test.colors".]\nSelected blue',
+        'Typed text',
+      ]);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  it('lists only widget attribution and leaves composer document context in main', async () => {
+    const fixture = await setup(true);
+    try {
+      await fixture.enqueueTyped('Typed text', { filePath: '/fixture.md', content: 'Private document body' });
+      await fixture.enqueue(target, fixture.scope, 'Selected blue');
+      expect(await fixture.list(target)).toEqual([
+        { id: expect.any(String), timestamp: expect.any(Number), attachments: undefined, prompt: 'Typed text' },
+        {
+          id: expect.any(String), timestamp: expect.any(Number), attachments: undefined, prompt: 'Selected blue',
+          widgetSender: { extensionId },
+        },
+      ]);
+      expect((await fixture.queue.listPending(target))[0].documentContext?.content).toBe('Private document body');
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  it('refuses a retained widget host after the extension is disabled', async () => {
+    const fixture = await setup(false);
+    try {
+      setExtensionEnabled(extensionId, false);
+      await expect(fixture.enqueue(target, fixture.scope, 'Selected blue')).rejects.toThrow('disabled');
+      expect(fixture.create).not.toHaveBeenCalled();
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  async function setup(startBusy: boolean, backgroundDrain = false, sessionProvider = provider) {
+    // Both sessions have a completed tool call with the same provider id.
+    // Raw row ids are globally allocated by the production message log.
+    const runtime = new TranscriptRuntime({
+      async getMessages(sessionId, afterId = 0) {
+        const baseId = sessionId === target ? 100 : 200;
+        return [
+          { id: baseId + 1, direction: 'output' as const, content: JSON.stringify({
+            type: 'assistant', message: { id: 'reply', content: [{
+              type: 'tool_use', id: callId, name: 'mcp__nimbalyst-colors__colors_pick', input: {},
+            }] },
+          }) },
+          { id: baseId + 2, direction: 'output' as const, content: JSON.stringify({
+            type: 'user', message: { role: 'user', content: [{
+              type: 'tool_result', tool_use_id: callId, content: 'Ready',
+            }] },
+          }) },
+        ].filter(row => row.id > afterId).map(row => ({ ...row, sessionId, source: provider, createdAt: new Date(row.id) }));
+      },
+    });
+    const tool = (await runtime.getViewMessages(target, provider)).find(message => message.type === 'tool_call');
+    await runtime.getViewMessages(other, provider);
+    expect(tool?.toolCall?.status).toBe('completed');
+    TranscriptMigrationRepository.setService(runtime);
+    windows.set(1, senderWindow as unknown as Electron.BrowserWindow);
+    windowStates.set(1, { workspacePath } as never);
+    registerExtensionTools(workspacePath, [{
+      name: 'colors.pick', extensionId, description: 'Pick a color', inputSchema: { type: 'object', properties: {} },
+      scope: 'global', hasTranscriptWidget: true,
+    }], new Map());
+    setExtensionEnabled(extensionId, true);
+    const sessions = vi.spyOn(AISessionsRepository, 'get').mockResolvedValue({ provider: sessionProvider, workspacePath } as never);
+    const analytics = vi.spyOn(AnalyticsService, 'getInstance').mockReturnValue({ sendEvent: vi.fn() } as never);
+    const rows = new Map<string, ClaimedQueuedPrompt & { sessionId: string }>();
+    const create = vi.fn(async (input: ClaimedQueuedPrompt & { sessionId: string }) => {
+      const row = { ...input, createdAt: Date.now() };
+      rows.set(row.id, row);
+      return row;
+    });
+    const queue = {
+      create,
+      listPending: async (id: string) => [...rows.values()].filter(row => row.sessionId === id),
+      claim: async (id: string) => {
+        const row = rows.get(id);
+        rows.delete(id);
+        return row ?? null;
+      },
+      complete: vi.fn(async () => {}),
+      fail: vi.fn(async () => {}),
+    };
+    const store = vi.spyOn(stores, 'getQueuedPromptsStore').mockReturnValue(queue as never);
+    const send = vi.fn<NonNullable<Parameters<typeof tryClaimAndDispatchNextQueuedPrompt>[0]['sendMessageHandler']>>(
+      async () => ({ content: 'ok' }),
+    );
+    const guard = new SessionProcessingGuard();
+    let busy = startBusy;
+    const canDispatchIntoDrain = () => busy && backgroundDrain;
+    let idle: (() => void) | undefined;
+    const onIdle = vi.fn((_id: string, listener: () => void) => {
+      idle = listener;
+      return () => { idle = undefined; };
+    });
+    const driver = new QueueDriveService({
+      attempt: input => runQueueDriveAttempt({
+        listPendingIds: async id => (await queue.listPending(id)).map(row => row.id),
+        isChainActive: id => guard.has(id),
+        isSessionBusy: () => busy,
+        canDispatchIntoDrain,
+        resolveWindow: async () => ({ kind: 'window', opened: false, window: senderWindow as unknown as Electron.BrowserWindow }),
+        failAllPending: async () => 0,
+        dispatch: ({ sessionId, workspacePath, window, reason }) => tryClaimAndDispatchNextQueuedPrompt({
+          sessionId, workspacePath, targetWindow: window, source: reason,
+          queueStore: queue, processingSet: guard, sendMessageHandler: send,
+          canBypassChainGuard: canDispatchIntoDrain,
+          startSession: async () => {}, onPromptClaimed: () => {},
+          continueQueuedPromptChain: async (id, path) => { void driver.drive(id, path, 'fifo-continuation'); },
+          logError: vi.fn(), logInfo: vi.fn(),
+        }),
+        logWarn: vi.fn(),
+      }, input),
+      onWindowAvailable: () => () => {},
+      onSessionIdle: onIdle,
+      logInfo: vi.fn(), logWarn: vi.fn(), logError: vi.fn(),
+    });
+    let drive: Promise<unknown> | undefined;
+    const driveQueuedPrompts = vi.fn<AIServiceContext['driveQueuedPrompts']>((id, path, reason) => {
+      const attempt = driver.drive(id, path, reason);
+      drive = attempt;
+      return attempt;
+    });
+    const queueContext: Pick<AIServiceContext, 'publishQueueStateToSync' | 'driveQueuedPrompts'> = {
+      publishQueueStateToSync: async () => {}, driveQueuedPrompts,
+    };
+    registerQueuedPromptHandlers(queueContext as AIServiceContext);
+    const sender = { sender: { isDestroyed: () => false, send: vi.fn() } };
+    return {
+      create, send, onIdle, queue, driveQueuedPrompts, runtime, renderedTool: tool!,
+      scope: { workspacePath, extensionId, rawReference: tool!.toolCall?.rawReference },
+      enqueue: (sessionId: string, scope: unknown, prompt: string) =>
+        handlers.get('ai:queueExtensionWidgetMessage')!(sender, sessionId, scope, prompt),
+      enqueueTyped: (prompt: string, documentContext?: object) =>
+        handlers.get('ai:createQueuedPrompt')!(sender, target, prompt, undefined, documentContext),
+      list: (id: string) => handlers.get('ai:listPendingPrompts')!(sender, id),
+      firstDrive: async () => { await drive; },
+      kick: () => { busy = false; idle?.(); },
+      dispose() {
+        driver.dispose();
+        store.mockRestore();
+        sessions.mockRestore();
+        analytics.mockRestore();
+        setExtensionEnabled(extensionId, true);
+        unregisterExtensionTools(workspacePath);
+        TranscriptMigrationRepository.clearService();
+        windows.delete(1);
+        windowStates.delete(1);
+      },
+    };
+  }
 });
 
 // #1978: steering hands a message to the running turn. `delivered: false`

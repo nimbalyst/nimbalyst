@@ -71,6 +71,7 @@ export interface TranscriptViewMessage {
   promptActor?: UserMessagePayload['promptActor'];
   /** user_message only: automated origin such as `interactive-question`. */
   promptOrigin?: string;
+  extensionWidget?: UserMessagePayload['extensionWidget'];
   /** user_message only: id of the prompt's `ai_agent_messages` input row (in memory, #2117). */
   rawMessageId?: number;
   /** Set on rows read from an ancestor session into a fork's transcript: that session's id. */
@@ -84,6 +85,7 @@ export interface TranscriptViewMessage {
   optimistic?: boolean;
   toolCall?: {
     toolName: string;
+    rawReference?: ToolCallPayload['rawReference'];
     toolDisplayName: string;
     status: 'running' | 'completed' | 'error';
     description: string | null;
@@ -266,6 +268,7 @@ function projectEvent(
       }
       if (p.promptActor) base.promptActor = p.promptActor;
       if (p.promptOrigin) base.promptOrigin = p.promptOrigin;
+      if (p.extensionWidget) base.extensionWidget = p.extensionWidget;
       if (p.rawMessageId) base.rawMessageId = p.rawMessageId;
       break;
     }
@@ -304,6 +307,7 @@ function projectEvent(
         isInteractiveWidgetTool(p.toolName) && isBackgroundedToolAck(p.result);
       base.toolCall = {
         toolName: p.toolName,
+        ...(p.rawReference && { rawReference: p.rawReference }),
         toolDisplayName: p.toolDisplayName,
         status: answer ? 'completed' : isStrandedPromptAck ? 'running' : p.status,
         description: p.description,

@@ -26,7 +26,7 @@ import { HeadlessAgentRawParser } from './parsers/HeadlessAgentRawParser';
 import { GeminiAntigravityRawParser } from './parsers/GeminiAntigravityRawParser';
 import type { RawMessage } from './TranscriptTransformer';
 import type { TranscriptEvent } from './types';
-import { processDescriptor, selectRawParser, stampPromptSource } from './processDescriptor';
+import { processDescriptor, selectRawParser, stampDescriptorSources } from './processDescriptor';
 
 function createParser(provider: string): IRawMessageParser {
   const kind = selectRawParser(provider);
@@ -77,12 +77,13 @@ export async function rawMessagesToCanonicalEvents(
   for (const msg of rawMessages) {
     try {
       const descriptors = await parser.parseMessage(msg, context);
+      stampDescriptorSources(descriptors, msg);
       for (const desc of descriptors) {
         await processDescriptor(
           writer,
           store,
           msg.sessionId,
-          stampPromptSource(desc, msg),
+          desc,
           toolEventIds,
           subagentEventIds,
         );

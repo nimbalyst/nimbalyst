@@ -7,11 +7,23 @@ import {
   type ClaimedQueuedPrompt,
   type QueuedPromptStoreLike,
 } from '../queuedPromptDispatcher';
-import { MAX_COALESCED_PROMPTS, mergeClaimedRun } from '../coalesceQueuedPrompts';
+import { MAX_COALESCED_PROMPTS, mergeClaimedRun, selectCoalescibleRun } from '../coalesceQueuedPrompts';
 import { beginSessionStop } from '../sessionStopGeneration';
 import { QUEUED_PROMPT_STOPPED_MESSAGE } from '../../PGLiteQueuedPromptsStore';
 
 describe('queuedPromptDispatcher', () => {
+  it.each([false, true])('keeps the widget and composer apart in either FIFO order (widget first: %s)', widgetFirst => {
+    const widget = { id: 'widget', prompt: 'Selected blue', documentContext: {
+      promptProvenance: { actor: 'extension', origin: 'extension-widget', extensionId: 'com.test.colors', toolCallId: 'call-1' },
+    } };
+    const user = { id: 'user', prompt: 'My text', documentContext: {
+      promptProvenance: { actor: 'human', origin: 'composer' },
+    } };
+    const rows = (widgetFirst ? [widget, user] : [user, widget]) as ClaimedQueuedPrompt[];
+    expect(selectCoalescibleRun(rows)).toEqual([rows[0]]);
+    expect(mergeClaimedRun([rows[0]])).toEqual(rows[0]);
+    expect(mergeClaimedRun([rows[1]])).toEqual(rows[1]);
+  });
   afterEach(() => {
     vi.useRealTimers();
   });

@@ -954,7 +954,7 @@ export interface ExtensionToolWidgetHost {
   submit?(result: unknown): Promise<void>;
   /** Present only while the host accepts input for this call. */
   cancel?(reason?: string): Promise<void>;
-  /** Rejects until widget-to-session messaging is supported. */
+  /** Queue text for the session that rendered this widget, including from a finished card. */
   sendMessage(text: string): Promise<{ queuedPromptId: string }>;
   openFile(path: string): void;
 }

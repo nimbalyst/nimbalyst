@@ -14,6 +14,7 @@
 
 import type {
   ITranscriptEventStore,
+  ToolCallRawReference,
   TranscriptEvent,
   TranscriptEventType,
 } from './types';
@@ -42,6 +43,14 @@ export class InMemoryTranscriptEventStore implements ITranscriptEventStore {
 
   constructor(idAllocator?: () => number) {
     this.idAllocator = idAllocator ?? null;
+  }
+
+  findToolCallByRawReference(sessionId: string, reference: ToolCallRawReference): TranscriptEvent | null {
+    return this.events.find(event => {
+      if (event.sessionId !== sessionId || event.eventType !== 'tool_call') return false;
+      const source = event.payload.rawReference as ToolCallRawReference | undefined;
+      return source?.messageId === reference.messageId && source.ordinal === reference.ordinal;
+    }) ?? null;
   }
 
   async insertEvent(event: Omit<TranscriptEvent, 'id'>): Promise<TranscriptEvent> {

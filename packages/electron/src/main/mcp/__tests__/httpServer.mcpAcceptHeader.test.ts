@@ -70,7 +70,8 @@ function callTool(client: Client, name: string, args: object = {}, meta?: Record
   return client.callTool({ name: "call_tool", arguments: { name, arguments_json: JSON.stringify(args) }, _meta: meta });
 }
 
-it("uses the direct endpoint's advertised MCP name for the loader's widget key", async () => {
+it.each([undefined, { timeoutMs: 25_000 }])(
+  "advertises a renderer tool's widget to main and uses the endpoint's MCP name (interactive: %o)", async interactive => {
   const loader = getExtensionLoader();
   const id = "example.fixture";
   setExtensionPlatformService({
@@ -86,7 +87,7 @@ it("uses the direct endpoint's advertised MCP name for the loader's widget key",
         description: "Fixture tool",
         handler: async () => ({ success: true }),
         transcriptWidget: () => null,
-        interactive: { timeoutMs: 25_000 },
+        interactive,
       }],
     }),
     injectStyles: () => () => {},
@@ -101,7 +102,8 @@ it("uses the direct endpoint's advertised MCP name for the loader's widget key",
       manifest: { id, name: "Fixture", version: "1.0.0", main: "index.js" },
     })).success).toBe(true);
     const definitions = getMCPToolDefinitions();
-    expect(definitions).toContainEqual(expect.objectContaining({ extensionId: id, interactive: { timeoutMs: 25_000 }, hasTranscriptWidget: true }));
+    expect(definitions).toContainEqual(expect.objectContaining({ extensionId: id, hasTranscriptWidget: true }));
+    expect(definitions.find(definition => definition.extensionId === id)?.interactive).toEqual(interactive);
     vi.spyOn(workspaceTools, "getAvailableExtensionTools").mockResolvedValue(definitions);
     const server = createSharedMcpServer("/project", undefined, { kind: "extension", extensionShortName: "fixture" });
     const { tools } = await withMcpClient(server, client => client.listTools());

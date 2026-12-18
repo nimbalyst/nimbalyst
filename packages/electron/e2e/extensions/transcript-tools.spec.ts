@@ -30,6 +30,7 @@ test('renders an extension tool widget and returns the submitted answer through 
   await waitForAppReady(page);
   await dismissAPIKeyDialog(page);
   await switchToAgentMode(page);
+  const otherSessionId = await createTestSession(page, workspace, { title: 'Other Test Session' });
   const sessionId = await createTestSession(page, workspace, { title: 'Test Session Extension Tools' });
   await insertUserPrompt(page, sessionId, 'Inspect the first label and ask about the second.');
 
@@ -37,12 +38,19 @@ test('renders an extension tool widget and returns the submitted answer through 
   const callNames = ['inspect', 'choose'] as const;
   const toolName = (name: typeof callNames[number]) => `${shortName}_${name}`;
   const callId = (name: typeof callNames[number]) => `toolu_fixture_${name}`;
+  const widgetText = 'The first label was selected.';
   await insertMessage(page, sessionId, 'output', JSON.stringify({
     type: 'assistant',
     message: { id: 'msg-fixture-tools', content: callNames.map(name => ({
       type: 'tool_use', id: callId(name), name: `mcp__nimbalyst-${shortName}__${toolName(name)}`,
-      input: { label: name === 'inspect' ? 'first' : 'second' },
+      input: name === 'inspect'
+        ? { label: 'first', action: { type: 'button', label: 'Send selection', message: widgetText } }
+        : { label: 'second' },
     })) },
+  }), { source: 'claude-code' });
+  await insertMessage(page, sessionId, 'output', JSON.stringify({
+    type: 'user',
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: callId('inspect'), content: 'Inspected first' }] },
   }), { source: 'claude-code' });
   await page.locator(`#session-list-item-${sessionId}`).click();
 
@@ -68,7 +76,7 @@ test('renders an extension tool widget and returns the submitted answer through 
     // Keep the response observable even if the widget never renders.
     const answerPromise = client.callTool({
       name: toolName('choose'), arguments: { label: 'second' }, _meta: { 'claudecode/toolUseId': callId('choose') },
-    }, undefined, { timeout: 8_000 }).then(result => ({ result }), (error: unknown) => ({ error }));
+    }, undefined, { timeout: 12_000 }).then(result => ({ result }), (error: unknown) => ({ error }));
     const approve = page.getByRole('button', { name: 'Approve second', exact: true });
     await Promise.race([
       expect(approve).toBeEnabled({ timeout: 5_000 }),
@@ -77,6 +85,23 @@ test('renders an extension tool widget and returns the submitted answer through 
         throw new Error(`Interactive call returned before a submission: ${JSON.stringify(answer.result.content)}`);
       }),
     ]);
+    const send = page.getByRole('button', { name: 'Send selection', exact: true });
+    await expect(send).toHaveAttribute('data-live', 'false');
+    await send.click();
+    const queued = page.locator('.prompt-queue-item').filter({ hasText: widgetText });
+    const extensionId = `com.nimbalyst.${shortName}`;
+    await expect(queued.getByText(`From ${extensionId} widget`, { exact: true })).toBeVisible({ timeout: 4_000 });
+    const queues = await page.evaluate(async ([target, other]) => {
+      const api = (window as any).electronAPI;
+      return await Promise.all([target, other].map(id => api.invoke('ai:listPendingPrompts', id)));
+    }, [sessionId, otherSessionId]);
+    expect(queues[0]).toEqual([expect.objectContaining({
+      prompt: widgetText,
+      widgetSender: { extensionId },
+    })]);
+    expect(queues[1]).toEqual([]);
+    // Leave the synthetic MCP turn free to finish without starting a real model turn.
+    await queued.getByTitle('Cancel this prompt').click();
     await approve.click({ timeout: 5_000 });
     const answer = await answerPromise;
     if ('error' in answer) throw answer.error;
