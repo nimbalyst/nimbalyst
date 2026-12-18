@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- Weekly usage bars in the Claude and Codex usage popovers are now split into seven daily slices with weekday labels, and hovering a day shows the on-pace usage target for the end of that day.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
