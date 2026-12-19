@@ -12,6 +12,7 @@ import {
   AI_PROVIDER_TYPES,
 } from '@nimbalyst/runtime/ai/server/types';
 import { agentCapabilitiesForProviderType } from '@nimbalyst/runtime/ai/server/agentCapabilities';
+import { getSessionStateManager } from '@nimbalyst/runtime/ai/server/SessionStateManager';
 import { safeSend } from '../aiServiceUtils';
 import { cancelTurnSetup } from '../turnSetupStages';
 import { stopSessionQueuedWork } from '../stopSessionQueuedWork';
@@ -42,15 +43,24 @@ export function registerTurnControlHandlers(ctx: AIServiceContext): void {
 
   // #1978: hand a message to the running turn without interrupting it. Only a
   // provider declaring `midTurnInput` is asked. `delivered: false` means
-  // nothing was sent; the renderer queues the message instead. This never
+  // nothing was sent; null means delivery is uncertain, never retry. This never
   // starts a turn: the running one answers the message.
-  safeHandle('ai:steerCurrentTurn', async (_event, sessionId: string, message: string) => {
+  safeHandle('ai:steerCurrentTurn', async (_event, sessionId: string, message: string, expectedHostTurnId?: string | null) => {
     if (!sessionId || typeof message !== 'string' || !message.trim()) {
       return { delivered: false };
     }
+    // Snapshot before lookup. Codex must match both the renderer's snapshot
+    // at submit and the same live state after the asynchronous lookup.
+    const manager = getSessionStateManager();
+    const turn = manager.getSessionState(sessionId);
     const { AISessionsRepository } = await import('@nimbalyst/runtime/storage/repositories/AISessionsRepository');
     const session = await AISessionsRepository.get(sessionId);
     if (!session?.provider) {
+      return { delivered: false };
+    }
+    const codex = session.provider === 'openai-codex';
+    if (codex && (!turn || !expectedHostTurnId || turn.hostTurnId !== expectedHostTurnId ||
+        turn !== manager.getSessionState(sessionId) || turn.status !== 'running')) {
       return { delivered: false };
     }
     const provider = ProviderFactory.getProvider(session.provider as AIProviderType, sessionId);
@@ -62,6 +72,10 @@ export function registerTurnControlHandlers(ctx: AIServiceContext): void {
       if (result.delivered) resetMcpAppMessages(sessionId);
       return result;
     } catch (error) {
+      if (codex) {
+        logger.main.warn(`[AIService] Codex steer confirmation unavailable for session ${sessionId}`);
+        return { delivered: null };
+      }
       logger.main.warn(`[AIService] steerCurrentTurn failed for session ${sessionId} (#1978):`, error);
       return { delivered: false };
     }

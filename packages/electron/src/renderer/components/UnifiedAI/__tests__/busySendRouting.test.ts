@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
-import { resolveBusySendAction, submitWhileBusy } from '../busySendRouting';
+import { resolveBusySendAction, steerDelivery, submitWhileBusy } from '../busySendRouting';
 
 // #1978: what Enter does while a turn is running.
 describe('resolveBusySendAction', () => {
@@ -25,6 +25,34 @@ describe('resolveBusySendAction', () => {
 // same draft twice. The busy path now takes the same submission lock as the
 // idle send path.
 describe('submitWhileBusy', () => {
+  it('preserves Codex text on IPC loss or a malformed response and keeps the Claude fallback', () => {
+    expect(steerDelivery(null, 'openai-codex')).toBeNull();
+    expect(steerDelivery({}, 'openai-codex')).toBeNull();
+    expect(steerDelivery({ delivered: null }, 'openai-codex')).toBeNull();
+    expect(steerDelivery({ delivered: false }, 'openai-codex')).toBe(false);
+    expect(steerDelivery({ delivered: true }, 'openai-codex')).toBe(true);
+    expect(steerDelivery(null, 'claude-code')).toBe(false);
+  });
+
+  it.each([true, false, null])('only queues a definite refusal (delivered: %s)', async delivered => {
+    const deps = {
+      action: 'steer' as const,
+      submitting: { current: false },
+      steer: vi.fn(async () => delivered),
+      queue: vi.fn(async () => true),
+      sendQueuedNow: vi.fn(),
+      onSteered: vi.fn(),
+      onUnconfirmed: vi.fn(),
+      blocked: vi.fn(),
+    };
+    await submitWhileBusy(deps);
+    expect(deps.queue).toHaveBeenCalledTimes(delivered === false ? 1 : 0);
+    expect(deps.onSteered).toHaveBeenCalledTimes(delivered === true ? 1 : 0);
+    expect(deps.onUnconfirmed).toHaveBeenCalledTimes(delivered === null ? 1 : 0);
+    expect(deps.sendQueuedNow).not.toHaveBeenCalled();
+    expect(deps.submitting.current).toBe(false);
+  });
+
   it('submits a draft once when Enter is pressed again before the steer resolves', async () => {
     const waiting: Array<(delivered: boolean) => void> = [];
     const deliver = (delivered: boolean) => waiting.splice(0).forEach((resolve) => resolve(delivered));
@@ -37,6 +65,7 @@ describe('submitWhileBusy', () => {
       queue: vi.fn(async () => true),
       sendQueuedNow: vi.fn(async () => {}),
       onSteered: vi.fn(),
+      onUnconfirmed: vi.fn(),
       blocked,
     };
 
@@ -70,6 +99,7 @@ describe('submitWhileBusy', () => {
       queue: async () => { await queueGate?.(); queued.push(draft); return true; },
       sendQueuedNow: next,
       onSteered: vi.fn(),
+      onUnconfirmed: vi.fn(),
       blocked,
     });
 

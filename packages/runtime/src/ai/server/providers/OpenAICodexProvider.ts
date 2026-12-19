@@ -5,6 +5,7 @@ import os from 'os';
 import crypto from 'crypto';
 import OpenAI from 'openai';
 import { BaseAgentProvider } from './BaseAgentProvider';
+import type { SteerTurnResult } from '../AIProvider';
 import { buildUserMessageAddition } from './documentContextUtils';
 import { describeUnusableWorkspacePath } from './workspacePreconditions';
 import { DEFAULT_MODELS } from '../../modelConstants';
@@ -66,6 +67,7 @@ export type CodexTransport = 'sdk' | 'app-server';
 export interface CodexProtocol extends AgentProtocol {
   sendMessage(session: ProtocolSession, message: CodexAppServerMessage): AsyncIterable<ProtocolEvent>;
   setApiKey?(apiKey: string): void;
+  steerCurrentTurn?(session: ProtocolSession, text: string): Promise<SteerTurnResult>;
 }
 
 interface ProtocolSessionIdleScheduler {
@@ -2934,6 +2936,20 @@ export class OpenAICodexProvider extends BaseAgentProvider {
     await this.protocol.compactSession(session);
   }
 
+  async steerCurrentTurn(sessionId: string, message: string): Promise<SteerTurnResult> {
+    const session = this.liveProtocolSessions.get(sessionId);
+    if (!session || this.transport !== 'app-server' || !this.protocol.steerCurrentTurn) {
+      return { delivered: false };
+    }
+    const result = await this.protocol.steerCurrentTurn(session, message);
+    if (result.delivered) {
+      // A persistence failure after acceptance must also preserve the draft.
+      await this.logAgentMessage(sessionId, this.getProviderName(), 'input', JSON.stringify({ prompt: message }),
+        { deliveredMidTurn: true }, false, undefined, true);
+    }
+    return result;
+  }
+
   /** Whether this provider's active transport can compact in-place. */
   supportsCompaction(): boolean {
     return typeof this.protocol.compactSession === 'function';
@@ -2947,6 +2963,7 @@ export class OpenAICodexProvider extends BaseAgentProvider {
   getAgentCapabilities(): AgentCapabilities {
     return {
       ...BUILTIN_AGENT_CAPABILITIES['openai-codex'],
+      midTurnInput: this.transport === 'app-server' && typeof this.protocol.steerCurrentTurn === 'function',
       compaction: this.supportsCompaction() ? 'rpc' : 'unsupported',
     };
   }

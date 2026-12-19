@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Extensions can add their own mode to the Agent mode right panel. It works with the session beside it and can send that session messages labelled as from the extension
 - Claude Code sessions show an MCP tool's app inside its tool card, with the tool's text result collapsed beneath it and the network sources it may reach listed in the card header. The app can call its own server's tools and send messages to the session, also after the agent has replied, can open in its own tab, can open http and https links in your browser, and follows the light or dark theme
 - Choose Fast or Standard for each Codex session on supported models, or leave it on Config to follow your Codex settings.
+- Send into the running turn now works for text-only messages in Codex app-server sessions, with a warning and a copy of your text if delivery is uncertain
 
 ### Changed
 <!-- Changes to existing functionality go here -->

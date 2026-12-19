@@ -142,6 +142,7 @@ export const BUILTIN_AGENT_CAPABILITIES: Readonly<Record<AIProviderType, AgentCa
     skills: true,
     compaction: 'rpc',
     contextReporting: 'context-window',
+    midTurnInput: true,
   },
 
   // Codex ACP sends usage_update with both used and size. Copilot's ACP parser

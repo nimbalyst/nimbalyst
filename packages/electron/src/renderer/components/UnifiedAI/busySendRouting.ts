@@ -24,15 +24,25 @@ export const BUSY_SEND_PLACEHOLDERS: Record<BusySendBehavior, string> = {
   steer: 'Agent is working... (Enter to send into the running turn)',
 };
 
+/** A missing IPC reply may follow a successful app-server write. Preserve
+ * the existing Claude fallback when its IPC call fails. */
+export function steerDelivery(result: unknown, provider: string | null | undefined): boolean | null {
+  const delivered = (result as { delivered?: unknown } | null)?.delivered;
+  if (typeof delivered === 'boolean') return delivered;
+  return delivered === null || provider === 'openai-codex' ? null : false;
+}
+
 export interface SubmitWhileBusyDeps {
   action: BusySendBehavior;
   /** The composer's submission lock, shared with the idle send path. */
   submitting: { current: boolean };
-  steer: () => Promise<boolean>;
+  /** null means the message may already have reached the running turn. */
+  steer: () => Promise<boolean | null>;
   queue: () => Promise<boolean>;
   sendQueuedNow: () => Promise<void>;
   onSteered: () => void;
-  blocked: (reason: 'steered_mid_turn' | 'queued_while_loading' | 'duplicate_prompt') => void;
+  onUnconfirmed: () => void;
+  blocked: (reason: 'steered_mid_turn' | 'queued_while_loading' | 'duplicate_prompt' | 'ipc_error') => void;
 }
 
 /**
@@ -58,11 +68,15 @@ export async function submitWhileBusy(deps: SubmitWhileBusyDeps): Promise<void> 
     deps.submitting.current = false;
   };
   try {
-    if (deps.action === 'steer' && await deps.steer()) {
-      deps.onSteered();
-      release();
-      deps.blocked('steered_mid_turn');
-      return;
+    if (deps.action === 'steer') {
+      const delivered = await deps.steer();
+      if (delivered !== false) {
+        if (delivered === true) deps.onSteered();
+        else deps.onUnconfirmed();
+        release();
+        deps.blocked(delivered === true ? 'steered_mid_turn' : 'ipc_error');
+        return;
+      }
     }
     const queued = await deps.queue();
     release();
