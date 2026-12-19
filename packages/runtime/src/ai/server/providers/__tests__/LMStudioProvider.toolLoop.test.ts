@@ -169,6 +169,25 @@ describe('LMStudioProvider tool loop (#1951)', () => {
     for (const piece of streamed) expect(piece.isWellFormed()).toBe(true);
   });
 
+  it('keeps text after an escaped high surrogate that has no low half', async () => {
+    const frag = (extra: Record<string, unknown>) => ({ choices: [{ delta: { tool_calls: [{ index: 0, ...extra }] } }] });
+    // A lone \ud83d followed by plain text: nothing completes it, so nothing may wait for it.
+    const json = String.raw`{"position":"end","content":"odd \ud83d tail"}`;
+    const cut = json.indexOf(' tail');
+    fetchMock
+      .mockResolvedValueOnce(sseResponse([
+        frag({ id: 'call_s', type: 'function', function: { name: 'streamContent', arguments: json.slice(0, cut + 2) } }),
+        frag({ function: { arguments: json.slice(cut + 2) } }),
+        { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+      ]))
+      .mockResolvedValueOnce(textRound('written'));
+
+    const chunks = await collect(provider.sendMessage('write', undefined, 'session-1'));
+
+    const streamed = chunks.filter((c) => c.type === 'stream_edit_content').map((c) => c.content as string);
+    expect(streamed.join('')).toBe(JSON.parse(json).content);
+  });
+
   it('has no round cap: keeps going until the model answers without tool calls', async () => {
     const rounds = 205;
     for (let i = 0; i < rounds; i++) {

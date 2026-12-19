@@ -179,6 +179,31 @@ describe('ClaudeProvider through actual SDK MessageStream', () => {
     expect(streamed).toBe(JSON.parse(json).content);
   });
 
+  // The closing quote of `content` can end a delta, be followed by whitespace,
+  // or follow a real backslash; none of it may leak a quote or a raw escape.
+  it.each([
+    ['the closing quote ends a delta', [String.raw`{"content": "one `, String.raw`two\nthree"`, '}']],
+    ['whitespace before the next delimiter', [String.raw`{"content": "a\tb" `, '}']],
+    ['content ending in a real backslash', [String.raw`{"content": "dir C:\\`, '"}']],
+    ['an escaped quote right before the closing quote', [String.raw`{"content": "say \"hi\"`, '", "position": "end"}']],
+  ])('streams exactly the content when %s', async (_case, parts) => {
+    const instance = await provider();
+    const toolWire = [
+      { type: 'message_start', message: { id: 'fixture-message', type: 'message', role: 'assistant', model: 'fixture-model', content: [], stop_reason: null, stop_sequence: null, usage } },
+      { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tool-1', name: 'streamContent', input: {} } },
+      ...parts.map((partial_json) => ({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json } })),
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 4 } },
+      { type: 'message_stop' },
+    ].map(frame).join('');
+    respond = () => response(requests.length === 1 ? toolWire : frames('done'));
+
+    const chunks = await collect(instance.sendMessage('write'));
+
+    const streamed = chunks.filter((c: any) => c.type === 'stream_edit_content').map((c: any) => c.content).join('');
+    expect(streamed).toBe(JSON.parse(parts.join('')).content);
+  });
+
   it('ends an open streaming edit without emitting buffered content after Stop', async () => {
     const instance = await provider();
     respond = () => response(frames('first', 'tool_use', 'streamContent'));

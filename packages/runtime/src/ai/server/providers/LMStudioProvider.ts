@@ -15,7 +15,7 @@ import {
   ModelIdentifier
 } from '../types';
 import { buildUserMessageAddition } from './documentContextUtils';
-import { decodeJsonStringPrefix } from './jsonStringFragment';
+import { decodeJsonStringPrefix, findJsonStringEnd } from './jsonStringFragment';
 import { LMSTUDIO_DEFAULT_BASE_URL } from './lmStudioDefaults';
 
 interface LMStudioConfig extends ProviderConfig {
@@ -656,25 +656,13 @@ export class LMStudioProvider extends BaseAIProvider {
     if (!contentMatch || contentMatch.index === undefined) return;
     const contentStartIndex = contentMatch.index + contentMatch[0].length;
 
-    // Find the closing quote of the content value, skipping escaped quotes
-    let contentEndIndex = -1;
-    let escaped = false;
-    for (let i = contentStartIndex; i < buffer.length; i++) {
-      if (buffer[i] === '\\' && !escaped) {
-        escaped = true;
-        continue;
-      }
-      if (buffer[i] === '"' && !escaped) {
-        contentEndIndex = i;
-        break;
-      }
-      escaped = false;
-    }
+    // Find the closing quote of the content value, skipping escapes
+    const contentEndIndex = findJsonStringEnd(buffer, contentStartIndex);
 
     if (contentEndIndex > 0) {
       const rawContent = buffer.substring(contentStartIndex, contentEndIndex);
       if (rawContent.length > stream.sent.length) {
-        const unescaped = decodeJsonStringPrefix(rawContent.substring(stream.sent.length)).text;
+        const unescaped = decodeJsonStringPrefix(rawContent.substring(stream.sent.length), true).text;
         if (unescaped.length > 0) yield { type: 'stream_edit_content', content: unescaped };
         stream.sent = rawContent;
       }
