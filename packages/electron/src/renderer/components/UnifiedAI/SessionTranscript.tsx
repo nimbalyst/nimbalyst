@@ -432,6 +432,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   // #1978: what Enter does while a turn runs. Defaults to queue.
   const busySendBehavior = useAtomValue(settingAtom('ai.busySendBehavior'));
   const providerTakesMidTurnInput = agentCapabilitiesForProviderType(provider).midTurnInput;
+  const steerIsTurnBound = agentCapabilitiesForProviderType(provider).midTurnInputTurnBound === true;
   const tokenUsage = useAtomValue(sessionTokenUsageAtom(sessionId));
   const isDataLoading = useAtomValue(sessionLoadingAtom(sessionId));
   const loadError = useAtomValue(sessionLoadErrorAtom(sessionId));
@@ -1181,7 +1182,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     let currentDraftInput = store.get(sessionDraftInputAtom(sessionId)) ?? '';
     // Capture with the draft, before any await. Looking up the current turn
     // at IPC entry could redirect a correction to the next queued prompt.
-    const steerTarget = provider === 'openai-codex' ? [store.get(sessionHostTurnIdAtom(sessionId))] : [];
+    const steerTarget = steerIsTurnBound ? [store.get(sessionHostTurnIdAtom(sessionId))] : [];
 
     // The send wall: this event is the denominator, so it fires before every
     // guard below, including the CLI branch that returns without ever reaching
@@ -1309,9 +1310,9 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
               console.error('[SessionTranscript] Failed to steer the running turn:', error);
               return null;
             });
-          return steerDelivery(result, provider);
+          return steerDelivery(result, steerIsTurnBound);
         },
-        queue: () => handleQueue(busyMessage, action === 'steer' && provider === 'openai-codex' ? currentDraftInput : undefined),
+        queue: () => handleQueue(busyMessage, action === 'steer' && steerIsTurnBound ? currentDraftInput : undefined),
         sendQueuedNow,
         onUnconfirmed: () => {
           // Leave the persisted draft alone. Keep the original selectable
@@ -1320,7 +1321,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         },
         onSteered: () => {
           setLastSubmitAt(Date.now());
-          if (provider === 'openai-codex' && store.get(sessionDraftInputAtom(sessionId)) !== currentDraftInput) return;
+          if (steerIsTurnBound && store.get(sessionDraftInputAtom(sessionId)) !== currentDraftInput) return;
           setDraftInput('');
           clearAIInputHistory(sessionId);
           resetHistory(sessionId);
@@ -3059,7 +3060,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         tokenUsage={tokenUsage}
         provider={provider}
         onQueue={message => {
-          if (provider === 'openai-codex' && busySendBehavior === 'steer' && submittingRef.current) return;
+          if (steerIsTurnBound && busySendBehavior === 'steer' && submittingRef.current) return;
           void handleQueue(message);
         }}
         queueCount={queuedPrompts.length}

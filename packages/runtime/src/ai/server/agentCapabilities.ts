@@ -75,6 +75,15 @@ export interface AgentCapabilities {
    * turn first (#1978). Absent means false: the composer queues instead.
    */
   midTurnInput?: boolean;
+
+  /**
+   * A steer is an RPC that can be accepted and then lose its reply. The host
+   * binds each one to the running host turn (`hostTurnId`), treats a failed
+   * or missing reply as uncertain delivery (the draft is kept and never
+   * retried), and sends no second steer while one is in flight. Absent means
+   * a failed steer sent nothing. Only meaningful with `midTurnInput`.
+   */
+  midTurnInputTurnBound?: boolean;
 }
 
 /**
@@ -143,6 +152,7 @@ export const BUILTIN_AGENT_CAPABILITIES: Readonly<Record<AIProviderType, AgentCa
     compaction: 'rpc',
     contextReporting: 'context-window',
     midTurnInput: true,
+    midTurnInputTurnBound: true,
   },
 
   // Codex ACP sends usage_update with both used and size. Copilot's ACP parser

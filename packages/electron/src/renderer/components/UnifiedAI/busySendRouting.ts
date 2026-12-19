@@ -24,12 +24,13 @@ export const BUSY_SEND_PLACEHOLDERS: Record<BusySendBehavior, string> = {
   steer: 'Agent is working... (Enter to send into the running turn)',
 };
 
-/** A missing IPC reply may follow a successful app-server write. Preserve
- * the existing Claude fallback when its IPC call fails. */
-export function steerDelivery(result: unknown, provider: string | null | undefined): boolean | null {
+/** For a turn-bound provider (`midTurnInputTurnBound`), a missing IPC reply
+ * may follow a successful write, so it reads as uncertain. Other providers
+ * keep the fallback that a failed IPC call sent nothing. */
+export function steerDelivery(result: unknown, turnBound: boolean | undefined): boolean | null {
   const delivered = (result as { delivered?: unknown } | null)?.delivered;
   if (typeof delivered === 'boolean') return delivered;
-  return delivered === null || provider === 'openai-codex' ? null : false;
+  return delivered === null || turnBound ? null : false;
 }
 
 export interface SubmitWhileBusyDeps {

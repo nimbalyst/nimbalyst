@@ -287,6 +287,7 @@ describe('OpenAICodexProvider declared capabilities', () => {
     const logged = vi.spyOn(provider as any, 'logAgentMessage').mockResolvedValue(undefined);
     expect(sdk.getAgentCapabilities().midTurnInput).toBe(false);
     expect(provider.getAgentCapabilities().midTurnInput).toBe(true);
+    expect(provider.getAgentCapabilities().midTurnInputTurnBound).toBe(true);
     await expect(sdk.steerCurrentTurn('s1', 'text')).resolves.toEqual({ delivered: false });
     await expect(provider.steerCurrentTurn('s2', 'text')).resolves.toEqual({ delivered: false });
     expect(steerCurrentTurn).not.toHaveBeenCalled();

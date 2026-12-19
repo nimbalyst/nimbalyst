@@ -875,7 +875,7 @@ describe('ai:steerCurrentTurn', () => {
           const result = await handlers.get('ai:steerCurrentTurn')!({}, 's1', draft,
             scenario === 'missing identity' ? undefined : atSubmit);
           expect(result).toEqual({ delivered });
-          return steerDelivery(result, 'openai-codex');
+          return steerDelivery(result, true);
         },
         queue: async () => { queued.push(draft); return true; },
         sendQueuedNow, onUnconfirmed, onSteered, blocked: vi.fn(),

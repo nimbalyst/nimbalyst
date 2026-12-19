@@ -26,12 +26,12 @@ describe('resolveBusySendAction', () => {
 // idle send path.
 describe('submitWhileBusy', () => {
   it('preserves Codex text on IPC loss or a malformed response and keeps the Claude fallback', () => {
-    expect(steerDelivery(null, 'openai-codex')).toBeNull();
-    expect(steerDelivery({}, 'openai-codex')).toBeNull();
-    expect(steerDelivery({ delivered: null }, 'openai-codex')).toBeNull();
-    expect(steerDelivery({ delivered: false }, 'openai-codex')).toBe(false);
-    expect(steerDelivery({ delivered: true }, 'openai-codex')).toBe(true);
-    expect(steerDelivery(null, 'claude-code')).toBe(false);
+    expect(steerDelivery(null, true)).toBeNull();
+    expect(steerDelivery({}, true)).toBeNull();
+    expect(steerDelivery({ delivered: null }, true)).toBeNull();
+    expect(steerDelivery({ delivered: false }, true)).toBe(false);
+    expect(steerDelivery({ delivered: true }, true)).toBe(true);
+    expect(steerDelivery(null, false)).toBe(false);
   });
 
   it.each([true, false, null])('only queues a definite refusal (delivered: %s)', async delivered => {

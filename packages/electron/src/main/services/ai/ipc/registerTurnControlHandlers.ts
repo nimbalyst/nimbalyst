@@ -49,8 +49,9 @@ export function registerTurnControlHandlers(ctx: AIServiceContext): void {
     if (!sessionId || typeof message !== 'string' || !message.trim()) {
       return { delivered: false };
     }
-    // Snapshot before lookup. Codex must match both the renderer's snapshot
-    // at submit and the same live state after the asynchronous lookup.
+    // Snapshot before lookup. A turn-bound provider's steer must match both the
+    // renderer's snapshot at submit and the same live state after the
+    // asynchronous lookup.
     const manager = getSessionStateManager();
     const turn = manager.getSessionState(sessionId);
     const { AISessionsRepository } = await import('@nimbalyst/runtime/storage/repositories/AISessionsRepository');
@@ -58,8 +59,8 @@ export function registerTurnControlHandlers(ctx: AIServiceContext): void {
     if (!session?.provider) {
       return { delivered: false };
     }
-    const codex = session.provider === 'openai-codex';
-    if (codex && (!turn || !expectedHostTurnId || turn.hostTurnId !== expectedHostTurnId ||
+    const turnBound = agentCapabilitiesForProviderType(session.provider as AIProviderType).midTurnInputTurnBound === true;
+    if (turnBound && (!turn || !expectedHostTurnId || turn.hostTurnId !== expectedHostTurnId ||
         turn !== manager.getSessionState(sessionId) || turn.status !== 'running')) {
       return { delivered: false };
     }
@@ -72,8 +73,8 @@ export function registerTurnControlHandlers(ctx: AIServiceContext): void {
       if (result.delivered) resetMcpAppMessages(sessionId);
       return result;
     } catch (error) {
-      if (codex) {
-        logger.main.warn(`[AIService] Codex steer confirmation unavailable for session ${sessionId}`);
+      if (turnBound) {
+        logger.main.warn(`[AIService] steer confirmation unavailable for session ${sessionId}`);
         return { delivered: null };
       }
       logger.main.warn(`[AIService] steerCurrentTurn failed for session ${sessionId} (#1978):`, error);
