@@ -8,6 +8,7 @@ import { database } from './database/PGLiteDatabaseWorker';
 import { logger } from './utils/logger';
 import { parseJsonObjectColumn } from './utils/jsonColumn';
 import { jsonKeyExpr } from './database/jsonKeyExpr';
+import { fromDbBoolean } from './services/tracker/trackerDbValue';
 import { getWorkspaceRoots } from './utils/store';
 import type { IncrementalApproval, BulkReviewResult } from '../shared/ipc/bulkReview';
 import { coordinateBulkReview, type CapturedReview } from './history/bulkReview';
@@ -665,7 +666,7 @@ export class HistoryManager {
       // the watcher-based WorkspaceFileEditAttributionService creates a tag with
       // empty beforeContent (cache miss / null fallback) before the proactive
       // file_change handler can supply the correct baseline from the snapshot cache.
-      const existing = await database.query<{ session_id: string; content: Buffer; tag_id: string; speculative: string | null }>(`
+      const existing = await database.query<{ session_id: string; content: Buffer; tag_id: string; speculative: string | number | boolean | null }>(`
         SELECT metadata->>'sessionId' as session_id, content, metadata->>'tagId' as tag_id,
                metadata->>'speculative' as speculative
         FROM document_history
@@ -689,8 +690,11 @@ export class HistoryManager {
 
         const existingTagId = existing.rows[0].tag_id;
         const replaceSpeculative = options?.replaceSpeculative === true;
+        // `->>` reads a stored JSON true back as the text 'true' on PGLite
+        // and as the integer 1 on SQLite.
+        const speculativeFlag = existing.rows[0].speculative;
         const existingIsSpeculative =
-          existing.rows[0].speculative === 'true' || existing.rows[0].speculative === '1';
+          speculativeFlag === 'true' || speculativeFlag === '1' || fromDbBoolean(speculativeFlag);
 
         // Authoritative attribution override: when an explicitly
         // authoritative caller (file_change `pre_edit_snapshot`, OpenCode
