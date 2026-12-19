@@ -44,6 +44,15 @@ describe('applyDictationText', () => {
     expect(f.value).toBe('xxab speech done');
   });
 
+  it('finds the partial nearest its old spot, not the same words the user typed earlier', () => {
+    const p = applyDictationText('go to the store', null, { start: 15, end: 15 }, 'the', 'partial');
+    expect(p.value).toBe('go to the store the');
+    // The user types in front, shifting the partial; "the" also appears earlier.
+    const edited = 'X' + p.value;
+    const f = applyDictationText(edited, p.state, { start: 1, end: 1 }, 'the cat', 'final');
+    expect(f.value).toBe('Xgo to the store the cat');
+  });
+
   it('starts fresh at the cursor when the user deleted the partial', () => {
     const p = applyDictationText('ab', null, { start: 2, end: 2 }, 'gone', 'partial');
     const f = applyDictationText('ab', p.state, { start: 0, end: 0 }, 'new', 'final');

@@ -34,8 +34,13 @@ const WHITESPACE = /\s/;
 /** Locate the range our pending text occupies, or null if the user removed it. */
 function locatePending(value: string, state: TextareaDictationState): number | null {
   if (value.startsWith(state.pending, state.start)) return state.start;
-  const idx = value.indexOf(state.pending);
-  return idx >= 0 ? idx : null;
+  // The user typed or deleted around it, so it moved. Take the copy nearest
+  // its old spot: the same words typed earlier in the draft are not ours.
+  const after = value.indexOf(state.pending, state.start);
+  const before = value.lastIndexOf(state.pending, state.start);
+  if (after < 0) return before >= 0 ? before : null;
+  if (before < 0) return after;
+  return state.start - before <= after - state.start ? before : after;
 }
 
 function resolveRange(
