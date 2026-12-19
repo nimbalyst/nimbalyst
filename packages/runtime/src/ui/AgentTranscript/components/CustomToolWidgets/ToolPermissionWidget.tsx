@@ -27,6 +27,7 @@
  */
 
 import React, { useState, useCallback, useMemo } from 'react';
+import { focusPermissionDeny } from '../focusPermissionDeny';
 import { useAtomValue } from 'jotai';
 import type { CustomToolWidgetProps } from './index';
 import { interactiveWidgetHostAtom, getInteractiveWidgetHost } from '../../../../store/atoms/interactiveWidgetHost';
@@ -503,7 +504,7 @@ export const ToolPermissionWidget: React.FC<CustomToolWidgetProps> = ({
           <button
             type="button"
             data-testid="tool-permission-deny"
-            autoFocus={args.defaultToNo === true}
+            ref={args.defaultToNo === true ? button => focusPermissionDeny(button, requestId) : undefined}
             onClick={handleDeny}
             disabled={isSubmitting}
             className="px-3 py-1.5 rounded-md text-[11px] font-medium cursor-pointer border border-nim bg-nim-tertiary text-nim whitespace-nowrap transition-all duration-150 hover:bg-nim-hover disabled:opacity-50 disabled:cursor-not-allowed"
