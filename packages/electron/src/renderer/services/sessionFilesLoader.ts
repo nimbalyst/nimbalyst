@@ -81,12 +81,16 @@ function flush(key: string): void {
           chunk,
           linkType
         );
-        if (result?.success && Array.isArray(result.files)) {
-          for (const file of result.files as FileLink[]) {
-            const existing = bySession.get(file.sessionId);
-            if (existing) existing.push(file);
-            else bySession.set(file.sessionId, [file]);
-          }
+        // A failed query answers { success: false } instead of rejecting. Read
+        // as "no links", it would empty every caller's file list; reject so
+        // callers keep what they have, as they do for a thrown IPC error.
+        if (!result?.success || !Array.isArray(result.files)) {
+          throw new Error(result?.error ?? 'session-files:get-by-sessions failed');
+        }
+        for (const file of result.files as FileLink[]) {
+          const existing = bySession.get(file.sessionId);
+          if (existing) existing.push(file);
+          else bySession.set(file.sessionId, [file]);
         }
       }
 
