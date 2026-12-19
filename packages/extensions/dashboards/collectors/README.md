@@ -80,7 +80,6 @@ The interpreter and script use only letters, digits and `_ @ + . , / -`, and no 
 Which commands can run on Refresh. Recurring access is bound to the command and to the SHA-256 of every file in the named script's folder and its subfolders (for `collectors/github-reviews.mjs`, everything under `collectors/`, including `collectors/lib/`). A source gets permission to run only when that binding is possible. It stays read-only, and the review says why, when:
 
 - the command is not one of the three shapes, or uses shell syntax (for example `pnpm run collect fixtures/input.json`, `npx ...`, a tool on PATH, an `ENV=value` prefix, `node --require setup/x.cjs collectors/a.mjs`, or `node a.mjs && node b.mjs`); other file arguments never count as the script,
-- the project runs on Windows (see below),
 - the script sits at the project root rather than in its own folder,
 - the folder holds more than 200 files or more than 8 MB, or contains a link or an unreadable entry.
 
@@ -93,7 +92,7 @@ How it behaves:
 - Disconnect, closing the dashboard and losing project trust withdraw a pending or running dashboard run; a hidden page withdraws its scheduled runs. A background run nobody waits for any more is stopped.
 - Run Manager asks Nimbalyst to run the command as a background job with no tab: the way a terminal target runs, through your login shell in the project folder, with the process group owned by Nimbalyst. A run ends only when every process it started is gone; anything the command left running is stopped and the run counts as failed. If processes survive even SIGKILL, the target is blocked: every Refresh reports that it could not be stopped and the Runs panel refuses to start it, until Nimbalyst sees the processes gone, the project is closed and reopened, or Nimbalyst is restarted. Nothing retries the stop on its own. Quitting, closing the project and turning Run Manager off stop it. Runs started from the Runs panel still open their terminal tab.
 - Run Manager is available to every user and runs in every trusted project. If it is turned off or the project is not trusted, the review says so and Refresh only rereads the report.
-- On Windows collectors do not run in the background yet: a source with `runTarget` is read-only, the review says why, and Refresh rereads the file. Run the target from the Runs panel or on your own schedule instead.
+- On Windows there are no process groups: the stop uses `taskkill /T`, and a process that outlives the command's shell is not detected, the same as for any Run Manager target there.
 - A source without `runTarget` behaves as before: Refresh rereads the file.
 - Only the entry script's folder tree is bound. Code imported from elsewhere in the project, `node_modules`, files passed as arguments, the interpreter itself, your login shell profile and the tools on PATH are not. The review's list of bound files is the complete statement of what a change will ask about again.
 - Runs never overlap per target per project. Two targets, or two projects, that write the same report file can run at the same time.

@@ -175,7 +175,7 @@ No interpreter flags, and none of `;` `&` `|` `<` `>` `(` `)` `` ` `` `$` `\` or
 
 The script must sit in its own folder inside the project, not at the project root. Nimbalyst binds consent to that whole folder tree (at most 200 files and 8 MB, no symbolic links). Keep only collectors, wrappers and `lib/` there, never reports or large fixtures. Any other command stays a read-only source, and the review says why.
 
-Dashboard runs happen in the background, with no terminal tab. A failed run keeps the last good report, marked stale, and the toolbar shows its output. A collector that leaves processes running counts as failed; they are stopped. If Run Manager is disabled, the project is untrusted, or Nimbalyst runs on Windows (collectors don't run in the background there yet), the review says so and Refresh only rereads the report. A collector whose processes can't be stopped blocks its target until the project is reopened or Nimbalyst restarts.
+Dashboard runs happen in the background, with no terminal tab. A failed run keeps the last good report, marked stale, and the toolbar shows its output. A collector that leaves processes running counts as failed; they are stopped. If Run Manager is disabled or the project is untrusted, the review says so and Refresh only rereads the report. A collector whose processes can't be stopped blocks its target until the project is reopened or Nimbalyst restarts.
 
 After a recurring approval, the user must review again whenever the target's command or any file in the collector's folder changes.
 

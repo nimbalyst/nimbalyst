@@ -7,7 +7,6 @@ const consent = { runTarget: 'reviews', command: 'node collectors/reviews.mjs', 
 function deps(overrides: Partial<RunManagerClientDeps> = {}) {
   const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
   const base: RunManagerClientDeps = {
-    unavailableReason: () => null,
     enabled: () => true,
     trusted: async () => true,
     resolveModule: async () => ({ extensionId: 'com.nimbalyst.run', moduleId: 'run-manager', start: async () => ({ status: 'running' }) }),
@@ -36,19 +35,6 @@ describe('Run Manager client for dashboard collectors', () => {
       expect(result).toMatchObject({ ok: false, message: expect.stringContaining('withdrawn') });
       expect(requests.filter(item => item.method === 'host_run_once')).toEqual([]);
     }
-  });
-
-  it('reports collectors unavailable without starting the module or sending anything when the platform cannot run them', async () => {
-    const start = vi.fn(async () => ({ status: 'running' }));
-    const { deps: d, requests } = deps({
-      unavailableReason: () => 'Collectors cannot run in the background on Windows yet.',
-      resolveModule: async () => ({ extensionId: 'com.nimbalyst.run', moduleId: 'run-manager', start }),
-    });
-    const client = createRunManagerClient(d);
-    expect(await client.describe('/p', 'reviews')).toMatchObject({ ok: false, message: 'Collectors cannot run in the background on Windows yet.' });
-    expect(await client.run('/p', consent, new AbortController().signal)).toMatchObject({ ok: false, message: 'Collectors cannot run in the background on Windows yet.' });
-    expect(requests).toEqual([]);
-    expect(start).not.toHaveBeenCalled();
   });
 
   it('cancels an owned run without the trust and enablement checks a start needs, and never starts the module to cancel', async () => {

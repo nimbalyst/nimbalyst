@@ -17,8 +17,6 @@ import type { DashboardCollectorConsent } from './dashboardGrantStore';
 import type { CollectorRunResult, DescribeResult } from './dashboardCollector';
 
 export interface RunManagerClientDeps {
-  /** Why collectors cannot run on this platform at all, or null. Checked before anything else. */
-  unavailableReason: () => string | null;
   enabled: () => boolean;
   trusted: (workspacePath: string) => Promise<boolean>;
   /** The built-in Run Manager module, or null when it is not installed. */
@@ -38,8 +36,6 @@ type Sent<T> = { ok: true; value: T } | { ok: false; message: string };
 export function createRunManagerClient(deps: RunManagerClientDeps) {
   /** The start path: every gate a new request needs, with the signal checked after each await. */
   async function send<T>(workspacePath: string, method: string, params: Record<string, unknown>, timeoutMs: number, signal?: AbortSignal): Promise<Sent<T>> {
-    const unavailable = deps.unavailableReason();
-    if (unavailable) return { ok: false, message: unavailable };
     const withdrawn = () => !!signal?.aborted;
     if (withdrawn()) return { ok: false, message: WITHDRAWN };
     if (!deps.enabled()) return { ok: false, message: 'The Run Manager extension is turned off.' };

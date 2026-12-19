@@ -592,10 +592,10 @@ describe('headless commands (real processes)', () => {
       }
     });
 
-    it('refuses headless commands on Windows without spawning', async () => {
-      installHeadlessHost({ platform: 'win32', spawnHeadless: () => { spawns.push({ resolve: () => {}, reject: () => {} }); return { started: Promise.resolve(4242) }; } });
-      await expect(create()).rejects.toThrow(/not available on Windows/);
-      expect(spawns).toHaveLength(0);
+    it('starts headless commands on Windows like any command terminal', async () => {
+      installHeadlessHost({ platform: 'win32', spawnHeadless: () => { spawns.push({ resolve: () => {}, reject: () => {} }); return { started: Promise.reject(new Error('done')) }; } });
+      await expect(create()).rejects.toThrow(/done/);
+      expect(spawns).toHaveLength(1);
     });
   });
 

@@ -354,9 +354,6 @@ async function createHeadlessCommand(
   pending: PendingCreate
 ): Promise<{ terminalId: string; pid: number }> {
   const h = host();
-  // On Windows the host can only check the leader, not the whole tree, so it cannot
-  // report `groupGone` honestly. Refused until it can.
-  if ((h.platform ?? process.platform) === 'win32') throw new Error('Headless commands are not available on Windows yet');
   const key = requireString(args.key, 'key');
   const command = requireString(args.command, 'command');
   if (command.length > MAX_COMMAND_LENGTH) throw new Error('command is too long');

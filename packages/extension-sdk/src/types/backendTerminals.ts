@@ -54,8 +54,8 @@ export interface CreateCommandTerminalOptions {
    * `panelId` are ignored, `reveal` and `setStatus` do nothing, `read` returns the
    * latest 64 KB of output, and the exit is reported only once the whole process group
    * is gone (see `BackendTerminalExit.groupGone`). One live headless command per key.
-   * Not available on Windows yet: the create is refused there, because the host cannot
-   * confirm that a whole process tree is gone.
+   * On Windows there are no process groups: the stop is `taskkill /T` and `groupGone`
+   * only says the leader is gone, as for any command terminal there.
    */
   headless?: boolean;
 }

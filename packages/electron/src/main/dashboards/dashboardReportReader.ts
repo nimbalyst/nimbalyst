@@ -124,9 +124,6 @@ const RUN_MANAGER_MODULE_ID = 'run-manager';
 
 /** Only the built-in Run Manager is used. */
 const runManagerClient = createRunManagerClient({
-  // The host refuses headless commands on Windows (it cannot confirm a whole tree is gone),
-  // so a collector source there is read-only and the review stores no run consent.
-  unavailableReason: () => (process.platform === 'win32' ? 'Collectors cannot run in the background on Windows yet.' : null),
   enabled: () => getExtensionEnabled(RUN_MANAGER_EXTENSION_ID),
   trusted: isWorkspaceTrustedForPrivileged,
   resolveModule: async () => {
