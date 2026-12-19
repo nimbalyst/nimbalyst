@@ -81,6 +81,27 @@ describe('applyDisabledServersToClaudeConfig', () => {
     expect(config.projects?.[WS]).not.toHaveProperty('disabledMcpServers');
   });
 
+  it('on Windows, writes into the forward-slash entry Claude Code owns instead of forking a native-path one', () => {
+    const claudeKey = 'C:/work/proj';
+    const { config } = applyDisabledServersToClaudeConfig(
+      { projects: { [claudeKey]: { mcpServers: { linear: {} } } } },
+      'C:\\work\\proj',
+      { knownNames: ['linear'], disabledNames: ['linear'] },
+    );
+
+    expect(Object.keys(config.projects ?? {})).toEqual([claudeKey]);
+    expect(config.projects?.[claudeKey]).toEqual({ mcpServers: { linear: {} }, disabledMcpServers: ['linear'] });
+  });
+
+  it('creates a missing Windows entry in the forward-slash form Claude Code reads', () => {
+    const { config } = applyDisabledServersToClaudeConfig({}, 'C:\\work\\proj', {
+      knownNames: ['linear'],
+      disabledNames: ['linear'],
+    });
+
+    expect(Object.keys(config.projects ?? {})).toEqual(['c:/work/proj']);
+  });
+
   it('tolerates a corrupt existing value instead of throwing into session start', () => {
     const existing = { projects: { [WS]: { disabledMcpServers: 'figma' as any } } };
 
