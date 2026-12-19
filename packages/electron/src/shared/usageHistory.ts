@@ -118,7 +118,7 @@ export function usageWeeksByMeter(
 
 /** The provider's account-wide weekly limit, as opposed to a per-model or secondary limit. */
 function isMainMeter(meter: string): boolean {
-  return meter === 'claude:weekly' || meter.startsWith('codex:codex:');
+  return meter === 'claude:weekly' || meter.startsWith('codex:codex:') || meter === 'gemini:gemini-models:weekly';
 }
 
 export function claudeUsageWeekSamples(usage: ClaudeUsageData): UsageWeekSample[] {
@@ -168,5 +168,25 @@ export function codexUsageWeekSamples(usage: CodexUsageForHistory): UsageWeekSam
       label: limit.name ? `${limit.name} · Weekly` : 'Weekly',
       utilization: window.usedPercent,
       resetsAt: window.resetsAt,
+    })));
+}
+
+/** Structural subset of GeminiUsageData, which is declared separately in main and the renderer. */
+interface GeminiUsageForHistory {
+  groups?: Array<{
+    name: string;
+    buckets?: Array<{ window: string; remainingFraction: number; resetsAt: string | null }>;
+  }>;
+}
+
+/** Weekly buckets only; agy also reports a 5-hour bucket per group, whose reset falls inside the week and would pass the window check. */
+export function geminiUsageWeekSamples(usage: GeminiUsageForHistory): UsageWeekSample[] {
+  return (usage.groups ?? []).flatMap(group => (group.buckets ?? [])
+    .filter(bucket => bucket.window === 'weekly')
+    .map(bucket => ({
+      meter: `gemini:${group.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}:weekly`,
+      label: `${group.name} · Weekly`,
+      utilization: (1 - bucket.remainingFraction) * 100,
+      resetsAt: bucket.resetsAt,
     })));
 }

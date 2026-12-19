@@ -19,6 +19,7 @@ import {
 } from '../../store/atoms/geminiUsageAtoms';
 import { toggleGutterItemHiddenAtom } from '../../store/atoms/appSettings';
 import { useFloatingMenu, FloatingPortal } from '../../hooks/useFloatingMenu';
+import { WeeklyUsageHistory } from '../UsageHistory/WeeklyUsageHistory';
 
 interface GeminiUsagePopoverProps {
   anchorRef: RefObject<HTMLElement | null>;
@@ -154,6 +155,8 @@ export const GeminiUsagePopover: React.FC<GeminiUsagePopoverProps> = ({
             </div>
           ))}
         </div>
+
+        <WeeklyUsageHistory history={usage.weeklyHistory} />
 
         <div className="px-4 py-2 border-t border-nim flex items-center justify-between">
           {usage.lastUpdated > 0 ? (

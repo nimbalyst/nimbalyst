@@ -18,6 +18,8 @@ import { BrowserWindow } from 'electron';
 import { logger } from '../utils/logger';
 import { GeminiCodingAgentProvider } from '@nimbalyst/runtime/ai/server/providers/GeminiCodingAgentProvider';
 import type { AgyUsageSnapshot } from '@nimbalyst/runtime/ai/server/providers/geminiAntigravity/agyUsage';
+import { usageHistoryStore } from './UsageHistoryStore';
+import { geminiUsageWeekSamples, type UsageWeekRecord } from '../../shared/usageHistory';
 
 export const READ_THROTTLE_MS = 60 * 1000;
 
@@ -48,12 +50,16 @@ export interface GeminiUsageData {
   error?: string;
   /** agy is not installed. The indicator stays hidden in this state. */
   notInstalled?: boolean;
+  /** Recorded weekly readings, attached by the main process; see shared/usageHistory.ts. */
+  weeklyHistory?: UsageWeekRecord[];
 }
 
 export interface GeminiUsageServiceDeps {
   readUsage: () => Promise<AgyUsageSnapshot | null>;
   isInstalled: () => boolean | Promise<boolean>;
   broadcast: (data: GeminiUsageData) => void;
+  /** Records the weekly buckets and returns Gemini's stored history. */
+  recordHistory?: (groups: GeminiUsageGroup[]) => UsageWeekRecord[];
   now?: () => number;
 }
 
@@ -133,7 +139,15 @@ export class GeminiUsageServiceImpl {
         logger.main.warn('[GeminiUsageService] agy usage read threw:', error);
       }
       if (snapshot) {
-        next = { groups: convertSnapshot(snapshot), available: true, lastUpdated: snapshot.fetchedAt || this.now() };
+        const groups = convertSnapshot(snapshot);
+        next = { groups, available: true, lastUpdated: snapshot.fetchedAt || this.now() };
+        if (this.deps.recordHistory) {
+          try {
+            next.weeklyHistory = this.deps.recordHistory(groups);
+          } catch (error) {
+            logger.main.warn('[GeminiUsageService] Recording usage history failed:', error);
+          }
+        }
       } else if (this.cachedUsage && this.cachedUsage.groups.length > 0) {
         // Keep the last snapshot; say it is stale.
         next = { ...this.cachedUsage, error: GEMINI_USAGE_UNREADABLE_MESSAGE };
@@ -157,4 +171,5 @@ export const geminiUsageService = new GeminiUsageServiceImpl({
   readUsage: () => GeminiCodingAgentProvider.readUsage(),
   isInstalled: () => GeminiCodingAgentProvider.cliPath() !== null,
   broadcast: broadcastToWindows,
+  recordHistory: (groups) => usageHistoryStore.record('gemini', geminiUsageWeekSamples({ groups })),
 });

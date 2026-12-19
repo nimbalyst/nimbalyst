@@ -101,4 +101,27 @@ describe('GeminiUsageService', () => {
     expect(data.groups[0].buckets.map((b) => [b.remainingFraction, b.resetsAt])).toEqual([[1, null], [0, 'r']]);
     expect(data.lastUpdated).toBe(5);
   });
+
+  it('records the weekly buckets on each read and keeps the history when a later read fails', async () => {
+    let now = 1_000;
+    let fail = false;
+    const recorded: unknown[] = [];
+    const history = [{ meter: 'gemini:gemini-models:weekly', label: 'Gemini Models · Weekly', utilization: 60, resetsAt: '2026-12-20T00:00:00Z', lastSeenAt: 1 }];
+    const service = new GeminiUsageServiceImpl({
+      readUsage: async () => (fail ? null : snapshot(0.4)),
+      isInstalled: () => true,
+      broadcast: () => {},
+      recordHistory: (groups) => { recorded.push(groups); return history; },
+      now: () => now,
+    });
+    expect((await service.refresh()).weeklyHistory).toBe(history);
+    expect(recorded).toHaveLength(1);
+
+    fail = true;
+    now += READ_THROTTLE_MS;
+    const stale = await service.refresh();
+    expect(stale.error).toBe(GEMINI_USAGE_UNREADABLE_MESSAGE);
+    expect(stale.weeklyHistory).toBe(history);
+    expect(recorded).toHaveLength(1);
+  });
 });

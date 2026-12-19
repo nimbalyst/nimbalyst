@@ -8,6 +8,7 @@
 
 import { atom } from 'jotai';
 import { formatResetTime } from './claudeUsageAtoms';
+import type { UsageWeekRecord } from '../../../shared/usageHistory';
 
 export { formatResetTime };
 
@@ -30,6 +31,8 @@ export interface GeminiUsageData {
   lastUpdated: number;
   error?: string;
   notInstalled?: boolean;
+  /** Recorded weekly readings, attached by the main process; see shared/usageHistory.ts. */
+  weeklyHistory?: UsageWeekRecord[];
 }
 
 export const geminiUsageAtom = atom<GeminiUsageData | null>(null);
@@ -55,6 +58,7 @@ export function normalizeGeminiUsage(raw: unknown): GeminiUsageData | null {
     lastUpdated: typeof data.lastUpdated === 'number' ? data.lastUpdated : 0,
     ...(typeof data.error === 'string' ? { error: data.error } : {}),
     ...(data.notInstalled === true ? { notInstalled: true } : {}),
+    ...(Array.isArray(data.weeklyHistory) ? { weeklyHistory: data.weeklyHistory } : {}),
   };
 }
 

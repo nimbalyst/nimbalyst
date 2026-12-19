@@ -27,4 +27,10 @@ describe('normalizeGeminiUsage', () => {
       { name: 'Gemini Models', buckets: [{ window: 'weekly', name: 'Weekly', remainingFraction: 0.7, resetsAt: null }] },
     ]);
   });
+
+  // The normalizer rebuilds the payload field by field, so a field it does not copy never reaches the popover.
+  it('passes the recorded weekly history through to the popover', () => {
+    const weeklyHistory = [{ meter: 'gemini:gemini-models:weekly', label: 'Gemini Models · Weekly', utilization: 60, resetsAt: '2026-12-20T00:00:00Z', lastSeenAt: 1 }];
+    expect(normalizeGeminiUsage({ groups: [], available: true, lastUpdated: 1, weeklyHistory })?.weeklyHistory).toEqual(weeklyHistory);
+  });
 });

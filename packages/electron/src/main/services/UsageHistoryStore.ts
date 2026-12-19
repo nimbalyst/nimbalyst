@@ -25,7 +25,7 @@ class UsageHistoryStore {
   }
 
   /** Records the samples and returns this provider's history (meters starting with `${provider}:`). */
-  record(provider: 'claude' | 'codex', samples: UsageWeekSample[], now = Date.now()): UsageWeekRecord[] {
+  record(provider: 'claude' | 'codex' | 'gemini', samples: UsageWeekSample[], now = Date.now()): UsageWeekRecord[] {
     const store = this.getStore();
     const stored = store.get('weeks');
     let weeks = Array.isArray(stored) ? stored : [];

@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   codexUsageWeekSamples,
+  geminiUsageWeekSamples,
   usageWeeksByMeter,
   recordUsageWeekSamples,
   type UsageWeekRecord,
@@ -92,5 +93,31 @@ describe('weekly usage history', () => {
         ],
       }],
     })).toEqual([{ meter: 'codex:codex:secondary', label: 'Weekly', utilization: 64, resetsAt: RESET_2 }]);
+  });
+
+  it('records the weekly Gemini buckets as used percent, one meter per quota group', () => {
+    expect(geminiUsageWeekSamples({
+      groups: [
+        { name: 'Gemini Models', buckets: [
+          { window: 'weekly', remainingFraction: 0.25, resetsAt: RESET_2 },
+          { window: '5h', remainingFraction: 0.9, resetsAt: RESET_1 },
+        ] },
+        { name: 'Claude and GPT models', buckets: [
+          { window: 'weekly', remainingFraction: 1, resetsAt: RESET_2 },
+        ] },
+      ],
+    })).toEqual([
+      { meter: 'gemini:gemini-models:weekly', label: 'Gemini Models · Weekly', utilization: 75, resetsAt: RESET_2 },
+      { meter: 'gemini:claude-and-gpt-models:weekly', label: 'Claude and GPT models · Weekly', utilization: 0, resetsAt: RESET_2 },
+    ]);
+  });
+
+  it('charts the Gemini models meter first', () => {
+    const now = reset1Ms - DAY;
+    const records = recordUsageWeekSamples([], [
+      { meter: 'gemini:claude-and-gpt-models:weekly', label: 'Claude and GPT models · Weekly', utilization: 10, resetsAt: RESET_1 },
+      { meter: 'gemini:gemini-models:weekly', label: 'Gemini Models · Weekly', utilization: 40, resetsAt: new Date(reset1Ms + HOUR * 2).toISOString() },
+    ], now);
+    expect(usageWeeksByMeter(records, now)[0].meter).toBe('gemini:gemini-models:weekly');
   });
 });
