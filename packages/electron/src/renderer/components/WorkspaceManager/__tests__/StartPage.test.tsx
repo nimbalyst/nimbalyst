@@ -14,6 +14,10 @@ vi.mock('../../Settings/SettingsView', () => ({
     return <div data-testid="settings-view">{String(props.initialCategory)}</div>;
   },
 }));
+// The toast container imports the whole `@nimbalyst/runtime` barrel (editor,
+// transcript) for one clipboard helper. That was most of this file's cold load
+// time, and no test here looks at a toast.
+vi.mock('../../ErrorToast/ErrorToast', () => ({ ErrorToastContainer: () => null }));
 
 const ipc = vi.hoisted(() => ({ results: new Map<string, unknown>(), listeners: new Map<string, (...args: unknown[]) => void>() }));
 const api = {
@@ -40,6 +44,12 @@ const api = {
 
 const { StartPage } = await import('../StartPage');
 const { ONBOARDING_SETUP_DRAFT_KEY } = await import('../../../utils/onboardingCompletion');
+// Loaded with the file, not inside the first shell test: the shell's module
+// graph takes seconds to load cold, which is not behaviour under test.
+const { Provider } = await import('jotai');
+const { store } = await import('@nimbalyst/runtime/store');
+const { EmptyWindowApp } = await import('../EmptyWindowApp');
+const { windowModeAtom } = await import('../../../store/atoms/windowMode');
 
 const recent = [{ path: '/projects/alpha', name: 'alpha', lastOpened: Date.now(), exists: true }];
 
@@ -147,10 +157,6 @@ describe('StartPage as a developer first-run preview', () => {
 
 describe('the empty window shell', () => {
   async function renderShell() {
-    const { Provider } = await import('jotai');
-    const { store } = await import('@nimbalyst/runtime/store');
-    const { EmptyWindowApp } = await import('../EmptyWindowApp');
-    const { windowModeAtom } = await import('../../../store/atoms/windowMode');
     store.set(windowModeAtom, 'files');
     render(<Provider store={store}><EmptyWindowApp /></Provider>);
     return store;
