@@ -670,14 +670,15 @@ describe('collectors named in connections.json', () => {
   });
 
   it('keeps the last good report marked stale when the run fails, and never overlaps runs', async () => {
-    const { view, events, outcome, hold, release } = await collectorHarness();
+    const { view, events, outcome, hold, release, signals } = await collectorHarness();
     await view.choose('reviews', true);
     await grantSeen(view, 'reviews', { mode: 'refresh', fields: ['number'] });
     events.length = 0;
     hold.current = true;
     const first = view.refresh('reviews');
     const second = view.refresh('reviews');
-    await new Promise(resolve => setTimeout(resolve, 5));
+    // Wait for the run to reach its hold, or release() below finds nothing to release (flaky under full-suite load).
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
     expect((await view.state()).aliases[0].running).toBe(true);
     outcome.current = { ok: false, message: 'GitHub reviews exited with code 1.', output: 'Error: gh auth' };
     release();
