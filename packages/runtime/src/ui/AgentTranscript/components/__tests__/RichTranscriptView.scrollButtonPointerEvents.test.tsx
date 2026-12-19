@@ -154,6 +154,27 @@ describe('RichTranscriptView scroll-to-bottom overlay', () => {
     };
   }
 
+  it('pins a measured height change before the next resize delivery only while following', async () => {
+    const { scroller, pins, scrollTo } = mountStreaming();
+    scrollTo(2700);
+    const content = scroller.firstElementChild as HTMLElement;
+    pins.length = 0;
+    content.style.pointerEvents = 'none';
+    await Promise.resolve();
+    expect(pins).toHaveLength(0);
+    // Virtua commits the new height during row measurement. The browser can
+    // paint before delivering another ResizeObserver callback for the list.
+    content.style.height = '3070px';
+    await Promise.resolve();
+    expect(pins).toEqual([vlistState.scrollSize]);
+
+    fireEvent.wheel(scroller, { deltaY: -40 });
+    pins.length = 0;
+    content.style.height = '3112px';
+    await Promise.resolve();
+    expect(pins).toHaveLength(0);
+  });
+
   it('keeps a touch reader where they scrolled after native panning cancels the pointer', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {

@@ -1019,8 +1019,25 @@ export const RichTranscriptView = React.forwardRef<
     if (!scroller) return;
     const observer = new ResizeObserver(followEnd);
     observer.observe(scroller);
-    if (scroller.firstElementChild) observer.observe(scroller.firstElementChild);
-    return () => observer.disconnect();
+    const content = scroller.firstElementChild;
+    if (content) observer.observe(content);
+    // Virtua 0.51.3 writes the first child's inline height during row measurement.
+    // A resize notification for the shallower content can arrive a frame late.
+    let sizeChanges: MutationObserver | undefined;
+    if (content instanceof HTMLElement) {
+      let height = content.style.height;
+      sizeChanges = new MutationObserver(() => {
+        // Virtua also toggles pointer-events during manual scrolling.
+        if (content.style.height === height) return;
+        height = content.style.height;
+        followEnd();
+      });
+      sizeChanges.observe(content, { attributeFilter: ['style'] });
+    }
+    return () => {
+      sizeChanges?.disconnect();
+      observer.disconnect();
+    };
   }, [sessionId, isContainerVisible, hasTranscriptRows, followEnd]);
 
   // Listen for routed search events from AgentWorkstreamPanel
