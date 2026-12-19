@@ -10,9 +10,11 @@
  */
 import { defaultTreeAdapter, parse } from 'parse5';
 import { DASHBOARD_PAGE_CHANNEL } from '../../shared/dashboardView';
+import { NO_WEBRTC_JS } from '../protocols/noWebRtc';
 
 // Plain ES5; must not contain a closing script tag.
-const BOOTSTRAP = `(function () {
+const BOOTSTRAP = `${NO_WEBRTC_JS}
+(function () {
   'use strict';
   var host = window.parent;
   if (host === window) return;

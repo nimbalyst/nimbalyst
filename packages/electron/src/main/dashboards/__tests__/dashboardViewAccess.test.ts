@@ -733,7 +733,8 @@ describe('collectors named in connections.json', () => {
     await new Promise(resolve => setTimeout(resolve, 5));
     view.setVisible(false);
     open();
-    await new Promise(resolve => setTimeout(resolve, 5));
+    // Wait for the withdrawn run to settle rather than a fixed delay (flaky under full-suite load).
+    await vi.waitFor(async () => expect((await view.state()).aliases[0].running).toBe(false));
     expect(events).toEqual([]);
     expect((await view.state()).aliases[0]).toMatchObject({ stale: false, running: false });
     expect((await view.state()).aliases[0].error).toBeUndefined();

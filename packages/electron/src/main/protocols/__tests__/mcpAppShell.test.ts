@@ -66,6 +66,7 @@ vi.mock('parse5', async importOriginal => {
 });
 
 import { installMcpAppNavigationGuard, MCP_APP_WHEEL_FORWARDER, mcpAppShellResponse, registerMcpAppDisplay } from '../mcpAppShell';
+import { NO_WEBRTC_SCRIPT } from '../noWebRtc';
 import { defaultSessionRequestGuards } from '../defaultSessionRequestGuards';
 
 const top = {
@@ -294,7 +295,7 @@ it('binds each shell response and private payload to its own app, window and fir
   const declaration = html.match(/<meta name="color-scheme" content="(light|dark)"><script>([\s\S]*?)<\/script>/);
   expect(declaration).not.toBeNull();
   const [injected, content, bootstrap] = declaration!;
-  expect(html.replace(injected, '').replace(MCP_APP_WHEEL_FORWARDER, '')).toBe('<!DOCTYPE html><html><head data-fixture><title>App</title></head><p>first</p>');
+  expect(html.replace(injected, '').replace(NO_WEBRTC_SCRIPT, '').replace(MCP_APP_WHEEL_FORWARDER, '')).toBe('<!DOCTYPE html><html><head data-fixture><title>App</title></head><p>first</p>');
   const scheme = { content };
   const guestWindow = Object.assign(new EventTarget(), { parent: {} });
   runInNewContext(bootstrap, {
@@ -312,7 +313,7 @@ it('binds each shell response and private payload to its own app, window and fir
   sendTheme('light', guestWindow.parent);
   expect(scheme.content).toBe('light');
   // Response.text() strips the leading UTF-8 BOM.
-  expect(await secondPage.text()).toBe(`<!DOCTYPE html>${MCP_APP_WHEEL_FORWARDER}<meta name="color-scheme" content="only light"><p>second</p>`);
+  expect(await secondPage.text()).toBe(`<!DOCTYPE html>${NO_WEBRTC_SCRIPT}${MCP_APP_WHEEL_FORWARDER}<meta name="color-scheme" content="only light"><p>second</p>`);
   expect(firstPage.headers.get('Content-Security-Policy')).toContain('connect-src https://first.test;');
   expect(firstPage.headers.get('Content-Security-Policy')).not.toContain('second.test');
   expect(secondPage.headers.get('Content-Security-Policy')).toContain('connect-src https://second.test;');

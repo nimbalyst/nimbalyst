@@ -9,6 +9,7 @@ import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AI
 import { TranscriptMigrationRepository } from '@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository';
 import type { McpAppCall, McpAppCallReference, McpAppChange, McpAppData, McpAppDisplay, McpAppTabResult } from '../../shared/mcpAppDisplay';
 import { MCP_APP_SESSIONS_ENDED, MCP_APP_THEME_UPDATE, MCP_APP_WHEEL } from '../../shared/mcpAppDisplay';
+import { NO_WEBRTC_SCRIPT } from './noWebRtc';
 import { safeHandle } from '../utils/ipcRegistry';
 import { systemShell } from '../utils/systemShell';
 import { onSessionDeleted, onSubtreeArchive } from '../services/sessionHierarchy';
@@ -177,7 +178,7 @@ function withHostColorScheme(record: McpAppRecord, colorScheme: 'light' | 'dark'
     schemePlacements.set(record, placement);
   }
   const { offset, hasScheme } = placement;
-  if (hasScheme) return html.slice(0, offset) + MCP_APP_WHEEL_FORWARDER + html.slice(offset);
+  if (hasScheme) return html.slice(0, offset) + NO_WEBRTC_SCRIPT + MCP_APP_WHEEL_FORWARDER + html.slice(offset);
 
   // Keep the original markup intact and update only the host's metadata.
   // Opaque sandboxed documents cannot read the embedding page's theme.
@@ -190,7 +191,7 @@ function withHostColorScheme(record: McpAppRecord, colorScheme: 'light' | 'dark'
   });
 })();
 </script>`;
-  return html.slice(0, offset) + declaration + MCP_APP_WHEEL_FORWARDER + html.slice(offset);
+  return html.slice(0, offset) + NO_WEBRTC_SCRIPT + declaration + MCP_APP_WHEEL_FORWARDER + html.slice(offset);
 }
 
 export function mcpAppShellResponse(url: URL): Response | null {

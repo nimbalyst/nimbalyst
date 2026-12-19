@@ -105,6 +105,12 @@ try {
   // console.log('[Bootstrap] V8 heap limit set to 4096MB (default)');
 }
 
+// No renderer may DNS-prefetch. Measured 2026-12-19: a sandboxed dashboard or MCP App
+// frame could put data in a <link rel="dns-prefetch"> hostname and the lookup reached
+// the network resolver; CSP, X-DNS-Prefetch-Control and a meta "off" did not stop it.
+// Only a speculative DNS hint is lost. Merge into this switch if another Blink setting is added.
+app.commandLine.appendSwitch('blink-settings', 'dnsPrefetchingEnabled=false');
+
 // Enable CDP remote debugging in dev mode for Playwright extension testing.
 // This allows `playwright connectOverCDP("http://localhost:9222")` to drive
 // the running Nimbalyst instance without launching a separate Electron process.

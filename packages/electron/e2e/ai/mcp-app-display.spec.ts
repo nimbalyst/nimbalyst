@@ -138,10 +138,13 @@ test('renders an MCP App, routes its actions, and enforces network and navigatio
     const comparisonAnchor = comparisonCard.getByTestId('mcp-app-anchor');
     await expect(anchor).toHaveCount(1);
     await expect(primaryCard.getByText(allowed.origin, { exact: false })).toBeVisible();
-    expect(await anchor.evaluate(el => el.previousElementSibling?.textContent)).toBe('Original tool text');
+    // The app comes first; the tool's text result is collapsed beneath it.
+    expect(await anchor.evaluate(el => el.nextElementSibling?.querySelector('[data-testid="mcp-app-text-result"]')?.textContent)).toBe('Original tool text');
     const iframe = page.locator(`[id="${await anchor.getAttribute('aria-owns')}"]`);
     const guest = iframe.contentFrame();
     await expect(guest.locator('#status')).toHaveText('null / inline / tools enabled');
+    // WebRTC reaches hosts outside the app's declared CSP, so the host removes it before the app's scripts.
+    expect(await guest.locator('body').evaluate(() => { const w = window as unknown as Record<string, unknown>; delete w.RTCPeerConnection; return [typeof w.RTCPeerConnection, typeof w.webkitRTCPeerConnection]; })).toEqual(['undefined', 'undefined']);
     await expect(guest.locator('#arguments')).toHaveText('original input');
     await expect(guest.locator('#result')).toHaveText('original structured result / original sidecar');
     const scheme = guest.locator('meta[name="color-scheme"]');

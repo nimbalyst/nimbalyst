@@ -327,9 +327,12 @@ test('gives nothing to forged aliases, a copied file or the page\'s own messages
     window.parent.postMessage({ channel: 'nimbalyst-dashboard', type: 'read', id: 99, alias: '__proto__' }, '*');
     let parentDocument = 'blocked';
     try { parentDocument = String(window.parent.document.title); } catch { /* opaque */ }
-    return { parentDocument, bridge: typeof (window as unknown as { electronAPI?: unknown }).electronAPI };
+    // WebRTC reaches hosts outside the CSP (STUN/TURN), so the host removes it before the page's scripts.
+    const w = window as unknown as Record<string, unknown>;
+    delete w.RTCPeerConnection;
+    return { parentDocument, bridge: typeof w.electronAPI, rtc: typeof w.RTCPeerConnection, webkitRtc: typeof w.webkitRTCPeerConnection };
   });
-  expect(forged).toEqual({ parentDocument: 'blocked', bridge: 'undefined' });
+  expect(forged).toEqual({ parentDocument: 'blocked', bridge: 'undefined', rtc: 'undefined', webkitRtc: 'undefined' });
   await expect(tab().locator('[data-testid="dashboard-access-source"][data-alias="work"]')).toHaveAttribute('data-mode', 'none');
 
   // Same bytes at another path: a copy starts disconnected.
