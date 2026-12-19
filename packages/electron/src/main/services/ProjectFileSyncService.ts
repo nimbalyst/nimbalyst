@@ -147,9 +147,11 @@ export class ProjectFileSyncService {
    * Local saves of a doc in progress, by project and syncId, set before the save's first await. While one is
    * in progress a remote look at the doc does not write, delete or settle anything: it stops and leaves a
    * `redo`. A save that changed the doc then counts as a newer message (the redos are dropped); a save that
-   * proves unchanged runs them, so a retry or held delete it paused still finishes.
+   * proves unchanged runs them, so a retry or held delete it paused still finishes. A redo that replays a
+   * remote offer carries it (`offer`), so a message that could not be decrypted keeps it as it keeps a deferred
+   * write (handleUnreadableRemoteFile).
    */
-  private pendingSaves = new Map<string, { count: number; redo: Array<() => Promise<unknown>> }>();
+  private pendingSaves = new Map<string, { count: number; redo: Array<{ run: () => Promise<unknown>; offer?: ProjectSyncFileUpdate }> }>();
   /** The pause before a delete's re-check; a field so tests can stand in for the clock. */
   private waitBeforeLocalDelete = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, LOCAL_DELETE_RECHECK_MS));
   private wikiRules = new ProjectSyncWikiRules({
@@ -496,12 +498,15 @@ export class ProjectFileSyncService {
     const save = this.pendingSaves.get(key);
     if (!save || --save.count > 0) return;
     this.pendingSaves.delete(key);
-    for (const redo of save.redo) void redo();
+    for (const redo of save.redo) void redo.run();
   }
 
-  /** A remote look stopped only because a save of the doc is in progress: it runs again when the save proves unchanged. */
-  private redoAfterSave(key: string, redo: () => Promise<unknown>): void {
-    this.pendingSaves.get(key)?.redo.push(redo);
+  /**
+   * A remote look stopped only because a save of the doc is in progress: it runs again when the save proves
+   * unchanged. `offer` is the remote offer it replays, if it replays one.
+   */
+  private redoAfterSave(key: string, run: () => Promise<unknown>, offer?: ProjectSyncFileUpdate): void {
+    this.pendingSaves.get(key)?.redo.push({ run, offer });
   }
 
   /**
@@ -837,15 +842,23 @@ export class ProjectFileSyncService {
    * still written when the editor closes, or kept as a conflict copy when the
    * user saves over it; `lastUnreadableAbout` stops its replay from re-pushing
    * or deleting.
+   *
+   * A remote offer paused by a local save in progress (a save's redo) is kept
+   * or dropped by the same rule, and runs if the save proves unchanged. A
+   * deferred delete paused by the save is cancelled like the others.
    */
   private handleUnreadableRemoteFile(projectId: string, syncId: string): void {
     if (!this.fileMapFor(projectId)) return;
-    this.supersedeHeldDelete(projectId, syncId);
     const key = this.docKey(projectId, syncId);
-    this.lastUnreadableAbout.set(key, this.lastMessageAbout.get(key)!);
     const baselineHash = this.projectStates.get(projectId)?.get(syncId)?.contentHash;
+    const carriesNew = (offer: ProjectSyncFileUpdate) => offer.contentHash !== baselineHash;
+    const save = this.pendingSaves.get(key);
+    const keptRedo = save?.redo.filter((r) => r.offer !== undefined && carriesNew(r.offer)) ?? [];
+    this.supersedeHeldDelete(projectId, syncId);
+    if (save) save.redo = keptRedo;
+    this.lastUnreadableAbout.set(key, this.lastMessageAbout.get(key)!);
     for (const [p, w] of [...this.deferredRemoteWrites]) {
-      if (w.projectId === projectId && w.file.syncId === syncId && w.file.contentHash === baselineHash) this.deferredRemoteWrites.delete(p);
+      if (w.projectId === projectId && w.file.syncId === syncId && !carriesNew(w.file)) this.deferredRemoteWrites.delete(p);
     }
     for (const [p, d] of [...this.deferredRemoteDeletes]) {
       if (d.projectId === projectId && d.syncId === syncId) this.deferredRemoteDeletes.delete(p);
@@ -985,7 +998,7 @@ export class ProjectFileSyncService {
       // A local save of the doc is in progress: it decides first, and this
       // offer is looked at again if the save proves unchanged.
       if (this.pendingSaves.has(key)) {
-        this.redoAfterSave(key, () => this.writeRemoteFileToDisk(projectId, workspacePath, file, 'wait', attempt, life, since));
+        this.redoAfterSave(key, () => this.writeRemoteFileToDisk(projectId, workspacePath, file, 'wait', attempt, life, since), file);
         return 'superseded';
       }
 
@@ -1076,7 +1089,7 @@ export class ProjectFileSyncService {
       // read or the mkdir is newer than this offer, which must not replace it.
       if (this.lastMessageAbout.get(key) !== lookBegan || this.lifeOf(projectId) !== life) return 'superseded';
       if (this.pendingSaves.has(key)) {
-        this.redoAfterSave(key, () => this.writeRemoteFileToDisk(projectId, workspacePath, file, 'wait', attempt, life, since));
+        this.redoAfterSave(key, () => this.writeRemoteFileToDisk(projectId, workspacePath, file, 'wait', attempt, life, since), file);
         return 'superseded';
       }
 
