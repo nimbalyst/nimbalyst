@@ -16,6 +16,7 @@ import { setWorkstreamRightPanelModeAtom, workstreamRightPanelModeAtom } from ".
 import { revealEditorPosition } from "../../TabEditor/editorRevealCommand";
 import { DocumentContextService } from "@nimbalyst/runtime/ai/services/DocumentContextService";
 import { mcpAppTabId } from "../../../../shared/mcpAppDisplay";
+import { errorNotificationService } from "../../../services/ErrorNotificationService";
 
 const { actions, tabs, active, openDialog } = vi.hoisted(() => ({
   openDialog: vi.fn(),
@@ -51,6 +52,7 @@ afterEach(() => {
   cleanup();
   active.id = null;
   vi.clearAllMocks();
+  delete (window as { electronAPI?: unknown }).electronAPI;
 });
 
 it("omits MCP App tabs from typed prompt document context and keeps file context", () => {
@@ -72,7 +74,7 @@ it("omits MCP App tabs from typed prompt document context and keeps file context
   expect(filePrompt.userMessageAdditions.documentContextPrompt).toContain("<ACTIVE_DOCUMENT>/project/source.ts</ACTIVE_DOCUMENT>");
 });
 
-it("opens file quick open in the worktree and routes the selection into this viewer", () => {
+it("opens file quick open in the worktree and routes the selection into this viewer", async () => {
   initWorkstreamState("/project");
   const store = createStore();
   const id = "quick-open-editor";
@@ -92,9 +94,33 @@ it("opens file quick open in the worktree and routes the selection into this vie
     onFileSelect: expect.any(Function),
   }));
   expect(actions.addTab).not.toHaveBeenCalled();
-  act(() => openDialog.mock.calls[0][1].onFileSelect("/project-worktree/source.ts"));
+  const check = vi.fn(async () => ({ success: true }));
+  (window as { electronAPI?: unknown }).electronAPI = { checkFileOpensInEditor: check };
+  await act(async () => openDialog.mock.calls[0][1].onFileSelect("/project-worktree/source.ts"));
+  expect(check).toHaveBeenCalledWith("/project-worktree/source.ts");
   expect(actions.addTab).toHaveBeenCalledWith("/project-worktree/source.ts");
   expect(store.get(workstreamStateAtom(id)).layoutMode).toBe("split");
+});
+
+it("refuses a binary file from quick open with the Files-mode warning instead of a text tab", async () => {
+  initWorkstreamState("/project");
+  const store = createStore();
+  const id = "quick-open-binary";
+  const error = "Cannot open blob.bin. It is a binary file, which Nimbalyst cannot show as text.";
+  const check = vi.fn(async () => ({ success: false, error }));
+  (window as { electronAPI?: unknown }).electronAPI = { checkFileOpensInEditor: check };
+  const showWarning = vi.spyOn(errorNotificationService, "showWarning");
+  render(
+    <Provider store={store}>
+      <WorkstreamEditorTabs workstreamId={id} workspacePath="/project" basePath="/project" />
+    </Provider>
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Open file…" }));
+  await act(async () => openDialog.mock.calls[0][1].onFileSelect("/project/blob.bin"));
+  expect(check).toHaveBeenCalledWith("/project/blob.bin");
+  expect(actions.addTab).not.toHaveBeenCalled();
+  expect(showWarning).toHaveBeenCalledWith("Cannot Open File", error, { duration: 5000 });
+  expect(store.get(workstreamStateAtom(id)).layoutMode).not.toBe("split");
 });
 
 it("does not mirror an empty hidden editor before hydration, forwards file locations, and acknowledges hidden tracker opens", () => {

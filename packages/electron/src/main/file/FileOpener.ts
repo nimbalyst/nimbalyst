@@ -25,6 +25,7 @@ import {
   documentServices
 } from '../window/WindowManager';
 import { startFileWatcher } from './FileWatcher';
+import { getTextOpenRefusal } from './textFileGuard';
 import { addWorkspaceRecentFile } from '../utils/store';
 import { AnalyticsService } from '../services/analytics/AnalyticsService';
 import { logger } from '../utils/logger';
@@ -147,6 +148,13 @@ export async function openFile(options: OpenFileOptions): Promise<OpenFileResult
   if (shouldExcludeFile(filePath)) {
     const ext = extname(filePath).toLowerCase();
     throw new Error(`Cannot open ${ext} files. Nimbalyst does not support that file type yet.`);
+  }
+
+  // A binary or oversized file with no viewer of its own would be read whole
+  // into a string below and open as a text tab that could save over it.
+  const textRefusal = await getTextOpenRefusal(filePath);
+  if (textRefusal) {
+    throw new Error(textRefusal);
   }
 
   // Determine target window

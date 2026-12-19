@@ -418,6 +418,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   createFolder: (folderPath: string) => ipcRenderer.invoke('create-folder', folderPath),
   switchWorkspaceFile: (filePath: string) => ipcRenderer.invoke('switch-workspace-file', filePath),
   readFileContent: (filePath: string, options?: { binary?: boolean; skipVideoContent?: boolean }) => ipcRenderer.invoke('read-file-content', filePath, options),
+  checkFileOpensInEditor: (filePath: string) => ipcRenderer.invoke('check-file-opens-in-editor', filePath),
 
   // File context menu operations
   renameFile: (oldPath: string, newName: string) => ipcRenderer.invoke('rename-file', oldPath, newName),

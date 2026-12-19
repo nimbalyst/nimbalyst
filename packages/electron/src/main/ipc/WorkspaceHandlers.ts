@@ -10,6 +10,7 @@ import { exec, spawn } from 'child_process';
 import { promisify } from 'util';
 import { AnalyticsService } from '../services/analytics/AnalyticsService';
 import { openWorkspaceFile, openFile } from '../file/FileOpener';
+import { getTextOpenRefusal } from '../file/textFileGuard';
 import { fuzzyMatchPath } from '@nimbalyst/runtime/utils/fuzzyMatch';
 import { parseFileMask, matchesFileMask } from '@nimbalyst/extension-sdk/file-mask';
 import { getSyncId, removeFileFromIndex } from '../services/DocSyncService';
@@ -208,6 +209,13 @@ export function registerWorkspaceHandlers() {
                 const content = buffer.toString('base64');
                 return { success: true, content, isBinary: true };
             } else {
+                // Never read a binary or oversized file whole into a string,
+                // whichever path asked for it as text.
+                const textRefusal = await getTextOpenRefusal(filePath);
+                if (textRefusal) {
+                    return { success: false, error: textRefusal };
+                }
+
                 // Read text files - auto-detect encoding or use specified encoding
                 if (options?.encoding === 'auto' || !options?.encoding) {
                     // Prefer UTF-8 whenever the bytes are valid UTF-8 (matching the
@@ -230,6 +238,16 @@ export function registerWorkspaceHandlers() {
             console.error('[READ_FILE] Failed to read file:', filePath, error);
             return { success: false, error: error.message };
         }
+    });
+
+    // Agent-mode opens add a tab without FileOpener; they ask this first so a
+    // binary or oversized file gets the same refusal instead of a text tab.
+    safeHandle('check-file-opens-in-editor', async (_event, filePath: string) => {
+        if (!filePath) {
+            throw new Error('check-file-opens-in-editor requires a filePath');
+        }
+        const error = await getTextOpenRefusal(filePath);
+        return error ? { success: false, error } : { success: true };
     });
 
     // Switch workspace file - uses unified FileOpener API

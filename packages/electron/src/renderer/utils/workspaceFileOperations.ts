@@ -21,6 +21,25 @@ interface FileSelectOptions {
   switchToTab?: boolean;
 }
 
+/**
+ * Agent-mode opens add a tab without going through FileOpener. Ask main first,
+ * so a binary or oversized file gets the same warning as in Files mode instead
+ * of a text tab. If the check itself fails, the open goes ahead as before.
+ */
+export async function confirmFileOpensInEditor(filePath: string): Promise<boolean> {
+  if (filePath.startsWith('virtual://') || !window.electronAPI?.checkFileOpensInEditor) return true;
+  try {
+    const result = await window.electronAPI.checkFileOpensInEditor(filePath);
+    if (result && !result.success) {
+      errorNotificationService.showWarning('Cannot Open File', result.error, { duration: 5000 });
+      return false;
+    }
+  } catch (error) {
+    console.error('[WORKSPACE_FILE_SELECT] Open check failed for:', filePath, error);
+  }
+  return true;
+}
+
 export async function handleWorkspaceFileSelect(options: FileSelectOptions): Promise<boolean> {
   const {
     filePath,

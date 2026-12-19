@@ -453,6 +453,8 @@ interface ElectronAPI {
     | { success: false; error: string }
     | null
   >;
+  /** Whether a file may open as a text tab: a binary or oversized file without a viewer is refused with a message. */
+  checkFileOpensInEditor: (filePath: string) => Promise<{ success: true } | { success: false; error: string }>;
 
   // File context menu operations
   renameFile: (oldPath: string, newName: string) => Promise<{ success: boolean; newPath?: string; error?: string }>;

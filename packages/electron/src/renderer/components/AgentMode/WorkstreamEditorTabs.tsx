@@ -54,6 +54,7 @@ import { shouldSkipResourceMirror } from './workstreamTabsMirror';
 import { MCP_APP_TAB_OPEN, MCP_APP_TABS_CLOSE, parseMcpAppTabId, type McpAppTabOpenDetail } from '../../../shared/mcpAppDisplay';
 import { setActiveSessionInWorkstreamAtom } from '../../store/atoms/sessions';
 import { closeMcpAppTab, getMcpAppTab } from '../../services/mcpAppDisplays';
+import { confirmFileOpensInEditor } from '../../utils/workspaceFileOperations';
 import {
   revealEditorPosition,
   type EditorRevealPosition,
@@ -468,7 +469,8 @@ const WorkstreamEditorTabsInner = forwardRef<WorkstreamEditorTabsRef, Workstream
     const handleOpenFile = () => {
       openQuickOpen({
         workspacePath: basePath,
-        onFileSelect: (filePath) => {
+        onFileSelect: async (filePath) => {
+          if (!(await confirmFileOpensInEditor(filePath))) return;
           tabsActions.addTab(filePath);
           revealEditor(workstreamId);
         },
