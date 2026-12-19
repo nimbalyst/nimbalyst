@@ -30,6 +30,7 @@ import {
 import { ensureWorkspaceRelationshipIndex } from '../trackerRelationshipIndexStore';
 import { getTrackerItemLinks } from '../trackerPageLinks';
 import { refreshRemoteBodyLinks } from '../trackerRemoteBodyLinks';
+import { setBodyLinkHomeScope } from '../trackerBodyLinks';
 import type { RelationshipEdge, FieldDefinition } from '@nimbalyst/runtime/plugins/TrackerPlugin/models';
 
 const SCHEMA_DIR = path.resolve(__dirname, '..', '..', '..', 'database', 'sqlite', 'schemas');
@@ -249,6 +250,22 @@ describe('trackerRelationshipIndexStore (SQLite, migration 0014)', () => {
       await rebuildWorkspaceRelationshipIndex(WS, () => [], db);
       const out = await getOutgoingRelationships(WS, 'page-1', db);
       expect(out.map((r) => r.sourceFieldId)).toEqual(['body:built-on', 'body:link', 'body:runs-on']);
+    });
+
+    it('the workspace rebuild keeps a link to this team project\'s item', async () => {
+      // A shared page links its teammates' items with console links. The
+      // per-item index keeps them; the workspace rebuild must keep them too.
+      setBodyLinkHomeScope(WS, { orgId: 'o', projectId: 'p' });
+      const teamBody = 'Built on [Yjs](https://console.nimbalyst.com/org/o/project/p/trackers/item/NIM-2 "rel=built-on").';
+      await db.query(`UPDATE tracker_items SET content = $1 WHERE id = 'page-1'`, [JSON.stringify(teamBody)]);
+
+      await reindexItemRelationshipsAfterWrite(WS, 'page-1', { title: 'Sync' }, [], null, db, teamBody);
+      expect((await getOutgoingRelationships(WS, 'page-1', db)).map((r) => [r.sourceFieldId, r.targetItemId]))
+        .toEqual([['body:built-on', 'page-2']]);
+
+      await rebuildWorkspaceRelationshipIndex(WS, () => [], db);
+      expect((await getOutgoingRelationships(WS, 'page-1', db)).map((r) => [r.sourceFieldId, r.targetItemId]))
+        .toEqual([['body:built-on', 'page-2']]);
     });
 
     it('getTrackerItemLinks lists both directions with resolved titles and the field predicate', async () => {

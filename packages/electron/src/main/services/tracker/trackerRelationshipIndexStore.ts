@@ -399,6 +399,8 @@ async function rebuildWorkspaceIndexOrThrow(
     [workspace],
   );
   const rows = rowsOf(result);
+  // Same scope as the per-item path: another team project's links never resolve here.
+  const scope = { homeScope: bodyLinkHomeScope(workspace) };
   // Body links resolve against this same snapshot: no query per link.
   const targets = new Map<string, ResolvedLinkTarget>();
   for (const row of rows) {
@@ -414,7 +416,7 @@ async function rebuildWorkspaceIndexOrThrow(
     const defs = fieldDefsFor(row.type) ?? [];
     const edges = [
       ...deriveRelationshipEdges(row.id, flattenDataForRead(data), defs),
-      ...deriveBodyLinkEdges(row.id, bodyMarkdownOf(newestBodyOf(row)), (key) => targets.get(key)),
+      ...deriveBodyLinkEdges(row.id, bodyMarkdownOf(newestBodyOf(row)), (key) => targets.get(key), scope),
     ];
     if (edges.length === 0) continue;
     const updatedAt = trackerRowUpdatedToIso(row.updated);
