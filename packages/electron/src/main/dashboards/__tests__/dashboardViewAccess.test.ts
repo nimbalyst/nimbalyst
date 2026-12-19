@@ -710,8 +710,10 @@ describe('collectors named in connections.json', () => {
     await grantSeen(view, 'reviews', { mode: 'refresh', fields: ['number'] });
     events.length = 0;
     hold.current = true;
+    const signalsBefore = signals.length;
     const running = view.refresh('reviews');
-    await new Promise(resolve => setTimeout(resolve, 5));
+    // Wait for the run to start rather than a fixed delay (flaky under full-suite load).
+    await vi.waitFor(() => expect(signals.length).toBeGreaterThan(signalsBefore));
     expect(signals.at(-1)!.aborted).toBe(false);
     await view.disconnect('reviews');
     expect(signals.at(-1)!.aborted).toBe(true);
