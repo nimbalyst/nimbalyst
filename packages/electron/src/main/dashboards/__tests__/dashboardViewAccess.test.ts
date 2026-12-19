@@ -1,11 +1,12 @@
 // @vitest-environment node
 import { readFileSync } from 'node:fs';
-import { mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDashboardGrantStore } from '../dashboardGrantStore';
 import { createDashboardAccess, type DashboardAccessDeps, type DashboardViewBinding } from '../dashboardViewAccess';
+import { COLLECTOR_TREE_LIMITS, collectorArtifacts } from '../dashboardCollector';
 
 let dir = '';
 let reportPath = '';
@@ -22,7 +23,11 @@ interface Harness {
   current: { value: boolean };
 }
 
+/** Every store a test used. Visit records are written in the background, so teardown waits for them. */
+const stores: Array<ReturnType<typeof createDashboardGrantStore>> = [];
+
 function harness(store = createDashboardGrantStore(() => join(dir, 'grants.json')), options: { manual?: boolean } = {}): Harness {
+  stores.push(store);
   const reads: string[] = [];
   let content: unknown = first;
   const waiting: Array<(value: unknown) => void> = [];
@@ -65,7 +70,14 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.useRealTimers();
-  await rm(dir, { recursive: true, force: true });
+  // A delivery records the visit without awaiting it (`setVisit`), and its atomic write creates
+  // grants.json.<pid>.tmp in `dir`. Removing `dir` while that write runs fails with ENOTEMPTY.
+  for (let round = 0; round < 3; round++) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+    await Promise.all(stores.map(store => store.flush()));
+  }
+  stores.length = 0;
+  await rm(dir, { recursive: true, force: true, maxRetries: 3 });
 });
 
 it('gives an unapproved alias nothing, lists it for review, and reads no report', async () => {
@@ -601,4 +613,294 @@ it('tells fields the user left out apart from fields new in the report, and says
   expect(entry.newFields ?? []).toEqual([]);
   expect(entry.excludedFields ?? []).toEqual([]);
   expect(JSON.parse(readFileSync(join(dir, 'grants.json'), 'utf8')).grants[0]).not.toHaveProperty('reviewedFields');
+});
+
+describe('collectors named in connections.json', () => {
+  const target = { id: 'reviews-collector', name: 'GitHub reviews', command: 'node collectors/github-reviews.mjs --out reviews.json', cwd: null, env: {} };
+
+  async function collectorHarness(runTarget: string | null = 'reviews-collector') {
+    const h = harness();
+    h.deps.reportsDirectory = dir;
+    await writeFile(join(dir, 'connections.json'), JSON.stringify([{
+      projectPath: doc.projectPath, documentPath: doc.documentPath,
+      sources: [{ alias: 'reviews', label: 'GitHub', file: 'reviews.json', ...(runTarget ? { runTarget, runTimeoutSeconds: 30 } : {}) }],
+    }]));
+    const events: string[] = [];
+    const described = { current: { ...target } };
+    const scripts = { current: [{ path: '/p/collectors/github-reviews.mjs', digest: 'd1' }] };
+    const outcome: { current: { ok: true } | { ok: false; message: string; output?: string } } = { current: { ok: true } };
+    let release: (() => void) | null = null;
+    const hold = { current: false };
+    const unbound: { current: string | null } = { current: null };
+    // Holds `describe` open so a test can change access while validation is in progress.
+    const gate: { current: Promise<void> | null } = { current: null };
+    const signals: AbortSignal[] = [];
+    h.deps.collectors = {
+      describe: async id => {
+        if (gate.current) await gate.current;
+        return id === described.current.id ? { ok: true, target: { ...described.current } } : { ok: false, message: `No run target "${id}".` };
+      },
+      scripts: async () => (unbound.current ? { ok: false, reason: unbound.current } : { ok: true, scripts: scripts.current.map(item => ({ ...item })) }),
+      run: async (consent, signal) => {
+        events.push(`run ${consent.runTarget} ${consent.command} ${consent.timeoutMs}`);
+        signals.push(signal);
+        if (hold.current) await new Promise<void>(resolve => { release = resolve; });
+        return outcome.current;
+      },
+    };
+    const readReport = h.deps.readReport;
+    h.deps.readReport = async path => { events.push('read'); return readReport(path); };
+    const view = createDashboardAccess(h.deps).attach(h.view);
+    view.setVisible(true);
+    await view.read('reviews');
+    return { h, view, events, described, scripts, outcome, hold, unbound, gate, signals, release: () => release?.() };
+  }
+
+  it('shows the target and its exact command in review, runs it only on host refresh, then rereads', async () => {
+    const { view, events } = await collectorHarness();
+    const review = await view.choose('reviews', true);
+    expect(review).toMatchObject({ collector: { runTarget: 'reviews-collector', name: 'GitHub reviews', command: target.command, timeoutMs: 30_000,
+      scripts: [{ path: '/p/collectors/github-reviews.mjs', digest: 'd1' }] } });
+    await grantSeen(view, 'reviews', { mode: 'refresh', fields: ['number'] });
+    events.length = 0;
+    // Page reads never start the collector.
+    await view.read('reviews');
+    expect(events).toEqual([]);
+    await view.refresh('reviews');
+    expect(events).toEqual([`run reviews-collector ${target.command} 30000`, 'read']);
+    expect((await view.state()).aliases[0]).toMatchObject({ collector: { command: target.command }, stale: false, running: false });
+  });
+
+  it('keeps the last good report marked stale when the run fails, and never overlaps runs', async () => {
+    const { view, events, outcome, hold, release } = await collectorHarness();
+    await view.choose('reviews', true);
+    await grantSeen(view, 'reviews', { mode: 'refresh', fields: ['number'] });
+    events.length = 0;
+    hold.current = true;
+    const first = view.refresh('reviews');
+    const second = view.refresh('reviews');
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect((await view.state()).aliases[0].running).toBe(true);
+    outcome.current = { ok: false, message: 'GitHub reviews exited with code 1.', output: 'Error: gh auth' };
+    release();
+    await Promise.all([first, second]);
+    expect(events).toEqual([`run reviews-collector ${target.command} 30000`]);
+    expect((await view.state()).aliases[0]).toMatchObject({ stale: true, error: 'GitHub reviews exited with code 1.' });
+    expect(await view.read('reviews')).toMatchObject({ status: 'ok', stale: true, rows: [{ number: 42 }] });
+    expect((await view.state()).aliases[0].collectorOutput).toBe('Error: gh auth');
+    // Output never reaches the page.
+    expect(JSON.stringify(await view.read('reviews'))).not.toContain('gh auth');
+  });
+
+  it('starts nothing when access changes while the run is being validated, and withdraws a run in progress', async () => {
+    const { view, events, gate, signals, hold, release } = await collectorHarness();
+    await view.choose('reviews', true);
+    await grantSeen(view, 'reviews', { mode: 'refresh', fields: ['number'] });
+    events.length = 0;
+    let open!: () => void;
+    gate.current = new Promise<void>(resolve => { open = resolve; });
+    const pending = view.refresh('reviews');
+    await new Promise(resolve => setTimeout(resolve, 5));
+    await view.disconnect('reviews');
+    open();
+    await pending;
+    expect(events).toEqual([]);
+
+    // A run in progress is withdrawn on disconnect.
+    gate.current = null;
+    await view.choose('reviews', true);
+    await grantSeen(view, 'reviews', { mode: 'refresh', fields: ['number'] });
+    events.length = 0;
+    hold.current = true;
+    const running = view.refresh('reviews');
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(signals.at(-1)!.aborted).toBe(false);
+    await view.disconnect('reviews');
+    expect(signals.at(-1)!.aborted).toBe(true);
+    release();
+    await running;
+    expect(events).toEqual([`run reviews-collector ${target.command} 30000`]);
+    expect(await view.read('reviews')).toEqual({ status: 'unavailable' });
+  });
+
+  it('withdraws scheduled work when the page is hidden, and a closed view starts nothing', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    const { view, events, gate, h } = await collectorHarness();
+    await view.choose('reviews', true);
+    await grantSeen(view, 'reviews', { mode: 'refresh', fields: ['number'] });
+    events.length = 0;
+    let open!: () => void;
+    gate.current = new Promise<void>(resolve => { open = resolve; });
+    vi.advanceTimersByTime(15 * 60_000);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    view.setVisible(false);
+    open();
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(events).toEqual([]);
+    expect((await view.state()).aliases[0]).toMatchObject({ stale: false, running: false });
+    expect((await view.state()).aliases[0].error).toBeUndefined();
+
+    // Manual Refresh of a view that closes during validation starts nothing.
+    view.setVisible(true);
+    gate.current = new Promise<void>(resolve => { open = resolve; });
+    const pending = view.refresh('reviews');
+    await new Promise(resolve => setTimeout(resolve, 5));
+    h.current.value = false;
+    open();
+    await pending;
+    expect(events).toEqual([]);
+  });
+
+  it('keeps a source whose collector code cannot be bound read-only, and says why in review', async () => {
+    const { view, events, unbound } = await collectorHarness();
+    unbound.current = 'The command names no script file in this project, so the code it runs cannot be bound.';
+    const review = await view.choose('reviews', true);
+    expect(review).toMatchObject({ collector: { runTarget: 'reviews-collector', command: target.command, problem: expect.stringContaining('stays read-only') } });
+    await grantSeen(view, 'reviews', { mode: 'refresh', fields: ['number'] });
+    events.length = 0;
+    await view.refresh('reviews');
+    expect(events).toEqual(['read']);
+    expect((await view.state()).aliases[0].collector).toBeUndefined();
+  });
+
+  it('refuses to run a collector whose command or script changed since approval, until reviewed again', async () => {
+    const { view, events, described, scripts } = await collectorHarness();
+    await view.choose('reviews', true);
+    await grantSeen(view, 'reviews', { mode: 'refresh', fields: ['number'] });
+    events.length = 0;
+    described.current = { ...target, command: 'node collectors/github-reviews.mjs --all' };
+    await view.refresh('reviews');
+    expect((await view.state()).aliases[0].error).toMatch(/changed in \.nimbalyst\/run\.json/);
+    described.current = { ...target };
+    scripts.current = [{ path: '/p/collectors/github-reviews.mjs', digest: 'd2' }];
+    await view.refresh('reviews');
+    expect((await view.state()).aliases[0].error).toMatch(/code changed/);
+    expect(events).toEqual([]);
+    // A new review binds the new script.
+    await view.choose('reviews', true);
+    await grantSeen(view, 'reviews', { mode: 'refresh', fields: ['number'] });
+    events.length = 0;
+    await view.refresh('reviews');
+    expect(events).toEqual([`run reviews-collector ${target.command} 30000`, 'read']);
+  });
+
+  it('keeps the collector consent across a restart, and a source without a target only rereads', async () => {
+    const { h, view } = await collectorHarness();
+    await view.choose('reviews', true);
+    await grantSeen(view, 'reviews', { mode: 'refresh', fields: ['number'] });
+    const reopened = createDashboardAccess(h.deps).attach(h.view);
+    expect((await reopened.state()).aliases[0].collector).toMatchObject({ runTarget: 'reviews-collector', command: target.command });
+
+    const plain = await collectorHarness(null);
+    await plain.view.choose('reviews', true);
+    await grantSeen(plain.view, 'reviews', { mode: 'refresh', fields: ['number'] });
+    plain.events.length = 0;
+    await plain.view.refresh('reviews');
+    expect(plain.events).toEqual(['read']);
+    expect((await plain.view.state()).aliases[0].collector).toBeUndefined();
+  });
+});
+
+describe('collector code binding', () => {
+  it('hashes every file under the named script\'s folder, and fails closed when it cannot', async () => {
+    const project = join(dir, 'project');
+    await mkdir(join(project, 'collectors', 'lib'), { recursive: true });
+    await writeFile(join(project, 'collectors', 'github-reviews.mjs'), 'import "./lib/report.mjs"');
+    await writeFile(join(project, 'collectors', 'lib', 'report.mjs'), 'export const v = 1');
+    const command = 'node collectors/github-reviews.mjs --out /tmp/x.json';
+    const first = await collectorArtifacts(project, command, null);
+    expect(first).toMatchObject({ ok: true, scripts: [
+      { path: join(project, 'collectors', 'github-reviews.mjs') }, { path: join(project, 'collectors', 'lib', 'report.mjs') },
+    ] });
+    // A helper change changes the binding.
+    await writeFile(join(project, 'collectors', 'lib', 'report.mjs'), 'export const v = 2');
+    const second = await collectorArtifacts(project, command, null);
+    expect(second.ok && first.ok && second.scripts[1].digest !== first.scripts[1].digest).toBe(true);
+
+    expect(await collectorArtifacts(project, 'pnpm run collect', null)).toMatchObject({ ok: false, reason: expect.stringContaining('script inside the collector') });
+    await writeFile(join(project, 'top.mjs'), '');
+    expect(await collectorArtifacts(project, 'node top.mjs', null)).toMatchObject({ ok: false, reason: expect.stringContaining('project root') });
+    await symlink(join(project, 'top.mjs'), join(project, 'collectors', 'lib', 'linked.mjs'));
+    expect(await collectorArtifacts(project, command, null)).toMatchObject({ ok: false, reason: expect.stringContaining('is a link') });
+    await rm(join(project, 'collectors', 'lib', 'linked.mjs'));
+    await mkdir(join(project, 'collectors', 'many'));
+    for (let index = 0; index <= COLLECTOR_TREE_LIMITS.files; index++) await writeFile(join(project, 'collectors', 'many', `f${index}.txt`), '');
+    expect(await collectorArtifacts(project, command, null)).toMatchObject({ ok: false, reason: expect.stringContaining('more than') });
+  });
+});
+
+describe('collector entry script recognition', () => {
+  it('binds only an explicit entry script, never an incidental file argument, and checks size before reading', async () => {
+    const project = join(dir, 'entry');
+    await mkdir(join(project, 'collectors', 'lib'), { recursive: true });
+    await mkdir(join(project, 'fixtures'), { recursive: true });
+    await writeFile(join(project, 'collectors', 'reviews.mjs'), 'x');
+    await writeFile(join(project, 'collectors', 'run.sh'), 'x');
+    await writeFile(join(project, 'fixtures', 'input.json'), '{}');
+    // A package-manager command with a JSON input in its own folder stays read-only.
+    expect(await collectorArtifacts(project, 'pnpm run collect fixtures/input.json', null)).toMatchObject({ ok: false });
+    expect(await collectorArtifacts(project, 'npx tsx fixtures/input.json', null)).toMatchObject({ ok: false });
+    // An interpreter followed by the script, then arguments.
+    const bound = await collectorArtifacts(project, 'node collectors/reviews.mjs --input fixtures/input.json', null);
+    expect(bound.ok && bound.scripts.map(script => script.path)).toEqual([join(project, 'collectors', 'reviews.mjs'), join(project, 'collectors', 'run.sh')]);
+    // The script itself as the first word.
+    expect(await collectorArtifacts(project, 'collectors/run.sh --out x.json', null)).toMatchObject({ ok: true });
+    // The JSON argument is not bound: changing it does not change the binding.
+    const before = await collectorArtifacts(project, 'python3 collectors/reviews.mjs fixtures/input.json', null);
+    await writeFile(join(project, 'fixtures', 'input.json'), '{"changed":true}');
+    const after = await collectorArtifacts(project, 'python3 collectors/reviews.mjs fixtures/input.json', null);
+    expect(after).toEqual(before);
+    // The byte budget is enforced from stat, before any read.
+    const { truncate } = await import('node:fs/promises');
+    await writeFile(join(project, 'collectors', 'lib', 'huge.bin'), '');
+    await truncate(join(project, 'collectors', 'lib', 'huge.bin'), COLLECTOR_TREE_LIMITS.bytes + 1);
+    expect(await collectorArtifacts(project, 'node collectors/reviews.mjs', null)).toMatchObject({ ok: false, reason: expect.stringContaining('larger than') });
+  });
+  it('offers recurring consent only for three literal command shapes, and binds the folder of the code that actually runs', async () => {
+    const project = join(dir, 'shapes');
+    for (const folder of ['collectors', 'other', 'setup', 'tools']) await mkdir(join(project, folder), { recursive: true });
+    for (const file of ['collectors/a.mjs', 'collectors/a.ts', 'collectors/a.py', 'collectors/run.sh', 'other/b.mjs', 'setup/pre.cjs', 'tools/run', 'tools/mytool', 'tools/node']) {
+      await writeFile(join(project, file), file);
+    }
+    const readOnly: Array<[string, string | null]> = [
+      ['node --require setup/pre.cjs collectors/a.mjs', null],
+      ['node collectors/a.mjs && node other/b.mjs', null],
+      ['node collectors/a.mjs --out $(node other/b.mjs)', null],
+      ['bun run ../collectors/a.mjs', 'tools'],
+      ['mytool --out x', 'tools'],
+      ['node --enable-source-maps collectors/a.mjs', null],
+      ['deno run --allow-net collectors/a.ts', null],
+      ['node collectors/a.mjs ; node other/b.mjs', null],
+      ['node collectors/a.mjs | node other/b.mjs', null],
+      ['node collectors/a.mjs > out.json', null],
+      ['node collectors/a.mjs `node other/b.mjs`', null],
+      ['node collectors/a.mjs --home $HOME', null],
+      ['node collectors/a.mjs\nnode other/b.mjs', null],
+      ['"node" collectors/a.mjs', null],
+      ['node', null],
+    ];
+    for (const [command, cwd] of readOnly) {
+      const result = await collectorArtifacts(project, command, cwd);
+      expect({ command, result }).toMatchObject({ command, result: { ok: false, reason: expect.stringContaining('script inside the collector') } });
+    }
+    const folderOf = (result: Awaited<ReturnType<typeof collectorArtifacts>>) =>
+      result.ok ? [...new Set(result.scripts.map(script => script.path.slice(project.length + 1).split('/')[0]))] : result.reason;
+    const boundToCollectors: Array<[string, string | null]> = [
+      ['node collectors/a.mjs --out /abs/x.json', null],
+      ['collectors/run.sh --out x', null],
+      ['./collectors/run.sh', null],
+      ['deno run collectors/a.ts', null],
+      ["python3 collectors/a.py 'a quoted argument'", null],
+      ['node ./a.mjs', 'collectors'],
+    ];
+    for (const [command, cwd] of boundToCollectors) {
+      expect({ command, folders: folderOf(await collectorArtifacts(project, command, cwd)) }).toEqual({ command, folders: ['collectors'] });
+    }
+    // A project file as the first word is the entry script, never an interpreter.
+    expect(folderOf(await collectorArtifacts(project, './tools/node collectors/a.mjs', null))).toEqual(['tools']);
+    // Code outside the bound tree does not change the binding.
+    const before = await collectorArtifacts(project, 'node collectors/a.mjs', null);
+    await writeFile(join(project, 'other', 'b.mjs'), 'changed');
+    expect(await collectorArtifacts(project, 'node collectors/a.mjs', null)).toEqual(before);
+  });
 });

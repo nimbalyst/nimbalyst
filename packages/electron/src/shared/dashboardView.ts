@@ -64,6 +64,14 @@ export interface DashboardAliasState {
   reading: boolean;
   error?: string;
   notice?: string;
+  /** The collector Refresh runs before rereading the report, as approved. */
+  collector?: DashboardCollectorReview;
+  /** The collector is running for this source right now. */
+  running?: boolean;
+  /** Bounded output of the latest collector run that failed or timed out. */
+  collectorOutput?: string;
+  /** Nimbalyst (an editor save or an agent edit) changed the page since access was approved; access was kept. */
+  changedSinceApproval?: { at: string; via: 'editor' | 'agent' };
   review?: DashboardReportReview;
 }
 
@@ -79,6 +87,26 @@ export interface DashboardReportReview {
   intervalMs: number;
   /** The report's own `{"kind":"source"}` label, or null when it declares none. Not verified. */
   target: string | null;
+  /** The Run Manager target `connections.json` names for this source, as it would run. */
+  collector?: DashboardCollectorReview;
+}
+
+/**
+ * A Run Manager target that refreshes a source. Resolved by the host from the
+ * local `connections.json` and the project's `.nimbalyst/run.json`. `problem` means
+ * it cannot run (Run Manager off, target missing); access can still be allowed
+ * for reading the report, and Refresh then only rereads it.
+ */
+export interface DashboardCollectorReview {
+  runTarget: string;
+  name?: string;
+  command?: string;
+  cwd?: string | null;
+  env?: Record<string, string>;
+  /** Project files the command names, bound by digest. */
+  scripts?: Array<{ path: string; digest: string }>;
+  timeoutMs: number;
+  problem?: string;
 }
 
 export interface DashboardAccessState {

@@ -15,8 +15,10 @@ import { logger } from '../utils/logger';
 import { homedir } from 'os';
 import { AnalyticsService } from '../services/analytics/AnalyticsService';
 import { isPathInWorkspace } from '../utils/workspaceDetection';
-import { resolveProjectForFile, resolveRequestWorkspacePath } from '../window/windowState';
+import { getWindowProjectPaths, resolveProjectForFile, resolveRequestWorkspacePath } from '../window/windowState';
 import { SessionFileWatcher } from '../file/SessionFileWatcher';
+import { isDashboardFilePath } from '@nimbalyst/runtime/utils/dashboardFiles';
+import { getDashboardWriteAttribution } from '../dashboards/dashboardWriteAttributionInstance';
 import { addGitignoreBypass, removeGitignoreBypass } from '../file/WorkspaceEventBus';
 import { pushFileToIndex } from '../services/DocSyncService';
 import { pushNewDocumentToSync } from '../file/WorkspaceWatcher';
@@ -248,7 +250,19 @@ export function registerFileHandlers() {
             savingWindows.add(windowId);
             SessionFileWatcher.markEditorSave(filePath, content);
 
+            // A dashboard keeps its approved access across this editor save. The canonical
+            // document, its projects and the old bytes are bound before the write; the grant
+            // moves only to exactly the bytes this save wrote.
+            const dashboardAttribution = isDashboardFilePath(filePath) ? getDashboardWriteAttribution() : null;
+            const dashboardWrite = dashboardAttribution?.beginEditorSave(filePath, state ? getWindowProjectPaths(state) : []) ?? null;
+
             saveFile(filePath, content);
+
+            if (dashboardAttribution && dashboardWrite) {
+                void dashboardAttribution
+                    .finishEditorSave(dashboardWrite, content)
+                    .catch(error => logger.main.error('[SAVE] Dashboard access carry-forward failed:', error));
+            }
 
             if (state) {
                 state.documentEdited = false; // Reset dirty state after save

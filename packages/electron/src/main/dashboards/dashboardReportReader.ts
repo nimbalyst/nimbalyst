@@ -12,8 +12,15 @@ import { resolveExtensionBackendModules } from '../ipc/ExtensionHandlers';
 import { getExtensionEnabled, onExtensionSettingsChanged, onWorkspaceTrustChanged } from '../utils/store';
 import { isWorkspaceTrustedForPrivileged } from '../extensions/extensionCapabilityPolicy';
 import { resolveBackendWorkspacePath } from '../mcp/mcpWorkspaceResolver';
+import { agentToolActivity } from '@nimbalyst/runtime/ai/server/agentToolActivity';
+import { reloadDashboardGrants } from '../protocols/dashboardShell';
 import { createDashboardGrantStore } from './dashboardGrantStore';
+import type { DashboardWriteAttribution } from './dashboardWriteAttribution';
+import { configureDashboardWriteAttribution, getDashboardWriteAttribution as getConfiguredAttribution } from './dashboardWriteAttributionInstance';
 import type { DashboardReportRead } from './dashboardViewAccess';
+import type { DashboardCollectorConsent } from './dashboardGrantStore';
+import { collectorArtifacts, type CollectorRunResult, type DescribeResult } from './dashboardCollector';
+import { createRunManagerClient } from './dashboardRunManagerClient';
 
 const MODULE_ID = 'dashboards-reports';
 const READ_TIMEOUT_MS = 15_000;
@@ -24,6 +31,36 @@ let store: ReturnType<typeof createDashboardGrantStore> | null = null;
 export function getDashboardGrantStore() {
   store ??= createDashboardGrantStore(() => join(app.getPath('userData'), 'dashboards', 'access.json'));
   return store;
+}
+
+/** Moves dashboard grants across writes this installation made. */
+export function getDashboardWriteAttribution(): DashboardWriteAttribution {
+  configureOnce();
+  return getConfiguredAttribution()!;
+}
+
+let configured = false;
+function configureOnce(): void {
+  if (configured) return;
+  configured = true;
+  configureDashboardWriteAttribution({ store: getDashboardGrantStore, onCarried: reloadDashboardGrants });
+}
+
+let listening = false;
+
+/** Observe agent file tools (Claude Code pre/post hooks) so a verified agent edit keeps access. */
+export function installDashboardAgentWriteAttribution(): void {
+  configureOnce();
+  if (listening) return;
+  listening = true;
+  agentToolActivity.listen({
+    started: (sessionId, toolUseId, toolName, input, workspacePath) =>
+      getDashboardWriteAttribution().agentToolStarted(sessionId, toolUseId, toolName, input, workspacePath),
+    finished: (sessionId, toolUseId, outcome) => {
+      void getDashboardWriteAttribution().agentToolFinished(sessionId, toolUseId, outcome === 'succeeded' ? 'succeeded' : 'failed')
+        .catch(error => console.error('[dashboards] agent write attribution failed:', error));
+    },
+  });
 }
 
 export function dashboardsExtensionEnabled(): boolean {
@@ -80,6 +117,47 @@ export async function readDashboardReport(workspacePath: string, path: string): 
   }
 }
 
+// ─── Run Manager collectors ────────────────────────────────────────────────
+
+const RUN_MANAGER_EXTENSION_ID = 'com.nimbalyst.run';
+const RUN_MANAGER_MODULE_ID = 'run-manager';
+
+/** Only the built-in Run Manager is used. */
+const runManagerClient = createRunManagerClient({
+  // The host refuses headless commands on Windows (it cannot confirm a whole tree is gone),
+  // so a collector source there is read-only and the review stores no run consent.
+  unavailableReason: () => (process.platform === 'win32' ? 'Collectors cannot run in the background on Windows yet.' : null),
+  enabled: () => getExtensionEnabled(RUN_MANAGER_EXTENSION_ID),
+  trusted: isWorkspaceTrustedForPrivileged,
+  resolveModule: async () => {
+    const resolved = await resolveExtensionBackendModules(RUN_MANAGER_EXTENSION_ID);
+    const module = resolved?.modules.find(item => item.id === RUN_MANAGER_MODULE_ID);
+    if (!resolved || !module || !(await isBuiltinExtensionPath(resolved.extensionPath))) return null;
+    return {
+      extensionId: resolved.extensionId,
+      moduleId: RUN_MANAGER_MODULE_ID,
+      start: async (projectPath: string) => (await getPrivilegedExtensionHost().startModule({
+        extensionId: resolved.extensionId, extensionName: resolved.extensionName, extensionPath: resolved.extensionPath, module, workspacePath: projectPath,
+      })).state,
+    };
+  },
+  projectPath: resolveBackendWorkspacePath,
+  runningModule: projectPath =>
+    getPrivilegedExtensionHost().getState(RUN_MANAGER_EXTENSION_ID, RUN_MANAGER_MODULE_ID, projectPath)?.status === 'running',
+  request: (projectPath, method, params, timeoutMs) => getPrivilegedExtensionHost().request({
+    extensionId: RUN_MANAGER_EXTENSION_ID, moduleId: RUN_MANAGER_MODULE_ID, workspacePath: projectPath,
+    method, params, requiredPermission: null, timeoutMs,
+  }),
+});
+
+export const dashboardCollectorDeps = {
+  describe: (workspacePath: string, runTarget: string): Promise<DescribeResult> => runManagerClient.describe(workspacePath, runTarget),
+  run: (workspacePath: string, consent: DashboardCollectorConsent, signal: AbortSignal): Promise<CollectorRunResult> =>
+    runManagerClient.run(workspacePath, consent, signal),
+  scripts: async (workspacePath: string, command: string, cwd: string | null) =>
+    collectorArtifacts(await resolveBackendWorkspacePath(workspacePath), command, cwd),
+};
+
 export async function chooseDashboardReport(owner: WebContents, alias: string): Promise<string | null> {
   const window = BrowserWindow.fromWebContents(owner);
   const options: Electron.OpenDialogOptions = {
@@ -98,6 +176,7 @@ export const dashboardViewDeps = {
   reportsDirectory: () => join(app.getPath('home'), 'dashboard-reports'),
   readReport: readDashboardReport,
   chooseReport: chooseDashboardReport,
+  collectors: dashboardCollectorDeps,
   extensionEnabled: dashboardsExtensionEnabled,
   onExtensionSettingsChanged: (listener: () => void) => { onExtensionSettingsChanged(listener); },
   workspaceTrusted: isWorkspaceTrustedForPrivileged,

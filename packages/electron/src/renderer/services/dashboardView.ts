@@ -44,6 +44,8 @@ export interface DashboardViewHostOptions {
   bridge?: DashboardViewBridge;
   getVisible?: () => boolean;
   subscribeVisibility?: (callback: (visible: boolean) => void) => () => void;
+  /** Show how the document changed (its local history). Absent where history is unavailable. */
+  viewChanges?: () => void;
 }
 
 interface LiveView {
@@ -155,6 +157,7 @@ export function mountDashboardView(
       });
     },
     reload: () => { if (!disposed) void start(); },
+    ...(host.viewChanges ? { viewChanges: host.viewChanges } : {}),
   };
 
   function render(): void {

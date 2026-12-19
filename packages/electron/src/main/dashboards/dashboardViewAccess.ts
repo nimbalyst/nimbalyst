@@ -17,7 +17,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, readFile, realpath } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import type { DashboardAccessState, DashboardAliasState, DashboardReportReview } from '../../shared/dashboardView';
+import type { DashboardAccessState, DashboardAliasState, DashboardCollectorReview, DashboardReportReview } from '../../shared/dashboardView';
 import { DASHBOARD_ACCESS_CHANGED_EVENT, DASHBOARD_ACCESS_EVENT, DASHBOARD_SNAPSHOT_EVENT } from '../../shared/dashboardView';
 import {
   DASHBOARD_LIMITS,
@@ -32,7 +32,8 @@ import {
   type DashboardReport,
   type DashboardSnapshot,
 } from './dashboardAccess';
-import type { DashboardDocumentIdentity, DashboardGrantStore } from './dashboardGrantStore';
+import type { DashboardCollectorConsent, DashboardDocumentIdentity, DashboardGrantStore } from './dashboardGrantStore';
+import { RUN_TARGET_ID, collectorTimeoutMs, sameEnv, type CollectorArtifacts, type CollectorRunResult, type DescribeResult } from './dashboardCollector';
 
 export type DashboardReportRead = { ok: true; report: unknown } | { ok: false; message: string };
 
@@ -46,6 +47,18 @@ export interface DashboardAccessDeps {
   now: () => Date;
   /** A reason reads cannot run right now (untrusted project, disabled extension), or null. */
   blockedReason?: () => Promise<string | null>;
+  /** Run Manager, for sources whose connection names a `runTarget`. Absent: such sources only reread. */
+  collectors?: {
+    describe: (runTarget: string) => Promise<DescribeResult>;
+    /** The collector code the command runs, bound by digest, or why it cannot be bound. */
+    scripts: (command: string, cwd: string | null) => Promise<CollectorArtifacts>;
+    /**
+     * Run to completion in the background within the consent's deadline. Never starts a second
+     * run of the same target. Aborting withdraws this caller; Run Manager stops the run only if
+     * nobody else waits for it and it did not start elsewhere.
+     */
+    run: (consent: DashboardCollectorConsent, signal: AbortSignal) => Promise<CollectorRunResult>;
+  };
 }
 
 export interface DashboardViewBinding {
@@ -65,6 +78,8 @@ interface Grant {
   reviewed?: string[];
   fields: string[];
   intervalMs: number;
+  /** The approved collector Refresh runs first, bound to its command and script digests. */
+  collector?: DashboardCollectorConsent;
 }
 
 interface Pending {
@@ -87,12 +102,29 @@ interface Entry {
   notice?: string;
   previousVisit?: string;
   visitRecorded: boolean;
+  changedSinceApproval?: { at: string; via: 'editor' | 'agent' };
+  running: boolean;
+  /** Withdraws the collector run in progress, if any. */
+  runAbort: AbortController | null;
+  /** The run in progress came from the schedule (cancelled when the page is hidden). */
+  runScheduled: boolean;
+  /** Bounded output of the latest collector run that did not succeed. */
+  collectorOutput?: string;
+}
+
+const MAX_COLLECTOR_OUTPUT = 16 * 1024;
+
+interface Connection {
+  label: string;
+  path: string;
+  runTarget?: string;
+  timeoutMs: number;
 }
 
 // Only the local host can prepare connections. Neither the page nor a project
 // file supplies paths. The mapping is a convenience for review, never a grant.
 async function connectionsFor(directory: string, doc: DashboardDocumentIdentity) {
-  const connections = new Map<string, { label: string; path: string }>();
+  const connections = new Map<string, Connection>();
   try {
     const root = await realpath(directory);
     const file = join(root, 'connections.json');
@@ -106,7 +138,14 @@ async function connectionsFor(directory: string, doc: DashboardDocumentIdentity)
       if (!isDashboardAlias(source?.alias) || typeof source.label !== 'string' || !source.label.trim()
         || source.label.length > 80 || typeof source.file !== 'string'
         || !/^(?:[\w-]+\/)*[\w-]+\.json$/.test(source.file) || source.file === 'connections.json') continue;
-      connections.set(source.alias, { label: source.label, path: join(root, source.file) });
+      // `runTarget` names a Run Manager target in this project's .nimbalyst/run.json. A malformed one
+      // drops the whole entry rather than offering the source without its collector.
+      if (source.runTarget !== undefined && (typeof source.runTarget !== 'string' || !RUN_TARGET_ID.test(source.runTarget))) continue;
+      connections.set(source.alias, {
+        label: source.label, path: join(root, source.file),
+        ...(source.runTarget ? { runTarget: source.runTarget } : {}),
+        timeoutMs: collectorTimeoutMs(source.runTimeoutSeconds),
+      });
     }
   } catch {
     // A missing or unreadable optional mapping leaves the native picker available.
@@ -127,7 +166,7 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
       function entry(alias: string): Entry {
         let found = entries.get(alias);
         if (!found) {
-          found = { alias, generation: 0, grant: null, pending: null, latest: null, lastReadAt: 0, attempted: false, stale: false, reading: null, visitRecorded: false };
+          found = { alias, generation: 0, grant: null, pending: null, latest: null, lastReadAt: 0, attempted: false, stale: false, reading: null, visitRecorded: false, running: false, runAbort: null, runScheduled: false };
           entries.set(alias, found);
         }
         return found;
@@ -140,15 +179,104 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
           if (!isDashboardAlias(alias) || entries.size >= DASHBOARD_LIMITS.aliasesPerView) continue;
           const item = entry(alias);
           item.previousVisit = await deps.store.getVisit(view.doc, alias);
-          const saved = await deps.store.find(view.doc, alias);
-          if (saved) {
-            item.grant = { mode: 'refresh', reportPath: saved.reportPath, target: saved.target, fields: saved.fields, intervalMs: saved.intervalMs };
-          } else if (await deps.store.hasOtherDigest(view.doc, alias)) {
-            item.notice = 'This dashboard changed since you allowed access. Review access again to connect it.';
-          }
+          await restoreSaved(item);
         }
         schedule();
       })();
+
+      /** Use the saved grant for these exact bytes, if any. Returns whether one was found. */
+      async function restoreSaved(item: Entry): Promise<boolean> {
+        const saved = await deps.store.find(view.doc, item.alias);
+        if (saved) {
+          item.grant = {
+            mode: 'refresh', reportPath: saved.reportPath, target: saved.target, fields: saved.fields, intervalMs: saved.intervalMs,
+            ...(saved.collector ? { collector: saved.collector } : {}),
+          };
+          item.changedSinceApproval = saved.changedInNimbalyst;
+          item.notice = undefined;
+          return true;
+        }
+        if (await deps.store.hasOtherDigest(view.doc, item.alias)) {
+          item.notice = 'This dashboard changed since you allowed access. Review access again to connect it.';
+        }
+        return false;
+      }
+
+      function reviewOf(consent: DashboardCollectorConsent): DashboardCollectorReview {
+        return {
+          runTarget: consent.runTarget, command: consent.command, cwd: consent.cwd, env: { ...consent.env },
+          scripts: consent.scripts.map(script => ({ ...script })), timeoutMs: consent.timeoutMs,
+        };
+      }
+
+      /** What the connection's collector would run now, for the access review. */
+      async function describeCollector(connection: Connection): Promise<DashboardCollectorReview | undefined> {
+        const runTarget = connection.runTarget;
+        if (!runTarget) return undefined;
+        const base = { runTarget, timeoutMs: connection.timeoutMs };
+        if (!deps.collectors) return { ...base, problem: 'Run Manager is not available, so Refresh only rereads the report.' };
+        const described = await deps.collectors.describe(runTarget).catch((error: unknown) =>
+          ({ ok: false as const, message: error instanceof Error ? error.message : String(error) }));
+        if (!described.ok) return { ...base, problem: `${described.message} Refresh only rereads the report.` };
+        const { target } = described;
+        const shown = { ...base, name: target.name, command: target.command, cwd: target.cwd, env: { ...target.env } };
+        const artifacts = await deps.collectors.scripts(target.command, target.cwd).catch((error: unknown) =>
+          ({ ok: false as const, reason: error instanceof Error ? error.message : String(error) }));
+        // Fail closed: code that cannot be bound never gets recurring run consent.
+        if (!artifacts.ok) return { ...shown, problem: `${artifacts.reason} This source stays read-only: Refresh rereads the report without running anything.` };
+        return { ...shown, scripts: artifacts.scripts };
+      }
+
+      /** Withdraw the collector run in progress for this alias. Late results are discarded by generation. */
+      function cancelRun(item: Entry): void {
+        item.runAbort?.abort();
+        item.runAbort = null;
+        item.runScheduled = false;
+      }
+
+      /**
+       * Run the approved collector. Returns null when it ran and exited cleanly, or the reason
+       * the report was not reread. Runs nothing unless the local connection, the target's
+       * command, cwd and env, and every script digest are still the approved ones.
+       */
+      async function runCollector(item: Entry, consent: DashboardCollectorConsent, authorized: () => boolean): Promise<string | null> {
+        const review = 'Review access again to run it.';
+        const revoked = 'Access changed before the collector started, so it did not run.';
+        if (!deps.collectors) return 'Run Manager is not available, so the collector did not run.';
+        if (deps.reportsDirectory) connections = await connectionsFor(deps.reportsDirectory, view.doc);
+        if (connections?.get(item.alias)?.runTarget !== consent.runTarget) {
+          return `connections.json no longer names the collector "${consent.runTarget}" for this source. ${review}`;
+        }
+        if (!authorized()) return revoked;
+        const described = await deps.collectors.describe(consent.runTarget);
+        if (!authorized()) return revoked;
+        if (!described.ok) return described.message;
+        const { target } = described;
+        if (target.command !== consent.command || target.cwd !== consent.cwd || !sameEnv(target.env, consent.env)) {
+          return `The collector "${consent.runTarget}" changed in .nimbalyst/run.json since you approved it. ${review}`;
+        }
+        const artifacts = await deps.collectors.scripts(target.command, target.cwd).catch(() => null);
+        if (!authorized()) return revoked;
+        const scripts = artifacts?.ok ? artifacts.scripts : null;
+        const same = !!scripts && scripts.length === consent.scripts.length
+          && consent.scripts.every(script => scripts.some(now => now.path === script.path && now.digest === script.digest));
+        if (!same) return `The collector code changed since you approved it. ${review}`;
+        const blocked = await deps.blockedReason?.();
+        if (blocked) return blocked;
+        // Last check immediately before dispatch: the grant, its generation and the live view still hold.
+        if (!authorized()) return revoked;
+        const controller = new AbortController();
+        item.runAbort = controller;
+        const result: CollectorRunResult = await deps.collectors.run(consent, controller.signal).catch((error: unknown) =>
+          ({ ok: false as const, message: error instanceof Error ? error.message : String(error) }));
+        if (item.runAbort === controller) item.runAbort = null;
+        if (result.ok) {
+          item.collectorOutput = undefined;
+          return null;
+        }
+        item.collectorOutput = result.output ? result.output.slice(-MAX_COLLECTOR_OUTPUT) : undefined;
+        return result.message;
+      }
 
       /** Omitted fields, labelled only as far as this view knows why they were omitted. */
       function unsharedLabels(grant: Grant, omitted: string[]): Pick<DashboardAliasState, 'excludedFields' | 'newFields' | 'unsharedFields'> {
@@ -178,6 +306,11 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
           reading: !!item.reading,
           ...(item.error ? { error: item.error } : {}),
           ...(item.notice ? { notice: item.notice } : {}),
+          ...(grant?.collector ? {
+            collector: reviewOf(grant.collector), running: item.running,
+            ...(item.collectorOutput ? { collectorOutput: item.collectorOutput } : {}),
+          } : {}),
+          ...(grant && item.changedSinceApproval ? { changedSinceApproval: { ...item.changedSinceApproval } } : {}),
           ...(item.pending ? { review: item.pending.review } : {}),
         };
       }
@@ -258,6 +391,7 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
        */
       async function teardown(item: Entry, notice: string): Promise<void> {
         item.generation++;
+        cancelRun(item);
         const hadSaved = item.grant?.mode === 'refresh';
         item.grant = null;
         item.pending = null;
@@ -280,7 +414,11 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
           + 'Access was removed. Review access again to connect it.';
       }
 
-      function load(item: Entry): Promise<void> {
+      /**
+       * `run`: the host asked (Refresh, Refresh all, the visible schedule), so run the approved
+       * collector first. `scheduled`: it came from the schedule, so it needs the page visible.
+       */
+      function load(item: Entry, options: { run?: boolean; scheduled?: boolean } = {}): Promise<void> {
         if (item.reading) return item.reading;
         const grant = item.grant;
         if (!grant || grant.mode !== 'refresh') return Promise.resolve();
@@ -294,6 +432,27 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
             // The approved path now points at another file: a source change, not a failed read.
             await teardown(item, 'The report path now points to a different file. Access was removed. Review access again to connect it.');
             return;
+          }
+          if (options.run && grant.collector) {
+            item.running = true;
+            item.runScheduled = !!options.scheduled;
+            publishState();
+            // The authorization this run was started under: same grant, same generation, live view,
+            // and for scheduled work a visible page. Rechecked through validation and before dispatch.
+            const authorized = () => item.generation === generation && item.grant === grant && live() && (!options.scheduled || visible);
+            const problem = await runCollector(item, grant.collector, authorized).finally(() => {
+              item.running = false;
+              item.runScheduled = false;
+            });
+            // Withdrawn meanwhile (disconnect, closed view, lost trust, hidden for scheduled work): no change.
+            if (!authorized()) return;
+            if (problem) {
+              // A failed, refused or timed-out run keeps the last good report, marked stale.
+              item.lastReadAt = Date.now();
+              item.stale = !!item.latest;
+              item.error = problem;
+              return;
+            }
           }
           const result = await readValidated(grant.reportPath);
           if (item.generation !== generation || !live()) return;
@@ -332,7 +491,7 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
         // One tick at the shortest interval; each alias reads when its own interval has passed.
         timer = setInterval(() => {
           for (const item of entries.values()) {
-            if (item.grant?.mode === 'refresh' && Date.now() - item.lastReadAt >= item.grant.intervalMs - 1_000) void load(item);
+            if (item.grant?.mode === 'refresh' && Date.now() - item.lastReadAt >= item.grant.intervalMs - 1_000) void load(item, { run: true, scheduled: true });
           }
         }, Math.min(...intervals));
       }
@@ -363,9 +522,11 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
 
         setVisible(next: boolean): void {
           visible = next;
+          // Scheduled work needs a visible page: a hidden page withdraws its scheduled runs.
+          if (!visible) for (const item of entries.values()) if (item.runScheduled) cancelRun(item);
           if (visible) {
             for (const item of entries.values()) {
-              if (item.grant?.mode === 'refresh' && item.lastReadAt && Date.now() - item.lastReadAt >= item.grant.intervalMs) void load(item);
+              if (item.grant?.mode === 'refresh' && item.lastReadAt && Date.now() - item.lastReadAt >= item.grant.intervalMs) void load(item, { run: true, scheduled: true });
             }
           }
           schedule();
@@ -394,6 +555,10 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
             sourceTime: result.report.sourceTime, complete: result.report.complete, intervalMs: intervalForAlias(alias),
             target: result.target,
           };
+          const connection = prepared ? connections?.get(alias) : undefined;
+          const collector = connection ? await describeCollector(connection) : undefined;
+          if (!live()) return { error: 'This dashboard was closed.' };
+          if (collector) review.collector = collector;
           item.pending = { report: result.report, review };
           publishState();
           return review;
@@ -429,14 +594,24 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
             mode: request.mode, reportPath: pending.review.path, target: pending.review.target, fields, intervalMs: pending.review.intervalMs,
             reviewed: [...pending.review.fields],
           };
+          const reviewed = pending.review.collector;
+          // Only a collector the user saw resolved, with its exact command, is bound. One with a problem is not.
+          if (grant.mode === 'refresh' && reviewed && !reviewed.problem && reviewed.command !== undefined) {
+            grant.collector = {
+              runTarget: reviewed.runTarget, command: reviewed.command, cwd: reviewed.cwd ?? null, env: { ...(reviewed.env ?? {}) },
+              scripts: (reviewed.scripts ?? []).map(script => ({ ...script })), timeoutMs: reviewed.timeoutMs,
+            };
+          }
           if (grant.mode === 'refresh') {
             await deps.store.save({
               ...view.doc, alias: item.alias, reportPath: grant.reportPath, target: grant.target, fields, intervalMs: grant.intervalMs,
               approvedAt: deps.now().toISOString(),
+              ...(grant.collector ? { collector: grant.collector } : {}),
             });
           }
           if (!live()) throw new Error('This dashboard was closed.');
           item.generation++;
+          cancelRun(item);
           item.grant = grant;
           item.pending = null;
           item.latest = pending.report;
@@ -444,6 +619,7 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
           item.stale = false;
           item.error = undefined;
           item.notice = undefined;
+          item.changedSinceApproval = undefined;
           schedule();
           publishState();
           push(item);
@@ -452,7 +628,7 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
 
         async refresh(alias: unknown): Promise<void> {
           const item = isDashboardAlias(alias) ? entries.get(alias) : undefined;
-          if (item?.grant?.mode === 'refresh') await load(item);
+          if (item?.grant?.mode === 'refresh') await load(item, { run: true });
         },
 
         async disconnect(alias: unknown): Promise<void> {
@@ -462,6 +638,7 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
           if (item) {
             // Bump first: anything still reading is discarded when it returns.
             item.generation++;
+            cancelRun(item);
             item.grant = null;
             item.pending = null;
             item.latest = null;
@@ -495,6 +672,28 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
           await teardown(item, notice);
         },
 
+        /**
+         * Nimbalyst wrote this document and moved its grants to these bytes, possibly after
+         * this view opened without them. Pick them up and read, as on open.
+         */
+        async reloadSaved(): Promise<void> {
+          await ready;
+          if (!live()) return;
+          for (const alias of await deps.store.aliasesFor(view.doc)) {
+            if (!isDashboardAlias(alias)) continue;
+            if (!entries.has(alias) && entries.size >= DASHBOARD_LIMITS.aliasesPerView) continue;
+            const item = entry(alias);
+            if (item.grant || item.pending || item.reading) continue;
+            if (!(await restoreSaved(item)) || !live()) continue;
+            item.generation++;
+            cancelRun(item);
+            item.attempted = false;
+            void load(item);
+          }
+          schedule();
+          publishState();
+        },
+
         /** True while this view holds a grant, a pending review, cached rows or a read. */
         holdsAccess(): boolean {
           return [...entries.values()].some(item => !!(item.grant || item.pending || item.latest || item.reading));
@@ -507,6 +706,7 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
         revoke(notice: string): void {
           for (const item of entries.values()) {
             item.generation++;
+            cancelRun(item);
             item.grant = null;
             item.pending = null;
             item.latest = null;
@@ -525,6 +725,7 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
           timer = undefined;
           for (const item of entries.values()) {
             item.generation++;
+            cancelRun(item);
             item.latest = null;
             item.pending = null;
           }

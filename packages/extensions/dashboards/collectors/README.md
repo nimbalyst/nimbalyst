@@ -46,6 +46,59 @@ To prepare a dashboard for one review, add an entry to the array in `~/dashboard
 
 Reopen the dashboard. When it requests a matching source, the desktop toolbar offers **Connect dashboard**. Review the sources, expand any row to choose fields, then allow access once or on a refresh schedule. The mapping itself grants no access. You can still choose an individual file from a source in the toolbar.
 
+### Run the collector on Refresh
+
+A source entry can name a Run Manager target that writes its report. **Refresh**, **Refresh all** and the approved schedule (only while the dashboard is visible) then run that target in the background, wait for it to exit, and reread the report. No terminal tab opens. The dashboard page itself can never start it.
+
+```json
+{ "alias": "reviews", "label": "GitHub", "file": "demo/github.json", "runTarget": "github-reviews", "runTimeoutSeconds": 120 }
+```
+
+- `runTarget` (optional): the `id` of a target in the dashboard project's `.nimbalyst/run.json`. Lowercase letters, digits, `-` and `_`, starting with a letter or digit. A malformed value drops the whole source entry.
+- `runTimeoutSeconds` (optional): how long a run may take. Default 120, maximum 600. A run still going at the deadline is stopped.
+
+The target is an ordinary one-shot command that exits when the report is written, with no `port` or `readyPattern`. The whole command must have one of three shapes, and its entry script must sit in its own folder inside the project:
+
+- `<script> [arguments]`, where the script path contains a `/` (`collectors/run.sh --out x`, `./collectors/run.sh`),
+- `<interpreter> <script> [arguments]`, where the interpreter is the bare name `node`, `bun`, `python`, `python3`, `sh`, `bash`, `zsh`, `tsx` or `deno`, and the script path contains a `/` or a `.`,
+- `deno run <script> [arguments]`.
+
+The interpreter and script use only letters, digits and `_ @ + . , / -`, and no flag may come before the script. The command may not contain `;` `&` `|` `<` `>` `(` `)` `` ` `` `$` `\` or a line break anywhere. Arguments after the script may be quoted. Interpreter flags (`node --enable-source-maps`, `deno run --allow-net`, `python -m`), compound commands, pipes, redirects and variables such as `$HOME` need a wrapper: put the command in a script inside the collector's folder (for example `collectors/run.sh`) and name that script as the command. The wrapper is then bound with the rest of the folder. Settings and secrets go in the target's `env`, which is bound too.
+
+```json
+{
+  "targets": [
+    {
+      "id": "github-reviews",
+      "name": "GitHub reviews report",
+      "command": "node collectors/github-reviews.mjs --repo owner/name --out /Users/me/dashboard-reports/demo/github.json"
+    }
+  ]
+}
+```
+
+Which commands can run on Refresh. Recurring access is bound to the command and to the SHA-256 of every file in the named script's folder and its subfolders (for `collectors/github-reviews.mjs`, everything under `collectors/`, including `collectors/lib/`). A source gets permission to run only when that binding is possible. It stays read-only, and the review says why, when:
+
+- the command is not one of the three shapes, or uses shell syntax (for example `pnpm run collect fixtures/input.json`, `npx ...`, a tool on PATH, an `ENV=value` prefix, `node --require setup/x.cjs collectors/a.mjs`, or `node a.mjs && node b.mjs`); other file arguments never count as the script,
+- the project runs on Windows (see below),
+- the script sits at the project root rather than in its own folder,
+- the folder holds more than 200 files or more than 8 MB, or contains a link or an unreadable entry.
+
+How it behaves:
+
+- The access review shows the target, its exact command, folder and environment, and the bound files, and says whether Allow refresh runs a command or only reads the file. In **Connect dashboard** the command stays visible for every source that will run one.
+- If the command, folder, environment or any bound file changes, for example after a pull, Refresh does not run it and asks for a new review.
+- Success is exit code 0. A failed, refused or timed-out run keeps the last good report, marked stale. The toolbar shows why, with the output of the last failed run. Run Manager keeps only the latest run's output (64 KB) per target.
+- Runs never overlap: a second Refresh joins the run in progress, and a target already running from the Runs panel or an agent is waited for, not started again and never stopped from the dashboard. While a dashboard run is in progress, the Runs panel refuses to start the same target.
+- Disconnect, closing the dashboard and losing project trust withdraw a pending or running dashboard run; a hidden page withdraws its scheduled runs. A background run nobody waits for any more is stopped.
+- Run Manager asks Nimbalyst to run the command as a background job with no tab: the way a terminal target runs, through your login shell in the project folder, with the process group owned by Nimbalyst. A run ends only when every process it started is gone; anything the command left running is stopped and the run counts as failed. If processes survive even SIGKILL, the target is blocked: every Refresh reports that it could not be stopped and the Runs panel refuses to start it, until Nimbalyst sees the processes gone, the project is closed and reopened, or Nimbalyst is restarted. Nothing retries the stop on its own. Quitting, closing the project and turning Run Manager off stop it. Runs started from the Runs panel still open their terminal tab.
+- Run Manager is available to every user and runs in every trusted project. If it is turned off or the project is not trusted, the review says so and Refresh only rereads the report.
+- On Windows collectors do not run in the background yet: a source with `runTarget` is read-only, the review says why, and Refresh rereads the file. Run the target from the Runs panel or on your own schedule instead.
+- A source without `runTarget` behaves as before: Refresh rereads the file.
+- Only the entry script's folder tree is bound. Code imported from elsewhere in the project, `node_modules`, files passed as arguments, the interpreter itself, your login shell profile and the tools on PATH are not. The review's list of bound files is the complete statement of what a change will ask about again.
+- Runs never overlap per target per project. Two targets, or two projects, that write the same report file can run at the same time.
+- Residual risk: a file changed between the digest check and the moment the collector reads it runs once with the new bytes. The next refresh refuses it.
+
 ## The collectors
 
 | Script | Alias in the example | Reads | Suggested cadence |
@@ -167,7 +220,7 @@ Rows: `run` with `conclusion` (null while running) and `minutes` (null until com
 
 ## Running them on a schedule
 
-From a terminal, run any command above. To keep reports fresh while you work, add a Run Manager target to the project's `.nimbalyst/run.json` (developer mode):
+From a terminal, run any command above. To refresh a report when the dashboard refreshes, name a one-shot target in `connections.json` (see [Run the collector on Refresh](#run-the-collector-on-refresh)). To keep reports fresh in the background regardless of the dashboard, add a long-running Run Manager target to the project's `.nimbalyst/run.json`:
 
 ```json
 {

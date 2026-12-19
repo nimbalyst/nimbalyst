@@ -155,6 +155,30 @@ Write fixtures first, then tests that drive the page the way a person would.
 3. jsdom is faster for unit-style checks, but with script execution enabled it is not a sandbox: the page's code runs with your test process's privileges. Use it only for the page you are writing and its own fixtures, never for an HTML file from someone else.
 4. Test collectors against fake CLIs that print fixture JSON, never against live services.
 
-## After writing
+## Connect it
 
-Tell the user which aliases the page reads, which report file each alias expects and which collector command produces it, so they can choose the files when they review access in Nimbalyst.
+Do the whole setup so the user's only step is the access review. Do each step for every alias the page reads. `collectors/README.md` has the full formats.
+
+1. **Collector.** Copy the matching collector and `collectors/lib/` into a dedicated folder in the project, for example `tools/dashboard-collectors/` with `lib/` inside it. Write a new one with the same helpers only when none fits. Check its prerequisites, such as `gh auth status`.
+2. **First report.** Run the collector once with `--out ~/dashboard-reports/<project>/<alias>.json`, using the absolute path. Confirm it exits 0 and the file has a `source` row. On failure, fix the cause; do not write a placeholder report.
+3. **Run target.** Add a one-shot target to the project's `.nimbalyst/run.json`, through the Run Manager tools if available. The target has an `id` of lowercase letters, digits, `-` and `_`, the exact command from step 2 and no `port` or `readyPattern`. Keep existing targets.
+4. **Connection.** Merge an entry into `~/dashboard-reports/connections.json`. The entry has the absolute, canonical `projectPath` and `documentPath` and one source per alias: `alias`, `label`, `file` (relative to `~/dashboard-reports/`) and `runTarget`. Add `runTimeoutSeconds` only if a run takes over 120 seconds; the maximum is 600. Read the file first and keep other entries, because other dashboards use it.
+5. **Hand off.** Tell the user to open the dashboard and click **Connect dashboard**. The review shows each source's fields, the target's command and the script it runs. **Allow refresh** lets **Refresh** and the schedule rerun the collectors. **Allow once** only reads the reports. If the review says a source stays read-only, tell the user why instead of promising fresh data.
+
+Only some commands can be rerun on Refresh. The command must be one of three plain shapes:
+
+- `path/to/script [arguments]`, for example `./tools/dashboard-collectors/run.sh --out ...`
+- `<interpreter> path/to/script [arguments]`, where the interpreter is `node`, `bun`, `python`, `python3`, `sh`, `bash`, `zsh` or `tsx`, for example `node tools/dashboard-collectors/github-reviews.mjs --repo owner/name --out /Users/me/dashboard-reports/demo/github.json`
+- `deno run path/to/script [arguments]`
+
+No interpreter flags, and none of `;` `&` `|` `<` `>` `(` `)` `` ` `` `$` `\` or line breaks anywhere in the command. The interpreter and script path use plain path characters, with no quotes or spaces. Write the report path out in full instead of using `~` or `$HOME`, and put settings and secrets in the target's `env`. When a collector needs flags, a pipeline or variables, put the command in a wrapper script inside the collector's folder, such as `tools/dashboard-collectors/run.sh`, and name that script.
+
+The script must sit in its own folder inside the project, not at the project root. Nimbalyst binds consent to that whole folder tree (at most 200 files and 8 MB, no symbolic links). Keep only collectors, wrappers and `lib/` there, never reports or large fixtures. Any other command stays a read-only source, and the review says why.
+
+Dashboard runs happen in the background, with no terminal tab. A failed run keeps the last good report, marked stale, and the toolbar shows its output. A collector that leaves processes running counts as failed; they are stopped. If Run Manager is disabled, the project is untrusted, or Nimbalyst runs on Windows (collectors don't run in the background there yet), the review says so and Refresh only rereads the report. A collector whose processes can't be stopped blocks its target until the project is reopened or Nimbalyst restarts.
+
+After a recurring approval, the user must review again whenever the target's command or any file in the collector's folder changes.
+
+Two kinds of edit keep the dashboard's access: saves in the Nimbalyst editor (including history restore and accepting a diff), and successful Edit, Write or MultiEdit calls in Claude Code sessions in Nimbalyst. Every other change disconnects it, including shell commands, other agents, git and sync. Edit the dashboard HTML with those tools, not with shell commands.
+
+If you only wrote the page and did not connect it, tell the user which aliases it reads, which report file each expects and which collector command produces it.

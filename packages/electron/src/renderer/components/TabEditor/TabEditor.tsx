@@ -2783,6 +2783,8 @@ export const TabEditor: React.FC<TabEditorProps> = ({
       ...(workspaceId && isDashboardFilePath(filePath) && !filePath.includes('://') ? {
         mountDashboardView: (container: HTMLElement, options: DashboardViewOptions) =>
           mountDashboardView(container, { workspacePath: workspaceId, filePath }, options, {
+            // Local history diffs the snapshots, including the one taken before an agent edit.
+            viewChanges: () => store.set(historyDialogFileAtom, filePath),
             getVisible: () => visibleRef.current,
             subscribeVisibility: (callback: (visible: boolean) => void) => {
               visibilityCallbacksRef.current.add(callback);

@@ -360,6 +360,47 @@ test('gives nothing to forged aliases, a copied file, an edited file or the page
   await expect((await dashboardFrame()).locator('#rows tr')).toHaveCount(3);
 });
 
+test('an editor save keeps the approved access, says the page changed, and an outside write still disconnects', async () => {
+  const file = path.join(workspace, 'queue.dashboard.html');
+  const original = await fs.readFile(file, 'utf8');
+  const saved = original.replace('Review queue</h1>', 'Review queue (saved in Nimbalyst)</h1>');
+  // The editor's own save path: the save-file IPC with the bytes the editor last saw.
+  const result = await page.evaluate(([content, filePath, lastKnown]) =>
+    window.electronAPI.saveFile(content, filePath, lastKnown, 'manual'), [saved, file, original] as const);
+  expect(result).toMatchObject({ success: true });
+  await expect.poll(async () => (await accessFile()).includes('"changedInNimbalyst"'), { timeout: 10_000 }).toBe(true);
+  // Reopen so the view hashes the saved bytes.
+  await openFile('copy.dashboard.html');
+  await openFile('queue.dashboard.html');
+  await expect(async () => {
+    await expect((await dashboardFrame()).locator('h1')).toHaveText('Review queue (saved in Nimbalyst)', { timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await expect(source()).toHaveAttribute('data-mode', 'refresh', { timeout: 15_000 });
+  await expect((await dashboardFrame()).locator('#rows tr')).toHaveCount(3);
+  await expect(tab().getByTestId('dashboard-access-changed')).toHaveAttribute('data-via', 'editor');
+
+  // An outside write to the same file still disconnects.
+  await fs.writeFile(file, saved.replace('(saved in Nimbalyst)', '(from outside)'), 'utf8');
+  await expect(async () => {
+    await expect((await dashboardFrame()).locator('h1')).toHaveText('Review queue (from outside)', { timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await expect(source()).toHaveAttribute('data-mode', 'none');
+  expect(await (await dashboardFrame()).evaluate(() => window.nimbalystDashboard.read('reviews'))).toEqual({ status: 'unavailable' });
+
+  // Back to the saved bytes, then save the original again: access follows to the original bytes.
+  await fs.writeFile(file, saved, 'utf8');
+  await expect(source()).toHaveAttribute('data-mode', 'refresh', { timeout: 15_000 });
+  const back = await page.evaluate(([content, filePath, lastKnown]) =>
+    window.electronAPI.saveFile(content, filePath, lastKnown, 'manual'), [original, file, saved] as const);
+  expect(back).toMatchObject({ success: true });
+  await openFile('copy.dashboard.html');
+  await openFile('queue.dashboard.html');
+  await expect(async () => {
+    await expect((await dashboardFrame()).locator('h1')).toHaveText('Review queue', { timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await expect(source()).toHaveAttribute('data-mode', 'refresh', { timeout: 15_000 });
+});
+
 test('after a restart the saved grant reconnects the same bytes and reports the previous visit', async () => {
   await electronApp.close();
   await launch(true);
