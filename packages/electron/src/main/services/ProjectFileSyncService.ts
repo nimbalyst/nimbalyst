@@ -26,7 +26,7 @@ import { exceedsProjectSyncLimit, OversizedFileWarnings, projectSyncTitle, store
 import { keepDivergedRemoteCopy } from './projectFileSyncConflicts';
 import { isInWiki, isProjectSyncPath, isWikiMarkerPath, PROJECT_SYNC_CANDIDATES, ProjectSyncWikiRules, wikiMarkerFirst } from './sync/projectSyncWikiRules';
 import { parseDiskStamp, persistDiskStamps, stampMatches, type DiskStamp, type ScannedFile } from './projectFileSyncDiskCache';
-import { LocalCopyReader, planRemoteWrite, UnknownLocalCopyWarnings } from './projectFileSyncLocalState';
+import { LOCAL_COPY_PROBES_PER_WORKSPACE, LocalCopyReader, mapBounded, planRemoteWrite, UnknownLocalCopyWarnings } from './projectFileSyncLocalState';
 
 interface SyncedFileState {
   syncId: string;
@@ -753,8 +753,9 @@ export class ProjectFileSyncService {
     if (recheck.length > 0) {
       try {
         await this.waitBeforeLocalDelete();
-        // Together, so their folder and root checks are shared; each still probes its own path.
-        const again = await Promise.all(recheck.map((held) => this.writeRemoteFileToDisk(projectId, cache.workspacePath, held.file, held)));
+        // Together, so their folder and root checks are shared; each still probes its own path. At most one probe
+        // bound of them at a time, counting the re-push read and upload a restored or edited doc goes on to.
+        const again = await mapBounded(recheck, LOCAL_COPY_PROBES_PER_WORKSPACE, (held) => this.writeRemoteFileToDisk(projectId, cache.workspacePath, held.file, held));
         recheck.forEach((held, i) => record(again[i], held.file.syncId));
       } finally {
         for (const held of recheck) this.releaseHeldDelete(held);

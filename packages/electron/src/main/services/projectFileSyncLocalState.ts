@@ -204,6 +204,15 @@ class Slots {
 }
 
 /**
+ * Runs `task` over `items` with at most `limit` running at once; results keep the order of `items`. Each task is
+ * whole, so whatever it awaits (reads, uploads) counts against the bound.
+ */
+export function mapBounded<T, R>(items: readonly T[], limit: number, task: (item: T) => Promise<R>): Promise<R[]> {
+  const slots = new Slots(limit);
+  return Promise.all(items.map((item) => slots.run(() => task(item))));
+}
+
+/**
  * Reads local copies for project file sync. The service keeps one for the life
  * of the app process: a disconnect or a shutdown of sync keeps what it remembers.
  */

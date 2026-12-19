@@ -3809,6 +3809,33 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
       await Promise.all(checks);
     });
 
+    it('the re-checks of one response run at most one probe bound at a time, re-push reads and uploads included', async () => {
+      const { LOCAL_COPY_PROBES_PER_WORKSPACE: bound } = await import('../projectFileSyncLocalState');
+      const files = await sweptDocs(3 * bound);
+      await rm(path.join(ws, 'docs'), { recursive: true });
+      // During the shared wait the folder comes back with every doc edited here, so each re-check re-pushes it.
+      waits.mockImplementationOnce(async () => {
+        await mkdir(path.join(ws, 'docs'), { recursive: true });
+        for (const f of files) await writeFile(f.abs, `${f.content}edited here\n`);
+      });
+      let running = 0;
+      let peak = 0;
+      const look = (service as any).writeRemoteFileToDisk.bind(service);
+      vi.spyOn(service as any, 'writeRemoteFileToDisk').mockImplementation(async (...args: unknown[]) => {
+        const recheck = typeof args[3] === 'object' && args[3] !== null && !Array.isArray(args[3]);
+        if (recheck) peak = Math.max(peak, ++running);
+        try {
+          return await look(...args);
+        } finally {
+          if (recheck) running--;
+        }
+      });
+      await respond({ newFiles: files.map((f) => offer(f.rel, f.content)) });
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+      expect(provider.pushFileContent.mock.calls.map(([, syncId]) => syncId).sort()).toEqual(files.map((f) => f.syncId).sort());
+      expect(peak).toBe(bound);
+    });
+
     it('FU-28 (a): every slot comes back when probes fail, and a later delete still goes out', async () => {
       const { LOCAL_COPY_PROBES_PER_WORKSPACE: bound } = await import('../projectFileSyncLocalState');
       const files = await sweptDocs(2 * bound);
