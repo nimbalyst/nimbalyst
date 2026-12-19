@@ -1665,7 +1665,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
 
               case 'tool_result': {
                 // A failed or denied call may never reach PostToolUse.
-                if (sessionId) agentToolActivity.finished(sessionId, item.toolUseId, item.isError === true ? 'failed' : 'succeeded');
+                if (sessionId) agentToolActivity.finished(sessionId, item.toolUseId);
                 claudeShellPost(sessionId, item.toolUseId, { failed: item.isError === true });
                 const toolCall = state.toolCallsById.get(item.toolUseId);
                 if (toolCall) {

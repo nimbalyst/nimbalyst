@@ -158,7 +158,7 @@ function Detail({ entry, actions, onClose }: { entry: DashboardAliasState; actio
 
 /**
  * The Run Manager target Refresh runs before rereading the report: its exact command,
- * folder, environment and the scripts bound by digest. Shown in trusted host UI only.
+ * folder and environment. Shown in trusted host UI only.
  */
 function Collector({ collector, testId }: { collector: DashboardCollectorReview; testId: string }) {
   const env = Object.entries(collector.env ?? {});
@@ -175,13 +175,7 @@ function Collector({ collector, testId }: { collector: DashboardCollectorReview;
           <code className="break-all select-text text-nim" data-testid={`${testId}-command`}>{collector.command}</code>
           {collector.cwd ? <div>In <code className="break-all select-text">{collector.cwd}</code></div> : null}
           {env.length ? <div className="break-all select-text">Environment: {env.map(([key, value]) => `${key}=${value}`).join(' ')}</div> : null}
-          {collector.scripts?.length ? (
-            <div className="break-all select-text" title={collector.scripts.map(script => script.path).join('\n')}>
-              Bound to {collector.scripts.length} file{collector.scripts.length === 1 ? '' : 's'} of collector code
-              {' '}({collector.scripts[0].path}{collector.scripts.length > 1 ? ' and others in its folder' : ''}).
-              A change to the command or any of these files needs a new review.
-            </div>
-          ) : null}
+          <div>A change to this command, folder or environment needs a new review.</div>
         </>
       )}
     </div>
@@ -273,8 +267,7 @@ export function DashboardAccessBar({ state, notice, closed = false, actions }: {
     setBusy(false);
     setMessage(errors.join(' '));
   };
-  const changed = aliases.filter(entry => entry.mode !== 'none' && entry.changedSinceApproval)
-    .map(entry => entry.changedSinceApproval!).sort((a, b) => b.at.localeCompare(a.at))[0];
+  const changed = aliases.some(entry => entry.mode !== 'none' && entry.changedSinceApproval);
   // A saved grant that cannot be used right now (untrusted project) is not a connection.
   const connected = !state?.blocked && aliases.some(entry => entry.mode !== 'none');
   const refreshable = aliases.filter(entry => entry.mode === 'refresh');
@@ -371,11 +364,8 @@ export function DashboardAccessBar({ state, notice, closed = false, actions }: {
       )}
       {message && <div className="px-3 pb-2 text-nim-error" role="alert">{message}</div>}
       {changed && !closed ? (
-        <div className="flex items-center gap-2 px-3 pb-1.5" data-testid="dashboard-access-changed" data-via={changed.via}>
-          <span className="text-nim-muted">
-            {changed.via === 'agent' ? 'An agent in Nimbalyst' : 'You'} changed this page since access was approved
-            ({when(changed.at)}). Access was kept.
-          </span>
+        <div className="flex items-center gap-2 px-3 pb-1.5" data-testid="dashboard-access-changed">
+          <span className="text-nim-muted">This page changed since you approved access. Access was kept.</span>
           {actions.viewChanges ? (
             <button type="button" className={BUTTON} data-testid="dashboard-view-changes" onClick={() => actions.viewChanges!()}>View changes</button>
           ) : null}

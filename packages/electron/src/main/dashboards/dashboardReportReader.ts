@@ -12,14 +12,10 @@ import { resolveExtensionBackendModules } from '../ipc/ExtensionHandlers';
 import { getExtensionEnabled, onExtensionSettingsChanged, onWorkspaceTrustChanged } from '../utils/store';
 import { isWorkspaceTrustedForPrivileged } from '../extensions/extensionCapabilityPolicy';
 import { resolveBackendWorkspacePath } from '../mcp/mcpWorkspaceResolver';
-import { agentToolActivity } from '@nimbalyst/runtime/ai/server/agentToolActivity';
-import { reloadDashboardGrants } from '../protocols/dashboardShell';
 import { createDashboardGrantStore } from './dashboardGrantStore';
-import type { DashboardWriteAttribution } from './dashboardWriteAttribution';
-import { configureDashboardWriteAttribution, getDashboardWriteAttribution as getConfiguredAttribution } from './dashboardWriteAttributionInstance';
 import type { DashboardReportRead } from './dashboardViewAccess';
 import type { DashboardCollectorConsent } from './dashboardGrantStore';
-import { collectorArtifacts, type CollectorRunResult, type DescribeResult } from './dashboardCollector';
+import type { CollectorRunResult, DescribeResult } from './dashboardCollector';
 import { createRunManagerClient } from './dashboardRunManagerClient';
 
 const MODULE_ID = 'dashboards-reports';
@@ -31,36 +27,6 @@ let store: ReturnType<typeof createDashboardGrantStore> | null = null;
 export function getDashboardGrantStore() {
   store ??= createDashboardGrantStore(() => join(app.getPath('userData'), 'dashboards', 'access.json'));
   return store;
-}
-
-/** Moves dashboard grants across writes this installation made. */
-export function getDashboardWriteAttribution(): DashboardWriteAttribution {
-  configureOnce();
-  return getConfiguredAttribution()!;
-}
-
-let configured = false;
-function configureOnce(): void {
-  if (configured) return;
-  configured = true;
-  configureDashboardWriteAttribution({ store: getDashboardGrantStore, onCarried: reloadDashboardGrants });
-}
-
-let listening = false;
-
-/** Observe agent file tools (Claude Code pre/post hooks) so a verified agent edit keeps access. */
-export function installDashboardAgentWriteAttribution(): void {
-  configureOnce();
-  if (listening) return;
-  listening = true;
-  agentToolActivity.listen({
-    started: (sessionId, toolUseId, toolName, input, workspacePath) =>
-      getDashboardWriteAttribution().agentToolStarted(sessionId, toolUseId, toolName, input, workspacePath),
-    finished: (sessionId, toolUseId, outcome) => {
-      void getDashboardWriteAttribution().agentToolFinished(sessionId, toolUseId, outcome === 'succeeded' ? 'succeeded' : 'failed')
-        .catch(error => console.error('[dashboards] agent write attribution failed:', error));
-    },
-  });
 }
 
 export function dashboardsExtensionEnabled(): boolean {
@@ -151,8 +117,6 @@ export const dashboardCollectorDeps = {
   describe: (workspacePath: string, runTarget: string): Promise<DescribeResult> => runManagerClient.describe(workspacePath, runTarget),
   run: (workspacePath: string, consent: DashboardCollectorConsent, signal: AbortSignal): Promise<CollectorRunResult> =>
     runManagerClient.run(workspacePath, consent, signal),
-  scripts: async (workspacePath: string, command: string, cwd: string | null) =>
-    collectorArtifacts(await resolveBackendWorkspacePath(workspacePath), command, cwd),
 };
 
 export async function chooseDashboardReport(owner: WebContents, alias: string): Promise<string | null> {

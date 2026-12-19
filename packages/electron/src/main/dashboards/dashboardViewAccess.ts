@@ -6,7 +6,8 @@
  *
  * Authority rules:
  * - The page names an alias. Only the user's choice in the host toolbar picks
- *   a report path, and only for this document's exact bytes (`doc.digest`).
+ *   a report path. Access belongs to the document, not its bytes: an edit keeps
+ *   it, and the toolbar says the page changed since approval (`doc.digest`).
  * - Every delivery re-checks that the view is current and that the alias's
  *   grant generation is unchanged, so a read that finishes after a disconnect,
  *   an edit (a new view), a disabled extension or a closed tab is discarded.
@@ -33,7 +34,7 @@ import {
   type DashboardSnapshot,
 } from './dashboardAccess';
 import type { DashboardCollectorConsent, DashboardDocumentIdentity, DashboardGrantStore } from './dashboardGrantStore';
-import { RUN_TARGET_ID, collectorTimeoutMs, sameEnv, type CollectorArtifacts, type CollectorRunResult, type DescribeResult } from './dashboardCollector';
+import { RUN_TARGET_ID, collectorTimeoutMs, sameEnv, type CollectorRunResult, type DescribeResult } from './dashboardCollector';
 
 export type DashboardReportRead = { ok: true; report: unknown } | { ok: false; message: string };
 
@@ -50,8 +51,6 @@ export interface DashboardAccessDeps {
   /** Run Manager, for sources whose connection names a `runTarget`. Absent: such sources only reread. */
   collectors?: {
     describe: (runTarget: string) => Promise<DescribeResult>;
-    /** The collector code the command runs, bound by digest, or why it cannot be bound. */
-    scripts: (command: string, cwd: string | null) => Promise<CollectorArtifacts>;
     /**
      * Run to completion in the background within the consent's deadline. Never starts a second
      * run of the same target. Aborting withdraws this caller; Run Manager stops the run only if
@@ -78,7 +77,7 @@ interface Grant {
   reviewed?: string[];
   fields: string[];
   intervalMs: number;
-  /** The approved collector Refresh runs first, bound to its command and script digests. */
+  /** The approved collector Refresh runs first, bound to its exact command, cwd and env. */
   collector?: DashboardCollectorConsent;
 }
 
@@ -102,7 +101,8 @@ interface Entry {
   notice?: string;
   previousVisit?: string;
   visitRecorded: boolean;
-  changedSinceApproval?: { at: string; via: 'editor' | 'agent' };
+  /** The document's bytes differ from the ones approved. */
+  changedSinceApproval: boolean;
   running: boolean;
   /** Withdraws the collector run in progress, if any. */
   runAbort: AbortController | null;
@@ -166,13 +166,13 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
       function entry(alias: string): Entry {
         let found = entries.get(alias);
         if (!found) {
-          found = { alias, generation: 0, grant: null, pending: null, latest: null, lastReadAt: 0, attempted: false, stale: false, reading: null, visitRecorded: false, running: false, runAbort: null, runScheduled: false };
+          found = { alias, generation: 0, grant: null, pending: null, latest: null, lastReadAt: 0, attempted: false, stale: false, reading: null, visitRecorded: false, changedSinceApproval: false, running: false, runAbort: null, runScheduled: false };
           entries.set(alias, found);
         }
         return found;
       }
 
-      // Recheck saved grants for these exact bytes on open.
+      // Restore saved grants for this document on open.
       const ready = (async () => {
         if (deps.reportsDirectory) connections = await connectionsFor(deps.reportsDirectory, view.doc);
         for (const alias of await deps.store.aliasesFor(view.doc)) {
@@ -184,28 +184,23 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
         schedule();
       })();
 
-      /** Use the saved grant for these exact bytes, if any. Returns whether one was found. */
+      /** Use the saved grant for this document, if any. Returns whether one was found. */
       async function restoreSaved(item: Entry): Promise<boolean> {
         const saved = await deps.store.find(view.doc, item.alias);
-        if (saved) {
-          item.grant = {
-            mode: 'refresh', reportPath: saved.reportPath, target: saved.target, fields: saved.fields, intervalMs: saved.intervalMs,
-            ...(saved.collector ? { collector: saved.collector } : {}),
-          };
-          item.changedSinceApproval = saved.changedInNimbalyst;
-          item.notice = undefined;
-          return true;
-        }
-        if (await deps.store.hasOtherDigest(view.doc, item.alias)) {
-          item.notice = 'This dashboard changed since you allowed access. Review access again to connect it.';
-        }
-        return false;
+        if (!saved) return false;
+        item.grant = {
+          mode: 'refresh', reportPath: saved.reportPath, target: saved.target, fields: saved.fields, intervalMs: saved.intervalMs,
+          ...(saved.collector ? { collector: saved.collector } : {}),
+        };
+        item.changedSinceApproval = saved.digest !== view.doc.digest;
+        item.notice = undefined;
+        return true;
       }
 
       function reviewOf(consent: DashboardCollectorConsent): DashboardCollectorReview {
         return {
           runTarget: consent.runTarget, command: consent.command, cwd: consent.cwd, env: { ...consent.env },
-          scripts: consent.scripts.map(script => ({ ...script })), timeoutMs: consent.timeoutMs,
+          timeoutMs: consent.timeoutMs,
         };
       }
 
@@ -219,12 +214,7 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
           ({ ok: false as const, message: error instanceof Error ? error.message : String(error) }));
         if (!described.ok) return { ...base, problem: `${described.message} Refresh only rereads the report.` };
         const { target } = described;
-        const shown = { ...base, name: target.name, command: target.command, cwd: target.cwd, env: { ...target.env } };
-        const artifacts = await deps.collectors.scripts(target.command, target.cwd).catch((error: unknown) =>
-          ({ ok: false as const, reason: error instanceof Error ? error.message : String(error) }));
-        // Fail closed: code that cannot be bound never gets recurring run consent.
-        if (!artifacts.ok) return { ...shown, problem: `${artifacts.reason} This source stays read-only: Refresh rereads the report without running anything.` };
-        return { ...shown, scripts: artifacts.scripts };
+        return { ...base, name: target.name, command: target.command, cwd: target.cwd, env: { ...target.env } };
       }
 
       /** Withdraw the collector run in progress for this alias. Late results are discarded by generation. */
@@ -236,8 +226,8 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
 
       /**
        * Run the approved collector. Returns null when it ran and exited cleanly, or the reason
-       * the report was not reread. Runs nothing unless the local connection, the target's
-       * command, cwd and env, and every script digest are still the approved ones.
+       * the report was not reread. Runs nothing unless the local connection and the target's
+       * command, cwd and env are still the approved ones.
        */
       async function runCollector(item: Entry, consent: DashboardCollectorConsent, authorized: () => boolean): Promise<string | null> {
         const review = 'Review access again to run it.';
@@ -255,12 +245,6 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
         if (target.command !== consent.command || target.cwd !== consent.cwd || !sameEnv(target.env, consent.env)) {
           return `The collector "${consent.runTarget}" changed in .nimbalyst/run.json since you approved it. ${review}`;
         }
-        const artifacts = await deps.collectors.scripts(target.command, target.cwd).catch(() => null);
-        if (!authorized()) return revoked;
-        const scripts = artifacts?.ok ? artifacts.scripts : null;
-        const same = !!scripts && scripts.length === consent.scripts.length
-          && consent.scripts.every(script => scripts.some(now => now.path === script.path && now.digest === script.digest));
-        if (!same) return `The collector code changed since you approved it. ${review}`;
         const blocked = await deps.blockedReason?.();
         if (blocked) return blocked;
         // Last check immediately before dispatch: the grant, its generation and the live view still hold.
@@ -310,7 +294,7 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
             collector: reviewOf(grant.collector), running: item.running,
             ...(item.collectorOutput ? { collectorOutput: item.collectorOutput } : {}),
           } : {}),
-          ...(grant && item.changedSinceApproval ? { changedSinceApproval: { ...item.changedSinceApproval } } : {}),
+          ...(grant && item.changedSinceApproval ? { changedSinceApproval: true } : {}),
           ...(item.pending ? { review: item.pending.review } : {}),
         };
       }
@@ -599,7 +583,7 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
           if (grant.mode === 'refresh' && reviewed && !reviewed.problem && reviewed.command !== undefined) {
             grant.collector = {
               runTarget: reviewed.runTarget, command: reviewed.command, cwd: reviewed.cwd ?? null, env: { ...(reviewed.env ?? {}) },
-              scripts: (reviewed.scripts ?? []).map(script => ({ ...script })), timeoutMs: reviewed.timeoutMs,
+              timeoutMs: reviewed.timeoutMs,
             };
           }
           if (grant.mode === 'refresh') {
@@ -619,7 +603,7 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
           item.stale = false;
           item.error = undefined;
           item.notice = undefined;
-          item.changedSinceApproval = undefined;
+          item.changedSinceApproval = false;
           schedule();
           publishState();
           push(item);
@@ -649,7 +633,7 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
             schedule();
           }
           // An explicit Disconnect forgets saved consent for this document and alias,
-          // whatever this view held (allowed once, edited bytes, a cancelled review).
+          // whatever this view held (allowed once, a cancelled review).
           await deps.store.remove(view.doc, alias);
           if (item) {
             publishState();
@@ -670,28 +654,6 @@ export function createDashboardAccess(deps: DashboardAccessDeps) {
             return;
           }
           await teardown(item, notice);
-        },
-
-        /**
-         * Nimbalyst wrote this document and moved its grants to these bytes, possibly after
-         * this view opened without them. Pick them up and read, as on open.
-         */
-        async reloadSaved(): Promise<void> {
-          await ready;
-          if (!live()) return;
-          for (const alias of await deps.store.aliasesFor(view.doc)) {
-            if (!isDashboardAlias(alias)) continue;
-            if (!entries.has(alias) && entries.size >= DASHBOARD_LIMITS.aliasesPerView) continue;
-            const item = entry(alias);
-            if (item.grant || item.pending || item.reading) continue;
-            if (!(await restoreSaved(item)) || !live()) continue;
-            item.generation++;
-            cancelRun(item);
-            item.attempted = false;
-            void load(item);
-          }
-          schedule();
-          publishState();
         },
 
         /** True while this view holds a grant, a pending review, cached rows or a read. */

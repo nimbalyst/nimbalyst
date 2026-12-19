@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDashboardGrantStore } from '../dashboardGrantStore';
 import { createDashboardAccess, type DashboardAccessDeps, type DashboardViewBinding } from '../dashboardViewAccess';
-import { COLLECTOR_TREE_LIMITS, collectorArtifacts } from '../dashboardCollector';
 
 let dir = '';
 let reportPath = '';
@@ -202,7 +201,7 @@ it('keeps the last good result marked stale when a refresh fails, never zero', a
   await expect(view.read('reviews')).resolves.toMatchObject({ status: 'ok', stale: true, rows: [{ number: 42 }] });
 });
 
-it('restores a saved grant after restart only for the same bytes, and freezes the previous visit', async () => {
+it('restores a saved grant after restart, keeps it across an edit, and freezes the previous visit', async () => {
   const store = createDashboardGrantStore(() => join(dir, 'grants.json'));
   const h = harness(store);
   const view = createDashboardAccess(h.deps).attach(h.view);
@@ -224,12 +223,15 @@ it('restores a saved grant after restart only for the same bytes, and freezes th
   expect(await restarted.deps.store.getVisit(doc, 'reviews')).toBe('2026-12-19T09:00:00.000Z');
   await restarted.deps.store.flush();
 
-  // Edited bytes: no access, and the toolbar says why.
+  // Edited bytes keep access, and the toolbar says the page changed since approval.
   const edited = harness(createDashboardGrantStore(() => join(dir, 'grants.json')));
   const changed = createDashboardAccess(edited.deps).attach({ ...edited.view, doc: { ...doc, digest: 'b'.repeat(64) } });
-  await expect(changed.read('reviews')).resolves.toEqual({ status: 'unavailable' });
-  expect((await changed.state()).aliases[0]).toMatchObject({ mode: 'none', notice: expect.stringContaining('changed') });
-  expect(edited.reads).toEqual([]);
+  await expect(changed.read('reviews')).resolves.toMatchObject({ status: 'ok' });
+  expect((await changed.state()).aliases[0]).toMatchObject({ mode: 'refresh', changedSinceApproval: true });
+  // A new review approves the current bytes and clears the notice.
+  await changed.choose('reviews');
+  await grantSeen(changed, 'reviews', { mode: 'refresh', fields: ['number'] });
+  expect((await changed.state()).aliases[0].changedSinceApproval).toBeUndefined();
 });
 
 it('does not record a visit from a hidden view or a failed read', async () => {
@@ -627,11 +629,9 @@ describe('collectors named in connections.json', () => {
     }]));
     const events: string[] = [];
     const described = { current: { ...target } };
-    const scripts = { current: [{ path: '/p/collectors/github-reviews.mjs', digest: 'd1' }] };
     const outcome: { current: { ok: true } | { ok: false; message: string; output?: string } } = { current: { ok: true } };
     let release: (() => void) | null = null;
     const hold = { current: false };
-    const unbound: { current: string | null } = { current: null };
     // Holds `describe` open so a test can change access while validation is in progress.
     const gate: { current: Promise<void> | null } = { current: null };
     const signals: AbortSignal[] = [];
@@ -640,7 +640,6 @@ describe('collectors named in connections.json', () => {
         if (gate.current) await gate.current;
         return id === described.current.id ? { ok: true, target: { ...described.current } } : { ok: false, message: `No run target "${id}".` };
       },
-      scripts: async () => (unbound.current ? { ok: false, reason: unbound.current } : { ok: true, scripts: scripts.current.map(item => ({ ...item })) }),
       run: async (consent, signal) => {
         events.push(`run ${consent.runTarget} ${consent.command} ${consent.timeoutMs}`);
         signals.push(signal);
@@ -653,14 +652,13 @@ describe('collectors named in connections.json', () => {
     const view = createDashboardAccess(h.deps).attach(h.view);
     view.setVisible(true);
     await view.read('reviews');
-    return { h, view, events, described, scripts, outcome, hold, unbound, gate, signals, release: () => release?.() };
+    return { h, view, events, described, outcome, hold, gate, signals, release: () => release?.() };
   }
 
   it('shows the target and its exact command in review, runs it only on host refresh, then rereads', async () => {
     const { view, events } = await collectorHarness();
     const review = await view.choose('reviews', true);
-    expect(review).toMatchObject({ collector: { runTarget: 'reviews-collector', name: 'GitHub reviews', command: target.command, timeoutMs: 30_000,
-      scripts: [{ path: '/p/collectors/github-reviews.mjs', digest: 'd1' }] } });
+    expect(review).toMatchObject({ collector: { runTarget: 'reviews-collector', name: 'GitHub reviews', command: target.command, timeoutMs: 30_000 } });
     await grantSeen(view, 'reviews', { mode: 'refresh', fields: ['number'] });
     events.length = 0;
     // Page reads never start the collector.
@@ -751,37 +749,22 @@ describe('collectors named in connections.json', () => {
     expect(events).toEqual([]);
   });
 
-  it('keeps a source whose collector code cannot be bound read-only, and says why in review', async () => {
-    const { view, events, unbound } = await collectorHarness();
-    unbound.current = 'The command names no script file in this project, so the code it runs cannot be bound.';
-    const review = await view.choose('reviews', true);
-    expect(review).toMatchObject({ collector: { runTarget: 'reviews-collector', command: target.command, problem: expect.stringContaining('stays read-only') } });
-    await grantSeen(view, 'reviews', { mode: 'refresh', fields: ['number'] });
-    events.length = 0;
-    await view.refresh('reviews');
-    expect(events).toEqual(['read']);
-    expect((await view.state()).aliases[0].collector).toBeUndefined();
-  });
-
-  it('refuses to run a collector whose command or script changed since approval, until reviewed again', async () => {
-    const { view, events, described, scripts } = await collectorHarness();
+  it('refuses to run a collector whose command changed since approval, until reviewed again', async () => {
+    const { view, events, described } = await collectorHarness();
     await view.choose('reviews', true);
     await grantSeen(view, 'reviews', { mode: 'refresh', fields: ['number'] });
     events.length = 0;
-    described.current = { ...target, command: 'node collectors/github-reviews.mjs --all' };
+    const changed = 'node collectors/github-reviews.mjs --all';
+    described.current = { ...target, command: changed };
     await view.refresh('reviews');
     expect((await view.state()).aliases[0].error).toMatch(/changed in \.nimbalyst\/run\.json/);
-    described.current = { ...target };
-    scripts.current = [{ path: '/p/collectors/github-reviews.mjs', digest: 'd2' }];
-    await view.refresh('reviews');
-    expect((await view.state()).aliases[0].error).toMatch(/code changed/);
     expect(events).toEqual([]);
-    // A new review binds the new script.
+    // A new review binds the new command.
     await view.choose('reviews', true);
     await grantSeen(view, 'reviews', { mode: 'refresh', fields: ['number'] });
     events.length = 0;
     await view.refresh('reviews');
-    expect(events).toEqual([`run reviews-collector ${target.command} 30000`, 'read']);
+    expect(events).toEqual([`run reviews-collector ${changed} 30000`, 'read']);
   });
 
   it('keeps the collector consent across a restart, and a source without a target only rereads', async () => {
@@ -798,109 +781,5 @@ describe('collectors named in connections.json', () => {
     await plain.view.refresh('reviews');
     expect(plain.events).toEqual(['read']);
     expect((await plain.view.state()).aliases[0].collector).toBeUndefined();
-  });
-});
-
-describe('collector code binding', () => {
-  it('hashes every file under the named script\'s folder, and fails closed when it cannot', async () => {
-    const project = join(dir, 'project');
-    await mkdir(join(project, 'collectors', 'lib'), { recursive: true });
-    await writeFile(join(project, 'collectors', 'github-reviews.mjs'), 'import "./lib/report.mjs"');
-    await writeFile(join(project, 'collectors', 'lib', 'report.mjs'), 'export const v = 1');
-    const command = 'node collectors/github-reviews.mjs --out /tmp/x.json';
-    const first = await collectorArtifacts(project, command, null);
-    expect(first).toMatchObject({ ok: true, scripts: [
-      { path: join(project, 'collectors', 'github-reviews.mjs') }, { path: join(project, 'collectors', 'lib', 'report.mjs') },
-    ] });
-    // A helper change changes the binding.
-    await writeFile(join(project, 'collectors', 'lib', 'report.mjs'), 'export const v = 2');
-    const second = await collectorArtifacts(project, command, null);
-    expect(second.ok && first.ok && second.scripts[1].digest !== first.scripts[1].digest).toBe(true);
-
-    expect(await collectorArtifacts(project, 'pnpm run collect', null)).toMatchObject({ ok: false, reason: expect.stringContaining('script inside the collector') });
-    await writeFile(join(project, 'top.mjs'), '');
-    expect(await collectorArtifacts(project, 'node top.mjs', null)).toMatchObject({ ok: false, reason: expect.stringContaining('project root') });
-    await symlink(join(project, 'top.mjs'), join(project, 'collectors', 'lib', 'linked.mjs'));
-    expect(await collectorArtifacts(project, command, null)).toMatchObject({ ok: false, reason: expect.stringContaining('is a link') });
-    await rm(join(project, 'collectors', 'lib', 'linked.mjs'));
-    await mkdir(join(project, 'collectors', 'many'));
-    for (let index = 0; index <= COLLECTOR_TREE_LIMITS.files; index++) await writeFile(join(project, 'collectors', 'many', `f${index}.txt`), '');
-    expect(await collectorArtifacts(project, command, null)).toMatchObject({ ok: false, reason: expect.stringContaining('more than') });
-  });
-});
-
-describe('collector entry script recognition', () => {
-  it('binds only an explicit entry script, never an incidental file argument, and checks size before reading', async () => {
-    const project = join(dir, 'entry');
-    await mkdir(join(project, 'collectors', 'lib'), { recursive: true });
-    await mkdir(join(project, 'fixtures'), { recursive: true });
-    await writeFile(join(project, 'collectors', 'reviews.mjs'), 'x');
-    await writeFile(join(project, 'collectors', 'run.sh'), 'x');
-    await writeFile(join(project, 'fixtures', 'input.json'), '{}');
-    // A package-manager command with a JSON input in its own folder stays read-only.
-    expect(await collectorArtifacts(project, 'pnpm run collect fixtures/input.json', null)).toMatchObject({ ok: false });
-    expect(await collectorArtifacts(project, 'npx tsx fixtures/input.json', null)).toMatchObject({ ok: false });
-    // An interpreter followed by the script, then arguments.
-    const bound = await collectorArtifacts(project, 'node collectors/reviews.mjs --input fixtures/input.json', null);
-    expect(bound.ok && bound.scripts.map(script => script.path)).toEqual([join(project, 'collectors', 'reviews.mjs'), join(project, 'collectors', 'run.sh')]);
-    // The script itself as the first word.
-    expect(await collectorArtifacts(project, 'collectors/run.sh --out x.json', null)).toMatchObject({ ok: true });
-    // The JSON argument is not bound: changing it does not change the binding.
-    const before = await collectorArtifacts(project, 'python3 collectors/reviews.mjs fixtures/input.json', null);
-    await writeFile(join(project, 'fixtures', 'input.json'), '{"changed":true}');
-    const after = await collectorArtifacts(project, 'python3 collectors/reviews.mjs fixtures/input.json', null);
-    expect(after).toEqual(before);
-    // The byte budget is enforced from stat, before any read.
-    const { truncate } = await import('node:fs/promises');
-    await writeFile(join(project, 'collectors', 'lib', 'huge.bin'), '');
-    await truncate(join(project, 'collectors', 'lib', 'huge.bin'), COLLECTOR_TREE_LIMITS.bytes + 1);
-    expect(await collectorArtifacts(project, 'node collectors/reviews.mjs', null)).toMatchObject({ ok: false, reason: expect.stringContaining('larger than') });
-  });
-  it('offers recurring consent only for three literal command shapes, and binds the folder of the code that actually runs', async () => {
-    const project = join(dir, 'shapes');
-    for (const folder of ['collectors', 'other', 'setup', 'tools']) await mkdir(join(project, folder), { recursive: true });
-    for (const file of ['collectors/a.mjs', 'collectors/a.ts', 'collectors/a.py', 'collectors/run.sh', 'other/b.mjs', 'setup/pre.cjs', 'tools/run', 'tools/mytool', 'tools/node']) {
-      await writeFile(join(project, file), file);
-    }
-    const readOnly: Array<[string, string | null]> = [
-      ['node --require setup/pre.cjs collectors/a.mjs', null],
-      ['node collectors/a.mjs && node other/b.mjs', null],
-      ['node collectors/a.mjs --out $(node other/b.mjs)', null],
-      ['bun run ../collectors/a.mjs', 'tools'],
-      ['mytool --out x', 'tools'],
-      ['node --enable-source-maps collectors/a.mjs', null],
-      ['deno run --allow-net collectors/a.ts', null],
-      ['node collectors/a.mjs ; node other/b.mjs', null],
-      ['node collectors/a.mjs | node other/b.mjs', null],
-      ['node collectors/a.mjs > out.json', null],
-      ['node collectors/a.mjs `node other/b.mjs`', null],
-      ['node collectors/a.mjs --home $HOME', null],
-      ['node collectors/a.mjs\nnode other/b.mjs', null],
-      ['"node" collectors/a.mjs', null],
-      ['node', null],
-    ];
-    for (const [command, cwd] of readOnly) {
-      const result = await collectorArtifacts(project, command, cwd);
-      expect({ command, result }).toMatchObject({ command, result: { ok: false, reason: expect.stringContaining('script inside the collector') } });
-    }
-    const folderOf = (result: Awaited<ReturnType<typeof collectorArtifacts>>) =>
-      result.ok ? [...new Set(result.scripts.map(script => script.path.slice(project.length + 1).split('/')[0]))] : result.reason;
-    const boundToCollectors: Array<[string, string | null]> = [
-      ['node collectors/a.mjs --out /abs/x.json', null],
-      ['collectors/run.sh --out x', null],
-      ['./collectors/run.sh', null],
-      ['deno run collectors/a.ts', null],
-      ["python3 collectors/a.py 'a quoted argument'", null],
-      ['node ./a.mjs', 'collectors'],
-    ];
-    for (const [command, cwd] of boundToCollectors) {
-      expect({ command, folders: folderOf(await collectorArtifacts(project, command, cwd)) }).toEqual({ command, folders: ['collectors'] });
-    }
-    // A project file as the first word is the entry script, never an interpreter.
-    expect(folderOf(await collectorArtifacts(project, './tools/node collectors/a.mjs', null))).toEqual(['tools']);
-    // Code outside the bound tree does not change the binding.
-    const before = await collectorArtifacts(project, 'node collectors/a.mjs', null);
-    await writeFile(join(project, 'other', 'b.mjs'), 'changed');
-    expect(await collectorArtifacts(project, 'node collectors/a.mjs', null)).toEqual(before);
   });
 });

@@ -79,44 +79,9 @@ function contains(workspace: string, file: string): boolean {
   return !!rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
 }
 
-/**
- * Told about every reported tool call of a declared session: `started` runs
- * synchronously inside the provider's pre-execution hook, before the tool runs.
- * Used to attribute a file write to this install (dashboards keep access across
- * a verified agent edit). A listener must never throw into the hook.
- */
-export interface AgentToolActivityListener {
-  started(sessionId: string, toolUseId: string, toolName: string, input: unknown, workspacePath: string): void;
-  /**
-   * `succeeded` only when the provider reported a successful execution of this call
-   * (PostToolUse, or a non-error tool result). Failure, denial and cancellation are
-   * `failed`; a caller that cannot tell says `unknown`.
-   */
-  finished(sessionId: string, toolUseId: string, outcome: ToolOutcome): void;
-}
-
-export type ToolOutcome = 'succeeded' | 'failed' | 'unknown';
-
 export class AgentToolActivityRegistry {
   private readonly sessions = new Map<string, SessionActivity>();
-  private readonly listeners = new Set<AgentToolActivityListener>();
   constructor(private readonly now: () => number = Date.now) {}
-
-  /** Returns an unsubscribe function. */
-  listen(listener: AgentToolActivityListener): () => void {
-    this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
-  }
-
-  private notify(call: (listener: AgentToolActivityListener) => void): void {
-    for (const listener of this.listeners) {
-      try {
-        call(listener);
-      } catch (error) {
-        console.error('[agentToolActivity] listener failed:', error);
-      }
-    }
-  }
 
   /** The session reports every tool call before it executes. */
   declare(sessionId: string, workspacePath: string): void {
@@ -136,9 +101,7 @@ export class AgentToolActivityRegistry {
    */
   started(sessionId: string, toolUseId: string | undefined, toolName: string, input: unknown, options: { approximate?: boolean } = {}): void {
     const session = this.sessions.get(sessionId);
-    if (!session || !toolUseId) return;
-    if (this.listeners.size) this.notify(listener => listener.started(sessionId, toolUseId, toolName, input, session.workspacePath));
-    if (session.windows.has(toolUseId)) return;
+    if (!session || !toolUseId || session.windows.has(toolUseId)) return;
     const effect = toolWriteEffect(toolName, input, session.workspacePath);
     if (effect.kind === 'none') return;
     this.prune(session);
@@ -157,8 +120,7 @@ export class AgentToolActivityRegistry {
   }
 
   /** Record a tool end. A backgrounded command stays open until its turn ends. */
-  finished(sessionId: string, toolUseId: string | undefined, outcome: ToolOutcome = 'unknown'): void {
-    if (toolUseId && this.listeners.size && this.sessions.has(sessionId)) this.notify(listener => listener.finished(sessionId, toolUseId, outcome));
+  finished(sessionId: string, toolUseId: string | undefined): void {
     const window = toolUseId ? this.sessions.get(sessionId)?.windows.get(toolUseId) : undefined;
     if (!window || window.endedAt !== undefined) return;
     if (window.effect.kind === 'unknown' && window.effect.detached) return;

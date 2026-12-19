@@ -69,22 +69,4 @@ describe('agent tool activity', () => {
     expect(r.writerEvidence('claude', '/workspace/src/new.ts', at())).toBe('edited');
     expect(r.activeSessions('/other/src/new.ts', at())).toEqual([]);
   });
-
-  it('tells listeners about declared sessions only, keeps the hook running when one throws, and stops after unsubscribe', () => {
-    const { r } = registry();
-    const calls: string[] = [];
-    r.listen({ started: () => { throw new Error('boom'); }, finished: () => undefined });
-    const stop = r.listen({
-      started: (session, tool, name, _input, workspace) => calls.push(`start ${session} ${tool} ${name} ${workspace}`),
-      finished: (session, tool, outcome) => calls.push(`end ${session} ${tool} ${outcome}`),
-    });
-    r.started('undeclared', 'x', 'Edit', { file_path: '/w/a' });
-    r.declare('claude', '/workspace');
-    r.started('claude', 'read-1', 'Read', { file_path: '/workspace/a' });
-    r.started('claude', 'edit-1', 'Edit', { file_path: '/workspace/a' });
-    r.finished('claude', 'edit-1', 'failed');
-    stop();
-    r.started('claude', 'edit-2', 'Edit', { file_path: '/workspace/a' });
-    expect(calls).toEqual(['start claude read-1 Read /workspace', 'start claude edit-1 Edit /workspace', 'end claude edit-1 failed']);
-  });
 });

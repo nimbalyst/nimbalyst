@@ -638,8 +638,7 @@ export class AgentToolHooks {
     return async (input: any, toolUseID: string | undefined, options: { signal: AbortSignal }) => {
       const toolName = input.tool_name;
       const toolInput = input.tool_input;
-      // PostToolUse runs only after the tool executed successfully.
-      if (this.sessionId) agentToolActivity.finished(this.sessionId, toolUseID, 'succeeded');
+      if (this.sessionId) agentToolActivity.finished(this.sessionId, toolUseID);
 
       // Handle Bash file operations
       if (toolName === 'Bash') {

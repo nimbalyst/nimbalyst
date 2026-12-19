@@ -186,7 +186,7 @@ async function connected(filePath?: string) {
   return { view, child };
 }
 
-it('delivers approved report rows only to the pinned live frame of the owner, for the same bytes', async () => {
+it('delivers approved report rows only to the pinned live frame of the owner, and keeps access across an edit', async () => {
   const { view, child } = await connected();
   try {
     expect(await call('dashboard:read', view.handle, 'reviews')).toEqual({ status: 'unavailable' });
@@ -209,13 +209,14 @@ it('delivers approved report rows only to the pinned live frame of the owner, fo
     env.enabled = true;
     expect(await call('dashboard:read', view.handle, 'reviews')).toMatchObject({ status: 'ok' });
 
-    // A reopened view of the same bytes reconnects; an edit does not.
+    // A reopened view reconnects, and so does one after an edit, flagged as changed.
     const again = await connected();
     expect(await call('dashboard:read', again.view.handle, 'reviews')).toMatchObject({ status: 'ok' });
+    expect((await call('dashboard:access', again.view.handle) as { aliases: Array<{ changedSinceApproval?: boolean }> }).aliases[0].changedSinceApproval).toBeUndefined();
     await writeFile(join(project, 'reports', 'queue.dashboard.html'), html.replace('Queue', 'Queue edited'));
     const edited = await connected();
-    expect(await call('dashboard:read', edited.view.handle, 'reviews')).toEqual({ status: 'unavailable' });
-    expect(await call('dashboard:access', edited.view.handle)).toMatchObject({ aliases: [{ alias: 'reviews', mode: 'none', notice: expect.stringContaining('changed') }] });
+    expect(await call('dashboard:read', edited.view.handle, 'reviews')).toMatchObject({ status: 'ok' });
+    expect(await call('dashboard:access', edited.view.handle)).toMatchObject({ aliases: [{ alias: 'reviews', mode: 'refresh', changedSinceApproval: true }] });
     await writeFile(join(project, 'reports', 'queue.dashboard.html'), html);
     for (const item of [again, edited]) mocks.handlers.get('dashboard:close')!(event, item.view.handle);
   } finally {

@@ -70,8 +70,8 @@ export interface DashboardAliasState {
   running?: boolean;
   /** Bounded output of the latest collector run that failed or timed out. */
   collectorOutput?: string;
-  /** Nimbalyst (an editor save or an agent edit) changed the page since access was approved; access was kept. */
-  changedSinceApproval?: { at: string; via: 'editor' | 'agent' };
+  /** The page's bytes changed since access was approved; access was kept. */
+  changedSinceApproval?: boolean;
   review?: DashboardReportReview;
 }
 
@@ -103,8 +103,6 @@ export interface DashboardCollectorReview {
   command?: string;
   cwd?: string | null;
   env?: Record<string, string>;
-  /** Project files the command names, bound by digest. */
-  scripts?: Array<{ path: string; digest: string }>;
   timeoutMs: number;
   problem?: string;
 }

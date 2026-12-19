@@ -35,34 +35,33 @@ it('delivers copies of approved fields only, with host metadata', () => {
   expect(shapeSnapshot({ ...report, rows: [{ ...report.rows[0], token: 'x' }] }, ['kind']).rows).toEqual([{ kind: 'pr' }]);
 });
 
-it('stores grants outside the document, bound to the exact content, and forgets them on revoke', async () => {
+it('stores grants outside the document, bound to the document and alias, and forgets them on revoke', async () => {
   const store = createDashboardGrantStore(() => join(dir, 'grants.json'));
+  const doc = { projectPath: '/p', documentPath: '/p/q.dashboard.html' };
   const grant: DashboardGrant = {
-    projectPath: '/p', documentPath: '/p/q.dashboard.html', digest: 'a'.repeat(64), alias: 'reviews',
+    ...doc, digest: 'a'.repeat(64), alias: 'reviews',
     reportPath: '/reports/reviews.json', target: 'github.com/example/demo', fields: ['kind', 'title'], intervalMs: 900_000, approvedAt: '2026-12-18T08:00:00.000Z',
   };
   await store.save(grant);
-  expect(await store.find({ projectPath: '/p', documentPath: '/p/q.dashboard.html', digest: grant.digest }, 'reviews')).toEqual(grant);
-  // Edited code, a copy or another project starts disconnected.
-  expect(await store.find({ projectPath: '/p', documentPath: '/p/q.dashboard.html', digest: 'b'.repeat(64) }, 'reviews')).toBeNull();
-  expect(await store.find({ projectPath: '/p', documentPath: '/p/copy.dashboard.html', digest: grant.digest }, 'reviews')).toBeNull();
-  expect(await store.find({ projectPath: '/other', documentPath: '/p/q.dashboard.html', digest: grant.digest }, 'reviews')).toBeNull();
-  expect(await store.hasOtherDigest({ projectPath: '/p', documentPath: '/p/q.dashboard.html', digest: 'b'.repeat(64) }, 'reviews')).toBe(true);
+  expect(await store.find(doc, 'reviews')).toEqual(grant);
+  // A copy or another project starts disconnected.
+  expect(await store.find({ projectPath: '/p', documentPath: '/p/copy.dashboard.html' }, 'reviews')).toBeNull();
+  expect(await store.find({ projectPath: '/other', documentPath: '/p/q.dashboard.html' }, 'reviews')).toBeNull();
 
   // A new approval replaces the earlier one for the same document and alias.
   await store.save({ ...grant, digest: 'b'.repeat(64) });
-  expect(await store.find({ projectPath: '/p', documentPath: '/p/q.dashboard.html', digest: grant.digest }, 'reviews')).toBeNull();
+  expect((await store.find(doc, 'reviews'))?.digest).toBe('b'.repeat(64));
 
-  await store.setVisit({ projectPath: '/p', documentPath: '/p/q.dashboard.html' }, 'reviews', '2026-12-18T09:00:00.000Z');
-  expect(await store.getVisit({ projectPath: '/p', documentPath: '/p/q.dashboard.html' }, 'reviews')).toBe('2026-12-18T09:00:00.000Z');
+  await store.setVisit(doc, 'reviews', '2026-12-18T09:00:00.000Z');
+  expect(await store.getVisit(doc, 'reviews')).toBe('2026-12-18T09:00:00.000Z');
 
-  await store.remove({ projectPath: '/p', documentPath: '/p/q.dashboard.html' }, 'reviews');
-  expect(await store.find({ projectPath: '/p', documentPath: '/p/q.dashboard.html', digest: 'b'.repeat(64) }, 'reviews')).toBeNull();
+  await store.remove(doc, 'reviews');
+  expect(await store.find(doc, 'reviews')).toBeNull();
   // The file never holds report rows.
   expect(await readFile(join(dir, 'grants.json'), 'utf8')).not.toContain('onerror');
 
   // A second store over the same file (a restart) sees what was saved.
   await store.save(grant);
   const reopened = createDashboardGrantStore(() => join(dir, 'grants.json'));
-  expect(await reopened.find({ projectPath: '/p', documentPath: '/p/q.dashboard.html', digest: grant.digest }, 'reviews')).toEqual(grant);
+  expect(await reopened.find(doc, 'reviews')).toEqual(grant);
 });

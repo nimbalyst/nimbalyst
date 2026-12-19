@@ -50,7 +50,7 @@ import type { DashboardGrantStore } from '../dashboards/dashboardGrantStore';
 import { withDashboardBootstrap } from '../dashboards/dashboardPageBootstrap';
 import { createDashboardAccess, type DashboardReportRead, type DashboardViewAccess } from '../dashboards/dashboardViewAccess';
 import type { DashboardCollectorConsent } from '../dashboards/dashboardGrantStore';
-import type { CollectorArtifacts, CollectorRunResult, DescribeResult } from '../dashboards/dashboardCollector';
+import type { CollectorRunResult, DescribeResult } from '../dashboards/dashboardCollector';
 
 export const DASHBOARD_VIEW_CSP = [
   'sandbox allow-scripts',
@@ -83,7 +83,6 @@ export interface DashboardViewDeps {
   collectors?: {
     describe: (workspacePath: string, runTarget: string) => Promise<DescribeResult>;
     run: (workspacePath: string, consent: DashboardCollectorConsent, signal: AbortSignal) => Promise<CollectorRunResult>;
-    scripts: (workspacePath: string, command: string, cwd: string | null) => Promise<CollectorArtifacts>;
   };
   extensionEnabled: () => boolean;
   /** Called after any extension enable/disable write, from any path (Settings, MCP tool). */
@@ -294,18 +293,6 @@ function sendIfCurrent(frame: DashboardFrame, channel: string, payload: unknown)
   if (isCurrent(frame)) frame.owner.send(channel, payload);
 }
 
-/**
- * Nimbalyst wrote this document and its grants now match `digest` (see
- * `dashboards/dashboardWriteAttribution.ts`). A view of those bytes that opened
- * before the grants moved picks them up; views of other bytes are unaffected.
- */
-export function reloadDashboardGrants(documentPath: string, digest: string): void {
-  for (const frame of [...frames.values()]) {
-    if (frame.documentPath !== documentPath || frame.digest !== digest || !isCurrent(frame)) continue;
-    void frame.access.reloadSaved().catch(error => console.error('[dashboardShell] reload of carried grants failed:', error));
-  }
-}
-
 export function registerDashboardViews(resolveOwner: typeof ownerForWorkspace, deps: DashboardViewDeps): void {
   ownerForWorkspace = resolveOwner;
   viewDeps = deps;
@@ -354,7 +341,6 @@ export function registerDashboardViews(resolveOwner: typeof ownerForWorkspace, d
         collectors: {
           describe: (runTarget: string) => deps.collectors!.describe(workspacePath, runTarget),
           run: (consent: DashboardCollectorConsent, signal: AbortSignal) => deps.collectors!.run(workspacePath, consent, signal),
-          scripts: (command: string, cwd: string | null) => deps.collectors!.scripts(workspacePath, command, cwd),
         },
       } : {}),
       now: deps.now ?? (() => new Date()),
