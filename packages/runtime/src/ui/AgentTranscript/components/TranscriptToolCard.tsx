@@ -4,6 +4,7 @@ import React, { useCallback, useMemo } from 'react';
 import type { TranscriptViewMessage } from '../../../ai/server/types';
 import type { ToolCallDiffLoadResult } from '../../../ai/server/transcript';
 import { MarkdownRenderer, type TranscriptFileLocation } from './MarkdownRenderer';
+import { MessageSegment } from './MessageSegment';
 import { MaterialSymbol } from '../../icons/MaterialSymbol';
 import { JSONViewer } from './JSONViewer';
 import { formatToolArguments, extractFilePathFromArgs } from '../utils/pathResolver';
@@ -72,6 +73,7 @@ const INHERITED_LIVE_WIDGETS: ReadonlySet<CustomToolWidgetComponent> = new Set<C
 export interface SubagentChildContext {
   expandedTools: ReadonlySet<string>;
   skippedQuestionIds: ReadonlySet<string>;
+  showThinking?: boolean;
   currentTeammates?: TranscriptTeammateStatus[];
 }
 
@@ -911,6 +913,24 @@ export const TranscriptToolCard = React.memo(function TranscriptToolCard({
                 </div>
                 <div className="rich-transcript-subagent-children flex flex-col gap-1 mt-2">
                   {(toolMsg.subagent?.childEvents ?? []).map((childMsg: TranscriptViewMessage, childIdx: number) => {
+                    if (childMsg.type === 'assistant_message') {
+                      return (
+                        <MessageSegment
+                          key={childMsg.id}
+                          message={childMsg}
+                          isUser={false}
+                          showToolCalls={false}
+                          showThinking={!!subagentContext?.showThinking}
+                          expandedTools={subagentContext?.expandedTools}
+                          onToggleToolExpand={onToggleTool}
+                          onOpenFile={onOpenFile}
+                          onOpenSession={onOpenSession}
+                          sessionId={sessionId}
+                          workspacePath={workspacePath}
+                          provider={shared.provider}
+                        />
+                      );
+                    }
                     const childCallId = childMsg.toolCall?.providerToolCallId;
                     return (
                       <TranscriptToolCard

@@ -340,12 +340,7 @@ export class TranscriptTransformer {
     // canonical subagent identities before the parser makes synchronous routing
     // decisions; an empty map would send child tools to the top-level transcript.
     if (afterId > 0) {
-      for (const event of await this.transcriptStore.getSessionEvents(sessionId, { eventTypes: ['subagent'] })) {
-        if (event.subagentId) {
-          subagentEventIds.set(event.subagentId, event.id);
-          toolEventIds.set(event.subagentId, event.id);
-        }
-      }
+      await this.restoreSubagents(this.transcriptStore, sessionId, toolEventIds, subagentEventIds);
     }
 
     const context: ParseContext = {
@@ -679,6 +674,9 @@ export class TranscriptTransformer {
     const subagentEventIds = new Map<string, number>();
     let eventsWritten = 0;
     let lastRawMessageId = 0;
+    if (isResume) {
+      await this.restoreSubagents(targetStore, sessionId, toolEventIds, subagentEventIds);
+    }
 
     const context: ParseContext = {
       sessionId,
@@ -715,6 +713,18 @@ export class TranscriptTransformer {
     this.rememberLastThinkingMessageId(sessionId, parser);
 
     return { lastRawMessageId, eventsWritten };
+  }
+
+  private async restoreSubagents(
+    store: ITranscriptEventStore, sessionId: string,
+    toolEventIds: Map<string, number>, subagentEventIds: Map<string, number>,
+  ): Promise<void> {
+    for (const event of await store.getSessionEvents(sessionId, { eventTypes: ['subagent'] })) {
+      if (event.subagentId) {
+        subagentEventIds.set(event.subagentId, event.id);
+        toolEventIds.set(event.subagentId, event.id);
+      }
+    }
   }
 
   private rememberLastThinkingMessageId(sessionId: string, parser: IRawMessageParser): void {

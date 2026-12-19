@@ -140,7 +140,7 @@ export class TranscriptProjector {
    * - Merging stateful event data (already in payload)
    * - Surfacing stable tool IDs for diff rendering
    */
-  static project(events: TranscriptEvent[]): TranscriptViewModel {
+  static project(events: TranscriptEvent[], snapshot: readonly TranscriptViewMessage[] = []): TranscriptViewModel {
     if (events.length === 0) {
       return { messages: [] };
     }
@@ -180,7 +180,24 @@ export class TranscriptProjector {
     }
 
     // Second pass: group events by subagent ownership
+    // A window can start receiving events after it loaded the agent card.
+    // Borrow that card only when this batch has one of its children.
+    const snapshotParents = new Map<string, TranscriptViewMessage>();
+    let borrowedParent = false;
+    for (const row of snapshot) {
+      if (row.subagent && row.subagentId) snapshotParents.set(row.subagentId, row);
+    }
     for (const msg of allMessages) {
+      if (msg.subagentId && !subagentParents.has(msg.subagentId)) {
+        const row = snapshotParents.get(msg.subagentId);
+        if (row?.subagent) {
+          const parent = { ...row, subagent: { ...row.subagent } };
+          subagentParents.set(msg.subagentId, parent);
+          subagentEvents.set(msg.subagentId, []);
+          topLevel.push(parent);
+          borrowedParent = true;
+        }
+      }
       if (msg.subagentId && subagentParents.has(msg.subagentId) && msg.type !== 'subagent') {
         subagentEvents.get(msg.subagentId)!.push(msg);
       } else {
@@ -191,10 +208,19 @@ export class TranscriptProjector {
     // Attach child events to subagent parents
     for (const [subagentId, parent] of subagentParents) {
       if (parent.subagent) {
-        parent.subagent.childEvents = subagentEvents.get(subagentId) ?? [];
+        const children = subagentEvents.get(subagentId) ?? [];
+        const previous = snapshotParents.get(subagentId)?.subagent?.childEvents;
+        if (previous?.length) {
+          const byId = new Map(previous.map(child => [child.id, child]));
+          for (const child of children) byId.set(child.id, child);
+          parent.subagent.childEvents = [...byId.values()].sort((a, b) => a.sequence - b.sequence || a.id - b.id);
+        } else {
+          parent.subagent.childEvents = children;
+        }
       }
     }
 
+    if (borrowedParent) topLevel.sort((a, b) => a.sequence - b.sequence || a.id - b.id);
     return { messages: coalesceAdjacentAssistantMessages(topLevel) };
   }
 

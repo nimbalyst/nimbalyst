@@ -104,6 +104,30 @@ function createHarness(dbMessages: TranscriptViewMessage[] = []): Harness {
 }
 
 describe('TranscriptStreamAccumulator', () => {
+  it('keeps new child messages inside a snapshotted agent across frames and parent updates', () => {
+    const owner = 'agent-call';
+    const parent: TranscriptEvent = {
+      ...makeAssistantEvent(2, ''), eventType: 'subagent', subagentId: owner,
+      payload: { agentType: 'Agent', prompt: 'Read files', status: 'running' },
+    };
+    const child = (id: number, text: string) => ({ ...makeAssistantEvent(id, text), subagentId: owner });
+    const snapshot = TranscriptProjector.project([parent, child(3, 'earlier'), makeAssistantEvent(4, 'lead reply')]).messages;
+    const h = createHarness(snapshot);
+    h.acc.apply(child(5, 'first'));
+    h.tickFrame();
+    h.acc.apply(child(6, 'second'));
+    h.tickFrame();
+    h.acc.apply(child(5, 'updated'));
+    h.acc.apply({ ...parent, payload: { ...parent.payload, status: 'completed', resultSummary: 'finished' } });
+    h.tickFrame();
+    expect(h.dbMessages.map(message => message.id)).toEqual([2, 4]);
+    expect(h.dbMessages[0].subagent?.childEvents.map(message => [message.id, message.text]))
+      .toEqual([[3, 'earlier'], [5, 'updated'], [6, 'second']]);
+    expect(h.dbMessages[0].subagent?.status).toBe('completed');
+    expect(h.dbMessages[1]).toBe(snapshot[1]);
+    expect(snapshot[0].subagent?.childEvents.map(message => message.id)).toEqual([3]);
+  });
+
   it('does not retain events for a session this window has not loaded', () => {
     // Every window receives every session's events; one that never opened the
     // session used to keep all of them (base64 tool results included) forever.
@@ -324,10 +348,9 @@ describe('TranscriptStreamAccumulator', () => {
     expect(h.dbMessages.map((m) => m.id)).toEqual([200, 201, 202, 203, 204, 205, 206]);
   });
   it('asks for a reload when the screen shows more messages than the rebuild will, and shows the reply once it lands', async () => {
-    // The window opened the session while its subagent ran, so the children
-    // streamed in without their parent and sit at top level. The rebuild nests
-    // them again and never reaches the on-screen count. External CLI ingest and
-    // blocked-agent rows send no reload of their own.
+    // Older snapshots can have children at top level. The rebuild nests them
+    // and never reaches the old row count. External CLI ingest and blocked
+    // agent rows send no reload of their own.
     const cc = (id: number, payload: Record<string, unknown>, direction: 'input' | 'output' = 'output', sessionId = 'A'): RawMessage => ({
       id, sessionId, source: 'claude-code', direction, content: JSON.stringify(payload), createdAt: new Date(id),
     });
@@ -369,6 +392,11 @@ describe('TranscriptStreamAccumulator', () => {
       await runtime.processNewMessages('A', 'claude-code');
       frame();
     }
+    const grouped = atom.get('A')!;
+    const card = grouped.find(row => row.type === 'subagent')!;
+    expect(card.subagent!.childEvents).toHaveLength(5);
+    atom.set('A', [...grouped.map(row => row === card
+      ? { ...row, subagent: { ...card.subagent!, childEvents: [] } } : row), ...card.subagent!.childEvents]);
     await runtime.getCanonicalEvents('B', 'claude-code');
     frame();
     raw.push(cc(20, { type: 'assistant', message: { id: 'm2', model: 'claude-x', content: [{ type: 'text', text: 'Audit finished: 3 issues' }] } }));

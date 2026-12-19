@@ -152,6 +152,21 @@ describe('TranscriptProjector', () => {
     expect(vm.messages[0].toolCall!.progress[1].elapsedSeconds).toBe(10);
   });
 
+  it('orders a parent from a snapshot before coalescing the next reply', () => {
+    const parent = makeEvent({ eventType: 'subagent', subagentId: 'agent', payload: { agentType: 'Agent' } });
+    const snapshot = TranscriptProjector.project([parent]).messages;
+    const { messages } = TranscriptProjector.project([
+      makeEvent({ eventType: 'assistant_message', searchableText: 'First ' }),
+      makeEvent({ eventType: 'assistant_message', subagentId: 'agent', searchableText: 'Child' }),
+      makeEvent({ eventType: 'assistant_message', searchableText: 'second' }),
+    ], snapshot);
+
+    expect(messages).toHaveLength(2);
+    expect(messages[0].subagent?.childEvents.map(child => child.text)).toEqual(['Child']);
+    expect(messages[1].text).toBe('First second');
+    expect(snapshot[0].subagent?.childEvents).toEqual([]);
+  });
+
   it('nests subagent events under subagent parent', () => {
     const events: TranscriptEvent[] = [
       makeEvent({

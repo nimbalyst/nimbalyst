@@ -40,6 +40,15 @@ function makeContext(overrides?: Partial<ParseContext>): ParseContext {
 }
 
 describe('ClaudeCodeRawParser', () => {
+  it('keeps text visible at the top level for an unknown parent tool', async () => {
+    const msg = makeRawMessage({ content: JSON.stringify({
+      type: 'assistant', parent_tool_use_id: 'unknown', message: { content: [{ type: 'text', text: 'Reply' }] },
+    }) });
+    const events = await new ClaudeCodeRawParser().parseMessage(msg, makeContext());
+    expect(events).toMatchObject([{ type: 'assistant_message', text: 'Reply' }]);
+    expect(events[0]).not.toHaveProperty('subagentId', 'unknown');
+  });
+
   describe('input messages', () => {
     it('parses user prompt from { prompt: "..." } format', async () => {
       const parser = new ClaudeCodeRawParser();
