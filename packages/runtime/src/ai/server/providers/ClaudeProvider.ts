@@ -17,6 +17,7 @@ import {
 } from '../types';
 import { CLAUDE_MODELS, DEFAULT_MODELS } from '../../modelConstants';
 import { buildUserMessageAddition } from './documentContextUtils';
+import { decodeJsonStringPrefix } from './jsonStringFragment';
 
 const LOG_PREVIEW_LENGTH = 400;
 
@@ -531,13 +532,9 @@ export class ClaudeProvider extends BaseAIProvider {
                   if (rawContent.length > streamContentBuffer.length) {
                     const newRawContent = rawContent.substring(streamContentBuffer.length);
 
-                    // Unescape the new content
-                    const unescapedContent = newRawContent
-                      .replace(/\\n/g, '\n')
-                      .replace(/\\r/g, '\r')
-                      .replace(/\\t/g, '\t')
-                      .replace(/\\"/g, '"')
-                      .replace(/\\\\/g, '\\');
+                    // Decode up to the last complete escape; an escape split
+                    // across fragments is decoded once the rest arrives.
+                    const { text: unescapedContent, consumed } = decodeJsonStringPrefix(newRawContent);
 
                     if (unescapedContent.length > 0) {
                       console.log('[ClaudeProvider] 📝 Streaming content:', unescapedContent.substring(0, 30));
@@ -548,7 +545,7 @@ export class ClaudeProvider extends BaseAIProvider {
                       };
 
                       // Update how much we've sent
-                      streamContentBuffer = rawContent;
+                      streamContentBuffer = rawContent.substring(0, streamContentBuffer.length + consumed);
                     }
                   }
                 }

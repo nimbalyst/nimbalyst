@@ -156,6 +156,29 @@ describe('ClaudeProvider through actual SDK MessageStream', () => {
     expect(rest).toEqual([{ type: 'complete', isComplete: true }]);
   });
 
+  it('streams escaped backslashes, quotes and \\u escapes exactly, even when a fragment splits one', async () => {
+    const instance = await provider();
+    const json = String.raw`{"content": "Path C:\\new and \\nabla, dash \u2014, quote \" end"}`;
+    const cutA = json.indexOf(String.raw`C:\\`) + 3;
+    const cutB = json.indexOf(String.raw`\u20`) + 4;
+    const toolWire = [
+      { type: 'message_start', message: { id: 'fixture-message', type: 'message', role: 'assistant', model: 'fixture-model', content: [], stop_reason: null, stop_sequence: null, usage } },
+      { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tool-1', name: 'streamContent', input: {} } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: json.slice(0, cutA) } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: json.slice(cutA, cutB) } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: json.slice(cutB) } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 4 } },
+      { type: 'message_stop' },
+    ].map(frame).join('');
+    respond = () => response(requests.length === 1 ? toolWire : frames('done'));
+
+    const chunks = await collect(instance.sendMessage('write'));
+
+    const streamed = chunks.filter((c: any) => c.type === 'stream_edit_content').map((c: any) => c.content).join('');
+    expect(streamed).toBe(JSON.parse(json).content);
+  });
+
   it('ends an open streaming edit without emitting buffered content after Stop', async () => {
     const instance = await provider();
     respond = () => response(frames('first', 'tool_use', 'streamContent'));
