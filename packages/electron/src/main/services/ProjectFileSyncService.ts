@@ -131,7 +131,8 @@ export class ProjectFileSyncService {
    * latest look that noted it, by project and syncId. While one stands, a delete planned for any other version of
    * the doc is refused: `fileDelete` carries no version and would remove it. A write ends its own version and those
    * noted by looks that began no later than its own; a version found here, or a push the server says it holds, ends
-   * only its own; a push the server just stored, a baseline that goes, a server delete or a disconnect end them all.
+   * only its own; a push the server just stored ends its own and those noted before it was sent; a baseline that
+   * goes, a server delete or a disconnect end them all.
    */
   private unwritten = new Map<string, Map<string, number>>();
   /** Remote versions already kept as a conflict copy in this app run, by project, syncId and content hash. */
@@ -497,6 +498,7 @@ export class ProjectFileSyncService {
       // and the push below is what the server gets.
       this.supersedeHeldDelete(encryptedProjectId, syncId);
 
+      const sentAt = this.messageSeq;
       const outcome = await this.provider.pushFileContent(
         encryptedProjectId,
         syncId,
@@ -508,7 +510,7 @@ export class ProjectFileSyncService {
 
       // Content the server stored is the agreed baseline (durable so the
       // conflict guard survives a restart).
-      await this.setBaselinesForStored(encryptedProjectId, outcome, [{ syncId, content, lastModifiedAt: Math.floor(stat.mtimeMs) }]);
+      await this.setBaselinesForStored(encryptedProjectId, outcome, [{ syncId, content, lastModifiedAt: Math.floor(stat.mtimeMs) }], sentAt);
       await this.recordDiskStamps(encryptedProjectId, [{ syncId, stamp }]);
     } catch (err) {
       logger.main.error(`[ProjectFileSync] Failed to push file save:`, err);
@@ -829,12 +831,13 @@ export class ProjectFileSyncService {
       if (filesToPush.length > 0 && (await this.localCopies.rootVerified(cache.workspacePath)) && live()) {
         const networkStart = Date.now();
         // Asked again per doc once encrypted, right before the send.
+        const sentAt = this.messageSeq;
         const outcome = await this.provider!.pushFileBatch(projectId, filesToPush, { stillValid: (syncId) => !overtaken(syncId) });
         // The server requested these because the client's copy was newer; once
         // it stores them, both sides agree on the local content. Advance the
         // baseline so a later legitimate remote edit isn't wrongly rejected as
         // locally-diverged.
-        await this.setBaselinesForStored(projectId, outcome, filesToPush);
+        await this.setBaselinesForStored(projectId, outcome, filesToPush, sentAt);
         logger.main.info(`[ProjectFileSync] Pushed ${filesToPush.length} files to server (${outcome.stored.length} stored, ${outcome.rejected.length} rejected, ${outcome.unconfirmed.length} unconfirmed, ${outcome.cancelled?.length ?? 0} overtaken) in ${Date.now() - networkStart}ms`);
       }
     }
@@ -1296,9 +1299,9 @@ export class ProjectFileSyncService {
    * it survives a restart.
    *
    * @param ends which recorded unwritten versions of the doc it ends (see
-   *   `unwritten`): all of them (a push the server just stored, a first sweep),
-   *   only its own (`'own'`), or its own and those noted by looks that began no
-   *   later than `notedBy` (a write).
+   *   `unwritten`): all of them (a first sweep), only its own (`'own'`), or its
+   *   own and those noted by looks that began no later than `notedBy` (a write,
+   *   or a push the server just stored, by when it was sent).
    */
   private async setBaseline(
     projectId: string, syncId: string, contentHash: string, mtime: number, ends: 'all' | 'own' | { notedBy: number } = 'all',
@@ -1327,15 +1330,22 @@ export class ProjectFileSyncService {
     }
   }
 
-  /** A push only moves the baseline for files the server confirmed it stored (NIM-7337). */
+  /**
+   * A push only moves the baseline for files the server confirmed it stored (NIM-7337).
+   *
+   * @param sentAt the `messageSeq` when the push was sent. The push replaced on the server only the versions offered
+   *   before it, so it ends those records and its own; a version offered while it was in flight (a batch can wait on
+   *   later frames) may be newer than it on the server and stays recorded.
+   */
   private async setBaselinesForStored(
     projectId: string,
     outcome: ProjectFilePushOutcome,
     files: Array<{ syncId: string; content: string; lastModifiedAt: number }>,
+    sentAt: number,
   ): Promise<void> {
     const stored = storedSyncIds(outcome);
     for (const f of files) {
-      if (stored.has(f.syncId)) await this.setBaseline(projectId, f.syncId, this.sha256(f.content), f.lastModifiedAt);
+      if (stored.has(f.syncId)) await this.setBaseline(projectId, f.syncId, this.sha256(f.content), f.lastModifiedAt, { notedBy: sentAt });
     }
   }
 
@@ -1436,6 +1446,7 @@ export class ProjectFileSyncService {
       // encrypted, right before it is sent: a newer message may come meanwhile.
       if (!stillCurrent()) return;
       const title = projectSyncTitle(filePath);
+      const sentAt = this.messageSeq;
       const outcome = await this.provider.pushFileContent(
         projectId,
         syncId,
@@ -1445,7 +1456,7 @@ export class ProjectFileSyncService {
         Math.floor(stat.mtimeMs),
         { stillValid: stillCurrent },
       );
-      await this.setBaselinesForStored(projectId, outcome, [{ syncId, content, lastModifiedAt: Math.floor(stat.mtimeMs) }]);
+      await this.setBaselinesForStored(projectId, outcome, [{ syncId, content, lastModifiedAt: Math.floor(stat.mtimeMs) }], sentAt);
     } catch (err) {
       logger.main.error(`[ProjectFileSync] Failed to re-push local file: ${filePath}`, err);
     }

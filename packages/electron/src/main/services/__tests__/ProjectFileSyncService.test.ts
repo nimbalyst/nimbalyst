@@ -4345,5 +4345,36 @@ describe('ProjectFileSyncService with a synced doc it cannot read', () => {
       expect(await write(B)).toBe('written');
       expect(unwrittenOf(a.syncId)).toBeUndefined();
     });
+
+    it('a push the server stored ends only the records noted before it was sent: a newer B that could not be read here meanwhile is not deleted by a later offer of the pushed version', async () => {
+      const a = await seed(path.join('docs', 'a.md'), 'A0\n');
+      const L = 'L edited here\n';
+      await writeFile(a.abs, L);
+      // The needFromClient push of L is in flight (later frames pending) until finish().
+      let sent!: () => void;
+      const pushSent = new Promise<void>((resolve) => { sent = resolve; });
+      let finish!: () => void;
+      const pushHeld = new Promise<void>((resolve) => { finish = resolve; });
+      provider.pushFileBatch.mockImplementationOnce(async (projectId: string, files: Array<{ syncId: string }>) => {
+        sent();
+        await pushHeld;
+        return ackBatch(projectId, files);
+      });
+      const fromResponse = respond({ needFromClient: [a.syncId] });
+      await pushSent;
+      // The phone's newer B arrives meanwhile, and the local copy cannot be read, so B is recorded unwritten.
+      const B = phoneB(a.rel);
+      failFs('readFile', (p) => p === a.abs, 'EACCES');
+      expect(await write(B)).toBe('unknown-local');
+      expect([...(unwrittenOf(a.syncId)?.keys() ?? [])]).toEqual([B.contentHash]);
+      finish();
+      await fromResponse;
+      expect([...(unwrittenOf(a.syncId)?.keys() ?? [])]).toEqual([B.contentHash]);
+      // Removed here with no unlink reaching sync, then a delayed offer of L, the version this desktop pushed.
+      fsMock.spies.readFile.mockImplementation(fsMock.real.readFile);
+      await rm(a.abs);
+      await respond({ newFiles: [offer(a.rel, L)] });
+      expect(provider.deleteFile).not.toHaveBeenCalled();
+    });
   });
 });
