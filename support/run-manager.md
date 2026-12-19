@@ -2,7 +2,7 @@
 
 Run Manager keeps the long-running processes of a project (a dev server, an API, a worker, a watcher) in one place: you see whether each is up, start, stop or restart it with one click, and open its log. Agents get the same controls, so "restart the server and tell me if it came back" works without copying output around.
 
-Run Manager is a built-in extension that appears only when developer mode is on (Settings > Advanced). You can turn it off in Settings > Extensions.
+Run Manager is a built-in extension that is on for every project you trust. You can turn it off in Settings > Extensions.
 
 ## Open the Runs panel
 
@@ -60,7 +60,9 @@ Nimbalyst reloads the file when it changes. A target with a mistake is skipped a
 - **Logs** opens the target's terminal tab. The **Runs** tab at the left of the terminal panel leads back.
 - A target that exits before it is ready, or exits with a non-zero code, is **crashed**; the exit code is shown.
 
-Nothing starts by itself. Nimbalyst stops every run when you quit, restart or update it, close the project, or turn the extension or developer mode off. At quit a run gets 2 seconds to exit before SIGKILL. If Nimbalyst crashes or is force-quit, runs are not stopped; a target with a port shows as **external** the next time.
+A dashboard can run a target in the background to refresh a report (see the dashboards collectors README). That run has no terminal tab, and while it is in progress the Runs panel refuses to start the same target. If some of its processes survive SIGKILL, the target is blocked: the panel and the dashboard refuse to start it, saying it could not be stopped, until Nimbalyst sees those processes gone, you close and reopen the project, or you restart Nimbalyst. Background dashboard runs are not available on Windows yet; there the dashboard only rereads the report.
+
+Nothing starts by itself. Nimbalyst stops a run, including a dashboard's background collector run, when you quit, restart or update it, close the project, or turn the extension off: SIGTERM to the run's process group, then SIGKILL. At quit a run gets 2 seconds to exit before SIGKILL. Not covered: a process that moved itself out of the group (for example with `setsid`), and any run when Nimbalyst crashes or is force-quit. A target with a port then shows as **external** the next time.
 
 ## A process you started somewhere else
 

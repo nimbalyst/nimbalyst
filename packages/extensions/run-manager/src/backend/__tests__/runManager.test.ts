@@ -10,7 +10,7 @@ import type {
   BackendTerminalOutputChunk,
   CreateCommandTerminalOptions,
 } from '@nimbalyst/extension-sdk';
-import { RunManager, type RunManagerDeps } from '../runManager';
+import { BACKGROUND_OUTPUT_LIMIT, RunManager, STOP_GRACE_MS, type RunManagerDeps } from '../runManager';
 import { createRunToolHandlers, targetFromConfigureParams } from '../runTools';
 
 interface FakeTerminal extends BackendCommandTerminal {
@@ -632,3 +632,232 @@ describe('agent tools', () => {
     ).toEqual({ id: 'web', name: 'Web', command: 'vite', port: 4000, url: 'http://localhost:4000' });
   });
 });
+
+describe('runOnce (host-only, headless host command, for dashboard collectors)', () => {
+  const plain = { command: 'node watch.js', cwd: null, env: {} };
+
+  interface FakeRun {
+    options: CreateCommandTerminalOptions;
+    stops: number;
+    disposed: number;
+    /** What a stop reports; `exitOnStop` delivers the exit first. */
+    stopResult: { escalated: boolean; groupGone: boolean };
+    exitOnStop: boolean;
+    /** A stop that never answers, so only the stop bound ends the wait. */
+    stopNever?: boolean;
+    emit: (data: string) => void;
+    exit: (exit: { exitCode: number; signal?: number; groupGone?: boolean; leftovers?: boolean }) => void;
+  }
+  let runs: FakeRun[];
+  let createDelay: number;
+
+  async function loadedHeadless(): Promise<RunManager> {
+    configText = JSON.stringify(CONFIG);
+    const manager = makeManager({
+      terminals: {
+        createCommandTerminal: async (options) => {
+          if (!(options as { headless?: boolean }).headless) {
+            const terminal = makeTerminal(options);
+            terminals.push(terminal);
+            return terminal;
+          }
+          if (createDelay) await new Promise<void>((resolve) => timers.push({ at: time + createDelay, resolve }));
+          const outputs = new Set<(chunk: { data: string; cursor: number }) => void>();
+          const exitsHandlers = new Set<(exit: any) => void>();
+          let done: any;
+          const run: FakeRun = {
+            options, stops: 0, disposed: 0, stopResult: { escalated: false, groupGone: true }, exitOnStop: true,
+            emit: (data) => { for (const handler of outputs) handler({ data, cursor: 0 }); },
+            exit: (exit) => { if (done) return; done = { groupGone: true, ...exit }; for (const handler of exitsHandlers) handler(done); },
+          };
+          runs.push(run);
+          return {
+            id: `headless-${runs.length}`, pid: 7000 + runs.length,
+            onOutput: (handler) => { outputs.add(handler); return () => outputs.delete(handler); },
+            onExit: (handler) => { if (done) handler(done); else exitsHandlers.add(handler); return () => exitsHandlers.delete(handler); },
+            kill: async () => {},
+            stop: async () => {
+              run.stops += 1;
+              if (run.stopNever) return new Promise<never>(() => {});
+              if (run.exitOnStop && run.stopResult.groupGone) run.exit({ exitCode: 143, signal: 15 });
+              return run.stopResult;
+            },
+            read: async () => ({ text: '', cursor: 0, truncated: false, gap: false }),
+            reveal: async () => {},
+            setStatus: async () => {},
+            dispose: async () => { run.disposed += 1; },
+          } as BackendCommandTerminal;
+        },
+      },
+    });
+    await manager.reloadConfig();
+    return manager;
+  }
+
+  beforeEach(() => {
+    runs = [];
+    createDelay = 0;
+  });
+
+  it('runs a headless host command (no tab, not pinned), waits for its exit, and disposes the handle', async () => {
+    const manager = await loadedHeadless();
+    const pending = manager.runOnce('plain', plain, 60_000, 'a');
+    await advance(10);
+    expect(runs).toHaveLength(1);
+    expect(runs[0].options).toMatchObject({ command: 'node watch.js', headless: true });
+    expect(runs[0].options.pinned).toBeFalsy();
+    expect(runs[0].options.panelId).toBeUndefined();
+    expect(manager.isRunningInBackground('plain')).toBe(true);
+    await expect(manager.start('plain')).rejects.toThrow(/background/);
+    runs[0].emit('\x1b[32mwrote report\x1b[0m\n');
+    runs[0].exit({ exitCode: 0 });
+    expect(await pending).toEqual({ status: 'succeeded', exitCode: 0 });
+    await advance(10);
+    expect(runs[0].disposed).toBe(1);
+    expect(terminals).toHaveLength(0);
+    expect(manager.lastBackgroundOutput('plain')).toMatchObject({ output: 'wrote report\n', exitCode: 0 });
+  });
+
+  it('fails a run whose leader left processes behind, even with exit code 0', async () => {
+    const manager = await loadedHeadless();
+    const pending = manager.runOnce('plain', plain, 60_000, 'a');
+    await advance(10);
+    runs[0].exit({ exitCode: 0, leftovers: true });
+    expect(await pending).toMatchObject({ status: 'failed', message: expect.stringContaining('left processes running') });
+  });
+
+  it('keeps a blocked state after a stop that could not end the group, and starts no other run until it is gone', async () => {
+    const manager = await loadedHeadless();
+    runs = [];
+    const pending = manager.runOnce('plain', plain, 5_000, 'a');
+    await advance(10);
+    runs[0].stopResult = { escalated: true, groupGone: false };
+    await advance(6_000);
+    expect(await pending).toMatchObject({ status: 'timed-out', message: expect.stringContaining('survived') });
+    expect(manager.isRunningInBackground('plain')).toBe(true);
+    expect(await manager.runOnce('plain', plain, 5_000, 'b')).toMatchObject({ status: 'failed', message: expect.stringContaining('survived') });
+    expect(runs).toHaveLength(1);
+    await expect(manager.start('plain')).rejects.toThrow(/could not be stopped/);
+    // A blocked target is never recovered inside runOnce: no second stop, no new run,
+    // even when a stop would now succeed.
+    runs[0].stopResult = { escalated: true, groupGone: true };
+    const stops = runs[0].stops;
+    expect(await manager.runOnce('plain', plain, 60_000, 'c')).toMatchObject({ status: 'failed', message: expect.stringContaining('Close and reopen the project') });
+    await advance(10);
+    expect(runs).toHaveLength(1);
+    expect(runs[0].stops).toBe(stops);
+  });
+
+  it('refuses concurrent runs of a blocked target, and a cancel right after one, without creating a command', async () => {
+    const manager = await loadedHeadless();
+    const pending = manager.runOnce('plain', plain, 5_000, 'a');
+    await advance(10);
+    runs[0].stopResult = { escalated: true, groupGone: false };
+    await advance(6_000);
+    await pending;
+    runs[0].stopResult = { escalated: true, groupGone: true };
+    const both = Promise.all([manager.runOnce('plain', plain, 60_000, 'b'), manager.runOnce('plain', plain, 60_000, 'c')]);
+    await advance(10);
+    for (const result of await both) expect(result).toMatchObject({ status: 'failed', message: expect.stringContaining('could not be stopped') });
+    const cancelled = manager.runOnce('plain', plain, 60_000, 'd');
+    manager.cancelRun('d');
+    await advance(10);
+    expect(await cancelled).toMatchObject({ status: 'failed' });
+    expect(runs).toHaveLength(1);
+  });
+
+  it('releases a target blocked by the stop bound when the host later reports the group gone', async () => {
+    const manager = await loadedHeadless();
+    const pending = manager.runOnce('plain', plain, 5_000, 'a');
+    await advance(10);
+    runs[0].stopNever = true;
+    await advance(5_000 + STOP_GRACE_MS + 3_100);
+    expect(await pending).toMatchObject({ message: expect.stringContaining('survived') });
+    expect(manager.isRunningInBackground('plain')).toBe(true);
+    runs[0].exit({ exitCode: 137, signal: 9, groupGone: true });
+    expect(manager.isRunningInBackground('plain')).toBe(false);
+    const next = manager.runOnce('plain', plain, 60_000, 'b');
+    await advance(10);
+    expect(runs).toHaveLength(2);
+    runs[1].exit({ exitCode: 0 });
+    expect(await next).toEqual({ status: 'succeeded', exitCode: 0 });
+  });
+
+  it('reports non-zero exits with output, and refuses a command that is not the approved one', async () => {
+    const manager = await loadedHeadless();
+    const pending = manager.runOnce('plain', plain, 60_000, 'a');
+    await advance(10);
+    runs[0].emit('boom\n');
+    runs[0].exit({ exitCode: 2 });
+    expect(await pending).toMatchObject({ status: 'failed', exitCode: 2, logs: 'boom' });
+    expect(await manager.runOnce('plain', { ...plain, command: 'node other.js' }, 60_000)).toMatchObject({ status: 'changed' });
+    expect(await manager.runOnce('ghost', plain, 60_000)).toMatchObject({ status: 'failed' });
+    expect(runs).toHaveLength(1);
+  });
+
+  it('stops at the deadline and resolves only after the exit; stops a command created after the deadline', async () => {
+    const manager = await loadedHeadless();
+    const pending = manager.runOnce('plain', plain, 5_000, 'a');
+    await advance(10);
+    runs[0].emit('still going\n');
+    await advance(6_000);
+    expect(runs[0].stops).toBe(1);
+    expect(await pending).toMatchObject({ status: 'timed-out', logs: 'still going' });
+    expect(manager.isRunningInBackground('plain')).toBe(false);
+
+    createDelay = 8_000;
+    const late = manager.runOnce('plain', plain, 5_000, 'b');
+    await advance(5_500);
+    expect(runs).toHaveLength(1);
+    await advance(3_000);
+    expect(runs).toHaveLength(2);
+    expect(runs[1].stops).toBe(1);
+    expect(await late).toMatchObject({ status: 'timed-out' });
+    expect(manager.isRunningInBackground('plain')).toBe(false);
+  });
+
+  it('honors a cancel that arrives before the run registers, and joins without stopping runs it did not start', async () => {
+    const manager = await loadedHeadless();
+    manager.cancelRun('early');
+    expect(await manager.runOnce('plain', plain, 60_000, 'early')).toEqual({ status: 'cancelled' });
+    expect(runs).toHaveLength(0);
+
+    const first = manager.runOnce('plain', plain, 60_000, 'a');
+    const second = manager.runOnce('plain', plain, 60_000, 'b');
+    await advance(10);
+    expect(runs).toHaveLength(1);
+    manager.cancelRun('a');
+    expect(await first).toEqual({ status: 'cancelled' });
+    expect(runs[0].stops).toBe(0);
+    manager.cancelRun('b');
+    await advance(10);
+    expect(await second).toEqual({ status: 'cancelled' });
+    expect(runs[0].stops).toBe(1);
+
+    await manager.start('plain');
+    const joined = manager.runOnce('plain', plain, 60_000, 'c');
+    await advance(500);
+    manager.cancelRun('c');
+    await advance(300);
+    expect(await joined).toEqual({ status: 'cancelled' });
+    expect(terminals[0].stopCalls).toHaveLength(0);
+  });
+
+  it('keeps only the latest run\'s bounded output across many runs', async () => {
+    const manager = await loadedHeadless();
+    for (let index = 0; index < 30; index++) {
+      const pending = manager.runOnce('plain', plain, 60_000, `r${index}`);
+      await advance(10);
+      runs[index].emit(''.padEnd(BACKGROUND_OUTPUT_LIMIT, 'x'));
+      runs[index].emit(`${index}:tail\n`);
+      runs[index].exit({ exitCode: 0 });
+      await pending;
+      await advance(10);
+    }
+    const last = manager.lastBackgroundOutput('plain')!;
+    expect(last.output.length).toBeLessThanOrEqual(BACKGROUND_OUTPUT_LIMIT);
+    expect(last.output.endsWith('29:tail\n')).toBe(true);
+    expect(runs.every((run) => run.disposed === 1)).toBe(true);
+  });
+});
+

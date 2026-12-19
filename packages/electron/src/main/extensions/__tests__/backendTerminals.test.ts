@@ -491,3 +491,151 @@ describe('commandShellInvocation', () => {
     });
   });
 });
+
+/**
+ * Headless commands (dashboard collector runs): no tab, no renderer surface,
+ * real processes and real process-group signals. The host owns them like any
+ * command terminal, and reports the exit only once the whole group is gone.
+ */
+describe('headless commands (real processes)', () => {
+  const realOwner = () => ({ extensionId: 'com.example.runs', moduleId: 'core', workspacePath: workspace });
+  const exits: any[] = [];
+  const inserted: string[] = [];
+
+  function alive(pid: number): boolean {
+    try {
+      process.kill(-pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function installHeadlessHost(overrides: Partial<Parameters<typeof installBackendTerminalsHost>[0]> = {}) {
+    installBackendTerminalsHost({
+      manager: {
+        createProcessTerminal: async () => { throw new Error('a headless command must not open a PTY tab'); },
+        getOutputState: () => null,
+        isTerminalActive: () => false,
+        destroyTerminal: async () => {},
+      },
+      store: {
+        getWorkspaceTerminalState: () => ({ terminals: {}, tabOrder: [] }),
+        insertTerminalInstance: (_ws, terminal) => { inserted.push(terminal.id); return terminal; },
+        updateTerminalInstance: () => undefined,
+        deleteTerminalInstance: () => {},
+        setActiveTerminal: () => {},
+      },
+      baseEnv: () => ({ ...process.env, SHELL: '/bin/sh' }),
+      broadcast: () => {},
+      ...overrides,
+    });
+  }
+
+  beforeEach(() => {
+    _resetBackendTerminals();
+    exits.length = 0;
+    inserted.length = 0;
+    installHeadlessHost();
+    setBackendTerminalEventSink((_owner, event, payload) => {
+      if (event.endsWith('exit')) exits.push({ ...(payload as object), at: Date.now() });
+    });
+  });
+
+  describe('key reservation and platform (injected spawn)', () => {
+    let spawns: Array<{ resolve: (pid: number) => void; reject: (error: Error) => void }>;
+    const create = (key = 'collector', workspacePath = workspace) =>
+      dispatchBackendTerminalsOp({ ...realOwner(), workspacePath }, 'create', { key, title: key, command: 'true', headless: true });
+
+    beforeEach(() => {
+      spawns = [];
+      installHeadlessHost({
+        spawnHeadless: () => {
+          let resolve!: (pid: number) => void;
+          let reject!: (error: Error) => void;
+          const started = new Promise<number>((res, rej) => { resolve = res; reject = rej; });
+          spawns.push({ resolve, reject });
+          return { started };
+        },
+      });
+    });
+
+    async function settled(count: number) {
+      for (let i = 0; i < 20 && spawns.length < count; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+
+    it('refuses a second create for the same key while the first is still starting, and releases the key when the start fails', async () => {
+      const first = create();
+      const second = create();
+      await expect(second).rejects.toThrow(/still running/);
+      await settled(1);
+      expect(spawns).toHaveLength(1);
+      spawns[0].reject(new Error('spawn failed'));
+      await expect(first).rejects.toThrow(/spawn failed/);
+      const third = create();
+      await settled(2);
+      expect(spawns).toHaveLength(2);
+      spawns[1].reject(new Error('done'));
+      await expect(third).rejects.toThrow(/done/);
+    });
+
+    it('does not refuse a different key, or the same key in another workspace', async () => {
+      const other = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'backend-terminals-other-')));
+      try {
+        const pending = [create(), create('another'), create('collector', other)];
+        await settled(3);
+        expect(spawns).toHaveLength(3);
+        for (const spawn of spawns) spawn.reject(new Error('done'));
+        for (const result of pending) await expect(result).rejects.toThrow(/done/);
+      } finally {
+        fs.rmSync(other, { recursive: true, force: true });
+      }
+    });
+
+    it('refuses headless commands on Windows without spawning', async () => {
+      installHeadlessHost({ platform: 'win32', spawnHeadless: () => { spawns.push({ resolve: () => {}, reject: () => {} }); return { started: Promise.resolve(4242) }; } });
+      await expect(create()).rejects.toThrow(/not available on Windows/);
+      expect(spawns).toHaveLength(0);
+    });
+  });
+
+  async function startHeadless(command: string) {
+    return (await dispatchBackendTerminalsOp(realOwner(), 'create', { key: 'collector', title: 'Collector', command, headless: true })) as { terminalId: string; pid: number };
+  }
+
+  async function waitFor(check: () => boolean, ms = 8000) {
+    const until = Date.now() + ms;
+    while (!check()) {
+      if (Date.now() > until) throw new Error('timed out');
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+
+  it('reports the exit only after a worker the leader left behind is gone, and opens no tab', async () => {
+    const { terminalId, pid } = await startHeadless('sleep 30 & echo started; exit 0');
+    await waitFor(() => exits.length > 0);
+    expect(alive(pid)).toBe(false);
+    expect(exits[0]).toMatchObject({ terminalId, exitCode: 0, leftovers: true, groupGone: true });
+    expect(inserted).toEqual([]);
+    const read = (await dispatchBackendTerminalsOp(realOwner(), 'read', { terminalId })) as { text: string };
+    expect(read.text).toContain('started');
+  }, 15_000);
+
+  it('escalates to SIGKILL for a command that ignores SIGTERM, and stays owned until the group is gone', async () => {
+    const { terminalId, pid } = await startHeadless("trap '' TERM; sleep 30; sleep 30");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const result = await dispatchBackendTerminalsOp(realOwner(), 'stop', { terminalId, graceMs: 300 });
+    expect(result).toMatchObject({ escalated: true, groupGone: true });
+    expect(alive(pid)).toBe(false);
+    await waitFor(() => exits.length > 0);
+    expect(exits[0]).toMatchObject({ terminalId, groupGone: true });
+  }, 15_000);
+
+  it('stops a running headless command when its module stops, and refuses a second run under the same key while one is live', async () => {
+    const { terminalId, pid } = await startHeadless('sleep 30');
+    await expect(startHeadless('sleep 30')).rejects.toThrow(/still running/);
+    await stopBackendTerminalsForModule('com.example.runs', 'core', workspace);
+    expect(alive(pid)).toBe(false);
+    await expect(dispatchBackendTerminalsOp(realOwner(), 'read', { terminalId })).rejects.toThrow(/Unknown terminal/);
+  }, 15_000);
+});

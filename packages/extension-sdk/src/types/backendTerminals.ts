@@ -48,6 +48,16 @@ export interface CreateCommandTerminalOptions {
    * tab belongs to. The terminal panel shows a tab that returns to it.
    */
   panelId?: string;
+  /**
+   * Run without a tab or any renderer surface (a background job). The host still owns
+   * the process group and stops it with the module or at quit. `title`, `pinned` and
+   * `panelId` are ignored, `reveal` and `setStatus` do nothing, `read` returns the
+   * latest 64 KB of output, and the exit is reported only once the whole process group
+   * is gone (see `BackendTerminalExit.groupGone`). One live headless command per key.
+   * Not available on Windows yet: the create is refused there, because the host cannot
+   * confirm that a whole process tree is gone.
+   */
+  headless?: boolean;
 }
 
 export interface BackendTerminalOutputChunk {
@@ -61,6 +71,13 @@ export interface BackendTerminalExit {
   exitCode: number;
   /** Number of the signal that ended the shell, when a signal did (15 for SIGTERM). */
   signal?: number;
+  /**
+   * Headless commands only. `true`: no process of the group is left. `false`: the host
+   * could not end the group, even with SIGKILL; it keeps it owned and stops it again at quit.
+   */
+  groupGone?: boolean;
+  /** Headless commands only: the shell exited while processes it started were still running; the host stopped them. */
+  leftovers?: boolean;
 }
 
 export interface BackendTerminalReadOptions {
