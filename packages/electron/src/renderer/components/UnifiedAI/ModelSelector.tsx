@@ -24,6 +24,7 @@ import { setWindowModeAtom } from '../../store/atoms/windowMode';
 import { navigateToSettingsAtom } from '../../store/atoms/settingsNavigation';
 import { agentReadinessByIdAtom, readinessIdForProvider } from '../../store/atoms/agentReadiness';
 import { modelCatalogChangeAtom } from '../../store/atoms/modelCatalogAtoms';
+import { sessionStoreAtom } from '../../store/atoms/sessions';
 import type { SettingsCategory } from '../Settings/SettingsSidebar';
 import { AlphaBadge } from '../common/AlphaBadge';
 import { HelpTooltip } from '../../help';
@@ -32,15 +33,14 @@ import { useMenuTypeahead } from '../../hooks/useMenuTypeahead';
 
 const ALPHA_PROVIDERS = new Set(['opencode', 'copilot-cli', 'grok-build', 'cursor-agent', 'antigravity-gemini-agent']);
 
-interface Model {
-  id: string;
-  name: string;
+interface Model extends Pick<AIModel, 'id' | 'name' | 'supportsCodexFast'> {
   provider: string;
 }
 
 type ProviderType = 'agent' | 'model';
 
 interface ModelSelectorProps {
+  sessionId?: string;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   currentModel: string;  // Full provider:model ID
@@ -64,7 +64,60 @@ interface ModelSelectorProps {
   onKeyboardDismiss?: () => void;
 }
 
+function CodexSpeed({ sessionId, model }: { sessionId: string; model?: Model }) {
+  const session = useAtomValue(sessionStoreAtom(sessionId));
+  const tier = session?.metadata?.codexServiceTier;
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const selected = tier === 'priority' || tier === 'default' ? tier : '';
+  // Hidden models are absent from the picker but can still run with the
+  // saved tier. Let the user clear it without offering unverified speeds.
+  if (model ? !model.supportsCodexFast : !selected) return null;
+
+  async function save(value: string) {
+    setSaving(true);
+    setFailed(false);
+    try {
+      // The session-updated broadcast updates the picker in every open window.
+      const result = await window.electronAPI.invoke('sessions:update-session-metadata', sessionId, {
+        codexServiceTier: value || null,
+      });
+      if (!result?.success) setFailed(true);
+    } catch {
+      setFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <label className="codex-speed inline-flex items-center gap-1 text-[11px] font-medium text-[var(--nim-text-muted)]">
+      Speed
+      <select
+        aria-label="Codex speed for this session"
+        title="Applies to all new turns in this session, including queued prompts. Config follows the Codex thread setting. Fast may increase usage."
+        className="codex-speed-select rounded-xl px-1 py-[3px] cursor-pointer bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)]"
+        value={selected}
+        disabled={saving || !session}
+        onChange={event => void save(event.target.value)}
+      >
+        <option value="">Config</option>
+        {model ? (
+          <>
+            <option value="default">Standard</option>
+            <option value="priority">Fast</option>
+          </>
+        ) : (
+          <option value={selected} disabled>{selected === 'priority' ? 'Fast' : 'Standard'} (saved)</option>
+        )}
+      </select>
+      {failed && <span role="alert">Speed not saved</span>}
+    </label>
+  );
+}
+
 export function ModelSelector({
+  sessionId,
   open,
   onOpenChange,
   currentModel,
@@ -419,7 +472,7 @@ export function ModelSelector({
   }
 
   return (
-    <div className="model-selector inline-block">
+    <div className="model-selector inline-flex items-center gap-1">
       <button
         ref={refs.setReference}
         className="model-selector-button flex items-center gap-1 px-2 py-[3px] rounded-xl text-[11px] font-medium cursor-pointer transition-all duration-200 outline-none whitespace-nowrap max-w-[200px] bg-[var(--nim-bg-secondary)] text-[var(--nim-text-muted)] border border-[var(--nim-border)] hover:bg-[var(--nim-bg-hover)] hover:border-[var(--nim-primary)]"
@@ -432,6 +485,14 @@ export function ModelSelector({
         <span className="model-selector-label overflow-hidden text-ellipsis">{getCurrentModelName()}</span>
         <MaterialSymbol icon="expand_more" size={14} className={`model-selector-arrow transition-transform duration-200 shrink-0 ${isOpen ? 'rotate-180' : ''}`} />
       </button>
+
+      {sessionId && currentModel.startsWith('openai-codex:') && (
+        <CodexSpeed
+          key={sessionId}
+          sessionId={sessionId}
+          model={models['openai-codex']?.find(model => model.id === currentModel)}
+        />
+      )}
 
       {isOpen && (
         <FloatingPortal>

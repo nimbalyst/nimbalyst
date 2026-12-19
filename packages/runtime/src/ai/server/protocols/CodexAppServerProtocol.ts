@@ -121,6 +121,8 @@ export interface CodexAppServerHostBindings {
   callDynamicTool?: (params: DynamicToolCallParams) => Promise<DynamicToolCallResponse> | DynamicToolCallResponse;
 }
 
+export type CodexAppServerMessage = ProtocolMessage & Pick<TurnStartParams, 'serviceTierForTurn'>;
+
 export interface CodexAppServerProtocolOptions {
   apiKey?: string;
   /** Resolver for the codex binary path in packaged builds. Optional in dev. */
@@ -259,7 +261,7 @@ export class CodexAppServerProtocol implements AgentProtocol {
     return this.createSession(options);
   }
 
-  async *sendMessage(session: ProtocolSession, message: ProtocolMessage): AsyncIterable<ProtocolEvent> {
+  async *sendMessage(session: ProtocolSession, message: CodexAppServerMessage): AsyncIterable<ProtocolEvent> {
     const raw = this.assertRaw(session);
     // Prefer the per-message signal: `raw.options.abortSignal` is the signal
     // of the turn that CREATED the session, which is stale for every turn
@@ -374,6 +376,7 @@ export class CodexAppServerProtocol implements AgentProtocol {
       const turnStart = await raw.client.request<{ turn?: { id?: string } }>('turn/start', {
         threadId: raw.threadId,
         input: turnInput,
+        ...(message.serviceTierForTurn && { serviceTierForTurn: message.serviceTierForTurn }),
       } as TurnStartParams);
       turnStartResultId = turnStart?.turn?.id ?? null;
       raw.activeTurnId = turnStartResultId;

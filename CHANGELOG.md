@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Extensions can show their own widget for their tool calls in the agent transcript, an extension tool can wait for you to answer in that widget, and a widget can send a message to its session
 - Extensions can add their own mode to the Agent mode right panel. It works with the session beside it and can send that session messages labelled as from the extension
 - Claude Code sessions show an MCP tool's app inside its tool card, with the tool's text result collapsed beneath it and the network sources it may reach listed in the card header. The app can call its own server's tools and send messages to the session, also after the agent has replied, can open in its own tab, can open http and https links in your browser, and follows the light or dark theme
+- Choose Fast or Standard for each Codex session on supported models, or leave it on Config to follow your Codex settings.
 
 ### Changed
 <!-- Changes to existing functionality go here -->

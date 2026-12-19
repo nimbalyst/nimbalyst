@@ -1010,13 +1010,21 @@ export class MessageStreamingHandler {
     // because it contains entries for both the parent model AND subagent models (e.g., Haiku 200k),
     // and iteration order is not guaranteed, so we'd intermittently pick up a subagent's smaller window.
     let selectedModelContextWindow: number | undefined;
+    let codexServiceTier: DocumentContext['codexServiceTier'];
     const sessionModelId = session.model || session.providerConfig?.model;
     if (sessionModelId) {
       const models = await ModelRegistry.getModelsForProvider(
         session.provider as AIProviderType,
         effectiveWorkspacePath,
       );
-      selectedModelContextWindow = models.find(m => m.id === sessionModelId)?.contextWindow;
+      const selectedModel = models.find(m => m.id === sessionModelId);
+      selectedModelContextWindow = selectedModel?.contextWindow;
+      // The session preference can outlive a model switch or a catalog refresh.
+      const tier = session.metadata?.codexServiceTier;
+      if (session.provider === 'openai-codex' && selectedModel?.supportsCodexFast &&
+          (tier === 'priority' || tier === 'default')) {
+        codexServiceTier = tier;
+      }
     }
 
     // Re-register tool handler with the CURRENT document context from this message
@@ -1593,6 +1601,7 @@ export class MessageStreamingHandler {
       const effectiveMode = documentContext?.mode ?? session.mode;
 
       const contextWithSession: DocumentContext = {
+        ...(codexServiceTier && { codexServiceTier }),
         agentToolScope: session.metadata?.toolScope === 'read' || session.metadata?.toolScope === 'write' ? session.metadata.toolScope : undefined,
         // Document fields from prepared context
         filePath: preparedContext.filePath,

@@ -20,6 +20,7 @@ export interface CodexCatalogModel {
   hidden: boolean;
   isDefault: boolean;
   effortLevels?: EffortLevel[];
+  supportsCodexFast?: boolean;
 }
 
 export interface ListCodexCatalogModelsOptions {
@@ -53,12 +54,16 @@ export function parseCodexModelListPage(result: unknown): { models: CodexCatalog
       ? item.supportedReasoningEfforts.map(option => option?.reasoningEffort)
       : [];
     const effortLevels = EFFORT_LEVELS.map(level => level.key).filter(key => efforts.includes(key));
+    const supportsCodexFast = Array.isArray(item.serviceTiers)
+      ? item.serviceTiers.some(tier => tier?.id === 'priority')
+      : Array.isArray(item.additionalSpeedTiers) && item.additionalSpeedTiers.includes('fast');
     models.push({
       id,
       displayName: typeof item.displayName === 'string' && item.displayName.trim() ? item.displayName.trim() : undefined,
       hidden: item.hidden === true,
       isDefault: item.isDefault === true,
       ...(effortLevels.length ? { effortLevels } : {}),
+      ...(supportsCodexFast ? { supportsCodexFast: true } : {}),
     });
   }
   const nextCursor = typeof record.nextCursor === 'string' && record.nextCursor ? record.nextCursor : null;

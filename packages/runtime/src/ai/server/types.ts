@@ -63,6 +63,8 @@ export interface DocumentContext {
 
   // Session context (populated by backend before sending to provider)
   sessionType?: SessionType;
+  /** Codex app-server override for this turn only. Absent inherits the thread setting. */
+  codexServiceTier?: 'default' | 'priority';
   hasBeenNamed?: boolean;  // Session already has a caller-assigned name; suppresses in-band self-naming
   permissionsPath?: string;  // Path for permission lookups (may differ from worktreePath)
   mcpConfigWorkspacePath?: string;  // Path for MCP config lookup (parent project for worktrees)
@@ -425,6 +427,8 @@ export interface AIModel {
    * effort selector then follows `effortLevels.ts`' static rules.
    */
   effortLevels?: EffortLevel[];
+  /** The active Codex transport and this model's catalog entry support Fast. */
+  supportsCodexFast?: boolean;
 }
 
 export interface AIModelCost {
