@@ -491,8 +491,9 @@ export class GitStatusService {
     let statusPromise: Promise<string>;
     // `--no-optional-locks` keeps this read-only call from refreshing (and so
     // locking) `.git/index`, where it would contend with concurrent git
-    // writers such as the commit path (NIM-2285).
-    statusPromise = runGit(['--no-optional-locks', 'status', '--porcelain'], {
+    // writers such as the commit path (NIM-2285). `core.quotePath=false` prints
+    // non-ASCII names as they are, not as octal escapes that match no file.
+    statusPromise = runGit(['-c', 'core.quotePath=false', '--no-optional-locks', 'status', '--porcelain'], {
       cwd: workspacePath,
       timeout: 5000, // Preserve the existing 5 second timeout.
     }).then(({ stdout }) => stdout).finally(() => {

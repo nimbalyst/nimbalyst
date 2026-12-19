@@ -56,6 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Links from a page to a teammate's tracker item stay in that item's Links and backlinks instead of disappearing
 - On iOS and Android, an OpenCode tool with a large output still shows its tool card, with the output shortened
 - A session's Files Edited list no longer goes empty when loading its file links fails
+- Files with accented or non-Latin names show their git status in the file tree again
 - During bursts of session activity, the desktop keeps its scheduled send time for iPhone Live Activity updates about sessions waiting on you
 - Keep All preserves your edits to Markdown, including new sections and changes to green text, even after you revert an earlier change
 - Sessions waiting on you show in orange in the macOS menu bar strip and the iPhone Live Activity
