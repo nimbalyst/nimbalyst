@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Moving or renaming a project keeps its scheduled session wakeups and its queued tracker changes
 - Links from a page to a teammate's tracker item stay in that item's Links and backlinks instead of disappearing
 - On iOS and Android, an OpenCode tool with a large output still shows its tool card, with the output shortened
 - A session's Files Edited list no longer goes empty when loading its file links fails
