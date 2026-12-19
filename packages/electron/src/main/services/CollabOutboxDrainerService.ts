@@ -9,6 +9,7 @@ import {
   type OutboxDrainBatch,
   type OutboxDrainTransport,
   type StuckOutboxDocument,
+  type UnreadableOutboxDocument,
 } from "@nimbalyst/runtime/sync";
 import { getCollabDocumentReplicaStore } from "./CollabDocumentReplicaStore";
 import { getCollabSyncWsUrl } from "../utils/collabSyncUrl";
@@ -157,6 +158,7 @@ export class CollabOutboxDrainCoordinator {
   });
   private periodicTimer: ReturnType<typeof setInterval> | null = null;
   private readonly stuckReportedAt = new Map<string, number>();
+  private readonly unreadableReportedAt = new Map<string, number>();
   private unsubscribeNetwork: (() => void) | null = null;
   private unsubscribeAuth: (() => void) | null = null;
 
@@ -263,6 +265,26 @@ export class CollabOutboxDrainCoordinator {
     }
   }
 
+  /**
+   * Report documents whose outbox could not be read, at most once an hour
+   * each. Such a document fails the same way on every pass and records no
+   * attempt, so it never reaches `reportStuckDocuments`.
+   */
+  private reportUnreadableDocuments(unreadable: UnreadableOutboxDocument[]): void {
+    const now = Date.now();
+    for (const document of unreadable) {
+      const key = `${document.identity.orgId}\x00${document.identity.documentId}`;
+      const lastReported = this.unreadableReportedAt.get(key) ?? 0;
+      if (now - lastReported < STUCK_REPORT_INTERVAL_MS) continue;
+      this.unreadableReportedAt.set(key, now);
+      logger.main.warn("[CollabOutboxDrainer] Document outbox could not be read; skipping it", {
+        orgId: document.identity.orgId,
+        documentId: document.identity.documentId,
+        error: document.error,
+      });
+    }
+  }
+
   private trigger(source: string): void {
     if (!net.isOnline()) return;
     const accountId = getPersonalUserId();
@@ -306,6 +328,7 @@ export class CollabOutboxDrainCoordinator {
           });
         }
         this.reportStuckDocuments(result.stuck);
+        this.reportUnreadableDocuments(result.unreadable);
       })
       .catch((error) => {
         logger.main.warn("[CollabOutboxDrainer] Drain failed", {

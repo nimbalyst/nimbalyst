@@ -168,6 +168,7 @@ export type {
   OutboxDrainerOptions,
   OutboxDrainResult,
   StuckOutboxDocument,
+  UnreadableOutboxDocument,
 } from './OutboxDrainer';
 export type {
   LocalDocumentReplicaOptions,

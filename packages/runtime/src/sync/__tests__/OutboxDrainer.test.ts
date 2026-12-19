@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
+import * as Y from "yjs";
 import {
   isConfirmedOutboxRevocationCode,
   OUTBOX_STUCK_ATTEMPTS,
+  OutboxDrainer,
 } from "../OutboxDrainer";
 import {
   HarnessClient,
@@ -238,6 +240,49 @@ describe("OutboxDrainer — a document that never converges", () => {
     expect(result.documentsExamined).toBe(0);
     // The row itself is untouched — not enumerating it is not discarding it.
     expect(client.persistedOutboxStates()).toEqual(["rejected"]);
+  });
+});
+
+describe("OutboxDrainer — one unreadable document", () => {
+  it("still uploads the documents after it in the same pass", async () => {
+    const identity = (documentId: string) => ({ accountId: "acct", orgId: "org", documentId });
+    const pendingDoc = (documentId: string) => ({
+      identity: identity(documentId),
+      documentType: "page",
+      queuedCount: 1,
+      inflightCount: 0,
+      maxAttemptCount: 0,
+      lastAttemptAt: null,
+      lastErrorCode: null,
+      oldestCreatedAt: 1,
+    });
+    const doc = new Y.Doc();
+    doc.getText("t").insert(0, "hello");
+    const update = Y.encodeStateAsUpdate(doc);
+    const acknowledged: string[] = [];
+    const store = {
+      listPendingOutboxes: async () => [pendingDoc("unreadable"), pendingDoc("fine")],
+      loadOutbox: async (id: { documentId: string }) => {
+        if (id.documentId === "unreadable") throw new Error("decrypt failed");
+        return [{ batchId: "b1", state: "queued", createdAt: 1, update }];
+      },
+      claimOutboxBatch: async () => true,
+      acknowledgeOutbox: async (id: { documentId: string }) => { acknowledged.push(id.documentId); },
+      recordOutboxError: async () => {},
+      setOutboxState: async () => {},
+    };
+    const drainer = new OutboxDrainer({
+      store: store as any,
+      createTransport: async () => ({ send: async () => ({ status: "accepted", sequence: 7 }) }) as any,
+    });
+
+    const result = await drainer.drainOnce("acct");
+
+    expect(acknowledged).toEqual(["fine"]);
+    expect(result.documentsExamined).toBe(2);
+    expect(result.batchesUploaded).toBe(1);
+    // Reported to the caller, which throttles the log line.
+    expect(result.unreadable).toEqual([{ identity: identity("unreadable"), error: "decrypt failed" }]);
   });
 });
 
