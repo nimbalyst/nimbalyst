@@ -565,16 +565,16 @@ describe('headless commands (real processes)', () => {
     }
 
     it('refuses a second create for the same key while the first is still starting, and releases the key when the start fails', async () => {
-      const first = create();
-      const second = create();
-      await expect(second).rejects.toThrow(/still running/);
-      await settled(1);
+      // Each create resolves its cwd before it reserves the key, so either one may reserve it first.
+      const failures: string[] = [];
+      const attempts = [create(), create()].map((p) => p.catch((error: Error) => { failures.push(error.message); }));
+      await vi.waitFor(() => expect(failures).toEqual([expect.stringMatching(/still running/)]));
       expect(spawns).toHaveLength(1);
       spawns[0].reject(new Error('spawn failed'));
-      await expect(first).rejects.toThrow(/spawn failed/);
+      await Promise.all(attempts);
+      expect(failures[1]).toMatch(/spawn failed/);
       const third = create();
-      await settled(2);
-      expect(spawns).toHaveLength(2);
+      await vi.waitFor(() => expect(spawns).toHaveLength(2));
       spawns[1].reject(new Error('done'));
       await expect(third).rejects.toThrow(/done/);
     });
