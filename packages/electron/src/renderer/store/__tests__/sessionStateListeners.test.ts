@@ -17,6 +17,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { store } from '@nimbalyst/runtime/store';
 import {
   sessionStoreAtom,
+  refreshPendingPromptsAtom,
   setSessionWorkspaceOpenAtom,
   sessionHasPendingInteractivePromptAtom,
   sessionProcessingAtom,
@@ -986,6 +987,105 @@ describe('direct prompt events: ExitPlanMode', () => {
 });
 
 describe('direct prompt events: ToolPermission', () => {
+  it.each(['session:completed', 'session:error', 'session:interrupted'])(
+    'does not revive a stale prompt from before %s in an unloaded session',
+    type => {
+      const sid = uniqueSessionId('tp-hidden');
+      handlers.get('ai:askUserQuestion')!({ sessionId: sid, questionId: 'old', questions: [] });
+      handlers.get('ai-session-state:event')!({ type, sessionId: sid });
+      expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(false);
+
+      handlers.get('ai:toolPermission')!({ sessionId: sid, requestId: 'new' });
+      expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(true);
+      handlers.get('ai:toolPermissionResolved')!({ sessionId: sid, requestId: 'new' });
+      expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(false);
+      store.set(refreshPendingPromptsAtom, sid);
+      expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(false);
+      // The badge must not delete the prompt from other consumers, e.g. voice mode.
+      expect(store.get(sessionPendingPromptsAtom(sid)).map(p => p.promptId)).toEqual(['old']);
+
+      handlers.get('ai:askUserQuestion')!({ sessionId: sid, questionId: 'sibling', questions: [] });
+      handlers.get('ai:toolPermission')!({ sessionId: sid, requestId: 'next' });
+      handlers.get('ai:toolPermissionResolved')!({ sessionId: sid, requestId: 'next' });
+      expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(true);
+    },
+  );
+
+  it.each([
+    { type: 'interactive_prompt', interactivePrompt: { promptType: 'permission_request', requestId: 'p', status: 'pending' } },
+    {
+      type: 'interactive_prompt',
+      interactivePrompt: { promptType: 'permission_request', requestId: 'p', status: 'pending' },
+      toolCall: { toolName: 'ToolPermission', providerToolCallId: 'different' },
+    },
+    { type: 'tool_call', toolCall: { toolName: 'ToolPermission', arguments: { requestId: 'p' }, providerToolCallId: 'different' } },
+    { type: 'tool_call', toolCall: { toolName: 'ToolPermission', providerToolCallId: 'p' } },
+  ])('does not revive a resolved $type when an older transcript arrives', card => {
+    const sid = uniqueSessionId('tp-late');
+    handlers.get('ai:toolPermission')!({ sessionId: sid, requestId: 'p' });
+    handlers.get('ai:toolPermissionResolved')!({ sessionId: sid, requestId: 'p' });
+    store.set(sessionStoreAtom(sid), { id: sid, messages: [card] } as any);
+    store.set(refreshPendingPromptsAtom, sid);
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(false);
+
+    const other = uniqueSessionId('tp-other');
+    store.set(sessionStoreAtom(other), { id: other, messages: [card] } as any);
+    store.set(refreshPendingPromptsAtom, other);
+    expect(store.get(sessionHasPendingInteractivePromptAtom(other))).toBe(true);
+  });
+
+  it('keeps a second live permission visible before its transcript row arrives', () => {
+    const sid = uniqueSessionId('tp-parallel');
+    for (const requestId of ['a', 'b']) handlers.get('ai:toolPermission')!({ sessionId: sid, requestId });
+    store.set(refreshPendingPromptsAtom, sid);
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(true);
+    handlers.get('ai:toolPermissionResolved')!({ sessionId: sid, requestId: 'a' });
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(true);
+    handlers.get('ai:toolPermissionResolved')!({ sessionId: sid, requestId: 'a' });
+    store.set(refreshPendingPromptsAtom, sid);
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(true);
+    handlers.get('ai:toolPermissionResolved')!({ sessionId: sid, requestId: 'b' });
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(false);
+  });
+
+  it('leaves a live question alone even when its ID matches the permission', () => {
+    const sid = uniqueSessionId('tp-question');
+    handlers.get('ai:askUserQuestion')!({ sessionId: sid, questionId: 'p', questions: [] });
+    handlers.get('ai:toolPermission')!({ sessionId: sid, requestId: 'p' });
+    handlers.get('ai:toolPermissionResolved')!({ sessionId: sid, requestId: 'p' });
+    store.set(refreshPendingPromptsAtom, sid);
+    expect(store.get(sessionPendingPromptsAtom(sid)).map(p => p.promptType)).toEqual(['ask_user_question_request']);
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(true);
+    handlers.get('ai:askUserQuestionAnswered')!({ sessionId: sid, questionId: 'p' });
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(false);
+  });
+
+  it('still sees another transcript-only permission until answered or superseded', () => {
+    const sid = uniqueSessionId('tp-history');
+    const card = (requestId: string) => ({ toolCall: { toolName: 'ToolPermission', arguments: { requestId } } });
+    store.set(sessionStoreAtom(sid), { id: sid, messages: [card('b'), card('a')] } as any);
+    handlers.get('ai:toolPermissionResolved')!({ sessionId: sid, requestId: 'a' });
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(true);
+    store.set(refreshPendingPromptsAtom, sid);
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(true);
+    store.set(sessionStoreAtom(sid), { id: sid, messages: [card('b'), { type: 'user_message' }, card('a')] } as any);
+    store.set(refreshPendingPromptsAtom, sid);
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(false);
+  });
+
+  it('does not pin a live permission when a later user message abandons it', () => {
+    const sid = uniqueSessionId('tp-abandoned');
+    handlers.get('ai:toolPermission')!({ sessionId: sid, requestId: 'p' });
+    const sent = store.get(sessionPendingPromptsAtom(sid))[0].createdAt;
+    const userMessage = (createdAt: number) => ({ type: 'user_message', createdAt: new Date(createdAt) });
+    store.set(sessionStoreAtom(sid), { id: sid, messages: [userMessage(sent - 1)] } as any);
+    store.set(refreshPendingPromptsAtom, sid);
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(true);
+    store.set(sessionStoreAtom(sid), { id: sid, messages: [userMessage(sent + 1)] } as any);
+    store.set(refreshPendingPromptsAtom, sid);
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(false);
+  });
+
   it('ai:toolPermission sets pending true and pushes prompt', () => {
     const sid = uniqueSessionId('tp-set');
     const rid = 'tp-1';

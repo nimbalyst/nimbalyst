@@ -369,27 +369,70 @@ export function isInteractivePromptTool(toolName: string): boolean {
  * answerable (see #1341 and `isStrandedPromptAck` in TranscriptProjector).
  */
 export function hasUnansweredInteractivePrompt(
-  messages: Array<{ type?: string; interactivePrompt?: { status?: string }; toolCall?: { toolName?: string; result?: unknown } }>
+  messages: Array<{
+    type?: string;
+    createdAt?: Date;
+    interactivePrompt?: { status?: string; promptType?: string; requestId?: string };
+    toolCall?: { toolName?: string; result?: unknown; arguments?: Record<string, unknown>; providerToolCallId?: string | null };
+  }>,
+  resolvedPermissions: readonly string[] = [],
+  livePromptAt = 0,
 ): boolean {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
     // Everything before the last user message was superseded by it.
-    if (msg.type === 'user_message') return false;
+    if (msg.type === 'user_message') {
+      return !!msg.createdAt && livePromptAt > new Date(msg.createdAt).getTime();
+    }
+    // A canonical permission can also carry a synthetic ToolPermission call.
+    // Skip the entire row, and use the same fallback ID as ToolPermissionWidget.
+    const requestId = msg.interactivePrompt?.promptType === 'permission_request'
+      ? msg.interactivePrompt.requestId
+      : msg.toolCall?.toolName && stripMcpPrefix(msg.toolCall.toolName) === 'ToolPermission'
+        ? msg.toolCall.arguments?.requestId || msg.toolCall.providerToolCallId
+        : undefined;
+    if (typeof requestId === 'string' && resolvedPermissions.includes(requestId)) continue;
     // Interactive prompts projected from canonical events
     if (msg.type === 'interactive_prompt' && msg.interactivePrompt?.status === 'pending') return true;
     // Interactive tools stored as tool_calls (from TranscriptTransformer)
     if (msg.toolCall?.toolName && isInteractivePromptTool(msg.toolCall.toolName) && !msg.toolCall.result) return true;
   }
-  return false;
+  return livePromptAt > 0;
 }
+
+// A resolve event can beat the transcript update by several refreshes.
+// Keep a bounded history per session across transcript remounts.
+const recentPermissionAnswersAtom = atomFamily((_sessionId: string) => atom<string[]>([]));
+
+// Only the badge disregards earlier live events. Voice mode still uses the
+// original prompt list, and the transcript can still show durable questions.
+export const promptsAtTurnEndAtom = atomFamily((_sessionId: string) =>
+  atom<WeakSet<PendingPrompt> | null>(null)
+);
 
 export const refreshPendingPromptsAtom = atom(
   null,
-  (get, set, sessionId: string) => {
-    // Pending prompts are now rendered from canonical transcript events via widgets.
-    // Update the unified pending interactive prompt state from session messages.
+  (get, set, sessionId: string, resolvedPermissionId?: string) => {
+    const answers = recentPermissionAnswersAtom(sessionId);
+    const pending = sessionPendingPromptsAtom(sessionId);
+    if (resolvedPermissionId) {
+      set(answers, ids => [...ids.filter(id => id !== resolvedPermissionId).slice(-63), resolvedPermissionId]);
+      set(pending, prompts => prompts.filter(p =>
+        p.promptType !== 'permission_request' || p.promptId !== resolvedPermissionId
+      ));
+    }
+    const badge = sessionHasPendingInteractivePromptAtom(sessionId);
     const messages = get(sessionMessagesAtom(sessionId));
-    set(sessionHasPendingInteractivePromptAtom(sessionId), hasUnansweredInteractivePrompt(messages));
+    const resolved = get(answers);
+    // A parallel prompt can arrive via IPC before its row. Do not resurrect
+    // an abandoned prompt after a terminal event or a newer user message.
+    const prompts = get(pending);
+    const latest = prompts[prompts.length - 1];
+    const livePromptAt = latest && get(badge) && !get(promptsAtTurnEndAtom(sessionId))?.has(latest)
+      && (resolved.length || prompts.some(p => p.promptType === 'permission_request'))
+      ? latest.createdAt
+      : undefined;
+    set(badge, hasUnansweredInteractivePrompt(messages, resolved, livePromptAt));
   }
 );
 
@@ -1902,6 +1945,9 @@ export const cleanupSessionAtom = atom(null, (get, set, sessionId: string) => {
   sessionProcessingStateAtom.remove(sessionId);
   sessionUnreadAtom.remove(sessionId);
   sessionPendingPromptAtom.remove(sessionId);
+  sessionPendingPromptsAtom.remove(sessionId);
+  promptsAtTurnEndAtom.remove(sessionId);
+  recentPermissionAnswersAtom.remove(sessionId);
   sessionHasPendingInteractivePromptAtom.remove(sessionId);
   sessionLastReadAtom.remove(sessionId);
   sessionDraftInputAtom.remove(sessionId);
