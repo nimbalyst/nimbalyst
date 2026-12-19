@@ -8,7 +8,7 @@ import type { ClaudeCodeProvider } from '@nimbalyst/runtime/ai/server/providers/
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { TranscriptMigrationRepository } from '@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository';
 import type { McpAppCall, McpAppCallReference, McpAppChange, McpAppData, McpAppDisplay, McpAppTabResult } from '../../shared/mcpAppDisplay';
-import { MCP_APP_SESSIONS_ENDED, MCP_APP_THEME_UPDATE } from '../../shared/mcpAppDisplay';
+import { MCP_APP_SESSIONS_ENDED, MCP_APP_THEME_UPDATE, MCP_APP_WHEEL } from '../../shared/mcpAppDisplay';
 import { safeHandle } from '../utils/ipcRegistry';
 import { systemShell } from '../utils/systemShell';
 import { onSessionDeleted, onSubtreeArchive } from '../services/sessionHierarchy';
@@ -149,6 +149,26 @@ function findSchemePlacement(html: string) {
   return { offset, hasScheme: hasScheme ?? false };
 }
 
+// The frame floats over the transcript rather than inside its scroller, so a
+// wheel the app cannot use would stop at the frame. Hand it to the host, which
+// scrolls the transcript. Passive and after the app's own handlers.
+export const MCP_APP_WHEEL_FORWARDER = `<script>
+(() => {
+  const scrolls = (el, dy) => {
+    for (; el && el.nodeType === 1; el = el.parentElement) {
+      if (!/(auto|scroll|overlay)/.test(getComputedStyle(el).overflowY) || el.scrollHeight <= el.clientHeight) continue;
+      if (dy < 0 ? el.scrollTop > 0 : el.scrollTop + el.clientHeight < el.scrollHeight - 1) return true;
+    }
+    const root = document.scrollingElement;
+    return !!root && (dy < 0 ? root.scrollTop > 0 : root.scrollTop + root.clientHeight < root.scrollHeight - 1);
+  };
+  window.addEventListener('wheel', event => {
+    if (event.defaultPrevented || event.ctrlKey || !event.deltaY || scrolls(event.target, event.deltaY)) return;
+    window.parent.postMessage({ type: '${MCP_APP_WHEEL}', deltaY: event.deltaY, deltaMode: event.deltaMode }, '*');
+  }, { passive: true });
+})();
+</script>`;
+
 function withHostColorScheme(record: McpAppRecord, colorScheme: 'light' | 'dark'): string {
   const html = record.html;
   let placement = schemePlacements.get(record);
@@ -157,7 +177,7 @@ function withHostColorScheme(record: McpAppRecord, colorScheme: 'light' | 'dark'
     schemePlacements.set(record, placement);
   }
   const { offset, hasScheme } = placement;
-  if (hasScheme) return html;
+  if (hasScheme) return html.slice(0, offset) + MCP_APP_WHEEL_FORWARDER + html.slice(offset);
 
   // Keep the original markup intact and update only the host's metadata.
   // Opaque sandboxed documents cannot read the embedding page's theme.
@@ -170,7 +190,7 @@ function withHostColorScheme(record: McpAppRecord, colorScheme: 'light' | 'dark'
   });
 })();
 </script>`;
-  return html.slice(0, offset) + declaration + html.slice(offset);
+  return html.slice(0, offset) + declaration + MCP_APP_WHEEL_FORWARDER + html.slice(offset);
 }
 
 export function mcpAppShellResponse(url: URL): Response | null {

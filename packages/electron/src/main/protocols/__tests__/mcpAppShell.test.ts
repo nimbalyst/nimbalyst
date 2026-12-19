@@ -7,7 +7,7 @@ import { ClaudeMcpAppCapture, mcpAppRecords } from '@nimbalyst/runtime/ai/server
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { TranscriptMigrationRepository } from '@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository';
 import type { McpAppCall, McpAppDisplay } from '../../../shared/mcpAppDisplay';
-import { MCP_APP_SESSIONS_ENDED, MCP_APP_THEME_UPDATE } from '../../../shared/mcpAppDisplay';
+import { MCP_APP_SESSIONS_ENDED, MCP_APP_THEME_UPDATE, MCP_APP_WHEEL } from '../../../shared/mcpAppDisplay';
 import { applySessionArchivePin } from '../../mcp/sessionBoardArchivePin';
 import { createPGLiteSessionStore } from '../../services/PGLiteSessionStore';
 
@@ -65,7 +65,7 @@ vi.mock('parse5', async importOriginal => {
   return { ...original, parse: vi.fn(original.parse) };
 });
 
-import { installMcpAppNavigationGuard, mcpAppShellResponse, registerMcpAppDisplay } from '../mcpAppShell';
+import { installMcpAppNavigationGuard, MCP_APP_WHEEL_FORWARDER, mcpAppShellResponse, registerMcpAppDisplay } from '../mcpAppShell';
 import { defaultSessionRequestGuards } from '../defaultSessionRequestGuards';
 
 const top = {
@@ -294,7 +294,7 @@ it('binds each shell response and private payload to its own app, window and fir
   const declaration = html.match(/<meta name="color-scheme" content="(light|dark)"><script>([\s\S]*?)<\/script>/);
   expect(declaration).not.toBeNull();
   const [injected, content, bootstrap] = declaration!;
-  expect(html.replace(injected, '')).toBe('<!DOCTYPE html><html><head data-fixture><title>App</title></head><p>first</p>');
+  expect(html.replace(injected, '').replace(MCP_APP_WHEEL_FORWARDER, '')).toBe('<!DOCTYPE html><html><head data-fixture><title>App</title></head><p>first</p>');
   const scheme = { content };
   const guestWindow = Object.assign(new EventTarget(), { parent: {} });
   runInNewContext(bootstrap, {
@@ -312,7 +312,7 @@ it('binds each shell response and private payload to its own app, window and fir
   sendTheme('light', guestWindow.parent);
   expect(scheme.content).toBe('light');
   // Response.text() strips the leading UTF-8 BOM.
-  expect(await secondPage.text()).toBe('<!DOCTYPE html><meta name="color-scheme" content="only light"><p>second</p>');
+  expect(await secondPage.text()).toBe(`<!DOCTYPE html>${MCP_APP_WHEEL_FORWARDER}<meta name="color-scheme" content="only light"><p>second</p>`);
   expect(firstPage.headers.get('Content-Security-Policy')).toContain('connect-src https://first.test;');
   expect(firstPage.headers.get('Content-Security-Policy')).not.toContain('second.test');
   expect(secondPage.headers.get('Content-Security-Policy')).toContain('connect-src https://second.test;');
@@ -758,4 +758,35 @@ it('blocks a redirect by bound frame id and retires in-page navigations via Elec
     }
     expect(mcpAppRecords.get(call.sessionId, call.callId)).toBeUndefined();
   }
+});
+
+it('forwards only the wheel the app cannot use to the host', () => {
+  const bootstrap = MCP_APP_WHEEL_FORWARDER.replace(/^<script>|<\/script>$/g, '');
+  const post = vi.fn();
+  const root = { scrollTop: 0, clientHeight: 400, scrollHeight: 400 };
+  const inner = { nodeType: 1, parentElement: null, scrollTop: 0, clientHeight: 100, scrollHeight: 300, overflowY: 'auto' };
+  const guestWindow = Object.assign(new EventTarget(), { parent: { postMessage: post } });
+  runInNewContext(bootstrap, {
+    window: guestWindow, document: { scrollingElement: root },
+    getComputedStyle: (el: { overflowY?: string }) => ({ overflowY: el.overflowY ?? 'visible' }),
+  });
+  const wheel = (deltaY: number, target: object | null = null, extra: object = {}) => {
+    const event = Object.assign(new Event('wheel', { cancelable: true }), { deltaY, deltaMode: 0, ctrlKey: false, ...extra });
+    Object.defineProperty(event, 'target', { value: target });
+    guestWindow.dispatchEvent(event);
+  };
+  // A page that does not scroll hands the wheel to the transcript.
+  wheel(120);
+  expect(post).toHaveBeenLastCalledWith({ type: MCP_APP_WHEEL, deltaY: 120, deltaMode: 0 }, '*');
+  // A scroll area inside the app keeps the wheel until it reaches its end.
+  post.mockClear();
+  wheel(120, inner);
+  expect(post).not.toHaveBeenCalled();
+  inner.scrollTop = 200;
+  wheel(120, inner);
+  expect(post).toHaveBeenCalledOnce();
+  // Pinch zoom stays with the app.
+  post.mockClear();
+  wheel(120, null, { ctrlKey: true });
+  expect(post).not.toHaveBeenCalled();
 });

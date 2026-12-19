@@ -2,8 +2,8 @@ import { AppBridge, type McpUiHostContext, type McpUiStyles, type McpUiStyleVari
 import { ContentBlockSchema } from '@modelcontextprotocol/sdk/types.js';
 import { isDarkThemeAtom, store } from '@nimbalyst/runtime/store';
 import type { McpAppCall, McpAppCallReference, McpAppChange, McpAppData, McpAppDisplay, McpAppTabResult } from '../../shared/mcpAppDisplay';
-import { MCP_APP_THEME_UPDATE } from '../../shared/mcpAppDisplay';
-import { createMcpAppTransport, mountMcpAppFrame, watchMcpAppAnchor, type McpAppFramePosition } from './mcpAppFrame';
+import { MCP_APP_THEME_UPDATE, MCP_APP_WHEEL } from '../../shared/mcpAppDisplay';
+import { acceptsMcpAppMessage, createMcpAppTransport, mountMcpAppFrame, scrollFromMcpAppWheel, watchMcpAppAnchor, type McpAppFramePosition } from './mcpAppFrame';
 
 interface Snapshot {
   display: McpAppDisplay;
@@ -273,11 +273,17 @@ function openFrame(entry: DisplayEntry, display: McpAppDisplay): void {
       documentLoaded = true;
       updateTheme();
     };
+    const wheel = (event: MessageEvent) => {
+      if (acceptsMcpAppMessage(event, source, listening && current() && source === iframe.contentWindow) &&
+          event.data?.type === MCP_APP_WHEEL) scrollFromMcpAppWheel(entry.anchor, event.data);
+    };
+    window.addEventListener('message', wheel);
     entry.teardown = async immediate => {
       clearTimeout(initTimer);
       revoked = true;
       iframe.style.display = 'none';
       iframe.removeEventListener('load', loaded);
+      window.removeEventListener('message', wheel);
       themeObserver.disconnect();
       const frame = entry.frame;
       if (immediate) {

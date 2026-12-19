@@ -6,7 +6,7 @@ import { McpAppToolCardContext } from '@nimbalyst/runtime/ui/AgentTranscript/con
 import { McpAppCard, McpAppCardContent } from '../McpAppCard';
 import { McpAppTab } from '../McpAppTab';
 import { onMcpAppChange, moveMcpAppToTab, closeMcpAppTab, getMcpAppTab } from '../../../services/mcpAppDisplays';
-import { MCP_APP_SESSIONS_ENDED, MCP_APP_TAB_NAVIGATE, MCP_APP_THEME_UPDATE } from '../../../../shared/mcpAppDisplay';
+import { MCP_APP_SESSIONS_ENDED, MCP_APP_TAB_NAVIGATE, MCP_APP_THEME_UPDATE, MCP_APP_WHEEL } from '../../../../shared/mcpAppDisplay';
 import { store } from '@nimbalyst/runtime/store';
 import { initSessionListListeners } from '../../../store/listeners/sessionListListeners';
 import { initWorkstreamState, mcpAppResource, workstreamStateAtom } from '../../../store/atoms/workstreamState';
@@ -445,5 +445,33 @@ it('sizes the card to the app content past one screen and keeps that height when
   // The reopened app has not reported yet; the card must not collapse to the default.
   expect(screen.getByTestId('mcp-app-anchor').style.height).toBe('3200px');
   await act(async () => onMcpAppChange({ ...call('tall'), handle: 'tall-2' }));
+  view.unmount();
+});
+
+it('scrolls the transcript with a wheel the app forwards, and only from its own frame', async () => {
+  fixtureIpc();
+  const guest = { postMessage: vi.fn() } as unknown as Window;
+  vi.spyOn(HTMLIFrameElement.prototype, 'contentWindow', 'get').mockReturnValue(guest);
+  const view = render(
+    <div data-testid="transcript" style={{ overflowY: 'auto' }}>
+      <McpAppCard {...call('wheel')} resultText="Visible result" fallback={<>ordinary text</>} />
+    </div>,
+  );
+  await screen.findByTestId('mcp-app-anchor');
+  const transcript = screen.getByTestId('transcript');
+  const send = (data: object, source: object, origin = 'null') =>
+    window.dispatchEvent(Object.assign(new Event('message'), { data, source, origin }));
+  send({ type: MCP_APP_WHEEL, deltaY: 120, deltaMode: 0 }, guest);
+  expect(transcript.scrollTop).toBe(120);
+  send({ type: MCP_APP_WHEEL, deltaY: 3, deltaMode: 1 }, guest);
+  expect(transcript.scrollTop).toBe(168);
+  // Another window, a real origin or a malformed delta changes nothing.
+  send({ type: MCP_APP_WHEEL, deltaY: 500, deltaMode: 0 }, window);
+  send({ type: MCP_APP_WHEEL, deltaY: 500, deltaMode: 0 }, guest, 'https://evil.test');
+  send({ type: MCP_APP_WHEEL, deltaY: 'far', deltaMode: 0 }, guest);
+  expect(transcript.scrollTop).toBe(168);
+  await act(async () => onMcpAppChange({ ...call('wheel'), handle: 'wheel-1' }));
+  send({ type: MCP_APP_WHEEL, deltaY: 120, deltaMode: 0 }, guest);
+  expect(transcript.scrollTop).toBe(168);
   view.unmount();
 });

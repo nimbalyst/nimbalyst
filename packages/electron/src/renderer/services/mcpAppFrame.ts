@@ -139,3 +139,21 @@ export function mountMcpAppFrame(title: string, start: (frame: HTMLIFrameElement
     },
   };
 }
+
+const MAX_WHEEL_DELTA = 10_000;
+
+/** The app's frame floats over the transcript in document.body, so a wheel the
+ * app does not use never chains to the transcript. The shell forwards it; this
+ * applies it to the card's nearest vertical scroller. */
+export function scrollFromMcpAppWheel(anchor: HTMLElement | undefined, data: unknown): void {
+  const message = data as { deltaY?: unknown; deltaMode?: unknown } | null;
+  const deltaY = message?.deltaY;
+  if (!anchor?.isConnected || typeof deltaY !== 'number' || !Number.isFinite(deltaY)) return;
+  for (let scroller = anchor.parentElement; scroller; scroller = scroller.parentElement) {
+    if (!/(auto|scroll|overlay)/.test(getComputedStyle(scroller).overflowY)) continue;
+    // deltaMode 1 is lines, 2 is pages; Chromium wheels are almost always pixels.
+    const unit = message?.deltaMode === 1 ? 16 : message?.deltaMode === 2 ? scroller.clientHeight : 1;
+    scroller.scrollTop += Math.max(-MAX_WHEEL_DELTA, Math.min(MAX_WHEEL_DELTA, deltaY * unit));
+    return;
+  }
+}

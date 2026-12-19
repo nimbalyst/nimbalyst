@@ -16,6 +16,8 @@ export const MCP_APP_TAB_OPEN = 'nimbalyst:workstream-open-mcp-app';
 export const MCP_APP_TABS_CLOSE = 'nimbalyst:workstream-close-mcp-apps';
 export const MCP_APP_SESSIONS_ENDED = 'mcp-app:sessions-ended';
 export const MCP_APP_THEME_UPDATE = 'nimbalyst:mcp-app-theme';
+/** Guest to host: a wheel the app could not use, to scroll the transcript. */
+export const MCP_APP_WHEEL = 'nimbalyst:mcp-app-wheel';
 
 export interface McpAppTabOpenDetail {
   workstreamId: string;
