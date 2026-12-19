@@ -75,6 +75,36 @@ describe('CopilotACPProtocol', () => {
     }
   }, 15000);
 
+  it('sends initialize again to the new process after the CLI exits', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'copilot-acp-restart-'));
+    const methodLog = path.join(tempDir, 'methods.log');
+    const protocol = new CopilotACPProtocol();
+    protocol.setCommand(process.execPath, [mockAgentPath()]);
+    protocol.setProcessEnv({ COPILOT_ACP_TEST_METHOD_LOG: methodLog });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await protocol.createSession({ workspacePath: tempDir });
+
+      // The CLI exits between turns (crash, update, idle shutdown).
+      const child = (protocol as unknown as { process: ChildProcess }).process;
+      await new Promise<void>((resolve) => { child.once('exit', () => resolve()); child.kill(); });
+
+      await protocol.createSession({ workspacePath: tempDir });
+
+      const byProcess = new Map<string, string[]>();
+      for (const line of fs.readFileSync(methodLog, 'utf8').split('\n').filter(Boolean)) {
+        const [pid, method] = line.split(' ');
+        byProcess.set(pid, [...(byProcess.get(pid) ?? []), method]);
+      }
+      const [, secondProcess] = [...byProcess.values()];
+      expect(secondProcess?.[0]).toBe('initialize');
+    } finally {
+      protocol.destroy();
+      log.mockRestore();
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  }, 15000);
+
   it('stops logging about the child once destroy() has killed it', async () => {
     const protocol = new CopilotACPProtocol();
     protocol.setCommand(process.execPath, [mockAgentPath()]);
