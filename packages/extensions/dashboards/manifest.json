@@ -1,6 +1,6 @@
 {
   "id": "com.nimbalyst.dashboards",
-  "name": "Dashboards",
+  "name": "Dashboards (Alpha)",
   "version": "0.1.0",
   "description": "Interactive previews of ordinary HTML dashboards (*.dashboard.html) in an isolated view with no network or project access",
   "author": "Nimbalyst",
@@ -14,10 +14,11 @@
     "tags": [
       "dashboard",
       "html",
-      "preview"
+      "preview",
+      "alpha"
     ],
     "icon": "dashboard",
-    "tagline": "Open *.dashboard.html files as isolated interactive previews",
+    "tagline": "Open *.dashboard.html files as isolated interactive previews (alpha)",
     "longDescription": "A dashboard is an ordinary self-contained HTML file named *.dashboard.html. Nimbalyst runs its bundled scripts and styles in an isolated view with no network, navigation, popups, downloads or project access. Switch to source mode to edit the same HTML by hand or with an agent.",
     "highlights": [
       "Ordinary HTML, CSS and JavaScript, no document format to learn",
