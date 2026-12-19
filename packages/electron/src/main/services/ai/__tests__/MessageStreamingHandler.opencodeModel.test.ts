@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   pushChange: vi.fn(),
+  getModelsForProvider: vi.fn(async (): Promise<unknown[]> => []),
   providerFactory: {
     getProvider: vi.fn(),
     createProvider: vi.fn(),
@@ -33,13 +34,13 @@ vi.mock("electron", async () => ({
 vi.mock("@nimbalyst/runtime/ai/server", () => ({
   ProviderFactory: mocks.providerFactory,
   ModelRegistry: {
-    getModelsForProvider: vi.fn(async () => []),
+    getModelsForProvider: mocks.getModelsForProvider,
     getDefaultModel: vi.fn(),
   },
   OpenAICodexProvider: {
     normalizeModelSelection: vi.fn((model: string) => model),
   },
-  isAgentProvider: vi.fn((provider: string) => provider === "opencode"),
+  isAgentProvider: vi.fn((provider: string) => provider === "opencode" || provider === "openai-codex"),
   onAgentMessageBatch: vi.fn(() => vi.fn()),
   buildMetaAgentSystemPrompt: vi.fn(),
   buildDevAgentSystemPrompt: vi.fn(),
@@ -168,7 +169,7 @@ vi.mock('../sessionInboxService', () => ({
 vi.mock('../../../mcp/httpServer', () => ({ updateDocumentState: vi.fn(), registerWorkspaceWindow: vi.fn() }));
 
 vi.mock("../../AgentWorkflowService", () => ({
-  getAgentWorkflowService: vi.fn(),
+  getAgentWorkflowService: vi.fn(() => ({ ensureCodexExports: vi.fn(async () => {}) })),
 }));
 
 vi.mock("../../../mcp/metaAgentServer", () => ({
@@ -225,6 +226,7 @@ class RecordingProvider extends EventEmitter {
   config: Record<string, unknown> = {};
   initializeConfigs: Array<Record<string, unknown>> = [];
   requestConfigs: Array<Record<string, unknown>> = [];
+  requestContexts: Array<Record<string, unknown>> = [];
 
   constructor(private readonly chunks: Array<Record<string, unknown>> = []) {
     super();
@@ -241,7 +243,8 @@ class RecordingProvider extends EventEmitter {
     return { supportsFileTools: true };
   }
 
-  async *sendMessage() {
+  async *sendMessage(_message = "", context: Record<string, unknown> = {}) {
+    this.requestContexts.push(context);
     this.requestConfigs.push(this.config);
     for (const chunk of this.chunks) yield chunk;
   }
@@ -302,6 +305,34 @@ async function runTurn(options: {
     options.session.workspacePath as string
   );
 }
+
+describe("MessageStreamingHandler Codex speed", () => {
+  it.each([
+    ["gpt-6.3", "priority", "priority"],
+    ["gpt-6.3", "default", "default"],
+    ["gpt-6.3", null, undefined],
+    ["gpt-6.3", "other", undefined],
+    ["gpt-6.2", "priority", undefined],
+    ["gpt-6.1", "default", undefined],
+  ])("checks %s against the current catalog before applying %s", async (model, tier, expected) => {
+    mocks.providerFactory.getProvider.mockReturnValue(null);
+    mocks.getModelsForProvider.mockResolvedValueOnce([
+      { id: "openai-codex:gpt-6.3", supportsCodexFast: true },
+      { id: "openai-codex:gpt-6.2" },
+    ]);
+    const provider = new RecordingProvider();
+    await runTurn({
+      session: openCodeSession({
+        id: "codex-speed", provider: "openai-codex", model: `openai-codex:${model}`,
+        metadata: { codexServiceTier: tier },
+      }),
+      provider,
+    });
+    expect(provider.requestContexts).toHaveLength(1);
+    expect(provider.requestContexts[0].codexServiceTier).toBe(expected);
+    expect(provider.requestConfigs[0]).not.toHaveProperty("codexServiceTier");
+  });
+});
 
 describe("MessageStreamingHandler OpenCode turn config", () => {
   beforeEach(() => {

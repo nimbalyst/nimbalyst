@@ -1165,6 +1165,36 @@ describe('CodexAppServerProtocol', () => {
     protocol.cleanupSession(session);
   });
 
+  it('applies Fast and Standard to single turns and lets Config inherit on the same thread', async () => {
+    const protocol = new CodexAppServerProtocol();
+    const sessionPromise = protocol.createSession({ workspacePath: '/tmp/ws' });
+    const init = await nextWrittenMatching(child, 'initialize');
+    child.emitLine({ id: init.id, result: { codexHome: '/fake', platformFamily: 'unix', platformOs: 'macos', userAgent: 'fake/0' } });
+    const start = await nextWrittenMatching(child, 'thread/start');
+    expect(start.params).not.toHaveProperty('serviceTier');
+    child.emitLine({ id: start.id, result: { thread: { id: 't-speed' } } });
+    const session = await sessionPromise;
+
+    for (const tier of ['priority', 'default', undefined] as const) {
+      child.writtenLines.length = 0;
+      const turnId = tier ?? 'config';
+      const collect = (async () => {
+        for await (const _ of protocol.sendMessage(session, { content: turnId, serviceTierForTurn: tier })) {
+          // Drain this turn before reusing the thread.
+        }
+      })();
+      const request = await nextWrittenMatching(child, 'turn/start');
+      expect(request.params).toHaveProperty('threadId', 't-speed');
+      expect(request.params).not.toHaveProperty('serviceTier');
+      if (tier) expect(request.params).toHaveProperty('serviceTierForTurn', tier);
+      else expect(request.params).not.toHaveProperty('serviceTierForTurn');
+      child.emitLine({ id: request.id, result: { turn: { id: turnId, items: [], status: 'inProgress' } } });
+      child.emitLine({ method: 'turn/completed', params: { threadId: 't-speed', turn: { id: turnId, status: 'completed' } } });
+      await collect;
+    }
+    protocol.cleanupSession(session);
+  });
+
   it('does not duplicate notifications across multiple sendMessage calls on the same session', async () => {
     const protocol = new CodexAppServerProtocol();
     const sessionPromise = protocol.createSession({ workspacePath: '/tmp/ws' });
