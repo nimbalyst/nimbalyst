@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- File pickers (@-mentions, Quick Open, the canvas card picker) show the results for the query you typed last, even when an earlier search answers later
 - Text an LM Studio or Claude (API key) agent writes into a document keeps its backslashes and special characters, instead of gaining stray line breaks or raw escape codes
 - Project file sync no longer deletes synced docs when the workspace folder or a linked folder is replaced at its path, when a file is evicted to an iCloud placeholder, or when a newer version from another device could not be written here
 - Looping status indicators animate in steps at about 10 frames per second and pause when the window is unfocused or minimized
