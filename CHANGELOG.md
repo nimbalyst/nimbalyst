@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Extensions can show their own widget for their tool calls in the agent transcript, an extension tool can wait for you to answer in that widget, and a widget can send a message to its session
 - Extensions can add their own mode to the Agent mode right panel. It works with the session beside it and can send that session messages labelled as from the extension
 - Claude Code sessions show an MCP tool's app inside its tool card, with the tool's text result collapsed beneath it and the network sources it may reach listed in the card header. The app can call its own server's tools and send messages to the session, also after the agent has replied, can open in its own tab, can open http and https links in your browser, and follows the light or dark theme
-- Choose Fast or Standard for each Codex session on supported models, or leave it on Config to follow your Codex settings.
+- Choose Fast or Standard for each Codex session on supported models, or leave it on Config to follow your Codex settings
 - Send into the running turn now works for text-only messages in Codex app-server sessions, with a warning and a copy of your text if delivery is uncertain
 
 ### Changed
@@ -24,11 +24,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Links from a page to a teammate's tracker item stay in that item's Links and backlinks instead of disappearing
+- On iOS and Android, an OpenCode tool with a large output still shows its tool card, with the output shortened
+- A session's Files Edited list no longer goes empty when loading its file links fails
+- Files with accented or non-Latin names show their git status in the file tree
+- On the SQLite database, the AI edit diff compares against the real starting version of a file instead of a guessed one
 - Text an LM Studio or Claude (API key) agent writes into a document keeps its backslashes and special characters, instead of gaining stray line breaks or raw escape codes
 - Project file sync no longer deletes synced docs when the workspace folder or a linked folder is replaced at its path, when a file is evicted to an iCloud placeholder, or when a newer version from another device could not be written here
 - An agent's file search returns an empty result when nothing matches, instead of reporting an error
-- Keep the transcript in place when a permission request reappears while scrolling.
-- Team sync no longer opens a second connection when it reconnects while still signing in
+- The transcript no longer jumps back to a pending permission request when you scroll it back into view
+- File links in a meta-agent session's transcript open the file instead of doing nothing
+- Relative file links in a transcript, such as `docs/plan.md`, open the file
 - Answering a tool permission no longer brings back the session's waiting-for-input badge, and with two permissions open the badge stays on until both are answered
 - Looping status indicators animate in steps at about 10 frames per second and pause when the window is unfocused or minimized
 - Installing or removing a theme keeps the built-in themes available
@@ -59,11 +65,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
-- Links from a page to a teammate's tracker item stay in that item's Links and backlinks instead of disappearing
-- On iOS and Android, an OpenCode tool with a large output still shows its tool card, with the output shortened
-- A session's Files Edited list no longer goes empty when loading its file links fails
-- Files with accented or non-Latin names show their git status in the file tree again
-- On the SQLite database, the AI edit diff compares against the real starting version of a file instead of a guessed one
 - During bursts of session activity, the desktop keeps its scheduled send time for iPhone Live Activity updates about sessions waiting on you
 - Keep All preserves your edits to Markdown, including new sections and changes to green text, even after you revert an earlier change
 - Sessions waiting on you show in orange in the macOS menu bar strip and the iPhone Live Activity
