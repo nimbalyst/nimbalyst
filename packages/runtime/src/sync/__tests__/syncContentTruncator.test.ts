@@ -103,6 +103,21 @@ describe('truncateContentForSync', () => {
     }
   });
 
+  it('bounds an OpenCode tool output in the stored bare event shape and keeps the tool part', () => {
+    // OpenCodeProvider stores the bare SSE event { type, properties }, with no
+    // rawEvent wrapper. A large output must be trimmed in place, not replace
+    // the whole event with the elided-message marker the phone shows as text.
+    const raw = JSON.stringify({
+      type: 'message.part.updated',
+      properties: { part: { type: 'tool', tool: 'bash', state: { status: 'completed', output: 'x'.repeat(2_000_000) } } },
+    });
+    const out = truncateContentForSync(raw, 'opencode').content;
+    expect(out.length).toBeLessThan(32 * 1024);
+    const part = JSON.parse(out).properties.part;
+    expect(part).toMatchObject({ type: 'tool', tool: 'bash', state: { status: 'completed' } });
+    expect(part.state.output).toContain('[Output elided from mobile sync; view on desktop]');
+  });
+
   it('truncates the top-level tool_use_result so Edit results do not hit the whole-message marker', () => {
     // Claude Code attaches a `tool_use_result` sibling to message.content on
     // Edit/Write tool-result messages (filePath, oldString, newString,
