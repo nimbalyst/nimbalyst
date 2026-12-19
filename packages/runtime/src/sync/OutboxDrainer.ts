@@ -41,6 +41,17 @@ export interface OutboxDrainResult {
   documentsDeferred: number;
   /** Documents that have failed repeatedly and are not converging. */
   stuck: StuckOutboxDocument[];
+  /**
+   * Documents skipped this pass because their outbox could not be read (for
+   * example a row that will not decrypt). No batch was claimed, so nothing is
+   * recorded against them; the caller reports them.
+   */
+  unreadable: UnreadableOutboxDocument[];
+}
+
+export interface UnreadableOutboxDocument {
+  identity: LocalReplicaIdentity;
+  error: string;
 }
 
 export interface StuckOutboxDocument {
@@ -188,6 +199,7 @@ export class OutboxDrainer {
       rejectedBatches: 0,
       documentsDeferred: 0,
       stuck: [],
+      unreadable: [],
     };
     // Metadata-only enumeration avoids decrypting rows for attached/skipped
     // docs. `rejected` is a settled answer, so those documents are not
@@ -228,6 +240,15 @@ export class OutboxDrainer {
       this.documentRuns.set(key, work);
       try {
         await work;
+      } catch (error) {
+        // A failure before any batch was claimed (for example a row that will
+        // not decrypt) has nothing to record against. It must not end the
+        // pass: every document after it would never upload either. The caller
+        // reports it, throttled, since it fails again on every pass.
+        result.unreadable.push({
+          identity: document.identity,
+          error: error instanceof Error ? error.message : String(error),
+        });
       } finally {
         if (this.documentRuns.get(key) === work) this.documentRuns.delete(key);
       }

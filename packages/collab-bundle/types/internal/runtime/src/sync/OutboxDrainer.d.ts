@@ -32,6 +32,16 @@ export interface OutboxDrainResult {
     documentsDeferred: number;
     /** Documents that have failed repeatedly and are not converging. */
     stuck: StuckOutboxDocument[];
+    /**
+     * Documents skipped this pass because their outbox could not be read (for
+     * example a row that will not decrypt). No batch was claimed, so nothing is
+     * recorded against them; the caller reports them.
+     */
+    unreadable: UnreadableOutboxDocument[];
+}
+export interface UnreadableOutboxDocument {
+    identity: LocalReplicaIdentity;
+    error: string;
 }
 export interface StuckOutboxDocument {
     identity: LocalReplicaIdentity;
