@@ -103,6 +103,9 @@ export const sessionListAtom = atom<SessionInfo[]>([]);
  */
 export const activeSessionIdAtom = atom<string | null>(null);
 
+/** Last host turn observed in this window. A processing flag alone cannot identify it. */
+export const sessionHostTurnIdAtom = atomFamily((_sessionId: string) => atom<string | null>(null));
+
 /**
  * Per-session processing state.
  * Set when AI is actively generating a response.
@@ -1900,6 +1903,7 @@ export const cleanupSessionAtom = atom(null, (get, set, sessionId: string) => {
   sessionArchivedAtom.remove(sessionId);
   sessionProcessingAtom.remove(sessionId);
   sessionProcessingStateAtom.remove(sessionId);
+  sessionHostTurnIdAtom.remove(sessionId);
   sessionUnreadAtom.remove(sessionId);
   sessionPendingPromptAtom.remove(sessionId);
   sessionHasPendingInteractivePromptAtom.remove(sessionId);

@@ -27,6 +27,7 @@ import { store } from '@nimbalyst/runtime/store';
 import {
   sessionProcessingAtom,
   sessionProcessingStateAtom,
+  sessionHostTurnIdAtom,
   pruneClosedSessionDataAtom,
   sessionDataReleaseListenersAtom,
   reloadSessionDataAtom,
@@ -338,6 +339,7 @@ export function initSessionStateListeners(): () => void {
       type === 'session:error' ||
       type === 'session:interrupted';
     if (isTerminalEvent) {
+      store.set(sessionHostTurnIdAtom(sessionId), null);
       // A session that has stopped is not editing anything, whether it stopped
       // by finishing, by erroring, or by being interrupted. This is the local
       // half of working-set expiry: a session that dies mid-edit without
@@ -380,6 +382,10 @@ export function initSessionStateListeners(): () => void {
 
     const resolvedWorkspacePath = ownedWorkspacePath;
     const turnBoundaryTimestamp = typeof event.timestamp === 'number' ? event.timestamp : Date.now();
+
+    if (type === 'session:started' || type === 'session:streaming') {
+      store.set(sessionHostTurnIdAtom(sessionId), event.hostTurnId ?? null);
+    }
 
     switch (type) {
       // Session is actively running

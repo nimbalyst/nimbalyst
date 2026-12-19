@@ -366,7 +366,7 @@ export function AgentFeaturesPanel() {
               Sending while the agent is working
             </div>
             <div className="text-xs text-[var(--nim-text-muted)] leading-snug mt-0.5">
-              What the send key does while a turn is running. Sending into the running turn works with Claude Agent sessions and text-only messages; otherwise the message is queued. Cmd/Ctrl+Shift+Enter always queues.
+              What the send key does while a turn is running. Claude Agent and Codex (app-server) can accept text during a turn. Attachments and unsupported providers use the queue in this mode. Cmd/Ctrl+Shift+Enter always queues.
             </div>
           </div>
           <select

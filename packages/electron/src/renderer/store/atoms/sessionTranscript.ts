@@ -73,6 +73,11 @@ export const sessionStoppedPromptsAtom = atomFamily((_sessionId: string) =>
   atom<QueuedPrompt[]>([])
 );
 
+/** Copies for manual recovery if the draft changed during a steer. Never drained. */
+export const sessionUnconfirmedSteersAtom = atomFamily((_sessionId: string) =>
+  atom<string[]>([])
+);
+
 /**
  * Per-session stream completion signal.
  * Incremented when ai:streamResponse fires with isComplete:true or ai:error fires.

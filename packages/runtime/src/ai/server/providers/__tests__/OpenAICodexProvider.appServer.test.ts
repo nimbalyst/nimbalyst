@@ -276,6 +276,33 @@ describe('OpenAICodexProvider declared capabilities', () => {
     expect(capabilities.skills).toBe(true);
   });
 
+  it('only steers a live app-server session and records a confirmed input once', async () => {
+    const steerCurrentTurn = vi.fn().mockResolvedValueOnce({ delivered: false })
+      .mockRejectedValueOnce(new Error('lost acknowledgement')).mockResolvedValueOnce({ delivered: true });
+    const protocol = mockProtocol({ steerCurrentTurn }) as never;
+    const sdk = new OpenAICodexProvider({}, { transport: 'sdk', protocol });
+    const provider = new OpenAICodexProvider({}, { transport: 'app-server', protocol });
+    const session = { id: 'thread' };
+    (provider as any).liveProtocolSessions.set('s1', session);
+    const logged = vi.spyOn(provider as any, 'logAgentMessage').mockResolvedValue(undefined);
+    expect(sdk.getAgentCapabilities().midTurnInput).toBe(false);
+    expect(provider.getAgentCapabilities().midTurnInput).toBe(true);
+    await expect(sdk.steerCurrentTurn('s1', 'text')).resolves.toEqual({ delivered: false });
+    await expect(provider.steerCurrentTurn('s2', 'text')).resolves.toEqual({ delivered: false });
+    expect(steerCurrentTurn).not.toHaveBeenCalled();
+    await expect(provider.steerCurrentTurn('s1', 'text')).resolves.toEqual({ delivered: false });
+    await expect(provider.steerCurrentTurn('s1', 'text')).rejects.toThrow();
+    expect(logged).not.toHaveBeenCalled();
+    await expect(provider.steerCurrentTurn('s1', 'text')).resolves.toEqual({ delivered: true });
+    expect(steerCurrentTurn).toHaveBeenLastCalledWith(session, 'text');
+    expect(logged).toHaveBeenCalledTimes(1);
+    expect(logged).toHaveBeenCalledWith('s1', 'openai-codex', 'input', JSON.stringify({ prompt: 'text' }),
+      { deliveredMidTurn: true }, false, undefined, true);
+    steerCurrentTurn.mockResolvedValueOnce({ delivered: true });
+    logged.mockRejectedValueOnce(new Error('storage unavailable'));
+    await expect(provider.steerCurrentTurn('s1', 'more')).rejects.toThrow('storage unavailable');
+  });
+
   it('narrows compaction to the live transport rather than the provider type', () => {
     const noCompact = new OpenAICodexProvider({}, { transport: 'sdk', protocol: mockProtocol() as never });
     const withCompact = new OpenAICodexProvider({}, {

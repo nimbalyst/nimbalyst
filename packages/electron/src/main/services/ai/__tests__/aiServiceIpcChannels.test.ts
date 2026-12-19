@@ -87,6 +87,7 @@ import type { AIServiceContext } from '../ipc/AIServiceContext';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import * as stores from '../../RepositoryManager';
 import { getSessionStateManager } from '@nimbalyst/runtime/ai/server/SessionStateManager';
+import { steerDelivery, submitWhileBusy } from '../../../../renderer/components/UnifiedAI/busySendRouting';
 import { SessionProcessingGuard } from '../queuedPromptDispatcher';
 import { AIService } from '../AIService';
 import { logger } from '../../../utils/logger';
@@ -271,6 +272,74 @@ describe('ai:steerCurrentTurn', () => {
 
     await expect(steer()).resolves.toEqual({ delivered: true });
     expect(steerCurrentTurn).toHaveBeenCalledWith('s1', 'also check the tests');
+  });
+
+  it.each([
+    ['same turn', true],
+    ['replacement before IPC', false],
+    ['replacement during lookup', false],
+    ['missing identity', false],
+    ['lost acknowledgement', null],
+  ] as const)('binds Codex input to the turn observed at submit: %s', async (scenario, delivered) => {
+    const manager = getSessionStateManager();
+    const start = () => manager.startSession({ sessionId: 's1', workspacePath: '/ws' });
+    let observed: string | undefined;
+    const unsubscribe = manager.subscribe(event => {
+      if (event.sessionId === 's1' && (event.type === 'session:started' || event.type === 'session:streaming')) {
+        observed = event.hostTurnId;
+      }
+    });
+    try {
+      await start();
+      const atSubmit = observed;
+      expect(atSubmit).toBeTruthy();
+      const draft = 'correction for A';
+      const queued: string[] = [];
+      const replace = async () => {
+        await manager.endSession('s1');
+        await start();
+        expect(observed).toBeTruthy();
+        expect(observed).not.toBe(atSubmit);
+      };
+      vi.mocked(AISessionsRepository.get).mockImplementationOnce(async () => {
+        if (scenario === 'replacement during lookup') await replace();
+        else await manager.updateActivity({ sessionId: 's1', status: 'running', isStreaming: true });
+        return { provider: 'openai-codex' } as never;
+      });
+      const steerCurrentTurn = vi.fn(async () => {
+        if (scenario === 'lost acknowledgement') throw new Error('transport closed');
+        return { delivered: true };
+      });
+      getProvider.mockReturnValue({ getAgentCapabilities: () => ({ midTurnInput: true }), steerCurrentTurn });
+      const sendQueuedNow = vi.fn();
+      const onUnconfirmed = vi.fn();
+      const onSteered = vi.fn();
+      await submitWhileBusy({
+        action: 'steer',
+        submitting: { current: false },
+        steer: async () => {
+          if (scenario === 'replacement before IPC') await replace();
+          const result = await handlers.get('ai:steerCurrentTurn')!({}, 's1', draft,
+            scenario === 'missing identity' ? undefined : atSubmit);
+          expect(result).toEqual({ delivered });
+          return steerDelivery(result, 'openai-codex');
+        },
+        queue: async () => { queued.push(draft); return true; },
+        sendQueuedNow, onUnconfirmed, onSteered, blocked: vi.fn(),
+      });
+      expect(queued).toEqual(delivered === false ? [draft] : []);
+      expect(sendQueuedNow).not.toHaveBeenCalled();
+      expect(onSteered).toHaveBeenCalledTimes(delivered === true ? 1 : 0);
+      expect(onUnconfirmed).toHaveBeenCalledTimes(delivered === null ? 1 : 0);
+      expect(steerCurrentTurn).toHaveBeenCalledTimes(delivered === false ? 0 : 1);
+      if (delivered !== false) {
+        expect(observed).toBe(atSubmit);
+        expect(steerCurrentTurn).toHaveBeenCalledWith('s1', draft);
+      }
+    } finally {
+      unsubscribe();
+      await manager.endSession('s1');
+    }
   });
 
   it('never calls a provider without mid-turn input', async () => {
