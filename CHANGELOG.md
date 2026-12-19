@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Text an LM Studio or Claude (API key) agent writes into a document keeps its backslashes and special characters, instead of gaining stray line breaks or raw escape codes
 - Looping status indicators animate in steps at about 10 frames per second and pause when the window is unfocused or minimized
 - Installing or removing a theme keeps the built-in themes available
 - Double-clicking a local image in the editor opens it in its default app
