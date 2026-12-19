@@ -65,6 +65,8 @@ export class TeamSyncProvider {
   private ws: WebSocket | null = null;
   private status: TeamSyncStatus = 'disconnected';
   private destroyed = false;
+  /** True while `connect` waits for a token, before `ws` is set. Same guard as DocumentSync. */
+  private connecting = false;
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -142,20 +144,27 @@ export class TeamSyncProvider {
 
   async connect(): Promise<void> {
     if (this.destroyed) throw new Error('Provider has been destroyed');
-    if (this.ws) return;
+    if (this.ws || this.connecting) return;
 
+    this.connecting = true;
     this.setStatus('connecting');
 
     const { serverUrl, orgId } = this.config;
     const roomId = `org:${orgId}:team`;
 
     let url: string;
-    if (this.config.buildUrl) {
-      url = this.config.buildUrl(roomId);
-    } else {
-      const jwt = await this.config.getJwt();
-      url = appendSyncClientParams(`${serverUrl}/sync/${roomId}?token=${encodeURIComponent(jwt)}`);
+    try {
+      if (this.config.buildUrl) {
+        url = this.config.buildUrl(roomId);
+      } else {
+        const jwt = await this.config.getJwt();
+        url = appendSyncClientParams(`${serverUrl}/sync/${roomId}?token=${encodeURIComponent(jwt)}`);
+      }
+    } finally {
+      this.connecting = false;
     }
+    // Destroyed, or another connect opened a socket, while the token loaded.
+    if (this.destroyed || this.ws) return;
 
     const ws = this.config.createWebSocket
       ? this.config.createWebSocket(url)
