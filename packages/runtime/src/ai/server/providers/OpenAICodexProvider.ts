@@ -22,7 +22,7 @@ import {
 import { AgentCapabilities, BUILTIN_AGENT_CAPABILITIES } from '../agentCapabilities';
 import type { FileChangeFidelity } from '../providerFileTracking';
 import { CodexSDKProtocol } from '../protocols/CodexSDKProtocol';
-import { CodexAppServerProtocol, type CodexAppServerHostBindings } from '../protocols/CodexAppServerProtocol';
+import { CodexAppServerProtocol, type CodexAppServerHostBindings, type CodexAppServerMessage } from '../protocols/CodexAppServerProtocol';
 import {setCodexShellTrackingHost} from '../protocols/codexAppServer/shellTracking';
 import { AgentProtocol, ProtocolEvent, ProtocolSession } from '../protocols/ProtocolInterface';
 import { isNonRenderingAppServerItemStarted } from '../transcript/parsers/CodexAppServerRawParser';
@@ -64,6 +64,7 @@ export type CodexTransport = 'sdk' | 'app-server';
  * separate API key (e.g. ChatGPT-account auth flows through `~/.codex/auth.json`).
  */
 export interface CodexProtocol extends AgentProtocol {
+  sendMessage(session: ProtocolSession, message: CodexAppServerMessage): AsyncIterable<ProtocolEvent>;
   setApiKey?(apiKey: string): void;
 }
 
@@ -638,6 +639,7 @@ export class OpenAICodexProvider extends BaseAgentProvider {
    * built-in list when they know the model; the catalog does not report them.
    */
   static modelsFromCatalog(catalogModels: CodexCatalogModel[], ...metadataSources: AIModel[][]): AIModel[] {
+    const appServer = OpenAICodexProvider.codexTransportResolver?.() !== 'sdk';
     const metadataById = new Map<string, AIModel>();
     for (const source of metadataSources) {
       for (const model of source) {
@@ -658,6 +660,7 @@ export class OpenAICodexProvider extends BaseAgentProvider {
         id: ModelIdentifier.create('openai-codex', catalogModel.id).combined,
         name: catalogModel.displayName || discovered?.name || builtIn?.name || catalogModel.id,
         ...(catalogModel.effortLevels ? { effortLevels: catalogModel.effortLevels } : {}),
+        ...(appServer && catalogModel.supportsCodexFast ? { supportsCodexFast: true } : {}),
         provider: 'openai-codex' as AIProviderType,
         ...(contextWindow !== undefined ? { contextWindow } : {}),
         ...(maxTokens !== undefined ? { maxTokens } : {}),
@@ -1390,6 +1393,9 @@ export class OpenAICodexProvider extends BaseAgentProvider {
       // Send message using protocol -- adapter parses all events
       for await (const event of this.protocol.sendMessage(session, {
         content: prompt,
+        ...(this.transport === 'app-server' && documentContext?.codexServiceTier && {
+          serviceTierForTurn: documentContext.codexServiceTier,
+        }),
         attachments,
         sessionId,
         mode: documentContext?.mode || 'agent',

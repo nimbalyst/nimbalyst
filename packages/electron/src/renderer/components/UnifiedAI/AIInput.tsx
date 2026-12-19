@@ -1553,6 +1553,7 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
         {/* Inline controls row - hidden in memory mode */}
         {!isMemoryMode && (onModeChange || onModelChange || readOnlyModel || workspacePath || (tokenUsage && provider === 'claude-code')) && (
           <AIInputControls
+            sessionId={remoteSession ? undefined : sessionId}
             onModeChange={onModeChange}
             provider={provider}
             mode={mode}

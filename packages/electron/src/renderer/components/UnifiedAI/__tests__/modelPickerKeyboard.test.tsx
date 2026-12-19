@@ -9,6 +9,9 @@ import { isOpenModelPickerShortcut } from '../AIInput';
 import { advancedSettingsAtom } from '../../../store/atoms/appSettings';
 import { settingAtom } from '../../../store/atoms/settingAtomFamily';
 import { modelCatalogChangeAtom } from '../../../store/atoms/modelCatalogAtoms';
+import { store } from '@nimbalyst/runtime/store';
+import { sessionStoreAtom } from '../../../store/atoms/sessions';
+import { initSessionListListeners } from '../../../store/listeners/sessionListListeners';
 
 vi.mock('@nimbalyst/runtime/ui/icons/MaterialSymbol', () => ({
   MaterialSymbol: () => null,
@@ -45,6 +48,77 @@ function renderModelSelector(ui: React.ReactElement, showDirectChatProviders = f
     ),
   };
 }
+
+it('keeps Codex speed per session, follows other windows, and hides it on unsupported models', async () => {
+  const aiGetModels = vi.fn().mockResolvedValue({ success: true, grouped: {
+    'openai-codex': [
+      { id: 'openai-codex:a', provider: 'openai-codex', name: 'A', supportsCodexFast: true },
+      { id: 'openai-codex:b', provider: 'openai-codex', name: 'B' },
+    ],
+  } });
+  let broadcast!: (sessionId: string, updates: Record<string, unknown>) => void;
+  const on = (channel: string, handler: typeof broadcast) => {
+    if (channel === 'sessions:session-updated') broadcast = handler;
+    return () => {};
+  };
+  const invoke = vi.fn(async (channel: string, id: string, updates: Record<string, unknown>) => {
+    if (channel === 'sessions:update-session-metadata') broadcast(id, updates);
+    return { success: true };
+  });
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { aiGetModels, on, invoke } });
+  const dispose = initSessionListListeners();
+  const picker = (sessionId: string, model = 'a') => (
+    <ModelSelector sessionId={sessionId} currentModel={`openai-codex:${model}`} onModelChange={() => {}} />
+  );
+  const label = 'Codex speed for this session';
+  const speed = () => screen.getByLabelText<HTMLSelectElement>(label);
+  for (const id of ['one', 'two']) {
+    store.set(sessionStoreAtom(id), {
+      id, provider: 'openai-codex', messages: [], createdAt: 1, updatedAt: 1, metadata: { tags: ['work'] },
+    });
+  }
+  try {
+    const view = renderModelSelector(picker('one'), true, store);
+    await screen.findByLabelText(label);
+    expect(speed().value).toBe('');
+    fireEvent.change(speed(), { target: { value: 'priority' } });
+    await waitFor(() => expect(speed().value).toBe('priority'));
+    expect(invoke).toHaveBeenCalledWith('sessions:update-session-metadata', 'one', { codexServiceTier: 'priority' });
+    view.rerender(picker('two'));
+    expect(speed().value).toBe('');
+    act(() => broadcast('two', { codexServiceTier: 'default' }));
+    expect(speed().value).toBe('default');
+    // A hidden model is absent from the picker but the full catalog may
+    // still apply its saved speed. Only resetting to Config is safe here.
+    view.rerender(picker('two', 'hidden'));
+    expect(speed().selectedOptions[0].textContent).toBe('Standard (saved)');
+    expect(Array.from(speed().options).filter(option => !option.disabled).map(option => option.value)).toEqual(['']);
+    view.rerender(picker('one', 'b'));
+    expect(screen.queryByLabelText(label)).toBeNull();
+    view.rerender(picker('one'));
+    expect(speed().value).toBe('priority');
+    invoke.mockResolvedValueOnce({ success: false });
+    fireEvent.change(speed(), { target: { value: 'default' } });
+    await screen.findByRole('alert');
+    expect(speed().value).toBe('priority');
+    fireEvent.change(speed(), { target: { value: '' } });
+    await waitFor(() => expect(speed().value).toBe(''));
+    expect(store.get(sessionStoreAtom('one'))?.metadata).toEqual({ tags: ['work'], codexServiceTier: null });
+    expect(store.get(sessionStoreAtom('two'))?.metadata?.codexServiceTier).toBe('default');
+    view.rerender(picker('one', 'hidden'));
+    expect(screen.queryByLabelText(label)).toBeNull();
+    act(() => broadcast('one', { codexServiceTier: 'priority' }));
+    expect(speed().selectedOptions[0].textContent).toBe('Fast (saved)');
+    expect(speed().selectedOptions[0].disabled).toBe(true);
+    fireEvent.change(speed(), { target: { value: '' } });
+    await waitFor(() => expect(screen.queryByLabelText(label)).toBeNull());
+    expect(invoke).toHaveBeenLastCalledWith('sessions:update-session-metadata', 'one', { codexServiceTier: null });
+  } finally {
+    dispose();
+    cleanup();
+    for (const id of ['one', 'two']) store.set(sessionStoreAtom(id), null);
+  }
+});
 
 describe('AI model picker keyboard controls', () => {
   it('recognizes Cmd/Ctrl+Shift+M as the model-picker shortcut', () => {

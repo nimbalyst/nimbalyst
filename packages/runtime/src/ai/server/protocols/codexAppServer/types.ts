@@ -134,6 +134,8 @@ export type UserInputElement =
 export interface TurnStartParams {
   threadId: string;
   input: UserInputElement[];
+  /** Unlike serviceTier, this does not change the thread or a turn being steered. */
+  serviceTierForTurn?: 'default' | 'priority';
   /** JSON schema for structured output. Optional. */
   outputSchema?: unknown;
 }
