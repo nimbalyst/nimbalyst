@@ -11,7 +11,7 @@ import { useAtomValue } from 'jotai';
 import { isFenceClosed, isMermaidLanguage } from '../utils/mermaidFence';
 import { TranscriptMermaidBlock } from './TranscriptMermaidBlock';
 import { rehypeTextColorSpans } from '../markdown/rehypeTextColorSpans';
-import { rehypeAutolinkFilePaths } from '../markdown/rehypeAutolinkFilePaths';
+import { isAutolinkableFilePath, rehypeAutolinkFilePaths } from '../markdown/rehypeAutolinkFilePaths';
 import { rehypeAutolinkTrackerRefs } from '../markdown/rehypeAutolinkTrackerRefs';
 import { rehypeAutolinkSessionRefs } from '../markdown/rehypeAutolinkSessionRefs';
 import { TrackerReferenceChip } from '../../../plugins/TrackerLinkPlugin';
@@ -486,6 +486,26 @@ function isAbsoluteFilePath(filePath: string): boolean {
 }
 
 /**
+ * Drop `.` segments and fold `dir/..` pairs in a relative path
+ * (`./notes.md` -> `notes.md`), so once the host joins it to the session's
+ * directory it is the same string as the file's absolute path, and both links
+ * open one tab. Leading `..` segments stay: only the host knows the directory
+ * they climb out of.
+ */
+function collapseDotSegments(relativePath: string): string {
+  const segments: string[] = [];
+  for (const segment of relativePath.split(/[\\/]/)) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..' && segments.length > 0 && segments[segments.length - 1] !== '..') {
+      segments.pop();
+      continue;
+    }
+    segments.push(segment);
+  }
+  return segments.join('/');
+}
+
+/**
  * Matches a Windows drive-letter absolute path, tolerating a single spurious
  * leading slash (`/D:/...`) that some link sources prepend. Capture group 1 is
  * the normalized path without the leading slash (e.g. `D:/work/foo.pas`).
@@ -546,6 +566,8 @@ export function resolveTranscriptFilePathFromHref(href?: string): string | null 
  * scroll to that heading instead of opening at the top (#2084). The fragment
  * is carried on the target as `anchor`; same-document `#...` links return null
  * here, as before -- the app-level click handler scrolls those in place.
+ * A relative href that looks like a file path (`local-dev/plans/x.md`) comes
+ * back relative, for the host to resolve against the session's directory.
  * Returns null for non-file/external links.
  */
 export function resolveTranscriptFileTargetFromHref(href?: string): TranscriptFileTarget | null {
@@ -604,11 +626,19 @@ export function resolveTranscriptFileTargetFromHref(href?: string): TranscriptFi
   // prefix is a Claude Code marker, not a real filesystem segment;
   // strip it so the rest of the renderer routes the link through
   // `workspace:open-file` with the actual on-disk path. Fixes #240.
-  if (cleanedPath.startsWith('/abs/path/')) {
+  const hasAbsPathMarker = cleanedPath.startsWith('/abs/path/');
+  if (hasAbsPathMarker) {
     cleanedPath = cleanedPath.slice('/abs/path/'.length);
   }
 
-  if (!isAbsoluteFilePath(cleanedPath)) return null;
+  if (!isAbsoluteFilePath(cleanedPath)) {
+    // A relative href (`local-dev/plans/x.md`, `./notes.md`) is a file link
+    // when it has the shape a bare path needs to be autolinked. It stays
+    // relative, like an autolinked path: the host joins it to the session's
+    // directory. A relative remainder of the marker above is not such a link.
+    if (hasAbsPathMarker || !isAutolinkableFilePath(cleanedPath)) return null;
+    cleanedPath = collapseDotSegments(cleanedPath);
+  }
 
   return {
     path: cleanedPath,
@@ -954,8 +984,8 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
       }
       // Paths wrapped by `rehypeAutolinkFilePaths` carry a marker with the
       // raw match (possibly with a :line:col suffix). They may be
-      // workspace-relative, which the markdown-href resolver rejects, so
-      // resolve them directly here and strip the location suffix before
+      // workspace-relative; they are taken as matched, not through the
+      // markdown-href resolver, with the location suffix stripped before
       // opening.
       const autolinkedPath = node?.properties?.dataFilePath as string | undefined;
       const resolvedAutolink =
