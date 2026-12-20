@@ -385,7 +385,10 @@ export class TranscriptRuntime {
   // MRU cache management
   // ---------------------------------------------------------------------------
 
-  /** Keep the current or next store while a window displays it, without loading it here. */
+  /**
+   * Keep the current or next store while a window displays it, without loading it here.
+   * A hold survives a reparse that drops the store and protects its replacement.
+   */
   holdSession(sessionId: string): () => void {
     this.holds.set(sessionId, (this.holds.get(sessionId) ?? 0) + 1);
     let released = false;

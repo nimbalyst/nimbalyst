@@ -41,7 +41,7 @@ import { registerSessionHandlers } from '../SessionHandlers';
 // The import runs at collection, outside any timeout; registration takes milliseconds.
 beforeAll(() => registerSessionHandlers());
 
-it.each(['destroyed', 'render-process-gone', 'did-navigate'])('releases only that window’s transcript holds on %s', async event => {
+it.each(['destroyed', 'render-process-gone', 'did-navigate', 'explicit release'])('releases only that window’s transcript holds on %s', async event => {
   const update = h.handlers.get('transcript:set-held');
   expect(update).toBeTypeOf('function');
   const runtime = new TranscriptRuntime({ getMessages: async () => [] }, { cacheCap: 1 });
@@ -59,7 +59,12 @@ it.each(['destroyed', 'render-process-gone', 'did-navigate'])('releases only tha
     expect(await runtime.needsTransformation('b')).toBe(false);
     first.emit('did-navigate-in-page');
     expect(await runtime.needsTransformation('a')).toBe(false);
-    first.emit(event);
+    if (event === 'explicit release') {
+      update!({ sender: first }, '/ws', 'a', false);
+      update!({ sender: first }, '/ws', 'b', false);
+    } else {
+      first.emit(event);
+    }
     expect(await runtime.needsTransformation('a')).toBe(true);
     await runtime.getCanonicalEvents('c', 'claude-code');
     expect(await runtime.needsTransformation('b')).toBe(false);

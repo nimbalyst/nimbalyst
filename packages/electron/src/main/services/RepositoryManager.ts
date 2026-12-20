@@ -173,7 +173,9 @@ class RepositoryManager {
       const rawMessageStore = createRawMessageStoreAdapter();
       const migrationService = new TranscriptRuntime(rawMessageStore, {
         onEvict: (sessionId, cacheSize, held, reason) => {
-          logger.main.info(`[TranscriptRuntime] evicted sessionId=${sessionId} cacheSize=${cacheSize} held=${held} reason=${reason}`);
+          const message = `[TranscriptRuntime] evicted sessionId=${sessionId} cacheSize=${cacheSize} held=${held} reason=${reason}`;
+          if (held || reason === 'reparse') logger.main.info(message);
+          else logger.main.debug(message);
         },
       });
       TranscriptMigrationRepository.setService(migrationService);

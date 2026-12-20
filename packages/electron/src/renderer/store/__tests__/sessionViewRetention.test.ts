@@ -15,7 +15,21 @@ const data = (id: string) => ({
 afterEach(() => vi.unstubAllGlobals());
 
 describe('session view retention', () => {
-  it('releases the old main hold on a plain session switch even while its messages stay resident', () => {
+  it('keeps the main hold across an unmount and remount in the same tick', async () => {
+    const setTranscriptHeld = vi.fn();
+    vi.stubGlobal('window', { electronAPI: { ai: { setTranscriptHeld } } });
+    const retention = createSessionViewRetention(createStore());
+    retention.acquire('a', '/ws')();
+    expect(retention.isViewed('a')).toBe(false);
+    const release = retention.acquire('a', '/ws');
+    await Promise.resolve();
+    expect(setTranscriptHeld.mock.calls).toEqual([['/ws', 'a', true]]);
+    release();
+    await Promise.resolve();
+    expect(setTranscriptHeld.mock.calls).toEqual([['/ws', 'a', true], ['/ws', 'a', false]]);
+  });
+
+  it('releases the old main hold on a plain session switch even while its messages stay resident', async () => {
     const store = createStore();
     const setTranscriptHeld = vi.fn();
     vi.stubGlobal('window', { electronAPI: { ai: { setTranscriptHeld } } });
@@ -28,8 +42,12 @@ describe('session view retention', () => {
     const releaseB = retention.acquire('b', '/ws');
     releaseA();
     expect(store.get(sessionLoadedAtom('a'))).toBe(true);
-    expect(setTranscriptHeld.mock.calls).toEqual([['/ws', 'a', true], ['/ws', 'a', false], ['/ws', 'b', true]]);
+    expect(setTranscriptHeld.mock.calls).toEqual([['/ws', 'a', true], ['/ws', 'b', true]]);
+    await Promise.resolve();
+    expect(setTranscriptHeld).toHaveBeenLastCalledWith('/ws', 'a', false);
     releaseB();
+    await Promise.resolve();
+    expect(setTranscriptHeld).toHaveBeenCalledTimes(4);
     expect(setTranscriptHeld).toHaveBeenLastCalledWith('/ws', 'b', false);
   });
 

@@ -25,13 +25,14 @@ export interface SessionViewRetention {
 
 export function createSessionViewRetention(store: Store, retained = RECENTLY_VIEWED_RETAINED): SessionViewRetention {
   const viewers = new Map<string, number>();
+  const isViewed = (sessionId: string) => (viewers.get(sessionId) ?? 0) > 0;
   // Released sessions, least recently viewed first.
   const recent: string[] = [];
 
   const sweep = () => {
-    const keep = new Set([...viewers.keys(), ...recent.slice(-retained)]);
+    const keep = new Set(recent.slice(-retained));
     for (const sessionId of sessionStoreAtom.getParams()) {
-      if (keep.has(sessionId) || !isSessionDataResident(store.get(sessionStoreAtom(sessionId)))) continue;
+      if (isViewed(sessionId) || keep.has(sessionId) || !isSessionDataResident(store.get(sessionStoreAtom(sessionId)))) continue;
       // A busy session stays resident; the next sweep after it settles evicts it.
       store.set(evictSessionMessagesAtom, sessionId);
     }
@@ -39,7 +40,7 @@ export function createSessionViewRetention(store: Store, retained = RECENTLY_VIE
   };
 
   return {
-    isViewed: sessionId => viewers.has(sessionId),
+    isViewed,
     acquire(sessionId, workspacePath) {
       // Hold before the snapshot request, even if no live event ever arrives.
       // A hot-reloaded renderer can still be running with the previous preload.
@@ -52,13 +53,15 @@ export function createSessionViewRetention(store: Store, retained = RECENTLY_VIE
         if (released) return;
         released = true;
         const count = (viewers.get(sessionId) ?? 1) - 1;
-        if (count > 0) {
-          viewers.set(sessionId, count);
-          return;
-        }
-        viewers.delete(sessionId);
-        // Renderer eviction is later: the recent list must not pin main's cache.
-        window.electronAPI.ai.setTranscriptHeld?.(workspacePath, sessionId, false);
+        viewers.set(sessionId, count);
+        if (count > 0) return;
+        // Zero keeps the main hold through React's cleanup and remount in one
+        // commit. A new viewer reuses it before this microtask runs.
+        queueMicrotask(() => {
+          if (viewers.get(sessionId) !== 0) return;
+          viewers.delete(sessionId);
+          window.electronAPI.ai.setTranscriptHeld?.(workspacePath, sessionId, false);
+        });
         recent.push(sessionId);
         sweep();
       };

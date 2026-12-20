@@ -470,6 +470,24 @@ describe('TranscriptRuntime', () => {
     expect(await runtime.needsTransformation('a')).toBe(true);
   });
 
+  it('keeps every store over cap while held and trims on the last release for a session', async () => {
+    const onEvict = vi.fn();
+    const runtime = new TranscriptRuntime(makeRawStore([]), { cacheCap: 2, onEvict });
+    const ids = ['a', 'b', 'c'];
+    const [releaseA, releaseB, releaseC] = ids.map(id => runtime.holdSession(id));
+    const releaseSecondB = runtime.holdSession('b');
+    for (const id of ids) await runtime.getCanonicalEvents(id, 'claude-code');
+    expect(onEvict).not.toHaveBeenCalled();
+    releaseB();
+    for (const id of ids) expect(await runtime.needsTransformation(id)).toBe(false);
+    releaseSecondB();
+    expect(onEvict.mock.calls).toEqual([['b', 2, false, 'capacity']]);
+    expect(await runtime.needsTransformation('b')).toBe(true);
+    releaseA();
+    releaseC();
+    expect(onEvict).toHaveBeenCalledTimes(1);
+  });
+
   it('MRU eviction discards the least recently used session when the cap is reached', async () => {
     const sessions = ['s1', 's2', 's3'];
     const raw = makeRawStore(sessions.map((sid, i) => userInput(i + 1, sid, `prompt ${sid}`)));
