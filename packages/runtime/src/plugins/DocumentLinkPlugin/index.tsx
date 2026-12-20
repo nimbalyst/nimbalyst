@@ -38,7 +38,7 @@ import {
   isCollabReferenceHref,
   parseCollabReferenceDocumentId,
 } from './documentLinkPaths';
-import { isWorkspaceFileHref } from '../../editor/utils/workspaceLinkNavigation';
+import { isWorkspaceFileHref, openWorkspaceFileLink } from '../../editor/utils/workspaceLinkNavigation';
 import {
   dispatchAppActionHref,
   isAppActionHref,
@@ -411,6 +411,7 @@ interface DocumentLinkPluginProps {
    * Absent: no people (dates are always offered where chips are supported).
    */
   getMentionMembers?: () => MentionMember[];
+  onFileContextMenu?: (href: string, x: number, y: number) => void;
 }
 
 export function DocumentLinkPlugin({
@@ -420,6 +421,7 @@ export function DocumentLinkPlugin({
   anchorElem,
   collabReferenceSource,
   getMentionMembers,
+  onFileContextMenu,
 }: DocumentLinkPluginProps): JSX.Element {
   const [editor] = useLexicalComposerContext();
   const { documentPath: currentDocumentPath } = useDocumentPath();
@@ -519,6 +521,9 @@ export function DocumentLinkPlugin({
         return;
       }
 
+      if (documentPath && isWorkspaceFileHref(documentPath) && openWorkspaceFileLink(documentPath, currentDocumentPath)) {
+        return;
+      }
       const workspacePath = (window as unknown as { __workspacePath?: string }).__workspacePath ?? null;
       const candidatePaths = documentPath
         ? resolveDocumentLinkLookupPaths(documentPath, currentDocumentPath, workspacePath)
@@ -547,23 +552,51 @@ export function DocumentLinkPlugin({
 
     const onClick = (event: MouseEvent) => handleDocumentReferenceClick(event, (button) => button === 0);
     const onAuxClick = (event: MouseEvent) => handleDocumentReferenceClick(event, (button) => button === 1);
+    const fileAt = (event: MouseEvent) => {
+      if (!isDOMNode(event.target)) return null;
+      const element = getDocumentReferenceElement(event.target) ?? getWorkspaceFileAnchor(event.target);
+      const href = element?.getAttribute('data-path') || element?.getAttribute('href');
+      if (!element || !href || !isWorkspaceFileHref(href) ||
+          (collabReferenceSource && sourceOwnsTarget(collabReferenceSource, href))) return null;
+      return { element, href };
+    };
+    const onContextMenu = (event: MouseEvent) => {
+      if (!onFileContextMenu || event.defaultPrevented || window.getSelection()?.type === 'Range') return;
+      const file = fileAt(event);
+      if (!file) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onFileContextMenu(file.href, event.clientX, event.clientY);
+    };
+    const onMouseOver = (event: MouseEvent) => {
+      const file = fileAt(event);
+      if (file) file.element.setAttribute('title', file.href + '\nClick to open · Right-click for file actions');
+    };
 
     return editor.registerRootListener((rootElement, prevRootElement) => {
       if (prevRootElement) {
         prevRootElement.removeEventListener('click', onClick, true);
         prevRootElement.removeEventListener('auxclick', onAuxClick, true);
+        prevRootElement.removeEventListener('contextmenu', onContextMenu, true);
+        prevRootElement.removeEventListener('mouseover', onMouseOver);
       }
       if (rootElement) {
         rootElement.addEventListener('click', onClick, true);
         rootElement.addEventListener('auxclick', onAuxClick, true);
+        if (onFileContextMenu) {
+          rootElement.addEventListener('contextmenu', onContextMenu, true);
+          rootElement.addEventListener('mouseover', onMouseOver);
+        }
         return () => {
           rootElement.removeEventListener('click', onClick, true);
           rootElement.removeEventListener('auxclick', onAuxClick, true);
+          rootElement.removeEventListener('contextmenu', onContextMenu, true);
+          rootElement.removeEventListener('mouseover', onMouseOver);
         };
       }
       return undefined;
     });
-  }, [currentDocumentPath, editor, documentService, collabReferenceSource]);
+  }, [currentDocumentPath, editor, documentService, collabReferenceSource, onFileContextMenu]);
 
   // Load documents only when menu opens, with cache
   const loadDocuments = useCallback(async () => {
