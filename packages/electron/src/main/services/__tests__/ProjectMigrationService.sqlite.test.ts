@@ -81,6 +81,7 @@ vi.mock('../../utils/store', async (importOriginal) => ({
 
 import { SQLiteDatabase } from '../../database/sqlite/SQLiteDatabase';
 import { ProjectMigrationService } from '../ProjectMigrationService';
+import { encodeWorkspaceDir } from '../ClaudeCodeSessionScanner';
 import PrivateSettingsStore from '../../utils/privateSettingsStore';
 
 const SCHEMA_DIR = path.resolve(__dirname, '..', '..', 'database', 'sqlite', 'schemas');
@@ -151,6 +152,30 @@ describe('ProjectMigrationService.migrateDatabase (SQLite backend)', () => {
     expect(history.rows[0].file_path).toBe(`${newPath}/notes/foo.md`);
   });
 
+  it('rewrites trailing and mixed Windows separators without touching sibling prefixes', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const service = new ProjectMigrationService(sqlite as any);
+    const paths = ['C:/proj/a', 'C:/proj\\b', 'C:/proj-other/c'];
+    for (const file of paths) {
+      await sqlite.query('INSERT INTO ai_sessions (id, workspace_id, file_path, provider) VALUES ($1, $2, $3, $4)',
+        [file, 'C:/proj/', file, 'claude']);
+    }
+    try {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      await (service as any).migrateDatabase('C:/proj/', 'C:/new');
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+    const result = await sqlite.query<{ file_path: string }>('SELECT file_path FROM ai_sessions WHERE workspace_id = $1', ['C:/new']);
+    expect(result.rows.map(row => row.file_path).sort()).toEqual(['C:/new/a', 'C:/new\\b', 'C:/proj-other/c']);
+  });
+
+  it('keeps /tmp/proj-other file paths when moving /tmp/proj', async () => {
+    await sqlite.query("UPDATE ai_sessions SET workspace_id = '/tmp/proj', file_path = '/tmp/proj-other/a'");
+    await (new ProjectMigrationService(sqlite as any) as any).migrateDatabase('/tmp/proj', '/tmp/new');
+    expect((await sqlite.query('SELECT file_path FROM ai_sessions')).rows).toEqual([{ file_path: '/tmp/proj-other/a' }]);
+  });
+
   it('moves pending wakeups and queued tracker changes to the new path', async () => {
     await sqlite.query(
       `INSERT INTO ai_session_wakeups (id, session_id, workspace_id, prompt, fire_at) VALUES ($1, $2, $3, $4, $5)`,
@@ -192,7 +217,11 @@ describe('ProjectMigrationService.moveProject with worktrees (SQLite backend)', 
       sampleRate: 0,
     });
     await sqlite.initialize();
-    db = { query: sqlite.query.bind(sqlite), createBackup: async () => ({ success: true }) };
+    db = {
+      query: sqlite.query.bind(sqlite),
+      runTransaction: vi.fn(sqlite.runTransaction.bind(sqlite)),
+      createBackup: async () => ({ success: true, backupPath: path.join(tmp, 'backup.sqlite') }),
+    };
   });
 
   afterEach(async () => {
@@ -201,6 +230,10 @@ describe('ProjectMigrationService.moveProject with worktrees (SQLite backend)', 
     recentSaveFails.value = false;
     credentialMoves.calls = [];
     credentialScopes.clear();
+    const settings = new PrivateSettingsStore({ name: 'workspace-settings' });
+    for (const folder of ['source', 'destination']) {
+      settings.delete('ws:' + Buffer.from(path.join(tmp, folder)).toString('base64url'));
+    }
     await sqlite.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   });
@@ -283,6 +316,49 @@ describe('ProjectMigrationService.moveProject with worktrees (SQLite backend)', 
       { workspace_id: source, file_path: path.join(source, 'a.txt') },
       { workspace_id: destination, file_path: path.join(destination, 'b.txt') },
     ]);
+  });
+
+  it.each(['project', 'worktrees', 'claude'])('restores records independently when the %s folder cannot return', async blocked => {
+    const { projectPath, worktreePath } = await makeProjectWithWorktree();
+    const destination = path.join(tmp, 'new');
+    const newWorktree = path.join(tmp, 'new_worktrees', 'wt1');
+    const sessions = path.join(claudeConfigDir.value, 'projects', encodeWorkspaceDir(projectPath));
+    fs.mkdirSync(sessions, { recursive: true });
+    credentialScopes.add(projectPath);
+    credentialScopes.add(worktreePath);
+    const result = await new ProjectMigrationService(db).moveProject(projectPath, destination, phase => {
+      if (phase !== 'repairing-worktrees') return;
+      fs.mkdirSync({ project: projectPath, worktrees: path.dirname(worktreePath), claude: sessions }[blocked]!);
+      throw new Error('late failure');
+    });
+    const owner = blocked === 'project' ? destination : projectPath;
+    const checkout = blocked === 'worktrees' ? newWorktree : worktreePath;
+    expect((await sqlite.query('SELECT workspace_id, path FROM worktrees')).rows).toEqual([{ workspace_id: owner, path: checkout }]);
+    expect(credentialScopes).toEqual(new Set([owner, checkout]));
+    expect(result.error).toContain('records may be split');
+    expect(result.error).toContain(path.join(tmp, 'backup.sqlite'));
+  });
+
+  it.each([true, false])('tries one undo transaction then falls back per statement (step fails: %s)', async fails => {
+    const { projectPath, worktreePath } = await makeProjectWithWorktree();
+    db.runTransaction.mockRejectedValueOnce(new Error('transaction failed'));
+    const query = db.query;
+    db.query = (sql: string, params: unknown[]) => {
+      if (fails && sql.startsWith('UPDATE worktrees SET path') && params[0] === worktreePath) {
+        throw new Error('failed undo');
+      }
+      return query(sql, params);
+    };
+    recentSaveFails.value = true;
+    const result = await new ProjectMigrationService(db).moveProject(projectPath, path.join(tmp, 'new'));
+    expect(db.runTransaction).toHaveBeenCalledTimes(1);
+    expect((await sqlite.query('SELECT workspace_id FROM worktrees')).rows).toEqual([{ workspace_id: projectPath }]);
+    if (fails) {
+      expect(result.error).toContain('records may be split');
+      expect(result.error).toContain(path.join(tmp, 'backup.sqlite'));
+    } else {
+      expect(result.error).toBe('recent projects save failed');
+    }
   });
 
   it('puts database records back on the old paths when a later step fails', async () => {

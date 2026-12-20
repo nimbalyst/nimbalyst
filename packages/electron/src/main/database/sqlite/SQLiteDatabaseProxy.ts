@@ -41,7 +41,7 @@ import { app, BrowserWindow } from 'electron';
 import { observeMigrationProgress } from '../migrationOperation';
 import { logger } from '../../utils/logger';
 import { getPackageRoot } from '../../utils/appPaths';
-import type { AppDatabaseBackupService } from '../PGLiteDatabaseWorker';
+import type { AppDatabaseBackupService, DatabaseBackupResult } from '../PGLiteDatabaseWorker';
 import type {
   InitPayload,
   QueryResult,
@@ -422,12 +422,12 @@ export class SQLiteDatabaseProxy {
     };
   }
 
-  async createBackup(): Promise<{ success: boolean; error?: string }> {
+  async createBackup(): Promise<DatabaseBackupResult> {
     return (await this.send(
       'createBackup',
       undefined,
       BACKUP_REQUEST_TIMEOUT_MS,
-    )) as { success: boolean; error?: string };
+    )) as DatabaseBackupResult;
   }
 
   /** Read-side backup status (returns null when no backup has run yet). */

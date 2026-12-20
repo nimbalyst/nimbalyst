@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 <!-- Bug fixes go here -->
 - Moving or renaming a project keeps its scheduled session wakeups and its queued tracker changes
-- A project move or rename that fails part way no longer leaves the project looking empty at its old location
+- If a move or rename fails, Nimbalyst restores records for each project or worktree folder that returns to its original location and warns you if recovery is incomplete
 - Installing a Claude Code plugin no longer erases the other installed plugins when their list file cannot be read
 - Dictating into the chat input no longer replaces words you typed earlier when you type in front of the dictated text
 - On Windows, turning an MCP server off for Claude Code takes effect in the Claude Code CLI and no longer hides the project's other servers

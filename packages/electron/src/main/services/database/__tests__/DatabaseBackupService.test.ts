@@ -166,8 +166,8 @@ describe('DatabaseBackupService createBackup', () => {
     const [a, b] = await Promise.all([first, second]);
 
     expect(copyDirectory).toHaveBeenCalledTimes(1);
-    expect(a).toEqual({ success: true });
-    expect(b).toEqual({ success: true });
+    expect(a).toEqual({ success: true, backupPath: slotPath('current') });
+    expect(b).toEqual({ success: true, backupPath: slotPath('current') });
 
     // The guard must clear once the backup settles so the next window runs.
     await svc.createBackup();
@@ -190,7 +190,7 @@ describe('DatabaseBackupService createBackup', () => {
       await fsp.writeFile(path.join(dest, 'page.0'), 'x'.repeat(1024));
     });
     svcAny.copyDirectory = copyDirectory;
-    expect(await svc.createBackup()).toEqual({ success: true });
+    expect(await svc.createBackup()).toEqual({ success: true, backupPath: slotPath('current') });
     expect(copyDirectory).toHaveBeenCalledTimes(1);
   });
 

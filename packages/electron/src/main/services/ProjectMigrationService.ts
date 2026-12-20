@@ -67,6 +67,9 @@ export type MovePhase = 'backup' | 'moving' | 'moving-worktrees' | 'database' | 
 type DatabaseUndo = { sql: string; params: (string | number)[] };
 
 interface PathPair {
+  folder: string;
+  databaseUndo: DatabaseUndo[];
+  settingsUndo: Array<() => void>;
   oldPath: string;
   newPath: string;
 }
@@ -238,9 +241,9 @@ export class ProjectMigrationService {
 
     // Undo log for the renames; copies are never deleted.
     const renamed: Array<{ from: string; to: string }> = [];
-    const databaseUndo: DatabaseUndo[] = [];
-    let databaseStarted = false;
-    const settingsUndo: Array<() => void> = [];
+    const project: PathPair = { oldPath, newPath, folder: oldPath, databaseUndo: [], settingsUndo: [] };
+    const pairs = [project];
+    let backupPath: string | undefined;
 
     try {
       // Step 1: Create database backup
@@ -251,11 +254,13 @@ export class ProjectMigrationService {
         return { success: false, error: `Failed to create backup: ${backupResult.error}` };
       }
 
+      backupPath = backupResult.backupPath;
+
       // Collected before anything moves, while the old paths still resolve.
-      const pairs: PathPair[] = [{ oldPath, newPath }];
       if (moveWorktreesDir) {
         for (const worktreePath of await this.collectWorktreePaths(oldPath, oldWorktreesDir)) {
           pairs.push({
+            folder: oldWorktreesDir, databaseUndo: [], settingsUndo: [],
             oldPath: worktreePath,
             newPath: newWorktreesDir + worktreePath.substring(oldWorktreesDir.length),
           });
@@ -289,16 +294,15 @@ export class ProjectMigrationService {
       // Step 4: Update database tables
       onProgress?.('database');
       logger.main.info('[ProjectMigration] Updating database records...');
-      databaseStarted = true;
       for (const pair of pairs) {
-        await this.migrateDatabase(pair.oldPath, pair.newPath, databaseUndo);
+        await this.migrateDatabase(pair.oldPath, pair.newPath, pair.databaseUndo);
       }
 
       // Step 5: Migrate workspace settings and recent workspaces
       for (const pair of pairs) {
-        this.migrateWorkspaceSettings(pair.oldPath, pair.newPath, settingsUndo);
+        this.migrateWorkspaceSettings(pair.oldPath, pair.newPath, pair.settingsUndo);
       }
-      this.updateRecentWorkspaces(oldPath, newPath, settingsUndo);
+      this.updateRecentWorkspaces(oldPath, newPath, project.settingsUndo);
 
       // Step 6: Relink git worktrees. The move itself succeeded; a repair
       // failure is reported as a warning so the user can run it by hand.
@@ -308,7 +312,8 @@ export class ProjectMigrationService {
       logger.main.info('[ProjectMigration] Project moved successfully to', newPath);
       return { success: true, newPath, ...(warnings.length > 0 ? { warnings } : {}) };
     } catch (error: any) {
-      logger.main.error('[ProjectMigration] Move failed, rolling back renames:', error);
+      logger.main.error('[ProjectMigration] Move failed, starting rollback', { oldPath, newPath, backupPath, error });
+      const unrestored = new Set<string>();
       // Renames are undone in reverse. A copy is never deleted: a partial
       // copy at the destination is better than losing data.
       for (const { from, to } of renamed.reverse()) {
@@ -320,16 +325,22 @@ export class ProjectMigrationService {
         } catch (rollbackError) {
           logger.main.error('[ProjectMigration] Rollback failed for', to, rollbackError);
         }
+        if (!existsSync(from) || existsSync(to)) unrestored.add(from);
       }
-      // Records follow the folders: if any folder stayed on the new path, the
-      // records stay there too, so the two never point at different places.
-      const foldersBack = renamed.every(({ from, to }) => existsSync(from) && !existsSync(to));
-      if (databaseStarted && foldersBack) {
-        await this.undoRecordMoves(databaseUndo, settingsUndo);
-      } else if (databaseStarted) {
-        logger.main.error('[ProjectMigration] Folders not all restored; records left on the new path to match');
+
+      // Copies retain their source. Claude session directories are best effort
+      // and never decide whether the project or its worktrees get records back.
+      const restored = pairs.filter(pair => !unrestored.has(pair.folder) && existsSync(pair.folder));
+      const recordsBack = await this.undoRecordMoves(
+        restored.flatMap(pair => pair.databaseUndo),
+        restored.flatMap(pair => pair.settingsUndo)
+      );
+      let message = error.message || 'Move failed';
+      if (!recordsBack || unrestored.size || restored.length !== pairs.length) {
+        message += ' Rollback was incomplete. Project records may be split between the old and new locations.';
+        if (backupPath) message += ` Database backup: ${backupPath}`;
       }
-      return { success: false, error: error.message || 'Move failed' };
+      return { success: false, error: message };
     } finally {
       clearProjectMoving(oldPath);
     }
@@ -339,21 +350,33 @@ export class ProjectMigrationService {
   private async undoRecordMoves(
     databaseUndo: DatabaseUndo[],
     settingsUndo: Array<() => void>
-  ): Promise<void> {
+  ): Promise<boolean> {
+    let restored = true;
     for (const restore of settingsUndo.reverse()) {
       try {
         restore();
       } catch (undoError) {
+        restored = false;
         logger.main.error('[ProjectMigration] Rollback of settings failed', undoError);
       }
     }
-    for (const { sql, params } of databaseUndo.reverse()) {
+    if (!databaseUndo.length) return restored;
+    databaseUndo.reverse();
+    try {
+      await this.dbWorker.runTransaction(databaseUndo);
+      return restored;
+    } catch (error) {
+      logger.main.warn('[ProjectMigration] Undo transaction failed, retrying individual statements', error);
+    }
+    for (const { sql, params } of databaseUndo) {
       try {
         await this.dbWorker.query(sql, params);
       } catch (undoError) {
+        restored = false;
         logger.main.error('[ProjectMigration] Rollback of records failed', undoError);
       }
     }
+    return restored;
   }
 
   /**
@@ -449,12 +472,16 @@ export class ProjectMigrationService {
       }
       if (hasFilePath) files.set(table, rows);
     }
+    const windows = process.platform === 'win32';
+    const base = oldPath.replace(windows ? /[\\/]+$/ : /\/+$/, '');
     for (const [table, rows] of files) {
       // Compute paths in JS for both SQL dialects. Save the exact original
       // only after a successful write, never infer it from a reversed prefix.
       for (const { id, file_path: original } of rows) {
-        if (!original || (original !== oldPath && !original.startsWith(oldPath + path.sep))) continue;
-        const updated = newPath + original.slice(oldPath.length);
+        if (!original || !original.startsWith(base)) continue;
+        const suffix = original.slice(base.length);
+        if (suffix && !suffix.startsWith('/') && !(windows && suffix.startsWith('\\'))) continue;
+        const updated = newPath + suffix;
         const update = `UPDATE ${table} SET file_path = $1 WHERE id = $2 AND workspace_id = $3 AND file_path = $4`;
         const changed = await this.dbWorker.query(`${update} RETURNING id`, [updated, id, newPath, original]);
         if (changed.rows.length) undo.push({ sql: update, params: [original, id, newPath, updated] });
