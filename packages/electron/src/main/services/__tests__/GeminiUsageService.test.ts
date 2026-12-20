@@ -112,7 +112,7 @@ describe('GeminiUsageService', () => {
       readUsage: async () => (fail ? null : snapshot(0.4)),
       isInstalled: () => true,
       broadcast: () => {},
-      recordHistory: (groups) => { recorded.push(groups); return history; },
+      recordHistory: (snapshot) => { recorded.push(snapshot); return history; },
       now: () => now,
     });
     expect((await service.refresh()).weeklyHistory).toBe(history);

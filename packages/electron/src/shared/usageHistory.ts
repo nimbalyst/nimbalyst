@@ -8,7 +8,7 @@
  * its reset is a lower bound and is marked partial.
  */
 
-import type { ClaudeUsageData } from './claudeUsage';
+import { SEVEN_DAY_MS, type ProviderUsageSnapshot } from './providerUsage';
 
 export interface UsageWeekSample {
   /** Stable id for the limit, e.g. `claude:weekly` or `codex:codex:secondary`. */
@@ -16,6 +16,8 @@ export interface UsageWeekSample {
   label: string;
   utilization: number;
   resetsAt: string | null;
+  /** The provider's account-wide limit; see UsageMeter.primary. */
+  primary?: boolean;
 }
 
 export interface UsageWeekRecord {
@@ -31,6 +33,8 @@ export interface UsageWeekRecord {
    * Absent on records written before points were kept.
    */
   points?: Array<[number, number]>;
+  /** The provider's account-wide limit. Absent on records written before it was stored. */
+  primary?: true;
 }
 
 export interface UsageWeek extends UsageWeekRecord {
@@ -43,6 +47,8 @@ export interface UsageWeek extends UsageWeekRecord {
 export interface UsageWeekMeterHistory {
   meter: string;
   label: string;
+  /** Any of the meter's records is the provider's account-wide limit. */
+  primary: boolean;
   /** Newest first; the in-progress week, when recorded, is first. */
   weeks: UsageWeek[];
 }
@@ -79,6 +85,7 @@ export function recordUsageWeekSamples(
       resetsAt: sample.resetsAt,
       lastSeenAt: now,
       points,
+      ...(sample.primary ? { primary: true as const } : {}),
     };
     if (index === -1) next.push(record);
     else next[index] = record;
@@ -97,10 +104,11 @@ export function usageWeeksByMeter(
     if (!Number.isFinite(resetMs)) continue;
     let history = byMeter.get(record.meter);
     if (!history) {
-      history = { meter: record.meter, label: record.label, weeks: [] };
+      history = { meter: record.meter, label: record.label, primary: false, weeks: [] };
       byMeter.set(record.meter, history);
     }
     history.label = record.label;
+    if (record.primary) history.primary = true;
     const inProgress = resetMs > now;
     history.weeks.push({
       ...record,
@@ -113,80 +121,26 @@ export function usageWeeksByMeter(
   }
   // Insertion order follows reset times across all meters, so a model limit that reset
   // a moment earlier would otherwise take the chart; the account-wide meter leads.
-  return [...byMeter.values()].sort((a, b) => Number(isMainMeter(b.meter)) - Number(isMainMeter(a.meter)));
+  return [...byMeter.values()].sort((a, b) => Number(b.primary) - Number(a.primary));
 }
 
-/** The provider's account-wide weekly limit, as opposed to a per-model or secondary limit. */
-function isMainMeter(meter: string): boolean {
-  return meter === 'claude:weekly' || meter.startsWith('codex:codex:') || meter === 'gemini:gemini-models:weekly';
-}
+const WEEK_TOLERANCE_MS = SEVEN_DAY_MS * 0.05;
 
-export function claudeUsageWeekSamples(usage: ClaudeUsageData): UsageWeekSample[] {
-  if (usage.error) return [];
-  const samples: UsageWeekSample[] = [
-    { meter: 'claude:weekly', label: 'Weekly', ...usage.sevenDay },
-  ];
-  for (const limit of usage.weeklyModelLimits ?? []) {
-    samples.push({
-      meter: `claude:model:${limit.model.toLowerCase()}`,
-      label: `${limit.model} (Weekly)`,
-      utilization: limit.utilization,
-      resetsAt: limit.resetsAt,
-    });
-  }
-  // Same rule as the popover: the legacy Opus field only counts when the labelled limits don't cover it.
-  if (usage.sevenDayOpus && !usage.weeklyModelLimits?.some(limit => limit.model.toLowerCase() === 'opus')) {
-    samples.push({ meter: 'claude:model:opus', label: 'Opus (Weekly)', ...usage.sevenDayOpus });
-  }
-  return samples;
-}
-
-/** Structural subset of CodexUsageData, which is declared separately in main and the renderer. */
-interface CodexUsageForHistory {
-  error?: string;
-  limits?: Array<{
-    id: string;
-    name: string | null;
-    windows?: Array<{
-      slot: string;
-      usedPercent: number;
-      windowDurationMins: number | null;
-      resetsAt: string | null;
-    }>;
-  }>;
-}
-
-const CODEX_WEEK_MINS = 7 * 24 * 60;
-
-export function codexUsageWeekSamples(usage: CodexUsageForHistory): UsageWeekSample[] {
-  if (usage.error) return [];
-  return (usage.limits ?? []).flatMap(limit => (limit.windows ?? [])
-    .filter(window => window.windowDurationMins !== null &&
-      Math.abs(window.windowDurationMins - CODEX_WEEK_MINS) <= CODEX_WEEK_MINS * 0.05)
-    .map(window => ({
-      meter: `codex:${limit.id}:${window.slot}`,
-      label: limit.name ? `${limit.name} · Weekly` : 'Weekly',
-      utilization: window.usedPercent,
-      resetsAt: window.resetsAt,
-    })));
-}
-
-/** Structural subset of GeminiUsageData, which is declared separately in main and the renderer. */
-interface GeminiUsageForHistory {
-  groups?: Array<{
-    name: string;
-    buckets?: Array<{ window: string; remainingFraction: number; resetsAt: string | null }>;
-  }>;
-}
-
-/** Weekly buckets only; agy also reports a 5-hour bucket per group, whose reset falls inside the week and would pass the window check. */
-export function geminiUsageWeekSamples(usage: GeminiUsageForHistory): UsageWeekSample[] {
-  return (usage.groups ?? []).flatMap(group => (group.buckets ?? [])
-    .filter(bucket => bucket.window === 'weekly')
-    .map(bucket => ({
-      meter: `gemini:${group.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}:weekly`,
-      label: `${group.name} · Weekly`,
-      utilization: (1 - bucket.remainingFraction) * 100,
-      resetsAt: bucket.resetsAt,
-    })));
+/**
+ * The snapshot's weekly meters as history samples. Every meter whose window is
+ * a week (within 5%) is recorded under its meter id, labelled with its group
+ * when it has one. A snapshot with an error records nothing, including the
+ * stale meters a provider keeps next to the error.
+ */
+export function usageWeekSamples(snapshot: ProviderUsageSnapshot): UsageWeekSample[] {
+  if (snapshot.error) return [];
+  return snapshot.meters
+    .filter(meter => meter.windowMs !== null && Math.abs(meter.windowMs - SEVEN_DAY_MS) <= WEEK_TOLERANCE_MS)
+    .map(meter => ({
+      meter: meter.id,
+      label: meter.group ? `${meter.group.name} · ${meter.label}` : meter.label,
+      utilization: meter.utilization,
+      resetsAt: meter.resetsAt,
+      ...(meter.primary ? { primary: true } : {}),
+    }));
 }

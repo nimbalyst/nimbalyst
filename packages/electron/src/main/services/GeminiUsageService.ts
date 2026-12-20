@@ -19,8 +19,9 @@ import { logger } from '../utils/logger';
 import { GeminiCodingAgentProvider } from '@nimbalyst/runtime/ai/server/providers/GeminiCodingAgentProvider';
 import type { AgyUsageSnapshot } from '@nimbalyst/runtime/ai/server/providers/geminiAntigravity/agyUsage';
 import { usageHistoryStore } from './UsageHistoryStore';
-import { geminiUsageWeekSamples, type UsageWeekRecord } from '../../shared/usageHistory';
-import type { GeminiUsageData, GeminiUsageGroup } from '../../shared/geminiUsage';
+import type { UsageWeekRecord } from '../../shared/usageHistory';
+import type { ProviderUsageSnapshot } from '../../shared/providerUsage';
+import { geminiUsageSnapshot, type GeminiUsageData, type GeminiUsageGroup } from '../../shared/geminiUsage';
 
 export const READ_THROTTLE_MS = 60 * 1000;
 
@@ -33,8 +34,8 @@ export interface GeminiUsageServiceDeps {
   readUsage: () => Promise<AgyUsageSnapshot | null>;
   isInstalled: () => boolean | Promise<boolean>;
   broadcast: (data: GeminiUsageData) => void;
-  /** Records the weekly buckets and returns Gemini's stored history. */
-  recordHistory?: (groups: GeminiUsageGroup[]) => UsageWeekRecord[];
+  /** Records the snapshot's weekly meters and returns Gemini's stored history. */
+  recordHistory?: (snapshot: ProviderUsageSnapshot) => UsageWeekRecord[];
   now?: () => number;
 }
 
@@ -118,7 +119,7 @@ export class GeminiUsageServiceImpl {
         next = { groups, available: true, lastUpdated: snapshot.fetchedAt || this.now() };
         if (this.deps.recordHistory) {
           try {
-            next.weeklyHistory = this.deps.recordHistory(groups);
+            next.weeklyHistory = this.deps.recordHistory(geminiUsageSnapshot(next));
           } catch (error) {
             logger.main.warn('[GeminiUsageService] Recording usage history failed:', error);
           }
@@ -146,5 +147,5 @@ export const geminiUsageService = new GeminiUsageServiceImpl({
   readUsage: () => GeminiCodingAgentProvider.readUsage(),
   isInstalled: () => GeminiCodingAgentProvider.cliPath() !== null,
   broadcast: broadcastToWindows,
-  recordHistory: (groups) => usageHistoryStore.record('gemini', geminiUsageWeekSamples({ groups })),
+  recordHistory: (snapshot) => usageHistoryStore.record(snapshot),
 });

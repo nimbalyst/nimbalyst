@@ -1,8 +1,10 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
+import { claudeUsageSnapshot } from '../claudeUsage';
+import { codexUsageSnapshot } from '../codexUsage';
+import { geminiUsageSnapshot } from '../geminiUsage';
 import {
-  codexUsageWeekSamples,
-  geminiUsageWeekSamples,
+  usageWeekSamples,
   usageWeeksByMeter,
   recordUsageWeekSamples,
   type UsageWeekRecord,
@@ -15,7 +17,7 @@ const RESET_2 = '2026-11-03T17:00:00Z';
 const reset1Ms = Date.parse(RESET_1);
 
 function weekly(utilization: number, resetsAt: string | null) {
-  return { meter: 'claude:weekly', label: 'Weekly', utilization, resetsAt };
+  return { meter: 'claude:weekly', label: 'Weekly', utilization, resetsAt, primary: true };
 }
 
 describe('weekly usage history', () => {
@@ -35,6 +37,7 @@ describe('weekly usage history', () => {
     expect(usageWeeksByMeter(history, reset1Ms + HOUR)).toEqual([{
       meter: 'claude:weekly',
       label: 'Weekly',
+      primary: true,
       weeks: [
         expect.objectContaining({ utilization: 5, inProgress: true, partial: false }),
         expect.objectContaining({ utilization: 82, inProgress: false, partial: false }),
@@ -82,42 +85,79 @@ describe('weekly usage history', () => {
     ], now)).toEqual([]);
   });
 
+  it('records the Claude weekly and model meters from a snapshot under the stored ids', () => {
+    expect(usageWeekSamples(claudeUsageSnapshot({
+      fiveHour: { utilization: 20, resetsAt: RESET_1 },
+      sevenDay: { utilization: 35, resetsAt: RESET_2 },
+      weeklyModelLimits: [{ model: 'Fable', utilization: 86, resetsAt: RESET_2 }],
+      sevenDayOpus: { utilization: 0, resetsAt: RESET_2 },
+      lastUpdated: 1,
+    }))).toEqual([
+      { meter: 'claude:weekly', label: 'Weekly', utilization: 35, resetsAt: RESET_2, primary: true },
+      { meter: 'claude:model:fable', label: 'Fable (Weekly)', utilization: 86, resetsAt: RESET_2 },
+      { meter: 'claude:model:opus', label: 'Opus (Weekly)', utilization: 0, resetsAt: RESET_2 },
+    ]);
+    expect(usageWeekSamples(claudeUsageSnapshot({
+      fiveHour: null, sevenDay: { utilization: 0, resetsAt: null }, lastUpdated: 1, error: 'Rate limited',
+    }))).toEqual([]);
+  });
+
   it('records only the weekly Codex windows', () => {
-    expect(codexUsageWeekSamples({
+    expect(usageWeekSamples(codexUsageSnapshot({
+      lastUpdated: 1,
       limits: [{
         id: 'codex',
         name: null,
+        planType: null, credits: null, individualLimit: null, rateLimitReachedType: null,
         windows: [
           { slot: 'primary', usedPercent: 12, windowDurationMins: 300, resetsAt: RESET_1 },
           { slot: 'secondary', usedPercent: 64, windowDurationMins: 10080, resetsAt: RESET_2 },
         ],
+      }, {
+        id: 'codex_bengalfox',
+        name: 'Spark',
+        planType: null, credits: null, individualLimit: null, rateLimitReachedType: null,
+        windows: [{ slot: 'primary', usedPercent: 4, windowDurationMins: 10080, resetsAt: RESET_2 }],
       }],
-    })).toEqual([{ meter: 'codex:codex:secondary', label: 'Weekly', utilization: 64, resetsAt: RESET_2 }]);
-  });
-
-  it('records the weekly Gemini buckets as used percent, one meter per quota group', () => {
-    expect(geminiUsageWeekSamples({
-      groups: [
-        { name: 'Gemini Models', buckets: [
-          { window: 'weekly', remainingFraction: 0.25, resetsAt: RESET_2 },
-          { window: '5h', remainingFraction: 0.9, resetsAt: RESET_1 },
-        ] },
-        { name: 'Claude and GPT models', buckets: [
-          { window: 'weekly', remainingFraction: 1, resetsAt: RESET_2 },
-        ] },
-      ],
-    })).toEqual([
-      { meter: 'gemini:gemini-models:weekly', label: 'Gemini Models · Weekly', utilization: 75, resetsAt: RESET_2 },
-      { meter: 'gemini:claude-and-gpt-models:weekly', label: 'Claude and GPT models · Weekly', utilization: 0, resetsAt: RESET_2 },
+    }))).toEqual([
+      { meter: 'codex:codex:secondary', label: 'Weekly', utilization: 64, resetsAt: RESET_2, primary: true },
+      { meter: 'codex:codex_bengalfox:primary', label: 'Spark · Weekly', utilization: 4, resetsAt: RESET_2 },
     ]);
   });
 
-  it('charts the Gemini models meter first', () => {
+  it('records the weekly Gemini buckets as used percent, one meter per quota group', () => {
+    const usage = {
+      available: true,
+      lastUpdated: 1,
+      groups: [
+        { name: 'Gemini Models', buckets: [
+          { window: 'weekly', name: 'Weekly', remainingFraction: 0.25, resetsAt: RESET_2 },
+          { window: '5h', name: '5 hour', remainingFraction: 0.9, resetsAt: RESET_1 },
+        ] },
+        { name: 'Claude and GPT models', buckets: [
+          { window: 'weekly', name: 'Weekly', remainingFraction: 1, resetsAt: RESET_2 },
+        ] },
+      ],
+    };
+    expect(usageWeekSamples(geminiUsageSnapshot(usage))).toEqual([
+      { meter: 'gemini:gemini-models:weekly', label: 'Gemini Models · Weekly', utilization: 75, resetsAt: RESET_2, primary: true },
+      { meter: 'gemini:claude-and-gpt-models:weekly', label: 'Claude and GPT models · Weekly', utilization: 0, resetsAt: RESET_2 },
+    ]);
+    // Stale groups kept next to a failed read are not recorded again.
+    expect(usageWeekSamples(geminiUsageSnapshot({ ...usage, error: 'unreadable' }))).toEqual([]);
+  });
+
+  it('charts the meter recorded as primary first, including weeks stored before the flag existed', () => {
     const now = reset1Ms - DAY;
-    const records = recordUsageWeekSamples([], [
+    const legacy: UsageWeekRecord = { meter: 'gemini:gemini-models:weekly', label: 'Gemini Models · Weekly', utilization: 30, resetsAt: '2026-10-20T17:00:00Z', lastSeenAt: now - 7 * DAY };
+    const records = recordUsageWeekSamples([legacy], [
       { meter: 'gemini:claude-and-gpt-models:weekly', label: 'Claude and GPT models · Weekly', utilization: 10, resetsAt: RESET_1 },
-      { meter: 'gemini:gemini-models:weekly', label: 'Gemini Models · Weekly', utilization: 40, resetsAt: new Date(reset1Ms + HOUR * 2).toISOString() },
+      { meter: 'gemini:gemini-models:weekly', label: 'Gemini Models · Weekly', utilization: 40, resetsAt: new Date(reset1Ms + HOUR * 2).toISOString(), primary: true },
     ], now);
-    expect(usageWeeksByMeter(records, now)[0].meter).toBe('gemini:gemini-models:weekly');
+    const meters = usageWeeksByMeter(records, now);
+    expect(meters.map(m => [m.meter, m.weeks.length])).toEqual([
+      ['gemini:gemini-models:weekly', 2],
+      ['gemini:claude-and-gpt-models:weekly', 1],
+    ]);
   });
 });

@@ -38,8 +38,7 @@ import {
 import { logger } from '../utils/logger';
 import { getShellEnvironment } from './shellEnvironment';
 import { ClaudeSettingsManager } from './ClaudeSettingsManager';
-import { parseClaudeUsageResponse, type ClaudeUsageData } from '../../shared/claudeUsage';
-import { claudeUsageWeekSamples } from '../../shared/usageHistory';
+import { claudeUsageSnapshot, parseClaudeUsageResponse, type ClaudeUsageData } from '../../shared/claudeUsage';
 import { usageHistoryStore } from './UsageHistoryStore';
 export type { ClaudeUsageData } from '../../shared/claudeUsage';
 
@@ -427,7 +426,7 @@ class ClaudeUsageServiceImpl {
 
   private withWeeklyHistory(data: ClaudeUsageData): ClaudeUsageData {
     try {
-      return { ...data, weeklyHistory: usageHistoryStore.record('claude', claudeUsageWeekSamples(data)) };
+      return { ...data, weeklyHistory: usageHistoryStore.record(claudeUsageSnapshot(data)) };
     } catch (error) {
       logger.main.error('[ClaudeUsageService] Failed to record weekly usage history:', error);
       return data;

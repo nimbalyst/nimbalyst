@@ -24,8 +24,7 @@ import type {
 import { logger } from '../utils/logger';
 import { codexAuthService } from './CodexAuthService';
 import { usageHistoryStore } from './UsageHistoryStore';
-import { codexUsageWeekSamples } from '../../shared/usageHistory';
-import type { CodexUsageData, CodexUsageLimit, CodexUsageWindow } from '../../shared/codexUsage';
+import { codexUsageSnapshot, type CodexUsageData, type CodexUsageLimit, type CodexUsageWindow } from '../../shared/codexUsage';
 
 export type { CodexUsageData, CodexUsageLimit, CodexUsageWindow } from '../../shared/codexUsage';
 
@@ -429,7 +428,7 @@ class CodexUsageServiceImpl {
 
   private withWeeklyHistory(data: CodexUsageData): CodexUsageData {
     try {
-      return { ...data, weeklyHistory: usageHistoryStore.record('codex', codexUsageWeekSamples(data)) };
+      return { ...data, weeklyHistory: usageHistoryStore.record(codexUsageSnapshot(data)) };
     } catch (error) {
       logger.main.error('[CodexUsageService] Failed to record weekly usage history:', error);
       return data;
