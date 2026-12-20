@@ -924,6 +924,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       Promise.resolve({ success: true }) as Promise<{ success: boolean; error?: string }>,
 
     // Canonical transcript queries
+    setTranscriptHeld: (workspacePath: string, sessionId: string, held: boolean) =>
+      ipcRenderer.send('transcript:set-held', workspacePath, sessionId, held),
     listUserPrompts: (workspacePath: string, limit?: number) =>
       ipcRenderer.invoke('transcript:list-user-prompts', workspacePath, limit) as Promise<{ success: boolean; prompts: any[] }>,
     getTailMessages: (sessionId: string, count?: number) =>

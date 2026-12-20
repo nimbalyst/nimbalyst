@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * Regression tests for the centralized session state listeners.
  *
@@ -96,6 +97,7 @@ function makeApi() {
       return { success: true, sessions: [] };
     }),
     send: vi.fn(),
+    ai: { setTranscriptHeld: vi.fn() },
     sessionState: {
       subscribe: vi.fn().mockResolvedValue({ success: true }),
       unsubscribe: vi.fn().mockResolvedValue({ success: true }),
@@ -1361,7 +1363,7 @@ describe('closed project transcript retention', () => {
     const workspacePath = '/ws/cache-cleanup';
     const ids = ['idle', 'running', 'other'].map(uniqueSessionId);
     // The open project's session is on screen; unviewed ones are evicted.
-    const releaseOther = sessionViewRetention.acquire(ids[2]);
+    const releaseOther = sessionViewRetention.acquire(ids[2], '/other');
     try {
       for (const [index, sessionId] of ids.entries()) {
         store.set(sessionStoreAtom(sessionId), { id: sessionId, workspacePath: index === 2 ? '/other' : workspacePath, messages: [] } as any);

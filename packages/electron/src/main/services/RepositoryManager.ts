@@ -14,7 +14,7 @@ import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AI
 import { SessionFilesRepository } from '@nimbalyst/runtime/storage/repositories/SessionFilesRepository';
 import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
 import { TranscriptMigrationRepository } from '@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository';
-import { TranscriptMigrationService } from '@nimbalyst/runtime/ai/server/transcript/TranscriptMigrationService';
+import { TranscriptRuntime } from '@nimbalyst/runtime/ai/server/transcript/TranscriptRuntime';
 import { createRawMessageStoreAdapter } from './TranscriptMigrationAdapters';
 import { readClaudeInstructionPreferences } from './ai/claudeInstructionSettings';
 import { createPGLiteSessionStore } from './PGLiteSessionStore';
@@ -171,7 +171,11 @@ class RepositoryManager {
       // in TranscriptRuntime's in-memory per-session MRU cache. There is no
       // persisted store to register, and no metadata adapter is needed.
       const rawMessageStore = createRawMessageStoreAdapter();
-      const migrationService = new TranscriptMigrationService(rawMessageStore);
+      const migrationService = new TranscriptRuntime(rawMessageStore, {
+        onEvict: (sessionId, cacheSize, held, reason) => {
+          logger.main.info(`[TranscriptRuntime] evicted sessionId=${sessionId} cacheSize=${cacheSize} held=${held} reason=${reason}`);
+        },
+      });
       TranscriptMigrationRepository.setService(migrationService);
 
       // Wire up real-time canonical event notification to renderer windows.

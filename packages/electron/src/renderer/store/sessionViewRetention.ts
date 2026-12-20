@@ -17,7 +17,8 @@ type Store = ReturnType<typeof createStore>;
 export const RECENTLY_VIEWED_RETAINED = 8;
 
 export interface SessionViewRetention {
-  acquire(sessionId: string): () => void;
+  acquire(sessionId: string, workspacePath: string): () => void;
+  isViewed(sessionId: string): boolean;
   /** Evict what is no longer retained; call when a busy session settles. */
   sweep(): void;
 }
@@ -38,7 +39,11 @@ export function createSessionViewRetention(store: Store, retained = RECENTLY_VIE
   };
 
   return {
-    acquire(sessionId) {
+    isViewed: sessionId => viewers.has(sessionId),
+    acquire(sessionId, workspacePath) {
+      // Hold before the snapshot request, even if no live event ever arrives.
+      // A hot-reloaded renderer can still be running with the previous preload.
+      if (!viewers.has(sessionId)) window.electronAPI.ai.setTranscriptHeld?.(workspacePath, sessionId, true);
       viewers.set(sessionId, (viewers.get(sessionId) ?? 0) + 1);
       const index = recent.indexOf(sessionId);
       if (index >= 0) recent.splice(index, 1);
@@ -52,6 +57,8 @@ export function createSessionViewRetention(store: Store, retained = RECENTLY_VIE
           return;
         }
         viewers.delete(sessionId);
+        // Renderer eviction is later: the recent list must not pin main's cache.
+        window.electronAPI.ai.setTranscriptHeld?.(workspacePath, sessionId, false);
         recent.push(sessionId);
         sweep();
       };

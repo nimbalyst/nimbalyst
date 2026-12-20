@@ -50,6 +50,8 @@ export const TRANSCRIPT_REBUILD_HOLD_LIMIT_MS = 60_000;
 
 interface SessionState {
   transcriptGeneration?: number;
+  /** A bulk announcement can precede both the new snapshot and the first live event. */
+  announcedGeneration?: number;
   /** The atom array last seen; differs from our own publication only on snapshot loads. */
   observedSnapshot?: TranscriptViewMessage[];
   /** Snapshot row at the boundary with the live stream. */
@@ -104,6 +106,8 @@ export interface AccumulatorOptions {
    * persisted transcript, and later events re-enter here.
    */
   isSessionTracked?: (sessionId: string) => boolean;
+  /** A recent snapshot can stay resident after the last viewer leaves. */
+  isSessionViewed?: (sessionId: string) => boolean;
   /**
    * Reload the session's snapshot into the atom. Called once when a rebuild
    * starts being held, since some writers (external CLI ingest, rows written
@@ -135,7 +139,7 @@ export class TranscriptStreamAccumulator {
     const eventGeneration = latestTranscriptGeneration([event]);
     if (state.transcriptGeneration !== undefined &&
         (eventGeneration === undefined || eventGeneration < state.transcriptGeneration)) return;
-    this.acceptGeneration(state, eventGeneration);
+    this.acceptGeneration(event.sessionId, state, eventGeneration);
     const existing = state.eventsById.get(event.id);
 
     if (existing && this.canPatchInPlace(existing, event)) {
@@ -182,6 +186,9 @@ export class TranscriptStreamAccumulator {
   expectSnapshot(sessionId: string, generation: number): void {
     if (this.opts.isSessionTracked && !this.opts.isSessionTracked(sessionId)) return;
     const state = this.ensureSession(sessionId);
+    // A quiet session may have a snapshot but no live events yet.
+    state.announcedGeneration ??= latestTranscriptGeneration(this.opts.readDbMessages(sessionId));
+    this.noteGeneration(sessionId, state, generation);
     state.snapshotRequestedFor = generation;
     state.eventsById.clear();
     state.joinedTail = false;
@@ -301,7 +308,7 @@ export class TranscriptStreamAccumulator {
       state.joinedTail = !!updated;
       state.snapshotGeneration = latestTranscriptGeneration(snapshot);
       state.snapshotCanonicalCount = countCanonical(snapshot);
-      this.acceptGeneration(state, state.snapshotGeneration);
+      this.acceptGeneration(sessionId, state, state.snapshotGeneration);
       state.needsRebuild = true;
     }
     return snapshot;
@@ -326,8 +333,18 @@ export class TranscriptStreamAccumulator {
       state.liveMessageCount < state.snapshotCanonicalCount;
   }
 
-  private acceptGeneration(state: SessionState, generation: number | undefined): void {
+  private noteGeneration(sessionId: string, state: SessionState, generation: number | undefined): void {
+    const previous = state.announcedGeneration;
+    if (generation === undefined || generation <= (previous ?? 0)) return;
+    state.announcedGeneration = generation;
+    if (previous !== undefined && (this.opts.isSessionViewed?.(sessionId) ?? true)) {
+      console.info(`[TranscriptStream] generation changed sessionId=${sessionId} from=${previous} to=${generation}`);
+    }
+  }
+
+  private acceptGeneration(sessionId: string, state: SessionState, generation: number | undefined): void {
     if (generation === undefined || generation <= (state.transcriptGeneration ?? 0)) return;
+    this.noteGeneration(sessionId, state, generation);
     state.transcriptGeneration = generation;
     state.eventsById.clear();
     state.joinedTail = false;

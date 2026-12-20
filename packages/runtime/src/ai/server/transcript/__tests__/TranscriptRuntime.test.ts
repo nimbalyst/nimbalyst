@@ -446,6 +446,30 @@ describe('TranscriptRuntime', () => {
     expect(rebuilt[0].transcriptGeneration).toBeGreaterThan(generation!);
   });
 
+  it('keeps event ids and generation for a held session across two other sessions at cap two', async () => {
+    const raw = makeRawStore(['a', 'a', 'b', 'c'].map((id, i) => userInput(i + 1, id, `prompt ${i}`)));
+    const onEvict = vi.fn();
+    const runtime = new TranscriptRuntime(raw, { cacheCap: 2, onEvict });
+    const read = async (id: string) => (await runtime.getCanonicalEvents(id, 'claude-code'))
+      .map(({ id, transcriptGeneration }) => ({ id, transcriptGeneration }));
+    const release = runtime.holdSession('a');
+    const before = await read('a');
+    expect(before).toHaveLength(2);
+    await read('b');
+    await read('c');
+    expect(await read('a')).toEqual(before);
+    expect(await runtime.needsTransformation('b')).toBe(true);
+    expect(onEvict.mock.calls).toEqual([['b', 2, false, 'capacity']]);
+
+    await runtime.forceReparseSession('a', 'claude-code');
+    expect(onEvict).toHaveBeenLastCalledWith('a', 1, true, 'reparse');
+    await read('a');
+    release();
+    await read('b');
+    await read('c');
+    expect(await runtime.needsTransformation('a')).toBe(true);
+  });
+
   it('MRU eviction discards the least recently used session when the cap is reached', async () => {
     const sessions = ['s1', 's2', 's3'];
     const raw = makeRawStore(sessions.map((sid, i) => userInput(i + 1, sid, `prompt ${sid}`)));

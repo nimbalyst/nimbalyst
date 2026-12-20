@@ -104,6 +104,25 @@ function createHarness(dbMessages: TranscriptViewMessage[] = []): Harness {
 }
 
 describe('TranscriptStreamAccumulator', () => {
+  it('logs each generation switch once for streamed events and bulk reparses', () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      const h = createHarness([{ ...makeDbMessage(1, 'user_message', 'go'), transcriptGeneration: 1 }]);
+      h.acc.expectSnapshot(SESSION_ID, 2);
+      expect(info).toHaveBeenCalledTimes(1);
+      h.dbMessages = [{ ...makeDbMessage(2, 'user_message', 'go'), transcriptGeneration: 2 }];
+      for (const generation of [2, 3, 3, 2]) {
+        h.acc.apply({ ...makeAssistantEvent(generation + 10, 'reply'), transcriptGeneration: generation });
+      }
+      expect(info.mock.calls).toEqual([
+        ['[TranscriptStream] generation changed sessionId=test-session from=1 to=2'],
+        ['[TranscriptStream] generation changed sessionId=test-session from=2 to=3'],
+      ]);
+    } finally {
+      info.mockRestore();
+    }
+  });
+
   const agent = (id: number): TranscriptEvent => ({
     ...makeAssistantEvent(id, ''), eventType: 'subagent', subagentId: String(id),
     payload: { agentType: 'Agent', prompt: 'Read files', status: 'running' },

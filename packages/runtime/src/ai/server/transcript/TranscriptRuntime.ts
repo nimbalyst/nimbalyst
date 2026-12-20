@@ -38,8 +38,9 @@ const DEFAULT_CACHE_CAP = 16;
 let nextTranscriptGeneration = 1;
 
 export interface TranscriptRuntimeOptions {
-  /** Maximum number of sessions held in the in-memory canonical cache. Default 16. */
+  /** Target cache size. Busy sessions and open views can exceed it. Default 16. */
   cacheCap?: number;
+  onEvict?: (sessionId: string, cacheSize: number, held: boolean, reason: 'capacity' | 'reparse') => void;
 }
 
 /**
@@ -246,6 +247,8 @@ export class TranscriptRuntime {
   private cache = new Map<string, InMemoryTranscriptEventStore>();
   private mru: string[] = [];
   private cacheCap: number;
+  private readonly onEvict?: TranscriptRuntimeOptions['onEvict'];
+  private readonly holds = new Map<string, number>();
   /**
    * Sessions with a call in flight. A rebuild writes page by page through
    * `storeFor`; evicting the session between pages gave the rest a new store
@@ -262,6 +265,7 @@ export class TranscriptRuntime {
     options: TranscriptRuntimeOptions = {},
   ) {
     this.cacheCap = options.cacheCap ?? DEFAULT_CACHE_CAP;
+    this.onEvict = options.onEvict;
     this.routingStore = new RoutingStore(
       this.cache,
       (sessionId) => this.touchMRU(sessionId),
@@ -348,7 +352,7 @@ export class TranscriptRuntime {
     for (let entry = this.busy.get(sessionId); entry; entry = this.busy.get(sessionId)) {
       await entry.idle;
     }
-    this.evict(sessionId);
+    this.evict(sessionId, 'reparse');
     return true;
   }
 
@@ -381,6 +385,23 @@ export class TranscriptRuntime {
   // MRU cache management
   // ---------------------------------------------------------------------------
 
+  /** Keep the current or next store while a window displays it, without loading it here. */
+  holdSession(sessionId: string): () => void {
+    this.holds.set(sessionId, (this.holds.get(sessionId) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const count = this.holds.get(sessionId)!;
+      if (count > 1) {
+        this.holds.set(sessionId, count - 1);
+      } else {
+        this.holds.delete(sessionId);
+        this.ensureCap();
+      }
+    };
+  }
+
   private touchMRU(sessionId: string): void {
     const i = this.mru.indexOf(sessionId);
     if (i >= 0) this.mru.splice(i, 1);
@@ -409,17 +430,19 @@ export class TranscriptRuntime {
   }
 
   private ensureCap(): void {
-    // Least recently used first, skipping busy sessions (#919).
-    const idle = this.mru.filter((sessionId) => !this.busy.has(sessionId));
+    if (this.mru.length <= this.cacheCap) return;
+    // Rebuilding a viewed store would replace every event id on screen.
+    const idle = this.mru.filter((sessionId) => !this.busy.has(sessionId) && !this.holds.has(sessionId));
     while (this.mru.length > this.cacheCap && idle.length > 0) {
-      this.evict(idle.shift()!);
+      this.evict(idle.shift()!, 'capacity');
     }
   }
 
-  private evict(sessionId: string): void {
-    this.cache.delete(sessionId);
+  private evict(sessionId: string, reason: 'capacity' | 'reparse'): void {
+    const removed = this.cache.delete(sessionId);
     this.metadataStore.resetSession(sessionId);
     const i = this.mru.indexOf(sessionId);
     if (i >= 0) this.mru.splice(i, 1);
+    if (removed) this.onEvict?.(sessionId, this.cache.size, this.holds.has(sessionId), reason);
   }
 }

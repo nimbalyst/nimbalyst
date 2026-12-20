@@ -1,8 +1,11 @@
 // @vitest-environment node
+import { EventEmitter } from 'node:events';
+import { TranscriptRuntime } from '@nimbalyst/runtime/ai/server/transcript/TranscriptRuntime';
+import { TranscriptMigrationRepository } from '@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository';
 import { beforeAll, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({ handlers: new Map<string, Function>(), create: vi.fn(), get: vi.fn(), updateMetadata: vi.fn(), recordUsage: vi.fn() }));
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp', on: vi.fn(), getName: () => 'x', getVersion: () => '1' }, ipcMain: { handle: vi.fn(), on: vi.fn() }, BrowserWindow: { getAllWindows: () => [] } }));
-vi.mock('../../utils/ipcRegistry', () => ({ safeHandle: (k: string, f: Function) => h.handlers.set(k, f), safeOn: vi.fn(), removeHandler: vi.fn() }));
+vi.mock('../../utils/ipcRegistry', () => ({ safeHandle: (k: string, f: Function) => h.handlers.set(k, f), safeOn: (k: string, f: Function) => h.handlers.set(k, f), removeHandler: vi.fn() }));
 vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({ AISessionsRepository: { list: vi.fn(async () => [{ id: 'root' }]), create: h.create, get: h.get, updateMetadata: h.updateMetadata } }));
 
 // Nothing asserted below depends on these modules; only analytics is called (after
@@ -37,6 +40,46 @@ import { registerSessionHandlers } from '../SessionHandlers';
 
 // The import runs at collection, outside any timeout; registration takes milliseconds.
 beforeAll(() => registerSessionHandlers());
+
+it.each(['destroyed', 'render-process-gone', 'did-navigate'])('releases only that window’s transcript holds on %s', async event => {
+  const update = h.handlers.get('transcript:set-held');
+  expect(update).toBeTypeOf('function');
+  const runtime = new TranscriptRuntime({ getMessages: async () => [] }, { cacheCap: 1 });
+  TranscriptMigrationRepository.setService(runtime);
+  const first = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+  const second = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+  try {
+    update!({ sender: first }, '/ws', 'a', true);
+    update!({ sender: first }, '/ws', 'a', true);
+    update!({ sender: first }, '/ws', 'b', true);
+    update!({ sender: second }, '/ws', 'b', true);
+    await runtime.getCanonicalEvents('a', 'claude-code');
+    await runtime.getCanonicalEvents('b', 'claude-code');
+    expect(await runtime.needsTransformation('a')).toBe(false);
+    expect(await runtime.needsTransformation('b')).toBe(false);
+    first.emit('did-navigate-in-page');
+    expect(await runtime.needsTransformation('a')).toBe(false);
+    first.emit(event);
+    expect(await runtime.needsTransformation('a')).toBe(true);
+    await runtime.getCanonicalEvents('c', 'claude-code');
+    expect(await runtime.needsTransformation('b')).toBe(false);
+    update!({ sender: second }, '/ws', 'b', false);
+    await runtime.getCanonicalEvents('c', 'claude-code');
+    expect(await runtime.needsTransformation('b')).toBe(true);
+    if (event === 'did-navigate') {
+      update!({ sender: first }, '/ws', 'c', true);
+      await runtime.getCanonicalEvents('d', 'claude-code');
+      expect(await runtime.needsTransformation('c')).toBe(false);
+      first.emit('did-navigate');
+      await runtime.getCanonicalEvents('d', 'claude-code');
+      expect(await runtime.needsTransformation('c')).toBe(true);
+    }
+  } finally {
+    first.emit('destroyed');
+    second.emit('destroyed');
+    TranscriptMigrationRepository.clearService();
+  }
+});
 
 it('serves navigation lists while a count-bearing request for the same workspace waits on Git', async () => {
   let release!: (files: Set<string>) => void;

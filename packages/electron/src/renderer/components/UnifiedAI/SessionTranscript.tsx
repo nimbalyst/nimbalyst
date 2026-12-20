@@ -818,7 +818,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   // Load session data on mount
   // ============================================================
   // Keep this session's messages resident while it is shown.
-  useEffect(() => (sessionId ? sessionViewRetention.acquire(sessionId) : undefined), [sessionId]);
+  useEffect(() => (sessionId && workspacePath ? sessionViewRetention.acquire(sessionId, workspacePath) : undefined), [sessionId, workspacePath]);
 
   useEffect(() => {
     if (!sessionId || !workspacePath) return;
