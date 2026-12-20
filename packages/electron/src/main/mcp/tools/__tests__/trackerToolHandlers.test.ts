@@ -225,6 +225,7 @@ import {
   removeBidirectionalLink,
   rowToTrackerItem,
 } from '../trackerToolHandlers';
+import { prepareTrackerUpdateInput } from '../trackerToolUpdateInput';
 import { getTrackerDisplayRef, issueKeyMessage, issueKeyStatus } from '../trackerToolResult';
 import { isTrackerSyncActive, isTrackerSyncConfigured, syncTrackerItem } from '../../../services/TrackerSyncManager';
 import { assignLocalKeysToRows } from '../../../services/tracker/localKeyAllocator';
@@ -2986,6 +2987,33 @@ describe('handleTrackerUpdate description / collab body', () => {
       errorSpy.mockRestore();
       mockDocService.listTrackerItems.mockResolvedValue([]);
     }
+  });
+
+  // A wrongly shaped tags value used to become [], so the update wiped every tag and reported success.
+  it.each([
+    { tags: 'urgent' },
+    { tags: { 0: 'urgent' } },
+    { tags: ['urgent', 7] },
+    { typeTags: 'bug' },
+    { fields: { tags: 'urgent' } },
+  ])('rejects wrongly shaped tags %j before touching the item', async (bad) => {
+    mockQuery.mockReset().mockResolvedValue({ rows: [makeRow({ id: 'bug_target', workspace: '/tmp/ws', tags: ['keep'] })] });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const result = await handleTrackerUpdate({ id: 'NIM-1', ...bad }, '/tmp/ws');
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain('must be a list of strings');
+      expect(mockQuery).not.toHaveBeenCalled();
+      expect(vi.mocked(syncTrackerItem)).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('still treats tags: null as clearing the tags', () => {
+    const args: any = { id: 'NIM-1', tags: null };
+    prepareTrackerUpdateInput(args);
+    expect(args.tags).toEqual([]);
   });
 
   it('routes frontmatter-backed plan status updates through updateTrackerItemInFile', async () => {

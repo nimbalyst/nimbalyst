@@ -2409,10 +2409,6 @@ export async function handleTrackerUpdate(
 
         const changes: Record<string, { from: any; to: any }> = {};
         const fileUpdates: Record<string, any> = {};
-        if (args.tags !== undefined && !Array.isArray(args.tags)) {
-          args.tags = [];
-        }
-
         const roleMap: Array<[string, string, string]> = [
           ['title', 'title', 'title'],
           ['status', 'workflowStatus', 'status'],
@@ -2655,10 +2651,6 @@ export async function handleTrackerUpdate(
       const changes: Record<string, { from: any; to: any }> = {};
       const explicitlyWrittenFields = new Set<string>();
       const explicitlyUnsetFields = new Set<string>();
-
-      if (args.tags !== undefined && !Array.isArray(args.tags)) {
-        args.tags = [];
-      }
 
       for (const [argName, role, fallback] of roleMap) {
         if (args[argName] !== undefined) {
