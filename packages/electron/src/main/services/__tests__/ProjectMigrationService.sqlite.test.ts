@@ -249,6 +249,32 @@ describe('ProjectMigrationService.moveProject with worktrees (SQLite backend)', 
     expect(file.rows[0]).toEqual({ workspace_id: newWorktreePath, file_path: `${newWorktreePath}/a.txt` });
   });
 
+  it('undoes only changed rows when a shorter rename fails before file paths are rewritten', async () => {
+    const source = path.join(tmp, 'project-long');
+    const destination = path.join(tmp, 'project');
+    fs.mkdirSync(source);
+    await sqlite.query(
+      `INSERT INTO session_files (id, session_id, workspace_id, file_path, link_type)
+       VALUES ('a', 's1', $1, $2, 'edited'), ('b', 's2', $3, $4, 'edited')`,
+      [source, path.join(source, 'a.txt'), destination, path.join(destination, 'b.txt')],
+    );
+    const query = db.query;
+    db.query = async (sql: string, params: unknown[]) => {
+      if (sql.startsWith('UPDATE document_history SET workspace_id') && params[0] === destination) {
+        throw new Error('interrupted migration');
+      }
+      return query(sql, params);
+    };
+    const result = await new ProjectMigrationService(db).renameProject(source, 'project');
+    expect(result).toMatchObject({ success: false, error: 'interrupted migration' });
+    expect(fs.existsSync(source)).toBe(true);
+    const files = await sqlite.query('SELECT workspace_id, file_path FROM session_files ORDER BY id');
+    expect(files.rows).toEqual([
+      { workspace_id: source, file_path: path.join(source, 'a.txt') },
+      { workspace_id: destination, file_path: path.join(destination, 'b.txt') },
+    ]);
+  });
+
   it('puts database records back on the old paths when a later step fails', async () => {
     const { projectPath, worktreePath } = await makeProjectWithWorktree();
     await sqlite.query(

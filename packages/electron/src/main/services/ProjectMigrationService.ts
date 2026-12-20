@@ -63,6 +63,8 @@ export interface MoveResult {
 
 export type MovePhase = 'backup' | 'moving' | 'moving-worktrees' | 'database' | 'repairing-worktrees';
 
+type DatabaseUndo = { sql: string; params: (string | number)[] };
+
 interface PathPair {
   oldPath: string;
   newPath: string;
@@ -235,8 +237,7 @@ export class ProjectMigrationService {
 
     // Undo log for the renames; copies are never deleted.
     const renamed: Array<{ from: string; to: string }> = [];
-    // Undo state for the records: the pairs, and which settings moves finished.
-    let pairs: PathPair[] = [];
+    const databaseUndo: DatabaseUndo[] = [];
     let databaseStarted = false;
     const settingsMoved: PathPair[] = [];
     let recentUpdated = false;
@@ -251,7 +252,7 @@ export class ProjectMigrationService {
       }
 
       // Collected before anything moves, while the old paths still resolve.
-      pairs = [{ oldPath, newPath }];
+      const pairs: PathPair[] = [{ oldPath, newPath }];
       if (moveWorktreesDir) {
         for (const worktreePath of await this.collectWorktreePaths(oldPath, oldWorktreesDir)) {
           pairs.push({
@@ -290,7 +291,7 @@ export class ProjectMigrationService {
       logger.main.info('[ProjectMigration] Updating database records...');
       databaseStarted = true;
       for (const pair of pairs) {
-        await this.migrateDatabase(pair.oldPath, pair.newPath);
+        await this.migrateDatabase(pair.oldPath, pair.newPath, databaseUndo);
       }
 
       // Step 5: Migrate workspace settings and recent workspaces
@@ -326,7 +327,7 @@ export class ProjectMigrationService {
       // records stay there too, so the two never point at different places.
       const foldersBack = renamed.every(({ from, to }) => existsSync(from) && !existsSync(to));
       if (databaseStarted && foldersBack) {
-        await this.undoRecordMoves(pairs, settingsMoved, recentUpdated ? { oldPath, newPath } : null);
+        await this.undoRecordMoves(databaseUndo, settingsMoved, recentUpdated ? { oldPath, newPath } : null);
       } else if (databaseStarted) {
         logger.main.error('[ProjectMigration] Folders not all restored; records left on the new path to match');
       }
@@ -336,24 +337,9 @@ export class ProjectMigrationService {
     }
   }
 
-  /**
-   * Put records back on the old paths after a failed move, once the folders
-   * are back, so the records match them.
-   *
-   * Every pair's database records are moved back, because the pair that failed
-   * may be half done. Settings are moved back only for pairs whose move
-   * finished: a reverse move for any other pair could overwrite the real
-   * settings with a stale entry. Like the folder rollback, a failed undo step
-   * is logged and the next one still runs.
-   *
-   * Args:
-   *     pairs::PathPair[]: Every old and new path pair of the move.
-   *     settingsMoved::PathPair[]: The pairs whose settings move finished.
-   *     recent::PathPair | null: The project pair when the recent-projects
-   *         list was already updated, else null.
-   */
+  // Continue with the remaining undo steps even if one fails.
   private async undoRecordMoves(
-    pairs: PathPair[],
+    databaseUndo: DatabaseUndo[],
     settingsMoved: PathPair[],
     recent: PathPair | null
   ): Promise<void> {
@@ -371,12 +357,11 @@ export class ProjectMigrationService {
         logger.main.error('[ProjectMigration] Rollback of settings failed for', pair.newPath, undoError);
       }
     }
-    for (const pair of [...pairs].reverse()) {
+    for (const { sql, params } of databaseUndo.reverse()) {
       try {
-        await this.migrateDatabase(pair.newPath, pair.oldPath);
-        logger.main.info('[ProjectMigration] Rollback: records moved back', pair.newPath, '->', pair.oldPath);
+        await this.dbWorker.query(sql, params);
       } catch (undoError) {
-        logger.main.error('[ProjectMigration] Rollback of records failed for', pair.newPath, undoError);
+        logger.main.error('[ProjectMigration] Rollback of records failed', undoError);
       }
     }
   }
@@ -443,90 +428,47 @@ export class ProjectMigrationService {
   /**
    * Update database records with new workspace path.
    */
-  private async migrateDatabase(oldPath: string, newPath: string): Promise<void> {
-    // Update ai_sessions
-    await this.dbWorker.query(
-      'UPDATE ai_sessions SET workspace_id = $1 WHERE workspace_id = $2',
-      [newPath, oldPath]
-    );
-
-    // Update session_files
-    await this.dbWorker.query(
-      'UPDATE session_files SET workspace_id = $1 WHERE workspace_id = $2',
-      [newPath, oldPath]
-    );
-
-    // Update document_history
-    await this.dbWorker.query(
-      'UPDATE document_history SET workspace_id = $1 WHERE workspace_id = $2',
-      [newPath, oldPath]
-    );
-
-    // Update tracker_items
-    await this.dbWorker.query(
-      'UPDATE tracker_items SET workspace = $1 WHERE workspace = $2',
-      [newPath, oldPath]
-    );
-
-    // Update scheduled session wakeups: the scheduler looks them up by path,
-    // so a wakeup left on the old path never fires for the moved project.
-    await this.dbWorker.query(
-      'UPDATE ai_session_wakeups SET workspace_id = $1 WHERE workspace_id = $2',
-      [newPath, oldPath]
-    );
-
-    // Update queued tracker changes, which are replayed per workspace path
-    await this.dbWorker.query(
-      'UPDATE tracker_transactions SET workspace_path = $1 WHERE workspace_path = $2',
-      [newPath, oldPath]
-    );
-
-    // Update worktrees: rows owned by the project, and the worktree's own path
-    await this.dbWorker.query(
-      'UPDATE worktrees SET workspace_id = $1 WHERE workspace_id = $2',
-      [newPath, oldPath]
-    );
-    await this.dbWorker.query(
-      'UPDATE worktrees SET path = $1 WHERE path = $2',
-      [newPath, oldPath]
-    );
-
-    // Rewrite absolute file_path prefixes for rows now in the new workspace.
-    // Done in JS rather than SQL string surgery: the prior
-    // `$1 || SUBSTRING(file_path FROM LENGTH($2) + 1)` form is PostgreSQL-only
-    // and the PG->SQLite dialect translator mangles both the `SUBSTRING(... FROM
-    // ...)` syntax and the text `||` (which it rewrites to json_patch). A
-    // SELECT + per-row UPDATE works identically on PGLite and SQLite. (NIM-807)
-    await this.rewriteFilePathPrefix('ai_sessions', oldPath, newPath);
-    await this.rewriteFilePathPrefix('session_files', oldPath, newPath);
-    await this.rewriteFilePathPrefix('document_history', oldPath, newPath);
-  }
-
-  /**
-   * Rewrite absolute `file_path` values in a table so a leading `oldPath`
-   * prefix becomes `newPath`. Assumes `workspace_id` has already been migrated
-   * to `newPath`. Backend-agnostic: no PG-specific SQL.
-   */
-  private async rewriteFilePathPrefix(
-    table: 'ai_sessions' | 'session_files' | 'document_history',
-    oldPath: string,
-    newPath: string
-  ): Promise<void> {
-    const result = await this.dbWorker.query<{ id: string | number; file_path: string | null }>(
-      `SELECT id, file_path FROM ${table} WHERE workspace_id = $1`,
-      [newPath]
-    );
-
-    for (const row of result.rows) {
-      const filePath = row.file_path;
-      if (typeof filePath !== 'string' || !filePath.startsWith(oldPath)) {
-        continue;
-      }
-      const updated = newPath + filePath.substring(oldPath.length);
-      await this.dbWorker.query(
-        `UPDATE ${table} SET file_path = $1 WHERE id = $2`,
-        [updated, row.id]
+  private async migrateDatabase(oldPath: string, newPath: string, undo: DatabaseUndo[] = []): Promise<void> {
+    // RETURNING identifies only the rows this statement moved. The destination
+    // may already have history, even though its folder did not exist.
+    const moves = [
+      ['ai_sessions', 'workspace_id', 'id', true],
+      ['session_files', 'workspace_id', 'id', true],
+      ['document_history', 'workspace_id', 'id', true],
+      ['tracker_items', 'workspace', 'id', false],
+      ['ai_session_wakeups', 'workspace_id', 'id', false],
+      ['tracker_transactions', 'workspace_path', 'client_mutation_id', false],
+      ['worktrees', 'workspace_id', 'id', false],
+      ['worktrees', 'path', 'id', false],
+    ] as const;
+    type MovedRow = { id: string | number; file_path?: string | null };
+    const files = new Map<string, MovedRow[]>();
+    for (const [table, column, key, hasFilePath] of moves) {
+      const { rows } = await this.dbWorker.query<MovedRow>(
+        `UPDATE ${table} SET ${column} = $1 WHERE ${column} = $2 RETURNING ${key} AS id${hasFilePath ? ', file_path' : ''}`,
+        [newPath, oldPath]
       );
+      // Bound the parameter count on both SQLite and PGLite.
+      for (let i = 0; i < rows.length; i += 500) {
+        const ids = rows.slice(i, i + 500).map(row => row.id);
+        const placeholders = ids.map((_, index) => `$${index + 3}`).join(', ');
+        undo.push({
+          sql: `UPDATE ${table} SET ${column} = $1 WHERE ${column} = $2 AND ${key} IN (${placeholders})`,
+          params: [oldPath, newPath, ...ids],
+        });
+      }
+      if (hasFilePath) files.set(table, rows);
+    }
+    for (const [table, rows] of files) {
+      // Compute paths in JS for both SQL dialects. Save the exact original
+      // only after a successful write, never infer it from a reversed prefix.
+      for (const { id, file_path: original } of rows) {
+        if (!original || (original !== oldPath && !original.startsWith(oldPath + path.sep))) continue;
+        const updated = newPath + original.slice(oldPath.length);
+        const update = `UPDATE ${table} SET file_path = $1 WHERE id = $2 AND workspace_id = $3 AND file_path = $4`;
+        const changed = await this.dbWorker.query(`${update} RETURNING id`, [updated, id, newPath, original]);
+        if (changed.rows.length) undo.push({ sql: update, params: [original, id, newPath, updated] });
+      }
     }
   }
 
