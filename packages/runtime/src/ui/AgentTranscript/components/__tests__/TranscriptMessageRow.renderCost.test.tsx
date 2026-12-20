@@ -60,9 +60,9 @@ vi.mock('../MessageSegment', () => ({
 }));
 
 let widgetRenders = 0;
-const CountingWidget: React.FC<CustomToolWidgetProps> = ({ isExpanded }) => {
+const CountingWidget: React.FC<CustomToolWidgetProps> = ({ message, isExpanded, onToggle }) => {
   widgetRenders++;
-  return <div data-expanded={String(isExpanded)} />;
+  return <button aria-expanded={isExpanded} onClick={onToggle}>Call {message.id}</button>;
 };
 
 const shared: TranscriptToolShared = { sessionId: 's1', onToggleTool: () => {} };
@@ -199,7 +199,87 @@ describe('transcript row memoization', () => {
     segmentRenders.byText.clear();
     setTranscriptToolWidgets('render-cost-test', { CountTool: CountingWidget });
   });
-  afterEach(() => { clearTranscriptToolWidgets('render-cost-test'); cleanup(); });
+  afterEach(() => { cleanup(); clearTranscriptToolWidgets('render-cost-test'); });
+
+  const call = (index: number, providerToolCallId: string | null) => msg(index, {
+    type: 'tool_call', toolCall: { ...toolMsg.toolCall!, providerToolCallId },
+  });
+  const reply = msg(10, { text: 'Finished' });
+  const earlier = call(0, 'earlier');
+  const later = call(2, 'later');
+
+  it('preserves grouped tool nodes when an earlier tool is inserted and removed', () => {
+    const group = [toolMsg, later, reply];
+    const { rerender } = render(transcript(group, false));
+    const node = screen.getByText('Call 3');
+    rerender(transcript([earlier, ...group], false));
+    expect(screen.getByText('Call 3')).toBe(node);
+    rerender(transcript(group, false));
+    expect(screen.getByText('Call 3')).toBe(node);
+  });
+
+  it('preserves an Agent child node when an earlier child is inserted', () => {
+    const agent = (childEvents: TranscriptViewMessage[]) => (
+      <TranscriptToolCard toolIndex={0} depth={0} isExpanded superseded={false} shared={shared}
+        subagentContext={{ ...subagentContext, expandedTools: new Set(['agent']) }} toolMsg={msg(4, {
+          type: 'subagent', subagentId: 'agent',
+          toolCall: { ...toolMsg.toolCall!, toolName: 'Task', providerToolCallId: 'agent' },
+          subagent: {
+            agentType: 'Agent', status: 'running', isBackground: true, prompt: 'Check',
+            teammateName: null, teamName: null, teammateMode: null, model: null, reasoningEffort: null, color: null,
+            childEvents,
+          },
+        })} />
+    );
+    // A child without a provider call id carries the parent agent's id.
+    const child = { ...call(3, null), subagentId: 'agent' };
+    const { rerender } = render(agent([later, child]));
+    const node = screen.getByText('Call 3');
+    const childNode = screen.getByText('Call 4');
+    rerender(agent([earlier, later, child]));
+    expect(screen.getByText('Call 3')).toBe(node);
+    expect(screen.getByText('Call 4')).toBe(childNode);
+    expect(childNode.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('keeps distinct parent and echo nodes without duplicate-key warnings after an unrelated insert', () => {
+    const errors = vi.spyOn(console, 'error');
+    try {
+      const group = [toolMsg, call(2, 'call-1'), call(3, 'call-1-i1'), reply];
+      const { rerender } = render(transcript(group, false));
+      const parent = screen.getByText('Call 2');
+      const echo = screen.getByText('Call 3');
+      fireEvent.click(echo);
+      rerender(transcript([earlier, ...group], false));
+      expect(errors.mock.calls.filter(args => /same key|unique .*key/i.test(args.join(' ')))).toEqual([]);
+      expect(screen.getByText('Call 2')).toBe(parent);
+      expect(screen.getByText('Call 3')).toBe(echo);
+      expect(echo.getAttribute('aria-expanded')).toBe('true');
+      expect(parent.getAttribute('aria-expanded')).toBe('false');
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('keeps only the selected same-name tool expanded after an insert without provider ids', () => {
+    const selected = call(2, null);
+    const { rerender } = render(transcript([selected, reply], false));
+    fireEvent.click(screen.getByText('Call 3'));
+    rerender(transcript([call(0, null), selected, reply], false));
+    expect(screen.getByText('Call 3').getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('Call 1').getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('keeps an unnamed tool expanded when another tool takes its previous index', () => {
+    const unnamed = msg(2, { type: 'tool_call', toolCall: {
+      ...toolMsg.toolCall!, providerToolCallId: null, toolName: '', result: 'Original result',
+    } });
+    const { rerender } = render(transcript([unnamed, reply], false));
+    fireEvent.click(screen.getByText('Tool'));
+    expect(screen.getByText('Original result')).toBeDefined();
+    rerender(transcript([earlier, unnamed, reply], false));
+    expect(screen.getByText('Original result')).toBeDefined();
+  });
 
   it.each([false, true])('separates human and child-report authors across tool-only turns (reportFirst=%s)', reportFirst => {
     const human = msg(0, { type: 'user_message', text: 'Continue', promptActor: 'human' });

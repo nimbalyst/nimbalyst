@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Tool cards stay expanded when an earlier tool call is added to the same transcript group or Agent card
 - A transcript you have open keeps its rows in place when activity in other sessions fills the transcript cache
 - Claude Code replies from background and foreground subagents stay in their own transcript cards instead of interrupting the lead reply
 - Moving or renaming a project keeps its scheduled session wakeups and its queued tracker changes

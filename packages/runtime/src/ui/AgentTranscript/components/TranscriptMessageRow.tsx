@@ -14,7 +14,7 @@ import {
   EDIT_TOOL_NAMES,
   TranscriptToolCard,
   getToolExpandId,
-  getTranscriptToolKey,
+  uniqueToolIds,
   type SubagentChildContext,
   type TranscriptToolShared,
 } from './TranscriptToolCard';
@@ -263,6 +263,7 @@ const getProviderDisplayName = (provider?: string): string => {
 export interface TranscriptToolEntry {
   message: TranscriptViewMessage;
   index: number;
+  toolId: string;
   isExpanded: boolean;
   superseded: boolean;
   skipped?: boolean;
@@ -322,6 +323,7 @@ const sameEntries = (
     if (
       x.message !== y.message ||
       x.index !== y.index ||
+      x.toolId !== y.toolId ||
       x.isExpanded !== y.isExpanded ||
       x.superseded !== y.superseded ||
       x.skipped !== y.skipped ||
@@ -369,13 +371,14 @@ export function computeTranscriptRowInfos(
     if (!isTool[i]) next = i;
   }
 
-  const makeEntry = (k: number): TranscriptToolEntry => {
+  const makeEntry = (k: number, toolId = getToolExpandId(messages[k], k)): TranscriptToolEntry => {
     const toolMsg = messages[k];
     const callId = toolMsg.toolCall?.providerToolCallId;
     return {
       message: toolMsg,
       index: k,
-      isExpanded: expandedTools.has(getToolExpandId(toolMsg, k)),
+      toolId,
+      isExpanded: expandedTools.has(toolId),
       superseded: supersededToolIndices.has(k),
       skipped: callId ? skippedQuestionIds.has(callId) : undefined,
       subagentContext: toolMsg.type === 'subagent' ? subagentContext : undefined,
@@ -519,13 +522,16 @@ export function computeTranscriptRowInfos(
     info.showRestartLine = restartAfterIndex >= 0 && i === restartAfterIndex;
 
     if (isAssistant && toolRunStart >= 0) {
-      const entries: TranscriptToolEntry[] = [];
+      const indices: number[] = [];
       for (let k = toolRunStart; k < i; k++) {
         if (showToolCalls || isInteractiveWidgetTool(messages[k].toolCall?.toolName)) {
-          entries.push(makeEntry(k));
+          indices.push(k);
         }
       }
-      info.toolEntries = entries.length > 0 ? entries : null;
+      if (indices.length) {
+        const ids = uniqueToolIds(indices.map(k => getToolExpandId(messages[k], k)));
+        info.toolEntries = indices.map((k, i) => makeEntry(k, ids[i]));
+      }
     }
 
     // Elapsed time at the end of a completed assistant turn
@@ -599,9 +605,9 @@ export function inheritedRowSessionKey(ownerSessionId: string): string {
 function renderToolEntry(entry: TranscriptToolEntry, shared: TranscriptToolShared) {
   return (
     <TranscriptToolCard
-      key={getTranscriptToolKey(entry.message, entry.index, 0)}
+      key={`tool-0-${entry.toolId}`}
       toolMsg={entry.message}
-      toolIndex={entry.index}
+      toolId={entry.toolId}
       depth={0}
       isExpanded={entry.isExpanded}
       superseded={entry.superseded}
