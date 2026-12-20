@@ -760,23 +760,31 @@ export class TeammateManager {
         return;
       }
 
-      const configContent = await fsp.readFile(teamConfigPath, 'utf-8');
-      const config = JSON.parse(configContent);
+      // Same lock as the add path: without it, two writers each read the old
+      // member list and the last write drops the other's change.
+      const result = await this.withSimpleFileLock(teamConfigPath + '.lock', async () => {
+        const configContent = await fsp.readFile(teamConfigPath, 'utf-8');
+        const config = JSON.parse(configContent);
 
-      if (!config.members || !Array.isArray(config.members)) {
-        return;
-      }
+        if (!config.members || !Array.isArray(config.members)) {
+          return;
+        }
 
-      const originalLength = config.members.length;
-      config.members = config.members.filter((m: any) => m.agentId !== agentId);
+        const originalLength = config.members.length;
+        config.members = config.members.filter((m: any) => m.agentId !== agentId);
 
-      if (config.members.length < originalLength) {
-        const tmpPath = teamConfigPath + '.tmp';
-        await fsp.writeFile(tmpPath, JSON.stringify(config, null, 2));
-        await fsp.rename(tmpPath, teamConfigPath);
-        console.log(`[TEAM-CONFIG] Removed completed teammate "${agentId}" from team config`);
-      } else {
-        console.log(`[TEAM-CONFIG] Teammate "${agentId}" not found in team config members - already removed`);
+        if (config.members.length < originalLength) {
+          const tmpPath = `${teamConfigPath}.tmp-${process.pid}-${Date.now()}`;
+          await fsp.writeFile(tmpPath, JSON.stringify(config, null, 2));
+          await fsp.rename(tmpPath, teamConfigPath);
+          console.log(`[TEAM-CONFIG] Removed completed teammate "${agentId}" from team config`);
+        } else {
+          console.log(`[TEAM-CONFIG] Teammate "${agentId}" not found in team config members - already removed`);
+        }
+      });
+
+      if (result === null) {
+        console.warn(`[TEAM-CONFIG] Timed out acquiring config lock for team "${teamName}" - teammate "${agentId}" not removed`);
       }
     } catch (error) {
       console.error(`[TEAM-CONFIG] Failed to remove teammate "${agentId}" from config:`, error);
