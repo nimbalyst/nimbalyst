@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A project move or rename that fails part way no longer leaves the project looking empty at its old location
 - Installing a Claude Code plugin no longer erases the other installed plugins when their list file cannot be read
 - Dictating into the chat input no longer replaces words you typed earlier when you type in front of the dictated text
+- On Windows, turning an MCP server off for Claude Code takes effect in the Claude Code CLI and no longer hides the project's other servers
 - Links from a page to a teammate's tracker item stay in that item's Links and backlinks instead of disappearing
 - On iOS and Android, an OpenCode tool with a large output still shows its tool card, with the output shortened
 - A session's Files Edited list no longer goes empty when loading its file links fails
