@@ -7,6 +7,7 @@ import * as os from 'os';
 import https from 'https';
 import { spawn } from 'child_process';
 import { resolveClaudeConfigDir } from '@nimbalyst/runtime/ai/server/providers/claudeCode/claudeConfigDir';
+import { writeFileAtomicSync } from '../file/safeFileWrite';
 
 // Marketplace data cache
 let marketplaceCache: MarketplaceData | null = null;
@@ -244,13 +245,24 @@ function getInstalledPluginsJsonPath(): string {
  */
 async function readInstalledPluginsJson(): Promise<InstalledPluginsJson> {
   const jsonPath = getInstalledPluginsJsonPath();
+  let content: string;
   try {
-    const content = await fsPromises.readFile(jsonPath, 'utf-8');
-    return JSON.parse(content);
-  } catch {
-    // File doesn't exist or is invalid, return empty structure
+    content = await fsPromises.readFile(jsonPath, 'utf-8');
+  } catch (err) {
+    // Only a missing file means "nothing installed yet". Any other read error
+    // must stop the caller: writing back an empty list would erase every
+    // plugin Claude Code recorded.
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { version: INSTALLED_PLUGINS_VERSION, plugins: {} };
+    }
+    throw err;
+  }
+  // An empty file (an interrupted write before writes were atomic) holds no
+  // plugins. A file that does not parse is refused rather than replaced.
+  if (content.trim() === '') {
     return { version: INSTALLED_PLUGINS_VERSION, plugins: {} };
   }
+  return JSON.parse(content);
 }
 
 /**
@@ -263,7 +275,9 @@ async function writeInstalledPluginsJson(data: InstalledPluginsJson): Promise<vo
   // Ensure plugins directory exists
   await fsPromises.mkdir(pluginsDir, { recursive: true });
 
-  await fsPromises.writeFile(jsonPath, JSON.stringify(data, null, 2), 'utf-8');
+  // Atomic, so a crash mid-write cannot leave a truncated registry that the
+  // next read would refuse.
+  writeFileAtomicSync(jsonPath, JSON.stringify(data, null, 2));
 }
 
 /**
@@ -566,11 +580,21 @@ async function installPlugin(pluginName: string, source: string): Promise<{ succ
   const version = '1.0.0'; // Default version
   const installPath = path.join(getPluginsDirectory(), 'cache', sourceName, pluginName, version);
 
+  // Read the registry before anything below can touch the install folder: the
+  // failure cleanup removes `installPath`, which may hold a real install the
+  // unreadable registry no longer shows.
+  let installedJson: InstalledPluginsJson;
+  try {
+    installedJson = await readInstalledPluginsJson();
+  } catch (err) {
+    logger.main.error('[ClaudePlugins] Could not read installed_plugins.json; not installing:', err);
+    return { success: false, error: `Could not read the installed plugins list: ${err instanceof Error ? err.message : String(err)}` };
+  }
+
   try {
     logger.main.info(`[ClaudePlugins] Installing plugin: ${pluginName} from ${source}`);
 
     // Check if already installed
-    const installedJson = await readInstalledPluginsJson();
     if (installedJson.plugins[pluginKey]?.some(e => e.scope === 'user')) {
       return { success: false, error: `Plugin ${pluginName} is already installed` };
     }
