@@ -22,7 +22,13 @@ export function prepareTrackerUpdateInput(args: any): void {
     throw new Error('tracker_update requires a non-empty string id. Use id, not itemId.');
   }
 
+  assertTagList(args, 'tags', true);
+  assertTagList(args, 'typeTags', false);
+
   unpackFieldsCustomFields(args);
+  if (args.fields && typeof args.fields === 'object' && args.fields.tags !== null) {
+    assertTagList(args.fields, 'tags', false);
+  }
 
   // A description in the generic fields bag must seed the canonical body just
   // like a top-level description, without also writing data.description.
@@ -34,5 +40,31 @@ export function prepareTrackerUpdateInput(args: any): void {
   ) {
     args.description = args.fields.description;
     delete args.fields.description;
+  }
+}
+
+/**
+ * Refuse a tag value that is not a list of strings, before anything is written.
+ * Turning a wrong shape into an empty list used to wipe every tag and report
+ * success.
+ *
+ * Args:
+ *     args (any): The tracker_update arguments, or their `fields` bag;
+ *         `null` tags become `[]` when `nullClears` is set.
+ *     key ('tags' | 'typeTags'): The argument to check.
+ *     nullClears (boolean): Whether `null` means "clear the list".
+ *
+ * Raises:
+ *     Error: The value is set but is not an array of strings.
+ */
+function assertTagList(args: any, key: 'tags' | 'typeTags', nullClears: boolean): void {
+  const value = args[key];
+  if (value === undefined) return;
+  if (value === null && nullClears) {
+    args[key] = [];
+    return;
+  }
+  if (!Array.isArray(value) || !value.every((tag) => typeof tag === 'string')) {
+    throw new Error(`tracker_update ${key} must be a list of strings, for example ["ui", "login"].`);
   }
 }
