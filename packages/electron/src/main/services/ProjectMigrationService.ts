@@ -14,6 +14,7 @@ import { app } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs/promises';
 import { existsSync } from 'fs';
+import { isDeepStrictEqual } from 'node:util';
 import os from 'os';
 import { logger } from '../utils/logger';
 import { findWindowByWorkspace } from '../window/WindowManager';
@@ -239,8 +240,7 @@ export class ProjectMigrationService {
     const renamed: Array<{ from: string; to: string }> = [];
     const databaseUndo: DatabaseUndo[] = [];
     let databaseStarted = false;
-    const settingsMoved: PathPair[] = [];
-    let recentUpdated = false;
+    const settingsUndo: Array<() => void> = [];
 
     try {
       // Step 1: Create database backup
@@ -296,11 +296,9 @@ export class ProjectMigrationService {
 
       // Step 5: Migrate workspace settings and recent workspaces
       for (const pair of pairs) {
-        await this.migrateWorkspaceSettings(pair.oldPath, pair.newPath);
-        settingsMoved.push(pair);
+        this.migrateWorkspaceSettings(pair.oldPath, pair.newPath, settingsUndo);
       }
-      this.updateRecentWorkspaces(oldPath, newPath);
-      recentUpdated = true;
+      this.updateRecentWorkspaces(oldPath, newPath, settingsUndo);
 
       // Step 6: Relink git worktrees. The move itself succeeded; a repair
       // failure is reported as a warning so the user can run it by hand.
@@ -327,7 +325,7 @@ export class ProjectMigrationService {
       // records stay there too, so the two never point at different places.
       const foldersBack = renamed.every(({ from, to }) => existsSync(from) && !existsSync(to));
       if (databaseStarted && foldersBack) {
-        await this.undoRecordMoves(databaseUndo, settingsMoved, recentUpdated ? { oldPath, newPath } : null);
+        await this.undoRecordMoves(databaseUndo, settingsUndo);
       } else if (databaseStarted) {
         logger.main.error('[ProjectMigration] Folders not all restored; records left on the new path to match');
       }
@@ -340,21 +338,13 @@ export class ProjectMigrationService {
   // Continue with the remaining undo steps even if one fails.
   private async undoRecordMoves(
     databaseUndo: DatabaseUndo[],
-    settingsMoved: PathPair[],
-    recent: PathPair | null
+    settingsUndo: Array<() => void>
   ): Promise<void> {
-    if (recent) {
+    for (const restore of settingsUndo.reverse()) {
       try {
-        this.updateRecentWorkspaces(recent.newPath, recent.oldPath);
+        restore();
       } catch (undoError) {
-        logger.main.error('[ProjectMigration] Rollback of recent projects failed', undoError);
-      }
-    }
-    for (const pair of [...settingsMoved].reverse()) {
-      try {
-        await this.migrateWorkspaceSettings(pair.newPath, pair.oldPath);
-      } catch (undoError) {
-        logger.main.error('[ProjectMigration] Rollback of settings failed for', pair.newPath, undoError);
+        logger.main.error('[ProjectMigration] Rollback of settings failed', undoError);
       }
     }
     for (const { sql, params } of databaseUndo.reverse()) {
@@ -475,10 +465,11 @@ export class ProjectMigrationService {
   /**
    * Migrate workspace settings from old key to new key.
    */
-  private async migrateWorkspaceSettings(oldPath: string, newPath: string): Promise<void> {
+  private migrateWorkspaceSettings(oldPath: string, newPath: string, undo: Array<() => void>): void {
     // Get the electron-store for workspace settings
     // We need to access it directly since the exported functions don't expose key migration
-    getProviderCredentials().moveWorkspace(oldPath, newPath);
+    const restoreCredentials = getProviderCredentials().moveWorkspace(oldPath, newPath);
+    if (restoreCredentials) undo.push(restoreCredentials);
     const workspaceStore = new PrivateSettingsStore<Record<string, any>>({
       name: 'workspace-settings',
       cwd: app.getPath('userData'),
@@ -488,8 +479,10 @@ export class ProjectMigrationService {
     const newKey = workspaceKey(newPath);
 
     // Get old workspace state
-    const oldState = workspaceStore.get(oldKey);
-    if (oldState) {
+    const original = workspaceStore.get(oldKey);
+    if (original && oldKey !== newKey) {
+      const previousDestination = workspaceStore.get(newKey);
+      const oldState = structuredClone(original);
       // Update the workspacePath field
       oldState.workspacePath = newPath;
 
@@ -535,6 +528,15 @@ export class ProjectMigrationService {
       // Write to new key and delete old key
       workspaceStore.set(newKey, oldState);
       workspaceStore.delete(oldKey);
+      undo.push(() => {
+        if (workspaceStore.has(oldKey) || !isDeepStrictEqual(workspaceStore.get(newKey), oldState)) {
+          throw new Error('Workspace settings changed during rollback');
+        }
+        workspaceStore.set(oldKey, original);
+        if (previousDestination === undefined) workspaceStore.delete(newKey);
+        else workspaceStore.set(newKey, previousDestination);
+        invalidateWorkspaceStoreCache();
+      });
       // This writes the workspace-settings file through its own store instance,
       // so store.ts's read-through cache is now stale for both keys.
       invalidateWorkspaceStoreCache();
@@ -545,7 +547,7 @@ export class ProjectMigrationService {
   /**
    * Update recent workspaces list with new path.
    */
-  private updateRecentWorkspaces(oldPath: string, newPath: string): void {
+  private updateRecentWorkspaces(oldPath: string, newPath: string, undo: Array<() => void>): void {
     const recentWorkspaces = getRecentItems('workspaces');
     const newName = path.basename(newPath);
 
@@ -564,6 +566,9 @@ export class ProjectMigrationService {
 
     // Save back to app store
     appStore.set('recent.workspaces', updated);
+    if (recentWorkspaces.some(item => item.path === oldPath)) {
+      undo.push(() => appStore.set('recent.workspaces', recentWorkspaces));
+    }
     logger.main.info('[ProjectMigration] Updated recent workspaces entry');
   }
 }

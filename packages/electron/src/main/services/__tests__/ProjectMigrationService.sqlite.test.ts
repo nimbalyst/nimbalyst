@@ -35,6 +35,7 @@ const crossVolume = vi.hoisted(() => ({ sources: new Set<string>() }));
 const settingsMoveFails = vi.hoisted(() => ({ value: false }));
 // Every credential move as [from, to], and a switch that fails the recent-projects save.
 const credentialMoves = vi.hoisted(() => ({ calls: [] as Array<[string, string]> }));
+const credentialScopes = vi.hoisted(() => new Set<string>());
 const recentSaveFails = vi.hoisted(() => ({ value: false }));
 vi.mock('fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs/promises')>();
@@ -57,6 +58,13 @@ vi.mock('../credentials/providerCredentials', async (importOriginal) => ({
     moveWorkspace: vi.fn((from: string, to: string) => {
       if (settingsMoveFails.value) throw new Error('credential move failed');
       credentialMoves.calls.push([from, to]);
+      if (!credentialScopes.delete(from)) return;
+      credentialScopes.add(to);
+      return () => {
+        credentialMoves.calls.push([to, from]);
+        credentialScopes.delete(to);
+        credentialScopes.add(from);
+      };
     }),
   }),
 }));
@@ -73,6 +81,7 @@ vi.mock('../../utils/store', async (importOriginal) => ({
 
 import { SQLiteDatabase } from '../../database/sqlite/SQLiteDatabase';
 import { ProjectMigrationService } from '../ProjectMigrationService';
+import PrivateSettingsStore from '../../utils/privateSettingsStore';
 
 const SCHEMA_DIR = path.resolve(__dirname, '..', '..', 'database', 'sqlite', 'schemas');
 
@@ -191,6 +200,7 @@ describe('ProjectMigrationService.moveProject with worktrees (SQLite backend)', 
     settingsMoveFails.value = false;
     recentSaveFails.value = false;
     credentialMoves.calls = [];
+    credentialScopes.clear();
     await sqlite.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   });
@@ -304,8 +314,31 @@ describe('ProjectMigrationService.moveProject with worktrees (SQLite backend)', 
     expect(wt.rows[0]).toEqual({ workspace_id: projectPath, path: worktreePath });
   });
 
+  it.each([false, true])('preserves historical settings and credentials on rollback (source populated: %s)', async (populated) => {
+    const source = path.join(tmp, 'source');
+    const destination = path.join(tmp, 'destination');
+    fs.mkdirSync(source);
+    const settings = new PrivateSettingsStore({ name: 'workspace-settings' });
+    const key = (p: string) => 'ws:' + Buffer.from(p).toString('base64url');
+    const historical = { workspacePath: destination, lastUpdated: 12, recentDocuments: [destination] };
+    const original = { workspacePath: source, lastUpdated: 34, recentDocuments: [destination] };
+    settings.set(key(destination), historical);
+    if (populated) settings.set(key(source), original);
+    credentialScopes.add(destination);
+    recentSaveFails.value = true;
+    const result = await new ProjectMigrationService(db).renameProject(source, 'destination');
+    expect(result).toMatchObject({ success: false, error: 'recent projects save failed' });
+    expect({
+      source: settings.get(key(source)),
+      destination: settings.get(key(destination)),
+      credentials: [...credentialScopes],
+    }).toEqual({ source: populated ? original : undefined, destination: historical, credentials: [destination] });
+  });
+
   it('moves settings and records back when the move fails after the settings step', async () => {
     const { projectPath, worktreePath } = await makeProjectWithWorktree();
+    credentialScopes.add(projectPath);
+    credentialScopes.add(worktreePath);
     await sqlite.query(
       `INSERT INTO document_history (workspace_id, file_path, content, timestamp) VALUES ($1, $2, $3, $4)`,
       [projectPath, `${projectPath}/a.txt`, 'a', Date.now()],
