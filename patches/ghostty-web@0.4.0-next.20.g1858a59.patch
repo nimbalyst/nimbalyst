@@ -1,8 +1,52 @@
 diff --git a/dist/ghostty-web.js b/dist/ghostty-web.js
-index bb02e76ebacbb954d2a4f006caece5c15dad95ac..f9f0f0eed5f07aacd2ff8daad1ca98d317b59118 100644
+index bb02e76ebacbb954d2a4f006caece5c15dad95ac..87b838ccd1a7cad11ca43f6965ff4c2777a94f5e 100644
 --- a/dist/ghostty-web.js
 +++ b/dist/ghostty-web.js
-@@ -2038,7 +2038,7 @@ class BA {
+@@ -1645,7 +1645,7 @@ class BA {
+     const g = A.getContext("2d", { alpha: !0 });
+     if (!g)
+       throw new Error("Failed to get 2D rendering context");
+-    this.ctx = g, this.fontSize = Q.fontSize ?? 15, this.fontFamily = Q.fontFamily ?? "monospace", this.cursorStyle = Q.cursorStyle ?? "block", this.cursorBlink = Q.cursorBlink ?? !1, this.theme = { ...b, ...Q.theme }, this.devicePixelRatio = Q.devicePixelRatio ?? window.devicePixelRatio ?? 1, this.palette = [
++    this.ctx = g, this.fontSize = Q.fontSize ?? 15, this.fontFamily = Q.fontFamily ?? "monospace", this.fontWeight = Q.fontWeight ?? "normal", this.fontWeightBold = Q.fontWeightBold ?? "bold", this.lineHeight = Q.lineHeight ?? 1, this.letterSpacing = Q.letterSpacing ?? 0, this.cursorStyle = Q.cursorStyle ?? "block", this.cursorBlink = Q.cursorBlink ?? !1, this.theme = { ...b, ...Q.theme }, this.devicePixelRatio = Q.devicePixelRatio ?? window.devicePixelRatio ?? 1, this.palette = [
+       this.theme.black,
+       this.theme.red,
+       this.theme.green,
+@@ -1669,9 +1669,9 @@ class BA {
+   // ==========================================================================
+   measureFont() {
+     const Q = document.createElement("canvas").getContext("2d");
+-    Q.font = `${this.fontSize}px ${this.fontFamily}`;
+-    const g = Q.measureText("M"), E = Math.ceil(g.width), C = g.actualBoundingBoxAscent || this.fontSize * 0.8, I = g.actualBoundingBoxDescent || this.fontSize * 0.2, D = Math.ceil(C + I) + 2, o = Math.ceil(C) + 1;
+-    return { width: E, height: D, baseline: o };
++    Q.font = `${this.fontWeight} ${this.fontSize}px ${this.fontFamily}`;
++    const g = Q.measureText("M"), E = Math.max(1, Math.ceil(g.width + this.letterSpacing)), C = g.actualBoundingBoxAscent || this.fontSize * 0.8, I = g.actualBoundingBoxDescent || this.fontSize * 0.2, D = Math.ceil(C + I) + 2, H = Math.max(D, Math.ceil(D * this.lineHeight)), o = Math.ceil(C) + 1 + Math.floor((H - D) / 2);
++    return { width: E, height: H, baseline: o };
+   }
+   /**
+    * Remeasure font metrics (call after font loads or changes)
+@@ -1833,7 +1833,7 @@ class BA {
+       return;
+     const o = this.isInSelection(Q, g);
+     let w = "";
+-    if (A.flags & G.ITALIC && (w += "italic "), A.flags & G.BOLD && (w += "bold "), this.ctx.font = `${w}${this.fontSize}px ${this.fontFamily}`, E)
++    if (A.flags & G.ITALIC && (w += "italic "), w += A.flags & G.BOLD ? `${this.fontWeightBold} ` : `${this.fontWeight} `, this.ctx.font = `${w}${this.fontSize}px ${this.fontFamily}`, E)
+       this.ctx.fillStyle = E;
+     else if (o)
+       this.ctx.fillStyle = this.theme.selectionForeground;
+@@ -1942,6 +1942,12 @@ class BA {
+   setFontFamily(A) {
+     this.fontFamily = A, this.metrics = this.measureFont();
+   }
++  /**
++   * Update font weight, bold weight, line height or letter spacing
++   */
++  setFontStyle(A) {
++    A.fontWeight !== void 0 && (this.fontWeight = A.fontWeight), A.fontWeightBold !== void 0 && (this.fontWeightBold = A.fontWeightBold), A.lineHeight !== void 0 && (this.lineHeight = A.lineHeight), A.letterSpacing !== void 0 && (this.letterSpacing = A.letterSpacing), this.metrics = this.measureFont();
++  }
+   /**
+    * Update cursor style
+    */
+@@ -2038,7 +2044,7 @@ class BA {
  const l = class n {
    // ms between scroll steps
    constructor(A, Q, g, E) {
@@ -11,7 +55,7 @@ index bb02e76ebacbb954d2a4f006caece5c15dad95ac..f9f0f0eed5f07aacd2ff8daad1ca98d3
    }
    // pixels from edge to trigger scroll
    /**
-@@ -2222,7 +2222,7 @@ const l = class n {
+@@ -2222,7 +2228,7 @@ const l = class n {
     * Cleanup resources
     */
    dispose() {
@@ -20,7 +64,7 @@ index bb02e76ebacbb954d2a4f006caece5c15dad95ac..f9f0f0eed5f07aacd2ff8daad1ca98d3
    }
    // ==========================================================================
    // Private Methods
-@@ -2274,9 +2274,9 @@ const l = class n {
+@@ -2274,9 +2280,9 @@ const l = class n {
            this.selectionEnd = { col: o.col, absoluteRow: w }, this.requestRender();
          }
        }
@@ -32,7 +76,42 @@ index bb02e76ebacbb954d2a4f006caece5c15dad95ac..f9f0f0eed5f07aacd2ff8daad1ca98d3
        if (this.isSelecting) {
          if (this.isSelecting = !1, this.stopAutoScroll(), !this.dragThresholdMet) {
            this.clearSelection();
-@@ -3111,7 +3111,7 @@ class iA {
+@@ -2604,6 +2610,10 @@ class iA {
+       scrollback: A.scrollback ?? 1e4,
+       fontSize: A.fontSize ?? 15,
+       fontFamily: A.fontFamily ?? "monospace",
++      fontWeight: A.fontWeight ?? "normal",
++      fontWeightBold: A.fontWeightBold ?? "bold",
++      lineHeight: A.lineHeight ?? 1,
++      letterSpacing: A.letterSpacing ?? 0,
+       allowTransparency: A.allowTransparency ?? !1,
+       convertEol: A.convertEol ?? !1,
+       disableStdin: A.disableStdin ?? !1,
+@@ -2642,6 +2652,12 @@ class iA {
+         case "fontFamily":
+           this.renderer && (this.renderer.setFontFamily(this.options.fontFamily), this.handleFontChange());
+           break;
++        case "fontWeight":
++        case "fontWeightBold":
++        case "lineHeight":
++        case "letterSpacing":
++          this.renderer && (this.renderer.setFontStyle({ [A]: this.options[A] }), this.handleFontChange());
++          break;
+         case "cols":
+         case "rows":
+           this.resize(this.options.cols, this.options.rows);
+@@ -2741,6 +2757,10 @@ class iA {
+       }), this.renderer = new BA(this.canvas, {
+         fontSize: this.options.fontSize,
+         fontFamily: this.options.fontFamily,
++        fontWeight: this.options.fontWeight,
++        fontWeightBold: this.options.fontWeightBold,
++        lineHeight: this.options.lineHeight,
++        letterSpacing: this.options.letterSpacing,
+         cursorStyle: this.options.cursorStyle,
+         cursorBlink: this.options.cursorBlink,
+         theme: this.options.theme
+@@ -3111,7 +3131,7 @@ class iA {
     * Clean up components (called on dispose or error)
     */
    cleanupComponents() {
@@ -41,3 +120,33 @@ index bb02e76ebacbb954d2a4f006caece5c15dad95ac..f9f0f0eed5f07aacd2ff8daad1ca98d3
    }
    /**
     * Assert terminal is open (throw if not)
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index 4d5e7c488e102c2e23d424df242879060c17f5e4..6f2c4f0c3c3f529e8b9c4fe65f07d8b183b4c9f7 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -1011,6 +1011,14 @@ export declare interface ITerminalOptions {
+     scrollback?: number;
+     fontSize?: number;
+     fontFamily?: string;
++    /** CSS font weight for normal text. Default "normal". */
++    fontWeight?: string | number;
++    /** CSS font weight for bold text. Default "bold". */
++    fontWeightBold?: string | number;
++    /** Cell height as a multiple of the font's natural height. Default 1. */
++    lineHeight?: number;
++    /** Pixels added to (or, when negative, taken from) each cell's width. Default 0. */
++    letterSpacing?: number;
+     allowTransparency?: boolean;
+     convertEol?: boolean;
+     disableStdin?: boolean;
+@@ -1410,6 +1418,10 @@ export declare class OSC8LinkProvider implements ILinkProvider {
+ export declare interface RendererOptions {
+     fontSize?: number;
+     fontFamily?: string;
++    fontWeight?: string | number;
++    fontWeightBold?: string | number;
++    lineHeight?: number;
++    letterSpacing?: number;
+     cursorStyle?: 'block' | 'underline' | 'bar';
+     cursorBlink?: boolean;
+     theme?: ITheme;
