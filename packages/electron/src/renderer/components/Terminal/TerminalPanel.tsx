@@ -6,11 +6,9 @@
  */
 
 import React, { useRef, useEffect, useState, useCallback } from 'react';
-import { useAtomValue } from 'jotai';
-import { toGhosttyThemeColor, readTerminalFont, DEFAULT_TERMINAL_FONT, type TerminalFont } from './terminalTheme';
+import { toGhosttyThemeColor, applyTerminalFont, readTerminalFont, DEFAULT_TERMINAL_FONT, type TerminalFont } from './terminalTheme';
 import { isMacPlatform, isTerminalClearChord } from './terminalKeys';
 import { Terminal, FitAddon, OSC8LinkProvider, UrlRegexProvider, type ITheme, type ILinkProvider, type ILink } from 'ghostty-web';
-import { themeIdAtom } from '@nimbalyst/runtime/store';
 import { TerminalContextMenu } from './TerminalContextMenu';
 import { sanitizeScrollback, stripProblematicEscapeSequences, cleanScrollback } from './scrollbackSanitization';
 import { loadTerminalGhostty, isGhosttyWasmTrap, writeGuardingWasmTrap } from './ghosttyInstance';
@@ -939,26 +937,20 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
     }
   }, [isActive, panelVisible, sessionId]);
 
-  // React to theme changes by re-reading CSS vars into the terminal instance.
-  // themeIdAtom is updated by store/listeners/themeListeners.ts.
-  const currentThemeId = useAtomValue(themeIdAtom);
+  // File themes load asynchronously. Observe the completed DOM update instead
+  // of reading the previous theme when the selection atom first changes.
   useEffect(() => {
-    if (terminalInstanceRef.current) {
+    const observer = new MutationObserver(() => {
       const terminal = terminalInstanceRef.current;
+      const addon = fitAddonRef.current;
+      if (!terminal || !addon) return;
       terminal.options.theme = getTerminalTheme();
-      const font = getTerminalFont();
-      let fontChanged = false;
-      for (const key of Object.keys(font) as Array<keyof TerminalFont>) {
-        const options = terminal.options as unknown as Record<string, unknown>;
-        if (options[key] !== font[key]) {
-          options[key] = font[key];
-          fontChanged = true;
-        }
-      }
-      // New cell metrics change how many columns and rows fit.
-      if (fontChanged) fitAddonRef.current?.fit();
-    }
-  }, [currentThemeId]);
+      applyTerminalFont(terminal, getTerminalFont(), () => addon.fit(),
+        (cols, rows) => window.electronAPI.terminal.resize(sessionId, cols, rows));
+    });
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => observer.disconnect();
+  }, [sessionId]);
 
   return (
     <div

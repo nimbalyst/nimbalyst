@@ -17,6 +17,11 @@ import type {
   ThemeColorKey,
 } from '@nimbalyst/extension-sdk';
 
+const TERMINAL_FONT_KEYS = new Set<ThemeColorKey>([
+  'terminal-font-family', 'terminal-font-size', 'terminal-font-weight',
+  'terminal-font-weight-bold', 'terminal-line-height', 'terminal-letter-spacing',
+]);
+
 const THEME_MANIFEST_FILENAME = 'theme.json';
 const MAX_THEME_SIZE_BYTES = 5 * 1024 * 1024; // 5MB
 const ALLOWED_FILE_EXTENSIONS = ['.json', '.png', '.jpg', '.jpeg', '.svg', '.webp', '.md', ''];
@@ -252,6 +257,10 @@ export class ThemeLoader {
     } else {
       // Validate color values
       for (const [key, value] of Object.entries(manifest.colors)) {
+        if (TERMINAL_FONT_KEYS.has(key as ThemeColorKey)) {
+          if (typeof value !== 'string') errors.push(`Expected a string for '${key}'.`);
+          continue;
+        }
         if (!this.isValidColorKey(key)) {
           warnings.push(`Unknown color key: '${key}'. Will be ignored.`);
           continue;

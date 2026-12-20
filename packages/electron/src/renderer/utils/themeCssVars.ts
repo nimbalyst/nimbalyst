@@ -96,6 +96,12 @@ export const CSS_VAR_MAP: Record<keyof ExtendedThemeColors, string> = {
   'code-function': '--nim-code-function',
 
   // Terminal
+  'terminal-font-family': '--terminal-font-family',
+  'terminal-font-size': '--terminal-font-size',
+  'terminal-font-weight': '--terminal-font-weight',
+  'terminal-font-weight-bold': '--terminal-font-weight-bold',
+  'terminal-line-height': '--terminal-line-height',
+  'terminal-letter-spacing': '--terminal-letter-spacing',
   'terminal-bg': '--terminal-bg',
   'terminal-fg': '--terminal-fg',
   'terminal-cursor': '--terminal-cursor',

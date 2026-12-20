@@ -191,6 +191,14 @@ function deriveColorsFromTheme(
   return { ...baseColors, ...derived, ...themeColors } as ExtendedThemeColors;
 }
 
+function applyThemeVariables(root: HTMLElement, colors: ExtendedThemeColors) {
+  for (const [key, cssVar] of Object.entries(CSS_VAR_MAP)) {
+    const value = colors[key as keyof ExtendedThemeColors];
+    if (value) root.style.setProperty(cssVar, value);
+    else root.style.removeProperty(cssVar);
+  }
+}
+
 /**
  * Apply theme to DOM (classList and data-theme attribute).
  * For custom themes, also applies CSS variables.
@@ -225,13 +233,7 @@ export async function applyThemeToDOM(theme: ThemeId): Promise<void> {
     root.setAttribute('data-theme', resolvedTheme);
 
     // Apply colors as inline styles (single source of truth)
-    for (const [key, cssVar] of Object.entries(CSS_VAR_MAP)) {
-      const colorKey = key as keyof ExtendedThemeColors;
-      const value = colors[colorKey];
-      if (value) {
-        root.style.setProperty(cssVar, value);
-      }
-    }
+    applyThemeVariables(root, colors);
   } else {
     // Extension-contributed themes are kept in the in-memory runtime registry,
     // not on disk -- consult the registry before going through the filesystem
@@ -246,13 +248,7 @@ export async function applyThemeToDOM(theme: ThemeId): Promise<void> {
 
       const baseColors = getBaseThemeColors(isDark);
       const mergedColors = deriveColorsFromTheme(registryTheme.colors, baseColors);
-      for (const [key, cssVar] of Object.entries(CSS_VAR_MAP)) {
-        const colorKey = key as keyof ExtendedThemeColors;
-        const value = mergedColors[colorKey];
-        if (value) {
-          root.style.setProperty(cssVar, value);
-        }
-      }
+      applyThemeVariables(root, mergedColors);
       console.info(`[useTheme] Applied extension theme: ${registryTheme.name} (${resolvedTheme})`);
       reportResolvedTitleBarColors(root);
       return;
@@ -274,13 +270,7 @@ export async function applyThemeToDOM(theme: ThemeId): Promise<void> {
       const mergedColors = deriveColorsFromTheme(themeData.colors, baseColors);
 
       // Apply theme colors as CSS variables
-      for (const [key, cssVar] of Object.entries(CSS_VAR_MAP)) {
-        const colorKey = key as keyof ExtendedThemeColors;
-        const value = mergedColors[colorKey];
-        if (value) {
-          root.style.setProperty(cssVar, value);
-        }
-      }
+      applyThemeVariables(root, mergedColors);
 
       console.info(`[useTheme] Applied theme: ${themeData.name} (${resolvedTheme})`);
     } catch (error) {
@@ -291,13 +281,7 @@ export async function applyThemeToDOM(theme: ThemeId): Promise<void> {
       root.setAttribute('data-theme', 'light');
       // Apply light theme colors
       const colors = getBaseThemeColors(false);
-      for (const [key, cssVar] of Object.entries(CSS_VAR_MAP)) {
-        const colorKey = key as keyof ExtendedThemeColors;
-        const value = colors[colorKey];
-        if (value) {
-          root.style.setProperty(cssVar, value);
-        }
-      }
+      applyThemeVariables(root, colors);
     }
   }
 

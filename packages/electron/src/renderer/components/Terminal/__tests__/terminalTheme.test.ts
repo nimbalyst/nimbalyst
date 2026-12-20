@@ -1,7 +1,7 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest';
-import { Terminal } from 'ghostty-web';
-import { toGhosttyThemeColor, readTerminalFont, DEFAULT_TERMINAL_FONT } from '../terminalTheme';
+import { describe, expect, it, vi } from 'vitest';
+import { CanvasRenderer, Terminal } from 'ghostty-web';
+import { toGhosttyThemeColor, readTerminalFont, applyTerminalFont, DEFAULT_TERMINAL_FONT } from '../terminalTheme';
 
 /**
  * #2078: ghostty-web packs each theme color as 0xRRGGBB and its engine reads 0
@@ -38,20 +38,59 @@ describe('readTerminalFont', () => {
   });
 
   it('reads a theme font, turning em letter spacing into pixels', () => {
-    expect(readTerminalFont(vars({
+    const font = readTerminalFont(vars({
       '--terminal-font-family': ' "SF Mono", monospace ',
       '--terminal-font-size': '12px',
       '--terminal-font-weight': '500',
       '--terminal-line-height': '1.25',
       '--terminal-letter-spacing': '-0.05em',
-    }))).toEqual({
+    }), null);
+    expect(font.letterSpacing).toBeCloseTo(-0.6);
+    expect(font).toMatchObject({
       fontFamily: '"SF Mono", monospace',
       fontSize: 12,
       fontWeight: '500',
       fontWeightBold: 'bold',
       lineHeight: 1.25,
-      letterSpacing: -0.6000000000000001,
     });
+  });
+
+  it('rejects invalid weights and canvas font families independently', () => {
+    let current = '';
+    const context = {
+      get font() { return current; },
+      set font(value: string) { if (!value.includes('12px Foo')) current = value; },
+    };
+    expect(readTerminalFont(vars({
+      '--terminal-font-weight': 'medium',
+      '--terminal-font-weight-bold': '500 italic',
+      '--terminal-font-family': '12px Foo',
+    }), context)).toEqual(DEFAULT_TERMINAL_FONT);
+  });
+
+  it.each(['1rem', '12%', '3pt'])('rejects unsupported spacing %s', raw => {
+    expect(readTerminalFont(vars({ '--terminal-letter-spacing': raw })).letterSpacing).toBe(0);
+  });
+
+  it('batches six font changes into one measurement, fit and PTY resize', () => {
+    const terminal = new Terminal({ ghostty: {} as never });
+    const measure = vi.fn();
+    const redraw = vi.fn();
+    const renderer = Object.create(CanvasRenderer.prototype);
+    renderer.measureFont = measure;
+    Object.assign(terminal, { isOpen: true, renderer, handleFontChange: redraw });
+    const fit = vi.fn(() => { terminal.cols = 65; terminal.rows = 20; });
+    const resize = vi.fn();
+    const font = { fontFamily: 'Mono', fontSize: 16, fontWeight: '500', fontWeightBold: '800', lineHeight: 1.2, letterSpacing: 1 };
+    applyTerminalFont(terminal, font, fit, resize);
+    applyTerminalFont(terminal, font, fit, resize);
+    expect(terminal.options).toMatchObject(font);
+    expect(renderer).toMatchObject(font);
+    expect(measure).toHaveBeenCalledTimes(1);
+    expect(redraw).toHaveBeenCalledTimes(1);
+    expect(fit).toHaveBeenCalledTimes(1);
+    expect(resize).toHaveBeenCalledTimes(1);
+    expect(resize).toHaveBeenCalledWith(65, 20);
   });
 
   it('ignores a size or line height that is not a positive number', () => {
