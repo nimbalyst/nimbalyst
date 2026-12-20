@@ -24,56 +24,10 @@ import type {
 import { logger } from '../utils/logger';
 import { codexAuthService } from './CodexAuthService';
 import { usageHistoryStore } from './UsageHistoryStore';
-import { codexUsageWeekSamples, type UsageWeekRecord } from '../../shared/usageHistory';
+import { codexUsageWeekSamples } from '../../shared/usageHistory';
+import type { CodexUsageData, CodexUsageLimit, CodexUsageWindow } from '../../shared/codexUsage';
 
-export interface CodexUsageWindow {
-  slot: 'primary' | 'secondary';
-  usedPercent: number;
-  windowDurationMins: number | null;
-  resetsAt: string | null;
-}
-
-export interface CodexUsageLimit {
-  id: string;
-  name: string | null;
-  planType: string | null;
-  windows: CodexUsageWindow[];
-  credits: {
-    hasCredits: boolean;
-    unlimited: boolean;
-    balance: string | null;
-  } | null;
-  individualLimit: {
-    limit: string;
-    used: string;
-    remainingPercent: number;
-    resetsAt: string;
-  } | null;
-  rateLimitReachedType: string | null;
-}
-
-export interface CodexUsageData {
-  limits: CodexUsageLimit[];
-  rateLimitResetCredits?: {
-    availableCount: number;
-    credits: Array<{
-      id: string;
-      title: string | null;
-      description: string | null;
-      expiresAt: string | null;
-    }> | null;
-  } | null;
-  tokenUsage?: {
-    totalTokens: number;
-    lastTokens: number | null;
-  };
-  limitsAvailable?: boolean;
-  source?: 'account' | 'session';
-  /** Recorded weekly readings, attached by the main process; see shared/usageHistory.ts. */
-  weeklyHistory?: UsageWeekRecord[];
-  lastUpdated: number; // Unix timestamp
-  error?: string;
-}
+export type { CodexUsageData, CodexUsageLimit, CodexUsageWindow } from '../../shared/codexUsage';
 
 interface CodexRateLimits {
   limit_id?: string;

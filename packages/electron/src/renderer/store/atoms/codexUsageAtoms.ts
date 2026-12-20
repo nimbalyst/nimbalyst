@@ -7,58 +7,11 @@
 
 import { atom } from 'jotai';
 import { formatResetTime } from './claudeUsageAtoms';
-import type { UsageWeekRecord } from '../../../shared/usageHistory';
+import type { CodexUsageData, CodexUsageLimit, CodexUsageWindow } from '../../../shared/codexUsage';
 
 export { formatResetTime };
-
-export interface CodexUsageWindow {
-  slot: 'primary' | 'secondary';
-  usedPercent: number;
-  windowDurationMins: number | null;
-  resetsAt: string | null;
-}
-
-export interface CodexUsageLimit {
-  id: string;
-  name: string | null;
-  planType: string | null;
-  windows: CodexUsageWindow[];
-  credits: {
-    hasCredits: boolean;
-    unlimited: boolean;
-    balance: string | null;
-  } | null;
-  individualLimit: {
-    limit: string;
-    used: string;
-    remainingPercent: number;
-    resetsAt: string;
-  } | null;
-  rateLimitReachedType: string | null;
-}
-
-export interface CodexUsageData {
-  limits: CodexUsageLimit[];
-  rateLimitResetCredits?: {
-    availableCount: number;
-    credits: Array<{
-      id: string;
-      title: string | null;
-      description: string | null;
-      expiresAt: string | null;
-    }> | null;
-  } | null;
-  tokenUsage?: {
-    totalTokens: number;
-    lastTokens: number | null;
-  };
-  limitsAvailable?: boolean;
-  source?: 'account' | 'session';
-  /** Recorded weekly readings, attached by the main process; see shared/usageHistory.ts. */
-  weeklyHistory?: UsageWeekRecord[];
-  lastUpdated: number;
-  error?: string;
-}
+export type { CodexUsageData, CodexUsageLimit, CodexUsageWindow } from '../../../shared/codexUsage';
+export { formatCodexWindowLabel, formatCodexWindowSubtitle } from '../../../shared/codexUsage';
 
 export interface CodexUsageWindowEntry {
   limit: CodexUsageLimit;
@@ -96,37 +49,6 @@ export function getMostConstrainedCodexWindow(
         : mostConstrained,
     null
   );
-}
-
-const APPROXIMATE_WINDOW_TOLERANCE = 0.05;
-
-function isApproximateDuration(actual: number, expected: number): boolean {
-  return actual >= expected * (1 - APPROXIMATE_WINDOW_TOLERANCE)
-    && actual <= expected * (1 + APPROXIMATE_WINDOW_TOLERANCE);
-}
-
-export function formatCodexWindowLabel(window: CodexUsageWindow): string {
-  const minutes = window.windowDurationMins;
-  if (minutes !== null) {
-    if (isApproximateDuration(minutes, 5 * 60)) return 'Session';
-    if (isApproximateDuration(minutes, 24 * 60)) return 'Daily';
-    if (isApproximateDuration(minutes, 7 * 24 * 60)) return 'Weekly';
-    if (isApproximateDuration(minutes, 30 * 24 * 60)) return 'Monthly';
-    if (isApproximateDuration(minutes, 365 * 24 * 60)) return 'Annual';
-  }
-  return window.slot === 'secondary' ? 'Secondary usage' : 'Usage';
-}
-
-export function formatCodexWindowSubtitle(window: CodexUsageWindow): string {
-  const minutes = window.windowDurationMins;
-  if (minutes === null) return 'Usage window';
-  if (isApproximateDuration(minutes, 5 * 60)) return '5-hour window';
-  if (isApproximateDuration(minutes, 24 * 60)) return '24-hour window';
-  if (isApproximateDuration(minutes, 7 * 24 * 60)) return '7-day window';
-  if (isApproximateDuration(minutes, 30 * 24 * 60)) return '30-day window';
-  if (isApproximateDuration(minutes, 365 * 24 * 60)) return '365-day window';
-  if (minutes >= 60 && minutes % 60 === 0) return `${minutes / 60}-hour window`;
-  return `${minutes}-minute window`;
 }
 
 export function codexUsageColor(usedPercent: number): 'green' | 'yellow' | 'red' {

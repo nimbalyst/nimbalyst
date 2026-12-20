@@ -13,6 +13,7 @@ import {
   READ_THROTTLE_MS,
   type GeminiUsageData,
 } from '../GeminiUsageService';
+import { geminiUsageSnapshot } from '../../../shared/geminiUsage';
 
 const snapshot = (remaining: number) => ({
   fetchedAt: 1,
@@ -123,5 +124,37 @@ describe('GeminiUsageService', () => {
     expect(stale.error).toBe(GEMINI_USAGE_UNREADABLE_MESSAGE);
     expect(stale.weeklyHistory).toBe(history);
     expect(recorded).toHaveLength(1);
+  });
+});
+
+describe('geminiUsageSnapshot', () => {
+  it('maps each bucket to a remaining-quota meter under its group and rings the most-used one', () => {
+    const snapshot = geminiUsageSnapshot({
+      available: true, lastUpdated: 7,
+      groups: [
+        { name: 'Gemini Models', description: 'Pro and Flash', buckets: [
+          { window: 'weekly', name: 'Weekly', remainingFraction: 0.25, resetsAt: '2026-12-20T00:00:00Z' },
+          { window: '5h', name: '5 hour', remainingFraction: 0.5, resetsAt: null },
+        ] },
+        { name: 'Claude and GPT models', buckets: [{ window: 'monthly', name: 'Monthly', remainingFraction: 1, resetsAt: null }] },
+      ],
+    });
+    expect(snapshot.meters.map(m => [m.id, m.label, m.group?.name, m.windowMs, m.utilization, !!m.primary, m.showRemaining])).toEqual([
+      ['gemini:gemini-models:weekly', 'Weekly', 'Gemini Models', 7 * 24 * 60 * 60 * 1000, 75, true, true],
+      ['gemini:gemini-models:5h', '5-hour', 'Gemini Models', 5 * 60 * 60 * 1000, 50, false, true],
+      ['gemini:claude-and-gpt-models:monthly', 'Monthly', 'Claude and GPT models', null, 0, false, true],
+    ]);
+    expect(snapshot.meters[0].group?.description).toBe('Pro and Flash');
+    expect(snapshot.ringMeterId).toBe('gemini:gemini-models:weekly');
+  });
+
+  it('keeps stale groups next to the error, and carries notInstalled', () => {
+    const stale = geminiUsageSnapshot({
+      available: true, lastUpdated: 7, error: GEMINI_USAGE_UNREADABLE_MESSAGE,
+      groups: [{ name: 'Gemini Models', buckets: [{ window: 'weekly', name: 'Weekly', remainingFraction: 0.5, resetsAt: null }] }],
+    });
+    expect(stale.meters).toHaveLength(1);
+    expect(stale.error).toBe(GEMINI_USAGE_UNREADABLE_MESSAGE);
+    expect(geminiUsageSnapshot({ groups: [], available: false, lastUpdated: 0, notInstalled: true }).notInstalled).toBe(true);
   });
 });

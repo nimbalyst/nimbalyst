@@ -20,39 +20,14 @@ import { GeminiCodingAgentProvider } from '@nimbalyst/runtime/ai/server/provider
 import type { AgyUsageSnapshot } from '@nimbalyst/runtime/ai/server/providers/geminiAntigravity/agyUsage';
 import { usageHistoryStore } from './UsageHistoryStore';
 import { geminiUsageWeekSamples, type UsageWeekRecord } from '../../shared/usageHistory';
+import type { GeminiUsageData, GeminiUsageGroup } from '../../shared/geminiUsage';
 
 export const READ_THROTTLE_MS = 60 * 1000;
 
 export const GEMINI_USAGE_NOT_INSTALLED_MESSAGE = 'Install the Antigravity CLI to see Gemini usage.';
 export const GEMINI_USAGE_UNREADABLE_MESSAGE = 'The Antigravity CLI did not report usage. Check that you are signed in with `agy login`.';
 
-export interface GeminiUsageBucket {
-  /** `weekly` or `5h`, as agy reports it. */
-  window: string;
-  name: string;
-  /** 0..1 */
-  remainingFraction: number;
-  resetsAt: string | null;
-}
-
-export interface GeminiUsageGroup {
-  name: string;
-  description?: string;
-  buckets: GeminiUsageBucket[];
-}
-
-export interface GeminiUsageData {
-  groups: GeminiUsageGroup[];
-  available: boolean;
-  /** When the groups were read from agy (0 when never read). */
-  lastUpdated: number;
-  /** Why the last read produced nothing. Set alongside stale groups when a later read failed. */
-  error?: string;
-  /** agy is not installed. The indicator stays hidden in this state. */
-  notInstalled?: boolean;
-  /** Recorded weekly readings, attached by the main process; see shared/usageHistory.ts. */
-  weeklyHistory?: UsageWeekRecord[];
-}
+export type { GeminiUsageBucket, GeminiUsageData, GeminiUsageGroup } from '../../shared/geminiUsage';
 
 export interface GeminiUsageServiceDeps {
   readUsage: () => Promise<AgyUsageSnapshot | null>;

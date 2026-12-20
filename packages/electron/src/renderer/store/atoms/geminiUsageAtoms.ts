@@ -8,32 +8,10 @@
 
 import { atom } from 'jotai';
 import { formatResetTime } from './claudeUsageAtoms';
-import type { UsageWeekRecord } from '../../../shared/usageHistory';
+import type { GeminiUsageBucket, GeminiUsageData, GeminiUsageGroup } from '../../../shared/geminiUsage';
 
 export { formatResetTime };
-
-export interface GeminiUsageBucket {
-  window: string;
-  name: string;
-  remainingFraction: number;
-  resetsAt: string | null;
-}
-
-export interface GeminiUsageGroup {
-  name: string;
-  description?: string;
-  buckets: GeminiUsageBucket[];
-}
-
-export interface GeminiUsageData {
-  groups: GeminiUsageGroup[];
-  available: boolean;
-  lastUpdated: number;
-  error?: string;
-  notInstalled?: boolean;
-  /** Recorded weekly readings, attached by the main process; see shared/usageHistory.ts. */
-  weeklyHistory?: UsageWeekRecord[];
-}
+export type { GeminiUsageBucket, GeminiUsageData, GeminiUsageGroup } from '../../../shared/geminiUsage';
 
 export const geminiUsageAtom = atom<GeminiUsageData | null>(null);
 
