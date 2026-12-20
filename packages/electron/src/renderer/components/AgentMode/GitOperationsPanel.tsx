@@ -14,9 +14,7 @@ import { useAtomValue, useSetAtom } from 'jotai';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { ModelIdentifier } from '@nimbalyst/runtime/ai/server/types';
 import {
-  gitStatusAtom,
-  gitCommitsAtom,
-  isCommittingAtom,
+  gitStateAtomsFor,
   worktreeRefreshCounterAtom,
 } from '../../store/atoms/gitOperations';
 import {
@@ -87,12 +85,15 @@ interface GitOperationsPanelProps {
 export const GitOperationsPanel: React.FC<GitOperationsPanelProps> = React.memo(
   ({ workspacePath, workstreamId, sessionId, editedFiles, worktreeId, worktreePath, onWorktreeArchived, onFileClick }) => {
     // Use useAtomValue for read-only, useSetAtom for write-only to minimize re-renders
-    const gitStatus = useAtomValue(gitStatusAtom);
-    const setGitStatus = useSetAtom(gitStatusAtom);
-    const gitCommits = useAtomValue(gitCommitsAtom);
-    const setGitCommits = useSetAtom(gitCommitsAtom);
-    const isCommitting = useAtomValue(isCommittingAtom);
-    const setIsCommitting = useSetAtom(isCommittingAtom);
+    // This project's own slots: a commit or refresh that ends after a project
+    // switch must still land here, not in the newly active project.
+    const gitSlots = gitStateAtomsFor(workspacePath);
+    const gitStatus = useAtomValue(gitSlots.status);
+    const setGitStatus = useSetAtom(gitSlots.status);
+    const gitCommits = useAtomValue(gitSlots.commits);
+    const setGitCommits = useSetAtom(gitSlots.commits);
+    const isCommitting = useAtomValue(gitSlots.isCommitting);
+    const setIsCommitting = useSetAtom(gitSlots.isCommitting);
 
     /**
      * Repository the branch/ahead-behind readout and the recent-commit list
