@@ -311,6 +311,14 @@
       "target": null
     },
     {
+      "from": "01JHOME0000000000000000000",
+      "ordinal": 7,
+      "path": "Docs/Guide.md",
+      "fragment": "",
+      "id": null,
+      "target": "01JGUIDE000000000000000000"
+    },
+    {
       "from": "01JPRICING0000000000000000",
       "ordinal": 0,
       "path": "../../Competitors/Acme.md",

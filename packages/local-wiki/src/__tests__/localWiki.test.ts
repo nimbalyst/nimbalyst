@@ -4,7 +4,7 @@ import { access, chmod, mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile
 import { existsSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { CsvParseError, initWiki, LocalWiki, openWiki, parseCsv, stringifyCsv } from '../index.js';
+import { CsvParseError, findLinks, initWiki, LocalWiki, openWiki, parseCsv, stringifyCsv } from '../index.js';
 
 let root: string;
 let wiki: LocalWiki | null = null;
@@ -37,6 +37,23 @@ afterEach(async () => {
   wiki?.close();
   wiki = null;
   await rm(root, { recursive: true, force: true });
+});
+
+describe('links', () => {
+  it('ends an inline code span at a blank line, so a stray backtick hides no later link', () => {
+    const body = 'A stray ` backtick.\n\nSee [Acme](Acme.md) here.\n\nAnd `code` later.\n';
+    expect(findLinks(body).map((link) => link.path)).toEqual(['Acme.md']);
+  });
+
+  it('ends an inline code span at a blank line in a file with Windows line endings', () => {
+    const body = 'A stray ` backtick.\r\n\r\nSee [Acme](Acme.md) here.\r\n\r\nAnd `code` later.\r\n';
+    expect(findLinks(body).map((link) => link.path)).toEqual(['Acme.md']);
+  });
+
+  it('still skips a link inside a code span on one line or across a line break', () => {
+    expect(findLinks('Use `[Acme](Acme.md)` literally.')).toEqual([]);
+    expect(findLinks('Use `see\n[Acme](Acme.md)` literally.')).toEqual([]);
+  });
 });
 
 describe('move and rename', () => {
