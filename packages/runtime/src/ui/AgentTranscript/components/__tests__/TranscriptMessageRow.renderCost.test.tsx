@@ -193,6 +193,68 @@ function Rows({ messages, infos }: { messages: TranscriptViewMessage[]; infos: T
   );
 }
 
+function agentMessage(index: number, id: string, childEvents: TranscriptViewMessage[] = []) {
+  return msg(index, {
+    type: 'subagent', subagentId: id,
+    toolCall: {
+      ...toolMsg.toolCall!, toolName: 'Task', providerToolCallId: id, status: 'running',
+      arguments: { description: `Agent work ${index}` },
+    },
+    subagent: {
+      agentType: 'Agent', status: 'running', isBackground: true, prompt: 'Check',
+      teammateName: null, teamName: null, teammateMode: null, model: null, reasoningEffort: null, color: null,
+      childEvents,
+    },
+  });
+}
+
+describe('Agent card auto-expansion', () => {
+  afterEach(cleanup);
+  const first = agentMessage(1, 'agent');
+  const reply = msg(4, { text: 'Working' });
+  const toggle = (index: number) => fireEvent.click(screen.getAllByTitle('Task')[index]);
+
+  it('keeps a manually collapsed Agent card closed when another message arrives', () => {
+    const { rerender } = render(transcript([first], true));
+    expect(screen.getByText('Agent work 1')).toBeDefined();
+    toggle(0);
+    expect(screen.queryByText('Agent work 1')).toBeNull();
+    rerender(transcript([first, reply], true));
+    expect(screen.getByTitle('Task')).toBeDefined();
+    expect(screen.queryByText('Agent work 1')).toBeNull();
+  });
+
+  it('auto-expands a newly arriving Agent card only once per mounted session', () => {
+    const second = agentMessage(2, 'next');
+    const { rerender, unmount } = render(transcript([first, reply], true));
+    rerender(transcript([first, second, reply], true));
+    expect(screen.getByText('Agent work 2')).toBeDefined();
+    toggle(1);
+    expect(screen.queryByText('Agent work 2')).toBeNull();
+    rerender(transcript([first, second, { ...reply, text: 'Working on it' }], true));
+    expect(screen.queryByText('Agent work 2')).toBeNull();
+    expect(screen.getByText('Agent work 1')).toBeDefined();
+    // Hosts can either reuse the view or mount a fresh one for a new session.
+    rerender(transcript([second], true, undefined, 'reused-view'));
+    expect(screen.getByText('Agent work 2')).toBeDefined();
+    toggle(0);
+    expect(screen.queryByText('Agent work 2')).toBeNull();
+    unmount();
+    render(transcript([second], true, undefined, 'other-session'));
+    expect(screen.getByText('Agent work 2')).toBeDefined();
+  });
+
+  it('auto-expands a suffixed duplicate Agent card independently of its collapsed sibling', () => {
+    const { rerender } = render(transcript([first, reply], true));
+    toggle(0);
+    const duplicate = agentMessage(2, 'agent');
+    rerender(transcript([first, duplicate, reply], true));
+    expect(screen.getAllByTitle('Task')).toHaveLength(2);
+    expect(screen.getByText('Agent work 2')).toBeDefined();
+    expect(screen.queryByText('Agent work 1')).toBeNull();
+  });
+});
+
 describe('transcript row memoization', () => {
   beforeEach(() => {
     widgetRenders = 0;
@@ -221,15 +283,7 @@ describe('transcript row memoization', () => {
   it('preserves an Agent child node when an earlier child is inserted', () => {
     const agent = (childEvents: TranscriptViewMessage[]) => (
       <TranscriptToolCard toolIndex={0} depth={0} isExpanded superseded={false} shared={shared}
-        subagentContext={{ ...subagentContext, expandedTools: new Set(['agent']) }} toolMsg={msg(4, {
-          type: 'subagent', subagentId: 'agent',
-          toolCall: { ...toolMsg.toolCall!, toolName: 'Task', providerToolCallId: 'agent' },
-          subagent: {
-            agentType: 'Agent', status: 'running', isBackground: true, prompt: 'Check',
-            teammateName: null, teamName: null, teammateMode: null, model: null, reasoningEffort: null, color: null,
-            childEvents,
-          },
-        })} />
+        subagentContext={{ ...subagentContext, expandedTools: new Set(['agent']) }} toolMsg={agentMessage(4, 'agent', childEvents)} />
     );
     // A child without a provider call id carries the parent agent's id.
     const child = { ...call(3, null), subagentId: 'agent' };
