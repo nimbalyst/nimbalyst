@@ -2095,8 +2095,22 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
     );
   }
 
+  // One index connect at a time: a second caller during the token await
+  // would otherwise open a second socket and leak the first.
+  let indexConnectInFlight: Promise<void> | null = null;
+  let indexSocketCreatedAt = 0;
+  /** A handshake still in progress; one past 30 s is treated as stuck. */
+  function indexHandshakeInFlight(): boolean {
+    return !!indexWs && !indexConnected && indexWs.readyState === WS_CONNECTING
+      && Date.now() - indexSocketCreatedAt < 30_000;
+  }
+  function connectToIndex(): Promise<void> {
+    indexConnectInFlight ??= openIndexConnection().finally(() => { indexConnectInFlight = null; });
+    return indexConnectInFlight;
+  }
+
   // Connect to index for session list updates
-  async function connectToIndex(): Promise<void> {
+  async function openIndexConnection(): Promise<void> {
     if (indexWs && indexConnected) {
       // Already connected and healthy, nothing to do
       return;
@@ -2109,6 +2123,9 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
       (err as any).code = 'AUTH_MISMATCH';
       throw err;
     }
+
+    // A handshake in flight is not a zombie; reconnectIndex() skips it the same way.
+    if (indexHandshakeInFlight()) return;
 
     // Clean up zombie WebSocket: created but never connected (or connection dropped
     // silently). Without this, we'd return early and never establish a fresh connection.
@@ -2145,6 +2162,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
     const wsUrl = appendSyncClientParams(`${url}?token=${encodeURIComponent(jwt)}`);
 
     indexWs = openWebSocket(wsUrl);
+    indexSocketCreatedAt = Date.now();
 
     /**
      * Tracks whether THIS WebSocket instance ever fired `onopen`. Pre-open
@@ -4183,56 +4201,25 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
 
     /** Sync settings to other devices (encrypted via index room) */
     async syncSettings(settings: SyncedSettings): Promise<void> {
-      // Ensure we're connected before sending
-      if (!indexWs || !indexConnected) {
-        console.log('[CollabV3] Not connected to index, attempting to reconnect before syncing settings...');
-        try {
-          await connectToIndex();
-        } catch (err) {
-          console.error('[CollabV3] Failed to connect to index before syncing settings:', err);
-          return;
-        }
-      }
-
-      // Double-check connection after await
-      if (!indexWs || !indexConnected) {
-        console.error('[CollabV3] Cannot sync settings - failed to establish connection');
-        return;
-      }
-
       // Encryption is required
       if (!config.encryptionKey) {
         console.error('[CollabV3] Cannot sync settings - no encryption key');
         return;
       }
-
-      try {
-        // Get our device ID
-        const deviceId = localDeviceId() ?? 'unknown';
-
-        // Encrypt the settings as JSON
-        const settingsJson = JSON.stringify(settings);
-        const { encrypted, iv } = await encrypt(settingsJson, config.encryptionKey);
-
+      // Waits for the index handshake; rejects if the message never reaches the wire.
+      await sendOnIndex('settings sync', async () => {
+        const key = config.encryptionKey;
+        if (!key) throw new Error('no encryption key');
+        const { encrypted, iv } = await encrypt(JSON.stringify(settings), key);
         const payload: EncryptedSettingsPayload = {
           encryptedSettings: encrypted,
           settingsIv: iv,
-          deviceId: deviceId,
+          deviceId: localDeviceId() ?? 'unknown',
           timestamp: Date.now(),
           version: settings.version,
         };
-
-        const msg: ClientMessage = { type: 'settingsSync', settings: payload };
-        // console.log('[CollabV3] Syncing settings, version:', settings.version, 'ws state:', indexWs.readyState);
-        if (indexWs.readyState !== WS_OPEN) {
-          console.error('[CollabV3] Cannot sync settings - websocket not open, state:', indexWs.readyState);
-          return;
-        }
-        indexWs.send(JSON.stringify(msg));
-        // console.log('[CollabV3] Settings sync message sent successfully');
-      } catch (err) {
-        console.error('[CollabV3] Failed to encrypt/send settings:', err);
-      }
+        return JSON.stringify({ type: 'settingsSync', settings: payload } satisfies ClientMessage);
+      });
     },
 
     /** Subscribe to settings sync events from other devices */
@@ -4245,40 +4232,25 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
 
     /** Push a personal read receipt to the user's other devices. */
     async syncReadReceipt(receipt: SyncedReadReceipt): Promise<void> {
-      if (!indexWs || !indexConnected) {
-        try {
-          await connectToIndex();
-        } catch (err) {
-          console.error('[CollabV3] Failed to connect to index before syncing read receipt:', err);
-          return;
-        }
-      }
-      if (!indexWs || !indexConnected || indexWs.readyState !== WS_OPEN) {
-        return;
-      }
       if (!config.encryptionKey) {
         console.error('[CollabV3] Cannot sync read receipt - no encryption key');
         return;
       }
-      try {
-        const deviceId = localDeviceId() ?? 'unknown';
-        const receiptKey = await sha256Hex(
-          `${receipt.entityKind}|${receipt.entityId}|${receipt.scope}`,
-        );
-        const { encrypted, iv } = await encrypt(JSON.stringify(receipt), config.encryptionKey);
+      await sendOnIndex('read receipt', async () => {
+        const key = config.encryptionKey;
+        if (!key) throw new Error('no encryption key');
+        const receiptKey = await sha256Hex(`${receipt.entityKind}|${receipt.entityId}|${receipt.scope}`);
+        const { encrypted, iv } = await encrypt(JSON.stringify(receipt), key);
         const payload: EncryptedReadReceiptPayload = {
           receiptKey,
           encryptedReceipt: encrypted,
           receiptIv: iv,
-          deviceId,
+          deviceId: localDeviceId() ?? 'unknown',
           version: receipt.lastViewedAt,
           timestamp: Date.now(),
         };
-        const msg: ClientMessage = { type: 'readReceipt', receipt: payload };
-        indexWs.send(JSON.stringify(msg));
-      } catch (err) {
-        console.error('[CollabV3] Failed to encrypt/send read receipt:', err);
-      }
+        return JSON.stringify({ type: 'readReceipt', receipt: payload } satisfies ClientMessage);
+      });
     },
 
     /** Subscribe to read receipts arriving from the user's other devices. */
@@ -4290,35 +4262,25 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
     },
 
     async syncTrackerPersonalState(change: SyncedTrackerPersonalStateChange): Promise<void> {
-      if (!indexWs || !indexConnected) {
-        try { await connectToIndex(); }
-        catch (err) {
-          console.error('[CollabV3] Failed to connect before syncing tracker personal state:', err);
-          return;
-        }
-      }
-      if (!indexWs || !indexConnected || indexWs.readyState !== WS_OPEN) return;
       if (!config.encryptionKey) {
         console.error('[CollabV3] Cannot sync tracker personal state - no encryption key');
         return;
       }
-      try {
-        const deviceId = localDeviceId() ?? 'unknown';
+      await sendOnIndex('tracker personal state', async () => {
+        const key = config.encryptionKey;
+        if (!key) throw new Error('no encryption key');
         const stateKey = await deriveTrackerPersonalStateKey(change.scope, change.itemId, change.kind);
-        const { encrypted, iv } = await encrypt(JSON.stringify(change), config.encryptionKey);
-        const version = change.kind === 'favorite' ? change.favoriteUpdatedAt : change.lastOpenedAt;
+        const { encrypted, iv } = await encrypt(JSON.stringify(change), key);
         const state: EncryptedTrackerPersonalStatePayload = {
           stateKey,
           encryptedState: encrypted,
           stateIv: iv,
-          deviceId,
-          version,
+          deviceId: localDeviceId() ?? 'unknown',
+          version: change.kind === 'favorite' ? change.favoriteUpdatedAt : change.lastOpenedAt,
           timestamp: Date.now(),
         };
-        indexWs.send(JSON.stringify({ type: 'trackerPersonalState', state } satisfies ClientMessage));
-      } catch (err) {
-        console.error('[CollabV3] Failed to encrypt/send tracker personal state:', err);
-      }
+        return JSON.stringify({ type: 'trackerPersonalState', state } satisfies ClientMessage);
+      });
     },
 
     onTrackerPersonalState(callback: (change: SyncedTrackerPersonalStateChange) => void): () => void {
@@ -4469,7 +4431,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
       // hasn't resolved yet. Don't tear it down -- post-wake the broker fires
       // several network-available events in a ~20s burst and we'd otherwise
       // churn through half-finished sockets.
-      if (indexWs && !indexConnected && indexWs.readyState === WS_CONNECTING) {
+      if (indexHandshakeInFlight()) {
         console.log('[CollabV3] reconnectIndex() - handshake already in flight, skipping');
         return;
       }
@@ -4520,6 +4482,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
 
       console.log('[CollabV3] Network available, attempting to reconnect index...');
       try {
+        await indexConnectInFlight?.catch(() => {}); // an explicit reconnect gets its own attempt
         await connectToIndex();
         console.log('[CollabV3] Successfully reconnected to index after network restoration');
       } catch (err) {
