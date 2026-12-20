@@ -14,7 +14,6 @@
 
 import { BrowserWindow } from 'electron';
 import fs from 'node:fs';
-import { createGit } from '../services/gitClient';
 import log from 'electron-log/main';
 import { safeHandle, safeOn } from '../utils/ipcRegistry';
 import { ghCliDetector, type GhCliStatus } from '../services/GhCliDetector';
@@ -27,6 +26,7 @@ import {
 import { computePrPermissions, type PrPermissions } from '../services/prPermissions';
 import { GitStatusService } from '../services/GitStatusService';
 import { GitWorktreeService } from '../services/GitWorktreeService';
+import { fetchPullRequestHead } from '../services/pullRequestHeadFetch';
 import { createWorktreeStore, type Worktree } from '../services/WorktreeStore';
 import { gitOperationLock } from '../services/GitOperationLock';
 import { gitRefWatcher } from '../file/GitRefWatcher';
@@ -571,18 +571,7 @@ export function registerPullRequestHandlers(): void {
         const branchName = await gitOperationLock.withLock(
           workspacePath,
           'pr-fetch',
-          async () => {
-            const git = createGit(workspacePath);
-            const local = await git.branchLocal();
-            let candidate = `pr-${number}`;
-            let suffix = 2;
-            while (local.all.includes(candidate)) {
-              candidate = `pr-${number}-${suffix}`;
-              suffix += 1;
-            }
-            await git.fetch('origin', `pull/${number}/head:${candidate}`);
-            return candidate;
-          },
+          () => fetchPullRequestHead(workspacePath, remote, number),
         );
 
         // Create the worktree on a branch based off the fetched PR head, then

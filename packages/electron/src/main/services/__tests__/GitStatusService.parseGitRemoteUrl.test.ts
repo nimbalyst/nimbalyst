@@ -4,8 +4,26 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, it, expect } from 'vitest';
-import { GitStatusService, parseGitRemoteUrl } from '../GitStatusService';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+
+// Local test remotes have file:// URLs, which carry no owner/repo slug. When
+// set, `getRemotes` reports these GitHub-style URLs instead; the fetch itself
+// still runs against the real local repositories.
+const remoteListing = vi.hoisted(() => ({ value: null as null | Array<{ name: string; refs: { fetch: string; push: string } }> }));
+vi.mock('../gitClient', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../gitClient')>();
+  return {
+    ...actual,
+    createGit: (...args: Parameters<typeof actual.createGit>) => {
+      const git = actual.createGit(...args);
+      const listing = remoteListing.value;
+      if (listing) git.getRemotes = (async () => listing) as unknown as typeof git.getRemotes;
+      return git;
+    },
+  };
+});
+import { GitStatusService, parseGitRemoteUrl, remoteNameForRepo } from '../GitStatusService';
+import { fetchPullRequestHead } from '../pullRequestHeadFetch';
 
 const temporaryRepos: string[] = [];
 
@@ -21,6 +39,7 @@ function git(repo: string, ...args: string[]): void {
 }
 
 afterEach(() => {
+  remoteListing.value = null;
   for (const repo of temporaryRepos.splice(0)) {
     rmSync(repo, { recursive: true, force: true });
   }
@@ -73,6 +92,52 @@ describe('parseGitRemoteUrl', () => {
   it('returns null for empty or non-repo URLs', () => {
     expect(parseGitRemoteUrl('')).toBeNull();
     expect(parseGitRemoteUrl('https://github.com/owner')).toBeNull();
+  });
+});
+
+describe('remoteNameForRepo', () => {
+  const remotes = [
+    { name: 'origin', refs: { fetch: 'git@github.com:contributor/project.git', push: '' } },
+    { name: 'upstream', refs: { fetch: 'https://github.com/Maintainer/project.git', push: '' } },
+  ];
+
+  it('names the remote whose URL points at the repository, ignoring case', () => {
+    expect(remoteNameForRepo(remotes, 'maintainer/project')).toBe('upstream');
+    expect(remoteNameForRepo(remotes, 'contributor/project')).toBe('origin');
+  });
+
+  it('falls back to origin when no remote points at the repository', () => {
+    expect(remoteNameForRepo(remotes, 'someone/else')).toBe('origin');
+    expect(remoteNameForRepo([], 'maintainer/project')).toBe('origin');
+  });
+});
+
+describe('fetchPullRequestHead', () => {
+  /** A new bare repository. */
+  function bareRepo(): string {
+    const dir = join(createRepository(), 'remote.git');
+    execFileSync('git', ['init', '--quiet', '--bare', dir]);
+    return dir;
+  }
+
+  it('fetches the pull request from the remote of its repository, not origin', async () => {
+    const fork = bareRepo();
+    const upstream = bareRepo();
+    const seed = createRepository();
+    git(seed, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'pr head');
+    git(seed, 'push', '-q', upstream, 'HEAD:refs/pull/7/head');
+    const workspace = createRepository();
+    git(workspace, 'remote', 'add', 'origin', `file://${fork}`);
+    git(workspace, 'remote', 'add', 'upstream', `file://${upstream}`);
+    remoteListing.value = [
+      { name: 'origin', refs: { fetch: 'git@github.com:contributor/project.git', push: '' } },
+      { name: 'upstream', refs: { fetch: 'https://github.com/maintainer/project.git', push: '' } },
+    ];
+
+    const branch = await fetchPullRequestHead(workspace, 'maintainer/project', 7);
+
+    expect(branch).toBe('pr-7');
+    expect(execFileSync('git', ['-C', workspace, 'log', '-1', '--format=%s', 'pr-7'], { encoding: 'utf8' }).trim()).toBe('pr head');
   });
 });
 
