@@ -53,6 +53,22 @@ describe('applyDictationText', () => {
     expect(f.value).toBe('Xgo to the store the cat');
   });
 
+  it('tracks a partial after a paste puts typed words at its old offset', () => {
+    const p = applyDictationText('go to the store', null, { start: 15, end: 15 }, 'the', 'partial');
+    const edited = 'Please:  ' + p.value;
+    expect(pendingRange(edited, p.state)).toEqual({ start: 24, end: 28 });
+    expect(clearDictationPartial(edited, p.state)?.value).toBe('Please:  go to the store');
+    const f = applyDictationText(edited, p.state, { start: 9, end: 9 }, 'the cat', 'final');
+    expect(f.value).toBe('Please:  go to the store the cat');
+  });
+
+  it('leaves typed words alone after the user deletes an identical partial', () => {
+    const p = applyDictationText('go now', null, { start: 6, end: 6 }, 'now', 'partial');
+    expect(clearDictationPartial('go now', p.state)).toBeNull();
+    expect(applyDictationText('go now', p.state, { start: 6, end: 6 }, 'later', 'final').value)
+      .toBe('go now later');
+  });
+
   it('starts fresh at the cursor when the user deleted the partial', () => {
     const p = applyDictationText('ab', null, { start: 2, end: 2 }, 'gone', 'partial');
     const f = applyDictationText('ab', p.state, { start: 0, end: 0 }, 'new', 'final');
