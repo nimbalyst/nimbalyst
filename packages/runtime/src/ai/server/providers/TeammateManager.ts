@@ -1192,11 +1192,10 @@ export class TeammateManager {
         }
       }
 
+      // Only this key: the store merges it in SQL, so writing back the rest of
+      // the metadata read above would undo any key changed meanwhile.
       await AISessionsRepository.updateMetadata(sessionId, {
-        metadata: {
-          ...currentMetadata,
-          currentTeammates: updatedTeammates,
-        }
+        metadata: { currentTeammates: updatedTeammates },
       });
 
       this.deps.emit('message:logged', {

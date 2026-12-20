@@ -157,7 +157,7 @@ import {
   wantsPromptSuggestion,
 } from './claudeCode/promptSuggestionWait';
 import { injectPendingTeammateMessages } from './claudeCode/teammateInjection';
-import { hydrateTaskListItems, persistCurrentTasks, persistCurrentTodos, stopStaleRunningTasks } from './claudeCode/sessionMetadataWrites';
+import { hydrateTaskListItems, persistCurrentTaskList, persistCurrentTasks, persistCurrentTodos, stopStaleRunningTasks } from './claudeCode/sessionMetadataWrites';
 import { adoptAcknowledgedLaunch, applySystemTaskChunk, recordBackgroundEvidence, type TrackedSystemTask } from './claudeCode/systemTaskChunks';
 import {
   raceNextChunkWithStallWatchdog,
@@ -177,7 +177,7 @@ import { buildTurnCompleteUsage, finishTurn, handleTurnError, type TurnEpilogueH
 import { fromDbBoolean } from '../../../core/dbBoolean';
 import { agentToolActivity } from '../agentToolActivity';
 import { claudeShellEndTurn, claudeShellPost, takeClaudeShellAttributedFiles } from '../claudeShellTracking';
-import { applyTaskListMutation, sortTaskList, type TaskListItem } from './claudeCode/taskListReconstruct';
+import { applyTaskListMutation, type TaskListItem } from './claudeCode/taskListReconstruct';
 import { exitPlanModeDenialReason, type ExitPlanModeResponse } from '../../exitPlanModeDeferral';
 
 
@@ -3435,23 +3435,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
 
   private async emitTaskListUpdate(sessionId: string | undefined): Promise<void> {
     if (!sessionId) return;
-    try {
-      const { AISessionsRepository } = await import('../../../storage/repositories/AISessionsRepository');
-      const currentSession = await AISessionsRepository.get(sessionId);
-      const currentMetadata = currentSession?.metadata || {};
-
-      await AISessionsRepository.updateMetadata(sessionId, {
-        metadata: {
-          ...currentMetadata,
-          // Sorted by numeric id so the board renders in creation order.
-          currentTaskList: sortTaskList(this.taskListItems.values()),
-        }
-      });
-
-      this.emit('message:logged', { sessionId, direction: 'output' });
-    } catch (error) {
-      console.error('[CLAUDE-CODE] Failed to update session metadata with task list:', error);
-    }
+    await persistCurrentTaskList(sessionId, this.taskListItems, () => this.emit('message:logged', { sessionId, direction: 'output' }));
   }
 
   /**
