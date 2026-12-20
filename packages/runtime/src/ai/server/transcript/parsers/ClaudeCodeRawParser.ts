@@ -238,6 +238,7 @@ export class ClaudeCodeRawParser implements IRawMessageParser {
           return descriptors;
         }
         const parentToolUseId: string | undefined = parsed.parent_tool_use_id;
+        const subagentId = parentToolUseId && context.hasSubagent(parentToolUseId) ? parentToolUseId : undefined;
         const messageId: string | undefined = parsed.message.id;
         // Per-turn model id (Claude Code 2.1.x). Threaded into every
         // descriptor we emit for this turn so the renderer can label each
@@ -261,6 +262,7 @@ export class ClaudeCodeRawParser implements IRawMessageParser {
               descriptors.push({
                 type: 'assistant_message',
                 text: block.text,
+                subagentId,
                 createdAt: msg.createdAt,
                 ...(turnModel ? { model: turnModel } : {}),
               });
@@ -283,6 +285,7 @@ export class ClaudeCodeRawParser implements IRawMessageParser {
                 type: 'assistant_message',
                 text: '',
                 thinking: thinkingText,
+                subagentId,
                 ...(progressUpdate ? { progressUpdate: true } : {}),
                 ...(thinkingSignature ? { thinkingSignature } : {}),
                 ...(turnModel ? { model: turnModel } : {}),

@@ -26,7 +26,7 @@ interface MessageSegmentProps {
   isCollapsed?: boolean;
   showToolCalls: boolean;
   showThinking: boolean;
-  expandedTools: Set<string>;
+  expandedTools?: ReadonlySet<string>;
   onToggleToolExpand: (toolId: string) => void;
   documentContext?: { filePath?: string }; // For passing file path to edits
   shouldShowLoginWidget?: boolean; // Control whether to show login widget
@@ -291,7 +291,7 @@ export const MessageSegment = React.memo(function MessageSegment({
     if (!showToolCalls || !message.toolCall) return null;
 
     const tool = message.toolCall;
-    const isExpanded = expandedTools.has(tool.providerToolCallId || tool.toolName);
+    const isExpanded = expandedTools?.has(tool.providerToolCallId || tool.toolName) ?? false;
     const toolResult = tool.result;
     let resultDetails: Record<string, unknown> | null = null;
     if (typeof toolResult === 'string') {

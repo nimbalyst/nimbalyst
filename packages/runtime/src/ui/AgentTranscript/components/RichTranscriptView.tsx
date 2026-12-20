@@ -1125,8 +1125,8 @@ export const RichTranscriptView = React.forwardRef<
   }, [messages]);
 
   const subagentContext = useMemo<SubagentChildContext>(
-    () => ({ expandedTools, skippedQuestionIds, currentTeammates }),
-    [expandedTools, skippedQuestionIds, currentTeammates]
+    () => ({ expandedTools, skippedQuestionIds, currentTeammates, showThinking: settings.showThinking }),
+    [expandedTools, skippedQuestionIds, currentTeammates, settings.showThinking]
   );
 
   const liveTurnStartSequence = useMemo(

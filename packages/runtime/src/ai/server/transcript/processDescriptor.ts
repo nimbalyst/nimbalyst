@@ -185,6 +185,7 @@ export async function processDescriptor(
     case 'assistant_message': {
       return writer.appendAssistantMessage(sessionId, desc.text, {
         mode: desc.mode,
+        subagentId: desc.subagentId,
         createdAt: desc.createdAt,
         thinking: desc.thinking,
         progressUpdate: desc.progressUpdate,

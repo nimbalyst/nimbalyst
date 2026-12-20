@@ -65,6 +65,7 @@ export interface UserMessageDescriptor {
 export interface AssistantMessageDescriptor {
   type: 'assistant_message';
   text: string;
+  subagentId?: string;
   mode?: 'agent' | 'planning' | 'auto';
   createdAt?: Date;
   /**

@@ -327,13 +327,22 @@ export class TranscriptStreamAccumulator {
   private rebuild(sessionId: string, state: SessionState): void {
     const dbMessages = this.observeSnapshot(sessionId, state);
     const events = Array.from(state.eventsById.values()).sort((a, b) => a.sequence - b.sequence || a.id - b.id);
-    const liveMessages = TranscriptProjector.project(events).messages;
-    state.liveMessageCount = liveMessages.length;
     // Filter even when the current generation has no live events yet: a late
     // snapshot must never resurrect the retired generation in the atom.
     const current = dbMessages.filter(message => message.id < 0 ||
       state.transcriptGeneration === undefined || message.transcriptGeneration === state.transcriptGeneration);
-    const merged = reconcileTranscriptMessages(current, liveMessages, { stream: true });
+    const liveMessages = TranscriptProjector.project(events, current).messages;
+    state.liveMessageCount = liveMessages.length;
+    // An older partial publication may have surfaced children before the
+    // parent was available. Drop only rows now represented inside a card.
+    const nestedIds = new Set<number>();
+    for (const message of liveMessages) {
+      for (const child of message.subagent?.childEvents ?? []) nestedIds.add(child.id);
+    }
+    const merged = reconcileTranscriptMessages(
+      nestedIds.size ? current.filter(row => !nestedIds.has(row.id)) : current,
+      liveMessages, { stream: true },
+    );
     // Compare against the atom, not our last emission: a reload may have
     // inserted the same rows since, and those are the objects on screen.
     state.currentMessages = preserveTranscriptMessageIdentity(dbMessages, merged);

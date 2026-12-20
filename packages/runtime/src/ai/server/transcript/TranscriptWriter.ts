@@ -92,6 +92,7 @@ export class TranscriptWriter {
     sessionId: string,
     text: string,
     options?: {
+      subagentId?: string;
       mode?: 'agent' | 'planning' | 'auto';
       createdAt?: Date;
       thinking?: string;
@@ -119,7 +120,7 @@ export class TranscriptWriter {
     if (
       last &&
       last.eventType === 'assistant_message' &&
-      last.subagentId === null &&
+      last.subagentId === (options?.subagentId ?? null) &&
       last.mode === mode
     ) {
       const mergedText = (last.searchableText ?? '') + text;
@@ -141,6 +142,7 @@ export class TranscriptWriter {
 
     return this.insertEvent(sessionId, {
       eventType: 'assistant_message',
+      subagentId: options?.subagentId ?? null,
       searchableText: text,
       searchable: true,
       payload: payload as unknown as Record<string, unknown>,
