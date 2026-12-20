@@ -143,7 +143,8 @@ export class TranscriptStreamAccumulator {
       // Patch the cached projected message and do not mark a rebuild.
       state.eventsById.set(event.id, event);
       const idx = state.messageIndexById.get(event.id);
-      if (idx !== undefined && state.currentMessages[idx]?.id === event.id) {
+      if (idx !== undefined && state.currentMessages[idx]?.id === event.id &&
+          (state.currentMessages[idx].textParts?.length ?? 1) <= 1) {
         // Replace, don't mutate: transcript rows are memoized on message
         // identity, and the published array must change for the atom to fire.
         if (!state.patchedSinceFlush) {

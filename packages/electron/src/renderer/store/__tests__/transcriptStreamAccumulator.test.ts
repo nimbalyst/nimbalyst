@@ -827,6 +827,22 @@ describe('TranscriptStreamAccumulator', () => {
   });
 
   describe('text patch fast path', () => {
+    it('keeps the full joined reply when the first live fragment streams more text', () => {
+      const h = createHarness();
+      h.acc.apply(agent(1));
+      h.acc.apply(makeAssistantEvent(2, 'A'));
+      h.acc.apply({ ...makeAssistantEvent(3, 'child'), subagentId: '1' });
+      h.acc.apply(makeAssistantEvent(4, 'C'));
+      h.tickFrame();
+      expect(h.dbMessages[1].text).toBe('AC');
+      expect(h.dbMessages[1].textParts).toHaveLength(2);
+
+      h.acc.apply(makeAssistantEvent(2, 'AB'));
+      h.tickFrame();
+      expect(h.dbMessages[1].text).toBe('ABC');
+      expect(h.dbMessages[1].textParts).toEqual([{ id: 2, length: 2 }, { id: 4, length: 1 }]);
+    });
+
     it('publishes a new object for the patched message only, so memoized rows see the text', () => {
       const h = createHarness();
       h.acc.apply(makeUserEvent(9, 'prompt'));
