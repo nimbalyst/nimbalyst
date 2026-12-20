@@ -10,6 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+
+### Changed
+<!-- Changes to existing functionality go here -->
+
+### Fixed
+<!-- Bug fixes go here -->
+
+### Removed
+<!-- Removed features go here -->
+
+## [0.87.1] - 2026-12-20
+
+
+### Added
+<!-- New features go here -->
 - Dashboards (alpha): on desktop, you can open `*.dashboard.html` files in an isolated preview. **Connect dashboard** lets you review prepared sources together and choose which fields to share once or on a schedule. **Refresh all** rereads all scheduled reports immediately. A source can name a Run Manager target that Refresh runs in the background before rereading its report. Editing a dashboard keeps its approved access, and the toolbar says it changed since approval
 - Extensions can show their own widget for their tool calls in the agent transcript, an extension tool can wait for you to answer in that widget, and a widget can send a message to its session
 - Extensions can add their own mode to the Agent mode right panel. It works with the session beside it and can send that session messages labelled as from the extension
