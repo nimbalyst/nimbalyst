@@ -76,7 +76,16 @@ describe('GitCommitService', () => {
     await git(['add', 'unrelated'], tmpRoot);
 
     const files = Array.from({ length: 320 }, (_, index) => `[sample] ${'x'.repeat(100)}-${index}.txt`);
+    files.push('-leading dash.txt', '雪 λ.txt');
+    if (process.platform !== 'win32') files.push('embedded\nnewline.txt');
     await Promise.all(files.map(name => fs.writeFile(path.join(tmpRoot, name), 'selected')));
+    const index = path.join(tmpRoot, '.git', 'index');
+    const before = await fs.readFile(index);
+    assertGitSandbox(tmpRoot, testTempRoot);
+    const rejected = await executeGitCommit(tmpRoot, 'missing file', [...files, 'missing.txt']);
+    expect(rejected.success).toBe(false);
+    expect(await fs.readFile(index)).toEqual(before);
+    assertGitSandbox(tmpRoot, testTempRoot);
     const result = await executeGitCommit(tmpRoot, 'large selection', files);
     expect(result.success, result.error).toBe(true);
     expect((await gitOutput(['rev-list', '--count', 'HEAD'], tmpRoot)).trim()).toBe('2');
@@ -84,6 +93,36 @@ describe('GitCommitService', () => {
     expect(committed.split('\0').filter(Boolean).sort()).toEqual([...files].sort());
     expect(await gitOutput(['status', '--porcelain'], tmpRoot)).toBe('A  unrelated\n');
     expect((await fs.readdir(path.join(tmpRoot, '.git'))).filter(name => name.startsWith('nimbalyst-commit-'))).toEqual([]);
+  }, 30000);
+
+  it.skipIf(process.platform === 'win32')('keeps large selections working on Git before 2.25 when argv fits', async () => {
+    const repo = await fs.mkdtemp(path.join(os.tmpdir(), 'nim-old-git-'));
+    try {
+      await initScratchRepo(repo);
+      assertGitSandbox(repo, os.tmpdir());
+      const bin = path.join(repo, '.git', 'bin');
+      await fs.mkdir(bin);
+      await fs.writeFile(path.join(bin, 'git'), [
+        '#!/bin/sh',
+        'case "$*" in',
+        '  *--version*) echo "git version 2.24.3"; exit 0 ;;',
+        '  *--pathspec-from-file*) echo "error: unknown option pathspec-from-file" >&2; exit 129 ;;',
+        'esac',
+        'PATH="$ORIGINAL_PATH" exec git "$@"',
+      ].join('\n'), { mode: 0o755 });
+      const env = gitSandboxEnv(os.tmpdir(), { pinConfigPaths: false });
+      const files = Array.from({ length: 175 }, (_, i) => `${i}-${'x'.repeat(100)}`);
+      await Promise.all(files.map(name => fs.writeFile(path.join(repo, name), 'selected')));
+      assertGitSandbox(repo, os.tmpdir());
+      const result = await executeGitCommit(repo, 'old Git selection', files, {
+        env: { ...env, ORIGINAL_PATH: env.PATH ?? '', PATH: `${bin}:${env.PATH ?? ''}` },
+      });
+      expect(result.success, result.error).toBe(true);
+      expect(result.indexRefreshFailed).toBeUndefined();
+      expect(await gitOutput(['status', '--porcelain'], repo)).toBe('');
+    } finally {
+      await fs.rm(repo, { recursive: true, force: true });
+    }
   }, 30000);
 
   it('commits both selected sides of a staged case-only rename with the latest contents', async () => {

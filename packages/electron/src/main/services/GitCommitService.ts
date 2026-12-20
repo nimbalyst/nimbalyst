@@ -201,13 +201,20 @@ function removeTempIndex(tempIndexPath: string): void {
   }
 }
 
-/** Keep selected filenames out of Windows' command-line limit, without expanding globs. */
-function literalPathspecArgs(tempIndexPath: string, paths: string[]): string[] {
-  // Leave room for quoting and Git's own arguments. Small selections keep
-  // working on Git versions older than 2.25 without writing an extra file.
-  const length = paths.reduce((sum, file) => sum + file.length + 3, 0);
-  if (length < 16 * 1024) return ['--', ...paths];
+/** Both add and reset support NUL-delimited pathspec files starting in Git 2.25. */
+async function supportsLargePathspec(git: SimpleGit, paths: string[]): Promise<boolean> {
+  // Leave small selections on the existing argv path without another Git process.
+  if (paths.reduce((sum, file) => sum + file.length + 3, 0) < 16 * 1024) return false;
+  const version = /git version (\d+)\.(\d+)/.exec(await git.raw(['--version']));
+  if (!version) return false;
+  const [, major, minor] = version.map(Number);
+  return major > 2 || (major === 2 && minor >= 25);
+}
 
+function literalPathspecArgs(tempIndexPath: string | undefined, paths: string[]): string[] {
+  // Older Git keeps its previous single invocation. Never split a real-index
+  // refresh into multiple commands that could leave only some paths reset.
+  if (!tempIndexPath) return ['--', ...paths];
   const pathspecPath = `${tempIndexPath}${TEMP_PATHSPEC_SUFFIX}`;
   writeFileSync(pathspecPath, `${paths.join('\0')}\0`, { encoding: 'utf8', mode: 0o600 });
   return [`--pathspec-from-file=${pathspecPath}`, '--pathspec-file-nul'];
@@ -277,7 +284,7 @@ function selectedCaseRenames(workspacePath: string, paths: string[]): Map<string
 async function refreshCommittedPathsInRealIndex(
   git: SimpleGit,
   relativePaths: string[],
-  tempIndexPath: string,
+  tempIndexPath: string | undefined,
   retry: { maxRetries: number; baseDelayMs: number },
   logContext: string
 ): Promise<boolean> {
@@ -545,6 +552,7 @@ export async function executeGitCommit(
         const gitDir = await resolveGitDir(git);
         sweepStaleTempIndexes(gitDir, logContext);
         tempIndexPath = createTempIndexPath(gitDir);
+        const pathspecIndex = await supportsLargePathspec(git, filesToStageRelative) ? tempIndexPath : undefined;
 
         // `sanitizeGitRepositoryEnv` above already dropped any inherited
         // GIT_INDEX_FILE, which would otherwise redirect the index the way a
@@ -580,7 +588,7 @@ export async function executeGitCommit(
             }
           }
           if (remaining.size) {
-            await stagingGit.raw(['--literal-pathspecs', 'add', '--all', ...literalPathspecArgs(tempIndexPath, [...remaining])]);
+            await stagingGit.raw(['--literal-pathspecs', 'add', '--all', ...literalPathspecArgs(pathspecIndex, [...remaining])]);
           }
         }
 
@@ -646,7 +654,7 @@ export async function executeGitCommit(
         const indexRefreshed = await refreshCommittedPathsInRealIndex(
           git,
           filesToStageRelative,
-          tempIndexPath,
+          pathspecIndex,
           {
             maxRetries: options?.lockRetry?.maxRetries ?? DEFAULT_INDEX_REFRESH_MAX_RETRIES,
             baseDelayMs: lockBaseDelayMs,
