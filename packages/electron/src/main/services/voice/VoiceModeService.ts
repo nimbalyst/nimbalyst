@@ -53,7 +53,7 @@ import {
 } from './voiceIpcAuthorization';
 import { getWindowIdForWindow, resolveActiveWorkspacePathForWindowId } from '../../window/windowState';
 import { createVoiceSessionHandoff } from './voiceSessionHandoff';
-import { disconnectEndsVoiceSession } from './voiceDisconnectPolicy';
+import { disconnectEndsVoiceSession, finishDisconnectedVoiceSession } from './voiceDisconnectPolicy';
 import { getAgentWorkflowService } from '../AgentWorkflowService';
 import { loadFreshVoiceCommandContext } from './voiceCommandContext';
 import { ensureVoiceMicrophoneAccess } from './microphoneAccess';
@@ -1411,9 +1411,9 @@ export function initVoiceModeService() {
               // Match on the engine: a linked-session switch changes the id.
               if (!activeVoiceSession || !disconnectEndsVoiceSession(activeVoiceSession, engine, reason)) return;
               sendSessionEndedEvent(reason, sessionStartTime);
-              activeVoiceSession.cleanupCompletionListener();
-              activeVoiceSession.bargeIn?.reset();
+              const ended = activeVoiceSession;
               activeVoiceSession = null;
+              finishDisconnectedVoiceSession(ended, usageWithEngine(ended), send);
             },
           },
           handlers: buildToolHandlers(engineId),

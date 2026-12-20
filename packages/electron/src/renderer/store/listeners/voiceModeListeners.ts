@@ -1411,9 +1411,14 @@ export function initVoiceModeListeners(): () => void {
   cleanups.push(
     window.electronAPI.on('voice-mode:stopped', async (payload: {
       sessionId: string;
+      generation?: number;
       tokenUsage?: VoiceTokenUsage;
     }) => {
       if (!isVoiceActive()) return;
+      // The linked coding session can change during a call. Only the voice
+      // generation distinguishes a late disconnect from the current call.
+      const claim = _voiceClaim;
+      if (payload.generation !== undefined && claim && claim.generation !== payload.generation) return;
 
       // Flush any pending assistant entry
       if (pendingAssistantEntry) {
@@ -1428,6 +1433,7 @@ export function initVoiceModeListeners(): () => void {
 
       // Update final metadata
       await updateSessionMetadata(payload.tokenUsage);
+      if (_voiceClaim !== claim) return;
 
       // Notify component for audio cleanup
       const stoppedCb = getVoiceStoppedCallback();

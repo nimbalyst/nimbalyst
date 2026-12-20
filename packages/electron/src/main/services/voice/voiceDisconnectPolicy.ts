@@ -1,3 +1,5 @@
+import type { VoiceEngineUsage } from './engine/voiceEngine';
+
 /**
  * Whether an engine's `disconnected` event ends the active voice session.
  *
@@ -23,4 +25,24 @@ export function disconnectEndsVoiceSession(
   reason: string,
 ): boolean {
   return active !== null && active.poc === engine && reason !== 'user_stopped';
+}
+
+/** Finish the session that owned a terminal disconnect. */
+export function finishDisconnectedVoiceSession(
+  session: {
+    sessionId: string;
+    generation: number;
+    cleanupCompletionListener: () => void;
+    bargeIn: { reset(): void } | null;
+  },
+  tokenUsage: VoiceEngineUsage & { engine: 'live' | 'realtime' },
+  send: (channel: string, payload: Record<string, unknown>) => void,
+): void {
+  session.cleanupCompletionListener();
+  session.bargeIn?.reset();
+  send('voice-mode:stopped', {
+    sessionId: session.sessionId,
+    generation: session.generation,
+    tokenUsage,
+  });
 }
