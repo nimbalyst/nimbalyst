@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Text an LM Studio or Claude (API key) agent writes into a document keeps its backslashes and special characters, instead of gaining stray line breaks or raw escape codes
 - Project file sync no longer deletes synced docs when the workspace folder or a linked folder is replaced at its path, when a file is evicted to an iCloud placeholder, or when a newer version from another device could not be written here
 - An agent's file search returns an empty result when nothing matches, instead of reporting an error
+- Committing a large selection of files on Windows no longer fails when the list of paths exceeds the command-line limit
 - The transcript no longer jumps back to a pending permission request when you scroll it back into view
 - File links in a meta-agent session's transcript open the file instead of doing nothing
 - Relative file links in a transcript, such as `docs/plan.md`, open the file
