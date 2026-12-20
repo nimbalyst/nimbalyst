@@ -1,4 +1,4 @@
-import { execSync } from 'child_process';
+import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -45,24 +45,68 @@ function dedupeWindowsPathEntries(entries: string[]): string[] {
   return result;
 }
 
-function readWindowsRegistryPathEntries(registryKey: string): string[] {
-  try {
-    const result = execSync(`reg query "${registryKey}" /v Path`, {
-      encoding: 'utf8',
-      timeout: 5000,
-      windowsHide: true,
-      stdio: ['pipe', 'pipe', 'pipe'],
+const registryPathTtl = 5 * 60_000;
+const minimumRefreshInterval = 10_000;
+let userPath: string[] = [];
+let machinePath: string[] = [];
+let nextRefresh = 0;
+let nextEarlyRefresh = 0;
+let coldRetry: { user: boolean; machine: boolean } | undefined;
+let refreshing: Promise<void> | undefined;
+
+async function readRegistryPath(key: string, previous: string[]): Promise<string[] | undefined> {
+  const reg = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'reg.exe');
+  const query = (...args: string[]) => new Promise<string>((resolve, reject) => {
+    execFile(reg, ['query', key, ...args], { encoding: 'utf8', timeout: 5000, windowsHide: true }, (error, stdout) => {
+      if (error) reject(error);
+      else resolve(stdout);
     });
-
-    const match = result.match(/Path\s+REG_(?:EXPAND_)?SZ\s+(.+)/i);
-    if (!match?.[1]) {
-      return [];
+  });
+  const pathRow = /^[ \t]*Path[ \t]+REG_(?:EXPAND_)?SZ[ \t]+(.*)$/im;
+  try {
+    const output = await query('/v', 'Path');
+    return splitWindowsPathList(output.match(pathRow)?.[1]);
+  } catch (error) {
+    // reg.exe returns 1 for both missing values and access errors. Only drop
+    // a cached Path if the key itself is readable and no longer contains it.
+    // Never cache or log the other values from this check.
+    if (previous.length && (error as { code?: unknown }).code === 1) {
+      try {
+        if (!pathRow.test(await query())) return [];
+      } catch {
+        return undefined;
+      }
     }
-
-    return splitWindowsPathList(match[1]);
-  } catch {
-    return [];
+    return undefined;
   }
+}
+
+// Startup can await the first read. Synchronous callers share it and keep
+// using the last snapshot during later refreshes, without blocking Electron.
+export function refreshWindowsRegistryPath(reason?: 'cli-check'): Promise<void> {
+  if (refreshing) return refreshing;
+  const now = Date.now();
+  if (process.platform !== 'win32' || now < nextEarlyRefresh) return Promise.resolve();
+  const retry = now < nextRefresh && reason !== 'cli-check';
+  if (retry && !coldRetry) return Promise.resolve();
+  refreshing = Promise.all([
+    retry && !coldRetry?.user ? userPath : readRegistryPath('HKCU\\Environment', userPath),
+    retry && !coldRetry?.machine ? machinePath
+      : readRegistryPath('HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment', machinePath),
+  ]).then(([user, machine]) => {
+    // Allow one early, demand-driven retry for each failed startup read.
+    // A successful empty Path is a valid snapshot. Keep the normal deadline.
+    const finished = Date.now();
+    coldRetry = !nextRefresh && (!user || !machine)
+      ? { user: !user, machine: !machine }
+      : undefined;
+    userPath = user ?? userPath;
+    machinePath = machine ?? machinePath;
+    nextEarlyRefresh = finished + minimumRefreshInterval;
+    if (!retry) nextRefresh = finished + registryPathTtl;
+    refreshing = undefined;
+  });
+  return refreshing;
 }
 
 function getWellKnownWindowsPathEntries(): string[] {
@@ -115,11 +159,12 @@ export function getEnhancedWindowsPathEntries(): string[] {
     return [];
   }
 
+  void refreshWindowsRegistryPath();
   return dedupeWindowsPathEntries([
     ...getCustomWindowsPathEntries(),
     ...splitWindowsPathList(getProcessPathValue()),
-    ...readWindowsRegistryPathEntries('HKCU\\Environment'),
-    ...readWindowsRegistryPathEntries('HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment'),
+    ...userPath,
+    ...machinePath,
     ...getWellKnownWindowsPathEntries(),
   ]);
 }

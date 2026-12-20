@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Answering a tool permission no longer brings back the session's waiting-for-input badge, and with two permissions open the badge stays on until both are answered
 - Looping status indicators animate in steps at about 10 frames per second and pause when the window is unfocused or minimized
 - Installing or removing a theme keeps the built-in themes available
+- On Windows, Nimbalyst reads PATH from the registry in the background so lookups no longer pause the app
 - Double-clicking a local image in the editor opens it in its default app
 - Project file sync retries when it temporarily can't get a sign-in token
 - Tracker type changes pending when the connection drops are sent again on reconnect

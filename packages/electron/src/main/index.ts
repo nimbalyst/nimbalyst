@@ -1696,7 +1696,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     logger.main.info('App ready');
 
     // Start async PATH detection early (doesn't block startup)
-    initEnhancedPath().catch(err => {
+    const pathReady = initEnhancedPath().catch(err => {
         logger.main.warn('Failed to initialize enhanced PATH:', err);
     });
 
@@ -1776,6 +1776,10 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     // Set dock icon for macOS. Shared with TrayPanelWindow, which has to
     // re-apply it after setting the activation policy.
     applyDockIcon();
+
+    // Let registry reads overlap database startup, but don't start Windows
+    // tool discovery with an incomplete PATH on the first launch.
+    if (process.platform === 'win32') await pathReady;
 
     // Register all IPC handlers
     markStart('ipc-handlers');
