@@ -12,7 +12,7 @@ import { EventEmitter } from 'events';
 
 const { handlers, dirs } = vi.hoisted(() => ({
   handlers: new Map<string, (...args: any[]) => any>(),
-  dirs: { config: '' },
+  dirs: { config: '', onClone: undefined as (() => void) | undefined },
 }));
 
 vi.mock('../../utils/ipcRegistry', () => ({
@@ -30,6 +30,7 @@ vi.mock('child_process', async () => {
   return {
     ...actual,
     spawn: () => {
+      dirs.onClone?.();
       const proc = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
       queueMicrotask(() => proc.emit('close', 0));
       return proc;
@@ -52,6 +53,7 @@ describe('the installed-plugins registry on install', () => {
   });
 
   afterEach(() => {
+    dirs.onClone = undefined;
     fs.rmSync(dirs.config, { recursive: true, force: true });
   });
 
@@ -73,6 +75,42 @@ describe('the installed-plugins registry on install', () => {
 
     expect(await install('newplugin')).toMatchObject({ success: false });
     expect(fs.existsSync(path.join(installed, 'plugin.json'))).toBe(true);
+  });
+
+  it('refuses a dangling registry symlink before touching an existing install', async () => {
+    fs.symlinkSync('missing.json', registryPath(), 'file');
+    const marker = path.join(dirs.config, 'plugins', 'cache', 'acme-newplugin', 'newplugin', '1.0.0', 'plugin.json');
+    fs.mkdirSync(path.dirname(marker), { recursive: true });
+    fs.writeFileSync(marker, 'existing');
+
+    const result = await install('newplugin');
+    expect(fs.lstatSync(registryPath()).isSymbolicLink()).toBe(true);
+    expect(fs.readlinkSync(registryPath())).toBe('missing.json');
+    expect(result.success).toBe(false);
+    expect(fs.readFileSync(marker, 'utf8')).toBe('existing');
+  });
+
+  it('keeps a registry symlink whose target disappears during install', async () => {
+    const target = path.join(dirs.config, 'registry.json');
+    fs.writeFileSync(target, '{"version":2,"plugins":{}}');
+    fs.symlinkSync(target, registryPath(), 'file');
+    dirs.onClone = () => fs.rmSync(target, { force: true });
+
+    const result = await install('newplugin');
+    expect(fs.lstatSync(registryPath()).isSymbolicLink()).toBe(true);
+    expect(fs.readlinkSync(registryPath())).toBe(target);
+    expect(result.success).toBe(false);
+  });
+
+  it('writes through a live registry symlink and retains existing entries', async () => {
+    const target = path.join(dirs.config, 'registry.json');
+    fs.writeFileSync(target, '{"version":2,"plugins":{"keep@market":[]}}');
+    fs.symlinkSync(target, registryPath(), 'file');
+
+    expect(await install('newplugin')).toEqual({ success: true });
+    expect(fs.readlinkSync(registryPath())).toBe(target);
+    expect(Object.keys(JSON.parse(fs.readFileSync(target, 'utf8')).plugins).sort())
+      .toEqual(['keep@market', 'newplugin@acme-newplugin']);
   });
 
   it('treats an empty registry file as no plugins', async () => {

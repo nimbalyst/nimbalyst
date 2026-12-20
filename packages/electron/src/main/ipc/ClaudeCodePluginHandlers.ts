@@ -252,7 +252,10 @@ async function readInstalledPluginsJson(): Promise<InstalledPluginsJson> {
     // Only a missing file means "nothing installed yet". Any other read error
     // must stop the caller: writing back an empty list would erase every
     // plugin Claude Code recorded.
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+    // A dangling link also reports ENOENT. Refuse it before install cleanup
+    // can remove a plugin whose registry is temporarily unavailable.
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT' &&
+        !fs.lstatSync(jsonPath, { throwIfNoEntry: false })) {
       return { version: INSTALLED_PLUGINS_VERSION, plugins: {} };
     }
     throw err;
@@ -275,9 +278,12 @@ async function writeInstalledPluginsJson(data: InstalledPluginsJson): Promise<vo
   // Ensure plugins directory exists
   await fsPromises.mkdir(pluginsDir, { recursive: true });
 
-  // Atomic, so a crash mid-write cannot leave a truncated registry that the
-  // next read would refuse.
-  writeFileAtomicSync(jsonPath, JSON.stringify(data, null, 2));
+  // The link can become dangling during the download. Resolve it here so a
+  // failure stops the write instead of the atomic rename replacing the link.
+  const target = fs.lstatSync(jsonPath, { throwIfNoEntry: false })?.isSymbolicLink()
+    ? fs.realpathSync(jsonPath)
+    : jsonPath;
+  writeFileAtomicSync(target, JSON.stringify(data, null, 2));
 }
 
 /**
