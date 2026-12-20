@@ -53,6 +53,7 @@ import {
 } from './voiceIpcAuthorization';
 import { getWindowIdForWindow, resolveActiveWorkspacePathForWindowId } from '../../window/windowState';
 import { createVoiceSessionHandoff } from './voiceSessionHandoff';
+import { disconnectEndsVoiceSession } from './voiceDisconnectPolicy';
 import { getAgentWorkflowService } from '../AgentWorkflowService';
 import { loadFreshVoiceCommandContext } from './voiceCommandContext';
 import { ensureVoiceMicrophoneAccess } from './microphoneAccess';
@@ -1407,7 +1408,8 @@ export function initVoiceModeService() {
             reconnecting: (attempt) => send('voice-mode:reconnecting', { sessionId: currentSessionId(), attempt }),
             reconnected: () => send('voice-mode:reconnected', { sessionId: currentSessionId() }),
             disconnected: (reason) => {
-              if (activeVoiceSession?.sessionId !== sessionId || reason === 'user_stopped') return;
+              // Match on the engine: a linked-session switch changes the id.
+              if (!activeVoiceSession || !disconnectEndsVoiceSession(activeVoiceSession, engine, reason)) return;
               sendSessionEndedEvent(reason, sessionStartTime);
               activeVoiceSession.cleanupCompletionListener();
               activeVoiceSession.bargeIn?.reset();
