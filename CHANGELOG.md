@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A session's Files Edited list no longer goes empty when loading its file links fails
 - Files with accented or non-Latin names show their git status in the file tree
 - On the SQLite database, the AI edit diff compares against the real starting version of a file instead of a guessed one
+- After the GitHub Copilot CLI restarts between turns, Nimbalyst repeats its startup handshake with the new process
 - Text an LM Studio or Claude (API key) agent writes into a document keeps its backslashes and special characters, instead of gaining stray line breaks or raw escape codes
 - Project file sync no longer deletes synced docs when the workspace folder or a linked folder is replaced at its path, when a file is evicted to an iCloud placeholder, or when a newer version from another device could not be written here
 - An agent's file search returns an empty result when nothing matches, instead of reporting an error

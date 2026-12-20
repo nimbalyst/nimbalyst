@@ -124,6 +124,8 @@ export class CopilotACPProtocol implements AgentProtocol {
       this.rejectAllPending(new Error(`Copilot process exited (code=${code})`));
       this.process = null;
       this.readline = null;
+      // The handshake belonged to that process; the next one needs its own.
+      this.initialized = false;
     };
     proc.on('exit', this.onProcessExit);
 
