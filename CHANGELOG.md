@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Claude Code sessions show an MCP tool's app inside its tool card, with the tool's text result collapsed beneath it and the network sources it may reach listed in the card header. The app can call its own server's tools and send messages to the session, also after the agent has replied, can open in its own tab, can open http and https links in your browser, and follows the light or dark theme
 - Choose Fast or Standard for each Codex session on supported models, or leave it on Config to follow your Codex settings
 - Send into the running turn now works for text-only messages in Codex app-server sessions, with a warning and a copy of your text if delivery is uncertain
+- A worktree name you type in the new-worktree dialog becomes its branch exactly (`feat/x` gives `worktree/feat/x` in a `feat-x` folder), and invalid or clashing names are flagged instead of renamed.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
@@ -45,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tracker field edits, kanban card moves and archive actions that fail to save show an error with the reason, instead of appearing to do nothing
 - Changing model visibility or default effort in Settings skips a redundant model list refresh
 - Improved contrast for run sheet step and finding labels, progress markers, and decision text and controls, including the disabled Answer button.
+- Archiving or deleting a worktree no longer deletes a folder or branch its repository does not own (another repository's worktree, or a moved, copied, locked or nested checkout), and no longer prunes the repository's other worktrees.
 
 ### Removed
 <!-- Removed features go here -->
