@@ -31,6 +31,11 @@ vi.mock('electron', async () => ({
 const claudeConfigDir = vi.hoisted(() => ({ value: '' }));
 // Paths whose rename fails with EXDEV, simulating a move to another volume.
 const crossVolume = vi.hoisted(() => ({ sources: new Set<string>() }));
+// When set, the credential move in the settings step throws, failing the move late.
+const settingsMoveFails = vi.hoisted(() => ({ value: false }));
+// Every credential move as [from, to], and a switch that fails the recent-projects save.
+const credentialMoves = vi.hoisted(() => ({ calls: [] as Array<[string, string]> }));
+const recentSaveFails = vi.hoisted(() => ({ value: false }));
 vi.mock('fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs/promises')>();
   return {
@@ -48,13 +53,22 @@ vi.mock('@nimbalyst/runtime/ai/server/providers/claudeCode/claudeConfigDir', () 
 }));
 vi.mock('../credentials/providerCredentials', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  getProviderCredentials: () => ({ moveWorkspace: vi.fn() }),
+  getProviderCredentials: () => ({
+    moveWorkspace: vi.fn((from: string, to: string) => {
+      if (settingsMoveFails.value) throw new Error('credential move failed');
+      credentialMoves.calls.push([from, to]);
+    }),
+  }),
 }));
 vi.mock('../../utils/store', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   getRecentItems: () => [],
   invalidateWorkspaceStoreCache: vi.fn(),
-  store: { set: vi.fn() },
+  store: {
+    set: vi.fn(() => {
+      if (recentSaveFails.value) throw new Error('recent projects save failed');
+    }),
+  },
 }));
 
 import { SQLiteDatabase } from '../../database/sqlite/SQLiteDatabase';
@@ -156,6 +170,9 @@ describe('ProjectMigrationService.moveProject with worktrees (SQLite backend)', 
 
   afterEach(async () => {
     crossVolume.sources.clear();
+    settingsMoveFails.value = false;
+    recentSaveFails.value = false;
+    credentialMoves.calls = [];
     await sqlite.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   });
@@ -212,6 +229,67 @@ describe('ProjectMigrationService.moveProject with worktrees (SQLite backend)', 
       ['f1'],
     );
     expect(file.rows[0]).toEqual({ workspace_id: newWorktreePath, file_path: `${newWorktreePath}/a.txt` });
+  });
+
+  it('puts database records back on the old paths when a later step fails', async () => {
+    const { projectPath, worktreePath } = await makeProjectWithWorktree();
+    await sqlite.query(
+      `INSERT INTO session_files (id, session_id, workspace_id, file_path, link_type) VALUES ($1, $2, $3, $4, $5)`,
+      ['f2', 's2', projectPath, `${projectPath}/a.txt`, 'edited'],
+    );
+    settingsMoveFails.value = true;
+    const service = new ProjectMigrationService(db);
+
+    fs.mkdirSync(path.join(tmp, 'dest'));
+    const newPath = path.join(tmp, 'dest', 'proj');
+    const result = await service.moveProject(projectPath, newPath);
+    expect(result).toMatchObject({ success: false, error: 'credential move failed' });
+
+    expect(fs.existsSync(path.join(projectPath, 'a.txt'))).toBe(true);
+    const files = await sqlite.query<{ id: string; workspace_id: string; file_path: string }>(
+      `SELECT id, workspace_id, file_path FROM session_files ORDER BY id`,
+    );
+    expect(files.rows).toEqual([
+      { id: 'f1', workspace_id: worktreePath, file_path: `${worktreePath}/a.txt` },
+      { id: 'f2', workspace_id: projectPath, file_path: `${projectPath}/a.txt` },
+    ]);
+    const wt = await sqlite.query<{ workspace_id: string; path: string }>(
+      `SELECT workspace_id, path FROM worktrees WHERE id = $1`,
+      ['w1'],
+    );
+    expect(wt.rows[0]).toEqual({ workspace_id: projectPath, path: worktreePath });
+  });
+
+  it('moves settings and records back when the move fails after the settings step', async () => {
+    const { projectPath, worktreePath } = await makeProjectWithWorktree();
+    await sqlite.query(
+      `INSERT INTO document_history (workspace_id, file_path, content, timestamp) VALUES ($1, $2, $3, $4)`,
+      [projectPath, `${projectPath}/a.txt`, 'a', Date.now()],
+    );
+    recentSaveFails.value = true;
+    const service = new ProjectMigrationService(db);
+
+    fs.mkdirSync(path.join(tmp, 'dest'));
+    const newPath = path.join(tmp, 'dest', 'proj');
+    const newWorktreePath = path.join(tmp, 'dest', 'proj_worktrees', 'wt1');
+    const result = await service.moveProject(projectPath, newPath);
+    expect(result).toMatchObject({ success: false, error: 'recent projects save failed' });
+
+    expect(credentialMoves.calls).toEqual([
+      [projectPath, newPath],
+      [worktreePath, newWorktreePath],
+      [newWorktreePath, worktreePath],
+      [newPath, projectPath],
+    ]);
+    const history = await sqlite.query<{ workspace_id: string; file_path: string }>(
+      `SELECT workspace_id, file_path FROM document_history`,
+    );
+    expect(history.rows).toEqual([{ workspace_id: projectPath, file_path: `${projectPath}/a.txt` }]);
+    const wt = await sqlite.query<{ workspace_id: string; path: string }>(
+      `SELECT workspace_id, path FROM worktrees WHERE id = $1`,
+      ['w1'],
+    );
+    expect(wt.rows[0]).toEqual({ workspace_id: projectPath, path: worktreePath });
   });
 
   it('copies across volumes, keeps the originals, and links the copied worktree to the copied repo', async () => {

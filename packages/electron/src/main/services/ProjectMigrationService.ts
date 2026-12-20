@@ -235,6 +235,11 @@ export class ProjectMigrationService {
 
     // Undo log for the renames; copies are never deleted.
     const renamed: Array<{ from: string; to: string }> = [];
+    // Undo state for the records: the pairs, and which settings moves finished.
+    let pairs: PathPair[] = [];
+    let databaseStarted = false;
+    const settingsMoved: PathPair[] = [];
+    let recentUpdated = false;
 
     try {
       // Step 1: Create database backup
@@ -246,7 +251,7 @@ export class ProjectMigrationService {
       }
 
       // Collected before anything moves, while the old paths still resolve.
-      const pairs: PathPair[] = [{ oldPath, newPath }];
+      pairs = [{ oldPath, newPath }];
       if (moveWorktreesDir) {
         for (const worktreePath of await this.collectWorktreePaths(oldPath, oldWorktreesDir)) {
           pairs.push({
@@ -283,6 +288,7 @@ export class ProjectMigrationService {
       // Step 4: Update database tables
       onProgress?.('database');
       logger.main.info('[ProjectMigration] Updating database records...');
+      databaseStarted = true;
       for (const pair of pairs) {
         await this.migrateDatabase(pair.oldPath, pair.newPath);
       }
@@ -290,8 +296,10 @@ export class ProjectMigrationService {
       // Step 5: Migrate workspace settings and recent workspaces
       for (const pair of pairs) {
         await this.migrateWorkspaceSettings(pair.oldPath, pair.newPath);
+        settingsMoved.push(pair);
       }
       this.updateRecentWorkspaces(oldPath, newPath);
+      recentUpdated = true;
 
       // Step 6: Relink git worktrees. The move itself succeeded; a repair
       // failure is reported as a warning so the user can run it by hand.
@@ -314,9 +322,62 @@ export class ProjectMigrationService {
           logger.main.error('[ProjectMigration] Rollback failed for', to, rollbackError);
         }
       }
+      // Records follow the folders: if any folder stayed on the new path, the
+      // records stay there too, so the two never point at different places.
+      const foldersBack = renamed.every(({ from, to }) => existsSync(from) && !existsSync(to));
+      if (databaseStarted && foldersBack) {
+        await this.undoRecordMoves(pairs, settingsMoved, recentUpdated ? { oldPath, newPath } : null);
+      } else if (databaseStarted) {
+        logger.main.error('[ProjectMigration] Folders not all restored; records left on the new path to match');
+      }
       return { success: false, error: error.message || 'Move failed' };
     } finally {
       clearProjectMoving(oldPath);
+    }
+  }
+
+  /**
+   * Put records back on the old paths after a failed move, once the folders
+   * are back, so the records match them.
+   *
+   * Every pair's database records are moved back, because the pair that failed
+   * may be half done. Settings are moved back only for pairs whose move
+   * finished: a reverse move for any other pair could overwrite the real
+   * settings with a stale entry. Like the folder rollback, a failed undo step
+   * is logged and the next one still runs.
+   *
+   * Args:
+   *     pairs::PathPair[]: Every old and new path pair of the move.
+   *     settingsMoved::PathPair[]: The pairs whose settings move finished.
+   *     recent::PathPair | null: The project pair when the recent-projects
+   *         list was already updated, else null.
+   */
+  private async undoRecordMoves(
+    pairs: PathPair[],
+    settingsMoved: PathPair[],
+    recent: PathPair | null
+  ): Promise<void> {
+    if (recent) {
+      try {
+        this.updateRecentWorkspaces(recent.newPath, recent.oldPath);
+      } catch (undoError) {
+        logger.main.error('[ProjectMigration] Rollback of recent projects failed', undoError);
+      }
+    }
+    for (const pair of [...settingsMoved].reverse()) {
+      try {
+        await this.migrateWorkspaceSettings(pair.newPath, pair.oldPath);
+      } catch (undoError) {
+        logger.main.error('[ProjectMigration] Rollback of settings failed for', pair.newPath, undoError);
+      }
+    }
+    for (const pair of [...pairs].reverse()) {
+      try {
+        await this.migrateDatabase(pair.newPath, pair.oldPath);
+        logger.main.info('[ProjectMigration] Rollback: records moved back', pair.newPath, '->', pair.oldPath);
+      } catch (undoError) {
+        logger.main.error('[ProjectMigration] Rollback of records failed for', pair.newPath, undoError);
+      }
     }
   }
 
