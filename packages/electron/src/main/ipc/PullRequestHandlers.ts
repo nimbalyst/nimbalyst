@@ -83,6 +83,31 @@ function emitPrListUpdated(workspacePath: string, remote: string): void {
 }
 
 
+/**
+ * Re-fetch a pull request (cache-bypass) after an action that already
+ * succeeded on GitHub. A failure is logged, not thrown.
+ *
+ * Args:
+ *     service (ReturnType<typeof getService>): The GitHub API service.
+ *     workspaceId (string): The workspace path.
+ *     remote (string): The `owner/repo` remote.
+ *     number (number): The pull request number.
+ *     action (string): The action that ran, for the log line.
+ */
+async function refreshPullRequestAfterAction(
+  service: ReturnType<typeof getService>,
+  workspaceId: string,
+  remote: string,
+  number: number,
+  action: string,
+): Promise<void> {
+  try {
+    await service.getPullRequest(workspaceId, remote, number, { noCache: true });
+  } catch (error: unknown) {
+    logger.warn(`pr:${action} succeeded but the refresh failed`, { remote, number, error });
+  }
+}
+
 /** Resolve the PR's web URL from cache, falling back to a constructed github.com URL. */
 function resolvePrUrl(cached: PullRequestRow | null, remote: string, number: number): string {
   const raw = cached?.raw as { html_url?: unknown } | undefined;
@@ -464,8 +489,9 @@ export function registerPullRequestHandlers(): void {
         const service = getService();
         await service.approvePullRequest(workspaceId, remote, number, body);
         // Refresh detail (cache-bypass) so the new review shows up; surface to
-        // other windows.
-        await service.getPullRequest(workspaceId, remote, number, { noCache: true });
+        // other windows. The approval is already done on GitHub, so a failed
+        // refresh is logged rather than reported as a failed approval.
+        await refreshPullRequestAfterAction(service, workspaceId, remote, number, 'approve');
         emitPrListUpdated(workspaceId, remote);
         return { success: true, data: { ok: true } };
       } catch (error: unknown) {
@@ -520,7 +546,9 @@ export function registerPullRequestHandlers(): void {
           commitMessage,
         });
         // Re-fetch (cache-bypass) so the PR flips to merged in the cache + UI.
-        await service.getPullRequest(workspaceId, remote, number, { noCache: true });
+        // The merge is already done on GitHub, so a failed refresh is logged
+        // rather than reported as a failed merge.
+        await refreshPullRequestAfterAction(service, workspaceId, remote, number, 'merge');
         emitPrListUpdated(workspaceId, remote);
         if (result.merged) {
           // Tracker lifecycle: prMergedStatus-role transition / merge comment
