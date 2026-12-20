@@ -1,13 +1,9 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from 'vitest';
+import { lightThemeColors, darkThemeColors } from '@nimbalyst/runtime/editor/themes/palette';
 import { applyThemeToDOM } from '../useTheme';
 
-vi.mock('@nimbalyst/runtime/store', () => ({}));
-vi.mock('@nimbalyst/runtime', () => ({
-  getBaseThemeColors: () => ({}),
-  getTheme: () => undefined,
-}));
-vi.mock('../../utils/windowChrome', () => ({ reportResolvedTitleBarColors: vi.fn() }));
+vi.mock('@nimbalyst/runtime/editor/themes/registry', () => ({ getTheme: () => undefined }));
 
 it('applies all terminal font keys from a file theme and clears them on a built-in theme', async () => {
   const colors = {
@@ -20,7 +16,10 @@ it('applies all terminal font keys from a file theme and clears them on a built-
     const style = document.documentElement.style;
     await applyThemeToDOM('custom');
     for (const [key, value] of Object.entries(colors)) expect(style.getPropertyValue('--' + key)).toBe(value);
+    expect(style.getPropertyValue('--terminal-fg')).toBe(darkThemeColors['terminal-fg']);
     await applyThemeToDOM('light');
+    expect(style.getPropertyValue('--terminal-fg')).toBe(lightThemeColors['terminal-fg']);
+    expect(style.getPropertyValue('--nim-bg')).toBe(lightThemeColors.bg);
     for (const key of Object.keys(colors)) expect(style.getPropertyValue('--' + key)).toBe('');
   } finally {
     vi.unstubAllGlobals();

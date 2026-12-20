@@ -141,10 +141,10 @@ Set any of these optional strings in the theme’s `colors` object. Each key map
 | Key | Accepted value | Default |
 | --- | --- | --- |
 | `terminal-font-family` | CSS font family list, such as `"JetBrains Mono", monospace` | `"SF Mono", Monaco, "Courier New", monospace` |
-| `terminal-font-size` | Positive pixel size, such as `14px` or `14` | `13px` |
+| `terminal-font-size` | Positive pixel size, such as `14px` or `14`, clamped to 6–72 px | `13px` |
 | `terminal-font-weight` | `normal`, `bold`, `lighter`, `bolder` or a weight from 1 to 1000 | `normal` |
 | `terminal-font-weight-bold` | Same values, for bold text | `bold` |
-| `terminal-line-height` | Positive multiplier, such as `1.25` | `1` |
+| `terminal-line-height` | Positive multiplier, such as `1.25`, clamped to 1–3 | `1` |
 | `terminal-letter-spacing` | Pixels, em or a bare pixel number, such as `-0.05em` | `0` |
 
 ## CSS Variables

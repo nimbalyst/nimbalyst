@@ -93,6 +93,19 @@ describe('readTerminalFont', () => {
     expect(resize).toHaveBeenCalledWith(65, 20);
   });
 
+  it.each([
+    ['2px', '0.5', 6, 1],
+    ['400', '10', 72, 3],
+  ] as const)('clamps font size %s and line height %s before resolving em spacing', (size, height, fontSize, lineHeight) => {
+    const font = readTerminalFont(vars({
+      '--terminal-font-size': size,
+      '--terminal-line-height': height,
+      '--terminal-letter-spacing': '0.1em',
+    }));
+    expect(font).toMatchObject({ fontSize, lineHeight });
+    expect(font.letterSpacing).toBeCloseTo(fontSize * 0.1);
+  });
+
   it('ignores a size or line height that is not a positive number', () => {
     const font = readTerminalFont(vars({ '--terminal-font-size': 'large', '--terminal-line-height': '0' }));
     expect(font.fontSize).toBe(DEFAULT_TERMINAL_FONT.fontSize);

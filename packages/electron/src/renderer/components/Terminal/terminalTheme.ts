@@ -43,7 +43,9 @@ export function readTerminalFont(
   context?: Pick<CanvasRenderingContext2D, 'font'> | null,
 ): TerminalFont {
   const value = (name: string) => getVar(name).trim();
-  const fontSize = positiveNumber(value('--terminal-font-size').replace(/px$/i, '')) ?? DEFAULT_TERMINAL_FONT.fontSize;
+  const size = positiveNumber(value('--terminal-font-size').replace(/px$/i, '')) ?? DEFAULT_TERMINAL_FONT.fontSize;
+  const fontSize = Math.min(72, Math.max(6, size));
+  const height = positiveNumber(value('--terminal-line-height')) ?? DEFAULT_TERMINAL_FONT.lineHeight;
   const family = value('--terminal-font-family');
   const validFont = (weight: string, name: string) => {
     if (context === undefined && typeof document !== 'undefined') {
@@ -67,7 +69,7 @@ export function readTerminalFont(
     fontSize,
     fontWeight: weight(value('--terminal-font-weight'), DEFAULT_TERMINAL_FONT.fontWeight),
     fontWeightBold: weight(value('--terminal-font-weight-bold'), DEFAULT_TERMINAL_FONT.fontWeightBold),
-    lineHeight: positiveNumber(value('--terminal-line-height')) ?? DEFAULT_TERMINAL_FONT.lineHeight,
+    lineHeight: Math.min(3, Math.max(1, height)),
     letterSpacing: letterSpacingPx(value('--terminal-letter-spacing'), fontSize),
   };
 }

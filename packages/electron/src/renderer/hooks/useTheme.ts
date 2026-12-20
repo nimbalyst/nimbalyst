@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import type { ConfigTheme } from '@nimbalyst/runtime';
-import { themeIdAtom, setThemeAtom, store, type ThemeId } from '@nimbalyst/runtime/store';
-import { getBaseThemeColors, getTheme as getRuntimeTheme, onThemesChanged, type ExtendedThemeColors } from '@nimbalyst/runtime';
+import type { Theme as ConfigTheme } from '@nimbalyst/runtime/editor/EditorConfig';
+import { getBaseThemeColors } from '@nimbalyst/runtime/editor/themes/palette';
+import { getTheme as getRuntimeTheme, onThemesChanged } from '@nimbalyst/runtime/editor/themes/registry';
+import type { ExtendedThemeColors } from '@nimbalyst/runtime/editor/themes/types';
+import { themeIdAtom, setThemeAtom, type ThemeId } from '@nimbalyst/runtime/store/atoms/theme';
+import { store } from '@nimbalyst/runtime/store/store';
 import { reportResolvedTitleBarColors } from '../utils/windowChrome';
 import { CSS_VAR_MAP } from '../utils/themeCssVars';
 
