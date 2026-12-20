@@ -281,9 +281,22 @@ export class TrackerPGLiteStore implements TrackerPersistence {
   // Projection writes
   // --------------------------------------------------------------------------
 
+  /**
+   * Writes a server-confirmed item into the local projection.
+   *
+   * Args:
+   *     envelope (TrackerItemEnvelope): The confirmed envelope; supplies sync id and timestamps.
+   *     payload (TrackerItemPayload | null): The decrypted item, or null for a tombstone.
+   *     options.restoreSnapshot (boolean): True when a rollback restores a snapshot; the
+   *         labels, comments and activity then replace the row's instead of merging with them.
+   *
+   * Returns:
+   *     Promise<void>: Resolves when the row is written.
+   */
   async applyRemoteItem(
     envelope: TrackerItemEnvelope,
     payload: TrackerItemPayload | null,
+    options: { restoreSnapshot?: boolean } = {},
   ): Promise<void> {
     if (payload === null) {
       // Tombstone: mark deleted_at, drop sync_id-eligible fields.
@@ -319,19 +332,29 @@ export class TrackerPGLiteStore implements TrackerPersistence {
     const rawLabelsMap = priorData.labelsMap as LabelsMap | string | undefined;
     const priorLabelsMap: LabelsMap | undefined =
       typeof rawLabelsMap === 'string' ? safeParseLabelsMap(rawLabelsMap) : rawLabelsMap;
-    const mergedLabelsMap = mergeLabelMaps(priorLabelsMap, payload.labels);
-    const mergedLabels = projectLabelsToValues(mergedLabelsMap);
+    // A rollback restores the snapshot as it was. Merging it with the current
+    // row would keep the labels, comments and activity of the rejected edit.
+    const restore = options.restoreSnapshot === true;
+    const mergedLabelsMap = restore ? payload.labels : mergeLabelMaps(priorLabelsMap, payload.labels);
+    // A legacy snapshot has no labels map, only its own `fields.labels` list;
+    // restore keeps that list rather than projecting an empty map over it.
+    const legacyRestore = restore && Object.keys(payload.labels ?? {}).length === 0;
+    const mergedLabels = legacyRestore && Array.isArray(payload.fields?.labels)
+      ? (payload.fields.labels as string[])
+      : projectLabelsToValues(mergedLabelsMap);
     // Mutate the payload in place so `payloadToRecord` -> trackerRecordToItem
     // sees the merged projection. payload is freshly decrypted; no shared refs.
     payload.fields = { ...payload.fields, labels: mergedLabels };
-    payload.comments = mergeComments(
-      readStoredSystemCollection(priorData, 'comments') as TrackerItemPayload['comments'] | undefined,
-      payload.comments,
-    );
-    payload.activity = mergeActivity(
-      readStoredSystemCollection(priorData, 'activity') as TrackerItemPayload['activity'],
-      payload.activity,
-    );
+    if (!restore) {
+      payload.comments = mergeComments(
+        readStoredSystemCollection(priorData, 'comments') as TrackerItemPayload['comments'] | undefined,
+        payload.comments,
+      );
+      payload.activity = mergeActivity(
+        readStoredSystemCollection(priorData, 'activity') as TrackerItemPayload['activity'],
+        payload.activity,
+      );
+    }
     if (payload.system.linkedPullRequests === undefined) {
       payload.system.linkedPullRequests = readStoredSystemCollection(
         priorData,
@@ -658,7 +681,7 @@ export class TrackerPGLiteStore implements TrackerPersistence {
         deletedAt: null,
         orgKeyFingerprint: null,
       };
-      await this.applyRemoteItem(envelope, snapshot.payload);
+      await this.applyRemoteItem(envelope, snapshot.payload, { restoreSnapshot: true });
     }
   }
 

@@ -162,4 +162,46 @@ describe('TrackerPGLiteStore.applyRemoteItem updated timestamp (SQLite)', () => 
     expect(restored).toBe(original);
     expect(new Date(restored).getTime()).toBe(new Date(originalUpdatedAt).getTime());
   });
+
+  it('rollbackOptimistic drops the labels and comments the rejected edit added', async () => {
+    await store.applyRemoteItem(
+      makeEnvelope(),
+      makePayload({ labels: { l1: { id: 'l1', value: 'a' } } }),
+    );
+    const snapshot = await store.applyOptimistic(
+      'bug-1',
+      makePayload({
+        labels: { l1: { id: 'l1', value: 'a' }, l2: { id: 'l2', value: 'b' } },
+        comments: [{ id: 'c1', authorIdentity: { displayName: 'Me' } as any, body: 'rejected', createdAt: 1 }],
+      }),
+    );
+
+    await store.rollbackOptimistic('bug-1', snapshot);
+
+    const res = await sqlite.query<any>(`SELECT data FROM tracker_items WHERE id = $1`, ['bug-1']);
+    const raw = res.rows[0].data;
+    const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    expect(data.labels).toEqual(['a']);
+    expect(data.comments ?? []).toEqual([]);
+  });
+
+  it('rollbackOptimistic keeps the label list of a legacy row that has no labels map', async () => {
+    await store.applyRemoteItem(makeEnvelope(), makePayload());
+    // A row written before labels carried a CRDT map: only the plain list.
+    await sqlite.query(
+      `UPDATE tracker_items SET data = json_remove(json_set(data, '$.labels', json('["legacy"]')), '$.labelsMap') WHERE id = $1`,
+      ['bug-1'],
+    );
+    const snapshot = await store.applyOptimistic(
+      'bug-1',
+      makePayload({ labels: { l2: { id: 'l2', value: 'b' } } }),
+    );
+
+    await store.rollbackOptimistic('bug-1', snapshot);
+
+    const res = await sqlite.query<any>(`SELECT data FROM tracker_items WHERE id = $1`, ['bug-1']);
+    const raw = res.rows[0].data;
+    const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    expect(data.labels).toEqual(['legacy']);
+  });
 });
