@@ -184,12 +184,19 @@ const fileMentionSearches = createRequestSequence();
  */
 export const searchFileMentionAtom = atom(
   null,
-  async (get, set, { workspacePath, query }: { workspacePath: string; query: string }) => {
+  async (get, set, { workspacePath, query, signal }: { workspacePath: string; query: string; signal?: AbortSignal }) => {
     const api = (window as any).electronAPI || (window as any).electron;
-    if (!api?.searchWorkspaceFileNames) return;
+    if (!api?.searchWorkspaceFileNames || signal?.aborted) return;
 
     const token = fileMentionSearches.next(workspacePath);
     const isLatest = () => fileMentionSearches.isLatest(workspacePath, token);
+    // An older picker closing must not cancel a newer picker's request.
+    const cancel = () => {
+      if (!isLatest()) return;
+      fileMentionSearches.bump(workspacePath);
+      set(documentsLoadingAtom(workspacePath), false);
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
     set(documentsLoadingAtom(workspacePath), true);
 
     try {
@@ -232,6 +239,7 @@ export const searchFileMentionAtom = atom(
       }
 
       // Main owns cache freshness, including scans invalidated by file watcher events.
+      if (!isLatest()) return;
       const results: FileSearchResult[] = await api.searchWorkspaceFileNames(workspacePath, query);
 
       if (Array.isArray(results) && isLatest()) {
@@ -240,6 +248,7 @@ export const searchFileMentionAtom = atom(
     } catch (err) {
       console.error('[fileMention] Search failed:', err);
     } finally {
+      signal?.removeEventListener('abort', cancel);
       // An older search finishing must not clear the loading state of a newer one.
       if (isLatest()) set(documentsLoadingAtom(workspacePath), false);
     }
@@ -271,6 +280,8 @@ export const selectFileMentionAtom = atom(
 export const clearFileMentionSearchAtom = atom(
   null,
   (get, set, workspacePath: string) => {
+    fileMentionSearches.bump(workspacePath);
+    set(documentsLoadingAtom(workspacePath), false);
     set(fileMentionOptionsAtom(workspacePath), []);
   }
 );
