@@ -237,11 +237,10 @@ import { initVoiceModeSettingsHandler } from './services/voice/VoiceModeSettings
 import { initDictationService } from './services/dictation/DictationService';
 import { registerWalkthroughHandlers } from './ipc/WalkthroughHandlers';
 import { registerDataModelHandlers } from './ipc/DataModelHandlers';
-import { registerClaudeUsageHandlers } from './ipc/ClaudeUsageHandlers';
+import { registerProviderUsageHandlers } from './ipc/ProviderUsageHandlers';
 import { claudeUsageService } from './services/ClaudeUsageService';
-import { registerCodexUsageHandlers } from './ipc/CodexUsageHandlers';
 import { codexUsageService } from './services/CodexUsageService';
-import { registerGeminiUsageHandlers } from './ipc/GeminiUsageHandlers';
+import { registerGeminiAgyHandlers } from './ipc/GeminiAgyHandlers';
 import { geminiUsageService } from './services/GeminiUsageService';
 import { codexAuthService } from './services/CodexAuthService';
 import { registerExtensionHandlers, getClaudePluginPaths, initializeExtensionFileTypes } from './ipc/ExtensionHandlers';
@@ -1845,11 +1844,10 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     registerAnalyticsHandlers();
     registerFeatureUsageHandlers();
     registerNotificationHandlers();
-    registerClaudeUsageHandlers();
+    registerProviderUsageHandlers();
     claudeUsageService.initialize();
-    registerCodexUsageHandlers();
     codexUsageService.initialize();
-    registerGeminiUsageHandlers();
+    registerGeminiAgyHandlers();
     geminiUsageService.initialize();
     registerPermissionHandlers();
     registerGitStatusHandlers();

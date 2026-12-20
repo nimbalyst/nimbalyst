@@ -12,46 +12,26 @@
  */
 
 import { store } from '../index';
-import { providerUsageAtom } from '../atoms/providerUsageAtoms';
-import type { ProviderUsageSnapshot, UsageProviderId } from '../../../shared/providerUsage';
-import { claudeUsageSnapshot, type ClaudeUsageData } from '../../../shared/claudeUsage';
-import { codexUsageSnapshot, type CodexUsageData } from '../../../shared/codexUsage';
-import { geminiUsageSnapshot, type GeminiUsageData } from '../../../shared/geminiUsage';
-import { normalizeGeminiUsage } from '../atoms/geminiUsageAtoms';
-
-interface ProviderChannel {
-  prefix: string;
-  toSnapshot: (raw: unknown) => ProviderUsageSnapshot | null;
-}
-
-const CHANNELS: Record<UsageProviderId, ProviderChannel> = {
-  claude: { prefix: 'claude-usage', toSnapshot: raw => (raw ? claudeUsageSnapshot(raw as ClaudeUsageData) : null) },
-  codex: { prefix: 'codex-usage', toSnapshot: raw => (raw ? codexUsageSnapshot(raw as CodexUsageData) : null) },
-  gemini: {
-    prefix: 'gemini-usage',
-    toSnapshot: raw => {
-      const data: GeminiUsageData | null = normalizeGeminiUsage(raw);
-      return data ? geminiUsageSnapshot(data) : null;
-    },
-  },
-};
+import { normalizeProviderUsageSnapshot, providerUsageAtom } from '../atoms/providerUsageAtoms';
+import { USAGE_PROVIDER_IDS, type ProviderUsageSnapshot, type UsageProviderId } from '../../../shared/providerUsage';
 
 function setSnapshot(provider: UsageProviderId, raw: unknown): ProviderUsageSnapshot | null {
-  const snapshot = CHANNELS[provider].toSnapshot(raw);
-  if (snapshot) store.set(providerUsageAtom(provider), snapshot);
+  const snapshot = normalizeProviderUsageSnapshot(raw);
+  if (!snapshot || snapshot.provider !== provider) return null;
+  store.set(providerUsageAtom(provider), snapshot);
   return snapshot;
 }
 
-/** Subscribe to every provider's usage updates and read each once at startup. */
+/** Subscribe to usage updates and read each provider once at startup. */
 export function initProviderUsageListeners(): () => void {
   const cleanups: Array<() => void> = [];
-  for (const provider of Object.keys(CHANNELS) as UsageProviderId[]) {
-    const { prefix } = CHANNELS[provider];
-    cleanups.push(window.electronAPI.on(`${prefix}:update`, (raw: unknown) => {
-      setSnapshot(provider, raw);
-    }));
+  cleanups.push(window.electronAPI.on('provider-usage:update', (raw: unknown) => {
+    const snapshot = normalizeProviderUsageSnapshot(raw);
+    if (snapshot) store.set(providerUsageAtom(snapshot.provider), snapshot);
+  }));
+  for (const provider of USAGE_PROVIDER_IDS) {
     // Claude and Codex wake when credentials exist; main skips the Gemini read when agy is not installed.
-    window.electronAPI.invoke(`${prefix}:get`).then((raw: unknown) => {
+    window.electronAPI.invoke('provider-usage:get', provider).then((raw: unknown) => {
       setSnapshot(provider, raw);
     }).catch((error: Error) => {
       console.error(`[ProviderUsageListeners] Failed to get initial ${provider} usage:`, error);
@@ -65,7 +45,7 @@ export function initProviderUsageListeners(): () => void {
 /** Force a read. Gemini's is throttled in main to one agy read per minute. */
 export async function refreshProviderUsage(provider: UsageProviderId): Promise<ProviderUsageSnapshot | null> {
   try {
-    return setSnapshot(provider, await window.electronAPI.invoke(`${CHANNELS[provider].prefix}:refresh`));
+    return setSnapshot(provider, await window.electronAPI.invoke('provider-usage:refresh', provider));
   } catch (error) {
     console.error(`[ProviderUsageListeners] Failed to refresh ${provider} usage:`, error);
     return null;
@@ -79,7 +59,7 @@ export async function refreshProviderUsage(provider: UsageProviderId): Promise<P
 export async function recordProviderUsageActivity(provider: UsageProviderId): Promise<void> {
   if (provider === 'gemini') return;
   try {
-    await window.electronAPI.invoke(`${CHANNELS[provider].prefix}:activity`);
+    await window.electronAPI.invoke('provider-usage:activity', provider);
   } catch (error) {
     console.error(`[ProviderUsageListeners] Failed to record ${provider} activity:`, error);
   }

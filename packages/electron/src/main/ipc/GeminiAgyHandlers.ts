@@ -1,12 +1,12 @@
 /**
- * IPC handlers for the Gemini usage meter and the Antigravity CLI sign-in.
+ * IPC handlers for the Antigravity CLI sign-in. The Gemini usage meter is
+ * served by ProviderUsageHandlers.ts.
  */
 
 import { app } from 'electron';
 import { spawn, type ChildProcess } from 'child_process';
 import { logger } from '../utils/logger';
 import { safeHandle } from '../utils/ipcRegistry';
-import { geminiUsageService, GeminiUsageData } from '../services/GeminiUsageService';
 import { getEnhancedPath } from '../services/shellEnvironment';
 import { AgyAccount, buildAgyLoginEnv } from '../services/agyAccount';
 import { GeminiCodingAgentProvider } from '@nimbalyst/runtime/ai/server/providers/GeminiCodingAgentProvider';
@@ -44,21 +44,7 @@ const agyAccount = new AgyAccount({
   readLoginStatus: () => GeminiCodingAgentProvider.readLoginStatus(),
 });
 
-export function registerGeminiUsageHandlers(): void {
-  safeHandle('gemini-usage:get', async (): Promise<GeminiUsageData | null> => {
-    try {
-      return geminiUsageService.getCachedUsage() ?? (await geminiUsageService.refresh());
-    } catch (error) {
-      logger.main.error('[GeminiUsageHandlers] Error getting usage:', error);
-      return null;
-    }
-  });
-
-  // Throttled inside the service; the popover calls this when it opens.
-  safeHandle('gemini-usage:refresh', async (): Promise<GeminiUsageData> => {
-    return geminiUsageService.refresh();
-  });
-
+export function registerGeminiAgyHandlers(): void {
   safeHandle('gemini-agy:login-status', async (): Promise<GeminiCliLoginStatus> => {
     if (!GeminiCodingAgentProvider.cliPath()) return { installed: false, signedIn: false };
     return { installed: true, ...(await agyAccount.loginStatus()) };
@@ -68,5 +54,5 @@ export function registerGeminiUsageHandlers(): void {
 
   app.on('will-quit', () => agyAccount.stop());
 
-  logger.main.info('[GeminiUsageHandlers] Gemini usage IPC handlers registered');
+  logger.main.info('[GeminiAgyHandlers] Antigravity CLI sign-in IPC handlers registered');
 }

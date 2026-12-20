@@ -436,10 +436,11 @@ class CodexUsageServiceImpl {
   }
 
   private broadcastUpdate(): void {
+    if (!this.cachedUsage) return;
     const windows = BrowserWindow.getAllWindows();
     for (const window of windows) {
       if (!window.isDestroyed()) {
-        window.webContents.send('codex-usage:update', this.cachedUsage);
+        window.webContents.send('provider-usage:update', codexUsageSnapshot(this.cachedUsage!));
       }
     }
   }

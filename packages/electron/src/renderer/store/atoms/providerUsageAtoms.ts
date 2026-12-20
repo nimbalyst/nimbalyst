@@ -13,7 +13,12 @@
  */
 
 import { atom, type PrimitiveAtom } from 'jotai';
-import type { ProviderUsageSnapshot, UsageProviderId } from '../../../shared/providerUsage';
+import {
+  USAGE_PROVIDER_IDS,
+  type ProviderUsageSnapshot,
+  type UsageMeter,
+  type UsageProviderId,
+} from '../../../shared/providerUsage';
 
 const snapshotAtoms: Record<UsageProviderId, PrimitiveAtom<ProviderUsageSnapshot | null>> = {
   claude: atom<ProviderUsageSnapshot | null>(null),
@@ -24,6 +29,41 @@ const snapshotAtoms: Record<UsageProviderId, PrimitiveAtom<ProviderUsageSnapshot
 /** The latest usage snapshot for a provider; null until the first read arrives. */
 export function providerUsageAtom(provider: UsageProviderId): PrimitiveAtom<ProviderUsageSnapshot | null> {
   return snapshotAtoms[provider];
+}
+
+function isMeter(value: unknown): value is UsageMeter {
+  const meter = value as UsageMeter | null;
+  return !!meter && typeof meter.id === 'string' && typeof meter.label === 'string'
+    && typeof meter.utilization === 'number' && Number.isFinite(meter.utilization)
+    && (meter.windowMs === null || typeof meter.windowMs === 'number')
+    && (meter.resetsAt === null || typeof meter.resetsAt === 'string');
+}
+
+/**
+ * The snapshot main sends, checked before it reaches the atom. A payload from
+ * a main process of another version (a dev reload before a restart) or a
+ * malformed one is dropped or loses its malformed meters instead of crashing
+ * the gutter.
+ */
+export function normalizeProviderUsageSnapshot(raw: unknown): ProviderUsageSnapshot | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const data = raw as Partial<ProviderUsageSnapshot>;
+  if (typeof data.provider !== 'string' || !(USAGE_PROVIDER_IDS as readonly string[]).includes(data.provider)) return null;
+  const meters = (Array.isArray(data.meters) ? data.meters : []).filter(isMeter);
+  const ringMeterId = typeof data.ringMeterId === 'string' && meters.some(meter => meter.id === data.ringMeterId)
+    ? data.ringMeterId
+    : null;
+  return {
+    provider: data.provider,
+    meters,
+    ringMeterId,
+    lastUpdated: typeof data.lastUpdated === 'number' ? data.lastUpdated : 0,
+    ...(typeof data.error === 'string' ? { error: data.error } : {}),
+    ...(typeof data.notice === 'string' ? { notice: data.notice } : {}),
+    ...(data.notInstalled === true ? { notInstalled: true } : {}),
+    ...(Array.isArray(data.weeklyHistory) ? { weeklyHistory: data.weeklyHistory } : {}),
+    ...(data.extras && typeof data.extras === 'object' ? { extras: data.extras } : {}),
+  };
 }
 
 /**

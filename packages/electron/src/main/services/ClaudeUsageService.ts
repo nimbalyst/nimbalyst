@@ -435,10 +435,11 @@ class ClaudeUsageServiceImpl {
 
   private broadcastUpdate(): void {
     // Send update to all browser windows
+    if (!this.cachedUsage) return;
     const windows = BrowserWindow.getAllWindows();
     for (const window of windows) {
       if (!window.isDestroyed()) {
-        window.webContents.send('claude-usage:update', this.cachedUsage);
+        window.webContents.send('provider-usage:update', claudeUsageSnapshot(this.cachedUsage!));
       }
     }
   }

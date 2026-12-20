@@ -9,7 +9,7 @@
  *
  * Reading spawns `agy`, so the service runs no timer. It reads only when asked:
  * when the usage popover opens, after a Gemini turn completes, and once for the
- * first `gemini-usage:get` when agy is installed. Reads are throttled to one per
+ * first `provider-usage:get` for Gemini when agy is installed. Reads are throttled to one per
  * READ_THROTTLE_MS, concurrent requests share the one in flight, and a failed
  * read keeps the last snapshot instead of retrying.
  */
@@ -139,7 +139,7 @@ export class GeminiUsageServiceImpl {
 
 function broadcastToWindows(data: GeminiUsageData): void {
   for (const window of BrowserWindow.getAllWindows()) {
-    if (!window.isDestroyed()) window.webContents.send('gemini-usage:update', data);
+    if (!window.isDestroyed()) window.webContents.send('provider-usage:update', geminiUsageSnapshot(data));
   }
 }
 
