@@ -175,6 +175,25 @@ describe('RichTranscriptView scroll-to-bottom overlay', () => {
     expect(pins).toHaveLength(0);
   });
 
+  it('closes the gap when a row above the viewport shrinks, before the next resize delivery', async () => {
+    const { scroller, pins, scrollTo } = mountStreaming();
+    scrollTo(2700);
+    const content = scroller.firstElementChild as HTMLElement;
+    content.style.height = '3000px';
+    await Promise.resolve();
+    pins.length = 0;
+
+    // The browser clamps to the new bottom, then the list compensates for
+    // the collapsed row a second time. A later resize would hide the flash.
+    const height = 3000 - 372;
+    const bottom = height - vlistState.viewportSize;
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: height });
+    vlistState.scrollOffset = bottom - 372;
+    content.style.height = height + 'px';
+    await Promise.resolve();
+    expect(pins).toEqual([height]);
+  });
+
   it('keeps a touch reader where they scrolled after native panning cancels the pointer', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
