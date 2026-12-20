@@ -52,7 +52,7 @@ interface SessionState {
   transcriptGeneration?: number;
   /** The atom array last seen; differs from our own publication only on snapshot loads. */
   observedSnapshot?: TranscriptViewMessage[];
-  /** Original lead prefix before any live text was appended. */
+  /** Snapshot row at the boundary with the live stream. */
   snapshotTail?: TranscriptViewMessage;
   joinedTail?: boolean;
   /** Newest generation among the rows in the atom. */
@@ -292,14 +292,12 @@ export class TranscriptStreamAccumulator {
     const snapshot = this.opts.readDbMessages(sessionId);
     if (snapshot !== state.observedSnapshot) {
       state.observedSnapshot = snapshot;
-      // Reloads may already include the live suffix. Reuse its original prefix
-      // while we still hold the live events that produced that suffix.
+      // A reload can extend a joined reply and add more rows after it.
       const tail = state.snapshotTail;
-      if (!state.joinedTail || !tail || !snapshot.some(row =>
-        row.id === tail.id && row.transcriptGeneration === tail.transcriptGeneration)) {
-        state.snapshotTail = snapshot[snapshot.length - 1];
-        state.joinedTail = false;
-      }
+      const updated = state.joinedTail && tail ? snapshot.find(row =>
+        row.id === tail.id && row.transcriptGeneration === tail.transcriptGeneration) : undefined;
+      state.snapshotTail = updated ?? snapshot[snapshot.length - 1];
+      state.joinedTail = !!updated;
       state.snapshotGeneration = latestTranscriptGeneration(snapshot);
       state.snapshotCanonicalCount = countCanonical(snapshot);
       this.acceptGeneration(state, state.snapshotGeneration);
@@ -354,7 +352,7 @@ export class TranscriptStreamAccumulator {
       const next = liveMessages[first];
       if (next && canJoinAssistantText(tail, next)) {
         state.joinedTail = true;
-        liveMessages[first] = { ...tail, text: (tail.text ?? '') + (next.text ?? '') };
+        liveMessages[first] = joinLeadText(tail, next);
       }
     }
     // An older partial publication may have surfaced children before the
@@ -406,6 +404,27 @@ export class TranscriptStreamAccumulator {
 
     return true;
   }
+}
+
+// Snapshot and live projections can overlap. Replace an event in its original
+// position instead of appending it again, even when several fragments overlap.
+function joinLeadText(tail: TranscriptViewMessage, next: TranscriptViewMessage): TranscriptViewMessage {
+  const parts = new Map<number, string>();
+  for (const row of [tail, next]) {
+    const text = row.text ?? '';
+    let offset = 0;
+    for (const { id, length } of row.textParts ?? [{ id: row.id, length: text.length }]) {
+      const fragment = text.slice(offset, offset + length);
+      // A queued callback can also predate a longer snapshot of the same event.
+      if (!parts.get(id)?.startsWith(fragment)) parts.set(id, fragment);
+      offset += length;
+    }
+  }
+  return {
+    ...tail,
+    text: [...parts.values()].join(''),
+    textParts: Array.from(parts, ([id, text]) => ({ id, length: text.length })),
+  };
 }
 
 /** Messages main projected from canonical events, as opposed to optimistic local input. */

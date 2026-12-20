@@ -109,6 +109,40 @@ describe('TranscriptStreamAccumulator', () => {
     payload: { agentType: 'Agent', prompt: 'Read files', status: 'running' },
   });
 
+  it('does not repeat a lead fragment when its merged snapshot arrives before the live event', () => {
+    const start = [makeUserEvent(1, 'question'), agent(2), makeAssistantEvent(3, 'A')];
+    const h = createHarness(TranscriptProjector.project(start).messages);
+    const child = { ...makeAssistantEvent(4, 'child'), subagentId: '2' };
+    h.acc.apply(child);
+    h.tickFrame();
+    const fragment = makeAssistantEvent(5, 'B');
+    const snapshot = TranscriptProjector.project([...start, child, fragment]).messages;
+    h.dbMessages = snapshot;
+    h.acc.apply(fragment);
+    h.tickFrame();
+    expect(h.dbMessages[2].text).toBe('AB');
+    expect(h.dbMessages).toBe(snapshot);
+    h.acc.apply(makeAssistantEvent(5, 'BC'));
+    h.tickFrame();
+    expect(h.dbMessages.map(row => row.text)).toEqual(['question', snapshot[1].text, 'ABC']);
+  });
+
+  it('keeps later snapshot parts when a queued update overlaps an earlier join', () => {
+    const start = [agent(1), makeAssistantEvent(2, 'A')];
+    const h = createHarness(TranscriptProjector.project(start).messages);
+    const child = { ...makeAssistantEvent(3, 'child'), subagentId: '1' };
+    h.acc.apply(child);
+    h.acc.apply(makeAssistantEvent(4, 'B'));
+    h.tickFrame();
+    const snapshot = TranscriptProjector.project([
+      ...start, child, makeAssistantEvent(4, 'BC'), makeAssistantEvent(5, 'D'),
+    ]).messages;
+    h.dbMessages = snapshot;
+    h.acc.apply(makeAssistantEvent(4, 'B'));
+    h.tickFrame();
+    expect(h.dbMessages).toBe(snapshot);
+  });
+
   it('joins the lead across a child reply without repeating text or replacing unchanged rows', () => {
     const start = [makeUserEvent(1, 'question'), agent(2), makeAssistantEvent(3, 'A')];
     const snapshot = TranscriptProjector.project(start).messages;

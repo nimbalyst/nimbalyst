@@ -65,6 +65,8 @@ export interface TranscriptViewMessage {
   createdAt: Date;
   type: TranscriptEventType;
   text?: string;
+  /** Event boundaries for a coalesced reply, including its first event. */
+  textParts?: { id: number; length: number }[];
   mode?: 'agent' | 'planning' | 'auto';
   attachments?: UserMessagePayload['attachments'];
   /** user_message only: who sent the prompt, when the raw row recorded it. */
@@ -268,6 +270,8 @@ function coalesceAdjacentAssistantMessages(
   for (const message of messages) {
     const previous = coalesced[coalesced.length - 1];
     if (previous && canJoinAssistantText(previous, message)) {
+      previous.textParts ??= [{ id: previous.id, length: previous.text?.length ?? 0 }];
+      previous.textParts.push({ id: message.id, length: message.text?.length ?? 0 });
       previous.text = `${previous.text ?? ''}${message.text ?? ''}`;
       continue;
     }
