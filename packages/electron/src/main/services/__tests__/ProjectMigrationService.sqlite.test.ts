@@ -127,6 +127,24 @@ describe('ProjectMigrationService.migrateDatabase (SQLite backend)', () => {
     expect(history.rows[0].workspace_id).toBe(newPath);
     expect(history.rows[0].file_path).toBe(`${newPath}/notes/foo.md`);
   });
+
+  it('moves pending wakeups and queued tracker changes to the new path', async () => {
+    await sqlite.query(
+      `INSERT INTO ai_session_wakeups (id, session_id, workspace_id, prompt, fire_at) VALUES ($1, $2, $3, $4, $5)`,
+      ['w1', 's1', oldPath, 'check the build', '2030-01-01T00:00:00.000Z'],
+    );
+    await sqlite.query(
+      `INSERT INTO tracker_transactions (client_mutation_id, item_id, workspace_path, state, kind) VALUES ($1, $2, $3, $4, $5)`,
+      ['m1', 'item-1', oldPath, 'queued', 'update'],
+    );
+
+    await (new ProjectMigrationService(sqlite as any) as any).migrateDatabase(oldPath, newPath);
+
+    const wakeup = await sqlite.query<{ workspace_id: string }>(`SELECT workspace_id FROM ai_session_wakeups WHERE id = $1`, ['w1']);
+    expect(wakeup.rows[0].workspace_id).toBe(newPath);
+    const txn = await sqlite.query<{ workspace_path: string }>(`SELECT workspace_path FROM tracker_transactions WHERE client_mutation_id = $1`, ['m1']);
+    expect(txn.rows[0].workspace_path).toBe(newPath);
+  });
 });
 
 describe('ProjectMigrationService.moveProject with worktrees (SQLite backend)', () => {

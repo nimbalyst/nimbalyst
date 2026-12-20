@@ -407,6 +407,19 @@ export class ProjectMigrationService {
       [newPath, oldPath]
     );
 
+    // Update scheduled session wakeups: the scheduler looks them up by path,
+    // so a wakeup left on the old path never fires for the moved project.
+    await this.dbWorker.query(
+      'UPDATE ai_session_wakeups SET workspace_id = $1 WHERE workspace_id = $2',
+      [newPath, oldPath]
+    );
+
+    // Update queued tracker changes, which are replayed per workspace path
+    await this.dbWorker.query(
+      'UPDATE tracker_transactions SET workspace_path = $1 WHERE workspace_path = $2',
+      [newPath, oldPath]
+    );
+
     // Update worktrees: rows owned by the project, and the worktree's own path
     await this.dbWorker.query(
       'UPDATE worktrees SET workspace_id = $1 WHERE workspace_id = $2',
