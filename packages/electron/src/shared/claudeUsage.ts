@@ -54,17 +54,6 @@ export function parseClaudeUsageResponse(data: any, now: number): ClaudeUsageDat
   };
 }
 
-export interface ClaudeUsageHeadline extends ClaudeUsageWindow {
-  label: 'Session' | 'Weekly';
-}
-
-/** The window the gutter ring shows: the session limit, or the weekly limit when the plan has none. */
-export function claudeUsageHeadline(usage: ClaudeUsageData): ClaudeUsageHeadline {
-  return usage.fiveHour
-    ? { label: 'Session', ...usage.fiveHour }
-    : { label: 'Weekly', ...usage.sevenDay };
-}
-
 /**
  * Adapter to the provider-neutral snapshot. Meter ids are stored in the
  * usage-history store and must not change: `claude:weekly`,

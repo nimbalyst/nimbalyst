@@ -6,14 +6,9 @@
  * weekly and a 5-hour bucket of remaining fraction and reset time.
  */
 
-import { atom } from 'jotai';
-import { formatResetTime } from './claudeUsageAtoms';
-import type { GeminiUsageBucket, GeminiUsageData, GeminiUsageGroup } from '../../../shared/geminiUsage';
+import type { GeminiUsageData, GeminiUsageGroup } from '../../../shared/geminiUsage';
 
-export { formatResetTime };
 export type { GeminiUsageBucket, GeminiUsageData, GeminiUsageGroup } from '../../../shared/geminiUsage';
-
-export const geminiUsageAtom = atom<GeminiUsageData | null>(null);
 
 /**
  * The usage payload main sends, checked before it reaches the atom. A main
@@ -39,44 +34,3 @@ export function normalizeGeminiUsage(raw: unknown): GeminiUsageData | null {
     ...(Array.isArray(data.weeklyHistory) ? { weeklyHistory: data.weeklyHistory } : {}),
   };
 }
-
-// Rail visibility of the usage indicator is governed by the NavigationGutter
-// customization set (the single source of truth). Read it with
-// `useAtomValue(hiddenGutterItemsAtom)` and toggle it with
-// `useSetAtom(toggleGutterItemHiddenAtom)({ id: 'gemini-usage', hidden })` from
-// `store/atoms/appSettings`. (The legacy `ai.showGeminiUsageIndicator` setting
-// is inert -- kept only for the one-shot `usageIndicatorsMigratedToGutter`
-// migration in main/utils/store.ts.)
-
-/** The most-used bucket across every group, which drives the gutter ring. */
-export function mostConstrainedBucket(usage: GeminiUsageData | null): GeminiUsageBucket | null {
-  let worst: GeminiUsageBucket | null = null;
-  for (const group of usage?.groups ?? []) {
-    for (const bucket of group.buckets) {
-      if (!worst || bucket.remainingFraction < worst.remainingFraction) worst = bucket;
-    }
-  }
-  return worst;
-}
-
-/** Used percentage (0-100) for a bucket. */
-export function bucketUtilization(bucket: GeminiUsageBucket | null): number {
-  if (!bucket) return 0;
-  return Math.max(0, Math.min(100, (1 - bucket.remainingFraction) * 100));
-}
-
-export function utilizationColor(utilization: number): 'green' | 'yellow' | 'red' {
-  if (utilization >= 80) return 'red';
-  if (utilization >= 50) return 'yellow';
-  return 'green';
-}
-
-/**
- * Show the indicator once agy has reported quota, or when a read failed with
- * agy installed (so the reason is one click away). Hidden without agy.
- */
-export const geminiUsageAvailableAtom = atom((get) => {
-  const usage = get(geminiUsageAtom);
-  if (!usage || usage.notInstalled) return false;
-  return usage.groups.some((g) => g.buckets.length > 0) || Boolean(usage.error);
-});

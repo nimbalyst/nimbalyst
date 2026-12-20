@@ -3,15 +3,14 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { createStore, Provider } from 'jotai';
-import { ClaudeUsageIndicator } from '../ClaudeUsageIndicator/ClaudeUsageIndicator';
-import { CodexUsageIndicator } from '../CodexUsageIndicator/CodexUsageIndicator';
-import { claudeUsageAtom } from '../../store/atoms/claudeUsageAtoms';
-import { codexUsageAtom } from '../../store/atoms/codexUsageAtoms';
+import { UsageIndicator } from '../UsageIndicator/UsageIndicator';
+import { providerUsageAtom } from '../../store/atoms/providerUsageAtoms';
+import { claudeUsageSnapshot } from '../../../shared/claudeUsage';
+import { codexUsageSnapshot } from '../../../shared/codexUsage';
+import { geminiUsageSnapshot } from '../../../shared/geminiUsage';
 
-vi.mock('../ClaudeUsageIndicator/ClaudeUsagePopover', () => ({ ClaudeUsagePopover: () => null }));
-vi.mock('../CodexUsageIndicator/CodexUsagePopover', () => ({ CodexUsagePopover: () => null }));
-vi.mock('../../store/listeners/claudeUsageListeners', () => ({ refreshClaudeUsage: vi.fn() }));
-vi.mock('../../store/listeners/codexUsageListeners', () => ({ refreshCodexUsage: vi.fn() }));
+vi.mock('../UsageIndicator/UsagePopover', () => ({ UsagePopover: () => null }));
+vi.mock('../../store/listeners/providerUsageListeners', () => ({ refreshProviderUsage: vi.fn() }));
 const now = Date.parse('2026-11-16T00:00:00Z');
 const reset = (ms: number) => new Date(now + ms).toISOString();
 const hour = 3600000;
@@ -19,16 +18,16 @@ beforeEach(() => vi.useFakeTimers({ now }));
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 function showClaude(resetsAt: string | null, error?: string, fiveHour = true) {
   const store = createStore();
-  store.set(claudeUsageAtom, { fiveHour: fiveHour ? { utilization: 20, resetsAt } : null,
-    sevenDay: { utilization: 20, resetsAt }, lastUpdated: now, error });
-  render(<Provider store={store}><ClaudeUsageIndicator /></Provider>);
+  store.set(providerUsageAtom('claude'), claudeUsageSnapshot({ fiveHour: fiveHour ? { utilization: 20, resetsAt } : null,
+    sevenDay: { utilization: 20, resetsAt }, lastUpdated: now, error }));
+  render(<Provider store={store}><UsageIndicator provider="claude" /></Provider>);
 }
 function showCodex(resetsAt: string | null, duration: number | null, error?: string) {
   const store = createStore();
-  store.set(codexUsageAtom, { limits: [{ id: 'account', name: 'Account', planType: null, credits: null,
+  store.set(providerUsageAtom('codex'), codexUsageSnapshot({ limits: [{ id: 'account', name: 'Account', planType: null, credits: null,
     individualLimit: null, rateLimitReachedType: null, windows: [{ slot: 'primary', usedPercent: 30, windowDurationMins: duration, resetsAt }] }],
-    lastUpdated: now, error });
-  render(<Provider store={store}><CodexUsageIndicator /></Provider>);
+    lastUpdated: now, error }));
+  render(<Provider store={store}><UsageIndicator provider="codex" /></Provider>);
 }
 describe('gutter elapsed markers', () => {
   it('places Claude session and weekly markers at the matching window angle', () => {
@@ -41,7 +40,7 @@ describe('gutter elapsed markers', () => {
     ));
     expect(Number(marker.getAttribute('y1'))).toBeCloseTo(16 + outerRadius() - 1.5);
     expect(Number(marker.getAttribute('y2'))).toBeCloseTo(16 + outerRadius() + 1.5);
-    expect(marker.closest('svg')?.querySelectorAll('circle')).toHaveLength(0);
+    expect(marker.closest('svg')?.querySelectorAll('circle')).toHaveLength(2);
     cleanup();
     showClaude(reset(7 * 24 * hour * .75), undefined, false);
     marker = screen.getByTestId('claude-usage-time-marker');
@@ -53,6 +52,19 @@ describe('gutter elapsed markers', () => {
     expect(Number(marker.getAttribute('x1'))).toBeCloseTo(16);
     expect(Number(marker.getAttribute('y1'))).toBeCloseTo(26.5);
     expect(marker.closest('svg')?.querySelectorAll('circle')).toHaveLength(2);
+  });
+  it('places the Gemini marker on its most-used bucket window', () => {
+    const store = createStore();
+    store.set(providerUsageAtom('gemini'), geminiUsageSnapshot({ available: true, lastUpdated: now, groups: [{ name: 'Gemini Models', buckets: [
+      { window: 'weekly', name: 'Weekly', remainingFraction: 0.9, resetsAt: reset(7 * 24 * hour * .75) },
+      { window: '5h', name: '5 hour', remainingFraction: 0.4, resetsAt: reset(5 * hour * .5) },
+    ] }] }));
+    render(<Provider store={store}><UsageIndicator provider="gemini" /></Provider>);
+    const marker = screen.getByTestId('gemini-usage-time-marker');
+    // Half of the 5-hour window elapsed: the tick sits opposite twelve o'clock.
+    expect(Number(marker.getAttribute('x1'))).toBeCloseTo(16 - 10.5);
+    expect(Number(marker.getAttribute('y1'))).toBeCloseTo(16);
+    expect(screen.getByTestId('gemini-usage-indicator').textContent).toBe('60%');
   });
   it('advances while mounted and disappears after the reset', () => {
     showClaude(reset(30_000));

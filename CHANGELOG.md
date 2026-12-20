@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- Changes to existing functionality go here -->
 - New Agent sessions start with the right pane open or closed as you last chose
 - Run Manager no longer requires developer mode
+- The Claude, Codex and Gemini usage popovers share one layout. Gemini's gutter ring and popover now show the time-elapsed pace marker and limit ratio, and each gutter tooltip lists every limit with its reset time
 
 ### Fixed
 <!-- Bug fixes go here -->

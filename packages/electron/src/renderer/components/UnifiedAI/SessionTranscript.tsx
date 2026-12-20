@@ -48,8 +48,7 @@ import { renderComposeArtifactPopover } from '../FeedbackRequest/composeArtifact
 import { customEditorRegistry } from '../CustomEditors/registry';
 import { useDialog } from '../../contexts/DialogContext';
 import { FileGutter } from '../AIChat/FileGutter';
-import { recordClaudeActivity } from '../../store/listeners/claudeUsageListeners';
-import { recordCodexActivity } from '../../store/listeners/codexUsageListeners';
+import { recordProviderUsageActivity } from '../../store/listeners/providerUsageListeners';
 import { revealOwnedTerminal } from '../../store/listeners/terminalRevealListeners';
 import { PendingReviewBanner } from '../AIChat/PendingReviewBanner';
 import { WakeupBanner } from '../AIChat/WakeupBanner';
@@ -1283,7 +1282,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
             documentContext,
           });
         }
-        recordClaudeActivity();
+        recordProviderUsageActivity('claude');
       } catch (error) {
         console.error('[SessionTranscript] Failed to submit claude-cli prompt:', error);
         blocked('cli_submit_failed');
@@ -1475,9 +1474,9 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
 
       // Record activity for usage tracking (wake up polling if sleeping)
       if (provider?.startsWith('claude')) {
-        recordClaudeActivity();
+        recordProviderUsageActivity('claude');
       } else if (provider === 'openai-codex') {
-        recordCodexActivity();
+        recordProviderUsageActivity('codex');
       }
     } catch (error) {
       console.error('[SessionTranscript] Failed to send message:', error);
@@ -1499,7 +1498,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       }
       setIsProcessing(false);
     }
-  }, [sessionId, sessionData, isLoading, getEffectiveDocumentContext, aiMode, workspacePath, setDraftInput, setDraftAttachments, setLastSubmitAt, resetHistory, updateSessionStore, handleQueue, setIsProcessing, messages, sessionHasMessages, startedCliSessionId, mode, onClearSession, onClearAgentSession, clearAIInputHistory, provider, recordClaudeActivity, busySendBehavior, providerTakesMidTurnInput, sendQueuedNow, setUnconfirmedSteers]);
+  }, [sessionId, sessionData, isLoading, getEffectiveDocumentContext, aiMode, workspacePath, setDraftInput, setDraftAttachments, setLastSubmitAt, resetHistory, updateSessionStore, handleQueue, setIsProcessing, messages, sessionHasMessages, startedCliSessionId, mode, onClearSession, onClearAgentSession, clearAIInputHistory, provider, recordProviderUsageActivity, busySendBehavior, providerTakesMidTurnInput, sendQueuedNow, setUnconfirmedSteers]);
 
   // Launch a sibling session from a `launch: new-session` action prompt.
   // Builds the originating-session mention prefix here (in the renderer) so the
@@ -1559,7 +1558,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         void window.electronAPI.terminal.interruptClaudeCli(sessionId).catch((err) => {
           console.error('[SessionTranscript] Failed to interrupt Claude CLI:', err);
         });
-        recordClaudeActivity();
+        recordProviderUsageActivity('claude');
         return;
       }
 
@@ -1569,7 +1568,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     } catch (error) {
       console.error('[SessionTranscript] Failed to cancel request:', error);
     }
-  }, [provider, sessionId, setIsProcessing, recordClaudeActivity]);
+  }, [provider, sessionId, setIsProcessing, recordProviderUsageActivity]);
 
   const handleFileClick = useCallback((filePath: string, location?: TranscriptFileLocation) => {
     openTranscriptFile(filePath, location, sessionWorktreePath ?? workspacePath, {

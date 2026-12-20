@@ -251,6 +251,10 @@ describe('codexUsageSnapshot', () => {
     expect(tokensOnly.notice).toBe(CODEX_LIMITS_UNAVAILABLE_NOTICE);
     expect(tokensOnly.extras?.codex?.tokenUsage?.totalTokens).toBe(50);
 
+    // Payloads from a cached pre-`limits` snapshot, or limits without windows.
+    expect(codexUsageSnapshot({ lastUpdated: 1 } as never).meters).toEqual([]);
+    expect(codexUsageSnapshot({ lastUpdated: 1, limits: [{ id: 'a' }] } as never).meters).toEqual([]);
+
     const failed = codexUsageSnapshot({ limits: [], lastUpdated: 1, error: 'No Codex usage data found.' });
     expect(failed).toMatchObject({ meters: [], ringMeterId: null, error: 'No Codex usage data found.' });
   });

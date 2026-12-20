@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { claudeUsageHeadline, claudeUsageSnapshot, parseClaudeUsageResponse, parseWeeklyModelLimits } from '../claudeUsage';
+import { claudeUsageSnapshot, parseClaudeUsageResponse, parseWeeklyModelLimits } from '../claudeUsage';
 
 describe('Claude weekly model limits', () => {
   it('reads Fable from the live API shape even when its model id is null', () => {
@@ -32,7 +32,7 @@ describe('Claude plans without a 5-hour session limit', () => {
     }, 1000);
     expect(usage.fiveHour).toBeNull();
     expect(usage.sevenDayOpus).toBeUndefined();
-    expect(claudeUsageHeadline(usage)).toEqual({ label: 'Weekly', utilization: 35, resetsAt: '2026-11-03T18:59:59Z' });
+    expect(claudeUsageSnapshot(usage).ringMeterId).toBe('claude:weekly');
   });
 
   it('keeps an idle session window (0%, no reset) as a real session limit', () => {
@@ -41,7 +41,7 @@ describe('Claude plans without a 5-hour session limit', () => {
       seven_day: { utilization: 12, resets_at: null },
     }, 1000);
     expect(usage.fiveHour).toEqual({ utilization: 0, resetsAt: null });
-    expect(claudeUsageHeadline(usage).label).toBe('Session');
+    expect(claudeUsageSnapshot(usage).ringMeterId).toBe('claude:session');
   });
 });
 

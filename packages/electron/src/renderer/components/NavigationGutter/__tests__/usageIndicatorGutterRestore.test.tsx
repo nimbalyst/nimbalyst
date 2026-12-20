@@ -29,17 +29,15 @@ vi.mock('../../../hooks/useFloatingMenu', () => ({
   FloatingPortal: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
-vi.mock('@nimbalyst/runtime', () => ({
-  MaterialSymbol: () => null,
-  ProviderIcon: () => null,
-}));
+vi.mock('@nimbalyst/runtime/ui/icons/MaterialSymbol', () => ({ MaterialSymbol: () => null }));
+vi.mock('@nimbalyst/runtime/ui/icons/ProviderIcons', () => ({ ProviderIcon: () => null }));
 
-import { claudeUsageAtom } from '../../../store/atoms/claudeUsageAtoms';
-import { codexUsageAtom } from '../../../store/atoms/codexUsageAtoms';
-import { geminiUsageAtom } from '../../../store/atoms/geminiUsageAtoms';
-import { ClaudeUsagePopover } from '../../ClaudeUsageIndicator/ClaudeUsagePopover';
-import { CodexUsagePopover } from '../../CodexUsageIndicator/CodexUsagePopover';
-import { GeminiUsagePopover } from '../../GeminiUsageIndicator/GeminiUsagePopover';
+import { providerUsageAtom } from '../../../store/atoms/providerUsageAtoms';
+import { UsagePopover } from '../../UsageIndicator/UsagePopover';
+import { claudeUsageSnapshot } from '../../../../shared/claudeUsage';
+import { codexUsageSnapshot } from '../../../../shared/codexUsage';
+import { geminiUsageSnapshot } from '../../../../shared/geminiUsage';
+import type { ProviderUsageSnapshot } from '../../../../shared/providerUsage';
 
 afterEach(() => cleanup());
 
@@ -47,10 +45,20 @@ function noopRef() {
   return { current: null } as React.RefObject<HTMLElement | null>;
 }
 
+function renderPopover(snapshot: ProviderUsageSnapshot) {
+  const store = createStore();
+  store.set(providerUsageAtom(snapshot.provider), snapshot);
+  const result = render(
+    <Provider store={store}>
+      <UsagePopover provider={snapshot.provider} anchorRef={noopRef()} onClose={() => {}} onRefresh={async () => {}} />
+    </Provider>,
+  );
+  return { store, ...result };
+}
+
 describe('usage popover "Disable" hides via the gutter customization atom', () => {
   it('shows model percent used including unused limits without duplicating legacy Opus', () => {
-    const store = createStore();
-    store.set(claudeUsageAtom, {
+    const { getByText, getAllByText } = renderPopover(claudeUsageSnapshot({
       fiveHour: { utilization: 55, resetsAt: null },
       sevenDay: { utilization: 73, resetsAt: null },
       sevenDayOpus: { utilization: 10, resetsAt: null },
@@ -59,74 +67,26 @@ describe('usage popover "Disable" hides via the gutter customization atom', () =
         { model: 'Opus', utilization: 0, resetsAt: null },
       ],
       lastUpdated: Date.now(),
-    });
-    const { getByText, getAllByText } = render(
-      <Provider store={store}>
-        <ClaudeUsagePopover anchorRef={noopRef()} onClose={() => {}} onRefresh={async () => {}} />
-      </Provider>,
-    );
+    }));
     getByText('86%');
     getByText('0%');
     expect(getAllByText('Opus (Weekly)')).toHaveLength(1);
   });
 
-  it('ClaudeUsagePopover Disable adds claude-usage to hiddenGutterItemsAtom', () => {
-    const store = createStore();
-    store.set(claudeUsageAtom, {
-      fiveHour: { utilization: 10, resetsAt: null },
-      sevenDay: { utilization: 10, resetsAt: null },
-      lastUpdated: Date.now(),
-    });
-
-    const { getByText } = render(
-      <Provider store={store}>
-        <ClaudeUsagePopover anchorRef={noopRef()} onClose={() => {}} onRefresh={async () => {}} />
-      </Provider>,
-    );
-
-    expect(store.get(hiddenGutterItemsAtom)).not.toContain('claude-usage');
-    fireEvent.click(getByText('Disable'));
-    expect(store.get(hiddenGutterItemsAtom)).toContain('claude-usage');
-  });
-
-  it('CodexUsagePopover Disable adds codex-usage to hiddenGutterItemsAtom', () => {
-    const store = createStore();
-    // Codex usage now uses the duration-window shape (see codexUsageAtoms).
-    // The Disable button renders regardless of limits, so an empty window
-    // list is enough to mount the popover far enough to click it.
-    store.set(codexUsageAtom, {
-      limits: [],
-      lastUpdated: Date.now(),
-    });
-
-    const { getByText } = render(
-      <Provider store={store}>
-        <CodexUsagePopover anchorRef={noopRef()} onClose={() => {}} onRefresh={async () => {}} />
-      </Provider>,
-    );
-
-    expect(store.get(hiddenGutterItemsAtom)).not.toContain('codex-usage');
-    fireEvent.click(getByText('Disable'));
-    expect(store.get(hiddenGutterItemsAtom)).toContain('codex-usage');
-  });
-
-  it('GeminiUsagePopover Disable adds gemini-usage to hiddenGutterItemsAtom', () => {
-    const store = createStore();
-    store.set(geminiUsageAtom, {
+  it.each([
+    ['claude-usage', claudeUsageSnapshot({ fiveHour: { utilization: 10, resetsAt: null }, sevenDay: { utilization: 10, resetsAt: null }, lastUpdated: Date.now() })],
+    // The Disable button renders regardless of limits, so an empty window list is enough.
+    ['codex-usage', codexUsageSnapshot({ limits: [], lastUpdated: Date.now() })],
+    ['gemini-usage', geminiUsageSnapshot({
       groups: [{ name: 'Gemini Models', buckets: [{ window: 'weekly', name: 'Weekly', remainingFraction: 0.9, resetsAt: null }] }],
       available: true,
       lastUpdated: Date.now(),
-    });
-
-    const { getByText } = render(
-      <Provider store={store}>
-        <GeminiUsagePopover anchorRef={noopRef()} onClose={() => {}} onRefresh={async () => {}} />
-      </Provider>,
-    );
-
-    expect(store.get(hiddenGutterItemsAtom)).not.toContain('gemini-usage');
+    })],
+  ] as const)('Disable adds %s to hiddenGutterItemsAtom', (gutterId, snapshot) => {
+    const { store, getByText } = renderPopover(snapshot);
+    expect(store.get(hiddenGutterItemsAtom)).not.toContain(gutterId);
     fireEvent.click(getByText('Disable'));
-    expect(store.get(hiddenGutterItemsAtom)).toContain('gemini-usage');
+    expect(store.get(hiddenGutterItemsAtom)).toContain(gutterId);
   });
 });
 
