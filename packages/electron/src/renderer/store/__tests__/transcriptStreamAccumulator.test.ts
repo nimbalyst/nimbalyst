@@ -104,6 +104,45 @@ function createHarness(dbMessages: TranscriptViewMessage[] = []): Harness {
 }
 
 describe('TranscriptStreamAccumulator', () => {
+  const agent = (id: number): TranscriptEvent => ({
+    ...makeAssistantEvent(id, ''), eventType: 'subagent', subagentId: String(id),
+    payload: { agentType: 'Agent', prompt: 'Read files', status: 'running' },
+  });
+
+  it('joins the lead across a child reply without repeating text or replacing unchanged rows', () => {
+    const start = [makeUserEvent(1, 'question'), agent(2), makeAssistantEvent(3, 'A')];
+    const snapshot = TranscriptProjector.project(start).messages;
+    const h = createHarness(snapshot);
+    const child = { ...makeAssistantEvent(4, 'child'), subagentId: '2' };
+    h.acc.apply(child);
+    h.acc.apply(makeAssistantEvent(5, 'B'));
+    h.tickFrame();
+    expect(h.dbMessages.map(row => row.id)).toEqual([1, 2, 3]);
+    const card = h.dbMessages[1];
+    const update = makeAssistantEvent(5, 'BC');
+    h.acc.apply(update);
+    h.tickFrame();
+    expect(h.dbMessages).toEqual(TranscriptProjector.project([...start, child, update]).messages);
+    expect(h.dbMessages[0]).toBe(snapshot[0]);
+    expect(h.dbMessages[1]).toBe(card);
+    h.dbMessages = TranscriptProjector.project([...start, child, update]).messages;
+    h.acc.apply(makeAssistantEvent(5, 'BCD'));
+    h.tickFrame();
+    expect(h.dbMessages[2].text).toBe('ABCD');
+    expect(snapshot[2].text).toBe('A');
+  });
+
+  it('borrows nested snapshot cards without lifting their children to the top level', () => {
+    const [outer, inner] = TranscriptProjector.project([agent(1), agent(2)]).messages;
+    outer.subagent!.childEvents = [inner];
+    const h = createHarness([outer]);
+    h.acc.apply({ ...makeAssistantEvent(3, 'deep'), subagentId: '2' });
+    h.tickFrame();
+    expect(h.dbMessages).toHaveLength(1);
+    expect(h.dbMessages[0].subagent!.childEvents[0].subagent!.childEvents[0].text).toBe('deep');
+    expect(inner.subagent!.childEvents).toEqual([]);
+  });
+
   it('keeps new child messages inside a snapshotted agent across frames and parent updates', () => {
     const owner = 'agent-call';
     const parent: TranscriptEvent = {

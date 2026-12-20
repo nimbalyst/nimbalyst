@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Claude Code replies from background and foreground subagents stay in their own transcript cards instead of interrupting the lead reply
 - Moving or renaming a project keeps its scheduled session wakeups and its queued tracker changes
 - If a move or rename fails, Nimbalyst restores records for each project or worktree folder that returns to its original location and warns you if recovery is incomplete
 - Installing a Claude Code plugin no longer erases the other installed plugins when their list file cannot be read

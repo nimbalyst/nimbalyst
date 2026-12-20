@@ -261,7 +261,7 @@ describe('MessageSegment', () => {
       subagent: {
         agentType: 'Agent', status: 'running', isBackground: true, prompt: 'Check',
         teammateName: null, teamName: null, teammateMode: null, model: null, reasoningEffort: null, color: null,
-        childEvents: [makeMessage({ subagentId: 'owner', text: 'Nested reply', thinking: 'Working notes' })],
+        childEvents: [makeMessage({ subagentId: 'owner', text: 'API Error: 529 req_12345678', thinking: 'Working notes' })],
       },
     });
     const card = (showThinking?: boolean) => (
@@ -272,10 +272,11 @@ describe('MessageSegment', () => {
         }} /></Wrapper>
     );
     const { rerender } = render(card());
-    expect(screen.getByText('Nested reply')).toBeDefined();
+    expect(screen.queryByText('Show raw error payload')).toBeNull();
+    screen.getByText('API Error: 529 req_12345678');
     expect(screen.queryByText('Working notes')).toBeNull();
     rerender(card(true));
-    expect(screen.getByText('Working notes')).toBeDefined();
+    screen.getByText('Working notes');
     rerender(card(false));
     expect(screen.queryByText('Working notes')).toBeNull();
   });

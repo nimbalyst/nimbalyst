@@ -24,7 +24,7 @@
  * and `schedule` (`requestAnimationFrame`). Tests pass a manual scheduler.
  */
 
-import { TranscriptProjector } from '@nimbalyst/runtime/ai/server/transcript/TranscriptProjector';
+import { canJoinAssistantText, TranscriptProjector } from '@nimbalyst/runtime/ai/server/transcript/TranscriptProjector';
 import { latestTranscriptGeneration, preserveTranscriptMessageIdentity, reconcileTranscriptMessages, warnOnDuplicateUserPrompt } from './transcriptReconciliation';
 import type {
   TranscriptViewMessage,
@@ -52,6 +52,9 @@ interface SessionState {
   transcriptGeneration?: number;
   /** The atom array last seen; differs from our own publication only on snapshot loads. */
   observedSnapshot?: TranscriptViewMessage[];
+  /** Original lead prefix before any live text was appended. */
+  snapshotTail?: TranscriptViewMessage;
+  joinedTail?: boolean;
   /** Newest generation among the rows in the atom. */
   snapshotGeneration?: number;
   /** Canonical rows in the atom. */
@@ -180,6 +183,7 @@ export class TranscriptStreamAccumulator {
     const state = this.ensureSession(sessionId);
     state.snapshotRequestedFor = generation;
     state.eventsById.clear();
+    state.joinedTail = false;
     state.currentMessages = [];
     state.messageIndexById.clear();
     state.needsRebuild = true;
@@ -288,6 +292,14 @@ export class TranscriptStreamAccumulator {
     const snapshot = this.opts.readDbMessages(sessionId);
     if (snapshot !== state.observedSnapshot) {
       state.observedSnapshot = snapshot;
+      // Reloads may already include the live suffix. Reuse its original prefix
+      // while we still hold the live events that produced that suffix.
+      const tail = state.snapshotTail;
+      if (!state.joinedTail || !tail || !snapshot.some(row =>
+        row.id === tail.id && row.transcriptGeneration === tail.transcriptGeneration)) {
+        state.snapshotTail = snapshot[snapshot.length - 1];
+        state.joinedTail = false;
+      }
       state.snapshotGeneration = latestTranscriptGeneration(snapshot);
       state.snapshotCanonicalCount = countCanonical(snapshot);
       this.acceptGeneration(state, state.snapshotGeneration);
@@ -319,6 +331,7 @@ export class TranscriptStreamAccumulator {
     if (generation === undefined || generation <= (state.transcriptGeneration ?? 0)) return;
     state.transcriptGeneration = generation;
     state.eventsById.clear();
+    state.joinedTail = false;
     state.currentMessages = [];
     state.messageIndexById.clear();
     state.needsRebuild = true;
@@ -333,12 +346,27 @@ export class TranscriptStreamAccumulator {
       state.transcriptGeneration === undefined || message.transcriptGeneration === state.transcriptGeneration);
     const liveMessages = TranscriptProjector.project(events, current).messages;
     state.liveMessageCount = liveMessages.length;
+    const tail = state.snapshotTail;
+    if (tail && !tail.subagentId && tail.transcriptGeneration === state.transcriptGeneration &&
+        !state.eventsById.has(tail.id)) {
+      // Borrowed agent cards can precede the first new top-level row.
+      const first = liveMessages.findIndex(row => row.sequence > tail.sequence);
+      const next = liveMessages[first];
+      if (next && canJoinAssistantText(tail, next)) {
+        state.joinedTail = true;
+        liveMessages[first] = { ...tail, text: (tail.text ?? '') + (next.text ?? '') };
+      }
+    }
     // An older partial publication may have surfaced children before the
     // parent was available. Drop only rows now represented inside a card.
     const nestedIds = new Set<number>();
-    for (const message of liveMessages) {
-      for (const child of message.subagent?.childEvents ?? []) nestedIds.add(child.id);
+    function collectChildren(message: TranscriptViewMessage) {
+      for (const child of message.subagent?.childEvents ?? []) {
+        nestedIds.add(child.id);
+        collectChildren(child);
+      }
     }
+    liveMessages.forEach(collectChildren);
     const merged = reconcileTranscriptMessages(
       nestedIds.size ? current.filter(row => !nestedIds.has(row.id)) : current,
       liveMessages, { stream: true },

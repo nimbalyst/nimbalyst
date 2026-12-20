@@ -966,6 +966,7 @@ function TranscriptToolCardBody({
                     if (childMsg.type === 'assistant_message') {
                       return (
                         <MessageSegment
+                          nestedReply
                           key={childMsg.id}
                           message={childMsg}
                           isUser={false}

@@ -191,25 +191,34 @@ export class TranscriptProjector {
     // Borrow that card only when this batch has one of its children.
     const snapshotParents = new Map<string, TranscriptViewMessage>();
     let borrowedParent = false;
-    for (const row of snapshot) {
-      if (row.subagent && row.subagentId) snapshotParents.set(row.subagentId, row);
+    const owners = new Map<string, string>();
+    function indexCards(rows: readonly TranscriptViewMessage[], owner?: string) {
+      for (const row of rows) {
+        if (!row.subagent || !row.subagentId) continue;
+        snapshotParents.set(row.subagentId, row);
+        if (owner) owners.set(row.subagentId, owner);
+        indexCards(row.subagent.childEvents, row.subagentId);
+      }
+    }
+    indexCards(snapshot);
+
+    // Copy the path to a changed card, leaving all other branches intact.
+    function childrenOf(id: string): TranscriptViewMessage[] | undefined {
+      if (subagentEvents.has(id)) return subagentEvents.get(id);
+      const row = snapshotParents.get(id);
+      if (!row?.subagent) return;
+      const parent = { ...row, subagent: { ...row.subagent } };
+      subagentParents.set(id, parent);
+      const children: TranscriptViewMessage[] = [];
+      subagentEvents.set(id, children);
+      borrowedParent = true;
+      const owner = owners.get(id);
+      (owner ? childrenOf(owner) ?? topLevel : topLevel).push(parent);
+      return children;
     }
     for (const msg of allMessages) {
-      if (msg.subagentId && !subagentParents.has(msg.subagentId)) {
-        const row = snapshotParents.get(msg.subagentId);
-        if (row?.subagent) {
-          const parent = { ...row, subagent: { ...row.subagent } };
-          subagentParents.set(msg.subagentId, parent);
-          subagentEvents.set(msg.subagentId, []);
-          topLevel.push(parent);
-          borrowedParent = true;
-        }
-      }
-      if (msg.subagentId && subagentParents.has(msg.subagentId) && msg.type !== 'subagent') {
-        subagentEvents.get(msg.subagentId)!.push(msg);
-      } else {
-        topLevel.push(msg);
-      }
+      const owner = msg.type === 'subagent' && msg.subagentId ? owners.get(msg.subagentId) : msg.subagentId;
+      (owner ? childrenOf(owner) ?? topLevel : topLevel).push(msg);
     }
 
     // Attach child events to subagent parents
@@ -245,6 +254,12 @@ export class TranscriptProjector {
 // Helpers
 // ---------------------------------------------------------------------------
 
+export function canJoinAssistantText(previous: TranscriptViewMessage, message: TranscriptViewMessage): boolean {
+  return previous.type === 'assistant_message' && message.type === 'assistant_message' &&
+    previous.subagentId === message.subagentId && previous.mode === message.mode &&
+    previous.model === message.model && previous.thinking === undefined && message.thinking === undefined;
+}
+
 function coalesceAdjacentAssistantMessages(
   messages: TranscriptViewMessage[],
 ): TranscriptViewMessage[] {
@@ -252,17 +267,7 @@ function coalesceAdjacentAssistantMessages(
 
   for (const message of messages) {
     const previous = coalesced[coalesced.length - 1];
-    if (
-      previous &&
-      previous.type === 'assistant_message' &&
-      message.type === 'assistant_message' &&
-      previous.subagentId === message.subagentId &&
-      previous.mode === message.mode &&
-      // Don't fuse a thinking-only message into a regular text message --
-      // the renderer needs them as distinct UI blocks.
-      previous.thinking === undefined &&
-      message.thinking === undefined
-    ) {
+    if (previous && canJoinAssistantText(previous, message)) {
       previous.text = `${previous.text ?? ''}${message.text ?? ''}`;
       continue;
     }

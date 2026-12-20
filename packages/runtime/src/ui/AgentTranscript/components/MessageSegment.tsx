@@ -20,6 +20,7 @@ import { useTranscriptImageGallery } from './transcriptImageGalleryContext';
 import { attachmentImageKey, attachmentImageSrc, hasViewableImage, isExpiredImageAttachment } from '../utils/transcriptImages';
 
 interface MessageSegmentProps {
+  nestedReply?: boolean;
   childUpdate?: ChildUpdateDisplay | null;
   message: TranscriptViewMessage;
   isUser: boolean;
@@ -46,6 +47,7 @@ interface MessageSegmentProps {
 
 export const MessageSegment = React.memo(function MessageSegment({
   message,
+  nestedReply,
   childUpdate,
   isUser,
   isCollapsed = false,
@@ -184,6 +186,18 @@ export const MessageSegment = React.memo(function MessageSegment({
       </details>
     );
   };
+
+  if (nestedReply) {
+    return (
+      <>
+        {renderThinking()}
+        {message.text?.trim() && (
+          <MarkdownRenderer content={message.text} isUser={false} messageId={message.id}
+            onOpenFile={onOpenFile} onOpenSession={onOpenSession} />
+        )}
+      </>
+    );
+  }
 
   // Render text content
   const renderTextContent = () => {
