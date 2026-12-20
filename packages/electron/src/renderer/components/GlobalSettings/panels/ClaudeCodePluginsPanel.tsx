@@ -215,6 +215,12 @@ function ClaudeCodePluginsPanelInner({ scope = 'user', workspacePath }: ClaudeCo
   const [installStatus, setInstallStatus] = useState<Record<string, 'idle' | 'installing' | 'installed' | 'error'>>({});
   const [installMessage, setInstallMessage] = useState<string>('');
 
+  const [installedError, setInstalledError] = useState<string | null>(null);
+  const applyInstalledResult = useCallback((result: { success: boolean; data?: InstalledPlugin[]; error?: string }) => {
+    setInstalledPlugins(result.success ? result.data ?? [] : []);
+    setInstalledError(result.success ? null : result.error || 'Failed to load installed plugins');
+  }, []);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -232,9 +238,7 @@ function ClaudeCodePluginsPanelInner({ scope = 'user', workspacePath }: ClaudeCo
         setError(marketplaceResult.error || 'Failed to load marketplace');
       }
 
-      if (installedResult.success) {
-        setInstalledPlugins(installedResult.data || []);
-      }
+      applyInstalledResult(installedResult);
     } catch (err: unknown) {
       const errorMessage = err instanceof Error ? err.message : 'Failed to load plugin data';
       console.error('Failed to load plugin data:', err);
@@ -242,7 +246,7 @@ function ClaudeCodePluginsPanelInner({ scope = 'user', workspacePath }: ClaudeCo
     } finally {
       setLoading(false);
     }
-  }, [workspacePath]);
+  }, [workspacePath, applyInstalledResult]);
 
   // Reload when the active workspace changes so project-scoped plugins
   // appear or disappear with the current project.
@@ -271,9 +275,7 @@ function ClaudeCodePluginsPanelInner({ scope = 'user', workspacePath }: ClaudeCo
 
         // Refresh installed plugins
         const installedResult = await window.electronAPI.invoke('claude-plugin:list-installed', { workspacePath });
-        if (installedResult.success) {
-          setInstalledPlugins(installedResult.data || []);
-        }
+        applyInstalledResult(installedResult);
       } else {
         setInstallStatus(prev => ({ ...prev, [plugin.name]: 'error' }));
         setInstallMessage(result.error || 'Installation failed');
@@ -318,9 +320,7 @@ function ClaudeCodePluginsPanelInner({ scope = 'user', workspacePath }: ClaudeCo
 
         // Refresh installed plugins
         const installedResult = await window.electronAPI.invoke('claude-plugin:list-installed', { workspacePath });
-        if (installedResult.success) {
-          setInstalledPlugins(installedResult.data || []);
-        }
+        applyInstalledResult(installedResult);
       } else {
         setInstallMessage(result.error || 'Uninstall failed');
       }
@@ -479,7 +479,12 @@ function ClaudeCodePluginsPanelInner({ scope = 'user', workspacePath }: ClaudeCo
 
   const renderInstalled = () => (
     <div className="plugin-installed-view" role="main" aria-label="Installed plugins">
-      {installedPlugins.length === 0 ? (
+      {installedError ? (
+        <div role="alert" className="plugin-error p-8 text-center text-[#e74c3c]">
+          {installedError}
+          <button onClick={loadData} className="plugin-retry-button ml-4 px-4 py-2 bg-[var(--nim-primary)] text-white border-none rounded cursor-pointer">Retry</button>
+        </div>
+      ) : installedPlugins.length === 0 ? (
         <div className="plugin-empty-state flex flex-col items-center justify-center py-12 px-6 text-center text-[var(--nim-text-faint)]">
           <span className="plugin-empty-icon material-symbols-outlined text-5xl mb-4 opacity-50">extension_off</span>
           <p className="m-0 mb-6 text-[0.9375rem]">No plugins installed yet</p>
@@ -664,7 +669,7 @@ function ClaudeCodePluginsPanelInner({ scope = 'user', workspacePath }: ClaudeCo
           }`}
           onClick={() => setViewState('installed')}
         >
-          Installed ({installedPlugins.length})
+          {installedError ? 'Installed' : `Installed (${installedPlugins.length})`}
         </button>
       </div>
 

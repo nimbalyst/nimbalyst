@@ -240,32 +240,39 @@ function getInstalledPluginsJsonPath(): string {
   return path.join(getPluginsDirectory(), 'installed_plugins.json');
 }
 
-/**
- * Read the installed_plugins.json file
- */
+function registryLinkError(jsonPath: string): Error {
+  return new Error(`The link ${jsonPath} points to a missing file: ${fs.readlinkSync(jsonPath)}`);
+}
+
 async function readInstalledPluginsJson(): Promise<InstalledPluginsJson> {
   const jsonPath = getInstalledPluginsJsonPath();
   let content: string;
   try {
     content = await fsPromises.readFile(jsonPath, 'utf-8');
+    // Another writer can briefly truncate the registry before refilling it.
+    for (let attempt = 0; attempt < 3 && !content.trim(); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+      content = await fsPromises.readFile(jsonPath, 'utf-8');
+    }
   } catch (err) {
-    // Only a missing file means "nothing installed yet". Any other read error
-    // must stop the caller: writing back an empty list would erase every
-    // plugin Claude Code recorded.
-    // A dangling link also reports ENOENT. Refuse it before install cleanup
-    // can remove a plugin whose registry is temporarily unavailable.
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT' &&
-        !fs.lstatSync(jsonPath, { throwIfNoEntry: false })) {
-      return { version: INSTALLED_PLUGINS_VERSION, plugins: {} };
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      const entry = fs.lstatSync(jsonPath, { throwIfNoEntry: false });
+      if (entry?.isSymbolicLink()) throw registryLinkError(jsonPath);
+      if (!entry) return { version: INSTALLED_PLUGINS_VERSION, plugins: {} };
     }
     throw err;
   }
-  // An empty file (an interrupted write before writes were atomic) holds no
-  // plugins. A file that does not parse is refused rather than replaced.
-  if (content.trim() === '') {
-    return { version: INSTALLED_PLUGINS_VERSION, plugins: {} };
+  if (!content.trim()) return { version: INSTALLED_PLUGINS_VERSION, plugins: {} };
+
+  // Reject unknown formats before install can reach either cleanup path.
+  const data: InstalledPluginsJson = JSON.parse(content);
+  if (!data || typeof data !== 'object' || data.version !== INSTALLED_PLUGINS_VERSION ||
+      !data.plugins || typeof data.plugins !== 'object' || Array.isArray(data.plugins) ||
+      Object.values(data.plugins).some(entries => !Array.isArray(entries) ||
+        entries.some(entry => !entry || typeof entry !== 'object' || Array.isArray(entry)))) {
+    throw new Error(`Unsupported installed plugins registry format in ${jsonPath}`);
   }
-  return JSON.parse(content);
+  return data;
 }
 
 /**
@@ -280,9 +287,15 @@ async function writeInstalledPluginsJson(data: InstalledPluginsJson): Promise<vo
 
   // The link can become dangling during the download. Resolve it here so a
   // failure stops the write instead of the atomic rename replacing the link.
-  const target = fs.lstatSync(jsonPath, { throwIfNoEntry: false })?.isSymbolicLink()
-    ? fs.realpathSync(jsonPath)
-    : jsonPath;
+  let target = jsonPath;
+  if (fs.lstatSync(jsonPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    try {
+      target = fs.realpathSync(jsonPath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw registryLinkError(jsonPath);
+      throw err;
+    }
+  }
   writeFileAtomicSync(target, JSON.stringify(data, null, 2));
 }
 
@@ -396,7 +409,8 @@ async function listInstalledPlugins(workspacePath?: string): Promise<InstalledPl
       }
     }
   } catch (err) {
-    logger.main.error('[ClaudePlugins] Failed to list installed plugins:', err);
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(`Could not read the installed plugins list at ${getInstalledPluginsJsonPath()}: ${detail}`);
   }
 
   return plugins;
@@ -761,18 +775,18 @@ async function uninstallPlugin(target: UninstallTarget): Promise<{ success: bool
       };
     }
 
-    try {
-      await fsPromises.rm(installation.installPath, { recursive: true, force: true });
-    } catch (err) {
-      logger.main.warn(`[ClaudePlugins] Could not remove plugin directory: ${err}`);
-    }
-
     installedJson.plugins[matchingKey] = installations.filter(entry => entry !== installation);
     if (installedJson.plugins[matchingKey].length === 0) {
       delete installedJson.plugins[matchingKey];
     }
 
     await writeInstalledPluginsJson(installedJson);
+
+    try {
+      await fsPromises.rm(installation.installPath, { recursive: true, force: true });
+    } catch (err) {
+      logger.main.warn(`[ClaudePlugins] Could not remove plugin directory: ${err}`);
+    }
 
     logger.main.info(`[ClaudePlugins] Successfully uninstalled plugin: ${matchingKey}`);
     return { success: true };

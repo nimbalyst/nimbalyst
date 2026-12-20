@@ -9,6 +9,17 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { EventEmitter } from 'events';
+import { readFile } from 'fs/promises';
+import { writeFileAtomicSync } from '../../file/safeFileWrite';
+
+vi.mock('fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs/promises')>();
+  return { ...actual, readFile: vi.fn(actual.readFile) };
+});
+vi.mock('../../file/safeFileWrite', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../file/safeFileWrite')>();
+  return { ...actual, writeFileAtomicSync: vi.fn(actual.writeFileAtomicSync) };
+});
 
 const { handlers, dirs } = vi.hoisted(() => ({
   handlers: new Map<string, (...args: any[]) => any>(),
@@ -53,6 +64,8 @@ describe('the installed-plugins registry on install', () => {
   });
 
   afterEach(() => {
+    vi.mocked(readFile).mockReset();
+    vi.mocked(writeFileAtomicSync).mockReset();
     dirs.onClone = undefined;
     fs.rmSync(dirs.config, { recursive: true, force: true });
   });
@@ -77,6 +90,49 @@ describe('the installed-plugins registry on install', () => {
     expect(fs.existsSync(path.join(installed, 'plugin.json'))).toBe(true);
   });
 
+  it.each([
+    '{"version":2}', 'null', '{"version":2,"plugins":[]}', '{"version":3,"plugins":{}}',
+    '{"version":2,"plugins":{"newplugin@acme-newplugin":[null]}}',
+  ])(
+    'refuses an unsupported registry before install cleanup: %s', async raw => {
+      fs.writeFileSync(registryPath(), raw);
+      const folder = path.join(dirs.config, 'plugins', 'cache', 'acme-newplugin', 'newplugin', '1.0.0');
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(path.join(folder, 'plugin.json'), 'existing');
+      const result = await install('newplugin');
+      expect(fs.existsSync(path.join(folder, 'plugin.json'))).toBe(true);
+      expect(result.success).toBe(false);
+      expect(fs.readFileSync(registryPath(), 'utf8')).toBe(raw);
+    },
+  );
+
+  it('reports the registry path instead of an empty installed list on parse failure', async () => {
+    fs.writeFileSync(registryPath(), '{ broken');
+    const result = await handlers.get('claude-plugin:list-installed')!({});
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining(registryPath()) });
+  });
+
+  it('retries transient empty and whitespace reads before adding a plugin', async () => {
+    fs.writeFileSync(registryPath(), '{"version":2,"plugins":{"keep@market":[]}}');
+    vi.mocked(readFile).mockResolvedValueOnce('').mockResolvedValueOnce('  ');
+    expect(await install('newplugin')).toEqual({ success: true });
+    expect(JSON.parse(fs.readFileSync(registryPath(), 'utf8')).plugins['keep@market']).toEqual([]);
+  });
+
+  it('keeps the installed folder when uninstall cannot publish the registry', async () => {
+    const installPath = path.join(dirs.config, 'existing');
+    fs.mkdirSync(installPath);
+    const raw = JSON.stringify({ version: 2, plugins: { 'keep@market': [{ scope: 'user', installPath }] } });
+    fs.writeFileSync(registryPath(), raw);
+    vi.mocked(writeFileAtomicSync).mockImplementationOnce(() => { throw new Error('write failed'); });
+    const uninstall = handlers.get('claude-plugin:uninstall')!;
+    expect(await uninstall({}, 'keep')).toMatchObject({ success: false });
+    expect(fs.existsSync(installPath)).toBe(true);
+    expect(fs.readFileSync(registryPath(), 'utf8')).toBe(raw);
+    expect(await uninstall({}, 'keep')).toMatchObject({ success: true });
+    expect(fs.existsSync(installPath)).toBe(false);
+  });
+
   it('refuses a dangling registry symlink before touching an existing install', async () => {
     fs.symlinkSync('missing.json', registryPath(), 'file');
     const marker = path.join(dirs.config, 'plugins', 'cache', 'acme-newplugin', 'newplugin', '1.0.0', 'plugin.json');
@@ -88,6 +144,8 @@ describe('the installed-plugins registry on install', () => {
     expect(fs.readlinkSync(registryPath())).toBe('missing.json');
     expect(result.success).toBe(false);
     expect(fs.readFileSync(marker, 'utf8')).toBe('existing');
+    expect(result.error).toContain('points to a missing file');
+    expect(result.error).toContain('missing.json');
   });
 
   it('keeps a registry symlink whose target disappears during install', async () => {
@@ -100,6 +158,8 @@ describe('the installed-plugins registry on install', () => {
     expect(fs.lstatSync(registryPath()).isSymbolicLink()).toBe(true);
     expect(fs.readlinkSync(registryPath())).toBe(target);
     expect(result.success).toBe(false);
+    expect(result.error).toContain('points to a missing file');
+    expect(result.error).toContain(target);
   });
 
   it('writes through a live registry symlink and retains existing entries', async () => {
