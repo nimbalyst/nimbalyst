@@ -67,6 +67,25 @@ async function initScratchRepo(cwd: string): Promise<void> {
 }
 
 describe('GitCommitService', () => {
+  it('commits a selection longer than a Windows command line and leaves unrelated staging alone', async () => {
+    await initScratchRepo(tmpRoot);
+    await fs.writeFile(path.join(tmpRoot, 'base'), 'original');
+    await git(['add', 'base'], tmpRoot);
+    await git(['commit', '-qm', 'baseline'], tmpRoot);
+    await fs.writeFile(path.join(tmpRoot, 'unrelated'), 'keep staged');
+    await git(['add', 'unrelated'], tmpRoot);
+
+    const files = Array.from({ length: 320 }, (_, index) => `[sample] ${'x'.repeat(100)}-${index}.txt`);
+    await Promise.all(files.map(name => fs.writeFile(path.join(tmpRoot, name), 'selected')));
+    const result = await executeGitCommit(tmpRoot, 'large selection', files);
+    expect(result.success, result.error).toBe(true);
+    expect((await gitOutput(['rev-list', '--count', 'HEAD'], tmpRoot)).trim()).toBe('2');
+    const committed = await gitOutput(['diff', '--name-only', '-z', 'HEAD^', 'HEAD'], tmpRoot);
+    expect(committed.split('\0').filter(Boolean).sort()).toEqual([...files].sort());
+    expect(await gitOutput(['status', '--porcelain'], tmpRoot)).toBe('A  unrelated\n');
+    expect((await fs.readdir(path.join(tmpRoot, '.git'))).filter(name => name.startsWith('nimbalyst-commit-'))).toEqual([]);
+  }, 30000);
+
   it('commits both selected sides of a staged case-only rename with the latest contents', async () => {
     await initScratchRepo(tmpRoot);
     await git(['config', 'core.ignoreCase', 'true'], tmpRoot);
