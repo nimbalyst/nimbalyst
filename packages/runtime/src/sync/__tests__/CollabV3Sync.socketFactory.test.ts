@@ -385,6 +385,81 @@ describe('SyncConfig.createWebSocket', () => {
   });
 });
 
+describe('index sends while the index socket is still connecting', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function setup() {
+    let releaseJwt!: () => void;
+    const jwtGate = new Promise<void>(resolve => { releaseJwt = resolve; });
+    const sockets: FakeWebSocket[] = [];
+    const encryptionKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const provider = createCollabV3Sync({
+      ...baseConfig(),
+      encryptionKey,
+      getJwt: async () => { await jwtGate; return asPersonalJwt(jwtFor('user-1')); },
+      createWebSocket: url => {
+        const socket = new FakeWebSocket(url); if (url.includes(':index?')) sockets.push(socket); return socket as unknown as WebSocket;
+      },
+    });
+    return { provider, sockets, releaseJwt };
+  }
+
+  const receipt = { entityKind: 'session', entityId: 's1', scope: 'personal', lastViewedAt: 5, lastSeenVersion: 1 } as any;
+  const framesOfType = (socket: FakeWebSocket, type: string) =>
+    socket.send.mock.calls.map(([raw]) => JSON.parse(raw)).filter(frame => frame.type === type);
+
+  it('opens one index socket when a send arrives while the first connect waits for its token', async () => {
+    const { provider, sockets, releaseJwt } = await setup();
+    try {
+      const sending = provider.syncReadReceipt!(receipt);
+      releaseJwt();
+      await vi.waitFor(() => expect(sockets.length).toBeGreaterThan(0));
+      await Promise.resolve(); await Promise.resolve();
+      expect(sockets).toHaveLength(1);
+      sockets[0].open();
+      await sending;
+      expect(sockets).toHaveLength(1);
+      expect(sockets[0].close).not.toHaveBeenCalled();
+    } finally { provider.disconnectAll(); }
+  });
+
+  it('delivers a read receipt sent while the index socket is connecting, once it opens', async () => {
+    const { provider, sockets, releaseJwt } = await setup();
+    try {
+      releaseJwt();
+      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      const sending = provider.syncReadReceipt!(receipt);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(sockets[0].close).not.toHaveBeenCalled();
+      sockets[0].open();
+      await sending;
+      expect(sockets).toHaveLength(1);
+      expect(framesOfType(sockets[0], 'readReceipt')).toHaveLength(1);
+    } finally { provider.disconnectAll(); }
+  });
+
+  it('replaces an index socket stuck connecting for more than 30 seconds', async () => {
+    const { provider, sockets, releaseJwt } = await setup();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      releaseJwt();
+      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      clock.mockReturnValue(now + 31_000);
+      const sending = provider.syncReadReceipt!(receipt);
+      await vi.waitFor(() => expect(sockets).toHaveLength(2));
+      expect(sockets[0].close).toHaveBeenCalled();
+      sockets[1].open();
+      await sending;
+      expect(framesOfType(sockets[1], 'readReceipt')).toHaveLength(1);
+    } finally { provider.disconnectAll(); }
+  });
+});
+
 function nodeTokenFor(sub: string, exp = Math.floor(Date.now() / 1000) + 900): string {
   const payload = Buffer.from(JSON.stringify({
     v: 1, sub, org: 'org-1', scope: 'personal', nid: 'node-1', iat: exp - 900, exp,
