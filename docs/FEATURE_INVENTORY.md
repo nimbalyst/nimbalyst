@@ -72,7 +72,7 @@ Thirteen built-in provider lanes, plus any agent an extension contributes. Every
 - GitHub Copilot CLI (ACP)
 - Grok Build (ACP)
 - Cursor Agent
-- Gemini via the Antigravity CLI (`agy`): Settings > Gemini and the transcript offer "Install Antigravity CLI", which opens a terminal with Google's install command typed for the user to run (PowerShell on Windows); sign-in status and a Sign in button use `agy login`; the usage meter shows each quota group's weekly and 5-hour remaining limits from `agy usage`, read on demand at most once a minute
+- Gemini via the Antigravity CLI (`agy`): Settings > Gemini and the transcript offer "Install Antigravity CLI", which opens a terminal with Google's install command typed for the user to run (PowerShell on Windows); sign-in status and a Sign in button use `agy login`; the usage meter shows each quota group's weekly and 5-hour remaining limits from `agy usage`, read on demand at most once a minute, with the same pace marker and weekly history as the Claude and Codex meters
 - Gemini coding sessions run only on the Antigravity CLI over ACP, with streamed text and tools, per-action approvals, on-demand discovery and invocation of enabled Nimbalyst, extension, and developer tools, sibling-session spawning and messaging, coordinator sessions and read- or write-scoped child sessions, inline metadata and tracker results, interactive forms and commit proposals, image and document attachments, and conversation resume. Sessions saved or spawned with a former desktop language-server model id run on the CLI at the matching model and effort.
 - Gemini command and skill autocomplete for explicit workspace and extension workflows; native Antigravity CLI commands are discovered from the running session.
 - OpenCode (CLI 1.x and 2.x), with slash commands, Compact, agent roles, and a model picker populated from the user's connected accounts
@@ -648,7 +648,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - AI usage report with historical graph and activity heatmap
 - Year in Review report (Window -> Year in Review) with cross-agent activity grid (colored by dominant agent or classic green/blue), monthly profanity/politeness trend, model scoreboard, tool breakdown, achievements, and animated GIF / Markdown export
 - Claude model-specific weekly usage percentages and reset times, including Fable
-- Weekly usage history in the Claude and Codex usage popovers: a chart of utilization across a selected week against an even-pace line, and each past week's final percentage (weekly and per-model limits, recorded locally while the app runs, kept indefinitely; weeks without a reading near their reset show as a lower bound)
+- Weekly usage history in the Claude, Codex and Gemini usage popovers: a chart of utilization across a selected week against an even-pace line, and each past week's final percentage (weekly, per-model and per-quota-group weekly limits, recorded locally while the app runs, kept indefinitely; weeks without a reading near their reset show as a lower bound)
 - Per-project usage breakdown
 - Per-tool usage tracking (local counters for built-in and MCP/extension tools) surfaced as a Tools section in the AI usage report (top tools, built-in vs MCP split, over-time, per-provider) and as a targeting signal for contextual tips; backfill from past claude-code and codex sessions
 - Developer Dashboard Renders tab for inspecting component re-render counts and causes
