@@ -205,10 +205,15 @@ function removeTempIndex(tempIndexPath: string): void {
 async function supportsLargePathspec(git: SimpleGit, paths: string[]): Promise<boolean> {
   // Leave small selections on the existing argv path without another Git process.
   if (paths.reduce((sum, file) => sum + file.length + 3, 0) < 16 * 1024) return false;
-  const version = /git version (\d+)\.(\d+)/.exec(await git.raw(['--version']));
-  if (!version) return false;
-  const [, major, minor] = version.map(Number);
-  return major > 2 || (major === 2 && minor >= 25);
+  try {
+    const version = /git version (\d+)\.(\d+)/.exec(await git.raw(['--version']));
+    if (!version) return false;
+    const [, major, minor] = version.map(Number);
+    return major > 2 || (major === 2 && minor >= 25);
+  } catch {
+    // A failed capability probe should not prevent the existing argv route.
+    return false;
+  }
 }
 
 function literalPathspecArgs(tempIndexPath: string | undefined, paths: string[]): string[] {

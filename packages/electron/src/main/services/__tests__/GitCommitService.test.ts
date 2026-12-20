@@ -95,7 +95,10 @@ describe('GitCommitService', () => {
     expect((await fs.readdir(path.join(tmpRoot, '.git'))).filter(name => name.startsWith('nimbalyst-commit-'))).toEqual([]);
   }, 30000);
 
-  it.skipIf(process.platform === 'win32')('keeps large selections working on Git before 2.25 when argv fits', async () => {
+  it.skipIf(process.platform === 'win32').each([
+    ['Git before 2.25', 'echo "git version 2.24.3"; exit 0'],
+    ['a failed version probe', 'echo "probe failed" >&2; exit 1'],
+  ])('keeps large selections working with %s when argv fits', async (_, probe) => {
     const repo = await fs.mkdtemp(path.join(os.tmpdir(), 'nim-old-git-'));
     try {
       await initScratchRepo(repo);
@@ -105,9 +108,11 @@ describe('GitCommitService', () => {
       await fs.writeFile(path.join(bin, 'git'), [
         '#!/bin/sh',
         'case "$*" in',
-        '  *--version*) echo "git version 2.24.3"; exit 0 ;;',
+        `  *--version*) ${probe} ;;`,
         '  *--pathspec-from-file*) echo "error: unknown option pathspec-from-file" >&2; exit 129 ;;',
         'esac',
+        // simple-git rejects config paths in its input env. Pin them inside the shim.
+        'export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null',
         'PATH="$ORIGINAL_PATH" exec git "$@"',
       ].join('\n'), { mode: 0o755 });
       const env = gitSandboxEnv(os.tmpdir(), { pinConfigPaths: false });
