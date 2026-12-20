@@ -43,6 +43,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     fs.appendFileSync(process.env.COPILOT_ACP_TEST_METHOD_LOG, `${process.pid} ${message.method}\n`, 'utf8');
   }
 
+  if (process.env.COPILOT_ACP_TEST_EXIT_ON === message.method) process.exit(17);
   const result = message.method === 'session/new'
     ? { sessionId: 'mock-copilot-session' }
     : {};
