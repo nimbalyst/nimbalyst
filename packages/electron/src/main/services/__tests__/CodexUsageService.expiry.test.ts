@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * Regression tests for the Codex usage rate-limit expiry filter (#120).
  *

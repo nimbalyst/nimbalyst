@@ -13,11 +13,7 @@ import { useAtomValue } from 'jotai';
 import { UsageRingTimeMarker } from '../UsageRingTimeMarker';
 import { UsagePopover } from './UsagePopover';
 import { USAGE_PROVIDER_UI } from './usageProviders';
-import {
-  formatResetTime,
-  isUsageSnapshotVisible,
-  providerUsageAtom,
-} from '../../store/atoms/providerUsageAtoms';
+import { formatResetTime, providerUsageAtom } from '../../store/atoms/providerUsageAtoms';
 import { refreshProviderUsage } from '../../store/listeners/providerUsageListeners';
 import {
   ringMeter,
@@ -69,7 +65,7 @@ export const UsageIndicator: React.FC<{ provider: UsageProviderId; className?: s
     await refreshProviderUsage(provider);
   }, [provider]);
 
-  if (!isUsageSnapshotVisible(snapshot)) {
+  if (!ui.isVisible(snapshot)) {
     return null;
   }
 

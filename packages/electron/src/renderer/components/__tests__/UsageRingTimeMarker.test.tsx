@@ -68,7 +68,9 @@ describe('gutter elapsed markers', () => {
   });
   it('advances while mounted and disappears after the reset', () => {
     showClaude(reset(30_000));
-    expect(screen.getByTestId('claude-usage-time-marker')).toBeTruthy();
+    // 30 seconds before the session resets the tick sits just short of twelve o'clock.
+    expect(Number(screen.getByTestId('claude-usage-time-marker').getAttribute('x1'))).toBeCloseTo(26.5, 1);
+    expect(Number(screen.getByTestId('claude-usage-time-marker').getAttribute('y1'))).toBeLessThan(16);
     act(() => vi.advanceTimersByTime(30_000));
     expect(screen.queryByTestId('claude-usage-time-marker')).toBeNull();
   });

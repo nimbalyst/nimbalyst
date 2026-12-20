@@ -165,7 +165,11 @@ export const UsagePopover: React.FC<UsagePopoverProps> = ({ provider, anchorRef,
 
         <div className="px-4 py-3 select-text">
           {snapshot.error && meters.length === 0 ? (
-            <div className="text-[13px] text-nim-error">{snapshot.error}</div>
+            <>
+              <div className="text-[13px] text-nim-error">{snapshot.error}</div>
+              {/* Provider detail can carry recovery for the error, so it renders here too. */}
+              {Extras && <Extras snapshot={snapshot} />}
+            </>
           ) : (
             <>
               {/* Stale meters kept after a failed read: say why they may be old. */}

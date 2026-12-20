@@ -67,17 +67,14 @@ export function normalizeProviderUsageSnapshot(raw: unknown): ProviderUsageSnaps
 }
 
 /**
- * Whether the gutter shows the indicator: any meter, an error (so the reason
- * is one click away), or provider detail worth opening. Hidden before the
- * first read and when the provider's tool is not installed.
+ * Default rule for whether the gutter shows a provider's indicator: any meter,
+ * or an error (so the reason is one click away). Hidden before the first read
+ * and when the provider's tool is not installed. A provider whose detail lives
+ * outside its meters extends this in its `USAGE_PROVIDER_UI` entry.
  */
-export function isUsageSnapshotVisible(snapshot: ProviderUsageSnapshot | null): boolean {
+export function hasUsageMetersOrError(snapshot: ProviderUsageSnapshot | null): boolean {
   if (!snapshot || snapshot.notInstalled) return false;
-  const codex = snapshot.extras?.codex;
-  return Boolean(snapshot.error)
-    || snapshot.meters.length > 0
-    || (codex?.rateLimitResetCredits?.availableCount ?? 0) > 0
-    || (codex?.tokenUsage?.totalTokens ?? 0) > 0;
+  return Boolean(snapshot.error) || snapshot.meters.length > 0;
 }
 
 /** Time until reset as "2d 3h", "4h 10m" or "12m". */

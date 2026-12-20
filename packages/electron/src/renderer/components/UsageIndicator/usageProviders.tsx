@@ -8,6 +8,7 @@
 import React from 'react';
 import type { ProviderUsageSnapshot, UsageProviderId } from '../../../shared/providerUsage';
 import { CodexUsageExtras } from './CodexUsageExtras';
+import { hasUsageMetersOrError } from '../../store/atoms/providerUsageAtoms';
 
 export interface UsageProviderUi {
   provider: UsageProviderId;
@@ -19,8 +20,18 @@ export interface UsageProviderUi {
   statusPage?: { label: string; url: string };
   /** Ask main for a read each time the popover opens (Gemini has no poll). */
   refreshOnOpen?: boolean;
-  /** Provider-only detail, rendered after the meters. */
+  /** Provider-only detail, rendered after the meters, and also beside an error when there are no meters. */
   Extras?: React.FC<{ snapshot: ProviderUsageSnapshot }>;
+  /** Whether the gutter shows the indicator for this snapshot (null before the first read). */
+  isVisible: (snapshot: ProviderUsageSnapshot | null) => boolean;
+}
+
+/** Codex also shows with no limit windows when it has reset credits or token usage to report. */
+function isCodexUsageVisible(snapshot: ProviderUsageSnapshot | null): boolean {
+  if (hasUsageMetersOrError(snapshot)) return true;
+  const codex = snapshot?.extras?.codex;
+  return !!snapshot && !snapshot.notInstalled
+    && ((codex?.rateLimitResetCredits?.availableCount ?? 0) > 0 || (codex?.tokenUsage?.totalTokens ?? 0) > 0);
 }
 
 export const USAGE_PROVIDER_UI: Record<UsageProviderId, UsageProviderUi> = {
@@ -30,6 +41,7 @@ export const USAGE_PROVIDER_UI: Record<UsageProviderId, UsageProviderUi> = {
     gutterItemId: 'claude-usage',
     icon: { provider: 'claude-code', className: 'text-amber-500' },
     statusPage: { label: 'Anthropic Status Page', url: 'https://status.anthropic.com' },
+    isVisible: hasUsageMetersOrError,
   },
   codex: {
     provider: 'codex',
@@ -38,6 +50,7 @@ export const USAGE_PROVIDER_UI: Record<UsageProviderId, UsageProviderUi> = {
     icon: { provider: 'openai-codex', className: 'text-emerald-500' },
     statusPage: { label: 'OpenAI Status Page', url: 'https://status.openai.com' },
     Extras: CodexUsageExtras,
+    isVisible: isCodexUsageVisible,
   },
   gemini: {
     provider: 'gemini',
@@ -45,5 +58,6 @@ export const USAGE_PROVIDER_UI: Record<UsageProviderId, UsageProviderUi> = {
     gutterItemId: 'gemini-usage',
     icon: { provider: 'gemini', className: 'text-blue-500' },
     refreshOnOpen: true,
+    isVisible: hasUsageMetersOrError,
   },
 };

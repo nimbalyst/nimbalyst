@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { isUsageSnapshotVisible, normalizeProviderUsageSnapshot } from '../providerUsageAtoms';
+import { normalizeProviderUsageSnapshot } from '../providerUsageAtoms';
+import { USAGE_PROVIDER_UI } from '../../../components/UsageIndicator/usageProviders';
 import { geminiUsageSnapshot } from '../../../../shared/geminiUsage';
 
 describe('normalizeProviderUsageSnapshot', () => {
@@ -35,17 +36,25 @@ describe('normalizeProviderUsageSnapshot', () => {
   });
 });
 
-describe('isUsageSnapshotVisible', () => {
+describe('indicator visibility per provider', () => {
+  const { claude, codex, gemini } = USAGE_PROVIDER_UI;
+
+  it('hides every provider before the first read', () => {
+    for (const ui of [claude, codex, gemini]) expect(ui.isVisible(null)).toBe(false);
+  });
+
   it('hides Gemini without agy, and shows it for an error or any bucket', () => {
-    expect(isUsageSnapshotVisible(geminiUsageSnapshot({ groups: [], available: false, lastUpdated: 0, notInstalled: true, error: 'Install' }))).toBe(false);
-    expect(isUsageSnapshotVisible(geminiUsageSnapshot({ groups: [], available: false, lastUpdated: 0, error: 'Sign in' }))).toBe(true);
-    expect(isUsageSnapshotVisible(geminiUsageSnapshot({ groups: [{ name: 'G', buckets: [{ window: 'weekly', name: 'Weekly', remainingFraction: 1, resetsAt: null }] }], available: true, lastUpdated: 1 }))).toBe(true);
+    expect(gemini.isVisible(geminiUsageSnapshot({ groups: [], available: false, lastUpdated: 0, notInstalled: true, error: 'Install' }))).toBe(false);
+    expect(gemini.isVisible(geminiUsageSnapshot({ groups: [], available: false, lastUpdated: 0, error: 'Sign in' }))).toBe(true);
+    expect(gemini.isVisible(geminiUsageSnapshot({ groups: [{ name: 'G', buckets: [{ window: 'weekly', name: 'Weekly', remainingFraction: 1, resetsAt: null }] }], available: true, lastUpdated: 1 }))).toBe(true);
   });
 
   it('shows Codex with no limit windows only when it has reset credits or token usage', () => {
     const empty = { provider: 'codex' as const, meters: [], ringMeterId: null, lastUpdated: 1 };
-    expect(isUsageSnapshotVisible(empty)).toBe(false);
-    expect(isUsageSnapshotVisible({ ...empty, extras: { codex: { limits: [], rateLimitResetCredits: { availableCount: 1, credits: null } } } })).toBe(true);
-    expect(isUsageSnapshotVisible({ ...empty, extras: { codex: { limits: [], tokenUsage: { totalTokens: 10, lastTokens: null } } } })).toBe(true);
+    expect(codex.isVisible(empty)).toBe(false);
+    expect(codex.isVisible({ ...empty, error: 'No Codex usage data found.' })).toBe(true);
+    expect(codex.isVisible({ ...empty, extras: { codex: { limits: [], rateLimitResetCredits: { availableCount: 1, credits: null } } } })).toBe(true);
+    expect(codex.isVisible({ ...empty, extras: { codex: { limits: [], tokenUsage: { totalTokens: 10, lastTokens: null } } } })).toBe(true);
+    expect(codex.isVisible({ ...empty, extras: { codex: { limits: [], tokenUsage: { totalTokens: 0, lastTokens: null } } } })).toBe(false);
   });
 });

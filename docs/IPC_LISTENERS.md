@@ -128,8 +128,6 @@ packages/electron/src/renderer/store/
   listeners/
     aiCommandListeners.ts
     appCommandListeners.ts
-    claudeUsageListeners.ts
-    codexUsageListeners.ts
     dbMigrationListeners.ts
     fileChangeListeners.ts
     fileStateListeners.ts
@@ -140,6 +138,7 @@ packages/electron/src/renderer/store/
     notificationListeners.ts
     openAICodexAuthListeners.ts
     permissionListeners.ts
+    providerUsageListeners.ts
     sessionListListeners.ts
     sessionTranscriptListeners.ts
     soundListeners.ts

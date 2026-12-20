@@ -170,4 +170,13 @@ describe('usage popover elapsed time', () => {
     expect(screen.getByText('Usage detected, but Codex limits are unavailable in recent session data.')).not.toBeNull();
     expect(screen.getByText('2 full resets available')).not.toBeNull();
   });
+
+  it('renders provider detail beside an error that has no meters', () => {
+    renderPopover({
+      provider: 'codex', meters: [], ringMeterId: null, lastUpdated: 1, error: 'Sign in again',
+      extras: { codex: { limits: [], rateLimitResetCredits: { availableCount: 1, credits: null } } },
+    });
+    expect(screen.getByText('Sign in again')).not.toBeNull();
+    expect(screen.getByText('1 full reset available')).not.toBeNull();
+  });
 });
