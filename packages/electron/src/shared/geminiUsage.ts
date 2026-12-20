@@ -54,7 +54,7 @@ function groupSlug(name: string): string {
 }
 
 /**
- * Adapter to the provider-neutral snapshot. One meter per bucket, id
+ * Adapter to the provider-neutral snapshot. One meter per bucket, history id
  * `gemini:<group-slug>:<window>`; the weekly ids are stored in usage-history
  * and must not change. Stale groups stay alongside the error. The ring shows
  * the most-used bucket.
@@ -66,18 +66,23 @@ export function geminiUsageSnapshot(usage: GeminiUsageData): ProviderUsageSnapsh
     const slug = groupSlug(group.name);
     for (const bucket of group.buckets ?? []) {
       const known = WINDOWS[bucket.window];
-      let id = `gemini:${slug}:${bucket.window}`;
-      if (seen.has(id)) id = `${id}:${bucket.name}`;
+      // The history id never changes; a repeated group/window (or two group
+      // names with one slug) folds into one record, as before. Only the
+      // snapshot id, which the ring and the popover key on, is made unique.
+      const historyId = `gemini:${slug}:${bucket.window}`;
+      let id = historyId;
+      for (let n = 2; seen.has(id); n++) id = `${historyId}#${n}`;
       seen.add(id);
       meters.push({
         id,
+        ...(id !== historyId ? { historyId } : {}),
         label: known?.label ?? bucket.name,
         group: { name: group.name, ...(group.description ? { description: group.description } : {}) },
         windowMs: known?.ms ?? null,
         utilization: Math.max(0, Math.min(100, (1 - bucket.remainingFraction) * 100)),
         resetsAt: bucket.resetsAt,
         showRemaining: true,
-        ...(slug === 'gemini-models' && bucket.window === 'weekly' ? { primary: true } : {}),
+        ...(historyId === 'gemini:gemini-models:weekly' ? { primary: true } : {}),
       });
     }
   }

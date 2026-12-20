@@ -160,4 +160,48 @@ describe('weekly usage history', () => {
       ['gemini:claude-and-gpt-models:weekly', 1],
     ]);
   });
+
+  it('folds repeated Gemini group/window buckets into the stored record, in either bucket order', () => {
+    const id = 'gemini:gemini-models:weekly';
+    const old: UsageWeekRecord = { meter: id, label: 'Gemini Models · Weekly', utilization: 10, resetsAt: RESET_1, lastSeenAt: reset1Ms - 3 * DAY, points: [[reset1Ms - 3 * DAY, 10]] };
+    const group = (first: number, second: number) => ({
+      available: true, lastUpdated: 1,
+      groups: [{ name: 'Gemini Models', buckets: [
+        { window: 'weekly', name: 'Pro weekly', remainingFraction: 1 - first / 100, resetsAt: RESET_1 },
+        { window: 'weekly', name: 'Flash weekly', remainingFraction: 1 - second / 100, resetsAt: RESET_1 },
+      ] }],
+    });
+    const snapshot = geminiUsageSnapshot(group(20, 40));
+    // The snapshot keeps both buckets apart for the ring and the popover...
+    expect(new Set(snapshot.meters.map(m => m.id)).size).toBe(2);
+    // ...but both record under the one stored id; the last one wins, as before.
+    let records = recordUsageWeekSamples([old], usageWeekSamples(snapshot), reset1Ms - 2 * DAY);
+    expect(records.map(r => [r.meter, r.utilization])).toEqual([[id, 40]]);
+    records = recordUsageWeekSamples(records, usageWeekSamples(geminiUsageSnapshot(group(40, 20))), reset1Ms - DAY);
+    expect(records.map(r => [r.meter, r.utilization])).toEqual([[id, 20]]);
+    expect(records[0].points?.[0]).toEqual([reset1Ms - 3 * DAY, 10]);
+  });
+
+  it('charts the account-wide meter first from legacy records alone, with no new reading', () => {
+    const now = Date.parse(RESET_2) + HOUR;
+    const legacy = (meter: string, label: string, resetsAt: string): UsageWeekRecord =>
+      ({ meter, label, utilization: 30, resetsAt, lastSeenAt: Date.parse(resetsAt) - HOUR });
+    // Each model limit resets a moment before its provider's account-wide limit.
+    const records = [
+      legacy('codex:spark:primary', 'Spark · Weekly', '2026-10-27T16:00:00Z'),
+      legacy('codex:codex:secondary', 'Weekly', RESET_1),
+      legacy('claude:model:fable', 'Fable (Weekly)', '2026-10-27T16:00:00Z'),
+      legacy('claude:weekly', 'Weekly', RESET_1),
+      legacy('gemini:claude-and-gpt-models:weekly', 'Claude and GPT models · Weekly', '2026-10-27T16:00:00Z'),
+      legacy('gemini:gemini-models:weekly', 'Gemini Models · Weekly', RESET_1),
+    ];
+    for (const provider of ['codex', 'claude', 'gemini']) {
+      const meters = usageWeeksByMeter(records.filter(r => r.meter.startsWith(`${provider}:`)), now);
+      expect(meters.map(m => m.meter)).toEqual({
+        codex: ['codex:codex:secondary', 'codex:spark:primary'],
+        claude: ['claude:weekly', 'claude:model:fable'],
+        gemini: ['gemini:gemini-models:weekly', 'gemini:claude-and-gpt-models:weekly'],
+      }[provider]);
+    }
+  });
 });

@@ -30,6 +30,12 @@ export interface UsageMeter {
    * `usage-history` store under this id, so it must never change.
    */
   id: string;
+  /**
+   * Id the weekly history records this meter under, when it differs from `id`.
+   * Several meters may share one; their readings fold into one record, the
+   * last meter in order winning, as the history did before meters had ids.
+   */
+  historyId?: string;
   /** Row title, e.g. "Weekly", "Fable (Weekly)", "GPT-5 · Weekly". */
   label: string;
   /** Second line, e.g. "7-day window". */
@@ -107,6 +113,17 @@ export interface ProviderUsageSnapshot {
   /** Recorded weekly readings, attached by the main process; see shared/usageHistory.ts. */
   weeklyHistory?: UsageWeekRecord[];
   extras?: ProviderUsageExtras;
+}
+
+/**
+ * Weekly history records written before `primary` was stored carry only their
+ * meter id. These are the adapters' account-wide meters (claudeUsageSnapshot,
+ * codexUsageSnapshot, geminiUsageSnapshot), so a legacy-only history still
+ * charts the account-wide meter first. New providers set `primary` instead of
+ * adding here.
+ */
+export function isLegacyPrimaryUsageMeterId(meterId: string): boolean {
+  return meterId === 'claude:weekly' || meterId.startsWith('codex:codex:') || meterId === 'gemini:gemini-models:weekly';
 }
 
 /** Ring and text color for a percent used. */

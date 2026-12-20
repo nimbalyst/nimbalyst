@@ -8,7 +8,7 @@
  * its reset is a lower bound and is marked partial.
  */
 
-import { SEVEN_DAY_MS, type ProviderUsageSnapshot } from './providerUsage';
+import { SEVEN_DAY_MS, isLegacyPrimaryUsageMeterId, type ProviderUsageSnapshot } from './providerUsage';
 
 export interface UsageWeekSample {
   /** Stable id for the limit, e.g. `claude:weekly` or `codex:codex:secondary`. */
@@ -108,7 +108,7 @@ export function usageWeeksByMeter(
       byMeter.set(record.meter, history);
     }
     history.label = record.label;
-    if (record.primary) history.primary = true;
+    if (record.primary || isLegacyPrimaryUsageMeterId(record.meter)) history.primary = true;
     const inProgress = resetMs > now;
     history.weeks.push({
       ...record,
@@ -128,7 +128,7 @@ const WEEK_TOLERANCE_MS = SEVEN_DAY_MS * 0.05;
 
 /**
  * The snapshot's weekly meters as history samples. Every meter whose window is
- * a week (within 5%) is recorded under its meter id, labelled with its group
+ * a week (within 5%) is recorded under its history id, labelled with its group
  * when it has one. A snapshot with an error records nothing, including the
  * stale meters a provider keeps next to the error.
  */
@@ -137,7 +137,7 @@ export function usageWeekSamples(snapshot: ProviderUsageSnapshot): UsageWeekSamp
   return snapshot.meters
     .filter(meter => meter.windowMs !== null && Math.abs(meter.windowMs - SEVEN_DAY_MS) <= WEEK_TOLERANCE_MS)
     .map(meter => ({
-      meter: meter.id,
+      meter: meter.historyId ?? meter.id,
       label: meter.group ? `${meter.group.name} · ${meter.label}` : meter.label,
       utilization: meter.utilization,
       resetsAt: meter.resetsAt,
