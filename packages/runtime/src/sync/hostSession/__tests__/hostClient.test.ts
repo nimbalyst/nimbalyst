@@ -413,6 +413,56 @@ describe('outbox drain', () => {
     expect(submits).toEqual(['p-busy', 'p-busy']);
     expect(c.store.listOutbox()).toEqual([]);
   });
+
+  it('keeps a prompt and a create the host refused until the person fixes the cause, then sends them on Send again', async () => {
+    // The shape of collab-protocol's providerNotSignedInReply.json fixture.
+    const signedOut = { code: 'providerNotSignedIn', message: 'openai-codex is not signed in on this host.', retry: 'afterState', provider: 'openai-codex', detail: 'Run `codex login` on devbox.' };
+    let signedIn = false;
+    const seen: string[] = [];
+    const hosts: Array<ReturnType<typeof scriptedHost>> = [];
+    const connect = async () => {
+      const host = scriptedHost((frame, pipe) => {
+        if (frame.type !== 'submitPrompt' && frame.type !== 'createSession') return;
+        const f = frame as unknown as { reqId: string; promptId?: string; requestId?: string; text?: string; initialPrompt?: { text: string } };
+        seen.push(`${frame.type} ${f.promptId ?? f.requestId} ${f.text ?? f.initialPrompt?.text}`);
+        if (!signedIn) { pipe.send({ type: 'reply', reqId: f.reqId, ok: false, error: signedOut } as unknown as HostFrame); return; }
+        pipe.send({ type: 'reply', reqId: f.reqId, ok: true, result: frame.type === 'submitPrompt' ? { promptId: f.promptId, status: 'queued', duplicate: false } : { sessionId: 's-new', created: true, initialPromptId: 'ip-1' } } as HostFrame);
+      });
+      hosts.push(host);
+      return host.pair.client;
+    };
+    const c = makeClient(connect);
+    c.client.start();
+    await c.client.whenReady();
+    const submitted = c.client.submitPrompt({ sessionId: 's1', text: 'fix the test', promptId: 'p-1' });
+    const created = c.client.createSession({ requestId: 'c-1', projectId: 'prj', provider: 'openai-codex', initialPrompt: { text: 'start here' } } as never);
+    for (const [promise, id] of [[submitted, 'p-1'], [created, 'c-1']] as const) {
+      await expect(promise).rejects.toMatchObject({ name: 'HostOutboxUnconfirmedError', id, state: 'refused', refusal: { code: 'providerNotSignedIn', retry: 'afterState', detail: 'Run `codex login` on devbox.' } });
+    }
+    // The host stored nothing, so the client's store is the only copy: kept, with its id and body.
+    expect(c.store.listOutbox()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'p-1', state: 'refused', request: expect.objectContaining({ text: 'fix the test' }), refusal: expect.objectContaining({ code: 'providerNotSignedIn' }) }),
+      expect.objectContaining({ id: 'c-1', state: 'refused', request: expect.objectContaining({ initialPrompt: { text: 'start here' } }) }),
+    ]));
+    expect(c.events.filter((event) => event.type === 'outboxFailed')).toEqual([]);
+    expect(c.events.filter((event) => event.type === 'outboxNeedsUser').map((event) => (event as { entry: { id: string } }).entry.id)).toEqual(['p-1', 'c-1']);
+
+    // A reconnect does not send either by itself, and repeating the submission is told the refusal again.
+    const readyAgain = nextEvent(c.client, (event) => event.type === 'status' && event.status.state === 'ready');
+    hosts[0]!.pair.host.close();
+    await readyAgain;
+    await settle();
+    await expect(c.client.submitPrompt({ sessionId: 's1', text: 'fix the test', promptId: 'p-1' })).rejects.toMatchObject({ state: 'refused' });
+    expect(seen).toEqual(['submitPrompt p-1 fix the test', 'createSession c-1 start here']);
+
+    // Fixed on the host: Send again sends each once, with the same id and body.
+    signedIn = true;
+    await expect(c.client.sendAgain('p-1')).resolves.toEqual({ promptId: 'p-1', status: 'queued', duplicate: false });
+    await expect(c.client.sendAgain('c-1')).resolves.toMatchObject({ sessionId: 's-new', initialPromptId: 'ip-1' });
+    expect(seen.slice(2)).toEqual(['submitPrompt p-1 fix the test', 'createSession c-1 start here']);
+    expect(c.store.listOutbox()).toEqual([]);
+    c.client.close();
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1156,7 +1206,7 @@ interface XCaller {
   label: string; op: XOp; id?: string; at: number; terminalAtCall: boolean;
   /** A submit, create or answer reusing an id in the outbox: `conflict` with another body, or the state of the entry it repeats. */
   reuse?: 'conflict' | OutboxEntry['state'];
-  settled?: { ok: boolean; value?: unknown; error?: { name?: string; message?: string; reason?: { code: string }; state?: string; error?: { code: string } }; at: number };
+  settled?: { ok: boolean; value?: unknown; error?: { name?: string; message?: string; reason?: { code: string }; state?: string; error?: { code: string }; refusal?: { retry?: string } }; at: number };
 }
 interface XDb {
   hostId: string; boot: number; rev: number; recorded: Map<string, { closed?: boolean }>; rows: Map<string, HostTranscriptEntry[]>;
@@ -1183,7 +1233,14 @@ function describeEvent(event: HostClientEvent): string {
   }
 }
 
-async function explore(seed: number, steps: number): Promise<{ violations: XViolation[]; trace: string[] }> {
+/**
+ * A fixed opening the random run cannot skip: an entry the host refused with
+ * afterState, the host restarting under it, and (unless `closeOn` is null) a
+ * listener closing the client from inside that restart's events.
+ */
+interface XPinned { closeOn: 'hostRestarted' | 'reconnecting' | 'ready' | null }
+
+async function explore(seed: number, steps: number, pinned?: XPinned): Promise<{ violations: XViolation[]; trace: string[] }> {
   const rng = mulberry32(seed);
   const chance = (p: number) => rng() < p;
   const pick = <T,>(items: readonly T[]): T => items[Math.floor(rng() * items.length)];
@@ -1233,11 +1290,17 @@ async function explore(seed: number, steps: number): Promise<{ violations: XViol
   const terminated = new Set<string>();
   const lastSentBoot = new Map<string, string>();
   const resendAllowed = new Set<string>();
+  /** Entries the host refused with afterState: never sent again without Send again. */
+  const refused = new Set<string>();
   const sessionOpen = new Map<string, boolean>();
   const unavailable = new Set<string>();
   const innerOf = new Map<HostClientStore, MemoryHostClientStore>();
   let clientFrames = 0;
   let refusedHello: 'updateHost' | 'updateClient' | null = null;
+  /** The pinned opening: this operation is refused as signed out. */
+  let forceRefusal: string | null = null;
+  /** While the pinned opening runs, the random re-entrant listener stays out of it. */
+  let openingRunning = Boolean(pinned);
   // Some seeds get a host that is busy most of the time, to reach the send bound.
   const busyRate = chance(0.3) ? 0.6 : 0.2;
   /** The body each submit or create id was first given, to check what goes on the wire. */
@@ -1340,6 +1403,10 @@ async function explore(seed: number, steps: number): Promise<{ violations: XViol
   }
 
   function opReply(db: XDb, frame: AnyFrame, good: boolean): HostFrame {
+    if (forceRefusal !== null && opId(frame) === forceRefusal) {
+      forceRefusal = null;
+      return refuse(frame.reqId, { code: 'providerNotSignedIn', message: 'openai-codex is not signed in on this host.', retry: 'afterState', provider: 'openai-codex' });
+    }
     if (!good && rng() < busyRate) return busyReply(frame.reqId);
     const r = good ? 1 : rng();
     const was = db.recorded.has(opId(frame));
@@ -1352,6 +1419,10 @@ async function explore(seed: number, steps: number): Promise<{ violations: XViol
     }
     // A backend that threw: the responder's `internal`, retry after reading state.
     if (!was && r < 0.31) return refuse(frame.reqId, { code: 'internal', message: 'threw', retry: 'afterState' });
+    // A provider signed out or not installed: nothing stored, try again after the person fixes it.
+    if (!was && frame.type !== 'answerDecision' && r < 0.4) {
+      return refuse(frame.reqId, { code: r < 0.36 ? 'providerNotSignedIn' : 'providerUnsupported', message: 'openai-codex is not signed in on this host.', retry: 'afterState', provider: 'openai-codex' });
+    }
     return okFor(db, frame);
   }
 
@@ -1473,12 +1544,12 @@ async function explore(seed: number, steps: number): Promise<{ violations: XViol
     waiter.resolve(wrapped);
   }
 
-  function closeFromHost(conn: XConn): void {
+  function closeFromHost(conn: XConn, forced?: 'restart'): void {
     // Some held operations were processed and their replies lost.
     for (const frame of conn.held as AnyFrame[]) if (isOp(frame) && chance(0.5)) okFor(conn.db, frame);
     conn.held.length = 0;
     const r = rng();
-    const world = r < 0.25 ? 'restart' : r < 0.3 ? 'replace' : 'drop';
+    const world = forced ?? (r < 0.25 ? 'restart' : r < 0.3 ? 'replace' : 'drop');
     if (world === 'restart') conn.db.boot += 1;
     if (world === 'replace') serving = serving.hostId === 'host-b' ? dbs.get('host-c')! : dbs.get('host-b')!;
     note(`host closes pipe ${conn.n} (${world})`);
@@ -1492,6 +1563,8 @@ async function explore(seed: number, steps: number): Promise<{ violations: XViol
     clientFrames += 1;
     if (isOp(frame)) {
       const id = opId(frame);
+      if (refused.has(opId(frame)) && !resendAllowed.has(id)) violate('refusedSentBySelf', `${id} was refused afterState and sent without Send again`);
+      refused.delete(id);
       lastWire.set(id, ++seq);
       busyWait.delete(id);
       const prev = lastSentBoot.get(id);
@@ -1543,6 +1616,14 @@ async function explore(seed: number, steps: number): Promise<{ violations: XViol
       const id = event.entry.id;
       if (terminated.has(id)) violate('outcomeAfterOutcome', `${event.type} for ${id}`);
       if (event.type !== 'outboxNeedsUser') terminated.add(id);
+      // A refusal to retry after the state changes stored nothing; ending the entry loses the request.
+      if (event.type === 'outboxFailed' && event.error.retry === 'afterState') violate('refusalDropped', `${id} ended by an afterState ${event.error.code}`);
+      if (event.type === 'outboxNeedsUser' && event.entry.state === 'refused') {
+        refused.add(id);
+        // The host stored nothing: the store must hold the whole request, as given.
+        const kept = innerOf.get(current)!.listOutbox().find((entry) => entry.id === id);
+        if (!kept || kept.state !== 'refused' || !kept.refusal || !isDeepStrictEqual(kept.request, event.entry.request)) violate('refusalLost', `${id} refused but not kept as it was given`);
+      }
       log.push({ kind: 'outbox', id, event });
       const result = event.type === 'outboxResolved' ? event.result as { outcome?: string; decisionId?: string; answerId?: string } : null;
       if (result?.decisionId && result.answerId && (result.outcome === 'applied' || result.outcome === 'appliedUnconfirmed')) {
@@ -1574,7 +1655,8 @@ async function explore(seed: number, steps: number): Promise<{ violations: XViol
       // Told at once what the entry already says; an answer gets it as its outcome.
       if (caller.op === 'answer') {
         const outcome = (s.value as { outcome?: string } | undefined)?.outcome;
-        if (!s.ok || outcome !== (caller.reuse === 'notConfirmed' ? 'notConfirmed' : 'notRecorded')) bad(`expected the entry's ${caller.reuse} outcome`);
+        const want = caller.reuse === 'notConfirmed' || caller.reuse === 'refused' ? caller.reuse : 'notRecorded';
+        if (!s.ok || outcome !== want) bad(`expected the entry's ${caller.reuse} outcome`);
         return;
       }
       if (s.ok || e?.name !== 'HostOutboxUnconfirmedError' || e.state !== caller.reuse) bad(`expected the entry's ${caller.reuse} refusal`);
@@ -1597,11 +1679,13 @@ async function explore(seed: number, steps: number): Promise<{ violations: XViol
     if (event.type === 'outboxFailed') { if (s.ok || e?.name !== 'HostRequestError' || e.error?.code !== event.error.code) bad(`expected failure ${event.error.code}`); return; }
     if (event.entry.op === 'answerDecision') {
       const outcome = (s.value as { outcome?: string } | undefined)?.outcome;
-      if (!s.ok || (outcome !== 'notConfirmed' && outcome !== 'notRecorded')) bad('expected a needs-user outcome');
+      const allowed = event.entry.state === 'refused' ? ['refused'] : ['notConfirmed', 'notRecorded'];
+      if (!s.ok || !allowed.includes(outcome ?? '')) bad('expected a needs-user outcome');
       return;
     }
-    const want = event.entry.state === 'notConfirmed' ? 'notConfirmed' : 'needsUser';
+    const want = event.entry.state === 'notConfirmed' ? 'notConfirmed' : event.entry.state === 'refused' ? 'refused' : 'needsUser';
     if (s.ok || e?.name !== 'HostOutboxUnconfirmedError' || e.state !== want) bad(`expected ${want}`);
+    if (want === 'refused' && e?.refusal?.retry !== 'afterState') bad('a refused entry names its refusal');
   }
 
   function track(op: XOp, run: () => Promise<unknown>, id?: string, reuse?: XCaller['reuse']): void {
@@ -1693,6 +1777,7 @@ async function explore(seed: number, steps: number): Promise<{ violations: XViol
   if (chance(0.5)) {
     note('listener calls back into the client');
     c.onEvent((event) => {
+      if (openingRunning) return;
       const transition = event.type === 'status' || event.type === 'hostRestarted' || event.type === 'epochChanged';
       // A person pressing Send again the moment an entry needs them is the
       // likeliest re-entry; give it its own weight.
@@ -1751,6 +1836,7 @@ async function explore(seed: number, steps: number): Promise<{ violations: XViol
 
   c.start();
   if (chance(0.6)) doOpen('s1');
+  if (pinned) await pinnedOpening(pinned);
   for (step = 1; step <= steps; step++) {
     for (const conn of conns) if (conn.host.closed) conn.held.length = 0;
     const live = conns.filter((conn) => !conn.host.closed);
@@ -1847,6 +1933,62 @@ async function explore(seed: number, steps: number): Promise<{ violations: XViol
     chosen[1]();
     await drain();
     checkStep();
+  }
+
+  async function pinnedOpening({ closeOn }: XPinned): Promise<void> {
+    note(`-- pinned: refused entry, host restart, close inside ${closeOn ?? 'nothing'} --`);
+    /** Accept, answer well and fire due timers until `until` holds or nothing is left to do. */
+    const settleWell = async (until: () => boolean) => {
+      for (let i = 0; i < 40 && !until(); i++) {
+        for (const conn of conns) if (conn.host.closed) conn.held.length = 0;
+        const conn = conns.find((candidate) => !candidate.host.closed && candidate.held.length > 0);
+        if (connects.length > 0) acceptConnect();
+        else if (conn) answer(conn, conn.held.shift()!, true);
+        else if (liveTimers().length > 0) fireNextTimer();
+        else break;
+        await drain();
+        checkStep();
+      }
+    };
+    await settleWell(() => c.status().state === 'ready');
+    if (c.status().state !== 'ready') { violate('pinnedNotReached', `not ready before the submit: ${c.status().state}`); openingRunning = false; return; }
+
+    // 1. A submit the host refuses as signed out: kept, refused, not sent again.
+    doSubmit();
+    const id = [...bodies.keys()].at(-1)!;
+    forceRefusal = id;
+    await drain();
+    await settleWell(() => refused.has(id));
+    const refusedEntry = () => innerOf.get(current)!.listOutbox().find((entry) => entry.id === id);
+    if (!refused.has(id) || refusedEntry()?.state !== 'refused') { violate('pinnedNotReached', `${id} was not refused: ${refusedEntry()?.state}`); openingRunning = false; return; }
+
+    // 2. The host restarts; 3. a listener closes the client inside the restart.
+    let closedInside = false;
+    if (closeOn) {
+      c.onEvent((event) => {
+        if (closedInside) return;
+        const hit = closeOn === 'hostRestarted' ? event.type === 'hostRestarted'
+          : event.type === 'status' && event.status.state === (closeOn === 'reconnecting' ? 'connecting' : 'ready');
+        if (!hit) return;
+        closedInside = true;
+        note(`  pinned listener closes inside ${describeEvent(event)}`);
+        doClose();
+      });
+    }
+    const sendsBefore = lastWire.get(id);
+    closeFromHost(conns.at(-1)!, 'restart');
+    await drain();
+    checkStep();
+    await settleWell(() => (closeOn ? closedInside : c.status().state === 'ready' && conns.at(-1)!.bootId !== `${conns[0]!.db.hostId}-boot-1`));
+    if (closeOn && !closedInside) violate('pinnedNotReached', `no ${closeOn} after the restart`);
+    if (closeOn && c.status().state !== 'closed') violate('pinnedNotClosed', `status ${c.status().state} after the listener closed it`);
+    if (!closeOn && c.status().state !== 'ready') violate('pinnedNotReached', `not ready after the restart: ${c.status().state}`);
+    // Across the restart and the close: still refused, with its refusal and its body, and not sent again.
+    const after = refusedEntry();
+    if (!after || after.state !== 'refused' || after.refusal?.code !== 'providerNotSignedIn') violate('pinnedRefusalLost', `${id} is ${after ? after.state : 'gone'} after the restart`);
+    if (lastWire.get(id) !== sendsBefore) violate('pinnedRefusalResent', `${id} went out again by itself after the restart`);
+    note('-- pinned opening done --');
+    openingRunning = false;
   }
 
   // Quiescence: no more faults; answer everything well and let timers run.
@@ -1962,6 +2104,17 @@ describe('interleaving explorer', () => {
     expect(store.listOutbox()).toEqual([]);
     expect(c.events.filter((event) => event.type === 'outboxNeedsUser')).toEqual([]);
   });
+
+  it('keeps a refused entry through a host restart and a close from inside it, on every seed', async () => {
+    const failures: Array<{ seed: number; violations: XViolation[]; trace: string[] }> = [];
+    for (const closeOn of ['hostRestarted', 'reconnecting', 'ready', null] as const) {
+      for (let seed = 1; seed <= 10; seed++) {
+        const run = await explore(seed, 30, { closeOn });
+        if (run.violations.length > 0) failures.push({ seed, ...run });
+      }
+    }
+    expect(exploreReport(failures)).toBe('');
+  }, 60_000);
 
   it('holds the client invariants on every seed', async () => {
     const seeds = Number(process.env.HOST_CLIENT_EXPLORE_SEEDS ?? 80);

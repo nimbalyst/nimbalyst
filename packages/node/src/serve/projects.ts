@@ -5,10 +5,15 @@
  *
  * Registration is idempotent by canonical real path, so two clients that
  * register `~/src/app` and a symlink to it get the same project.
+ *
+ * The path is the host's. A client gets it back only to show where a project
+ * lives ("devbox:/srv/app"); every operation names the project by its id, and
+ * nothing on the client may treat the path as one of its own.
  */
 
 import { randomUUID } from 'node:crypto';
 import { accessSync, constants, existsSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 
 export interface RegisteredProject {
@@ -27,11 +32,45 @@ export interface ProjectRegistry {
   list(cursor: string | undefined, limit: number): { projects: RegisteredProject[]; nextCursor?: string };
 }
 
+/** Why a path could not be registered; carried on the refusal so a client can tell them apart. */
+export type ProjectPathProblem = 'notAbsolute' | 'missing' | 'notDirectory' | 'unreadable';
+
 export class ProjectPathError extends Error {
-  constructor(message: string) {
+  constructor(message: string, readonly problem: ProjectPathProblem) {
     super(message);
     this.name = 'ProjectPathError';
   }
+}
+
+/**
+ * The path as the host resolves it. `~` and `~/...` are this host's home,
+ * since a client cannot know it; anything else must be absolute.
+ */
+export function resolveHostProjectPath(inputPath: string, home: string = os.homedir()): string {
+  if (inputPath === '~') return home;
+  if (inputPath.startsWith('~/')) return path.join(home, inputPath.slice(2));
+  if (!path.isAbsolute(inputPath)) throw new ProjectPathError(`${inputPath} is not an absolute path on this host. Give the full path, or one starting with ~/.`, 'notAbsolute');
+  return inputPath;
+}
+
+/** The canonical real path of a directory this user can list, or a refusal naming the problem. */
+export function checkProjectDirectory(inputPath: string): string {
+  const resolved = resolveHostProjectPath(inputPath);
+  let real: string;
+  try {
+    real = realpathSync(resolved);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EACCES') throw new ProjectPathError(`${inputPath} cannot be read by the host's user.`, 'unreadable');
+    throw new ProjectPathError(`${inputPath} does not exist on this host.`, 'missing');
+  }
+  if (!statSync(real).isDirectory()) throw new ProjectPathError(`${inputPath} is not a directory on this host.`, 'notDirectory');
+  try {
+    accessSync(real, constants.R_OK | constants.X_OK);
+  } catch {
+    throw new ProjectPathError(`${inputPath} cannot be read by the host's user.`, 'unreadable');
+  }
+  return real;
 }
 
 const REGISTRY_FILE = 'projects.json';
@@ -55,16 +94,7 @@ export function createProjectRegistry(stateDir: string): ProjectRegistry {
 
   return {
     register(inputPath: string) {
-      if (!path.isAbsolute(inputPath)) throw new ProjectPathError('The project path must be absolute on the host.');
-      let real: string;
-      try {
-        real = realpathSync(inputPath);
-        if (!statSync(real).isDirectory()) throw new ProjectPathError(`${inputPath} is not a directory on this host.`);
-        accessSync(real, constants.R_OK | constants.X_OK);
-      } catch (error) {
-        if (error instanceof ProjectPathError) throw error;
-        throw new ProjectPathError(`${inputPath} is not a readable directory on this host.`);
-      }
+      const real = checkProjectDirectory(inputPath);
       const projects = read();
       const existing = projects.find((project) => project.path === real);
       if (existing) return { project: existing, created: false };

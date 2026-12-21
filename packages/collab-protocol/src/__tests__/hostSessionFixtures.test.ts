@@ -15,6 +15,7 @@ import {
   type HostGetOperationStatusResult,
   type HostHelloResult,
   type HostListProjectsResult,
+  type HostListProvidersResult,
   type HostListQueueResult,
   type HostListSessionsResult,
   type HostRegisterProjectResult,
@@ -70,7 +71,8 @@ const fixtures: Record<string, unknown> = {
     type: 'reply', reqId: 'r1', ok: true,
     result: {
       protocol: 1, host: { hostId: 'host_1', name: 'devbox', version: '0.1.0', bootId: 'boot_1', platform: 'linux' }, epoch,
-      capabilities: ['transcript.v1', 'projects.register', 'decisions.v1'], decisionKinds: ['askUserQuestion', 'exitPlanMode'],
+      capabilities: ['transcript.v1', 'projects.register', 'decisions.v1', 'providers.v1'], decisionKinds: ['askUserQuestion', 'exitPlanMode'],
+      providers: ['claude-code', 'openai-codex'],
       limits: { maxFrameBytes: 655360, maxOpenSessions: 8, maxPageMessages: 100, maxPageBytes: 524288 },
     },
   } satisfies Reply<HostHelloResult>,
@@ -79,6 +81,20 @@ const fixtures: Record<string, unknown> = {
     error: { code: 'protocolUnsupported', message: 'Update Nimbalyst.', retry: 'never', hostRange: { min: 2, max: 2 }, action: 'updateClient' },
   },
   'notReadyReply.json': { type: 'reply', reqId: 'r0', ok: false, error: { code: 'notReady', message: 'Send hello first.', retry: 'afterState' } },
+  'listProviders.json': { type: 'listProviders', reqId: 'r30' } satisfies Client<'listProviders'>,
+  'listProvidersReply.json': {
+    type: 'reply', reqId: 'r30', ok: true,
+    result: {
+      providers: [
+        { provider: 'claude-code', installed: true, signIn: 'unknown', checkedAt: 1797800000200 },
+        { provider: 'openai-codex', installed: true, signIn: 'notSignedIn', detail: 'Run `codex login` on devbox.', checkedAt: 1797800000200 },
+      ],
+    },
+  } satisfies Reply<HostListProvidersResult>,
+  'providerNotSignedInReply.json': {
+    type: 'reply', reqId: 'r5', ok: false,
+    error: { code: 'providerNotSignedIn', message: 'openai-codex is not signed in on this host.', retry: 'afterState', provider: 'openai-codex', detail: 'Run `codex login` on devbox.' },
+  },
   'registerProject.json': { type: 'registerProject', reqId: 'r2', requestId: 'reg-1', path: '/home/me/app' } satisfies Client<'registerProject'>,
   'registerProjectReply.json': { type: 'reply', reqId: 'r2', ok: true, result: { projectId: 'prj_1', created: true } } satisfies Reply<HostRegisterProjectResult>,
   'listProjects.json': { type: 'listProjects', reqId: 'r3', cursor: '100' } satisfies Client<'listProjects'>,

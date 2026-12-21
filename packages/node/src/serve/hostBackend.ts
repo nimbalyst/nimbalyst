@@ -24,6 +24,7 @@ import type { QueuedPromptStore } from './queuedPrompts.js';
 import type { CreateRequestRecord, HostRuntime, HostRuntimeDeps } from './hostRuntime.js';
 import { ProjectPathError, type ProjectRegistry } from './projects.js';
 import type { DecisionBroker } from './decisionBroker.js';
+import type { ProviderStatusChecker } from './providerStatus.js';
 
 /** The broker as the wire sees it. `DecisionBroker` is the production one. */
 export type HostDecisionPort = Pick<DecisionBroker, 'listOpen' | 'answerDecision' | 'getOperationStatus' | 'getDecision' | 'subscribe'>;
@@ -46,6 +47,8 @@ export interface HostSessionIndex {
   findByCreateRequest(requestId: string): string | null;
   /** The initial prompt id a create recorded with its session, if it had one. */
   initialPromptIdOf?(sessionId: string): string | null;
+  /** The provider the session was created with. */
+  providerOf?(sessionId: string): string | null;
 }
 
 /** Fan-out for "rows were committed for this session". */
@@ -143,6 +146,7 @@ export function createSqliteHostSessionIndex(db: SqliteDatabase): HostSessionInd
   const exists = db.prepare(`SELECT 1 FROM ai_sessions WHERE id = ? AND json_extract(metadata, '$.hostProjectId') IS NOT NULL`);
   const byRequest = db.prepare(`SELECT id FROM ai_sessions WHERE json_extract(metadata, '$.createRequest.requestId') = ? LIMIT 1`);
   const initialPrompt = db.prepare(`SELECT json_extract(metadata, '$.createRequest.initialPrompt.promptId') AS prompt_id FROM ai_sessions WHERE id = ?`);
+  const providerOf = db.prepare(`SELECT provider FROM ai_sessions WHERE id = ?`);
   const listAll = db.prepare(`
     SELECT id, title, provider, model, created_at, updated_at, json_extract(metadata, '$.hostProjectId') AS host_project_id
     FROM ai_sessions WHERE json_extract(metadata, '$.hostProjectId') IS NOT NULL
@@ -168,6 +172,7 @@ export function createSqliteHostSessionIndex(db: SqliteDatabase): HostSessionInd
     },
     findByCreateRequest: (requestId) => (byRequest.get(requestId) as { id?: string } | undefined)?.id ?? null,
     initialPromptIdOf: (sessionId) => (initialPrompt.get(sessionId) as { prompt_id?: string | null } | undefined)?.prompt_id ?? null,
+    providerOf: (sessionId) => (providerOf.get(sessionId) as { provider?: string | null } | undefined)?.provider ?? null,
   };
 }
 
@@ -209,6 +214,11 @@ export interface HostBackendOptions {
   commits: CommitNotifier;
   /** The decision broker and the kinds this host's providers can raise. Absent: no decisions on this host. */
   decisions?: { broker: HostDecisionPort; kinds: string[] };
+  /**
+   * The providers this host runs and their sign-in status. Absent: the host
+   * advertises no providers and runs `claude-code` only.
+   */
+  providers?: ProviderStatusChecker;
 }
 
 /** Wire fields are omitted, never null. */
@@ -244,6 +254,28 @@ function requireString(value: unknown, field: string): string {
 
 export function createHostBackend(options: HostBackendOptions): HostBackend {
   const { runtime, projects, sessions, transcript } = options;
+
+  /**
+   * Refuse work for a provider the host's own check says is signed out.
+   * `unknown` is accepted: Claude has no cheap check, and a failed check is
+   * not proof of a sign-out. A provider this host does not run is left to the
+   * runtime's `providerUnsupported`.
+   */
+  async function requireSignedIn(provider: string): Promise<void> {
+    const status = await options.providers?.statusOf(provider);
+    if (status && !status.installed) {
+      throw new HostOperationError('providerUnsupported', `${provider} is not installed on this host.`, 'afterState', {
+        provider,
+        ...(status.detail ? { detail: status.detail } : {}),
+      });
+    }
+    if (status?.signIn === 'notSignedIn') {
+      throw new HostOperationError('providerNotSignedIn', `${provider} is not signed in on this host.`, 'afterState', {
+        provider,
+        ...(status.detail ? { detail: status.detail } : {}),
+      });
+    }
+  }
 
   function requireSession(sessionId: unknown): string {
     const id = requireString(sessionId, 'sessionId');
@@ -285,12 +317,20 @@ export function createHostBackend(options: HostBackendOptions): HostBackend {
     hostName: options.hostName,
     version: options.version,
     platform: options.platform,
-    capabilities: options.decisions ? ['transcript.v1', 'projects.register', 'decisions.v1'] : ['transcript.v1', 'projects.register'],
+    capabilities: [
+      'transcript.v1', 'projects.register',
+      ...(options.decisions ? ['decisions.v1'] : []),
+      ...(options.providers ? ['providers.v1'] : []),
+    ],
     epoch: options.epoch,
     transcript,
     hasSession: (sessionId) => sessions.exists(sessionId),
     getSessionState: (sessionId) => (sessions.exists(sessionId) ? sessionState(sessionId) : null),
     decisionKinds: options.decisions?.kinds ?? [],
+    ...(options.providers ? {
+      providers: options.providers.names,
+      listProviders: async () => ({ providers: await options.providers!.statusAll() }),
+    } : {}),
 
     listDecisions(sessionId): HostDecisionRecord[] {
       if (!decisions) return [];
@@ -378,7 +418,7 @@ export function createHostBackend(options: HostBackendOptions): HostBackend {
         const { project, created } = projects.register(inputPath);
         return { projectId: project.projectId, created };
       } catch (error) {
-        if (error instanceof ProjectPathError) throw new HostOperationError('notADirectory', error.message);
+        if (error instanceof ProjectPathError) throw new HostOperationError('notADirectory', error.message, 'never', { problem: error.problem });
         throw error;
       }
     },
@@ -413,11 +453,14 @@ export function createHostBackend(options: HostBackendOptions): HostBackend {
       if (request.initialPrompt && typeof request.initialPrompt.text !== 'string') {
         throw new HostOperationError('invalidRequest', 'initialPrompt.text must be a string.');
       }
+      const provider = requireString(request.provider, 'provider');
+      // A repeat of a recorded create returns what was recorded, whatever the sign-in is now.
+      if (!sessions.findByCreateRequest(requestId)) await requireSignedIn(provider);
       return runtime.createHostSession({
         requestId,
         workspacePath: project.path,
         hostProjectId: project.projectId,
-        provider: requireString(request.provider, 'provider'),
+        provider,
         ...(request.model ? { model: request.model } : {}),
         ...(request.mode ? { mode: request.mode } : {}),
         ...(request.initialPrompt ? { initialPrompt: request.initialPrompt } : {}),
@@ -428,6 +471,11 @@ export function createHostBackend(options: HostBackendOptions): HostBackend {
       const sessionId = requireSession(request.sessionId);
       const promptId = requireString(request.promptId, 'promptId');
       if (typeof request.text !== 'string') throw new HostOperationError('invalidRequest', 'text must be a string.');
+      // A repeat of an accepted prompt reports its status, whatever the sign-in is now.
+      if (!runtime.promptStatus(sessionId, promptId)) {
+        const provider = sessions.providerOf?.(sessionId);
+        if (provider) await requireSignedIn(provider);
+      }
       return runtime.submitPrompt({ sessionId, promptId, text: request.text, ...(request.options ? { options: request.options } : {}) });
     },
 

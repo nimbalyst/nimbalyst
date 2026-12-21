@@ -59,6 +59,99 @@ describe('OpenAICodexProvider', () => {
     OpenAICodexProvider.setSecurityLogger(() => {});
   });
 
+  describe('host decision sink, stop signal and child environment', () => {
+    function recordingProtocol() {
+      const sent: any[] = [];
+      const created: any[] = [];
+      const protocol = {
+        platform: 'codex-app-server',
+        createSession: vi.fn(async (options: any) => { created.push(options); return { id: 'thread-host', platform: 'codex-app-server', raw: {} }; }),
+        resumeSession: vi.fn(),
+        forkSession: vi.fn(),
+        async *sendMessage(_session: unknown, message: unknown) { sent.push(message); },
+        abortSession: vi.fn(),
+        cleanupSession: vi.fn(),
+      } as any;
+      return { protocol, sent, created };
+    }
+    async function drain(provider: OpenAICodexProvider, sessionId: string) {
+      for await (const _chunk of provider.sendMessage('hello', undefined, sessionId, [], process.cwd())) { /* drain */ }
+    }
+
+    it('without a sink, the question bindings behave as an absent binding did', async () => {
+      const provider = new OpenAICodexProvider({}, { transport: 'app-server' });
+      const host = (provider as any).protocol.host;
+      const steer = vi.fn();
+      await expect(host.handleToolUserInput({ questions: [{ id: 'q', question: 'Q?' }] }, { nimbalystSessionId: 's', rpcId: 1, onNotification: () => () => {}, onExit: () => () => {} })).resolves.toBeNull();
+      host.onAsyncUserQuestions({ threadId: 't', turnId: 'u', itemId: 'i', text: 'Q?', questions: [{ title: 'Q?', options: null }] }, { nimbalystSessionId: 's', steer, onNotification: () => () => {}, onExit: () => () => {} });
+      expect(steer).not.toHaveBeenCalled();
+      provider.destroy();
+    });
+
+    it('with a sink, a question becomes a decision raised for the session', async () => {
+      const provider = new OpenAICodexProvider({}, { transport: 'app-server' });
+      const raise = vi.fn(async () => {});
+      provider.setDecisionSink({ raise });
+      const host = (provider as any).protocol.host;
+      host.onAsyncUserQuestions({ threadId: 't', turnId: 'u', itemId: 'item-1', text: 'Q?', questions: [{ title: 'Q?', options: ['A'] }] }, { nimbalystSessionId: 's', steer: vi.fn(), onNotification: () => () => {}, onExit: () => () => {} });
+      await vi.waitFor(() => expect(raise).toHaveBeenCalledTimes(1));
+      expect((raise.mock.calls[0] as any)[0]).toMatchObject({ provider: 'openai-codex', sessionId: 's', providerRequestId: 'item-1', kind: 'askUserQuestion' });
+      // Abort closes what is still open.
+      const handle = (raise.mock.calls[0] as any)[0];
+      provider.abort();
+      expect(handle.closed).toEqual({ reason: 'aborted' });
+      provider.destroy();
+    });
+
+    it('passes a host environment as the whole child environment, and nothing changes without one', async () => {
+      const desktop = recordingProtocol();
+      const plain = new OpenAICodexProvider({ apiKey: 'test-key' }, { protocol: desktop.protocol });
+      await plain.initialize({ apiKey: 'test-key', model: 'openai-codex:gpt-5' });
+      await drain(plain, 'session-desktop');
+      expect(desktop.created[0].raw.codexEnvExclusive).toBeUndefined();
+
+      const hosted = recordingProtocol();
+      const host = new OpenAICodexProvider({ apiKey: 'test-key' }, { protocol: hosted.protocol });
+      host.setHostChildEnvironment({ HOME: '/home/me', PATH: '/usr/bin' });
+      await host.initialize({ apiKey: 'test-key', model: 'openai-codex:gpt-5' });
+      await drain(host, 'session-host');
+      expect(hosted.created[0].raw.codexEnv).toEqual({ HOME: '/home/me', PATH: '/usr/bin' });
+      expect(hosted.created[0].raw.codexEnvExclusive).toBe(true);
+    });
+
+    it('starts no turn once the host stop is latched, and interrupts one already sent', async () => {
+      const stopped = recordingProtocol();
+      const provider = new OpenAICodexProvider({ apiKey: 'test-key' }, { protocol: stopped.protocol });
+      const controller = new AbortController();
+      controller.abort();
+      provider.setHostTurnSignal(controller.signal);
+      await provider.initialize({ apiKey: 'test-key', model: 'openai-codex:gpt-5' });
+      await drain(provider, 'session-stopped');
+      expect(stopped.sent).toHaveLength(0);
+
+      let signalSeen: AbortSignal | undefined;
+      const release: Array<() => void> = [];
+      const running = {
+        ...recordingProtocol().protocol,
+        async *sendMessage(_session: unknown, message: any) {
+          signalSeen = message.abortSignal;
+          await new Promise<void>((resolve) => release.push(resolve));
+        },
+      };
+      const live = new OpenAICodexProvider({ apiKey: 'test-key' }, { protocol: running as any });
+      const stop = new AbortController();
+      live.setHostTurnSignal(stop.signal);
+      await live.initialize({ apiKey: 'test-key', model: 'openai-codex:gpt-5' });
+      const turn = drain(live, 'session-running');
+      await vi.waitFor(() => expect(signalSeen).toBeDefined());
+      expect(signalSeen!.aborted).toBe(false);
+      stop.abort();
+      expect(signalSeen!.aborted).toBe(true);
+      release.forEach((r) => r());
+      await turn;
+    });
+  });
+
   describe('transport-specific pre-edit hook configuration', () => {
     const protocol = {
       platform: 'test',

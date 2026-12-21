@@ -44,6 +44,8 @@ import { AgentProtocolTranscriptAdapter } from './agentProtocol/AgentProtocolTra
 import { buildCodexToolLookupId } from '../toolLookupIds';
 import { reverseCodexPatch, type CodexPatchKind } from './codex/patchReverse';
 import { createCodexApprovalBindings, type CodexApprovalTurn } from './codex/codexApprovalBindings';
+import { createCodexHostDecisionBindings, type CodexLiveDecision } from './codex/codexHostDecisions';
+import type { DecisionSink } from '../decisionSink';
 
 /**
  * Codex transport selection.
@@ -202,6 +204,22 @@ export class OpenAICodexProvider extends BaseAgentProvider {
     permissionService: () => this.permissionService,
     turnFor: (sessionId) => this.codexApprovalTurns.get(sessionId),
     logAgentMessage: (sessionId, content) => this.logAgentMessageBestEffort(sessionId, 'output', content),
+  });
+  /**
+   * A host's sink for questions that wait for a person, installed per turn
+   * (`setDecisionSink`). Null on every desktop, where Codex questions keep
+   * their behavior without a binding.
+   */
+  private hostDecisionSink: DecisionSink | null = null;
+  /** A host's latched stop for the turn (`setHostTurnSignal`). */
+  private hostTurnSignal: AbortSignal | null = null;
+  /** A host's whole child environment (`setHostChildEnvironment`); nothing of this process's is inherited. */
+  private hostChildEnvironment: Record<string, string> | null = null;
+  private readonly hostDecisions = new Set<CodexLiveDecision>();
+  private readonly hostDecisionBindings = createCodexHostDecisionBindings({
+    getSink: () => this.hostDecisionSink,
+    generation: `codex_${crypto.randomUUID()}`,
+    live: this.hostDecisions,
   });
   /** Latest MCP startup status per server name, for the session MCP chip (NIM-2962). */
   private readonly appServerMcpStatuses = new Map<string, { name: string; status: string; error?: string }>();
@@ -396,7 +414,7 @@ export class OpenAICodexProvider extends BaseAgentProvider {
       this.protocol = new CodexAppServerProtocol({
         apiKey,
         resolveCodexPathOverride: resolvePackagedCodexBinaryPath,
-        host: { ...this.codexApprovals.bindings, ...OpenAICodexProvider.appServerHostBindings },
+        host: { ...this.codexApprovals.bindings, ...this.hostDecisionBindings, ...OpenAICodexProvider.appServerHostBindings },
         clientInfo: { name: 'nimbalyst', version: process.env.NIMBALYST_VERSION ?? '0.0.0' },
       });
     } else if (deps?.loadSdkModule || deps?.resolveCodexPathOverride) {
@@ -445,6 +463,32 @@ export class OpenAICodexProvider extends BaseAgentProvider {
       claudeSettingsEnvLoader: OpenAICodexProvider.claudeSettingsEnvLoader,
       shellEnvironmentLoader: OpenAICodexProvider.shellEnvironmentLoader,
     });
+  }
+
+  /**
+   * Install a host's decision sink. Questions Codex asks then become
+   * decisions the host records and a person answers once. Without one (every
+   * desktop) nothing changes.
+   */
+  setDecisionSink(sink: DecisionSink | null): void {
+    this.hostDecisionSink = sink;
+  }
+
+  /**
+   * A host's latched stop for the next turn. Read at the last step before the
+   * turn is sent to Codex: once aborted, no turn starts. An abort after that
+   * interrupts the turn.
+   */
+  setHostTurnSignal(signal: AbortSignal | null): void {
+    this.hostTurnSignal = signal;
+  }
+
+  /**
+   * The whole environment of the Codex child, for a host. Replaces this
+   * process's environment rather than overlaying it.
+   */
+  setHostChildEnvironment(env: Record<string, string> | null): void {
+    this.hostChildEnvironment = env ? { ...env } : null;
   }
 
   getProviderName(): AIProviderType {
@@ -1164,6 +1208,7 @@ export class OpenAICodexProvider extends BaseAgentProvider {
     this.abortController = abortController;
 
     let fullText = '';
+    let removeHostAbort: () => void = () => {};
     if (sessionId) {
       // The protocol turn owns the child from this point onward. Keeping the
       // prior idle deadline through prompt preparation means an early setup
@@ -1250,7 +1295,9 @@ export class OpenAICodexProvider extends BaseAgentProvider {
       // Build environment for the Codex CLI binary.
       // Electron GUI apps have a minimal process.env (missing docker, homebrew, nvm, etc.).
       // Merge in shell env vars and the enhanced PATH so the Codex agent can see system tools.
-      let codexEnv = OpenAICodexProvider.buildCodexEnvironment();
+      let codexEnv = this.hostChildEnvironment
+        ? { ...this.hostChildEnvironment }
+        : OpenAICodexProvider.buildCodexEnvironment();
 
       // The SDK pre-edit hook uses Electron as Node and writes snapshots to
       // this session's sidecar directory. App-server observation is host-owned.
@@ -1291,6 +1338,7 @@ export class OpenAICodexProvider extends BaseAgentProvider {
           agentVerified: permissionDecision.agentVerified === true,
           codexConfigOverrides: this.buildCodexConfigOverrides(mcpServers),
           ...(codexEnv ? { codexEnv } : {}),
+          ...(this.hostChildEnvironment ? { codexEnvExclusive: true } : {}),
           ...(this.config?.effortLevel ? { effortLevel: this.config.effortLevel } : {}),
           ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
         },
@@ -1391,6 +1439,14 @@ export class OpenAICodexProvider extends BaseAgentProvider {
         documentContext?.mode === 'planning' ? 'planning' : 'agent',
         attachments as any,
       );
+
+      // A host's stop, read with nothing awaited before the turn is sent. An
+      // abort after this point interrupts the turn through the same signal.
+      const hostTurnSignal = this.hostTurnSignal;
+      if (hostTurnSignal?.aborted) return;
+      const onHostAbort = () => abortController.abort();
+      hostTurnSignal?.addEventListener('abort', onHostAbort, { once: true });
+      removeHostAbort = () => hostTurnSignal?.removeEventListener('abort', onHostAbort);
 
       // Send message using protocol -- adapter parses all events
       for await (const event of this.protocol.sendMessage(session, {
@@ -1577,6 +1633,11 @@ export class OpenAICodexProvider extends BaseAgentProvider {
         this.evictLiveProtocolSession(sessionId);
       }
     } finally {
+      removeHostAbort();
+      // A question still open when the turn's stream ends has nobody left to answer it.
+      for (const live of [...this.hostDecisions]) {
+        if (live.handle.sessionId === sessionId) live.close({ reason: 'turnEnded' });
+      }
       if (this.abortController === abortController) {
         this.abortController = null;
       }
@@ -1992,6 +2053,7 @@ export class OpenAICodexProvider extends BaseAgentProvider {
   }
 
   abort(): void {
+    for (const live of [...this.hostDecisions]) live.close({ reason: 'aborted' });
     this.pendingAskUserQuestions.clear();
     // Reject all pending permissions via service
     this.permissionService.rejectAllPending();

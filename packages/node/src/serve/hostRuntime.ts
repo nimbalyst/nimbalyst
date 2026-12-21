@@ -105,6 +105,15 @@ export interface HostRuntimeDeps {
   noteFailed?(sessionId: string, prompt: string, error: string): Promise<void>;
   noteInterrupted?(sessionId: string, prompt: string): Promise<void>;
   flushTranscripts?(timeoutMs?: number): Promise<number>;
+  /** Providers a session can be created with and run on. Absent: `claude-code` only. */
+  providers?: string[];
+  /**
+   * The provider stored on a session's row. When given, each turn runs on it
+   * (passed to `runTurn`), and a session whose provider this host does not
+   * run is neither drained nor given new prompts; its row and queue are left
+   * as they are.
+   */
+  getSessionProvider?(sessionId: string): Promise<string | null>;
   /** The sink for one turn's decisions, passed through to the provider. */
   decisionSinkForTurn?(sessionId: string, promptId: string): DecisionSink;
   /**
@@ -174,6 +183,16 @@ function initialPromptId(requestId: string): string {
 
 export function createHostRuntime(deps: HostRuntimeDeps): HostRuntime {
   const now = deps.now ?? Date.now;
+  const providers = deps.providers ?? [HOST_PROVIDER];
+  /** Each session's stored provider, read by its drain's workspace lookup. */
+  const drainProviders = new Map<string, string>();
+
+  /** The session's provider and whether this host runs it. A row with none is `claude-code`, as before. */
+  async function sessionProvider(sessionId: string): Promise<{ provider: string; supported: boolean } | null> {
+    if (!deps.getSessionProvider) return null;
+    const provider = (await deps.getSessionProvider(sessionId)) ?? HOST_PROVIDER;
+    return { provider, supported: providers.includes(provider) };
+  }
   /** Orders concurrent creates for one request id. It orders work; it never answers by itself. */
   const inFlightCreates = new Map<string, Promise<unknown>>();
 
@@ -182,8 +201,22 @@ export function createHostRuntime(deps: HostRuntimeDeps): HostRuntime {
     queue: deps.queue,
     log: deps.log,
     now,
-    runTurn: deps.runTurn,
+    runTurn(input) {
+      // Resolved by this drain's workspace lookup, so the runner is reached
+      // with no await between the executor's stop check and its start. A row's
+      // provider never changes.
+      const provider = drainProviders.get(input.sessionId);
+      if (provider || !deps.getSessionProvider) return deps.runTurn(provider ? { ...input, provider } : input);
+      return sessionProvider(input.sessionId).then((stored) => deps.runTurn(stored ? { ...input, provider: stored.provider } : input));
+    },
     async resolveWorkspacePath(sessionId) {
+      const stored = await sessionProvider(sessionId);
+      if (stored) drainProviders.set(sessionId, stored.provider);
+      if (stored && !stored.supported) {
+        // Left queued, not failed: the provider may come back to this host.
+        deps.log('drain-skipped', { sessionId, reason: `this host does not run ${stored.provider} sessions` });
+        return null;
+      }
       const workspace = await deps.resolveSessionWorkspace(sessionId);
       if (!workspace) deps.log('drain-skipped', { sessionId, reason: 'the session has no registered project on this host' });
       return workspace;
@@ -255,9 +288,6 @@ export function createHostRuntime(deps: HostRuntimeDeps): HostRuntime {
 
     createHostSession: admit(async (input: HostCreateInput): Promise<HostCreateSessionResult> => {
       refuseWhileStopping();
-      if (input.provider !== HOST_PROVIDER) {
-        throw new HostOperationError('providerUnsupported', `This host runs ${HOST_PROVIDER} sessions.`);
-      }
       // Concurrent duplicates in one process run one at a time, in arrival
       // order: each caller takes its place in the chain before waiting, and
       // does the durable lookup only when its turn comes. So when an earlier
@@ -268,6 +298,11 @@ export function createHostRuntime(deps: HostRuntimeDeps): HostRuntime {
       const work = previous.catch(() => {}).then(async (): Promise<HostCreateSessionResult> => {
         const promptId = input.initialPrompt ? initialPromptId(input.requestId) : undefined;
         const existing = await deps.findSessionByCreateRequest(input.requestId);
+        // A repeat of a recorded create returns what was recorded, even after
+        // its provider left this host; only a new create is checked.
+        if (!existing && !providers.includes(input.provider)) {
+          throw new HostOperationError('providerUnsupported', `This host runs ${providers.join(' and ')} sessions.`);
+        }
         if (existing) {
           // A create the previous process recorded but did not finish queueing
           // is completed here too, not only by recovery.
@@ -317,6 +352,15 @@ export function createHostRuntime(deps: HostRuntimeDeps): HostRuntime {
     submitPrompt: admit(async (input: SubmitInput): Promise<HostSubmitPromptResult> => {
       refuseWhileStopping();
       await requireHostedSession(input.sessionId);
+      // A repeat of an accepted prompt reports it; a new prompt for a session
+      // whose provider this host no longer runs is refused.
+      const recorded = deps.queue.get(input.promptId);
+      if (!recorded || recorded.sessionId !== input.sessionId) {
+        const stored = await sessionProvider(input.sessionId);
+        if (stored && !stored.supported) {
+          throw new HostOperationError('providerUnsupported', `This host does not run ${stored.provider} sessions.`);
+        }
+      }
       // The initial prompt is accepted before any follow-up, even one whose
       // create has not finished queueing it yet.
       const initialOffered = offerInitialPrompt(input.sessionId, await deps.getCreateRequest(input.sessionId));

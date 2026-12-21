@@ -9,6 +9,16 @@ vi.mock('../host/claudeCodeDeps.js', () => ({ registerClaudeCodeDeps: vi.fn() })
 vi.mock('../db/openDatabase.js', () => ({ openDatabase: vi.fn() }));
 vi.mock('@nimbalyst/runtime/ai/server/SessionManager', () => ({ SessionManager: class {} }));
 vi.mock('@nimbalyst/runtime/ai/server/providers/ClaudeCodeProvider', () => ({ ClaudeCodeProvider: class { constructor() { return provider; } } }));
+const { codex } = vi.hoisted(() => ({ codex: {
+  constructed: [] as unknown[][],
+  on: vi.fn(), initialize: vi.fn(async () => {}), setDecisionSink: vi.fn(), setHostTurnSignal: vi.fn(), setHostChildEnvironment: vi.fn(),
+  setProviderSessionData: vi.fn(), getProviderSessionData: vi.fn(() => ({ providerSessionId: 'thread-1' })),
+  interruptCurrentTurn: vi.fn(async () => ({})), destroy: vi.fn(),
+  sendMessage: vi.fn(async function* () { yield {type: 'text', content: 'Blue'}; }),
+} }));
+vi.mock('@nimbalyst/runtime/ai/server/providers/OpenAICodexProvider', () => ({
+  OpenAICodexProvider: class { constructor(...args: unknown[]) { codex.constructed.push(args); return codex; } },
+}));
 import { NimbalystNode } from '../NimbalystNode.js';
 
 it('supplies staged attachments in the provider attachment argument while resuming from host metadata', async () => {
@@ -89,4 +99,72 @@ it('forwards a turn\u2019s auto mode to the provider unchanged, as the sandbox s
   provider.sendMessage.mockClear();
   await nodeWith(async () => ({id: 'remote', mode: 'agent'})).runTurn({sessionId: 'remote', workspacePath: '/checkout', prompt: 'p', options: {mode: 'auto'}});
   expect(provider.sendMessage.mock.calls[0][1]).toMatchObject({mode: 'auto'});
+});
+
+it('runs an openai-codex session on Codex with the host environment and policy, and releases it after the turn', async () => {
+  process.env.E15_HOST_SECRET_PROBE = 'must-not-reach-codex';
+  try {
+    codex.constructed.length = 0;
+    provider.sendMessage.mockClear();
+    const node = Object.assign(Object.create(NimbalystNode.prototype), {
+      sessionStore: {get: async () => ({id: 'remote', mode: 'agent', provider: 'openai-codex', model: 'openai-codex:gpt-6-astra', providerSessionId: 'thread-1'})},
+      db: {prepare: () => ({get: () => ({count: 3})})},
+      config: {trust: {mode: 'bypass-all'}, providerApiKeys: {'claude-code': 'claude-key-not-for-codex'}},
+    }) as NimbalystNode;
+    const sink = {raise: async () => {}};
+    const signal = new AbortController().signal;
+    const result = await node.runTurn({sessionId: 'remote', workspacePath: '/checkout', prompt: 'ask', decisionSink: sink, signal, provider: 'openai-codex'});
+    expect(result.text).toBe('Blue');
+    expect(provider.sendMessage).not.toHaveBeenCalled();
+    expect(codex.constructed).toHaveLength(1);
+    const [config, deps] = codex.constructed[0] as [Record<string, unknown>, Record<string, unknown>];
+    // No key unless one is configured for Codex; never another provider's.
+    expect(config).toEqual({apiKey: undefined});
+    expect(deps).toMatchObject({transport: 'app-server'});
+    expect(deps.permissionService).toBeDefined();
+    const env = codex.setHostChildEnvironment.mock.calls[0][0] as Record<string, string>;
+    expect(env.E15_HOST_SECRET_PROBE).toBeUndefined();
+    expect(env.HOME).toBe(process.env.HOME);
+    expect(codex.setDecisionSink).toHaveBeenCalledWith(sink);
+    expect(codex.setHostTurnSignal).toHaveBeenCalledWith(signal);
+    expect(codex.setProviderSessionData).toHaveBeenCalledWith('remote', expect.objectContaining({providerSessionId: 'thread-1'}));
+    expect(codex.initialize).toHaveBeenCalledWith(expect.objectContaining({model: 'gpt-6-astra'}));
+    expect(codex.destroy).toHaveBeenCalledTimes(1);
+  } finally {
+    delete process.env.E15_HOST_SECRET_PROBE;
+  }
+});
+
+it('runs every row on Claude, as before, when the route names no provider (the sandbox and the one-turn CLI)', async () => {
+  codex.constructed.length = 0;
+  provider.sendMessage.mockClear();
+  provider.initialize.mockClear();
+  // A sandbox recovering a row it did not create: the stored provider does not pick the provider.
+  const rows = [
+    {id: 'remote', mode: 'agent'},
+    {id: 'remote', mode: 'agent', provider: 'claude-code'},
+    {id: 'remote', mode: 'agent', provider: 'openai-codex', model: 'openai-codex:gpt-6-astra'},
+  ];
+  for (const row of rows) {
+    const node = Object.assign(Object.create(NimbalystNode.prototype), {
+      sessionStore: {get: async () => row},
+      db: {prepare: () => ({get: () => ({count: 0})})},
+      config: {providerApiKeys: {'claude-code': 'claude-key', 'openai-codex': 'codex-key'}},
+    }) as NimbalystNode;
+    await node.runTurn({sessionId: 'remote', workspacePath: '/checkout', prompt: 'plain'});
+  }
+  expect(provider.sendMessage).toHaveBeenCalledTimes(3);
+  expect(codex.constructed).toHaveLength(0);
+  // The Claude configuration exactly as at the baseline: the Claude key, only a `claude-code:` prefix stripped.
+  expect(provider.initialize.mock.calls[2][0]).toMatchObject({apiKey: 'claude-key', model: 'openai-codex:gpt-6-astra'});
+});
+
+it('refuses a provider the node cannot run without starting anything', async () => {
+  codex.constructed.length = 0;
+  provider.sendMessage.mockClear();
+  const node = nodeWith(async () => ({id: 'remote', mode: 'agent', provider: 'other-agent'}));
+  const result = await node.runTurn({sessionId: 'remote', workspacePath: '/checkout', prompt: 'plain', provider: 'other-agent'});
+  expect(result.error).toMatch(/other-agent/);
+  expect(provider.sendMessage).not.toHaveBeenCalled();
+  expect(codex.constructed).toHaveLength(0);
 });

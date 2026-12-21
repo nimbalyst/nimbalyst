@@ -108,7 +108,7 @@ import {
   type HostTranscriptEntry,
   type HostUnavailableFrame,
 } from '@nimbalyst/collab-protocol';
-import type { ClientFramingFailure, HostPipe, PipeCloseReason } from './pipe';
+import type { ClientFramingFailure, HostPipe, HostRouteFailure, PipeCloseReason } from './pipe';
 
 export interface RouteBinding {
   hostId: string;
@@ -133,9 +133,17 @@ export interface OutboxEntry {
   sentOnBootId: string | null;
   /** Connections to the same boot it has been sent on. */
   sends: number;
-  state: 'pending' | 'needsUser' | 'notConfirmed';
-  /** What the user is shown for `needsUser` and `notConfirmed`. */
+  /**
+   * `refused`: the host refused it with `retry: 'afterState'` (a provider not
+   * signed in or not installed, a backend that threw) and stored nothing, so
+   * this entry is the only copy. It is never sent by itself; Send again sends
+   * it, with the same id and body, once the person has fixed the cause.
+   */
+  state: 'pending' | 'needsUser' | 'notConfirmed' | 'refused';
+  /** What the user is shown for `needsUser`, `notConfirmed` and `refused`. */
   message?: string;
+  /** For `refused`: the host's refusal as it gave it, reason and detail included. */
+  refusal?: HostError;
   createdAt: number;
 }
 
@@ -186,6 +194,8 @@ export function createMemoryHostClientStore(initial?: ReturnType<MemoryHostClien
 /** Why the last connect attempt failed, kept until a connection recovers fully. */
 export type HostConnectFailure =
   | ClientFramingFailure
+  /** What the route (SSH) reported, with the action to take. See `HostRouteFailure`. */
+  | HostRouteFailure
   | { code: 'connectTimeout'; message: string }
   | { code: 'connectFailed'; message: string };
 
@@ -238,6 +248,8 @@ export type HostClientEvent =
  *   `message`; the entry waits for the person's "Send again".
  * - `notConfirmed`: sent the most times the bound allows without an answer
  *   from the host. Shown with `message`; the entry waits for "Send again".
+ * - `refused`: refused with `retry: 'afterState'` and not recorded; `refusal`
+ *   says why. The entry waits for "Send again" once the cause is fixed.
  */
 export type HostAnswerOutcome = { decisionId: string; answerId: string } & (
   | { outcome: 'applied'; state: 'answered' | 'declined'; duplicate: boolean }
@@ -249,6 +261,7 @@ export type HostAnswerOutcome = { decisionId: string; answerId: string } & (
   | { outcome: 'decisionNotFound' }
   | { outcome: 'notRecorded'; message: string }
   | { outcome: 'notConfirmed'; message: string }
+  | { outcome: 'refused'; refusal: HostError }
 );
 
 const ANSWER_REFUSALS = new Set(['decisionClosed', 'answerInFlight', 'answerRejected', 'decisionNotFound']);
@@ -311,7 +324,13 @@ export class HostConnectionLostError extends Error {
  * the old host's store and this client will not send it.
  */
 export class HostOutboxUnconfirmedError extends Error {
-  constructor(readonly id: string, readonly state: 'notConfirmed' | 'needsUser' | 'hostReplaced', message: string) {
+  constructor(
+    readonly id: string,
+    readonly state: 'notConfirmed' | 'needsUser' | 'hostReplaced' | 'refused',
+    message: string,
+    /** For `refused`: the host's refusal, so the caller can name the cause (`providerNotSignedIn`, ...). */
+    readonly refusal?: HostError,
+  ) {
     super(message);
     this.name = 'HostOutboxUnconfirmedError';
   }
@@ -325,7 +344,12 @@ export class HostOutboxFullError extends Error {
 }
 
 export interface HostClientOptions {
-  connect(): Promise<HostPipe>;
+  /**
+   * One connect attempt. `signal` aborts when the client gives the attempt up
+   * (its deadline, or `close()`), so a route can stop what it started, such as
+   * an `ssh` child, instead of leaving it to its own bounds.
+   */
+  connect(signal?: AbortSignal): Promise<HostPipe>;
   store: HostClientStore;
   client: { name: string; version: string; instanceId: string };
   /** For user-visible text: "<host> has no record of this". */
@@ -411,6 +435,8 @@ function connectFailure(error: unknown): HostConnectFailure {
   // By name and shape, so a second copy of the pipe module still matches.
   const failure = (error as { name?: unknown; failure?: ClientFramingFailure } | null);
   if (failure && failure.name === 'HostFramingError' && failure.failure) return failure.failure;
+  const route = (error as { name?: unknown; failure?: HostRouteFailure } | null);
+  if (route && route.name === 'HostRouteError' && route.failure) return route.failure;
   if (error instanceof HostConnectTimeoutError) return { code: 'connectTimeout', message: error.message };
   return { code: 'connectFailed', message: error instanceof Error ? error.message : String(error) };
 }
@@ -638,32 +664,35 @@ export function createHostClient(options: HostClientOptions): HostClient {
   /**
    * `options.connect()` with a deadline. The attempt belongs to the client:
    * `close()` abandons it and clears the deadline, and a pipe that arrives
-   * after the deadline or the close is closed.
+   * after the deadline or the close is closed. Either one also aborts the
+   * signal the route was given, so it stops what it started.
    */
   function connectWithDeadline(): Promise<HostPipe> {
     return new Promise<HostPipe>((resolve, reject) => {
       let settled = false;
       let timer: unknown = null;
-      const handle = {
-        abandon(): void {
-          if (settled) return;
-          finish();
-          reject(new HostConnectionLostError({ code: 'closed' }));
-        },
-      };
+      const abort = new AbortController();
       const finish = () => {
         settled = true;
         clearTimer(timer);
         if (connectAttempt === handle) connectAttempt = null;
       };
+      const giveUp = (error: Error) => {
+        finish();
+        abort.abort();
+        reject(error);
+      };
+      const handle = {
+        abandon(): void {
+          if (!settled) giveUp(new HostConnectionLostError({ code: 'closed' }));
+        },
+      };
       connectAttempt = handle;
       timer = setTimer(() => transition(() => {
-        if (settled) return;
-        finish();
-        reject(new HostConnectTimeoutError());
+        if (!settled) giveUp(new HostConnectTimeoutError());
       }), HOST_CLIENT_CONNECT_TIMEOUT_MS);
       let attemptPipe: Promise<HostPipe>;
-      try { attemptPipe = options.connect(); } catch (error) { attemptPipe = Promise.reject(error); }
+      try { attemptPipe = options.connect(abort.signal); } catch (error) { attemptPipe = Promise.reject(error); }
       attemptPipe.then(
         (late) => transition(() => {
           if (settled) { late.close({ code: 'timeout', message: 'Connected after the deadline.' }); return; }
@@ -696,6 +725,21 @@ export function createHostClient(options: HostClientOptions): HostClient {
           // The host speaks a framing this client cannot. Retrying cannot help;
           // the person updates one side.
           becomeIncompatible(failure.action, failure.message, error instanceof Error ? error : new Error(failure.message), 'framingUnsupported', failure.message);
+          return;
+        }
+        if ('transient' in failure && failure.incompatible) {
+          // The route says one side is too old for the other (a host whose
+          // nimbalyst-node has no bridge command, or a bridge version this
+          // client does not speak). Same end as a framing mismatch.
+          becomeIncompatible(failure.incompatible, failure.message, error instanceof Error ? error : new Error(failure.message), 'framingUnsupported', failure.message);
+          return;
+        }
+        if ('transient' in failure && !failure.transient) {
+          // Retrying cannot help until the person acts (a refused login, a
+          // changed host key, a missing command). Shown at once, with Retry.
+          stopReconnecting();
+          failingSince ??= now();
+          setStatus({ state: 'unreachable', since: failingSince, lastFailure: failure });
           return;
         }
         // Shown while the schedule continues, so a wrong command or a shell
@@ -737,6 +781,12 @@ export function createHostClient(options: HostClientOptions): HostClient {
     }
     if (scope && scope.pipe === closedPipe) { disposeScope(scope); scope = null; }
     if (terminal) return;
+    // A route that knows why the connection ended (an ssh that exited) says
+    // so, now rather than when the next attempt starts, which may be a minute.
+    if (reason.failure) {
+      lastFailure = reason.failure;
+      if (status.state === 'ready' || status.state === 'connecting') setStatus({ state: 'connecting', attempt, lastFailure: reason.failure });
+    }
     scheduleReconnect();
   }
 
@@ -1099,6 +1149,21 @@ export function createHostClient(options: HostClientOptions): HostClient {
   function entryNeedsUser(entry: OutboxEntry, state: 'needsUser' | 'notConfirmed', message: string): void {
     entry.state = state;
     entry.message = message;
+    delete entry.refusal;
+    putEntry(entry);
+    settleOutbox(entry.id, needsUserOutcome(entry));
+    emit({ type: 'outboxNeedsUser', entry });
+  }
+
+  /**
+   * Refused with `afterState`: the host stored nothing, so the entry is kept,
+   * with its id and body, for Send again once the person fixes the cause.
+   * The rule is the retry class, not the error code.
+   */
+  function entryRefused(entry: OutboxEntry, refusal: HostError): void {
+    entry.state = 'refused';
+    entry.message = refusal.message;
+    entry.refusal = refusal;
     putEntry(entry);
     settleOutbox(entry.id, needsUserOutcome(entry));
     emit({ type: 'outboxNeedsUser', entry });
@@ -1106,8 +1171,12 @@ export function createHostClient(options: HostClientOptions): HostClient {
 
   /** What a caller waiting on an entry that needs the person is told: an answer outcome, or the unconfirmed error. */
   function needsUserOutcome(entry: OutboxEntry): { ok: true; value: HostAnswerOutcome } | { ok: false; error: Error } {
-    const state = entry.state === 'notConfirmed' ? 'notConfirmed' : 'needsUser';
     const message = entry.message ?? '';
+    if (entry.state === 'refused' && entry.refusal) {
+      if (entry.op === 'answerDecision') return { ok: true, value: { ...answerIds(entry), outcome: 'refused', refusal: entry.refusal } };
+      return { ok: false, error: new HostOutboxUnconfirmedError(entry.id, 'refused', message, entry.refusal) };
+    }
+    const state = entry.state === 'notConfirmed' ? 'notConfirmed' : 'needsUser';
     if (entry.op === 'answerDecision') {
       return { ok: true, value: state === 'notConfirmed'
         ? { ...answerIds(entry), outcome: 'notConfirmed', message }
@@ -1210,6 +1279,10 @@ export function createHostClient(options: HostClientOptions): HostClient {
         } else if (failure.error.retry === 'sameId') {
           // The host did not take it (busy) and asks for the same id again.
           retryLater(s, item, latest, current.hostName);
+        } else if (failure.error.retry === 'afterState') {
+          // Not taken until something on the host changes; kept for the person.
+          finishItem(s, item);
+          entryRefused(latest, failure.error);
         } else {
           failEntry(latest, failure);
           finishItem(s, item);
@@ -1267,6 +1340,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
       : `${current.hostName} has no record of this. It restarted before confirming it.`;
     if (result?.op === 'answerDecision') {
       if (result.outcome !== 'notRecorded') resolveEntry(entry, answerOutcomeFromStatus(result));
+      else if (entry.state === 'refused' && entry.refusal) entryRefused(entry, entry.refusal);
       else entryNeedsUser(entry, 'needsUser', noRecord);
       return;
     }
@@ -1276,6 +1350,8 @@ export function createHostClient(options: HostClientOptions): HostClient {
         : { promptId: result.promptId, status: result.status, duplicate: true });
       return;
     }
+    // Refused and, as expected, not recorded: still the refusal, with its reason.
+    if (entry.state === 'refused' && entry.refusal) { entryRefused(entry, entry.refusal); return; }
     entryNeedsUser(entry, 'needsUser', noRecord);
   }
 
@@ -1683,6 +1759,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
         // The user chose this. Sends on this connection reset the bound.
         entry.sends = 0;
         entry.message = undefined;
+        delete entry.refusal;
         entry.state = 'pending';
         putEntry(entry);
         const result = waitForOutbox(entry.id);

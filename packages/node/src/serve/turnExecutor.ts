@@ -59,6 +59,12 @@ export interface RunTurnInput {
    * where the provider keeps its own waiters.
    */
   decisionSink?: DecisionSink;
+  /**
+   * The provider the route runs this session on. Set only by the local host,
+   * from the session's stored provider. Absent on the sandbox route, whose
+   * runner runs Claude for every row as it always has.
+   */
+  provider?: string;
 }
 
 /** The publication slice of `SyncProvider` the executor uses. */

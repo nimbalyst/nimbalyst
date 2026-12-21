@@ -1,10 +1,11 @@
 // @vitest-environment node
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { PassThrough } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import * as net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database as SqliteDatabase } from 'better-sqlite3';
 import { openDatabase } from '../db/openDatabase.js';
 import { createQueuedPromptStore } from '../serve/queuedPrompts.js';
@@ -29,12 +30,15 @@ import { createNodeSessionStore } from '../store/NodeSessionStore.js';
 import { createNodeAgentMessagesStore } from '../store/NodeAgentMessagesStore.js';
 import { createCommitNotifier, createSqliteTranscriptSource, withCommitNotifications } from '../serve/hostBackend.js';
 import { projectTranscriptRow } from '@nimbalyst/runtime/sync/hostSession/transcriptPages';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createLocalHost, createLocalSessionRow, openLocalHost, type LocalNodeHandle } from '../serve/startLocalHost.js';
 import type { RunTurnInput } from '../serve/serveRuntime.js';
 import { deriveEpoch } from '../serve/hostIdentity.js';
 import { connectLocalSocket, listenLocalSocket } from '../serve/localSocket.js';
+import { resolveHostProjectPath } from '../serve/projects.js';
+import { runBridge } from '../serve/sshBridge.js';
+import { createSshConnect, liveSshChildCount, startSupervisedSsh, type SshProcess } from '@nimbalyst/runtime/sync/hostSession/sshTransport';
 import type { DeliveryOutcome, LiveDecisionHandle, ProviderAnswer, ProviderClosure } from '@nimbalyst/runtime/ai/server/decisionSink';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
@@ -853,6 +857,12 @@ function hostLab() {
     const never = new Promise<never>(() => {});
     const host = createLocalHost({
       db, stateDir, commits, log: () => {}, hostName: 'lab host',
+      // Both providers, as the production local host runs; neither check can say signed out.
+      providers: {
+        names: ['claude-code', 'openai-codex'],
+        statusOf: async (provider) => ({ provider, installed: true, signIn: 'unknown', checkedAt: 0 }),
+        statusAll: async () => ['claude-code', 'openai-codex'].map((provider) => ({ provider, installed: true, signIn: 'unknown' as const, checkedAt: 0 })),
+      },
       ...(options.shutdownGraceMs !== undefined ? { shutdownGraceMs: options.shutdownGraceMs } : {}),
       createSession: async (input) => {
         const id = randomUUID();
@@ -2059,5 +2069,765 @@ describe('host decisions through the real Claude provider', () => {
     c.client.close();
     await current.stop();
     lab.cleanup();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The SSH route: a fake ssh first on PATH, the real bridge and host
+// ---------------------------------------------------------------------------
+
+/**
+ * Everything real but the network. `ssh` here is a script first on a
+ * test-only PATH that parses its arguments the way ssh does, refuses to go on
+ * without BatchMode (it would prompt), and then either prints one of ssh's
+ * own failures or runs the remote command through `/bin/sh -c` with a
+ * scenario's PATH, as sshd does. The remote `nimbalyst-node` is the real bin,
+ * bundled from source. Scenarios are files keyed by alias.
+ */
+async function buildSshLab() {
+  const root = mkdtempSync(join(tmpdir(), 'nimbalyst-ssh-lab-'));
+  const fakeBin = join(root, 'bin');
+  const remoteBin = join(root, 'remote-bin');
+  const oldRemoteBin = join(root, 'old-remote-bin');
+  const scenarios = join(fakeBin, 'scenarios');
+  mkdirSync(scenarios, { recursive: true });
+  mkdirSync(remoteBin);
+  mkdirSync(oldRemoteBin);
+  const { build } = await import('esbuild');
+  const bundle = join(root, 'nimbalyst-node.cjs');
+  await build({
+    entryPoints: [join(NODE_SRC, 'bin/nimbalyst-node.ts')],
+    bundle: true, platform: 'node', format: 'cjs', outfile: bundle, logLevel: 'silent',
+    // Native and SDK modules are never loaded on the bridge path.
+    external: ['better-sqlite3', '@anthropic-ai/*', '@openai/*'],
+    alias: { '@nimbalyst/collab-protocol': join(COLLAB_SRC, 'index.ts'), '@nimbalyst/runtime': RUNTIME_SRC },
+  });
+  writeFileSync(join(remoteBin, 'nimbalyst-node'), `#!/bin/sh\nexec "${process.execPath}" "${bundle}" "$@"\n`, { mode: 0o755 });
+  // A host from before the bridge existed: the bin's own refusal of an unknown argument.
+  writeFileSync(join(oldRemoteBin, 'nimbalyst-node'), `#!/bin/sh\necho "Error: unknown argument: $1" >&2\nexit 1\n`, { mode: 0o755 });
+  writeFileSync(join(fakeBin, 'ssh'), `#!${process.execPath}
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const dir = path.dirname(__filename);
+const args = process.argv.slice(2);
+const withValue = new Set(['-o', '-e', '-F', '-p', '-i', '-l', '-J', '-b', '-c', '-D', '-E', '-I', '-L', '-m', '-O', '-Q', '-R', '-S', '-W', '-w', '-B']);
+const opts = [];
+let i = 0;
+for (; i < args.length; ) {
+  const a = args[i];
+  if (a === '--') { i++; break; }
+  if (!a.startsWith('-')) break;
+  if (withValue.has(a)) { opts.push(a, args[i + 1]); i += 2; } else { opts.push(a); i++; }
+}
+const alias = args[i];
+const command = args.slice(i + 1).join(' ');
+const done = (code, text) => process.stderr.write(text, () => process.exit(code));
+const started = [];
+// No test may leave this behind, whatever happens to the test: it ends
+// itself, and what it started through each child's own handle while that
+// child shows no exit, after 20 seconds.
+setTimeout(() => { for (const child of started) { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); } process.exit(99); }, 20000).unref();
+// A test "kills ssh from outside" by naming it in a file; ssh ends itself
+// with SIGKILL, so the test never signals a pid it does not own.
+const dieFile = path.join(dir, 'die-' + process.pid);
+setInterval(() => { if (fs.existsSync(dieFile)) { fs.rmSync(dieFile, { force: true }); process.kill(process.pid, 'SIGKILL'); } }, 10).unref();
+fs.appendFileSync(path.join(dir, 'calls.jsonl'), JSON.stringify({ pid: process.pid, opts, alias, command }) + '\\n');
+const file = path.join(dir, 'scenarios', String(alias).replace(/[^A-Za-z0-9._-]/g, '_') + '.json');
+if (!fs.existsSync(file)) return done(255, 'ssh: Could not resolve hostname ' + alias + ': nodename nor servname provided, or not known\\r\\n');
+const scenario = JSON.parse(fs.readFileSync(file, 'utf8'));
+// Without BatchMode a real ssh would ask on the terminal; this one just waits.
+if (!opts.includes('BatchMode=yes')) { process.stderr.write(alias + "'s password: "); setInterval(() => {}, 1e6); return; }
+if (scenario.stderr !== undefined) return done(scenario.exit ?? 255, scenario.stderr);
+if (scenario.stubborn) {
+  // An ssh that ignores SIGTERM and stdin ending, with a ProxyCommand-like
+  // descendant that ignores SIGTERM too: only SIGKILL to the group ends them.
+  process.on('SIGTERM', () => {});
+  process.stdin.resume();
+  const descendant = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setTimeout(() => process.exit(0), 20000); setInterval(() => {}, 1e6)", dir], { stdio: 'ignore' });
+  started.push(descendant);
+  fs.appendFileSync(path.join(dir, 'descendants.jsonl'), JSON.stringify({ ssh: process.pid, descendant: descendant.pid }) + '\\n');
+}
+if (scenario.banner) process.stdout.write(scenario.banner);
+if (scenario.hang) { setInterval(() => {}, 1e6); return; }
+// sshd starts the command in the remote home.
+const child = spawn('/bin/sh', ['-c', command], { cwd: scenario.home || dir, env: { PATH: scenario.remotePath, HOME: scenario.home || process.env.HOME }, stdio: ['pipe', 'pipe', 'pipe'] });
+started.push(child);
+fs.appendFileSync(path.join(dir, 'remote.jsonl'), JSON.stringify({ ssh: process.pid, remote: child.pid }) + '\\n');
+child.stdin.on('error', () => {});
+process.stdin.pipe(child.stdin);
+child.stderr.pipe(process.stderr);
+let forwarded = 0;
+child.stdout.on('data', (chunk) => {
+  if (scenario.dropAfterBytes !== undefined && forwarded + chunk.length > scenario.dropAfterBytes) {
+    process.stdout.write(chunk.subarray(0, Math.max(0, scenario.dropAfterBytes - forwarded)));
+    child.kill('SIGKILL');
+    return done(255, 'Connection to ' + alias + ' closed by remote host.\\r\\n');
+  }
+  forwarded += chunk.length;
+  process.stdout.write(chunk);
+});
+child.on('close', (code, signal) => { process.exitCode = code === null ? 255 : code; process.stdin.destroy(); });
+`, { mode: 0o755 });
+  const readLines = (name: string) => {
+    const file = join(fakeBin, name);
+    try { return readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)); } catch { return []; }
+  };
+  return {
+    root,
+    bundle,
+    remotePath: `${remoteBin}:/usr/bin:/bin`,
+    oldRemotePath: `${oldRemoteBin}:/usr/bin:/bin`,
+    env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ''}` },
+    scenario(alias: string, scenario: { banner?: string; stderr?: string; exit?: number; hang?: boolean; stubborn?: boolean; remotePath?: string; home?: string; dropAfterBytes?: number }) {
+      writeFileSync(join(scenarios, `${alias.replace(/[^A-Za-z0-9._-]/g, '_')}.json`), JSON.stringify({ remotePath: `${remoteBin}:/usr/bin:/bin`, ...scenario }));
+    },
+    calls: (): Array<{ pid: number; opts: string[]; alias: string; command: string }> => readLines('calls.jsonl'),
+    remotes: (): Array<{ ssh: number; remote: number }> => readLines('remote.jsonl'),
+    descendants: (): Array<{ ssh: number; descendant: number }> => readLines('descendants.jsonl'),
+    /** "Kill ssh from outside": the fake ssh with this pid ends itself with SIGKILL. */
+    killSsh: (pid: number) => writeFileSync(join(fakeBin, `die-${pid}`), ''),
+    // The lab signals nothing: every process it starts is bounded by
+    // construction (each fake ssh and each descendant ends itself after 20 s,
+    // a bridge ends when its stdin does).
+    cleanup: () => rmSync(root, { recursive: true, force: true }),
+  };
+}
+
+/**
+ * Signal 0 changes nothing: this proves absence only, for an assertion, and
+ * is never followed by a signal to the same pid.
+ */
+function processAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+describe('host session operations over ssh', () => {
+  let ssh: Awaited<ReturnType<typeof buildSshLab>>;
+  beforeAll(async () => { ssh = await buildSshLab(); }, 30_000);
+  afterAll(() => ssh?.cleanup());
+
+  // Desktop processes, kept outside the test body so they are ended even when
+  // a body never unwinds (a test timeout does not reject the promise it is
+  // suspended on). Each is ended only through its own handle, and only while
+  // that handle shows no exit.
+  const desktopProcesses: ChildProcess[] = [];
+  const ended = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null;
+  // A body that timed out is still suspended and can resume later. A desktop
+  // it starts then is either registered while some test's teardown is still
+  // to come, which ends it, or refused because no teardown is left to run.
+  let desktopsOpen = false;
+  beforeEach(() => { desktopsOpen = true; });
+  afterEach(async () => {
+    desktopsOpen = false;
+    const live = desktopProcesses.splice(0).filter((child) => !ended(child));
+    for (const child of live) child.kill('SIGKILL');
+    // A desktop that survives SIGKILL through its own handle fails the test.
+    await Promise.all(live.map((child) => exitOf(child, 3_000)));
+  });
+  function startDesktop(args: string[], stdin: 'ignore' | 'pipe'): ChildProcess {
+    if (!desktopsOpen) throw new Error('no desktop is started after its test was torn down');
+    const desktop = spawn(process.execPath, args, { env: ssh.env, stdio: [stdin, 'pipe', 'inherit'] });
+    desktopProcesses.push(desktop);
+    return desktop;
+  }
+  /** The desktop's first stdout line as JSON; rejects on timeout or if it exits first. */
+  function firstReport<T>(desktop: ChildProcess, ms: number): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      let text = '';
+      const timer = setTimeout(() => done(new Error(`no report from the desktop within ${ms} ms`)), ms);
+      const onData = (chunk: Buffer) => { text += chunk.toString(); const i = text.indexOf('\n'); if (i >= 0) done(null, JSON.parse(text.slice(0, i)) as T); };
+      const onExit = (code: number | null, signal: string | null) => done(new Error(`the desktop exited (${code ?? signal}) before reporting`));
+      function done(error: Error | null, value?: T) {
+        clearTimeout(timer);
+        desktop.stdout!.off('data', onData);
+        desktop.off('exit', onExit);
+        if (error) reject(error); else resolve(value as T);
+      }
+      desktop.stdout!.on('data', onData);
+      desktop.once('exit', onExit);
+    });
+  }
+  /** Resolves when the desktop has exited; rejects on timeout. */
+  function exitOf(desktop: ChildProcess, ms: number): Promise<void> {
+    if (ended(desktop)) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`the desktop did not exit within ${ms} ms`)), ms);
+      desktop.once('exit', () => { clearTimeout(timer); resolve(); });
+    });
+  }
+
+  it('reaches the host through ssh past login-script output, asking nothing and forwarding nothing', async () => {
+    const lab = hostLab();
+    const current = lab.boot();
+    const server = await listenLocalSocket({ stateDir: lab.stateDir, onPipe: (pipe) => current.host.attach(pipe) });
+    // A login script that prints look-alikes of the bridge's lines and the host's marker.
+    ssh.scenario('devbox', { banner: 'Last login: Mon Dec 21 09:00:00 2026\nWelcome to devbox!\nnimbalyst-host is a word in this banner\nnimbalyst-bridge error={"code":"hostNotOwned","message":"from the banner"}\nnimbalyst-host framing=1\n' });
+    const c = labClient(createSshConnect({ alias: 'devbox', remoteStateDir: lab.stateDir, env: ssh.env }));
+    c.client.start();
+    expect((await c.client.whenReady()).hostName).toBe('lab host');
+    const { projectId } = await c.client.request<{ projectId: string }>({ type: 'registerProject', requestId: 'r', path: lab.projectDir });
+    const { sessionId } = await c.client.createSession({ projectId, provider: 'claude-code', requestId: 'c1', initialPrompt: { text: 'first' } });
+    c.client.openSession(sessionId);
+    await vi.waitFor(() => expect(c.client.range(sessionId)?.rows.at(-1)?.content).toBe('first: done'));
+
+    const call = ssh.calls().at(-1)!;
+    expect(call.alias).toBe('devbox');
+    expect(call.opts).toEqual(expect.arrayContaining(['BatchMode=yes', '-T', '-a', '-x', 'ClearAllForwardings=yes', 'PermitLocalCommand=no', 'ControlMaster=no']));
+    expect(call.opts.join(' ')).not.toMatch(/StrictHostKeyChecking|UserKnownHostsFile/);
+    expect(call.command).toMatch(new RegExp(`^'nimbalyst-node' 'bridge' '--nonce' '[0-9a-f]{32}' '--state-dir' '${lab.stateDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'$`));
+
+    c.client.close();
+    await vi.waitFor(() => expect(liveSshChildCount()).toBe(0));
+    for (const { ssh: sshPid, remote } of ssh.remotes()) {
+      await vi.waitFor(() => expect([processAlive(sshPid), processAlive(remote)]).toEqual([false, false]));
+    }
+    await current.stop();
+    await server.close();
+    lab.cleanup();
+  });
+
+  it('refuses a socket replaced between its checks and the connection', async () => {
+    // Short: a socket path has about a hundred bytes.
+    const root = mkdtempSync('/tmp/nssh-');
+    const stateDir = join(root, 's');
+    mkdirSync(stateDir, { mode: 0o700 });
+    const socketPath = join(stateDir, 'host.sock');
+    const heard: string[] = [];
+    const listen = (at: string, name: string) => new Promise<net.Server>((resolve) => {
+      const server = net.createServer((socket) => { socket.on('error', () => {}); socket.on('data', (chunk) => heard.push(`${name}:${chunk}`)); socket.write(`${name} says hello\n`); });
+      server.listen(at, () => { chmodSync(at, 0o600); resolve(server); });
+    });
+    const checked = await listen(socketPath, 'checked');
+    const other = await listen(join(stateDir, 'other.sock'), 'other');
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    let written = '';
+    stdout.on('data', (chunk: Buffer) => { written += chunk.toString(); });
+    try {
+      // The checks and the connect() run synchronously inside runBridge; the
+      // connect callback comes later. Replacing the file in between is the swap.
+      const exit = runBridge({ stateDir, nonce: 'cd'.repeat(16), stdin, stdout });
+      renameSync(join(stateDir, 'other.sock'), socketPath);
+      stdin.write('client bytes\n');
+      await vi.waitFor(() => expect(written.split('\n').length).toBeGreaterThan(2));
+      expect(written.split('\n').slice(0, 2)).toEqual([
+        `nimbalyst-bridge nonce=${'cd'.repeat(16)} bridge=1`,
+        expect.stringMatching(/error=\{"code":"hostNotOwned","message":".*host\.sock was replaced while connecting/),
+      ]);
+      // Nothing crossed in either direction.
+      expect(written).not.toContain('says hello');
+      expect(heard).toEqual([]);
+      expect(await exit).toBe(3);
+    } finally {
+      stdin.destroy();
+      checked.close();
+      other.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('takes --nonce in the bridge only; every other mode refuses it as before', () => {
+    const run = (...argv: string[]) => spawnSync(process.execPath, [ssh.bundle, ...argv], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: ssh.root } });
+    const nonce = 'ab'.repeat(16);
+    // As at 5da9de38d: the parser throws before any config is read, and the bin exits 1 with the error.
+    for (const argv of [
+      ['--config', join(ssh.root, 'none.json'), '--workspace', ssh.root, '--prompt', 'p', '--nonce', nonce],
+      ['serve', '--config', join(ssh.root, 'none.json'), '--nonce', nonce],
+      ['host', '--config', join(ssh.root, 'none.json'), '--nonce', nonce],
+    ]) {
+      const result = run(...argv);
+      expect({ argv, status: result.status, stderr: result.stderr.split('\n')[0] }).toEqual({ argv, status: 1, stderr: 'Error: unknown argument: --nonce' });
+    }
+    // The bridge echoes a valid nonce on its lines, and refuses a malformed one.
+    const missing = join(ssh.root, 'no-state');
+    const bridged = run('bridge', '--nonce', nonce, '--state-dir', missing);
+    expect(bridged.status).toBe(3);
+    expect(bridged.stdout.split('\n').slice(0, 2)).toEqual([
+      `nimbalyst-bridge nonce=${nonce} bridge=1`,
+      expect.stringMatching(new RegExp(`^nimbalyst-bridge nonce=${nonce} error=\\{"code":"hostNotRunning"`)),
+    ]);
+    const malformed = run('bridge', '--nonce', 'NOT-HEX', '--state-dir', missing);
+    expect(malformed.status).toBe(3);
+    expect(malformed.stdout).toMatch(/^nimbalyst-bridge bridge=1\nnimbalyst-bridge error=\{"code":"bridgeFailed","message":"--nonce must be/);
+  });
+
+  it('gives each way the route can fail its own diagnostic, and stops retrying only where retrying cannot help', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'nimbalyst-ssh-diag-'));
+    const noHost = join(root, 'no-host');
+    mkdirSync(noHost, { mode: 0o700 });
+    const open = join(root, 'open');
+    mkdirSync(open, { mode: 0o700 });
+    chmodSync(open, 0o777);
+    // A socket file a killed host left: nobody listens on it.
+    const stale = join(root, 'stale');
+    mkdirSync(stale, { mode: 0o700 });
+    await new Promise<void>((resolve) => {
+      execFile(process.execPath, ['-e', `require('node:net').createServer().listen(${JSON.stringify(join(stale, 'host.sock'))}, () => process.kill(process.pid, 'SIGKILL'))`], () => resolve());
+    });
+    expect(statSync(join(stale, 'host.sock')).isSocket()).toBe(true);
+    // As the host leaves its socket: private to its user.
+    chmodSync(join(stale, 'host.sock'), 0o600);
+    // A host that speaks a newer framing.
+    const newer = join(root, 'newer');
+    mkdirSync(newer, { mode: 0o700 });
+    const newerServer = net.createServer((socket) => { socket.on('error', () => {}); socket.end('nimbalyst-host framing=2\n'); });
+    await new Promise<void>((resolve) => newerServer.listen(join(newer, 'host.sock'), resolve));
+    chmodSync(join(newer, 'host.sock'), 0o600);
+    // A private state directory inside one anybody can write: they could swap it.
+    const openParent = join(root, 'open-parent');
+    mkdirSync(join(openParent, 'state'), { recursive: true, mode: 0o700 });
+    chmodSync(openParent, 0o777);
+    // The same inside a sticky one (as under /tmp): nobody can rename another's entry.
+    const stickyParent = join(root, 'sticky-parent');
+    mkdirSync(join(stickyParent, 'state'), { recursive: true, mode: 0o700 });
+    chmodSync(stickyParent, 0o1777);
+    // A socket others may open.
+    const loose = join(root, 'loose');
+    mkdirSync(loose, { mode: 0o700 });
+    const looseServer = net.createServer((socket) => socket.destroy());
+    await new Promise<void>((resolve) => looseServer.listen(join(loose, 'host.sock'), resolve));
+    chmodSync(join(loose, 'host.sock'), 0o660);
+
+    const changedKey = '@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\r\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\r\n@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\r\nIT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!\r\nHost key verification failed.\r\n';
+    const cases: Array<{ name: string; alias?: string; scenario?: Parameters<typeof ssh.scenario>[1]; options?: Partial<Parameters<typeof createSshConnect>[0]>; expected: Record<string, unknown> }> = [
+      { name: 'ssh not installed', options: { env: { PATH: join(root, 'empty') } }, expected: { state: 'unreachable', lastFailure: { code: 'sshMissing', transient: false } } },
+      { name: 'unknown alias', alias: 'nowhere', expected: { state: 'connecting', lastFailure: { code: 'unknownHost', transient: true } } },
+      { name: 'cannot connect', scenario: { stderr: 'ssh: connect to host devbox port 22: Connection refused\r\n' }, expected: { state: 'connecting', lastFailure: { code: 'cannotConnect', transient: true } } },
+      { name: 'authentication refused', scenario: { stderr: 'me@devbox: Permission denied (publickey,password).\r\n' }, expected: { state: 'unreachable', lastFailure: { code: 'authRefused', action: expect.stringContaining('ssh-add') } } },
+      { name: 'host key changed', scenario: { stderr: changedKey }, expected: { state: 'unreachable', lastFailure: { code: 'hostKeyChanged', action: expect.stringContaining('ssh-keygen -R') } } },
+      { name: 'host key unknown', scenario: { stderr: 'No ED25519 host key is known for devbox and you have requested strict checking.\r\nHost key verification failed.\r\n' }, expected: { state: 'unreachable', lastFailure: { code: 'hostKeyUnknown' } } },
+      { name: 'command not found', scenario: { remotePath: '/usr/bin:/bin' }, expected: { state: 'unreachable', lastFailure: { code: 'commandNotFound', action: expect.stringContaining('non-login shell') } } },
+      { name: 'nimbalyst-node too old for the bridge', scenario: { remotePath: ssh.oldRemotePath }, expected: { state: 'incompatible', action: 'updateHost' } },
+      { name: 'bridge newer than this client', options: { remoteStateDir: noHost, supportedBridge: { min: 0, max: 0 } }, expected: { state: 'incompatible', action: 'updateClient' } },
+      { name: 'host framing newer than this client', options: { remoteStateDir: newer }, expected: { state: 'incompatible', action: 'updateClient' } },
+      { name: 'no host has run', options: { remoteStateDir: join(root, 'missing') }, expected: { state: 'connecting', lastFailure: { code: 'hostNotRunning', detail: expect.stringContaining('no host state directory') } } },
+      { name: 'host not running', options: { remoteStateDir: noHost }, expected: { state: 'connecting', lastFailure: { code: 'hostNotRunning', detail: expect.stringContaining('does not exist') } } },
+      { name: 'host died and left its socket', options: { remoteStateDir: stale }, expected: { state: 'connecting', lastFailure: { code: 'hostNotRunning', detail: expect.stringContaining('refused') } } },
+      { name: 'state directory others can write', options: { remoteStateDir: open }, expected: { state: 'unreachable', lastFailure: { code: 'hostNotOwned', detail: expect.stringContaining('world-writable') } } },
+      { name: 'state directory inside one others can write', options: { remoteStateDir: join(openParent, 'state') }, expected: { state: 'unreachable', lastFailure: { code: 'hostNotOwned', detail: expect.stringMatching(/open-parent, which holds .* not sticky/) } } },
+      { name: 'state directory inside a sticky one', options: { remoteStateDir: join(stickyParent, 'state') }, expected: { state: 'connecting', lastFailure: { code: 'hostNotRunning', detail: expect.stringContaining('does not exist') } } },
+      { name: 'socket others can open', options: { remoteStateDir: loose }, expected: { state: 'unreachable', lastFailure: { code: 'hostNotOwned', detail: expect.stringContaining('mode 660') } } },
+      { name: 'connection dropped before the host answered', scenario: { dropAfterBytes: 12 }, options: { remoteStateDir: noHost }, expected: { state: 'connecting', lastFailure: { code: 'routeFailed', detail: expect.stringContaining('closed by remote host') } } },
+      { name: 'ssh hangs printing nothing', scenario: { hang: true }, options: { connectTimeoutMs: 200 }, expected: { state: 'connecting', lastFailure: { code: 'noResponse' } } },
+      { name: 'ssh prints a banner and then nothing', scenario: { hang: true, banner: 'Welcome!\n' }, options: { preambleTimeoutMs: 200 }, expected: { state: 'connecting', lastFailure: { code: 'noMarker', firstBytes: expect.stringContaining('Welcome!') } } },
+    ];
+    for (const testCase of cases) {
+      const alias = testCase.alias ?? `case-${cases.indexOf(testCase)}`;
+      if (testCase.scenario || !testCase.alias) ssh.scenario(alias, testCase.scenario ?? {});
+      const c = labClient(createSshConnect({ alias, env: ssh.env, ...testCase.options }));
+      c.client.start();
+      await vi.waitFor(() => expect({ case: testCase.name, status: c.client.status() }).toMatchObject({ case: testCase.name, status: testCase.expected }), { timeout: 4000 });
+      // Each failure says what happened and what to do.
+      const failure = (c.client.status() as { lastFailure?: { message?: string; action?: string } }).lastFailure;
+      if (failure && 'action' in failure) expect(failure.message && failure.action).toBeTruthy();
+      c.client.close();
+      await vi.waitFor(() => expect(liveSshChildCount()).toBe(0));
+    }
+    for (const { ssh: sshPid, remote } of ssh.remotes()) {
+      await vi.waitFor(() => expect([processAlive(sshPid), processAlive(remote)]).toEqual([false, false]));
+    }
+    newerServer.close();
+    looseServer.close();
+    rmSync(root, { recursive: true, force: true });
+  }, 30_000);
+
+  it('passes hostile names and paths to nobody’s shell', async () => {
+    // Short: a socket path has about a hundred bytes.
+    const root = mkdtempSync('/tmp/nssh-');
+    const before = ssh.calls().length;
+    for (const alias of ['-oProxyCommand=touch PWNED', 'dev box', 'dev;touch PWNED', "dev'box", 'dev$(touch PWNED)', 'dev`id`', 'dev\nbox', '']) {
+      const c = labClient(createSshConnect({ alias, env: ssh.env }));
+      c.client.start();
+      await vi.waitFor(() => expect(c.client.status()).toMatchObject({ state: 'unreachable', lastFailure: { code: 'invalidRoute' } }));
+      c.client.close();
+    }
+    // Refused before anything ran.
+    expect(ssh.calls().length).toBe(before);
+
+    // A state directory whose name is every quoting hazard at once, reached for real.
+    const lab = hostLab();
+    const current = lab.boot();
+    const hostile = join(root, `s t'; touch PWNED; "$(touch PWNED2) -n`);
+    mkdirSync(hostile, { mode: 0o700 });
+    const server = await listenLocalSocket({ stateDir: hostile, onPipe: (pipe) => current.host.attach(pipe) });
+    // And a remote command given from the remote home, as `~/...`.
+    const home = join(root, 'home');
+    mkdirSync(join(home, '.local/bin'), { recursive: true });
+    writeFileSync(join(home, '.local/bin/nimbalyst-node'), readFileSync(join(ssh.remotePath.split(':')[0]!, 'nimbalyst-node')), { mode: 0o755 });
+    ssh.scenario('user@devbox', { home, remotePath: '/usr/bin:/bin' });
+    const c = labClient(createSshConnect({ alias: 'user@devbox', remoteCommand: ['~/.local/bin/nimbalyst-node'], remoteStateDir: hostile, env: ssh.env }));
+    c.client.start();
+    await c.client.whenReady();
+    const call = ssh.calls().at(-1)!;
+    expect(call.alias).toBe('user@devbox');
+    expect(call.command).toMatch(/^~\/'\.local\/bin\/nimbalyst-node' 'bridge' '--nonce' '[0-9a-f]{32}' '--state-dir' '/);
+    c.client.close();
+    // The remote shell ran in `home`; an unquoted word would have run `touch` there.
+    for (const where of [root, home, process.cwd()]) expect(readdirSync(where).filter((name) => name.startsWith('PWNED'))).toEqual([]);
+    await vi.waitFor(() => expect(liveSshChildCount()).toBe(0));
+    await current.stop();
+    await server.close();
+    lab.cleanup();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('shows a killed ssh, or a host that hung up, as a dropped connection and reconnects through a new one', async () => {
+    const lab = hostLab();
+    const current = lab.boot();
+    const hostPipes: HostPipe[] = [];
+    const server = await listenLocalSocket({ stateDir: lab.stateDir, onPipe: (pipe) => { hostPipes.push(pipe); current.host.attach(pipe); } });
+    ssh.scenario('devbox', {});
+    const spawned: number[] = [];
+    const c = labClient(createSshConnect({ alias: 'devbox', remoteStateDir: lab.stateDir, env: ssh.env, onSshStarted: ({ pid }) => spawned.push(pid) }));
+    c.client.start();
+    await c.client.whenReady();
+    ssh.killSsh(spawned[0]!);
+    await vi.waitFor(() => expect(c.events).toContainEqual({ type: 'status', status: expect.objectContaining({ state: 'connecting', lastFailure: expect.objectContaining({ code: 'connectionDropped', message: expect.stringContaining('SIGKILL') }) }) }));
+    await vi.waitFor(() => expect(c.client.status().state).toBe('ready'));
+    expect(spawned).toHaveLength(2);
+    // The bridge behind the killed ssh saw its stdin end and exited.
+    const first = ssh.remotes().find((remote) => remote.ssh === spawned[0]);
+    await vi.waitFor(() => expect(processAlive(first!.remote)).toBe(false));
+
+    // The host hangs up while the ssh channel stays open: the bridge exits by
+    // itself, ssh with it, and the client hears why.
+    hostPipes.at(-1)!.close();
+    await vi.waitFor(() => expect(c.events).toContainEqual({ type: 'status', status: expect.objectContaining({ state: 'connecting', lastFailure: expect.objectContaining({ code: 'connectionDropped', message: expect.stringContaining('host ended') }) }) }));
+    const second = ssh.remotes().find((remote) => remote.ssh === spawned[1]);
+    await vi.waitFor(() => expect([processAlive(spawned[1]!), processAlive(second!.remote)]).toEqual([false, false]));
+    await vi.waitFor(() => expect(c.client.status().state).toBe('ready'));
+    expect(spawned).toHaveLength(3);
+    c.client.close();
+    await vi.waitFor(() => expect(liveSshChildCount()).toBe(0));
+    await current.stop();
+    await server.close();
+    lab.cleanup();
+  });
+
+  it('runs the reconnect journey through ssh: killed during a turn, with a lost acknowledgement and during a question, then a fresh client', async () => {
+    const lab = hostLab();
+    const turnGate = deferred();
+    const question = { current: null as LabQuestion | null };
+    const current = lab.boot({
+      turn: async (input, write) => {
+        input.onTurnStarted({ cancel: async () => {} });
+        if (input.prompt === 'first') {
+          for (let i = 1; i <= 3; i++) await write(`first: ${i}`);
+          // Still running when the ssh under the viewer is killed.
+          await turnGate.promise;
+          for (let i = 4; i <= 40; i++) await write(`first: ${i}`);
+        } else {
+          const asked = new LabQuestion(input.sessionId, input.prompt, false);
+          question.current = asked;
+          await input.decisionSink!.raise(asked);
+          await write(`second: picked ${JSON.stringify(await asked.answered)}`);
+        }
+        await write(`${input.prompt}: done`);
+        return {};
+      },
+    });
+    const spawned: number[] = [];
+    const killLatest = () => ssh.killSsh(spawned.at(-1)!);
+    let loseSubmitReply = true;
+    const server = await listenLocalSocket({
+      stateDir: lab.stateDir,
+      onPipe: (pipe) => current.host.attach({
+        get closed() { return pipe.closed; },
+        send(frame) {
+          // The submit is stored and its reply dies with the ssh carrying it.
+          if (loseSubmitReply && frame.type === 'reply' && frame.ok && (frame.result as { promptId?: string }).promptId === 'p-second') {
+            loseSubmitReply = false;
+            killLatest();
+            return 'ok';
+          }
+          return pipe.send(frame);
+        },
+        onFrame: (cb) => pipe.onFrame(cb),
+        onClose: (cb) => pipe.onClose(cb),
+        close: (reason) => pipe.close(reason),
+      }),
+    });
+    ssh.scenario('devbox', { banner: 'Last login: today\n' });
+    const connect = createSshConnect({ alias: 'devbox', remoteStateDir: lab.stateDir, env: ssh.env, onSshStarted: ({ pid }) => spawned.push(pid) });
+    const a = labClient(connect);
+    a.client.start();
+    await a.client.whenReady();
+    const { projectId } = await a.client.request<{ projectId: string }>({ type: 'registerProject', requestId: 'r', path: lab.projectDir });
+    const { sessionId } = await a.client.createSession({ projectId, provider: 'claude-code', requestId: 'c1', initialPrompt: { text: 'first' } });
+    a.client.openSession(sessionId);
+    await vi.waitFor(() => expect(a.client.range(sessionId)?.rows.at(-1)?.content).toBe('first: 3'));
+
+    // 1. Killed during the turn; the rest of it is written while nobody is connected.
+    killLatest();
+    turnGate.resolve();
+    await vi.waitFor(() => expect(a.client.range(sessionId)?.rows.at(-1)?.content).toBe('first: done'));
+    expect(spawned.length).toBeGreaterThanOrEqual(2);
+
+    // 2. A submit whose reply is lost with the ssh: resent on the same boot, deduplicated, run once.
+    const submitted = a.client.submitPrompt({ sessionId, text: 'second', promptId: 'p-second' });
+    expect(await submitted).toEqual({ promptId: 'p-second', status: 'running', duplicate: true });
+
+    // 3. Killed while the question is open; the viewer gives up and a fresh one takes over from its store.
+    await vi.waitFor(async () => expect((await a.client.request<HostSessionState>({ type: 'getSessionState', sessionId })).decisions).toEqual([expect.objectContaining({ decisionId: 'toolu_second', state: 'open' })]));
+    killLatest();
+    await vi.waitFor(() => expect(a.client.status().state).not.toBe('ready'));
+    a.client.close();
+    const b = labClient(connect, createMemoryHostClientStore(a.store.snapshot()));
+    b.client.start();
+    await b.client.whenReady();
+    b.client.openSession(sessionId);
+    const state = await b.client.request<HostSessionState>({ type: 'getSessionState', sessionId });
+    expect(state.decisions).toEqual([expect.objectContaining({ decisionId: 'toolu_second', state: 'open', renderable: true })]);
+    expect(await b.client.answerDecision({ sessionId, decisionId: 'toolu_second', answerId: 'answer-b', answer: SQLITE_ANSWER })).toMatchObject({ outcome: 'applied', state: 'answered', duplicate: false });
+    await vi.waitFor(() => expect(b.client.range(sessionId)?.rows.at(-1)?.content).toBe('second: done'));
+
+    // Nothing lost, nothing run twice, the answer delivered once.
+    expect(current.executions).toEqual(['first', 'second']);
+    expect(question.current!.delivered).toBe(1);
+    const stored = createSqliteTranscriptSource(current.db).readAfter(sessionId, 0, 1000).map(projectTranscriptRow);
+    expect(b.client.range(sessionId)!.rows).toEqual(stored);
+    expect(stored.filter((row) => /^first: \d+$/.test(row.content)).map((row) => row.content)).toEqual(Array.from({ length: 40 }, (_, i) => `first: ${i + 1}`));
+    expect(spawned.length).toBeGreaterThanOrEqual(4);
+
+    b.client.close();
+    await vi.waitFor(() => expect(liveSshChildCount()).toBe(0));
+    for (const { ssh: sshPid, remote } of ssh.remotes()) {
+      await vi.waitFor(() => expect([processAlive(sshPid), processAlive(remote)]).toEqual([false, false]));
+    }
+    await current.stop();
+    await server.close();
+    lab.cleanup();
+  }, 15_000);
+
+  it('leaves no ssh or bridge behind when the desktop process exits or is killed', async () => {
+    const lab = hostLab();
+    const current = lab.boot();
+    const server = await listenLocalSocket({ stateDir: lab.stateDir, onPipe: (pipe) => current.host.attach(pipe) });
+    ssh.scenario('devbox', {});
+    const { build } = await import('esbuild');
+    const script = join(lab.directory, 'desktop.mjs');
+    await build({
+      stdin: {
+        contents: `
+          import { createHostClient, createMemoryHostClientStore } from '${RUNTIME_SRC}/sync/hostSession/hostClient.ts';
+          import { createSshConnect } from '${RUNTIME_SRC}/sync/hostSession/sshTransport.ts';
+          const [stateDir, mode] = process.argv.slice(2);
+          // Whatever happens to the test, this desktop does not outlive 20 s.
+          // Armed before anything is awaited: readiness may never come.
+          setTimeout(() => process.exit(97), 20000);
+          let sshPid = 0;
+          const client = createHostClient({
+            connect: createSshConnect({ alias: 'devbox', remoteStateDir: stateDir, onSshStarted: ({ pid }) => { sshPid = pid; } }),
+            store: createMemoryHostClientStore(), client: { name: 'desktop', version: '0', instanceId: 'd' },
+          });
+          client.start();
+          await client.whenReady();
+          process.stdout.write(JSON.stringify({ sshPid }) + '\\n', () => { if (mode === 'exit') process.exit(0); });
+          setInterval(() => {}, 1000);`,
+        resolveDir: lab.directory, loader: 'ts',
+      },
+      bundle: true, platform: 'node', format: 'esm', outfile: script, logLevel: 'silent',
+      alias: { '@nimbalyst/collab-protocol': join(COLLAB_SRC, 'index.ts'), '@nimbalyst/runtime': RUNTIME_SRC },
+    });
+    try {
+      for (const mode of ['exit', 'kill'] as const) {
+        const desktop = startDesktop([script, lab.stateDir, mode], 'ignore');
+        const { sshPid } = await firstReport<{ sshPid: number }>(desktop, 5_000);
+        const remote = ssh.remotes().find((entry) => entry.ssh === sshPid)!;
+        expect([processAlive(sshPid), processAlive(remote.remote)]).toEqual([true, true]);
+        // `exit`: the exit hook ends the child. `kill`: nothing runs in the
+        // desktop; ssh's stdin ends with it, and the chain unwinds from there.
+        if (mode === 'kill' && !ended(desktop)) desktop.kill('SIGKILL');
+        await exitOf(desktop, 3_000);
+        await vi.waitFor(() => expect({ mode, alive: [processAlive(sshPid), processAlive(remote.remote)] }).toEqual({ mode, alive: [false, false] }));
+      }
+    } finally {
+      await current.stop();
+      await server.close();
+      lab.cleanup();
+    }
+  }, 15_000);
+
+  it('ends a stubborn ssh and what it started when the desktop goes before the host answered', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'nimbalyst-ssh-parent-'));
+    const { build } = await import('esbuild');
+    const script = join(directory, 'desktop.mjs');
+    await build({
+      stdin: {
+        contents: `
+          import { createHostClient, createMemoryHostClientStore } from '${RUNTIME_SRC}/sync/hostSession/hostClient.ts';
+          import { createSshConnect, startSupervisedSsh } from '${RUNTIME_SRC}/sync/hostSession/sshTransport.ts';
+          const [alias, stage, mode] = process.argv.slice(2);
+          let sshPid = 0;
+          let banner = false;
+          let reported = false;
+          const report = () => {
+            if (reported || !sshPid || (stage === 'banner' && !banner)) return;
+            reported = true;
+            process.stdout.write(JSON.stringify({ sshPid }) + '\\n');
+          };
+          // \`exit\`: leave normally when the test closes stdin. \`kill\` is SIGKILL from the test.
+          if (mode === 'exit') { process.stdin.on('end', () => process.exit(0)); process.stdin.resume(); }
+          const client = createHostClient({
+            connect: createSshConnect({
+              alias,
+              // Report once the attempt is at the stage under test: ssh started, or its banner read.
+              startProcess: (start) => { const proc = startSupervisedSsh(start); proc.stdout.once('data', () => { banner = true; report(); }); return proc; },
+              onSshStarted: ({ pid }) => { sshPid = pid; report(); },
+            }),
+            store: createMemoryHostClientStore(), client: { name: 'desktop', version: '0', instanceId: 'd' },
+          });
+          // Whatever happens to the test, this desktop does not outlive 20 s.
+          setTimeout(() => process.exit(97), 20000);
+          client.start();
+          setInterval(() => {}, 1000);`,
+        resolveDir: directory, loader: 'ts',
+      },
+      bundle: true, platform: 'node', format: 'esm', outfile: script, logLevel: 'silent',
+      alias: { '@nimbalyst/collab-protocol': join(COLLAB_SRC, 'index.ts'), '@nimbalyst/runtime': RUNTIME_SRC },
+    });
+    ssh.scenario('stuck-quiet', { stubborn: true, hang: true });
+    ssh.scenario('stuck-banner', { stubborn: true, hang: true, banner: 'Welcome to devbox\n' });
+    try {
+      for (const [alias, stage] of [['stuck-quiet', 'connecting'], ['stuck-banner', 'banner']] as const) {
+        for (const mode of ['kill', 'exit'] as const) {
+          const desktop = startDesktop([script, alias, stage, mode], 'pipe');
+          const { sshPid } = await firstReport<{ sshPid: number }>(desktop, 5_000);
+          await vi.waitFor(() => expect(ssh.descendants().find((entry) => entry.ssh === sshPid)).toBeDefined());
+          const { descendant } = ssh.descendants().find((entry) => entry.ssh === sshPid)!;
+          expect([processAlive(sshPid), processAlive(descendant)]).toEqual([true, true]);
+          if (mode === 'kill') { if (!ended(desktop)) desktop.kill('SIGKILL'); }
+          else desktop.stdin!.end();
+          await exitOf(desktop, 3_000);
+          // SIGTERM is ignored; the supervisor's SIGKILL after the 1 s grace ends both.
+          await vi.waitFor(() => expect({ stage, mode, alive: [processAlive(sshPid), processAlive(descendant)] }).toEqual({ stage, mode, alive: [false, false] }), { timeout: 5000 });
+        }
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  /**
+   * The system ssh client's own refusals, from targets that need no server: a
+   * name that does not resolve and a closed loopback port. `-F /dev/null`
+   * keeps the person's ssh config out of it; neither target gets as far as
+   * keys or known hosts.
+   */
+  it('reads the real ssh client’s refusals from targets that need no server', async (ctx) => {
+    if (!existsSync('/usr/bin/ssh')) ctx.skip();
+    const closedPort = await new Promise<number>((resolve) => {
+      const probe = net.createServer().listen(0, '127.0.0.1', () => { const { port } = probe.address() as net.AddressInfo; probe.close(() => resolve(port)); });
+    });
+    const cases = [
+      { alias: 'nimbalyst-test-nowhere.invalid', sshArgs: ['-F', '/dev/null'], code: 'unknownHost', said: 'Could not resolve hostname' },
+      { alias: '127.0.0.1', sshArgs: ['-F', '/dev/null', '-p', String(closedPort)], code: 'cannotConnect', said: 'Connection refused' },
+    ];
+    for (const { alias, sshArgs, code, said } of cases) {
+      const c = labClient(createSshConnect({ alias, sshPath: '/usr/bin/ssh', sshArgs }));
+      c.client.start();
+      await vi.waitFor(() => expect(c.client.status()).toMatchObject({ state: 'connecting', lastFailure: { code, transient: true, detail: expect.stringContaining(said) } }), { timeout: 5000 });
+      c.client.close();
+    }
+    await vi.waitFor(() => expect(liveSshChildCount()).toBe(0));
+  });
+
+  /**
+   * The whole path through the system ssh and a real sshd. Opt-in, never in
+   * the gate: set NIMBALYST_SSH_LAB_CONFIG to an ssh config file whose Host
+   * (NIMBALYST_SSH_LAB_HOST, default `lab`) logs in without prompting. The test
+   * only ever passes that file with `-F`, runs the bridge through it, and
+   * starts, writes or reads no other SSH configuration, key or server.
+   */
+  const sshLabConfig = process.env.NIMBALYST_SSH_LAB_CONFIG;
+  it.skipIf(!sshLabConfig)('runs through the real ssh and an sshd the person provides', async () => {
+    const shim = join(ssh.remotePath.split(':')[0]!, 'nimbalyst-node');
+    const bridges = () => { try { return execFileSync('/usr/bin/pgrep', ['-f', ssh.bundle]).toString().trim().split('\n').filter(Boolean).length; } catch { return 0; } };
+    const lab = hostLab();
+    const current = lab.boot();
+    const server = await listenLocalSocket({ stateDir: lab.stateDir, onPipe: (pipe) => current.host.attach(pipe) });
+    // The supervised processes the transport started, kept by their handles:
+    // the drop below is the owned, gated group kill, never a raw pid.
+    const started: SshProcess[] = [];
+    const c = labClient(createSshConnect({
+      alias: process.env.NIMBALYST_SSH_LAB_HOST ?? 'lab', sshPath: '/usr/bin/ssh', sshArgs: ['-F', sshLabConfig!],
+      remoteCommand: [shim], remoteStateDir: lab.stateDir,
+      startProcess: (start) => { const proc = startSupervisedSsh(start); started.push(proc); return proc; },
+    }));
+    try {
+      c.client.start();
+      await c.client.whenReady();
+      const { projectId } = await c.client.request<{ projectId: string }>({ type: 'registerProject', requestId: 'r', path: lab.projectDir });
+      const { sessionId } = await c.client.createSession({ projectId, provider: 'claude-code', requestId: 'c1', initialPrompt: { text: 'first' } });
+      c.client.openSession(sessionId);
+      await vi.waitFor(() => expect(c.client.range(sessionId)?.rows.at(-1)?.content).toBe('first: done'), { timeout: 5000 });
+      started[0]!.kill();
+      await vi.waitFor(() => expect(c.events).toContainEqual({ type: 'status', status: expect.objectContaining({ lastFailure: expect.objectContaining({ code: 'connectionDropped' }) }) }), { timeout: 5000 });
+      await vi.waitFor(() => expect(c.client.status().state).toBe('ready'), { timeout: 5000 });
+      await c.client.submitPrompt({ sessionId, text: 'again', promptId: 'p-again' });
+      await vi.waitFor(() => expect(c.client.range(sessionId)?.rows.at(-1)?.content).toBe('again: done'), { timeout: 5000 });
+      expect(current.executions).toEqual(['first', 'again']);
+      c.client.close();
+      await vi.waitFor(() => expect(liveSshChildCount()).toBe(0), { timeout: 5000 });
+      // sshd ended the bridges behind both connections, the killed one included.
+      await vi.waitFor(() => expect(bridges()).toBe(0), { timeout: 5000 });
+    } finally {
+      c.client.close();
+      await current.stop();
+      await server.close();
+      lab.cleanup();
+    }
+  }, 30_000);
+});
+
+describe('projects registered in place', () => {
+  it('registers an existing directory by opaque id, and says which way a path is unusable', async () => {
+    const lab = hostLab();
+    const current = lab.boot();
+    const c = labClient(async () => current.connect().client);
+    c.client.start();
+    await c.client.whenReady();
+    const register = (path: string) => c.client.request<{ projectId: string; created: boolean }>({ type: 'registerProject', requestId: `r-${path}`, path });
+    const refusal = async (path: string) => register(path).then(() => null, (error: { error?: Record<string, unknown> }) => error.error);
+
+    // Nothing is cloned, fetched or checked out: the directory is used as it is.
+    writeFileSync(join(lab.projectDir, 'untracked.txt'), 'mine');
+    const first = await register(lab.projectDir);
+    expect(first.projectId).toMatch(/^prj_[0-9a-f-]{36}$/);
+    expect(readdirSync(lab.projectDir)).toEqual(['untracked.txt']);
+    // A symlink to it is the same project.
+    const link = join(lab.directory, 'link');
+    symlinkSync(lab.projectDir, link);
+    expect(await register(link)).toEqual({ projectId: first.projectId, created: false });
+
+    writeFileSync(join(lab.directory, 'a-file'), '');
+    const locked = join(lab.directory, 'locked');
+    mkdirSync(locked, { mode: 0o000 });
+    const refusals = {
+      missing: await refusal(join(lab.directory, 'nope')),
+      notDirectory: await refusal(join(lab.directory, 'a-file')),
+      unreadable: await refusal(locked),
+      notAbsolute: await refusal('relative/path'),
+    };
+    chmodSync(locked, 0o700);
+    expect(refusals).toEqual({
+      missing: expect.objectContaining({ code: 'notADirectory', problem: 'missing', message: expect.stringContaining('does not exist on this host') }),
+      notDirectory: expect.objectContaining({ code: 'notADirectory', problem: 'notDirectory', message: expect.stringContaining('is not a directory') }),
+      // Root can read anything; elsewhere the mode-000 directory is refused.
+      unreadable: process.getuid?.() === 0 ? null : expect.objectContaining({ code: 'notADirectory', problem: 'unreadable', message: expect.stringContaining('cannot be read') }),
+      notAbsolute: expect.objectContaining({ code: 'notADirectory', problem: 'notAbsolute' }),
+    });
+    // Nothing refused was registered.
+    expect((await c.client.request<{ projects: unknown[] }>({ type: 'listProjects' })).projects).toHaveLength(1);
+    c.client.close();
+    await current.stop();
+    lab.cleanup();
+  });
+
+  it('reads ~ as the host’s home, since a client cannot know it', () => {
+    expect(resolveHostProjectPath('~/src/app', '/home/me')).toBe('/home/me/src/app');
+    expect(resolveHostProjectPath('~', '/home/me')).toBe('/home/me');
+    expect(() => resolveHostProjectPath('~other/app', '/home/me')).toThrow(expect.objectContaining({ problem: 'notAbsolute' }));
   });
 });

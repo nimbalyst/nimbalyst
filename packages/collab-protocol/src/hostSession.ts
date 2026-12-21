@@ -65,7 +65,7 @@ export const HOST_CLIENT_STATUS_READ_ATTEMPTS = 3;
 export const HOST_CLIENT_CATCH_UP_TAIL_PAGES = 10;
 export const HOST_CLIENT_CATCH_UP_DEADLINE_MS = 10 * 60_000;
 
-export type HostCapability = 'transcript.v1' | 'projects.register' | (string & {});
+export type HostCapability = 'transcript.v1' | 'projects.register' | 'providers.v1' | (string & {});
 
 export interface HostLimits {
   maxFrameBytes: number;
@@ -90,6 +90,8 @@ export type HostErrorCode =
   | 'promptIdConflict'
   | 'notADirectory'
   | 'providerUnsupported'
+  /** The session's provider is not signed in on this host. Carries `provider` and `detail?`. */
+  | 'providerNotSignedIn'
   | 'tooLarge'
   | 'shuttingDown'
   | 'internal'
@@ -138,6 +140,8 @@ export interface HostHelloRequest {
 }
 
 export interface HostListProjectsRequest { type: 'listProjects'; reqId: string; cursor?: string }
+/** Which providers this host runs and whether each is signed in, checked again on the call. */
+export interface HostListProvidersRequest { type: 'listProviders'; reqId: string }
 export interface HostRegisterProjectRequest { type: 'registerProject'; reqId: string; requestId: string; path: string }
 export interface HostListSessionsRequest {
   type: 'listSessions'; reqId: string; projectId?: string; limit?: number; cursor?: string;
@@ -218,6 +222,7 @@ export interface HostCloseRequest { type: 'close'; sessionId: string }
 export type HostControlRequest =
   | HostHelloRequest
   | HostListProjectsRequest
+  | HostListProvidersRequest
   | HostRegisterProjectRequest
   | HostListSessionsRequest
   | HostCreateSessionRequest
@@ -243,8 +248,34 @@ export interface HostHelloResult {
   capabilities: HostCapability[];
   /** Kinds this host can raise today. */
   decisionKinds: HostDecisionKind[];
+  /**
+   * Providers a session on this host can be created with, as `createSession`
+   * takes them. Sign-in is not here: `listProviders` checks it on the call.
+   * Omitted by a host without `providers.v1`, which runs `claude-code` only.
+   */
+  providers?: string[];
   limits: HostLimits;
 }
+
+/**
+ * `signedIn` and `notSignedIn` come from the provider's own check on the host
+ * (Codex: its account read); `unknown` when there is no cheap check (Claude)
+ * or the check failed. No credential, account name or address is ever sent.
+ */
+export type HostProviderSignIn = 'signedIn' | 'notSignedIn' | 'unknown';
+
+export interface HostProviderStatus {
+  provider: string;
+  /** The provider's executable resolves on the host. */
+  installed: boolean;
+  signIn: HostProviderSignIn;
+  /** What to do, for a person: e.g. "Run `codex login` on <host>." */
+  detail?: string;
+  /** When the host checked, epoch ms. A result may be reused for up to 30 s. */
+  checkedAt: number;
+}
+
+export interface HostListProvidersResult { providers: HostProviderStatus[] }
 
 export interface HostProject { projectId: string; name: string; path: string }
 export interface HostListProjectsResult { projects: HostProject[]; nextCursor?: string }

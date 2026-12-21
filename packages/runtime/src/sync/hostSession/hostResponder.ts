@@ -42,6 +42,7 @@ import {
   type HostHelloResult,
   type HostListProjectsRequest,
   type HostListProjectsResult,
+  type HostListProvidersResult,
   type HostListQueueRequest,
   type HostListQueueResult,
   type HostListSessionsRequest,
@@ -105,6 +106,13 @@ export interface HostBackend {
   /** Rows were committed for a session. */
   onTranscriptCommitted(cb: (sessionId: string) => void): () => void;
 
+  // Providers. A backend without them advertises none and refuses `listProviders` as unknown.
+
+  /** Providers a session can be created with, advertised in `hello`. */
+  readonly providers?: string[];
+  /** Each provider's install and sign-in status, checked on the call (results reused up to 30 s). */
+  listProviders?(): Promise<HostListProvidersResult>;
+
   // Decisions. A backend without them raises none and advertises no kinds.
 
   /** Kinds this host can raise, advertised in `hello`. */
@@ -159,7 +167,7 @@ const MUTATING = new Set(['createSession', 'submitPrompt', 'cancelPrompt', 'stop
 const CONTROL_TYPES = new Set([
   'listProjects', 'registerProject', 'listSessions', 'createSession', 'submitPrompt',
   'cancelPrompt', 'stop', 'getOperationStatus', 'getSessionState', 'listQueue',
-  'answerDecision', 'getDecision',
+  'answerDecision', 'getDecision', 'listProviders',
 ]);
 
 /**
@@ -434,6 +442,7 @@ export function createHostResponder(options: HostResponderOptions): HostResponde
       epoch: backend.epoch(),
       capabilities: backend.capabilities,
       decisionKinds: backend.decisionKinds ?? [],
+      ...(backend.providers ? { providers: [...backend.providers] } : {}),
       limits: {
         maxFrameBytes: HOST_MAX_FRAME_BYTES,
         maxOpenSessions: HOST_MAX_SUBSCRIPTIONS,
@@ -454,6 +463,9 @@ export function createHostResponder(options: HostResponderOptions): HostResponde
     }
     switch (frame.type) {
       case 'listProjects': return backend.listProjects(frame);
+      case 'listProviders':
+        if (!backend.listProviders) throw new HostOperationError('unknownType', 'Unknown request type "listProviders".');
+        return backend.listProviders();
       case 'registerProject': return backend.registerProject(frame);
       case 'listSessions': return backend.listSessions(frame);
       case 'createSession': return backend.createSession(frame);

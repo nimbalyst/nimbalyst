@@ -42,6 +42,8 @@ import type { RunTurnInput } from './turnExecutor.js';
 import type { SessionManager } from '@nimbalyst/runtime/ai/server/SessionManager';
 import { DecisionBroker } from './decisionBroker.js';
 import { DecisionStore } from './decisionStore.js';
+import { createProviderStatusChecker, type ProviderStatusChecker } from './providerStatus.js';
+import { resolveClaudeBinary } from '../host/nodeHost.js';
 
 /** What the Claude adapter raises through a sink. Advertised in `hello`. */
 export const LOCAL_HOST_DECISION_KINDS = ['askUserQuestion', 'exitPlanMode'];
@@ -75,6 +77,8 @@ export interface LocalHostParts {
   clearTimer?: (handle: unknown) => void;
   /** Total time shutdown gives cancellation and draining together. Defaults to the sandbox's. */
   shutdownGraceMs?: number;
+  /** The providers this host runs and their sign-in checks. Absent: `claude-code` only, no `listProviders`. */
+  providers?: ProviderStatusChecker;
 }
 
 export interface LocalHost {
@@ -140,6 +144,8 @@ export function createLocalHost(parts: LocalHostParts): LocalHost {
     noteFailed: parts.noteFailed,
     decisionSinkForTurn: (sessionId, promptId) => decisions.sinkForTurn(sessionId, promptId),
     finishTurnDecisions: (sessionId, promptId) => decisions.finishTurn(sessionId, promptId),
+    ...(parts.providers ? { providers: parts.providers.names } : {}),
+    getSessionProvider: async (sessionId) => sessions.providerOf?.(sessionId) ?? null,
     ...createSqliteCreateRequestDeps(db),
   });
 
@@ -156,6 +162,7 @@ export function createLocalHost(parts: LocalHostParts): LocalHost {
     transcript,
     commits: parts.commits,
     decisions: { broker: decisions, kinds: LOCAL_HOST_DECISION_KINDS },
+    ...(parts.providers ? { providers: parts.providers } : {}),
   });
 
   const responder = createHostResponder({ backend, bootId, log, setTimer: parts.setTimer, clearTimer: parts.clearTimer });
@@ -186,8 +193,44 @@ export function createLocalHost(parts: LocalHostParts): LocalHost {
         ...(parts.shutdownGraceMs !== undefined ? { graceMs: parts.shutdownGraceMs } : {}),
         log,
       });
+      // A sign-in check still waiting on its child is ended with the host.
+      await parts.providers?.close?.();
     },
   };
+}
+
+/**
+ * The providers a local host runs: Claude and Codex, each with the sign-in
+ * already on the machine. Claude has no cheap local check, so its sign-in is
+ * `unknown`; Codex's comes from its own account read.
+ */
+export function createLocalHostProviders(config: LoadedConfig, stateDir: string): ProviderStatusChecker {
+  // Created with the first Codex check, so the sandbox route never loads the module.
+  let owned: import('../host/codexDeps.js').OwnedCheckChildren | undefined;
+  return createProviderStatusChecker({
+    close: async () => { await owned?.closeAll(); },
+    checks: {
+      'claude-code': async () => {
+        const binary = config.claudeCodePath ?? resolveClaudeBinary();
+        return binary
+          ? { installed: true, signIn: 'unknown' as const }
+          : { installed: false, signIn: 'unknown' as const, detail: 'The Claude Agent SDK binary for this platform is not installed for this host.' };
+      },
+      // Loaded on first check, so a process that never hosts (the sandbox route) does not load Codex modules.
+      'openai-codex': async () => {
+        const { checkCodexSignIn, codexChildEnvironment, createOwnedCheckChildren } = await import('../host/codexDeps.js');
+        owned ??= createOwnedCheckChildren();
+        const key = config.providerApiKeys?.['openai-codex'];
+        return checkCodexSignIn({
+          env: codexChildEnvironment(process.env),
+          cwd: stateDir,
+          owned,
+          // Only whether a key is set; the key itself stays in the config.
+          apiKeyConfigured: typeof key === 'string' && key.length > 0,
+        });
+      },
+    },
+  });
 }
 
 /** The transcript note for a turn the previous process left running. */
@@ -254,7 +297,7 @@ export async function createLocalSessionRow(
 export interface LocalNodeHandle {
   db: SqliteDatabase;
   commits: CommitNotifier;
-  parts: Pick<LocalHostParts, 'createSession' | 'runTurn' | 'noteInterrupted' | 'noteFailed' | 'configuredDeviceId' | 'hostName' | 'version'>;
+  parts: Pick<LocalHostParts, 'createSession' | 'runTurn' | 'noteInterrupted' | 'noteFailed' | 'configuredDeviceId' | 'hostName' | 'version' | 'providers'>;
   close(): void;
 }
 
@@ -362,6 +405,7 @@ export async function startLocalHost(options: StartLocalHostOptions): Promise<{ 
         close: () => node.close(),
         parts: {
           configuredDeviceId: options.config.sync?.deviceId,
+          providers: createLocalHostProviders(options.config, stateDir),
           createSession: (input) => createLocalSessionRow(node.sessionManager, input),
           runTurn: async (input) => {
             const result = await node.runTurn({
@@ -372,6 +416,7 @@ export async function startLocalHost(options: StartLocalHostOptions): Promise<{ 
               onTurnStarted: input.onTurnStarted,
               decisionSink: input.decisionSink,
               signal: input.signal,
+              provider: input.provider,
             });
             return { error: result.error };
           },

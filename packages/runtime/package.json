@@ -284,6 +284,36 @@
         "import": "./dist-node/ai/server/providers/ClaudeCodeProvider.js"
       }
     },
+    "./ai/server/providers/OpenAICodexProvider": {
+      "node": {
+        "types": "./dist-node/ai/server/providers/OpenAICodexProvider.d.ts",
+        "import": "./dist-node/ai/server/providers/OpenAICodexProvider.js"
+      }
+    },
+    "./ai/server/protocols/codexAppServer/codexAppServerBinary": {
+      "node": {
+        "types": "./dist-node/ai/server/protocols/codexAppServer/codexAppServerBinary.d.ts",
+        "import": "./dist-node/ai/server/protocols/codexAppServer/codexAppServerBinary.js"
+      }
+    },
+    "./ai/server/protocols/processTreeTermination": {
+      "node": {
+        "types": "./dist-node/ai/server/protocols/processTreeTermination.d.ts",
+        "import": "./dist-node/ai/server/protocols/processTreeTermination.js"
+      }
+    },
+    "./ai/server/protocols/supervisedProcess": {
+      "node": {
+        "types": "./dist-node/ai/server/protocols/supervisedProcess.d.ts",
+        "import": "./dist-node/ai/server/protocols/supervisedProcess.js"
+      }
+    },
+    "./ai/server/permissions/ToolPermissionService": {
+      "node": {
+        "types": "./dist-node/ai/server/permissions/ToolPermissionService.d.ts",
+        "import": "./dist-node/ai/server/permissions/ToolPermissionService.js"
+      }
+    },
     "./storage/repositories/TranscriptMigrationRepository": {
       "node": {
         "types": "./dist-node/storage/repositories/TranscriptMigrationRepository.d.ts",
@@ -343,6 +373,14 @@
       },
       "import": "./dist/sync/hostSession/hostClient.js",
       "types": "./dist/sync/hostSession/hostClient.d.ts"
+    },
+    "./sync/hostSession/sshTransport": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/sshTransport.d.ts",
+        "import": "./dist-node/sync/hostSession/sshTransport.js"
+      },
+      "import": "./dist/sync/hostSession/sshTransport.js",
+      "types": "./dist/sync/hostSession/sshTransport.d.ts"
     },
     "./sync/pushOutcome": {
       "node": {

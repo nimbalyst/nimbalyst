@@ -15,11 +15,16 @@
     "capabilities": [
       "transcript.v1",
       "projects.register",
-      "decisions.v1"
+      "decisions.v1",
+      "providers.v1"
     ],
     "decisionKinds": [
       "askUserQuestion",
       "exitPlanMode"
+    ],
+    "providers": [
+      "claude-code",
+      "openai-codex"
     ],
     "limits": {
       "maxFrameBytes": 655360,

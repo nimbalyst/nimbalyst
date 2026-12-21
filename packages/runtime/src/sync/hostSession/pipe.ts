@@ -40,6 +40,168 @@ export type PipeCloseCode =
 export interface PipeCloseReason {
   code: PipeCloseCode;
   message?: string;
+  /** Set by a route that knows why it ended (an SSH child exiting); the client shows it. */
+  failure?: HostRouteFailure;
+}
+
+// ---------------------------------------------------------------------------
+// Route diagnostics
+// ---------------------------------------------------------------------------
+
+/**
+ * Why a route (SSH today) could not carry a connection, in a form a client can
+ * tell apart and show. Each code has its own `message` (what happened) and
+ * `action` (what the person does about it).
+ */
+export type HostRouteFailureCode =
+  /** `ssh` is not installed or not on PATH. */
+  | 'sshMissing'
+  /** The alias or a remote word is something this client refuses to pass to ssh. */
+  | 'invalidRoute'
+  /** ssh could not resolve the name: not a Host in the ssh config, or offline. */
+  | 'unknownHost'
+  /** Refused, timed out, unreachable network, or closed during the SSH handshake. */
+  | 'cannotConnect'
+  /** ssh printed nothing within the connect bound. */
+  | 'noResponse'
+  /** The server refused every key ssh could use without asking (password, passphrase). */
+  | 'authRefused'
+  /** The server's key differs from the one recorded for it. */
+  | 'hostKeyChanged'
+  /** No key is recorded for the server, and ssh may not ask to accept one. */
+  | 'hostKeyUnknown'
+  /** ssh could not read its configuration. */
+  | 'sshConfig'
+  /** The remote shell has no such command. */
+  | 'commandNotFound'
+  /** The remote `nimbalyst-node` predates the bridge command, or speaks a bridge version this client does not. */
+  | 'bridgeUnsupported'
+  /** The bridge found no host serving the state directory. */
+  | 'hostNotRunning'
+  /** The state directory or socket belongs to someone else or is unsafe. */
+  | 'hostNotOwned'
+  /** A connection that was working ended. */
+  | 'connectionDropped'
+  /** Anything else ssh or the bridge reported. */
+  | 'routeFailed';
+
+export interface HostRouteFailure {
+  code: HostRouteFailureCode;
+  message: string;
+  action: string;
+  /**
+   * Whether trying again by itself can help. When false the client stops its
+   * reconnect schedule at `unreachable` and waits for `retry()`: repeating a
+   * refused login every minute for half an hour helps nobody and can get the
+   * address blocked by the server.
+   */
+  transient: boolean;
+  /** Set when one side must be updated; the client becomes `incompatible`. */
+  incompatible?: 'updateHost' | 'updateClient';
+  /** The route's own words (ssh's error output, the remote shell's), bounded and printable. */
+  detail?: string;
+}
+
+export class HostRouteError extends Error {
+  constructor(readonly failure: HostRouteFailure) {
+    super(failure.message);
+    this.name = 'HostRouteError';
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Bridge lines
+// ---------------------------------------------------------------------------
+
+/**
+ * The host's bridge command (`nimbalyst-node bridge`) speaks before the host
+ * does, in the preamble, so its lines are discarded by anything that only
+ * looks for the marker:
+ *
+ *   nimbalyst-bridge nonce=<hex> bridge=<n>                       first, always
+ *   nimbalyst-bridge nonce=<hex> error={"code":...,"message":...}   instead of the host
+ *
+ * A login script can print anything before the bridge runs, including lines
+ * that look like these, so the desktop passes a fresh random nonce with
+ * `--nonce` and acts only on lines that carry it. The `nonce=` part is left
+ * out when the bridge was started without one (by hand). After its first
+ * line the bridge copies bytes and adds nothing.
+ */
+export const HOST_BRIDGE_LINE_PREFIX = 'nimbalyst-bridge ';
+export const HOST_BRIDGE_VERSION = 1;
+/** What a nonce may look like: lowercase hex, 16 to 64 characters. */
+export const HOST_BRIDGE_NONCE_PATTERN = /^[0-9a-f]{16,64}$/;
+
+export type HostBridgeErrorCode = 'hostNotRunning' | 'hostNotOwned' | 'bridgeFailed';
+
+export type HostBridgeLine =
+  | { kind: 'version'; bridge: number; nonce?: string }
+  | { kind: 'error'; code: HostBridgeErrorCode | string; message: string; nonce?: string };
+
+function noncePart(nonce: string | undefined): string {
+  return nonce ? `nonce=${nonce} ` : '';
+}
+
+export function formatBridgeVersionLine(version: number = HOST_BRIDGE_VERSION, nonce?: string): string {
+  return `${HOST_BRIDGE_LINE_PREFIX}${noncePart(nonce)}bridge=${version}\n`;
+}
+
+export function formatBridgeErrorLine(code: HostBridgeErrorCode, message: string, nonce?: string): string {
+  // JSON keeps a message with newlines on one line.
+  return `${HOST_BRIDGE_LINE_PREFIX}${noncePart(nonce)}error=${JSON.stringify({ code, message })}\n`;
+}
+
+/** A preamble line as a bridge line, or null when it is not one. */
+export function parseBridgeLine(line: string): HostBridgeLine | null {
+  if (!line.startsWith(HOST_BRIDGE_LINE_PREFIX)) return null;
+  let rest = line.slice(HOST_BRIDGE_LINE_PREFIX.length);
+  let nonce: string | undefined;
+  const withNonce = /^nonce=([0-9a-f]{16,64}) /.exec(rest);
+  if (withNonce) { nonce = withNonce[1]; rest = rest.slice(withNonce[0].length); }
+  if (rest.startsWith('bridge=')) {
+    const bridge = Number.parseInt(rest.slice('bridge='.length), 10);
+    return Number.isInteger(bridge) ? { kind: 'version', bridge, ...(nonce ? { nonce } : {}) } : null;
+  }
+  if (rest.startsWith('error=')) {
+    try {
+      const parsed = JSON.parse(rest.slice('error='.length)) as { code?: unknown; message?: unknown };
+      if (typeof parsed.code === 'string' && typeof parsed.message === 'string') return { kind: 'error', code: parsed.code, message: parsed.message, ...(nonce ? { nonce } : {}) };
+    } catch {
+      // Not ours after all; treated as preamble.
+    }
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Remote text shown to a person
+// ---------------------------------------------------------------------------
+
+/** Terminal escape sequences: CSI, OSC (to BEL or ST) and two-byte escapes. */
+const ESCAPE_SEQUENCES = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|[@-_])/g;
+/** Every control, format (bidi overrides included), private-use and lone surrogate code point, and line separators; newlines are kept. */
+const UNPRINTABLE = /[^\P{Cc}\n]|\p{Cf}|\p{Co}|\p{Cs}|[\u2028\u2029]/gu;
+const ELLIPSIS = '...';
+
+/**
+ * The one conversion for remote text (ssh's errors, a remote shell's output,
+ * a bridge's message) before it reaches a diagnostic: escape sequences and
+ * unprintable code points removed, tabs as spaces, line ends as `\n`, blank
+ * runs collapsed, and at most `max` code points including the ellipsis.
+ * `keep` says which end survives a cut.
+ */
+export function printableExcerpt(text: string, max: number, keep: 'start' | 'end' = 'start'): string {
+  const clean = text
+    .replace(/\r\n?/g, '\n')
+    .replace(ESCAPE_SEQUENCES, '')
+    .replace(/\t/g, ' ')
+    .replace(UNPRINTABLE, '')
+    .replace(/\n{2,}/g, '\n')
+    .trim();
+  const points = Array.from(clean);
+  if (points.length <= max) return clean;
+  const room = Math.max(0, max - ELLIPSIS.length);
+  return keep === 'start' ? `${points.slice(0, room).join('')}${ELLIPSIS}` : `${ELLIPSIS}${points.slice(points.length - room).join('')}`;
 }
 
 export interface HostPipe {
@@ -193,7 +355,8 @@ export interface ByteDuplex {
   /** Bytes accepted by `write` and not yet handed to the OS. */
   bufferedBytes(): number;
   onData(cb: (bytes: Uint8Array) => void): void;
-  onEnd(cb: () => void): void;
+  /** `failure`, when the transport knows why it ended, travels on the pipe's close reason. */
+  onEnd(cb: (failure?: HostRouteFailure) => void): void;
   /** Flush what is buffered, then end. A transport bounds how long the flush may take. */
   end(): void;
   /** Drop the connection now, discarding anything unsent. Used when the peer is not reading. */
@@ -316,7 +479,7 @@ function createLinePipe(duplex: ByteDuplex, options: LinePipeOptions, leftover?:
   };
 
   duplex.onData((bytes) => splitter.push(bytes));
-  duplex.onEnd(() => core.finish({ code: 'peerClosed' }));
+  duplex.onEnd((failure) => core.finish(failure ? { code: 'peerClosed', message: failure.message, failure } : { code: 'peerClosed' }));
   if (leftover && leftover.length > 0) splitter.push(leftover);
   return pipe;
 }
@@ -346,6 +509,18 @@ export interface ClientLinePipeOptions extends LinePipeOptions {
   supportedFraming?: { min: number; max: number };
   setTimer?: (cb: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
+  /**
+   * Sees each complete preamble line before the marker (a route reading its
+   * bridge's lines). An error it returns ends the duplex and is what the open
+   * rejects with.
+   */
+  inspectPreambleLine?: (line: string) => Error | null;
+  /**
+   * Whether a marker line counts yet. While false a marker-looking line is
+   * preamble like any other: a route whose login scripts can print anything
+   * accepts the marker only after its own bridge has spoken.
+   */
+  markerAllowed?: () => boolean;
 }
 
 /**
@@ -366,18 +541,21 @@ export function openClientLinePipe(duplex: ByteDuplex, options: ClientLinePipeOp
   return new Promise<HostPipe>((resolve, reject) => {
     let seen = new Uint8Array(0);
     let settled = false;
-    let first200 = '';
+    /** The start of what arrived, raw; shown as at most 200 printable characters. */
+    let firstRaw = '';
     let total = 0;
 
-    const failNoMarker = (why: string) => {
+    const failNoMarker = (why: string, failure?: HostRouteFailure) => {
       if (settled) return;
       settled = true;
       clearTimer(timer);
       duplex.end();
+      // A transport that knows why it ended says so instead.
+      if (failure) { reject(new HostRouteError(failure)); return; }
       reject(new HostFramingError({
         code: 'noMarker',
         message: `${route} did not answer as a Nimbalyst host (${why}).`,
-        firstBytes: first200,
+        firstBytes: printableExcerpt(firstRaw, 200, 'start'),
       }));
     };
 
@@ -386,7 +564,7 @@ export function openClientLinePipe(duplex: ByteDuplex, options: ClientLinePipeOp
     const onData = (bytes: Uint8Array) => {
       if (settled) { pending.push(bytes); return; }
       total += bytes.length;
-      if (first200.length < 200) first200 = (first200 + textDecoder.decode(bytes, { stream: true })).slice(0, 200);
+      if (firstRaw.length < 2048) firstRaw = (firstRaw + textDecoder.decode(bytes, { stream: true })).slice(0, 2048);
       const merged = new Uint8Array(seen.length + bytes.length);
       merged.set(seen); merged.set(bytes, seen.length);
       seen = merged;
@@ -397,7 +575,17 @@ export function openClientLinePipe(duplex: ByteDuplex, options: ClientLinePipeOp
         const line = textDecoder.decode(seen.subarray(lineStart, i)).replace(/\r$/, '');
         const rest = seen.slice(i + 1);
         lineStart = i + 1;
-        if (!line.startsWith(HOST_FRAMING_MARKER_PREFIX)) continue;
+        if (!line.startsWith(HOST_FRAMING_MARKER_PREFIX) || (options.markerAllowed && !options.markerAllowed())) {
+          const refusal = options.inspectPreambleLine?.(line) ?? null;
+          if (refusal) {
+            settled = true;
+            clearTimer(timer);
+            duplex.end();
+            reject(refusal);
+            return;
+          }
+          continue;
+        }
         settled = true;
         clearTimer(timer);
         const framing = Number.parseInt(line.slice(HOST_FRAMING_MARKER_PREFIX.length), 10);
@@ -425,13 +613,13 @@ export function openClientLinePipe(duplex: ByteDuplex, options: ClientLinePipeOp
     // registering are replayed into it, in order.
     const pending: Uint8Array[] = [];
     let forwardData: ((bytes: Uint8Array) => void) | null = null;
-    let forwardEnd: (() => void) | null = null;
-    let ended = false;
+    let forwardEnd: ((failure?: HostRouteFailure) => void) | null = null;
+    let ended: { failure?: HostRouteFailure } | null = null;
     duplex.onData((bytes) => (forwardData ? forwardData(bytes) : onData(bytes)));
-    duplex.onEnd(() => {
-      if (forwardEnd) { forwardEnd(); return; }
-      ended = true;
-      failNoMarker('the connection closed before a marker');
+    duplex.onEnd((failure) => {
+      if (forwardEnd) { forwardEnd(failure); return; }
+      ended = { failure };
+      failNoMarker('the connection closed before a marker', failure);
     });
 
     function handOff(rest: Uint8Array): void {
@@ -440,8 +628,9 @@ export function openClientLinePipe(duplex: ByteDuplex, options: ClientLinePipeOp
         write: (b) => duplex.write(b),
         bufferedBytes: () => duplex.bufferedBytes(),
         end: () => duplex.end(),
+        ...(duplex.destroy ? { destroy: () => duplex.destroy!() } : {}),
         onData: (cb) => { forwardData = cb; },
-        onEnd: (cb) => { forwardEnd = cb; if (ended) cb(); },
+        onEnd: (cb) => { forwardEnd = cb; if (ended) cb(ended.failure); },
       };
       resolve(createLinePipe(inner, options, leftover));
     }

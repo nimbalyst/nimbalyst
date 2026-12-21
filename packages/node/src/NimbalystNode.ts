@@ -15,6 +15,7 @@ import { registerNodeHostEnvironment } from './host/nodeHost.js';
 
 import { SessionManager } from '@nimbalyst/runtime/ai/server/SessionManager';
 import { ClaudeCodeProvider } from '@nimbalyst/runtime/ai/server/providers/ClaudeCodeProvider';
+import type { OpenAICodexProvider } from '@nimbalyst/runtime/ai/server/providers/OpenAICodexProvider';
 import {
   AgentMessagesRepository,
   type AgentMessagesStore,
@@ -62,7 +63,17 @@ export interface RunTurnOptions {
    * set. An abort after the query exists interrupts the provider.
    */
   signal?: AbortSignal;
+  /**
+   * The provider to run, chosen by the route from the session it hosts. Only
+   * the local host passes it. Without it every row runs on Claude, whatever
+   * its stored provider, exactly as before host providers existed: the
+   * sandbox `serve` route and the one-turn CLI pass nothing.
+   */
+  provider?: string;
 }
+
+/** The providers `runTurn` can run when a route names one. */
+export const NODE_TURN_PROVIDERS = ['claude-code', 'openai-codex'] as const;
 
 /** What a turn stopped before its stream started reports. Matches the serve runtime's row text. */
 export const TURN_STOPPED_BEFORE_START = 'Stopped by the user';
@@ -208,7 +219,56 @@ export class NimbalystNode {
     const stoppedEarly = stoppedBeforeStart();
     if (stoppedEarly) return stoppedEarly;
 
-    const provider = new ClaudeCodeProvider();
+    // The route decides the provider. A route that names none runs Claude
+    // for every row, as before; the stored provider never picks it.
+    const requested = options.provider ?? 'claude-code';
+    if (!(NODE_TURN_PROVIDERS as readonly string[]).includes(requested)) {
+      return { sessionId: resolvedSessionId, text: '', toolCalls: [], error: `This node cannot run ${requested} sessions.`, persistedMessageCount: this.countMessages(resolvedSessionId) };
+    }
+    const isCodex = requested === 'openai-codex';
+    const provider: ClaudeCodeProvider | OpenAICodexProvider = isCodex
+      ? await this.createCodexProvider()
+      : new ClaudeCodeProvider();
+    try {
+      return await this.runProviderTurn(provider, isCodex, session, resolvedSessionId, options, stoppedBeforeStart);
+    } finally {
+      // A Codex provider keeps its app-server child alive between turns of
+      // one instance. This instance is one turn long, so release it now; the
+      // next turn resumes the thread from the stored providerSessionId.
+      if (isCodex) provider.destroy();
+    }
+  }
+
+  /**
+   * The Codex provider for one host turn: the host's environment and
+   * allow-everything policy. Loaded on first use, so a process that only
+   * runs Claude (the sandbox route) never loads the Codex modules.
+   */
+  private async createCodexProvider(): Promise<OpenAICodexProvider> {
+    const [{ OpenAICodexProvider }, { codexChildEnvironment, createCodexHostPermissionService }] = await Promise.all([
+      import('@nimbalyst/runtime/ai/server/providers/OpenAICodexProvider'),
+      import('./host/codexDeps.js'),
+    ]);
+    const trust = requireExecutionPolicy(this.config);
+    const provider = new OpenAICodexProvider(
+      // Only ever an explicitly provisioned key from the config file. Without
+      // one Codex uses the sign-in already on the machine.
+      { apiKey: this.config.providerApiKeys?.['openai-codex'] },
+      { transport: 'app-server', permissionService: createCodexHostPermissionService({ trustMode: trust.mode }) },
+    );
+    // OS and runtime locations only; nothing else of this process's environment.
+    provider.setHostChildEnvironment(codexChildEnvironment(process.env));
+    return provider;
+  }
+
+  private async runProviderTurn(
+    provider: ClaudeCodeProvider | OpenAICodexProvider,
+    isCodex: boolean,
+    session: NonNullable<Awaited<ReturnType<SessionStore['get']>>>,
+    resolvedSessionId: string,
+    options: RunTurnOptions,
+    stoppedBeforeStart: () => RunTurnResult | null,
+  ): Promise<RunTurnResult> {
     // Installed before anything can ask, and only when the host has a broker.
     if (options.decisionSink) provider.setDecisionSink(options.decisionSink);
     // Read by the provider at the last step before it creates the query.
@@ -261,8 +321,8 @@ export class NimbalystNode {
       // Only ever an explicitly-provisioned key from the config file. Claude
       // Code does not need one -- it authenticates through the CLI's own login
       // -- and nothing here reads `process.env`.
-      apiKey: this.config.providerApiKeys?.['claude-code'],
-      model: (options.options?.model ?? session.model)?.replace(/^claude-code:/, ""),
+      apiKey: this.config.providerApiKeys?.[isCodex ? 'openai-codex' : 'claude-code'],
+      model: (options.options?.model ?? session.model)?.replace(isCodex ? /^openai-codex:/ : /^claude-code:/, ""),
       effortLevel: options.options?.effortLevel,
     });
     const stoppedDuringInit = stoppedBeforeStart();
