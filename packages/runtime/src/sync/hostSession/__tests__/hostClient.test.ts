@@ -1,4 +1,7 @@
 // @vitest-environment node
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { describe, expect, it } from 'vitest';
@@ -19,10 +22,23 @@ import {
   type HostClient,
   type HostClientEvent,
   type HostClientOptions,
+  type HostClientState,
   type HostClientStore,
+  type HostClientUpdate,
   type MemoryHostClientStore,
   type OutboxEntry,
+  type RouteBinding,
 } from '../hostClient';
+
+// Test setup writes through `update`, like the client: no store has a setter.
+function seedBinding(store: HostClientStore, binding: RouteBinding): void {
+  store.update((state) => ({ next: { ...state, binding }, result: undefined }));
+}
+function seedEntry(store: HostClientStore, entry: OutboxEntry): void {
+  store.update((state) => ({ next: { ...state, outbox: state.outbox.some((e) => e.id === entry.id) ? state.outbox.map((e) => (e.id === entry.id ? entry : e)) : [...state.outbox, entry] }, result: undefined }));
+}
+import { createFileHostClientStore, type FileHostClientStore } from '../fileHostClientStore';
+import { FAST_FS } from './storeFaults';
 import { createHostResponder, type HostBackend, type HostDecisionRecord } from '../hostResponder';
 import { createMemoryPipePair, openClientLinePipe, type ByteDuplex, type HostPipe } from '../pipe';
 import type { TranscriptRow } from '../transcriptPages';
@@ -238,7 +254,7 @@ describe('page then live, back to back', () => {
 
   it('applies a live frame in the new epoch right after a reset page', async () => {
     const store = createMemoryHostClientStore();
-    store.setBinding({ hostId: ids.hostId, hostName: 'lab', epoch: 'm:old', bootId: 'boot-0', protocol: 1 });
+    seedBinding(store, { hostId: ids.hostId, hostName: 'lab', epoch: 'm:old', bootId: 'boot-0', protocol: 1 });
     store.setRange('s1', { epoch: 'm:old', rows: [row(9)], cursor: 9, tailSeq: 9, anchor: { seq: 9, createdAt: row(9).createdAt } });
     const host = scriptedHost((frame, pipe) => {
       if (frame.type !== 'open') return;
@@ -364,7 +380,7 @@ describe('outbox drain', () => {
       },
     }));
     const store = createMemoryHostClientStore();
-    for (let i = 0; i < 100; i++) store.putOutbox(outboxEntry(i));
+    for (let i = 0; i < 100; i++) seedEntry(store, outboxEntry(i));
     const c = makeClient(host.connect, { store });
     const resolved = new Set<string>();
     let all: (() => void) | null = null;
@@ -381,7 +397,7 @@ describe('outbox drain', () => {
     open = false;
     for (const release of waiting.splice(0)) release();
     await allResolved;
-    expect(store.listOutbox()).toEqual([]);
+    expect(store.read().outbox).toEqual([]);
     expect(c.events.filter((event) => event.type === 'outboxFailed')).toEqual([]);
     c.client.close();
     host.responder.close();
@@ -404,14 +420,14 @@ describe('outbox drain', () => {
     const submitted = c.client.submitPrompt({ sessionId: 's1', text: 'hello', promptId: 'p-busy' });
     await settle();
     expect(submits).toEqual(['p-busy']);
-    expect(c.store.listOutbox()).toEqual([expect.objectContaining({ id: 'p-busy', state: 'pending' })]);
+    expect(c.store.read().outbox).toEqual([expect.objectContaining({ id: 'p-busy', state: 'pending' })]);
     expect(c.events.filter((event) => event.type === 'outboxFailed')).toEqual([]);
     const retryTimer = timers.live((ms) => ms > 0 && ms < 30_000);
     expect(retryTimer).toHaveLength(1);
     timers.fire(retryTimer[0]);
     await expect(submitted).resolves.toEqual({ promptId: 'p-busy', status: 'queued', duplicate: false });
     expect(submits).toEqual(['p-busy', 'p-busy']);
-    expect(c.store.listOutbox()).toEqual([]);
+    expect(c.store.read().outbox).toEqual([]);
   });
 
   it('keeps a prompt and a create the host refused until the person fixes the cause, then sends them on Send again', async () => {
@@ -440,7 +456,7 @@ describe('outbox drain', () => {
       await expect(promise).rejects.toMatchObject({ name: 'HostOutboxUnconfirmedError', id, state: 'refused', refusal: { code: 'providerNotSignedIn', retry: 'afterState', detail: 'Run `codex login` on devbox.' } });
     }
     // The host stored nothing, so the client's store is the only copy: kept, with its id and body.
-    expect(c.store.listOutbox()).toEqual(expect.arrayContaining([
+    expect(c.store.read().outbox).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: 'p-1', state: 'refused', request: expect.objectContaining({ text: 'fix the test' }), refusal: expect.objectContaining({ code: 'providerNotSignedIn' }) }),
       expect.objectContaining({ id: 'c-1', state: 'refused', request: expect.objectContaining({ initialPrompt: { text: 'start here' } }) }),
     ]));
@@ -460,7 +476,7 @@ describe('outbox drain', () => {
     await expect(c.client.sendAgain('p-1')).resolves.toEqual({ promptId: 'p-1', status: 'queued', duplicate: false });
     await expect(c.client.sendAgain('c-1')).resolves.toMatchObject({ sessionId: 's-new', initialPromptId: 'ip-1' });
     expect(seen.slice(2)).toEqual(['submitPrompt p-1 fix the test', 'createSession c-1 start here']);
-    expect(c.store.listOutbox()).toEqual([]);
+    expect(c.store.read().outbox).toEqual([]);
     c.client.close();
   });
 });
@@ -472,8 +488,8 @@ describe('outbox drain', () => {
 describe('replaced host', () => {
   it('keeps the old host cached ranges and outbox in its own store after confirmation', async () => {
     const oldStore = createMemoryHostClientStore();
-    oldStore.setBinding({ hostId: 'host-a', hostName: 'old', epoch: ids.epoch, bootId: 'boot-a', protocol: 1 });
-    oldStore.putOutbox(outboxEntry(1, 'boot-a'));
+    seedBinding(oldStore, { hostId: 'host-a', hostName: 'old', epoch: ids.epoch, bootId: 'boot-a', protocol: 1 });
+    seedEntry(oldStore, outboxEntry(1, 'boot-a'));
     oldStore.setRange('s1', { epoch: ids.epoch, rows: [row(1)], cursor: 1, tailSeq: 1, anchor: { seq: 1, createdAt: row(1).createdAt } });
     const host = scriptedHost((frame, pipe) => {
       const reqId = (frame as { reqId?: string }).reqId;
@@ -492,17 +508,17 @@ describe('replaced host', () => {
     // Nothing meant for host A reached host B, and A's data is still A's.
     expect(host.types()).toEqual(['hello', 'open']);
     expect(host.received[1]).not.toHaveProperty('have');
-    expect(oldStore.getBinding()?.hostId).toBe('host-a');
-    expect(oldStore.listOutbox().map((entry) => entry.id)).toEqual(['p1']);
+    expect(oldStore.read().binding?.hostId).toBe('host-a');
+    expect(oldStore.read().outbox.map((entry) => entry.id)).toEqual(['p1']);
     expect(oldStore.getRange('s1')?.rows.map((r) => r.seq)).toEqual([1]);
-    expect(newStore.getBinding()?.hostId).toBe(ids.hostId);
-    expect(newStore.listOutbox()).toEqual([]);
+    expect(newStore.read().binding?.hostId).toBe(ids.hostId);
+    expect(newStore.read().outbox).toEqual([]);
     expect(c.client.range('s1')).toBeNull();
   });
 
   it('refuses to confirm into the old host store', async () => {
     const oldStore = createMemoryHostClientStore();
-    oldStore.setBinding({ hostId: 'host-a', hostName: 'old', epoch: ids.epoch, bootId: 'boot-a', protocol: 1 });
+    seedBinding(oldStore, { hostId: 'host-a', hostName: 'old', epoch: ids.epoch, bootId: 'boot-a', protocol: 1 });
     const host = scriptedHost(() => {});
     const c = makeClient(async () => host.pair.client, { store: oldStore });
     c.client.start();
@@ -637,7 +653,7 @@ describe('framing failures', () => {
     expect(c.client.status()).toEqual({ state: 'incompatible', action: 'updateHost', message: 'Update the host on lab.' });
     await expect(ready).rejects.toMatchObject({ name: 'HostRequestError', error: { code: 'protocolUnsupported', action: 'updateHost' } });
     await expect(c.client.submitPrompt({ sessionId: 's1', text: 'x' })).rejects.toMatchObject({ name: 'HostConnectionLostError', reason: { code: 'protocolUnsupported' } });
-    expect(c.store.listOutbox()).toEqual([]);
+    expect(c.store.read().outbox).toEqual([]);
     expect(timers.live((ms) => ms > 0 && ms < 30_000)).toEqual([]);
     expect(host.fromClients).toEqual(['hello']);
     host.responder.close();
@@ -721,7 +737,7 @@ describe('follow-up 1', () => {
     expect(submits).toBe(5);
     expect(outcome).toMatchObject({ name: 'HostOutboxUnconfirmedError', id: 'p-nc', state: 'notConfirmed', message: 'Not confirmed by lab.' });
     // The entry stays for Send again.
-    expect(c.store.listOutbox()).toEqual([expect.objectContaining({ id: 'p-nc', state: 'notConfirmed' })]);
+    expect(c.store.read().outbox).toEqual([expect.objectContaining({ id: 'p-nc', state: 'notConfirmed' })]);
   });
 
   it('gives a waiting answer a not-confirmed outcome', async () => {
@@ -772,7 +788,7 @@ describe('follow-up 1', () => {
     await expect(submitted).rejects.toMatchObject({
       name: 'HostOutboxUnconfirmedError', id: 'p-lost', state: 'needsUser', message: 'lab has no record of this. It restarted before confirming it.',
     });
-    expect(c.store.listOutbox()).toEqual([expect.objectContaining({ id: 'p-lost', state: 'needsUser' })]);
+    expect(c.store.read().outbox).toEqual([expect.objectContaining({ id: 'p-lost', state: 'needsUser' })]);
   });
 
   it('sends the state as its own frame right after a page it does not fit beside, before any live frame', async () => {
@@ -866,7 +882,7 @@ describe('fix round 2', () => {
     expect(hosts.connects()).toBe(2);
     await expect(submitted).resolves.toEqual({ promptId: 'p-b', status: 'queued', duplicate: false });
     expect(hosts.received[1].filter((frame) => frame.type === 'submitPrompt')).toHaveLength(1);
-    expect(c.store.listOutbox()).toEqual([]);
+    expect(c.store.read().outbox).toEqual([]);
     // The first connection's retry timer is gone with it.
     expect(timers.live((ms) => ms === 1_000)).toEqual([]);
   });
@@ -888,7 +904,7 @@ describe('fix round 2', () => {
     expect(hosts.connects()).toBe(2);
     await expect(answered).resolves.toEqual({ decisionId: 'd1', answerId: 'a1', outcome: 'applied', state: 'answered', duplicate: false });
     expect(hosts.received[1].filter((frame) => frame.type === 'answerDecision')).toHaveLength(1);
-    expect(c.store.listOutbox()).toEqual([]);
+    expect(c.store.read().outbox).toEqual([]);
   });
 
   it('C17: retries a failed status read after a restart, then shows the entry as unchecked, never resending it', async () => {
@@ -902,8 +918,8 @@ describe('fix round 2', () => {
         : busyReply(reqId));
     });
     const store = createMemoryHostClientStore();
-    store.setBinding({ hostId: ids.hostId, hostName: 'lab', epoch: ids.epoch, bootId: 'boot-0', protocol: 1 });
-    store.putOutbox(outboxEntry(1, 'boot-0'));
+    seedBinding(store, { hostId: ids.hostId, hostName: 'lab', epoch: ids.epoch, bootId: 'boot-0', protocol: 1 });
+    seedEntry(store, outboxEntry(1, 'boot-0'));
     const c = makeClient(hosts.connect, { store, setTimer: timers.setTimer, clearTimer: timers.clearTimer });
     c.client.start();
     for (let i = 0; i < 8; i++) {
@@ -914,13 +930,13 @@ describe('fix round 2', () => {
     const sent = () => hosts.received[0].map((frame) => frame.type);
     expect(sent().filter((type) => type === 'getOperationStatus')).toHaveLength(3);
     expect(sent()).not.toContain('submitPrompt');
-    expect(store.listOutbox()).toEqual([expect.objectContaining({ id: 'p1', state: 'notConfirmed', message: 'Could not check with lab whether this arrived before it restarted.' })]);
+    expect(store.read().outbox).toEqual([expect.objectContaining({ id: 'p1', state: 'notConfirmed', message: 'Could not check with lab whether this arrived before it restarted.' })]);
     expect(c.events).toContainEqual(expect.objectContaining({ type: 'outboxNeedsUser', entry: expect.objectContaining({ id: 'p1' }) }));
 
     // Check status is the one action: once the host answers, the stored outcome is adopted.
     answering = true;
     await expect(c.client.checkStatus('p1')).resolves.toEqual({ promptId: 'p1', status: 'completed', duplicate: true });
-    expect(store.listOutbox()).toEqual([]);
+    expect(store.read().outbox).toEqual([]);
     expect(sent()).not.toContain('submitPrompt');
   });
 
@@ -974,13 +990,13 @@ describe('fix round 2', () => {
     await settle();
     c.client.close();
     await expect(submitted).rejects.toMatchObject({ name: 'HostConnectionLostError', reason: { code: 'closed' } });
-    expect(c.store.listOutbox()).toEqual([expect.objectContaining({ id: 'p-open', state: 'pending' })]);
+    expect(c.store.read().outbox).toEqual([expect.objectContaining({ id: 'p-open', state: 'pending' })]);
     await expect(c.client.whenReady()).rejects.toMatchObject({ name: 'HostConnectionLostError' });
   });
 
   it('settles the old host waiters when a replaced host is confirmed', async () => {
     const oldStore = createMemoryHostClientStore();
-    oldStore.setBinding({ hostId: 'host-a', hostName: 'old', epoch: ids.epoch, bootId: 'boot-a', protocol: 1 });
+    seedBinding(oldStore, { hostId: 'host-a', hostName: 'old', epoch: ids.epoch, bootId: 'boot-a', protocol: 1 });
     const host = scriptedHost(() => {});
     const c = makeClient(async () => host.pair.client, { store: oldStore });
     const submitted = c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p-a' });
@@ -988,7 +1004,7 @@ describe('fix round 2', () => {
     await nextEvent(c.client, (event) => event.type === 'status' && event.status.state === 'replacedHost');
     c.client.confirmReplacedHost(createMemoryHostClientStore());
     await expect(submitted).rejects.toMatchObject({ name: 'HostOutboxUnconfirmedError', id: 'p-a', state: 'hostReplaced' });
-    expect(oldStore.listOutbox()).toEqual([expect.objectContaining({ id: 'p-a', state: 'pending' })]);
+    expect(oldStore.read().outbox).toEqual([expect.objectContaining({ id: 'p-a', state: 'pending' })]);
   });
 });
 
@@ -1030,7 +1046,7 @@ describe('review follow-up', () => {
     const outcome = { ok: true, value: { promptId: 'p', status: 'queued', duplicate: false } };
     expect([first.outcome, again.outcome]).toEqual([outcome, outcome]);
     expect(h.host.received.filter((frame) => frame.type === 'submitPrompt')).toHaveLength(1);
-    expect(c.store.listOutbox()).toEqual([]);
+    expect(c.store.read().outbox).toEqual([]);
   });
 
   it('C24: a repeated pending create joins the first and both callers get its outcome', async () => {
@@ -1048,7 +1064,7 @@ describe('review follow-up', () => {
     const outcome = { ok: true, value: { sessionId: 'S1', created: true } };
     expect([first.outcome, again.outcome]).toEqual([outcome, outcome]);
     expect(h.host.received.filter((frame) => frame.type === 'createSession')).toHaveLength(1);
-    expect(c.store.listOutbox()).toEqual([]);
+    expect(c.store.read().outbox).toEqual([]);
   });
 
   it('C24: an id reused for a different submit is refused and the first entry is kept', async () => {
@@ -1061,23 +1077,23 @@ describe('review follow-up', () => {
     const other = track(c.client.submitPrompt({ sessionId: 's1', text: 'other', promptId: 'p' }));
     await settle();
     expect(other.outcome).toMatchObject({ ok: false, value: { message: expect.stringMatching(/different request/) } });
-    expect(c.store.listOutbox()).toEqual([expect.objectContaining({ id: 'p', request: expect.objectContaining({ text: 'x' }) })]);
+    expect(c.store.read().outbox).toEqual([expect.objectContaining({ id: 'p', request: expect.objectContaining({ text: 'x' }) })]);
     h.release();
     await settle();
     expect(first.outcome).toEqual({ ok: true, value: { promptId: 'p', status: 'queued', duplicate: false } });
-    expect(c.store.listOutbox()).toEqual([]);
+    expect(c.store.read().outbox).toEqual([]);
   });
 
   for (const [label, hostBoot] of [['on a later boot', 'b2'], ['on the same boot', 'b1']] as const) {
     it(`C31: an identical answer repeated while it needs the person is not sent, ${label}`, async () => {
       const host = scriptedHost(() => {}, { ...ids, bootId: hostBoot });
       const store = createMemoryHostClientStore();
-      store.setBinding({ hostId: ids.hostId, hostName: 'lab', epoch: ids.epoch, bootId: 'b1', protocol: 1 });
+      seedBinding(store, { hostId: ids.hostId, hostName: 'lab', epoch: ids.epoch, bootId: 'b1', protocol: 1 });
       const entry: OutboxEntry = {
         id: 'a1', op: 'answerDecision', request: { type: 'answerDecision', sessionId: 's1', decisionId: 'd1', answerId: 'a1', answer: { type: 'decline' } },
         sentOnBootId: 'b1', sends: 5, state: 'notConfirmed', message: 'Not confirmed by lab.', createdAt: 1,
       };
-      store.putOutbox(entry);
+      seedEntry(store, entry);
       const c = makeClient(async () => host.pair.client, { store });
       c.client.start();
       await c.client.whenReady();
@@ -1085,19 +1101,19 @@ describe('review follow-up', () => {
       await settle();
       expect(repeated.outcome).toEqual({ ok: true, value: { decisionId: 'd1', answerId: 'a1', outcome: 'notConfirmed', message: 'Not confirmed by lab.' } });
       expect(host.types()).toEqual(['hello']);
-      expect(store.listOutbox()).toEqual([entry]);
+      expect(store.read().outbox).toEqual([entry]);
     });
   }
 
   it('C31: an identical answer repeated after a restarted host had no record of it gets that outcome, unsent', async () => {
     const host = scriptedHost(() => {}, { ...ids, bootId: 'b2' });
     const store = createMemoryHostClientStore();
-    store.setBinding({ hostId: ids.hostId, hostName: 'lab', epoch: ids.epoch, bootId: 'b1', protocol: 1 });
+    seedBinding(store, { hostId: ids.hostId, hostName: 'lab', epoch: ids.epoch, bootId: 'b1', protocol: 1 });
     const entry: OutboxEntry = {
       id: 'a1', op: 'answerDecision', request: { type: 'answerDecision', sessionId: 's1', decisionId: 'd1', answerId: 'a1', answer: { type: 'decline' } },
       sentOnBootId: 'b1', sends: 1, state: 'needsUser', message: 'lab has no record of this. It restarted before confirming it.', createdAt: 1,
     };
-    store.putOutbox(entry);
+    seedEntry(store, entry);
     const c = makeClient(async () => host.pair.client, { store });
     c.client.start();
     await c.client.whenReady();
@@ -1105,7 +1121,7 @@ describe('review follow-up', () => {
     await settle();
     expect(repeated.outcome).toEqual({ ok: true, value: { decisionId: 'd1', answerId: 'a1', outcome: 'notRecorded', message: entry.message } });
     expect(host.types()).toEqual(['hello']);
-    expect(store.listOutbox()).toEqual([entry]);
+    expect(store.read().outbox).toEqual([entry]);
   });
 
   it('C25: Send again from an outboxNeedsUser listener at the send bound is sent', async () => {
@@ -1134,7 +1150,7 @@ describe('review follow-up', () => {
     await settle();
     expect(submits).toBe(6);
     await expect(resent).resolves.toEqual({ promptId: 'p-b', status: 'queued', duplicate: false });
-    expect(c.store.listOutbox()).toEqual([]);
+    expect(c.store.read().outbox).toEqual([]);
   });
 
   it('C26: a Check status reply followed by a push whose listener closes the client changes nothing after close', async () => {
@@ -1145,8 +1161,8 @@ describe('review follow-up', () => {
       pipe.send({ type: 'sessionState', state: state('s1', 1) });
     });
     const store = createMemoryHostClientStore();
-    store.setBinding({ hostId: ids.hostId, hostName: 'lab', epoch: ids.epoch, bootId: ids.bootId, protocol: 1 });
-    store.putOutbox({ ...outboxEntry(1, ids.bootId), state: 'notConfirmed', message: 'Not confirmed by lab.' });
+    seedBinding(store, { hostId: ids.hostId, hostName: 'lab', epoch: ids.epoch, bootId: ids.bootId, protocol: 1 });
+    seedEntry(store, { ...outboxEntry(1, ids.bootId), state: 'notConfirmed', message: 'Not confirmed by lab.' });
     const c = makeClient(async () => host.pair.client, { store });
     c.client.onEvent((event) => { if (event.type === 'sessionState') c.client.close(); });
     c.client.start();
@@ -1156,7 +1172,200 @@ describe('review follow-up', () => {
     await settle();
     const order = c.events.map((event) => (event.type === 'status' ? event.status.state : event.type));
     expect(order.slice(order.indexOf('closed'))).toEqual(['closed']);
-    expect(store.listOutbox()).toEqual([expect.objectContaining({ id: 'p1', state: 'notConfirmed' })]);
+    expect(store.read().outbox).toEqual([expect.objectContaining({ id: 'p1', state: 'notConfirmed' })]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Desktop store: trimmed ranges, older pages, failing writes
+// ---------------------------------------------------------------------------
+
+/** A memory store that keeps only the newest `keep` rows of a range, as the desktop's file store does. */
+function trimmingStore(keep: number): MemoryHostClientStore {
+  const inner = createMemoryHostClientStore();
+  return {
+    ...inner,
+    setRange: (id, range) => {
+      const rows = range.rows.slice(-keep);
+      inner.setRange(id, { ...range, rows, tailSeq: rows[0]?.seq ?? range.tailSeq });
+    },
+  };
+}
+
+describe('a store that trims cached rows', () => {
+  it('shows the rows the store kept, and keeps the cursor and anchor at the newest row', async () => {
+    const opens: Array<{ have?: { headSeq: number } }> = [];
+    const hosts = hostPerConnection((frame, pipe) => {
+      const { reqId } = frame as unknown as { reqId: string };
+      if (frame.type === 'open') {
+        opens.push(frame as unknown as { have?: { headSeq: number } });
+        pipe.send(opens.length === 1 ? page(reqId, 's1', [row(1), row(2), row(3), row(4), row(5)]) : page(reqId, 's1', [], { headSeq: 6 }));
+      }
+    });
+    const store = trimmingStore(3);
+    const c = makeClient(hosts.connect, { store });
+    c.client.start();
+    await c.client.whenReady();
+    c.client.openSession('s1');
+    await settle();
+    hosts.pipes[0].send(live('s1', [row(6)], 5));
+    await settle();
+    const shown = c.events.filter((event): event is Extract<HostClientEvent, { type: 'transcript' }> => event.type === 'transcript');
+    expect(shown.map((event) => event.range.rows.map((r) => r.seq))).toEqual([[3, 4, 5], [4, 5, 6]]);
+    expect(shown.map((event) => event.range.tailSeq)).toEqual([3, 4]);
+    expect(store.getRange('s1')).toMatchObject({ cursor: 6, tailSeq: 4, anchor: { seq: 6, createdAt: row(6).createdAt } });
+    // A reconnect resumes from the newest row, not from the oldest one kept.
+    const reopened = nextEvent(c.client, (event) => event.type === 'transcript' && opens.length === 2);
+    hosts.pipes[0].close({ code: 'closed' });
+    await reopened;
+    expect(opens[1].have?.headSeq).toBe(6);
+  });
+});
+
+describe('loading older rows', () => {
+  it('pulls the page before a row without adding it to the cached range', async () => {
+    const pulls: HostFrame[] = [];
+    const host = scriptedHost((frame, pipe) => {
+      const { reqId } = frame as unknown as { reqId: string };
+      if (frame.type === 'open') pipe.send(page(reqId, 's1', [row(8), row(9), row(10)], { hasOlder: true, prevSeq: 7 }));
+      if (frame.type === 'pull') { pulls.push(frame); pipe.send(page(reqId, 's1', [row(5), row(6), row(7)], { hasOlder: true, prevSeq: 4, headSeq: 10 })); }
+    });
+    const c = makeClient(async () => host.pair.client);
+    c.client.start();
+    await c.client.whenReady();
+    c.client.openSession('s1');
+    await settle();
+    const older = await c.client.loadOlder('s1', 8);
+    expect(older).toMatchObject({ epoch: ids.epoch, oldestSeq: 5, hasOlder: true });
+    expect(older.messages.map((r) => r.seq)).toEqual([5, 6, 7]);
+    expect(pulls).toEqual([expect.objectContaining({ type: 'pull', sessionId: 's1', direction: 'older', cursor: 8 })]);
+    expect(c.store.getRange('s1')!.rows.map((r) => r.seq)).toEqual([8, 9, 10]);
+    expect(c.events.filter((event) => event.type === 'transcript')).toHaveLength(1);
+  });
+
+  it('refuses while not connected and reports a session the host does not have', async () => {
+    const host = scriptedHost((frame, pipe) => {
+      const { reqId } = frame as unknown as { reqId: string };
+      if (frame.type === 'pull') pipe.send({ type: 'unavailable', reqId, sessionId: 'gone', reason: 'unknownSession' } as HostFrame);
+    });
+    const c = makeClient(async () => host.pair.client);
+    await expect(c.client.loadOlder('gone', 3)).rejects.toMatchObject({ name: 'HostConnectionLostError' });
+    c.client.start();
+    await c.client.whenReady();
+    await expect(c.client.loadOlder('gone', 3)).rejects.toThrow(/unknownSession/);
+  });
+});
+
+describe('a store write that throws', () => {
+  /** A memory store whose outbox writes throw while `failing` matches the write. */
+  function flakyStore() {
+    const inner = createMemoryHostClientStore();
+    const control = { failing: null as null | ((what: string, entry?: OutboxEntry) => boolean) };
+    const fail = (what: string, entry?: OutboxEntry) => { if (control.failing?.(what, entry)) throw new Error(`disk full (${what})`); };
+    // An outbox write fails inside the update, before anything is written: a changed or new entry is a put, a missing one a remove.
+    const store: MemoryHostClientStore = {
+      ...inner,
+      update: <R,>(fn: (state: HostClientState) => HostClientUpdate<R>) => inner.update((state) => {
+        const decision = fn(state);
+        if (decision.next !== undefined) {
+          for (const entry of decision.next.outbox) {
+            const before = state.outbox.find((e) => e.id === entry.id);
+            if (!before || !isDeepStrictEqual(before, entry)) fail('put', entry);
+          }
+          if (state.outbox.some((e) => !decision.next!.outbox.some((n) => n.id === e.id))) fail('remove');
+        }
+        return decision;
+      }),
+    };
+    return { store, control };
+  }
+
+  it('refuses a prompt it could not save, sends nothing, and takes the next one', async () => {
+    const host = scriptedHost((frame, pipe) => {
+      const { reqId, promptId } = frame as unknown as { reqId: string; promptId: string };
+      if (frame.type === 'submitPrompt') pipe.send({ type: 'reply', reqId, ok: true, result: { promptId, status: 'queued', duplicate: false } });
+    });
+    const { store, control } = flakyStore();
+    const errors: string[] = [];
+    const c = makeClient(async () => host.pair.client, { store, onStoreError: (error) => { errors.push(error.message); } });
+    c.client.start();
+    await c.client.whenReady();
+    control.failing = (what) => what === 'put';
+    // Refused as a rejected promise, not a throw from the call.
+    let refused!: Promise<unknown>;
+    expect(() => { refused = c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' }); }).not.toThrow();
+    await expect(refused).rejects.toMatchObject({ name: 'HostStoreWriteError', disposition: 'notSaved', message: expect.stringMatching(/could not be saved, so it was not sent.*disk full/) });
+    await settle();
+    expect(host.types()).not.toContain('submitPrompt');
+    expect(store.read().outbox).toEqual([]);
+    control.failing = null;
+    await expect(c.client.submitPrompt({ sessionId: 's1', text: 'y', promptId: 'p2' })).resolves.toMatchObject({ promptId: 'p2' });
+  });
+
+  it('tells the caller an entry whose send it could not record is queued, not unsaved, and sends it on the next connection', async () => {
+    const host = hostPerConnection((frame, pipe) => {
+      const { reqId, promptId } = frame as unknown as { reqId: string; promptId: string };
+      if (frame.type === 'submitPrompt') pipe.send({ type: 'reply', reqId, ok: true, result: { promptId, status: 'queued', duplicate: false } });
+    });
+    const { store, control } = flakyStore();
+    const c = makeClient(host.connect, { store, onStoreError: () => {} });
+    c.client.start();
+    await c.client.whenReady();
+    // The entry is saved; recording that it is being sent fails.
+    control.failing = (what, entry) => what === 'put' && entry?.sentOnBootId !== null;
+    const first = c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' });
+    // On disk and sent later: never reported as not saved, which would invite a second copy.
+    await expect(first).rejects.toMatchObject({ name: 'HostStoreWriteError', disposition: 'queued', id: 'p1' });
+    expect(host.received.flat().filter((frame) => frame.type === 'submitPrompt')).toEqual([]);
+    expect(store.read().outbox).toEqual([expect.objectContaining({ id: 'p1', state: 'pending', sentOnBootId: null })]);
+    // The queue is not wedged: a later prompt still goes out once writes work.
+    control.failing = null;
+    await expect(c.client.submitPrompt({ sessionId: 's1', text: 'y', promptId: 'p2' })).resolves.toMatchObject({ promptId: 'p2' });
+    const sent = nextEvent(c.client, (event) => event.type === 'outboxResolved' && event.entry.id === 'p1');
+    host.pipes.at(-1)!.close({ code: 'closed' });
+    await sent;
+    expect(store.read().outbox).toEqual([]);
+    expect(host.received.flat().filter((frame) => frame.type === 'submitPrompt').map((frame) => (frame as unknown as { promptId: string }).promptId)).toEqual(['p2', 'p1']);
+  });
+
+  it('F14: resolves an entry once per client when two recorded status replies arrive and the first removal failed', async () => {
+    const held: Array<() => void> = [];
+    const host = scriptedHost((frame, pipe) => {
+      if (frame.type !== 'getOperationStatus') return;
+      const f = frame as unknown as { reqId: string; ops: HostOperationRef[] };
+      held.push(() => pipe.send({ type: 'reply', reqId: f.reqId, ok: true, result: { results: f.ops.map((op) => ({ ...op, recorded: true, status: 'queued' })) } } as never));
+    });
+    const { store, control } = flakyStore();
+    // A reopened entry: no stamp in this client.
+    seedEntry(store, { ...outboxEntry(1, 'boot-0'), state: 'needsUser', message: 'lab has no record of this.' });
+    const c = makeClient(async () => host.pair.client, { store, onStoreError: () => {} });
+    c.client.start();
+    await c.client.whenReady();
+    const reads = [c.client.checkStatus('p1'), c.client.checkStatus('p1')];
+    await settle();
+    expect(held).toHaveLength(2);
+    control.failing = (what) => what === 'remove';
+    held[0]();
+    await settle();
+    held[1]();
+    await settle();
+    expect(c.events.filter((event) => event.type === 'outboxResolved')).toHaveLength(1);
+    await Promise.allSettled(reads);
+  });
+
+  it('gives the caller its outcome when removing the settled entry fails', async () => {
+    const host = scriptedHost((frame, pipe) => {
+      const { reqId, promptId } = frame as unknown as { reqId: string; promptId: string };
+      if (frame.type === 'submitPrompt') pipe.send({ type: 'reply', reqId, ok: true, result: { promptId, status: 'queued', duplicate: false } });
+    });
+    const { store, control } = flakyStore();
+    const errors: string[] = [];
+    const c = makeClient(async () => host.pair.client, { store, onStoreError: (error) => { errors.push(error.message); } });
+    c.client.start();
+    await c.client.whenReady();
+    control.failing = (what) => what === 'remove';
+    await expect(c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' })).resolves.toMatchObject({ promptId: 'p1' });
+    expect(errors).toEqual(['disk full (remove)']);
   });
 });
 
@@ -1240,7 +1449,20 @@ function describeEvent(event: HostClientEvent): string {
  */
 interface XPinned { closeOn: 'hostRestarted' | 'reconnecting' | 'ready' | null }
 
-async function explore(seed: number, steps: number, pinned?: XPinned): Promise<{ violations: XViolation[]; trace: string[] }> {
+/** Directories and stores a run allocated; released in `finally`, whatever the run threw. */
+interface ExploreResources { dirs: string[]; stores: FileHostClientStore[]; reopened: FileHostClientStore[] }
+
+async function explore(seed: number, steps: number, pinned?: XPinned, storeKind: 'memory' | 'file' = 'memory'): Promise<{ violations: XViolation[]; trace: string[] }> {
+  const resources: ExploreResources = { dirs: [], stores: [], reopened: [] };
+  try {
+    return await exploreRun(seed, steps, pinned, storeKind, resources);
+  } finally {
+    for (const store of [...resources.stores, ...resources.reopened]) { try { store.close(); } catch { /* closed by the run */ } }
+    for (const dir of resources.dirs) rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function exploreRun(seed: number, steps: number, pinned: XPinned | undefined, storeKind: 'memory' | 'file', resources: ExploreResources): Promise<{ violations: XViolation[]; trace: string[] }> {
   const rng = mulberry32(seed);
   const chance = (p: number) => rng() < p;
   const pick = <T,>(items: readonly T[]): T => items[Math.floor(rng() * items.length)];
@@ -1255,7 +1477,13 @@ async function explore(seed: number, steps: number, pinned?: XPinned): Promise<{
     violations.push({ kind, step, detail });
     trace.push(`${step}: !! ${kind}: ${detail}`);
   };
-  const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const storeTimers: Array<{ cb: () => void; live: boolean }> = [];
+  const drain = async () => {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (storeKind === 'file' && chance(0.5)) {
+      for (const t of storeTimers.splice(0)) if (t.live) { t.live = false; t.cb(); }
+    }
+  };
 
   // Manual timers, fired in due order, and the clock they drive.
   let clock = 1_000_000;
@@ -1286,7 +1514,7 @@ async function explore(seed: number, steps: number, pinned?: XPinned): Promise<{
   // The shadow model.
   const log: XFact[] = [];
   const callers: XCaller[] = [];
-  const origin = new Map<string, MemoryHostClientStore>();
+  const origin = new Map<string, HostClientStore>();
   const terminated = new Set<string>();
   const lastSentBoot = new Map<string, string>();
   const resendAllowed = new Set<string>();
@@ -1294,7 +1522,18 @@ async function explore(seed: number, steps: number, pinned?: XPinned): Promise<{
   const refused = new Set<string>();
   const sessionOpen = new Map<string, boolean>();
   const unavailable = new Set<string>();
-  const innerOf = new Map<HostClientStore, MemoryHostClientStore>();
+  const innerOf = new Map<HostClientStore, HostClientStore>();
+  /** File stores made for this run, closed and read back from disk at the end. */
+  const fileStores = resources.stores;
+  const newInner = (): HostClientStore => {
+    if (storeKind === 'memory') return createMemoryHostClientStore();
+    const dir = mkdtempSync(path.join(tmpdir(), 'nimbalyst-explore-store-'));
+    resources.dirs.push(dir);
+    // The store's flush timer is its own: it fires (or not) after each step, at random.
+    const store = createFileHostClientStore(dir, { fs: FAST_FS, setTimer: (cb) => { const t = { cb, live: true }; storeTimers.push(t); return t; }, clearTimer: (h) => { (h as { live: boolean }).live = false; }, now: () => clock });
+    fileStores.push(store);
+    return store;
+  };
   let clientFrames = 0;
   let refusedHello: 'updateHost' | 'updateClient' | null = null;
   /** The pinned opening: this operation is refused as signed out. */
@@ -1319,7 +1558,7 @@ async function explore(seed: number, steps: number, pinned?: XPinned): Promise<{
   let current: HostClientStore;
   const terminal = () => { const st = client?.status().state; return st === 'closed' || st === 'incompatible' ? st : null; };
 
-  const watch = (inner: MemoryHostClientStore): HostClientStore => {
+  const watch = (inner: HostClientStore): HostClientStore => {
     const label = `store${++storeSeq}`;
     const wrote = (what: string) => {
       const st = terminal();
@@ -1327,15 +1566,24 @@ async function explore(seed: number, steps: number, pinned?: XPinned): Promise<{
       if (wrapper !== current) violate('writeToOtherHostStore', `${what} on ${label}`);
     };
     const wrapper: HostClientStore = {
-      getBinding: () => inner.getBinding(),
-      setBinding: (binding) => { wrote(`setBinding ${binding.bootId}`); inner.setBinding(binding); },
-      listOutbox: () => inner.listOutbox(),
-      putOutbox: (entry) => {
-        wrote(`putOutbox ${entry.id} ${entry.state}`);
-        if (entry.state === 'pending' && entry.sends === 0) dueAt.set(entry.id, ++seq);
-        inner.putOutbox(entry);
-      },
-      removeOutbox: (id) => { wrote(`removeOutbox ${id}`); inner.removeOutbox(id); },
+      read: () => inner.read(),
+      // Each change an update writes is checked as the write it is: the binding, an entry put, an entry removed.
+      update: <R,>(fn: (state: HostClientState) => HostClientUpdate<R>) => inner.update((state) => {
+        const decision = fn(state);
+        const next = decision.next;
+        if (next !== undefined) {
+          if (next.binding && !isDeepStrictEqual(next.binding, state.binding)) wrote(`setBinding ${next.binding.bootId}`);
+          else wrote('update');
+          for (const entry of next.outbox) {
+            const before = state.outbox.find((e) => e.id === entry.id);
+            if (before && isDeepStrictEqual(before, entry)) continue;
+            wrote(`putOutbox ${entry.id} ${entry.state}`);
+            if (entry.state === 'pending' && entry.sends === 0) dueAt.set(entry.id, ++seq);
+          }
+          for (const entry of state.outbox) if (!next.outbox.some((e) => e.id === entry.id)) wrote(`removeOutbox ${entry.id}`);
+        }
+        return decision;
+      }),
       getRange: (id) => inner.getRange(id),
       setRange: (id, range) => { wrote(`setRange ${id}`); inner.setRange(id, range); },
     };
@@ -1344,12 +1592,12 @@ async function explore(seed: number, steps: number, pinned?: XPinned): Promise<{
   };
 
   // A persisted store to start from: empty, or bound with earlier work in it.
-  const initial = createMemoryHostClientStore();
+  const initial = newInner();
   if (chance(0.6)) {
     const db = dbs.get('host-b')!;
     const foreign = chance(0.08);
     const bootId = foreign ? 'host-a-boot-1' : chance(0.5) ? 'host-b-boot-0' : bootName(db);
-    initial.setBinding({ hostId: foreign ? 'host-a' : 'host-b', hostName: 'lab', epoch: X_EPOCH, bootId, protocol: 1 });
+    seedBinding(initial, { hostId: foreign ? 'host-a' : 'host-b', hostName: 'lab', epoch: X_EPOCH, bootId, protocol: 1 });
     if (!foreign && chance(0.5)) initial.setRange('s1', { epoch: X_EPOCH, rows: [row(1), row(2)], cursor: 2, tailSeq: 1, anchor: { seq: 2, createdAt: row(2).createdAt } });
     const count = 1 + Math.floor(rng() * 3);
     for (let i = 0; i < count; i++) {
@@ -1359,7 +1607,7 @@ async function explore(seed: number, steps: number, pinned?: XPinned): Promise<{
       const request = answer
         ? { type: 'answerDecision' as const, sessionId: 's1', decisionId: 'd0', answerId: id, answer: { type: 'decline' as const } }
         : { type: 'submitPrompt' as const, sessionId: 's1', promptId: id, text: 'x' };
-      initial.putOutbox({ id, op: answer ? 'answerDecision' : 'submitPrompt', request, sentOnBootId, sends: sentOnBootId ? pick([1, 2, 4, 5, 5]) : 0, state: chance(0.8) ? 'pending' : 'notConfirmed', createdAt: 1 });
+      seedEntry(initial, { id, op: answer ? 'answerDecision' : 'submitPrompt', request, sentOnBootId, sends: sentOnBootId ? pick([1, 2, 4, 5, 5]) : 0, state: chance(0.8) ? 'pending' : 'notConfirmed', createdAt: 1 });
       origin.set(id, initial);
       if (sentOnBootId) {
         lastSentBoot.set(id, sentOnBootId);
@@ -1373,7 +1621,7 @@ async function explore(seed: number, steps: number, pinned?: XPinned): Promise<{
     }
   }
   current = watch(initial);
-  note(`start: ${JSON.stringify(initial.snapshot().binding)} outbox ${initial.listOutbox().map((e) => `${e.id}/${e.sentOnBootId}/${e.sends}/${e.state}`).join(' ')}`);
+  note(`start: ${JSON.stringify(initial.read().binding)} outbox ${initial.read().outbox.map((e) => `${e.id}/${e.sentOnBootId}/${e.sends}/${e.state}`).join(' ')}`);
 
   // ---- host behavior ----
 
@@ -1571,7 +1819,7 @@ async function explore(seed: number, steps: number, pinned?: XPinned): Promise<{
       if (prev && prev !== conn.bootId && !resendAllowed.has(id)) violate('resentAcrossBoots', `${id} was sent on ${prev}, then on ${conn.bootId} without Send again`);
       lastSentBoot.set(id, conn.bootId);
       resendAllowed.delete(id);
-      const home = origin.get(id)?.getBinding()?.hostId;
+      const home = origin.get(id)?.read().binding?.hostId;
       if (home !== undefined && home !== conn.db.hostId) violate('sentToOtherHost', `${id} from ${home}'s store sent to ${conn.db.hostId}`);
       if (terminated.has(id)) violate('sentAfterOutcome', id);
       const first = bodies.get(id);
@@ -1604,7 +1852,7 @@ async function explore(seed: number, steps: number, pinned?: XPinned): Promise<{
       const st = event.status;
       if (st.state === 'closed' || st.state === 'incompatible') { terminalSeen = st.state; log.push(st.state === 'closed' ? { kind: 'closed' } : { kind: 'incompatible' }); }
       if (st.state === 'ready') {
-        for (const entry of innerOf.get(current)!.listOutbox()) {
+        for (const entry of innerOf.get(current)!.read().outbox) {
           // An entry a person chose Send again for may wait in the send queue.
           if (entry.state === 'pending' && entry.sentOnBootId !== null && entry.sentOnBootId !== st.binding.bootId && !resendAllowed.has(entry.id)) {
             violate('readyBeforeReconciled', `${entry.id} sent on ${entry.sentOnBootId} unchecked at ready on ${st.binding.bootId}`);
@@ -1621,14 +1869,14 @@ async function explore(seed: number, steps: number, pinned?: XPinned): Promise<{
       if (event.type === 'outboxNeedsUser' && event.entry.state === 'refused') {
         refused.add(id);
         // The host stored nothing: the store must hold the whole request, as given.
-        const kept = innerOf.get(current)!.listOutbox().find((entry) => entry.id === id);
+        const kept = innerOf.get(current)!.read().outbox.find((entry) => entry.id === id);
         if (!kept || kept.state !== 'refused' || !kept.refusal || !isDeepStrictEqual(kept.request, event.entry.request)) violate('refusalLost', `${id} refused but not kept as it was given`);
       }
       log.push({ kind: 'outbox', id, event });
       const result = event.type === 'outboxResolved' ? event.result as { outcome?: string; decisionId?: string; answerId?: string } : null;
       if (result?.decisionId && result.answerId && (result.outcome === 'applied' || result.outcome === 'appliedUnconfirmed')) {
         // Decisions belong to a host: a replaced host's d1 is another decision.
-        const key = `${innerOf.get(current)!.getBinding()?.hostId}:${result.decisionId}`;
+        const key = `${innerOf.get(current)!.read().binding?.hostId}:${result.decisionId}`;
         const other = appliedAnswer.get(key);
         if (other !== undefined && other !== result.answerId) violate('twoAnswersApplied', `${key}: ${other} and ${result.answerId}`);
         appliedAnswer.set(key, result.answerId);
@@ -1707,14 +1955,14 @@ async function explore(seed: number, steps: number, pinned?: XPinned): Promise<{
 
   // Mostly what a person would be shown Send again or Check status for.
   const pickEntry = (): string | null => {
-    const entries = innerOf.get(current)!.listOutbox();
+    const entries = innerOf.get(current)!.read().outbox;
     const waiting = entries.filter((entry) => entry.state !== 'pending').map((entry) => entry.id);
     if (waiting.length > 0 && chance(0.6)) return pick(waiting);
     if (entries.length > 0 && chance(0.85)) return pick(entries).id;
     return terminated.size > 0 ? pick([...terminated]) : null;
   };
   /** An id of this op still in the outbox, to submit again: mostly the same body, sometimes another. */
-  const reusable = (op: OutboxEntry['op']) => innerOf.get(current)!.listOutbox().filter((entry) => entry.op === op && bodies.has(entry.id));
+  const reusable = (op: OutboxEntry['op']) => innerOf.get(current)!.read().outbox.filter((entry) => entry.op === op && bodies.has(entry.id));
   const doSubmit = () => {
     const again = reusable('submitPrompt');
     let id: string;
@@ -1765,7 +2013,7 @@ async function explore(seed: number, steps: number, pinned?: XPinned): Promise<{
   const doCloseSession = (sessionId: string) => { note(`closeSession ${sessionId}`); sessionOpen.set(sessionId, false); c.closeSession(sessionId); };
   const doClose = () => { note('close'); c.close(); };
   const doConfirm = () => {
-    const next = watch(createMemoryHostClientStore());
+    const next = watch(newInner());
     note('confirmReplacedHost');
     current = next;
     log.push({ kind: 'replaced' });
@@ -1801,18 +2049,18 @@ async function explore(seed: number, steps: number, pinned?: XPinned): Promise<{
       if (shown.state !== 'closed' && !(shown.state === 'incompatible' && shown.action === refusedHello)) violate('refusalNotShown', `${refusedHello} refused, status ${JSON.stringify(shown)}`);
     }
     for (const id of terminated) {
-      if (origin.get(id)?.listOutbox().some((entry) => entry.id === id)) violate('resurrected', `${id} is back in the outbox after its outcome`);
+      if (origin.get(id)?.read().outbox.some((entry) => entry.id === id)) violate('resurrected', `${id} is back in the outbox after its outcome`);
     }
     if (c.status().state === 'closed' && liveTimers().length > 0) violate('timerAfterClose', liveTimers().map((t) => `${t.ms} ms`).join(', '));
     for (const caller of callers) if (caller.terminalAtCall && !caller.settled) violate('terminalAcceptedWork', `${caller.label} is still waiting`);
     const inner = innerOf.get(current)!;
-    if (inner.listOutbox().length > 100) violate('outboxOverBound', String(inner.listOutbox().length));
+    if (inner.read().outbox.length > 100) violate('outboxOverBound', String(inner.read().outbox.length));
     // On a ready client with a live connection, an entry made due to send
     // (new, or Send again) has gone out, unless the send limit holds it back.
     const conn = conns.at(-1);
     if (c.status().state === 'ready' && conn && !conn.host.closed) {
       const inFlight = (conn.held as AnyFrame[]).filter((frame) => isOp(frame)).length;
-      for (const entry of inner.listOutbox()) {
+      for (const entry of inner.read().outbox) {
         if (entry.state !== 'pending' || inFlight >= 16) continue;
         if (busyWait.has(entry.id) && liveTimers().some((t) => t.ms === 1_000)) continue;
         const due = dueAt.get(entry.id) ?? 0;
@@ -1821,7 +2069,7 @@ async function explore(seed: number, steps: number, pinned?: XPinned): Promise<{
         }
       }
     }
-    const db = dbs.get(inner.getBinding()?.hostId ?? '');
+    const db = dbs.get(inner.read().binding?.hostId ?? '');
     if (!db) return;
     for (const [sessionId, all] of db.rows) {
       const range = inner.getRange(sessionId);
@@ -1911,7 +2159,7 @@ async function explore(seed: number, steps: number, pinned?: XPinned): Promise<{
     options.push([0.6, () => {
       // The same answer again, in any state: it joins a pending entry, and an
       // entry that needs the person keeps its boot stamp and is not sent.
-      const answers = innerOf.get(current)!.listOutbox().filter((entry) => entry.op === 'answerDecision');
+      const answers = innerOf.get(current)!.read().outbox.filter((entry) => entry.op === 'answerDecision');
       const again = answers.length > 0 && chance(0.4) ? pick(answers) : null;
       const id = again ? again.id : `a${++idSeq}`;
       if (!again) origin.set(id, innerOf.get(current)!);
@@ -1959,7 +2207,7 @@ async function explore(seed: number, steps: number, pinned?: XPinned): Promise<{
     forceRefusal = id;
     await drain();
     await settleWell(() => refused.has(id));
-    const refusedEntry = () => innerOf.get(current)!.listOutbox().find((entry) => entry.id === id);
+    const refusedEntry = () => innerOf.get(current)!.read().outbox.find((entry) => entry.id === id);
     if (!refused.has(id) || refusedEntry()?.state !== 'refused') { violate('pinnedNotReached', `${id} was not refused: ${refusedEntry()?.state}`); openingRunning = false; return; }
 
     // 2. The host restarts; 3. a listener closes the client inside the restart.
@@ -2017,13 +2265,24 @@ async function explore(seed: number, steps: number, pinned?: XPinned): Promise<{
   }
   if (st === 'ready') {
     const inner = innerOf.get(current)!;
-    for (const entry of inner.listOutbox()) if (entry.state === 'pending') violate('strandedEntry', `${entry.id} pending on a quiet, ready client`);
-    const db = dbs.get(inner.getBinding()!.hostId)!;
+    for (const entry of inner.read().outbox) if (entry.state === 'pending') violate('strandedEntry', `${entry.id} pending on a quiet, ready client`);
+    const db = dbs.get(inner.read().binding!.hostId)!;
     for (const [sessionId, open] of sessionOpen) {
       if (!open || unavailable.has(sessionId) || !db.rows.has(sessionId)) continue;
       const head = db.rows.get(sessionId)!.at(-1)!.seq;
       if (inner.getRange(sessionId)?.cursor !== head) violate('transcriptBehind', `${sessionId} at ${inner.getRange(sessionId)?.cursor} of ${head}`);
     }
+  }
+  // What each file store held is what a new process reads back from its directory.
+  for (const store of fileStores) {
+    const held = { binding: store.read().binding, outbox: store.read().outbox, cursors: store.cachedSessionIds().sort().map((id) => [id, store.getRange(id)?.cursor]) };
+    store.close();
+    const again = createFileHostClientStore(store.dir, { fs: FAST_FS });
+    resources.reopened.push(again);
+    const read = { binding: again.read().binding, outbox: again.read().outbox, cursors: again.cachedSessionIds().sort().map((id) => [id, again.getRange(id)?.cursor]) };
+    again.close();
+    if (!isDeepStrictEqual(held, read)) violate('diskDiffers', `${store.dir}: held ${JSON.stringify(held)}, read ${JSON.stringify(read)}`);
+    if (again.reports.length > 0) violate('diskReports', JSON.stringify(again.reports));
   }
   note(`-- end: ${st}`);
   if (process.env.HOST_CLIENT_EXPLORE_TRACE === String(seed) || process.env.HOST_CLIENT_EXPLORE_TRACE === 'all') console.log(`== seed ${seed}\n${trace.join('\n')}`);
@@ -2058,9 +2317,9 @@ describe('interleaving explorer', () => {
   /** Every event delivered after the first `closed` status. */
   async function eventsAfterCloseOn(trigger: HostClientEvent['type'] | 'ready', bootBefore: string) {
     const store = createMemoryHostClientStore();
-    store.setBinding({ hostId: ids.hostId, hostName: 'lab', epoch: ids.epoch, bootId: bootBefore, protocol: 1 });
+    seedBinding(store, { hostId: ids.hostId, hostName: 'lab', epoch: ids.epoch, bootId: bootBefore, protocol: 1 });
     // Sent the most times the bound allows on this boot: the pass marks it not confirmed.
-    store.putOutbox({ ...outboxEntry(1, 'boot-1'), sends: 5 });
+    seedEntry(store, { ...outboxEntry(1, 'boot-1'), sends: 5 });
     const host = scriptedHost(() => {});
     const timers = manualTimers();
     const c = makeClient(async () => host.pair.client, { store, setTimer: timers.setTimer, clearTimer: timers.clearTimer });
@@ -2089,8 +2348,8 @@ describe('interleaving explorer', () => {
       if (frame.type === 'submitPrompt') pipe.send({ type: 'reply', reqId, ok: true, result: { promptId, status: 'queued', duplicate: false } });
     });
     const store = createMemoryHostClientStore();
-    store.setBinding({ hostId: ids.hostId, hostName: 'lab', epoch: ids.epoch, bootId: ids.bootId, protocol: 1 });
-    store.putOutbox({ ...outboxEntry(1, ids.bootId), sends: 5, state: 'notConfirmed', message: 'Not confirmed by lab.' });
+    seedBinding(store, { hostId: ids.hostId, hostName: 'lab', epoch: ids.epoch, bootId: ids.bootId, protocol: 1 });
+    seedEntry(store, { ...outboxEntry(1, ids.bootId), sends: 5, state: 'notConfirmed', message: 'Not confirmed by lab.' });
     const c = makeClient(async () => host.pair.client, { store });
     c.client.start();
     await c.client.whenReady();
@@ -2101,7 +2360,7 @@ describe('interleaving explorer', () => {
     heldStatus!.pipe.send({ type: 'reply', reqId: heldStatus!.reqId, ok: true, result: { results: [{ op: 'submitPrompt', sessionId: 's1', promptId: 'p1', recorded: false }] } });
     await expect(checked).resolves.toEqual({ promptId: 'p1', status: 'queued', duplicate: false });
     await settle();
-    expect(store.listOutbox()).toEqual([]);
+    expect(store.read().outbox).toEqual([]);
     expect(c.events.filter((event) => event.type === 'outboxNeedsUser')).toEqual([]);
   });
 
@@ -2112,6 +2371,16 @@ describe('interleaving explorer', () => {
         const run = await explore(seed, 30, { closeOn });
         if (run.violations.length > 0) failures.push({ seed, ...run });
       }
+    }
+    expect(exploreReport(failures)).toBe('');
+  }, 60_000);
+
+  it('holds the client invariants over the desktop file store on every seed', async () => {
+    const seeds = Number(process.env.HOST_CLIENT_EXPLORE_SEEDS ?? 30);
+    const failures: Array<{ seed: number; violations: XViolation[]; trace: string[] }> = [];
+    for (let seed = 1; seed <= seeds; seed++) {
+      const run = await explore(seed, Number(process.env.HOST_CLIENT_EXPLORE_STEPS ?? 50), undefined, 'file');
+      if (run.violations.length > 0) failures.push({ seed, ...run });
     }
     expect(exploreReport(failures)).toBe('');
   }, 60_000);

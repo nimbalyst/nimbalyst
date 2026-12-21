@@ -1001,10 +1001,10 @@ describe('host session operations across restarts', () => {
     const recorded = c.client.submitPrompt({ sessionId, text: 'recorded', promptId: 'p-recorded' });
     await vi.waitFor(() => expect(firstBoot.executions).toEqual(['recorded']));
     await vi.waitFor(() => expect(c.client.status().state).toBe('connecting'));
-    expect(c.store.listOutbox()).toEqual([expect.objectContaining({ id: 'p-recorded', sentOnBootId: firstBoot.host.bootId })]);
+    expect(c.store.read().outbox).toEqual([expect.objectContaining({ id: 'p-recorded', sentOnBootId: firstBoot.host.bootId })]);
     // A second entry the same boot was sent but never stored (lost on the way in),
     // as the client's persisted outbox records it.
-    c.store.putOutbox({ id: 'p-lost', op: 'submitPrompt', request: { type: 'submitPrompt', sessionId, promptId: 'p-lost', text: 'lost' }, sentOnBootId: firstBoot.host.bootId, sends: 1, state: 'pending', createdAt: 1 });
+    c.store.update((state) => ({ next: { ...state, outbox: [...state.outbox, { id: 'p-lost', op: 'submitPrompt', request: { type: 'submitPrompt', sessionId, promptId: 'p-lost', text: 'lost' }, sentOnBootId: firstBoot.host.bootId, sends: 1, state: 'pending', createdAt: 1 }] }, result: undefined }));
     expect(firstBoot.host.queue.get('p-lost')).toBeNull();
     firstBoot.crash();
 
@@ -1083,8 +1083,8 @@ describe('host session operations across restarts', () => {
     const { sessionId } = await c.client.createSession({ projectId, provider: 'claude-code', requestId: 'c1', initialPrompt: { text: 'first' } });
     await vi.waitFor(() => expect(current.executions).toEqual(['first']));
     await c.client.submitPrompt({ sessionId, text: 'queued', promptId: 'p-queued' });
-    expect(await c.client.request({ type: 'cancelPrompt', sessionId, epoch: c.store.getBinding()!.epoch, promptId: 'p-queued' })).toEqual({ status: 'cancelled' });
-    const epoch = c.store.getBinding()!.epoch;
+    expect(await c.client.request({ type: 'cancelPrompt', sessionId, epoch: c.store.read().binding!.epoch, promptId: 'p-queued' })).toEqual({ status: 'cancelled' });
+    const epoch = c.store.read().binding!.epoch;
     current.crash();
 
     const secondBoot = lab.boot();
@@ -1274,7 +1274,7 @@ describe('host session operations across restarts', () => {
     await c.client.whenReady();
     const sessionId = await sessionWithQuestion(lab, current, c);
     await c.client.submitPrompt({ sessionId, text: 'second', promptId: 'p-second' });
-    const epoch = c.store.getBinding()!.epoch;
+    const epoch = c.store.read().binding!.epoch;
     expect(await c.client.request({ type: 'stop', sessionId, epoch, promptId: 'request:c1' })).toMatchObject({ stopped: true });
     await vi.waitFor(() => expect(current.executions).toEqual(['first', 'second']));
     await current.host.runtime.idle();

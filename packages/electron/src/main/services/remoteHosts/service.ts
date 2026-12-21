@@ -1,0 +1,77 @@
+/**
+ * The production `HostConnections`: the settings-file host list, the system
+ * ssh with the desktop's SSH policy, `main.log`, and a status broadcast to
+ * every window. Loaded only when a host is configured or a remote-hosts
+ * channel is used (see `lifecycle.ts`).
+ */
+
+import { app, BrowserWindow } from 'electron';
+import { randomUUID } from 'node:crypto';
+import * as path from 'node:path';
+import { createSshConnect, DEFAULT_SSH_POLICY, validateSshAlias, type SshPolicy } from '@nimbalyst/runtime/sync/hostSession/sshTransport';
+import { logger } from '../../utils/logger';
+import { createHostConnections, type HostConnections } from './HostConnections';
+import { createSettingsHostList } from './hostListSettings';
+import { devSshProgram } from './devSshProgram';
+
+/**
+ * The SSH choices the desktop makes, as one object. Today's behavior until
+ * the open product questions (`ssh-stop-retrying` and the connection-sharing
+ * and Kerberos ones) are answered; changing a default is changing this line.
+ */
+export const DESKTOP_SSH_POLICY: SshPolicy = DEFAULT_SSH_POLICY;
+
+export const REMOTE_HOSTS_STATUS_CHANNEL = 'remote-hosts:status-changed';
+
+let instance: HostConnections | null = null;
+
+export function remoteHostsRoot(): string {
+  return path.join(app.getPath('userData'), 'remote-hosts');
+}
+
+function broadcastToAllWindows(channel: string, payload: unknown): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      try { win.webContents.send(channel, payload); } catch { /* a window going away */ }
+    }
+  }
+}
+
+export function getHostConnections(): HostConnections {
+  instance ??= createHostConnections({
+    root: remoteHostsRoot(),
+    hostList: createSettingsHostList(),
+    connectFor: (record) => {
+      const connectWith = (program: string | null) => createSshConnect({
+        alias: record.sshAlias,
+        ...(record.remoteCommand ? { remoteCommand: record.remoteCommand } : {}),
+        ...(record.remoteStateDir ? { remoteStateDir: record.remoteStateDir } : {}),
+        ...(program ? { sshPath: program } : {}),
+        policy: DESKTOP_SSH_POLICY,
+        onSpawn: ({ pid }) => logger.main.info(`[RemoteHosts] remote-hosts:ssh-spawned`, { alias: record.sshAlias, supervisorPid: pid, ...(program ? { standIn: true } : {}) }),
+        onSshStarted: ({ pid }) => logger.main.info(`[RemoteHosts] remote-hosts:ssh-started`, { alias: record.sshAlias, sshPid: pid }),
+      });
+      // Development builds only: an in-memory stand-in for ssh (devSshProgram.ts),
+      // read on every attempt so one set after a restart applies to the next.
+      // In a packaged app it is always null, so this is one connect function, as before.
+      let current = { program: devSshProgram(app.isPackaged), connect: connectWith(devSshProgram(app.isPackaged)) };
+      return (signal) => {
+        const program = devSshProgram(app.isPackaged);
+        if (program !== current.program) current = { program, connect: connectWith(program) };
+        return current.connect(signal);
+      };
+    },
+    client: { name: 'nimbalyst-desktop', version: app.getVersion(), instanceId: randomUUID() },
+    log: (event, data) => logger.main.info(`[RemoteHosts] ${event}`, data ?? {}),
+    broadcastStatus: (view) => broadcastToAllWindows(REMOTE_HOSTS_STATUS_CHANNEL, view),
+    validateAlias: validateSshAlias,
+  });
+  return instance;
+}
+
+/** Only if something started it. */
+export async function shutdownHostConnections(): Promise<void> {
+  const current = instance;
+  if (!current) return;
+  await current.shutdown();
+}

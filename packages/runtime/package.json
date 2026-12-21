@@ -382,6 +382,14 @@
       "import": "./dist/sync/hostSession/sshTransport.js",
       "types": "./dist/sync/hostSession/sshTransport.d.ts"
     },
+    "./sync/hostSession/fileHostClientStore": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/fileHostClientStore.d.ts",
+        "import": "./dist-node/sync/hostSession/fileHostClientStore.js"
+      },
+      "import": "./dist/sync/hostSession/fileHostClientStore.js",
+      "types": "./dist/sync/hostSession/fileHostClientStore.d.ts"
+    },
     "./sync/pushOutcome": {
       "node": {
         "types": "./dist-node/sync/pushOutcome.d.ts",

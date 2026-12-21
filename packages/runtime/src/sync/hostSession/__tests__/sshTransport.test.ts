@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 import { hostFramingMarker, type HostFrame } from '@nimbalyst/collab-protocol';
 import { createHostClient, createMemoryHostClientStore, type HostClientStatus } from '../hostClient';
 import { formatBridgeErrorLine, formatBridgeVersionLine } from '../pipe';
-import { buildSshArgs, classifySshExit, createSshConnect, liveSshChildCount, quoteRemoteWord, sshChildEnv, type SshExitFacts, type SshProcess, type SshStart } from '../sshTransport';
+import { buildSshArgs, classifySshExit, createSshConnect, DEFAULT_SSH_POLICY, liveSshChildCount, quoteRemoteWord, sshChildEnv, type SshExitFacts, type SshProcess, type SshStart } from '../sshTransport';
 
 /**
  * The SSH transport with a scripted child process and recorded timers, so
@@ -478,5 +478,93 @@ describe('ssh transport lifecycle', () => {
     expect(m.client.status().state).toBe('ready');
     await closeAndDrain(m);
     expectNothingLeft(m, before);
+  });
+});
+
+describe('ssh policy', () => {
+  const args = (policy?: Parameters<typeof buildSshArgs>[1]['policy']) => buildSshArgs({ alias: 'devbox' }, { connectTimeoutSeconds: 10, nonce: NONCE, ...(policy ? { policy } : {}) });
+  const option = (list: string[], name: string) => list.filter((word, i) => list[i - 1] === '-o' && word.startsWith(`${name}=`));
+
+  it('by default shares no connection and leaves Kerberos delegation to the config, as before', () => {
+    expect(DEFAULT_SSH_POLICY).toEqual({ permanentFailures: 'stopUntilRetry', shareConnection: 'never', kerberosDelegation: 'followConfig' });
+    expect(args()).toEqual(args(DEFAULT_SSH_POLICY));
+    expect(option(args(), 'ControlPath')).toEqual(['ControlPath=none']);
+    expect(option(args(), 'ControlMaster')).toEqual(['ControlMaster=no']);
+    expect(option(args(), 'GSSAPIDelegateCredentials')).toEqual([]);
+  });
+
+  it('useExisting uses a master connection the config names but never creates one', () => {
+    const shared = args({ shareConnection: 'useExisting' });
+    expect(option(shared, 'ControlPath')).toEqual([]);
+    expect(option(shared, 'ControlMaster')).toEqual(['ControlMaster=no']);
+    expect(option(shared, 'ControlPersist')).toEqual(['ControlPersist=no']);
+  });
+
+  it('never delegation turns credential delegation off whatever the config says', () => {
+    expect(option(args({ kerberosDelegation: 'never' }), 'GSSAPIDelegateCredentials')).toEqual(['GSSAPIDelegateCredentials=no']);
+    expect(option(args({ kerberosDelegation: 'followConfig' }), 'GSSAPIDelegateCredentials')).toEqual([]);
+  });
+
+  const sshG = spawnSync('ssh', ['-G', '-F', '/dev/null', 'probe'], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } });
+  it.skipIf(sshG.status !== 0)('is what ssh itself resolves against a config that shares connections and delegates', () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'nssh-policy-'));
+    try {
+      const config = ['Host devbox', '  HostName devbox.invalid', '  ControlMaster auto', '  ControlPath /tmp/cm-test-%h', '  GSSAPIAuthentication yes', '  GSSAPIDelegateCredentials yes', ''].join('\n');
+      const resolve = (policy: Parameters<typeof buildSshArgs>[1]['policy']) => {
+        const list = buildSshArgs({ alias: 'devbox' }, { connectTimeoutSeconds: 10, extra: ['-G', '-F', '/dev/stdin'], nonce: NONCE, policy });
+        const result = spawnSync('ssh', list, { input: config, encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: home } });
+        expect(result.status).toBe(0);
+        return new Map(result.stdout.split('\n').filter(Boolean).map((line) => { const at = line.indexOf(' '); return [line.slice(0, at), line.slice(at + 1)] as const; }));
+      };
+      const defaults = resolve(DEFAULT_SSH_POLICY);
+      expect([defaults.get('controlmaster'), defaults.get('controlpath'), defaults.get('gssapidelegatecredentials')]).toEqual(['false', undefined, 'yes']);
+      const changed = resolve({ shareConnection: 'useExisting', kerberosDelegation: 'never' });
+      expect([changed.get('controlmaster'), changed.get('controlpath'), changed.get('gssapidelegatecredentials')]).toEqual(['false', '/tmp/cm-test-devbox.invalid', 'no']);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  /** Attempts until the client stops trying, each one refused as a login ssh cannot make. */
+  async function refusedAttempts(l: ReturnType<typeof lab>, max: number): Promise<number> {
+    let attempts = 0;
+    while (attempts < max) {
+      const before = l.children.length;
+      while (l.children.length === before && l.time.fire('client')) await settle();
+      if (l.children.length === before) break;
+      attempts += 1;
+      l.children.at(-1)!.die(255, null, 'devbox: Permission denied (publickey).\r\n');
+      await settle();
+      if (l.client.status().state === 'unreachable') break;
+    }
+    return attempts;
+  }
+
+  it('stopUntilRetry stops at the first refused login and Retry tries once more', async () => {
+    const l = lab(true);
+    l.client.start();
+    expect(await refusedAttempts(l, 5)).toBe(1);
+    expect(l.client.status()).toMatchObject({ state: 'unreachable', lastFailure: { code: 'authRefused', transient: false } });
+    l.client.retry();
+    expect(await refusedAttempts(l, 5)).toBe(1);
+    await closeAndDrain(l);
+  });
+
+  it('retryAll keeps trying a refused login on the reconnect schedule, showing why', async () => {
+    const l = lab(true, { policy: { permanentFailures: 'retryAll' } });
+    l.client.start();
+    expect(await refusedAttempts(l, 6)).toBe(6);
+    expect(l.client.status()).toMatchObject({ state: 'connecting', lastFailure: { code: 'authRefused' } });
+    await closeAndDrain(l);
+  });
+
+  it('retries n gives a refused login n more attempts, and Retry gives it n more again', async () => {
+    const l = lab(true, { policy: { permanentFailures: { retries: 2 } } });
+    l.client.start();
+    expect(await refusedAttempts(l, 6)).toBe(3);
+    expect(l.client.status()).toMatchObject({ state: 'unreachable', lastFailure: { code: 'authRefused', transient: false } });
+    l.client.retry();
+    expect(await refusedAttempts(l, 6)).toBe(3);
+    await closeAndDrain(l);
   });
 });

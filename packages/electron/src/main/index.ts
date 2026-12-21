@@ -67,6 +67,8 @@ import { registerWindowChromeHandlers } from './ipc/WindowChromeHandlers';
 import { registerEditorStateHandlers } from './ipc/EditorStateHandlers';
 import { registerHistoryHandlers } from './ipc/HistoryHandlers';
 import { registerSessionHandlers } from './ipc/SessionHandlers';
+import { registerRemoteHostHandlers } from './services/remoteHosts/registerRemoteHostHandlers';
+import { shutdownRemoteHosts, startRemoteHostsAtLaunch } from './services/remoteHosts/lifecycle';
 import { registerSessionStateHandlers, shutdownSessionStateHandlers, hasActiveStreamingSessions } from './ipc/SessionStateHandlers';
 import { registerAttachmentHandlers } from './ipc/AttachmentHandlers';
 import { registerThemeHandlers } from './ipc/ThemeHandlers';
@@ -1791,6 +1793,9 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     await registerThemeHandlers();
     setupStartPageHandlers();
     installWorkspaceBackgroundInit();
+    registerRemoteHostHandlers();
+    // Only a host with unsent requests connects at launch; with no host list file this returns at once.
+    void startRemoteHostsAtLaunch().catch((error) => logger.main.error('[RemoteHosts] launch start failed', error));
     safeOn('app-action:dispatch', (event, url: unknown) => {
         if (typeof url !== 'string') {
             logger.main.warn('[AppAction] Ignoring non-string renderer action link');
@@ -3663,6 +3668,18 @@ app.on('before-quit', ownerOnly('quit cleanup', async (event) => {
                 fs.appendFileSync(debugLog, `[QUIT] Error shutting down session state manager: ${error}\n`);
             } catch (e) {}
         }
+    }
+
+    try {
+        // Remote agent hosts: close every client (which aborts connect attempts
+        // and stops ssh), then flush and close their stores. Nothing to do when
+        // no host was used. Synchronous once the service is loaded and not
+        // time-bounded: the flush writes dirty cached transcript tails with fsync.
+        const tr = Date.now();
+        await shutdownRemoteHosts();
+        console.log(`[QUIT] Remote hosts shut down (${Date.now() - tr}ms)`);
+    } catch (error) {
+        console.error('[QUIT] Error shutting down remote hosts:', error);
     }
 
     try {

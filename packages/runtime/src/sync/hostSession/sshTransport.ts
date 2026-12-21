@@ -102,7 +102,41 @@ export interface SshStart {
  */
 export type SshProcess = SupervisedProcess;
 
+/**
+ * Three choices about the route, as one object. The defaults are what this
+ * module did before the object existed.
+ *
+ * - `permanentFailures`: what a failure the person must act on does (a
+ *   refused login, a changed or unknown host key, a missing command, ssh not
+ *   installed, a config error, a host directory that is not theirs).
+ *   `stopUntilRetry` stops at once and waits for Retry; `retryAll` keeps
+ *   trying on the reconnect schedule, still showing why; `{ retries: n }`
+ *   tries n more times, then stops until Retry, which gives n more. A route
+ *   Nimbalyst refuses before starting ssh (`invalidRoute`) and a version
+ *   mismatch (`incompatible`) always stop: retrying the same input cannot
+ *   change them.
+ * - `shareConnection`: `never` pins `ControlPath=none`; `useExisting` leaves
+ *   `ControlPath` to the config, so ssh uses a master connection that is
+ *   already running, while `ControlMaster=no` still keeps it from creating
+ *   one (so no process this route starts outlives it).
+ * - `kerberosDelegation`: `followConfig` leaves `GSSAPIDelegateCredentials`
+ *   to the config; `never` adds `GSSAPIDelegateCredentials=no`.
+ */
+export interface SshPolicy {
+  permanentFailures: 'stopUntilRetry' | 'retryAll' | { retries: number };
+  shareConnection: 'never' | 'useExisting';
+  kerberosDelegation: 'followConfig' | 'never';
+}
+
+export const DEFAULT_SSH_POLICY: SshPolicy = Object.freeze({
+  permanentFailures: 'stopUntilRetry',
+  shareConnection: 'never',
+  kerberosDelegation: 'followConfig',
+}) as SshPolicy;
+
 export interface SshConnectOptions extends SshRoute {
+  /** Defaults to `DEFAULT_SSH_POLICY`, field by field. */
+  policy?: Partial<SshPolicy>;
   /** Default `ssh`, found on the allowlisted PATH. */
   sshPath?: string;
   /**
@@ -214,9 +248,11 @@ export function buildRemoteCommand(route: SshRoute, nonce?: string): string {
  * value is used"), except the cumulative ones (`SendEnv`), which the
  * environment allowlist bounds instead.
  */
-export function buildSshArgs(route: SshRoute, options: { connectTimeoutSeconds: number; extra?: string[]; nonce?: string }): string[] {
+export function buildSshArgs(route: SshRoute, options: { connectTimeoutSeconds: number; extra?: string[]; nonce?: string; policy?: Partial<Pick<SshPolicy, 'shareConnection' | 'kerberosDelegation'>> }): string[] {
   validateSshAlias(route.alias);
   const remote = buildRemoteCommand(route, options.nonce);
+  const share = options.policy?.shareConnection ?? DEFAULT_SSH_POLICY.shareConnection;
+  const delegation = options.policy?.kerberosDelegation ?? DEFAULT_SSH_POLICY.kerberosDelegation;
   return [
     ...(options.extra ?? []),
     // Fail instead of asking for anything: password, passphrase, host key.
@@ -227,12 +263,15 @@ export function buildSshArgs(route: SshRoute, options: { connectTimeoutSeconds: 
     '-o', 'ServerAliveInterval=15',
     '-o', 'ServerAliveCountMax=3',
     // One process, the one the supervisor started, carries the connection:
-    // no backgrounding after login, no connection sharing in either
-    // direction, so no other process holds it or outlives the group.
+    // no backgrounding after login and never a master of its own, so no
+    // process it starts holds the connection or outlives the group. With
+    // `useExisting`, the config's ControlPath stays and an already-running
+    // master (someone else's process) may carry it.
     '-o', 'ForkAfterAuthentication=no',
     '-o', 'ControlMaster=no',
-    '-o', 'ControlPath=none',
+    ...(share === 'never' ? ['-o', 'ControlPath=none'] : []),
     '-o', 'ControlPersist=no',
+    ...(delegation === 'never' ? ['-o', 'GSSAPIDelegateCredentials=no'] : []),
     // A byte pipe over stdin and stdout, running this command and no other.
     '-o', 'StdinNull=no',
     '-o', 'SessionType=default',
@@ -466,11 +505,30 @@ export function createSshConnect(options: SshConnectOptions): (signal?: AbortSig
     try { callback?.(info); } catch { /* observation only */ }
   };
 
-  return (signal?: AbortSignal) => new Promise<HostPipe>((resolve, reject) => {
+  const permanent = options.policy?.permanentFailures ?? DEFAULT_SSH_POLICY.permanentFailures;
+  if (permanent === 'stopUntilRetry') return attemptOnce;
+  // Failures the person must act on, in a row on this route. Reset by a
+  // connection, and by the stop it leads to (so Retry gets the full count).
+  let refusedInRow = 0;
+  return (signal?: AbortSignal) => attemptOnce(signal).then(
+    (pipe) => { refusedInRow = 0; return pipe; },
+    (error: unknown) => {
+      const failure = (error as { name?: string; failure?: HostRouteFailure }).failure;
+      if ((error as { name?: string }).name !== 'HostRouteError' || !failure || failure.transient || failure.incompatible || failure.code === 'invalidRoute') throw error;
+      refusedInRow += 1;
+      if (permanent !== 'retryAll' && refusedInRow > Math.max(0, permanent.retries)) { refusedInRow = 0; throw error; }
+      // Shown as it is, with the schedule continuing.
+      throw new HostRouteError({ ...failure, transient: true });
+    },
+  );
+
+  // One attempt with one supervised ssh. (Kept at its original indentation.)
+  function attemptOnce(signal?: AbortSignal): Promise<HostPipe> {
+  return new Promise<HostPipe>((resolve, reject) => {
     const nonce = newNonce();
     let args: string[];
     try {
-      args = buildSshArgs(options, { connectTimeoutSeconds: Math.max(1, Math.floor((connectTimeoutMs - 5_000) / 1000)), extra: options.sshArgs, nonce });
+      args = buildSshArgs(options, { connectTimeoutSeconds: Math.max(1, Math.floor((connectTimeoutMs - 5_000) / 1000)), extra: options.sshArgs, nonce, policy: options.policy });
     } catch (error) {
       reject(error);
       return;
@@ -731,6 +789,7 @@ export function createSshConnect(options: SshConnectOptions): (signal?: AbortSig
       return error;
     }
   });
+  }
 }
 
 function sshMissing(sshPath: string | undefined): HostRouteFailure {

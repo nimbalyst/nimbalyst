@@ -1,0 +1,648 @@
+// @vitest-environment node
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createHostConnections, type HostConnections, type HostConnectionsDeps, type HostSessionSnapshot } from '../HostConnections';
+import { createMemoryHostList } from '../hostList';
+import { createFileHostClientStore, type FileStoreReport } from '@nimbalyst/runtime/sync/hostSession/fileHostClientStore';
+import { FAST_FS, faultFs, lostTexts, textsOnDisk, type FaultSpec } from '../../../../../../runtime/src/sync/hostSession/__tests__/storeFaults';
+import { createMemoryPipePair, type HostPipe } from '@nimbalyst/runtime/sync/hostSession/pipe';
+import type { OutboxEntry } from '@nimbalyst/runtime/sync/hostSession/hostClient';
+import { startLocalHostLab, type LocalHostLab } from './localHostLab';
+
+/**
+ * HostConnections against the production local host (responder, runtime and
+ * decision broker over SQLite) with a fake turn runner, over the in-memory
+ * pipe. Waits are bounded polls; nothing here sleeps for a fixed time to make
+ * an ordering happen.
+ */
+
+const cleanups: Array<() => Promise<void> | void> = [];
+afterEach(async () => {
+  // Every cleanup runs, newest first, even after one fails; the failures are reported together.
+  const failures: unknown[] = [];
+  for (const cleanup of cleanups.splice(0).reverse()) {
+    try { await cleanup(); } catch (error) { failures.push(error); }
+  }
+  if (failures.length > 0) throw new AggregateError(failures, `${failures.length} cleanup(s) failed`);
+});
+
+async function waitFor<T>(what: string, check: () => T | undefined | null | false | Promise<T | undefined | null | false>, ms = 4_000): Promise<T> {
+  const started = Date.now();
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() - started > ms) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+function scratch(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'nimbalyst-host-connections-'));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+async function lab(): Promise<LocalHostLab> {
+  // The directory's cleanup is registered before anything is allocated in it.
+  const directory = scratch();
+  const holder: { lab: LocalHostLab | null } = { lab: null };
+  cleanups.push(() => holder.lab?.stop());
+  holder.lab = await startLocalHostLab({ directory });
+  return holder.lab;
+}
+
+function service(root: string, l: LocalHostLab, hostList: HostConnectionsDeps['hostList'], extra: Partial<HostConnectionsDeps> = {}): HostConnections & { logs: string[] } {
+  const logs: string[] = [];
+  const s = createHostConnections({
+    root,
+    hostList,
+    connectFor: () => l.connect,
+    client: { name: 'desktop-test', version: '0', instanceId: 'test' },
+    log: (message, data) => { logs.push(`${message} ${data ? JSON.stringify(data) : ''}`); },
+    broadcastStatus: () => {},
+    snapshotDelayMs: 0,
+    readyTimeoutMs: 4_000,
+    ...extra,
+  });
+  cleanups.push(() => s.shutdown());
+  return Object.assign(s, { logs });
+}
+
+describe('restart journey', () => {
+  it('adds a host, runs a session through a question and a stop, and reconciles lost replies across two restarts without running anything twice', async () => {
+    const root = scratch();
+    const l = await lab();
+    const hostList = createMemoryHostList();
+
+    // Add, list, create, open.
+    const first = service(root, l, hostList);
+    const added = await first.add({ label: 'lab', sshAlias: 'lab-mac', remoteFolder: l.projectDir });
+    expect(added.projectId).toMatch(/^prj_/);
+    expect(added.status.state).toBe('ready');
+    expect((await first.listSessions(added.routeId)).sessions).toEqual([]);
+    const created = await first.createSession(added.routeId, { provider: 'claude-code' });
+    expect(created.sessionKey).toBe(`host:${l.host.hostId}:${created.sessionId}`);
+    expect((await first.listSessions(added.routeId)).sessions.map((s) => s.sessionKey)).toEqual([created.sessionKey]);
+
+    const snapshots: HostSessionSnapshot[] = [];
+    const unwatch = first.watch(created.sessionKey, 'w1:a', (snapshot) => snapshots.push(snapshot));
+
+    // A question, answered once.
+    const asked = await first.submitPrompt(created.sessionKey, { text: 'ask me' });
+    expect(asked).toMatchObject({ ok: true, result: { status: expect.any(String) } });
+    const open = await waitFor('the question', () => snapshots.at(-1)?.host.state?.decisions.find((d) => d.state === 'open'));
+    const answered = await first.answerDecision(created.sessionKey, { decisionId: open.decisionId, answer: { type: 'answer', value: { answers: { 'Red or blue?': 'Blue' } } } });
+    expect(answered).toMatchObject({ outcome: 'applied', state: 'answered' });
+    await waitFor('the asking turn to end', () => l.turns[0]?.outcome === 'completed');
+    expect(l.questions[0].delivered).toHaveLength(1);
+
+    // A turn that runs until stopped.
+    await first.submitPrompt(created.sessionKey, { text: 'hold on' });
+    await waitFor('the held turn to run', () => snapshots.at(-1)?.host.state?.status === 'running' && snapshots.at(-1)?.host.state?.turn?.promptId);
+    expect(await first.stop(created.sessionKey)).toMatchObject({ stopped: true });
+    await waitFor('the stop to land', () => l.turns[1]?.outcome === 'stopped');
+    await waitFor('the transcript to show both turns', () => snapshots.at(-1)!.host.rows.filter((row) => row.direction === 'output').length >= 2);
+    expect(snapshots.at(-1)!.session.id).toBe(created.sessionKey);
+    // Projected by the desktop's transcript runtime: the prompt, the host's question rows as the tool call they answer, the reply.
+    const projected = snapshots.at(-1)!.session.messages;
+    expect(projected.slice(0, 3).map((m) => [m.type, m.type === 'tool_call' ? m.toolCall?.toolName : m.text])).toEqual([['user_message', 'ask me'], ['tool_call', 'AskUserQuestion'], ['assistant_message', 'done: ask me']]);
+
+    // A prompt whose reply is lost, then the app goes away before it reconnects.
+    const release = l.holdConnects();
+    l.loseNextReply((frame) => (frame.result as { promptId?: string } | undefined)?.promptId === 'p-again');
+    const lost = first.submitPrompt(created.sessionKey, { text: 'ask again', promptId: 'p-again' });
+    await waitFor('the prompt to reach the host', () => l.turns.length === 3);
+    await waitFor('the connection to drop', () => first.status(added.routeId).status.state === 'connecting');
+    unwatch();
+    await first.shutdown();
+    await expect(lost).resolves.toMatchObject({ ok: false, state: 'closed' });
+    release();
+
+    // Second launch: the unconfirmed prompt brings the host up by itself.
+    const second = service(root, l, hostList);
+    second.startAtLaunch();
+    await waitFor('the outbox to drain', () => second.outbox(added.routeId).length === 0);
+    expect(second.logs.some((line) => line.startsWith('remote-hosts:outbox-resolved'))).toBe(true);
+    const again: HostSessionSnapshot[] = [];
+    second.watch(created.sessionKey, 'w2:a', (snapshot) => again.push(snapshot));
+    const question = await waitFor('the second question', () => again.at(-1)?.host.state?.decisions.find((d) => d.state === 'open'));
+    expect(again.at(-1)!.host.cached).toBe(false);
+
+    // An answer whose reply is lost, then the app goes away again.
+    const releaseAgain = l.holdConnects();
+    l.loseNextReply((frame) => (frame.result as { answerId?: string } | undefined)?.answerId === 'a-again');
+    const lostAnswer = second.answerDecision(created.sessionKey, { decisionId: question.decisionId, answerId: 'a-again', answer: { type: 'answer', value: { answers: { 'Red or blue?': 'Red' } } } });
+    await waitFor('the answer to reach the turn', () => l.questions[1]?.delivered.length === 1);
+    await waitFor('the connection to drop', () => second.status(added.routeId).status.state === 'connecting');
+    await second.shutdown();
+    await expect(lostAnswer).rejects.toThrow(/closed/);
+    releaseAgain();
+
+    // Third launch: the answer is reconciled, not delivered again.
+    const third = service(root, l, hostList);
+    third.startAtLaunch();
+    await waitFor('the answer to be reconciled', () => third.outbox(added.routeId).length === 0);
+    await waitFor('the third turn to end', () => l.turns[2]?.outcome === 'completed');
+    expect(l.turns.map((turn) => turn.prompt)).toEqual(['ask me', 'hold on', 'ask again']);
+    expect(l.questions.map((q) => q.delivered.length)).toEqual([1, 1]);
+    expect((await third.listSessions(added.routeId)).sessions).toHaveLength(1);
+  });
+});
+
+describe('ref-counted opens and the service lifecycle', () => {
+  async function connected() {
+    const root = scratch();
+    const l = await lab();
+    const hostList = createMemoryHostList();
+    const s = service(root, l, hostList);
+    const added = await s.add({ sshAlias: 'lab-mac', remoteFolder: l.projectDir });
+    const created = await s.createSession(added.routeId, { provider: 'claude-code' });
+    return { root, l, hostList, s, added, key: created.sessionKey, sessionId: created.sessionId };
+  }
+
+  it('opens a session once for two windows, keeps it open across a disconnect while one still watches, and closes it with the last', async () => {
+    const { l, s, added, key, sessionId } = await connected();
+    const a: HostSessionSnapshot[] = [];
+    const b: HostSessionSnapshot[] = [];
+    const offA = s.watch(key, '1:a', (snapshot) => a.push(snapshot));
+    const offB = s.watch(key, '2:b', (snapshot) => b.push(snapshot));
+    await waitFor('both windows to get a snapshot', () => a.length > 0 && b.length > 0 && a.at(-1)!.host.cached === false);
+    expect(l.opensAndCloses(sessionId)).toEqual([['open']]);
+
+    l.dropConnection();
+    await waitFor('the reconnect', () => l.pairs.length === 2 && s.status(added.routeId).status.state === 'ready');
+    offA();
+    const seenByA = a.length;
+    await waitFor('the session to be reopened', () => l.opensAndCloses(sessionId)[1]?.includes('open'));
+    await s.submitPrompt(key, { text: 'after the drop' });
+    await waitFor('the turn to reach the window still watching', () => b.at(-1)!.host.rows.some((row) => row.content.includes('after the drop')));
+    expect(a.length).toBe(seenByA);
+    expect(l.opensAndCloses(sessionId)).toEqual([['open'], ['open']]);
+
+    offB();
+    await waitFor('the close', () => l.opensAndCloses(sessionId)[1]?.includes('close'));
+    expect(l.opensAndCloses(sessionId)).toEqual([['open'], ['open', 'close']]);
+    // A second call for a watcher that already left changes nothing.
+    offB();
+    expect(l.opensAndCloses(sessionId)).toEqual([['open'], ['open', 'close']]);
+  });
+
+  it('sends nothing to a window destroyed while its open was in flight, and closes the session', async () => {
+    const { l, s, key, sessionId } = await connected();
+    const shown: HostSessionSnapshot[] = [];
+    const off = s.watch(key, '3:gone', (snapshot) => shown.push(snapshot));
+    off();
+    await waitFor('the open and close to reach the host', () => l.opensAndCloses(sessionId)[0]?.length === 2);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(shown).toEqual([]);
+    expect(l.opensAndCloses(sessionId)).toEqual([['open', 'close']]);
+    // A later window gets it fresh.
+    const next: HostSessionSnapshot[] = [];
+    s.watch(key, '4:next', (snapshot) => next.push(snapshot));
+    await waitFor('the next window', () => next.at(-1)?.host.cached === false);
+  });
+
+  it('ends a connect attempt in flight on shutdown, and refuses work after it', async () => {
+    const root = scratch();
+    const l = await lab();
+    const hostList = createMemoryHostList();
+    const s = service(root, l, hostList);
+    const release = l.holdConnects();
+    const adding = s.add({ sshAlias: 'lab-mac', remoteFolder: l.projectDir });
+    await waitFor('the connect attempt', () => s.list()[0]?.status.state === 'connecting');
+    await s.shutdown();
+    expect(l.aborted).toHaveLength(1);
+    const added = await adding;
+    expect(added.error).toMatch(/closed/i);
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(l.pairs).toHaveLength(0);
+    expect(() => s.watch('host:x:y', '5:a', () => {})).toThrow(/quitting/);
+    await expect(s.listSessions(added.routeId)).rejects.toThrow(/quitting/);
+    // The record stays for the next launch.
+    expect(hostList.list()).toHaveLength(1);
+  });
+
+  it('refuses a prompt it could not save without sending it, and keeps working once writes succeed', async () => {
+    const root = scratch();
+    const l = await lab();
+    const hostList = createMemoryHostList();
+    let failWrites = false;
+    const s = service(root, l, hostList, {
+      openStore: (dir, onReport) => createFileHostClientStore(dir, { onReport, fs: { renameSync: (from, to) => { if (failWrites && String(to).endsWith('client.json')) throw new Error('ENOSPC: no space left on device'); renameSync(from, to); } } }),
+    });
+    const added = await s.add({ sshAlias: 'lab-mac', remoteFolder: l.projectDir });
+    const created = await s.createSession(added.routeId, { provider: 'claude-code' });
+    const shown: HostSessionSnapshot[] = [];
+    s.watch(created.sessionKey, '6:a', (snapshot) => shown.push(snapshot));
+    failWrites = true;
+    const refused = await s.submitPrompt(created.sessionKey, { text: 'not saved', promptId: 'p-unsaved' });
+    expect(refused).toMatchObject({ ok: false, id: 'p-unsaved', state: 'notSaved', message: expect.stringContaining('ENOSPC') });
+    expect(s.outbox(added.routeId)).toEqual([]);
+    expect(s.logs.some((line) => line.startsWith('remote-hosts:store-error'))).toBe(true);
+    failWrites = false;
+    await expect(s.submitPrompt(created.sessionKey, { text: 'saved' })).resolves.toMatchObject({ ok: true });
+    await waitFor('the saved prompt to run', () => l.turns.length === 1);
+    expect(l.turns.map((turn) => turn.prompt)).toEqual(['saved']);
+    await waitFor('the window to see it', () => shown.at(-1)?.host.rows.some((row) => row.content.includes('done: saved')));
+  });
+
+  it('reports a prompt that is saved but whose send could not be recorded as queued, and runs it once on the next connection', async () => {
+    const root = scratch();
+    const l = await lab();
+    const hostList = createMemoryHostList();
+    // Fail the nth client.json replacement from when it is armed.
+    let failAt = 0;
+    let replacements = 0;
+    const s = service(root, l, hostList, {
+      openStore: (dir, onReport) => createFileHostClientStore(dir, { onReport, fs: { ...FAST_FS, renameSync: (from, to) => { if (String(to).endsWith('client.json') && failAt > 0 && ++replacements === failAt) throw new Error('EIO: i/o error'); renameSync(from, to); } } }),
+    });
+    const added = await s.add({ sshAlias: 'lab-mac', remoteFolder: l.projectDir });
+    const created = await s.createSession(added.routeId, { provider: 'claude-code' });
+    // The entry's first write lands; the write recording its send does not.
+    failAt = 2;
+    const outcome = await s.submitPrompt(created.sessionKey, { text: 'queued once', promptId: 'p-queued' });
+    expect(outcome).toMatchObject({ ok: false, id: 'p-queued', state: 'queued', message: expect.stringContaining('sent when the connection') });
+    expect(s.outbox(added.routeId)).toEqual([expect.objectContaining({ id: 'p-queued', state: 'pending' })]);
+    expect(l.turns).toEqual([]);
+    // The next connection sends it, once; a desktop restart after that sends nothing more.
+    l.dropConnection();
+    await waitFor('the queued prompt to run', () => l.turns.length === 1);
+    await waitFor('the outbox to empty', () => s.outbox(added.routeId).length === 0);
+    await s.shutdown();
+    const next = service(root, l, hostList);
+    next.startAtLaunch();
+    await waitFor('a status read after the restart', () => next.status(added.routeId));
+    expect(l.turns.map((turn) => turn.prompt)).toEqual(['queued once']);
+  });
+
+  it('reports a prompt whose save could not be confirmed as unverified, never as not saved, and sends nothing', async () => {
+    const root = scratch();
+    const l = await lab();
+    const hostList = createMemoryHostList();
+    // The rename lands but reports failure, and reading client.json back right after fails.
+    let fail = false;
+    let readBackFails = false;
+    const s = service(root, l, hostList, {
+      openStore: (dir, onReport) => createFileHostClientStore(dir, {
+        onReport,
+        fs: {
+          ...FAST_FS,
+          renameSync: (from, to) => { renameSync(from, to); if (fail && String(to).endsWith('client.json')) { fail = false; readBackFails = true; throw new Error('EIO: i/o error, rename'); } },
+          readFileSync: ((file: string, ...rest: unknown[]) => {
+            if (readBackFails && String(file).endsWith('client.json')) { readBackFails = false; throw new Error('EIO: i/o error, read'); }
+            return (readFileSync as (...args: unknown[]) => unknown)(file, ...rest);
+          }) as typeof readFileSync,
+        },
+      }),
+    });
+    const added = await s.add({ sshAlias: 'lab-mac', remoteFolder: l.projectDir });
+    const created = await s.createSession(added.routeId, { provider: 'claude-code' });
+    fail = true;
+    const outcome = await s.submitPrompt(created.sessionKey, { text: 'maybe saved', promptId: 'p-unknown' });
+    expect(outcome).toMatchObject({ ok: false, id: 'p-unknown', state: 'unverified', message: expect.stringContaining('Check the outbox') });
+    // Nothing was sent for it on this call; the saved entry goes out on a later connection.
+    expect(l.turns).toEqual([]);
+  });
+
+  it('N9: shows the outbox as unknown, never empty, while a save could not be confirmed and the file cannot be read', async () => {
+    const root = scratch();
+    const l = await lab();
+    const hostList = createMemoryHostList();
+    let fail = false;
+    let unreadable = false;
+    const s = service(root, l, hostList, {
+      openStore: (dir, onReport) => createFileHostClientStore(dir, {
+        onReport,
+        fs: {
+          ...FAST_FS,
+          renameSync: (from, to) => { renameSync(from, to); if (fail && String(to).endsWith('client.json')) { fail = false; unreadable = true; throw new Error('EIO: i/o error, rename'); } },
+          readFileSync: ((file: string, ...rest: unknown[]) => {
+            if (unreadable && String(file).endsWith('client.json')) throw new Error('EIO: i/o error, read');
+            return (readFileSync as (...args: unknown[]) => unknown)(file, ...rest);
+          }) as typeof readFileSync,
+        },
+      }),
+    });
+    const added = await s.add({ sshAlias: 'lab-mac', remoteFolder: l.projectDir });
+    const created = await s.createSession(added.routeId, { provider: 'claude-code' });
+    const snapshots: HostSessionSnapshot[] = [];
+    s.watch(created.sessionKey, 'n9', (snapshot) => snapshots.push(snapshot as HostSessionSnapshot));
+    fail = true;
+    const outcome = await s.submitPrompt(created.sessionKey, { text: 'typed: maybe saved', promptId: 'p-unknown' });
+    expect(outcome).toMatchObject({ ok: false, id: 'p-unknown', state: 'unverified' });
+    // The person checks the outbox, as the message says: unknown, not an empty list.
+    expect(() => s.outbox(added.routeId)).toThrow(expect.objectContaining({ code: 'storeUnavailable' }));
+    expect(s.status(added.routeId)).toMatchObject({ outbox: null, outboxError: expect.stringContaining('i/o error') });
+    const unknownSnapshot = await waitFor('a snapshot with the outbox unknown', () => snapshots.find((snap) => snap.host.outbox === null));
+    expect(unknownSnapshot.host.outboxError).toEqual(expect.stringContaining('i/o error'));
+    // Readable again: the saved entry is there.
+    unreadable = false;
+    expect(s.outbox(added.routeId)).toEqual([expect.objectContaining({ id: 'p-unknown', state: 'pending' })]);
+    expect(s.status(added.routeId).outbox).toBe(1);
+  });
+
+  it('serves a host whose binding could not be saved from its live connection', async () => {
+    const root = scratch();
+    const l = await lab();
+    const hostList = createMemoryHostList();
+    // The first client.json write is the binding; it fails.
+    let failBinding = true;
+    const s = service(root, l, hostList, {
+      openStore: (dir, onReport) => createFileHostClientStore(dir, { onReport, fs: { ...FAST_FS, renameSync: (from, to) => { if (failBinding && String(to).endsWith('client.json')) { failBinding = false; throw new Error('EIO: i/o error'); } renameSync(from, to); } } }),
+    });
+    const added = await s.add({ sshAlias: 'lab-mac', remoteFolder: l.projectDir });
+    const created = await s.createSession(added.routeId, { provider: 'claude-code' });
+    await expect(s.submitPrompt(created.sessionKey, { text: 'bound live' })).resolves.toMatchObject({ ok: true });
+    await waitFor('the prompt to run', () => l.turns.length === 1);
+  });
+
+  it('removes a host whose cached tail cannot be flushed on close', async () => {
+    const root = scratch();
+    const l = await lab();
+    const hostList = createMemoryHostList();
+    let failRanges = false;
+    const s = service(root, l, hostList, {
+      openStore: (dir, onReport) => createFileHostClientStore(dir, {
+        onReport,
+        fs: { ...FAST_FS, mkdirSync: ((target: string, options?: unknown) => { if (failRanges && String(target).endsWith('ranges')) throw Object.assign(new Error('EIO: i/o error, mkdir'), { code: 'EIO' }); return (mkdirSync as (...args: unknown[]) => unknown)(target, options); }) as typeof mkdirSync },
+      }),
+    });
+    const added = await s.add({ sshAlias: 'lab-mac', remoteFolder: l.projectDir });
+    const created = await s.createSession(added.routeId, { provider: 'claude-code' });
+    const shown: HostSessionSnapshot[] = [];
+    const off = s.watch(created.sessionKey, '9:a', (snapshot) => shown.push(snapshot));
+    // A page is cached and not yet flushed (the flush waits a second).
+    await waitFor('a page', () => shown.at(-1)?.host.cached === false);
+    off();
+    failRanges = true;
+    await expect(s.remove(added.routeId)).resolves.toMatchObject({ removed: true });
+    expect(hostList.list()).toEqual([]);
+    expect(() => s.status(added.routeId)).toThrow(/not configured/);
+  });
+
+  it('shows a host whose saved state another service holds as unavailable, without connecting', async () => {
+    const { root, l, hostList, added } = await connected();
+    const other = service(root, l, hostList);
+    expect(() => other.outbox(added.routeId)).toThrow(/Another Nimbalyst/);
+    expect(other.status(added.routeId).status).toMatchObject({ state: 'storeUnavailable' });
+    expect(l.pairs).toHaveLength(1);
+  });
+
+  it('with no host configured, starting at launch creates nothing and connects nothing', async () => {
+    const root = join(scratch(), 'remote-hosts');
+    const l = await lab();
+    const s = service(root, l, createMemoryHostList());
+    s.startAtLaunch();
+    expect(existsSync(root)).toBe(false);
+    expect(l.pairs).toHaveLength(0);
+    // Nor does a host with nothing unsent.
+    const hosts = createMemoryHostList([{ routeId: 'rh_00000000-0000-4000-8000-000000000000', label: 'lab', sshAlias: 'lab-mac', remoteFolder: l.projectDir, createdAt: 1 }]);
+    service(root, l, hosts).startAtLaunch();
+    expect(existsSync(root)).toBe(false);
+    expect(l.pairs).toHaveLength(0);
+  });
+});
+
+describe('removing a host', () => {
+  it('drops its record and cached tails, and keeps client.json while it holds an unsent prompt', async () => {
+    const root = scratch();
+    const l = await lab();
+    const hostList = createMemoryHostList();
+    const s = service(root, l, hostList);
+    const kept = await s.add({ sshAlias: 'lab-mac', remoteFolder: l.projectDir });
+    const created = await s.createSession(kept.routeId, { provider: 'claude-code' });
+    const shown: HostSessionSnapshot[] = [];
+    const off = s.watch(created.sessionKey, '8:a', (snapshot) => shown.push(snapshot));
+    await waitFor('a page', () => shown.at(-1)?.host.cached === false);
+    off();
+    // An unsent prompt: the connection is down and the next one is held.
+    l.holdConnects();
+    l.dropConnection();
+    await waitFor('the drop', () => s.status(kept.routeId).status.state === 'connecting');
+    void s.submitPrompt(created.sessionKey, { text: 'keep me', promptId: 'p-keep' });
+    await waitFor('the outbox entry', () => s.outbox(kept.routeId).length === 1);
+    const hostDir = join(root, kept.routeId, 'unbound');
+    await expect(s.remove(kept.routeId)).resolves.toEqual({ removed: true, keptUnsent: 1, keptRecovered: 0 });
+    expect(hostList.list()).toEqual([]);
+    expect(existsSync(join(hostDir, 'ranges'))).toBe(false);
+    expect(readFileSync(join(hostDir, 'client.json'), 'utf8')).toContain('keep me');
+    expect(() => s.status(kept.routeId)).toThrow(/not configured/);
+  });
+
+  it('removes the whole route directory when nothing is unsent', async () => {
+    const root = scratch();
+    const l = await lab();
+    const s = service(root, l, createMemoryHostList());
+    const added = await s.add({ sshAlias: 'lab-mac', remoteFolder: l.projectDir });
+    expect(existsSync(join(root, added.routeId))).toBe(true);
+    await expect(s.remove(added.routeId)).resolves.toEqual({ removed: true, keptUnsent: 0, keptRecovered: 0 });
+    expect(existsSync(join(root, added.routeId))).toBe(false);
+  });
+});
+
+/**
+ * `remove()` through the service, in the durability table's terms: for each
+ * directory a crash or damage can leave, and for a fault at each file system
+ * call the removal makes, nothing the person typed is deleted (it is in a
+ * kept `client.json` or in a copy a report named, and that report was logged
+ * before anything was deleted), and the directory goes only when nothing the
+ * person typed is in it.
+ */
+describe('removing a host, by directory condition and fault', () => {
+  const OLD_TEXT = 'typed: the old prompt';
+  const NEW_TEXT = 'typed: the new prompt';
+  const binding = { hostId: 'host-1', hostName: 'lab', epoch: 'm:1', bootId: 'boot-1', protocol: 1 };
+  const typed = (id: string, text: string): OutboxEntry => ({ id, op: 'submitPrompt', request: { type: 'submitPrompt', sessionId: 's1', promptId: id, text } as OutboxEntry['request'], sentOnBootId: null, sends: 0, state: 'pending', createdAt: 1 });
+  const clientFile = (outbox: unknown) => JSON.stringify({ format: 1, binding, outbox, sessions: null });
+
+  const CONDITIONS: Record<string, { setup(hostDir: string): void; typedKept: boolean }> = {
+    'nothing typed': {
+      setup: (hostDir) => { const s = createFileHostClientStore(hostDir, { fs: FAST_FS }); s.update((st) => ({ next: { ...st, binding }, result: undefined })); s.close(); },
+      typedKept: false,
+    },
+    'an unsent prompt': {
+      setup: (hostDir) => { const s = createFileHostClientStore(hostDir, { fs: FAST_FS }); s.update((st) => ({ next: { binding, outbox: [...st.outbox, typed('old-1', OLD_TEXT)] }, result: undefined })); s.close(); },
+      typedKept: true,
+    },
+    'an interrupted write with an empty outbox': {
+      setup: (hostDir) => {
+        const s = createFileHostClientStore(hostDir, { fs: FAST_FS });
+        s.update((st) => ({ next: { ...st, binding }, result: undefined }));
+        s.close();
+        writeFileSync(join(hostDir, 'client.json.tmp-999-1'), clientFile([typed('new-1', NEW_TEXT)]));
+      },
+      typedKept: true,
+    },
+    'an unparsable client.json': {
+      setup: (hostDir) => { mkdirSync(hostDir, { recursive: true }); writeFileSync(join(hostDir, 'client.json'), clientFile([typed('old-1', OLD_TEXT)]).slice(0, -12)); },
+      typedKept: true,
+    },
+    'a client.json with a wrong envelope': {
+      setup: (hostDir) => { mkdirSync(hostDir, { recursive: true }); writeFileSync(join(hostDir, 'client.json'), JSON.stringify({ format: 1, binding, outbox: { 'new-1': typed('new-1', NEW_TEXT) }, sessions: null })); },
+      typedKept: true,
+    },
+    'a client.json with one invalid entry': {
+      setup: (hostDir) => { mkdirSync(hostDir, { recursive: true }); writeFileSync(join(hostDir, 'client.json'), clientFile([{ id: 'bad', op: 'mystery', request: { text: NEW_TEXT } }])); },
+      typedKept: true,
+    },
+  };
+
+  function setupRoute(root: string, condition: string): { hostList: ReturnType<typeof createMemoryHostList>; routeId: string; hostDir: string } {
+    const hostList = createMemoryHostList();
+    const routeId = 'rh_00000000-0000-4000-8000-000000000001';
+    hostList.put({ routeId, label: 'lab', sshAlias: 'lab-mac', remoteFolder: '/work', createdAt: 1 });
+    mkdirSync(join(root, routeId), { recursive: true });
+    writeFileSync(join(root, routeId, 'route.json'), JSON.stringify({ current: 'unbound' }));
+    const hostDir = join(root, routeId, 'unbound');
+    CONDITIONS[condition].setup(hostDir);
+    return { hostList, routeId, hostDir };
+  }
+
+  const neverConnect: HostConnectionsDeps['connectFor'] = () => () => new Promise(() => {});
+
+  async function removeCell(condition: string, fault?: FaultSpec): Promise<string[]> {
+    const problems: string[] = [];
+    const root = scratch();
+    const { hostList, routeId, hostDir } = setupRoute(root, condition);
+    const required = textsOnDisk(root, [OLD_TEXT, NEW_TEXT]);
+    const shim = faultFs(fault);
+    const logs: Array<{ event: string; data: Record<string, unknown> }> = [];
+    const s = createHostConnections({
+      root, hostList, connectFor: neverConnect, client: { name: 't', version: '0', instanceId: 't' },
+      log: (event, data) => logs.push({ event, data: (data ?? {}) as Record<string, unknown> }), broadcastStatus: () => {},
+      storeOptions: { fs: shim.fs },
+    });
+    cleanups.push(() => s.shutdown());
+    let removed = false;
+    try { await s.remove(routeId); removed = true; } catch { /* checked below */ }
+    if (fault && !shim.hit) problems.push('the fault was never reached');
+    const reports = logs.filter((l) => l.event === 'remote-hosts:store-report').map((l) => l.data as unknown as FileStoreReport);
+    const removedAt = logs.findIndex((l) => l.event === 'remote-hosts:removed');
+    const lastReport = logs.map((l) => l.event).lastIndexOf('remote-hosts:store-report');
+    if (removedAt >= 0 && lastReport > removedAt) problems.push('a report was logged after the removal');
+    if (removed && hostList.list().length !== 0) problems.push('returned, but the host is still configured');
+    if (!removed && !shim.dead && hostList.list().length !== 1) problems.push('failed, but the host is no longer configured');
+    // Nothing typed is lost. After a removal that returned: it is in a kept
+    // client.json or in a copy a report named. After one that failed or died:
+    // it is still on disk (where it was, or kept), for the next attempt.
+    if (removed && !shim.dead) {
+      const lost = lostTexts(hostDir, required, reports);
+      if (lost.length > 0) problems.push(`lost what the person typed: ${lost.join(', ')}`);
+    } else {
+      const still = textsOnDisk(root, required);
+      const gone = [...required].filter((text) => !still.has(text));
+      if (gone.length > 0) problems.push(`a failed removal deleted what the person typed: ${gone.join(', ')}`);
+    }
+    const left = existsSync(hostDir);
+    if (removed && !shim.dead && CONDITIONS[condition].typedKept && !left) problems.push('deleted a directory that held what the person typed');
+    if (removed && !shim.dead && !CONDITIONS[condition].typedKept && existsSync(join(root, routeId))) problems.push('left a route directory that held nothing the person typed');
+    // A later removal (or open) still finds whatever is left, and loses nothing.
+    if (left) {
+      const again = createHostConnections({ root, hostList: hostList.list().length ? hostList : (() => { const h = createMemoryHostList(); h.put({ routeId, label: 'lab', sshAlias: 'lab-mac', remoteFolder: '/work', createdAt: 1 }); return h; })(), connectFor: neverConnect, client: { name: 't', version: '0', instanceId: 't' }, log: (event, data) => logs.push({ event, data: (data ?? {}) as Record<string, unknown> }), broadcastStatus: () => {}, storeOptions: { fs: FAST_FS } });
+      cleanups.push(() => again.shutdown());
+      try { await again.remove(routeId); } catch (error) { problems.push(`a second removal failed: ${(error as Error).message}`); }
+      const allReports = logs.filter((l) => l.event === 'remote-hosts:store-report').map((l) => l.data as unknown as FileStoreReport);
+      const lostAgain = lostTexts(hostDir, required, allReports);
+      if (lostAgain.length > 0) problems.push(`a second removal lost: ${lostAgain.join(', ')}`);
+    }
+    return problems;
+  }
+
+  const summary = (cells: Array<[string, string[]]>) => cells.filter(([, p]) => p.length > 0).map(([name, p]) => `${name}:\n    ${p.join('\n    ')}`).join('\n');
+
+  it('keeps what the person typed and reports it before deleting anything, for every directory condition', async () => {
+    const cells: Array<[string, string[]]> = [];
+    for (const condition of Object.keys(CONDITIONS)) cells.push([condition, await removeCell(condition)]);
+    expect(summary(cells)).toBe('');
+  });
+
+  it('keeps it when the removal fails or dies at any one of its file system calls', async () => {
+    const cells: Array<[string, string[]]> = [];
+    for (const condition of ['an unsent prompt', 'an interrupted write with an empty outbox', 'an unparsable client.json', 'nothing typed']) {
+      // How many calls a removal makes here, then a fault at each.
+      const probeRoot = scratch();
+      const probe = setupRoute(probeRoot, condition);
+      const counting = faultFs();
+      const s = createHostConnections({ root: probeRoot, hostList: probe.hostList, connectFor: neverConnect, client: { name: 't', version: '0', instanceId: 't' }, log: () => {}, broadcastStatus: () => {}, storeOptions: { fs: counting.fs } });
+      await s.remove(probe.routeId);
+      for (let at = 1; at <= counting.calls.length; at++) {
+        for (const kind of ['throw', 'dieAfter'] as const) cells.push([`${condition} / ${kind} at call ${at} (${counting.calls[at - 1].op} ${counting.calls[at - 1].path?.split('/').slice(-2).join('/') ?? ''})`, await removeCell(condition, { at, kind })]);
+      }
+    }
+    expect(cells.length).toBeGreaterThan(20);
+    expect(summary(cells)).toBe('');
+  });
+});
+
+describe('snapshots', () => {
+  /** A host scripted frame by frame, one per connection, over the production memory pipe. */
+  function scriptedHosts(respond: (frame: Record<string, any>, send: (frame: unknown) => void, connection: number) => void) {
+    const pipes: HostPipe[] = [];
+    const connect = async () => {
+      const pair = createMemoryPipePair();
+      const n = pipes.length + 1;
+      pipes.push(pair.host);
+      pair.host.onFrame((frame) => {
+        const f = frame as Record<string, any>;
+        const send = (out: unknown) => pair.host.send(out as never);
+        if (f.type === 'hello') {
+          send({ type: 'reply', reqId: f.reqId, ok: true, result: { protocol: 1, host: { hostId: 'host-s', name: 'lab', version: '0', bootId: 'boot-1', platform: 'test' }, epoch: 'm:e1', capabilities: [], decisionKinds: [], limits: { maxFrameBytes: 655360, maxOpenSessions: 8, maxPageMessages: 100, maxPageBytes: 524288 } } });
+          return;
+        }
+        if (f.type === 'registerProject') { send({ type: 'reply', reqId: f.reqId, ok: true, result: { projectId: 'prj_s', created: true } }); return; }
+        respond(f, send, n);
+      });
+      return pair.client;
+    };
+    return { pipes, connect };
+  }
+  const row = (seq: number, text: string) => ({ seq, createdAt: 1_000 + seq, source: 'claude-code', direction: 'input', content: JSON.stringify({ prompt: text }), hidden: false });
+  const page = (reqId: string, rows: ReturnType<typeof row>[], reset: boolean) => ({ type: 'page', reqId, sessionId: 's1', epoch: 'm:e1', messages: rows, oldestSeq: rows[0].seq, newestSeq: rows.at(-1)!.seq, prevSeq: 0, hasOlder: false, hasNewer: false, headSeq: rows.at(-1)!.seq, reset });
+
+  it('starts the projection over when the host replaces the range in the same epoch, so no old row survives and none is skipped', async () => {
+    const root = scratch();
+    const hostList = createMemoryHostList([{ routeId: 'rh_00000000-0000-4000-8000-000000000002', label: 'lab', sshAlias: 'lab-mac', remoteFolder: '/work', projectId: 'prj_s', createdAt: 1 }]);
+    const hosts = scriptedHosts((f, send, n) => {
+      if (f.type !== 'open') return;
+      // First connection: rows 5 and 6. Second: the host reset the session's history in the same epoch.
+      if (n === 1) send(page(f.reqId, [row(5, 'old five'), row(6, 'old six')], false));
+      else send(page(f.reqId, [row(6, 'new six'), row(7, 'seven'), row(8, 'eight')], true));
+    });
+    const s = createHostConnections({ root, hostList, connectFor: () => hosts.connect, client: { name: 't', version: '0', instanceId: 't' }, log: () => {}, broadcastStatus: () => {}, snapshotDelayMs: 0, storeOptions: { fs: FAST_FS } });
+    cleanups.push(() => s.shutdown());
+    s.retry('rh_00000000-0000-4000-8000-000000000002');
+    await waitFor('ready', () => s.status('rh_00000000-0000-4000-8000-000000000002').status.state === 'ready');
+    const shown: HostSessionSnapshot[] = [];
+    s.watch('host:host-s:s1', '5:a', (snapshot) => shown.push(snapshot));
+    const texts = (snapshot: HostSessionSnapshot | undefined) => JSON.stringify(snapshot?.session.messages ?? []);
+    await waitFor('the first page', () => texts(shown.at(-1)).includes('old six'));
+    hosts.pipes[0].close({ code: 'closed' } as never);
+    await waitFor('the reset page', () => texts(shown.at(-1)).includes('eight'));
+    const last = shown.at(-1)!;
+    expect(last.host.rows.map((r) => r.seq)).toEqual([6, 7, 8]);
+    expect(last.session.messages).toHaveLength(3);
+    expect(texts(last)).toContain('new six');
+    expect(texts(last)).not.toContain('old five');
+    expect(texts(last)).not.toContain('old six');
+  });
+
+  it('gives nothing to the watchers after one that shut the service down during a publication', async () => {
+    const root = scratch();
+    const hostList = createMemoryHostList([{ routeId: 'rh_00000000-0000-4000-8000-000000000003', label: 'lab', sshAlias: 'lab-mac', remoteFolder: '/work', projectId: 'prj_s', createdAt: 1 }]);
+    const hosts = scriptedHosts((f, send) => { if (f.type === 'open') send(page(f.reqId, [row(1, 'one')], false)); });
+    const s = createHostConnections({ root, hostList, connectFor: () => hosts.connect, client: { name: 't', version: '0', instanceId: 't' }, log: () => {}, broadcastStatus: () => {}, snapshotDelayMs: 0, storeOptions: { fs: FAST_FS } });
+    cleanups.push(() => s.shutdown());
+    s.retry('rh_00000000-0000-4000-8000-000000000003');
+    await waitFor('ready', () => s.status('rh_00000000-0000-4000-8000-000000000003').status.state === 'ready');
+    const order: string[] = [];
+    let quit: Promise<void> | null = null;
+    s.watch('host:host-s:s1', '5:first', () => { order.push('first'); quit ??= s.shutdown(); });
+    s.watch('host:host-s:s1', '5:second', () => { order.push('second'); });
+    await waitFor('the first watcher', () => order.length > 0);
+    await quit;
+    expect(order).toEqual(['first']);
+  });
+});

@@ -39,8 +39,12 @@
  *   listeners, every timer, connect-attempt settlement, and every
  *   continuation after an await that changes anything. Only reads (`status`,
  *   `range`) and listener registration run outside one.
- * - Every outbox write is stamped (`putEntry`, `removeEntry`), and the store
- *   has a generation. Every outbox outcome applied after an await (a send's
+ * - Every outbox write is one `store.update` that decides from the entry as
+ *   stored (never from an entry read earlier), and is stamped after it
+ *   commits (`stampEntry`, `removeEntry`); the store has a generation. Apart
+ *   from the binding step, each goes through `clientUpdate`, which keeps the
+ *   host rule: client.json never holds outbox work for a host other than its
+ *   binding, and nothing goes to a host unless the file is bound to it. Every outbox outcome applied after an await (a send's
  *   reply, restart reconciliation, a Check status read) goes through one
  *   check, `commitTarget`: the client is not terminal, the reply arrived while
  *   its connection scope owned the connection (recorded in the frame
@@ -56,7 +60,7 @@
  * - A send in the outbox queue belongs to one entry life and is retired
  *   inside the transition that settles it. An id is an operation's
  *   idempotency key: repeating the same operation under it joins its entry,
- *   and a different operation under it is refused (`repeatOf`).
+ *   and a different operation under it is refused (`enqueue`).
  * - `close()` and an incompatible host set one terminal state, checked first
  *   by every public entry point; the connect attempt and its deadline belong
  *   to the client and end with it.
@@ -66,7 +70,13 @@
  *   can race that pass.
  *
  * Storage is injected so the desktop, a phone and a test can each persist the
- * route binding, outbox and ranges their own way. One store holds one host's
+ * route binding, outbox and ranges their own way. A store may keep fewer rows
+ * than it was given (the desktop keeps a bounded tail): the client reads what
+ * it kept back before showing it, and never derives the cursor or the anchor
+ * from the rows. A store write that throws is reported through
+ * `onStoreError`; a request whose entry, or whose being sent, could not be
+ * recorded is refused and never sent, and any other failed write leaves the
+ * stored entry as it was, which the resend rules already treat safely. One store holds one host's
  * data: confirming a replaced host switches to a separate store, and the old
  * host's binding, ranges and outbox stay in the old one.
  */
@@ -159,12 +169,40 @@ export interface CachedRange {
   anchor?: { seq: number; createdAt: number };
 }
 
+/** What a store holds durably for one host: the binding and the outbox. */
+export interface HostClientState {
+  binding: RouteBinding | null;
+  outbox: OutboxEntry[];
+}
+
+/** What `update`'s `fn` decides: a next state to write (or none) and a result for the caller. */
+export type HostClientUpdate<R = void> =
+  | { next: HostClientState; result: R }
+  | { next?: undefined; result: R };
+
+/**
+ * Durable state for one host. Two rules, checkable here:
+ *
+ * - No blind writes. There is no setter for the binding or the outbox. Every
+ *   change goes through `update(fn)`, which first verifies what is stored
+ *   and hands `fn` a fresh copy of it; `fn` decides from that copy alone,
+ *   with no side effects, and returns `{ next?, result }`. Whatever the
+ *   caller does because of the result (stamps, waiters, events, sends)
+ *   happens after `update` returns.
+ * - Reads fail closed. `read()` and `update()` never answer with state the
+ *   store cannot confirm is what it holds durably (closed, another writer,
+ *   or a write whose outcome is unknown and cannot be read back). They throw.
+ */
 export interface HostClientStore {
-  getBinding(): RouteBinding | null;
-  setBinding(binding: RouteBinding): void;
-  listOutbox(): OutboxEntry[];
-  putOutbox(entry: OutboxEntry): void;
-  removeOutbox(id: string): void;
+  /** Verified durable state, cloned. Throws when it cannot be confirmed. */
+  read(): HostClientState;
+  /**
+   * Read, decide and write in one synchronous step over verified state. Throws
+   * when the state cannot be confirmed before `fn` runs (nothing is decided),
+   * when `fn` throws (nothing is written), or when writing `next` fails. May
+   * not be called from inside `fn`.
+   */
+  update<R>(fn: (state: HostClientState) => HostClientUpdate<R>): R;
   getRange(sessionId: string): CachedRange | null;
   setRange(sessionId: string, range: CachedRange): void;
 }
@@ -174,21 +212,41 @@ export interface MemoryHostClientStore extends HostClientStore {
   snapshot(): { binding: RouteBinding | null; outbox: OutboxEntry[]; ranges: Record<string, CachedRange> };
 }
 
-export function createMemoryHostClientStore(initial?: ReturnType<MemoryHostClientStore['snapshot']>): MemoryHostClientStore {
+export function createMemoryHostClientStore(initial?: Partial<ReturnType<MemoryHostClientStore['snapshot']>>): MemoryHostClientStore {
   const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
-  let binding = initial?.binding ? clone(initial.binding) : null;
-  const outbox = new Map((initial?.outbox ?? []).map((entry) => [entry.id, clone(entry)]));
+  let state: HostClientState = { binding: initial?.binding ? clone(initial.binding) : null, outbox: (initial?.outbox ?? []).map(clone) };
   const ranges = new Map(Object.entries(initial?.ranges ?? {}).map(([id, range]) => [id, clone(range)]));
+  let inUpdate = false;
   return {
-    getBinding: () => (binding ? clone(binding) : null),
-    setBinding: (next) => { binding = clone(next); },
-    listOutbox: () => [...outbox.values()].map(clone),
-    putOutbox: (entry) => { outbox.set(entry.id, clone(entry)); },
-    removeOutbox: (id) => { outbox.delete(id); },
+    read: () => clone(state),
+    update<R>(fn: (current: HostClientState) => HostClientUpdate<R>): R {
+      if (inUpdate) throw new Error('Host store update cannot be re-entered.');
+      let decision: HostClientUpdate<R>;
+      inUpdate = true;
+      try {
+        decision = fn(clone(state));
+      } finally {
+        inUpdate = false;
+      }
+      if (decision.next !== undefined) {
+        const ids = new Set<string>();
+        for (const entry of decision.next.outbox) {
+          if (ids.has(entry.id)) throw new Error(`An update would put two outbox entries under ${entry.id}.`);
+          ids.add(entry.id);
+        }
+        state = clone(decision.next);
+      }
+      return decision.result;
+    },
     getRange: (id) => { const range = ranges.get(id); return range ? clone(range) : null; },
     setRange: (id, range) => { ranges.set(id, clone(range)); },
-    snapshot: () => ({ binding: binding ? clone(binding) : null, outbox: [...outbox.values()].map(clone), ranges: Object.fromEntries([...ranges].map(([id, range]) => [id, clone(range)])) }),
+    snapshot: () => ({ ...clone(state), ranges: Object.fromEntries([...ranges].map(([id, range]) => [id, clone(range)])) }),
   };
+}
+
+/** `outbox` with the entry under `next.id` replaced by `next`. */
+function replaceOutboxEntry(outbox: OutboxEntry[], next: OutboxEntry): OutboxEntry[] {
+  return outbox.map((entry) => (entry.id === next.id ? next : entry));
 }
 
 /** Why the last connect attempt failed, kept until a connection recovers fully. */
@@ -197,7 +255,14 @@ export type HostConnectFailure =
   /** What the route (SSH) reported, with the action to take. See `HostRouteFailure`. */
   | HostRouteFailure
   | { code: 'connectTimeout'; message: string }
-  | { code: 'connectFailed'; message: string };
+  | { code: 'connectFailed'; message: string }
+  /**
+   * The host answered, but what this client saved for it (binding and outbox)
+   * cannot be read, so the connection is not used: becoming ready on state
+   * it cannot confirm could send work to the wrong host or send it twice.
+   * Retried on the reconnect schedule; it connects once the file reads.
+   */
+  | { code: 'storeUnreadable'; message: string };
 
 export type HostClientStatus =
   | { state: 'idle' }
@@ -218,7 +283,8 @@ export type HostClientEvent =
   | { type: 'outboxResolved'; entry: OutboxEntry; result: unknown }
   | { type: 'outboxFailed'; entry: OutboxEntry; error: HostError }
   | { type: 'outboxNeedsUser'; entry: OutboxEntry }
-  | { type: 'transcript'; sessionId: string; range: CachedRange; live: boolean }
+  /** `replaced`: the range was replaced rather than extended (no cache, or a reset page); a view built from the old one starts over. */
+  | { type: 'transcript'; sessionId: string; range: CachedRange; live: boolean; replaced: boolean }
   | { type: 'sessionState'; state: HostSessionState }
   /**
    * The session is no longer kept current: `evicted` when the host paused it
@@ -336,6 +402,43 @@ export class HostOutboxUnconfirmedError extends Error {
   }
 }
 
+/**
+ * What is true of a request after a write before its send failed, read from
+ * the store by one rule (see `failedWriteError` in the client):
+ * - `notSaved`: no entry. Nothing was kept and nothing will be sent; a retry
+ *   under a new id is safe.
+ * - `queued`: saved, as a pending entry. It is sent when the host is reached
+ *   again, under the same id; or, if the host restarted first and the entry
+ *   had been sent to the earlier boot, it is shown as needing the person's
+ *   decision (never resent across a boot by itself). Its outcome arrives as
+ *   an outbox event, not to this caller.
+ * - `unchanged`: an entry waiting for the person (`entryState`), as it was.
+ *   Nothing is sent by itself.
+ * - `unverified`: the store could not tell what landed. Never shown as not
+ *   saved: the outbox says whether it is there.
+ */
+export type HostStoreWriteDisposition = 'notSaved' | 'queued' | 'unchanged' | 'unverified';
+
+const WRITE_FAILURE_TEXT: Record<HostStoreWriteDisposition, (id: string) => string> = {
+  notSaved: (id) => `Request ${id} could not be saved, so it was not sent.`,
+  queued: (id) => `Request ${id} is saved and queued, but not sent yet. It is sent when the connection to the host is made again, or, if the host restarted first, it is shown as needing your decision.`,
+  unchanged: (id) => `Request ${id} could not be updated, so it was not sent; it stays as it was.`,
+  unverified: (id) => `Could not confirm whether request ${id} was saved. Check the outbox before sending it again.`,
+};
+
+export class HostStoreWriteError extends Error {
+  constructor(
+    readonly id: string,
+    readonly cause: unknown,
+    readonly disposition: HostStoreWriteDisposition,
+    /** For `unchanged`: the state the entry is still in. */
+    readonly entryState?: 'needsUser' | 'notConfirmed' | 'refused',
+  ) {
+    super(`${WRITE_FAILURE_TEXT[disposition](id)} (${cause instanceof Error ? cause.message : String(cause)})`);
+    this.name = 'HostStoreWriteError';
+  }
+}
+
 export class HostOutboxFullError extends Error {
   constructor() {
     super(`${HOST_CLIENT_MAX_OUTBOX} requests to this host are unconfirmed.`);
@@ -362,6 +465,8 @@ export interface HostClientOptions {
   protocol?: { min: number; max: number };
   /** Decision kinds this client can show and answer. Undeclared kinds arrive as decline-only. */
   renders?: HostClientRenders;
+  /** A store write threw. Default: logged. The client carries on as the file header describes. */
+  onStoreError?: (error: Error, write: { op: 'setBinding' | 'putOutbox' | 'removeOutbox'; id?: string }) => void;
 }
 
 interface PendingRequest {
@@ -392,6 +497,8 @@ interface ConnectionScope {
   timers: Set<{ handle: unknown; cancel(): void }>;
   /** The repair in flight per session; the object is the repair's token. */
   repairs: Map<string, Repair>;
+  /** Entries sent to an earlier boot whose status read for a joined caller is in flight on this connection. */
+  statusReads: Set<string>;
 }
 
 /** One open of a session. Replaced on reopen, removed on close, eviction or pause. */
@@ -401,7 +508,7 @@ interface Repair { open: OpenToken; again: boolean }
 
 interface OutboxWaiter { resolve(value: unknown): void; reject(error: Error): void }
 
-/** What an asynchronous outbox worker captured before it awaited; see `putEntry`. */
+/** What an asynchronous outbox worker captured before it awaited; see `stampEntry`. */
 interface EntryRef { gen: number; id: string; life: number; version: number }
 
 /**
@@ -418,6 +525,14 @@ class HostConnectTimeoutError extends Error {
   constructor() {
     super(`No connection within ${HOST_CLIENT_CONNECT_TIMEOUT_MS} ms.`);
     this.name = 'HostConnectTimeoutError';
+  }
+}
+
+/** A write refused because the store is bound to another host; nothing was written. Internal: callers see a `HostStoreWriteError`. */
+class RouteReplacedError extends Error {
+  constructor(readonly previousHostId: string) {
+    super(`What is saved for this route belongs to host ${previousHostId}; nothing was written.`);
+    this.name = 'RouteReplacedError';
   }
 }
 
@@ -484,6 +599,20 @@ export interface HostClient {
   openSession(sessionId: string): void;
   closeSession(sessionId: string): void;
   range(sessionId: string): CachedRange | null;
+  /**
+   * The visible rows before `beforeSeq`, oldest first, one page, from the
+   * host. Not added to the cached range: older history stays on the host.
+   * Rejects while not connected, and when the host does not have the session.
+   */
+  loadOlder(sessionId: string, beforeSeq: number): Promise<HostOlderPage>;
+}
+
+export interface HostOlderPage {
+  epoch: string;
+  messages: HostTranscriptEntry[];
+  /** The oldest row returned (0 when none). */
+  oldestSeq: number;
+  hasOlder: boolean;
 }
 
 export function createHostClient(options: HostClientOptions): HostClient {
@@ -496,9 +625,103 @@ export function createHostClient(options: HostClientOptions): HostClient {
   const newId = options.newId ?? (() => globalThis.crypto.randomUUID());
   const hostLabel = options.hostLabel ?? 'The host';
   const protocol = options.protocol ?? { min: HOST_PROTOCOL_MIN, max: HOST_PROTOCOL_MAX };
+  const onStoreError = options.onStoreError ?? ((error, write) => console.error(`[hostClient] store ${write.op} failed`, write.id ?? '', error));
+
+  function reportStoreError(op: 'setBinding' | 'putOutbox' | 'removeOutbox', id: string | undefined, error: unknown): void {
+    try { onStoreError(error instanceof Error ? error : new Error(String(error)), { op, ...(id !== undefined ? { id } : {}) }); } catch { /* reporting only */ }
+  }
+
+  /** Run one store write; a throw is reported and returned as false. */
+  function storeWrite(op: 'setBinding' | 'putOutbox' | 'removeOutbox', id: string | undefined, write: () => void): boolean {
+    try {
+      write();
+      return true;
+    } catch (error) {
+      reportStoreError(op, id, error);
+      return false;
+    }
+  }
+
+  /**
+   * The one rule for a failed write before a send (a new request, Send again,
+   * the record of which boot it goes to): the caller is told what the store
+   * now holds for `id`. A store that says it cannot tell, or that cannot be
+   * read, is `unverified`, never `notSaved`.
+   */
+  function differentRequestError(id: string): Error {
+    return new Error(`Outbox entry ${id} is a different request; a new request needs a new id.`);
+  }
+
+  /**
+   * The one way this client writes the store outside the binding step. Rule:
+   * client.json never holds outbox work for a host other than its binding, and
+   * nothing goes to a host unless the file's binding is that host. So while
+   * this client is bound to a host:
+   * - a stored binding that is null gets the live one in the same commit as
+   *   whatever `fn` writes. When `fn` writes nothing (a join, a full outbox,
+   *   a refused id, a skipped send), the binding is written on its own right
+   *   after, as a separate attempt whose failure is only reported, so it
+   *   never changes what the caller is told. Only an entry saved before any
+   *   host was live can sit beside a null binding, and it is never sent
+   *   before a commit that carries the binding (the send record);
+   * - a stored binding for another host gets nothing written, and the client
+   *   stops at `replacedHost` (`RouteReplacedError` is thrown).
+   * With no live binding (before the first host answered, or after
+   * `confirmReplacedHost`), `fn` runs as is: an entry written then goes to
+   * the first host the file is bound to.
+   */
+  function clientUpdate<R>(fn: (state: HostClientState) => HostClientUpdate<R>): R {
+    const live = binding;
+    type Outcome = { replaced: RouteBinding } | { value: R; unbound: boolean };
+    const outcome = store.update<Outcome>((state) => {
+      if (live && state.binding && state.binding.hostId !== live.hostId) return { result: { replaced: state.binding } };
+      const decided = fn(state);
+      const unbound = !!live && !state.binding;
+      if (!decided.next) return { result: { value: decided.result, unbound } };
+      return { next: unbound ? { ...decided.next, binding: live } : decided.next, result: { value: decided.result, unbound: false } };
+    });
+    if ('replaced' in outcome) {
+      if (live) becomeReplaced(outcome.replaced.hostId, live);
+      throw new RouteReplacedError(outcome.replaced.hostId);
+    }
+    if (outcome.unbound && live) {
+      storeWrite('setBinding', undefined, () => store.update((state) => (state.binding ? { result: undefined } : { next: { ...state, binding: live }, result: undefined })));
+    }
+    return outcome.value;
+  }
+
+  /** The route reaches `next`, but what is saved belongs to `previousHostId`: stop and wait for the person. */
+  function becomeReplaced(previousHostId: string, next: RouteBinding): void {
+    pendingReplacement = next;
+    stopReconnecting();
+    setStatus({ state: 'replacedHost', previousHostId, hostId: next.hostId });
+  }
+
+  function failedWriteError(id: string, cause: unknown, attempted?: OutboxEntry): Error {
+    reportStoreError('putOutbox', id, cause);
+    if ((cause as { unverified?: unknown } | null)?.unverified === true) return new HostStoreWriteError(id, cause, 'unverified');
+    let entry: OutboxEntry | undefined;
+    try {
+      // Throws whenever the store cannot confirm what it holds: then it cannot say "not saved", or anything else.
+      entry = store.read().outbox.find((e) => e.id === id);
+    } catch {
+      return new HostStoreWriteError(id, cause, 'unverified');
+    }
+    if (!entry) return new HostStoreWriteError(id, cause, 'notSaved');
+    // Nothing was written, and the id holds another operation: the same refusal the write itself would have given.
+    // Told "queued", the person would wait for a request that is not saved.
+    if (attempted && operationKey(entry.op, entry.request) !== operationKey(attempted.op, attempted.request)) return differentRequestError(id);
+    if (entry.state === 'pending') return new HostStoreWriteError(id, cause, 'queued');
+    return new HostStoreWriteError(id, cause, 'unchanged', entry.state);
+  }
 
   let status: HostClientStatus = { state: 'idle' };
   let pipe: HostPipe | null = null;
+  /**
+   * The host this client is bound to in this run: set when a connection binds
+   * (even when writing the binding failed), kept across disconnects, cleared
+   * only when `confirmReplacedHost` swaps the store.
+   */
   let binding: RouteBinding | null = null;
   let reqCounter = 0;
   const pending = new Map<string, PendingRequest>();
@@ -603,7 +826,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
   // -------------------------------------------------------------------------
 
   function createScope(forPipe: HostPipe): ConnectionScope {
-    return { pipe: forPipe, disposed: false, bound: false, sendQueue: [], queued: new Map(), outboxInFlight: 0, timers: new Set(), repairs: new Map() };
+    return { pipe: forPipe, disposed: false, bound: false, sendQueue: [], queued: new Map(), outboxInFlight: 0, timers: new Set(), repairs: new Map(), statusReads: new Set() };
   }
 
   /** End a connection's work: cancel its timers, finish its queued sends, drop its repairs. */
@@ -831,12 +1054,18 @@ export function createHostClient(options: HostClientOptions): HostClient {
       return { error: new HostRequestError(error) };
     }
     const hello = frame.result as HostHelloResult;
-    const previous = store.getBinding();
+    let previous: RouteBinding | null;
+    try {
+      // A binding this run holds but could not write counts as much as a saved one.
+      previous = store.read().binding ?? binding;
+    } catch (error) {
+      // Which host this route was bound to cannot be read: comparing against
+      // nothing would let a replaced host in, so this connection is not used.
+      return { error: storeUnreadable(error) };
+    }
     const next: RouteBinding = { hostId: hello.host.hostId, hostName: hello.host.name, epoch: hello.epoch, bootId: hello.host.bootId, protocol: hello.protocol };
     if (previous && previous.hostId !== next.hostId) {
-      pendingReplacement = next;
-      stopReconnecting();
-      setStatus({ state: 'replacedHost', previousHostId: previous.hostId, hostId: next.hostId });
+      becomeReplaced(previous.hostId, next);
       return null;
     }
     return { next, previous };
@@ -855,14 +1084,46 @@ export function createHostClient(options: HostClientOptions): HostClient {
     const live = () => owning(s) && storeGen === gen;
     const otherBoot = transition(() => {
       if (!live()) return null;
-      store.setBinding(next);
+      type Bound = { kind: 'replaced'; previousHostId: string } | { kind: 'bound'; outbox: OutboxEntry[] };
+      const held = binding;
+      const decide = (state: HostClientState): Bound => {
+        const bound = state.binding ?? held;
+        return bound && bound.hostId !== next.hostId ? { kind: 'replaced', previousHostId: bound.hostId } : { kind: 'bound', outbox: state.outbox };
+      };
+      let bound: Bound;
+      try {
+        bound = store.update<Bound>((state) => {
+          const decided = decide(state);
+          return decided.kind === 'replaced' ? { result: decided } : { next: { ...state, binding: next }, result: decided };
+        });
+      } catch (error) {
+        reportStoreError('setBinding', undefined, error);
+        let verified: HostClientState;
+        try {
+          verified = store.read();
+        } catch (readError) {
+          // What is saved for this host cannot be confirmed: never ready on it.
+          storeUnreadable(readError);
+          s.pipe.close({ code: 'closed' });
+          return null;
+        }
+        // The binding write failed cleanly and the store still reads: this
+        // connection is served from the live binding. The next launch compares
+        // against the older one, which only means a restart or epoch event that
+        // already happened is reported again.
+        bound = decide(verified);
+      }
+      if (bound.kind === 'replaced') {
+        becomeReplaced(bound.previousHostId, next);
+        return null;
+      }
       binding = next;
       // The reconnect budget is not reset here. A route that answers hello and
       // then fails what follows is still failing; it resets below, once the
       // outbox pass and every open session's repair have finished on this pipe.
       if (previous && previous.epoch !== next.epoch) emit({ type: 'epochChanged', previousEpoch: previous.epoch, epoch: next.epoch });
       if (previous && previous.bootId !== next.bootId) emit({ type: 'hostRestarted', previousBootId: previous.bootId, bootId: next.bootId });
-      return store.listOutbox()
+      return bound.outbox
         .filter((entry) => entry.state === 'pending' && entry.sentOnBootId !== null && entry.sentOnBootId !== next.bootId)
         .map((entry) => ({ entry, ref: refTo(entry.id) }));
     });
@@ -874,22 +1135,31 @@ export function createHostClient(options: HostClientOptions): HostClient {
     const drained = transition(() => {
       // This pass sets up the connection, so it also needs the connection now.
       if (!live() || results === 'lost') return null; // Asked again on the next connection.
-      otherBoot.forEach(({ ref }, index) => {
-        // Applied only to the entry as it was read.
-        const latest = commitTarget(receipt, ref, true);
-        if (!latest) return;
+      otherBoot.forEach(({ entry, ref }, index) => {
+        // Applied only to the entry as it was read; each write re-reads it.
+        if (!commitTarget(receipt, ref, true)) return;
         if (results === 'failed') {
           // The host is answering but will not say. Still never resent: the
           // entry goes to the person with Check status and Send again.
-          entryNeedsUser(latest, 'notConfirmed', `Could not check with ${next.hostName} whether this arrived before it restarted.`);
+          entryNeedsUser(entry, 'notConfirmed', `Could not check with ${next.hostName} whether this arrived before it restarted.`);
         } else {
-          adoptStatus(latest, results[index], next);
+          adoptStatus(entry, results[index], next);
         }
       });
+      // What to send is read after those writes, from verified state; a store
+      // that cannot say does not become ready.
+      let outbox: OutboxEntry[];
+      try {
+        outbox = store.read().outbox;
+      } catch (error) {
+        storeUnreadable(error);
+        s.pipe.close({ code: 'closed' });
+        return null;
+      }
       // Same-boot and never-sent entries go out under the send bound.
       s.bound = true;
       const sends: Promise<void>[] = [];
-      for (const entry of store.listOutbox()) {
+      for (const entry of outbox) {
         if (entry.state !== 'pending') continue;
         if (entry.sentOnBootId !== null && entry.sentOnBootId !== next.bootId) continue;
         if (entry.sentOnBootId === next.bootId && entry.sends >= HOST_CLIENT_MAX_RESEND_CONNECTIONS) {
@@ -897,6 +1167,16 @@ export function createHostClient(options: HostClientOptions): HostClient {
           continue;
         }
         sends.push(queueTransmit(entry.id));
+      }
+      // The writes above may have left the store unable to say what it holds
+      // (a write that landed unconfirmed); the last thing before ready is a
+      // verified read, or the connection is not used.
+      try {
+        store.read();
+      } catch (error) {
+        storeUnreadable(error);
+        s.pipe.close({ code: 'closed' });
+        return null;
       }
       setStatus({ state: 'ready', binding: next });
       const waiters = readyWaiters;
@@ -916,6 +1196,22 @@ export function createHostClient(options: HostClientOptions): HostClient {
         lastFailure = null;
       }
     });
+  }
+
+  /**
+   * What this client saved for the host cannot be read: the reason stays on
+   * the status until a connection recovers fully, and the reconnect schedule
+   * (with its bound) tries again. Returns the error for the hello path.
+   */
+  function storeUnreadable(error: unknown): Error {
+    const cause = error instanceof Error ? error : new Error(String(error));
+    const failure: HostConnectFailure = {
+      code: 'storeUnreadable',
+      message: `${hostLabel} answered, but Nimbalyst could not read what it saved for this host (${cause.message.replace(/\.$/, '')}), so it does not use the connection yet. It tries again on its usual schedule and connects once that file can be read.`,
+    };
+    lastFailure = failure;
+    if (status.state === 'connecting' || status.state === 'idle') setStatus({ state: 'connecting', attempt, lastFailure: failure });
+    return cause;
   }
 
   function stopReconnecting(): void {
@@ -989,8 +1285,19 @@ export function createHostClient(options: HostClientOptions): HostClient {
     return !terminal && receipt.owned;
   }
 
-  function commitTarget(receipt: Receipt, ref: EntryRef, exact: boolean): OutboxEntry | null {
-    return admitted(receipt) ? entryAt(ref, exact) : null;
+  /**
+   * Whether a result may still be applied to the entry life `ref` was taken
+   * from: admitted, the same store, the same life and, with `exact`, no write
+   * since. Memory only: the write that applies the result re-reads the entry
+   * inside `update`, so a result for an entry already removed changes nothing,
+   * and one for an entry whose removal failed removes it now. An entry this
+   * client already resolved is not refused here: `resolveEntry` and
+   * `failEntry` emit once per entry (`finished`).
+   */
+  function commitTarget(receipt: Receipt, ref: EntryRef, exact: boolean): boolean {
+    if (!admitted(receipt) || ref.gen !== storeGen) return false;
+    const stamp = stampOf(ref.id);
+    return stamp.life === ref.life && (!exact || stamp.version === ref.version);
   }
 
   /** The connection a public request may use: one that has finished its pass and is `ready`. */
@@ -1043,16 +1350,25 @@ export function createHostClient(options: HostClientOptions): HostClient {
   // -------------------------------------------------------------------------
 
   /**
-   * Every outbox write goes through `putEntry` or `removeEntry`, which stamp
-   * the entry: `life` changes when it is created or removed, `version` on any
+   * Every outbox write is one `store.update` that decides from the entry as
+   * stored; after it commits, `stampEntry` (or `removeEntry`) stamps the
+   * entry: `life` changes when it is created or removed, `version` on any
    * write. `storeGen` changes when the store is swapped. A worker that awaits
-   * (a send, a status read) captures a ref first and commits only through
-   * `entryAt`, so an older result never overwrites a newer state: a removed or
-   * recreated entry, a resend, another status read, or another host's store.
-   * Stamps are this client's own: one client owns a store at a time.
+   * (a send, a status read) captures a ref first and applies its result only
+   * when `commitTarget` passes, so an older result never lands on a newer
+   * state: a removed or recreated entry, a resend, another status read, or
+   * another host's store. Stamps are this client's own: one client owns a
+   * store at a time.
    */
   const stamps = new Map<string, { life: number; version: number }>();
   let stampSeq = 0;
+  /**
+   * Ids this client already resolved or failed. The stamp fence does not
+   * cover an entry this client never stamped (one read from the store), so a
+   * second recorded reply for it would settle it again; the event goes out
+   * once per entry, until the id is created anew.
+   */
+  const finished = new Set<string>();
   let storeGen = 0;
 
   function stampOf(id: string): { life: number; version: number } {
@@ -1063,28 +1379,25 @@ export function createHostClient(options: HostClientOptions): HostClient {
     return { gen: storeGen, id, ...stampOf(id) };
   }
 
-  function putEntry(entry: OutboxEntry, created = false): EntryRef {
+  /**
+   * Stamp an entry after a write to it committed. An entry read from the
+   * store has life 0 until its first stamp gives it a life of its own, so the
+   * stamp `removeEntry` deletes is a fence for it too.
+   */
+  function stampEntry(id: string, created: boolean): EntryRef {
+    if (created) finished.delete(id);
     stampSeq += 1;
-    stamps.set(entry.id, { life: created ? stampSeq : stampOf(entry.id).life, version: stampSeq });
-    store.putOutbox(entry);
-    return refTo(entry.id);
+    stamps.set(id, { life: created ? stampSeq : (stampOf(id).life || stampSeq), version: stampSeq });
+    return refTo(id);
   }
 
   function removeEntry(id: string): void {
     stamps.delete(id);
-    store.removeOutbox(id);
-  }
-
-  /** The entry `ref` was taken from, if it is still that one: same store, same life, and with `exact`, no write since. */
-  function entryAt(ref: EntryRef, exact: boolean): OutboxEntry | null {
-    if (ref.gen !== storeGen) return null;
-    const stamp = stampOf(ref.id);
-    if (stamp.life !== ref.life || (exact && stamp.version !== ref.version)) return null;
-    return findOutbox(ref.id) ?? null;
-  }
-
-  function findOutbox(id: string): OutboxEntry | undefined {
-    return store.listOutbox().find((entry) => entry.id === id);
+    // Left in the store when this fails: the next pass sends it again under
+    // the same key, and the host's dedupe (or a status read) settles it again.
+    storeWrite('removeOutbox', id, () => clientUpdate((state) => (state.outbox.some((e) => e.id === id)
+      ? { next: { ...state, outbox: state.outbox.filter((e) => e.id !== id) }, result: undefined }
+      : { result: undefined })));
   }
 
   // -------------------------------------------------------------------------
@@ -1131,28 +1444,52 @@ export function createHostClient(options: HostClientOptions): HostClient {
   }
 
   function resolveEntry(entry: OutboxEntry, result: unknown): void {
+    const first = !finished.has(entry.id);
+    finished.add(entry.id);
     removeEntry(entry.id);
     settleOutbox(entry.id, { ok: true, value: result });
-    emit({ type: 'outboxResolved', entry, result });
+    if (first) emit({ type: 'outboxResolved', entry, result });
   }
 
   function failEntry(entry: OutboxEntry, error: HostRequestError): void {
+    const first = !finished.has(entry.id);
+    finished.add(entry.id);
     removeEntry(entry.id);
     settleOutbox(entry.id, { ok: false, error });
-    emit({ type: 'outboxFailed', entry, error: error.error });
+    if (first) emit({ type: 'outboxFailed', entry, error: error.error });
   }
 
   /**
-   * The entry now needs the person. A caller waiting on it gets that as its
-   * outcome; the entry stays for Send again, which makes a new waiter.
+   * The entry now waits for the person, in the state `change` makes from the
+   * entry as stored. A caller waiting on it gets that as its outcome; the
+   * entry stays for Send again, which makes a new waiter. An entry the store
+   * verifiably no longer holds is left gone and nothing is reported. When the
+   * write fails the stored entry keeps its older state; the caller is still
+   * told the host's outcome (from `fallback`, what the work was about), and
+   * the next connection's pass treats the older state by the resend rules.
    */
-  function entryNeedsUser(entry: OutboxEntry, state: 'needsUser' | 'notConfirmed', message: string): void {
-    entry.state = state;
-    entry.message = message;
-    delete entry.refusal;
-    putEntry(entry);
-    settleOutbox(entry.id, needsUserOutcome(entry));
-    emit({ type: 'outboxNeedsUser', entry });
+  function entryWaits(fallback: OutboxEntry, change: (stored: OutboxEntry) => OutboxEntry): void {
+    const box: { written: OutboxEntry | null } = { written: null };
+    const saved = storeWrite('putOutbox', fallback.id, () => {
+      box.written = clientUpdate((state) => {
+        const stored = state.outbox.find((e) => e.id === fallback.id);
+        if (!stored) return { result: null };
+        const next = change(stored);
+        return { next: { ...state, outbox: replaceOutboxEntry(state.outbox, next) }, result: next };
+      });
+    });
+    if (box.written) stampEntry(fallback.id, false);
+    else if (saved) return;
+    const told = box.written ?? change(fallback);
+    settleOutbox(told.id, needsUserOutcome(told));
+    emit({ type: 'outboxNeedsUser', entry: told });
+  }
+
+  function entryNeedsUser(fallback: OutboxEntry, state: 'needsUser' | 'notConfirmed', message: string): void {
+    entryWaits(fallback, (stored) => {
+      const { refusal: _refusal, ...rest } = stored;
+      return { ...rest, state, message };
+    });
   }
 
   /**
@@ -1160,13 +1497,8 @@ export function createHostClient(options: HostClientOptions): HostClient {
    * with its id and body, for Send again once the person fixes the cause.
    * The rule is the retry class, not the error code.
    */
-  function entryRefused(entry: OutboxEntry, refusal: HostError): void {
-    entry.state = 'refused';
-    entry.message = refusal.message;
-    entry.refusal = refusal;
-    putEntry(entry);
-    settleOutbox(entry.id, needsUserOutcome(entry));
-    emit({ type: 'outboxNeedsUser', entry });
+  function entryRefused(fallback: OutboxEntry, refusal: HostError): void {
+    entryWaits(fallback, (stored) => ({ ...stored, state: 'refused', message: refusal.message, refusal }));
   }
 
   /** What a caller waiting on an entry that needs the person is told: an answer outcome, or the unconfirmed error. */
@@ -1229,11 +1561,40 @@ export function createHostClient(options: HostClientOptions): HostClient {
     while (!s.disposed && s.outboxInFlight < HOST_CLIENT_OUTBOX_CONCURRENCY && s.sendQueue.length > 0) {
       const item = s.sendQueue.shift()!;
       if (item.finished) continue;
-      const entry = findOutbox(item.id);
       const current = binding;
-      if (!entry || stampOf(item.id).life !== item.life || entry.state !== 'pending' || !current || !s.bound || !owning(s)) { finishItem(s, item); continue; }
+      if (stampOf(item.id).life !== item.life || !current || !s.bound || !owning(s)) { finishItem(s, item); continue; }
+      // Which boot it goes to is on disk before it goes, or it does not go.
+      // Only an entry still pending, and not sent to another boot, is sent.
+      let decided: { kind: 'send' | 'otherBoot'; entry: OutboxEntry } | null;
+      try {
+        decided = clientUpdate<typeof decided>((state) => {
+          const stored = state.outbox.find((e) => e.id === item.id);
+          if (!stored || stored.state !== 'pending') return { result: null };
+          if (stored.sentOnBootId !== null && stored.sentOnBootId !== current.bootId) return { result: { kind: 'otherBoot', entry: stored } };
+          const next: OutboxEntry = { ...stored, sentOnBootId: current.bootId, sends: stored.sends + 1, state: 'pending' };
+          return { next: { ...state, outbox: replaceOutboxEntry(state.outbox, next) }, result: { kind: 'send', entry: next } };
+        });
+      } catch (error) {
+        finishItem(s, item);
+        // Not sent. What the caller is told comes from what the store holds (pending: queued).
+        settleOutbox(item.id, { ok: false, error: failedWriteError(item.id, error) });
+        continue;
+      }
+      if (!decided) { finishItem(s, item); continue; }
+      if (decided.kind === 'otherBoot') {
+        // Sent to an earlier boot and still pending (its outcome could not be
+        // written when this connection was set up). Never resent: a status
+        // read on this connection decides it, for every caller joined to it.
+        finishItem(s, item);
+        askOtherBoot(s, decided.entry, current);
+        continue;
+      }
+      const sending = decided.entry;
+      const ref = stampEntry(item.id, false);
+      // The item follows the entry's life, so a later queueTransmit joins it.
+      item.life = ref.life;
       s.outboxInFlight += 1;
-      void transmit(s, item, entry, current);
+      void transmit(s, item, sending, current, ref);
     }
   }
 
@@ -1245,11 +1606,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
    * a removed or recreated entry, another host's store, a reply that arrived
    * after the connection ended, and a terminal client get nothing.
    */
-  async function transmit(s: ConnectionScope, item: SendItem, entry: OutboxEntry, current: RouteBinding): Promise<void> {
-    entry.sentOnBootId = current.bootId;
-    entry.sends += 1;
-    entry.state = 'pending';
-    const ref = putEntry(entry);
+  async function transmit(s: ConnectionScope, item: SendItem, entry: OutboxEntry, current: RouteBinding, ref: EntryRef): Promise<void> {
     const receipt: Receipt = { owned: false };
     let raw: unknown;
     let failure: unknown = null;
@@ -1260,7 +1617,8 @@ export function createHostClient(options: HostClientOptions): HostClient {
     }
     transition(() => {
       s.outboxInFlight -= 1;
-      const latest = commitTarget(receipt, ref, false);
+      // The entry this send carried; each write below re-reads it from the store.
+      const latest = commitTarget(receipt, ref, false) ? entry : null;
       if (!latest) {
         // Lost, superseded or terminal: nothing applies. The entry, if it is
         // still there, is the next connection's to send or ask about.
@@ -1290,6 +1648,27 @@ export function createHostClient(options: HostClientOptions): HostClient {
       }
       pumpOutbox(s);
     });
+  }
+
+  /**
+   * The status read the connection pass makes for an entry sent to an
+   * earlier boot, made for a caller that joined it later: recorded resolves
+   * it, not recorded hands it to the person, a host that will not say leaves
+   * it not confirmed. One read at a time per entry on a connection: a later
+   * joiner reads again if that outcome could not be written. A connection
+   * that ends first leaves it to the next connection's pass.
+   */
+  function askOtherBoot(s: ConnectionScope, entry: OutboxEntry, current: RouteBinding): void {
+    if (s.statusReads.has(entry.id)) return;
+    s.statusReads.add(entry.id);
+    const ref = refTo(entry.id);
+    const receipt: Receipt = { owned: false };
+    void readStatus(s, [refFor(entry)], receipt).then((results) => transition(() => {
+      s.statusReads.delete(entry.id);
+      if (results === 'lost' || !commitTarget(receipt, ref, true)) return;
+      if (results === 'failed') entryNeedsUser(entry, 'notConfirmed', `Could not check with ${current.hostName} whether this arrived before it restarted.`);
+      else adoptStatus(entry, results[0], current);
+    }));
   }
 
   function retryLater(s: ConnectionScope, item: SendItem, entry: OutboxEntry, hostName: string): void {
@@ -1333,26 +1712,31 @@ export function createHostClient(options: HostClientOptions): HostClient {
     }
   }
 
-  /** Apply what the host recorded for one entry: adopt it, or hand the entry to the person. */
+  /**
+   * Apply what the host recorded for one entry: adopt it, or hand the entry
+   * to the person. `entry` is what the read was about; a write re-reads it.
+   */
   function adoptStatus(entry: OutboxEntry, result: HostOperationStatus | undefined, current: RouteBinding): void {
-    const noRecord = entry.sentOnBootId === current.bootId
-      ? `${current.hostName} has no record of this.`
-      : `${current.hostName} has no record of this. It restarted before confirming it.`;
-    if (result?.op === 'answerDecision') {
-      if (result.outcome !== 'notRecorded') resolveEntry(entry, answerOutcomeFromStatus(result));
-      else if (entry.state === 'refused' && entry.refusal) entryRefused(entry, entry.refusal);
-      else entryNeedsUser(entry, 'needsUser', noRecord);
+    if (result?.op === 'answerDecision' && result.outcome !== 'notRecorded') {
+      resolveEntry(entry, answerOutcomeFromStatus(result));
       return;
     }
-    if (result && 'recorded' in result && result.recorded) {
+    if (result && result.op !== 'answerDecision' && 'recorded' in result && result.recorded) {
       resolveEntry(entry, result.op === 'createSession'
         ? { sessionId: result.sessionId, created: false, ...(result.initialPromptId ? { initialPromptId: result.initialPromptId } : {}) }
         : { promptId: result.promptId, status: result.status, duplicate: true });
       return;
     }
-    // Refused and, as expected, not recorded: still the refusal, with its reason.
-    if (entry.state === 'refused' && entry.refusal) { entryRefused(entry, entry.refusal); return; }
-    entryNeedsUser(entry, 'needsUser', noRecord);
+    // Not recorded. Refused before, and as expected not recorded: still the
+    // refusal, with its reason. Otherwise the person decides.
+    entryWaits(entry, (stored) => {
+      if (stored.state === 'refused' && stored.refusal) return { ...stored, state: 'refused', message: stored.refusal.message };
+      const { refusal: _refusal, ...rest } = stored;
+      const message = stored.sentOnBootId === current.bootId
+        ? `${current.hostName} has no record of this.`
+        : `${current.hostName} has no record of this. It restarted before confirming it.`;
+      return { ...rest, state: 'needsUser', message };
+    });
   }
 
   function answerIds(entry: OutboxEntry): { decisionId: string; answerId: string } {
@@ -1386,37 +1770,55 @@ export function createHostClient(options: HostClientOptions): HostClient {
    * it, and Check status reads it), since a client cannot tell a person's
    * second tap from a retry loop. A different operation under an id already in
    * the outbox is refused; it never replaces another operation's entry.
-   * Returns null when the id is not in the outbox.
+   * All of it is decided inside one `update` from the outbox as stored, as is
+   * the outbox bound.
    */
-  function repeatOf<T>(entry: OutboxEntry): Promise<T> | null {
-    const existing = findOutbox(entry.id);
-    if (!existing) return null;
-    if (operationKey(existing.op, existing.request) !== operationKey(entry.op, entry.request)) {
-      return Promise.reject(new Error(`Outbox entry ${entry.id} is a different request; a new request needs a new id.`));
-    }
-    if (existing.state === 'pending') {
-      const joined = waitForOutbox<T>(entry.id);
-      if (readyScope() && binding) void queueTransmit(entry.id);
-      return joined;
-    }
-    const told = needsUserOutcome(existing);
-    return (told.ok ? Promise.resolve(told.value) : Promise.reject(told.error)) as Promise<T>;
-  }
-
   function enqueue<T>(entry: OutboxEntry): Promise<T> {
     return transition(() => {
       if (terminal) return Promise.reject(terminal.error);
-      const repeated = repeatOf<T>(entry);
-      if (repeated) return repeated;
-      const unconfirmed = store.listOutbox().length;
-      if (unconfirmed >= HOST_CLIENT_MAX_OUTBOX) return Promise.reject(new HostOutboxFullError());
-      // Persisted before it is sent, so a client that dies mid-send still knows
-      // the request exists and which boot to ask about. Before `ready`, the
-      // connection's pass picks it up.
-      putEntry(entry, true);
-      const result = waitForOutbox<T>(entry.id);
-      if (readyScope() && binding) void queueTransmit(entry.id);
-      return result;
+      type Enqueued =
+        | { kind: 'conflict' }
+        | { kind: 'full' }
+        | { kind: 'existingPending' }
+        | { kind: 'existingWaiting'; entry: OutboxEntry }
+        | { kind: 'created' };
+      let decided: Enqueued;
+      try {
+        // Persisted before it is sent, so a client that dies mid-send still
+        // knows the request exists and which boot to ask about.
+        decided = clientUpdate<Enqueued>((state) => {
+          const existing = state.outbox.find((e) => e.id === entry.id);
+          if (existing) {
+            if (operationKey(existing.op, existing.request) !== operationKey(entry.op, entry.request)) return { result: { kind: 'conflict' } };
+            if (existing.state === 'pending') return { result: { kind: 'existingPending' } };
+            return { result: { kind: 'existingWaiting', entry: existing } };
+          }
+          if (state.outbox.length >= HOST_CLIENT_MAX_OUTBOX) return { result: { kind: 'full' } };
+          return { next: { ...state, outbox: [...state.outbox, entry] }, result: { kind: 'created' } };
+        });
+      } catch (error) {
+        return Promise.reject(failedWriteError(entry.id, error, entry));
+      }
+      switch (decided.kind) {
+        case 'conflict': return Promise.reject(differentRequestError(entry.id));
+        case 'full': return Promise.reject(new HostOutboxFullError());
+        case 'existingWaiting': {
+          const told = needsUserOutcome(decided.entry);
+          return (told.ok ? Promise.resolve(told.value) : Promise.reject(told.error)) as Promise<T>;
+        }
+        case 'existingPending': {
+          const joined = waitForOutbox<T>(entry.id);
+          if (readyScope() && binding) void queueTransmit(entry.id);
+          return joined;
+        }
+        case 'created': {
+          stampEntry(entry.id, true);
+          // Before `ready`, the connection's pass picks it up.
+          const result = waitForOutbox<T>(entry.id);
+          if (readyScope() && binding) void queueTransmit(entry.id);
+          return result;
+        }
+      }
     });
   }
 
@@ -1433,6 +1835,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
     return { epoch, rows: [], cursor: 0, tailSeq: 0 };
   }
 
+  /** Only `cursor` and `anchor` say where the range ends; a store may trim `rows` from the front. */
   function appendRows(range: CachedRange, messages: HostTranscriptEntry[]): void {
     for (const message of messages) {
       if (message.seq <= range.cursor) continue;
@@ -1443,9 +1846,9 @@ export function createHostClient(options: HostClientOptions): HostClient {
   }
 
   /** A transcript event, delivered only if the session is still open with the same token by then. */
-  function emitTranscript(sessionId: string, range: CachedRange, live: boolean): void {
+  function emitTranscript(sessionId: string, range: CachedRange, live: boolean, replaced = false): void {
     const open = openSessions.get(sessionId);
-    emit({ type: 'transcript', sessionId, range, live }, () => open !== undefined && openSessions.get(sessionId) === open);
+    emit({ type: 'transcript', sessionId, range, live, replaced }, () => open !== undefined && openSessions.get(sessionId) === open);
   }
 
   /** Open (or reopen) a session and catch it up. Resolves when that has an answer, the pipe went, or the session was closed. */
@@ -1481,7 +1884,8 @@ export function createHostClient(options: HostClientOptions): HostClient {
     // subscription on this pipe may have advanced it since.
     const latest = store.getRange(sessionId);
     let range: CachedRange;
-    if (!hadAnchor || frame.reset || !latest) {
+    const replaced = !hadAnchor || frame.reset || !latest;
+    if (replaced) {
       // No cache, or the host no longer has our anchor (a restore, a different
       // database): replace the range with what the host has now.
       range = emptyRange(frame.epoch);
@@ -1492,7 +1896,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
       appendRows(range, frame.messages);
     }
     store.setRange(sessionId, range);
-    emitTranscript(sessionId, range, false);
+    emitTranscript(sessionId, store.getRange(sessionId) ?? range, false, replaced);
   }
 
   /** Install one newer page. Runs in the frame listener, like `applyOpenReply`. */
@@ -1506,7 +1910,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
     const before = latest.cursor;
     appendRows(latest, frame.messages);
     store.setRange(sessionId, latest);
-    emitTranscript(sessionId, latest, false);
+    emitTranscript(sessionId, store.getRange(sessionId) ?? latest, false);
     return { hasNewer: frame.hasNewer, advanced: latest.cursor > before, cursor: latest.cursor, headSeq: frame.headSeq };
   }
 
@@ -1605,7 +2009,8 @@ export function createHostClient(options: HostClientOptions): HostClient {
     }
     appendRows(range, frame.messages);
     store.setRange(frame.sessionId, range);
-    emitTranscript(frame.sessionId, range, true);
+    // What the store kept, which may be fewer rows than were appended.
+    emitTranscript(frame.sessionId, store.getRange(frame.sessionId) ?? range, true);
   }
 
   // -------------------------------------------------------------------------
@@ -1665,7 +2070,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
         if (!nextStore || nextStore === store) {
           throw new Error('confirmReplacedHost needs a separate store for the new host; the old host keeps its own.');
         }
-        const nextBinding = nextStore.getBinding();
+        const nextBinding = nextStore.read().binding;
         if (nextBinding && nextBinding.hostId !== pendingReplacement.hostId) {
           throw new Error(`That store belongs to host ${nextBinding.hostId}, not ${pendingReplacement.hostId}.`);
         }
@@ -1674,11 +2079,15 @@ export function createHostClient(options: HostClientOptions): HostClient {
         // The old store is left as it is: still bound to the old host, with its
         // cached ranges readable and its outbox never sent here. Callers waiting
         // on its entries learn that now, since this client will not send them.
-        const oldHost = store.getBinding()?.hostName ?? 'the previous host';
+        let oldHost = 'the previous host';
+        try { oldHost = store.read().binding?.hostName ?? oldHost; } catch { /* the old store cannot say; the label is enough */ }
         failAllOutboxWaiters((id) => new HostOutboxUnconfirmedError(id, 'hostReplaced', `Kept for ${oldHost}; not sent to the new host.`));
         store = nextStore;
         storeGen += 1;
+        // Bound to no host until the new store's binding step: the old host's binding is never written into it.
+        binding = null;
         stamps.clear();
+        finished.clear();
         lastState.clear();
         const s = scope;
         if (!s || !owning(s) || s.pipe.closed) {
@@ -1737,7 +2146,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
         const answerId = input.answerId ?? newId();
         // A retry of an answer still waiting on its outcome joins it instead of
         // sending a second copy; the entry's own resend rule decides. A retry
-        // of one that needs the person gets that outcome again (`repeatOf`).
+        // of one that needs the person gets that outcome again (`enqueue`).
         return enqueue<HostAnswerOutcome>({
           id: answerId,
           op: 'answerDecision',
@@ -1753,17 +2162,30 @@ export function createHostClient(options: HostClientOptions): HostClient {
     sendAgain(id: string): Promise<unknown> {
       return transition(() => {
         if (terminal) return Promise.reject(terminal.error);
-        const entry = findOutbox(id);
-        if (!entry) return Promise.reject(new Error(`No outbox entry ${id}`));
-        if (!binding || status.state !== 'ready') return Promise.reject(new HostConnectionLostError({ code: 'notConnected' }));
-        // The user chose this. Sends on this connection reset the bound.
-        entry.sends = 0;
-        entry.message = undefined;
-        delete entry.refusal;
-        entry.state = 'pending';
-        putEntry(entry);
-        const result = waitForOutbox(entry.id);
-        void queueTransmit(entry.id);
+        let decided: 'missing' | 'notConnected' | 'alreadyPending' | 'reset';
+        try {
+          decided = clientUpdate<typeof decided>((state) => {
+            const existing = state.outbox.find((e) => e.id === id);
+            if (!existing) return { result: 'missing' };
+            if (!binding || status.state !== 'ready') return { result: 'notConnected' };
+            // Already on its way, or held back by a failed send record: nothing
+            // is written, and this joins its send.
+            if (existing.state === 'pending') return { result: 'alreadyPending' };
+            // The person chose this: pending again, never sent as far as the
+            // resend rules go (so a failed send record still sends it on the
+            // next connection), and a fresh send bound.
+            const { message: _message, refusal: _refusal, ...rest } = existing;
+            const reset: OutboxEntry = { ...rest, state: 'pending', sentOnBootId: null, sends: 0 };
+            return { next: { ...state, outbox: replaceOutboxEntry(state.outbox, reset) }, result: 'reset' };
+          });
+        } catch (error) {
+          return Promise.reject(failedWriteError(id, error));
+        }
+        if (decided === 'missing') return Promise.reject(new Error(`No outbox entry ${id}`));
+        if (decided === 'notConnected') return Promise.reject(new HostConnectionLostError({ code: 'notConnected' }));
+        if (decided === 'reset') stampEntry(id, false);
+        const result = waitForOutbox(id);
+        void queueTransmit(id);
         return result;
       });
     },
@@ -1773,7 +2195,12 @@ export function createHostClient(options: HostClientOptions): HostClient {
     checkStatus(id: string): Promise<unknown> {
       return transition(() => {
         if (terminal) return Promise.reject(terminal.error);
-        const entry = findOutbox(id);
+        let entry: OutboxEntry | undefined;
+        try {
+          entry = store.read().outbox.find((e) => e.id === id);
+        } catch (error) {
+          return Promise.reject(new HostStoreWriteError(id, error, 'unverified'));
+        }
         if (!entry) return Promise.reject(new Error(`No outbox entry ${id}`));
         const current = binding;
         const s = readyScope();
@@ -1781,8 +2208,11 @@ export function createHostClient(options: HostClientOptions): HostClient {
         // Waiting from now: whatever settles the entry first settles this
         // caller, including a send or another read that lands before this one.
         const { promise, waiter } = addWaiter(id);
-        // Already on its way: its own send decides.
-        if (entry.state === 'pending') return promise;
+        // Already on its way (a send queued, in flight or waiting out busy, or
+        // a status read for it): that decides. A pending entry that is not on
+        // its way (its send record failed) is read like any other.
+        const item = s.queued.get(id);
+        if (entry.state === 'pending' && ((item && !item.finished) || s.statusReads.has(id))) return promise;
         // Read-only. Whatever the host recorded is adopted; nothing is resent.
         const ref = refTo(id);
         const receipt: Receipt = { owned: false };
@@ -1790,8 +2220,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
           (result) => transition(() => {
             // Touched since the read was sent: the newer state is the entry's,
             // and whatever touched it settles (or will settle) this caller.
-            const latest = commitTarget(receipt, ref, true);
-            if (latest) adoptStatus(latest, result.results[0], current);
+            if (commitTarget(receipt, ref, true)) adoptStatus(entry, result.results[0], current);
           }),
           (error: unknown) => transition(() => {
             // After close, close settled this caller already.
@@ -1818,5 +2247,20 @@ export function createHostClient(options: HostClientOptions): HostClient {
       });
     },
     range: (sessionId) => store.getRange(sessionId),
+
+    loadOlder(sessionId: string, beforeSeq: number): Promise<HostOlderPage> {
+      return transition(() => {
+        if (terminal) return Promise.reject(terminal.error);
+        const s = readyScope();
+        if (!s) return Promise.reject(new HostConnectionLostError({ code: 'notConnected' }));
+        // Read-only: the page goes to the caller and nothing is stored.
+        return sendOnScope(s, { type: 'pull', sessionId, direction: 'older', cursor: beforeSeq }, HOST_CLIENT_PAGE_TIMEOUT_MS).then((frame) => {
+          if (frame.type === 'unavailable') throw new Error(`The host cannot page this session (${frame.reason}).`);
+          if (frame.type === 'reply' && !frame.ok) throw new HostRequestError(frame.error);
+          if (frame.type !== 'page') throw new Error(`Unexpected ${frame.type} for an older page.`);
+          return { epoch: frame.epoch, messages: frame.messages, oldestSeq: frame.oldestSeq, hasOlder: frame.hasOlder };
+        });
+      });
+    },
   };
 }

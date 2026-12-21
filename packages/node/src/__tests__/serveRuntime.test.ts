@@ -1454,9 +1454,10 @@ describe('host session operations', () => {
 
   it('client refuses to act on a different host', async () => {
     const host = makeHost();
-    const store = createMemoryHostClientStore();
-    store.setBinding({ hostId: 'some-other-host', hostName: 'old', epoch: 'm:epoch-1', bootId: 'boot-1', protocol: 1 });
-    store.putOutbox({ id: 'p1', op: 'submitPrompt', request: { type: 'submitPrompt', sessionId: 's', promptId: 'p1', text: 'x' }, sentOnBootId: 'boot-1', sends: 1, state: 'pending', createdAt: 1 });
+    const store = createMemoryHostClientStore({
+      binding: { hostId: 'some-other-host', hostName: 'old', epoch: 'm:epoch-1', bootId: 'boot-1', protocol: 1 },
+      outbox: [{ id: 'p1', op: 'submitPrompt', request: { type: 'submitPrompt', sessionId: 's', promptId: 'p1', text: 'x' }, sentOnBootId: 'boot-1', sends: 1, state: 'pending', createdAt: 1 }],
+    });
     const sent: string[] = [];
     const pair = host.connect({ beforeHost: (frame) => sent.push(frame.type) });
     const c = clientFor(async () => pair.client, store);
@@ -1470,9 +1471,9 @@ describe('host session operations', () => {
     const fresh = createMemoryHostClientStore();
     c.client.confirmReplacedHost(fresh);
     await vi.waitFor(() => expect(c.client.status().state).toBe('ready'));
-    expect(fresh.getBinding()?.hostId).toBe('host-test');
-    expect(store.getBinding()?.hostId).toBe('some-other-host');
-    expect(store.listOutbox().map((entry) => entry.id)).toEqual(['p1']);
+    expect(fresh.read().binding?.hostId).toBe('host-test');
+    expect(store.read().binding?.hostId).toBe('some-other-host');
+    expect(store.read().outbox.map((entry) => entry.id)).toEqual(['p1']);
     expect(sent).not.toContain('submitPrompt');
     c.client.close();
     host.responder.close();
@@ -1530,7 +1531,7 @@ describe('host session operations', () => {
     expect(connects).toBe(attempts);
 
     // Outbox: at most 100 unconfirmed; the 101st is refused, not discarded silently.
-    for (let i = 0; i < 100; i++) store.putOutbox({ id: `o${i}`, op: 'submitPrompt', request: { type: 'submitPrompt', sessionId: 's', promptId: `o${i}`, text: 'x' }, sentOnBootId: null, sends: 0, state: 'pending', createdAt: 1 });
+    store.update((state) => ({ next: { ...state, outbox: Array.from({ length: 100 }, (_, i) => ({ id: `o${i}`, op: 'submitPrompt' as const, request: { type: 'submitPrompt', sessionId: 's', promptId: `o${i}`, text: 'x' }, sentOnBootId: null, sends: 0, state: 'pending' as const, createdAt: 1 })) }, result: undefined }));
     await expect(client.submitPrompt({ sessionId: 's', text: 'one more' })).rejects.toThrow('100 requests to this host are unconfirmed');
     client.close();
     host.responder.close();
@@ -1580,7 +1581,7 @@ describe('host session operations', () => {
     expect(await ask('a-notfound')).toEqual({ ...ids('a-notfound'), outcome: 'decisionNotFound' });
     // An answer to an unknown session is not an answer outcome; it is a request error.
     await expect(c.client.answerDecision({ sessionId: 'nope', decisionId: 'd1', answerId: 'x', answer: { type: 'decline' } })).rejects.toMatchObject({ error: { code: 'unknownSession' } });
-    expect(c.store.listOutbox()).toEqual([]);
+    expect(c.store.read().outbox).toEqual([]);
 
     // The reply to an answer is lost and the pipe closes: the same boot gets
     // the same answer id again, and the host's dedupe decides.
@@ -1596,14 +1597,15 @@ describe('host session operations', () => {
 
   it('stops resending to the same boot after five connections and says it is not confirmed', async () => {
     const host = makeHost();
-    const store = createMemoryHostClientStore();
-    store.setBinding({ hostId: 'host-test', hostName: 'test host', epoch: 'm:epoch-1', bootId: 'boot-1', protocol: 1 });
-    store.putOutbox({ id: 'p1', op: 'submitPrompt', request: { type: 'submitPrompt', sessionId: 'session-x', promptId: 'p1', text: 'x' }, sentOnBootId: 'boot-1', sends: 5, state: 'pending', createdAt: 1 });
+    const store = createMemoryHostClientStore({
+      binding: { hostId: 'host-test', hostName: 'test host', epoch: 'm:epoch-1', bootId: 'boot-1', protocol: 1 },
+      outbox: [{ id: 'p1', op: 'submitPrompt', request: { type: 'submitPrompt', sessionId: 'session-x', promptId: 'p1', text: 'x' }, sentOnBootId: 'boot-1', sends: 5, state: 'pending', createdAt: 1 }],
+    });
     const pair = host.connect();
     const c = clientFor(async () => pair.client, store);
     c.client.start();
     await c.client.whenReady();
-    await vi.waitFor(() => expect(store.listOutbox()).toEqual([expect.objectContaining({ id: 'p1', state: 'notConfirmed', message: 'Not confirmed by test host.' })]));
+    await vi.waitFor(() => expect(store.read().outbox).toEqual([expect.objectContaining({ id: 'p1', state: 'notConfirmed', message: 'Not confirmed by test host.' })]));
     c.client.close();
     host.responder.close();
   });
