@@ -1,0 +1,15 @@
+{
+  "type": "reply",
+  "reqId": "r1",
+  "ok": false,
+  "error": {
+    "code": "protocolUnsupported",
+    "message": "Update Nimbalyst.",
+    "retry": "never",
+    "hostRange": {
+      "min": 2,
+      "max": 2
+    },
+    "action": "updateClient"
+  }
+}

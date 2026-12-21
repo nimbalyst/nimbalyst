@@ -1,0 +1,9 @@
+{
+  "type": "reply",
+  "reqId": "r8",
+  "ok": true,
+  "result": {
+    "stopped": false,
+    "status": "completed"
+  }
+}

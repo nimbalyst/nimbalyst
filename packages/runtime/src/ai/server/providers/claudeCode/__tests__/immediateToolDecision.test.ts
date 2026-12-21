@@ -133,6 +133,16 @@ describe('resolveImmediateToolDecision', () => {
       expect(result).toBeNull();
       expect(deps.setCurrentMode).toHaveBeenCalledWith('planning');
     });
+
+    it('EnterPlanMode is allowed only where nobody can be asked: a headless host, never a desktop in bypass-all', async () => {
+      const desktop = createDeps({ trustChecker: vi.fn().mockReturnValue({ trusted: true, mode: 'bypass-all' }) });
+      expect(await resolveImmediateToolDecision(desktop, createParams({ toolName: 'EnterPlanMode', input: {} }))).toBeNull();
+      const host = createDeps({ trustChecker: vi.fn().mockReturnValue({ trusted: true, mode: 'bypass-all', noInteractiveApprover: true }) });
+      expect(await resolveImmediateToolDecision(host, createParams({ toolName: 'EnterPlanMode', input: {} }))).toEqual({ behavior: 'allow', updatedInput: {} });
+      // A hook that asks still reaches its prompt, on a host too (#1741).
+      const hookAsk = createParams({ toolName: 'EnterPlanMode', input: {}, options: { signal: new AbortController().signal, decisionReasonType: 'hook' } });
+      expect(await resolveImmediateToolDecision(host, hookAsk)).toBeNull();
+    });
   });
 
   // Regression coverage for nimbalyst#236. All 11 in-process tracker MCP

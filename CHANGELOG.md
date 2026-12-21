@@ -10,12 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- Local agent host (alpha, command line only): `nimbalyst-node host` runs Claude Code sessions on a machine without a sync account and serves them over a private local socket. A client that reconnects catches up on the transcript and can answer an outstanding agent question or plan approval once. No desktop or mobile client connects to it yet
 
 ### Changed
 <!-- Changes to existing functionality go here -->
 
 ### Fixed
 <!-- Bug fixes go here -->
+- A Stop sent to a remote sandbox session before its turn had started was ignored and the turn ran. It now prevents that turn from starting
 
 ### Removed
 <!-- Removed features go here -->

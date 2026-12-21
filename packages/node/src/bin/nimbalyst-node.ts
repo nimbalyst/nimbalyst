@@ -21,18 +21,21 @@ import * as path from 'node:path';
 import { loadConfig } from '../config.js';
 import { NimbalystNode } from '../NimbalystNode.js';
 import { serve } from '../serve/startServe.js';
+import { startLocalHost } from '../serve/startLocalHost.js';
 
 interface Args {
   config?: string;
   workspace?: string;
   prompt?: string;
   session?: string;
+  stateDir?: string;
   json?: boolean;
   help?: boolean;
 }
 
 const USAGE = `nimbalyst-node --config <file> --workspace <dir> --prompt <text>
 nimbalyst-node serve --config <file>
+nimbalyst-node host --config <file> [--state-dir <dir>]
 
 Run one turn:
   --config    <file>  Required. JSON config: databasePath and explicit trust.mode;
@@ -48,6 +51,15 @@ Serve (long-running headless device):
   Joins the user's personal sync as a headless device, claims create-session
   requests targeted at sync.deviceId, checks out the mapped repo branch, runs
   turns and streams transcripts. SIGTERM exits 0; a revoked credential exits 3.
+
+Host (local socket, no sync account):
+  --config    <file>  Required. databasePath and explicit trust.mode; "sync" is not needed.
+  --state-dir <dir>   Optional. Defaults to ~/.nimbalyst-node. Must exist, be owned by
+                      this user and not be group- or world-writable.
+
+  Serves host session operations on <state-dir>/host.sock to clients running as
+  the same OS user. Registered project directories are used in place.
+  SIGTERM exits 0.
 `;
 
 function parseArgs(argv: string[]): Args {
@@ -59,6 +71,7 @@ function parseArgs(argv: string[]): Args {
       case '--workspace': args.workspace = argv[++i]; break;
       case '--prompt': args.prompt = argv[++i]; break;
       case '--session': args.session = argv[++i]; break;
+      case '--state-dir': args.stateDir = argv[++i]; break;
       case '--json': args.json = true; break;
       case '-h':
       case '--help': args.help = true; break;
@@ -89,8 +102,35 @@ async function runServe(configPath: string): Promise<number> {
   }
 }
 
+async function runHost(configPath: string, stateDir?: string): Promise<number> {
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  process.once('SIGTERM', stop);
+  process.once('SIGINT', stop);
+  try {
+    const { exitCode } = await startLocalHost({ config: loadConfig(configPath), ...(stateDir ? { stateDir: path.resolve(stateDir) } : {}), signal: controller.signal });
+    return exitCode;
+  } finally {
+    process.off('SIGTERM', stop);
+    process.off('SIGINT', stop);
+  }
+}
+
 async function main(): Promise<number> {
   const argv = process.argv.slice(2);
+
+  if (argv[0] === 'host') {
+    const args = parseArgs(argv.slice(1));
+    if (args.help) {
+      process.stdout.write(USAGE);
+      return 0;
+    }
+    if (!args.config) {
+      process.stderr.write(`missing required argument: --config\n\n${USAGE}`);
+      return 2;
+    }
+    return runHost(args.config, args.stateDir);
+  }
 
   if (argv[0] === 'serve') {
     const args = parseArgs(argv.slice(1));

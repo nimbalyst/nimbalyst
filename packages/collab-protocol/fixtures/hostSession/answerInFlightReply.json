@@ -1,0 +1,11 @@
+{
+  "type": "reply",
+  "reqId": "r20",
+  "ok": false,
+  "error": {
+    "code": "answerInFlight",
+    "message": "Another answer is being delivered.",
+    "retry": "afterState",
+    "byThisAnswer": false
+  }
+}

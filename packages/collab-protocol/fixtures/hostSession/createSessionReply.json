@@ -1,0 +1,10 @@
+{
+  "type": "reply",
+  "reqId": "r5",
+  "ok": true,
+  "result": {
+    "sessionId": "session-1",
+    "created": true,
+    "initialPromptId": "request:create-1"
+  }
+}

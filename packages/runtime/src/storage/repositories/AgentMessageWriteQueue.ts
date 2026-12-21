@@ -271,6 +271,32 @@ export class AgentMessageWriteQueue {
   }
 
   /**
+   * Start writing every row buffered at call time without waiting out the idle
+   * window, and stop once the last of them has been taken into a batch.
+   *
+   * Bounded by the rows ahead of that watermark: rows enqueued afterwards are
+   * written in the same batch only if they happen to fit, and never start a
+   * batch of their own here. Once the watermark is taken the queue's ordinary
+   * idle/threshold coalescing resumes. While the database is refusing writes
+   * the retry backoff owns the next attempt, so this returns without forcing
+   * one. Resolves when the watermark is taken, not when it is written; callers
+   * wait on their own row promises for that.
+   */
+  async flushBuffered(): Promise<void> {
+    const watermark = this.buffer[this.buffer.length - 1];
+    if (!watermark) return;
+    while (this.buffer.includes(watermark)) {
+      if (this.retryTimer || this.closedDuringOutage()) return;
+      if (this.flushPromise) {
+        await this.flushPromise.catch(() => {});
+        continue;
+      }
+      this.cancelIdleTimer();
+      this.scheduleImmediateFlush();
+    }
+  }
+
+  /**
    * Resolves once the database has refused retained rows twice in a row (the
    * original failure plus one retry), or immediately if that is already the
    * case. Lets turn-end callers stop waiting on rows that are parked for

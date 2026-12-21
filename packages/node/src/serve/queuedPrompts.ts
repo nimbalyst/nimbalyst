@@ -27,11 +27,43 @@ export interface PendingPrompt {
   options?: import("@nimbalyst/runtime/sync/types").RemoteTurnOptions;
 }
 
+/** Stored outcomes, recognised by their error text. */
+export const CANCELLED_BEFORE_RUN = 'Cancelled before it ran';
+export const STOPPED_BY_USER = 'Stopped by the user';
+export const INTERRUPTED_PREFIX = 'Interrupted';
+
+export type QueueRowStatus = 'pending' | 'executing' | 'completed' | 'failed';
+
+export interface QueueRowRecord {
+  id: string;
+  sessionId: string;
+  status: QueueRowStatus;
+  errorMessage?: string;
+  /** Epoch ms, from the sender. Display only. */
+  createdAt: number;
+  /** Epoch ms when a turn started for it; absent when it never ran. */
+  claimedAt?: number;
+  completedAt?: number;
+}
+
 export interface QueuedPromptStore {
   /** Insert a prompt as pending. Returns false when the id was already seen. */
   offer(prompt: PendingPrompt): boolean;
-  /** Oldest-first pending rows for a session. */
+  /**
+   * Pending rows for a session in ACCEPTANCE order (insertion), not by the
+   * sender's timestamp: a sender clock is display metadata, and a follow-up
+   * stamped earlier than the prompt it follows must still run after it.
+   */
   listPending(sessionId: string): PendingPrompt[];
+  /** The row for an id, whatever its status, or null when it was never accepted. */
+  get(id: string): QueueRowRecord | null;
+  /**
+   * Fail a row only while it is still pending in that session. One conditional
+   * update; returns whether it changed a row.
+   */
+  cancelPending(sessionId: string, id: string, errorMessage: string): boolean;
+  /** The most recent row in the session that actually ran (was claimed) and finished. */
+  lastFinishedTurn(sessionId: string): QueueRowRecord | null;
   /** Mark a row as executing. Returns false when another writer claimed it first. */
   claim(id: string): boolean;
   complete(id: string): void;
@@ -57,6 +89,18 @@ function toEpochMillis(value: unknown): number {
   return Number.isNaN(parsed) ? 0 : parsed;
 }
 
+function toRecord(row: Record<string, unknown>): QueueRowRecord {
+  return {
+    id: row.id as string,
+    sessionId: row.session_id as string,
+    status: row.status as QueueRowStatus,
+    ...(row.error_message ? { errorMessage: row.error_message as string } : {}),
+    createdAt: toEpochMillis(row.created_at),
+    ...(row.claimed_at ? { claimedAt: toEpochMillis(row.claimed_at) } : {}),
+    ...(row.completed_at ? { completedAt: toEpochMillis(row.completed_at) } : {}),
+  };
+}
+
 export function createQueuedPromptStore(db: SqliteDatabase): QueuedPromptStore {
   const insert = db.prepare(`
     INSERT OR IGNORE INTO queued_prompts (id, session_id, prompt, status, created_at, attachments, document_context)
@@ -67,7 +111,25 @@ export function createQueuedPromptStore(db: SqliteDatabase): QueuedPromptStore {
     SELECT id, session_id, prompt, created_at, attachments, document_context
     FROM queued_prompts
     WHERE session_id = ? AND status = 'pending'
-    ORDER BY created_at ASC, rowid ASC
+    ORDER BY rowid ASC
+  `);
+
+  const selectOne = db.prepare(`
+    SELECT id, session_id, status, error_message, created_at, claimed_at, completed_at
+    FROM queued_prompts WHERE id = ?
+  `);
+
+  const cancelRow = db.prepare(`
+    UPDATE queued_prompts SET status = 'failed', completed_at = ?, error_message = ?
+    WHERE id = ? AND session_id = ? AND status = 'pending'
+  `);
+
+  const selectLastFinished = db.prepare(`
+    SELECT id, session_id, status, error_message, created_at, claimed_at, completed_at
+    FROM queued_prompts
+    WHERE session_id = ? AND status IN ('completed', 'failed') AND claimed_at IS NOT NULL
+    ORDER BY completed_at DESC, rowid DESC
+    LIMIT 1
   `);
 
   // Guarded by the status: two drains racing the same row means exactly one
@@ -124,6 +186,20 @@ export function createQueuedPromptStore(db: SqliteDatabase): QueuedPromptStore {
       }));
     },
 
+    get(id: string): QueueRowRecord | null {
+      const row = selectOne.get(id) as Record<string, unknown> | undefined;
+      return row ? toRecord(row) : null;
+    },
+
+    cancelPending(sessionId: string, id: string, errorMessage: string): boolean {
+      return cancelRow.run(toIsoText(Date.now()), errorMessage, id, sessionId).changes > 0;
+    },
+
+    lastFinishedTurn(sessionId: string): QueueRowRecord | null {
+      const row = selectLastFinished.get(sessionId) as Record<string, unknown> | undefined;
+      return row ? toRecord(row) : null;
+    },
+
     claim(id: string): boolean {
       return claimRow.run(toIsoText(Date.now()), id).changes > 0;
     },
@@ -157,7 +233,7 @@ export function createQueuedPromptStore(db: SqliteDatabase): QueuedPromptStore {
         if (rows.length > 0) {
           failExecuting.run(
             toIsoText(Date.now()),
-            'Interrupted: the node stopped while this prompt was running.',
+            `${INTERRUPTED_PREFIX}: the node stopped while this prompt was running.`,
           );
         }
         return rows;

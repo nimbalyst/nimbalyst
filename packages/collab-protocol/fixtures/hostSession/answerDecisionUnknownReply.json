@@ -1,0 +1,13 @@
+{
+  "type": "reply",
+  "reqId": "r20",
+  "ok": true,
+  "result": {
+    "outcome": "appliedUnknown",
+    "state": "unknown",
+    "decisionId": "toolu_1",
+    "answerId": "answer-1",
+    "reason": "Host restarted while an answer was being delivered; it may or may not have been applied",
+    "duplicate": true
+  }
+}

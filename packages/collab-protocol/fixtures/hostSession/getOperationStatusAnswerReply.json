@@ -1,0 +1,67 @@
+{
+  "type": "reply",
+  "reqId": "r23",
+  "ok": true,
+  "result": {
+    "results": [
+      {
+        "op": "answerDecision",
+        "sessionId": "session-1",
+        "decisionId": "toolu_1",
+        "answerId": "answer-1",
+        "outcome": "notRecorded",
+        "decisionState": "open"
+      },
+      {
+        "op": "answerDecision",
+        "sessionId": "session-1",
+        "decisionId": "toolu_1",
+        "answerId": "answer-1",
+        "outcome": "inFlight",
+        "decisionState": "delivering"
+      },
+      {
+        "op": "answerDecision",
+        "sessionId": "session-1",
+        "decisionId": "toolu_1",
+        "answerId": "answer-1",
+        "outcome": "otherInFlight",
+        "decisionState": "delivering"
+      },
+      {
+        "op": "answerDecision",
+        "sessionId": "session-1",
+        "decisionId": "toolu_1",
+        "answerId": "answer-1",
+        "outcome": "applied",
+        "decisionState": "answered"
+      },
+      {
+        "op": "answerDecision",
+        "sessionId": "session-1",
+        "decisionId": "toolu_1",
+        "answerId": "answer-1",
+        "outcome": "appliedUnconfirmed",
+        "decisionState": "declined"
+      },
+      {
+        "op": "answerDecision",
+        "sessionId": "session-1",
+        "decisionId": "toolu_1",
+        "answerId": "answer-1",
+        "outcome": "unknown",
+        "decisionState": "unknown",
+        "reason": "Host restarted while an answer was being delivered; it may or may not have been applied"
+      },
+      {
+        "op": "answerDecision",
+        "sessionId": "session-1",
+        "decisionId": "toolu_1",
+        "answerId": "answer-1",
+        "outcome": "closedWithoutThisAnswer",
+        "decisionState": "interrupted",
+        "reason": "Host restarted before this decision was answered"
+      }
+    ]
+  }
+}

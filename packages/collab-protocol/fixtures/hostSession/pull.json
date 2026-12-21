@@ -1,0 +1,9 @@
+{
+  "type": "pull",
+  "reqId": "r13",
+  "sessionId": "session-1",
+  "direction": "newer",
+  "cursor": 40,
+  "limit": 100,
+  "maxBytes": 524288
+}

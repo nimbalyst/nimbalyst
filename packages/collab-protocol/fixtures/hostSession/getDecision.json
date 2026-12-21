@@ -1,0 +1,6 @@
+{
+  "type": "getDecision",
+  "reqId": "r22",
+  "sessionId": "session-1",
+  "decisionId": "toolu_1"
+}

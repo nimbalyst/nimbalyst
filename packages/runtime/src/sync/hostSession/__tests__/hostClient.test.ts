@@ -1,0 +1,1975 @@
+// @vitest-environment node
+import { isDeepStrictEqual } from 'node:util';
+
+import { describe, expect, it } from 'vitest';
+
+import {
+  hostFramingMarker,
+  type HostFrame,
+  type HostLiveFrame,
+  type HostOperationRef,
+  type HostOperationStatus,
+  type HostPageFrame,
+  type HostSessionState,
+  type HostTranscriptEntry,
+} from '@nimbalyst/collab-protocol';
+import {
+  createHostClient,
+  createMemoryHostClientStore,
+  type HostClient,
+  type HostClientEvent,
+  type HostClientOptions,
+  type HostClientStore,
+  type MemoryHostClientStore,
+  type OutboxEntry,
+} from '../hostClient';
+import { createHostResponder, type HostBackend, type HostDecisionRecord } from '../hostResponder';
+import { createMemoryPipePair, openClientLinePipe, type ByteDuplex, type HostPipe } from '../pipe';
+import type { TranscriptRow } from '../transcriptPages';
+
+/**
+ * Client lifecycle tests against the production memory pipe, the production
+ * line framing and, where a real host matters, the production responder with a
+ * fake backend. Ordering comes from event barriers and injected clocks; the
+ * only waits are macrotask barriers that let queued microtasks drain.
+ */
+
+const settle = async (rounds = 4): Promise<void> => {
+  for (let i = 0; i < rounds; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+};
+
+const ids = { hostId: 'host-b', bootId: 'boot-1', epoch: 'm:e1' };
+
+function row(seq: number): HostTranscriptEntry {
+  return { seq, createdAt: 1_000 + seq, source: 'claude-code', direction: 'output', content: `row ${seq}`, hidden: false };
+}
+
+function helloReply(reqId: string, host: { hostId: string; bootId: string; epoch: string }): HostFrame {
+  return {
+    type: 'reply', reqId, ok: true,
+    result: {
+      protocol: 1,
+      host: { hostId: host.hostId, name: 'lab', version: '0', bootId: host.bootId, platform: 'test' },
+      epoch: host.epoch,
+      capabilities: [],
+      decisionKinds: [],
+      limits: { maxFrameBytes: 655360, maxOpenSessions: 8, maxPageMessages: 100, maxPageBytes: 524288 },
+    },
+  } as HostFrame;
+}
+
+function page(reqId: string, sessionId: string, messages: HostTranscriptEntry[], extra: Partial<HostPageFrame> = {}): HostPageFrame {
+  return {
+    type: 'page', reqId, sessionId, epoch: ids.epoch, messages,
+    oldestSeq: messages[0]?.seq ?? 0, newestSeq: messages.at(-1)?.seq ?? 0, prevSeq: 0,
+    hasOlder: false, hasNewer: false, headSeq: messages.at(-1)?.seq ?? 0, reset: false,
+    ...extra,
+  };
+}
+
+function live(sessionId: string, messages: HostTranscriptEntry[], prevSeq: number, epoch = ids.epoch): HostLiveFrame {
+  return { type: 'live', sessionId, epoch, messages, prevSeq, headSeq: messages.at(-1)!.seq };
+}
+
+function state(sessionId: string, rev: number, extra: Partial<HostSessionState> = {}): HostSessionState {
+  return {
+    sessionId, epoch: ids.epoch, bootId: ids.bootId, rev, status: 'idle', turn: null,
+    queue: [], queueTotal: 0, decisions: [], lastTurn: null, headSeq: 0, ...extra,
+  };
+}
+
+/** A host scripted frame by frame over the production memory pipe. Answers hello itself. */
+function scriptedHost(respond: (frame: HostFrame, host: HostPipe) => void, host = ids) {
+  const pair = createMemoryPipePair();
+  const received: HostFrame[] = [];
+  pair.host.onFrame((frame) => {
+    received.push(frame);
+    if (frame.type === 'hello') { pair.host.send(helloReply((frame as { reqId: string }).reqId, host)); return; }
+    respond(frame, pair.host);
+  });
+  return { pair, received, types: () => received.map((frame) => frame.type) };
+}
+
+/** Timers that fire only when a test fires them; 0 ms ones fire on the next macrotask. */
+function manualTimers() {
+  const timers: Array<{ cb: () => void; ms: number; cleared: boolean; fired: boolean }> = [];
+  return {
+    timers,
+    setTimer: (cb: () => void, ms: number) => {
+      const timer = { cb, ms, cleared: false, fired: false };
+      timers.push(timer);
+      if (ms === 0) setImmediate(() => { if (!timer.cleared && !timer.fired) { timer.fired = true; cb(); } });
+      return timer;
+    },
+    clearTimer: (handle: unknown) => { (handle as { cleared: boolean }).cleared = true; },
+    live: (match: (ms: number) => boolean) => timers.filter((timer) => !timer.cleared && !timer.fired && match(timer.ms)),
+    fire(timer: { cb: () => void; fired: boolean }) { timer.fired = true; timer.cb(); },
+  };
+}
+
+function makeClient(connect: () => Promise<HostPipe>, extra: Partial<HostClientOptions> = {}) {
+  const store = (extra.store ?? createMemoryHostClientStore()) as HostClientStore;
+  const client = createHostClient({ connect, client: { name: 't', version: '0', instanceId: 't' }, hostLabel: 'lab', ...extra, store });
+  const events: HostClientEvent[] = [];
+  client.onEvent((event) => events.push(event));
+  return { client, events, store };
+}
+
+function nextEvent(client: HostClient, match: (event: HostClientEvent) => boolean): Promise<HostClientEvent> {
+  return new Promise((resolve) => {
+    const off = client.onEvent((event) => { if (match(event)) { off(); resolve(event); } });
+  });
+}
+
+/** A byte host over the production line framing. Replies are pushed on a microtask, as a socket would. */
+function byteHost(respond: (frame: HostFrame, push: (...frames: HostFrame[]) => void) => void, preamble = hostFramingMarker(1)) {
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  let onData: ((bytes: Uint8Array) => void) | null = null;
+  let onEnd: (() => void) | null = null;
+  let buffered = '';
+  let connects = 0;
+  const push = (...frames: HostFrame[]) => {
+    const bytes = encoder.encode(frames.map((frame) => `${JSON.stringify(frame)}\n`).join(''));
+    queueMicrotask(() => onData?.(bytes));
+  };
+  const duplex: ByteDuplex = {
+    write(bytes) {
+      buffered += decoder.decode(bytes);
+      let index: number;
+      while ((index = buffered.indexOf('\n')) >= 0) {
+        const line = buffered.slice(0, index);
+        buffered = buffered.slice(index + 1);
+        const frame = JSON.parse(line) as HostFrame;
+        if (frame.type === 'hello') { push(helloReply((frame as { reqId: string }).reqId, ids)); continue; }
+        respond(frame, push);
+      }
+    },
+    bufferedBytes: () => 0,
+    onData(cb) { onData = cb; },
+    onEnd(cb) { onEnd = cb; },
+    end() { queueMicrotask(() => onEnd?.()); },
+  };
+  return {
+    connects: () => connects,
+    connect: (options: Parameters<typeof openClientLinePipe>[1] = {}) => {
+      connects += 1;
+      const opening = openClientLinePipe(duplex, options);
+      onData?.(encoder.encode(preamble));
+      return opening;
+    },
+    end: () => onEnd?.(),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// A fake backend for the production responder
+// ---------------------------------------------------------------------------
+
+function fakeBackend(overrides: Partial<HostBackend> = {}): HostBackend {
+  const rows = new Map<string, TranscriptRow[]>([['s1', [row(1), row(2)]]]);
+  return {
+    hostId: ids.hostId, hostName: 'lab', version: '0', platform: 'test', capabilities: ['transcript.v1'],
+    epoch: () => ids.epoch,
+    transcript: {
+      headSeq: (sessionId) => rows.get(sessionId)?.at(-1)?.seq ?? 0,
+      readAfter: (sessionId, after, limit) => (rows.get(sessionId) ?? []).filter((r) => r.seq > after).slice(0, limit),
+      readBefore: (sessionId, before, limit) => (rows.get(sessionId) ?? []).filter((r) => r.seq < before).slice(-limit),
+      hasRow: (sessionId, seq, createdAt) => (rows.get(sessionId) ?? []).some((r) => r.seq === seq && r.createdAt === createdAt),
+    },
+    hasSession: (sessionId) => rows.has(sessionId),
+    getSessionState: () => ({ sessionId: 's1', status: 'idle', turn: null, queue: [], queueTotal: 0, lastTurn: null, headSeq: 2 }),
+    listQueue: () => ({ queue: [] }),
+    listProjects: async () => ({ projects: [] }),
+    registerProject: async () => ({ projectId: 'prj_1', created: true }),
+    listSessions: async () => ({ sessions: [] }),
+    createSession: async () => ({ sessionId: 's1', created: true }),
+    submitPrompt: async (request) => ({ promptId: request.promptId, status: 'queued', duplicate: false }),
+    cancelPrompt: async () => ({ status: 'cancelled' }),
+    stop: async () => ({ stopped: false, status: 'completed' }),
+    getOperationStatus: async () => ({ results: [] }),
+    onSessionStateChanged: () => () => {},
+    onTranscriptCommitted: () => () => {},
+    ...overrides,
+  } as HostBackend;
+}
+
+function realHost(backend: HostBackend) {
+  const responder = createHostResponder({ backend, bootId: ids.bootId });
+  const fromClients: string[] = [];
+  const toClient: HostFrame[] = [];
+  return {
+    responder,
+    fromClients,
+    toClient,
+    connect: async () => {
+      const pair = createMemoryPipePair();
+      pair.host.onFrame((frame) => fromClients.push(frame.type));
+      pair.client.onFrame((frame) => toClient.push(frame));
+      responder.attach(pair.host);
+      return pair.client;
+    },
+  };
+}
+
+function outboxEntry(index: number, sentOnBootId: string | null = null): OutboxEntry {
+  const promptId = `p${index}`;
+  return { id: promptId, op: 'submitPrompt', request: { type: 'submitPrompt', sessionId: 's1', promptId, text: 'x' }, sentOnBootId, sends: sentOnBootId ? 1 : 0, state: 'pending', createdAt: 1 };
+}
+
+// ---------------------------------------------------------------------------
+// C2: a page followed at once by live data
+// ---------------------------------------------------------------------------
+
+describe('page then live, back to back', () => {
+  it('applies a live frame that arrives right after the open page', async () => {
+    const host = scriptedHost((frame, pipe) => {
+      if (frame.type !== 'open') return;
+      pipe.send(page((frame as { reqId: string }).reqId, 's1', [row(1)]));
+      pipe.send(live('s1', [row(2)], 1));
+    });
+    const c = makeClient(async () => host.pair.client);
+    c.client.openSession('s1');
+    c.client.start();
+    await c.client.whenReady();
+    await settle();
+    expect(c.client.range('s1')?.rows.map((r) => r.seq)).toEqual([1, 2]);
+  });
+
+  it('applies a live frame in the new epoch right after a reset page', async () => {
+    const store = createMemoryHostClientStore();
+    store.setBinding({ hostId: ids.hostId, hostName: 'lab', epoch: 'm:old', bootId: 'boot-0', protocol: 1 });
+    store.setRange('s1', { epoch: 'm:old', rows: [row(9)], cursor: 9, tailSeq: 9, anchor: { seq: 9, createdAt: row(9).createdAt } });
+    const host = scriptedHost((frame, pipe) => {
+      if (frame.type !== 'open') return;
+      pipe.send(page((frame as { reqId: string }).reqId, 's1', [row(5)], { reset: true }));
+      pipe.send(live('s1', [row(6)], 5));
+    });
+    const c = makeClient(async () => host.pair.client, { store });
+    c.client.openSession('s1');
+    c.client.start();
+    await c.client.whenReady();
+    await settle();
+    expect(c.client.range('s1')).toMatchObject({ epoch: ids.epoch });
+    expect(c.client.range('s1')?.rows.map((r) => r.seq)).toEqual([5, 6]);
+  });
+
+  it('applies a page and a live frame that arrive in one byte chunk', async () => {
+    const bytes = byteHost((frame, push) => {
+      if (frame.type !== 'open') return;
+      push(page((frame as { reqId: string }).reqId, 's1', [row(1)]), live('s1', [row(2)], 1));
+    });
+    const c = makeClient(() => bytes.connect());
+    c.client.openSession('s1');
+    c.client.start();
+    await c.client.whenReady();
+    await settle();
+    expect(c.client.range('s1')?.rows.map((r) => r.seq)).toEqual([1, 2]);
+  });
+
+  it('repairs a gap that a live frame reveals while the previous repair is finishing', async () => {
+    let pulls = 0;
+    const host = scriptedHost((frame, pipe) => {
+      const reqId = (frame as { reqId?: string }).reqId!;
+      if (frame.type === 'open') { pipe.send(page(reqId, 's1', [row(1)], { hasNewer: true, headSeq: 3 })); return; }
+      if (frame.type !== 'pull') return;
+      pulls += 1;
+      const cursor = (frame as { cursor: number }).cursor;
+      if (pulls === 1) {
+        // The repair reaches the head, and at once a live frame reports rows
+        // above a row this client never received.
+        pipe.send(page(reqId, 's1', [row(2)], { prevSeq: cursor }));
+        pipe.send(live('s1', [row(5)], 4));
+        return;
+      }
+      pipe.send(page(reqId, 's1', [row(4), row(5)].filter((r) => r.seq > cursor), { prevSeq: cursor }));
+    });
+    const c = makeClient(async () => host.pair.client);
+    c.client.openSession('s1');
+    c.client.start();
+    await c.client.whenReady();
+    await settle(8);
+    expect(c.client.range('s1')?.rows.map((r) => r.seq)).toEqual([1, 2, 4, 5]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// C5: opening yields the current session state
+// ---------------------------------------------------------------------------
+
+describe('session state on open', () => {
+  it('yields the current state with the open page, without the client asking', async () => {
+    const decision: HostDecisionRecord = { decisionId: 'toolu_1', kind: 'askUserQuestion', title: 'DB', promptId: 'p-1', state: 'open', openedAt: 5, bodyBytes: 10, request: { questions: [] } };
+    const host = realHost(fakeBackend({
+      decisionKinds: ['askUserQuestion'],
+      getSessionState: () => ({ sessionId: 's1', status: 'waiting', turn: { promptId: 'p-1', startedAt: 1 }, queue: [], queueTotal: 0, lastTurn: null, headSeq: 2 }),
+      listDecisions: () => [decision],
+    }));
+    const c = makeClient(host.connect, { renders: { decisionKinds: ['askUserQuestion'] } });
+    c.client.start();
+    await c.client.whenReady();
+    const before = host.toClient.length;
+    c.client.openSession('s1');
+    await settle();
+    const states = c.events.filter((event): event is Extract<HostClientEvent, { type: 'sessionState' }> => event.type === 'sessionState');
+    expect(states).toHaveLength(1);
+    expect(states[0].state).toMatchObject({ sessionId: 's1', status: 'waiting', bootId: ids.bootId, decisions: [expect.objectContaining({ decisionId: 'toolu_1', renderable: true })] });
+    expect(host.fromClients).not.toContain('getSessionState');
+    // One host frame answers the open: the page carries the state.
+    expect(host.toClient.slice(before).map((frame) => frame.type)).toEqual(['page']);
+    c.client.close();
+    host.responder.close();
+  });
+
+  it('drops a state older than one already shown, or from another boot', async () => {
+    let hostPipe: HostPipe | null = null;
+    const host = scriptedHost((frame, pipe) => {
+      hostPipe = pipe;
+      if (frame.type === 'open') pipe.send({ ...page((frame as { reqId: string }).reqId, 's1', [row(1)]), state: state('s1', 5, { status: 'running' }) });
+    });
+    const c = makeClient(async () => host.pair.client);
+    c.client.openSession('s1');
+    c.client.start();
+    await c.client.whenReady();
+    await settle();
+    hostPipe!.send({ type: 'sessionState', state: state('s1', 4, { status: 'idle' }) });
+    hostPipe!.send({ type: 'sessionState', state: state('s1', 9, { status: 'idle', bootId: 'boot-0' }) });
+    hostPipe!.send({ type: 'sessionState', state: state('s1', 6, { status: 'waiting' }) });
+    await settle();
+    const shown = c.events.flatMap((event) => (event.type === 'sessionState' ? [[event.state.rev, event.state.status]] : []));
+    expect(shown).toEqual([[5, 'running'], [6, 'waiting']]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// C6: a full outbox drains against the host's in-flight limit
+// ---------------------------------------------------------------------------
+
+describe('outbox drain', () => {
+  it('drains 100 entries without exceeding the host limit or losing any', async () => {
+    let inBackend = 0;
+    let maxInBackend = 0;
+    let open = true;
+    const waiting: Array<() => void> = [];
+    let reached: (() => void) | null = null;
+    const atSixteen = new Promise<void>((resolve) => { reached = resolve; });
+    const host = realHost(fakeBackend({
+      submitPrompt: async (request) => {
+        inBackend += 1;
+        maxInBackend = Math.max(maxInBackend, inBackend);
+        if (inBackend >= 16) reached?.();
+        if (open) await new Promise<void>((resolve) => waiting.push(resolve));
+        inBackend -= 1;
+        return { promptId: request.promptId, status: 'queued', duplicate: false };
+      },
+    }));
+    const store = createMemoryHostClientStore();
+    for (let i = 0; i < 100; i++) store.putOutbox(outboxEntry(i));
+    const c = makeClient(host.connect, { store });
+    const resolved = new Set<string>();
+    let all: (() => void) | null = null;
+    const allResolved = new Promise<void>((resolve) => { all = resolve; });
+    c.client.onEvent((event) => {
+      if (event.type === 'outboxResolved') resolved.add(event.entry.id);
+      if (resolved.size === 100) all?.();
+    });
+    c.client.start();
+    await atSixteen;
+    await settle();
+    expect(c.events.filter((event) => event.type === 'outboxFailed')).toEqual([]);
+    expect(maxInBackend).toBeLessThan(32);
+    open = false;
+    for (const release of waiting.splice(0)) release();
+    await allResolved;
+    expect(store.listOutbox()).toEqual([]);
+    expect(c.events.filter((event) => event.type === 'outboxFailed')).toEqual([]);
+    c.client.close();
+    host.responder.close();
+  });
+
+  it('keeps an entry the host refused as busy and sends it again with the same id', async () => {
+    const timers = manualTimers();
+    const submits: string[] = [];
+    const host = scriptedHost((frame, pipe) => {
+      if (frame.type !== 'submitPrompt') return;
+      const { reqId, promptId } = frame as unknown as { reqId: string; promptId: string };
+      submits.push(promptId);
+      pipe.send(submits.length === 1
+        ? { type: 'reply', reqId, ok: false, error: { code: 'busy', message: 'More than 32 requests in flight.', retry: 'sameId' } }
+        : { type: 'reply', reqId, ok: true, result: { promptId, status: 'queued', duplicate: false } });
+    });
+    const c = makeClient(async () => host.pair.client, { setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    c.client.start();
+    await c.client.whenReady();
+    const submitted = c.client.submitPrompt({ sessionId: 's1', text: 'hello', promptId: 'p-busy' });
+    await settle();
+    expect(submits).toEqual(['p-busy']);
+    expect(c.store.listOutbox()).toEqual([expect.objectContaining({ id: 'p-busy', state: 'pending' })]);
+    expect(c.events.filter((event) => event.type === 'outboxFailed')).toEqual([]);
+    const retryTimer = timers.live((ms) => ms > 0 && ms < 30_000);
+    expect(retryTimer).toHaveLength(1);
+    timers.fire(retryTimer[0]);
+    await expect(submitted).resolves.toEqual({ promptId: 'p-busy', status: 'queued', duplicate: false });
+    expect(submits).toEqual(['p-busy', 'p-busy']);
+    expect(c.store.listOutbox()).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// C8: a replacement host gets nothing that belonged to the old one
+// ---------------------------------------------------------------------------
+
+describe('replaced host', () => {
+  it('keeps the old host cached ranges and outbox in its own store after confirmation', async () => {
+    const oldStore = createMemoryHostClientStore();
+    oldStore.setBinding({ hostId: 'host-a', hostName: 'old', epoch: ids.epoch, bootId: 'boot-a', protocol: 1 });
+    oldStore.putOutbox(outboxEntry(1, 'boot-a'));
+    oldStore.setRange('s1', { epoch: ids.epoch, rows: [row(1)], cursor: 1, tailSeq: 1, anchor: { seq: 1, createdAt: row(1).createdAt } });
+    const host = scriptedHost((frame, pipe) => {
+      const reqId = (frame as { reqId?: string }).reqId;
+      if (frame.type === 'open' && reqId) pipe.send({ type: 'unavailable', reqId, sessionId: 's1', reason: 'unknownSession' });
+    });
+    const c = makeClient(async () => host.pair.client, { store: oldStore });
+    c.client.openSession('s1');
+    c.client.start();
+    await nextEvent(c.client, (event) => event.type === 'status' && event.status.state === 'replacedHost');
+    expect(host.types()).toEqual(['hello']);
+
+    const newStore = createMemoryHostClientStore();
+    c.client.confirmReplacedHost(newStore);
+    await c.client.whenReady();
+    await settle();
+    // Nothing meant for host A reached host B, and A's data is still A's.
+    expect(host.types()).toEqual(['hello', 'open']);
+    expect(host.received[1]).not.toHaveProperty('have');
+    expect(oldStore.getBinding()?.hostId).toBe('host-a');
+    expect(oldStore.listOutbox().map((entry) => entry.id)).toEqual(['p1']);
+    expect(oldStore.getRange('s1')?.rows.map((r) => r.seq)).toEqual([1]);
+    expect(newStore.getBinding()?.hostId).toBe(ids.hostId);
+    expect(newStore.listOutbox()).toEqual([]);
+    expect(c.client.range('s1')).toBeNull();
+  });
+
+  it('refuses to confirm into the old host store', async () => {
+    const oldStore = createMemoryHostClientStore();
+    oldStore.setBinding({ hostId: 'host-a', hostName: 'old', epoch: ids.epoch, bootId: 'boot-a', protocol: 1 });
+    const host = scriptedHost(() => {});
+    const c = makeClient(async () => host.pair.client, { store: oldStore });
+    c.client.start();
+    await nextEvent(c.client, (event) => event.type === 'status' && event.status.state === 'replacedHost');
+    expect(() => c.client.confirmReplacedHost(oldStore)).toThrow(/separate store/);
+    expect(c.client.status().state).toBe('replacedHost');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// C9: every loop has a bound
+// ---------------------------------------------------------------------------
+
+describe('bounds', () => {
+  it('gives a connect attempt a deadline', async () => {
+    const timers = manualTimers();
+    let connects = 0;
+    const host = scriptedHost(() => {});
+    const c = makeClient(() => {
+      connects += 1;
+      return connects === 1 ? new Promise<HostPipe>(() => {}) : Promise.resolve(host.pair.client);
+    }, { setTimer: timers.setTimer, clearTimer: timers.clearTimer, random: () => 1 });
+    c.client.start();
+    await settle();
+    expect(connects).toBe(1);
+    const deadline = timers.live((ms) => ms === 30_000);
+    expect(deadline).toHaveLength(1);
+    timers.fire(deadline[0]);
+    await settle();
+    expect(c.client.status()).toMatchObject({ state: 'connecting', lastFailure: { code: 'connectTimeout' } });
+    const reconnect = timers.live((ms) => ms > 0 && ms < 30_000);
+    expect(reconnect).toHaveLength(1);
+    timers.fire(reconnect[0]);
+    await c.client.whenReady();
+    expect(connects).toBe(2);
+  });
+
+  it('keeps the reconnect budget until recovery succeeds, then resets it', async () => {
+    const timers = manualTimers();
+    let clock = 0;
+    let connects = 0;
+    let healthy = false;
+    const c = makeClient(async () => {
+      connects += 1;
+      if (connects > 300) return new Promise<HostPipe>(() => {});
+      const host = scriptedHost((frame, pipe) => {
+        if (frame.type !== 'open') return;
+        // Answers hello, then fails the first recovery request.
+        if (!healthy) { pipe.close({ code: 'closed' }); return; }
+        pipe.send(page((frame as { reqId: string }).reqId, 's1', [row(1)]));
+      });
+      return host.pair.client;
+    }, { setTimer: timers.setTimer, clearTimer: timers.clearTimer, now: () => clock, random: () => 1 });
+    c.client.openSession('s1');
+    c.client.start();
+    for (let i = 0; i < 60 && c.client.status().state !== 'unreachable'; i++) {
+      await settle();
+      // Reconnect steps run 1 s to 60 s; 30 s timers are request and connect deadlines.
+      const next = timers.live((ms) => ms > 0 && ms !== 30_000)[0];
+      if (!next) continue;
+      clock += next.ms;
+      timers.fire(next);
+    }
+    expect(c.client.status()).toMatchObject({ state: 'unreachable' });
+    expect(clock).toBeGreaterThanOrEqual(30 * 60_000);
+
+    // A route that recovers fully resets the budget: the next drop reconnects at once.
+    healthy = true;
+    c.client.retry();
+    await c.client.whenReady();
+    await settle();
+    expect(c.client.range('s1')?.rows.map((r) => r.seq)).toEqual([1]);
+    const before = connects;
+    const recovered = nextEvent(c.client, (event) => event.type === 'status' && event.status.state === 'ready');
+    // Break the healthy pipe: a request whose reply never comes times out.
+    c.client.request({ type: 'listSessions' }).catch(() => {});
+    const timeout = timers.live((ms) => ms === 30_000);
+    expect(timeout).toHaveLength(1);
+    timers.fire(timeout[0]);
+    // Only a 0 ms timer fires by itself: the schedule restarted from its first step.
+    await recovered;
+    expect(connects).toBe(before + 1);
+  });
+
+  it('bounds a catch-up against a producer that never lets it reach the head', async () => {
+    let pulls = 0;
+    const host = scriptedHost((frame, pipe) => {
+      const reqId = (frame as { reqId?: string }).reqId!;
+      if (frame.type === 'open') { pipe.send(page(reqId, 's1', [row(1)], { hasNewer: true, headSeq: 6 })); return; }
+      if (frame.type !== 'pull' || pulls >= 300) return;
+      pulls += 1;
+      const cursor = (frame as { cursor: number }).cursor;
+      pipe.send(page(reqId, 's1', [row(cursor + 1)], { prevSeq: cursor, hasNewer: true, headSeq: cursor + 5 }));
+    });
+    const c = makeClient(async () => host.pair.client);
+    const paused = nextEvent(c.client, (event) => event.type === 'paused');
+    c.client.openSession('s1');
+    c.client.start();
+    await expect(paused).resolves.toMatchObject({ sessionId: 's1', reason: 'catchUp' });
+    await settle();
+    expect(pulls).toBeLessThan(30);
+    expect(host.types()).toContain('close');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// C10: framing failures reach the person
+// ---------------------------------------------------------------------------
+
+describe('framing failures', () => {
+  it('ends retries with the update diagnostic when the host framing is newer', async () => {
+    const timers = manualTimers();
+    const bytes = byteHost(() => {}, hostFramingMarker(9));
+    const c = makeClient(() => bytes.connect(), { setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    c.client.start();
+    await settle();
+    expect(c.client.status()).toEqual({ state: 'incompatible', action: 'updateClient', message: 'The host uses a newer connection format. Update Nimbalyst.' });
+    expect(timers.live((ms) => ms > 0 && ms < 30_000)).toEqual([]);
+    await settle();
+    expect(bytes.connects()).toBe(1);
+  });
+
+  it('ends retries with the update diagnostic when the real host refuses its protocol range', async () => {
+    const timers = manualTimers();
+    // The production responder refuses hello and closes the pipe right behind the refusal.
+    const host = realHost(fakeBackend());
+    const c = makeClient(host.connect, { protocol: { min: 2, max: 2 }, setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    const ready = c.client.whenReady();
+    ready.catch(() => {});
+    c.client.start();
+    await settle();
+    expect(c.client.status()).toEqual({ state: 'incompatible', action: 'updateHost', message: 'Update the host on lab.' });
+    await expect(ready).rejects.toMatchObject({ name: 'HostRequestError', error: { code: 'protocolUnsupported', action: 'updateHost' } });
+    await expect(c.client.submitPrompt({ sessionId: 's1', text: 'x' })).rejects.toMatchObject({ name: 'HostConnectionLostError', reason: { code: 'protocolUnsupported' } });
+    expect(c.store.listOutbox()).toEqual([]);
+    expect(timers.live((ms) => ms > 0 && ms < 30_000)).toEqual([]);
+    expect(host.fromClients).toEqual(['hello']);
+    host.responder.close();
+  });
+
+  it('keeps the no-marker diagnostic while it retries', async () => {
+    const timers = manualTimers();
+    const bytes = byteHost(() => {}, 'bash: nimbalyst: command not found\n');
+    const c = makeClient(() => {
+      const opening = bytes.connect({ routeName: 'ssh devbox' });
+      bytes.end();
+      return opening;
+    }, { setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    c.client.start();
+    await settle();
+    expect(c.client.status()).toMatchObject({
+      state: 'connecting',
+      lastFailure: { code: 'noMarker', message: expect.stringContaining('ssh devbox did not answer as a Nimbalyst host'), firstBytes: expect.stringContaining('command not found') },
+    });
+    expect(timers.live((ms) => ms > 0 && ms < 30_000)).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Follow-up 1
+// ---------------------------------------------------------------------------
+
+describe('follow-up 1', () => {
+  it('lets an old repair clear only its own marker after a reconnect', async () => {
+    // Reconnect steps run synchronously (request and connect deadlines, 30 s and
+    // 60 s, never fire), so the next connection starts as early as the client
+    // allows after the old one closes.
+    const setTimer = (cb: () => void, ms: number) => { if (ms !== 30_000 && ms !== 60_000) { cb(); return null; } return { cb, ms }; };
+    const pullsOnSecond: number[] = [];
+    let second: HostPipe | null = null;
+    let connects = 0;
+    const c = makeClient(async () => {
+      connects += 1;
+      const n = connects;
+      const host = scriptedHost((frame, pipe) => {
+        const reqId = (frame as { reqId?: string }).reqId!;
+        if (frame.type === 'open') { pipe.send(page(reqId, 's1', [row(1)], { hasNewer: true, headSeq: 10 })); return; }
+        if (frame.type !== 'pull') return;
+        // The first connection dies under its repair; the second holds its pull.
+        if (n === 1) { pipe.close({ code: 'closed' }); return; }
+        second = pipe;
+        pullsOnSecond.push((frame as { cursor: number }).cursor);
+      }, { ...ids, bootId: `boot-${n}` });
+      return host.pair.client;
+    }, { setTimer, clearTimer: () => {} });
+    c.client.openSession('s1');
+    c.client.start();
+    await settle(8);
+    expect(connects).toBe(2);
+    expect(pullsOnSecond).toEqual([1]);
+    // A gap on the second connection while its repair is in flight is folded
+    // into that repair, never a second concurrent one.
+    second!.send(live('s1', [row(9)], 8));
+    await settle();
+    expect(pullsOnSecond).toEqual([1]);
+  });
+
+  it('gives a waiting submit an outcome when its entry becomes not confirmed', async () => {
+    const timers = manualTimers();
+    let submits = 0;
+    const host = scriptedHost((frame, pipe) => {
+      if (frame.type !== 'submitPrompt') return;
+      submits += 1;
+      pipe.send({ type: 'reply', reqId: (frame as { reqId: string }).reqId, ok: false, error: { code: 'busy', message: 'busy', retry: 'sameId' } });
+    });
+    const c = makeClient(async () => host.pair.client, { setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    c.client.start();
+    await c.client.whenReady();
+    let outcome: unknown = 'pending';
+    c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p-nc' }).then((value) => { outcome = value; }, (error: unknown) => { outcome = error; });
+    for (let i = 0; i < 10; i++) {
+      await settle();
+      const retry = timers.live((ms) => ms === 1_000)[0];
+      if (retry) timers.fire(retry);
+    }
+    expect(submits).toBe(5);
+    expect(outcome).toMatchObject({ name: 'HostOutboxUnconfirmedError', id: 'p-nc', state: 'notConfirmed', message: 'Not confirmed by lab.' });
+    // The entry stays for Send again.
+    expect(c.store.listOutbox()).toEqual([expect.objectContaining({ id: 'p-nc', state: 'notConfirmed' })]);
+  });
+
+  it('gives a waiting answer a not-confirmed outcome', async () => {
+    const timers = manualTimers();
+    const host = scriptedHost((frame, pipe) => {
+      if (frame.type !== 'answerDecision') return;
+      pipe.send({ type: 'reply', reqId: (frame as { reqId: string }).reqId, ok: false, error: { code: 'busy', message: 'busy', retry: 'sameId' } });
+    });
+    const c = makeClient(async () => host.pair.client, { setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    c.client.start();
+    await c.client.whenReady();
+    let outcome: unknown = 'pending';
+    void c.client.answerDecision({ sessionId: 's1', decisionId: 'd1', answerId: 'a1', answer: { kind: 'decline' } as never }).then((value) => { outcome = value; });
+    for (let i = 0; i < 10; i++) {
+      await settle();
+      const retry = timers.live((ms) => ms === 1_000)[0];
+      if (retry) timers.fire(retry);
+    }
+    expect(outcome).toEqual({ decisionId: 'd1', answerId: 'a1', outcome: 'notConfirmed', message: 'Not confirmed by lab.' });
+  });
+
+  it('gives a waiting submit an outcome when a restarted host has no record of it', async () => {
+    const timers = manualTimers();
+    let connects = 0;
+    const c = makeClient(async () => {
+      connects += 1;
+      const n = connects;
+      const host = scriptedHost((frame, pipe) => {
+        const reqId = (frame as { reqId?: string }).reqId!;
+        // The first boot takes the submit and dies before answering.
+        if (frame.type === 'submitPrompt' && n === 1) { pipe.close({ code: 'closed' }); return; }
+        if (frame.type === 'getOperationStatus') {
+          pipe.send({ type: 'reply', reqId, ok: true, result: { results: [{ op: 'submitPrompt', sessionId: 's1', promptId: 'p-lost', recorded: false }] } });
+        }
+      }, { ...ids, bootId: `boot-${n}` });
+      return host.pair.client;
+    }, { setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    c.client.start();
+    await c.client.whenReady();
+    const submitted = c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p-lost' });
+    let settled = false;
+    submitted.then(() => { settled = true; }, () => { settled = true; });
+    // The connection recovered fully, so the reconnect after the drop is the
+    // immediate first step.
+    await settle(8);
+    expect(connects).toBe(2);
+    expect(settled).toBe(true);
+    await expect(submitted).rejects.toMatchObject({
+      name: 'HostOutboxUnconfirmedError', id: 'p-lost', state: 'needsUser', message: 'lab has no record of this. It restarted before confirming it.',
+    });
+    expect(c.store.listOutbox()).toEqual([expect.objectContaining({ id: 'p-lost', state: 'needsUser' })]);
+  });
+
+  it('sends the state as its own frame right after a page it does not fit beside, before any live frame', async () => {
+    const rows: TranscriptRow[] = Array.from({ length: 8 }, (_, i) => ({ ...row(i + 1), content: 'a'.repeat(40_000) }));
+    const timers = manualTimers();
+    const commits = new Set<(sessionId: string) => void>();
+    const big: HostDecisionRecord = { decisionId: 'toolu_big', kind: 'askUserQuestion', title: 'Big', promptId: 'p-1', state: 'open', openedAt: 5, bodyBytes: 400_000, request: { note: 'b'.repeat(400_000) } };
+    const backend = fakeBackend({
+      decisionKinds: ['askUserQuestion'],
+      transcript: {
+        headSeq: () => rows.at(-1)!.seq,
+        readAfter: (_s, after, limit) => rows.filter((r) => r.seq > after).slice(0, limit),
+        readBefore: (_s, before, limit) => rows.filter((r) => r.seq < before).slice(-limit),
+        hasRow: (_s, seq, createdAt) => rows.some((r) => r.seq === seq && r.createdAt === createdAt),
+      },
+      listDecisions: () => [big],
+      onTranscriptCommitted: (cb) => { commits.add(cb); return () => commits.delete(cb); },
+    });
+    const responder = createHostResponder({ backend, bootId: ids.bootId, setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    const toClient: HostFrame[] = [];
+    const c = makeClient(async () => {
+      const pair = createMemoryPipePair();
+      pair.client.onFrame((frame) => toClient.push(frame));
+      responder.attach(pair.host);
+      return pair.client;
+    }, { renders: { decisionKinds: ['askUserQuestion'] } });
+    c.client.start();
+    await c.client.whenReady();
+    const before = toClient.length;
+    c.client.openSession('s1');
+    await settle();
+    // A row commits; the live tick runs only when the test fires it.
+    rows.push({ ...row(9), content: 'live' });
+    for (const cb of commits) cb('s1');
+    for (const tick of timers.live((ms) => ms === 300)) timers.fire(tick);
+    await settle();
+    const after = toClient.slice(before);
+    expect(after.map((frame) => frame.type)).toEqual(['page', 'sessionState', 'live']);
+    expect(after[0]).not.toHaveProperty('state');
+    expect((after[0] as HostPageFrame).messages).toHaveLength(8);
+    const shown = c.events.filter((event) => event.type === 'sessionState');
+    expect(shown).toEqual([expect.objectContaining({ state: expect.objectContaining({ decisions: [expect.objectContaining({ decisionId: 'toolu_big' })] }) })]);
+    expect(c.client.range('s1')?.rows.map((r) => r.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    c.client.close();
+    responder.close();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Fix round 2: work owned by a connection or an open session ends with it
+// ---------------------------------------------------------------------------
+
+/** One scripted host per connection, same boot unless told otherwise. */
+function hostPerConnection(respond: (frame: HostFrame, pipe: HostPipe, n: number) => void, bootFor: (n: number) => string = () => ids.bootId) {
+  const pipes: HostPipe[] = [];
+  const received: HostFrame[][] = [];
+  let connects = 0;
+  return {
+    pipes,
+    received,
+    connects: () => connects,
+    connect: async () => {
+      connects += 1;
+      const n = connects;
+      const host = scriptedHost((frame, pipe) => respond(frame, pipe, n), { ...ids, bootId: bootFor(n) });
+      pipes.push(host.pair.host);
+      received.push(host.received);
+      return host.pair.client;
+    },
+  };
+}
+
+const busyReply = (reqId: string): HostFrame => ({ type: 'reply', reqId, ok: false, error: { code: 'busy', message: 'busy', retry: 'sameId' } });
+
+describe('fix round 2', () => {
+  it('C14: sends a prompt again on the next same-boot connection after a disconnect during its busy wait', async () => {
+    const timers = manualTimers();
+    const hosts = hostPerConnection((frame, pipe, n) => {
+      if (frame.type !== 'submitPrompt') return;
+      const { reqId, promptId } = frame as unknown as { reqId: string; promptId: string };
+      pipe.send(n === 1 ? busyReply(reqId) : { type: 'reply', reqId, ok: true, result: { promptId, status: 'queued', duplicate: false } });
+    });
+    const c = makeClient(hosts.connect, { setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    c.client.start();
+    await c.client.whenReady();
+    const submitted = c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p-b' });
+    await settle();
+    expect(timers.live((ms) => ms === 1_000)).toHaveLength(1);
+    hosts.pipes[0].close({ code: 'closed' });
+    await settle(8);
+    expect(hosts.connects()).toBe(2);
+    await expect(submitted).resolves.toEqual({ promptId: 'p-b', status: 'queued', duplicate: false });
+    expect(hosts.received[1].filter((frame) => frame.type === 'submitPrompt')).toHaveLength(1);
+    expect(c.store.listOutbox()).toEqual([]);
+    // The first connection's retry timer is gone with it.
+    expect(timers.live((ms) => ms === 1_000)).toEqual([]);
+  });
+
+  it('C14: sends an answer again on the next same-boot connection after a disconnect during its busy wait', async () => {
+    const timers = manualTimers();
+    const hosts = hostPerConnection((frame, pipe, n) => {
+      if (frame.type !== 'answerDecision') return;
+      const { reqId, decisionId, answerId } = frame as unknown as { reqId: string; decisionId: string; answerId: string };
+      pipe.send(n === 1 ? busyReply(reqId) : { type: 'reply', reqId, ok: true, result: { decisionId, answerId, outcome: 'applied', state: 'answered', duplicate: false } });
+    });
+    const c = makeClient(hosts.connect, { setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    c.client.start();
+    await c.client.whenReady();
+    const answered = c.client.answerDecision({ sessionId: 's1', decisionId: 'd1', answerId: 'a1', answer: { kind: 'decline' } as never });
+    await settle();
+    hosts.pipes[0].close({ code: 'closed' });
+    await settle(8);
+    expect(hosts.connects()).toBe(2);
+    await expect(answered).resolves.toEqual({ decisionId: 'd1', answerId: 'a1', outcome: 'applied', state: 'answered', duplicate: false });
+    expect(hosts.received[1].filter((frame) => frame.type === 'answerDecision')).toHaveLength(1);
+    expect(c.store.listOutbox()).toEqual([]);
+  });
+
+  it('C17: retries a failed status read after a restart, then shows the entry as unchecked, never resending it', async () => {
+    const timers = manualTimers();
+    let answering = false;
+    const hosts = hostPerConnection((frame, pipe) => {
+      const reqId = (frame as { reqId?: string }).reqId!;
+      if (frame.type !== 'getOperationStatus') return;
+      pipe.send(answering
+        ? { type: 'reply', reqId, ok: true, result: { results: [{ op: 'submitPrompt', sessionId: 's1', promptId: 'p1', recorded: true, status: 'completed' }] } }
+        : busyReply(reqId));
+    });
+    const store = createMemoryHostClientStore();
+    store.setBinding({ hostId: ids.hostId, hostName: 'lab', epoch: ids.epoch, bootId: 'boot-0', protocol: 1 });
+    store.putOutbox(outboxEntry(1, 'boot-0'));
+    const c = makeClient(hosts.connect, { store, setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    c.client.start();
+    for (let i = 0; i < 8; i++) {
+      await settle();
+      const wait = timers.live((ms) => ms === 1_000)[0];
+      if (wait) timers.fire(wait);
+    }
+    const sent = () => hosts.received[0].map((frame) => frame.type);
+    expect(sent().filter((type) => type === 'getOperationStatus')).toHaveLength(3);
+    expect(sent()).not.toContain('submitPrompt');
+    expect(store.listOutbox()).toEqual([expect.objectContaining({ id: 'p1', state: 'notConfirmed', message: 'Could not check with lab whether this arrived before it restarted.' })]);
+    expect(c.events).toContainEqual(expect.objectContaining({ type: 'outboxNeedsUser', entry: expect.objectContaining({ id: 'p1' }) }));
+
+    // Check status is the one action: once the host answers, the stored outcome is adopted.
+    answering = true;
+    await expect(c.client.checkStatus('p1')).resolves.toEqual({ promptId: 'p1', status: 'completed', duplicate: true });
+    expect(store.listOutbox()).toEqual([]);
+    expect(sent()).not.toContain('submitPrompt');
+  });
+
+  it('C18: closing a session during a catch-up pull ends the repair and drops the late page', async () => {
+    let held: { reqId: string; cursor: number; pipe: HostPipe } | null = null;
+    const host = scriptedHost((frame, pipe) => {
+      const reqId = (frame as { reqId?: string }).reqId!;
+      if (frame.type === 'open') { pipe.send(page(reqId, 's1', [row(1)], { hasNewer: true, headSeq: 10 })); return; }
+      if (frame.type === 'pull') held = { reqId, cursor: (frame as { cursor: number }).cursor, pipe };
+    });
+    const c = makeClient(async () => host.pair.client);
+    c.client.openSession('s1');
+    c.client.start();
+    await c.client.whenReady();
+    await settle();
+    expect(host.types()).toEqual(['hello', 'open', 'pull']);
+    c.client.closeSession('s1');
+    const eventsAtClose = c.events.length;
+    held!.pipe.send(page(held!.reqId, 's1', [row(2)], { prevSeq: 1, hasNewer: true, headSeq: 10 }));
+    await settle();
+    expect(host.types()).toEqual(['hello', 'open', 'pull', 'close']);
+    expect(c.client.range('s1')?.rows.map((r) => r.seq)).toEqual([1]);
+    expect(c.events.slice(eventsAtClose).filter((event) => event.type === 'transcript')).toEqual([]);
+  });
+
+  it('C18: an evicted session stops its catch-up repair', async () => {
+    let held: { reqId: string; pipe: HostPipe } | null = null;
+    const host = scriptedHost((frame, pipe) => {
+      const reqId = (frame as { reqId?: string }).reqId!;
+      if (frame.type === 'open') { pipe.send(page(reqId, 's1', [row(1)], { hasNewer: true, headSeq: 10 })); return; }
+      if (frame.type === 'pull') held = { reqId, pipe };
+    });
+    const c = makeClient(async () => host.pair.client);
+    c.client.openSession('s1');
+    c.client.start();
+    await c.client.whenReady();
+    await settle();
+    held!.pipe.send({ type: 'paused', sessionId: 's1' });
+    held!.pipe.send(page(held!.reqId, 's1', [row(2)], { prevSeq: 1, hasNewer: true, headSeq: 10 }));
+    await settle();
+    expect(host.types().filter((type) => type === 'pull')).toHaveLength(1);
+    expect(c.client.range('s1')?.rows.map((r) => r.seq)).toEqual([1]);
+  });
+
+  it('settles every waiter when the client is closed, keeping the entries', async () => {
+    const host = scriptedHost(() => {});
+    const c = makeClient(async () => host.pair.client);
+    c.client.start();
+    await c.client.whenReady();
+    const submitted = c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p-open' });
+    await settle();
+    c.client.close();
+    await expect(submitted).rejects.toMatchObject({ name: 'HostConnectionLostError', reason: { code: 'closed' } });
+    expect(c.store.listOutbox()).toEqual([expect.objectContaining({ id: 'p-open', state: 'pending' })]);
+    await expect(c.client.whenReady()).rejects.toMatchObject({ name: 'HostConnectionLostError' });
+  });
+
+  it('settles the old host waiters when a replaced host is confirmed', async () => {
+    const oldStore = createMemoryHostClientStore();
+    oldStore.setBinding({ hostId: 'host-a', hostName: 'old', epoch: ids.epoch, bootId: 'boot-a', protocol: 1 });
+    const host = scriptedHost(() => {});
+    const c = makeClient(async () => host.pair.client, { store: oldStore });
+    const submitted = c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p-a' });
+    c.client.start();
+    await nextEvent(c.client, (event) => event.type === 'status' && event.status.state === 'replacedHost');
+    c.client.confirmReplacedHost(createMemoryHostClientStore());
+    await expect(submitted).rejects.toMatchObject({ name: 'HostOutboxUnconfirmedError', id: 'p-a', state: 'hostReplaced' });
+    expect(oldStore.listOutbox()).toEqual([expect.objectContaining({ id: 'p-a', state: 'pending' })]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review follow-up: queue ownership follows the entry, and one commit gate
+// ---------------------------------------------------------------------------
+
+describe('review follow-up', () => {
+  /** What a promise settled with by now, without waiting on it. */
+  function track(promise: Promise<unknown>) {
+    const seen: { outcome: { ok: boolean; value: unknown } | 'pending' } = { outcome: 'pending' };
+    promise.then((value) => { seen.outcome = { ok: true, value }; }, (value: unknown) => { seen.outcome = { ok: false, value }; });
+    return seen;
+  }
+
+  /** A host that holds each submit or create until the test releases it. */
+  function holdingHost() {
+    const held: Array<{ frame: Record<string, any>; pipe: HostPipe }> = [];
+    const host = scriptedHost((frame, pipe) => {
+      if (frame.type === 'submitPrompt' || frame.type === 'createSession') held.push({ frame: frame as Record<string, any>, pipe });
+    });
+    const okFor = (frame: Record<string, any>): HostFrame => (frame.type === 'submitPrompt'
+      ? { type: 'reply', reqId: frame.reqId, ok: true, result: { promptId: frame.promptId, status: 'queued', duplicate: false } }
+      : { type: 'reply', reqId: frame.reqId, ok: true, result: { sessionId: 'S1', created: true } }) as HostFrame;
+    return { host, held, release: (i = 0) => { const { frame, pipe } = held.splice(i, 1)[0]; pipe.send(okFor(frame)); } };
+  }
+
+  it('C24: a repeated pending submit joins the first and both callers get its outcome', async () => {
+    const h = holdingHost();
+    const c = makeClient(async () => h.host.pair.client);
+    c.client.start();
+    await c.client.whenReady();
+    const first = track(c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p' }));
+    await settle();
+    const again = track(c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p' }));
+    await settle();
+    h.release();
+    await settle();
+    const outcome = { ok: true, value: { promptId: 'p', status: 'queued', duplicate: false } };
+    expect([first.outcome, again.outcome]).toEqual([outcome, outcome]);
+    expect(h.host.received.filter((frame) => frame.type === 'submitPrompt')).toHaveLength(1);
+    expect(c.store.listOutbox()).toEqual([]);
+  });
+
+  it('C24: a repeated pending create joins the first and both callers get its outcome', async () => {
+    const h = holdingHost();
+    const c = makeClient(async () => h.host.pair.client);
+    c.client.start();
+    await c.client.whenReady();
+    const input = { requestId: 'c', projectId: 'prj', provider: 'claude-code' } as never;
+    const first = track(c.client.createSession(input));
+    await settle();
+    const again = track(c.client.createSession(input));
+    await settle();
+    h.release();
+    await settle();
+    const outcome = { ok: true, value: { sessionId: 'S1', created: true } };
+    expect([first.outcome, again.outcome]).toEqual([outcome, outcome]);
+    expect(h.host.received.filter((frame) => frame.type === 'createSession')).toHaveLength(1);
+    expect(c.store.listOutbox()).toEqual([]);
+  });
+
+  it('C24: an id reused for a different submit is refused and the first entry is kept', async () => {
+    const h = holdingHost();
+    const c = makeClient(async () => h.host.pair.client);
+    c.client.start();
+    await c.client.whenReady();
+    const first = track(c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p' }));
+    await settle();
+    const other = track(c.client.submitPrompt({ sessionId: 's1', text: 'other', promptId: 'p' }));
+    await settle();
+    expect(other.outcome).toMatchObject({ ok: false, value: { message: expect.stringMatching(/different request/) } });
+    expect(c.store.listOutbox()).toEqual([expect.objectContaining({ id: 'p', request: expect.objectContaining({ text: 'x' }) })]);
+    h.release();
+    await settle();
+    expect(first.outcome).toEqual({ ok: true, value: { promptId: 'p', status: 'queued', duplicate: false } });
+    expect(c.store.listOutbox()).toEqual([]);
+  });
+
+  for (const [label, hostBoot] of [['on a later boot', 'b2'], ['on the same boot', 'b1']] as const) {
+    it(`C31: an identical answer repeated while it needs the person is not sent, ${label}`, async () => {
+      const host = scriptedHost(() => {}, { ...ids, bootId: hostBoot });
+      const store = createMemoryHostClientStore();
+      store.setBinding({ hostId: ids.hostId, hostName: 'lab', epoch: ids.epoch, bootId: 'b1', protocol: 1 });
+      const entry: OutboxEntry = {
+        id: 'a1', op: 'answerDecision', request: { type: 'answerDecision', sessionId: 's1', decisionId: 'd1', answerId: 'a1', answer: { type: 'decline' } },
+        sentOnBootId: 'b1', sends: 5, state: 'notConfirmed', message: 'Not confirmed by lab.', createdAt: 1,
+      };
+      store.putOutbox(entry);
+      const c = makeClient(async () => host.pair.client, { store });
+      c.client.start();
+      await c.client.whenReady();
+      const repeated = track(c.client.answerDecision({ sessionId: 's1', decisionId: 'd1', answerId: 'a1', answer: { type: 'decline' } }));
+      await settle();
+      expect(repeated.outcome).toEqual({ ok: true, value: { decisionId: 'd1', answerId: 'a1', outcome: 'notConfirmed', message: 'Not confirmed by lab.' } });
+      expect(host.types()).toEqual(['hello']);
+      expect(store.listOutbox()).toEqual([entry]);
+    });
+  }
+
+  it('C31: an identical answer repeated after a restarted host had no record of it gets that outcome, unsent', async () => {
+    const host = scriptedHost(() => {}, { ...ids, bootId: 'b2' });
+    const store = createMemoryHostClientStore();
+    store.setBinding({ hostId: ids.hostId, hostName: 'lab', epoch: ids.epoch, bootId: 'b1', protocol: 1 });
+    const entry: OutboxEntry = {
+      id: 'a1', op: 'answerDecision', request: { type: 'answerDecision', sessionId: 's1', decisionId: 'd1', answerId: 'a1', answer: { type: 'decline' } },
+      sentOnBootId: 'b1', sends: 1, state: 'needsUser', message: 'lab has no record of this. It restarted before confirming it.', createdAt: 1,
+    };
+    store.putOutbox(entry);
+    const c = makeClient(async () => host.pair.client, { store });
+    c.client.start();
+    await c.client.whenReady();
+    const repeated = track(c.client.answerDecision({ sessionId: 's1', decisionId: 'd1', answerId: 'a1', answer: { type: 'decline' } }));
+    await settle();
+    expect(repeated.outcome).toEqual({ ok: true, value: { decisionId: 'd1', answerId: 'a1', outcome: 'notRecorded', message: entry.message } });
+    expect(host.types()).toEqual(['hello']);
+    expect(store.listOutbox()).toEqual([entry]);
+  });
+
+  it('C25: Send again from an outboxNeedsUser listener at the send bound is sent', async () => {
+    const timers = manualTimers();
+    let submits = 0;
+    const host = scriptedHost((frame, pipe) => {
+      if (frame.type !== 'submitPrompt') return;
+      submits += 1;
+      const { reqId, promptId } = frame as unknown as { reqId: string; promptId: string };
+      pipe.send(submits <= 5 ? busyReply(reqId) : { type: 'reply', reqId, ok: true, result: { promptId, status: 'queued', duplicate: false } });
+    });
+    const c = makeClient(async () => host.pair.client, { setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    let resent: Promise<unknown> | null = null;
+    c.client.onEvent((event) => { if (event.type === 'outboxNeedsUser' && !resent) resent = c.client.sendAgain(event.entry.id); });
+    c.client.start();
+    await c.client.whenReady();
+    const submitted = c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p-b' });
+    submitted.catch(() => {});
+    for (let i = 0; i < 8 && !resent; i++) {
+      await settle();
+      const retry = timers.live((ms) => ms === 1_000)[0];
+      if (retry) timers.fire(retry);
+    }
+    await expect(submitted).rejects.toMatchObject({ name: 'HostOutboxUnconfirmedError', state: 'notConfirmed' });
+    expect(resent).not.toBeNull();
+    await settle();
+    expect(submits).toBe(6);
+    await expect(resent).resolves.toEqual({ promptId: 'p-b', status: 'queued', duplicate: false });
+    expect(c.store.listOutbox()).toEqual([]);
+  });
+
+  it('C26: a Check status reply followed by a push whose listener closes the client changes nothing after close', async () => {
+    const host = scriptedHost((frame, pipe) => {
+      if (frame.type !== 'getOperationStatus') return;
+      const reqId = (frame as { reqId: string }).reqId;
+      pipe.send({ type: 'reply', reqId, ok: true, result: { results: [{ op: 'submitPrompt', sessionId: 's1', promptId: 'p1', recorded: true, status: 'completed' }] } });
+      pipe.send({ type: 'sessionState', state: state('s1', 1) });
+    });
+    const store = createMemoryHostClientStore();
+    store.setBinding({ hostId: ids.hostId, hostName: 'lab', epoch: ids.epoch, bootId: ids.bootId, protocol: 1 });
+    store.putOutbox({ ...outboxEntry(1, ids.bootId), state: 'notConfirmed', message: 'Not confirmed by lab.' });
+    const c = makeClient(async () => host.pair.client, { store });
+    c.client.onEvent((event) => { if (event.type === 'sessionState') c.client.close(); });
+    c.client.start();
+    await c.client.whenReady();
+    const checked = c.client.checkStatus('p1');
+    await expect(checked).rejects.toMatchObject({ name: 'HostConnectionLostError', reason: { code: 'closed' } });
+    await settle();
+    const order = c.events.map((event) => (event.type === 'status' ? event.status.state : event.type));
+    expect(order.slice(order.indexOf('closed'))).toEqual(['closed']);
+    expect(store.listOutbox()).toEqual([expect.objectContaining({ id: 'p1', state: 'notConfirmed' })]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Interleaving explorer
+// ---------------------------------------------------------------------------
+
+/**
+ * A seeded, deterministic explorer of the client's interleavings, over the
+ * production memory pipe. The fake host holds every request until a step
+ * answers it; every timer is manual and fires in due order. A step is one of:
+ * a host reply (good, busy, refused, a page with a live frame right behind
+ * it), a host event (rows committed, state, eviction, the pipe closing with a
+ * restart or a replaced host), a connect outcome, a timer, a clock jump, or a
+ * client call. Half the seeds add a listener that calls back into the client
+ * from inside an event. A shadow model checks the invariants after every
+ * step; then the run is driven to quiescence with good replies and checked
+ * again. A failure names each invariant with the seed and the trace.
+ *
+ * For a longer local run: HOST_CLIENT_EXPLORE_SEEDS and _STEPS. To debug:
+ * HOST_CLIENT_EXPLORE_ALL=1 lists every violation, _TRACE=<seed> prints that
+ * seed's whole trace.
+ */
+
+const X_EPOCH = 'm:x';
+const X_PAGE_LIMIT = 2;
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+interface XViolation { kind: string; step: number; detail: string }
+type XFact =
+  | { kind: 'outbox'; id: string; event: Extract<HostClientEvent, { type: 'outboxResolved' | 'outboxFailed' | 'outboxNeedsUser' }> }
+  | { kind: 'closed' }
+  | { kind: 'incompatible' }
+  | { kind: 'replaced' };
+type XOp = 'submit' | 'create' | 'answer' | 'sendAgain' | 'checkStatus' | 'request' | 'whenReady';
+interface XCaller {
+  label: string; op: XOp; id?: string; at: number; terminalAtCall: boolean;
+  /** A submit, create or answer reusing an id in the outbox: `conflict` with another body, or the state of the entry it repeats. */
+  reuse?: 'conflict' | OutboxEntry['state'];
+  settled?: { ok: boolean; value?: unknown; error?: { name?: string; message?: string; reason?: { code: string }; state?: string; error?: { code: string } }; at: number };
+}
+interface XDb {
+  hostId: string; boot: number; rev: number; recorded: Map<string, { closed?: boolean }>; rows: Map<string, HostTranscriptEntry[]>;
+  /** The answer that closed each decision; one answer per decision, as the broker does. */
+  decisions: Map<string, string>;
+}
+interface XConn {
+  n: number; db: XDb; bootId: string; host: HostPipe; held: HostFrame[]; subs: Map<string, { live: boolean; lastDelivered: number }>;
+  /** Run once, right after the client's frame listener handled the matching frame, before any continuation. */
+  afterFrame: { match(frame: HostFrame): boolean; run(): void } | null;
+}
+
+type AnyFrame = Record<string, any> & { type: string };
+
+function describeEvent(event: HostClientEvent): string {
+  switch (event.type) {
+    case 'status': return `status ${event.status.state}`;
+    case 'outboxResolved': case 'outboxFailed': return `${event.type} ${event.entry.id}`;
+    case 'outboxNeedsUser': return `outboxNeedsUser ${event.entry.id} ${event.entry.state}`;
+    case 'transcript': return `transcript ${event.sessionId} [${event.range.rows.map((r) => r.seq).join(',')}]${event.live ? ' live' : ''}`;
+    case 'sessionState': return `sessionState ${event.state.sessionId} rev ${event.state.rev}`;
+    case 'paused': case 'unavailable': return `${event.type} ${event.sessionId}`;
+    default: return event.type;
+  }
+}
+
+async function explore(seed: number, steps: number): Promise<{ violations: XViolation[]; trace: string[] }> {
+  const rng = mulberry32(seed);
+  const chance = (p: number) => rng() < p;
+  const pick = <T,>(items: readonly T[]): T => items[Math.floor(rng() * items.length)];
+  const trace: string[] = [];
+  const violations: XViolation[] = [];
+  const seen = new Set<string>();
+  let step = 0;
+  const note = (line: string) => { trace.push(`${step}: ${line}`); };
+  const violate = (kind: string, detail: string) => {
+    if (seen.has(`${kind}|${detail}`)) return;
+    seen.add(`${kind}|${detail}`);
+    violations.push({ kind, step, detail });
+    trace.push(`${step}: !! ${kind}: ${detail}`);
+  };
+  const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+  // Manual timers, fired in due order, and the clock they drive.
+  let clock = 1_000_000;
+  let timerSeq = 0;
+  const timers: Array<{ id: number; due: number; ms: number; cb: () => void; live: boolean }> = [];
+  const liveTimers = () => timers.filter((t) => t.live);
+  const setTimer = (cb: () => void, ms: number) => { const t = { id: ++timerSeq, due: clock + ms, ms, cb, live: true }; timers.push(t); return t; };
+  const clearTimer = (handle: unknown) => { if (handle) (handle as { live: boolean }).live = false; };
+  const fireNextTimer = () => {
+    const next = liveTimers().sort((a, b) => a.due - b.due || a.id - b.id)[0];
+    next.live = false;
+    clock = Math.max(clock, next.due);
+    note(`timer ${next.ms} ms fires`);
+    next.cb();
+  };
+
+  // The host side: one database per host id, surviving restarts.
+  const newDb = (hostId: string, sessions: Record<string, number>): XDb => ({
+    hostId, boot: 1, rev: 0, recorded: new Map(), decisions: new Map(),
+    rows: new Map(Object.entries(sessions).map(([s, n]) => [s, Array.from({ length: n }, (_, i) => row(i + 1))])),
+  });
+  const dbs = new Map([['host-b', newDb('host-b', { s1: 3, s2: 1 })], ['host-c', newDb('host-c', { s1: 1 })]]);
+  let serving = dbs.get('host-b')!;
+  const bootName = (db: XDb) => `${db.hostId}-boot-${db.boot}`;
+  const conns: XConn[] = [];
+  const connects: Array<{ resolve(pipe: HostPipe): void; reject(error: unknown): void }> = [];
+
+  // The shadow model.
+  const log: XFact[] = [];
+  const callers: XCaller[] = [];
+  const origin = new Map<string, MemoryHostClientStore>();
+  const terminated = new Set<string>();
+  const lastSentBoot = new Map<string, string>();
+  const resendAllowed = new Set<string>();
+  const sessionOpen = new Map<string, boolean>();
+  const unavailable = new Set<string>();
+  const innerOf = new Map<HostClientStore, MemoryHostClientStore>();
+  let clientFrames = 0;
+  let refusedHello: 'updateHost' | 'updateClient' | null = null;
+  // Some seeds get a host that is busy most of the time, to reach the send bound.
+  const busyRate = chance(0.3) ? 0.6 : 0.2;
+  /** The body each submit or create id was first given, to check what goes on the wire. */
+  const bodies = new Map<string, string>();
+  /** Order of wire sends and of writes that make an entry due to send (new, or reset by Send again). */
+  let seq = 0;
+  const lastWire = new Map<string, number>();
+  const dueAt = new Map<string, number>();
+  /** Ids the host last answered busy: they go out again when the client's busy wait ends. */
+  const busyWait = new Set<string>();
+  /** Per decision, the answer the client was told was applied. */
+  const appliedAnswer = new Map<string, string>();
+  let idSeq = 0;
+  let storeSeq = 0;
+  let client: HostClient | null = null;
+  let current: HostClientStore;
+  const terminal = () => { const st = client?.status().state; return st === 'closed' || st === 'incompatible' ? st : null; };
+
+  const watch = (inner: MemoryHostClientStore): HostClientStore => {
+    const label = `store${++storeSeq}`;
+    const wrote = (what: string) => {
+      const st = terminal();
+      if (st) violate('storeWriteAfterTerminal', `${what} on ${label} while ${st}`);
+      if (wrapper !== current) violate('writeToOtherHostStore', `${what} on ${label}`);
+    };
+    const wrapper: HostClientStore = {
+      getBinding: () => inner.getBinding(),
+      setBinding: (binding) => { wrote(`setBinding ${binding.bootId}`); inner.setBinding(binding); },
+      listOutbox: () => inner.listOutbox(),
+      putOutbox: (entry) => {
+        wrote(`putOutbox ${entry.id} ${entry.state}`);
+        if (entry.state === 'pending' && entry.sends === 0) dueAt.set(entry.id, ++seq);
+        inner.putOutbox(entry);
+      },
+      removeOutbox: (id) => { wrote(`removeOutbox ${id}`); inner.removeOutbox(id); },
+      getRange: (id) => inner.getRange(id),
+      setRange: (id, range) => { wrote(`setRange ${id}`); inner.setRange(id, range); },
+    };
+    innerOf.set(wrapper, inner);
+    return wrapper;
+  };
+
+  // A persisted store to start from: empty, or bound with earlier work in it.
+  const initial = createMemoryHostClientStore();
+  if (chance(0.6)) {
+    const db = dbs.get('host-b')!;
+    const foreign = chance(0.08);
+    const bootId = foreign ? 'host-a-boot-1' : chance(0.5) ? 'host-b-boot-0' : bootName(db);
+    initial.setBinding({ hostId: foreign ? 'host-a' : 'host-b', hostName: 'lab', epoch: X_EPOCH, bootId, protocol: 1 });
+    if (!foreign && chance(0.5)) initial.setRange('s1', { epoch: X_EPOCH, rows: [row(1), row(2)], cursor: 2, tailSeq: 1, anchor: { seq: 2, createdAt: row(2).createdAt } });
+    const count = 1 + Math.floor(rng() * 3);
+    for (let i = 0; i < count; i++) {
+      const sentOnBootId = chance(0.8) ? bootId : null;
+      const answer = chance(0.3);
+      const id = answer ? `sa${i}` : `sp${i}`;
+      const request = answer
+        ? { type: 'answerDecision' as const, sessionId: 's1', decisionId: 'd0', answerId: id, answer: { type: 'decline' as const } }
+        : { type: 'submitPrompt' as const, sessionId: 's1', promptId: id, text: 'x' };
+      initial.putOutbox({ id, op: answer ? 'answerDecision' : 'submitPrompt', request, sentOnBootId, sends: sentOnBootId ? pick([1, 2, 4, 5, 5]) : 0, state: chance(0.8) ? 'pending' : 'notConfirmed', createdAt: 1 });
+      origin.set(id, initial);
+      if (sentOnBootId) {
+        lastSentBoot.set(id, sentOnBootId);
+        if (!foreign && chance(0.5)) {
+          // A decision closes with its first answer; later ones are closed without it.
+          const decided = answer && db.decisions.has('d0');
+          db.recorded.set(id, decided ? { closed: true } : {});
+          if (answer && !decided) db.decisions.set('d0', id);
+        }
+      }
+    }
+  }
+  current = watch(initial);
+  note(`start: ${JSON.stringify(initial.snapshot().binding)} outbox ${initial.listOutbox().map((e) => `${e.id}/${e.sentOnBootId}/${e.sends}/${e.state}`).join(' ')}`);
+
+  // ---- host behavior ----
+
+  const bodyOf = (frame: AnyFrame): string => (frame.type === 'createSession' ? `create ${frame.projectId}` : `submit ${frame.sessionId} ${frame.text}`);
+  const opId = (frame: AnyFrame): string => (frame.type === 'createSession' ? frame.requestId : frame.type === 'answerDecision' ? frame.answerId : frame.promptId);
+  const isOp = (frame: AnyFrame) => frame.type === 'submitPrompt' || frame.type === 'createSession' || frame.type === 'answerDecision';
+  const reply = (reqId: string, result: unknown): HostFrame => ({ type: 'reply', reqId, ok: true, result } as HostFrame);
+  const refuse = (reqId: string, error: Record<string, unknown>): HostFrame => ({ type: 'reply', reqId, ok: false, error } as unknown as HostFrame);
+
+  function okFor(db: XDb, frame: AnyFrame): HostFrame {
+    const id = opId(frame);
+    let was = db.recorded.get(id);
+    if (!was && frame.type === 'answerDecision') {
+      // Another answer closed this decision first: this one is refused, for good.
+      const winner = db.decisions.get(frame.decisionId);
+      if (winner !== undefined && winner !== id) {
+        db.recorded.set(id, { closed: true });
+        return refuse(frame.reqId, { state: 'answered', code: 'decisionClosed', message: 'closed', retry: 'never' });
+      }
+      db.decisions.set(frame.decisionId, id);
+    }
+    if (!was) db.recorded.set(id, {});
+    if (frame.type === 'submitPrompt') return reply(frame.reqId, { promptId: id, status: 'queued', duplicate: Boolean(was) });
+    if (frame.type === 'createSession') return reply(frame.reqId, { sessionId: `S-${id}`, created: !was });
+    if (was?.closed) return refuse(frame.reqId, { state: 'answered', code: 'decisionClosed', message: 'closed', retry: 'never' });
+    return reply(frame.reqId, { outcome: 'applied', state: 'answered', decisionId: frame.decisionId, answerId: id, ...(was ? { duplicate: true } : {}) });
+  }
+
+  function opReply(db: XDb, frame: AnyFrame, good: boolean): HostFrame {
+    if (!good && rng() < busyRate) return busyReply(frame.reqId);
+    const r = good ? 1 : rng();
+    const was = db.recorded.has(opId(frame));
+    if (!was && r < 0.12) return refuse(frame.reqId, { code: 'invalidRequest', message: 'refused', retry: 'never' });
+    if (!was && frame.type === 'answerDecision' && r < 0.25 && !db.decisions.has(frame.decisionId)) {
+      // The decision closed without any answer (cancelled, expired).
+      db.recorded.set(opId(frame), { closed: true });
+      db.decisions.set(frame.decisionId, '(none)');
+      return refuse(frame.reqId, { state: 'cancelled', code: 'decisionClosed', message: 'closed', retry: 'never' });
+    }
+    // A backend that threw: the responder's `internal`, retry after reading state.
+    if (!was && r < 0.31) return refuse(frame.reqId, { code: 'internal', message: 'threw', retry: 'afterState' });
+    return okFor(db, frame);
+  }
+
+  function statusFor(db: XDb, ref: HostOperationRef): HostOperationStatus {
+    if (ref.op === 'createSession') return db.recorded.has(ref.requestId) ? { ...ref, recorded: true, sessionId: `S-${ref.requestId}` } : { ...ref, recorded: false };
+    if (ref.op === 'submitPrompt') return db.recorded.has(ref.promptId) ? { ...ref, recorded: true, status: 'queued' } : { ...ref, recorded: false };
+    const record = db.recorded.get(ref.answerId);
+    if (!record) return { ...ref, outcome: 'notRecorded' };
+    return record.closed ? { ...ref, outcome: 'closedWithoutThisAnswer', decisionState: 'answered' } : { ...ref, outcome: 'applied', decisionState: 'answered' };
+  }
+
+  function hostState(conn: XConn, sessionId: string): HostSessionState {
+    conn.db.rev += 1;
+    return state(sessionId, conn.db.rev, { epoch: X_EPOCH, bootId: conn.bootId });
+  }
+
+  function pageReply(conn: XConn, frame: AnyFrame): HostFrame {
+    const all = conn.db.rows.get(frame.sessionId);
+    if (!all) return { type: 'unavailable', reqId: frame.reqId, sessionId: frame.sessionId, reason: 'unknownSession' } as HostFrame;
+    const headSeq = all.at(-1)!.seq;
+    if (frame.type === 'pull') {
+      const after = all.filter((r) => r.seq > frame.cursor);
+      const messages = after.slice(0, X_PAGE_LIMIT);
+      const hasNewer = after.length > X_PAGE_LIMIT;
+      const sub = conn.subs.get(frame.sessionId);
+      if (sub && !hasNewer) { sub.live = true; sub.lastDelivered = messages.at(-1)?.seq ?? frame.cursor; }
+      return { ...page(frame.reqId, frame.sessionId, messages, { epoch: X_EPOCH, prevSeq: frame.cursor, hasNewer, headSeq }) };
+    }
+    const have = frame.have as { epoch: string; headSeq: number; headCreatedAt: number } | undefined;
+    const anchored = have && have.epoch === X_EPOCH && all.some((r) => r.seq === have.headSeq && r.createdAt === have.headCreatedAt);
+    let messages: HostTranscriptEntry[];
+    let extra: Partial<HostPageFrame>;
+    if (anchored) {
+      const after = all.filter((r) => r.seq > have.headSeq);
+      messages = after.slice(0, X_PAGE_LIMIT);
+      extra = { prevSeq: have.headSeq, hasNewer: after.length > X_PAGE_LIMIT };
+    } else {
+      messages = all.slice(-X_PAGE_LIMIT);
+      extra = { prevSeq: all[all.length - messages.length - 1]?.seq ?? 0, hasOlder: all.length > messages.length, reset: Boolean(have) };
+    }
+    conn.subs.set(frame.sessionId, { live: !extra.hasNewer, lastDelivered: messages.at(-1)?.seq ?? extra.prevSeq ?? 0 });
+    return { ...page(frame.reqId, frame.sessionId, messages, { epoch: X_EPOCH, headSeq, ...extra }), ...(chance(0.5) ? { state: hostState(conn, frame.sessionId) } : {}) };
+  }
+
+  function commitRow(db: XDb, sessionId: string): void {
+    const all = db.rows.get(sessionId)!;
+    const next = row(all.at(-1)!.seq + 1);
+    all.push(next);
+    note(`host ${db.hostId} commits ${sessionId} row ${next.seq}`);
+    for (const conn of conns) {
+      const sub = conn.subs.get(sessionId);
+      if (conn.db !== db || conn.host.closed || !sub?.live) continue;
+      const prevSeq = sub.lastDelivered;
+      sub.lastDelivered = next.seq;
+      conn.host.send({ type: 'live', sessionId, epoch: X_EPOCH, messages: all.filter((r) => r.seq > prevSeq), prevSeq, headSeq: next.seq } as HostFrame);
+    }
+  }
+
+  function answer(conn: XConn, frame: AnyFrame, good: boolean): void {
+    let out: HostFrame;
+    if (frame.type === 'hello') {
+      if (!good && chance(0.02)) {
+        // As the responder does it: the refusal, then the pipe closed right behind it.
+        const action = pick(['updateHost', 'updateClient'] as const);
+        note(`host ${conn.n} refuses hello: ${action}`);
+        refusedHello = action;
+        conn.host.send(refuse(frame.reqId, { hostRange: { min: 1, max: 1 }, action, code: 'protocolUnsupported', message: 'no overlap', retry: 'never' }));
+        conn.held.length = 0;
+        conn.host.close({ code: 'protocolUnsupported' });
+        return;
+      }
+      out = helloReply(frame.reqId, { hostId: conn.db.hostId, bootId: conn.bootId, epoch: X_EPOCH });
+    } else if (isOp(frame)) {
+      out = opReply(conn.db, frame, good);
+    } else if (frame.type === 'getOperationStatus') {
+      out = !good && chance(0.25) ? busyReply(frame.reqId) : reply(frame.reqId, { results: (frame.ops as HostOperationRef[]).map((ref) => statusFor(conn.db, ref)) });
+    } else if (frame.type === 'open' || frame.type === 'pull') {
+      out = pageReply(conn, frame);
+    } else {
+      out = reply(frame.reqId, { sessions: [] });
+    }
+    const o = out as AnyFrame;
+    if (isOp(frame) && o.type === 'reply' && !o.ok && o.error.code === 'busy') busyWait.add(opId(frame));
+    note(`host ${conn.n} answers ${frame.type}${isOp(frame) ? ` ${opId(frame)}` : ''}: ${o.type === 'reply' ? (o.ok ? 'ok' : o.error.code) : o.type}${o.type === 'page' ? ` [${o.messages.map((r: HostTranscriptEntry) => r.seq).join(',')}]${o.hasNewer ? ' hasNewer' : ''}` : ''}`);
+    conn.host.send(out);
+    // A page that reaches the head, with a live frame right behind it.
+    if (o.type === 'page' && conn.subs.get(o.sessionId)?.live && chance(good ? 0.1 : 0.4)) commitRow(conn.db, o.sessionId);
+    // A reply with the pipe closing right behind it, in the same tick.
+    if (!good && chance(0.05)) closeFromHost(conn);
+  }
+
+  function acceptConnect(): void {
+    const waiter = connects.shift()!;
+    const pair = createMemoryPipePair();
+    const conn: XConn = { n: conns.length + 1, db: serving, bootId: bootName(serving), host: pair.host, held: [], subs: new Map(), afterFrame: null };
+    pair.host.onFrame((frame) => {
+      if (frame.type === 'close') { conn.subs.delete((frame as { sessionId: string }).sessionId); return; }
+      conn.held.push(frame);
+    });
+    const raw = pair.client;
+    const wrapped: HostPipe = {
+      get closed() { return raw.closed; },
+      send(frame) { if (!raw.closed) onClientSend(conn, frame as unknown as AnyFrame); return raw.send(frame); },
+      onFrame: (cb) => {
+        const off = raw.onFrame(cb);
+        raw.onFrame((frame) => {
+          const hook = conn.afterFrame;
+          if (!hook || !hook.match(frame)) return;
+          conn.afterFrame = null;
+          hook.run();
+        });
+        return off;
+      },
+      onClose: (cb) => raw.onClose(cb),
+      close: (reason) => raw.close(reason),
+    };
+    conns.push(conn);
+    note(`connect ${conn.n} accepted on ${conn.bootId}`);
+    waiter.resolve(wrapped);
+  }
+
+  function closeFromHost(conn: XConn): void {
+    // Some held operations were processed and their replies lost.
+    for (const frame of conn.held as AnyFrame[]) if (isOp(frame) && chance(0.5)) okFor(conn.db, frame);
+    conn.held.length = 0;
+    const r = rng();
+    const world = r < 0.25 ? 'restart' : r < 0.3 ? 'replace' : 'drop';
+    if (world === 'restart') conn.db.boot += 1;
+    if (world === 'replace') serving = serving.hostId === 'host-b' ? dbs.get('host-c')! : dbs.get('host-b')!;
+    note(`host closes pipe ${conn.n} (${world})`);
+    if (chance(0.3)) conn.host.send({ type: 'error', code: 'badFrame', message: 'A line was not valid JSON.' } as HostFrame);
+    for (const other of conns) if (other === conn || (world === 'restart' && other.db === conn.db)) other.host.close({ code: 'closed' });
+  }
+
+  // ---- client-side checks at the moment of sending ----
+
+  function onClientSend(conn: XConn, frame: AnyFrame): void {
+    clientFrames += 1;
+    if (isOp(frame)) {
+      const id = opId(frame);
+      lastWire.set(id, ++seq);
+      busyWait.delete(id);
+      const prev = lastSentBoot.get(id);
+      if (prev && prev !== conn.bootId && !resendAllowed.has(id)) violate('resentAcrossBoots', `${id} was sent on ${prev}, then on ${conn.bootId} without Send again`);
+      lastSentBoot.set(id, conn.bootId);
+      resendAllowed.delete(id);
+      const home = origin.get(id)?.getBinding()?.hostId;
+      if (home !== undefined && home !== conn.db.hostId) violate('sentToOtherHost', `${id} from ${home}'s store sent to ${conn.db.hostId}`);
+      if (terminated.has(id)) violate('sentAfterOutcome', id);
+      const first = bodies.get(id);
+      if ((frame.type === 'submitPrompt' || frame.type === 'createSession') && first !== undefined && first !== bodyOf(frame)) violate('bodyReplaced', `${id} sent as ${bodyOf(frame)}, first given as ${first}`);
+    }
+    if ((frame.type === 'pull' || frame.type === 'open') && sessionOpen.get(frame.sessionId) !== true) violate('requestForClosedSession', `${frame.type} ${frame.sessionId}`);
+  }
+
+  // ---- the client ----
+
+  client = createHostClient({
+    connect: () => new Promise<HostPipe>((resolve, reject) => { connects.push({ resolve, reject }); }),
+    store: current,
+    client: { name: 'x', version: '0', instanceId: 'x' },
+    hostLabel: 'lab',
+    now: () => clock,
+    random: rng,
+    setTimer,
+    clearTimer,
+  });
+  const c = client;
+
+  let terminalSeen: string | null = null;
+  c.onEvent((event) => {
+    note(`  event ${describeEvent(event)}`);
+    if (terminalSeen === 'closed' || (terminalSeen === 'incompatible' && !(event.type === 'status' && event.status.state === 'closed'))) {
+      violate('eventAfterTerminal', `${describeEvent(event)} after ${terminalSeen}`);
+    }
+    if (event.type === 'status') {
+      const st = event.status;
+      if (st.state === 'closed' || st.state === 'incompatible') { terminalSeen = st.state; log.push(st.state === 'closed' ? { kind: 'closed' } : { kind: 'incompatible' }); }
+      if (st.state === 'ready') {
+        for (const entry of innerOf.get(current)!.listOutbox()) {
+          // An entry a person chose Send again for may wait in the send queue.
+          if (entry.state === 'pending' && entry.sentOnBootId !== null && entry.sentOnBootId !== st.binding.bootId && !resendAllowed.has(entry.id)) {
+            violate('readyBeforeReconciled', `${entry.id} sent on ${entry.sentOnBootId} unchecked at ready on ${st.binding.bootId}`);
+          }
+        }
+      }
+    }
+    if (event.type === 'outboxResolved' || event.type === 'outboxFailed' || event.type === 'outboxNeedsUser') {
+      const id = event.entry.id;
+      if (terminated.has(id)) violate('outcomeAfterOutcome', `${event.type} for ${id}`);
+      if (event.type !== 'outboxNeedsUser') terminated.add(id);
+      log.push({ kind: 'outbox', id, event });
+      const result = event.type === 'outboxResolved' ? event.result as { outcome?: string; decisionId?: string; answerId?: string } : null;
+      if (result?.decisionId && result.answerId && (result.outcome === 'applied' || result.outcome === 'appliedUnconfirmed')) {
+        // Decisions belong to a host: a replaced host's d1 is another decision.
+        const key = `${innerOf.get(current)!.getBinding()?.hostId}:${result.decisionId}`;
+        const other = appliedAnswer.get(key);
+        if (other !== undefined && other !== result.answerId) violate('twoAnswersApplied', `${key}: ${other} and ${result.answerId}`);
+        appliedAnswer.set(key, result.answerId);
+      }
+    }
+    if (event.type === 'transcript' && sessionOpen.get(event.sessionId) !== true) violate('transcriptForClosedSession', event.sessionId);
+    if (event.type === 'paused') sessionOpen.set(event.sessionId, false);
+    if (event.type === 'unavailable') unavailable.add(event.sessionId);
+  });
+
+  function judge(caller: XCaller): void {
+    const s = caller.settled!;
+    const shown = s.ok ? `resolved ${JSON.stringify(s.value)}` : `rejected ${s.error?.name}: ${s.error?.message}`;
+    const bad = (why: string) => violate('wrongOutcome', `${caller.label} ${shown}; ${why}`);
+    if (caller.terminalAtCall) { if (s.ok) bad('called on a terminal client'); return; }
+    if (caller.op === 'request' || caller.op === 'whenReady') return;
+    const e = s.error;
+    // An id reused for another body is refused; a repeat of an entry that needs
+    // the person is told so at once. Anything else about a reuse is a join.
+    const conflictRefusal = !s.ok && /different request/.test(e?.message ?? '');
+    if (caller.reuse === 'conflict') { if (!conflictRefusal) bad('expected the conflicting reuse to be refused'); return; }
+    if (conflictRefusal) { bad('refused as a conflict'); return; }
+    if (caller.reuse && caller.reuse !== 'pending') {
+      // Told at once what the entry already says; an answer gets it as its outcome.
+      if (caller.op === 'answer') {
+        const outcome = (s.value as { outcome?: string } | undefined)?.outcome;
+        if (!s.ok || outcome !== (caller.reuse === 'notConfirmed' ? 'notConfirmed' : 'notRecorded')) bad(`expected the entry's ${caller.reuse} outcome`);
+        return;
+      }
+      if (s.ok || e?.name !== 'HostOutboxUnconfirmedError' || e.state !== caller.reuse) bad(`expected the entry's ${caller.reuse} refusal`);
+      return;
+    }
+    // Refused at the call; seen a microtask later, possibly after other facts.
+    if (!s.ok && (e?.name === 'HostOutboxFullError' || e?.message?.startsWith('No outbox entry') || e?.reason?.code === 'notConnected')) return;
+    const fact = log.slice(caller.at, s.at).find((f) => f.kind !== 'outbox' || f.id === caller.id);
+    if (!fact) {
+      // A status read that failed, with nothing else settling the entry meanwhile.
+      const readFailed = caller.op === 'checkStatus' && (e?.name === 'HostConnectionLostError' || e?.name === 'HostRequestError');
+      if (s.ok || !readFailed) bad('no outcome event preceded it');
+      return;
+    }
+    if (fact.kind === 'closed') { if (s.ok || e?.name !== 'HostConnectionLostError' || e.reason?.code !== 'closed') bad('expected closed'); return; }
+    if (fact.kind === 'incompatible') { if (s.ok || e?.name !== 'HostConnectionLostError') bad('expected incompatible'); return; }
+    if (fact.kind === 'replaced') { if (s.ok || e?.state !== 'hostReplaced') bad('expected hostReplaced'); return; }
+    const event = fact.event;
+    if (event.type === 'outboxResolved') { if (!s.ok || !isDeepStrictEqual(s.value, event.result)) bad(`expected ${JSON.stringify(event.result)}`); return; }
+    if (event.type === 'outboxFailed') { if (s.ok || e?.name !== 'HostRequestError' || e.error?.code !== event.error.code) bad(`expected failure ${event.error.code}`); return; }
+    if (event.entry.op === 'answerDecision') {
+      const outcome = (s.value as { outcome?: string } | undefined)?.outcome;
+      if (!s.ok || (outcome !== 'notConfirmed' && outcome !== 'notRecorded')) bad('expected a needs-user outcome');
+      return;
+    }
+    const want = event.entry.state === 'notConfirmed' ? 'notConfirmed' : 'needsUser';
+    if (s.ok || e?.name !== 'HostOutboxUnconfirmedError' || e.state !== want) bad(`expected ${want}`);
+  }
+
+  function track(op: XOp, run: () => Promise<unknown>, id?: string, reuse?: XCaller['reuse']): void {
+    const caller: XCaller = { label: `${op}${id ? ` ${id}` : ''} (step ${step})`, op, id, at: log.length, terminalAtCall: terminal() !== null, ...(reuse ? { reuse } : {}) };
+    callers.push(caller);
+    let promise: Promise<unknown>;
+    try { promise = run(); } catch (error) { violate('threw', `${caller.label}: ${String(error)}`); return; }
+    promise.then(
+      (value) => { caller.settled = { ok: true, value, at: log.length }; judge(caller); },
+      (error) => {
+        caller.settled = { ok: false, error, at: log.length };
+        // Refused at the call: that Send again sends nothing.
+        const refusedAtCall = caller.terminalAtCall || error?.message?.startsWith('No outbox entry') || error?.reason?.code === 'notConnected';
+        if (op === 'sendAgain' && id && refusedAtCall) resendAllowed.delete(id);
+        judge(caller);
+      },
+    );
+  }
+
+  // Mostly what a person would be shown Send again or Check status for.
+  const pickEntry = (): string | null => {
+    const entries = innerOf.get(current)!.listOutbox();
+    const waiting = entries.filter((entry) => entry.state !== 'pending').map((entry) => entry.id);
+    if (waiting.length > 0 && chance(0.6)) return pick(waiting);
+    if (entries.length > 0 && chance(0.85)) return pick(entries).id;
+    return terminated.size > 0 ? pick([...terminated]) : null;
+  };
+  /** An id of this op still in the outbox, to submit again: mostly the same body, sometimes another. */
+  const reusable = (op: OutboxEntry['op']) => innerOf.get(current)!.listOutbox().filter((entry) => entry.op === op && bodies.has(entry.id));
+  const doSubmit = () => {
+    const again = reusable('submitPrompt');
+    let id: string;
+    let sessionId = pick(['s1', 's2']);
+    let text = 'x';
+    let reuse: XCaller['reuse'];
+    if (again.length > 0 && chance(0.25)) {
+      const entry = pick(again);
+      id = entry.id;
+      const request = entry.request as { sessionId: string; text: string };
+      sessionId = request.sessionId;
+      text = chance(0.8) ? request.text : `${request.text}!`;
+      reuse = text === request.text ? entry.state : 'conflict';
+    } else {
+      id = `p${++idSeq}`;
+      origin.set(id, innerOf.get(current)!);
+      bodies.set(id, `submit ${sessionId} ${text}`);
+    }
+    note(`submitPrompt ${id}${reuse ? ` (again, ${reuse})` : ''}`);
+    track('submit', () => c.submitPrompt({ sessionId, text, promptId: id }), id, reuse);
+  };
+  const doCreate = () => {
+    const again = reusable('createSession');
+    let id: string;
+    let projectId = 'prj';
+    let reuse: XCaller['reuse'];
+    if (again.length > 0 && chance(0.25)) {
+      const entry = pick(again);
+      id = entry.id;
+      projectId = chance(0.8) ? (entry.request as { projectId: string }).projectId : 'prj-other';
+      reuse = projectId === (entry.request as { projectId: string }).projectId ? entry.state : 'conflict';
+    } else {
+      id = `c${++idSeq}`;
+      origin.set(id, innerOf.get(current)!);
+      bodies.set(id, `create ${projectId}`);
+    }
+    note(`createSession ${id}${reuse ? ` (again, ${reuse})` : ''}`);
+    track('create', () => c.createSession({ requestId: id, projectId, provider: 'claude-code' } as never), id, reuse);
+  };
+  const doSendAgain = (target?: string) => {
+    const id = target ?? pickEntry();
+    if (!id) return;
+    note(`sendAgain ${id}`);
+    resendAllowed.add(id);
+    track('sendAgain', () => c.sendAgain(id), id);
+  };
+  const doOpen = (sessionId: string) => { note(`openSession ${sessionId}`); sessionOpen.set(sessionId, true); unavailable.delete(sessionId); c.openSession(sessionId); };
+  const doCloseSession = (sessionId: string) => { note(`closeSession ${sessionId}`); sessionOpen.set(sessionId, false); c.closeSession(sessionId); };
+  const doClose = () => { note('close'); c.close(); };
+  const doConfirm = () => {
+    const next = watch(createMemoryHostClientStore());
+    note('confirmReplacedHost');
+    current = next;
+    log.push({ kind: 'replaced' });
+    c.confirmReplacedHost(next);
+  };
+
+  // Half the seeds call back into the client from inside events: more often
+  // inside status changes, where a transition is most likely half done.
+  if (chance(0.5)) {
+    note('listener calls back into the client');
+    c.onEvent((event) => {
+      const transition = event.type === 'status' || event.type === 'hostRestarted' || event.type === 'epochChanged';
+      // A person pressing Send again the moment an entry needs them is the
+      // likeliest re-entry; give it its own weight.
+      const needsUser = event.type === 'outboxNeedsUser';
+      if (!chance(transition ? 0.3 : needsUser ? 0.5 : 0.12)) return;
+      const act = needsUser && chance(0.7) ? 'sendAgain' : pick(['close', 'sendAgain', 'sendAgain', 'closeSession', 'openSession', 'submit']);
+      note(`  listener ${act} inside ${describeEvent(event)}`);
+      const sessionId = 'sessionId' in event ? event.sessionId : pick(['s1', 's2']);
+      if (act === 'close') doClose();
+      else if (act === 'sendAgain') doSendAgain('entry' in event ? event.entry.id : undefined);
+      else if (act === 'closeSession') doCloseSession(sessionId);
+      else if (act === 'openSession') doOpen(sessionId);
+      else doSubmit();
+    });
+  }
+
+  function checkStep(): void {
+    // A host that refused hello is shown as that refusal, never retried.
+    if (refusedHello) {
+      const shown = c.status();
+      if (shown.state !== 'closed' && !(shown.state === 'incompatible' && shown.action === refusedHello)) violate('refusalNotShown', `${refusedHello} refused, status ${JSON.stringify(shown)}`);
+    }
+    for (const id of terminated) {
+      if (origin.get(id)?.listOutbox().some((entry) => entry.id === id)) violate('resurrected', `${id} is back in the outbox after its outcome`);
+    }
+    if (c.status().state === 'closed' && liveTimers().length > 0) violate('timerAfterClose', liveTimers().map((t) => `${t.ms} ms`).join(', '));
+    for (const caller of callers) if (caller.terminalAtCall && !caller.settled) violate('terminalAcceptedWork', `${caller.label} is still waiting`);
+    const inner = innerOf.get(current)!;
+    if (inner.listOutbox().length > 100) violate('outboxOverBound', String(inner.listOutbox().length));
+    // On a ready client with a live connection, an entry made due to send
+    // (new, or Send again) has gone out, unless the send limit holds it back.
+    const conn = conns.at(-1);
+    if (c.status().state === 'ready' && conn && !conn.host.closed) {
+      const inFlight = (conn.held as AnyFrame[]).filter((frame) => isOp(frame)).length;
+      for (const entry of inner.listOutbox()) {
+        if (entry.state !== 'pending' || inFlight >= 16) continue;
+        if (busyWait.has(entry.id) && liveTimers().some((t) => t.ms === 1_000)) continue;
+        const due = dueAt.get(entry.id) ?? 0;
+        if (due > (lastWire.get(entry.id) ?? 0) && !(conn.held as AnyFrame[]).some((frame) => isOp(frame) && opId(frame) === entry.id)) {
+          violate('notSent', `${entry.id} is due on a ready connection and was not sent`);
+        }
+      }
+    }
+    const db = dbs.get(inner.getBinding()?.hostId ?? '');
+    if (!db) return;
+    for (const [sessionId, all] of db.rows) {
+      const range = inner.getRange(sessionId);
+      if (!range || range.rows.length === 0) continue;
+      const have = range.rows.map((r) => r.seq);
+      const want = all.filter((r) => r.seq >= have[0] && r.seq <= range.cursor).map((r) => r.seq);
+      if (!isDeepStrictEqual(have, want)) violate('rangeHasHole', `${sessionId} holds [${have}] of [${want}]`);
+    }
+  }
+
+  // ---- the run ----
+
+  c.start();
+  if (chance(0.6)) doOpen('s1');
+  for (step = 1; step <= steps; step++) {
+    for (const conn of conns) if (conn.host.closed) conn.held.length = 0;
+    const live = conns.filter((conn) => !conn.host.closed);
+    const held = live.filter((conn) => conn.held.length > 0);
+    const subscribed = live.filter((conn) => conn.subs.size > 0);
+    const st = c.status().state;
+    const options: Array<[number, () => void]> = [];
+    if (connects.length > 0) {
+      options.push([4, acceptConnect]);
+      options.push([1, () => { note('connect fails'); connects.shift()!.reject(new Error('refused')); }]);
+      options.push([0.05, () => {
+        note('connect fails: framing');
+        connects.shift()!.reject(Object.assign(new Error('newer'), { name: 'HostFramingError', failure: { code: 'framingUnsupported', framing: 9, action: 'updateClient', message: 'newer' } }));
+      }]);
+    }
+    if (held.length > 0) {
+      options.push([6, () => {
+        const conn = pick(held);
+        // Control replies come back in any order. The host serves open and
+        // pull synchronously, so on one connection those keep their order.
+        let index = Math.floor(rng() * conn.held.length);
+        const transcript = (frame: HostFrame) => frame.type === 'open' || frame.type === 'pull';
+        if (transcript(conn.held[index])) index = conn.held.findIndex(transcript);
+        answer(conn, conn.held.splice(index, 1)[0], false);
+      }]);
+      // Two host frames back to back, or a reply and a client action right
+      // after the client handled it: no microtask drain between them, so the
+      // second lands before the first reply's continuation runs.
+      options.push([2, () => {
+        const conn = pick(held);
+        const frame = conn.held.shift()! as AnyFrame;
+        const r = rng();
+        if (r < 0.45) {
+          const act = pick(['close', 'sendAgain', 'checkStatus', 'submit', 'closeSession'] as const);
+          note(`(then ${act} right after the client takes this reply)`);
+          conn.afterFrame = {
+            match: (f) => (f as AnyFrame).reqId === frame.reqId,
+            run: () => {
+              note(`  ${act} right after the reply to ${frame.type}`);
+              const target = isOp(frame) ? opId(frame) : undefined;
+              if (act === 'close') doClose();
+              else if (act === 'sendAgain') doSendAgain(target);
+              else if (act === 'checkStatus') { const id = target ?? pickEntry(); if (id) { note(`checkStatus ${id}`); track('checkStatus', () => c.checkStatus(id), id); } }
+              else if (act === 'submit') doSubmit();
+              else doCloseSession(pick(['s1', 's2']));
+            },
+          };
+          answer(conn, frame, false);
+          return;
+        }
+        answer(conn, frame, false);
+        if (conn.host.closed) return;
+        const sessions = [...conn.subs.keys()];
+        if (r < 0.65 && conn.held.length > 0) { note('(and right behind it)'); answer(conn, conn.held.shift()!, false); }
+        else if (r < 0.85) { const sessionId = sessions.length > 0 ? pick(sessions) : 's1'; note(`(and right behind it) host pushes state ${sessionId}`); conn.host.send({ type: 'sessionState', state: hostState(conn, sessionId) } as HostFrame); }
+        else if (r < 0.93 && sessions.length > 0) { const sessionId = pick(sessions); note(`(and right behind it) host evicts ${sessionId}`); conn.subs.delete(sessionId); conn.host.send({ type: 'paused', sessionId } as HostFrame); }
+        else { note('(and right behind it)'); closeFromHost(conn); }
+      }]);
+    }
+    if (live.length > 0) {
+      options.push([1, () => { const db = pick(live).db; commitRow(db, pick([...db.rows.keys()])); }]);
+      options.push([0.8, () => closeFromHost(pick(live))]);
+    }
+    if (subscribed.length > 0) {
+      options.push([0.4, () => { const conn = pick(subscribed); const sessionId = pick([...conn.subs.keys()]); note(`host pushes state ${sessionId}`); conn.host.send({ type: 'sessionState', state: hostState(conn, sessionId) } as HostFrame); }]);
+      options.push([0.3, () => { const conn = pick(subscribed); const sessionId = pick([...conn.subs.keys()]); note(`host evicts ${sessionId}`); conn.subs.delete(sessionId); conn.host.send({ type: 'paused', sessionId } as HostFrame); }]);
+    }
+    if (liveTimers().length > 0) options.push([2, fireNextTimer]);
+    options.push([0.3, () => { clock += 10 * 60_000; note('clock +10 min'); }]);
+    options.push([1, doSubmit]);
+    options.push([0.4, doCreate]);
+    options.push([0.6, () => {
+      // The same answer again, in any state: it joins a pending entry, and an
+      // entry that needs the person keeps its boot stamp and is not sent.
+      const answers = innerOf.get(current)!.listOutbox().filter((entry) => entry.op === 'answerDecision');
+      const again = answers.length > 0 && chance(0.4) ? pick(answers) : null;
+      const id = again ? again.id : `a${++idSeq}`;
+      if (!again) origin.set(id, innerOf.get(current)!);
+      note(`answerDecision ${id}${again ? ` (same answer again, ${again.state})` : ''}`);
+      const decisionId = again ? (again.request as { decisionId: string }).decisionId : pick(['d1', 'd1', 'd2']);
+      track('answer', () => c.answerDecision({ sessionId: 's1', decisionId, answerId: id, answer: { type: 'decline' } }), id, again?.state);
+    }]);
+    options.push([1, () => doSendAgain()]);
+    options.push([0.8, () => { const id = pickEntry(); if (!id) return; note(`checkStatus ${id}`); track('checkStatus', () => c.checkStatus(id), id); }]);
+    options.push([0.5, () => doOpen(pick(['s1', 's2']))]);
+    options.push([0.3, () => doCloseSession(pick(['s1', 's2']))]);
+    options.push([0.2, () => { note('request listSessions'); track('request', () => c.request({ type: 'listSessions' })); }]);
+    options.push([0.2, () => { note('whenReady'); track('whenReady', () => c.whenReady()); }]);
+    options.push([0.04, doClose]);
+    if (st === 'replacedHost') options.push([2, doConfirm]);
+    if (st === 'unreachable') options.push([2, () => { note('retry'); c.retry(); }]);
+    let roll = rng() * options.reduce((sum, [weight]) => sum + weight, 0);
+    const chosen = options.find(([weight]) => (roll -= weight) < 0) ?? options[options.length - 1];
+    chosen[1]();
+    await drain();
+    checkStep();
+  }
+
+  // Quiescence: no more faults; answer everything well and let timers run.
+  note('-- quiescence --');
+  let retried = 0;
+  let confirmed = 0;
+  let quiet = false;
+  for (let i = 0; i < 600 && !quiet; i++, step++) {
+    for (const conn of conns) if (conn.host.closed) conn.held.length = 0;
+    const conn = conns.find((candidate) => candidate.held.length > 0);
+    const st = c.status().state;
+    if (connects.length > 0) acceptConnect();
+    else if (conn) answer(conn, conn.held.shift()!, true);
+    else if (liveTimers().length > 0) fireNextTimer();
+    else if (st === 'unreachable' && retried++ < 3) { note('retry'); c.retry(); }
+    else if (st === 'replacedHost' && confirmed++ < 3) doConfirm();
+    else quiet = true;
+    await drain();
+    checkStep();
+  }
+  const st = c.status().state;
+  if (!quiet) violate('notQuiescent', `still busy as ${st}`);
+  if (clientFrames > 40 * steps) violate('unbounded', `${clientFrames} frames`);
+  if (st === 'ready' || st === 'closed' || st === 'incompatible') {
+    for (const caller of callers) if (!caller.settled) violate('callerNeverSettled', `${caller.label} with the client ${st}`);
+  }
+  if (st === 'ready') {
+    const inner = innerOf.get(current)!;
+    for (const entry of inner.listOutbox()) if (entry.state === 'pending') violate('strandedEntry', `${entry.id} pending on a quiet, ready client`);
+    const db = dbs.get(inner.getBinding()!.hostId)!;
+    for (const [sessionId, open] of sessionOpen) {
+      if (!open || unavailable.has(sessionId) || !db.rows.has(sessionId)) continue;
+      const head = db.rows.get(sessionId)!.at(-1)!.seq;
+      if (inner.getRange(sessionId)?.cursor !== head) violate('transcriptBehind', `${sessionId} at ${inner.getRange(sessionId)?.cursor} of ${head}`);
+    }
+  }
+  note(`-- end: ${st}`);
+  if (process.env.HOST_CLIENT_EXPLORE_TRACE === String(seed) || process.env.HOST_CLIENT_EXPLORE_TRACE === 'all') console.log(`== seed ${seed}\n${trace.join('\n')}`);
+  return { violations, trace };
+}
+
+function exploreReport(failures: Array<{ seed: number; violations: XViolation[]; trace: string[] }>): string {
+  const firstByKind = new Map<string, { seed: number; step: number; detail: string; trace: string[] }>();
+  const seedsByKind = new Map<string, number[]>();
+  for (const run of failures) {
+    for (const v of run.violations) {
+      seedsByKind.set(v.kind, [...new Set([...(seedsByKind.get(v.kind) ?? []), run.seed])]);
+      const best = firstByKind.get(v.kind);
+      if (!best || v.step < best.step) firstByKind.set(v.kind, { seed: run.seed, step: v.step, detail: v.detail, trace: run.trace });
+    }
+  }
+  const lines: string[] = [];
+  if (process.env.HOST_CLIENT_EXPLORE_ALL) for (const run of failures) for (const v of run.violations) lines.push(`ALL ${run.seed} ${v.step} ${v.kind}: ${v.detail}`);
+  for (const [kind, first] of firstByKind) {
+    lines.push(`== ${kind}: seeds ${seedsByKind.get(kind)!.join(',')}`);
+    lines.push(`   seed ${first.seed}, step ${first.step}: ${first.detail}`);
+    const end = first.trace.findIndex((line) => line.includes(`!! ${kind}: ${first.detail}`));
+    lines.push(...first.trace.slice(0, end + 1).map((line) => `   | ${line}`));
+  }
+  return lines.join('\n');
+}
+
+describe('interleaving explorer', () => {
+  // The two defects below need more than the committed seed count to reach
+  // (seeds 597 and 1041, and 176, on the client before the restructure).
+
+  /** Every event delivered after the first `closed` status. */
+  async function eventsAfterCloseOn(trigger: HostClientEvent['type'] | 'ready', bootBefore: string) {
+    const store = createMemoryHostClientStore();
+    store.setBinding({ hostId: ids.hostId, hostName: 'lab', epoch: ids.epoch, bootId: bootBefore, protocol: 1 });
+    // Sent the most times the bound allows on this boot: the pass marks it not confirmed.
+    store.putOutbox({ ...outboxEntry(1, 'boot-1'), sends: 5 });
+    const host = scriptedHost(() => {});
+    const timers = manualTimers();
+    const c = makeClient(async () => host.pair.client, { store, setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    const after: string[] = [];
+    let closed = false;
+    c.client.onEvent((event) => {
+      if (closed) after.push(event.type === 'status' ? `status ${event.status.state}` : event.type);
+      if (event.type === 'status' && event.status.state === 'closed') closed = true;
+      if ((trigger === 'ready' ? event.type === 'status' && event.status.state === 'ready' : event.type === trigger)) c.client.close();
+    });
+    c.client.start();
+    await settle();
+    return { after, status: c.client.status().state };
+  }
+
+  it('a listener that closes the client on ready or hostRestarted ends it there', async () => {
+    expect(await eventsAfterCloseOn('ready', 'boot-1')).toEqual({ after: [], status: 'closed' });
+    expect(await eventsAfterCloseOn('hostRestarted', 'boot-0')).toEqual({ after: [], status: 'closed' });
+  });
+
+  it('Check status adopts the outcome of a Send again that settled while its read was out', async () => {
+    let heldStatus: { reqId: string; pipe: HostPipe } | null = null;
+    const host = scriptedHost((frame, pipe) => {
+      const { reqId, promptId } = frame as unknown as { reqId: string; promptId: string };
+      if (frame.type === 'getOperationStatus') heldStatus = { reqId, pipe };
+      if (frame.type === 'submitPrompt') pipe.send({ type: 'reply', reqId, ok: true, result: { promptId, status: 'queued', duplicate: false } });
+    });
+    const store = createMemoryHostClientStore();
+    store.setBinding({ hostId: ids.hostId, hostName: 'lab', epoch: ids.epoch, bootId: ids.bootId, protocol: 1 });
+    store.putOutbox({ ...outboxEntry(1, ids.bootId), sends: 5, state: 'notConfirmed', message: 'Not confirmed by lab.' });
+    const c = makeClient(async () => host.pair.client, { store });
+    c.client.start();
+    await c.client.whenReady();
+    const checked = c.client.checkStatus('p1');
+    await settle();
+    await expect(c.client.sendAgain('p1')).resolves.toEqual({ promptId: 'p1', status: 'queued', duplicate: false });
+    // The read was sent before the resend: its "no record" is older than the outcome.
+    heldStatus!.pipe.send({ type: 'reply', reqId: heldStatus!.reqId, ok: true, result: { results: [{ op: 'submitPrompt', sessionId: 's1', promptId: 'p1', recorded: false }] } });
+    await expect(checked).resolves.toEqual({ promptId: 'p1', status: 'queued', duplicate: false });
+    await settle();
+    expect(store.listOutbox()).toEqual([]);
+    expect(c.events.filter((event) => event.type === 'outboxNeedsUser')).toEqual([]);
+  });
+
+  it('holds the client invariants on every seed', async () => {
+    const seeds = Number(process.env.HOST_CLIENT_EXPLORE_SEEDS ?? 80);
+    const failures: Array<{ seed: number; violations: XViolation[]; trace: string[] }> = [];
+    for (let seed = 1; seed <= seeds; seed++) {
+      const run = await explore(seed, Number(process.env.HOST_CLIENT_EXPLORE_STEPS ?? 50));
+      if (run.violations.length > 0) failures.push({ seed, ...run });
+    }
+    expect(exploreReport(failures)).toBe('');
+  }, 60_000);
+});

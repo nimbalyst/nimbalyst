@@ -1,0 +1,1745 @@
+/**
+ * The client side of host session operations: connect, check `hello`, run
+ * requests with timeouts, keep an outbox under the resend rule, and keep a
+ * cached transcript range current with the `prevSeq` guard.
+ *
+ * The resend rule is the part that is easy to get backwards. An outbox entry
+ * remembers the `bootId` of the connection it was sent on. On a new connection
+ * to the SAME boot, it is resent with the same idempotency key and the host's
+ * durable dedupe decides. On a connection to a DIFFERENT boot it is never
+ * resent: the client asks `getOperationStatus` and, when the host has no
+ * record, waits for the user to choose "Send again". A restore or snapshot
+ * always implies a restart, so this can never resend automatically into a
+ * database that may have lost the record of the original. `stop` and
+ * `cancelPrompt` are never resent at all. Answers to decisions follow the same
+ * rule: the answer id is minted once, before the first send, and a later boot
+ * is asked what became of it.
+ *
+ * Every repeat is bounded and ends in a visible state: one connect attempt
+ * for 30 seconds; reconnect for 30 minutes, counted until a connection has
+ * also finished its outbox pass and transcript repair (a route that answers
+ * hello and then fails is still failing); same-boot resend on 5 sends; 100
+ * unconfirmed entries drained 16 at a time; a catch-up pull to a fixed head
+ * plus 10 pages or 10 minutes, then that session is paused. No bound applies
+ * to a person answering a decision.
+ *
+ * Pages and live frames for a session are applied in the frame listener, in
+ * pipe order, never in a later continuation: a live frame that arrives right
+ * behind a page (both lines in one byte chunk, or a reset to another epoch)
+ * finds the range that page installed.
+ *
+ * How the client stays consistent while many flows interleave:
+ *
+ * - Every change of state is a synchronous `transition`: client state, the
+ *   store, the waiting callers and the outbox send queue reach their new
+ *   state first, and the events raised are delivered to listeners only after
+ *   it returns. A listener that calls back into the client starts the next
+ *   transition; it never sees or interrupts one half done. Transitions wrap
+ *   every public method that changes anything, the frame and close
+ *   listeners, every timer, connect-attempt settlement, and every
+ *   continuation after an await that changes anything. Only reads (`status`,
+ *   `range`) and listener registration run outside one.
+ * - Every outbox write is stamped (`putEntry`, `removeEntry`), and the store
+ *   has a generation. Every outbox outcome applied after an await (a send's
+ *   reply, restart reconciliation, a Check status read) goes through one
+ *   check, `commitTarget`: the client is not terminal, the reply arrived while
+ *   its connection scope owned the connection (recorded in the frame
+ *   listener), and the entry is still the one the work captured. A stale
+ *   reply or status read cannot overwrite newer state, and no outbox outcome
+ *   is applied after `close()`. Other continuations have their own narrower
+ *   checks: a failed Check status read settles only its own waiter, and only
+ *   while the client is not terminal; connect and deadline continuations
+ *   check the terminal state and their attempt; `request` and
+ *   `getOperationStatus` hand the reply to their caller and write nothing;
+ *   transcript pages are applied in the frame listener, and catch-up
+ *   continuations check the scope and the open token before the next pull.
+ * - A send in the outbox queue belongs to one entry life and is retired
+ *   inside the transition that settles it. An id is an operation's
+ *   idempotency key: repeating the same operation under it joins its entry,
+ *   and a different operation under it is refused (`repeatOf`).
+ * - `close()` and an incompatible host set one terminal state, checked first
+ *   by every public entry point; the connect attempt and its deadline belong
+ *   to the client and end with it.
+ * - The client's own sends on a connection (hello, reconciliation, the outbox,
+ *   catch-up) go through `sendOnScope`. The public status becomes `ready` only
+ *   after entries sent to an earlier boot are reconciled, so no public call
+ *   can race that pass.
+ *
+ * Storage is injected so the desktop, a phone and a test can each persist the
+ * route binding, outbox and ranges their own way. One store holds one host's
+ * data: confirming a replaced host switches to a separate store, and the old
+ * host's binding, ranges and outbox stay in the old one.
+ */
+
+import {
+  HOST_CLIENT_BUSY_RETRY_MS,
+  HOST_CLIENT_CATCH_UP_DEADLINE_MS,
+  HOST_CLIENT_CATCH_UP_TAIL_PAGES,
+  HOST_CLIENT_CONNECT_TIMEOUT_MS,
+  HOST_CLIENT_CONTROL_TIMEOUT_MS,
+  HOST_CLIENT_MAX_OUTBOX,
+  HOST_CLIENT_OUTBOX_CONCURRENCY,
+  HOST_CLIENT_MAX_RESEND_CONNECTIONS,
+  HOST_CLIENT_PAGE_TIMEOUT_MS,
+  HOST_CLIENT_RECONNECT_GIVE_UP_MS,
+  HOST_CLIENT_RECONNECT_MAX_MS,
+  HOST_CLIENT_RECONNECT_MIN_MS,
+  HOST_CLIENT_STATUS_READ_ATTEMPTS,
+  HOST_PROTOCOL_MAX,
+  HOST_PROTOCOL_MIN,
+  type HostAnswerDecisionRequest,
+  type HostAnswerDecisionResult,
+  type HostAnswerOperationStatus,
+  type HostClientRenders,
+  type HostClosedDecisionState,
+  type HostCreateSessionRequest,
+  type HostCreateSessionResult,
+  type HostError,
+  type HostFrame,
+  type HostHelloResult,
+  type HostLiveFrame,
+  type HostOperationRef,
+  type HostOperationStatus,
+  type HostPageFrame,
+  type HostPromptOptions,
+  type HostSessionState,
+  type HostSubmitPromptRequest,
+  type HostSubmitPromptResult,
+  type HostTranscriptEntry,
+  type HostUnavailableFrame,
+} from '@nimbalyst/collab-protocol';
+import type { ClientFramingFailure, HostPipe, PipeCloseReason } from './pipe';
+
+export interface RouteBinding {
+  hostId: string;
+  hostName: string;
+  epoch: string;
+  bootId: string;
+  protocol: number;
+}
+
+export type OutboxOp = 'createSession' | 'submitPrompt' | 'answerDecision';
+
+export interface OutboxEntry {
+  /** The idempotency key: `promptId` for a submit, `requestId` for a create, `answerId` for an answer. */
+  id: string;
+  op: OutboxOp;
+  /** The request without `reqId` or `epoch`; both are per connection. */
+  request:
+    | Omit<HostSubmitPromptRequest, 'reqId' | 'epoch'>
+    | Omit<HostCreateSessionRequest, 'reqId' | 'epoch'>
+    | Omit<HostAnswerDecisionRequest, 'reqId' | 'epoch'>;
+  /** Boot of the last connection it was sent on; null until sent. */
+  sentOnBootId: string | null;
+  /** Connections to the same boot it has been sent on. */
+  sends: number;
+  state: 'pending' | 'needsUser' | 'notConfirmed';
+  /** What the user is shown for `needsUser` and `notConfirmed`. */
+  message?: string;
+  createdAt: number;
+}
+
+export interface CachedRange {
+  epoch: string;
+  /** Delivered rows, ascending by seq. */
+  rows: HostTranscriptEntry[];
+  /** The newest row held (0 when none). Always a delivered row: the host sends cursors in filtered order. */
+  cursor: number;
+  /** The oldest row held. */
+  tailSeq: number;
+  /** The newest held row with its `createdAt`, for the anchor check on the next open. */
+  anchor?: { seq: number; createdAt: number };
+}
+
+export interface HostClientStore {
+  getBinding(): RouteBinding | null;
+  setBinding(binding: RouteBinding): void;
+  listOutbox(): OutboxEntry[];
+  putOutbox(entry: OutboxEntry): void;
+  removeOutbox(id: string): void;
+  getRange(sessionId: string): CachedRange | null;
+  setRange(sessionId: string, range: CachedRange): void;
+}
+
+export interface MemoryHostClientStore extends HostClientStore {
+  /** A deep copy, for handing the same persisted state to another client. */
+  snapshot(): { binding: RouteBinding | null; outbox: OutboxEntry[]; ranges: Record<string, CachedRange> };
+}
+
+export function createMemoryHostClientStore(initial?: ReturnType<MemoryHostClientStore['snapshot']>): MemoryHostClientStore {
+  const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+  let binding = initial?.binding ? clone(initial.binding) : null;
+  const outbox = new Map((initial?.outbox ?? []).map((entry) => [entry.id, clone(entry)]));
+  const ranges = new Map(Object.entries(initial?.ranges ?? {}).map(([id, range]) => [id, clone(range)]));
+  return {
+    getBinding: () => (binding ? clone(binding) : null),
+    setBinding: (next) => { binding = clone(next); },
+    listOutbox: () => [...outbox.values()].map(clone),
+    putOutbox: (entry) => { outbox.set(entry.id, clone(entry)); },
+    removeOutbox: (id) => { outbox.delete(id); },
+    getRange: (id) => { const range = ranges.get(id); return range ? clone(range) : null; },
+    setRange: (id, range) => { ranges.set(id, clone(range)); },
+    snapshot: () => ({ binding: binding ? clone(binding) : null, outbox: [...outbox.values()].map(clone), ranges: Object.fromEntries([...ranges].map(([id, range]) => [id, clone(range)])) }),
+  };
+}
+
+/** Why the last connect attempt failed, kept until a connection recovers fully. */
+export type HostConnectFailure =
+  | ClientFramingFailure
+  | { code: 'connectTimeout'; message: string }
+  | { code: 'connectFailed'; message: string };
+
+export type HostClientStatus =
+  | { state: 'idle' }
+  | { state: 'connecting'; attempt: number; lastFailure?: HostConnectFailure }
+  | { state: 'ready'; binding: RouteBinding }
+  /** The route now reaches a different host. Nothing but hello is sent until the user confirms. */
+  | { state: 'replacedHost'; previousHostId: string; hostId: string }
+  /** Protocol ranges or framing versions do not overlap. Retries end here. */
+  | { state: 'incompatible'; action: 'updateHost' | 'updateClient'; message: string }
+  /** The reconnect schedule ran out. `retry()` restarts it. */
+  | { state: 'unreachable'; since: number; lastFailure?: HostConnectFailure }
+  | { state: 'closed' };
+
+export type HostClientEvent =
+  | { type: 'status'; status: HostClientStatus }
+  | { type: 'hostRestarted'; previousBootId: string; bootId: string }
+  | { type: 'epochChanged'; previousEpoch: string; epoch: string }
+  | { type: 'outboxResolved'; entry: OutboxEntry; result: unknown }
+  | { type: 'outboxFailed'; entry: OutboxEntry; error: HostError }
+  | { type: 'outboxNeedsUser'; entry: OutboxEntry }
+  | { type: 'transcript'; sessionId: string; range: CachedRange; live: boolean }
+  | { type: 'sessionState'; state: HostSessionState }
+  /**
+   * The session is no longer kept current: `evicted` when the host paused it
+   * for a ninth open, `catchUp` when catching up hit its bound. Opening it
+   * again resumes from the cached range.
+   */
+  | { type: 'paused'; sessionId: string; reason: 'evicted' | 'catchUp' }
+  | { type: 'unavailable'; sessionId: string; reason: HostUnavailableFrame['reason'] };
+
+/**
+ * What became of one answer, as the caller must show it. Every refusal the
+ * host can give is its own outcome, so none is mistaken for another:
+ *
+ * - `applied`: the provider has it and the host recorded it.
+ * - `appliedUnknown`: it crossed to the provider with no proof it was applied.
+ *   Never shown as success; never sent again.
+ * - `appliedUnconfirmed`: delivered with outcome `state`; the host could not
+ *   record it yet ("delivered, not recorded"; for `unknown`, "outcome unknown").
+ * - `decisionClosed`: closed without this answer. "Already answered" only when
+ *   `state` is `answered`.
+ * - `answerInFlight`: an answer (this one when `byThisAnswer`) is being
+ *   delivered; wait for state.
+ * - `answerRejected`: not delivered, decision still open. `retry: 'sameId'`
+ *   means send this answer again with the same id.
+ * - `decisionNotFound`: the session has no such decision.
+ * - `notRecorded`: a later host boot has no record of the answer. Shown with
+ *   `message`; the entry waits for the person's "Send again".
+ * - `notConfirmed`: sent the most times the bound allows without an answer
+ *   from the host. Shown with `message`; the entry waits for "Send again".
+ */
+export type HostAnswerOutcome = { decisionId: string; answerId: string } & (
+  | { outcome: 'applied'; state: 'answered' | 'declined'; duplicate: boolean }
+  | { outcome: 'appliedUnknown'; reason?: string; duplicate: boolean }
+  | { outcome: 'appliedUnconfirmed'; state: 'answered' | 'declined' | 'unknown'; reason?: string }
+  | { outcome: 'decisionClosed'; state: HostClosedDecisionState; reason?: string }
+  | { outcome: 'answerInFlight'; byThisAnswer: boolean }
+  | { outcome: 'answerRejected'; detail: string; retry: 'never' | 'sameId' }
+  | { outcome: 'decisionNotFound' }
+  | { outcome: 'notRecorded'; message: string }
+  | { outcome: 'notConfirmed'; message: string }
+);
+
+const ANSWER_REFUSALS = new Set(['decisionClosed', 'answerInFlight', 'answerRejected', 'decisionNotFound']);
+
+function answerOutcomeFromResult(result: HostAnswerDecisionResult): HostAnswerOutcome {
+  const ids = { decisionId: result.decisionId, answerId: result.answerId };
+  const reason = 'reason' in result && result.reason !== undefined ? { reason: result.reason } : {};
+  switch (result.outcome) {
+    case 'applied': return { ...ids, outcome: 'applied', state: result.state, duplicate: result.duplicate === true };
+    case 'appliedUnknown': return { ...ids, outcome: 'appliedUnknown', ...reason, duplicate: result.duplicate === true };
+    default: return { ...ids, outcome: 'appliedUnconfirmed', state: result.state, ...reason };
+  }
+}
+
+function answerOutcomeFromError(ids: { decisionId: string; answerId: string }, error: HostError): HostAnswerOutcome | null {
+  if (!ANSWER_REFUSALS.has(error.code)) return null;
+  const reason = typeof error.reason === 'string' ? { reason: error.reason } : {};
+  switch (error.code) {
+    case 'decisionClosed': return { ...ids, outcome: 'decisionClosed', state: error.state as HostClosedDecisionState, ...reason };
+    case 'answerInFlight': return { ...ids, outcome: 'answerInFlight', byThisAnswer: error.byThisAnswer === true };
+    case 'answerRejected': return { ...ids, outcome: 'answerRejected', detail: typeof error.detail === 'string' ? error.detail : error.message, retry: error.retry === 'sameId' ? 'sameId' : 'never' };
+    default: return { ...ids, outcome: 'decisionNotFound' };
+  }
+}
+
+/** A status query's answer as an outcome; `notRecorded` is handled by the caller. */
+function answerOutcomeFromStatus(status: Exclude<HostAnswerOperationStatus, { outcome: 'notRecorded' }>): HostAnswerOutcome {
+  const ids = { decisionId: status.decisionId, answerId: status.answerId };
+  switch (status.outcome) {
+    case 'applied': return { ...ids, outcome: 'applied', state: status.decisionState, duplicate: true };
+    case 'appliedUnconfirmed': return { ...ids, outcome: 'appliedUnconfirmed', state: status.decisionState };
+    case 'unknown': return { ...ids, outcome: 'appliedUnknown', ...(status.reason !== undefined ? { reason: status.reason } : {}), duplicate: true };
+    case 'inFlight': return { ...ids, outcome: 'answerInFlight', byThisAnswer: true };
+    case 'otherInFlight': return { ...ids, outcome: 'answerInFlight', byThisAnswer: false };
+    default: return { ...ids, outcome: 'decisionClosed', state: status.decisionState, ...(status.reason !== undefined ? { reason: status.reason } : {}) };
+  }
+}
+
+export class HostRequestError extends Error {
+  constructor(readonly error: HostError) {
+    super(error.message);
+    this.name = 'HostRequestError';
+  }
+}
+
+export class HostConnectionLostError extends Error {
+  constructor(readonly reason: PipeCloseReason | { code: 'notConnected' }) {
+    super(`The connection to the host closed (${reason.code}).`);
+    this.name = 'HostConnectionLostError';
+  }
+}
+
+/**
+ * How a waiting `submitPrompt` or `createSession` learns that its entry now
+ * needs the person: `notConfirmed` (sent the most times allowed without an
+ * answer) or `needsUser` (a restarted host has no record of it). The entry
+ * stays in the outbox; `sendAgain(id)` sends it and returns a new promise.
+ * Answers get the same news as a `notConfirmed` or `notRecorded` outcome.
+ * `hostReplaced`: the route was confirmed to a new host; the entry stays in
+ * the old host's store and this client will not send it.
+ */
+export class HostOutboxUnconfirmedError extends Error {
+  constructor(readonly id: string, readonly state: 'notConfirmed' | 'needsUser' | 'hostReplaced', message: string) {
+    super(message);
+    this.name = 'HostOutboxUnconfirmedError';
+  }
+}
+
+export class HostOutboxFullError extends Error {
+  constructor() {
+    super(`${HOST_CLIENT_MAX_OUTBOX} requests to this host are unconfirmed.`);
+    this.name = 'HostOutboxFullError';
+  }
+}
+
+export interface HostClientOptions {
+  connect(): Promise<HostPipe>;
+  store: HostClientStore;
+  client: { name: string; version: string; instanceId: string };
+  /** For user-visible text: "<host> has no record of this". */
+  hostLabel?: string;
+  newId?: () => string;
+  now?: () => number;
+  random?: () => number;
+  setTimer?: (cb: () => void, ms: number) => unknown;
+  clearTimer?: (handle: unknown) => void;
+  protocol?: { min: number; max: number };
+  /** Decision kinds this client can show and answer. Undeclared kinds arrive as decline-only. */
+  renders?: HostClientRenders;
+}
+
+interface PendingRequest {
+  resolve(frame: HostFrame): void;
+  reject(error: Error): void;
+  timer: unknown;
+  /** Runs in the frame listener before the next frame is dispatched. */
+  apply?: (frame: HostFrame) => void;
+}
+
+/**
+ * Everything that belongs to one connection: the outbox send queue and its
+ * in-flight count, timers (busy waits, status-read waits) and catch-up
+ * repairs. Disposed when the pipe closes, before the next connection's outbox
+ * pass, so nothing from it can strand or act on a later connection.
+ */
+interface ConnectionScope {
+  pipe: HostPipe;
+  disposed: boolean;
+  /** Bound and reconciled: the outbox may send on it. */
+  bound: boolean;
+  /** Sends waiting for an in-flight slot, in order. */
+  sendQueue: SendItem[];
+  /** The live send item per entry id; an item names the entry life it sends. */
+  queued: Map<string, SendItem>;
+  outboxInFlight: number;
+  /** Pending timers with what to do if the connection ends first. */
+  timers: Set<{ handle: unknown; cancel(): void }>;
+  /** The repair in flight per session; the object is the repair's token. */
+  repairs: Map<string, Repair>;
+}
+
+/** One open of a session. Replaced on reopen, removed on close, eviction or pause. */
+interface OpenToken { readonly sessionId: string }
+
+interface Repair { open: OpenToken; again: boolean }
+
+interface OutboxWaiter { resolve(value: unknown): void; reject(error: Error): void }
+
+/** What an asynchronous outbox worker captured before it awaited; see `putEntry`. */
+interface EntryRef { gen: number; id: string; life: number; version: number }
+
+/**
+ * One scheduled send of one entry life on one connection. Retired
+ * (`finished`) synchronously, inside the transition that settles it, so a
+ * listener that runs after that transition never joins a finished item.
+ */
+interface SendItem { id: string; life: number; finished: boolean; done: Promise<void>; resolve(): void }
+
+/** Whether a reply arrived while its connection scope owned the connection; set in the frame listener. */
+interface Receipt { owned: boolean }
+
+class HostConnectTimeoutError extends Error {
+  constructor() {
+    super(`No connection within ${HOST_CLIENT_CONNECT_TIMEOUT_MS} ms.`);
+    this.name = 'HostConnectTimeoutError';
+  }
+}
+
+/** JSON with object keys sorted, so two equal requests compare equal whatever order their fields were given in. */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>).filter(([, v]) => v !== undefined).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+function connectFailure(error: unknown): HostConnectFailure {
+  // By name and shape, so a second copy of the pipe module still matches.
+  const failure = (error as { name?: unknown; failure?: ClientFramingFailure } | null);
+  if (failure && failure.name === 'HostFramingError' && failure.failure) return failure.failure;
+  if (error instanceof HostConnectTimeoutError) return { code: 'connectTimeout', message: error.message };
+  return { code: 'connectFailed', message: error instanceof Error ? error.message : String(error) };
+}
+
+export interface HostClient {
+  start(): void;
+  /** Resolves once a connection has completed hello and the outbox pass ran. */
+  whenReady(): Promise<RouteBinding>;
+  status(): HostClientStatus;
+  onEvent(cb: (event: HostClientEvent) => void): () => void;
+  close(): void;
+  /** After `unreachable`: restart the reconnect schedule. */
+  retry(): void;
+  /**
+   * After `replacedHost`: bind the route to the new host and continue with
+   * `store`, which must be a different store from the old host's (empty, or
+   * already bound to the new host). The old host's binding, cached ranges and
+   * outbox stay where they are and are never sent to the new host.
+   */
+  confirmReplacedHost(store: HostClientStore): void;
+
+  request<T = unknown>(frame: Record<string, unknown> & { type: string }): Promise<T>;
+  createSession(input: Omit<HostCreateSessionRequest, 'type' | 'reqId' | 'epoch' | 'requestId'> & { requestId?: string }): Promise<HostCreateSessionResult>;
+  submitPrompt(input: { sessionId: string; text: string; promptId?: string; options?: HostPromptOptions }): Promise<HostSubmitPromptResult>;
+  /** "Send again" for an entry the host has no record of. Same key, sent now. */
+  sendAgain(id: string): Promise<unknown>;
+  getOperationStatus(ops: HostOperationRef[]): Promise<HostOperationStatus[]>;
+  /**
+   * "Check status" for an entry that is not confirmed or needs the person:
+   * read what the host recorded and adopt it. Never resends. Resolves or
+   * rejects like the original request would have.
+   */
+  checkStatus(id: string): Promise<unknown>;
+  /**
+   * Answer a decision. Mint `answerId` once per answer and pass the same one
+   * to any retry of it; omitted, one is minted here. Resolves with the outcome
+   * (refusals included); rejects only for errors that are not about the answer.
+   * A retry while the answer is waiting joins it. A retry once it is
+   * `notConfirmed` or `notRecorded` resolves with that outcome again and sends
+   * nothing: only `sendAgain(answerId)` sends it, and `checkStatus` reads it.
+   * The same answer id with a different decision or answer is refused.
+   */
+  answerDecision(input: { sessionId: string; decisionId: string; answer: HostAnswerDecisionRequest['answer']; answerId?: string }): Promise<HostAnswerOutcome>;
+
+  openSession(sessionId: string): void;
+  closeSession(sessionId: string): void;
+  range(sessionId: string): CachedRange | null;
+}
+
+export function createHostClient(options: HostClientOptions): HostClient {
+  /** The current host's store. Replaced only by `confirmReplacedHost`. */
+  let store = options.store;
+  const now = options.now ?? Date.now;
+  const random = options.random ?? Math.random;
+  const setTimer = options.setTimer ?? ((cb, ms) => setTimeout(cb, ms));
+  const clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
+  const newId = options.newId ?? (() => globalThis.crypto.randomUUID());
+  const hostLabel = options.hostLabel ?? 'The host';
+  const protocol = options.protocol ?? { min: HOST_PROTOCOL_MIN, max: HOST_PROTOCOL_MAX };
+
+  let status: HostClientStatus = { state: 'idle' };
+  let pipe: HostPipe | null = null;
+  let binding: RouteBinding | null = null;
+  let reqCounter = 0;
+  const pending = new Map<string, PendingRequest>();
+  /** Callers waiting on an outbox entry's outcome, by entry id. */
+  const outboxWaiters = new Map<string, OutboxWaiter[]>();
+  /**
+   * Sessions the caller has open, each with the token of its current open.
+   * Every open reply, repair and pull checks it, so work for a session that
+   * was closed, evicted or reopened stops and its late pages are dropped.
+   */
+  const openSessions = new Map<string, OpenToken>();
+  /** The current connection's scope; null between connections. */
+  let scope: ConnectionScope | null = null;
+  /** The newest state shown per session, so an older or other-boot one is never shown after it. */
+  const lastState = new Map<string, { bootId: string; rev: number }>();
+  let readyWaiters: Array<{ resolve(binding: RouteBinding): void; reject(error: Error): void }> = [];
+  let pendingReplacement: RouteBinding | null = null;
+
+  let reconnectTimer: unknown = null;
+  /** The connect attempt in progress, so `close()` can end it and its deadline. */
+  let connectAttempt: { abandon(): void } | null = null;
+  let attempt = 0;
+  let failingSince: number | null = null;
+  let lastFailure: HostConnectFailure | null = null;
+
+  // -------------------------------------------------------------------------
+  // Transitions and events
+  // -------------------------------------------------------------------------
+
+  const listeners = new Set<(event: HostClientEvent) => void>();
+  /** Events committed by a transition and not yet delivered, each with an optional "still true" check. */
+  const eventQueue: Array<{ event: HostClientEvent; still?: () => boolean }> = [];
+  let depth = 0;
+  let delivering = false;
+
+  /**
+   * Run one state transition. Client state, the store and waiting callers are
+   * all brought to their new state inside `fn`; the events it raised reach
+   * listeners only after it returns. A listener that calls back into the
+   * client (close on `ready`, Send again on `outboxNeedsUser`) therefore starts
+   * the next transition against committed state, never one half done.
+   * See the file header for which code runs as a transition.
+   */
+  function transition<T>(fn: () => T): T {
+    depth += 1;
+    try {
+      return fn();
+    } finally {
+      depth -= 1;
+      if (depth === 0) deliver();
+    }
+  }
+
+  function deliver(): void {
+    if (delivering) return;
+    delivering = true;
+    try {
+      for (let next = eventQueue.shift(); next; next = eventQueue.shift()) {
+        if (next.still && !next.still()) continue;
+        for (const listener of [...listeners]) {
+          try { listener(next.event); } catch (error) { console.error('[hostClient] listener threw', error); }
+        }
+      }
+    } finally {
+      delivering = false;
+    }
+  }
+
+  function emit(event: HostClientEvent, still?: () => boolean): void {
+    eventQueue.push(still ? { event, still } : { event });
+    if (depth === 0) deliver();
+  }
+
+  function setStatus(next: HostClientStatus): void {
+    status = next;
+    emit({ type: 'status', status: next });
+  }
+
+  // -------------------------------------------------------------------------
+  // The terminal gate
+  // -------------------------------------------------------------------------
+
+  /**
+   * Set once, by `close()` or an incompatible host. Every public entry point
+   * checks it first and refuses: nothing is written, joined or sent after it.
+   * `ready` is what `whenReady` rejects with.
+   */
+  let terminal: { error: Error; ready: Error } | null = null;
+
+  function becomeIncompatible(action: 'updateHost' | 'updateClient', message: string, readyError: Error, code: 'framingUnsupported' | 'protocolUnsupported', detail: string): void {
+    stopReconnecting();
+    const error = new HostConnectionLostError({ code, message: detail });
+    terminal = { error, ready: new Error(message) };
+    setStatus({ state: 'incompatible', action, message });
+    rejectReady(readyError);
+    // Terminal until one side is updated: waiting callers are told; entries stay.
+    failAllOutboxWaiters(() => error);
+  }
+
+  // -------------------------------------------------------------------------
+  // Connection scopes
+  // -------------------------------------------------------------------------
+
+  function createScope(forPipe: HostPipe): ConnectionScope {
+    return { pipe: forPipe, disposed: false, bound: false, sendQueue: [], queued: new Map(), outboxInFlight: 0, timers: new Set(), repairs: new Map() };
+  }
+
+  /** End a connection's work: cancel its timers, finish its queued sends, drop its repairs. */
+  function disposeScope(s: ConnectionScope): void {
+    if (s.disposed) return;
+    s.disposed = true;
+    for (const timer of [...s.timers]) { clearTimer(timer.handle); timer.cancel(); }
+    s.timers.clear();
+    // Queued sends stay in the store; the next connection's pass picks them up.
+    s.sendQueue.length = 0;
+    for (const item of [...s.queued.values()]) finishItem(s, item);
+    s.repairs.clear();
+  }
+
+  /** A timer owned by a connection: `fire` runs only while it lives, `cancel` if it ends first. */
+  function scopeTimer(s: ConnectionScope, ms: number, fire: () => void, cancel: () => void): void {
+    if (s.disposed) { cancel(); return; }
+    const timer = {
+      handle: null as unknown,
+      cancel,
+    };
+    timer.handle = setTimer(() => transition(() => {
+      if (!s.timers.delete(timer)) return;
+      if (s.disposed) { cancel(); return; }
+      fire();
+    }), ms);
+    s.timers.add(timer);
+  }
+
+  /** The caller no longer has the session open: its open token goes, and with it any repair. */
+  function endOpen(sessionId: string): void {
+    openSessions.delete(sessionId);
+    scope?.repairs.delete(sessionId);
+  }
+
+  // -------------------------------------------------------------------------
+  // Connection and reconnect schedule
+  // -------------------------------------------------------------------------
+
+  function reconnectDelay(): number {
+    const base = Math.min(HOST_CLIENT_RECONNECT_MAX_MS, HOST_CLIENT_RECONNECT_MIN_MS * 2 ** Math.max(0, attempt - 2));
+    // Jitter within [50%, 100%] so many clients do not reconnect in step.
+    return Math.round(base * (0.5 + random() * 0.5));
+  }
+
+  function scheduleReconnect(): void {
+    if (terminal || reconnectTimer !== null) return;
+    if (status.state === 'replacedHost' || status.state === 'unreachable') return;
+    failingSince ??= now();
+    if (now() - failingSince >= HOST_CLIENT_RECONNECT_GIVE_UP_MS) {
+      setStatus({ state: 'unreachable', since: failingSince, ...(lastFailure ? { lastFailure } : {}) });
+      return;
+    }
+    attempt += 1;
+    reconnectTimer = setTimer(() => transition(() => { reconnectTimer = null; void connectOnce(); }), attempt === 1 ? 0 : reconnectDelay());
+  }
+
+  /**
+   * `options.connect()` with a deadline. The attempt belongs to the client:
+   * `close()` abandons it and clears the deadline, and a pipe that arrives
+   * after the deadline or the close is closed.
+   */
+  function connectWithDeadline(): Promise<HostPipe> {
+    return new Promise<HostPipe>((resolve, reject) => {
+      let settled = false;
+      let timer: unknown = null;
+      const handle = {
+        abandon(): void {
+          if (settled) return;
+          finish();
+          reject(new HostConnectionLostError({ code: 'closed' }));
+        },
+      };
+      const finish = () => {
+        settled = true;
+        clearTimer(timer);
+        if (connectAttempt === handle) connectAttempt = null;
+      };
+      connectAttempt = handle;
+      timer = setTimer(() => transition(() => {
+        if (settled) return;
+        finish();
+        reject(new HostConnectTimeoutError());
+      }), HOST_CLIENT_CONNECT_TIMEOUT_MS);
+      let attemptPipe: Promise<HostPipe>;
+      try { attemptPipe = options.connect(); } catch (error) { attemptPipe = Promise.reject(error); }
+      attemptPipe.then(
+        (late) => transition(() => {
+          if (settled) { late.close({ code: 'timeout', message: 'Connected after the deadline.' }); return; }
+          finish();
+          resolve(late);
+        }),
+        (error: unknown) => transition(() => {
+          if (settled) return;
+          finish();
+          reject(error);
+        }),
+      );
+    });
+  }
+
+  async function connectOnce(): Promise<void> {
+    if (terminal) return;
+    transition(() => setStatus({ state: 'connecting', attempt, ...(lastFailure ? { lastFailure } : {}) }));
+    // A listener may have closed the client on that status.
+    if (terminal) return;
+    let next: HostPipe;
+    try {
+      next = await connectWithDeadline();
+    } catch (error) {
+      transition(() => {
+        if (terminal) return;
+        const failure = connectFailure(error);
+        lastFailure = failure;
+        if (failure.code === 'framingUnsupported') {
+          // The host speaks a framing this client cannot. Retrying cannot help;
+          // the person updates one side.
+          becomeIncompatible(failure.action, failure.message, error instanceof Error ? error : new Error(failure.message), 'framingUnsupported', failure.message);
+          return;
+        }
+        // Shown while the schedule continues, so a wrong command or a shell
+        // error on the route is visible, not a bare reconnect loop.
+        setStatus({ state: 'connecting', attempt, lastFailure: failure });
+        scheduleReconnect();
+      });
+      return;
+    }
+    const s = transition(() => {
+      if (terminal) { next.close({ code: 'closed' }); return null; }
+      pipe = next;
+      if (scope) disposeScope(scope);
+      const created = createScope(next);
+      scope = created;
+      next.onFrame((frame) => transition(() => onFrame(frame)));
+      next.onClose((reason) => transition(() => onPipeClosed(next, reason)));
+      return created;
+    });
+    if (!s) return;
+    try {
+      await handshake(s);
+    } catch {
+      // A failed hello either closed the pipe (and the close handler schedules
+      // the next attempt) or set a terminal status; nothing else to do here.
+      transition(() => {
+        if (!terminal && !next.closed && status.state !== 'replacedHost') next.close({ code: 'closed' });
+      });
+    }
+  }
+
+  function onPipeClosed(closedPipe: HostPipe, reason: PipeCloseReason): void {
+    if (pipe !== closedPipe) return;
+    pipe = null;
+    for (const [reqId, request] of pending) {
+      clearTimer(request.timer);
+      request.reject(new HostConnectionLostError(reason));
+      pending.delete(reqId);
+    }
+    if (scope && scope.pipe === closedPipe) { disposeScope(scope); scope = null; }
+    if (terminal) return;
+    scheduleReconnect();
+  }
+
+  /** The scope still owns the connection and the client can still act on it. */
+  function owning(s: ConnectionScope): boolean {
+    return !terminal && scope === s && !s.disposed && pipe === s.pipe;
+  }
+
+  /**
+   * Hello, decided in the frame listener. A host that refuses hello closes
+   * the pipe right behind the refusal, so the close is processed before any
+   * continuation of this send; deciding there, in pipe order, means the
+   * refusal is what the person sees, not a reconnect loop. The same holds for
+   * a hello that names a different host.
+   */
+  async function handshake(s: ConnectionScope): Promise<void> {
+    type HelloOutcome = ReturnType<typeof decideHello>;
+    const box: { outcome: HelloOutcome } = { outcome: null };
+    await sendOnScope(s, {
+      type: 'hello',
+      protocol,
+      client: options.client,
+      ...(options.renders ? { renders: options.renders } : {}),
+    }, HOST_CLIENT_CONTROL_TIMEOUT_MS, (frame) => { box.outcome = decideHello(s, frame); });
+    const decided = box.outcome;
+    if (!decided) return;
+    if ('error' in decided) throw decided.error;
+    if (!transition(() => owning(s))) return;
+    await bindAndResume(s, decided.next, decided.previous);
+  }
+
+  /** Runs in the frame listener with the hello reply. */
+  function decideHello(s: ConnectionScope, frame: HostFrame): { next: RouteBinding; previous: RouteBinding | null } | { error: Error } | null {
+    if (!owning(s) || frame.type !== 'reply') return null;
+    if (!frame.ok) {
+      const error = frame.error;
+      if (error.code === 'protocolUnsupported') {
+        const action = error.action === 'updateHost' ? 'updateHost' : 'updateClient';
+        becomeIncompatible(action, action === 'updateHost' ? `Update the host on ${hostLabel}.` : 'Update Nimbalyst.', new HostRequestError(error), 'protocolUnsupported', error.message);
+        return null;
+      }
+      return { error: new HostRequestError(error) };
+    }
+    const hello = frame.result as HostHelloResult;
+    const previous = store.getBinding();
+    const next: RouteBinding = { hostId: hello.host.hostId, hostName: hello.host.name, epoch: hello.epoch, bootId: hello.host.bootId, protocol: hello.protocol };
+    if (previous && previous.hostId !== next.hostId) {
+      pendingReplacement = next;
+      stopReconnecting();
+      setStatus({ state: 'replacedHost', previousHostId: previous.hostId, hostId: next.hostId });
+      return null;
+    }
+    return { next, previous };
+  }
+
+  /**
+   * Bind the route, reconcile, then become ready. The public status stays
+   * `connecting` until the entries sent to an earlier boot have their status
+   * read and applied and the same-boot sends are queued; `ready` and the
+   * callers waiting for it come in that same commit. Before it, only this
+   * pass sends on the connection (`sendOnScope`); public requests, Send again
+   * and Check status wait for `ready`, so none of them can race the pass.
+   */
+  async function bindAndResume(s: ConnectionScope, next: RouteBinding, previous: RouteBinding | null): Promise<void> {
+    const gen = storeGen;
+    const live = () => owning(s) && storeGen === gen;
+    const otherBoot = transition(() => {
+      if (!live()) return null;
+      store.setBinding(next);
+      binding = next;
+      // The reconnect budget is not reset here. A route that answers hello and
+      // then fails what follows is still failing; it resets below, once the
+      // outbox pass and every open session's repair have finished on this pipe.
+      if (previous && previous.epoch !== next.epoch) emit({ type: 'epochChanged', previousEpoch: previous.epoch, epoch: next.epoch });
+      if (previous && previous.bootId !== next.bootId) emit({ type: 'hostRestarted', previousBootId: previous.bootId, bootId: next.bootId });
+      return store.listOutbox()
+        .filter((entry) => entry.state === 'pending' && entry.sentOnBootId !== null && entry.sentOnBootId !== next.bootId)
+        .map((entry) => ({ entry, ref: refTo(entry.id) }));
+    });
+    if (!otherBoot) return;
+    // Sent to an earlier boot. Never resent by itself: the host process that
+    // may or may not have stored it is gone, and the database may be a restore.
+    const receipt: Receipt = { owned: otherBoot.length === 0 };
+    const results = otherBoot.length > 0 ? await readStatus(s, otherBoot.map(({ entry }) => refFor(entry)), receipt) : [];
+    const drained = transition(() => {
+      // This pass sets up the connection, so it also needs the connection now.
+      if (!live() || results === 'lost') return null; // Asked again on the next connection.
+      otherBoot.forEach(({ ref }, index) => {
+        // Applied only to the entry as it was read.
+        const latest = commitTarget(receipt, ref, true);
+        if (!latest) return;
+        if (results === 'failed') {
+          // The host is answering but will not say. Still never resent: the
+          // entry goes to the person with Check status and Send again.
+          entryNeedsUser(latest, 'notConfirmed', `Could not check with ${next.hostName} whether this arrived before it restarted.`);
+        } else {
+          adoptStatus(latest, results[index], next);
+        }
+      });
+      // Same-boot and never-sent entries go out under the send bound.
+      s.bound = true;
+      const sends: Promise<void>[] = [];
+      for (const entry of store.listOutbox()) {
+        if (entry.state !== 'pending') continue;
+        if (entry.sentOnBootId !== null && entry.sentOnBootId !== next.bootId) continue;
+        if (entry.sentOnBootId === next.bootId && entry.sends >= HOST_CLIENT_MAX_RESEND_CONNECTIONS) {
+          entryNeedsUser(entry, 'notConfirmed', `Not confirmed by ${next.hostName}.`);
+          continue;
+        }
+        sends.push(queueTransmit(entry.id));
+      }
+      setStatus({ state: 'ready', binding: next });
+      const waiters = readyWaiters;
+      readyWaiters = [];
+      for (const waiter of waiters) waiter.resolve(next);
+      const catchUps = [...openSessions.keys()].map((sessionId) => sendOpen(sessionId));
+      return Promise.all([...sends, ...catchUps]);
+    });
+    if (!drained) return;
+    await drained;
+    // Every request above either got an answer or closed this pipe (each has
+    // its timeout), so a pipe still open here has recovered.
+    transition(() => {
+      if (live() && !s.pipe.closed && status.state === 'ready') {
+        attempt = 0;
+        failingSince = null;
+        lastFailure = null;
+      }
+    });
+  }
+
+  function stopReconnecting(): void {
+    if (reconnectTimer !== null) { clearTimer(reconnectTimer); reconnectTimer = null; }
+  }
+
+  function rejectReady(error: Error): void {
+    const waiters = readyWaiters;
+    readyWaiters = [];
+    for (const waiter of waiters) waiter.reject(error);
+  }
+
+  // -------------------------------------------------------------------------
+  // Requests
+  // -------------------------------------------------------------------------
+
+  /**
+   * Send a request. `apply`, when given, runs inside the frame listener with
+   * the reply, before the pipe dispatches the frame behind it; the returned
+   * promise settles later, in a continuation.
+   */
+  function send(current: HostPipe, frame: Record<string, unknown> & { type: string }, timeoutMs: number, apply?: (frame: HostFrame) => void): Promise<HostFrame> {
+    const reqId = `r${++reqCounter}`;
+    return new Promise<HostFrame>((resolve, reject) => {
+      const outcome = current.send({ ...frame, reqId } as unknown as HostFrame);
+      if (outcome === 'closed') { reject(new HostConnectionLostError({ code: 'closed' })); return; }
+      if (outcome === 'tooLarge') {
+        // Answered here and now, on this connection: tell `apply` it was answered.
+        const refusal: HostError = { code: 'tooLarge', message: 'The request is larger than a frame may be.', retry: 'never' };
+        apply?.({ type: 'reply', reqId, ok: false, error: refusal } as HostFrame);
+        reject(new HostRequestError(refusal));
+        return;
+      }
+      // A request that times out on an open pipe means the pipe is broken.
+      // There is no per-request retry: the pipe closes and the reconnect path,
+      // with its own bound, catches up.
+      const timer = setTimer(() => transition(() => {
+        if (!pending.has(reqId)) return;
+        pending.delete(reqId);
+        reject(new HostConnectionLostError({ code: 'timeout' }));
+        current.close({ code: 'timeout', message: `No reply to ${frame.type} within ${timeoutMs} ms.` });
+      }), timeoutMs);
+      pending.set(reqId, { resolve, reject, timer, ...(apply ? { apply } : {}) });
+    });
+  }
+
+  /** The client's own sends on a connection, before and after `ready`. Refused once the scope no longer owns it. */
+  function sendOnScope(s: ConnectionScope, frame: Record<string, unknown> & { type: string }, timeoutMs: number, apply?: (frame: HostFrame) => void): Promise<HostFrame> {
+    if (!owning(s)) return Promise.reject(new HostConnectionLostError({ code: 'notConnected' }));
+    return send(s.pipe, frame, timeoutMs, apply);
+  }
+
+  /** A control request; `receipt`, when given, records whether its reply arrived while `s` owned the connection. */
+  async function requestOnScope<T>(s: ConnectionScope, frame: Record<string, unknown> & { type: string }, receipt?: Receipt): Promise<T> {
+    const response = await sendOnScope(s, frame, HOST_CLIENT_CONTROL_TIMEOUT_MS, receipt ? () => { receipt.owned = owning(s); } : undefined);
+    const replyFrame = response as Extract<HostFrame, { type: 'reply' }>;
+    if (!replyFrame.ok) throw new HostRequestError(replyFrame.error);
+    return replyFrame.result as T;
+  }
+
+  /**
+   * The one check in front of every result applied after an await, to the
+   * store, a waiter or the event queue: the client is not terminal, the reply
+   * arrived while its connection scope owned the connection (the receipt is
+   * set in the frame listener, in pipe order), and, for an outbox entry, the
+   * entry is still the one the work captured (`exact`: not written since).
+   * A stamp alone proves which entry a result belongs to, not that the client
+   * may still apply it.
+   */
+  function admitted(receipt: Receipt): boolean {
+    return !terminal && receipt.owned;
+  }
+
+  function commitTarget(receipt: Receipt, ref: EntryRef, exact: boolean): OutboxEntry | null {
+    return admitted(receipt) ? entryAt(ref, exact) : null;
+  }
+
+  /** The connection a public request may use: one that has finished its pass and is `ready`. */
+  function readyScope(): ConnectionScope | null {
+    return status.state === 'ready' && scope && scope.bound && owning(scope) ? scope : null;
+  }
+
+  function control<T>(frame: Record<string, unknown> & { type: string }): Promise<T> {
+    return transition(() => {
+      if (terminal) return Promise.reject(terminal.error);
+      const s = readyScope();
+      if (!s) return Promise.reject(new HostConnectionLostError({ code: 'notConnected' }));
+      return requestOnScope<T>(s, frame);
+    });
+  }
+
+  function onFrame(frame: HostFrame): void {
+    const reqId = (frame as { reqId?: unknown }).reqId;
+    if ((frame.type === 'reply' || frame.type === 'page' || frame.type === 'unavailable') && typeof reqId === 'string') {
+      const request = pending.get(reqId);
+      if (request) {
+        pending.delete(reqId);
+        clearTimer(request.timer);
+        if (request.apply) {
+          try { request.apply(frame); } catch (error) { console.error('[hostClient] applying a reply threw', error); }
+        }
+        request.resolve(frame);
+      }
+      return;
+    }
+    switch (frame.type) {
+      case 'live': applyLive(frame); return;
+      case 'sessionState': applyState(frame.state); return;
+      case 'paused': endOpen(frame.sessionId); emit({ type: 'paused', sessionId: frame.sessionId, reason: 'evicted' }); return;
+      default: return;
+    }
+  }
+
+  /** Show a state unless one at least as new from this boot was already shown. */
+  function applyState(state: HostSessionState): void {
+    if (!binding || state.bootId !== binding.bootId) return;
+    const last = lastState.get(state.sessionId);
+    if (last && last.bootId === state.bootId && state.rev <= last.rev) return;
+    lastState.set(state.sessionId, { bootId: state.bootId, rev: state.rev });
+    emit({ type: 'sessionState', state });
+  }
+
+  // -------------------------------------------------------------------------
+  // Outbox entries: versioned writes
+  // -------------------------------------------------------------------------
+
+  /**
+   * Every outbox write goes through `putEntry` or `removeEntry`, which stamp
+   * the entry: `life` changes when it is created or removed, `version` on any
+   * write. `storeGen` changes when the store is swapped. A worker that awaits
+   * (a send, a status read) captures a ref first and commits only through
+   * `entryAt`, so an older result never overwrites a newer state: a removed or
+   * recreated entry, a resend, another status read, or another host's store.
+   * Stamps are this client's own: one client owns a store at a time.
+   */
+  const stamps = new Map<string, { life: number; version: number }>();
+  let stampSeq = 0;
+  let storeGen = 0;
+
+  function stampOf(id: string): { life: number; version: number } {
+    return stamps.get(id) ?? { life: 0, version: 0 };
+  }
+
+  function refTo(id: string): EntryRef {
+    return { gen: storeGen, id, ...stampOf(id) };
+  }
+
+  function putEntry(entry: OutboxEntry, created = false): EntryRef {
+    stampSeq += 1;
+    stamps.set(entry.id, { life: created ? stampSeq : stampOf(entry.id).life, version: stampSeq });
+    store.putOutbox(entry);
+    return refTo(entry.id);
+  }
+
+  function removeEntry(id: string): void {
+    stamps.delete(id);
+    store.removeOutbox(id);
+  }
+
+  /** The entry `ref` was taken from, if it is still that one: same store, same life, and with `exact`, no write since. */
+  function entryAt(ref: EntryRef, exact: boolean): OutboxEntry | null {
+    if (ref.gen !== storeGen) return null;
+    const stamp = stampOf(ref.id);
+    if (stamp.life !== ref.life || (exact && stamp.version !== ref.version)) return null;
+    return findOutbox(ref.id) ?? null;
+  }
+
+  function findOutbox(id: string): OutboxEntry | undefined {
+    return store.listOutbox().find((entry) => entry.id === id);
+  }
+
+  // -------------------------------------------------------------------------
+  // Outbox outcomes: store, then waiters, then the event
+  // -------------------------------------------------------------------------
+
+  function settleOutbox(id: string, outcome: { ok: true; value: unknown } | { ok: false; error: Error }): void {
+    const waiters = outboxWaiters.get(id) ?? [];
+    outboxWaiters.delete(id);
+    for (const waiter of waiters) {
+      if (outcome.ok) waiter.resolve(outcome.value);
+      else waiter.reject(outcome.error);
+    }
+  }
+
+  /** Settle every waiting caller with an error; the entries themselves stay. */
+  function failAllOutboxWaiters(errorFor: (id: string) => Error): void {
+    for (const id of [...outboxWaiters.keys()]) settleOutbox(id, { ok: false, error: errorFor(id) });
+  }
+
+  function addWaiter<T>(id: string): { promise: Promise<T>; waiter: OutboxWaiter } {
+    let waiter!: OutboxWaiter;
+    const promise = new Promise<T>((resolve, reject) => {
+      waiter = { resolve: resolve as (value: unknown) => void, reject };
+    });
+    const list = outboxWaiters.get(id) ?? [];
+    list.push(waiter);
+    outboxWaiters.set(id, list);
+    return { promise, waiter };
+  }
+
+  function waitForOutbox<T>(id: string): Promise<T> {
+    return addWaiter<T>(id).promise;
+  }
+
+  /** Take one waiter back; false when an outcome already settled it. */
+  function removeWaiter(id: string, waiter: OutboxWaiter): boolean {
+    const list = outboxWaiters.get(id);
+    const index = list?.indexOf(waiter) ?? -1;
+    if (!list || index < 0) return false;
+    list.splice(index, 1);
+    if (list.length === 0) outboxWaiters.delete(id);
+    return true;
+  }
+
+  function resolveEntry(entry: OutboxEntry, result: unknown): void {
+    removeEntry(entry.id);
+    settleOutbox(entry.id, { ok: true, value: result });
+    emit({ type: 'outboxResolved', entry, result });
+  }
+
+  function failEntry(entry: OutboxEntry, error: HostRequestError): void {
+    removeEntry(entry.id);
+    settleOutbox(entry.id, { ok: false, error });
+    emit({ type: 'outboxFailed', entry, error: error.error });
+  }
+
+  /**
+   * The entry now needs the person. A caller waiting on it gets that as its
+   * outcome; the entry stays for Send again, which makes a new waiter.
+   */
+  function entryNeedsUser(entry: OutboxEntry, state: 'needsUser' | 'notConfirmed', message: string): void {
+    entry.state = state;
+    entry.message = message;
+    putEntry(entry);
+    settleOutbox(entry.id, needsUserOutcome(entry));
+    emit({ type: 'outboxNeedsUser', entry });
+  }
+
+  /** What a caller waiting on an entry that needs the person is told: an answer outcome, or the unconfirmed error. */
+  function needsUserOutcome(entry: OutboxEntry): { ok: true; value: HostAnswerOutcome } | { ok: false; error: Error } {
+    const state = entry.state === 'notConfirmed' ? 'notConfirmed' : 'needsUser';
+    const message = entry.message ?? '';
+    if (entry.op === 'answerDecision') {
+      return { ok: true, value: state === 'notConfirmed'
+        ? { ...answerIds(entry), outcome: 'notConfirmed', message }
+        : { ...answerIds(entry), outcome: 'notRecorded', message } };
+    }
+    return { ok: false, error: new HostOutboxUnconfirmedError(entry.id, state, message) };
+  }
+
+  // -------------------------------------------------------------------------
+  // Outbox sends
+  // -------------------------------------------------------------------------
+
+  // Outbox sends go through one queue per connection with at most
+  // HOST_CLIENT_OUTBOX_CONCURRENCY in flight, below the host's per-connection
+  // limit, so a full outbox drains instead of tripping `busy` on most of it.
+  // The queue, its busy waits and its in-flight count belong to the
+  // connection scope and end with it (see `disposeScope`). A send item belongs
+  // to one entry life and is retired inside the transition that settles it.
+
+  function finishItem(s: ConnectionScope, item: SendItem): void {
+    if (item.finished) return;
+    item.finished = true;
+    if (s.queued.get(item.id) === item) s.queued.delete(item.id);
+    item.resolve();
+  }
+
+  /**
+   * Queue one send of the entry's current life on this connection. A live
+   * item for that life is joined (its send, busy wait or reply settles the
+   * entry); an item for an earlier life does not count. Resolves once the item
+   * is retired: settled, kept for later, or the connection went; with no
+   * connection, at once.
+   */
+  function queueTransmit(id: string): Promise<void> {
+    const s = scope;
+    if (!s || s.disposed) return Promise.resolve();
+    const life = stampOf(id).life;
+    const existing = s.queued.get(id);
+    if (existing && !existing.finished && existing.life === life) return existing.done;
+    let resolve!: () => void;
+    const done = new Promise<void>((r) => { resolve = r; });
+    const item: SendItem = { id, life, finished: false, done, resolve };
+    s.queued.set(id, item);
+    s.sendQueue.push(item);
+    pumpOutbox(s);
+    return done;
+  }
+
+  function pumpOutbox(s: ConnectionScope): void {
+    while (!s.disposed && s.outboxInFlight < HOST_CLIENT_OUTBOX_CONCURRENCY && s.sendQueue.length > 0) {
+      const item = s.sendQueue.shift()!;
+      if (item.finished) continue;
+      const entry = findOutbox(item.id);
+      const current = binding;
+      if (!entry || stampOf(item.id).life !== item.life || entry.state !== 'pending' || !current || !s.bound || !owning(s)) { finishItem(s, item); continue; }
+      s.outboxInFlight += 1;
+      void transmit(s, item, entry, current);
+    }
+  }
+
+  /**
+   * One send of one entry life. Its outcome, the entry's store and waiters,
+   * the item's retirement or busy wait, and the next pump all commit in one
+   * transition, behind `commitTarget`. A reply to a send of the same key stays
+   * the entry's after a Send again or a status read touched it (same life);
+   * a removed or recreated entry, another host's store, a reply that arrived
+   * after the connection ended, and a terminal client get nothing.
+   */
+  async function transmit(s: ConnectionScope, item: SendItem, entry: OutboxEntry, current: RouteBinding): Promise<void> {
+    entry.sentOnBootId = current.bootId;
+    entry.sends += 1;
+    entry.state = 'pending';
+    const ref = putEntry(entry);
+    const receipt: Receipt = { owned: false };
+    let raw: unknown;
+    let failure: unknown = null;
+    try {
+      raw = await requestOnScope(s, { ...entry.request, type: entry.op, epoch: current.epoch } as Record<string, unknown> & { type: string }, receipt);
+    } catch (error) {
+      failure = error;
+    }
+    transition(() => {
+      s.outboxInFlight -= 1;
+      const latest = commitTarget(receipt, ref, false);
+      if (!latest) {
+        // Lost, superseded or terminal: nothing applies. The entry, if it is
+        // still there, is the next connection's to send or ask about.
+        finishItem(s, item);
+      } else if (failure === null) {
+        resolveEntry(latest, latest.op === 'answerDecision' ? answerOutcomeFromResult(raw as HostAnswerDecisionResult) : raw);
+        finishItem(s, item);
+      } else if (!(failure instanceof HostRequestError)) {
+        finishItem(s, item);
+      } else {
+        const refusal = latest.op === 'answerDecision' ? answerOutcomeFromError(answerIds(latest), failure.error) : null;
+        if (refusal) {
+          // A refusal about the answer is an outcome the caller shows, not a failure.
+          resolveEntry(latest, refusal);
+          finishItem(s, item);
+        } else if (failure.error.retry === 'sameId') {
+          // The host did not take it (busy) and asks for the same id again.
+          retryLater(s, item, latest, current.hostName);
+        } else {
+          failEntry(latest, failure);
+          finishItem(s, item);
+        }
+      }
+      pumpOutbox(s);
+    });
+  }
+
+  function retryLater(s: ConnectionScope, item: SendItem, entry: OutboxEntry, hostName: string): void {
+    // Every send counts toward the same bound as a same-boot resend. The item
+    // is retired before the event, so a Send again from a listener schedules
+    // a new one.
+    if (entry.sends >= HOST_CLIENT_MAX_RESEND_CONNECTIONS) {
+      finishItem(s, item);
+      entryNeedsUser(entry, 'notConfirmed', `Not confirmed by ${hostName}.`);
+      return;
+    }
+    // Owned by the connection: if it closes first, the wait is cancelled and
+    // the item finished, so the next connection's outbox pass sends the entry.
+    scopeTimer(s, HOST_CLIENT_BUSY_RETRY_MS, () => {
+      if (item.finished) return;
+      s.sendQueue.unshift(item);
+      pumpOutbox(s);
+    }, () => finishItem(s, item));
+  }
+
+  /**
+   * Read `getOperationStatus` for entries sent to an earlier boot. A refusal
+   * on a live pipe is retried, HOST_CLIENT_STATUS_READ_ATTEMPTS reads in all,
+   * HOST_CLIENT_BUSY_RETRY_MS apart; `never` refusals are not retried.
+   * `lost`: the connection went and the next one asks again. `failed`: the
+   * bound was reached on a live pipe.
+   */
+  async function readStatus(s: ConnectionScope, refs: HostOperationRef[], receipt: Receipt): Promise<HostOperationStatus[] | 'lost' | 'failed'> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const result = await requestOnScope<{ results: HostOperationStatus[] }>(s, { type: 'getOperationStatus', ops: refs }, receipt);
+        return result.results;
+      } catch (error) {
+        if (!(error instanceof HostRequestError)) return 'lost';
+        if (error.error.retry === 'never' || attempt >= HOST_CLIENT_STATUS_READ_ATTEMPTS) return 'failed';
+      }
+      const waited = await new Promise<boolean>((resolve) => transition(() => {
+        scopeTimer(s, HOST_CLIENT_BUSY_RETRY_MS, () => resolve(true), () => resolve(false));
+      }));
+      if (!waited) return 'lost';
+    }
+  }
+
+  /** Apply what the host recorded for one entry: adopt it, or hand the entry to the person. */
+  function adoptStatus(entry: OutboxEntry, result: HostOperationStatus | undefined, current: RouteBinding): void {
+    const noRecord = entry.sentOnBootId === current.bootId
+      ? `${current.hostName} has no record of this.`
+      : `${current.hostName} has no record of this. It restarted before confirming it.`;
+    if (result?.op === 'answerDecision') {
+      if (result.outcome !== 'notRecorded') resolveEntry(entry, answerOutcomeFromStatus(result));
+      else entryNeedsUser(entry, 'needsUser', noRecord);
+      return;
+    }
+    if (result && 'recorded' in result && result.recorded) {
+      resolveEntry(entry, result.op === 'createSession'
+        ? { sessionId: result.sessionId, created: false, ...(result.initialPromptId ? { initialPromptId: result.initialPromptId } : {}) }
+        : { promptId: result.promptId, status: result.status, duplicate: true });
+      return;
+    }
+    entryNeedsUser(entry, 'needsUser', noRecord);
+  }
+
+  function answerIds(entry: OutboxEntry): { decisionId: string; answerId: string } {
+    const request = entry.request as Omit<HostAnswerDecisionRequest, 'reqId' | 'epoch'>;
+    return { decisionId: request.decisionId, answerId: request.answerId };
+  }
+
+  function refFor(entry: OutboxEntry): HostOperationRef {
+    if (entry.op === 'createSession') return { op: 'createSession', requestId: entry.id };
+    if (entry.op === 'answerDecision') {
+      const request = entry.request as Omit<HostAnswerDecisionRequest, 'reqId' | 'epoch'>;
+      return { op: 'answerDecision', sessionId: request.sessionId, decisionId: request.decisionId, answerId: request.answerId };
+    }
+    const request = entry.request as Omit<HostSubmitPromptRequest, 'reqId' | 'epoch'>;
+    return { op: 'submitPrompt', sessionId: request.sessionId, promptId: request.promptId };
+  }
+
+  /** The operation an entry asks for, without what differs between two submissions of it (`sentAt`). */
+  function operationKey(op: OutboxOp, request: OutboxEntry['request']): string {
+    const { sentAt: _sentAt, ...rest } = request as Record<string, unknown>;
+    return `${op} ${canonicalJson(rest)}`;
+  }
+
+  /**
+   * A repeated id. The id is the operation's idempotency key, so the same
+   * operation under it is the same entry, one rule for submit, create and
+   * answer: an identical repeat of a pending entry joins that entry and its
+   * life (one send, one outcome for every caller); an identical repeat of an
+   * entry that needs the person is told that entry's outcome at once and
+   * changes nothing (the entry and its boot stamp stay; only Send again sends
+   * it, and Check status reads it), since a client cannot tell a person's
+   * second tap from a retry loop. A different operation under an id already in
+   * the outbox is refused; it never replaces another operation's entry.
+   * Returns null when the id is not in the outbox.
+   */
+  function repeatOf<T>(entry: OutboxEntry): Promise<T> | null {
+    const existing = findOutbox(entry.id);
+    if (!existing) return null;
+    if (operationKey(existing.op, existing.request) !== operationKey(entry.op, entry.request)) {
+      return Promise.reject(new Error(`Outbox entry ${entry.id} is a different request; a new request needs a new id.`));
+    }
+    if (existing.state === 'pending') {
+      const joined = waitForOutbox<T>(entry.id);
+      if (readyScope() && binding) void queueTransmit(entry.id);
+      return joined;
+    }
+    const told = needsUserOutcome(existing);
+    return (told.ok ? Promise.resolve(told.value) : Promise.reject(told.error)) as Promise<T>;
+  }
+
+  function enqueue<T>(entry: OutboxEntry): Promise<T> {
+    return transition(() => {
+      if (terminal) return Promise.reject(terminal.error);
+      const repeated = repeatOf<T>(entry);
+      if (repeated) return repeated;
+      const unconfirmed = store.listOutbox().length;
+      if (unconfirmed >= HOST_CLIENT_MAX_OUTBOX) return Promise.reject(new HostOutboxFullError());
+      // Persisted before it is sent, so a client that dies mid-send still knows
+      // the request exists and which boot to ask about. Before `ready`, the
+      // connection's pass picks it up.
+      putEntry(entry, true);
+      const result = waitForOutbox<T>(entry.id);
+      if (readyScope() && binding) void queueTransmit(entry.id);
+      return result;
+    });
+  }
+
+  async function getOperationStatus(ops: HostOperationRef[]): Promise<HostOperationStatus[]> {
+    const result = await control<{ results: HostOperationStatus[] }>({ type: 'getOperationStatus', ops });
+    return result.results;
+  }
+
+  // -------------------------------------------------------------------------
+  // Transcript
+  // -------------------------------------------------------------------------
+
+  function emptyRange(epoch: string): CachedRange {
+    return { epoch, rows: [], cursor: 0, tailSeq: 0 };
+  }
+
+  function appendRows(range: CachedRange, messages: HostTranscriptEntry[]): void {
+    for (const message of messages) {
+      if (message.seq <= range.cursor) continue;
+      range.rows.push(message);
+      range.cursor = message.seq;
+      range.anchor = { seq: message.seq, createdAt: message.createdAt };
+    }
+  }
+
+  /** A transcript event, delivered only if the session is still open with the same token by then. */
+  function emitTranscript(sessionId: string, range: CachedRange, live: boolean): void {
+    const open = openSessions.get(sessionId);
+    emit({ type: 'transcript', sessionId, range, live }, () => open !== undefined && openSessions.get(sessionId) === open);
+  }
+
+  /** Open (or reopen) a session and catch it up. Resolves when that has an answer, the pipe went, or the session was closed. */
+  async function sendOpen(sessionId: string): Promise<void> {
+    const s = readyScope();
+    const open = openSessions.get(sessionId);
+    if (!s || !open || !binding) return;
+    const cached = store.getRange(sessionId);
+    // `have` names the newest row held, which is always a row the host sent.
+    const have = cached?.anchor ? { epoch: cached.epoch, headSeq: cached.anchor.seq, headCreatedAt: cached.anchor.createdAt } : undefined;
+    let frame: HostFrame;
+    try {
+      frame = await sendOnScope(s, { type: 'open', sessionId, ...(have ? { have } : {}) }, HOST_CLIENT_PAGE_TIMEOUT_MS, (reply) => {
+        // A reply for an open that was closed or replaced since is dropped.
+        if (openSessions.get(sessionId) === open) applyOpenReply(sessionId, Boolean(have), reply);
+      });
+    } catch {
+      return; // Re-sent on the next connection.
+    }
+    if (frame.type === 'page' && frame.hasNewer && openSessions.get(sessionId) === open) await pullNewer(sessionId, frame.headSeq);
+  }
+
+  /**
+   * Install the reply to an open. Runs in the frame listener, so a live frame
+   * right behind this page (or behind a reset to another epoch) is applied to
+   * the range installed here, not dropped for want of one.
+   */
+  function applyOpenReply(sessionId: string, hadAnchor: boolean, frame: HostFrame): void {
+    if (frame.type === 'unavailable') { emit({ type: 'unavailable', sessionId, reason: frame.reason }); return; }
+    if (frame.type !== 'page') return;
+    if (frame.state) applyState(frame.state);
+    // Read now, not when the open was sent: live frames of an earlier
+    // subscription on this pipe may have advanced it since.
+    const latest = store.getRange(sessionId);
+    let range: CachedRange;
+    if (!hadAnchor || frame.reset || !latest) {
+      // No cache, or the host no longer has our anchor (a restore, a different
+      // database): replace the range with what the host has now.
+      range = emptyRange(frame.epoch);
+      range.tailSeq = frame.oldestSeq;
+      appendRows(range, frame.messages);
+    } else {
+      range = latest;
+      appendRows(range, frame.messages);
+    }
+    store.setRange(sessionId, range);
+    emitTranscript(sessionId, range, false);
+  }
+
+  /** Install one newer page. Runs in the frame listener, like `applyOpenReply`. */
+  function applyPullReply(sessionId: string, frame: HostFrame): { hasNewer: boolean; advanced: boolean; cursor: number; headSeq: number } | null {
+    if (frame.type === 'unavailable') { emit({ type: 'unavailable', sessionId, reason: frame.reason }); return null; }
+    if (frame.type !== 'page') return null;
+    const latest = store.getRange(sessionId);
+    if (!latest) return null;
+    // Live frames may have advanced the range while this page was in flight;
+    // rows at or below the cursor are already applied.
+    const before = latest.cursor;
+    appendRows(latest, frame.messages);
+    store.setRange(sessionId, latest);
+    emitTranscript(sessionId, latest, false);
+    return { hasNewer: frame.hasNewer, advanced: latest.cursor > before, cursor: latest.cursor, headSeq: frame.headSeq };
+  }
+
+  /**
+   * Pull newer pages until the host says there is nothing newer. Bounded: the
+   * target is the head known when the episode started (or its first page's),
+   * fixed for the episode; past it, or on pages that do not advance, at most
+   * HOST_CLIENT_CATCH_UP_TAIL_PAGES more, and the whole episode within
+   * HOST_CLIENT_CATCH_UP_DEADLINE_MS. A producer that outruns that leaves the
+   * session paused, which opening it again resumes.
+   *
+   * A repair belongs to its connection and to the session's current open.
+   * Before every pull and when every page lands it checks that it still owns
+   * the session's repair slot, that the session is still open with the same
+   * token, and that its connection is the current one; otherwise it stops and
+   * the page is dropped. Closing, evicting or pausing the session, a reopen,
+   * and a closed pipe each end it.
+   */
+  async function pullNewer(sessionId: string, knownHead?: number): Promise<void> {
+    const started = transition(() => {
+      const current = scope;
+      const opened = openSessions.get(sessionId);
+      if (!current || !owning(current) || !opened) return null;
+      const running = current.repairs.get(sessionId);
+      if (running && running.open === opened) { running.again = true; return null; }
+      const created: Repair = { open: opened, again: false };
+      current.repairs.set(sessionId, created);
+      return { s: current, open: opened, repair: created };
+    });
+    if (!started) return;
+    const { s, open, repair } = started;
+    const owns = () => owning(s) && s.repairs.get(sessionId) === repair && openSessions.get(sessionId) === open;
+    const startedAt = now();
+    let target = knownHead ?? null;
+    let extraPages = 0;
+    try {
+      for (;;) {
+        const applied: { value: ReturnType<typeof applyPullReply> } = { value: null };
+        const sent = transition(() => {
+          const range = store.getRange(sessionId);
+          if (!owns() || !range || status.state !== 'ready') return null;
+          if (extraPages > HOST_CLIENT_CATCH_UP_TAIL_PAGES || now() - startedAt >= HOST_CLIENT_CATCH_UP_DEADLINE_MS) {
+            pauseCatchUp(sessionId, s.pipe);
+            return null;
+          }
+          return sendOnScope(s, { type: 'pull', sessionId, direction: 'newer', cursor: range.cursor }, HOST_CLIENT_PAGE_TIMEOUT_MS, (reply) => {
+            // A page for a repair that no longer owns the session is dropped, events and all.
+            if (owns()) applied.value = applyPullReply(sessionId, reply);
+          });
+        });
+        if (!sent) return;
+        try {
+          await sent;
+        } catch {
+          return;
+        }
+        const page = applied.value;
+        if (!page) return;
+        const more = transition(() => {
+          target ??= page.headSeq;
+          if (!page.hasNewer || !page.advanced) {
+            // A live frame showed a gap while this repair was finishing: its
+            // trigger was folded into this episode, so pull once more.
+            if (repair.again) { repair.again = false; extraPages += 1; return true; }
+            // A page that does not advance would loop; the next live frame
+            // triggers another repair.
+            return false;
+          }
+          if (page.cursor >= target) extraPages += 1;
+          return true;
+        });
+        if (!more) return;
+      }
+    } finally {
+      transition(() => { if (s.repairs.get(sessionId) === repair) s.repairs.delete(sessionId); });
+    }
+  }
+
+  function pauseCatchUp(sessionId: string, current: HostPipe): void {
+    endOpen(sessionId);
+    current.send({ type: 'close', sessionId });
+    emit({ type: 'paused', sessionId, reason: 'catchUp' });
+  }
+
+  function applyLive(frame: HostLiveFrame): void {
+    if (!openSessions.has(frame.sessionId)) return;
+    const range = store.getRange(frame.sessionId);
+    if (!range || range.epoch !== frame.epoch) return;
+    if (frame.prevSeq > range.cursor) {
+      // A frame was skipped: what lies between our head and its start is
+      // unknown. Pull from the head instead of applying a range with a hole.
+      // At or below the head means a repair pull already covered part of it;
+      // only the rows above the head are applied.
+      void pullNewer(frame.sessionId, frame.headSeq);
+      return;
+    }
+    appendRows(range, frame.messages);
+    store.setRange(frame.sessionId, range);
+    emitTranscript(frame.sessionId, range, true);
+  }
+
+  // -------------------------------------------------------------------------
+  // Public surface. Each entry point checks the terminal gate first.
+  // -------------------------------------------------------------------------
+
+  return {
+    start(): void {
+      transition(() => {
+        if (terminal || status.state !== 'idle') return;
+        scheduleReconnect();
+      });
+    },
+    whenReady(): Promise<RouteBinding> {
+      // Nothing would ever settle it after close or in the terminal incompatible state.
+      if (terminal) return Promise.reject(terminal.ready);
+      if (status.state === 'ready' && binding) return Promise.resolve(binding);
+      return new Promise((resolve, reject) => transition(() => { readyWaiters.push({ resolve, reject }); }));
+    },
+    status: () => status,
+    onEvent(cb) {
+      listeners.add(cb);
+      return () => { listeners.delete(cb); };
+    },
+    close(): void {
+      transition(() => {
+        if (status.state === 'closed') return;
+        const closed = new HostConnectionLostError({ code: 'closed' });
+        terminal = { error: closed, ready: closed };
+        stopReconnecting();
+        connectAttempt?.abandon();
+        pipe?.close({ code: 'closed' });
+        if (scope) { disposeScope(scope); scope = null; }
+        // Nothing settles these after close. The entries stay in the store for
+        // whichever client opens it next.
+        rejectReady(closed);
+        failAllOutboxWaiters(() => closed);
+        // Events committed before the close are still delivered, ahead of this one.
+        setStatus({ state: 'closed' });
+      });
+    },
+    retry(): void {
+      transition(() => {
+        if (terminal || status.state !== 'unreachable') return;
+        failingSince = null;
+        attempt = 0;
+        setStatus({ state: 'idle' });
+        scheduleReconnect();
+      });
+    },
+    confirmReplacedHost(nextStore: HostClientStore): void {
+      transition(() => {
+        if (terminal || status.state !== 'replacedHost' || !pendingReplacement) return;
+        // One store holds one host's binding, ranges and outbox. Reusing the old
+        // host's store would send its unconfirmed work to this host and show its
+        // ranges as this host's sessions.
+        if (!nextStore || nextStore === store) {
+          throw new Error('confirmReplacedHost needs a separate store for the new host; the old host keeps its own.');
+        }
+        const nextBinding = nextStore.getBinding();
+        if (nextBinding && nextBinding.hostId !== pendingReplacement.hostId) {
+          throw new Error(`That store belongs to host ${nextBinding.hostId}, not ${pendingReplacement.hostId}.`);
+        }
+        const next = pendingReplacement;
+        pendingReplacement = null;
+        // The old store is left as it is: still bound to the old host, with its
+        // cached ranges readable and its outbox never sent here. Callers waiting
+        // on its entries learn that now, since this client will not send them.
+        const oldHost = store.getBinding()?.hostName ?? 'the previous host';
+        failAllOutboxWaiters((id) => new HostOutboxUnconfirmedError(id, 'hostReplaced', `Kept for ${oldHost}; not sent to the new host.`));
+        store = nextStore;
+        storeGen += 1;
+        stamps.clear();
+        lastState.clear();
+        const s = scope;
+        if (!s || !owning(s) || s.pipe.closed) {
+          // The pipe that brought the new host went meanwhile: connect again,
+          // and the next hello binds against the new store.
+          setStatus({ state: 'idle' });
+          scheduleReconnect();
+          return;
+        }
+        // Binding and reconciling against the new store, on the same pipe.
+        setStatus({ state: 'connecting', attempt });
+        void bindAndResume(s, next, nextBinding);
+      });
+    },
+
+    request: <T>(frame: Record<string, unknown> & { type: string }) => control<T>(frame),
+
+    createSession(input) {
+      const requestId = input.requestId ?? newId();
+      const { requestId: _ignored, ...rest } = input;
+      return enqueue<HostCreateSessionResult>({
+        id: requestId,
+        op: 'createSession',
+        request: { ...rest, type: 'createSession', requestId },
+        sentOnBootId: null,
+        sends: 0,
+        state: 'pending',
+        createdAt: now(),
+      });
+    },
+
+    submitPrompt(input) {
+      // One promptId per composer submission, generated before the first send.
+      const promptId = input.promptId ?? newId();
+      return enqueue<HostSubmitPromptResult>({
+        id: promptId,
+        op: 'submitPrompt',
+        request: {
+          type: 'submitPrompt',
+          sessionId: input.sessionId,
+          promptId,
+          text: input.text,
+          sentAt: now(),
+          ...(input.options ? { options: input.options } : {}),
+        },
+        sentOnBootId: null,
+        sends: 0,
+        state: 'pending',
+        createdAt: now(),
+      });
+    },
+
+    answerDecision(input) {
+      return transition(() => {
+        if (terminal) return Promise.reject(terminal.error);
+        const answerId = input.answerId ?? newId();
+        // A retry of an answer still waiting on its outcome joins it instead of
+        // sending a second copy; the entry's own resend rule decides. A retry
+        // of one that needs the person gets that outcome again (`repeatOf`).
+        return enqueue<HostAnswerOutcome>({
+          id: answerId,
+          op: 'answerDecision',
+          request: { type: 'answerDecision', sessionId: input.sessionId, decisionId: input.decisionId, answerId, answer: input.answer },
+          sentOnBootId: null,
+          sends: 0,
+          state: 'pending',
+          createdAt: now(),
+        });
+      });
+    },
+
+    sendAgain(id: string): Promise<unknown> {
+      return transition(() => {
+        if (terminal) return Promise.reject(terminal.error);
+        const entry = findOutbox(id);
+        if (!entry) return Promise.reject(new Error(`No outbox entry ${id}`));
+        if (!binding || status.state !== 'ready') return Promise.reject(new HostConnectionLostError({ code: 'notConnected' }));
+        // The user chose this. Sends on this connection reset the bound.
+        entry.sends = 0;
+        entry.message = undefined;
+        entry.state = 'pending';
+        putEntry(entry);
+        const result = waitForOutbox(entry.id);
+        void queueTransmit(entry.id);
+        return result;
+      });
+    },
+
+    getOperationStatus,
+
+    checkStatus(id: string): Promise<unknown> {
+      return transition(() => {
+        if (terminal) return Promise.reject(terminal.error);
+        const entry = findOutbox(id);
+        if (!entry) return Promise.reject(new Error(`No outbox entry ${id}`));
+        const current = binding;
+        const s = readyScope();
+        if (!current || !s) return Promise.reject(new HostConnectionLostError({ code: 'notConnected' }));
+        // Waiting from now: whatever settles the entry first settles this
+        // caller, including a send or another read that lands before this one.
+        const { promise, waiter } = addWaiter(id);
+        // Already on its way: its own send decides.
+        if (entry.state === 'pending') return promise;
+        // Read-only. Whatever the host recorded is adopted; nothing is resent.
+        const ref = refTo(id);
+        const receipt: Receipt = { owned: false };
+        requestOnScope<{ results: HostOperationStatus[] }>(s, { type: 'getOperationStatus', ops: [refFor(entry)] }, receipt).then(
+          (result) => transition(() => {
+            // Touched since the read was sent: the newer state is the entry's,
+            // and whatever touched it settles (or will settle) this caller.
+            const latest = commitTarget(receipt, ref, true);
+            if (latest) adoptStatus(latest, result.results[0], current);
+          }),
+          (error: unknown) => transition(() => {
+            // After close, close settled this caller already.
+            if (!terminal && removeWaiter(id, waiter)) waiter.reject(error instanceof Error ? error : new Error(String(error)));
+          }),
+        );
+        return promise;
+      });
+    },
+
+    openSession(sessionId: string): void {
+      transition(() => {
+        if (terminal) return;
+        // A new token: a reply or repair still in flight for an earlier open ends.
+        openSessions.set(sessionId, { sessionId });
+        scope?.repairs.delete(sessionId);
+        void sendOpen(sessionId);
+      });
+    },
+    closeSession(sessionId: string): void {
+      transition(() => {
+        endOpen(sessionId);
+        if (!terminal) pipe?.send({ type: 'close', sessionId });
+      });
+    },
+    range: (sessionId) => store.getRange(sessionId),
+  };
+}

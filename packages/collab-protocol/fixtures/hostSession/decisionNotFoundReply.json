@@ -1,0 +1,10 @@
+{
+  "type": "reply",
+  "reqId": "r20",
+  "ok": false,
+  "error": {
+    "code": "decisionNotFound",
+    "message": "This session has no such decision.",
+    "retry": "never"
+  }
+}

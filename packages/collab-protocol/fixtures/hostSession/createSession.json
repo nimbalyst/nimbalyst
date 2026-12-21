@@ -1,0 +1,18 @@
+{
+  "type": "createSession",
+  "reqId": "r5",
+  "requestId": "create-1",
+  "epoch": "m:2026-12-20 21:00:00",
+  "projectId": "prj_1",
+  "provider": "claude-code",
+  "model": "claude-code:opus",
+  "mode": "agent",
+  "initialPrompt": {
+    "text": "Summarize the README",
+    "options": {
+      "model": "claude-code:opus",
+      "mode": "agent",
+      "effortLevel": "high"
+    }
+  }
+}

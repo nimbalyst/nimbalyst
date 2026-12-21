@@ -28,6 +28,20 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
   query: (args: unknown) => queryMock(args),
 }));
 
+// Pass-through by default; one test holds attachment preparation open.
+const prepareGate = vi.hoisted(() => ({ hold: null as Promise<void> | null, entered: 0 }));
+vi.mock('../claudeCode/turnPrologue', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../claudeCode/turnPrologue')>();
+  return {
+    ...actual,
+    prepareTurnAttachments: async (params: Parameters<typeof actual.prepareTurnAttachments>[0]) => {
+      prepareGate.entered += 1;
+      if (prepareGate.hold) await prepareGate.hold;
+      return actual.prepareTurnAttachments(params);
+    },
+  };
+});
+
 import os from 'os';
 import { ClaudeCodeProvider } from '../ClaudeCodeProvider';
 import { AISessionsRepository } from '../../../../storage/repositories/AISessionsRepository';
@@ -462,5 +476,81 @@ describe('overlapping ClaudeCodeProvider turns', () => {
 
     provider.abort();
     await second;
+  });
+
+  // A host stop that lands while the provider is still preparing the turn finds
+  // no query to interrupt. The host's signal is read at the last step before the
+  // query is created, so the SDK is never started for a stopped turn.
+  it('creates no query when the host signal aborts during attachment preparation', async () => {
+    const provider = await makeProvider();
+    let release!: () => void;
+    prepareGate.hold = new Promise<void>((resolve) => { release = resolve; });
+    prepareGate.entered = 0;
+    const host = new AbortController();
+    // If a query does start, it ends at once so the assertion, not a timeout, reports it.
+    queryMock.mockImplementationOnce(({ options }: { options: { abortController: AbortController } }) => finishedQuery(options.abortController));
+    try {
+      provider.setHostTurnSignal(host.signal);
+      const turn = provider.sendMessage('stopped early', { mode: 'agent' } as never, 'nimbalyst-session-1', undefined, os.tmpdir(), []);
+      const chunks: unknown[] = [];
+      const running = (async () => { for await (const chunk of turn) chunks.push(chunk); })();
+      await vi.waitFor(() => expect(prepareGate.entered).toBe(1), { timeout: 5000 });
+      host.abort();
+      await provider.interruptCurrentTurn();
+      release();
+      await running;
+      expect(queryMock).not.toHaveBeenCalled();
+    } finally {
+      prepareGate.hold = null;
+      release();
+      provider.abort();
+    }
+  });
+
+  // An adopted query awaits the built prompt before it pushes the follow-up, so
+  // a host stop can land after the pre-query check. It must not reach the CLI.
+  it('pushes no follow-up into an adopted query when the host signal aborts while the prompt is read', async () => {
+    const provider = await makeProvider();
+    const deliver = (provider as unknown as {
+      deliverToAdoptedQuery(adopted: unknown, promptInput: AsyncIterable<unknown>, built: { end(reason: string): void }, uuid: string | null, send: boolean, hostSignal?: AbortSignal): Promise<{ unsent: unknown; stopped?: true }>;
+    }).deliverToAdoptedQuery.bind(provider);
+    const run = async (hostSignal: AbortSignal | undefined, abortDuringRead: AbortController | null) => {
+      let releaseRead!: () => void;
+      const reading = new Promise<void>((resolve) => { releaseRead = resolve; });
+      let entered!: () => void;
+      const enteredRead = new Promise<void>((resolve) => { entered = resolve; });
+      const promptInput: AsyncIterable<unknown> = {
+        [Symbol.asyncIterator]: () => ({
+          next: async () => { entered(); await reading; return { value: { type: 'user', message: { content: 'follow up' } }, done: false }; },
+        }),
+      };
+      const push = vi.fn(() => true);
+      const ends: string[] = [];
+      const delivering = deliver({ promptController: { push }, query: {} }, promptInput, { end: (reason) => ends.push(reason) }, null, true, hostSignal);
+      await enteredRead;
+      abortDuringRead?.abort();
+      releaseRead();
+      return { result: await delivering, push, ends };
+    };
+
+    const host = new AbortController();
+    const stopped = await run(host.signal, host);
+    expect(stopped.push).not.toHaveBeenCalled();
+    expect(stopped.result.stopped).toBe(true);
+    expect(stopped.ends).toEqual(['stopped']);
+
+    // No signal (every desktop turn): the follow-up is pushed as before.
+    const desktop = await run(undefined, null);
+    expect(desktop.push).toHaveBeenCalledOnce();
+    expect(desktop.result.stopped).toBeUndefined();
+    expect(desktop.ends).toEqual(['adopted-live-query']);
+  });
+
+  it('without a host signal a turn still starts its query after preparation', async () => {
+    const provider = await makeProvider();
+    const running = drain(provider, 'desktop turn');
+    await waitForQueries(1);
+    provider.abort();
+    await running;
   });
 });

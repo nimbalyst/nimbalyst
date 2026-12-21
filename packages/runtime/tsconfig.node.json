@@ -49,6 +49,12 @@
     "src/sync/SyncedSessionStore.ts",
     "src/sync/types.ts",
     "src/sync/syncClientInfo.ts",
-    "src/sync/nodeCredentialToken.ts"
+    "src/sync/nodeCredentialToken.ts",
+    // Host session operations: the pipe and framing, paging, the responder the
+    // headless host serves and the client a second process connects with.
+    "src/sync/hostSession/pipe.ts",
+    "src/sync/hostSession/transcriptPages.ts",
+    "src/sync/hostSession/hostResponder.ts",
+    "src/sync/hostSession/hostClient.ts"
   ]
 }

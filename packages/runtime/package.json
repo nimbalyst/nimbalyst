@@ -272,6 +272,12 @@
         "import": "./dist-node/ai/adapters/sessionStore.js"
       }
     },
+    "./ai/server/decisionSink": {
+      "node": {
+        "types": "./dist-node/ai/server/decisionSink.d.ts",
+        "import": "./dist-node/ai/server/decisionSink.js"
+      }
+    },
     "./ai/server/providers/ClaudeCodeProvider": {
       "node": {
         "types": "./dist-node/ai/server/providers/ClaudeCodeProvider.d.ts",
@@ -305,6 +311,38 @@
       },
       "import": "./dist/sync/SyncedSessionStore.js",
       "types": "./dist/sync/SyncedSessionStore.d.ts"
+    },
+    "./sync/hostSession/pipe": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/pipe.d.ts",
+        "import": "./dist-node/sync/hostSession/pipe.js"
+      },
+      "import": "./dist/sync/hostSession/pipe.js",
+      "types": "./dist/sync/hostSession/pipe.d.ts"
+    },
+    "./sync/hostSession/transcriptPages": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/transcriptPages.d.ts",
+        "import": "./dist-node/sync/hostSession/transcriptPages.js"
+      },
+      "import": "./dist/sync/hostSession/transcriptPages.js",
+      "types": "./dist/sync/hostSession/transcriptPages.d.ts"
+    },
+    "./sync/hostSession/hostResponder": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/hostResponder.d.ts",
+        "import": "./dist-node/sync/hostSession/hostResponder.js"
+      },
+      "import": "./dist/sync/hostSession/hostResponder.js",
+      "types": "./dist/sync/hostSession/hostResponder.d.ts"
+    },
+    "./sync/hostSession/hostClient": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/hostClient.d.ts",
+        "import": "./dist-node/sync/hostSession/hostClient.js"
+      },
+      "import": "./dist/sync/hostSession/hostClient.js",
+      "types": "./dist/sync/hostSession/hostClient.d.ts"
     },
     "./sync/pushOutcome": {
       "node": {
