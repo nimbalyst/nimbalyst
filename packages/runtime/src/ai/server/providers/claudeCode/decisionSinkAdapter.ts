@@ -81,6 +81,9 @@ export function createClaudeLiveDecision(params: LiveDecisionParams): ClaudeLive
     kind: params.kind,
     title: params.title,
     request: params.request,
+    // A question's answer still matters after the turn ends (a host restart
+    // ends it); a plan approval does not, so it closes with its turn.
+    ...(params.kind === 'askUserQuestion' ? { survivesTurn: true } : {}),
     get closed() {
       return closed;
     },

@@ -104,6 +104,14 @@ export interface LiveDecisionHandle {
   /** Set when the host cannot represent this request; the broker declines it at once. */
   readonly unsupportedReason?: string;
   /**
+   * The answer still means something to the agent after the turn that asked
+   * has ended (a question, not an approval). A host that can queue prompts
+   * keeps such a decision open past the end of its turn, a provider exit or a
+   * host restart, and delivers a later answer as the session's next prompt.
+   * A stop by the person still closes it. Absent: it closes with its turn.
+   */
+  readonly survivesTurn?: boolean;
+  /**
    * The latched closure, readable synchronously, so a check never misses a
    * closure that fired before anyone subscribed.
    */

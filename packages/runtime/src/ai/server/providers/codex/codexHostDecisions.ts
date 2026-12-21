@@ -56,6 +56,8 @@ interface LiveDecisionParams {
   providerRequestId: string;
   title: string;
   request: DecisionRequest;
+  /** See `LiveDecisionHandle.survivesTurn`. */
+  survivesTurn?: boolean;
   /**
    * Hand the answer to Codex. Called at most once at a time; `notDelivered
    * invalid` leaves the decision open for another answer, every other outcome
@@ -96,6 +98,7 @@ export function createCodexLiveDecision(params: LiveDecisionParams): CodexLiveDe
     kind: 'askUserQuestion',
     title: params.title,
     request: params.request,
+    ...(params.survivesTurn ? { survivesTurn: true } : {}),
     get closed() { return closed; },
     async deliver(answer: ProviderAnswer): Promise<DeliveryOutcome> {
       if (finished) return { outcome: 'notDelivered', reason: 'closed' };
@@ -299,6 +302,8 @@ export function createCodexHostDecisionBindings(
       providerRequestId: `${params.itemId ?? 'request'}:${String(context.rpcId)}`,
       title,
       request,
+      // A secret answer is never written to the prompt queue, so it closes with its turn.
+      survivesTurn: !request.questions.some((q) => q.secret === true),
       send: async (answer) => {
         // Listen before writing, so a fast confirmation is not missed.
         const confirmation = new Promise<'resolved' | 'exited' | 'timeout'>((resolve) => {
@@ -364,11 +369,16 @@ export function createCodexHostDecisionBindings(
       providerRequestId: event.itemId,
       title,
       request,
+      // The answer still matters after the turn ends: the host sends it as the next prompt.
+      survivesTurn: true,
       send: async (answer) => {
         const result = await context.steer(asyncAnswerText(answer, texts));
-        return result.delivered
-          ? { outcome: 'accepted' }
-          : { outcome: 'notDelivered', reason: 'closed', detail: 'The turn that asked is no longer running.' };
+        if (result.delivered) return { outcome: 'accepted' };
+        // Codex refused the steer: the turn that asked has ended. Said as
+        // `turnEnded`, not a withdrawal, so a host can still take the answer
+        // as the session's next prompt.
+        live.close({ reason: 'turnEnded' });
+        return { outcome: 'notDelivered', reason: 'closed', detail: 'The turn that asked is no longer running.' };
       },
     });
     const unsubscribe = closeWithTurn(live, context, event.turnId);

@@ -34,6 +34,7 @@ import {
   CANCELLED_BEFORE_RUN,
   INTERRUPTED_PREFIX,
   STOPPED_BY_USER,
+  type PendingPrompt,
   type QueueRowRecord,
   type QueuedPromptStore,
 } from './queuedPrompts.js';
@@ -123,6 +124,36 @@ export interface HostRuntimeDeps {
    * turn ended.
    */
   finishTurnDecisions?(sessionId: string, promptId: string): Promise<void>;
+  /**
+   * Pending prompts that carry answers to questions whose turn had ended,
+   * oldest answer first. They run ahead of the session's other pending
+   * prompts: the agent asked and is waiting on them.
+   */
+  answerPromptsFirst?(sessionId: string): string[];
+  /**
+   * A prompt's turn is starting: called after its row is claimed and the stop
+   * check passed, right before the runner. The local host closes questions
+   * the person skipped by sending it.
+   */
+  onTurnStarting?(sessionId: string, promptId: string): void;
+}
+
+/**
+ * The queue as the local host drains it: answers given after their turn
+ * ended run first, every other row in acceptance order.
+ */
+function answersFirst(queue: QueuedPromptStore, first: (sessionId: string) => string[]): QueuedPromptStore {
+  return {
+    ...queue,
+    listPending(sessionId) {
+      const pending = queue.listPending(sessionId);
+      const ids = first(sessionId);
+      if (ids.length === 0) return pending;
+      const rank = new Map(ids.map((id, i) => [id, i]));
+      const answers = pending.filter((row) => rank.has(row.id)).sort((a, b) => rank.get(a.id)! - rank.get(b.id)!);
+      return [...answers, ...pending.filter((row) => !rank.has(row.id))];
+    },
+  };
 }
 
 type SubmitInput = { sessionId: string; promptId: string; text: string; options?: HostPromptOptions };
@@ -147,6 +178,10 @@ export interface HostRuntime {
   /** The stored status of a prompt in a session, or null when it was never accepted there. */
   promptStatus(sessionId: string, promptId: string): HostPromptStatus | null;
   sessionState(sessionId: string): HostSessionStateCore;
+  /** A session's pending prompts in the order they will run (answers first), as `sessionState.queue` lists them. */
+  listPending(sessionId: string): PendingPrompt[];
+  /** A prompt was queued outside `submitPrompt` (an answer delivered as a prompt): publish and run it. */
+  promptQueued(sessionId: string): void;
   /** Status, turn or queue changed for a session. */
   onSessionStateChange(cb: (sessionId: string) => void): () => void;
 }
@@ -195,10 +230,11 @@ export function createHostRuntime(deps: HostRuntimeDeps): HostRuntime {
   }
   /** Orders concurrent creates for one request id. It orders work; it never answers by itself. */
   const inFlightCreates = new Map<string, Promise<unknown>>();
+  const queue = deps.answerPromptsFirst ? answersFirst(deps.queue, deps.answerPromptsFirst) : deps.queue;
 
   const executor = createTurnExecutor({
     sync: deps.sync ?? UNPUBLISHED,
-    queue: deps.queue,
+    queue,
     log: deps.log,
     now,
     runTurn(input) {
@@ -224,7 +260,14 @@ export function createHostRuntime(deps: HostRuntimeDeps): HostRuntime {
     flushTranscripts: deps.flushTranscripts,
     noteFailed: deps.noteFailed,
     noteInterrupted: deps.noteInterrupted,
-    decisionSinkForTurn: deps.decisionSinkForTurn,
+    // The executor asks for the turn's sink right before it starts the runner,
+    // after the claim and the stop check, so that is where a turn starts.
+    decisionSinkForTurn: deps.decisionSinkForTurn
+      ? (sessionId, promptId) => {
+        deps.onTurnStarting?.(sessionId, promptId);
+        return deps.decisionSinkForTurn!(sessionId, promptId);
+      }
+      : undefined,
     finishTurnDecisions: deps.finishTurnDecisions,
   });
 
@@ -405,6 +448,9 @@ export function createHostRuntime(deps: HostRuntimeDeps): HostRuntime {
       // must not end the next one, and a stop that arrives after the stream
       // finished must not rewrite a completed turn as cancelled. The executor
       // records the stop before it reaches the runner.
+      // The recorded stop (the prompt's row, failed as stopped by the user)
+      // is also what tells the decision broker to close this turn's
+      // questions instead of keeping them for a later answer.
       if (!await executor.stopTurn(input.sessionId, { promptId: input.promptId, record: true })) {
         return { stopped: false, status: requirePromptStatus(input.sessionId, input.promptId) };
       }
@@ -421,7 +467,7 @@ export function createHostRuntime(deps: HostRuntimeDeps): HostRuntime {
 
     sessionState(sessionId: string): HostSessionStateCore {
       const turn = executor.activeTurn(sessionId);
-      const pending = deps.queue.listPending(sessionId);
+      const pending = queue.listPending(sessionId);
       const last = deps.queue.lastFinishedTurn(sessionId);
       const lastTurn: HostLastTurn | null = last ? (() => {
         const status = promptStatusOf(last);
@@ -444,6 +490,13 @@ export function createHostRuntime(deps: HostRuntimeDeps): HostRuntime {
         queueTotal: pending.length,
         lastTurn,
       };
+    },
+
+    listPending: (sessionId) => queue.listPending(sessionId),
+
+    promptQueued(sessionId: string): void {
+      executor.stateChanged(sessionId);
+      void executor.drive(sessionId);
     },
 
     onSessionStateChange: (cb) => executor.onSessionStateChange(cb),

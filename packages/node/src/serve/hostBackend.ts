@@ -15,6 +15,7 @@ import {
   type HostDecisionDetail,
   type HostListQueueResult,
   type HostOperationStatus,
+  type HostSessionStatus,
   type HostSessionSummary,
 } from '@nimbalyst/collab-protocol';
 import { HostOperationError, type BackendSessionState, type HostBackend, type HostDecisionRecord } from '@nimbalyst/runtime/sync/hostSession/hostResponder';
@@ -289,10 +290,23 @@ export function createHostBackend(options: HostBackendOptions): HostBackend {
     return decisions ? decisions.listOpen(sessionId).length : 0;
   }
 
+  /**
+   * Waiting: an open decision is what the session needs next. Either the
+   * running turn asked it, or no turn is running and a question outlived the
+   * turn that asked (whatever that turn's outcome). A turn running for
+   * another prompt is running.
+   */
+  function statusOf(sessionId: string, core: { status: HostSessionStatus; turn: { promptId: string } | null }): HostSessionStatus {
+    const open = decisions ? decisions.listOpen(sessionId) : [];
+    if (open.length === 0) return core.status;
+    if (!core.turn) return 'waiting';
+    return core.status === 'running' && open.some((d) => d.promptId === core.turn!.promptId) ? 'waiting' : core.status;
+  }
+
   function sessionState(sessionId: string): BackendSessionState {
     const core = runtime.sessionState(sessionId);
     // A turn blocked on a person is waiting, not working.
-    const status = core.status === 'running' && openDecisionCount(sessionId) > 0 ? 'waiting' : core.status;
+    const status = statusOf(sessionId, core);
     return { ...core, status, sessionId, headSeq: transcript.headSeq(sessionId) };
   }
 
@@ -395,7 +409,8 @@ export function createHostBackend(options: HostBackendOptions): HostBackend {
 
     listQueue(request): HostListQueueResult {
       const offset = offsetCursor(request.cursor);
-      const pending = options.queue.listPending(request.sessionId);
+      // The order the queue runs in, the same one `sessionState.queue` shows.
+      const pending = runtime.listPending(request.sessionId);
       const page = pending.slice(offset, offset + HOST_MAX_LIST_PAGE);
       const next = offset + page.length;
       return {
@@ -438,7 +453,7 @@ export function createHostBackend(options: HostBackendOptions): HostBackend {
           ...(record.model ? { model: record.model } : {}),
           createdAt: record.createdAt,
           updatedAt: record.updatedAt,
-          status: state.status === 'running' && openDecisionCount(record.sessionId) > 0 ? 'waiting' : state.status,
+          status: statusOf(record.sessionId, state),
           openDecisions: openDecisionCount(record.sessionId),
           queued: state.queueTotal,
         };

@@ -117,6 +117,12 @@ export function createLocalHost(parts: LocalHostParts): LocalHost {
   const decisions = new DecisionBroker({
     store: new DecisionStore(db),
     log: (message, data) => log('decision-broker', { message, ...(data ?? {}) }),
+    // A question whose turn ended is answered through the session's queue:
+    // the same database, so the answer and its prompt commit together.
+    answerPrompts: {
+      enqueue: (prompt) => queue.offer({ id: prompt.id, sessionId: prompt.sessionId, prompt: prompt.text, createdAt: prompt.createdAt }),
+      queued: (sessionId) => runtime.promptQueued(sessionId),
+    },
   });
   // The broker writes its transcript rows in the same transaction as the
   // decision state, beside the agent messages store rather than through it, so
@@ -144,6 +150,12 @@ export function createLocalHost(parts: LocalHostParts): LocalHost {
     noteFailed: parts.noteFailed,
     decisionSinkForTurn: (sessionId, promptId) => decisions.sinkForTurn(sessionId, promptId),
     finishTurnDecisions: (sessionId, promptId) => decisions.finishTurn(sessionId, promptId),
+    answerPromptsFirst: (sessionId) => decisions.pendingAnswerPromptIds(sessionId),
+    // A new prompt from a client skips the questions left open by earlier turns.
+    onTurnStarting: (sessionId, promptId) => {
+      const skipped = decisions.supersedeOpenQuestions(sessionId, promptId);
+      if (skipped.length > 0) log('questions-skipped', { sessionId, promptId, count: skipped.length });
+    },
     ...(parts.providers ? { providers: parts.providers.names } : {}),
     getSessionProvider: async (sessionId) => sessions.providerOf?.(sessionId) ?? null,
     ...createSqliteCreateRequestDeps(db),
@@ -179,7 +191,7 @@ export function createLocalHost(parts: LocalHostParts): LocalHost {
       // Decisions first: nothing may drain, and no client may look, while a
       // previous process's decision still reads as open.
       const closed = decisions.recoverOnStartup();
-      if (closed.interrupted + closed.unknown > 0) log('decisions-recovered', { ...closed });
+      if (closed.interrupted + closed.unknown + closed.cancelled > 0) log('decisions-recovered', { ...closed });
       await runtime.recoverPersistedQueue();
     },
     attach: (pipe) => responder.attach(pipe),

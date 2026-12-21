@@ -184,6 +184,40 @@ describe('ClaudeCodeProvider with a host decision sink', () => {
   });
 });
 
+describe('ClaudeCodeProvider on a host whose broker can queue answers', () => {
+  it('a question aborted by anything but the person\'s stop stays open for a later answer; a plan approval closes', async () => {
+    const queued: string[] = [];
+    const broker = new DecisionBroker({
+      store: new DecisionStore(db),
+      log: () => {},
+      answerPrompts: {
+        enqueue: (p) => db.prepare(`INSERT INTO queued_prompts (id, session_id, prompt, status, created_at) VALUES (?, ?, ?, 'pending', '')`).run(p.id, p.sessionId, p.text).changes === 1,
+        queued: (_s, id) => { queued.push(id); },
+      },
+    });
+    const provider = new ClaudeCodeProvider();
+    vi.spyOn(provider as any, 'logAgentMessage').mockResolvedValue(undefined);
+    provider.setDecisionSink(broker.sinkForTurn(SESSION, PROMPT));
+    (provider as any).currentMode = 'planning';
+    const canUseTool = (provider as any).createCanUseToolHandler(SESSION, '/proj', '/proj');
+    const question = new AbortController();
+    const plan = new AbortController();
+    const asked = canUseTool('AskUserQuestion', QUESTION_INPUT, { signal: question.signal, toolUseID: 'toolu_q' });
+    const planned = canUseTool('ExitPlanMode', { plan: '# P', planFilePath: '/proj/p.md' }, { signal: plan.signal, toolUseID: 'toolu_p' });
+    await vi.waitFor(() => expect(broker.listOpen(SESSION)).toHaveLength(2));
+    question.abort();
+    plan.abort();
+    expect(await asked).toMatchObject({ behavior: 'deny' });
+    expect(await planned).toMatchObject({ behavior: 'deny' });
+    await broker.finishTurn(SESSION, PROMPT);
+    expect(rowOf('toolu_q')).toMatchObject({ state: 'open', survives_turn: 1 });
+    expect(rowOf('toolu_p')).toMatchObject({ state: 'cancelled', survives_turn: 0 });
+    expect(await broker.answerDecision({ sessionId: SESSION, decisionId: 'toolu_q', answerId: 'a1', answer: { type: 'answer', value: { answers: { 'Which database?': 'SQLite' } } } }))
+      .toMatchObject({ ok: true, outcome: 'applied', state: 'answered' });
+    expect(queued).toEqual(['decision:toolu_q']);
+  });
+});
+
 describe('ClaudeCodeProvider with a host decision sink: transcript order', () => {
   afterEach(() => {
     AgentMessagesRepository.clearStore();

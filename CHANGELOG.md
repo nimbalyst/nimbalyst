@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
-- Local agent host (alpha, command line only): `nimbalyst-node host` runs Claude Code and Codex sessions on a machine without a sync account, using whichever of the two is signed in there, and serves them over a private local socket. A client that reconnects catches up on the transcript and can answer an outstanding agent question or plan approval once; a Codex question is lost if its turn ends before it is answered. `nimbalyst-node bridge` carries that socket over an SSH connection. No desktop or mobile client connects to it yet
+- Local agent host (alpha, command line only): `nimbalyst-node host` runs Claude Code and Codex sessions on a machine without a sync account, using whichever of the two is signed in there, and serves them over a private local socket. A client that reconnects catches up on the transcript and can answer an outstanding agent question or plan approval once. An agent question stays open after its turn ends or the host restarts, unless that turn was stopped; an answer given then runs as the session's next prompt, and a new prompt closes the question as skipped. `nimbalyst-node bridge` carries that socket over an SSH connection. No desktop or mobile client connects to it yet
 
 ### Changed
 <!-- Changes to existing functionality go here -->

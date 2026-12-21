@@ -105,6 +105,8 @@ describe('Codex async questions on a host', () => {
     expect(handle.kind).toBe('askUserQuestion');
     expect(handle.providerRequestId).toBe(asyncFrame.params.item.id);
     expect(handle.request).toEqual({ questions: [{ question: 'Red or blue?', options: [{ label: 'Red' }, { label: 'Blue' }], multiSelect: false }] });
+    // Its answer still matters after the turn ends; a host may deliver it as the next prompt.
+    expect(handle.survivesTurn).toBe(true);
 
     const delivering = handle.deliver(answerBlue);
     await vi.waitFor(() => expect(child.steers).toHaveLength(1));
@@ -185,9 +187,10 @@ describe('Codex async questions: every competing event at every held boundary', 
       } else {
         expect(outcome).toMatchObject({ outcome: 'notDelivered', reason: 'closed' });
         expect(raised[0].closures).toHaveLength(1);
-        const expected = competitor === 'turnCompleted' ? 'turnEnded'
-          : competitor === 'childExit' ? 'processExited'
-            : competitor === 'abort' ? 'aborted' : 'providerResolved';
+        // A refused steer means the asking turn is gone: `turnEnded`, so a
+        // host can still take the answer as the session's next prompt.
+        const expected = competitor === 'childExit' ? 'processExited'
+          : competitor === 'abort' ? 'aborted' : 'turnEnded';
         expect(raised[0].closures[0].reason).toBe(expected);
       }
       // Settled either way: no answer is taken twice and the watchers are gone.
@@ -270,6 +273,7 @@ describe('Codex requestUserInput on a host (schema-shaped frames)', () => {
     const { handle } = raised[0];
     expect(handle.title).toBe('Color');
     expect(handle.request).toEqual({ questions: [{ question: 'Red or blue?', header: 'Color', options: [{ label: 'Red', description: 'Warm' }, { label: 'Blue', description: 'Cool' }], multiSelect: false }] });
+    expect(handle.survivesTurn).toBe(true);
     const delivering = handle.deliver(answerBlue);
     await expect(reply).resolves.toEqual({ answers: { color: { answers: ['Blue'] } } });
     let settled = false;
@@ -279,6 +283,17 @@ describe('Codex requestUserInput on a host (schema-shaped frames)', () => {
     inject('resolvedThis');
     await expect(delivering).resolves.toEqual({ outcome: 'accepted' });
     expect(raised[0].closures).toEqual([]);
+  });
+
+  it('a secret question closes with its turn: its answer is never written to a prompt', async () => {
+    const child = fakeChild();
+    const { sink, raised } = recordingSink();
+    const b = bindings(sink);
+    const params = { ...requestFrame.params, questions: requestFrame.params.questions.map((q: Record<string, unknown>) => ({ ...q, isSecret: true })) };
+    void b.handleToolUserInput(params, child.context({ rpcId: requestFrame.id }) as any);
+    await vi.waitFor(() => expect(raised).toHaveLength(1));
+    expect(raised[0].handle.survivesTurn).toBeFalsy();
+    child.notify('turn/completed', { threadId: 'thread-1', turn: { id: 'turn-1' } });
   });
 
   it.each(REQUEST_COMPETITORS)('confirmation held, %s injected: accepted only when Codex resolved this request', async (competitor) => {
