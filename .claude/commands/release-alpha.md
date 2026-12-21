@@ -117,6 +117,8 @@ Do **not** run `/promote-public-release` until the alpha prerelease build is gre
      git push origin main
      git push origin v[VERSION]
      ```
+   - Run them as two separate commands. Push the tag only after `git push origin main` exits 0 and `git rev-parse origin/main` equals `HEAD`. Never pipe a push through `tail` or `head` or chain the tag after it: the pipe hides the hook's exit code, and a tag pushed ahead of a blocked `main` builds a release from a commit that is not on `origin/main` (v0.87.1, 2026-12-20).
+   - If the pre-push gate fails, read `.vitest/last-prepush.json` and the hook output to find the failing stage. Do not push the tag until `main` lands.
    - Provide the Actions URL:
      `https://github.com/nimbalyst/nimbalyst/actions`
 
