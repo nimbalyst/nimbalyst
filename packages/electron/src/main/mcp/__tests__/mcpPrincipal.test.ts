@@ -218,6 +218,16 @@ describe('/permission', () => {
     await ask(sessionToken(), { sessionId: 'mine', cwd: `${OWN}/packages/a` });
     expect(h.permission.mock.calls.map((call) => call[2])).toEqual([OWN, `${OWN}/packages/a`]);
   });
+
+  it('holds a project token to its own project, and leaves the launch token alone', async () => {
+    const shared = mintMcpToken({ sessionId: 'mine', workspacePath: OWN, sharedRegistration: true })!;
+    expect((await ask(shared, { sessionId: 'theirs', cwd: OTHER })).status).toBe(403);
+    expect(h.permission).not.toHaveBeenCalled();
+    expect((await ask(shared, { sessionId: 'mine', cwd: OTHER })).status).toBe(200);
+    expect((await ask(shared, { sessionId: 'mine', cwd: `${OWN}/packages/a` })).status).toBe(200);
+    expect((await ask(launchToken, { sessionId: 'theirs', cwd: OTHER })).status).toBe(200);
+    expect(h.permission.mock.calls.map((call) => [call[1], call[2]])).toEqual([['mine', OWN], ['mine', `${OWN}/packages/a`], ['theirs', OTHER]]);
+  });
 });
 
 it('no config handed to a session-bound agent carries the launch token', async () => {

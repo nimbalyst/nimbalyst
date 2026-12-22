@@ -48,24 +48,28 @@ export async function identifyMcpConnection(
 
 /**
  * Settle the session and directory a CLI permission hook is asking for. Null
- * when it names a Nimbalyst session other than the caller's.
+ * when it names a Nimbalyst session other than the caller's, or for a project
+ * token, one of another project.
  */
 export async function identifyPermissionRequest(
   principal: McpPrincipal,
   claimed: { sessionId: string; cwd?: string },
 ): Promise<{ sessionId: string; cwd: string | undefined } | null> {
-  if (principal.kind !== "session") return { sessionId: claimed.sessionId, cwd: claimed.cwd };
+  if (principal.kind === "app") return { sessionId: claimed.sessionId, cwd: claimed.cwd };
+  // The directory picks the permission mode, so one outside the project falls
+  // back to the project instead of borrowing that directory's trust.
+  const cwd = claimed.cwd && isInsideProject(claimed.cwd, principal.workspacePath)
+    ? claimed.cwd
+    : principal.workspacePath || claimed.cwd;
+
+  if (principal.kind === "workspace") {
+    const identity = await identifyMcpConnection(principal, { sessionId: claimed.sessionId });
+    return identity.ok ? { sessionId: claimed.sessionId, cwd } : null;
+  }
   // The CLI starts reporting an id of its own after /clear or --resume. That is
   // still this session; only another known session is a mismatch.
   if (claimed.sessionId !== principal.sessionId && (await AISessionsRepository.get(claimed.sessionId))) return null;
-  return {
-    sessionId: principal.sessionId,
-    // The directory picks the permission mode, so one outside the project falls
-    // back to the project instead of borrowing that directory's trust.
-    cwd: claimed.cwd && isInsideProject(claimed.cwd, principal.workspacePath)
-      ? claimed.cwd
-      : principal.workspacePath || claimed.cwd,
-  };
+  return { sessionId: principal.sessionId, cwd };
 }
 
 function isInsideProject(directory: string, project: string): boolean {
