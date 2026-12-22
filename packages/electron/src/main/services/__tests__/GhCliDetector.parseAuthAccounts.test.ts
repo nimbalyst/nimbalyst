@@ -78,6 +78,11 @@ describe('GhCliDetector.getStatus with a slow gh', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  // The fast stub calls must finish inside the spawn timeout even when the full
+  // suite loads the machine; at 500ms they timed out and failed the pre-push
+  // run. The slow path sleeps 5s, so 2s still separates the two.
+  const SPAWN_TIMEOUT_MS = 2000;
+
   const authCalls = () =>
     fs.readFileSync(callLog, 'utf8').split('\n').filter((line) => line.startsWith('auth')).length;
 
@@ -90,7 +95,7 @@ describe('GhCliDetector.getStatus with a slow gh', () => {
   });
 
   it('keeps the last login when gh auth status times out', async () => {
-    const detector = new GhCliDetector({ cacheMs: 0, timedOutCacheMs: 0, spawnTimeoutMs: 500 });
+    const detector = new GhCliDetector({ cacheMs: 0, timedOutCacheMs: 0, spawnTimeoutMs: SPAWN_TIMEOUT_MS });
     expect((await detector.getStatus()).authed).toBe(true);
 
     fs.writeFileSync(slowFlag, '');
@@ -100,7 +105,7 @@ describe('GhCliDetector.getStatus with a slow gh', () => {
 
   it('reports not signed in when the first probe times out', async () => {
     fs.writeFileSync(slowFlag, '');
-    const detector = new GhCliDetector({ spawnTimeoutMs: 500 });
+    const detector = new GhCliDetector({ spawnTimeoutMs: SPAWN_TIMEOUT_MS });
     expect(await detector.getStatus()).toMatchObject({ installed: true, authed: false });
   });
 });
