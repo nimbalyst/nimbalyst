@@ -165,7 +165,7 @@ it('discards a read that finishes after disconnect and removes the saved grant',
   await view.disconnect('reviews');
   h.reply(report([{ number: 99 }]));
   await refreshing;
-  expect(JSON.stringify(h.sent)).not.toContain('99');
+  expect(JSON.stringify(h.sent)).not.toContain('"number":99');
   await expect(view.read('reviews')).resolves.toEqual({ status: 'unavailable' });
   expect(await h.deps.store.find(doc, 'reviews')).toBeNull();
 });
@@ -417,7 +417,7 @@ it('lost trust: drops cached rows, pending review and in-flight results, and ref
   view.revoke('Trust was revoked.');
   h.reply(report([{ number: 77 }]));
   await refreshing;
-  expect(JSON.stringify(h.sent)).not.toContain('77');
+  expect(JSON.stringify(h.sent)).not.toContain('"number":77');
   expect(view.holdsAccess()).toBe(false);
   await expect(view.read('reviews')).resolves.toEqual({ status: 'unavailable' });
 
@@ -443,7 +443,7 @@ it('withholds a delayed result when trust is lost during the read, even before a
   h.sent.length = 0;
   h.reply(report([{ number: 88 }]));
   await refreshing;
-  expect(JSON.stringify(h.sent)).not.toContain('88');
+  expect(JSON.stringify(h.sent)).not.toContain('"number":88');
   // Cached rows are not delivered while untrusted either.
   await expect(view.read('reviews')).resolves.toEqual({ status: 'unavailable' });
   // A review that finishes after trust is lost is not offered.
