@@ -618,7 +618,7 @@ export class AgentWorkflowService {
     // that will actually run.
     const descriptorEntries = this.buildDescriptorEntries(snapshot.descriptors, provider);
     const nativeEntries = this.buildProviderNativeEntries(provider, options.nativeCommands ?? [], options.nativeSkills ?? []);
-    const hostEntries = provider === 'claude-code' ? [SIDE_QUESTION_ENTRY] : [];
+    const hostEntries = provider === 'claude-code' || provider === 'openai-codex' ? [SIDE_QUESTION_ENTRY] : [];
     const providerEntries = provider === 'antigravity-gemini-agent'
       ? [...nativeEntries, ...descriptorEntries]
       : [...hostEntries, ...descriptorEntries, ...nativeEntries];

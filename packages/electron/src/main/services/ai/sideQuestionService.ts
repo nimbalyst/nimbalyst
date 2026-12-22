@@ -7,6 +7,9 @@ import {
 import { CLAUDE_CODE_SAFE_FALLBACK_MODEL } from '@nimbalyst/runtime/ai/modelConstants';
 import { resolveThinkingMode } from '@nimbalyst/runtime/ai/server/effortLevels';
 import { getDefaultThinkingMode } from '../../utils/store';
+import { CodexAppServerProtocol } from '@nimbalyst/runtime/ai/server/protocols/CodexAppServerProtocol';
+import { OpenAICodexProvider } from '@nimbalyst/runtime/ai/server/providers/OpenAICodexProvider';
+import { resolvePackagedCodexBinaryPath } from '@nimbalyst/runtime/ai/server/providers/codex/codexBinaryPath';
 import { logger } from '../../utils/logger';
 
 /**
@@ -33,10 +36,10 @@ export interface SideQuestionDeps {
 
 type SideQuestionProvider = {
   getSideQuestionLiveQuery?: () => unknown | null;
-  getProviderSessionData?: (sessionId: string) => { claudeSessionId?: string } | null;
+  getProviderSessionData?: (sessionId: string) => { claudeSessionId?: string; codexThreadId?: string } | null;
 };
 
-export const SIDE_QUESTION_UNSUPPORTED_MESSAGE = '/btw side questions are available in Claude Agent sessions.';
+export const SIDE_QUESTION_UNSUPPORTED_MESSAGE = '/btw side questions are available in Claude Agent and Codex sessions.';
 
 const inFlight = new Map<string, AbortController>();
 
@@ -45,10 +48,12 @@ const inFlight = new Map<string, AbortController>();
  * a side question about "this session" can only guess. The note travels with
  * the question only; the main conversation never sees it.
  */
-export function withSessionDetails(question: string, details: { sessionId: string; providerSessionId?: string | null; workspacePath: string }): string {
+export function withSessionDetails(question: string, details: {
+  sessionId: string; providerSessionId?: string | null; providerLabel?: string; workspacePath: string;
+}): string {
   const lines = [
     `Nimbalyst session id: ${details.sessionId}`,
-    ...(details.providerSessionId ? [`Claude Code session id: ${details.providerSessionId}`] : []),
+    ...(details.providerSessionId ? [`${details.providerLabel ?? 'Claude Code session id'}: ${details.providerSessionId}`] : []),
     `Working folder: ${details.workspacePath}`,
   ];
   return `${question}\n\n<session-details>\n${lines.join('\n')}\n</session-details>`;
@@ -79,14 +84,25 @@ export async function runSideQuestion(deps: SideQuestionDeps, request: SideQuest
   const { AISessionsRepository } = await import('@nimbalyst/runtime/storage/repositories/AISessionsRepository');
   const session = await AISessionsRepository.get(sessionId);
   if (!session) return { ok: false, error: 'This session no longer exists.' };
-  if (session.provider !== 'claude-code') return { ok: false, error: SIDE_QUESTION_UNSUPPORTED_MESSAGE };
+  if (session.provider !== 'claude-code' && session.provider !== 'openai-codex') {
+    return { ok: false, error: SIDE_QUESTION_UNSUPPORTED_MESSAGE };
+  }
   const workspacePath = session.worktreePath || session.workspacePath;
   if (!workspacePath) return { ok: false, error: 'This session has no workspace folder.' };
 
-  const provider = ProviderFactory.getProvider('claude-code', sessionId) as SideQuestionProvider | null;
-  // The live provider learns Claude's session id on the first turn, before the
+  const isCodex = session.provider === 'openai-codex';
+  const provider = ProviderFactory.getProvider(isCodex ? 'openai-codex' : 'claude-code', sessionId) as SideQuestionProvider | null;
+  // The live provider learns its session id on the first turn, before the
   // database row is updated, so it is the fresher of the two.
-  const providerSessionId = provider?.getProviderSessionData?.(sessionId)?.claudeSessionId || session.providerSessionId;
+  const liveData = provider?.getProviderSessionData?.(sessionId);
+  const providerSessionId = (isCodex ? liveData?.codexThreadId : liveData?.claudeSessionId) || session.providerSessionId;
+  if (isCodex && !providerSessionId) {
+    return { ok: false, error: 'Send a first message to this Codex session before asking a side question.' };
+  }
+  const detailed = withSessionDetails(question, {
+    sessionId, providerSessionId, workspacePath,
+    providerLabel: isCodex ? 'Codex thread id' : 'Claude Code session id',
+  });
 
   const controller = new AbortController();
   inFlight.set(requestId, controller);
@@ -94,7 +110,16 @@ export async function runSideQuestion(deps: SideQuestionDeps, request: SideQuest
   timer.unref?.();
   const startedAt = Date.now();
   try {
-    const { answer, synthetic } = await askSideQuestion({
+    const { answer, synthetic } = isCodex ? {
+      answer: await new CodexAppServerProtocol({
+        apiKey: deps.getApiKeyForProvider('openai-codex', session.workspacePath || workspacePath) ?? '',
+        resolveCodexPathOverride: () => resolvePackagedCodexBinaryPath(),
+        clientInfo: { name: 'nimbalyst', version: process.env.NIMBALYST_VERSION ?? '0.0.0' },
+      }).askSideQuestion(providerSessionId!, detailed, {
+        workspacePath, env: OpenAICodexProvider.codexChildEnvironment(), signal: controller.signal,
+      }),
+      synthetic: false,
+    } : await askSideQuestion({
       liveQuery: () => provider?.getSideQuestionLiveQuery?.() ?? null,
       buildColdOptions: () => buildColdSideQuestionOptions({
         workspacePath,
@@ -106,7 +131,7 @@ export async function runSideQuestion(deps: SideQuestionDeps, request: SideQuest
         },
         abortController: controller,
       }),
-    }, withSessionDetails(question, { sessionId, providerSessionId, workspacePath }), controller.signal);
+    }, detailed, controller.signal);
     logger.main.info(`[SideQuestion] answered for session ${sessionId} in ${Date.now() - startedAt}ms`);
     return { ok: true, answer, synthetic };
   } catch (error) {

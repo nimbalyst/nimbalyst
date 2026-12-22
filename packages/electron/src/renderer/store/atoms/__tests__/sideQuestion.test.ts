@@ -104,9 +104,10 @@ it('keeps each session to its own card', async () => {
   expect(store.get(sessionSideQuestionAtom('s2'))).toBeNull();
 });
 
-it('answers /btw only in Claude Agent sessions and leaves it to every other agent', () => {
+it('answers /btw in Claude Agent and Codex sessions and leaves it to every other agent', () => {
   expect(handlesSideQuestionsInHost('claude-code')).toBe(true);
-  for (const provider of ['claude-code-cli', 'antigravity-gemini-agent', 'openai-codex', 'opencode', undefined]) {
+  expect(handlesSideQuestionsInHost('openai-codex')).toBe(true);
+  for (const provider of ['claude-code-cli', 'antigravity-gemini-agent', 'opencode', undefined]) {
     expect(handlesSideQuestionsInHost(provider)).toBe(false);
   }
 });

@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
   getProvider: vi.fn(),
   askSideQuestion: vi.fn(),
   buildColdSideQuestionOptions: vi.fn(),
+  codexAsk: vi.fn(),
+  codexProtocolOptions: vi.fn(),
 }));
 
 vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
@@ -20,6 +22,18 @@ vi.mock('@nimbalyst/runtime/ai/server/providers/claudeCode/sideQuestion', () => 
   SIDE_QUESTION_TIMEOUT_MS: 180_000,
 }));
 vi.mock('../../../utils/store', () => ({ getDefaultThinkingMode: () => 'adaptive' }));
+vi.mock('@nimbalyst/runtime/ai/server/protocols/CodexAppServerProtocol', () => ({
+  CodexAppServerProtocol: class {
+    constructor(options: unknown) { mocks.codexProtocolOptions(options); }
+    askSideQuestion(...args: unknown[]) { return mocks.codexAsk(...args); }
+  },
+}));
+vi.mock('@nimbalyst/runtime/ai/server/providers/OpenAICodexProvider', () => ({
+  OpenAICodexProvider: { codexChildEnvironment: () => ({ PATH: '/shell/bin' }) },
+}));
+vi.mock('@nimbalyst/runtime/ai/server/providers/codex/codexBinaryPath', () => ({
+  resolvePackagedCodexBinaryPath: () => undefined,
+}));
 vi.mock('../../../utils/logger', () => ({ logger: { main: { info: vi.fn(), warn: vi.fn() } } }));
 
 import { cancelSideQuestion, runSideQuestion, SIDE_QUESTION_UNSUPPORTED_MESSAGE } from '../sideQuestionService';
@@ -70,8 +84,29 @@ it('uses the live provider query and its fresher Claude session id', async () =>
   expect(mocks.buildColdSideQuestionOptions).toHaveBeenCalledWith(expect.objectContaining({ providerSessionId: 'live-claude-id' }));
 });
 
-it('refuses other providers and empty questions without starting anything', async () => {
+it('answers a Codex session from its thread in a fork, with the Codex key and shell environment', async () => {
+  mocks.getSession.mockResolvedValue({ id: 's1', provider: 'openai-codex', workspacePath: '/project', providerSessionId: 'stored-thread' });
+  mocks.getProvider.mockReturnValue({ getProviderSessionData: () => ({ codexThreadId: 'live-thread' }) });
+  mocks.codexAsk.mockResolvedValue('codex answer');
+  await expect(runSideQuestion(deps, request())).resolves.toEqual({ ok: true, answer: 'codex answer', synthetic: false });
+  expect(mocks.getProvider).toHaveBeenCalledWith('openai-codex', 's1');
+  expect(mocks.codexProtocolOptions).toHaveBeenCalledWith(expect.objectContaining({ apiKey: 'key' }));
+  expect(deps.getApiKeyForProvider).toHaveBeenCalledWith('openai-codex', '/project');
+  const [threadId, question, options] = mocks.codexAsk.mock.calls[0];
+  expect(threadId).toBe('live-thread');
+  expect(question).toContain('Codex thread id: live-thread');
+  expect(options).toMatchObject({ workspacePath: '/project', env: { PATH: '/shell/bin' } });
+  expect(mocks.askSideQuestion).not.toHaveBeenCalled();
+});
+
+it('asks a Codex session with no conversation yet to send a first message', async () => {
   mocks.getSession.mockResolvedValue({ id: 's1', provider: 'openai-codex', workspacePath: '/project' });
+  await expect(runSideQuestion(deps, request())).resolves.toMatchObject({ ok: false, error: expect.stringMatching(/first message/) });
+  expect(mocks.codexAsk).not.toHaveBeenCalled();
+});
+
+it('refuses other providers and empty questions without starting anything', async () => {
+  mocks.getSession.mockResolvedValue({ id: 's1', provider: 'opencode', workspacePath: '/project' });
   await expect(runSideQuestion(deps, request())).resolves.toEqual({ ok: false, error: SIDE_QUESTION_UNSUPPORTED_MESSAGE });
   await expect(runSideQuestion(deps, request({ question: '  ' }))).resolves.toMatchObject({ ok: false });
   expect(mocks.askSideQuestion).not.toHaveBeenCalled();
