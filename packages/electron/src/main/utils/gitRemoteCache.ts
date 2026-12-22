@@ -13,7 +13,8 @@
  * Two properties matter here:
  *
  * - **Negative results are cached.** A folder with no origin costs a full
- *   failed spawn, exactly as much as a successful one.
+ *   failed spawn, exactly as much as a successful one. A rejected fetch is not a
+ *   result: it means git never answered, so the next lookup asks again.
  * - **Lookups are single-flight per path.** The walk runs concurrently with
  *   itself, so without this a TTL cache still lets each concurrent walk spawn
  *   git for the same path before the first one resolves.

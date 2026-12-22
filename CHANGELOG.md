@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- A project's team no longer goes missing for up to five minutes when git is slow to answer, for example while the computer is busy at startup
 
 ### Removed
 <!-- Removed features go here -->
