@@ -109,7 +109,7 @@ What has and has not been run:
 - Alpine Linux (musl) on arm64: installed with npm and passed the same checks.
 - Glibc Linux on x64 and arm64, and an Intel Mac: installed with npm and with pnpm and passed the same checks on GitHub's runners.
 - SSH: the desktop connected to the Alpine host over a real SSH connection and registered a folder. A Claude Code session started from the desktop was answered, and the reply arrived in the desktop's copy of the session. After the host was stopped and started again, the desktop reconnected by itself and the sessions were still there.
-- Codex over SSH: Codex answered on the host and its reply reached the desktop, but the desktop's copy of the session held only the prompt. That is a desktop bug, not yet fixed.
+- Codex over SSH: a Codex session started from the desktop was answered on the host and the reply reached the desktop. With desktop 0.87.2 the reply is missing from a session the desktop has just created, and appears once the desktop's session list has been refreshed. That is fixed for the next desktop release; the fix has not been run against a host yet.
 - Signing in with the installed programs, as described above, was done on the Alpine host for both agents.
 - Not run: the desktop app as released (the runs above used a development build), a question or plan approval over SSH, and a machine that needs the Host command field.
 - Windows as a host: not supported.
