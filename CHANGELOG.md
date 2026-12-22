@@ -10,16 +10,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
-- Local agent host (alpha, command line only): `nimbalyst-node host` runs Claude Code and Codex sessions on a machine without a sync account, using whichever of the two is signed in there, and serves them over a private local socket. A client that reconnects catches up on the transcript and can answer an outstanding agent question or plan approval once. An agent question stays open after its turn ends or the host restarts, unless that turn was stopped; an answer given then runs as the session's next prompt, and a new prompt closes the question as skipped. `nimbalyst-node bridge` carries that socket over an SSH connection. No mobile client connects to it yet
-- Remote hosts (alpha): Settings > Remote hosts adds a machine you reach over SSH that runs `nimbalyst-node host`. Its sessions appear in the session list of every window under the name you give it and open in the normal session view, where you can send prompts, stop a turn, and answer questions or approve plans. The page shows whether the host connected and, if not, why and what to run in a terminal, with Retry, a confirmation when the machine now runs a different host, and removal. The host has no installer yet: build it from a checkout as described in `packages/node/README.md`. So far it has been run against a host on the same machine, not over SSH to a separate one
 
 ### Changed
 <!-- Changes to existing functionality go here -->
-- Claude Opus 5.6 and Sonnet 5.6 are available in Claude Agent, Claude Code CLI, and Claude API sessions, and Opus 5.6 is the Claude API default. Sessions and defaults set to Opus or Sonnet run 5.6 from their next turn, and Opus 5.5 and Sonnet 5.5 remain selectable. The Claude Agent and Claude Code CLI model lists now come from the Claude SDK bundled with Nimbalyst
 
 ### Fixed
 <!-- Bug fixes go here -->
-- A Stop sent to a remote sandbox session before its turn had started was ignored and the turn ran. It now prevents that turn from starting
+
+### Removed
+<!-- Removed features go here -->
+
+## [0.87.2] - 2026-12-22
+
+
+### Added
+<!-- New features go here -->
+- Remote hosts (alpha): Settings > Remote hosts shows Claude Code and Codex sessions from a machine you add over SSH, in the normal session view.
+- Agent host (alpha): `nimbalyst-node host` is built from a checkout (no installer yet) and has not been tested over SSH to a separate machine.
+
+### Changed
+<!-- Changes to existing functionality go here -->
+- Claude Opus 5.6 and Sonnet 5.6 are available in Claude Agent, Claude Code CLI, and Claude API sessions; Opus 5.6 is the Claude API default.
+- Sessions and defaults set to Opus or Sonnet run 5.6 from their next turn. Opus 5.5 and Sonnet 5.5 remain selectable.
+- Claude Agent and Claude Code CLI model lists now come from the Claude SDK bundled with Nimbalyst.
+
+### Fixed
+<!-- Bug fixes go here -->
+- Remote sandbox (alpha): Stop sent before a turn has started now keeps that turn from running.
 
 ### Removed
 <!-- Removed features go here -->
