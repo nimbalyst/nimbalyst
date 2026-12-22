@@ -246,6 +246,14 @@ describe('McpConfigService', () => {
       expect(config['nimbalyst-host'].alwaysLoad).toBeFalsy();
     });
 
+    it('keeps the restart caller distinct from the SSE transport session', async () => {
+      service = new McpConfigService(mockDeps);
+      const config = await service.getMcpServersConfig({ sessionId: 'caller&1', workspacePath: '/project' });
+      const url = new URL(config['nimbalyst-extension-dev'].url!);
+      expect(url.searchParams.get('callerSessionId')).toBe('caller&1');
+      expect(url.searchParams.has('sessionId')).toBe(false);
+    });
+
     it('should include extension-dev server when port is set', async () => {
       service = new McpConfigService(mockDeps);
       const config = await service.getMcpServersConfig({

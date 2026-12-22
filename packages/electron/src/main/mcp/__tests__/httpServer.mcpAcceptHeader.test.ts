@@ -211,7 +211,7 @@ describe("Gemini tool proxy", () => {
       expect(await searchTools(client, "fixture_dev")).toEqual([expect.objectContaining({ name })]);
       expect((await callTool(client, name)).isError).toBe(true);
       expect((await callTool(client, name, { value: "test" })).content).toEqual([{ type: "text", text: "done" }]);
-      expect(factory).toHaveBeenCalledWith("/project");
+      expect(factory).toHaveBeenLastCalledWith("/project", "origin");
       expect(callDev).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({
         name: "fixture_dev", arguments: { value: "test" },
       }) }));

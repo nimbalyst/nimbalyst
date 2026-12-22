@@ -35,7 +35,7 @@ import { reuseOpenWorkspaceWindow } from "../window/reuseOpenWorkspaceWindow";
 import { getRestartSignalPath, getPackageRoot } from "../utils/appPaths";
 import { setActiveExtensionDevTools, type ExtensionDevToolHandlers } from "./mcpToolProxy";
 import { requireMcpAuth } from "./mcpAuth";
-import { selectFocusedRestartSessions } from "./restartContinuationSelection";
+import { selectRestartSessions } from "./restartContinuationSelection";
 import { tailFile, grepTailFile } from "./logTail";
 import { app as electronApp } from "electron";
 import { captureRendererHeapSnapshot } from "../services/HeapSnapshotService";
@@ -45,18 +45,14 @@ import { analyzeHeapSnapshot } from "../services/HeapSnapshotAnalyzer";
 // Restart continuation
 // ============================================================================
 
-/**
- * Of the running/streaming agent sessions, return only the one the FOCUSED
- * window is viewing, so /restart resumes just that session (NIM-813). Reuses the
- * renderer's existing `notifications:check-active-session` answerer (it replies
- * from `activeSessionIdAtom`), so no new renderer plumbing. A window views one
- * agent session, so the result is 0 or 1 id; returns `[]` when no window is
- * focused or none of the running sessions is the focused one.
- */
-async function selectFocusedRestartContinuationSessions(
-  runningSessionIds: string[]
+async function selectRestartContinuationSessions(
+  runningSessionIds: string[],
+  callerSessionId?: string
 ): Promise<string[]> {
   if (runningSessionIds.length === 0) return [];
+  if (callerSessionId !== undefined) {
+    return selectRestartSessions(runningSessionIds, {}, callerSessionId);
+  }
 
   const { BrowserWindow, ipcMain } = require("electron");
   const focused = BrowserWindow.getFocusedWindow();
@@ -86,7 +82,7 @@ async function selectFocusedRestartContinuationSessions(
     )
   );
 
-  return selectFocusedRestartSessions(runningSessionIds, viewingBySession);
+  return selectRestartSessions(runningSessionIds, viewingBySession);
 }
 
 // ============================================================================
@@ -810,7 +806,8 @@ export async function startExtensionDevServer(
 }
 
 function createExtensionDevMcpServer(
-  workspacePath: string | undefined
+  workspacePath: string | undefined,
+  callerSessionId?: string
 ): Server {
   // Create a new MCP Server instance for this connection
   const server = new Server(
@@ -829,13 +826,13 @@ function createExtensionDevMcpServer(
     console.error("[MCP:nimbalyst-extension-dev] Server error:", error);
   };
 
-  const tools = createExtensionDevToolHandlers(workspacePath);
+  const tools = createExtensionDevToolHandlers(workspacePath, callerSessionId);
   server.setRequestHandler(ListToolsRequestSchema, tools.list);
   server.setRequestHandler(CallToolRequestSchema, tools.call);
   return server;
 }
 
-function createExtensionDevToolHandlers(workspacePath: string | undefined): ExtensionDevToolHandlers {
+function createExtensionDevToolHandlers(workspacePath: string | undefined, callerSessionId?: string): ExtensionDevToolHandlers {
   const list = async (): Promise<ListToolsResult> => {
     return {
       tools: [
@@ -1552,23 +1549,18 @@ function createExtensionDevToolHandlers(workspacePath: string | undefined): Exte
           // claude-code-cli sessions retained in the map between turns).
           const agentSessionIds = stateManager.getRunningSessionIds();
 
-          // Resume only the session the FOCUSED window is viewing, not every
-          // running session across every window. Auto-resuming all of them
-          // re-creates the launch stampede that rate-limits the subscription
-          // (NIM-813); the user only expects the window they were working in to
-          // pick back up. Background sessions stay paused until interacted with.
-          const focusedSessionIds = await selectFocusedRestartContinuationSessions(
-            agentSessionIds
+          const continuationIds = await selectRestartContinuationSessions(
+            agentSessionIds, callerSessionId
           );
 
-          if (focusedSessionIds.length > 0) {
+          if (continuationIds.length > 0) {
             const userData = app.getPath("userData");
             const restartContinuationPath = path.join(
               userData,
               "restart-continuation.json"
             );
             const continuationData = {
-              sessionIds: focusedSessionIds,
+              sessionIds: continuationIds,
               timestamp: Date.now(),
             };
             fs.writeFileSync(
@@ -1577,12 +1569,12 @@ function createExtensionDevToolHandlers(workspacePath: string | undefined): Exte
               "utf8"
             );
             console.log(
-              `[Extension Dev MCP] Saved restart continuation for focused session(s):`,
-              focusedSessionIds
+              `[Extension Dev MCP] Saved restart continuation for:`,
+              continuationIds
             );
           } else {
             console.log(
-              `[Extension Dev MCP] No focused running session to continue (had ${agentSessionIds.length} running)`
+              `[Extension Dev MCP] No running session to continue (selection: ${callerSessionId === undefined ? "focus" : "caller"}) (had ${agentSessionIds.length} running)`
             );
           }
         } catch (error) {
@@ -2786,6 +2778,12 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
         const parsedUrl = parseUrl(req.url || "", true);
         const pathname = parsedUrl.pathname;
         const mcpSessionIdHeader = getMcpSessionIdHeader(req);
+        const { callerSessionId } = parsedUrl.query;
+        if (callerSessionId !== undefined && typeof callerSessionId !== "string") {
+          res.writeHead(400);
+          res.end("Invalid callerSessionId parameter");
+          return;
+        }
 
         // Handle CORS preflight.
         // Issue #146: drop `Access-Control-Allow-Origin: *`; bearer token is
@@ -2846,7 +2844,7 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
             | string
             | undefined;
 
-          const server = createExtensionDevMcpServer(workspacePath);
+          const server = createExtensionDevMcpServer(workspacePath, callerSessionId);
 
           // Create SSE transport
           const transport = new SSEServerTransport("/mcp", res);
@@ -2940,7 +2938,7 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
             const workspacePath = parsedUrl.query.workspacePath as
               | string
               | undefined;
-            const server = createExtensionDevMcpServer(workspacePath);
+            const server = createExtensionDevMcpServer(workspacePath, callerSessionId);
             const transport = new StreamableHTTPServerTransport({
               sessionIdGenerator: () => randomUUID(),
               onsessioninitialized: (streamableSessionId) => {

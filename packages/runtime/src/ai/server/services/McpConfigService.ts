@@ -304,11 +304,14 @@ export class McpConfigService {
 
     // Include extension dev MCP server if it's started (provides build, install, reload tools)
     if (!isMetaAgent && !toolAllowlist && this.deps.extensionDevServerPort !== null) {
-      const params = workspacePath ? `?workspacePath=${encodeURIComponent(workspacePath)}` : '';
+      // SSE reserves sessionId for its transport, separate from the agent calling /restart.
+      const params = new URLSearchParams();
+      if (workspacePath) params.set('workspacePath', workspacePath);
+      if (sessionId) params.set('callerSessionId', sessionId);
       config['nimbalyst-extension-dev'] = {
         type: 'sse',
         transport: 'sse',
-        url: `http://127.0.0.1:${this.deps.extensionDevServerPort}/mcp${params}`,
+        url: `http://127.0.0.1:${this.deps.extensionDevServerPort}/mcp${params.size ? `?${params}` : ''}`,
         ...(authHeaders ? { headers: { ...authHeaders } } : {}),
       };
     }

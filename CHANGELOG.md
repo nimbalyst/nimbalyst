@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- `/restart` resumes the session that requested it even if you switch sessions or leave Nimbalyst before it quits.
 - A link to a local video file, alone on its line, now plays inline in markdown documents instead of showing "This video cannot be played here".
 - YouTube embeds in packaged desktop builds now send the Referer the player requires, which addresses "Error 153".
 - Remote hosts (alpha): a Codex session just created on a remote host showed your prompt but not the agent's reply. The reply now appears.

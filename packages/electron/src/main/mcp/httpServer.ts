@@ -501,7 +501,7 @@ export function createSharedMcpServer(
       }
     }
     if (proxyServers?.has(MCP_EXTENSION_DEV) && activeExtensionDevTools) {
-      for (const tool of (await activeExtensionDevTools(workspacePath).list()).tools) {
+      for (const tool of (await activeExtensionDevTools(workspacePath, sessionId).list()).tools) {
         targets.push({
           name: `mcp__${MCP_EXTENSION_DEV}__${tool.name}`,
           description: tool.description ?? "",
@@ -592,7 +592,7 @@ export function createSharedMcpServer(
       if (!validation.valid) return fail(validation.errorMessage);
       const route = tool.route;
       if (route?.kind === "dev") {
-        const dev = activeExtensionDevTools?.(workspacePath);
+        const dev = activeExtensionDevTools?.(workspacePath, sessionId);
         if (!dev) return fail("Tool unavailable in this session.");
         return dev.call({ ...request, params: { ...request.params, name: route.name, arguments: call.args } });
       }
