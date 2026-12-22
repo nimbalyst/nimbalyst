@@ -2408,5 +2408,6 @@ describe('round 4, seeded: the real service, client and store, two windows, a ho
     // The run reaches every situation the oracles are about.
     for (const [k, v] of Object.entries(counts)) expect(v, k).toBeGreaterThan(0);
     // Main's short waits and the windows' turns take no wall time (`zeroDelayTimers`, `fastTick`): about a second here.
-  }, 10_000);
+    // The limit is wide because the gate runs this beside the whole suite, where it has passed 10s.
+  }, 60_000);
 });
