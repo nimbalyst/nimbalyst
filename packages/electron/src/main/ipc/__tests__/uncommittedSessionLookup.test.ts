@@ -66,4 +66,17 @@ describe('uncommitted session lookup cap (#1936)', () => {
         expect((await lookup(WS, new Set())).size).toBe(0);
         expect(query).not.toHaveBeenCalled();
     });
+
+    it('matches a file from an attached repo by its absolute path only', async () => {
+        // Attached-repo files arrive absolute; prefixing the workspace path would
+        // build a path that exists nowhere and never matches a session row.
+        const attachedFile = '/elsewhere/ic/src/Main.java';
+        const { lookup, query } = makeLookup([{ session_id: 's2', file_path: attachedFile }]);
+
+        const result = await lookup(WS, new Set(['a.ts', attachedFile]));
+
+        expect(result.get(attachedFile)).toBe('s2');
+        const params = query.mock.calls[0][1] as [string, string[]];
+        expect(params[1]).toEqual(['a.ts', `${WS}/a.ts`, attachedFile]);
+    });
 });

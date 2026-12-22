@@ -3,7 +3,7 @@ import { getShellTrackingCoverage } from '../services/ai/codexShellTrackingHost'
 import { resolve, relative, isAbsolute } from 'path';
 import { SessionFilesRepository } from '@nimbalyst/runtime/storage/repositories/SessionFilesRepository';
 import { getSharedGitStatusService, type GetFileStatusOptions } from '../services/GitStatusService';
-import { groupFilesByRoot, listRepoScanPaths, listWorkspaceRepos, resolveRepoForFile } from '../services/workspaceRepos';
+import { groupFilesByRoot, listRepoScanPaths, listWorkspaceRepos, resolveRepoForFile, workspaceHasGitRepo } from '../services/workspaceRepos';
 import { safeHandle } from '../utils/ipcRegistry';
 
 // One instance per process: its per-repository snapshot is what every session
@@ -121,14 +121,18 @@ export function registerGitStatusHandlers(): void {
   });
 
   /**
-   * Check if a workspace is a git repository
+   * Check if a workspace has git to show git features for.
+   *
+   * True when the primary root is a repo, or when any attached folder is (or
+   * contains) one. A non-git workspace that drives work in attached repos gets
+   * the same git surfaces as a workspace that is itself a repo.
    *
    * @param workspacePath The workspace path to check
-   * @returns Boolean indicating if workspace is a git repository
+   * @returns Boolean indicating if the workspace spans a git repository
    */
   safeHandle('git:is-repo', async (_event, workspacePath: string) => {
     try {
-      const isRepo = await gitStatusService.isGitRepo(workspacePath);
+      const isRepo = (await gitStatusService.isGitRepo(workspacePath)) || workspaceHasGitRepo(workspacePath);
       return { success: true, isRepo };
     } catch (error) {
       console.error('[GitStatusHandlers] Failed to check if git repo:', error);

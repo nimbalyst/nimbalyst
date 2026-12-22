@@ -19,7 +19,7 @@ vi.mock('../../services/PGLiteSessionStore', () => ({ providerSessionAliases: vi
 vi.mock('../../services/analytics/AnalyticsService', () => ({ AnalyticsService: { getInstance: () => ({ nextSessionOrdinal: () => 1, sendEvent: vi.fn() }) } }));
 vi.mock('../../services/FeatureUsageService', () => ({ FEATURES: { SESSION_CREATED: 'session_created' }, FeatureUsageService: { getInstance: () => ({ recordUsage: h.recordUsage }) } }));
 vi.mock('../../database/PGLiteDatabaseWorker', () => ({ database: { query: vi.fn(async () => ({ rows: [] })) } }));
-vi.mock('../../utils/gitUncommittedFiles', () => ({ getCachedUncommittedFiles: vi.fn() }));
+vi.mock('../../utils/workspaceUncommittedFiles', () => ({ getWorkspaceUncommittedFiles: vi.fn() }));
 // The provider barrel loads every provider; the real SessionManager is light and stays.
 vi.mock('@nimbalyst/runtime/ai/server', async () => ({ SessionManager: (await import('@nimbalyst/runtime/ai/server/SessionManager')).SessionManager, ProviderFactory: {} }));
 vi.mock('@nimbalyst/runtime/ai/server/transcript', () => ({ TranscriptProjector: {} }));
@@ -35,7 +35,7 @@ vi.mock('@nimbalyst/runtime/plugins/TrackerLinkPlugin', () => ({}));
 vi.mock('@nimbalyst/runtime/plugins/FrontmatterPlugin', () => ({}));
 vi.mock('@nimbalyst/runtime/plugins/DocumentLinkPlugin', () => ({}));
 
-import { getCachedUncommittedFiles } from '../../utils/gitUncommittedFiles';
+import { getWorkspaceUncommittedFiles } from '../../utils/workspaceUncommittedFiles';
 import { registerSessionHandlers } from '../SessionHandlers';
 
 // The import runs at collection, outside any timeout; registration takes milliseconds.
@@ -88,16 +88,16 @@ it.each(['destroyed', 'render-process-gone', 'did-navigate', 'explicit release']
 
 it('serves navigation lists while a count-bearing request for the same workspace waits on Git', async () => {
   let release!: (files: Set<string>) => void;
-  vi.mocked(getCachedUncommittedFiles).mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+  vi.mocked(getWorkspaceUncommittedFiles).mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
   const list = h.handlers.get('sessions:list')!;
   const counted = list({}, '/project');
-  await vi.waitFor(() => expect(getCachedUncommittedFiles).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(getWorkspaceUncommittedFiles).toHaveBeenCalledTimes(1));
   try {
     const options = { includeUncommittedCounts: false };
     expect(await list({}, '/project', options)).toMatchObject({ success: true, sessions: [{ id: 'root' }] });
     expect(await h.handlers.get('sessions:list-children')!({}, 'root', '/project', options))
       .toMatchObject({ success: true, children: [] });
-    expect(getCachedUncommittedFiles).toHaveBeenCalledTimes(1);
+    expect(getWorkspaceUncommittedFiles).toHaveBeenCalledTimes(1);
   } finally {
     release(new Set());
   }

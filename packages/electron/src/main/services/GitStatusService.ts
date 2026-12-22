@@ -1235,7 +1235,10 @@ export class GitStatusService {
     for (const remoteName of await getPreferredRemoteNames(workspacePath)) {
       const remoteUrl = await runGitText(workspacePath, ['remote', 'get-url', '--', remoteName]);
       const parsed = remoteUrl ? parseGitRemoteUrl(remoteUrl) : null;
-      if (parsed) return parsed;
+      // `gh` cannot list GitLab merge requests. Offering the Pull Requests view
+      // for a GitLab remote only produced a list that failed to load, which a
+      // workspace with attached GitLab repos would now hit on every file open.
+      if (parsed && !isGitLabHost(parsed.host)) return parsed;
     }
 
     return null;
@@ -1326,6 +1329,15 @@ async function getPreferredRemoteNames(workspacePath: string): Promise<string[]>
 
   candidates.push('origin');
   return [...new Set(candidates)];
+}
+
+/**
+ * Whether a remote host is a GitLab server, which the `gh`-backed Pull
+ * Requests view cannot serve. Matches gitlab.com and self-hosted instances
+ * named `gitlab.<domain>`.
+ */
+export function isGitLabHost(host: string): boolean {
+  return /(^|\.)gitlab\./i.test(host);
 }
 
 /**

@@ -104,6 +104,20 @@ export function listWorkspaceRepos(workspacePath: string): string[] {
 }
 
 /**
+ * Whether the workspace has any git repository to show git features for.
+ *
+ * The primary root being a repo is the common case. A workspace whose root is
+ * not a repo still counts when an attached folder is a repo, or when a root is
+ * a folder of checkouts. That is the orchestrator layout: a notes-and-scripts
+ * folder that drives work in several sibling repos. Without this, `git:is-repo`
+ * answered "no" for such a workspace and the git filter, status decorations and
+ * worktree actions stayed off even though every repo was attached.
+ */
+export function workspaceHasGitRepo(workspacePath: string): boolean {
+  return isRepo(workspacePath) || listWorkspaceRepos(workspacePath).length > 0;
+}
+
+/**
  * Every path a workspace-wide git scan has to visit: each root, plus each repo
  * discovered under it.
  *

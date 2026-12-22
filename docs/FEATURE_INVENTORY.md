@@ -238,7 +238,7 @@ Thirteen built-in provider lanes, plus any agent an extension contributes. Every
 
 ## File Management
 
-- Multi-folder projects -- attach folders from the File menu or quick open; their files participate in the explorer, search, and agent context, with Git tracked per repository; Quick Open, @ mentions and content search also find files in repositories cloned inside a project, and worktree sessions get the project's attached folders
+- Multi-folder projects -- attach folders from the File menu or quick open; their files participate in the explorer, search, and agent context, with Git tracked per repository; Quick Open, @ mentions and content search also find files in repositories cloned inside a project, and worktree sessions get the project's attached folders; a project whose own folder is not a repository gets git features, session uncommitted counts and the Pull Requests view from its attached repositories, the Pull Requests view following the active file's repository and staying hidden for GitLab remotes
 - File tree with expand/collapse and keyboard navigation
 - Virtualized file tree for large repositories; a subfolder cut off at the 200-entry limit ends with a row saying how many items are hidden
 - Context menu: rename, delete, reveal in Finder, open externally, copy path, move, copy

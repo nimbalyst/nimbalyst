@@ -23,7 +23,9 @@ import {
   listWorkspaceRepos,
   resolveDefaultRepo,
   resolveRepoForFile,
+  workspaceHasGitRepo,
 } from '../workspaceRepos';
+import { collectUncommittedFilesAcrossRepos } from '../../utils/workspaceUncommittedFiles';
 import { __resetGitRootCache } from '../GitStatusService';
 
 let tmpRoot: string;
@@ -177,5 +179,53 @@ describe('workspace repos', () => {
 
     expect(groups.get(winAttached)).toEqual(['C:\\work\\infra\\main.tf']);
     expect(groups.get(winPrimary)).toEqual(['C:\\work\\app\\src\\index.ts']);
+  });
+
+  it('treats a non-git workspace with an attached repo as having git', () => {
+    // The orchestrator layout: a plain notes folder that drives work in repos
+    // attached beside it. `git:is-repo` answers from this, and a "no" kept the
+    // git filter, status decorations and worktree actions switched off.
+    rootsByWorkspace.set(plainFolder, [plainFolder, appRepo]);
+    expect(workspaceHasGitRepo(plainFolder)).toBe(true);
+
+    rootsByWorkspace.set(plainFolder, [plainFolder]);
+    clearWorkspaceRepoCache();
+    expect(workspaceHasGitRepo(plainFolder)).toBe(false);
+  });
+
+  it('collects uncommitted files from attached repos as absolute paths', async () => {
+    // A relative path from an attached repo cannot say which repo it is in, and
+    // session file rows are absolute -- so the kanban count only sees attached
+    // edits when those paths come back absolute. The primary root keeps its
+    // relative form so a single-repo workspace is unchanged.
+    rootsByWorkspace.set(plainFolder, [plainFolder, appRepo, infraContainer]);
+    const statusByRepo: Record<string, string[]> = {
+      [appRepo]: ['src/a.ts'],
+      [infraRepoA]: ['main.tf'],
+    };
+    const readRepo = async (repoPath: string) => new Set(statusByRepo[repoPath] ?? []);
+
+    const files = await collectUncommittedFilesAcrossRepos(plainFolder, listRepoScanPaths(plainFolder), readRepo);
+
+    expect([...files].sort()).toEqual([
+      path.join(appRepo, 'src/a.ts'),
+      path.join(infraRepoA, 'main.tf'),
+    ].sort());
+  });
+
+  it('keeps the other repos counted when one repo git status fails', async () => {
+    const warn = vi.fn();
+    const readRepo = async (repoPath: string) => {
+      if (repoPath === infraRepoA) throw new Error('git status timed out');
+      return new Set(repoPath === appRepo ? ['a.ts'] : []);
+    };
+
+    const files = await collectUncommittedFilesAcrossRepos(appRepo, [appRepo, infraRepoA], readRepo, warn);
+
+    expect([...files]).toEqual(['a.ts']);
+    expect(warn).toHaveBeenCalledTimes(1);
+    await expect(
+      collectUncommittedFilesAcrossRepos(appRepo, [appRepo], async () => { throw new Error('boom'); }, warn),
+    ).rejects.toThrow('boom');
   });
 });

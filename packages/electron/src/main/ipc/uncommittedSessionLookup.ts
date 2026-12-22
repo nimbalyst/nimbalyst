@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { isAbsolute } from 'path';
 
 // Above this many uncommitted files the session list skips per-file session
 // matching (#1936). A workspace with ~160K untracked files built ~321K bound
@@ -83,11 +84,14 @@ export function createUncommittedSessionLookup(
             // session_files historically stored paths in two forms (relative for
             // older Edit/Write rows, absolute for Bash watcher and ApplyPatch).
             // Look up by both so legacy rows still match. New rows are normalized
-            // by SessionFileTracker.
+            // by SessionFileTracker. Files from an attached repo arrive already
+            // absolute (see workspaceUncommittedFiles) and match only as-is.
             const candidatePaths: string[] = [];
-            for (const relativePath of uncommittedFiles) {
-                candidatePaths.push(relativePath);
-                candidatePaths.push(`${workspacePath}/${relativePath}`);
+            for (const filePath of uncommittedFiles) {
+                candidatePaths.push(filePath);
+                if (!isAbsolute(filePath)) {
+                    candidatePaths.push(`${workspacePath}/${filePath}`);
+                }
             }
 
             // Pick the most recent session per file_path. Rewritten from PG's

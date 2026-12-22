@@ -114,4 +114,22 @@ describe('GitStatusService.parseGitHubRemote', () => {
       remote: 'contributor/project',
     });
   });
+
+  it('skips a GitLab remote, which gh cannot list pull requests for', async () => {
+    // A GitLab-only repo gets no remote, so the Pull Requests view stays hidden
+    // instead of showing a list that fails to load.
+    const gitlabOnly = createRepository();
+    git(gitlabOnly, 'remote', 'add', 'origin', 'git@gitlab.com:team/service.git');
+    await expect(new GitStatusService().parseGitHubRemote(gitlabOnly)).resolves.toBeNull();
+
+    // A GitHub remote next to it is still found.
+    const mixed = createRepository();
+    git(mixed, 'remote', 'add', 'origin', 'https://gitlab.example.com/team/service.git');
+    git(mixed, 'remote', 'add', 'upstream', 'https://github.com/team/service.git');
+    git(mixed, 'config', 'remote.upstream.gh-resolved', 'base');
+    await expect(new GitStatusService().parseGitHubRemote(mixed)).resolves.toEqual({
+      host: 'github.com',
+      remote: 'team/service',
+    });
+  });
 });

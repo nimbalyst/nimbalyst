@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 <!-- Changes to existing functionality go here -->
+- A project whose own folder is not a git repository, such as a notes folder that drives work in other repositories, now gets git features from its attached folders: the git file filter and status badges, worktree actions, uncommitted-file counts on sessions, and the Pull Requests view for the repository of the open file. Repositories hosted on GitLab no longer show a Pull Requests view that fails to load
 - Claude Opus 5.6 and Sonnet 5.6 are available in Claude Agent, Claude Code CLI, and Claude API sessions, and Opus 5.6 is the Claude API default. Sessions and defaults set to Opus or Sonnet run 5.6 from their next turn, and Opus 5.5 and Sonnet 5.5 remain selectable. The Claude Agent and Claude Code CLI model lists now come from the Claude SDK bundled with Nimbalyst
 
 ### Fixed

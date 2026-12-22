@@ -15,7 +15,7 @@ import type { UpdateSessionMetadataPayload } from '@nimbalyst/runtime/ai/adapter
 import path from "path";
 import { BrowserWindow } from 'electron';
 import { safeHandle, safeOn } from '../utils/ipcRegistry';
-import { getCachedUncommittedFiles } from '../utils/gitUncommittedFiles';
+import { getWorkspaceUncommittedFiles } from '../utils/workspaceUncommittedFiles';
 import { parseJsonObjectColumn } from '../utils/jsonColumn';
 import type { SessionCreateResult } from '../../shared/ipc/types';
 import { AnalyticsService } from '../services/analytics/AnalyticsService';
@@ -450,7 +450,7 @@ export async function registerSessionHandlers() {
             const uncommittedMap = new Map<string, number>();
             try {
                 const uncommittedFiles = options?.includeUncommittedCounts === false
-                    ? undefined : await getCachedUncommittedFiles(workspacePath);
+                    ? undefined : await getWorkspaceUncommittedFiles(workspacePath);
 
                 if (uncommittedFiles?.size) {
                     const fileToSession = await getSessionsForUncommittedFiles(workspacePath, uncommittedFiles);
@@ -506,7 +506,7 @@ export async function registerSessionHandlers() {
             const uncommittedMap = new Map<string, number>();
             try {
                 const uncommittedFiles = options?.includeUncommittedCounts === false
-                    ? undefined : await getCachedUncommittedFiles(workspacePath);
+                    ? undefined : await getWorkspaceUncommittedFiles(workspacePath);
 
                 if (uncommittedFiles?.size) {
                     // Get the session IDs we care about (children of this parent)
@@ -1006,7 +1006,7 @@ export async function registerSessionHandlers() {
     // committed sessions -- the caller relies on the explicit 0 to reset stale UI badges.
     safeHandle('sessions:get-uncommitted-counts', async (event, workspacePath: string) => {
         try {
-            const uncommittedFiles = await getCachedUncommittedFiles(workspacePath);
+            const uncommittedFiles = await getWorkspaceUncommittedFiles(workspacePath);
 
             // Seed every session that has ever edited a file with 0 so callers
             // reset previously-non-zero badges to 0 when files get committed.
