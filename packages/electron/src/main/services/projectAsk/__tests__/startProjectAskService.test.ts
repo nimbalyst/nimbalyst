@@ -24,6 +24,7 @@ import { dispatchProjectAskTool } from '../../../mcp/projectAskTools';
 import { createPGLiteAgentMessagesStore } from '../../PGLiteAgentMessagesStore';
 import { createPGLiteQueuedPromptsStore } from '../../PGLiteQueuedPromptsStore';
 import { createPGLiteSessionStore } from '../../PGLiteSessionStore';
+import { isProjectAskPrompt } from '../../ai/queueDriveAttempt';
 import { startProjectAskService } from '../startProjectAskService';
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'project-ask-')));
@@ -74,16 +75,23 @@ it('starts a session in the asked project and returns its answer when that turn 
   expect(asked?.parentSessionId ?? null).toBeNull();
   expect(asked?.createdBySessionId ?? null).toBeNull();
 
+  // The stored rows are what let a retried drive open the project's window.
+  expect((await h.queue.listPending(requestId)).map(isProjectAskPrompt)).toEqual([true]);
   const row = await h.queue.claim(`q-${requestId}`);
   await getSessionStateManager().startSession({ sessionId: requestId, workspacePath: askedProject });
   const log = (direction: 'input' | 'output', content: object, metadata?: Record<string, unknown>) =>
     AgentMessagesRepository.create({ sessionId: requestId, source: 'claude-code', direction, content: JSON.stringify(content), createdAt: new Date(), hidden: false, metadata } as never);
   await log('input', { prompt: row.prompt }, { promptProvenance: row.documentContext.promptProvenance });
   await log('output', { type: 'assistant', message: { content: [{ type: 'text', text: 'With sessions.' }] } });
+  // The user went on in that session before the answer was collected.
+  await log('input', { prompt: 'private' }, { promptProvenance: { actor: 'human', origin: 'composer' } });
+  await log('output', { type: 'assistant', message: { content: [{ type: 'text', text: 'private reply' }] } });
   await getSessionStateManager().endSession(requestId);
 
   await vi.waitFor(async () => expect(await h.queue.listPending('source')).toHaveLength(1));
   const [answer] = await h.queue.listPending('source');
   expect(answer.prompt).toContain('With sessions.');
+  expect(answer.prompt).not.toContain('private reply');
+  expect(isProjectAskPrompt(answer)).toBe(true);
   await vi.waitFor(() => expect(drives).toEqual([[requestId, askedProject, 'project-ask'], ['source', askingProject, 'project-ask']]));
 });

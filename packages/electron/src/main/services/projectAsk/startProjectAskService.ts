@@ -4,7 +4,6 @@ import { existsSync } from 'fs';
 import { replaceDeprecatedSelection } from '@nimbalyst/runtime/ai/retiredProviders';
 import { ModelIdentifier, type AIProviderType, type PromptProvenance } from '@nimbalyst/runtime/ai/server/types';
 import { getSessionStateManager } from '@nimbalyst/runtime/ai/server/SessionStateManager';
-import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { database } from '../../database/PGLiteDatabaseWorker';
 import { setProjectAskTools } from '../../mcp/projectAskTools';
@@ -15,6 +14,7 @@ import { listProjectsAcceptingFrom } from '../agentInboundProjects';
 import { getPermissionService, resolveWorkspacePathForPermissions } from '../PermissionService';
 import { getQueuedPromptsStore } from '../RepositoryManager';
 import { broadcastSessionCreated } from '../session/broadcastSessionCreated';
+import { readInputs, readOutputs } from './askedTurn';
 import { LIST_ASKED_BY_SQL, ProjectAskService, type ProjectAskSession, type SettledEvent } from './ProjectAskService';
 
 /** The slice of AIService this service drives. */
@@ -79,7 +79,8 @@ export function startProjectAskService(ai: ProjectAskQueue): void {
     },
     setProjectAsk: (id, projectAsk) =>
       AISessionsRepository.updateMetadata(id, { metadata: { projectAsk } } as Parameters<typeof AISessionsRepository.updateMetadata>[1]),
-    listMessages: (id, limit) => AgentMessagesRepository.listTail(id, limit),
+    listInputs: (id) => readInputs(database, id),
+    listOutputs: (id, turn, limit) => readOutputs(database, id, turn, limit),
     promptStatus: async (id) => (await getQueuedPromptsStore().get(id))?.status ?? null,
     queuePrompt: async (id, prompt, promptProvenance) =>
       (await ai.queuePromptForSession(id, prompt, undefined, { promptProvenance })).id,

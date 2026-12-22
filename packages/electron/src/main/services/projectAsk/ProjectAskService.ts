@@ -16,7 +16,8 @@ import { basename } from 'path';
 import type { PromptProvenance } from '@nimbalyst/runtime/ai/server/types';
 import type { McpPrincipal } from '../../mcp/mcpAuth';
 import { resolveCallerWorkspaceId, sameWorkspaceIdentity } from '../../utils/workspaceIdentity';
-import { extractMessageText } from '../metaAgentMessageText';
+import type { RawMessage } from '@nimbalyst/runtime/ai/server/transcript/TranscriptTransformer';
+import { finalResponse, findTurn, type InputRow, type TurnRange } from './askedTurn';
 
 export interface ProjectAskState {
   sourceSessionId: string;
@@ -38,12 +39,6 @@ export interface ProjectAskSession {
   metadata?: Record<string, unknown> | null;
 }
 
-interface MessageRow {
-  direction: string;
-  content: string;
-  metadata?: Record<string, unknown> | null;
-}
-
 export interface ProjectAskDeps {
   getSession(id: string): Promise<ProjectAskSession | null>;
   listAskedBy(sourceSessionId: string): Promise<ProjectAskSession[]>;
@@ -54,8 +49,10 @@ export interface ProjectAskDeps {
     source: ProjectAskSession;
   }): Promise<string>;
   setProjectAsk(sessionId: string, state: ProjectAskState): Promise<void>;
-  /** The newest `limit` messages, oldest first. */
-  listMessages(sessionId: string, limit: number): Promise<MessageRow[]>;
+  /** Every input of the session, oldest first. */
+  listInputs(sessionId: string): Promise<InputRow[]>;
+  /** The newest `limit` outputs of one turn, oldest first. */
+  listOutputs(sessionId: string, turn: TurnRange, limit: number): Promise<RawMessage[]>;
   promptStatus(queuedPromptId: string): Promise<string | null>;
   queuePrompt(sessionId: string, prompt: string, provenance: PromptProvenance): Promise<string>;
   /** Run the session's queue, opening its project if no window has it. */
@@ -80,7 +77,8 @@ export type SettledEvent = 'completed' | 'error' | 'interrupted';
 export const MAX_UNANSWERED_ASKS = 3;
 export const MAX_ASKS_PER_HOUR = 20;
 const HOUR_MS = 60 * 60_000;
-const MESSAGE_PAGE = 500;
+/** Most answers are in the last few rows; one streamed in small chunks can take thousands. */
+const OUTPUT_PAGES = [500, 20_000];
 const MAX_ANSWER_CHARS = 50_000;
 /** Far deeper than sessions nest; stops a cycle in the data. */
 const MAX_SPAWN_DEPTH = 50;
@@ -94,26 +92,6 @@ export function readProjectAsk(metadata: unknown): ProjectAskState | null {
     sourceProjectName: typeof state.sourceProjectName === 'string' ? state.sourceProjectName : basename(state.sourceProject),
     open: Array.isArray(state.open) ? state.open.filter((id): id is string => typeof id === 'string') : [],
   };
-}
-
-/** The queued prompt that started a turn; null for a row that starts none. */
-function turnStart(row: MessageRow): { queuedPromptId?: string } | null {
-  if (row.direction !== 'input' || row.metadata?.deliveredMidTurn === true) return null;
-  const provenance = row.metadata?.promptProvenance as { queuedPromptId?: string } | undefined;
-  if (!provenance && !row.metadata?.promptOrigin) return null;
-  return { queuedPromptId: provenance?.queuedPromptId };
-}
-
-function finalResponse(rows: MessageRow[]): string | null {
-  for (let i = rows.length - 1; i >= 0; i -= 1) {
-    if (rows[i].direction !== 'output') continue;
-    const text = extractMessageText(rows[i].content, rows[i].metadata);
-    if (!text) continue;
-    return text.length > MAX_ANSWER_CHARS
-      ? `${text.slice(0, MAX_ANSWER_CHARS)}\n\n[truncated: the answer exceeded ${MAX_ANSWER_CHARS} characters]`
-      : text;
-  }
-  return null;
 }
 
 function questionPrompt(question: string, askingProject: string): string {
@@ -201,8 +179,9 @@ export class ProjectAskService {
     await this.refuseIfAskedItself(source);
 
     const project = await this.requireAskable(args.project.trim(), sourceProject);
-    const asked = args.requestId ? await this.requireOwnRequest(args.requestId, sourceSessionId, project) : null;
+    // Before the request is read: this can settle that request's earlier questions.
     await this.enforceLimits(sourceSessionId);
+    const asked = args.requestId ? await this.requireOwnRequest(args.requestId, sourceSessionId, project) : null;
 
     const name = basename(sourceProject);
     const state: ProjectAskState = (asked && readProjectAsk(asked.metadata))
@@ -297,14 +276,9 @@ export class ProjectAskService {
     const state = readProjectAsk(asked?.metadata);
     if (!asked || !state || state.open.length === 0) return;
 
-    // Checked on both sides of the read: a next turn can start during it.
-    const activeBefore = this.deps.isActive(sessionId);
-    const rows = await this.deps.listMessages(sessionId, MESSAGE_PAGE);
-    const active = activeBefore || this.deps.isActive(sessionId);
-
     let { open } = state;
     for (const promptId of state.open) {
-      const body = await this.answerTo(promptId, rows, active, event);
+      const body = await this.answerTo(asked, promptId, event);
       if (body === null) continue;
       await this.deliver(asked, state, body);
       open = open.filter((id) => id !== promptId);
@@ -313,22 +287,42 @@ export class ProjectAskService {
   }
 
   /** What to send back for one question, or null while it is unfinished. */
-  private async answerTo(promptId: string, rows: MessageRow[], active: boolean, event: SettledEvent): Promise<string | null> {
-    let start = rows.findIndex((row) => turnStart(row)?.queuedPromptId === promptId);
-    if (start === -1) {
+  private async answerTo(asked: ProjectAskSession, promptId: string, event: SettledEvent): Promise<string | null> {
+    // Checked on both sides of the read: a next turn can start during it.
+    const activeBefore = this.deps.isActive(asked.id);
+    const turn = findTurn(await this.deps.listInputs(asked.id), promptId);
+    if (!turn) {
       const status = await this.deps.promptStatus(promptId);
-      if (status === null || status === 'failed') return 'The question was not delivered: it was removed or stopped before it ran.';
-      // Claimed but not logged yet, unless the turn is longer than the page.
-      if (status === 'pending' || rows.length < MESSAGE_PAGE) return null;
+      // Any other status: not started, or claimed and not logged yet.
+      return status === null || status === 'failed' ? 'The question was not delivered: it was removed or stopped before it ran.' : null;
     }
-    const next = rows.findIndex((row, index) => index > start && turnStart(row) !== null);
-    if (next === -1) {
-      if (active) return null;
+    if (turn.beforeId === null) {
+      if (activeBefore || this.deps.isActive(asked.id)) return null;
       if (event === 'error') return 'The session failed before it answered.';
       if (event === 'interrupted') return 'The session was stopped before it answered.';
     }
-    start += 1;
-    return finalResponse(rows.slice(start, next === -1 ? undefined : next)) ?? 'The session ended without an answer.';
+    const text = await this.readAnswer(asked, promptId, turn);
+    if (!text) return 'The session ended without an answer.';
+    return text.length > MAX_ANSWER_CHARS
+      ? `${text.slice(0, MAX_ANSWER_CHARS)}\n\n[truncated: the answer exceeded ${MAX_ANSWER_CHARS} characters]`
+      : text;
+  }
+
+  private async readAnswer(asked: ProjectAskSession, promptId: string, turn: TurnRange): Promise<string | null> {
+    let answer: Awaited<ReturnType<typeof finalResponse>> = null;
+    for (const limit of OUTPUT_PAGES) {
+      let rows = await this.deps.listOutputs(asked.id, turn, limit);
+      const full = rows.length === limit;
+      if (turn.beforeId === null) {
+        // Another turn may have begun since the inputs were listed. Its input
+        // is stored before its outputs, so listing them again shows where.
+        const end = findTurn(await this.deps.listInputs(asked.id), promptId)?.beforeId;
+        if (end) rows = rows.filter((row) => row.id < end);
+      }
+      answer = await finalResponse(rows, asked.provider ?? 'claude-code');
+      if (!full || (answer && !answer.reachesStart)) break;
+    }
+    return answer?.text ?? null;
   }
 
   private async deliver(asked: ProjectAskSession, state: ProjectAskState, body: string): Promise<void> {

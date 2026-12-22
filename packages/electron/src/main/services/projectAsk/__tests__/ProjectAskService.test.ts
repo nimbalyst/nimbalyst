@@ -7,7 +7,7 @@ import { ProjectAskService, type ProjectAskDeps } from '../ProjectAskService';
 const A = '/ws/asking';
 const B = '/ws/asked';
 
-type Row = { id: number; direction: 'input' | 'output'; content: string; metadata?: Record<string, unknown> };
+type Row = { id: number; direction: 'input' | 'output'; content: string; metadata?: Record<string, unknown>; hidden?: boolean };
 type Session = NonNullable<Awaited<ReturnType<ProjectAskDeps['getSession']>>>;
 
 /** Two projects with a real queue and transcript shape, and no running app. */
@@ -16,6 +16,7 @@ function world() {
   const rows = new Map<string, Row[]>();
   const queue: Array<{ id: string; sessionId: string; prompt: string; provenance: PromptProvenance; status: string }> = [];
   const active = new Set<string>();
+  const hooks: { beforeOutputs?: () => void } = {};
   const state = { allowed: true, trusted: true, exists: true, now: 1_000_000 };
   let nextId = 1;
   const addSession = (id: string, workspacePath: string, extra: Partial<Session> = {}) =>
@@ -35,7 +36,14 @@ function world() {
       const session = sessions.get(id)!;
       sessions.set(id, { ...session, metadata: { ...session.metadata, projectAsk } });
     },
-    listMessages: async (id) => rows.get(id) ?? [],
+    listMessages: async (id: string, limit: number) => (rows.get(id) ?? []).slice(-limit),
+    listInputs: async (id: string) => (rows.get(id) ?? []).filter((row) => row.direction === 'input'),
+    listOutputs: async (id: string, turn: { afterId: number; beforeId: number | null }, limit: number) => {
+      hooks.beforeOutputs?.();
+      const found = (rows.get(id) ?? []).filter((row) =>
+        row.direction === 'output' && row.id > turn.afterId && (turn.beforeId === null || row.id < turn.beforeId)).slice(-limit);
+      return found.map((row) => ({ sessionId: id, source: 'agent', createdAt: new Date(0), ...row }));
+    },
     promptStatus: async (id) => queue.find((row) => row.id === id)?.status ?? null,
     queuePrompt: async (sessionId, prompt, provenance) => {
       const id = `q${nextId++}`;
@@ -49,10 +57,13 @@ function world() {
     folderExists: () => state.exists,
     now: () => state.now,
     logError: (message, error) => { throw new Error(`${message}: ${String(error)}`); },
-  });
+  } as ProjectAskDeps);
 
+  const add = (sessionId: string, row: Omit<Row, 'id'>) => rows.set(sessionId, [...(rows.get(sessionId) ?? []), { id: nextId++, ...row }]);
   const log = (sessionId: string, direction: Row['direction'], text: string, metadata?: Record<string, unknown>) =>
-    rows.set(sessionId, [...(rows.get(sessionId) ?? []), { id: nextId++, direction, content: JSON.stringify(direction === 'input' ? { prompt: text } : { type: 'text', content: text }), metadata }]);
+    add(sessionId, { direction, metadata, content: JSON.stringify(direction === 'input' ? { prompt: text } : { type: 'assistant', message: { id: `m${nextId}`, content: [{ type: 'text', text }] } }) });
+  const useTool = (sessionId: string) =>
+    add(sessionId, { direction: 'output', content: JSON.stringify({ type: 'assistant', message: { id: `m${nextId}`, content: [{ type: 'tool_use', id: `t${nextId}`, name: 'Read', input: {} }] } }) });
   /** Start the oldest pending prompt's turn, as the queue drain does. */
   const start = (sessionId: string) => {
     const row = queue.find((q) => q.sessionId === sessionId && q.status === 'pending')!;
@@ -72,7 +83,7 @@ function world() {
     await end(sessionId);
   };
   const answers = () => queue.filter((q) => q.sessionId === 'source');
-  return { service, sessions, queue, state, drive, addSession, log, start, end, userTurn, answers, active, rows };
+  return { service, sessions, queue, state, hooks, drive, addSession, add, log, useTool, start, end, userTurn, answers, active, rows };
 }
 
 const session = (sessionId = 'source', workspacePath = A): McpPrincipal => ({ kind: 'session', sessionId, workspacePath });
@@ -81,6 +92,9 @@ let w: ReturnType<typeof world>;
 beforeEach(() => { w = world(); });
 const ask = (question = 'How is auth done?', requestId?: string, principal: McpPrincipal | undefined = session()) =>
   w.service.ask(principal, { project: B, question, requestId });
+
+/** A row as OpenAICodexACPProvider stores it: one per streamed chunk. */
+const acp = (update: object) => ({ direction: 'output' as const, content: JSON.stringify({ type: 'session/update', sessionId: 's', update }) });
 
 describe('ask_project', () => {
   it('creates a top-level session in the asked project, says who asked, and opens that project', async () => {
@@ -147,6 +161,7 @@ describe('the answer', () => {
     const { requestId } = await ask();
     w.start(requestId);
     w.log(requestId, 'output', 'Let me look at the secret files');
+    w.useTool(requestId);
     w.log(requestId, 'output', 'It uses sessions.');
     await w.end(requestId);
 
@@ -213,12 +228,107 @@ describe('the answer', () => {
     expect(w.answers()[0].prompt).toContain('not delivered');
   });
 
-  it('finds the answer when the turn is longer than the page of messages read', async () => {
+  // A settlement can come late: the app was busy, or the limits check ran it.
+  it('never forwards a later turn, however long, when the question settles late', async () => {
     const { requestId } = await ask();
     w.start(requestId);
-    w.rows.set(requestId, Array.from({ length: 500 }, (_, i) => ({ id: 10_000 + i, direction: 'output' as const, content: JSON.stringify({ type: 'text', content: `step ${i}` }) })));
+    w.log(requestId, 'output', 'It uses sessions.');
+    w.queue[0].status = 'completed';
+    w.active.delete(requestId);
+    w.log(requestId, 'input', 'private', { promptProvenance: { actor: 'human', origin: 'composer' } });
+    for (let i = 0; i < 600; i += 1) w.log(requestId, 'output', `private step ${i}`);
+    await w.service.onSessionSettled(requestId, 'completed');
+    expect(w.answers()).toHaveLength(1);
+    expect(w.answers()[0].prompt).toContain('It uses sessions.');
+    expect(w.answers()[0].prompt).not.toContain('private');
+  });
+
+  it('treats a prompt of unknown origin as someone else\'s turn, but not one the turn itself took in', async () => {
+    const { requestId } = await ask();
+    w.start(requestId);
+    w.log(requestId, 'output', 'Looking.');
+    w.log(requestId, 'input', 'also check tokens', { deliveredMidTurn: true });
+    w.log(requestId, 'input', '[Teammate message]', { messageType: 'teammate_message_injected' });
+    w.useTool(requestId);
+    w.log(requestId, 'output', 'It uses sessions.');
+    w.log(requestId, 'input', '<SYSTEM_REMINDER>name it</SYSTEM_REMINDER>', { promptType: 'system_reminder' });
+    w.log(requestId, 'output', 'Named the session.', { promptType: 'system_reminder' });
+    w.log(requestId, 'input', 'typed by hand');
+    w.log(requestId, 'output', 'private reply');
     await w.end(requestId);
-    expect(w.answers()[0].prompt).toContain('step 499');
+    expect(w.answers()[0].prompt).toContain('It uses sessions.');
+    expect(w.answers()[0].prompt).not.toMatch(/Named the session|private reply/);
+  });
+
+  it('leaves out a turn that starts while the answer is being read', async () => {
+    const { requestId } = await ask();
+    w.start(requestId);
+    w.log(requestId, 'output', 'It uses sessions.');
+    w.queue[0].status = 'completed';
+    w.active.delete(requestId);
+    w.hooks.beforeOutputs = () => {
+      w.hooks.beforeOutputs = undefined;
+      w.log(requestId, 'input', 'private', { promptProvenance: { actor: 'human', origin: 'composer' } });
+      w.log(requestId, 'output', 'private reply');
+    };
+    await w.service.onSessionSettled(requestId, 'completed');
+    expect(w.answers()[0].prompt).toContain('It uses sessions.');
+    expect(w.answers()[0].prompt).not.toContain('private reply');
+  });
+
+  it('finds the answer of a turn longer than one page, and one streamed over more rows than that', async () => {
+    const { requestId } = await ask();
+    w.start(requestId);
+    for (let i = 0; i < 600; i += 1) { w.log(requestId, 'output', `step ${i}`); w.useTool(requestId); }
+    w.log(requestId, 'output', 'It uses sessions.');
+    await w.end(requestId);
+    expect(w.answers()[0].prompt).toContain('It uses sessions.');
+    expect(w.answers()[0].prompt).not.toContain('step');
+
+    const second = (await ask('second')).requestId;
+    w.sessions.set(second, { ...w.sessions.get(second)!, provider: 'openai-codex-acp' });
+    w.start(second);
+    for (let i = 0; i < 1200; i += 1) w.add(second, acp({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `w${i} ` } }));
+    await w.end(second);
+    expect(w.answers()[1].prompt).toContain('w0 w1 ');
+    expect(w.answers()[1].prompt).toContain('w1199');
+  });
+
+  // Each provider stores its own event shape; these are the rows it writes.
+  it.each<[string, Array<{ content: unknown; hidden?: boolean; metadata?: Record<string, unknown> }>]>([
+    ['openai-codex-acp', [
+      acp({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Looking around' } }),
+      acp({ sessionUpdate: 'tool_call', toolCallId: 'c1', title: 'Read', kind: 'read' }),
+      acp({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'private reasoning' } }),
+      acp({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'It uses ' } }),
+      acp({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'sessions.' } }),
+      acp({ sessionUpdate: 'usage_update', used: 1, size: 2 }),
+    ]],
+    ['openai-codex', [
+      { metadata: { transport: 'app-server' }, content: { method: 'item/completed', params: { item: { id: 'r', type: 'reasoning', text: 'private reasoning' } } } },
+      { metadata: { transport: 'app-server' }, content: { method: 'item/completed', params: { item: { id: 'a', type: 'agentMessage', text: 'It uses sessions.' } } } },
+    ]],
+    ['opencode', [
+      { hidden: true, content: { type: 'message.updated', properties: { info: { id: 'm1', role: 'assistant' } } } },
+      { hidden: true, content: { type: 'message.part.updated', properties: { part: { id: 'p1', messageID: 'm1', type: 'reasoning', text: '' } } } },
+      { hidden: true, content: { type: 'message.part.delta', properties: { messageID: 'm1', partID: 'p1', field: 'text', delta: 'private reasoning' } } },
+      { hidden: true, content: { type: 'message.part.updated', properties: { part: { id: 'p2', messageID: 'm1', type: 'text', text: '' } } } },
+      { hidden: true, content: { type: 'message.part.delta', properties: { messageID: 'm1', partID: 'p2', field: 'text', delta: 'It uses ' } } },
+      { hidden: true, content: { type: 'message.part.delta', properties: { messageID: 'm1', partID: 'p2', field: 'text', delta: 'sessions.' } } },
+    ]],
+    ...['copilot-cli', 'cursor-agent', 'grok-build'].map((provider): [string, Array<{ content: unknown }>] => [provider, [
+      { content: { type: 'item.completed', item: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'It uses sessions.' }] } } },
+    ]]),
+    ['antigravity-gemini-agent', [{ content: 'It uses sessions.' }]],
+    ['claude-code-cli', [{ content: { type: 'assistant', message: { id: 'm', content: [{ type: 'thinking', thinking: 'private reasoning' }, { type: 'text', text: 'It uses sessions.' }] } } }]],
+  ])('reads the answer from the rows %s stores, without its reasoning', async (provider, stored) => {
+    const { requestId } = await ask();
+    w.sessions.set(requestId, { ...w.sessions.get(requestId)!, provider });
+    w.start(requestId);
+    for (const { content, ...row } of stored) w.add(requestId, { direction: 'output', ...row, content: typeof content === 'string' ? content : JSON.stringify(content) });
+    await w.end(requestId);
+    expect(w.answers()[0].prompt).toContain('\n\nIt uses sessions.');
+    expect(w.answers()[0].prompt).not.toContain('private reasoning');
   });
 
   it('withholds the answer once the grant is removed', async () => {
@@ -242,6 +352,23 @@ describe('a follow-up', () => {
     await expect(ask('q', 'nonexistent')).rejects.toThrow('No request');
     expect(await ask('And tokens?', requestId)).toMatchObject({ requestId });
     expect(w.queue.map((q) => q.sessionId)).toEqual([requestId, requestId]);
+  });
+
+  // The limits check settles answers that arrived unnoticed, inside the same call.
+  it('does not reopen a question that was answered while the follow-up was being checked', async () => {
+    const { requestId } = await ask();
+    w.start(requestId);
+    w.log(requestId, 'output', 'It uses sessions.');
+    w.queue[0].status = 'completed';
+    w.active.delete(requestId);
+    await ask('And tokens?', requestId);
+    expect(w.answers()).toHaveLength(1);
+    const followUp = w.queue.find((q) => q.prompt.includes('And tokens?'))!;
+    expect((w.sessions.get(requestId)!.metadata!.projectAsk as { open: string[] }).open).toEqual([followUp.id]);
+    w.start(requestId);
+    w.log(requestId, 'output', 'No tokens.');
+    await w.end(requestId);
+    expect(w.answers()).toHaveLength(2);
   });
 
   it('rechecks the grant, the trust and whether the session was archived', async () => {
