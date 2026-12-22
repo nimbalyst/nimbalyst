@@ -69,14 +69,17 @@ let session = '';
 
 const call = (
   workspacePath: string,
-  opts: { sessionId?: string; signal?: AbortSignal; caller?: string } = {},
+  opts: { sessionId?: string; signal?: AbortSignal; claimed?: string; ownProject?: string } = {},
 ) => dispatchSettingsTool(
   'workspace_set_trust',
   { workspacePath, trusted: true, mode: 'bypass-all', allowAllUsesClassifier: false },
   opts.sessionId ?? session,
-  opts.caller ?? OWN,
-  { params: { _meta: { progressToken: 1 } } },
-  { signal: opts.signal, sendNotification: vi.fn(async () => {}) },
+  opts.claimed ?? OWN,
+  {
+    request: { params: { _meta: { progressToken: 1 } } },
+    extra: { signal: opts.signal, sendNotification: vi.fn(async () => {}) },
+    ownProject: 'ownProject' in opts ? opts.ownProject : OWN,
+  },
 );
 
 /** The confirmation card, once it is on screen and its waiter is listening. */
@@ -158,6 +161,11 @@ describe('workspace_set_trust on another project', () => {
       expect((await call(OTHER, { sessionId })).isError).toBe(true);
     }
     expect(h.rows).toEqual([]);
+    expect(h.setWorkspaceTrusted).not.toHaveBeenCalled();
+  });
+
+  it('is refused for the launch token, whose project is only a claim', async () => {
+    expect((await call(OTHER, { sessionId: '', claimed: OTHER, ownProject: undefined })).isError).toBe(true);
     expect(h.setWorkspaceTrusted).not.toHaveBeenCalled();
   });
 

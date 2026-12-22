@@ -315,7 +315,7 @@ describe('getMcpServersConfig consolidated topology', () => {
 
   it('proxies only enabled first-party tools and preserves the workspace, bearer and external servers', async () => {
     const config = await new McpConfigService({
-      ...baseDeps(), mcpAuthToken: 'fixture-token', trackersAgentToolsDisabledLoader: () => true,
+      ...baseDeps(), mintMcpToken: () => 'fixture-token', trackersAgentToolsDisabledLoader: () => true,
       mcpConfigLoader: async () => ({ external: { type: 'http', url: 'http://fixture/mcp' } }),
     }).getMcpServersConfig({
       sessionId: 'origin', workspacePath: '/test/a & b', internalTransport: 'http',

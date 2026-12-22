@@ -266,8 +266,8 @@ export async function dispatchSettingsTool(
   rawArgs: unknown,
   aiSessionId: string,
   workspaceId: string | undefined,
-  request?: unknown,
-  extra?: InteractivePromptCallExtra,
+  /** `ownProject` is the project the caller's token names, if it names one. */
+  call: { request?: unknown; extra?: InteractivePromptCallExtra; ownProject?: string } = {},
 ): Promise<{ content: Array<{ type: string; text: string }>; isError: boolean }> {
   const toolName = name.replace(/^mcp__nimbalyst-[a-z]+__/, "");
   const args = (rawArgs ?? {}) as Record<string, any>;
@@ -368,7 +368,7 @@ export async function dispatchSettingsTool(
             trusted: !!args.trusted,
             mode: args.mode,
             allowAllUsesClassifier: args.allowAllUsesClassifier,
-          }, { workspacePath: workspaceId, call: { request, extra } }),
+          }, { workspacePath: call.ownProject, call }),
         );
 
       case "tracker_set_issue_key_prefix":

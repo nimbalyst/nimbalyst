@@ -19,7 +19,8 @@ import { BrowserWindow } from "electron";
 import { getMostRecentlyFocusedWorkspaceWindow, windowStates, windowFocusOrder } from "../window/WindowManager";
 import { windows } from "../window/windowState";
 import { notifyTranscriptToolCatalogChanged, workspaceToWindowMap } from "./mcpWorkspaceResolver";
-import { requireMcpAuth } from "./mcpAuth";
+import { authenticateMcpRequest, sameMcpPrincipal, type McpPrincipal } from "./mcpAuth";
+import { identifyMcpConnection, identifyPermissionRequest } from "./mcpConnectionIdentity";
 import { closeMcpRemoteGatewayIfStarted, getMcpRemoteGateway } from "../services/mcpOAuth";
 import { handleGatewayRequest, isGatewayPath } from "../services/mcpOAuth/gatewayRoute";
 import { getAllowedClipOrigin, hasAllowedClipContentType } from "./clipRequestGuards";
@@ -158,10 +159,12 @@ export {
 let mcpServer: Server | null = null;
 
 // Store active SSE transports by session ID
-const activeTransports = new Map<string, SSEServerTransport>();
+const activeTransports = new Map<string, { transport: SSEServerTransport; principal: McpPrincipal }>();
 
 interface StreamableTransportMetadata {
   transport: StreamableHTTPServerTransport;
+  /** Who opened it. Every later request on it has to be the same caller. */
+  principal: McpPrincipal;
   nimbalystSessionId?: string;
 }
 const activeStreamableTransports = new Map<
@@ -228,7 +231,7 @@ setBackendToolsChangeNotifier((workspacePath: string) => {
 
 export async function cleanupMcpServer() {
   // Close all active SSE transports
-  for (const [sessionId, transport] of activeTransports.entries()) {
+  for (const [sessionId, { transport }] of activeTransports.entries()) {
     try {
       if (transport.onclose) {
         transport.onclose();
@@ -417,7 +420,9 @@ export function createSharedMcpServer(
   // `tools=a,b,c` query: ListTools serves only these and CallTool rejects the
   // rest. Used by providers whose harness has a tool-schema budget (agy).
   toolAllowlist?: ReadonlySet<string>,
-  proxyServers?: ReadonlySet<string>
+  proxyServers?: ReadonlySet<string>,
+  /** Who the connection's token says is calling. */
+  principal?: McpPrincipal
 ): Server {
   // Name the server after the endpoint it serves so multi-endpoint logs are
   // distinguishable. The SDK namespaces tools by the client's config-key, not
@@ -803,7 +808,12 @@ export function createSharedMcpServer(
             if (excludeHostSettings) {
               throw new Error(`Tool "${toolName}" is not available in this session`);
             }
-            return dispatchSettingsTool(name, args, sessionId ?? "", workspacePath, request, extra);
+            return dispatchSettingsTool(name, args, sessionId ?? "", workspacePath, {
+              request,
+              extra,
+              // The CLI names any project it likes, so no project is its own.
+              ownProject: principal && principal.kind !== "app" ? principal.workspacePath : undefined,
+            });
           }
           if (SESSION_CONTEXT_TOOL_NAMES.has(toolName)) {
             return dispatchSessionContextTool(name, args, sessionId ?? "", workspacePath ?? "");
@@ -963,7 +973,8 @@ async function tryCreateServer(port: number): Promise<any> {
         // /mcp. Reuses the same handler/widget/cache as the (dead-interactively)
         // --permission-prompt-tool path — only the transport differs.
         if (pathname === "/permission" && req.method === "POST") {
-          if (!requireMcpAuth(req)) {
+          const permissionPrincipal = authenticateMcpRequest(req);
+          if (!permissionPrincipal) {
             res.writeHead(401);
             res.end("Unauthorized");
             return;
@@ -976,6 +987,12 @@ async function tryCreateServer(port: number): Promise<any> {
           if (!permSessionId || !permToolName) {
             res.writeHead(400, { "Content-Type": "application/json" });
             res.end(JSON.stringify({ decision: "ask", reason: "missing sessionId or toolName" }));
+            return;
+          }
+          const asker = await identifyPermissionRequest(permissionPrincipal, { sessionId: permSessionId, cwd: body?.cwd });
+          if (!asker) {
+            res.writeHead(403, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ decision: "ask", reason: "token belongs to a different session" }));
             return;
           }
           // NIM-2607: if the CLI that asked dies, this socket closes. Give the
@@ -991,8 +1008,8 @@ async function tryCreateServer(port: number): Promise<any> {
             // The handler blocks until the user answers the widget (up to ~10m).
             const result = await handleToolPermission(
               { tool_name: permToolName, input: body?.toolInput ?? {} },
-              permSessionId,
-              body?.cwd,
+              asker.sessionId,
+              asker.cwd,
               {},
               { signal: permissionAbort.signal },
             );
@@ -1019,16 +1036,17 @@ async function tryCreateServer(port: number): Promise<any> {
 
         // Remote MCP gateway (docs/MCP_OAUTH.md): forwards to a configured
         // remote server and attaches its credential, so the credential never
-        // reaches the CLI. Gated by the same per-launch bearer as /mcp.
+        // reaches the CLI. Gated by its own route-scoped bearer.
         if (isGatewayPath(pathname)) {
           await handleGatewayRequest(getMcpRemoteGateway(), req, res, pathname);
           return;
         }
 
         // Issue #146: every non-OPTIONS request to an /mcp endpoint must carry
-        // the per-launch bearer token. /clip stays open below (intentional, per
-        // plan: web-clipper extension fires from the user's browser).
-        if (isMcpEndpoint(pathname) && !requireMcpAuth(req)) {
+        // a bearer token. /clip stays open below (intentional, per plan:
+        // web-clipper extension fires from the user's browser).
+        const principal = isMcpEndpoint(pathname) ? authenticateMcpRequest(req) : null;
+        if (isMcpEndpoint(pathname) && !principal) {
           res.writeHead(401);
           res.end("Unauthorized");
           return;
@@ -1045,13 +1063,18 @@ async function tryCreateServer(port: number): Promise<any> {
         }
 
         // Handle SSE GET request to establish connection
-        if (isMcpEndpoint(pathname) && req.method === "GET") {
+        if (principal && req.method === "GET") {
           // Streamable HTTP GET (session established, uses Mcp-Session-Id header)
           if (mcpSessionIdHeader) {
             const metadata = activeStreamableTransports.get(mcpSessionIdHeader);
             if (!metadata) {
               res.writeHead(404);
               res.end("Streamable session not found");
+              return;
+            }
+            if (!sameMcpPrincipal(metadata.principal, principal)) {
+              res.writeHead(403);
+              res.end("This connection belongs to a different caller");
               return;
             }
 
@@ -1071,21 +1094,31 @@ async function tryCreateServer(port: number): Promise<any> {
           }
 
           // Extract workspace path and session ID from query parameters
-          const workspacePath = parsedUrl.query.workspacePath as
+          const claimedWorkspacePath = parsedUrl.query.workspacePath as
             | string
             | undefined;
-          const sessionId = parsedUrl.query.sessionId as string | undefined;
+          const claimedSessionId = parsedUrl.query.sessionId as string | undefined;
 
-          if (workspacePath !== undefined && typeof workspacePath !== 'string') {
+          if (claimedWorkspacePath !== undefined && typeof claimedWorkspacePath !== 'string') {
             res.writeHead(400);
             res.end("Invalid workspacePath parameter");
             return;
           }
-          if (sessionId !== undefined && typeof sessionId !== 'string') {
+          if (claimedSessionId !== undefined && typeof claimedSessionId !== 'string') {
             res.writeHead(400);
             res.end("Invalid sessionId parameter");
             return;
           }
+          const identity = await identifyMcpConnection(principal, {
+            workspacePath: claimedWorkspacePath,
+            sessionId: claimedSessionId,
+          });
+          if (!identity.ok) {
+            res.writeHead(403);
+            res.end(identity.reason);
+            return;
+          }
+          const { workspacePath, sessionId } = identity;
 
           registerWorkspaceMappingForConnection(workspacePath);
 
@@ -1095,13 +1128,14 @@ async function tryCreateServer(port: number): Promise<any> {
             mcpEndpoint ?? { kind: "legacy" },
             parsedUrl.query.hostExcludeSettings === "1",
             parseToolAllowlist(parsedUrl.query.tools),
-            parseProxyServers(parsedUrl.query.server)
+            parseProxyServers(parsedUrl.query.server),
+            principal
           );
 
           // Create SSE transport. The message path must match this endpoint so
           // the client POSTs follow-ups back to the same /mcp[/...] path.
           const transport = new SSEServerTransport(pathname || "/mcp", res);
-          activeTransports.set(transport.sessionId, transport);
+          activeTransports.set(transport.sessionId, { transport, principal });
 
           // SSE keepalive: send periodic comment pings to prevent the
           // TCP connection from going idle during long-running MCP tool
@@ -1157,7 +1191,7 @@ async function tryCreateServer(port: number): Promise<any> {
                 res.end();
               }
             });
-        } else if (isMcpEndpoint(pathname) && req.method === "POST") {
+        } else if (principal && req.method === "POST") {
           // Legacy SSE POST flow: route to existing SSE transport if found
           const legacyTransportSessionId = parsedUrl.query.sessionId as
             | string
@@ -1174,8 +1208,13 @@ async function tryCreateServer(port: number): Promise<any> {
             : undefined;
 
           if (legacyTransport && !mcpSessionIdHeader) {
+            if (!sameMcpPrincipal(legacyTransport.principal, principal)) {
+              res.writeHead(403);
+              res.end("This connection belongs to a different caller");
+              return;
+            }
             try {
-              await legacyTransport.handlePostMessage(req, res);
+              await legacyTransport.transport.handlePostMessage(req, res);
             } catch (error) {
               console.error(
                 "[MCP Server] Error handling legacy SSE POST message:",
@@ -1213,6 +1252,12 @@ async function tryCreateServer(port: number): Promise<any> {
             return;
           }
 
+          if (streamableMetadata && !sameMcpPrincipal(streamableMetadata.principal, principal)) {
+            res.writeHead(403);
+            res.end("This connection belongs to a different caller");
+            return;
+          }
+
           if (!streamableMetadata) {
             if (!isInitializePayload(parsedBody)) {
               res.writeHead(400);
@@ -1220,23 +1265,33 @@ async function tryCreateServer(port: number): Promise<any> {
               return;
             }
 
-            const workspacePath = parsedUrl.query.workspacePath as
+            const claimedWorkspacePath = parsedUrl.query.workspacePath as
               | string
               | undefined;
-            const nimbalystSessionId = parsedUrl.query.sessionId as
+            const claimedSessionId = parsedUrl.query.sessionId as
               | string
               | undefined;
 
-            if (workspacePath !== undefined && typeof workspacePath !== 'string') {
+            if (claimedWorkspacePath !== undefined && typeof claimedWorkspacePath !== 'string') {
               res.writeHead(400);
               res.end("Invalid workspacePath parameter");
               return;
             }
-            if (nimbalystSessionId !== undefined && typeof nimbalystSessionId !== 'string') {
+            if (claimedSessionId !== undefined && typeof claimedSessionId !== 'string') {
               res.writeHead(400);
               res.end("Invalid sessionId parameter");
               return;
             }
+            const identity = await identifyMcpConnection(principal, {
+              workspacePath: claimedWorkspacePath,
+              sessionId: claimedSessionId,
+            });
+            if (!identity.ok) {
+              res.writeHead(403);
+              res.end(identity.reason);
+              return;
+            }
+            const { workspacePath, sessionId: nimbalystSessionId } = identity;
 
             registerWorkspaceMappingForConnection(workspacePath);
 
@@ -1246,7 +1301,8 @@ async function tryCreateServer(port: number): Promise<any> {
               mcpEndpoint ?? { kind: "legacy" },
               parsedUrl.query.hostExcludeSettings === "1",
               parseToolAllowlist(parsedUrl.query.tools),
-              parseProxyServers(parsedUrl.query.server)
+              parseProxyServers(parsedUrl.query.server),
+              principal
             );
             if (workspacePath) {
               if (!serversByWorkspace.has(workspacePath)) {
@@ -1260,6 +1316,7 @@ async function tryCreateServer(port: number): Promise<any> {
               onsessioninitialized: (streamableSessionId) => {
                 activeStreamableTransports.set(streamableSessionId, {
                   transport,
+                  principal,
                   nimbalystSessionId,
                 });
                 if (nimbalystSessionId) {
@@ -1286,7 +1343,7 @@ async function tryCreateServer(port: number): Promise<any> {
             };
 
             await server.connect(transport);
-            streamableMetadata = { transport, nimbalystSessionId };
+            streamableMetadata = { transport, principal, nimbalystSessionId };
           }
 
           try {
@@ -1305,7 +1362,7 @@ async function tryCreateServer(port: number): Promise<any> {
               res.end("Internal server error");
             }
           }
-        } else if (isMcpEndpoint(pathname) && req.method === "DELETE") {
+        } else if (principal && req.method === "DELETE") {
           // Streamable HTTP session termination
           if (!mcpSessionIdHeader) {
             res.writeHead(400);
@@ -1317,6 +1374,11 @@ async function tryCreateServer(port: number): Promise<any> {
           if (!metadata) {
             res.writeHead(404);
             res.end("Streamable session not found");
+            return;
+          }
+          if (!sameMcpPrincipal(metadata.principal, principal)) {
+            res.writeHead(403);
+            res.end("This connection belongs to a different caller");
             return;
           }
 

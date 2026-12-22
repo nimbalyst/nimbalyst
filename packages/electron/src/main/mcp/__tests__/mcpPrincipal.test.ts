@@ -1,0 +1,203 @@
+// @vitest-environment node
+//
+// The server took the caller's session and project from the URL, under one token
+// shared by every agent, so any agent could act as any session in any project.
+// These run the real servers on loopback, over both transports.
+
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const h = vi.hoisted(() => ({
+  sessions: {} as Record<string, { provider: string; workspacePath: string }>,
+  permission: vi.fn(async (..._args: unknown[]) => ({ content: [{ type: 'text', text: '{"behavior":"allow"}' }], isError: false })),
+}));
+
+vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
+  AISessionsRepository: { get: async (id: string) => h.sessions[id] ?? null },
+}));
+vi.mock('../tools/interactiveToolHandlers', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../tools/interactiveToolHandlers')>()),
+  handleToolPermission: h.permission,
+}));
+
+import { McpConfigService, type McpConfigServiceDeps } from '@nimbalyst/runtime/ai/server/services/McpConfigService';
+import { generateMcpAuthToken, mintMcpToken } from '../mcpAuth';
+import { shutdownHttpServer, startMcpHttpServer } from '../httpServer';
+import { shutdownExtensionDevServer, startExtensionDevServer } from '../extensionDevServer';
+
+const OWN = '/projects/own';
+const OTHER = '/projects/other';
+let port = 0;
+let devPort = 0;
+let launchToken = '';
+
+beforeAll(async () => {
+  launchToken = generateMcpAuthToken();
+  port = (await startMcpHttpServer(39456)).port;
+  devPort = (await startExtensionDevServer(39556)).port;
+});
+afterAll(async () => {
+  await Promise.all([shutdownHttpServer(), shutdownExtensionDevServer()]);
+});
+beforeEach(() => {
+  h.sessions = { mine: { provider: 'claude-code', workspacePath: OWN }, theirs: { provider: 'claude-code', workspacePath: OTHER } };
+  h.permission.mockClear();
+});
+
+const sessionToken = (sessionId = 'mine', workspacePath = OWN) => mintMcpToken({ sessionId, workspacePath })!;
+const query = (params: Record<string, string>) => new URLSearchParams(params).toString();
+const initialize = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } } };
+
+function send(token: string | null, url: string, init: { method?: string; body?: unknown; transport?: string } = {}) {
+  return fetch(url, {
+    method: init.method ?? 'POST',
+    headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      Accept: 'application/json, text/event-stream',
+      'Content-Type': 'application/json',
+      ...(init.transport ? { 'mcp-session-id': init.transport } : {}),
+    },
+    ...(init.body ? { body: JSON.stringify(init.body) } : {}),
+  });
+}
+const mcp = (params: Record<string, string> = {}, base = port) => `http://127.0.0.1:${base}/mcp${base === port ? '/host' : ''}?${query(params)}`;
+
+/** Open an SSE stream and return its status and, when accepted, its message URL. */
+function openSse(token: string, url: string): Promise<{ status: number; endpoint?: string; close: () => void }> {
+  return new Promise((resolve, reject) => {
+    const req = http.get(url, { headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' } }, (res) => {
+      const close = () => req.destroy();
+      if (res.statusCode !== 200) { res.resume(); resolve({ status: res.statusCode!, close }); return; }
+      let text = '';
+      res.on('data', (chunk) => {
+        text += chunk;
+        const endpoint = /data: (\S+)/.exec(text)?.[1];
+        if (endpoint) resolve({ status: 200, endpoint: new URL(endpoint, url).toString(), close });
+      });
+      res.on('error', () => {});
+    });
+    req.on('error', reject);
+  });
+}
+
+describe.each(['unified', 'extension-dev'] as const)('a session token on the %s server', (name) => {
+  const base = () => (name === 'unified' ? port : devPort);
+
+  it('is accepted for its own project and refused for another, on both transports', async () => {
+    expect((await send(sessionToken(), mcp({ workspacePath: OWN }, base()), { body: initialize })).status).toBe(200);
+    expect((await send(sessionToken(), mcp({ workspacePath: OTHER }, base()), { body: initialize })).status).toBe(403);
+
+    const own = await openSse(sessionToken(), mcp({ workspacePath: OWN }, base()));
+    expect(own.status).toBe(200);
+    own.close();
+    expect((await openSse(sessionToken(), mcp({ workspacePath: OTHER }, base()))).status).toBe(403);
+  });
+
+  it('cannot use a connection another session opened', async () => {
+    const opened = await send(sessionToken(), mcp({ workspacePath: OWN }, base()), { body: initialize });
+    const transport = opened.headers.get('mcp-session-id')!;
+    const list = { jsonrpc: '2.0', id: 2, method: 'tools/list' };
+    const sibling = sessionToken('sibling');
+    for (const method of ['POST', 'GET', 'DELETE']) {
+      expect((await send(sibling, mcp({}, base()), { method, transport, ...(method === 'POST' ? { body: list } : {}) })).status, method).toBe(403);
+    }
+    expect((await send(sessionToken(), mcp({}, base()), { transport, body: list })).status).toBe(200);
+
+    const sse = await openSse(sessionToken(), mcp({ workspacePath: OWN }, base()));
+    expect((await send(sibling, sse.endpoint!, { body: list })).status).toBe(403);
+    expect((await send(sessionToken(), sse.endpoint!, { body: initialize })).status).toBe(202);
+    sse.close();
+  });
+});
+
+describe('who the unified server says is calling', () => {
+  it('refuses a session token that names another session', async () => {
+    expect((await send(sessionToken(), mcp({ workspacePath: OWN, sessionId: 'mine' }), { body: initialize })).status).toBe(200);
+    expect((await send(sessionToken(), mcp({ workspacePath: OWN, sessionId: 'sibling' }), { body: initialize })).status).toBe(403);
+    expect((await openSse(sessionToken(), mcp({ workspacePath: OWN, sessionId: 'theirs' }))).status).toBe(403);
+  });
+
+  it('refuses a token whose session, project or signature was edited', async () => {
+    const [prefix, , signature] = sessionToken().split('.');
+    const [, forged] = sessionToken('theirs', OTHER).split('.');
+    for (const token of [`${prefix}.${forged}.${signature}`, `${sessionToken()}0`, 'nonsense', '']) {
+      expect((await send(token, mcp({ workspacePath: OTHER, sessionId: 'theirs' }), { body: initialize })).status).toBe(401);
+    }
+  });
+
+  it('accepts a worktree and its parent project as the same project', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-principal-')));
+    try {
+      const project = path.join(root, 'project');
+      const worktree = path.join(root, 'project_worktrees', 'feature');
+      const gitDir = path.join(project, '.git', 'worktrees', 'feature');
+      fs.mkdirSync(gitDir, { recursive: true });
+      fs.mkdirSync(worktree, { recursive: true });
+      fs.writeFileSync(path.join(worktree, '.git'), `gitdir: ${gitDir}\n`);
+      fs.writeFileSync(path.join(gitDir, 'gitdir'), `${path.join(worktree, '.git')}\n`);
+      fs.writeFileSync(path.join(gitDir, 'commondir'), '../..\n');
+      expect((await send(sessionToken('mine', project), mcp({ workspacePath: worktree }), { body: initialize })).status).toBe(200);
+      expect((await send(sessionToken('mine', worktree), mcp({ workspacePath: project }), { body: initialize })).status).toBe(200);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // One OpenCode server holds one registration per project for all its sessions,
+  // so its token names the project and the session stays a claim.
+  it('lets a project token carry any session of that project, and none of another', async () => {
+    const token = mintMcpToken({ sessionId: 'mine', workspacePath: OWN, sharedRegistration: true })!;
+    expect((await send(token, mcp({ workspacePath: OWN, sessionId: 'mine' }), { body: initialize })).status).toBe(200);
+    expect((await send(token, mcp({ workspacePath: OWN, sessionId: 'not-saved-yet' }), { body: initialize })).status).toBe(200);
+    expect((await send(token, mcp({ workspacePath: OWN, sessionId: 'theirs' }), { body: initialize })).status).toBe(403);
+    expect((await send(token, mcp({ workspacePath: OTHER }), { body: initialize })).status).toBe(403);
+  });
+
+  it('still serves the nim CLI, which holds the launch token and names its project per connection', async () => {
+    for (const workspacePath of [OWN, OTHER]) {
+      expect((await send(launchToken, mcp({ workspacePath }), { body: initialize })).status).toBe(200);
+      expect((await send(launchToken, mcp({ workspacePath }, devPort), { body: initialize })).status).toBe(200);
+    }
+  });
+});
+
+describe('/permission', () => {
+  const ask = (token: string, body: object) => send(token, `http://127.0.0.1:${port}/permission`, { body: { toolName: 'Bash', ...body } });
+
+  it('refuses to raise a prompt in another session', async () => {
+    expect((await ask(sessionToken(), { sessionId: 'theirs', cwd: OTHER })).status).toBe(403);
+    expect(h.permission).not.toHaveBeenCalled();
+  });
+
+  it("asks in the token's own session when the CLI reports an id of its own", async () => {
+    // After /clear or --resume the CLI's session_id is no longer Nimbalyst's.
+    expect((await ask(sessionToken(), { sessionId: 'cli-minted', cwd: OWN })).status).toBe(200);
+    expect(h.permission.mock.calls[0][1]).toBe('mine');
+  });
+
+  it("never applies another project's permission mode", async () => {
+    await ask(sessionToken(), { sessionId: 'mine', cwd: OTHER });
+    await ask(sessionToken(), { sessionId: 'mine', cwd: `${OWN}/packages/a` });
+    expect(h.permission.mock.calls.map((call) => call[2])).toEqual([OWN, `${OWN}/packages/a`]);
+  });
+});
+
+it('no config handed to a session-bound agent carries the launch token', async () => {
+  const service = new McpConfigService({
+    mcpServerPort: port, extensionDevServerPort: devPort, mintMcpToken,
+    extensionMcpServerNamesLoader: () => ['slides'],
+    mcpConfigLoader: null, claudeSettingsEnvLoader: null, shellEnvironmentLoader: null,
+  } satisfies McpConfigServiceDeps);
+  for (const extra of [{}, { toolProxy: true as const }, { sharedRegistration: true }]) {
+    const config = await service.getMcpServersConfig({ sessionId: 'mine', workspacePath: OWN, ...extra });
+    expect(JSON.stringify(config)).not.toContain(launchToken);
+    for (const server of Object.values(config)) {
+      // Each entry has to be usable as handed out, not merely free of the secret.
+      const res = await send(server.headers.Authorization.slice('Bearer '.length), server.url, { body: initialize });
+      expect(res.status, server.url).toBe(200);
+    }
+  }
+});

@@ -200,7 +200,7 @@ import { onWorkspaceUsageChanged } from './file/GitWatcherLifecycle';
 // MCP consolidation Phase 7: sessionContextServer / settingsServer no longer run
 // as standalone HTTP servers; their tool dispatch + schemas are imported by the
 // unified httpServer instead. Nothing to start/shutdown from here.
-import { generateMcpAuthToken, getMcpAuthToken } from './mcp/mcpAuth';
+import { generateMcpAuthToken, getMcpAuthToken, mintMcpToken } from './mcp/mcpAuth';
 import { configureMcpRemoteGatewayEndpoint } from './services/mcpOAuth';
 import {
   registerNimAssetSchemeAsPrivileged,
@@ -2791,13 +2791,13 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     // Start MCP SSE server
     markStart('mcp-servers');
 
-    // Generate the per-launch bearer token before any MCP server starts.
-    // The same token is shared across all five internal MCP servers (they all
-    // run in this process). It is held in memory only -- never persisted.
+    // Generate the per-launch token before any MCP server starts. It is shared
+    // by the internal MCP servers (they all run in this process). Agents get
+    // tokens made from it that name their session, never the token itself.
     // Issue #146: required so a malicious page in the user's browser can't
     // invoke MCP tools against the localhost ports.
     const mcpAuthToken = generateMcpAuthToken();
-    configureMcpServers({ mcpAuthToken });
+    configureMcpServers({ mintMcpToken });
 
     // Test-only IPC handler: lets E2E tests verify the bearer token is
     // enforced by the MCP servers. Mirrors the pattern used for

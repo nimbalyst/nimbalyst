@@ -4,7 +4,7 @@ import { Socket } from "net";
 import {
   generateMcpAuthToken,
   getMcpAuthToken,
-  requireMcpAuth,
+  authenticateMcpRequest,
   setMcpAuthTokenForTest,
 } from "../mcpAuth";
 
@@ -43,65 +43,65 @@ describe("mcpAuth", () => {
     });
   });
 
-  describe("requireMcpAuth", () => {
-    it("returns false when no token has been generated yet (fail closed)", () => {
+  describe("authenticateMcpRequest", () => {
+    it("returns null when no token has been generated yet (fail closed)", () => {
       const req = makeRequest({ authorization: "Bearer whatever" });
-      expect(requireMcpAuth(req)).toBe(false);
+      expect(authenticateMcpRequest(req)).toBeNull();
     });
 
     it("accepts a matching Bearer header", () => {
       const token = generateMcpAuthToken();
       const req = makeRequest({ authorization: `Bearer ${token}` });
-      expect(requireMcpAuth(req)).toBe(true);
+      expect(authenticateMcpRequest(req)).toEqual({ kind: "app" });
     });
 
     it("accepts a Bearer header regardless of case (case-insensitive scheme)", () => {
       const token = generateMcpAuthToken();
       const req = makeRequest({ authorization: `bearer ${token}` });
-      expect(requireMcpAuth(req)).toBe(true);
+      expect(authenticateMcpRequest(req)).toEqual({ kind: "app" });
     });
 
     it("rejects a missing Authorization header", () => {
       generateMcpAuthToken();
       const req = makeRequest({});
-      expect(requireMcpAuth(req)).toBe(false);
+      expect(authenticateMcpRequest(req)).toBeNull();
     });
 
     it("rejects an Authorization header with the wrong token", () => {
       generateMcpAuthToken();
       const req = makeRequest({ authorization: "Bearer wrong-token-abc" });
-      expect(requireMcpAuth(req)).toBe(false);
+      expect(authenticateMcpRequest(req)).toBeNull();
     });
 
     it("rejects a non-Bearer Authorization scheme", () => {
       const token = generateMcpAuthToken();
       const req = makeRequest({ authorization: `Basic ${token}` });
-      expect(requireMcpAuth(req)).toBe(false);
+      expect(authenticateMcpRequest(req)).toBeNull();
     });
 
     it("accepts the token via the ?token= query parameter (fallback)", () => {
       const token = generateMcpAuthToken();
       const req = makeRequest({ url: `/mcp?token=${token}` });
-      expect(requireMcpAuth(req)).toBe(true);
+      expect(authenticateMcpRequest(req)).toEqual({ kind: "app" });
     });
 
     it("rejects a wrong token in the ?token= query parameter", () => {
       generateMcpAuthToken();
       const req = makeRequest({ url: "/mcp?token=wrong" });
-      expect(requireMcpAuth(req)).toBe(false);
+      expect(authenticateMcpRequest(req)).toBeNull();
     });
 
     it("rejects when neither header nor query token is present", () => {
       generateMcpAuthToken();
       const req = makeRequest({ url: "/mcp?other=value" });
-      expect(requireMcpAuth(req)).toBe(false);
+      expect(authenticateMcpRequest(req)).toBeNull();
     });
 
     it("rejects a token of different length without throwing", () => {
       generateMcpAuthToken();
       const req = makeRequest({ authorization: "Bearer short" });
-      expect(() => requireMcpAuth(req)).not.toThrow();
-      expect(requireMcpAuth(req)).toBe(false);
+      expect(() => authenticateMcpRequest(req)).not.toThrow();
+      expect(authenticateMcpRequest(req)).toBeNull();
     });
   });
 });
