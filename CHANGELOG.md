@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- After 200 AI prompts, the tips in a new session can include a request to star Nimbalyst on GitHub, with a "No thanks" option that retires it.
 
 ### Changed
 <!-- Changes to existing functionality go here -->

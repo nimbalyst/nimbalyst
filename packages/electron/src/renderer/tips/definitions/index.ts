@@ -19,6 +19,7 @@ import { dictationTip } from './dictation';
 import { docHistoryTip } from './doc-history';
 import { filesAgentContextTip } from './files-agent-context';
 import { filesVisualEditorsTip } from './files-visual-editors';
+import { githubStarTip } from './github-star';
 import { keyboardShortcutsTip } from './keyboard-shortcuts';
 import { marketplaceTip } from './marketplace';
 import { mcpServersTip } from './mcp-servers';
@@ -100,4 +101,7 @@ export const tips: TipDefinition[] = [
   quickOpenTip,
   contentSearchTip,
   themeExploreTip,
+
+  // Requests
+  githubStarTip,
 ];
