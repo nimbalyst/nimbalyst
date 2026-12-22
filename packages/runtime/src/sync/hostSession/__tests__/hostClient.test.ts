@@ -43,7 +43,7 @@ function seedEntry(store: HostClientStore, entry: OutboxEntry): void {
 import { createFileHostClientStore, type FileHostClientStore } from '../fileHostClientStore';
 import { FAST_FS, faultFs } from './storeFaults';
 import { createHostResponder, type HostBackend, type HostDecisionRecord } from '../hostResponder';
-import { createMemoryPipePair, openClientLinePipe, type ByteDuplex, type HostPipe } from '../pipe';
+import { HostRouteError, createMemoryPipePair, openClientLinePipe, type ByteDuplex, type HostPipe } from '../pipe';
 import type { TranscriptRow } from '../transcriptPages';
 
 /**
@@ -63,12 +63,12 @@ function row(seq: number): HostTranscriptEntry {
   return { seq, createdAt: 1_000 + seq, source: 'claude-code', direction: 'output', content: `row ${seq}`, hidden: false };
 }
 
-function helloReply(reqId: string, host: { hostId: string; bootId: string; epoch: string }): HostFrame {
+function helloReply(reqId: string, host: { hostId: string; bootId: string; epoch: string; name?: string }): HostFrame {
   return {
     type: 'reply', reqId, ok: true,
     result: {
       protocol: 1,
-      host: { hostId: host.hostId, name: 'lab', version: '0', bootId: host.bootId, platform: 'test' },
+      host: { hostId: host.hostId, name: host.name ?? 'lab', version: '0', bootId: host.bootId, platform: 'test' },
       epoch: host.epoch,
       capabilities: [],
       decisionKinds: [],
@@ -98,7 +98,7 @@ function state(sessionId: string, rev: number, extra: Partial<HostSessionState> 
 }
 
 /** A host scripted frame by frame over the production memory pipe. Answers hello itself. */
-function scriptedHost(respond: (frame: HostFrame, host: HostPipe) => void, host = ids) {
+function scriptedHost(respond: (frame: HostFrame, host: HostPipe) => void, host: { hostId: string; bootId: string; epoch: string; name?: string } = ids) {
   const pair = createMemoryPipePair();
   const received: HostFrame[] = [];
   pair.host.onFrame((frame) => {
@@ -519,6 +519,61 @@ describe('replaced host', () => {
     expect(c.client.range('s1')).toBeNull();
   });
 
+  it('the replaced-host status names the new host as it calls itself, still after its connection ended, and gives no name when the hello has none', async () => {
+    const oldStore = createMemoryHostClientStore();
+    seedBinding(oldStore, { hostId: 'host-a', hostName: 'old', epoch: ids.epoch, bootId: 'boot-a', protocol: 1 });
+    const b = scriptedHost(() => {}, { ...ids, name: 'build-01' });
+    const c = scriptedHost(() => {}, { hostId: 'host-c', bootId: 'boot-c', epoch: 'm:ec', name: '' });
+    let peer = b;
+    const client = makeClient(async () => peer.pair.client, { store: oldStore });
+    client.client.start();
+    await nextEvent(client.client, (event) => event.type === 'status' && event.status.state === 'replacedHost');
+    expect(client.client.status()).toEqual({ state: 'replacedHost', previousHostId: 'host-a', hostId: ids.hostId, hostName: 'build-01' });
+    b.pair.host.close({ code: 'closed' });
+    await settle();
+    expect(client.client.status()).toEqual({ state: 'replacedHost', previousHostId: 'host-a', hostId: ids.hostId, hostName: 'build-01' });
+    // Confirmed without a connection; the next peer is another host that gives no name.
+    peer = c;
+    client.client.confirmReplacedHost(createMemoryHostClientStore());
+    await nextEvent(client.client, (event) => event.type === 'status' && event.status.state === 'replacedHost');
+    expect(client.client.status()).toEqual({ state: 'replacedHost', previousHostId: ids.hostId, hostId: 'host-c' });
+    client.client.close();
+  });
+
+  it('a confirmation made after the replacement\'s connection ended binds the new store to that host: a different next peer is a new replacement, never ready', async () => {
+    const oldStore = createMemoryHostClientStore();
+    seedBinding(oldStore, { hostId: 'host-a', hostName: 'old', epoch: ids.epoch, bootId: 'boot-a', protocol: 1 });
+    // The route reaches B first, then C.
+    const b = scriptedHost(() => {});
+    const c = scriptedHost(() => {}, { hostId: 'host-c', bootId: 'boot-c', epoch: 'm:ec' });
+    let peer = b;
+    const client = makeClient(async () => peer.pair.client, { store: oldStore });
+    client.client.start();
+    await nextEvent(client.client, (event) => event.type === 'status' && event.status.state === 'replacedHost');
+    expect(client.client.status()).toMatchObject({ state: 'replacedHost', previousHostId: 'host-a', hostId: ids.hostId });
+    // B's connection ends while the person is deciding.
+    b.pair.host.close({ code: 'closed' });
+    await settle();
+    expect(client.client.status().state).toBe('replacedHost');
+    peer = c;
+    const newStore = createMemoryHostClientStore();
+    client.client.confirmReplacedHost(newStore);
+    // The new store belongs to B from the moment it was chosen.
+    expect(newStore.read().binding?.hostId).toBe(ids.hostId);
+    await nextEvent(client.client, (event) => event.type === 'status' && event.status.state === 'replacedHost');
+    expect(client.client.status()).toMatchObject({ state: 'replacedHost', previousHostId: ids.hostId, hostId: 'host-c' });
+    expect(c.types()).toEqual(['hello']);
+    expect(newStore.read().binding?.hostId).toBe(ids.hostId);
+    expect(oldStore.read().binding?.hostId).toBe('host-a');
+    client.client.close();
+    // A later real B opens its own store and is ready there.
+    const later = scriptedHost(() => {});
+    const again = makeClient(async () => later.pair.client, { store: newStore });
+    again.client.start();
+    await expect(again.client.whenReady()).resolves.toMatchObject({ hostId: ids.hostId });
+    again.client.close();
+  });
+
   it('refuses to confirm into the old host store', async () => {
     const oldStore = createMemoryHostClientStore();
     seedBinding(oldStore, { hostId: 'host-a', hostName: 'old', epoch: ids.epoch, bootId: 'boot-a', protocol: 1 });
@@ -624,6 +679,143 @@ describe('bounds', () => {
     await settle();
     expect(pulls).toBeLessThan(30);
     expect(host.types()).toContain('close');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Retry and nudge: an attempt now, not after the scheduled wait
+// ---------------------------------------------------------------------------
+
+describe('retry and nudge act at once', () => {
+  const failure = (transient: boolean) => new HostRouteError({ code: transient ? 'cannotConnect' : 'authRefused', message: 'nope', action: 'Check it.', transient });
+
+  /** A route whose connects fail (transient or not) until `heal()`; then a scripted host answers. */
+  function failingRoute(transient = true) {
+    const timers = manualTimers();
+    let healthy = false;
+    let connects = 0;
+    let host = scriptedHost(() => {});
+    const c = makeClient(() => {
+      connects += 1;
+      if (!healthy) return Promise.reject(failure(transient));
+      host = scriptedHost(() => {});
+      return Promise.resolve(host.pair.client);
+    }, { setTimer: timers.setTimer, clearTimer: timers.clearTimer, random: () => 1 });
+    return { ...c, timers, connects: () => connects, heal: () => { healthy = true; }, host: () => host };
+  }
+
+  /** Reconnect waits (not the 30 s connect and request deadlines). */
+  const waits = (timers: ReturnType<typeof manualTimers>) => timers.live((ms) => ms > 0 && ms !== 30_000);
+
+  it('Retry while waiting out a reconnect delay starts an attempt now, and says it is waiting while it waits', async () => {
+    const c = failingRoute();
+    c.client.start();
+    await settle();
+    // The first attempt failed; the next one waits a full delay.
+    expect(c.connects()).toBe(1);
+    expect(waits(c.timers)).toHaveLength(1);
+    expect(c.client.status()).toMatchObject({ state: 'connecting', waiting: true, lastFailure: { code: 'cannotConnect' } });
+    c.heal();
+    c.client.retry();
+    await settle();
+    // No timer was fired by the test: the attempt ran because of Retry.
+    expect(c.connects()).toBe(2);
+    expect(c.client.status().state).toBe('ready');
+    expect(waits(c.timers)).toHaveLength(0);
+  });
+
+  it('Retry during an attempt in flight changes nothing', async () => {
+    const timers = manualTimers();
+    let connects = 0;
+    const c = makeClient(() => { connects += 1; return new Promise<HostPipe>(() => {}); }, { setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    c.client.start();
+    await settle();
+    expect(connects).toBe(1);
+    const status = c.client.status();
+    expect(status).toMatchObject({ state: 'connecting' });
+    expect('waiting' in status && status.waiting).toBeFalsy();
+    c.client.retry();
+    await settle();
+    expect(connects).toBe(1);
+  });
+
+  it('nudge while waiting attempts now; nudge after giving up restarts; nudge after a failure that needs the person does nothing', async () => {
+    const waiting = failingRoute();
+    waiting.client.start();
+    await settle();
+    waiting.heal();
+    waiting.client.nudge();
+    await settle();
+    expect(waiting.connects()).toBe(2);
+    expect(waiting.client.status().state).toBe('ready');
+
+    // Gave up: the 30 minute budget ran out on transient failures.
+    const timers = manualTimers();
+    let clock = 0;
+    let connects = 0;
+    let healthy = false;
+    const host = scriptedHost(() => {});
+    const gaveUp = makeClient(() => { connects += 1; return healthy ? Promise.resolve(host.pair.client) : Promise.reject(failure(true)); }, { setTimer: timers.setTimer, clearTimer: timers.clearTimer, now: () => clock, random: () => 1 });
+    gaveUp.client.start();
+    for (let i = 0; i < 200 && gaveUp.client.status().state !== 'unreachable'; i++) {
+      await settle(1);
+      const next = waits(timers)[0];
+      if (!next) continue;
+      clock += next.ms;
+      timers.fire(next);
+    }
+    expect(gaveUp.client.status()).toMatchObject({ state: 'unreachable', lastFailure: { transient: true } });
+    healthy = true;
+    gaveUp.client.nudge();
+    await gaveUp.client.whenReady();
+
+    // Stopped until the person acts: a nudge is not the person.
+    const stopped = failingRoute(false);
+    stopped.client.start();
+    await settle();
+    expect(stopped.client.status()).toMatchObject({ state: 'unreachable', lastFailure: { code: 'authRefused' } });
+    stopped.heal();
+    stopped.client.nudge();
+    await settle();
+    expect(stopped.connects()).toBe(1);
+    expect(stopped.client.status().state).toBe('unreachable');
+  });
+
+  it('nudge on a ready connection asks the host once, and a host that does not answer in time is a dropped connection', async () => {
+    const c = failingRoute();
+    c.heal();
+    c.client.start();
+    await c.client.whenReady();
+    await settle();
+    const host = c.host();
+    c.client.nudge();
+    // One probe at a time.
+    c.client.nudge();
+    await settle();
+    expect(host.types().filter((type) => type === 'listProjects')).toHaveLength(1);
+    const probeDeadline = c.timers.live((ms) => ms === 10_000);
+    expect(probeDeadline).toHaveLength(1);
+    c.timers.fire(probeDeadline[0]);
+    expect(c.client.status()).toMatchObject({ state: 'connecting', lastFailure: { code: 'connectionDropped' } });
+  });
+
+  it('nudge on a ready connection whose host answers leaves it ready', async () => {
+    const timers = manualTimers();
+    const host = scriptedHost((frame, pipe) => {
+      if (frame.type === 'listProjects') pipe.send({ type: 'reply', reqId: (frame as { reqId: string }).reqId, ok: true, result: { projects: [] } } as HostFrame);
+    });
+    const c = makeClient(() => Promise.resolve(host.pair.client), { setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    c.client.start();
+    await c.client.whenReady();
+    c.client.nudge();
+    await settle();
+    expect(host.types()).toContain('listProjects');
+    expect(c.client.status().state).toBe('ready');
+    // The probe's deadline went with its reply; a second nudge may probe again.
+    expect(timers.live((ms) => ms === 10_000)).toHaveLength(0);
+    c.client.nudge();
+    await settle();
+    expect(host.types().filter((type) => type === 'listProjects')).toHaveLength(2);
   });
 });
 

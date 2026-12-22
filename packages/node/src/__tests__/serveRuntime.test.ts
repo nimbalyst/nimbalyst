@@ -1474,7 +1474,7 @@ describe('host session operations', () => {
     const pair = host.connect({ beforeHost: (frame) => sent.push(frame.type) });
     const c = clientFor(async () => pair.client, store);
     c.client.start();
-    await vi.waitFor(() => expect(c.client.status()).toEqual({ state: 'replacedHost', previousHostId: 'some-other-host', hostId: 'host-test' }));
+    await vi.waitFor(() => expect(c.client.status()).toEqual({ state: 'replacedHost', previousHostId: 'some-other-host', hostId: 'host-test', hostName: 'test host' }));
     // The memory pipe delivers in microtasks: one macrotask later, anything the
     // client was going to send has arrived.
     await new Promise((resolve) => setImmediate(resolve));

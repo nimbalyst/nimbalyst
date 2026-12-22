@@ -149,6 +149,14 @@ export type HostOutboxLife = 'active' | 'removalOwed' | 'idle';
 export const HOST_CLIENT_REMOVAL_RETRY_ATTEMPTS = 3;
 export const HOST_CLIENT_REMOVAL_RETRY_MS = 1_500;
 
+/**
+ * `nudge()` on a ready connection asks the host one cheap question with this
+ * deadline. After a sleep ssh can take up to 45 s to notice a dead peer; a
+ * probe that times out closes the pipe through the request-timeout path, so the
+ * connection is reported dropped and the reconnect starts.
+ */
+export const HOST_CLIENT_PROBE_TIMEOUT_MS = 10_000;
+
 export interface OutboxEntry {
   /** The idempotency key: `promptId` for a submit, `requestId` for a create, `answerId` for an answer. */
   id: string;
@@ -285,10 +293,19 @@ export type HostConnectFailure =
 
 export type HostClientStatus =
   | { state: 'idle' }
-  | { state: 'connecting'; attempt: number; lastFailure?: HostConnectFailure }
+  /**
+   * `waiting`: no attempt is running; the next starts when its delay ends, or
+   * at once on `retry()` or `nudge()`. Absent while an attempt is running.
+   */
+  | { state: 'connecting'; attempt: number; lastFailure?: HostConnectFailure; waiting?: true }
   | { state: 'ready'; binding: RouteBinding }
   /** The route now reaches a different host. Nothing but hello is sent until the user confirms. */
-  | { state: 'replacedHost'; previousHostId: string; hostId: string }
+  /**
+   * `hostName`: the name the new host gave itself in its hello, when it gave
+   * one; for the person deciding. Memory only (the pending replacement keeps
+   * it after that connection ends); `hostId` is what a confirmation is for.
+   */
+  | { state: 'replacedHost'; previousHostId: string; hostId: string; hostName?: string }
   /** Protocol ranges or framing versions do not overlap. Retries end here. */
   | { state: 'incompatible'; action: 'updateHost' | 'updateClient'; message: string }
   /** The reconnect schedule ran out. `retry()` restarts it. */
@@ -552,9 +569,22 @@ interface SendItem { id: string; life: number; finished: boolean; done: Promise<
 /** Whether a reply arrived while its connection scope owned the connection; set in the frame listener. */
 interface Receipt { owned: boolean }
 
+/** The sentences the client publishes in its own failures and states; exported so a page's tests use them as written. */
+export function connectTimeoutMessage(): string {
+  return `No connection within ${HOST_CLIENT_CONNECT_TIMEOUT_MS} ms.`;
+}
+
+export function storeUnreadableMessage(hostLabel: string, cause: string): string {
+  return `${hostLabel} answered, but Nimbalyst could not read what it saved for this host (${cause.replace(/\.$/, '')}), so it does not use the connection yet. It tries again on its usual schedule and connects once that file can be read.`;
+}
+
+export function hostIncompatibleMessage(action: 'updateHost' | 'updateClient', hostLabel: string): string {
+  return action === 'updateHost' ? `Update the host on ${hostLabel}.` : 'Update Nimbalyst.';
+}
+
 class HostConnectTimeoutError extends Error {
   constructor() {
-    super(`No connection within ${HOST_CLIENT_CONNECT_TIMEOUT_MS} ms.`);
+    super(connectTimeoutMessage());
     this.name = 'HostConnectTimeoutError';
   }
 }
@@ -594,8 +624,21 @@ export interface HostClient {
   status(): HostClientStatus;
   onEvent(cb: (event: HostClientEvent) => void): () => void;
   close(): void;
-  /** After `unreachable`: restart the reconnect schedule. */
+  /**
+   * After `unreachable`: restart the reconnect schedule. While `connecting`
+   * and waiting out a reconnect delay: attempt now, with the schedule restarted.
+   * Otherwise nothing.
+   */
   retry(): void;
+  /**
+   * The network may have come back (wake, unlock, an online edge). Waiting
+   * out a reconnect delay: attempt now. Given up (`unreachable` after transient
+   * failures): restart the schedule. Ready: one cheap request with a short
+   * deadline (`HOST_CLIENT_PROBE_TIMEOUT_MS`); no answer in time is a dropped
+   * connection. Stopped until the person acts (a failure that is not
+   * transient), connecting, or anything else: nothing.
+   */
+  nudge(): void;
   /**
    * After `replacedHost`: bind the route to the new host and continue with
    * `store`, which must be a different store from the old host's (empty, or
@@ -786,7 +829,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
   function becomeReplaced(previousHostId: string, next: RouteBinding): void {
     pendingReplacement = next;
     stopReconnecting();
-    setStatus({ state: 'replacedHost', previousHostId, hostId: next.hostId });
+    setStatus({ state: 'replacedHost', previousHostId, hostId: next.hostId, ...(next.hostName ? { hostName: next.hostName } : {}) });
   }
 
   function failedWriteError(id: string, cause: unknown, attempted?: OutboxEntry): Error {
@@ -976,6 +1019,29 @@ export function createHostClient(options: HostClientOptions): HostClient {
     }
     attempt += 1;
     reconnectTimer = setTimer(() => transition(() => { reconnectTimer = null; void connectOnce(); }), attempt === 1 ? 0 : reconnectDelay());
+    // Said, so a Retry offered now is one that acts (`attemptNow`).
+    if (status.state === 'connecting') setStatus({ ...status, waiting: true });
+  }
+
+  /** Waiting out a reconnect delay: start the schedule again from its first step, which attempts at once. */
+  function attemptNow(): void {
+    if (terminal || status.state !== 'connecting' || !status.waiting || reconnectTimer === null) return;
+    stopReconnecting();
+    failingSince = null;
+    attempt = 0;
+    scheduleReconnect();
+  }
+
+  /** One probe at a time, on the connection it was sent on. */
+  let probing: ConnectionScope | null = null;
+  function probe(): void {
+    const s = readyScope();
+    if (!s || probing === s) return;
+    probing = s;
+    // Any answer, a refusal included, is the host answering. A timeout closes the pipe (`send`).
+    sendOnScope(s, { type: 'listProjects' }, HOST_CLIENT_PROBE_TIMEOUT_MS)
+      .catch(() => {})
+      .finally(() => { if (probing === s) probing = null; });
   }
 
   /**
@@ -1159,7 +1225,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
       const error = frame.error;
       if (error.code === 'protocolUnsupported') {
         const action = error.action === 'updateHost' ? 'updateHost' : 'updateClient';
-        becomeIncompatible(action, action === 'updateHost' ? `Update the host on ${hostLabel}.` : 'Update Nimbalyst.', new HostRequestError(error), 'protocolUnsupported', error.message);
+        becomeIncompatible(action, hostIncompatibleMessage(action, hostLabel), new HostRequestError(error), 'protocolUnsupported', error.message);
         return null;
       }
       return { error: new HostRequestError(error) };
@@ -1322,7 +1388,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
     const cause = error instanceof Error ? error : new Error(String(error));
     const failure: HostConnectFailure = {
       code: 'storeUnreadable',
-      message: `${hostLabel} answered, but Nimbalyst could not read what it saved for this host (${cause.message.replace(/\.$/, '')}), so it does not use the connection yet. It tries again on its usual schedule and connects once that file can be read.`,
+      message: storeUnreadableMessage(hostLabel, cause.message),
     };
     lastFailure = failure;
     if (status.state === 'connecting' || status.state === 'idle') setStatus({ state: 'connecting', attempt, lastFailure: failure });
@@ -2265,7 +2331,24 @@ export function createHostClient(options: HostClientOptions): HostClient {
     },
     retry(): void {
       transition(() => {
-        if (terminal || status.state !== 'unreachable') return;
+        if (terminal) return;
+        if (status.state === 'connecting') { attemptNow(); return; }
+        if (status.state !== 'unreachable') return;
+        failingSince = null;
+        attempt = 0;
+        setStatus({ state: 'idle' });
+        scheduleReconnect();
+      });
+    },
+    nudge(): void {
+      transition(() => {
+        if (terminal) return;
+        if (status.state === 'connecting') { attemptNow(); return; }
+        if (status.state === 'ready') { probe(); return; }
+        if (status.state !== 'unreachable') return;
+        const last = status.lastFailure;
+        // A failure that waits for the person (a refused login, a changed host key) is not retried by a network edge.
+        if (last && 'transient' in last && !last.transient) return;
         failingSince = null;
         attempt = 0;
         setStatus({ state: 'idle' });
@@ -2284,6 +2367,14 @@ export function createHostClient(options: HostClientOptions): HostClient {
         const nextBinding = nextStore.read().binding;
         if (nextBinding && nextBinding.hostId !== pendingReplacement.hostId) {
           throw new Error(`That store belongs to host ${nextBinding.hostId}, not ${pendingReplacement.hostId}.`);
+        }
+        const live = scope;
+        if (!nextBinding && (!live || !owning(live) || live.pipe.closed)) {
+          // The connection that brought this host is gone, so the next hello may come from any host. The new
+          // store belongs to the host the person confirmed from the moment it is chosen: written now, before
+          // anything switches, so a different next peer is a new replacement and never ready in it. On a live
+          // pipe the binding step below writes it within this call.
+          nextStore.update((state) => (state.binding ? { result: undefined } : { next: { ...state, binding: pendingReplacement! }, result: undefined }));
         }
         const next = pendingReplacement;
         pendingReplacement = null;

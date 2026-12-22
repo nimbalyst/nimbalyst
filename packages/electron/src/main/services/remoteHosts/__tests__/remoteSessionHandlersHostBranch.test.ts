@@ -227,6 +227,20 @@ describe('remote-session channels with the host branch', () => {
     expect(add).toHaveBeenCalledWith({ sshAlias: 'lab', remoteFolder: '/work' });
   });
 
+  it('adds a host in a packaged build, and gives the form main\'s reason and the field it is about instead of an error', async () => {
+    electronApp.isPackaged = true;
+    registerRemoteHostHandlers(true);
+    const sender = new Sender();
+    const h = host as unknown as Record<string, unknown>;
+    h.add = vi.fn(async (input: { sshAlias: string }) => ({ routeId: 'rh_x', label: input.sshAlias }));
+    await expect(call('remote-hosts:add', sender, { sshAlias: 'devbox', remoteFolder: '/srv/app', remoteCommandText: '/opt/node /opt/nn.js' })).resolves.toEqual({ ok: true, view: { routeId: 'rh_x', label: 'devbox' } });
+    expect(h.add).toHaveBeenCalledWith({ sshAlias: 'devbox', remoteFolder: '/srv/app', remoteCommandText: '/opt/node /opt/nn.js' });
+    h.add = vi.fn(async () => { throw new HostConnectionsError('invalidInput', 'Enter the folder as a full path on that machine, starting with / or ~/.', 'remoteFolder'); });
+    await expect(call('remote-hosts:add', sender, { sshAlias: 'devbox', remoteFolder: 'srv' })).resolves.toEqual({ ok: false, field: 'remoteFolder', message: 'Enter the folder as a full path on that machine, starting with / or ~/.' });
+    expect(handlers.has('remote-hosts:confirm-replaced-host')).toBe(true);
+    electronApp.isPackaged = false;
+  });
+
   it('answers an answer or a new session whose save failed with what is true of it, instead of an error the view cannot read', async () => {
     registerRemoteHostHandlers(false);
     const sender = new Sender();

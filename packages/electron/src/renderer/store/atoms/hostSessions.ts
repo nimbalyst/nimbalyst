@@ -11,6 +11,7 @@ import { atomFamily } from '../debug/atomFamilyRegistry';
 import { activeWorkspacePathAtom } from './openProjects';
 import { EMPTY_HOST_INTENTS, type HostIntentsState } from '../../components/UnifiedAI/hostSessionOutbox';
 import type { HostRouteView, HostSessionListState, HostSessionRowData } from '../../components/AgenticCoding/hostGroupView';
+import type { RemoteHostInFlight } from '../../components/Settings/panels/remoteHostCardView';
 
 /** Prompts this window sent to a host session, per session key (memory only, see `hostSessionOutbox.ts`). */
 export const hostIntentsAtom = atomFamily((_sessionKey: string) => atom<HostIntentsState>(EMPTY_HOST_INTENTS));
@@ -26,6 +27,19 @@ export const hostSessionListAtom = atomFamily((_routeId: string) => atom<HostSes
 
 /** One host session's row. */
 export const hostSessionItemAtom = atomFamily((_sessionKey: string) => atom<HostSessionRowData | null>(null));
+
+/**
+ * The Remote hosts settings page: the call this window is running for one
+ * host (`kind`), with an id so only the call that set it clears it (a
+ * Retry that finishes during a Remove leaves the Remove's). Nothing else:
+ * what a call did is a page notice, never kept here. Per window, memory
+ * only; dropped with the route.
+ */
+export interface HostRouteAction {
+  kind: RemoteHostInFlight;
+  id: number;
+}
+export const hostRouteActionAtom = atomFamily((_routeId: string) => atom<HostRouteAction | null>(null));
 
 /** Whether a host's group is open in the list (memory only). */
 export const hostGroupExpandedAtom = atomFamily((_routeId: string) => atom<boolean>(true));

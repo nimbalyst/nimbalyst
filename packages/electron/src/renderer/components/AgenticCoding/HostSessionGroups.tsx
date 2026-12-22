@@ -62,7 +62,7 @@ const LINE_TONE: Record<HostGroupLine['tone'], string> = {
 
 function GroupLine({ line, testId }: { line: HostGroupLine; testId: string }) {
   return (
-    <div className={`host-session-group-line px-3 py-1 text-[11px] leading-snug ${LINE_TONE[line.tone]}`} data-testid={testId} data-tone={line.tone}>
+    <div className={`host-session-group-line px-3 py-1 text-[11px] leading-snug [overflow-wrap:anywhere] ${LINE_TONE[line.tone]}`} data-testid={testId} data-tone={line.tone}>
       {line.text}
     </div>
   );
@@ -215,7 +215,7 @@ function HostNewSessionButton({ routeId, label, workspacePath }: { routeId: stri
             ref={menu.refs.setFloating}
             style={menu.floatingStyles}
             {...menu.getFloatingProps()}
-            className="host-session-new-menu z-50 w-64 rounded-md border border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] py-1 shadow-lg"
+            className="host-session-new-menu z-50 w-64 rounded-md [overflow-wrap:anywhere] border border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] py-1 shadow-lg"
             role="menu"
             data-testid="host-session-new-menu"
           >

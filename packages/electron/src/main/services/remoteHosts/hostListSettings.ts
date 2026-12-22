@@ -4,6 +4,7 @@
  * use, so a launch with no remote host never creates the file.
  */
 
+import { rmSync } from 'node:fs';
 import Store from '../../utils/privateSettingsStore';
 import { validRecords, type HostListStore, type RemoteHostRecord } from './hostList';
 
@@ -22,6 +23,13 @@ export function createSettingsHostList(): HostListStore {
     },
     remove(routeId) {
       open().set('hosts', read().filter((existing) => existing.routeId !== routeId));
+    },
+    removeFile() {
+      const current = open();
+      if (validRecords(current.get('hosts')).length > 0) return;
+      const file = current.path;
+      store = null;
+      rmSync(file, { force: true });
     },
   };
 }

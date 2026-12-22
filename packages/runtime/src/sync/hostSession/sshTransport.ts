@@ -302,7 +302,10 @@ function detailOf(text: string): string | undefined {
   return printableExcerpt(text, DETAIL_MAX_CHARS, 'end') || undefined;
 }
 
-function invalidRoute(message: string): HostRouteFailure {
+// Every failure below says what happened and, where it helps, what to do outside Nimbalyst. None names a control
+// in the app: a page that shows one adds that itself, when the control is there.
+
+export function invalidRoute(message: string): HostRouteFailure {
   return { code: 'invalidRoute', message, action: 'Change the host name or path.', transient: false };
 }
 
@@ -320,6 +323,26 @@ export interface SshExitFacts {
   established: boolean;
   /** Whether this side ended it (close, abort, timeout). */
   local: boolean;
+}
+
+/** ssh printed nothing within the connect bound. */
+export function noResponseFailure(alias: string, connectTimeoutMs: number): HostRouteFailure {
+  return {
+    code: 'noResponse',
+    message: `ssh to ${alias} printed nothing for ${Math.round(connectTimeoutMs / 1000)} seconds.`,
+    action: `Check that the machine is reachable. Run "ssh ${alias}" in a terminal to see what it waits for.`,
+    transient: true,
+  };
+}
+
+/** The attempt was stopped before ssh started (a newer attempt or a close took its place). */
+export function connectCancelledFailure(): HostRouteFailure {
+  return { code: 'routeFailed', message: 'The connect attempt was cancelled.', action: 'Nimbalyst keeps trying.', transient: true };
+}
+
+/** The attempt was stopped while ssh ran. */
+export function connectGivenUpFailure(): HostRouteFailure {
+  return { code: 'routeFailed', message: 'The connect attempt was given up.', action: 'Nimbalyst keeps trying.', transient: true };
 }
 
 /**
@@ -358,7 +381,7 @@ export function classifySshExit(facts: SshExitFacts): HostRouteFailure {
     return withDetail({
       code: 'hostKeyUnknown',
       message: `ssh has no recorded host key for ${alias}, and Nimbalyst does not accept one on your behalf.`,
-      action: `${terminal} once, check the fingerprint and accept it. Then retry.`,
+      action: `${terminal} once, check the fingerprint and accept it.`,
       transient: false,
     });
   }
@@ -399,7 +422,7 @@ export function classifySshExit(facts: SshExitFacts): HostRouteFailure {
     return withDetail({
       code: 'bridgeUnsupported',
       message: `The nimbalyst-node on ${alias} is too old to connect to.`,
-      action: `Update nimbalyst-node on ${alias}, then retry.`,
+      action: `Update nimbalyst-node on ${alias}.`,
       transient: false,
       incompatible: 'updateHost',
     });
@@ -424,7 +447,7 @@ export function classifySshExit(facts: SshExitFacts): HostRouteFailure {
   });
 }
 
-function bridgeFailure(alias: string, code: string, remoteMessage: string): HostRouteFailure {
+export function bridgeFailure(alias: string, code: string, remoteMessage: string): HostRouteFailure {
   // The bridge's message is remote text like any other.
   const detail = printableExcerpt(remoteMessage, DETAIL_MAX_CHARS, 'start');
   const withDetail = (failure: HostRouteFailure): HostRouteFailure => (detail ? { ...failure, detail } : failure);
@@ -533,7 +556,7 @@ export function createSshConnect(options: SshConnectOptions): (signal?: AbortSig
       reject(error);
       return;
     }
-    if (signal?.aborted) { reject(new HostRouteError({ code: 'routeFailed', message: 'The connect attempt was cancelled.', action: 'Retry.', transient: true })); return; }
+    if (signal?.aborted) { reject(new HostRouteError(connectCancelledFailure())); return; }
     const remoteCommand = args[args.length - 1]!;
 
     let proc: SshProcess;
@@ -611,7 +634,7 @@ export function createSshConnect(options: SshConnectOptions): (signal?: AbortSig
     const onAbort = () => {
       if (settled) return;
       stop(false);
-      settle({ error: new HostRouteError({ code: 'routeFailed', message: 'The connect attempt was given up.', action: 'Nimbalyst keeps trying.', transient: true }) });
+      settle({ error: new HostRouteError(connectGivenUpFailure()) });
     };
     signal?.addEventListener('abort', onAbort, { once: true });
 
@@ -715,14 +738,7 @@ export function createSshConnect(options: SshConnectOptions): (signal?: AbortSig
     connectTimer = setTimer(() => {
       connectTimer = null;
       if (settled || phase !== 'connecting') return;
-      const failure: HostRouteFailure = stderr.trim()
-        ? classifySshExit(facts())
-        : {
-          code: 'noResponse',
-          message: `ssh to ${options.alias} printed nothing for ${Math.round(connectTimeoutMs / 1000)} seconds.`,
-          action: `Check that the machine is reachable. Run "ssh ${options.alias}" in a terminal to see what it waits for.`,
-          transient: true,
-        };
+      const failure: HostRouteFailure = stderr.trim() ? classifySshExit(facts()) : noResponseFailure(options.alias, connectTimeoutMs);
       stop(false);
       settle({ error: new HostRouteError(failure) });
     }, connectTimeoutMs);
@@ -792,11 +808,11 @@ export function createSshConnect(options: SshConnectOptions): (signal?: AbortSig
   }
 }
 
-function sshMissing(sshPath: string | undefined): HostRouteFailure {
+export function sshMissing(sshPath: string | undefined): HostRouteFailure {
   return {
     code: 'sshMissing',
     message: sshPath ? `There is no ssh at ${sshPath}.` : 'ssh is not installed, or not on the PATH Nimbalyst sees.',
-    action: 'Install the OpenSSH client and retry.',
+    action: 'Install the OpenSSH client.',
     transient: false,
   };
 }

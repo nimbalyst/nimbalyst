@@ -12,6 +12,7 @@ export type ApplicationSettingsCategory =
   | 'storage'
   | 'agent-features'
   | 'cloudflare-sandboxes'
+  | 'remote-hosts'
   | 'beta-features'
   | 'claude-code'
   | 'claude'
@@ -159,6 +160,8 @@ const builtinSettingsRouteDefinitions: readonly Omit<BuiltinSettingsRoute, 'sour
   { id: 'voice-mode', scope: 'application', group: 'Application', label: 'Voice Mode', icon: 'mic', isAlpha: true },
   { id: 'agent-features', scope: 'application', group: 'Application', label: 'Agent Features', icon: 'science', isAlpha: true },
   { id: 'cloudflare-sandboxes', scope: 'application', group: 'Application', label: 'Cloudflare Sandboxes', icon: 'cloud', isAlpha: true, isAvailable: developerOnly },
+  // Every build: a packaged app adds hosts here too.
+  { id: 'remote-hosts', scope: 'application', group: 'Application', label: 'Remote hosts', icon: 'dns', isAlpha: true },
   { id: 'advanced', scope: 'application', group: 'Application', label: 'Advanced', icon: 'settings' },
   { id: 'storage', scope: 'application', group: 'Application', label: 'Storage', icon: 'hard_drive' },
   { id: 'database', scope: 'application', group: 'Application', label: 'Database', icon: 'database', isAvailable: developerOrPglite },

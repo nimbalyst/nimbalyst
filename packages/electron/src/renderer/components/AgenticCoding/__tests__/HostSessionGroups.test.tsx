@@ -6,7 +6,7 @@ vi.mock('@nimbalyst/runtime/ui/icons/MaterialSymbol', () => ({ MaterialSymbol: (
 import { store } from '@nimbalyst/runtime/store';
 import { HostSessionGroups } from '../HostSessionGroups';
 import { initRemoteHostListeners } from '../../../store/listeners/remoteHostListeners';
-import { hostRouteIdsAtom, hostSessionItemAtom, hostSessionListAtom, selectedHostSessionAtom } from '../../../store/atoms/hostSessions';
+import { hostRouteActionAtom, hostRouteIdsAtom, hostSessionItemAtom, hostSessionListAtom, selectedHostSessionAtom } from '../../../store/atoms/hostSessions';
 import { acquireRemoteSession } from '../../../store/listeners/remoteSessionViews';
 import { dispatchHostCards, hostCardsAtom } from '../../../store/atoms/hostCardsStore';
 import { EMPTY_HOST_CARDS } from '../../UnifiedAI/hostCards';
@@ -115,6 +115,16 @@ describe('host groups in the session list', () => {
     await waitFor(() => expect(screen.getAllByTestId('host-session-group').length).toBe(1));
   });
 
+  it('stopping the listeners drops each host\'s running-call state too, as a removal does', async () => {
+    handlers['remote-hosts:list'] = () => [route];
+    stopListeners = initRemoteHostListeners();
+    await waitFor(() => expect(store.get(hostRouteIdsAtom)).toEqual(['rh_1']));
+    store.set(hostRouteActionAtom('rh_1'), { kind: 'remove', id: 1 });
+    stopListeners();
+    stopListeners = () => {};
+    expect(known(hostRouteActionAtom)).not.toContain('rh_1');
+  });
+
   it('G30 (1): a session list reply that lands after the removal writes nothing', async () => {
     const reply = deferred<unknown>();
     handlers['remote-hosts:list'] = () => [route];
@@ -147,6 +157,52 @@ describe('host groups in the session list', () => {
     await act(async () => { created.resolve({ ok: true, sessionId: 'new', sessionKey: 'host:rh_1:new' }); await created.promise; await Promise.resolve(); await Promise.resolve(); });
     expect(store.get(selectedHostSessionAtom('/project'))).toBeNull();
     expect(calls.slice(before)).toEqual([]);
+  });
+
+  it('a confirmed replaced host keeps the group, drops the old host\'s rows and selection, fences a reply already out, and lists the new host', async () => {
+    const late = deferred<unknown>();
+    let replyWith: () => unknown = () => ({ sessions: [row('host:rh_1:old')], cached: false });
+    handlers['remote-hosts:list'] = () => [route];
+    handlers['remote-hosts:list-sessions'] = () => replyWith();
+    stopListeners = initRemoteHostListeners();
+    renderGroups();
+    await waitFor(() => expect(screen.getAllByTestId('host-session-row')).toHaveLength(1));
+    fireEvent.click(screen.getAllByTestId('host-session-row')[0]);
+    expect(store.get(selectedHostSessionAtom('/project'))).toBe('host:rh_1:old');
+    // A refresh is out when the switch is confirmed (its reply describes the old host).
+    replyWith = () => late.promise;
+    fireEvent.click(screen.getByTestId('host-session-group-refresh'));
+    await waitFor(() => expect(channels().filter((c) => c === 'remote-hosts:list-sessions')).toHaveLength(2));
+    replyWith = () => ({ sessions: [row('host:rh_1:new')], cached: false });
+    act(() => channelListeners.get('remote-hosts:host-replaced')!({ routeId: 'rh_1' }));
+    expect(store.get(selectedHostSessionAtom('/project'))).toBeNull();
+    expect(known(hostSessionItemAtom)).not.toContain('host:rh_1:old');
+    expect(store.get(hostRouteIdsAtom)).toEqual(['rh_1']);
+    // The route was ready, so the new host is listed now, not after a ready that will not come.
+    await waitFor(() => expect(screen.getAllByTestId('host-session-row').map((r) => r.getAttribute('data-session-key'))).toEqual(['host:rh_1:new']));
+    // The old reply lands last and writes nothing.
+    await act(async () => { late.resolve({ sessions: [row('host:rh_1:old')], cached: false }); await late.promise; await Promise.resolve(); });
+    expect(known(hostSessionItemAtom)).not.toContain('host:rh_1:old');
+    expect(screen.getAllByTestId('host-session-row').map((r) => r.getAttribute('data-session-key'))).toEqual(['host:rh_1:new']);
+  });
+
+  it('a host whose folder was refused reads one sentence, and its list is fetched again once the folder is registered (live check, 2026-12-22)', async () => {
+    let reply: unknown = { sessions: [], cached: true, error: '/srv/missing does not exist on this host.' };
+    handlers['remote-hosts:list'] = () => [{ ...route, projectId: null, projectError: '/srv/missing does not exist on this host.' }];
+    handlers['remote-hosts:list-sessions'] = () => reply;
+    stopListeners = initRemoteHostListeners();
+    renderGroups();
+    await waitFor(() => expect(screen.getByTestId('host-session-group-note').textContent).toBe('Cannot tell which sessions lab has: /srv/missing does not exist on this host.'));
+    const asked = channels().filter((c) => c === 'remote-hosts:list-sessions').length;
+    // Retry on the settings page registered the folder: main's next status says so, with the host still ready.
+    reply = { sessions: [row('host:rh_1:a')], cached: false };
+    act(() => statusListener!({ ...route, projectId: 'prj_1' }));
+    await waitFor(() => expect(channels().filter((c) => c === 'remote-hosts:list-sessions').length).toBe(asked + 1));
+    await waitFor(() => expect(screen.getAllByTestId('host-session-row')).toHaveLength(1));
+    // A status that changes nothing about the folder asks for nothing.
+    act(() => statusListener!({ ...route, projectId: 'prj_1' }));
+    await Promise.resolve();
+    expect(channels().filter((c) => c === 'remote-hosts:list-sessions').length).toBe(asked + 1);
   });
 
   it('G30 (3): removal clears a selected session of the host even after a list refresh dropped its row', async () => {

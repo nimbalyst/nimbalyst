@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -20,7 +20,8 @@ vi.mock('../HostConnections', () => ({
 }));
 
 import { app } from 'electron';
-import { shutdownRemoteHosts, startRemoteHostsAtLaunch } from '../lifecycle';
+import { hostListExists, shutdownRemoteHosts, startRemoteHostsAtLaunch } from '../lifecycle';
+import { createSettingsHostList } from '../hostListSettings';
 
 describe('remote hosts at launch and quit', () => {
   it('with no host list, creates no service, no file and nothing at quit; with one, creates the service once and shuts it down', async () => {
@@ -41,5 +42,31 @@ describe('remote hosts at launch and quit', () => {
     await shutdownRemoteHosts();
     expect(shutdown).toHaveBeenCalledTimes(1);
     expect(created.count).toBe(1);
+  });
+
+  it('the host list file goes with its last host, so the next launch creates nothing, and comes back with the next add', async () => {
+    const userData = app.getPath('userData');
+    const file = join(userData, 'remote-hosts.json');
+    rmSync(file, { force: true });
+    const list = createSettingsHostList();
+    const record = (n: number) => ({ routeId: `rh_00000000-0000-4000-8000-00000000000${n}`, label: `h${n}`, sshAlias: 'devbox', remoteFolder: '/srv', createdAt: n });
+    list.put(record(1));
+    list.put(record(2));
+    expect(hostListExists()).toBe(true);
+    list.remove(record(1).routeId);
+    // Not empty: the file stays.
+    list.removeFile?.();
+    expect(existsSync(file)).toBe(true);
+    list.remove(record(2).routeId);
+    list.removeFile?.();
+    expect(existsSync(file)).toBe(false);
+    const before = created.count;
+    await startRemoteHostsAtLaunch();
+    expect(created.count).toBe(before);
+    // A later add writes it again.
+    list.put(record(3));
+    expect(existsSync(file)).toBe(true);
+    expect(createSettingsHostList().list().map((r) => r.routeId)).toEqual([record(3).routeId]);
+    rmSync(file, { force: true });
   });
 });

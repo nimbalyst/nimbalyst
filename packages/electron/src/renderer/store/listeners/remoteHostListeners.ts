@@ -25,11 +25,27 @@
  */
 
 import { store } from '@nimbalyst/runtime/store';
-import { hostRouteAtom, hostRouteIdsAtom, hostSessionItemAtom, hostSessionListAtom, selectedHostSessionAtom } from '../atoms/hostSessions';
+import { hostRouteActionAtom, hostRouteAtom, hostRouteIdsAtom, hostSessionItemAtom, hostSessionListAtom, selectedHostSessionAtom } from '../atoms/hostSessions';
 import { isHostSessionKey, parseHostSessionKey } from '../../../shared/hostSessionKey';
 import type { HostRouteView, HostSessionListState, HostSessionRowData } from '../../components/AgenticCoding/hostGroupView';
 
-interface HostViewPayload { routeId: string; label: string; status: HostRouteView['status']; error?: string }
+interface HostViewPayload {
+  routeId: string;
+  label: string;
+  status: HostRouteView['status'];
+  error?: string;
+  sshAlias?: string;
+  remoteFolder?: string;
+  hostName?: string | null;
+  projectId?: string | null;
+  projectRegistering?: boolean;
+  projectError?: string;
+  outbox?: number | null;
+  outboxPending?: number | null;
+  outboxNoSession?: number | null;
+  earlierHostsUnsent?: boolean;
+  retryActs?: boolean;
+}
 interface HostSessionPayload { sessionKey: string; routeId: string; title?: string; provider: string; status: string; openDecisions?: number; queued?: number; updatedAt: number }
 
 let stop: (() => void) | undefined;
@@ -46,7 +62,23 @@ export function hostRouteToken(routeId: string): number | undefined {
 }
 
 function routeOf(view: HostViewPayload): HostRouteView {
-  return { routeId: view.routeId, label: view.label, status: view.status, ...(view.error ? { error: view.error } : {}) };
+  return {
+    routeId: view.routeId,
+    label: view.label,
+    status: view.status,
+    ...(view.error ? { error: view.error } : {}),
+    ...(typeof view.sshAlias === 'string' ? { sshAlias: view.sshAlias } : {}),
+    ...(typeof view.remoteFolder === 'string' ? { remoteFolder: view.remoteFolder } : {}),
+    ...(view.hostName !== undefined ? { hostName: view.hostName } : {}),
+    ...(view.projectId !== undefined ? { projectId: view.projectId } : {}),
+    ...(view.projectRegistering !== undefined ? { projectRegistering: view.projectRegistering } : {}),
+    ...(view.projectError ? { projectError: view.projectError } : {}),
+    ...(view.outbox !== undefined ? { outbox: view.outbox } : {}),
+    ...(view.outboxPending !== undefined ? { outboxPending: view.outboxPending } : {}),
+    ...(view.outboxNoSession !== undefined ? { outboxNoSession: view.outboxNoSession } : {}),
+    ...(view.earlierHostsUnsent !== undefined ? { earlierHostsUnsent: view.earlierHostsUnsent } : {}),
+    ...(view.retryActs !== undefined ? { retryActs: view.retryActs } : {}),
+  };
 }
 
 function putRoute(view: HostViewPayload): void {
@@ -56,7 +88,11 @@ function putRoute(view: HostViewPayload): void {
   store.set(hostRouteAtom(view.routeId), routeOf(view));
   const ids = store.get(hostRouteIdsAtom);
   if (!ids.includes(view.routeId)) store.set(hostRouteIdsAtom, [...ids, view.routeId]);
-  if (view.status.state === 'ready' && previous?.status.state !== 'ready' && shown.has(view.routeId)) void refreshHostSessions(view.routeId);
+  // Listed again when the host becomes ready, and when its folder becomes registered on a host already ready
+  // (Retry on the settings page after the folder was refused): until then the list could only be "cannot tell".
+  const becameReady = previous?.status.state !== 'ready';
+  const folderRegistered = !!view.projectId && !previous?.projectId;
+  if (view.status.state === 'ready' && (becameReady || folderRegistered) && shown.has(view.routeId)) void refreshHostSessions(view.routeId);
 }
 
 /** The route a host session key names, or null for any other key. */
@@ -84,6 +120,28 @@ function dropRoute(routeId: string): void {
   store.set(hostRouteIdsAtom, store.get(hostRouteIdsAtom).filter((id) => id !== routeId));
   hostSessionListAtom.remove(routeId);
   hostRouteAtom.remove(routeId);
+  hostRouteActionAtom.remove(routeId);
+}
+
+/**
+ * A route was bound to a different host (confirmed in some window). What this
+ * window showed of its sessions was the old host's: the route gets a new
+ * token (so a list reply already out writes nothing), every project showing
+ * one of its sessions shows its local selection again, its rows go, and its
+ * list starts over; the route itself stays. Main ended its watches with a
+ * last publication. The list is fetched again when the new host is ready.
+ */
+function resetRoute(routeId: string): void {
+  if (!known.has(routeId)) return;
+  known.set(routeId, { token: ++tokens });
+  inFlight.delete(routeId);
+  for (const workspacePath of [...selectedHostSessionAtom.getParams()]) {
+    if (routeOfKey(store.get(selectedHostSessionAtom(workspacePath))) === routeId) store.set(selectedHostSessionAtom(workspacePath), null);
+  }
+  for (const key of [...hostSessionItemAtom.getParams()]) if (routeOfKey(key) === routeId) hostSessionItemAtom.remove(key);
+  store.set(hostSessionListAtom(routeId), { phase: 'loading' });
+  // Already ready on the new host (no ready transition is coming): list it now.
+  if (shown.has(routeId) && store.get(hostRouteAtom(routeId))?.status.state === 'ready') void refreshHostSessions(routeId);
 }
 
 function errorText(error: unknown): string {
@@ -155,6 +213,10 @@ export function initRemoteHostListeners(): () => void {
     described?.add(payload.routeId);
     dropRoute(payload.routeId);
   });
+  const unsubscribeReplaced = window.electronAPI?.on?.('remote-hosts:host-replaced', (payload: { routeId?: unknown }) => {
+    if (!payload || typeof payload.routeId !== 'string') return;
+    resetRoute(payload.routeId);
+  });
   void window.electronAPI?.invoke?.('remote-hosts:list').then((views: HostViewPayload[]) => {
     const seen = described;
     described = null;
@@ -169,6 +231,7 @@ export function initRemoteHostListeners(): () => void {
     active = false;
     if (typeof unsubscribe === 'function') unsubscribe();
     if (typeof unsubscribeRemoved === 'function') unsubscribeRemoved();
+    if (typeof unsubscribeReplaced === 'function') unsubscribeReplaced();
   };
   return () => {
     stop?.();
@@ -182,6 +245,8 @@ export function initRemoteHostListeners(): () => void {
       hostSessionListAtom.remove(routeId);
       hostRouteAtom.remove(routeId);
     }
+    // As `dropRoute` does: no running-call state outlives the listeners.
+    for (const routeId of [...hostRouteActionAtom.getParams()]) hostRouteActionAtom.remove(routeId);
     store.set(hostRouteIdsAtom, []);
   };
 }

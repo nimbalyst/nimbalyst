@@ -6,15 +6,15 @@
  * reason, the composer is enabled only where a prompt is saved and sent by
  * itself once the host is reached (connected, or reconnecting on its own),
  * and Stop is enabled only while connected with a turn to stop. No Retry or
- * confirmation is offered here (those screens come later), so nothing is
- * shown that would do nothing.
+ * confirmation is offered here (they are on the Remote hosts settings page),
+ * so nothing is shown that would do nothing.
  */
 
 export type HostConnectionView =
   | { state: 'idle' }
   | { state: 'connecting'; attempt: number; lastFailure?: { code: string; message: string } }
   | { state: 'ready'; binding?: unknown }
-  | { state: 'replacedHost'; previousHostId: string; hostId: string }
+  | { state: 'replacedHost'; previousHostId: string; hostId: string; hostName?: string }
   | { state: 'incompatible'; action: 'updateHost' | 'updateClient'; message: string }
   | { state: 'unreachable'; since: number; lastFailure?: { code: string; message: string } }
   | { state: 'closed' }

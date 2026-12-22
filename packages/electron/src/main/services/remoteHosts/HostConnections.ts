@@ -10,8 +10,9 @@
  * - Each route keeps its data in `<root>/<routeId>/<host dir>/`, a
  *   `FileHostClientStore` (binding, outbox, cached session list, bounded
  *   transcript tails). `route.json` beside it names the current host
- *   directory: `unbound` until a replaced host is confirmed (slice 3), so a
- *   live store never has to be renamed.
+ *   directory: `unbound` until a replaced host is confirmed, then
+ *   `host-<hash of the new host id>`, so a live store never has to be
+ *   renamed and the old host's directory stays as it was.
  * - Windows watch sessions by key (`host:<routeId>:<sessionId>`): the route
  *   in the key owns the watch, so two routes to one host never share a view
  *   and removing a route ends every view it owns, with one last publication.
@@ -34,7 +35,7 @@
  *   the rows, session state, connection and this session's outbox entries.
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, renameSync } from 'node:fs';
 import * as path from 'node:path';
 import type {
@@ -68,6 +69,8 @@ import {
   type OutboxEntry,
   type RouteBinding,
 } from '@nimbalyst/runtime/sync/hostSession/hostClient';
+import { retryActs } from './retryActs';
+import { STORE_IN_USE, storeOpenFailed } from '../../../shared/remoteHostSentences';
 import {
   createFileHostClientStore,
   hostStoreHasOutbox,
@@ -88,6 +91,7 @@ import { hostSessionKey, parseHostSessionKey } from './sessionKey';
 import { HOST_VIEW_BOUNDS, HostProjection, rowBytes, type HostProjectionBounds } from './hostProjection';
 import { decorateHostTranscript, type HostCardPair, type HostDecisionCard, type HostOpenDecisionWithoutCard } from './hostTranscriptView';
 import { settlingRecord, type HostDecisionSettling } from '../../../shared/hostDecisionSettling';
+import { checkAddHostInput, type AddHostField, type AddHostFields } from './addHostInput';
 
 export type { HostDecisionSettling } from '../../../shared/hostDecisionSettling';
 
@@ -124,6 +128,18 @@ export interface HostConnectionsDeps {
   broadcastStatus(view: HostView): void;
   /** A host left the host list, to every window (each drops its group, rows and selections: every session key of the route). */
   broadcastRemoved?(routeId: string): void;
+  /**
+   * A route was bound to a different host (the person confirmed it), to every
+   * window: each drops what it showed of the route's sessions, which were the
+   * old host's, and lists the new host's. The route itself stays.
+   */
+  broadcastHostReplaced?(routeId: string): void;
+  /**
+   * Wake, unlock or an online edge (production: `onNetworkAvailable`).
+   * Subscribed when the service is created, which happens only once a host is
+   * configured or used; unsubscribed on shutdown.
+   */
+  onNetworkAvailable?(cb: () => void): () => void;
   /** Checks an alias before it is stored; production uses the transport's own check. */
   validateAlias?(alias: string): void;
   snapshotDelayMs?: number;
@@ -167,8 +183,32 @@ export interface HostView {
   outbox: number | null;
   /** Why `outbox` is null. */
   outboxError?: string;
+  /**
+   * Of `outbox`, those in state `pending`: the ones the client sends by itself
+   * once connected. The rest wait for the person (Send again, Check status).
+   * Null when `outbox` is.
+   */
+  outboxPending: number | null;
+  /**
+   * Of `outbox`, those not being sent by themselves (not `pending`) that
+   * belong to no session: a create the host refused, say. Nothing on screen
+   * shows them yet. Null when `outbox` is.
+   */
+  outboxNoSession: number | null;
+  /**
+   * Another host directory of this route (a host it reached before a replaced
+   * host was confirmed) holds saved requests, or cannot be read. Those are
+   * never sent, and a removal keeps them.
+   */
+  earlierHostsUnsent: boolean;
   /** What opening the store found (a kept copy of an unreadable file, and so on). */
   storeReports: FileStoreReport[];
+  /** The folder is being registered on the host now. */
+  projectRegistering: boolean;
+  /** The host refused the folder (missing, not a directory, unreadable): its reason. Memory only; Retry asks again. */
+  projectError?: string;
+  /** Retry does something in this state (`retryActs`); `retry` is a no-op otherwise. */
+  retryActs: boolean;
   error?: string;
 }
 
@@ -293,7 +333,12 @@ export type HostRequestOutcome<T> =
   };
 
 export class HostConnectionsError extends Error {
-  constructor(readonly code: 'unknownHost' | 'unknownSession' | 'notReady' | 'notRegistered' | 'invalidInput' | 'shutDown' | 'storeUnavailable' | 'cardMismatch', message: string) {
+  constructor(
+    readonly code: 'unknownHost' | 'unknownSession' | 'notReady' | 'notRegistered' | 'invalidInput' | 'shutDown' | 'storeUnavailable' | 'cardMismatch',
+    message: string,
+    /** For `invalidInput`: which field of the add form it is about. */
+    readonly field?: AddHostField,
+  ) {
     super(message);
     this.name = 'HostConnectionsError';
   }
@@ -343,21 +388,56 @@ export function answerFailure(ids: { decisionId: string; answerId: string }, err
   return null;
 }
 
-export interface AddHostInput {
+export interface AddHostInput extends AddHostFields {
   label?: string;
   sshAlias: string;
   remoteFolder: string;
   remoteCommand?: string[];
+  /** The host command as the form has it, one line (see `addHostInput.ts`); used when `remoteCommand` is not given. */
+  remoteCommandText?: string;
   remoteStateDir?: string;
 }
 
+/**
+ * What confirming a replaced host came to. The confirmation names the host it
+ * confirms (the one the card showed); a route that now reaches another host,
+ * or none, is refused with what is true, and nothing changes.
+ */
+export type HostReplacementReply =
+  | { ok: true; hostId: string; keptUnconfirmed: number | null }
+  | { ok: false; reason: 'notReplaced'; message: string }
+  | { ok: false; reason: 'differentHost'; hostId: string; message: string };
+
 export interface HostConnections {
+  /**
+   * Checks the input (throws `invalidInput` with the field, saving nothing),
+   * saves the host and starts connecting, and returns its view at once. The
+   * folder is registered when the host is reached; a refusal shows as the
+   * view's `projectError`.
+   */
   add(input: AddHostInput): Promise<HostView>;
   list(): HostView[];
   status(routeId: string): HostView;
   /** Throws (and keeps the host) when its saved state cannot be opened for removal. */
-  remove(routeId: string): Promise<{ removed: true; keptUnsent: number; keptRecovered: number }>;
+  /**
+   * `keptUnconfirmed`: requests the host had not confirmed, kept on disk (some
+   * may have reached the host; none is sent again).
+   */
+  remove(routeId: string): Promise<{ removed: true; keptUnconfirmed: number; keptRecovered: number }>;
+  /**
+   * Acts at once where it can: restarts a route that stopped or gave up,
+   * attempts now while waiting out a reconnect delay, asks for a refused folder
+   * again on a ready connection, and opens a store that could not be opened.
+   */
   retry(routeId: string): HostView;
+  /**
+   * After `replacedHost`: bind the route to the host it reaches now. Every view
+   * of the route ends with a last publication; the old host's binding, outbox
+   * and cached tails stay in their directory, never sent to the new host
+   * (`keptUnconfirmed`: requests the old host had not confirmed). Refused, with
+   * a typed reply, unless the route reaches `hostId` now.
+   */
+  confirmReplacedHost(routeId: string, hostId: string): Promise<HostReplacementReply>;
   listSessions(routeId: string): Promise<{ sessions: HostSessionListItem[]; cached: boolean; error?: string }>;
   /** What the host reports for each provider (installed, signed in). Throws when the host is not ready. */
   listProviders(routeId: string): Promise<HostListProvidersResult>;
@@ -469,6 +549,8 @@ interface RouteEntry {
   resolved: Array<{ sessionId: string; id: string; failed: boolean }>;
   /** Main's last read of this route's store failed: the next one that succeeds wakes every view (memory only). */
   storeUnread: boolean;
+  /** The host's refusal of the folder, until a registration succeeds or Retry asks again (memory only). */
+  projectError: string | null;
 }
 
 const isListed = (v: HostOutboxView | null): v is HostOutboxView => v !== null;
@@ -514,6 +596,15 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
   /** Views whose projection or decoration threw on their last publication (memory only; for logging once per run of failures). */
   const failingProjections = new WeakSet<SessionView>();
   const failingDecorations = new WeakSet<SessionView>();
+  /** Wake, unlock or an online edge: every started route is nudged (see `HostClient.nudge`). */
+  const offNetwork = deps.onNetworkAvailable?.(() => {
+    if (shutDown) return;
+    const started = [...entries.values()].filter((entry) => entry.client);
+    deps.log('remote-hosts:network-available', { routes: started.length });
+    for (const entry of started) {
+      try { entry.client?.nudge(); } catch (error) { deps.log('remote-hosts:nudge-failed', { routeId: entry.record.routeId, error: errorMessage(error) }); }
+    }
+  }) ?? null;
 
   // -------------------------------------------------------------------------
   // Routes, stores and clients
@@ -530,7 +621,7 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
     const record = recordOf(routeId);
     let entry = entries.get(routeId);
     if (!entry) {
-      entry = { record, store: null, storeError: null, client: null, offEvents: null, sessions: new Map(), registering: null, lastState: null, resolved: [], storeUnread: false };
+      entry = { record, store: null, storeError: null, client: null, offEvents: null, sessions: new Map(), registering: null, lastState: null, resolved: [], storeUnread: false, projectError: null };
       entries.set(routeId, entry);
     } else {
       entry.record = record;
@@ -552,6 +643,35 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
     return path.join(routeDir(routeId), INITIAL_DIR);
   }
 
+  /**
+   * Per route, whether a host directory other than the current one holds saved
+   * requests. Those directories are never written once the route moved on, so
+   * this is read once per route and again only when its current directory
+   * changes (a confirmed replaced host) or it is removed.
+   */
+  const earlierUnsent = new Map<string, boolean>();
+  function earlierHostsUnsent(routeId: string): boolean {
+    const known = earlierUnsent.get(routeId);
+    if (known !== undefined) return known;
+    const dir = routeDir(routeId);
+    const current = path.basename(currentHostDir(routeId));
+    let found = false;
+    try {
+      if (existsSync(dir)) {
+        for (const name of readdirSync(dir)) {
+          if (name === current || name === 'route.json' || name.startsWith('route.json.')) continue;
+          const hostDir = path.join(dir, name);
+          // Cannot tell counts as holding something: nothing typed is ever reported as gone.
+          if (statSync(hostDir).isDirectory() && hostStoreHasOutbox(hostDir)) { found = true; break; }
+        }
+      }
+    } catch {
+      found = true;
+    }
+    earlierUnsent.set(routeId, found);
+    return found;
+  }
+
   function writeRouteFile(routeId: string, current: string): void {
     const dir = routeDir(routeId);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -571,10 +691,11 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
       entry.storeError = null;
       return entry.store;
     } catch (error) {
-      entry.storeError = error instanceof HostStoreLockedError
-        ? 'Another Nimbalyst window or process is using this host\'s saved state. Quit it, then retry.'
-        : `This host's saved state could not be opened: ${errorMessage(error)}`;
+      // The cause only, published and thrown alike: the settings card adds what to do when that control is on it.
+      entry.storeError = error instanceof HostStoreLockedError ? STORE_IN_USE : storeOpenFailed(errorMessage(error));
       deps.log('remote-hosts:store-unavailable', { routeId: entry.record.routeId, error: errorMessage(error) });
+      // Whatever asked for the store, the route is now unavailable: every window learns it.
+      publishRoute(entry.record.routeId);
       throw new HostConnectionsError('storeUnavailable', entry.storeError);
     }
   }
@@ -623,11 +744,22 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
       if (route) route.storeUnread = true;
       return { ok: false, error: error instanceof Error ? error : new Error(String(error)) };
     }
-    if (route?.storeUnread) {
-      route.storeUnread = false;
-      for (const view of route.sessions.values()) if (view !== publishing) schedule(route, view);
-    }
+    if (route) storeReadable(route, publishing);
     return { ok: true, state };
+  }
+
+  /**
+   * The one place a route's store is known to read again after main saw it
+   * fail: a read that succeeded (`readStoreSafe`) or a write of main's own that
+   * the store verified (the session list). Wakes the route's views, which may
+   * show the outbox as unknown, except `publishing`, which is building its
+   * publication from the read. Nothing when the last read did not fail, so an
+   * ordinary read or write publishes nothing.
+   */
+  function storeReadable(route: RouteEntry, publishing?: SessionView): void {
+    if (!route.storeUnread) return;
+    route.storeUnread = false;
+    for (const view of route.sessions.values()) if (view !== publishing) schedule(route, view);
   }
 
   /** A store error that means "cannot confirm what is saved", as the service's error; null for any other error. */
@@ -658,9 +790,131 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
       status,
       // A settled entry whose removal failed is not work: not counted (`outboxView` does not list it either).
       outbox: read.ok ? (read.state?.outbox ?? []).filter((e) => entry?.client?.outboxLife(e.id) !== 'removalOwed').length : null,
+      outboxPending: read.ok ? (read.state?.outbox ?? []).filter((e) => e.state === 'pending' && entry?.client?.outboxLife(e.id) !== 'removalOwed').length : null,
+      outboxNoSession: read.ok ? (read.state?.outbox ?? []).filter((e) => e.state !== 'pending' && sessionIdOfEntry(e) === null && entry?.client?.outboxLife(e.id) !== 'removalOwed').length : null,
+      earlierHostsUnsent: earlierHostsUnsent(record.routeId),
       ...(read.ok ? {} : { outboxError: errorMessage(read.error) }),
       storeReports: store ? [...store.reports] : [],
+      projectRegistering: !!entry?.registering,
+      ...(entry?.projectError ? { projectError: entry.projectError } : {}),
+      retryActs: retryActs({ status, projectId: record.projectId ?? null, projectRegistering: !!entry?.registering }),
     };
+  }
+
+  function retryRoute(routeId: string): HostView {
+    const entry = entryOf(routeId);
+    // The published rule decides: what the page offers Retry for is exactly what this acts on.
+    const before = viewOf(entry, entry.record);
+    if (!before.retryActs) {
+      deps.log('remote-hosts:retry', { routeId, state: before.status.state, acted: false });
+      return before;
+    }
+    if (entry.storeError) { entry.storeError = null; entry.store = null; }
+    const client = ensureClient(entry);
+    if (client.status().state === 'ready' && !entry.record.projectId && !entry.registering) {
+      // Connected, but the folder is not registered (the host refused it, or an attempt ended with the
+      // connection): ask again now (the person may have created it).
+      void registerProject(entry).catch((error) => deps.log('remote-hosts:register-failed', { routeId, error: errorMessage(error) }));
+    } else {
+      // Restarts a stopped or given-up route, or attempts now while waiting out a delay.
+      client.retry();
+    }
+    deps.log('remote-hosts:retry', { routeId, state: client.status().state });
+    return viewOf(entry, entry.record);
+  }
+
+  async function confirmRoute(routeId: string, hostId: string): Promise<HostReplacementReply> {
+    const entry = entryOf(routeId);
+    const client = entry.client;
+    const status = client?.status();
+    if (!client || status?.state !== 'replacedHost') {
+      return { ok: false, reason: 'notReplaced', message: `${entry.record.label} was not waiting on a different host.` };
+    }
+    if (status.hostId !== hostId) {
+      // The card showed another host than the one the route reaches now: the person has not seen this one.
+      return { ok: false, reason: 'differentHost', hostId: status.hostId, message: `${entry.record.label} had reached another host than the one confirmed.` };
+    }
+    const oldStore = ensureStore(entry);
+    // Null when the old store cannot say; its file stays either way.
+    let keptUnconfirmed: number | null = null;
+    try { keptUnconfirmed = oldStore.readFile().outbox.length; } catch { /* unknown */ }
+    const dirName = `host-${createHash('sha256').update(status.hostId).digest('hex').slice(0, 32)}`;
+    const nextDir = path.join(routeDir(routeId), dirName);
+    const onReport = (report: FileStoreReport) => deps.log('remote-hosts:store-report', { routeId, ...report });
+    let nextStore: FileHostClientStore;
+    try {
+      nextStore = deps.openStore ? deps.openStore(nextDir, onReport) : createFileHostClientStore(nextDir, { ...deps.storeOptions, onReport });
+    } catch (error) {
+      deps.log('remote-hosts:confirm-failed', { routeId, error: errorMessage(error) });
+      // The cause, without the directory's path; nothing has changed yet.
+      throw new HostConnectionsError('storeUnavailable', error instanceof HostStoreLockedError
+        ? STORE_IN_USE
+        : 'The saved state for the new host could not be opened.');
+    }
+    // The directory is named for this host; one bound to another (damaged, or written by hand) is refused before
+    // anything changes. Checked here so the reason names no host id (the client's own check does).
+    let nextHostId: string | undefined;
+    try { nextHostId = nextStore.read().binding?.hostId; } catch (error) { try { nextStore.close(); } catch { /* unused */ } throw error; }
+    if (nextHostId !== undefined && nextHostId !== status.hostId) {
+      try { nextStore.close(); } catch { /* unused */ }
+      deps.log('remote-hosts:confirm-failed', { routeId, reason: 'storeOfAnotherHost' });
+      throw new HostConnectionsError('storeUnavailable', 'The saved state kept for the new host belongs to another host.');
+    }
+    // Every view was the old host's: each ends with a last publication, as removal does, and the client
+    // stops asking for its session, so nothing of the old host is opened on the new one.
+    const sessionIds = [...entry.sessions.keys()];
+    endViews(entry);
+    for (const sessionId of sessionIds) client.closeSession(sessionId);
+    // What the route knew of the old host goes before the client binds the new one (its ready can arrive
+    // within that call): the store, settled ids, the folder's project id (registered on the old host).
+    const previous = { record: entry.record, resolved: entry.resolved };
+    const withoutProject = (record: RemoteHostRecord): RemoteHostRecord => { const { projectId: _old, ...rest } = record; return rest; };
+    const current = deps.hostList.list().find((r) => r.routeId === routeId);
+    if (current) {
+      entry.record = withoutProject(current);
+      deps.hostList.put(entry.record);
+    }
+    entry.store = nextStore;
+    entry.resolved = [];
+    entry.storeUnread = false;
+    entry.projectError = null;
+    entry.registering = null;
+    // Windows drop the old host's rows before any status of the new host reaches them (its ready can come within
+    // the client's call). Harmless if the call below throws: they list the route's sessions again.
+    try { deps.broadcastHostReplaced?.(routeId); } catch (error) { deps.log('remote-hosts:broadcast-failed', { error: errorMessage(error) }); }
+    try {
+      client.confirmReplacedHost(nextStore);
+    } catch (error) {
+      entry.store = oldStore;
+      entry.resolved = previous.resolved;
+      entry.record = previous.record;
+      if (current) deps.hostList.put(current);
+      try { nextStore.close(); } catch { /* the store was never used */ }
+      throw error;
+    }
+    // Next launch opens the new host's directory. If this write fails, the next launch asks again (the client sees the replaced host).
+    try { writeRouteFile(routeId, dirName); } catch (error) { deps.log('remote-hosts:route-file-failed', { routeId, error: errorMessage(error) }); }
+    earlierUnsent.delete(routeId);
+    try { oldStore.close(); } catch (error) { deps.log('remote-hosts:store-close-failed', { routeId, error: errorMessage(error) }); }
+    // Ready may already have come (and found no project id, so registration started); if not, it starts on ready.
+    if (client.status().state === 'ready' && !entry.record.projectId && !entry.registering) {
+      void registerProject(entry).catch((error) => deps.log('remote-hosts:register-failed', { routeId, error: errorMessage(error) }));
+    }
+    deps.log('remote-hosts:host-replaced', { routeId, previousHostId: status.previousHostId, hostId: status.hostId, keptUnconfirmed });
+    broadcast(entry);
+    return { ok: true as const, hostId: status.hostId, keptUnconfirmed };
+  }
+
+  /**
+   * Publishes what main holds for a configured route now, whatever entry (if
+   * any) it has: the last word of an action that failed after changing
+   * something, so no window keeps showing the state before it. Nothing for a
+   * route that is no longer configured.
+   */
+  function publishRoute(routeId: string): void {
+    const record = deps.hostList.list().find((r) => r.routeId === routeId);
+    if (!record) return;
+    try { deps.broadcastStatus(viewOf(entries.get(routeId), record)); } catch (error) { deps.log('remote-hosts:broadcast-failed', { error: errorMessage(error) }); }
   }
 
   function broadcast(entry: RouteEntry): void {
@@ -986,20 +1240,41 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
     if (entry.registering) return entry.registering;
     const routeId = entry.record.routeId;
     const attempt = (async () => {
-      await ready(entry);
-      const result = await ensureClient(entry).request<HostRegisterProjectResult>({ type: 'registerProject', requestId: `${routeId}:project`, path: entry.record.remoteFolder });
+      const bound = await ready(entry);
+      const sameHost = () => { try { return bindingOf(entry, false)?.hostId === bound.hostId; } catch { return false; } };
+      let result: HostRegisterProjectResult;
+      try {
+        result = await ensureClient(entry).request<HostRegisterProjectResult>({ type: 'registerProject', requestId: `${routeId}:project`, path: entry.record.remoteFolder });
+      } catch (error) {
+        // The host answered and refused the folder: kept for the page until a later registration or Retry.
+        // Only for the host this route is still bound to; a refusal from a host since replaced says nothing now.
+        if (error instanceof HostRequestError && entries.get(routeId) === entry && sameHost()) {
+          entry.projectError = error.message;
+          deps.log('remote-hosts:project-refused', { routeId, code: error.error.code });
+        }
+        throw error;
+      }
       // Re-read: the record may have changed while this was out.
       const current = deps.hostList.list().find((r) => r.routeId === routeId);
       if (!current) throw new HostConnectionsError('unknownHost', 'That remote host was removed.');
+      // Registered on a host this route is no longer bound to (a replaced host was confirmed meanwhile): not this host's project.
+      if (!sameHost()) throw new HostConnectionsError('notRegistered', 'The route now reaches a different host.');
       const updated = { ...current, projectId: result.projectId };
       deps.hostList.put(updated);
       entry.record = updated;
+      entry.projectError = null;
       deps.log('remote-hosts:project-registered', { routeId, projectId: result.projectId, created: result.created });
-      broadcast(entry);
       return result.projectId;
     })();
     entry.registering = attempt;
-    attempt.finally(() => { if (entry.registering === attempt) entry.registering = null; }).catch(() => {});
+    // The previous refusal was for the previous attempt; this one's outcome replaces it.
+    entry.projectError = null;
+    // Whatever the outcome, the page learns it: registering now, then registered or refused.
+    broadcast(entry);
+    attempt.finally(() => {
+      if (entry.registering === attempt) entry.registering = null;
+      broadcast(entry);
+    }).catch(() => {});
     return attempt;
   }
 
@@ -1258,6 +1533,37 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
     return { added: rows.length, limitReached: false };
   }
 
+  /**
+   * Every view the route owns ends here, with one last publication to each
+   * watcher (closed, nothing current), then main lets go of the watch itself,
+   * so nothing is left waiting for a later one. Removal and a confirmed
+   * replaced host both end a route's views this way.
+   */
+  function endViews(entry: RouteEntry): void {
+    const routeId = entry.record.routeId;
+    for (const view of [...entry.sessions.values()]) {
+      // (9)
+      invalidateObservation(view);
+      if (view.timer !== null) { clearTimer(view.timer); view.timer = null; }
+      let last: HostSessionSnapshot | null = null;
+      try {
+        last = snapshotOf(entry, view, viewRows(view), view.lastProjected, true);
+      } catch (error) {
+        deps.log('remote-hosts:last-snapshot-failed', { routeId, sessionId: view.sessionId, error: errorMessage(error) });
+      }
+      view.closed = true;
+      const watchers = [...view.watchers.entries()];
+      const closers = new Map(view.closers);
+      view.watchers.clear();
+      view.closers.clear();
+      for (const [watcherKey, listener] of watchers) {
+        if (last) { try { listener(last); } catch (error) { deps.log('remote-hosts:watcher-threw', { error: errorMessage(error) }); } }
+        try { closers.get(watcherKey)?.(); } catch (error) { deps.log('remote-hosts:watcher-threw', { error: errorMessage(error) }); }
+      }
+    }
+    entry.sessions.clear();
+  }
+
   // -------------------------------------------------------------------------
   // Outcomes
   // -------------------------------------------------------------------------
@@ -1280,30 +1586,32 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
   return {
     async add(input) {
       if (shutDown) throw new HostConnectionsError('shutDown', 'Nimbalyst is quitting.');
-      const sshAlias = typeof input.sshAlias === 'string' ? input.sshAlias.trim() : '';
-      const remoteFolder = typeof input.remoteFolder === 'string' ? input.remoteFolder.trim() : '';
-      if (!sshAlias) throw new HostConnectionsError('invalidInput', 'Enter the SSH host name.');
-      if (!remoteFolder || /[\u0000-\u001f\u007f]/.test(remoteFolder)) throw new HostConnectionsError('invalidInput', 'Enter the folder on that machine.');
-      deps.validateAlias?.(sshAlias);
+      const checked = checkAddHostInput(input, deps.validateAlias);
+      if (!checked.ok) throw new HostConnectionsError('invalidInput', checked.message, checked.field);
+      const { value } = checked;
       const record: RemoteHostRecord = {
         routeId: `rh_${newId()}`,
-        label: (typeof input.label === 'string' && input.label.trim()) || sshAlias,
-        sshAlias,
-        remoteFolder,
-        ...(input.remoteCommand?.length ? { remoteCommand: [...input.remoteCommand] } : {}),
-        ...(input.remoteStateDir ? { remoteStateDir: input.remoteStateDir } : {}),
+        label: value.label ?? value.sshAlias,
+        sshAlias: value.sshAlias,
+        remoteFolder: value.remoteFolder,
+        ...(value.remoteCommand ? { remoteCommand: value.remoteCommand } : {}),
+        ...(value.remoteStateDir ? { remoteStateDir: value.remoteStateDir } : {}),
         createdAt: now(),
       };
       deps.hostList.put(record);
-      deps.log('remote-hosts:added', { routeId: record.routeId, alias: sshAlias });
+      deps.log('remote-hosts:added', { routeId: record.routeId, alias: record.sshAlias });
       const entry = entryOf(record.routeId);
+      // Connecting starts now; the folder is registered when the host is reached (the `ready` status).
       try {
-        await registerProject(entry);
-        return viewOf(entry, entry.record);
+        ensureClient(entry);
       } catch (error) {
-        // Kept: the host is added, and registration runs again when it connects.
+        // Kept: the host is added; the view says why it cannot connect, and Retry tries again. Every window learns
+        // the saved host now, so it has a card.
+        broadcast(entry);
         return { ...viewOf(entry, entry.record), error: errorMessage(error) };
       }
+      broadcast(entry);
+      return viewOf(entry, entry.record);
     },
 
     list() {
@@ -1319,29 +1627,7 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
       const record = recordOf(routeId);
       const entry = entries.get(routeId);
       if (entry) {
-        // Every view the route owns ends here, with one last publication to each watcher (closed, nothing
-        // current), then main lets go of the watch itself, so nothing is left waiting for a later one.
-        for (const view of [...entry.sessions.values()]) {
-          // (9)
-          invalidateObservation(view);
-          if (view.timer !== null) { clearTimer(view.timer); view.timer = null; }
-          let last: HostSessionSnapshot | null = null;
-          try {
-            last = snapshotOf(entry, view, viewRows(view), view.lastProjected, true);
-          } catch (error) {
-            deps.log('remote-hosts:last-snapshot-failed', { routeId, sessionId: view.sessionId, error: errorMessage(error) });
-          }
-          view.closed = true;
-          const watchers = [...view.watchers.entries()];
-          const closers = new Map(view.closers);
-          view.watchers.clear();
-          view.closers.clear();
-          for (const [watcherKey, listener] of watchers) {
-            if (last) { try { listener(last); } catch (error) { deps.log('remote-hosts:watcher-threw', { error: errorMessage(error) }); } }
-            try { closers.get(watcherKey)?.(); } catch (error) { deps.log('remote-hosts:watcher-threw', { error: errorMessage(error) }); }
-          }
-        }
-        entry.sessions.clear();
+        endViews(entry);
         try {
           entry.offEvents?.();
           entry.client?.close();
@@ -1355,40 +1641,62 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
       // and reporting of interrupted or unreadable files an open does), then
       // its cached tails go. A directory goes only when nothing the person
       // typed is in it; otherwise client.json and recovered/ stay.
-      let keptUnsent = 0;
+      let keptUnconfirmed = 0;
       let keptRecovered = 0;
       const dir = routeDir(routeId);
       const onReport = (report: FileStoreReport) => deps.log('remote-hosts:store-report', { routeId, ...report });
-      if (existsSync(dir)) {
-        for (const name of readdirSync(dir)) {
-          const hostDir = path.join(dir, name);
-          if (name === 'route.json' || name.startsWith('route.json.') || !statSync(hostDir).isDirectory()) continue;
-          try {
-            const result = removeHostStore(hostDir, { ...deps.storeOptions, onReport });
-            keptUnsent += result.keptUnsent;
-            keptRecovered += result.keptRecovered;
-          } catch (error) {
-            deps.log('remote-hosts:remove-failed', { routeId, dir: name, error: errorMessage(error) });
-            // The host stays configured, so the removal can be tried again.
-            throw new HostConnectionsError('storeUnavailable', error instanceof HostStoreLockedError
-              ? 'Another Nimbalyst window or process is using this host\'s saved state. Quit it, then remove the host again.'
-              : `This host's saved state could not be removed: ${errorMessage(error)}`);
+      try {
+        if (existsSync(dir)) {
+          for (const name of readdirSync(dir)) {
+            const hostDir = path.join(dir, name);
+            if (name === 'route.json' || name.startsWith('route.json.') || !statSync(hostDir).isDirectory()) continue;
+            try {
+              const result = removeHostStore(hostDir, { ...deps.storeOptions, onReport });
+              keptUnconfirmed += result.keptUnsent;
+              keptRecovered += result.keptRecovered;
+            } catch (error) {
+              deps.log('remote-hosts:remove-failed', { routeId, dir: name, error: errorMessage(error) });
+              // The host stays configured, so the removal can be tried again.
+              // The cause only: Remove stays on the card, and this may be read after the state has moved on.
+              throw new HostConnectionsError('storeUnavailable', error instanceof HostStoreLockedError
+                ? STORE_IN_USE
+                : `This host's saved state could not be removed: ${errorMessage(error)}`);
+            }
           }
         }
+        deps.hostList.remove(routeId);
+      } catch (error) {
+        // The connection was already closed: the route is left stopped (Connect starts it again, Remove tries again).
+        // Every window learns that, not the state before the removal.
+        publishRoute(routeId);
+        throw error;
       }
-      deps.hostList.remove(routeId);
+      earlierUnsent.delete(routeId);
       try { deps.broadcastRemoved?.(routeId); } catch (error) { deps.log('remote-hosts:broadcast-failed', { error: errorMessage(error) }); }
       if (existsSync(dir) && readdirSync(dir).every((name) => name === 'route.json' || name.startsWith('route.json.'))) rmSync(dir, { recursive: true, force: true });
-      deps.log('remote-hosts:removed', { routeId, alias: record.sshAlias, keptUnsent, keptRecovered });
-      return { removed: true, keptUnsent, keptRecovered };
+      if (deps.hostList.list().length === 0) {
+        // The last host: the host list file goes, so a later launch creates nothing; the folder goes only when
+        // empty (a kept client.json with unsent prompts keeps its route folder, and so this one).
+        try { deps.hostList.removeFile?.(); } catch (error) { deps.log('remote-hosts:list-file-remove-failed', { error: errorMessage(error) }); }
+        try { if (existsSync(deps.root) && readdirSync(deps.root).length === 0) rmSync(deps.root, { recursive: true, force: true }); } catch (error) { deps.log('remote-hosts:root-remove-failed', { error: errorMessage(error) }); }
+      }
+      deps.log('remote-hosts:removed', { routeId, alias: record.sshAlias, keptUnconfirmed, keptRecovered });
+      return { removed: true, keptUnconfirmed, keptRecovered };
     },
 
     retry(routeId) {
-      const entry = entryOf(routeId);
-      if (entry.storeError) { entry.storeError = null; entry.store = null; }
-      const client = ensureClient(entry);
-      client.retry();
-      return viewOf(entry, entry.record);
+      // Whatever happens below (a store that will not open, a client that throws), every window learns the state left.
+      try { return retryRoute(routeId); } finally { publishRoute(routeId); }
+    },
+
+    async confirmReplacedHost(routeId, hostId) {
+      try {
+        return await confirmRoute(routeId, hostId);
+      } catch (error) {
+        // A confirmation that failed after ending views or touching the store: every window learns the state left.
+        publishRoute(routeId);
+        throw error;
+      }
     },
 
     async listSessions(routeId) {
@@ -1411,6 +1719,8 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
         const result = await ensureClient(entry).request<HostListSessionsResult>({ type: 'listSessions', projectId });
         try {
           store.setSessionList({ sessions: result.sessions, fetchedAt: now() });
+          // A verified write: if main last saw this store fail to read, it reads again, and the views are told.
+          storeReadable(entry);
         } catch (error) {
           deps.log('remote-hosts:store-error', { routeId, op: 'setSessionList', error: errorMessage(error) });
           // A write that leaves the store unable to say what it holds: what the views show of the outbox is unknown now.
@@ -1615,6 +1925,7 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
     async shutdown() {
       if (shutDown) return;
       shutDown = true;
+      try { offNetwork?.(); } catch { /* nothing to undo */ }
       for (const entry of entries.values()) {
         for (const view of entry.sessions.values()) { view.closed = true; endSettling(view); if (view.timer !== null) clearTimer(view.timer); }
         entry.sessions.clear();

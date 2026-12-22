@@ -27,6 +27,8 @@ export interface HostListStore {
   list(): RemoteHostRecord[];
   put(record: RemoteHostRecord): void;
   remove(routeId: string): void;
+  /** Called when the list is empty: delete its file, so a later launch finds no host list. A later `put` writes it again. */
+  removeFile?(): void;
 }
 
 /** Records read back from storage, with anything malformed left out. */

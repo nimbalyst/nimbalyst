@@ -1,0 +1,380 @@
+/**
+ * What one host's card on the Remote hosts settings page says and offers, in
+ * plain words. Pure, so every state can be tested without the page.
+ *
+ * The connection sentence is `hostRouteNotice`, the one the session list
+ * group uses; the card adds the failure's own "what to do" and detail (the
+ * bridge's words as written) and the terminal commands they name, to copy.
+ * Only actions main acts on in that state are offered:
+ *
+ * - Retry: exactly when main publishes `retryActs` (its own rule, the one its
+ *   `retry` follows); the card never derives it again.
+ * - Use the new host: only when the route reaches a different host.
+ * - Remove: always, except while a removal or a switch is in flight.
+ *
+ * What the card renders is this one function of (the route main published,
+ * what this window has in flight, the confirmation this window opened). A
+ * confirmation is only an intent: one whose action is no longer offered (another
+ * window confirmed, the route moved on) renders as none, and the card shows its
+ * ordinary buttons, Remove among them.
+ *
+ * While reconnecting, the Retry slot stays in place: enabled ("Retry now")
+ * while the route waits for its next attempt, disabled and saying so while
+ * an attempt runs, so the row does not jump and no dead control is offered.
+ *
+ * Saved requests are "waiting to be sent" only where the client sends them
+ * by itself: pending entries on a route that is connected or connecting.
+ */
+
+import { hostRouteNotice, type HostRouteView } from '../../AgenticCoding/hostGroupView';
+import { STORE_IN_USE } from '../../../../shared/remoteHostSentences';
+
+export type RemoteHostAction = 'retry' | 'useNewHost' | 'remove';
+
+/** What this window asked main for and has not heard back about. */
+export type RemoteHostInFlight = 'retry' | 'remove' | 'useNewHost';
+
+/** A confirmation this window opened and the person has not answered. */
+export type RemoteHostIntent = { kind: 'remove' } | { kind: 'useNewHost'; hostId: string };
+
+export type RemoteHostButtonId = 'useNewHost' | 'retry' | 'remove' | 'confirmRemove' | 'confirmUseNewHost' | 'cancel';
+
+export interface RemoteHostButton {
+  id: RemoteHostButtonId;
+  label: string;
+  enabled: boolean;
+  primary: boolean;
+}
+
+export interface RemoteHostLine {
+  text: string;
+  tone: 'ready' | 'pending' | 'problem' | 'muted';
+}
+
+export interface RemoteHostCardView {
+  line: RemoteHostLine;
+  /** What to do about the failure, in the route's own words. */
+  action?: string;
+  /** ssh's or the host's own output, bounded and printable. */
+  detail?: string;
+  /** Commands the action names, to run in a terminal. */
+  commands: string[];
+  /** What is saved on this computer and waiting, when there is anything to say. */
+  outboxLine?: RemoteHostLine;
+  /** How to do what the failure's action asks, on this page, when the page has a way. */
+  hint?: string;
+  actions: RemoteHostAction[];
+  /** The label of the Retry button in this state. */
+  retryLabel: string;
+  /**
+   * A Retry slot that stays while reconnecting: enabled exactly when `retry`
+   * is offered; otherwise disabled with what is happening. Null where there
+   * is no slot.
+   */
+  retrySlot: { label: string; enabled: boolean } | null;
+  /** Set while this window waits for main's answer to something it asked. */
+  busy: string | null;
+  /** The confirmation shown, when this window opened one for an action offered now. */
+  confirm?: { intent: RemoteHostIntent; text: string };
+  /** Every button on the card, in order. */
+  buttons: RemoteHostButton[];
+}
+
+/** The double-quoted commands in an action sentence, in order, without repeats. */
+export function commandsIn(action: string | undefined): string[] {
+  if (!action) return [];
+  const found: string[] = [];
+  for (const match of action.matchAll(/"([^"\n]{1,300})"/g)) {
+    const command = match[1].trim();
+    if (command && !found.includes(command)) found.push(command);
+  }
+  return found;
+}
+
+function failureOf(route: HostRouteView): { message: string; action?: string; detail?: string } | null {
+  const status = route.status;
+  if (status.state !== 'connecting' && status.state !== 'unreachable') return null;
+  const failure = status.lastFailure as { message: string; action?: unknown; detail?: unknown } | undefined;
+  if (!failure) return null;
+  return {
+    message: failure.message,
+    ...(typeof failure.action === 'string' ? { action: failure.action } : {}),
+    ...(typeof failure.detail === 'string' && failure.detail ? { detail: failure.detail } : {}),
+  };
+}
+
+const requests = (n: number) => `${n} ${n === 1 ? 'request' : 'requests'}`;
+const isAre = (n: number) => (n === 1 ? 'is' : 'are');
+
+/** The client sends pending entries by itself in these states. */
+export function sendsByItself(state: HostRouteView['status']['state']): boolean {
+  return state === 'ready' || state === 'connecting' || state === 'idle';
+}
+
+function outboxLine(route: HostRouteView): RemoteHostLine | undefined {
+  const { label } = route;
+  if (route.outbox === null) return { text: `What this computer saved for ${label} cannot be read right now, so it cannot say what is saved there.`, tone: 'problem' };
+  const total = typeof route.outbox === 'number' ? route.outbox : 0;
+  if (total <= 0) return undefined;
+  const state = route.status.state;
+  if (state === 'replacedHost') {
+    return { text: `${requests(total)} ${isAre(total)} saved on this computer for the host ${label} reached before. ${total === 1 ? 'It is' : 'They are'} not sent to the host it reaches now.`, tone: 'muted' };
+  }
+  if (!sendsByItself(state)) {
+    return { text: `${requests(total)} ${isAre(total)} saved on this computer and not sent while ${label} is not connected.`, tone: 'muted' };
+  }
+  const pending = Math.min(total, typeof route.outboxPending === 'number' ? route.outboxPending : 0);
+  // Of the rest, main says which belong to no session (a create the host refused): no session to act on them in.
+  const noSession = Math.min(total - pending, typeof route.outboxNoSession === 'number' ? route.outboxNoSession : 0);
+  const withSession = total - pending - noSession;
+  const actOn = (n: number) => `not sent until you act on ${n === 1 ? 'it' : 'them'} in ${n === 1 ? 'its session' : 'their sessions'}`;
+  const orphaned = (n: number) => `not sent again by itself: ${n === 1 ? 'it belongs' : 'they belong'} to no session (a new session the host refused, say), and there is no screen to review ${n === 1 ? 'it' : 'them'} yet`;
+  if (withSession === 0 && noSession === 0) return { text: `${requests(total)} ${isAre(total)} saved on this computer, waiting to be sent to ${label}.`, tone: 'muted' };
+  if (pending === 0 && noSession === 0) return { text: `${requests(total)} ${isAre(total)} saved on this computer, ${actOn(total)}.`, tone: 'muted' };
+  if (pending === 0 && withSession === 0) return { text: `${requests(total)} ${isAre(total)} saved on this computer and ${isAre(total)} ${orphaned(total)}.`, tone: 'muted' };
+  const parts = [
+    ...(pending > 0 ? [`${pending} waiting to be sent to ${label}`] : []),
+    ...(withSession > 0 ? [`${withSession} ${actOn(withSession)}`] : []),
+    ...(noSession > 0 ? [`${noSession} ${orphaned(noSession)}`] : []),
+  ];
+  return { text: `${requests(total)} are saved on this computer: ${parts.join('; ')}.`, tone: 'muted' };
+}
+
+/**
+ * What the Remove confirmation says goes and what stays. The counts are of
+ * requests the host had not confirmed: some may have reached it, so nothing
+ * here says they were not sent.
+ */
+export function removeConfirmText(route: HostRouteView): string {
+  const { label } = route;
+  const parts = [
+    `Remove ${label}? This computer stops connecting to it, and its sessions leave the session list in every window, including any you have open. The sessions stay on ${label}; add it again to see them. Transcripts this computer saved from it are deleted.`,
+  ];
+  const n = route.outbox;
+  if (typeof n === 'number' && n > 0) parts.push(`${requests(n)} ${label} had not confirmed ${n === 1 ? 'stays' : 'stay'} saved on this computer. Nimbalyst does not send ${n === 1 ? 'it' : 'them'} after the removal; ${n === 1 ? 'it' : 'some'} may already have reached ${label}.`);
+  else if (n !== 0) parts.push(`Any requests ${label} had not confirmed stay saved on this computer, and Nimbalyst does not send them after the removal.`);
+  // "too" only when something of the current host is said to stay as well.
+  if (route.earlierHostsUnsent) parts.push(`Requests a host ${label} reached before had not confirmed stay saved on this computer${n === 0 ? '' : ' too'}.`);
+  return parts.join(' ');
+}
+
+/**
+ * What the "Use the new host" confirmation says, with the name the new host
+ * gives itself when it gave one (never its opaque id; the id is what the
+ * confirmation sends and main checks).
+ */
+export function useNewHostConfirmText(route: HostRouteView): string {
+  const hostName = (route.status as { hostName?: unknown }).hostName;
+  const which = typeof hostName === 'string' && hostName ? ` (it calls itself ${hostName})` : '';
+  return `Use the host ${route.label} reaches now${which}? Sessions you have open from the old host close, the session list shows the new host's sessions, and requests the old host had not confirmed stay saved on this computer and are not sent to the new one.`;
+}
+
+/** Failures fixed outside the app that then need the person to try again (the route waits for Retry). */
+const RETRY_AFTER_FIX = new Set(['hostKeyUnknown', 'sshMissing']);
+
+/** Ways on this page to do what a failure's action asks. */
+const PAGE_HINTS: Record<string, string> = {
+  commandNotFound: 'To give the full path, remove this host and add it again with the full path in Host command, under Advanced.',
+};
+
+export function remoteHostCardView(route: HostRouteView, inFlight: RemoteHostInFlight | null, intent: RemoteHostIntent | null = null): RemoteHostCardView {
+  const { label, status } = route;
+  const failure = failureOf(route);
+  const code = (status as { lastFailure?: { code?: unknown } }).lastFailure?.code;
+  const hint = typeof code === 'string' ? PAGE_HINTS[code] : undefined;
+  const base = {
+    ...(failure?.action ? { action: failure.action } : {}),
+    ...(hint ? { hint } : {}),
+    ...(failure?.detail ? { detail: failure.detail } : {}),
+    commands: commandsIn(failure?.action),
+    ...(outboxLine(route) ? { outboxLine: outboxLine(route) } : {}),
+  };
+
+  let line: RemoteHostLine;
+  let actions: RemoteHostAction[];
+  let retryLabel = 'Retry';
+  /** States whose Retry slot stays while the route tries by itself. */
+  let steadySlot = false;
+  switch (status.state) {
+    case 'ready': {
+      const host = route.hostName && route.hostName !== label ? ` (the host calls itself ${route.hostName})` : '';
+      // A registration running says so, even if a refusal from an earlier one is still published.
+      if (route.projectRegistering) {
+        line = { text: `Connected to ${label}${host}. Opening the folder ${route.remoteFolder ?? ''}…`, tone: 'pending' };
+        actions = ['remove'];
+      } else if (route.projectError) {
+        line = { text: `Connected to ${label}${host}, but the folder ${route.remoteFolder ?? ''} could not be opened there: ${route.projectError}`, tone: 'problem' };
+        actions = ['retry', 'remove'];
+      } else if (!route.projectId) {
+        line = { text: `Connected to ${label}${host}. The folder ${route.remoteFolder ?? ''} is not open there yet.`, tone: 'problem' };
+        actions = ['retry', 'remove'];
+      } else {
+        line = { text: `Connected to ${label}${host}. Its sessions are in the session list.`, tone: 'ready' };
+        actions = ['remove'];
+      }
+      break;
+    }
+    case 'connecting': {
+      line = hostRouteNotice(status, label, false) ?? { text: `Connecting to ${label}…`, tone: 'pending' };
+      actions = ['retry', 'remove'];
+      retryLabel = 'Retry now';
+      steadySlot = true;
+      break;
+    }
+    case 'unreachable':
+      line = hostRouteNotice(status, label, false)!;
+      actions = ['retry', 'remove'];
+      break;
+    case 'replacedHost':
+      line = hostRouteNotice(status, label, false)!;
+      actions = ['useNewHost', 'remove'];
+      break;
+    case 'storeUnavailable':
+      line = hostRouteNotice(status, label, false)!;
+      actions = ['retry', 'remove'];
+      break;
+    case 'stopped':
+      line = { text: `Not connected to ${label} yet. It connects when its sessions are listed.`, tone: 'muted' };
+      actions = ['retry', 'remove'];
+      retryLabel = 'Connect';
+      break;
+    case 'idle':
+      line = hostRouteNotice(status, label, false) ?? { text: `Connecting to ${label}…`, tone: 'pending' };
+      actions = ['remove'];
+      retryLabel = 'Retry now';
+      steadySlot = true;
+      break;
+    case 'incompatible':
+    case 'closed':
+    default:
+      line = hostRouteNotice(status, label, false) ?? { text: `Not connected to ${label}.`, tone: 'problem' };
+      actions = ['remove'];
+      break;
+  }
+  // Retry is offered exactly when main says it acts (published with the state); the cases above only place it.
+  if (route.retryActs !== true) actions = actions.filter((a) => a !== 'retry');
+  let busy: string | null = null;
+  if (inFlight === 'remove') { busy = `Removing ${label}…`; actions = []; }
+  // A running call is described by what it is (the route and the action), never by the route now: the host the
+  // route reaches may have changed since the call named its host.
+  else if (inFlight === 'useNewHost') { busy = `Switching ${label}…`; actions = []; }
+  // A retry in flight is said in the Retry slot itself ("Retrying…").
+  else if (inFlight === 'retry') { actions = actions.filter((a) => a !== 'retry'); }
+
+  const retrySlot = inFlight === 'remove' || inFlight === 'useNewHost'
+    ? null
+    : actions.includes('retry')
+    ? { label: retryLabel, enabled: true }
+    : steadySlot || inFlight === 'retry'
+      ? { label: inFlight === 'retry' ? 'Retrying…' : 'Trying now…', enabled: false }
+      : null;
+
+  // Nothing to do on the page while a removal or a switch is in flight.
+  const shownBase = inFlight === 'remove' || inFlight === 'useNewHost' ? (({ hint: _hint, ...rest }) => rest)(base) : base;
+
+  // A confirmation only for an action offered now: an intent for one no longer offered renders as none.
+  // A confirmation only for an action offered now, and "Use the new host" only for the very host it was opened
+  // for: any other intent renders as none (the person is asked afresh about a host they have not seen).
+  const shownHostId = status.state === 'replacedHost' ? (status as { hostId?: unknown }).hostId : undefined;
+  const stands = !!intent && actions.includes(intent.kind) && (intent.kind === 'remove' || intent.hostId === shownHostId);
+  const confirm = intent && stands
+    ? { intent, text: intent.kind === 'remove' ? removeConfirmText(route) : useNewHostConfirmText(route) }
+    : undefined;
+  const button = (id: RemoteHostButtonId, label: string, primary = false, enabled = true): RemoteHostButton => ({ id, label, enabled, primary });
+  let buttons: RemoteHostButton[];
+  if (confirm?.intent.kind === 'remove') {
+    buttons = [button('confirmRemove', 'Remove host', true), button('cancel', 'Cancel')];
+  } else if (confirm?.intent.kind === 'useNewHost') {
+    buttons = [button('confirmUseNewHost', 'Use the new host', true), button('cancel', 'Cancel'), ...(actions.includes('remove') ? [button('remove', 'Remove')] : [])];
+  } else {
+    buttons = [
+      ...(actions.includes('useNewHost') ? [button('useNewHost', 'Use the new host', true)] : []),
+      // The Retry slot keeps its place while reconnecting; disabled with what is happening during an attempt.
+      ...(retrySlot ? [button('retry', retrySlot.label, false, retrySlot.enabled)] : []),
+      ...(actions.includes('remove') ? [button('remove', 'Remove')] : []),
+    ];
+  }
+  // Main publishes causes; the card adds what to do with a control only when that control is among the buttons just
+  // decided (route, call in flight, intent), and keeps what is done outside the app.
+  const retryOnCard = buttons.some((b) => b.id === 'retry' && b.enabled);
+  const removeOnCard = buttons.some((b) => b.id === 'remove' || b.id === 'confirmRemove');
+  if (status.state === 'storeUnavailable' && (status as { message?: unknown }).message === STORE_IN_USE) {
+    line = { ...line, text: `${STORE_IN_USE} ${retryOnCard ? 'Quit it, then retry.' : 'Quit it.'}` };
+  }
+  const shown: Pick<RemoteHostCardView, 'action' | 'hint' | 'detail' | 'outboxLine' | 'commands'> = { ...shownBase };
+  if (shown.action && retryOnCard && typeof code === 'string' && RETRY_AFTER_FIX.has(code)) shown.action = `${shown.action} Then retry.`;
+  if (shown.hint && !removeOnCard) delete shown.hint;
+  return { ...shown, line, actions, retryLabel, retrySlot, busy, ...(confirm ? { confirm } : {}), buttons };
+}
+
+// ---------------------------------------------------------------------------
+// Page notices: what a removal kept, after its card is gone
+// ---------------------------------------------------------------------------
+
+/** At most this many notices stand at once; past it the oldest goes. */
+export const REMOTE_HOST_NOTICES_KEPT = 10;
+
+export type RemoteHostNoticeTone = 'muted' | 'problem';
+
+export interface RemoteHostNotice {
+  id: number;
+  text: string;
+  tone: RemoteHostNoticeTone;
+}
+
+let noticeIds = 0;
+
+/** Newest first. Each stays until dismissed or the page is left; only the oldest go past the bound. */
+export function pushRemoteHostNotice(notices: readonly RemoteHostNotice[], text: string, tone: RemoteHostNoticeTone = 'muted'): RemoteHostNotice[] {
+  return [{ id: ++noticeIds, text, tone }, ...notices].slice(0, REMOTE_HOST_NOTICES_KEPT);
+}
+
+export function dismissRemoteHostNotice(notices: readonly RemoteHostNotice[], id: number): RemoteHostNotice[] {
+  return notices.filter((notice) => notice.id !== id);
+}
+
+/** What the page says once a host is removed (`remote-hosts:remove`'s answer). */
+export function removedNoticeText(label: string, result: { keptUnconfirmed: number; keptRecovered: number }): string {
+  const parts = [`Removed ${label}.`];
+  const n = result.keptUnconfirmed;
+  if (n > 0) parts.push(`${requests(n)} it had not confirmed ${n === 1 ? 'stays' : 'stay'} saved on this computer.`);
+  const r = result.keptRecovered;
+  if (r > 0) parts.push(`${r} recovered ${r === 1 ? 'copy' : 'copies'} of damaged saved state ${r === 1 ? 'stays' : 'stay'} on this computer.`);
+  return parts.join(' ');
+}
+
+// What an action did, as history. Every notice names the route and says
+// what happened, in the past tense. It makes no claim about what the route
+// reaches or uses now (the card says that), points at no control, names no
+// host id, and never says a request the host had not confirmed was not sent.
+
+/** A switch to the host the route had reached (`remote-hosts:confirm-replaced-host` answered ok). */
+export function switchedNoticeText(label: string, hostName: string | undefined, keptUnconfirmed: number | null): string {
+  const to = hostName && hostName !== label ? `the host that calls itself ${hostName}` : 'the host it had reached';
+  const n = keptUnconfirmed;
+  const kept = n === null
+    ? 'Any requests the earlier host had not confirmed were kept on this computer; Nimbalyst does not send them to another host.'
+    : n > 0
+      ? `${requests(n)} the earlier host had not confirmed ${n === 1 ? 'was' : 'were'} kept on this computer; Nimbalyst does not send ${n === 1 ? 'it' : 'them'} to another host.`
+      : 'The earlier host had confirmed every request.';
+  return `Switched ${label} to ${to}. ${kept}`;
+}
+
+/** A switch main refused: by the time it arrived, the route had moved on. Main's own (present-tense) words are not shown. */
+export function switchRefusedNoticeText(label: string, reason: 'notReplaced' | 'differentHost'): string {
+  return reason === 'differentHost'
+    ? `Did not switch ${label}: by then it had reached another host than the one you confirmed.`
+    : `Did not switch ${label}: by then it was no longer waiting on a different host.`;
+}
+
+const ATTEMPTED: Record<RemoteHostInFlight, (label: string) => string> = {
+  retry: (label) => `Retrying ${label}`,
+  remove: (label) => `Removing ${label}`,
+  useNewHost: (label) => `Switching ${label} to the new host`,
+};
+
+/** An action whose call threw: what was attempted, and main's reason (a cause; main's messages carry no instruction). */
+export function actionFailedNoticeText(kind: RemoteHostInFlight, label: string, reason: string): string {
+  const said = reason.trim() || 'no reason was given';
+  return `${ATTEMPTED[kind](label)} failed: ${/[.!?]$/.test(said) ? said : `${said}.`}`;
+}

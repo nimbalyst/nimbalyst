@@ -18,7 +18,11 @@ import { getHostConnections } from './service';
 import { setDevSshProgram } from './devSshProgram';
 import { hostListExists } from './lifecycle';
 import type { HostPromptOptions } from '@nimbalyst/collab-protocol';
-import { answerFailure, requestFailure, type AddHostInput, type HostSessionSnapshot } from './HostConnections';
+import { answerFailure, HostConnectionsError, requestFailure, type AddHostInput, type HostSessionSnapshot, type HostView } from './HostConnections';
+import type { AddHostField } from './addHostInput';
+
+/** What the add form gets back: the saved host, or main's reason and the field it is about (nothing saved). */
+export type AddHostReply = { ok: true; view: HostView } | { ok: false; field?: AddHostField; message: string };
 
 const EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 
@@ -122,15 +126,26 @@ export async function cancelHostSession(sessionKey: string) {
 // ---------------------------------------------------------------------------
 
 export function registerRemoteHostHandlers(isPackaged: boolean = app.isPackaged): void {
-  safeHandle('remote-hosts:add', async (_event, input: AddHostInput) => {
-    if (!input || typeof input !== 'object') throw new Error('Host details are required.');
-    return connections().add({
-      sshAlias: requireString(input.sshAlias, 'sshAlias'),
-      remoteFolder: requireString(input.remoteFolder, 'remoteFolder'),
-      ...(typeof input.label === 'string' ? { label: input.label } : {}),
-      ...(Array.isArray(input.remoteCommand) && input.remoteCommand.every((word) => typeof word === 'string') ? { remoteCommand: input.remoteCommand } : {}),
-      ...(typeof input.remoteStateDir === 'string' ? { remoteStateDir: input.remoteStateDir } : {}),
-    });
+  // Available in every build: the settings page adds hosts through it. Main checks every field (`addHostInput.ts`).
+  safeHandle('remote-hosts:add', async (_event, input: AddHostInput): Promise<AddHostReply> => {
+    if (!input || typeof input !== 'object') return { ok: false, message: 'Host details are required.' };
+    const field = (value: unknown) => (typeof value === 'string' ? value : undefined);
+    try {
+      const view = await connections().add({
+        sshAlias: field(input.sshAlias) ?? '',
+        remoteFolder: field(input.remoteFolder) ?? '',
+        ...(field(input.label) !== undefined ? { label: field(input.label) } : {}),
+        ...(Array.isArray(input.remoteCommand) ? { remoteCommand: input.remoteCommand } : {}),
+        ...(field(input.remoteCommandText) !== undefined ? { remoteCommandText: field(input.remoteCommandText) } : {}),
+        ...(field(input.remoteStateDir) !== undefined ? { remoteStateDir: field(input.remoteStateDir) } : {}),
+      });
+      return { ok: true, view };
+    } catch (error) {
+      if (error instanceof HostConnectionsError && (error.code === 'invalidInput' || error.code === 'shutDown')) {
+        return { ok: false, ...(error.field ? { field: error.field } : {}), message: error.message };
+      }
+      throw error;
+    }
   });
   // Every window's session list asks this once at start. With no host list
   // file it answers without creating the service, a store or a client.
@@ -138,6 +153,8 @@ export function registerRemoteHostHandlers(isPackaged: boolean = app.isPackaged)
   safeHandle('remote-hosts:status', async (_event, routeId: string) => connections().status(requireString(routeId, 'routeId')));
   safeHandle('remote-hosts:remove', async (_event, routeId: string) => connections().remove(requireString(routeId, 'routeId')));
   safeHandle('remote-hosts:retry', async (_event, routeId: string) => connections().retry(requireString(routeId, 'routeId')));
+  // The confirmation names the host the card showed; main refuses (a typed reply) if the route reaches another now.
+  safeHandle('remote-hosts:confirm-replaced-host', async (_event, routeId: string, hostId: string) => connections().confirmReplacedHost(requireString(routeId, 'routeId'), requireString(hostId, 'hostId')));
   safeHandle('remote-hosts:list-sessions', async (_event, routeId: string) => connections().listSessions(requireString(routeId, 'routeId')));
   safeHandle('remote-hosts:list-providers', async (_event, routeId: string) => connections().listProviders(requireString(routeId, 'routeId')));
   safeHandle('remote-hosts:create-session', async (_event, routeId: string, input: { provider?: unknown; model?: unknown; mode?: unknown; initialPrompt?: unknown; requestId?: unknown }) => {

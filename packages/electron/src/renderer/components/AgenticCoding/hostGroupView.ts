@@ -15,6 +15,27 @@ export interface HostRouteView {
   label: string;
   status: HostConnectionView;
   error?: string;
+  /** What the settings page shows of the host; optional so a list row needs none of it. */
+  sshAlias?: string;
+  remoteFolder?: string;
+  /** The name the host gave in its hello, once reached. */
+  hostName?: string | null;
+  /** The folder's project on the host, once registered; null until then. */
+  projectId?: string | null;
+  /** The folder is being registered on the host now. */
+  projectRegistering?: boolean;
+  /** The host refused the folder: its reason. */
+  projectError?: string;
+  /** Unconfirmed requests saved on this computer; null when that cannot be read. */
+  outbox?: number | null;
+  /** Of `outbox`, those the client sends by itself once connected. */
+  outboxPending?: number | null;
+  /** Of `outbox`, those not sent by themselves that belong to no session (a create the host refused). */
+  outboxNoSession?: number | null;
+  /** A host this route reached before still has requests saved on this computer that it had not confirmed; they are not sent again. */
+  earlierHostsUnsent?: boolean;
+  /** Main acts on Retry in this state (main's `retryActs`); the page offers Retry exactly then. */
+  retryActs?: boolean;
 }
 
 /** One host session as the list shows it (from `remote-hosts:list-sessions`). */
@@ -82,6 +103,8 @@ export function hostRouteNotice(status: HostConnectionView, label: string, listL
     case 'closed':
       return { text: `The connection to ${label} was closed.`, tone: 'problem' };
     case 'idle':
+      // Started; its first attempt is the next step.
+      return { text: `Connecting to ${label}…`, tone: 'pending' };
     case 'stopped':
       // Listing the sessions starts the connection; until it has, there is nothing to report.
       return listLoading ? null : { text: `Not connected to ${label}.`, tone: 'problem' };
@@ -103,7 +126,8 @@ export function hostGroupView(
   if (list.phase === 'failed') return { ...base, note: { text: `Cannot list the sessions on ${label}: ${list.error}`, tone: 'problem' }, keys: [], stale: false };
   const keys = q ? list.keys.filter((key) => (titleOf(key) ?? '').toLowerCase().includes(q)) : list.keys;
   // The error is the connection's reason when the connection line already says it.
-  const why = list.error && !connection ? `: ${list.error}` : '';
+  // Joined into a sentence that ends with its own full stop: the reason's own final stop goes.
+  const why = list.error && !connection ? `: ${list.error.replace(/[.\s]+$/, '')}` : '';
   if (list.cached) {
     if (list.keys.length === 0) return { ...base, note: { text: `Cannot tell which sessions ${label} has${why}.`, tone: 'problem' }, keys: [], stale: true };
     if (q && keys.length === 0) return { ...base, note: { text: `No saved session title matches. This saved list may be out of date.`, tone: 'muted' }, keys, stale: true };
