@@ -364,6 +364,38 @@ function isGitignoreFile(absolutePath: string): boolean {
   return path.basename(absolutePath) === '.gitignore';
 }
 
+/**
+ * Long enough for a busy main process to get to an event, and far shorter than
+ * the hour NTFS waits before it saves a new access time.
+ */
+const READ_NOTIFICATION_AGE_MS = 10 * 60 * 1000;
+
+/**
+ * Windows also reports a file that was only read. libuv asks for last-access
+ * changes (libuv/libuv#5449, removed after 1.53), and NTFS saves a new access
+ * time on the first read in an hour. One git command or text search over the
+ * checkout then looks like thousands of edits, and every session reads and
+ * caches each of those files.
+ *
+ * Such a file was read just now and last changed well before that. An edit
+ * always moves the change time, including edits that restore the modified time.
+ * Both ages come from the volume's own clock, so a file server with a wrong
+ * clock cannot make an edit look old. Events stay when the volume cannot answer:
+ * FAT has no change time (it reads as one from before the file existed), and
+ * cloud drives do not save when a file was read.
+ */
+function isReadNotification(filePath: string, observedAt: number): boolean {
+  if (process.platform !== 'win32') return false;
+  try {
+    const { atimeMs, birthtimeMs, ctimeMs, mtimeMs } = fs.statSync(filePath);
+    return ctimeMs >= birthtimeMs
+      && Math.abs(observedAt - atimeMs) < READ_NOTIFICATION_AGE_MS
+      && atimeMs - Math.max(ctimeMs, mtimeMs) > READ_NOTIFICATION_AGE_MS;
+  } catch {
+    return false;
+  }
+}
+
 /** Returns true if a file has a .md extension. */
 function isMarkdownFile(filePath: string): boolean {
   return path.extname(filePath).toLowerCase() === '.md';
@@ -745,6 +777,7 @@ export class WorkspaceWatchCore {
     observedAt = Date.now(),
   ): void {
     if (!current() || shouldIgnoreHardcoded(path.relative(this.root, filePath))) return;
+    if (type === 'change' && isReadNotification(filePath, observedAt)) return;
     this.refreshGitignoreFiltersForEvent(filePath, type);
     const bypassed = this.isGitignoredScoped(filePath);
     const dropped = bypassed && this.getGitignoreAction(filePath) === 'drop';

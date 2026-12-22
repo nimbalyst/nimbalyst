@@ -31,6 +31,9 @@ const { native, probes, mocks } = vi.hoisted(() => {
     resolveGlobalExcludesFile: vi.fn(async (_root: string): Promise<string | null> => null),
     existsSync: vi.fn((filePath: string) => filePath === '/ws/nested/.git' || filePath === '/ws/nested/cache'),
     readGitExcludeRulesSync: vi.fn((_root: string, _file: string | null) => ''),
+    statSync: vi.fn((_filePath: string): Record<'atimeMs' | 'birthtimeMs' | 'ctimeMs' | 'mtimeMs', number> => {
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    }),
     readFileSync: vi.fn((filePath: string) => {
       if (filePath === '/ws/.gitignore') return 'tmp/\n';
       throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
@@ -45,7 +48,7 @@ const { native, probes, mocks } = vi.hoisted(() => {
 
 vi.mock('fs', async () => {
   const actual = await vi.importActual<typeof import('fs')>('fs');
-  return { ...actual, existsSync: mocks.existsSync, readFileSync: mocks.readFileSync };
+  return { ...actual, existsSync: mocks.existsSync, readFileSync: mocks.readFileSync, statSync: mocks.statSync };
 });
 vi.mock('fs/promises', async () => {
   const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
@@ -233,5 +236,72 @@ describe('WorkspaceWatchCore generation guards (#2049)', () => {
     expect(events().filter(item => item.replayed).map(item => [item.type, item.path])).toEqual([
       ['change', `${ROOT}/tmp/x.log`],
     ]);
+  });
+});
+
+describe('files that were only read on Windows (libuv#5449)', () => {
+  const platform = process.platform;
+  const HOUR = 60 * 60 * 1000;
+  const NOW = Date.UTC(2026, 11, 22, 12, 30);
+  const setPlatform = (value: string) => Object.defineProperty(process, 'platform', { value, writable: true });
+
+  beforeEach(() => {
+    native.handles.length = 0;
+    vi.clearAllMocks();
+    setPlatform('win32');
+  });
+
+  afterEach(async () => {
+    setPlatform(platform);
+    mocks.statSync.mockReset();
+    mocks.statSync.mockImplementation(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); });
+    await Promise.all(cores.splice(0).map(core => core.stop()));
+  });
+
+  /** Times of a file made two days ago; `null` is a file that is gone. */
+  async function deliver(
+    times: { atimeMs: number; ctimeMs: number; mtimeMs: number } | null,
+    type: 'change' | 'add' = 'change',
+  ) {
+    if (times) mocks.statSync.mockReturnValue({ birthtimeMs: NOW - 48 * HOUR, ...times });
+    await startCore().start();
+    native.handles[0].deliver(type, `${ROOT}/src/a.ts`, NOW);
+    return events().map(item => item.type);
+  }
+
+  it('drops a change report for a file that was read now and changed long before', async () => {
+    expect(await deliver({ atimeMs: NOW - 5, ctimeMs: NOW - HOUR, mtimeMs: NOW - HOUR })).toEqual([]);
+  });
+
+  it('keeps an edit whose tool put the old modified time back', async () => {
+    expect(await deliver({ atimeMs: NOW - 5, ctimeMs: NOW - 5, mtimeMs: NOW - 24 * HOUR })).toEqual(['change']);
+  });
+
+  // libuv turns "no change time" into 1601, or 2009 where its 32-bit seconds wrap.
+  it.each([-11644473600000, 1240428288000])('keeps an edit on a volume without change times (%i)', async ctimeMs => {
+    expect(await deliver({ atimeMs: NOW - 5, ctimeMs, mtimeMs: NOW - HOUR })).toEqual(['change']);
+  });
+
+  it('keeps an older version that a cloud drive puts in place', async () => {
+    const synced = NOW - 3 * HOUR;
+    expect(await deliver({ atimeMs: synced, ctimeMs: synced, mtimeMs: synced })).toEqual(['change']);
+  });
+
+  it('keeps an edit on a file server whose clock is behind', async () => {
+    const behind = NOW - HOUR / 3;
+    expect(await deliver({ atimeMs: behind, ctimeMs: behind, mtimeMs: behind })).toEqual(['change']);
+  });
+
+  it('keeps a change for a file that is gone by now', async () => {
+    expect(await deliver(null)).toEqual(['change']);
+  });
+
+  it('asks only about change reports, and only on Windows', async () => {
+    const read = { atimeMs: NOW - 5, ctimeMs: NOW - HOUR, mtimeMs: NOW - HOUR };
+    expect(await deliver(read, 'add')).toEqual(['add']);
+    setPlatform('linux');
+    native.handles[0].deliver('change', `${ROOT}/src/b.ts`, NOW);
+    expect(events().map(item => item.type)).toEqual(['add', 'change']);
+    expect(mocks.statSync).not.toHaveBeenCalled();
   });
 });
