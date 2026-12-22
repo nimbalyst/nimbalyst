@@ -2,7 +2,7 @@
 import { EventEmitter, getEventListeners } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 
@@ -64,8 +64,11 @@ describe('ssh arguments', () => {
         '  PermitLocalCommand yes', '  BatchMode no', '  RequestTTY force', '  EscapeChar ~',
         '',
       ].join('\n');
-      const args = buildSshArgs({ alias: 'devbox' }, { connectTimeoutSeconds: 10, extra: ['-G', '-F', '/dev/stdin'], nonce: 'ab'.repeat(16) });
-      const result = spawnSync('ssh', args, { input: config, encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: home } });
+      // A file, not /dev/stdin: on Linux a child's piped stdin is a socket, which ssh cannot open by path.
+      const configFile = path.join(home, 'config');
+      writeFileSync(configFile, config, { mode: 0o600 });
+      const args = buildSshArgs({ alias: 'devbox' }, { connectTimeoutSeconds: 10, extra: ['-G', '-F', configFile], nonce: 'ab'.repeat(16) });
+      const result = spawnSync('ssh', args, { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: home } });
       expect(result.stderr).toBe('');
       expect(result.status).toBe(0);
       const seen = new Map(result.stdout.split('\n').filter(Boolean).map((line) => { const at = line.indexOf(' '); return [line.slice(0, at), line.slice(at + 1)] as const; }));
@@ -510,9 +513,12 @@ describe('ssh policy', () => {
     const home = mkdtempSync(path.join(tmpdir(), 'nssh-policy-'));
     try {
       const config = ['Host devbox', '  HostName devbox.invalid', '  ControlMaster auto', '  ControlPath /tmp/cm-test-%h', '  GSSAPIAuthentication yes', '  GSSAPIDelegateCredentials yes', ''].join('\n');
+      // A file, not /dev/stdin: on Linux a child's piped stdin is a socket, which ssh cannot open by path.
+      const configFile = path.join(home, 'config');
+      writeFileSync(configFile, config, { mode: 0o600 });
       const resolve = (policy: Parameters<typeof buildSshArgs>[1]['policy']) => {
-        const list = buildSshArgs({ alias: 'devbox' }, { connectTimeoutSeconds: 10, extra: ['-G', '-F', '/dev/stdin'], nonce: NONCE, policy });
-        const result = spawnSync('ssh', list, { input: config, encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: home } });
+        const list = buildSshArgs({ alias: 'devbox' }, { connectTimeoutSeconds: 10, extra: ['-G', '-F', configFile], nonce: NONCE, policy });
+        const result = spawnSync('ssh', list, { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: home } });
         expect(result.status).toBe(0);
         return new Map(result.stdout.split('\n').filter(Boolean).map((line) => { const at = line.indexOf(' '); return [line.slice(0, at), line.slice(at + 1)] as const; }));
       };

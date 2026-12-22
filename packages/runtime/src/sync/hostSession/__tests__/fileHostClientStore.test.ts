@@ -1030,17 +1030,31 @@ describe('what a caller is told after a failed write', () => {
   }
 
   type Settled = { ok: true; value: unknown } | { ok: false; error: unknown } | 'unsettled';
+  /**
+   * The waits below count event-loop turns, but a client connects on a zero-delay timer, which needs the clock to
+   * move. On a fast machine every counted turn can pass first (the Linux CI runner did this). So a wait that has
+   * not seen its result lets short timers come due once, in real time, and then counts its turns again.
+   */
+  const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const pastShortTimers = () => new Promise<void>((resolve) => setTimeout(resolve, 3));
+
   async function settled(promise: Promise<unknown>, turns = 40): Promise<Settled> {
     const holder: { result: Settled } = { result: 'unsettled' };
     promise.then((value) => { holder.result = { ok: true, value }; }, (error: unknown) => { holder.result = { ok: false, error }; });
-    for (let i = 0; i < turns && holder.result === 'unsettled'; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+    for (let round = 0; round < 2 && holder.result === 'unsettled'; round++) {
+      if (round === 1) await pastShortTimers();
+      for (let i = 0; i < turns && holder.result === 'unsettled'; i++) await turn();
+    }
     return holder.result;
   }
 
   async function until(check: () => boolean, turns = 200): Promise<boolean> {
-    for (let i = 0; i < turns; i++) {
-      if (check()) return true;
-      await new Promise<void>((resolve) => setImmediate(resolve));
+    for (let round = 0; round < 2; round++) {
+      if (round === 1) await pastShortTimers();
+      for (let i = 0; i < turns; i++) {
+        if (check()) return true;
+        await turn();
+      }
     }
     return check();
   }
