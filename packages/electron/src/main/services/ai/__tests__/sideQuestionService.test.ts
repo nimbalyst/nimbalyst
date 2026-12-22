@@ -41,9 +41,11 @@ it('answers from the stored Claude session in the worktree when no turn is runni
   mocks.askSideQuestion.mockImplementation(async (target, question) => {
     expect(target.liveQuery()).toBeNull();
     await target.buildColdOptions();
-    return { answer: `answer to ${question}`, synthetic: false };
+    expect(question).toBe('what changed?\n\n<session-details>\nNimbalyst session id: s1\n'
+      + 'Claude Code session id: stored-claude-id\nWorking folder: /project-wt\n</session-details>');
+    return { answer: 'answer', synthetic: false };
   });
-  await expect(runSideQuestion(deps, request())).resolves.toEqual({ ok: true, answer: 'answer to what changed?', synthetic: false });
+  await expect(runSideQuestion(deps, request())).resolves.toEqual({ ok: true, answer: 'answer', synthetic: false });
   expect(mocks.buildColdSideQuestionOptions).toHaveBeenCalledWith(expect.objectContaining({
     workspacePath: '/project-wt',
     providerSessionId: 'stored-claude-id',
@@ -58,8 +60,9 @@ it('uses the live provider query and its fresher Claude session id', async () =>
     getSideQuestionLiveQuery: () => live,
     getProviderSessionData: () => ({ claudeSessionId: 'live-claude-id' }),
   });
-  mocks.askSideQuestion.mockImplementation(async target => {
+  mocks.askSideQuestion.mockImplementation(async (target, question: string) => {
     expect(target.liveQuery()).toBe(live);
+    expect(question).toContain('Claude Code session id: live-claude-id');
     await target.buildColdOptions();
     return { answer: 'ok', synthetic: false };
   });

@@ -34,7 +34,7 @@ export function SideQuestionCard({ sessionId }: { sessionId: string }) {
           {card.status === 'pending' ? 'Cancel' : 'Dismiss'}
         </button>
       </div>
-      <div className="mt-1 max-h-[30vh] overflow-y-auto select-text" role="status" aria-live="polite">
+      <div className="mt-1 max-h-[60vh] overflow-y-auto select-text" role="status" aria-live="polite">
         {card.status === 'pending' && <p className="text-nim-muted">Thinking...</p>}
         {card.status === 'answered' && <MarkdownRenderer content={card.answer} />}
         {card.status === 'failed' && <p className="text-nim-error">{card.error}</p>}

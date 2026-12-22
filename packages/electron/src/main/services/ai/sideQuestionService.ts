@@ -40,6 +40,20 @@ export const SIDE_QUESTION_UNSUPPORTED_MESSAGE = '/btw side questions are availa
 
 const inFlight = new Map<string, AbortController>();
 
+/**
+ * Nimbalyst never puts its own ids into the agent's context, so without this
+ * a side question about "this session" can only guess. The note travels with
+ * the question only; the main conversation never sees it.
+ */
+export function withSessionDetails(question: string, details: { sessionId: string; providerSessionId?: string | null; workspacePath: string }): string {
+  const lines = [
+    `Nimbalyst session id: ${details.sessionId}`,
+    ...(details.providerSessionId ? [`Claude Code session id: ${details.providerSessionId}`] : []),
+    `Working folder: ${details.workspacePath}`,
+  ];
+  return `${question}\n\n<session-details>\n${lines.join('\n')}\n</session-details>`;
+}
+
 export function cancelSideQuestion(requestId: string): boolean {
   const controller = inFlight.get(requestId);
   if (!controller) return false;
@@ -92,7 +106,7 @@ export async function runSideQuestion(deps: SideQuestionDeps, request: SideQuest
         },
         abortController: controller,
       }),
-    }, question, controller.signal);
+    }, withSessionDetails(question, { sessionId, providerSessionId, workspacePath }), controller.signal);
     logger.main.info(`[SideQuestion] answered for session ${sessionId} in ${Date.now() - startedAt}ms`);
     return { ok: true, answer, synthetic };
   } catch (error) {
