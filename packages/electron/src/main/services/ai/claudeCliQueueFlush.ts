@@ -19,6 +19,8 @@
 import { releaseUndeliveredClaim } from './releaseUndeliveredClaim';
 import { isSessionStopping, runWhenSessionStopEnds, sessionStopGeneration, stoppedSince } from './sessionStopGeneration';
 import { QUEUED_PROMPT_STOPPED_MESSAGE } from '../PGLiteQueuedPromptsStore';
+import { getAgentSessionPromptSource } from '@nimbalyst/runtime/ai/server/promptAttribution';
+import { mergeClaimedRun, type CoalescibleQueuedPrompt } from './coalesceQueuedPrompts';
 import type { ChatAttachment } from '@nimbalyst/runtime/ai/server/types';
 import type { ClaudeCliDocumentContext } from './claudeCliPromptComposer';
 
@@ -28,9 +30,12 @@ export interface FlushQueuedPrompt {
   attachments?: unknown[] | null;
   /** Active-doc/selection context captured at queue time (NIM-818). */
   documentContext?: ClaudeCliDocumentContext | null;
+  createdAt?: number;
 }
 
 export interface FlushClaudeCliQueueDeps {
+  /** Names the session that sent an agent's prompt. */
+  resolveSessionTitle?: (sessionId: string) => Promise<string | undefined>;
   listPending: (sessionId: string) => Promise<FlushQueuedPrompt[]>;
   releaseClaim?: (id: string) => Promise<void>;
   isEligible?: (sessionId: string) => Promise<boolean>;
@@ -68,6 +73,15 @@ export interface FlushClaudeCliQueueDeps {
   notifyReleased?: (prompt: FlushQueuedPrompt) => void;
   /** The flush declined because the CLI was not idle; the caller may try again later. */
   onBusy?: () => void;
+}
+
+/** The same sender label the other providers get, since the terminal shows only text. */
+async function labelSender(claimed: FlushQueuedPrompt, resolveSessionTitle: FlushClaudeCliQueueDeps['resolveSessionTitle']): Promise<FlushQueuedPrompt> {
+  const sender = getAgentSessionPromptSource(claimed.documentContext?.promptProvenance);
+  // The prompt still goes out, labeled by session id, when the title is unavailable.
+  const title = sender && await resolveSessionTitle?.(sender.sessionId).catch(() => undefined);
+  const row = { ...claimed, prompt: claimed.prompt ?? '' } as CoalescibleQueuedPrompt;
+  return mergeClaimedRun([row], () => title) as FlushQueuedPrompt;
 }
 
 /**
@@ -133,12 +147,13 @@ export async function flushNextClaudeCliQueuedPrompt(
     return 'go';
   };
   try {
+    const labeled = await labelSender(claimed, deps.resolveSessionTitle);
     const { submitted, stopped, busy } = await deps.submit({
       sessionId: args.sessionId,
       workspacePath: args.workspacePath,
-      prompt: claimed.prompt ?? '',
+      prompt: labeled.prompt ?? '',
       attachments: (claimed.attachments as ChatAttachment[] | undefined) ?? undefined,
-      documentContext: claimed.documentContext ?? undefined,
+      documentContext: labeled.documentContext ?? undefined,
       beforeFirstByte,
     });
     if (stopped) {

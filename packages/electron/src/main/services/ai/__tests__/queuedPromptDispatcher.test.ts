@@ -277,6 +277,19 @@ describe('queuedPromptDispatcher', () => {
     expect(result.prompt).toBe('[14:02 · session: Review (aaaaaaaa)]\nfrom 1\n\n[14:02 · session: Review (bbbbbbbb)]\nfrom 2');
   });
 
+  it('records the sender title for the transcript, and credits no single session for a batch from several', () => {
+    const row = (id: string, originSessionId: string, prompt = `from ${id}`) => ({
+      id, prompt, documentContext: { promptProvenance: { actor: 'agent', origin: 'session-orchestration', originSessionId } } as any,
+    });
+    const title = (id: string) => ({ s1: 'Review [draft]', s2: 'Build' })[id];
+    const sender = (rows: ReturnType<typeof row>[]) => mergeClaimedRun(rows, title).documentContext.promptProvenance;
+    const titled = { actor: 'agent', origin: 'session-orchestration', originSessionId: 's1', originSessionTitle: 'Review draft' };
+    expect(sender([row('1', 's1')])).toEqual(titled);
+    expect(sender([row('1', 's1', '/compact')])).toEqual(titled);
+    expect(sender([row('1', 's1'), row('2', 's1')])).toEqual(titled);
+    expect(sender([row('1', 's1'), row('2', 's2')])).toEqual({ actor: 'agent', origin: 'session-orchestration' });
+  });
+
   describe('queued prompt coalescing', () => {
     const agentPrompt = (
       id: string,

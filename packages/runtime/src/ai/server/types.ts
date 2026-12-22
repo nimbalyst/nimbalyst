@@ -143,6 +143,10 @@ export type PromptProvenance = (
 ) & {
   messageKind?: OrchestrationMessageKind;
   originSessionId?: string;
+  /** The sending session's title when the prompt was delivered. */
+  originSessionTitle?: string;
+  /** Set when the sending session belongs to another project: that project's name. */
+  originProjectName?: string;
   queuedPromptId?: string;
   originOrgId?: string;
   originConversationId?: string;

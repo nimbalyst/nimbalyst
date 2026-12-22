@@ -76,6 +76,7 @@ export interface TranscriptViewMessage {
   extensionWidget?: UserMessagePayload['extensionWidget'];
   extensionPanel?: UserMessagePayload['extensionPanel'];
   mcpApp?: UserMessagePayload['mcpApp'];
+  agentSession?: UserMessagePayload['agentSession'];
   /** user_message only: id of the prompt's `ai_agent_messages` input row (in memory, #2117). */
   rawMessageId?: number;
   /** Set on rows read from an ancestor session into a fork's transcript: that session's id. */
@@ -308,6 +309,7 @@ function projectEvent(
       if (p.extensionWidget) base.extensionWidget = p.extensionWidget;
       if (p.extensionPanel) base.extensionPanel = p.extensionPanel;
       if (p.mcpApp) base.mcpApp = p.mcpApp;
+      if (p.agentSession) base.agentSession = p.agentSession;
       if (p.rawMessageId) base.rawMessageId = p.rawMessageId;
       break;
     }

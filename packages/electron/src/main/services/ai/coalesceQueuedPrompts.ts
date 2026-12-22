@@ -19,6 +19,7 @@
  * many notifications into one turn. This applies the same idea to the queue.
  */
 
+import { agentSessionAuthor, getAgentSessionPromptSource, type AgentSessionPromptSource } from '@nimbalyst/runtime/ai/server/promptAttribution';
 import type { DocumentContext } from '@nimbalyst/runtime/ai/server/types';
 
 export interface CoalescibleQueuedPrompt {
@@ -36,7 +37,7 @@ export interface CoalescibleQueuedPrompt {
  */
 export const MAX_COALESCED_PROMPTS = 20;
 
-type Author = { kind: 'user' } | { kind: 'agent'; originSessionId?: string } | { kind: 'wakeup' };
+type Author = { kind: 'user' } | { kind: 'agent'; session?: AgentSessionPromptSource } | { kind: 'wakeup' };
 
 /**
  * Who wrote a row. A scheduled wakeup is the session's own earlier request to
@@ -53,20 +54,46 @@ function authorOf(prompt: CoalescibleQueuedPrompt): Author | null {
   if (provenance?.origin === 'extension-widget' || provenance?.origin === 'extension-panel' || provenance?.origin === 'mcp-app') return null;
   if (prompt.documentContext?.promptOrigin === 'wakeup_resume') return { kind: 'wakeup' };
   if (provenance?.actor === 'human') return { kind: 'user' };
-  if (provenance?.actor === 'agent') return { kind: 'agent', originSessionId: provenance.originSessionId };
+  if (provenance?.actor === 'agent') return { kind: 'agent', session: getAgentSessionPromptSource(provenance) };
   return null;
 }
 
-function authorLabel(author: Author | null, resolveSessionTitle?: (id: string) => string | undefined): string {
+function authorLabel(author: Author | null): string {
   if (!author) return 'system';
   if (author.kind === 'user') return 'user';
   if (author.kind === 'wakeup') return 'your scheduled wakeup';
-  if (!author.originSessionId) return 'agent';
-  // The short id stays beside the title so two sessions with the same name
-  // remain distinguishable.
-  const shortId = author.originSessionId.slice(0, 8);
-  const title = resolveSessionTitle?.(author.originSessionId)?.replace(/[\r\n\[\]]/g, ' ').trim();
-  return `session: ${title ? `${title} (${shortId})` : shortId}`;
+  return author.session ? agentSessionAuthor(author.session) : 'agent';
+}
+
+/**
+ * Record the sending session's title on the row. It goes to the raw log with
+ * the rest of the provenance, so the transcript can name the sender without a
+ * session lookup.
+ */
+function withSenderTitle<T extends CoalescibleQueuedPrompt>(row: T, resolveSessionTitle?: (id: string) => string | undefined): T {
+  const provenance = row.documentContext?.promptProvenance;
+  const session = getAgentSessionPromptSource(provenance);
+  if (!provenance || !session) return row;
+  const title = getAgentSessionPromptSource({ ...provenance, originSessionTitle: resolveSessionTitle?.(session.sessionId) })?.title;
+  if (!title) return row;
+  return { ...row, documentContext: { ...row.documentContext, promptProvenance: { ...provenance, originSessionTitle: title } } };
+}
+
+/**
+ * Whose turn a merged run is. Any user row makes it the user's. A run from
+ * several sessions names none of them, so the head's sender is not credited
+ * with the others' text; each part still carries its own label.
+ */
+function mergedContext(run: readonly CoalescibleQueuedPrompt[]): DocumentContext | null | undefined {
+  const head = run[0].documentContext;
+  if (!head) return head;
+  const firstHuman = run.find((row) => authorOf(row)?.kind === 'user');
+  if (firstHuman) return firstHuman === run[0] ? head : { ...head, promptProvenance: firstHuman.documentContext?.promptProvenance };
+  const provenance = head.promptProvenance;
+  const senders = new Set(run.map((row) => getAgentSessionPromptSource(row.documentContext?.promptProvenance)?.sessionId));
+  if (provenance?.actor !== 'agent' || senders.size === 1) return head;
+  const { originSessionId: _id, originSessionTitle: _title, originProjectName: _project, ...shared } = provenance;
+  return { ...head, promptProvenance: shared };
 }
 
 /**
@@ -203,7 +230,8 @@ export function formatCoalescedPrompt(messages: readonly CoalescedMessage[], now
  * turn carries that row's provenance: a turn with a person's message in it is
  * a human turn (it supersedes open questions), even behind an agent report.
  */
-export function mergeClaimedRun<T extends CoalescibleQueuedPrompt>(run: readonly T[], resolveSessionTitle?: (id: string) => string | undefined): T {
+export function mergeClaimedRun<T extends CoalescibleQueuedPrompt>(claimed: readonly T[], resolveSessionTitle?: (id: string) => string | undefined): T {
+  const run = claimed.map((row) => withSenderTitle(row, resolveSessionTitle));
   const head = run[0];
   if (run.length === 1) {
     const author = authorOf(head);
@@ -214,20 +242,15 @@ export function mergeClaimedRun<T extends CoalescibleQueuedPrompt>(run: readonly
       head.documentContext?.promptProvenance?.origin === 'child-session-update' &&
       head.prompt.startsWith('[Child Session Update]');
     if (author?.kind !== 'agent' || isSlashCommand(head) || isChildUpdate) return head;
-    return { ...head, prompt: formatCoalescedPrompt([{ prompt: head.prompt, author: authorLabel(author, resolveSessionTitle), createdAt: head.createdAt }]) };
+    return { ...head, prompt: formatCoalescedPrompt([{ prompt: head.prompt, author: authorLabel(author), createdAt: head.createdAt }]) };
   }
 
   const attachments = run.flatMap((row) => row.attachments ?? []);
-  const firstHuman = run.find((row) => authorOf(row)?.kind === 'user');
-  const documentContext =
-    firstHuman && firstHuman !== head && head.documentContext
-      ? { ...head.documentContext, promptProvenance: firstHuman.documentContext?.promptProvenance }
-      : head.documentContext;
 
   return {
     ...head,
-    documentContext,
-    prompt: formatCoalescedPrompt(run.map((row) => ({ prompt: row.prompt, author: authorLabel(authorOf(row), resolveSessionTitle), createdAt: row.createdAt }))),
+    documentContext: mergedContext(run),
+    prompt: formatCoalescedPrompt(run.map((row) => ({ prompt: row.prompt, author: authorLabel(authorOf(row)), createdAt: row.createdAt }))),
     attachments: attachments.length > 0 ? attachments : head.attachments ?? null,
   };
 }
