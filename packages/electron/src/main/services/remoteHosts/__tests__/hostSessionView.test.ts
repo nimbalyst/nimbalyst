@@ -394,8 +394,10 @@ describe('cost of one publication at the cache bound', () => {
     const r4 = cardsRows(4_000);
     const m1 = await view(r1, 'openai-codex');
     const m4 = await view(r4, 'openai-codex');
-    const d1 = time(() => decorateHostTranscript(m1, r1, state([])));
-    const d4 = time(() => decorateHostTranscript(m4, r4, state([])));
+    // The fastest of several runs: other load only ever adds time, and a ratio of medians failed beside the whole suite.
+    const best = (fn: () => unknown, runs = 9) => Math.min(...Array.from({ length: runs }, () => time(fn, 1)));
+    const d1 = best(() => decorateHostTranscript(m1, r1, state([])));
+    const d4 = best(() => decorateHostTranscript(m4, r4, state([])));
     expect(decorateHostTranscript(m4, r4, state([])).decisionCards.filter((c) => c.provenance.kind === 'paired')).toHaveLength(4_000);
 
     // Printed to a file only when asked (the test setup captures console output).

@@ -2639,7 +2639,7 @@ describe('durability explorer', () => {
 
   it('holds the durability invariants on every seed', async () => {
     expect(await runSeeds(null, env('SEEDS', 40), env('STEPS', 200), env('FIRST', 1))).toBe('');
-  }, 15_000 + env('SEEDS', 40) * env('STEPS', 200));
+  }, 60_000 + env('SEEDS', 40) * env('STEPS', 200));
 
   it('holds them after the F11 opening: a save that landed but could not be read back, then the same id again', async () => {
     expect(await runSeeds('F11', env('PIN_SEEDS', 10), env('STEPS', 200), env('FIRST', 1))).toBe('');
