@@ -344,11 +344,17 @@ export interface GitRemoteIdentities {
  * Both identifier forms of a workspace's `origin` remote, or null when it has
  * none. One `git remote get-url` spawn, because callers on the workspace-init
  * hot path need both and must not pay twice for it.
+ *
+ * Null also covers a lookup that failed (git timed out on a busy machine). Pass
+ * `throwOnFailedLookup` where "no remote" would be taken as a final answer.
  */
 export async function getGitRemoteIdentities(
   workspacePath: string,
+  options: { throwOnFailedLookup?: boolean } = {},
 ): Promise<GitRemoteIdentities | null> {
-  const raw = await getRawGitRemote(workspacePath);
+  const raw = options.throwOnFailedLookup
+    ? await gitRemoteCache.get(workspacePath)
+    : await getRawGitRemote(workspacePath);
   const canonical = normalizeGitRemote(raw);
   const legacy = legacyNormalizeGitRemote(raw);
   if (!canonical || !legacy) return null;
@@ -431,9 +437,20 @@ export function legacyNormalizeGitRemote(remoteUrl: string | null): string | nul
  * post-sign-in project walk's clone step) needs this one.
  */
 export async function getRawGitRemote(workspacePath: string): Promise<string | null> {
-  return gitRemoteCache.get(workspacePath);
+  return gitRemoteCache.get(workspacePath).catch(() => null);
 }
 
+/**
+ * Whether git never got to answer: it was killed (our timeout) or could not be
+ * spawned. A numeric exit code is git's own answer (2 is no such remote, 128 is
+ * not a repository), and ENOENT means git or the folder does not exist.
+ */
+function gitDidNotAnswer(error: unknown): boolean {
+  const { killed, signal, code } = error as { killed?: boolean; signal?: string | null; code?: unknown };
+  return !!killed || !!signal || (typeof code === 'string' && code !== 'ENOENT');
+}
+
+/** Null when there is no `origin`. Rejects when git did not answer, so the cache does not keep that as "no remote". */
 async function spawnGitRemote(workspacePath: string): Promise<string | null> {
   try {
     const { stdout } = await execFileAsync('git', ['remote', 'get-url', 'origin'], {
@@ -444,8 +461,10 @@ async function spawnGitRemote(workspacePath: string): Promise<string | null> {
       maxBuffer: 1024 * 1024,
     });
     return stdout.trim() || null;
-  } catch {
-    return null;
+  } catch (error) {
+    if (!gitDidNotAnswer(error)) return null;
+    console.warn('[gitUtils] Could not read the git remote:', error instanceof Error ? error.message : error);
+    throw error;
   }
 }
 

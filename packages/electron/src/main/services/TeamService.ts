@@ -1460,7 +1460,7 @@ export async function findTeamForWorkspace(
  * A workspace's team, plus whether a `null` answer is the truth.
  *
  * `complete: false` means the lookup could not be carried out (no session yet,
- * or the team directory fetch failed) -- the caller must treat it as "ask
+ * git did not answer, or the team directory fetch failed) -- the caller must treat it as "ask
  * again later", never as "this workspace has no team". Callers that only act
  * on a match can keep using `findTeamForWorkspace`.
  */
@@ -1478,13 +1478,22 @@ export async function resolveTeamForWorkspace(
     return { team: null, complete: false };
   }
 
-  const remote = precomputedRemote ?? await getGitRemoteIdentities(workspacePath);
+  let remote: GitRemoteIdentities | null = precomputedRemote ?? null;
+  let remoteKnown = true;
+  if (!remote) {
+    try {
+      remote = await getGitRemoteIdentities(workspacePath, { throwOnFailedLookup: true });
+    } catch {
+      remoteKnown = false;
+    }
+  }
   const binding = getLocalOrgBinding(workspacePath);
   if (!remote && !binding) {
     // Nothing to match on is a real answer, not a failed lookup: no remote and
-    // no recorded binding means this workspace cannot belong to a team.
+    // no recorded binding means this workspace cannot belong to a team. Unless
+    // git never answered, in which case there may well be a remote.
     // logger.main.info('[TeamService] findTeamForWorkspace: no git remote for', workspacePath);
-    return { team: null, complete: true };
+    return { team: null, complete: remoteKnown };
   }
 
   const remoteHashes = remoteHashCandidates(remote);
@@ -1520,7 +1529,7 @@ export async function resolveTeamForWorkspace(
     }
     // A miss against a partial directory is not a miss -- the account whose
     // lookup failed may be the one that carries this workspace's team.
-    return { team: null, complete };
+    return { team: null, complete: complete && remoteKnown };
   } catch (err) {
     logger.main.error('[TeamService] findTeamForWorkspace error:', err);
     return { team: null, complete: false };
