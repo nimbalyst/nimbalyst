@@ -101,7 +101,7 @@ Tokens are minted by `mintMcpToken`, are not stored, and stop working when Nimba
 
 `ask_project` starts a top-level session in another project and returns a `requestId` at once. The final response of that turn arrives later as a message in the asking session.
 
-- **Permission.** The asked project's user lists the projects that may ask it in Project Permissions. The list is `agentInboundProjects` in that project's workspace state, one direction per entry, empty by default, and no agent tool writes it. The permission and the project's trust are checked on every question, and the permission again before an answer is sent.
+- **Permission.** The asked project's user lists the projects that may ask it in Project Permissions. The list is `agentInboundProjects` in that project's workspace state, one direction per entry, empty by default, and no agent tool is offered for writing it (see the next section for what can still reach it). The permission and the project's trust are checked on every question, and the permission again before an answer is sent.
 - **What the permission is not.** It is not a sandbox. The new session runs under the asked project's own trust and permission mode, so a question can lead it to do anything an agent there can do.
 - **What goes back.** Only the final response of a turn that a question started. Turns the asked project's user starts in the same session are not sent, though a later answer can draw on them; the session shows a notice that says so.
 - **Follow-ups.** Pass the `requestId`. Only the session that asked first may do this. A follow-up waits for the current turn and is never merged with other queued prompts.
@@ -110,6 +110,13 @@ Tokens are minted by `mintMcpToken`, are not stored, and stop working when Nimba
 - **Who can call it.** Only a `session` principal, so not the `nim` CLI and not OpenCode.
 
 The service is `services/projectAsk/ProjectAskService.ts`. Its state is `projectAsk` in the asked session's metadata.
+
+### What the trust confirmation and the project list do not cover
+
+They guard against mistakes and injected instructions acting through agent tools. They do not contain these agents, which can act as the user:
+
+- **An agent with unrestricted shell access.** It can read other projects, the app's files and the launch token.
+- **An agent with `renderer_eval`**, the extension-dev tool that works only when Nimbalyst runs in development mode. It runs code in the renderer, which can call the permission IPC, so it can change the project list or a project's trust without a confirmation. This is documented, not restricted.
 
 ### Collaborative document comments
 
