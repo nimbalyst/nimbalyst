@@ -467,4 +467,66 @@ describe('QueueDriveService', () => {
     expect(harness.deps.logError).toHaveBeenCalled();
     expect(harness.timerCalls).toHaveLength(1);
   });
+
+  // Allowed at the first attempt, then lost: retries run under other reasons.
+  it('keeps permission to open a closed project across retries, for a question or answer between projects only', async () => {
+    const state = { pending: ['ask'], busy: true, now: 0, openable: true };
+    const createWindow = vi.fn(() => ({ id: 1 }));
+    const resolver = createWorkspaceWindowResolver<{ id: number }>({
+      findWindow: () => null, isDestroyed: () => false, workspaceExists: () => true, createWindow,
+      waitForLoad: async () => { if (!state.openable) throw new Error('did not load'); }, isQuitting: () => false, now: () => state.now, logInfo: vi.fn(), logWarn: vi.fn(),
+    });
+    const dispatch = vi.fn(async () => { state.pending = []; return true; });
+    const harness = createHarness((input) => runQueueDriveAttempt({
+      listPendingIds: async () => [...state.pending],
+      hasPendingProjectAsk: async () => state.pending.includes('ask'),
+      isChainActive: () => false,
+      isSessionBusy: () => state.busy,
+      resolveWindow: (path, allowAutoOpen) => resolver.resolve(path, { allowAutoOpen }),
+      failAllPending: async () => 0,
+      dispatch,
+      logWarn: vi.fn(),
+    }, input));
+    const sweep = async () => { harness.timerCalls[harness.timerCalls.length - 1].fn(); await flush(); };
+
+    await harness.service.drive('s1', '/ws', 'project-ask');
+    expect(createWindow).not.toHaveBeenCalled();
+    state.busy = false;
+    state.openable = false;
+    harness.idleListeners[0].listener();
+    await flush();
+    expect(createWindow).toHaveBeenCalledTimes(1);
+    state.openable = true;
+    state.now += 30_001;
+    await sweep();
+    expect(createWindow).toHaveBeenCalledTimes(2);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+
+    // The user's own prompt in that session keeps waiting for the user.
+    state.pending = ['own'];
+    state.now += 30_001;
+    await harness.service.drive('s1', '/ws', 'renderer-trigger');
+    await sweep();
+    expect(createWindow).toHaveBeenCalledTimes(2);
+
+    // So does a question left over from before a restart: nothing here asked for a drive yet.
+    state.pending = ['ask'];
+    await harness.service.drive('s2', '/ws', 'boot-recovery');
+    await sweep();
+    expect(createWindow).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps that permission when another drive request replaces the project-ask one in flight', async () => {
+    let release = () => {};
+    const attempt = vi.fn<QueueDriveDeps['attempt']>()
+      .mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve({ kind: 'deferred', reason: 'session-busy' }); }))
+      .mockResolvedValue({ kind: 'dispatched' });
+    const { service } = createHarness(attempt);
+    service.requestDrive('s1', '/ws', 'renderer-trigger');
+    service.requestDrive('s1', '/ws', 'project-ask');
+    service.requestDrive('s1', '/ws', 'fifo-continuation');
+    release();
+    await flush();
+    expect(attempt.mock.calls[1][0]).toMatchObject({ reason: 'fifo-continuation', projectAsk: true });
+  });
 });

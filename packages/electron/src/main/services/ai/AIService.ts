@@ -93,7 +93,7 @@ import {
   type DriveReason,
 } from './QueueDriveService';
 import { createWorkspaceWindowResolver } from './resolveWorkspaceWindow';
-import { runQueueDriveAttempt } from './queueDriveAttempt';
+import { isProjectAskPrompt, runQueueDriveAttempt } from './queueDriveAttempt';
 import { wakeParentAfterChildSettle } from './wakeParentAfterChildSettle';
 import { clearStuckRunningState } from './clearStuckRunningState';
 import { publishQueuedPromptsToSync } from './queuedPromptSyncPublisher';
@@ -508,10 +508,12 @@ export class AIService {
     sessionId,
     workspacePath,
     reason,
+    projectAsk,
   }: {
     sessionId: string;
     workspacePath: string;
     reason: DriveReason;
+    projectAsk?: boolean;
   }): Promise<DriveOutcome> {
     const signal = reason === 'held-report' ? this.getQueueDrive().reportSignal(sessionId) : undefined;
     const { getQueuedPromptsStore } = await import('../RepositoryManager');
@@ -535,6 +537,7 @@ export class AIService {
           getSessionStateManager().getSessionState(id)?.status === 'waiting_for_input'
           || hasLiveInteractivePrompt(id),
         isCommitProposalInFlight,
+        hasPendingProjectAsk: async (id) => (await queueStore.listPending(id)).some(isProjectAskPrompt),
         resolveWindow: (path, allowAutoOpen) =>
           this.queueWindowResolver.resolve(path, { allowAutoOpen }),
         failAllPending: async (id, errorMessage) => {
@@ -546,7 +549,7 @@ export class AIService {
           this.tryDispatchNextQueuedPrompt(id, path, window, `queue-drive:${driveReason}`, signal),
         logWarn: (message) => logger.main.warn(message),
       },
-      { sessionId, workspacePath, reason },
+      { sessionId, workspacePath, reason, projectAsk },
     );
   }
 
