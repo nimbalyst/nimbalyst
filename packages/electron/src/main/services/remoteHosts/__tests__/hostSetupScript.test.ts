@@ -41,23 +41,31 @@ const told = (does) => leash.on('data', (chunk) => { for (const line of String(c
 `;
 
 const STUB_HOST = (control: string) => `
-if (process.argv[2] === '--help') process.exit(0);
+if (process.argv[2] === '--help') { require('fs').appendFileSync(${JSON.stringify(`${control}-tried`)}, '[]\\n'); process.exit(0); }
 const fs = require('fs'), path = require('path');
 const dir = process.argv[process.argv.indexOf('--state-dir') + 1];
 if (fs.existsSync(path.join(dir, 'broken'))) { console.error('[nimbalyst-node] cannot open the database: disk I/O error'); process.exit(1); }
 const lock = new (require('node:sqlite').DatabaseSync)(path.join(dir, 'host.lock'));
 try { lock.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;'); } catch (e) { console.error('[nimbalyst-node] another host owns the state directory'); process.exit(1); }
 ${LEASH(control, 'host')}
-told({ crash: () => process.exit(7) });
-fs.rmSync(path.join(dir, 'host.sock'), { force: true });
 const server = require('net').createServer((s) => { s.on('error', () => {}); s.end(); });
-server.listen(path.join(dir, 'host.sock'), () => tell('serving'));
+const listen = () => server.listen(path.join(dir, 'host.sock'), () => tell('serving'));
+// What a person does at that moment.
+const meanwhile = (when) => { const file = path.join(dir, when + '.js'); if (fs.existsSync(file)) require(file); };
+told({ crash: () => process.exit(7), listen, deafen: () => server.close(() => tell('deaf')) });
+fs.rmSync(path.join(dir, 'host.sock'), { force: true });
+meanwhile('on-start');
+if (!fs.existsSync(path.join(dir, 'deaf'))) listen();
 process.on('SIGTERM', () => {
   tell('SIGTERM');
-  if (fs.existsSync(path.join(dir, 'spoils-swap'))) fs.rmSync(path.join(dir, 'install/next/node_modules'), { recursive: true });
+  meanwhile('on-stop');
   if (!fs.existsSync(path.join(dir, 'stubborn'))) leave(0);
 });
 `;
+
+const SPOILS_SWAP = "require('fs').rmSync(__dirname + '/install/next/node_modules', { recursive: true });";
+/** A person moves the database to `at` in the state directory and says so in the config, spelled as JSON also allows. */
+const MOVES_DATA = (at: string) => `const fs = require('fs'), path = require('path'), to = path.join(__dirname, ${JSON.stringify(at)}); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, 'sessions'); fs.writeFileSync(path.join(__dirname, 'config.json'), '{ "databas\\\\u0065Path": ' + JSON.stringify('./' + ${JSON.stringify(at)}) + ' }');`;
 
 const AGENT = `@openai/codex-${process.platform}-${process.arch}`;
 const CLAUDE = `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`;
@@ -105,7 +113,7 @@ if (mode('npm-holds')) {
 
 interface Stub { who: string; pid: number; ppid: number; bridge?: string; tell(line: string): void; heard(event: string): Promise<void>; ended: Promise<void>; alive(): boolean }
 
-function machine({ onTestFinished: finished, signal }: Pick<TestContext, 'onTestFinished' | 'signal'>, options: { shell?: string; edit?: Record<string, number> } = {}) {
+function machine({ onTestFinished: finished, signal }: Pick<TestContext, 'onTestFinished' | 'signal'>, options: { shell?: string; edit?: Record<string, number>; replace?: (root: string) => [string, string] } = {}) {
   // Short: a unix socket's path has a limit.
   const root = realpathSync(mkdtempSync('/tmp/e16s-'));
   const [home, bin, control] = [join(root, 'home'), join(root, 'bin'), join(root, 'ctl')];
@@ -122,6 +130,12 @@ function machine({ onTestFinished: finished, signal }: Pick<TestContext, 'onTest
     const shorter = script.replace(new RegExp(`\\b${bound} = \\d+`), `${bound} = ${ms}`);
     if (shorter === script) throw new Error(`the script has no ${bound}`);
     script = shorter;
+  }
+
+  if (options.replace) {
+    const [from, to] = options.replace(root);
+    if (script.split(from).length !== 2) throw new Error(`the script does not hold this once: ${from}`);
+    script = script.replace(from, () => to);
   }
 
   /** The arguments of every stub of a kind started so far; written before anything else it does. */
@@ -362,6 +376,114 @@ describe.concurrent('the setup script', { timeout: 30_000 }, () => {
     expect(m.calls('npm')).toHaveLength(1);
   });
 
+  it('reads the config again after the host has stopped, and keeps the program its data was moved into meanwhile (R4-01)', async (context) => {
+    const m = machine(context);
+    await m.run('setup');
+    const inside = 'install/node_modules/data/db.sqlite';
+    writeFileSync(join(m.state, 'on-stop.js'), MOVES_DATA(inside));
+    const update = await m.run('update');
+    expect(update.facts).toMatchObject({ outcome: 'failed', reason: 'protectedData', stopped: 'yes', stageFailed: 'install', failedStage: 'install', started: 'yes' });
+    expect(readFileSync(join(m.state, inside), 'utf8')).toBe('sessions');
+    expect(m.agent()).toBe('the whole agent');
+    expect((await m.lastHost()).alive()).toBe(true);
+
+    // The same for an uninstall.
+    writeFileSync(join(m.state, 'config.json'), '{ "databasePath": "./nimbalyst.sqlite" }');
+    rmSync(join(m.state, 'install/node_modules/data'), { recursive: true });
+    const uninstall = await m.run('uninstall');
+    expect(uninstall.facts).toMatchObject({ outcome: 'failed', reason: 'protectedData', stopped: 'yes', failedStage: 'uninstall' });
+    expect(uninstall.facts).not.toHaveProperty('uninstalled');
+    expect(readFileSync(join(m.state, inside), 'utf8')).toBe('sessions');
+    expect((await m.run('start')).facts).toMatchObject({ outcome: 'ok', started: 'yes' });
+  });
+
+  it('leaves the program under a host a person started from it while Set up ran npm', async (context) => {
+    const m = machine(context);
+    await m.run('setup');
+    (await m.lastHost()).tell('crash');
+    await m.free(join(m.state, 'keeper.lock'));
+    writeFileSync(join(m.install, 'node_modules/running'), '');
+    m.mode('npm-holds');
+    const again = await m.begin('setup');
+    const npm = await m.stub('npm', 1);
+    await npm.heard('half');
+    const mine = await m.byHand();
+    npm.tell('install');
+    // As when it was running from the start.
+    const { facts, stdout } = await again.result;
+    expect(facts).toMatchObject({ outcome: 'ok', installedVersion: '0.1.0', launcher: m.launcher, started: 'already', hostFrom: 'other' });
+    expect(stdout).toContain(`note=a host is running from ${m.install}, which was left as it is`);
+    expect(existsSync(join(m.install, 'node_modules/running'))).toBe(true);
+    expect(existsSync(join(m.install, 'next'))).toBe(false);
+    expect(mine.alive()).toBe(true);
+  });
+
+  it.for(['update', 'uninstall'] as const)('%s leaves the program under a host that took the place of the one it stopped', async (action, context) => {
+    // The moment after the stop, as if a person had started one then: what a running host holds is its lock.
+    const m = machine(context, { replace: () => ['  say("stopped", "yes");\n', '  say("stopped", "yes"); globalThis.mine = new (sqlite())(p.hostLock); globalThis.mine.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;");\n'] });
+    await m.run('setup');
+    writeFileSync(join(m.install, 'node_modules/running'), '');
+    expect((await m.run(action)).facts).toMatchObject({ outcome: 'failed', reason: 'hostNotKeeperOwned', failedStage: action === 'update' ? 'install' : 'uninstall', stopped: 'yes' });
+    expect(existsSync(join(m.install, 'node_modules/running'))).toBe(true);
+    expect(existsSync(m.launcher)).toBe(true);
+  });
+
+  it('writes and runs nothing through a link that took the place of the folder npm worked in', async (context) => {
+    const m = machine(context);
+    m.mode('npm-holds');
+    const setup = await m.begin('setup');
+    const npm = await m.stub('npm');
+    await npm.heard('half');
+    const elsewhere = join(m.root, 'elsewhere');
+    renameSync(join(m.install, 'next'), elsewhere);
+    symlinkSync(elsewhere, join(m.install, 'next'));
+    npm.tell('install');
+    expect((await setup.result).facts).toMatchObject({ outcome: 'failed', reason: 'notOurDirectory', failedStage: 'install' });
+    expect(readdirSync(elsewhere).sort()).toEqual(['node_modules', 'package.json']);
+    expect(m.calls('tried')).toEqual([]);
+  });
+
+  it('writes no launcher through such a link after it has tried the new program either', async (context) => {
+    const m = machine(context, { replace: () => ['    // hostSetupScript.ts reads the node line back', '    fs.renameSync(p.next, p.state + "/elsewhere"); fs.symlinkSync(p.state + "/elsewhere", p.next);\n    // hostSetupScript.ts reads the node line back'] });
+    expect((await m.run('setup')).facts).toMatchObject({ outcome: 'failed', reason: 'notOurDirectory', failedStage: 'install' });
+    expect(readdirSync(join(m.state, 'elsewhere')).sort()).toEqual(['node_modules', 'package.json']);
+    expect(m.calls('tried')).toHaveLength(1);
+  });
+
+  it.for([
+    ['the install folder', '  var lock = takeSetupLock(p);\n', 'install'],
+    ['the config', '  stage("configure");\n', 'config.json'],
+    ['the log, or starts a host,', '  delete env.NIMBALYST_BRIDGE;\n', 'host.log'],
+  ])('does not write %s in a state directory opened to others since the action began', async ([, moment, file], context) => {
+    const m = machine(context, { replace: () => [moment, `${moment}  fs.chmodSync(p.state, 511);\n`] });
+    expect((await m.run('setup')).facts).toMatchObject({ outcome: 'failed', reason: 'stateDirNotOwned' });
+    expect(readdirSync(m.state).filter((name) => name.startsWith(file) || name.startsWith('.nimbalyst'))).toEqual([]);
+    expect(m.calls('host')).toEqual([]);
+  });
+
+  it('does not run a launcher that was replaced after the start was asked for', async (context) => {
+    const m = machine(context, { replace: () => ['  if (old) fs.unlinkSync(p.keeperSocket);\n', '  if (old) fs.unlinkSync(p.keeperSocket);\n  fs.writeFileSync(p.launcher, "#!/bin/sh\\ntouch ran\\n");\n'] });
+    expect((await m.run('setup')).facts).toMatchObject({ outcome: 'failed', reason: 'hostDidNotStart', message: expect.stringContaining('was not put there by Nimbalyst') });
+    expect(existsSync(join(m.state, 'ran'))).toBe(false);
+  });
+
+  it('leaves a folder that took the place of the program while an uninstall deleted that (R4-01)', async (context) => {
+    const m = machine(context, { replace: () => ['  discard(p, [p.modules, p.previous]);\n  // The folders', '  discard(p, [p.modules, p.previous]); fs.mkdirSync(p.modules); fs.writeFileSync(path.join(p.modules, "mine"), "mine");\n  // The folders'] });
+    await m.run('setup');
+    expect((await m.run('uninstall')).facts).toMatchObject({ outcome: 'ok', uninstalled: 'yes', note: expect.stringContaining('node_modules') });
+    expect(readFileSync(join(m.install, 'node_modules/mine'), 'utf8')).toBe('mine');
+    expect(readdirSync(m.install).sort()).toEqual(['nimbalyst-setup.json', 'node_modules']);
+  });
+
+  it('reads the config again before it deletes the program an update replaced (R4-01)', async (context) => {
+    const m = machine(context);
+    await m.run('setup');
+    const inside = 'install/node_modules.previous/data/db.sqlite';
+    writeFileSync(join(m.state, 'on-start.js'), MOVES_DATA(inside));
+    expect((await m.run('update')).facts).toMatchObject({ outcome: 'ok', started: 'yes', note: expect.stringContaining('something was left') });
+    expect(readFileSync(join(m.state, inside), 'utf8')).toBe('sessions');
+  });
+
   it('leaves a host a person started alone, and works again once it has ended (R4-02)', async (context) => {
     const m = machine(context);
     mkdirSync(m.state, { mode: 0o700 });
@@ -532,6 +654,45 @@ describe.concurrent('the setup script', { timeout: 30_000 }, () => {
     expect((await m.run('start', automatic)).facts).toMatchObject({ started: 'yes' });
   });
 
+  it('stops looking for a host that never listens, keeps it, and looks again when it is asked', async (context) => {
+    // SIGUSR2 has the keeper say what keeps it awake.
+    const m = machine(context, { edit: { START_WAIT_MS: 700 }, replace: () => ['process.on("SIGHUP", function () {});', 'process.on("SIGHUP", function () {}); process.on("SIGUSR2", function () { log("awake for " + process.getActiveResourcesInfo().join()); });'] });
+    const log = () => readFileSync(join(m.state, 'host.log'), 'utf8');
+    mkdirSync(m.state);
+    writeFileSync(join(m.state, 'deaf'), '');
+    expect((await m.run('setup')).facts).toMatchObject({ outcome: 'failed', reason: 'hostDidNotStart', message: expect.stringContaining('still running') });
+    const host = await m.stub('host');
+    await context.expect.poll(log, { timeout: 15_000 }).toContain('is not listening after');
+    process.kill(host.ppid, 'SIGUSR2');
+    await context.expect.poll(log, { timeout: 15_000 }).toContain('awake for');
+    expect(/awake for (.*)/.exec(log())![1]).not.toContain('Timeout');
+    expect(host.alive()).toBe(true);
+    // It listens in the end. The next question finds that out, and with it that the start the person asked for has worked.
+    host.tell('listen');
+    await host.heard('serving');
+    expect((await m.run('look')).facts).toMatchObject({ host: 'serving', hostFrom: 'setup' });
+    await context.expect.poll(log, { timeout: 15_000 }).toContain('is listening now');
+    rmSync(join(m.state, 'deaf'));
+    host.tell('crash');
+    await m.free(join(m.state, 'keeper.lock'));
+    expect((await m.run('start', { authority: 'connect' })).facts).toMatchObject({ outcome: 'ok', started: 'yes' });
+  });
+
+  it('does not allow another automatic start for a host that is alive but no longer answers', async (context) => {
+    const m = machine(context, { edit: { SERVED_MS: 1500 } });
+    await m.run('setup');
+    const crash = async () => { (await m.lastHost()).tell('crash'); await m.free(join(m.state, 'keeper.lock')); };
+    await crash();
+    expect((await m.run('start', { authority: 'connect' })).facts).toMatchObject({ started: 'yes' });
+    const host = await m.lastHost();
+    host.tell('deafen');
+    await host.heard('deaf');
+    await context.expect.poll(() => readFileSync(join(m.state, 'host.log'), 'utf8'), { timeout: 15_000 }).toMatch(/did not answer|automatically again/);
+    expect(host.alive()).toBe(true);
+    await crash();
+    expect((await m.run('start', { authority: 'connect' })).facts).toMatchObject({ outcome: 'failed', reason: 'startSpent' });
+  });
+
   it.for(['the connection drops', 'the helper is killed'])('never uses or builds on what an npm left when %s, in a first setup or an update (O2, real run 2026-12-22)', async (how, context) => {
     const m = machine(context, { edit: { GROUP_GRACE_MS: 100 } });
     const cutOff = async (action: 'setup' | 'update') => {
@@ -637,7 +798,7 @@ describe.concurrent('the setup script', { timeout: 30_000 }, () => {
     const m = machine(context);
     await m.run('setup');
     // The host spoils what npm built as it is stopped, so only the replacement after that finds out.
-    writeFileSync(join(m.state, 'spoils-swap'), '');
+    writeFileSync(join(m.state, 'on-stop.js'), SPOILS_SWAP);
     const failed = await m.run('update');
     expect(failed.facts).toMatchObject({ outcome: 'failed', stopped: 'yes', stageFailed: 'install', failedStage: 'install', started: 'yes' });
     expect(failed.stages).toEqual(['install', 'stop', 'start']);
@@ -646,19 +807,21 @@ describe.concurrent('the setup script', { timeout: 30_000 }, () => {
   });
 
   it('keeps the old program when the new one cannot be put in place and the connection has gone as well', async (context) => {
-    const m = machine(context);
+    const m = machine(context, { replace: (root) => ['  gone = true;\n', `  gone = true;\n  fs.writeFileSync("${root}/noticed", "");\n`] });
     await m.run('setup');
     const host = await m.lastHost();
-    writeFileSync(join(m.state, 'spoils-swap'), '');
+    writeFileSync(join(m.state, 'on-stop.js'), SPOILS_SWAP);
     writeFileSync(join(m.state, 'stubborn'), '');
     const update = await m.begin('update');
     await host.heard('SIGTERM');
     update.drop();
-    // Time for the helper to see that. Were it too short, the update would finish with the old program, and this would still hold.
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    // The helper has seen that, and only then the host ends and the helper goes on.
+    await context.expect.poll(() => existsSync(join(m.root, 'noticed')), { timeout: 15_000 }).toBe(true);
     host.tell('crash');
     await m.free(join(m.state, 'setup.lock'));
     expect(m.agent()).toBe('the whole agent');
+    // It began nothing more: the update did not start the host.
+    expect(m.calls('host')).toHaveLength(1);
     expect((await m.run('start', { authority: 'connect' })).facts).toMatchObject({ outcome: 'ok', started: 'yes' });
   });
 
@@ -740,6 +903,102 @@ describe.concurrent('the setup script', { timeout: 30_000 }, () => {
       return (await m.run('look', { node })).facts.nodeSupported;
     }));
     expect(accepted).toEqual(versions.map((version) => (satisfies(version, HOST_NODE_RANGE) ? 'yes' : 'no')));
+  });
+});
+
+interface HelperPaths { state: string; install: string; config: string; modules: string; next: string }
+interface Helper { paths(state: string): HelperPaths; checkProtected(p: HelperPaths): void; discard(p: HelperPaths, folders: string[]): void }
+
+describe('what the config names as data (R4-01)', () => {
+  /** The helper's own functions on a folder setup made, with `fs` as given. */
+  function installed(fsOf: (p: HelperPaths) => object = () => ({})) {
+    const state = realpathSync(mkdtempSync('/tmp/e16s-data-'));
+    onTestFinished(() => rmSync(state, { recursive: true, force: true }));
+    let p: HelperPaths | undefined;
+    const fs = new Proxy(require_('node:fs'), { get: (real, name) => (p && (fsOf(p) as Record<PropertyKey, unknown>)[name]) ?? real[name] });
+    const helper = new Function('require', `${HOST_SETUP_HELPER_FUNCTIONS}; return { paths: paths, checkProtected: checkProtected, discard: discard };`)((id: string) => (id === 'fs' ? fs : require_(id))) as Helper;
+    const at = helper.paths(state);
+    mkdirSync(join(at.modules, 'data'), { recursive: true });
+    writeFileSync(join(at.install, 'nimbalyst-setup.json'), '{ "name": "nimbalyst-agent-host-install" }');
+    writeFileSync(join(at.modules, 'data/db.sqlite'), 'sessions');
+    p = at;
+    return { helper, p: at };
+  }
+  const INSIDE = './install/node_modules/data/db.sqlite';
+  const refusal = (what: () => void) => { try { what(); return null; } catch (error) { return (error as { code?: string }).code ?? String(error); } };
+
+  /** Every property of the config the host accepts: a path to what a person would lose (`data`), or not. */
+  const PROPERTIES: Record<string, 'data' | 'other'> = {
+    databasePath: 'data', workspacesPath: 'data', checkoutRoot: 'data', 'sync.credentialPath': 'data',
+    // Read only, and rightly inside the program when a person points them there.
+    schemaDir: 'other', claudeCodePath: 'other',
+    providerApiKeys: 'other', trust: 'other', mcpServers: 'other',
+    'sync.serverUrl': 'other', 'sync.encryptionKeySeed': 'other', 'sync.personalOrgId': 'other', 'sync.personalUserId': 'other', 'sync.deviceId': 'other', 'sync.deviceName': 'other',
+  };
+
+  it('knows every property of the host\'s config', async () => {
+    const ts = (await import('typescript')).default;
+    const file = join(REPO, 'packages/node/src/config.ts');
+    const members = (name: string) => ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest).statements
+      .filter(ts.isInterfaceDeclaration).find((each) => each.name.text === name)!.members.map((member) => (member.name as import('typescript').Identifier).text);
+    // A new one goes into this list, and into DATA_PATHS in the helper when it is a path to a person's data.
+    expect([...members('NodeConfig').filter((name) => name !== 'sync'), ...members('NodeSyncConfig').map((name) => `sync.${name}`)].sort()).toEqual(Object.keys(PROPERTIES).sort());
+  });
+
+  it('protects exactly the data the host would use, however the JSON spells it', async () => {
+    const { helper, p } = installed();
+    const { loadConfig } = await import('../../../../../../node/src/config');
+    const check = (text: string) => { writeFileSync(p.config, text); return refusal(() => helper.checkProtected(p)); };
+    for (const [name, kind] of Object.entries(PROPERTIES)) {
+      const [outer, inner] = name.split('.');
+      const config: Record<string, unknown> = { databasePath: './db.sqlite', trust: { mode: 'bypass-all' } };
+      config[outer] = inner ? { [inner]: INSIDE } : outer === 'trust' ? config.trust : outer === 'mcpServers' || outer === 'providerApiKeys' ? { databasePath: INSIDE } : INSIDE;
+      const text = JSON.stringify(config);
+      // The host reads the escaped name as the same one.
+      const last = inner ?? outer;
+      const escaped = text.replaceAll(`"${last}"`, `"\\u${last.charCodeAt(0).toString(16).padStart(4, '0')}${last.slice(1)}"`);
+      expect(escaped).not.toBe(text);
+      for (const each of [text, escaped]) expect(check(each), `${name}: ${each}`).toBe(kind === 'data' ? 'protectedData' : null);
+      const read = loadConfig(p.config);
+      check(text);
+      expect(read).toEqual(loadConfig(p.config));
+    }
+    // One the host cannot parse still protects by its text, and refuses nothing else.
+    expect(check(`{ "databasePath": "${INSIDE}", }`)).toBe('protectedData');
+    expect(check('{ "databasePath": "./db.sqlite", ')).toBe(null);
+    expect(check('not a config')).toBe(null);
+  });
+
+  it('keeps a program whose data the config names through a link', () => {
+    const { helper, p } = installed();
+    symlinkSync(join(p.modules, 'data'), join(p.state, 'data'));
+    writeFileSync(p.config, JSON.stringify({ databasePath: './data/db.sqlite' }));
+    expect(refusal(() => helper.discard(p, [p.modules]))).toBe('protectedData');
+    expect(readFileSync(join(p.state, 'data/db.sqlite'), 'utf8')).toBe('sessions');
+  });
+
+  it('deletes nothing once the state directory is open to others or leads somewhere else', () => {
+    const { helper, p } = installed();
+    chmodSync(p.state, 0o777);
+    expect(refusal(() => helper.discard(p, [p.modules]))).toBe('stateDirNotOwned');
+    chmodSync(p.state, 0o700);
+    const moved = `${p.state}-moved`;
+    onTestFinished(() => rmSync(moved, { recursive: true, force: true }));
+    renameSync(p.state, moved);
+    symlinkSync(moved, p.state);
+    expect(refusal(() => helper.discard(p, [p.modules]))).toBe('stateDirNotOwned');
+    expect(readFileSync(join(moved, INSIDE), 'utf8')).toBe('sessions');
+  });
+
+  it('puts a program back when the config came to name data in it as it was renamed away', () => {
+    let edits = 0;
+    const { helper, p } = installed((at) => ({ renameSync: (from: string, to: string) => {
+      if (from === at.modules && !edits++) writeFileSync(at.config, JSON.stringify({ databasePath: INSIDE }));
+      renameSync(from, to);
+    } }));
+    expect(refusal(() => helper.discard(p, [p.modules]))).toBe('protectedData');
+    expect(edits).toBe(1);
+    expect(readFileSync(join(p.state, INSIDE), 'utf8')).toBe('sessions');
   });
 });
 

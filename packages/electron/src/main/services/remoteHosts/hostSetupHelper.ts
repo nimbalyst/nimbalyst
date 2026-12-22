@@ -6,12 +6,15 @@
  * gives: a bundler may rename or inject helpers inside compiled functions. It
  * holds no backtick and no `${`.
  *
- * Every right to change something is held, never inferred from what was seen:
+ * Every right to change something is held, or read again right before the
+ * change with nothing awaited in between, never kept from before a wait:
  *
  * - The machine. The state directory is resolved first, so every spelling of it
  *   is one directory. An action that changes anything holds an exclusive
- *   SQLite lock on `<state>/setup.lock` from before its first change until all
- *   the work it started has ended. The lock is the kernel's, on this process.
+ *   SQLite lock on `<state>/setup.lock` from before its first change, and ends
+ *   only when all the work it started has. The lock is the kernel's, on this
+ *   process, and goes with it: when this process is killed, what makes later
+ *   actions wait for the npm it left is the record described next, not the lock.
  * - npm. It runs in a process group led by `supervisedProcess.ts`'s own
  *   supervisor, a live child of this process joined to it by a pipe. A lost
  *   connection, a signal or the time limit ends that group through the child;
@@ -36,14 +39,17 @@
  * - Files. Setup writes in `<state>/install`, a folder it makes complete with
  *   its manifest and renames into place, so one without the manifest is someone
  *   else's. What it deletes is the list in `parts`, each checked by type and
- *   owner without following a link, and never with a file the config names as
- *   data inside. Outside `install` it writes only the state directory itself,
- *   a missing `config.json`, `host.log`, the two locks and the keeper's socket.
+ *   owner without following a link, and never with a path the config names as
+ *   data (`DATA_PATHS`) inside. That is read from the config as the host reads
+ *   it, again right before each rename or deletion, since a person can edit the
+ *   config during any wait. Outside `install` it writes only the state
+ *   directory itself, a missing `config.json`, `host.log`, the two locks and
+ *   the keeper's socket.
  *
  * Automatic starts: the keeper writes a note in `keeper.lock` before it starts
  * a host. An automatic start that finds one from this boot does nothing
  * (`startSpent`). The note goes when a start the person asked for has the host
- * listening, or when a host started automatically has listened for five minutes.
+ * listening, or when a host started automatically is listening five minutes later.
  */
 import { SUPERVISOR_SOURCE } from '@nimbalyst/runtime/ai/server/protocols/supervisedProcess';
 
@@ -116,7 +122,7 @@ function paths(real) {
 // ---- Files ----
 
 function readJson(file) { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch (e) { return null; } }
-function notOurs(file) { fail("notOurDirectory", file + " was not put there by Nimbalyst setup. Nothing was changed. Move it somewhere else to set up a host here."); }
+function notOurs(file) { fail("notOurDirectory", file + " was not put there by Nimbalyst setup, so it was left as it is. Move it somewhere else to set up a host here."); }
 // False when there is no install folder. Fails when it, or a part of it, is not what setup put there.
 function checkInstall(p) {
   var uid = process.getuid();
@@ -135,19 +141,41 @@ function resolved(file) {
   try { return fs.realpathSync.native(file); }
   catch (e) { return path.dirname(file) === file ? file : path.join(resolved(path.dirname(file)), path.basename(file)); }
 }
-// The config's data must not be in what npm rewrites or uninstall deletes. Read as text, so a config with a mistake in it still protects.
+// The properties of the config that hold a path the host writes to or reads a person's data from. A test compares them with the host's config.ts.
+var DATA_PATHS = [["databasePath"], ["workspacesPath"], ["checkoutRoot"], ["sync", "credentialPath"]];
+// [name, path] of each, as the host reads them. The host refuses a config that is no JSON object, so what its text seems to name counts then.
+function dataPaths(text) {
+  var config = null, named = [];
+  try { config = JSON.parse(text); } catch (e) { /* read as text below */ }
+  if (config && typeof config === "object" && !Array.isArray(config)) {
+    DATA_PATHS.forEach(function (keys) {
+      var value = keys.reduce(function (at, key) { return at && at[key]; }, config);
+      if (typeof value === "string" && value) named.push([keys.join("."), value]);
+    });
+    return named;
+  }
+  var names = DATA_PATHS.map(function (keys) { return keys[keys.length - 1]; }).join("|"), pair = new RegExp('"(' + names + ')"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")', "g"), found;
+  while ((found = pair.exec(text))) { try { named.push([found[1], JSON.parse(found[2])]); } catch (e) { /* no string */ } }
+  return named;
+}
+// Fails when data the config names is in what npm rewrites or uninstall deletes.
 function checkProtected(p) {
   if (!lstat(p.config)) return;
-  var text = fs.readFileSync(p.config, "utf8"), named = /"(databasePath|workspacesPath|credentialPath)"\s*:\s*("(?:[^"\\]|\\.)*")/g, found;
-  while ((found = named.exec(text))) {
-    var value;
-    try { value = JSON.parse(found[2]); } catch (e) { continue; }
-    var file = resolved(path.resolve(p.state, value));
+  dataPaths(fs.readFileSync(p.config, "utf8")).forEach(function (data) {
+    var file = resolved(path.resolve(p.state, data[1]));
     p.parts.concat(p.manifest).forEach(function (part) {
       var real = resolved(part);
-      if (file === real || file.indexOf(real + path.sep) === 0) fail("protectedData", "The " + found[1] + " in " + p.config + " is inside " + part + ", which belongs to the installed program. Nothing was changed. Move it out of there first.");
+      if (file === real || file.indexOf(real + path.sep) === 0) fail("protectedData", "The " + data[0] + " in " + p.config + " is inside " + part + ", which belongs to the installed program, so the program was left as it is. Move it out of there first.");
     });
-  }
+  });
+}
+// Fails when the state directory is no longer the one, or no longer as private, as when this action began.
+function sameDir(p) { if (checkedDir(p.state) !== p.state) fail("stateDirNotOwned", p.state + " leads somewhere else now."); }
+// What allows a rename or deletion of the program. Asked right before it, never kept across a wait.
+function mayChange(p) {
+  sameDir(p);
+  if (!checkInstall(p)) fail("notInstalled", "There is no " + p.install + " any more.");
+  checkProtected(p);
 }
 function programIn(modules) { return path.join(modules, PACKAGE, "dist", "bin", "nimbalyst-node.js"); }
 function versionIn(modules) {
@@ -155,6 +183,9 @@ function versionIn(modules) {
   return manifest && manifest.name === PACKAGE && fs.existsSync(programIn(modules)) ? String(manifest.version) : null;
 }
 function installedVersion(p) { return versionIn(p.modules); }
+// Whether a host can be running from what is installed: one is starting or running in this state directory, and there is something to run.
+function inUse(p) { return !!installedVersion(p) && (lockHeld(p.keeperLock) || lockHeld(p.hostLock)); }
+function notKept(p) { fail("hostNotKeeperOwned", "The host running in " + p.state + " is not under the control of Nimbalyst on that machine, so it was left running and nothing was changed. Try again after it has ended."); }
 // The agents whose package for this machine, by the names the host looks for, is not there. npm leaves an optional package out without failing when it cannot get it.
 function missingAgents(modules) {
   var host = path.join(modules, PACKAGE, "node_modules");
@@ -166,16 +197,27 @@ function missingAgents(modules) {
     });
   }).map(function (agent) { return agent[0]; });
 }
-// Deletes npm's own folder, and these with it: each is renamed into it first, so nothing half deleted keeps its name.
+// Deletes npm's own folder, and these with it: each is renamed into it first, so nothing half deleted keeps its name and
+// nothing can be put into it by that name any more. The config is read once more after that; if it now names data in there, all go back.
 function discard(p, folders) {
-  folders.filter(lstat).forEach(function (folder) {
-    if (!lstat(p.next)) fs.mkdirSync(p.next, { mode: 448 });
-    fs.renameSync(folder, path.join(fs.mkdtempSync(path.join(p.next, "old-")), "node_modules"));
-  });
+  var moved = [];
+  try {
+    folders.filter(lstat).forEach(function (folder) {
+      mayChange(p);
+      if (!lstat(p.next)) fs.mkdirSync(p.next, { mode: 448 });
+      var aside = path.join(fs.mkdtempSync(path.join(p.next, "old-")), "node_modules");
+      fs.renameSync(folder, aside);
+      moved.push([aside, folder]);
+    });
+    mayChange(p);
+  } catch (e) {
+    moved.forEach(function (move) { fs.renameSync(move[0], move[1]); });
+    throw e;
+  }
   fs.rmSync(p.next, { recursive: true, force: true, maxRetries: 3 });
 }
 // The same where another failure is what gets reported. What is not clearly setup's stays; the next install deletes it if it can. Never the only program there is.
-function tidy(p, folders) { try { checkInstall(p); checkProtected(p); settleProgram(p); discard(p, folders); } catch (e) { say("note", "something was left in " + p.install + ": " + e.message); } }
+function tidy(p, folders) { try { mayChange(p); settleProgram(p); discard(p, folders); } catch (e) { say("note", "something was left in " + p.install + ": " + e.message); } }
 // A replacement cut between its two renames: the program before it is whole and goes back.
 function settleProgram(p) { if (lstat(p.previous) && !lstat(p.modules)) fs.renameSync(p.previous, p.modules); }
 
@@ -314,6 +356,7 @@ async function runOwned(lock, command, args, options) {
 // ---- Steps ----
 
 function makeInstall(p) {
+  sameDir(p);
   var made = fs.mkdtempSync(path.join(p.state, ".nimbalyst-install-"));
   fs.writeFileSync(path.join(made, path.basename(p.manifest)), JSON.stringify({ name: MANIFEST_NAME, format: 1 }) + "\n", { flag: "wx" });
   fs.writeFileSync(path.join(made, "package.json"), JSON.stringify({ name: MANIFEST_NAME, private: true }) + "\n", { flag: "wx" });
@@ -325,6 +368,7 @@ function makeInstall(p) {
 async function build(p, lock, node, npm, spec) {
   if (!npm) fail("noNpm", "There is no npm next to " + node + " or on the PATH ssh commands get.");
   if (!lstat(p.install)) makeInstall(p);
+  mayChange(p);
   settleProgram(p);
   discard(p, [p.previous]);
   fs.mkdirSync(p.next, { mode: 448 });
@@ -334,6 +378,7 @@ async function build(p, lock, node, npm, spec) {
   try {
     // No dependency has an install script the host needs. npm writes to stderr only here, so nothing it prints reads as this script talking.
     await runOwned(lock, npm, ["install", "--prefix", p.next, "--global=false", "--install-strategy=hoisted", "--include=optional", "--ignore-scripts", "--no-fund", "--no-audit", "--loglevel=http", "--", spec], { cwd: p.next, env: env });
+    mayChange(p);
     if (!versionIn(p.nextModules)) fail("installIncomplete", "npm finished, but the host is not in what it installed.");
     var check = cp.spawnSync(node, [programIn(p.nextModules), "--help"], { encoding: "utf8", timeout: CHECK_MS, stdio: ["ignore", "ignore", "pipe"] });
     if (check.error || check.status !== 0) {
@@ -341,7 +386,8 @@ async function build(p, lock, node, npm, spec) {
       fail("installIncomplete", "The installed program does not run: " + (check.error ? check.error.message : check.signal || "code " + check.status) + ".");
     }
     // hostSetupScript.ts reads the node line back, for the next action on this machine.
-    fs.writeFileSync(p.nextLauncher, "#!/bin/sh\n" + LAUNCHER_MARK + "\n# node=" + node + "\nexec " + quote(node) + " " + quote(programIn(p.modules)) + " \"$@\"\n", { mode: 448 });
+    mayChange(p);
+    fs.writeFileSync(p.nextLauncher, "#!/bin/sh\n" + LAUNCHER_MARK + "\n# node=" + node + "\nexec " + quote(node) + " " + quote(programIn(p.modules)) + " \"$@\"\n", { flag: "wx", mode: 448 });
   } catch (e) {
     // Unless something of npm still writes there: then the next install does it.
     if (!lock.prepare("SELECT id FROM work").get()) tidy(p, []);
@@ -350,7 +396,8 @@ async function build(p, lock, node, npm, spec) {
 }
 // Puts what build made in place, by renames alone. The program before it stays in node_modules.previous for the caller to delete.
 function swap(p) {
-  checkInstall(p);
+  mayChange(p);
+  if (inUse(p)) notKept(p);
   if (lstat(p.modules)) fs.renameSync(p.modules, p.previous);
   fs.renameSync(p.nextModules, p.modules);
   fs.renameSync(p.nextLauncher, p.launcher);
@@ -370,6 +417,7 @@ function sayInstalled(p) {
 function configure(p) {
   stage("configure");
   if (lstat(p.config)) { say("config", "kept"); return; }
+  sameDir(p);
   fs.writeFileSync(p.config, "{ \"databasePath\": \"./nimbalyst.sqlite\", \"trust\": { \"mode\": \"bypass-all\" } }\n", { flag: "wx", mode: 384 });
   say("config", "written");
 }
@@ -407,7 +455,7 @@ async function kept(p) {
     if (tries === 4) fail("hostDidNotStop", "The process that runs the host in " + p.state + " did not answer. Nothing was changed.");
     await sleep(250);
   }
-  if (await serving(p) || lockHeld(p.hostLock)) fail("hostNotKeeperOwned", "The host running in " + p.state + " is not under the control of Nimbalyst on that machine, so it was left running and nothing was changed. Try again after it has ended.");
+  if (await serving(p) || lockHeld(p.hostLock)) notKept(p);
   return false;
 }
 
@@ -433,6 +481,7 @@ function printLog(p, from) {
 function launchKeeper(p, authority) {
   var env = Object.assign({}, process.env);
   delete env.NIMBALYST_BRIDGE;
+  sameDir(p);
   var log = fs.openSync(p.log, "a", 384);
   // detached: libuv calls setsid() in the child, on Linux and macOS alike, so the keeper leads a session of its own
   // with no terminal and is not in the ssh session. Nothing of the ssh connection stays open in it.
@@ -498,18 +547,26 @@ async function look(dir) {
 }
 
 async function setup(p, lock, node, npm, spec) {
+  // A running program must not be replaced, and setup says it interrupts nothing: that install is used as it is.
+  async function leftRunning() {
+    var live = await serving(p);
+    if (!checkInstall(p) || !installedVersion(p) || !lstat(p.launcher) || !(live || inUse(p))) return false;
+    say("note", "a host is running from " + p.install + ", which was left as it is");
+    sayInstalled(p);
+    return true;
+  }
   stage("install");
   var there = checkInstall(p);
   checkProtected(p);
   if (there) settleProgram(p);
-  // A running program must not be replaced, and setup says it interrupts nothing: that install is used as it is.
-  if (there && installedVersion(p) && lstat(p.launcher) && (lockHeld(p.keeperLock) || lockHeld(p.hostLock) || await serving(p))) {
-    say("note", "a host is running from " + p.install + ", which was left as it is");
-    sayInstalled(p);
-  } else {
+  if (!(await leftRunning())) {
     await build(p, lock, node, npm, spec);
-    swap(p);
-    tidy(p, [p.previous]);
+    // Again: a person can have started one from there while npm ran.
+    if (await leftRunning()) tidy(p, []);
+    else {
+      swap(p);
+      tidy(p, [p.previous]);
+    }
   }
   configure(p);
   await start(p, "person");
@@ -524,8 +581,7 @@ async function update(p, lock, node, npm, spec) {
   await build(p, lock, node, npm, spec);
   // npm took minutes, so all of it again. Until the stop, a failure leaves the host as it was.
   try {
-    checkInstall(p);
-    checkProtected(p);
+    mayChange(p);
     stage("stop");
     await stopHost(p);
   } catch (e) { tidy(p, []); throw e; }
@@ -548,10 +604,15 @@ async function uninstall(p) {
   if (there) { checkProtected(p); await stopHost(p); }
   stage("uninstall");
   if (!there) { say("uninstalled", "nothing"); return; }
-  checkInstall(p);
+  if (inUse(p)) notKept(p);
   say("note", "deleting the program in " + p.install);
   discard(p, [p.modules, p.previous]);
-  p.parts.forEach(function (part) { fs.rmSync(part, { recursive: true, force: true, maxRetries: 3 }); });
+  // The folders are gone with that. One of those names that is there again is someone else's and stays.
+  p.parts.forEach(function (part) {
+    if (p.folders.indexOf(path.basename(part)) >= 0) return;
+    mayChange(p);
+    fs.rmSync(part, { force: true });
+  });
   // The manifest stays with anything else in there, so the folder is still known as setup's.
   var others = fs.readdirSync(p.install).filter(function (name) { return name !== path.basename(p.manifest); });
   if (others.length) say("note", "keeping " + p.install + ", which holds other files: " + others.slice(0, 5).join(", "));
@@ -610,7 +671,7 @@ async function keep(state, authority) {
     socket.setTimeout(STOP_WAIT_MS + REAP_MS + ASK_MS, function () { socket.destroy(); });
     socket.on("data", function (chunk) {
       text = (text + chunk).slice(0, 64);
-      if (text === "status\n") socket.end(JSON.stringify({ running: true }));
+      if (text === "status\n") { socket.end(JSON.stringify({ running: true })); probe(); }
       else if (text === "stop\n") { waiting.push(socket); stop(); }
     });
   });
@@ -618,11 +679,14 @@ async function keep(state, authority) {
   var old = lstat(p.keeperSocket);
   if (old && !old.isSocket()) notOurs(p.keeperSocket);
   if (old) fs.unlinkSync(p.keeperSocket);
+  // Private to this user: the script sets the umask.
   await new Promise(function (resolve, reject) { server.once("error", reject); server.listen(p.keeperSocket, resolve); });
-  fs.chmodSync(p.keeperSocket, 384);
 
   var how = null, end;
   var ended = new Promise(function (resolve) { end = function (text) { if (how === null) { how = text; resolve(); } }; });
+  // The one that asked for this looked too, but a while ago.
+  sameDir(p);
+  if (!checkInstall(p)) fail("notInstalled", "there is no " + p.install + " any more");
   // fd 3 is /dev/null in the host, so it never holds this process's line to the one that started it.
   child = cp.spawn(p.launcher, ["host", "--config", p.config, "--state-dir", state], { cwd: state, detached: true, stdio: ["ignore", 2, 2, "ignore"] });
   child.once("error", function (error) { end("could not be started: " + error.message); });
@@ -630,13 +694,33 @@ async function keep(state, authority) {
   ["SIGTERM", "SIGINT"].forEach(function (signal) { process.on(signal, stop); });
   process.on("SIGHUP", function () {});
   log("started the host as process " + child.pid);
-  (async function () {
-    while (how === null && !(await serving(p))) await sleep(250);
-    if (how !== null) return;
+  // Nothing in here may end this process: the host would be left without its keeper.
+  function safely(work) { return work().catch(function (error) { log("could not look at the host: " + (error && error.message)); }); }
+  var up = false, late = false;
+  // Looks once whether the host answers, and does what follows when it does.
+  async function look() {
+    if (up || how !== null || stopping || !(await serving(p)) || up || how !== null) return;
+    up = true;
     tell({ is: "serving" });
-    if (authority !== "connect") { db.exec("DELETE FROM started"); return; }
-    setTimeout(function () { if (how === null) { db.exec("DELETE FROM started"); log("the host has run for " + SERVED_MS / 1000 + " seconds: it may be started automatically again"); } }, SERVED_MS);
-  })().catch(function (error) { log(String(error && error.message)); });
+    if (late) log("the host is listening now");
+    if (authority === "connect") setTimeout(function () { safely(served); }, SERVED_MS);
+    else db.exec("DELETE FROM started");
+  }
+  async function served() {
+    if (how !== null) return;
+    var answers = await serving(p);
+    if (how !== null) return;
+    if (answers) { db.exec("DELETE FROM started"); log("the host has run for " + SERVED_MS / 1000 + " seconds: it may be started automatically again"); return; }
+    // The next question that finds it answering begins the time again.
+    up = false; late = true;
+    log("the host did not answer after " + SERVED_MS / 1000 + " seconds: the automatic start stays used");
+  }
+  function probe() { return safely(look); }
+  safely(async function () {
+    // As long as the helper that started this waits. After that it is left to run, and looked at only when someone asks.
+    for (var until = Date.now() + START_WAIT_MS; how === null && !up && Date.now() < until; await sleep(250)) await probe();
+    if (how === null && !up) { late = true; log("the host is not listening after " + START_WAIT_MS / 1000 + " seconds: it is left running"); }
+  });
 
   await ended;
   log("the host " + how);

@@ -22,8 +22,8 @@
  * host: once, until it was connected again or the person presses Retry, and
  * again at the next attempt if the machine was busy with another action. That
  * once only avoids asking for nothing. The bound is the machine's: Nimbalyst
- * starts a host by itself at most once until that host has served for five
- * minutes without a break, a person's start of it has worked, or the machine
+ * starts a host by itself at most once until that host still answers five
+ * minutes after it began to, a person's start of it has worked, or the machine
  * has restarted, whichever entries and desktops ask. Retry asks as the person,
  * which that does not limit.
  */

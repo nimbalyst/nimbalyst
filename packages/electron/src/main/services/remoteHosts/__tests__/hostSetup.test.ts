@@ -102,7 +102,7 @@ describe('one setup action over ssh', () => {
     await settle();
     s.ssh.end(0);
     // Exit code 0 without a word from the script is no success.
-    expect(await s.result).toMatchObject({ ok: false, failure: { code: 'stepFailed', step: 'install' } });
+    expect(await s.result).toMatchObject({ ok: false, failure: { code: 'stepFailed', step: 'install', uncertain: true } });
     expect(s.lines).toEqual(['npm install', '(node:1) ExperimentalWarning: SQLite is an experimental feature', 'nimbalyst-setup action=setup stage=start outcome=ok', 'partial']);
     expect(s.steps).toEqual(['install']);
     expect(s.time.pending()).toEqual([]);
@@ -117,7 +117,8 @@ describe('one setup action over ssh', () => {
   it('stops waiting at each bound, never as success, and does not claim that work it cannot see has ended', async () => {
     const never = start('setup');
     never.time.fire(SETUP_CONNECT_MS);
-    expect(await never.result).toMatchObject({ ok: false, failure: { code: 'noResponse' } });
+    // Not even that it began is known.
+    expect(await never.result).toMatchObject({ ok: false, failure: { code: 'noResponse', step: 'install', uncertain: true, message: expect.stringContaining('does not know what was done on devbox') } });
     expect(never.ssh.ended).toBe(true);
 
     const silent = start('setup');
@@ -147,8 +148,13 @@ describe('one setup action over ssh', () => {
     await settle();
     look.time.fire(SETUP_STEP_BOUNDS_MS.look.silent);
     expect(((await look.result) as Extract<SetupActionResult, { ok: false }>).failure).not.toHaveProperty('uncertain');
+    const unheard = start('look');
+    unheard.time.fire(SETUP_CONNECT_MS);
+    const { failure: plain } = (await unheard.result) as Extract<SetupActionResult, { ok: false }>;
+    expect(plain).toMatchObject({ code: 'noResponse' });
+    expect(plain).not.toHaveProperty('uncertain');
     await settle();
-    for (const s of [never, silent, long, cancelled, look]) expect(s.time.pending()).toEqual([]);
+    for (const s of [never, silent, long, cancelled, look, unheard]) expect(s.time.pending()).toEqual([]);
     expect(liveSshChildCount()).toBe(0);
   });
 
@@ -167,6 +173,62 @@ describe('one setup action over ssh', () => {
     lost.ssh.stderr.write('client_loop: send disconnect: Broken pipe\r\n');
     lost.ssh.end(255);
     expect(await lost.result).toMatchObject({ ok: false, failure: { code: 'connectionLost', step: 'install', uncertain: true, detail: expect.stringContaining('Broken pipe') } });
+  });
+
+  it('calls a change failed only on the script\'s word or when it cannot have run there', async () => {
+    type Way = { say?: string[]; out?: string; err?: string; code?: number | null; signal?: string };
+    const end = async (action: SetupActionRequest['action'], way: Way) => {
+      const s = start(action);
+      if (way.say) s.ssh.say(...way.say);
+      if (way.out) s.ssh.stdout.write(way.out);
+      if (way.err) s.ssh.stderr.write(way.err);
+      await settle();
+      s.ssh.end(way.code ?? null, way.signal ?? null);
+      const result = await s.result;
+      if (result.ok) throw new Error('not a success');
+      return result.failure;
+    };
+    const BEGUN = ['begin=1', 'stage=install'];
+    const unknown: Way[] = [
+      // The helper was killed there, or ended without a word, whatever the code.
+      ...[137, 1, 0, 127, 143].map((code) => ({ say: BEGUN, code })),
+      { say: BEGUN, signal: 'SIGKILL' },
+      { say: ['begin=1'], code: 255, err: 'me@devbox: Permission denied (publickey).\r\n' },
+      // Nothing heard, and nothing that says it did not run.
+      { code: 137 }, { code: 0 }, { code: 255 }, { signal: 'SIGKILL' },
+      { code: 255, err: 'client_loop: send disconnect: Connection reset by peer\r\n' },
+      { code: 255, err: 'Read from remote host devbox: Operation timed out\r\n' },
+      { code: 255, err: 'Connection closed by 10.0.0.1 port 22\r\n' },
+      { code: 1, err: 'bash: fortune: command not found\n' },
+      // Text of a login script over there, not ssh's.
+      { code: 255, out: 'Welcome!\n', err: 'git@example.com: Permission denied (publickey).\n' },
+    ];
+    for (const way of unknown) for (const action of ['setup', 'update', 'start', 'uninstall'] as const) expect(await end(action, way), JSON.stringify([action, way])).toMatchObject({ uncertain: true });
+    const never: Array<[string, Way]> = [
+      ['authRefused', { code: 255, err: 'me@devbox: Permission denied (publickey).\r\n' }],
+      ['hostKeyUnknown', { code: 255, err: 'Host key verification failed.\r\n' }],
+      ['unknownHost', { code: 255, err: 'ssh: Could not resolve hostname devbox: nodename nor servname provided\r\n' }],
+      ['cannotConnect', { code: 255, err: 'ssh: connect to host devbox port 22: Connection refused\r\n' }],
+      ['cannotConnect', { code: 255, err: 'kex_exchange_identification: Connection closed by remote host\r\n' }],
+      ['commandNotFound', { code: 127, out: 'Welcome!\n', err: 'sh: not found\n' }],
+      ['npmFailed', { say: [...BEGUN, 'reason=npmFailed', 'message=x', 'outcome=failed'], code: 1 }],
+    ];
+    for (const [code, way] of never) {
+      const failure = await end('update', way);
+      expect(failure, JSON.stringify(way)).toMatchObject({ code });
+      expect(failure, JSON.stringify(way)).not.toHaveProperty('uncertain');
+    }
+    // Looking changes nothing.
+    for (const way of unknown) expect(await end('look', way), JSON.stringify(way)).not.toHaveProperty('uncertain');
+
+    const missing = await start('update', { startProcess: undefined, sshPath: '/nonexistent/ssh' }).result;
+    expect(missing).toMatchObject({ ok: false, failure: { code: 'sshMissing' } });
+    expect((missing as { failure: object }).failure).not.toHaveProperty('uncertain');
+    // An error of the process that runs ssh, after ssh had started.
+    const helper = start('update');
+    helper.ssh.emit('target', 2);
+    helper.ssh.emit('error', Object.assign(new Error('x'), { source: 'supervisor' }));
+    expect(await helper.result).toMatchObject({ ok: false, failure: { uncertain: true } });
   });
 });
 

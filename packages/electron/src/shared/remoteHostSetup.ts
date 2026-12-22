@@ -60,7 +60,11 @@ export interface HostSetupFailure {
   /** What to do outside Nimbalyst, when something helps. */
   action?: string;
   detail?: string;
-  /** Nimbalyst stopped waiting and does not know how it ended: it may still be running on the machine. */
+  /**
+   * Nimbalyst does not know how it ended, or for `noResponse` and a few ssh failures even whether it began; it may still
+   * be running on the machine. Every action but `look` that ends without the machine's own word is this, unless ssh
+   * never got a session there.
+   */
   uncertain?: true;
 }
 
@@ -72,7 +76,7 @@ export interface HostSetupRun {
   action: HostSetupAction;
   /** `connect`: main started the host by itself because the route found it not running. A start after Retry is the person's. */
   startedBy: 'person' | 'connect';
-  /** `uncertain`: main stopped waiting, and only a later look says what came of it. Never retried by itself. */
+  /** `uncertain`: main does not know how it ended, and only a later look says what came of it. Never retried by itself. */
   state: 'running' | 'done' | 'failed' | 'uncertain';
   /**
    * In the order they run. An update installs with the host still serving, and then stops and starts it: one that fails in

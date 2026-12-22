@@ -2,10 +2,12 @@
  * Runs one action of the remote setup script over its own ssh and reads what
  * it prints. No Electron import. Every wait has a bound here: ssh is stopped
  * through its live handle (`runSshCommand`), and success is only ever the
- * script's own `outcome=ok`. Stopping ssh does not end the work on the machine
- * at that moment, so when an action that changes something was cut off, its
- * outcome is `uncertain`, never ended. The machine's own lock keeps others out
- * until it really has.
+ * script's own `outcome=ok`. An action that changes something has `failed` only
+ * when the script said so, or when it cannot have run: ssh did not start, ssh
+ * itself says it got no session, or the remote shell found no `sh`. Any other
+ * end is `uncertain`, whatever ssh's exit code, a script that was never heard
+ * included. Stopping ssh does not end the work on the machine at that moment;
+ * the machine itself answers `busy` until it really has ended.
  */
 
 import { randomBytes } from 'node:crypto';
@@ -130,18 +132,24 @@ export async function runSetupAction(request: SetupActionRequest): Promise<Setup
 
   const { action: _action, stateDir, node, packageSpec, authority, signal: _signal, onLine: _onLine, onStep: _onStep, onStepFailed: _onStepFailed, ...ssh } = request;
   const failed = (failure: Omit<HostSetupFailure, 'step'>): SetupActionResult => ({ ok: false, facts, failure: { ...failure, step } });
-  /** The script had begun and its end was not seen. Looking changes nothing, so a look just failed. */
-  const cutOff = (code: string, what: string, more: { detail?: string } = {}): SetupActionResult => failed(action === 'look'
-    ? { code, message: what, ...more }
-    : { code, message: `${what} Nimbalyst stopped waiting; this may still be running on ${alias}. Another action there answers busy until it ends.`, ...more, uncertain: true });
+  /** How the action ended is not known. Looking changes nothing, so a look just failed. */
+  const unsure = (failure: Omit<HostSetupFailure, 'step' | 'uncertain'>, known: string): SetupActionResult => failed(action === 'look' ? failure : { ...failure, message: `${failure.message} ${known}`, uncertain: true });
+  /** Nimbalyst, or the connection, ended before the script did. */
+  const cutOff = (code: string, message: string, more: { detail?: string } = {}) => unsure({ code, message, ...more }, `Nimbalyst stopped waiting; this may still be running on ${alias}. Another action there answers busy until it ends.`);
+  const notKnown = `Nimbalyst does not know what was done on ${alias}. If something is still running there, another action answers busy until it ends.`;
   const words = ['sh', '-s', '--', action, run, stateDir ?? '', node ?? '', packageSpec ?? '', authority ?? 'person'];
   let end: Awaited<ReturnType<typeof runSshCommand>>;
+  /** The process that runs ssh was started, and ssh itself. */
+  let spawned = false;
+  let sshStarted = false;
   try {
     end = await runSshCommand({
       ...ssh,
       words,
       input: HOST_SETUP_SCRIPT,
       signal: abort.signal,
+      onSpawn: (info) => { spawned = true; request.onSpawn?.(info); },
+      onSshStarted: (info) => { sshStarted = true; request.onSshStarted?.(info); },
       onStdout: (text) => { if (!begun) rawOut = (rawOut + text).slice(-RAW_KEEP_CHARS); out.push(text); heard(); },
       onStderr: (text) => { rawErr = (rawErr + text).slice(-RAW_KEEP_CHARS); err.push(text); heard(); },
     });
@@ -158,23 +166,26 @@ export async function runSetupAction(request: SetupActionRequest): Promise<Setup
   out.flush();
   err.flush();
 
-  if (end.ended === 'notStarted') return failed(fromRoute(end.failure));
+  if (end.ended === 'notStarted') return sshStarted || begun ? unsure(fromRoute(end.failure), notKnown) : failed(fromRoute(end.failure));
   if (end.ended === 'stopped') {
     switch (stoppedBy) {
-      case 'noResponse': return failed(fromRoute(rawErr.trim() ? diagnose(null, null) : noResponseFailure(alias, SETUP_CONNECT_MS)));
+      case 'noResponse': return unsure(action === 'look' && rawErr.trim() ? fromRoute(diagnose(null, null)) : { ...fromRoute(noResponseFailure(alias, SETUP_CONNECT_MS)), message: `The setup script on ${alias} did not answer within ${duration(SETUP_CONNECT_MS)}.`, ...detail(rawErr) }, notKnown);
       case 'stepSilent': return cutOff('stepSilent', `${alias} printed nothing for ${duration(SETUP_STEP_BOUNDS_MS[step].silent)}.`);
       case 'stepTooLong': return cutOff('stepTooLong', `This step had not finished on ${alias} after ${duration(SETUP_STEP_BOUNDS_MS[step].total)}.`);
-      default: return begun ? cutOff('cancelled', 'This was ended before it finished.') : failed({ code: 'cancelled', message: 'This was ended before it began.' });
+      default: return spawned ? cutOff('cancelled', 'This was ended before it finished.') : failed({ code: 'cancelled', message: 'This was ended before it began.' });
     }
   }
-  if (!begun) return failed(fromRoute(diagnose(end.exitCode, end.signal)));
+  if (!begun) {
+    const failure = diagnose(end.exitCode, end.signal);
+    return neverRan(failure.code, end.exitCode, rawOut, rawErr) ? failed(fromRoute(failure)) : unsure(fromRoute(failure), notKnown);
+  }
   if (facts.outcome === 'ok') return { ok: true, facts };
   if (facts.outcome === 'failed') {
     if (isStep(facts.failedStage)) step = facts.failedStage;
     return failed(fromScript(alias, facts, node));
   }
   if (end.exitCode === 255 || end.signal) return cutOff('connectionLost', `The connection to ${alias} ended before this finished.`, detail(rawErr));
-  return failed({ code: 'stepFailed', message: `The setup script on ${alias} ended without a result (code ${end.exitCode}).`, ...detail(rawErr) });
+  return unsure({ code: 'stepFailed', message: `The setup script on ${alias} ended without a result (code ${end.exitCode}).`, ...detail(rawErr) }, notKnown);
 
   function diagnose(exitCode: number | null, exitSignal: string | null): HostRouteFailure {
     const failure = classifySshExit({ alias, remoteCommand: 'sh', exitCode, signal: exitSignal, stderr: rawErr, stdout: rawOut, sawBridge: false, established: false, local: false });
@@ -182,6 +193,19 @@ export async function runSetupAction(request: SetupActionRequest): Promise<Setup
     if (failure.code !== 'commandNotFound') return failure;
     return { ...failure, message: `${alias} could not run sh for the setup script.`, action: 'Setup needs a machine with a POSIX shell: Linux or macOS.' };
   }
+}
+
+/**
+ * Whether an ssh that ended without a word from the script proves that the
+ * script did not run. ssh's own failures end in 255 with nothing on stdout. A
+ * reset or timeout can also come after the session began, so of those only the
+ * ones ssh words as connecting count.
+ */
+function neverRan(code: string, exitCode: number | null, stdout: string, stderr: string): boolean {
+  if (exitCode === 127 || exitCode === 126) return code === 'commandNotFound';
+  if (exitCode !== 255 || stdout) return false;
+  if (code === 'cannotConnect') return /connect to host .* port \d+|kex_exchange_identification|banner exchange/i.test(stderr);
+  return ['hostKeyChanged', 'hostKeyUnknown', 'authRefused', 'unknownHost', 'sshConfig'].includes(code);
 }
 
 function isStep(value: string | undefined): value is HostSetupStepName {

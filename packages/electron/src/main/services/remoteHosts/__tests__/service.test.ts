@@ -92,7 +92,7 @@ describe('the service', () => {
     await hosts.remove(routeId);
   }, 30_000);
 
-  it('a setup or update is the only start of its outage, the next outage gets its own, and a second entry has it without a setup', async () => {
+  it('a setup or update is the only start of its outage, the next outage gets its own, and a second entry that was given the launcher as its command has it too', async () => {
     writeFileSync(works, '');
     rmSync(calls, { force: true });
     const hosts = getHostConnections();
