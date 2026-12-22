@@ -40,6 +40,9 @@
     "src/ai/server/SessionManager.ts",
     "src/ai/adapters/sessionStore.ts",
     "src/ai/server/providers/ClaudeCodeProvider.ts",
+    // The Codex app-server provider, for a host that runs Codex sessions.
+    "src/ai/server/providers/OpenAICodexProvider.ts",
+    "src/ai/server/permissions/ToolPermissionService.ts",
     // Personal-sync key derivation. A separate entry point rather than part of
     // the session-execution closure: the headless host needs it, and importing
     // it through `./sync` would drag the whole sync barrel and the Y.js graph
@@ -49,6 +52,18 @@
     "src/sync/SyncedSessionStore.ts",
     "src/sync/types.ts",
     "src/sync/syncClientInfo.ts",
-    "src/sync/nodeCredentialToken.ts"
+    "src/sync/nodeCredentialToken.ts",
+    // Host session operations: the pipe and framing, paging, the responder the
+    // headless host serves and the client a second process connects with.
+    "src/sync/hostSession/pipe.ts",
+    "src/sync/hostSession/transcriptPages.ts",
+    "src/sync/hostSession/hostResponder.ts",
+    "src/sync/hostSession/hostClient.ts",
+    // The desktop end of an SSH route (Node child processes, no Electron).
+    "src/sync/hostSession/sshTransport.ts",
+    // The desktop's on-disk client store for a host (Node fs, no Electron).
+    "src/sync/hostSession/fileHostClientStore.ts",
+    // A child under a supervisor that owns its process group: ssh, and the host's Codex sign-in check.
+    "src/ai/server/protocols/supervisedProcess.ts"
   ]
 }

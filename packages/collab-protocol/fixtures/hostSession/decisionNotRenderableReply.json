@@ -1,0 +1,13 @@
+{
+  "type": "reply",
+  "reqId": "r22",
+  "ok": false,
+  "error": {
+    "code": "decisionNotRenderable",
+    "message": "This client did not declare this kind of decision; it can only decline it.",
+    "retry": "never",
+    "needs": [
+      "decisionKind:exitPlanMode"
+    ]
+  }
+}

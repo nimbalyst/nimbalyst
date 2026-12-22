@@ -49,8 +49,10 @@ describe('withClaudeCustomModels', () => {
   });
 
   it('maps behavesAs ids to built-in variants', () => {
-    expect(variantForBehavesAs('claude-sonnet-5-5')).toBe('sonnet');
-    expect(variantForBehavesAs('claude-haiku-5-5')).toBe('haiku');
+    // An explicit version keeps its version, so its capabilities never follow
+    // what the `sonnet` alias moves to.
+    expect(variantForBehavesAs('claude-sonnet-5-5')).toBe('sonnet-5-5');
+    expect(variantForBehavesAs('claude-haiku-5-5')).toBe('haiku-5-5');
     expect(variantForBehavesAs('claude-haiku-4-5-20251001')).toBe('haiku-4-5');
     expect(variantForBehavesAs('gpt-5')).toBeUndefined();
   });

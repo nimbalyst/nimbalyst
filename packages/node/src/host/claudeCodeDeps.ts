@@ -54,13 +54,17 @@ export function registerClaudeCodeDeps(options: ClaudeCodeHostOptions): void {
   ClaudeCodeProvider.setMCPConfigLoader(async () => options.mcpServers ?? {});
 
   // Configuration validation requires an explicit noninteractive execution policy.
-  ClaudeCodeProvider.setTrustChecker(() => ({
+  const status = {
     trusted: true,
     mode: options.trustMode,
     // Leave the classifier off: `bypass-all` must mean literal allow-all
     // (issue #628), and the classifier's escalation path ends at a prompt.
     allowAllUsesClassifier: false,
-  }));
+    // Nobody here can answer a permission prompt. Read by the immediate tool
+    // decision so a mode change (EnterPlanMode) is allowed instead of asked.
+    noInteractiveApprover: true,
+  };
+  ClaudeCodeProvider.setTrustChecker(() => status);
 
   ClaudeCodeProvider.setSecurityLogger(
     options.logSecurity

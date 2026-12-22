@@ -164,6 +164,7 @@ import { initPermissionListeners } from './store/listeners/permissionListeners';
 import { initSoundListeners } from './store/listeners/soundListeners';
 import { initStytchAuthListeners } from './store/listeners/stytchAuthListeners';
 import { initSyncListeners } from './store/listeners/syncListeners';
+import { initRemoteHostListeners } from './store/listeners/remoteHostListeners';
 import { DatabaseMaintenanceNotice } from './components/DatabaseMaintenanceNotice';
 import { initDbMigrationListeners } from './store/listeners/dbMigrationListeners';
 import { initOpenAICodexAuthListeners } from './store/listeners/openAICodexAuthListeners';
@@ -262,6 +263,8 @@ import {
 import { registerBuiltinCustomEditors } from './components/CustomEditors/registerBuiltinCustomEditors';
 import { setStorageBackend, getExtensionEditorAPI } from '@nimbalyst/runtime';
 import { store } from '@nimbalyst/runtime/store';
+import { leaveHostSessionViewAtom, selectedHostSessionAtom } from './store/atoms/hostSessions';
+import { isHostSessionKey } from '../shared/hostSessionKey';
 import {
   hasUnsavedWindowChanges,
   listWindowEditorTabs,
@@ -472,6 +475,7 @@ export default function App() {
     const cleanupSound = initSoundListeners();
     const cleanupStytchAuth = initStytchAuthListeners();
     const cleanupSync = initSyncListeners();
+    const cleanupRemoteHosts = initRemoteHostListeners();
     const cleanupDbMigration = initDbMigrationListeners();
     const cleanupOpenAICodexAuth = initOpenAICodexAuthListeners();
     const cleanupTheme = initThemeListener();
@@ -532,6 +536,7 @@ export default function App() {
       cleanupSound?.();
       cleanupStytchAuth?.();
       cleanupSync?.();
+      cleanupRemoteHosts();
       cleanupDbMigration?.();
       cleanupOpenAICodexAuth?.();
       cleanupTheme?.();
@@ -962,6 +967,14 @@ export default function App() {
         getActiveMode: () => activeMode,
         // Session list refresh (for E2E tests that create sessions via IPC)
         refreshSessions: () => store.set(refreshSessionListAtom),
+        // Shows a session on a remote host in Agent mode, as clicking its row in the session list does.
+        openHostSessionView: (sessionKey: string) => {
+          if (!isHostSessionKey(sessionKey)) throw new Error('Not a remote host session key.');
+          const project = store.get(activeWorkspacePathAtom);
+          if (!project) throw new Error('No project is open in this window.');
+          store.set(selectedHostSessionAtom(project), sessionKey);
+        },
+        closeHostSessionView: () => { const project = store.get(activeWorkspacePathAtom); if (project) store.set(selectedHostSessionAtom(project), null); },
         // Inject sessions directly into registry (for E2E tests)
         injectSessions: (sessions: any[]) => {
           const registry = new Map(store.get(sessionRegistryAtom));
@@ -2260,6 +2273,8 @@ export default function App() {
         : null;
       if (currentMode === 'agent' && selection?.id) {
         setActiveMode('agent');
+        // The person asked to see the tracker item: a host session shown in place of the workstream gives way.
+        store.set(leaveHostSessionViewAtom, workspacePath!);
         const workstreamId = selection.id;
         const event = new CustomEvent('nimbalyst:workstream-open-tracker', {
           detail: { workstreamId, trackerItemId: itemId }, cancelable: true,
@@ -2517,6 +2532,8 @@ export default function App() {
       const selection = store.get(selectedWorkstreamAtom(workspacePath));
       if (store.get(activeWorkspacePathAtom) !== workspacePath || !selection ||
           store.get(selectedActiveSessionIdAtom(selection.id)) !== call.sessionId) return;
+      // The app opens in the local workstream's tabs, so a host session shown in its place gives way.
+      store.set(leaveHostSessionViewAtom, workspacePath);
       const serverName = moveMcpAppToTab(call, resultText);
       if (serverName === null) return;
       const workstreamId = selection.id;
@@ -3389,6 +3406,7 @@ export default function App() {
       <ExtensionHostComponents />
       <ExtensionPermissionPrompt />
       <UpdateToast />
+      {/* Development builds only: a remote host session opened through __testHelpers. */}
       <ProjectTrustToast
         workspacePath={workspacePath}
         onOpenSettings={() => {

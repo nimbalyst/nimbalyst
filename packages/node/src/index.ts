@@ -67,3 +67,9 @@ export {
   type FlushableAgentMessagesStore,
 } from './serve/syncedAgentMessagesStore.js';
 export { findWorkspace, loadWorkspaces, type WorkspaceMapping } from './serve/workspaces.js';
+
+// host session operations (local socket, no sync account)
+export { createLocalHost, startLocalHost, type LocalHost, type LocalHostParts, type StartLocalHostOptions } from './serve/startLocalHost.js';
+export { connectLocalSocket, listenLocalSocket, checkStateDir, type LocalSocketServer } from './serve/localSocket.js';
+export { deriveEpoch, resolveHostId } from './serve/hostIdentity.js';
+export { createProjectRegistry, type ProjectRegistry, type RegisteredProject } from './serve/projects.js';

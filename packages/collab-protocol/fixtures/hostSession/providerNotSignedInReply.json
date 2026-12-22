@@ -1,0 +1,12 @@
+{
+  "type": "reply",
+  "reqId": "r5",
+  "ok": false,
+  "error": {
+    "code": "providerNotSignedIn",
+    "message": "openai-codex is not signed in on this host.",
+    "retry": "afterState",
+    "provider": "openai-codex",
+    "detail": "Run `codex login` on devbox."
+  }
+}

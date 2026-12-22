@@ -1,0 +1,12 @@
+{
+  "type": "open",
+  "reqId": "r12",
+  "sessionId": "session-1",
+  "have": {
+    "epoch": "m:2026-12-20 21:00:00",
+    "headSeq": 40,
+    "headCreatedAt": 1797800000000
+  },
+  "limit": 100,
+  "maxBytes": 524288
+}

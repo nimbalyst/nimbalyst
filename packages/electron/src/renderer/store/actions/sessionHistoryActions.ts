@@ -39,6 +39,7 @@ import {
   sessionStoreAtom,
   setSelectedWorkstreamAtom,
   selectedWorkstreamAtom,
+  viewedWorkstreamAtom,
   setSessionDraftInputAtom,
   loadSessionChildrenAtom,
   setActiveSessionInWorkstreamAtom,
@@ -139,7 +140,9 @@ export interface CreateNewSessionOptions {
  * new session must not land in it and make it reappear.
  */
 export function selectedWorkstreamContainerId(get: Getter, workspacePath: string): string | null {
-  const selection = get(selectedWorkstreamAtom(workspacePath));
+  // The workstream on screen: none while a remote host session is shown, so a
+  // new session never lands in the hidden local workstream.
+  const selection = get(viewedWorkstreamAtom(workspacePath));
   if (!selection) return null;
   const registry = get(sessionRegistryAtom);
   const rootId = sessionTreeRootId(selection.id, registry);

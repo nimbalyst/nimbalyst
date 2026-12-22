@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { store } from '@nimbalyst/runtime/store';
 import { activeWorkspacePathAtom } from '../openProjects';
+import { selectedHostSessionAtom } from '../hostSessions';
 import {
   createChildSessionAtom,
   loadSessionChildrenAtom,
@@ -346,6 +347,26 @@ describe('tree navigation atoms', () => {
     await store.set(selectSessionActionAtom, 'made');
     await store.set(createNewSessionActionAtom, { launchSource: 'tray' });
     expect(invoke.mock.calls.find(([channel]) => channel === 'sessions:create')![1].session.parentSessionId).toBeUndefined();
+  });
+
+  it('New Session while a remote host session is shown never lands in the hidden workstream, and shows the new session', async () => {
+    const made = row('made', null, { sessionType: 'workstream', userWorkstream: true });
+    store.set(sessionRegistryAtom, new Map([[made.id, made]]));
+    const invoke = vi.mocked(window.electronAPI.invoke);
+    invoke.mockImplementation(async (channel: string, payload?: any) =>
+      channel === 'sessions:create' ? { success: true, id: payload.session.id }
+        : channel === 'sessions:list-children' ? { success: true, children: [] } : { success: true });
+    await store.set(selectSessionActionAtom, 'made');
+    store.set(selectedHostSessionAtom('/project'), 'host:h:s1');
+    invoke.mockClear();
+
+    const created = await store.set(createNewSessionActionAtom, { intoSelectedWorkstream: true });
+    const session = invoke.mock.calls.find(([channel]) => channel === 'sessions:create')![1].session;
+    expect(session.parentSessionId).toBeUndefined();
+    expect(store.get(sessionRegistryAtom).get(created!)?.parentSessionId).toBeNull();
+    // As with no workstream selected: the new session is selected, which leaves the host view.
+    expect(store.get(selectedWorkstreamAtom('/project'))).toEqual({ type: 'session', id: created });
+    expect(store.get(selectedHostSessionAtom('/project'))).toBeNull();
   });
 
   it('creates a marked workstream row and moves the given sessions into it without a manager', async () => {

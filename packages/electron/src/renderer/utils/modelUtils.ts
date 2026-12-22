@@ -6,7 +6,7 @@
  * for existing renderer imports.
  */
 
-import { canDisableClaudeThinking } from '@nimbalyst/runtime/ai/modelConstants';
+import { canDisableClaudeThinking, claudeCodeVariantSupportsEffort } from '@nimbalyst/runtime/ai/modelConstants';
 import { ModelIdentifier } from '@nimbalyst/runtime/ai/server/types';
 import { getRegisteredEffortLevels } from '@nimbalyst/runtime/ai/server/effortLevels';
 import { behavesAsVariantForModelId } from '@nimbalyst/runtime/ai/claudeCustomModels';
@@ -49,20 +49,7 @@ export function supportsEffortLevel(modelId?: string): boolean {
   if (!modelId) return false;
   if (getRegisteredEffortLevels(modelId).length > 0) return true;
   const variant = extractClaudeCodeVariant(modelId) ?? behavesAsVariantForModelId(modelId);
-  if (
-    variant === 'fable' ||
-    variant === 'fable-5-1' ||
-    variant === 'fable-5' ||
-    variant === 'opus' ||
-    variant === 'opus-5' ||
-    variant === 'opus-4-8' ||
-    variant === 'opus-4-7' ||
-    variant === 'opus-4-6' ||
-    variant === 'sonnet' ||
-    variant === 'sonnet-5' ||
-    variant === 'sonnet-4-6' ||
-    variant === 'haiku'
-  ) return true;
+  if (variant && claudeCodeVariantSupportsEffort(variant)) return true;
   // OpenAI Codex models support reasoning effort (both SDK and ACP transports)
   const parsed = ModelIdentifier.tryParse(modelId);
   if (parsed?.provider === 'openai-codex' || parsed?.provider === 'openai-codex-acp') return true;

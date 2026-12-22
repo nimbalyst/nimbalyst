@@ -216,7 +216,10 @@ export const HEADLESS_ENTRY_POINTS = nodeProgramConfig.fileNames.map(file => pat
 // had grown to exactly 200 by ordinary additions, and one new module,
 // ai/server/permissions/permissionExpiry.ts (#1987), went over. Raised from
 // 200 to restore headroom; still far below the 600+ of a barrel cycle.
-export const HEADLESS_CLOSURE_FILE_BUDGET = 240;
+// 2026-12-21: measured 247 (no .tsx, no packages/electron files) after the
+// Codex app-server provider became a headless entry point, so a host can run
+// Codex sessions. Raised from 240 to 280.
+export const HEADLESS_CLOSURE_FILE_BUDGET = 280;
 
 export function measureHeadlessClosure() {
   const configPath = path.join(repoRoot, 'packages/runtime/tsconfig.json');

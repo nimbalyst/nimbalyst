@@ -14,9 +14,10 @@ import { ModelIdentifier } from './ModelIdentifier';
 import { claudeCustomModelName } from '../claudeCustomModels';
 import {
   CLAUDE_CODE_ACCEPTED_VARIANT_INPUTS,
-  CLAUDE_CODE_PINNED_SDK_MODELS,
+  claudeCodeSdkModelForVariant,
   normalizeClaudeCodeVariant,
 } from '../modelConstants';
+import { getClaudeAgentModelCatalog, type ClaudeSdkModelInfo } from '../claudeAgentModelCatalog';
 import type { TranscriptViewMessage } from './transcript/TranscriptProjector';
 import type { ApiRetryInfo } from './providers/claudeCode/apiRetry';
 export type { ToolDefinition } from '../tools/definitions';
@@ -341,25 +342,38 @@ export function shouldBlockStartedSessionProviderSwitch(
  *
  * `haiku` is Haiku 5.5; `haiku-4-5` keeps Haiku 4.5 selectable.
  */
-export const CLAUDE_CODE_VARIANTS = ['fable', 'fable-5-1', 'fable-5', 'opus', 'opus-5', 'opus-4-8', 'opus-4-7', 'opus-4-6', 'sonnet', 'sonnet-5', 'sonnet-4-6', 'haiku', 'haiku-4-5'] as const;
+export const CLAUDE_CODE_VARIANTS = ['fable', 'fable-5-1', 'fable-5', 'opus', 'opus-5-5', 'opus-5', 'opus-4-8', 'opus-4-7', 'opus-4-6', 'sonnet', 'sonnet-5-5', 'sonnet-5', 'sonnet-4-6', 'haiku', 'haiku-4-5'] as const;
+
+/**
+ * The Claude Agent picker variants, in picker order: the SDK's own model list
+ * (`claudeAgentModelCatalog.ts`) once it has answered, else the static
+ * `CLAUDE_CODE_VARIANTS` fallback.
+ */
+export function getClaudeCodeVariants(): readonly string[] {
+  return getClaudeAgentModelCatalog()?.map(e => e.variant) ?? CLAUDE_CODE_VARIANTS;
+}
+
+/** Whether `variant` is a Claude Agent picker variant (catalog or static fallback). */
+export function isClaudeCodeVariant(variant: string): boolean {
+  const key = variant.toLowerCase();
+  return getClaudeCodeVariants().includes(key) || normalizeClaudeCodeVariant(key) === key;
+}
 
 /**
  * Resolves a configured model string to the SDK model value.
  *
  * Key behaviors:
- * - Canonical variants use an explicit model ID when mapped (Opus/Fable);
- *   other aliases are passed through for the SDK to resolve.
- * - Pinned variants (opus-4-6, ...) are substituted for their full Anthropic
- *   model ID from CLAUDE_CODE_PINNED_SDK_MODELS, so they always resolve to a
- *   specific version regardless of what "latest" becomes.
+ * - Every variant runs the exact model the SDK catalog lists for it
+ *   (`claudeCodeSdkModelForVariant`), so an alias row labelled `Opus 5.6`
+ *   runs Opus 5.6 and a pinned row (opus-4-6, ...) keeps its version
+ *   regardless of what "latest" becomes.
  * - For -1m variants, appends `[1m]` so the SDK adds the 1M-context beta
  *   header; the SDK strips `[1m]` before sending the model ID to the API.
  */
 export function resolveClaudeCodeModelVariant(configuredModel: string | undefined, defaultModel: string): string {
-  type ClaudeCodeVariant = typeof CLAUDE_CODE_VARIANTS[number];
   const configured = configuredModel || defaultModel;
 
-  const toSdkBase = (variant: string): string => CLAUDE_CODE_PINNED_SDK_MODELS[variant as ClaudeCodeVariant] ?? variant;
+  const toSdkBase = (variant: string): string => claudeCodeSdkModelForVariant(variant);
 
   // Try parsing with ModelIdentifier
   const parsed = ModelIdentifier.tryParse(configured);
@@ -369,8 +383,8 @@ export function resolveClaudeCodeModelVariant(configuredModel: string | undefine
   if (customModel) return customModel;
   if (parsed && isClaudeCodeFamily(parsed.provider)) {
     // baseVariant strips suffixes like -1m
-    const variant = parsed.baseVariant as ClaudeCodeVariant;
-    if ((CLAUDE_CODE_VARIANTS as readonly string[]).includes(variant)) {
+    const variant = parsed.baseVariant;
+    if (isClaudeCodeVariant(variant)) {
       const sdkBase = toSdkBase(variant);
       // Append [1m] suffix for extended context so the SDK auto-detects the 1M beta
       return parsed.isExtendedContext ? `${sdkBase}[1m]` : sdkBase;
@@ -429,6 +443,12 @@ export interface AIModel {
   effortLevels?: EffortLevel[];
   /** The active Codex transport and this model's catalog entry support Fast. */
   supportsCodexFast?: boolean;
+  /**
+   * Claude Agent / CLI rows built from the SDK's model list: the SDK row, so a
+   * process that only sees the model rows (the renderer) can rebuild the same
+   * catalog (`registerClaudeAgentCatalogFromModels`).
+   */
+  claudeSdkModel?: ClaudeSdkModelInfo;
 }
 
 export interface AIModelCost {

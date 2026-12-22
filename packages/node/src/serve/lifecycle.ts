@@ -166,6 +166,8 @@ export interface ShutdownDeps {
   disconnect(): void;
   /** True when the credential is gone: nothing can be streamed, so do not wait. */
   revoked: boolean;
+  /** Cancel every turn before waiting, inside the same deadline (the local host interrupts turns on shutdown). */
+  cancelTurnsFirst?: boolean;
   /**
    * Total time in-flight work gets. Bounded on purpose: a container's SIGTERM
    * grace period is finite, and being SIGKILLed mid-write is worse than giving
@@ -211,7 +213,7 @@ export async function shutdownServe(deps: ShutdownDeps): Promise<void> {
   deps.log('draining', { timeoutMs: graceMs, revoked: deps.revoked });
   const outcome = await Promise.race([
     (async () => {
-      if (deps.revoked) {
+      if (deps.revoked || deps.cancelTurnsFirst) {
         // A revoked credential cannot stream anything: the socket is dead and
         // every reconnect is refused. Waiting for turns would burn the grace
         // period on a publication that provably cannot happen.

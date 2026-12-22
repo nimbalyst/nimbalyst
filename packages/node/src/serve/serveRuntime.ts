@@ -19,11 +19,14 @@
  *  - git only runs when the session is created. A queued follow-up turn reuses
  *    the tree as the previous turn left it -- `checkout -B <branch> FETCH_HEAD`
  *    before every turn would silently discard the agent's uncommitted work.
+ *
+ * Running prompts (the per-session drain, one turn, stop, recovery, shutdown)
+ * is the shared turn executor in `turnExecutor.ts`; the local host's adapter
+ * over the same executor is `hostRuntime.ts`. This file is the sandbox route's
+ * adapter: create requests, index broadcasts and control messages.
  */
 
-import { warnIfUnpublished } from '@nimbalyst/runtime/sync/pushOutcome';
 import type {
-  EncryptedAttachment,
   CreateSessionRequest,
   CreateSessionResponse,
   SessionChange,
@@ -35,6 +38,9 @@ import type { Logger } from './log.js';
 import type { QueuedPromptStore } from './queuedPrompts.js';
 import { findWorkspace, type WorkspaceMapping } from './workspaces.js';
 import type { CheckoutOutcome } from './repoCheckout.js';
+import { createTurnExecutor, type RunTurnInput, type TurnExecutor } from './turnExecutor.js';
+
+export type { RunTurnInput, TurnControl } from './turnExecutor.js';
 
 /** The slice of `SyncProvider` this runtime actually uses. */
 export interface ServeSyncProvider {
@@ -56,21 +62,6 @@ export interface CreateSessionInput {
 
 export interface CreatedSession {
   id: string;
-}
-
-/** A handle on the turn currently streaming, so a `cancel` can reach it. */
-export interface TurnControl {
-  cancel(): Promise<void>;
-}
-
-export interface RunTurnInput {
-  sessionId: string;
-  /** The agent's cwd: this node's checkout, NOT the requester's project path. */
-  workspacePath: string;
-  prompt: string;
-  attachments?: EncryptedAttachment[];
-  options?: import("@nimbalyst/runtime/sync/types").RemoteTurnOptions;
-  onTurnStarted(control: TurnControl): void;
 }
 
 export interface ServeRuntimeDeps {
@@ -173,9 +164,6 @@ export function createServeRuntime(deps: ServeRuntimeDeps): ServeRuntime {
    * second checkout for one requestId is the visible failure.
    */
   const handledRequests = new Set<string>();
-  const activeTurns = new Map<string, TurnControl>();
-  const drains = new Map<string, Promise<void>>();
-  let intakeStopped = false;
 
   async function respond(response: CreateSessionResponse): Promise<void> {
     if (!deps.sync.sendCreateSessionResponse) return;
@@ -194,76 +182,6 @@ export function createServeRuntime(deps: ServeRuntimeDeps): ServeRuntime {
   async function refuse(requestId: string, reason: string): Promise<void> {
     deps.log('request-refused', { requestId, reason });
     await respond({ requestId, success: false, error: reason });
-  }
-
-  async function publishQueue(sessionId: string): Promise<void> {
-    const pending: SyncedQueuedPrompt[] = deps.queue.listPending(sessionId).map((row) => ({
-      id: row.id,
-      prompt: row.prompt,
-      timestamp: row.createdAt,
-      ...(row.attachments?.length ? { attachments: row.attachments } : {}),
-      ...(row.options ? {options: row.options} : {}),
-    }));
-
-    // No `updatedAt`: draining a queue is not new content and must not resort
-    // the session list on every other device.
-    try {
-      const outcome = await deps.sync.pushChange(sessionId, {
-        type: 'metadata_updated',
-        metadata: { queuedPrompts: pending },
-      });
-      warnIfUnpublished(() => deps.log('queue-publish-failed', { sessionId, reason: outcome?.reason ?? 'not published' }), sessionId, 'Queue publish', outcome);
-    } catch (error) {
-      deps.log('queue-publish-failed', {
-        sessionId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
-  async function publishExecution(sessionId: string, isExecuting: boolean): Promise<void> {
-    try {
-      const outcome = await deps.sync.pushChange(sessionId, { type: 'metadata_updated', metadata: { isExecuting } });
-      warnIfUnpublished(() => deps.log('execution-state-not-published', { sessionId, isExecuting, reason: outcome?.reason ?? 'not published' }), sessionId, 'Execution publish', outcome);
-    } catch (error) {
-      deps.log('execution-state-not-published', { sessionId, isExecuting, reason: error instanceof Error ? error.message : String(error) });
-    }
-  }
-
-  async function runOne(
-    sessionId: string,
-    row: { id: string; prompt: string; attachments?: EncryptedAttachment[]; options?: import("@nimbalyst/runtime/sync/types").RemoteTurnOptions },
-    workspacePath: string,
-    /** False for the initial prompt, which has no queue row to transition. */
-    queued = true,
-  ): Promise<void> {
-    deps.log('turn-started', { sessionId, promptId: row.id });
-    await publishExecution(sessionId, true);
-    try {
-      const result = await deps.runTurn({
-        sessionId,
-        workspacePath,
-        prompt: row.prompt,
-        attachments: row.attachments,
-        options: row.options,
-        onTurnStarted: (control) => activeTurns.set(sessionId, control),
-      });
-      if (result.error) {
-        if (queued) deps.queue.fail(row.id, result.error);
-        deps.log('turn-finished', { sessionId, promptId: row.id, error: result.error });
-      } else {
-        if (queued) deps.queue.complete(row.id);
-        deps.log('turn-finished', { sessionId, promptId: row.id });
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (queued) deps.queue.fail(row.id, message);
-      deps.log('turn-failed', { sessionId, promptId: row.id, error: message });
-      await deps.noteFailed?.(sessionId, row.prompt, message);
-    } finally {
-      activeTurns.delete(sessionId);
-      await publishExecution(sessionId, false);
-    }
   }
 
   /**
@@ -300,53 +218,21 @@ export function createServeRuntime(deps: ServeRuntimeDeps): ServeRuntime {
     }
   }
 
-  async function drainSession(sessionId: string): Promise<void> {
-    const workspacePath = await resolveWorkspacePath(sessionId);
-    if (!workspacePath) return;
-
-    for (;;) {
-      if (intakeStopped) {
-        deps.log('drain-stopped', { sessionId, reason: 'shutting down' });
-        return;
-      }
-      const pending = deps.queue.listPending(sessionId);
-      if (pending.length === 0) break;
-
-      const row = pending[0];
-      // A lost claim means someone else owns the row. Continuing would spin on
-      // the same head of the queue forever.
-      if (!deps.queue.claim(row.id)) break;
-
-      await runOne(sessionId, row, workspacePath);
-      await publishQueue(sessionId);
-    }
-  }
-
-  /**
-   * Serialize per session: two turns in one session would interleave, and they
-   * share one checkout directory.
-   */
-  function schedule(sessionId: string, task: () => Promise<void>): Promise<void> {
-    const previous = drains.get(sessionId) ?? Promise.resolve();
-    const next = previous
-      .catch(() => {})
-      .then(task)
-      .catch((error: unknown) => {
-        deps.log('drain-failed', {
-          sessionId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      })
-      .finally(() => {
-        if (drains.get(sessionId) === next) drains.delete(sessionId);
-      });
-    drains.set(sessionId, next);
-    return next;
-  }
-
-  function drive(sessionId: string): Promise<void> {
-    return schedule(sessionId, () => drainSession(sessionId));
-  }
+  const executor: TurnExecutor = createTurnExecutor({
+    sync: deps.sync,
+    queue: deps.queue,
+    log: deps.log,
+    now,
+    runTurn: deps.runTurn,
+    resolveWorkspacePath,
+    flushTranscripts: deps.flushTranscripts,
+    noteFailed: deps.noteFailed,
+    noteInterrupted: deps.noteInterrupted,
+    // Every sync cancel and cancel-all pass reaches a turn's handle, as it
+    // always has here; only a turn with no handle yet is latched once.
+    repeatCancelToHandle: true,
+  });
+  const drive = (sessionId: string): Promise<void> => executor.drive(sessionId);
 
   /**
    * Run the prompt that arrived inside a create-session request.
@@ -362,11 +248,11 @@ export function createServeRuntime(deps: ServeRuntimeDeps): ServeRuntime {
     workspacePath: string,
     submissionId: string,
   ): Promise<void> {
-    return schedule(sessionId, async () => {
-      if (intakeStopped) return;
+    return executor.schedule(sessionId, async () => {
+      if (executor.isIntakeStopped()) return;
       // `queued: false` -- the row is already recorded as completed, and a turn
       // that fails must not flip it back to something a replay could pick up.
-      await runOne(sessionId, { id: submissionId, prompt }, workspacePath, false);
+      await executor.runOne(sessionId, { id: submissionId, prompt }, workspacePath, false);
     });
   }
 
@@ -378,7 +264,7 @@ export function createServeRuntime(deps: ServeRuntimeDeps): ServeRuntime {
       if (request.targetDeviceId !== undefined && request.targetDeviceId !== deps.deviceId) {
         return;
       }
-      if (intakeStopped) {
+      if (executor.isIntakeStopped()) {
         deps.log('request-refused', { requestId: request.requestId, reason: 'node is shutting down' });
         return;
       }
@@ -558,7 +444,7 @@ export function createServeRuntime(deps: ServeRuntimeDeps): ServeRuntime {
     },
 
     async handleIndexChange(sessionId: string, entry: IndexEntryQueue): Promise<void> {
-      if (intakeStopped) return;
+      if (executor.isIntakeStopped()) return;
       const queued = entry.queuedPrompts;
       if (!queued || queued.length === 0) return;
 
@@ -617,19 +503,19 @@ export function createServeRuntime(deps: ServeRuntimeDeps): ServeRuntime {
       }
       switch (message.type) {
         case 'cancel': {
-          const active = activeTurns.get(message.sessionId);
-          if (!active) {
+          if (!executor.activeTurn(message.sessionId)) {
             deps.log('cancel-ignored', { sessionId: message.sessionId, reason: 'no active turn' });
             return;
           }
-          deps.log('turn-cancelled', { sessionId: message.sessionId });
-          try {
-            await active.cancel();
-          } catch (error) {
-            deps.log('cancel-failed', {
-              sessionId: message.sessionId,
-              error: error instanceof Error ? error.message : String(error),
-            });
+          // Reaches the handle every time. A turn that has no cancel handle yet
+          // is latched: it is reached when it hands one out, and one still
+          // publishing its execution state does not start. The turn's own
+          // result records how it ended.
+          const cancelled = await executor.stopTurn(message.sessionId, {
+            onAccepted: () => deps.log('turn-cancelled', { sessionId: message.sessionId }),
+          });
+          if (!cancelled) {
+            deps.log('cancel-ignored', { sessionId: message.sessionId, reason: 'the turn has no cancel handle, and is already cancelled or has ended' });
           }
           return;
         }
@@ -651,79 +537,9 @@ export function createServeRuntime(deps: ServeRuntimeDeps): ServeRuntime {
       }
     },
 
-    async recoverPersistedQueue(): Promise<void> {
-      // Rows left `executing` belong to a turn that no longer exists. They are
-      // NOT replayed: a turn's side effects (files written, commands run,
-      // commits made) are not once-only, so re-running one is not a retry, it
-      // is a second, uncoordinated attempt. Fail them and say so in the
-      // transcript, where the person waiting on the session will see it.
-      const interrupted = deps.queue.failInterrupted();
-      for (const row of interrupted) {
-        deps.log('prompt-interrupted', {
-          sessionId: row.sessionId,
-          promptId: row.id,
-          note: 'was executing when the previous process stopped; not replayed',
-        });
-        try {
-          await deps.noteInterrupted?.(row.sessionId, row.prompt);
-        } catch (error) {
-          deps.log('interrupt-note-failed', {
-            sessionId: row.sessionId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      }
-
-      // Pending rows never started, so they are safe to run. Without this a
-      // restart strands them: nothing re-broadcasts a prompt the server already
-      // considers delivered, and a later replay is deduplicated by its own id.
-      const sessions = new Set([
-        ...deps.queue.listPendingSessions(),
-        ...interrupted.map((row) => row.sessionId),
-      ]);
-
-      for (const sessionId of sessions) {
-        if (interrupted.some((row) => row.sessionId === sessionId)) {
-          await publishQueue(sessionId);
-        }
-        if (deps.queue.listPending(sessionId).length > 0) {
-          deps.log('queue-recovered', {
-            sessionId,
-            pending: deps.queue.listPending(sessionId).length,
-          });
-          void drive(sessionId);
-        }
-      }
-    },
-
-    stopIntake(): void {
-      intakeStopped = true;
-    },
-
-    async cancelAll(): Promise<void> {
-      const active = [...activeTurns.entries()];
-      if (active.length === 0) return;
-      deps.log('cancelling-turns', { count: active.length });
-      await Promise.allSettled(active.map(async ([sessionId, control]) => {
-        try {
-          await control.cancel();
-        } catch (error) {
-          deps.log('cancel-failed', {
-            sessionId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      }));
-    },
-
-    async idle(): Promise<void> {
-      while (drains.size > 0) {
-        await Promise.allSettled([...drains.values()]);
-      }
-      // A transcript row that is written locally but never published is a turn
-      // the user cannot see from any device they own.
-      const unflushed = await deps.flushTranscripts?.();
-      if (unflushed) deps.log('transcript-unflushed', { rows: unflushed });
-    },
+    recoverPersistedQueue: () => executor.recoverPersistedQueue(),
+    stopIntake: () => executor.stopIntake(),
+    cancelAll: () => executor.cancelAll(),
+    idle: () => executor.idle(),
   };
 }

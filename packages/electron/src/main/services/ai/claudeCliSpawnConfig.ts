@@ -18,7 +18,13 @@
  */
 
 import { ModelIdentifier } from '@nimbalyst/runtime/ai/server/types';
-import { normalizeClaudeCodeVariant, CLAUDE_CODE_PINNED_SDK_MODELS } from '@nimbalyst/runtime/ai/modelConstants';
+import {
+  normalizeClaudeCodeVariant,
+  claudeCodeSdkModelForVariant,
+  CLAUDE_CODE_PINNED_SDK_MODELS,
+  type ClaudeCodeVariant,
+} from '@nimbalyst/runtime/ai/modelConstants';
+import { getClaudeAgentCatalogEntry } from '@nimbalyst/runtime/ai/claudeAgentModelCatalog';
 import { claudeCustomModelName } from '@nimbalyst/runtime/ai/claudeCustomModels';
 
 /**
@@ -52,8 +58,13 @@ export function resolveClaudeCliModelArg(model: string | undefined): string | un
 
   const variant = normalizeClaudeCodeVariant(variantInput);
   if (variant) {
-    // Share the SDK mapping so explicit versions never collapse to "latest".
-    const alias = CLAUDE_CODE_PINNED_SDK_MODELS[variant] ?? variant;
+    // Always send an explicit model id so the CLI runs the model the picker
+    // labels. The user's own `claude` can be older or newer than the bundled SDK,
+    // so a bare alias (`opus`) could resolve to a different release there. Use
+    // the SDK catalog's id once loaded, else the static pin for the label shown.
+    const alias = getClaudeAgentCatalogEntry(variant)?.sdkModel
+      ?? CLAUDE_CODE_PINNED_SDK_MODELS[variant as ClaudeCodeVariant]
+      ?? claudeCodeSdkModelForVariant(variant);
     return isExtended ? `${alias}[1m]` : alias;
   }
 

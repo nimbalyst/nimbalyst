@@ -1,0 +1,36 @@
+{
+  "type": "reply",
+  "reqId": "r1",
+  "ok": true,
+  "result": {
+    "protocol": 1,
+    "host": {
+      "hostId": "host_1",
+      "name": "devbox",
+      "version": "0.1.0",
+      "bootId": "boot_1",
+      "platform": "linux"
+    },
+    "epoch": "m:2026-12-20 21:00:00",
+    "capabilities": [
+      "transcript.v1",
+      "projects.register",
+      "decisions.v1",
+      "providers.v1"
+    ],
+    "decisionKinds": [
+      "askUserQuestion",
+      "exitPlanMode"
+    ],
+    "providers": [
+      "claude-code",
+      "openai-codex"
+    ],
+    "limits": {
+      "maxFrameBytes": 655360,
+      "maxOpenSessions": 8,
+      "maxPageMessages": 100,
+      "maxPageBytes": 524288
+    }
+  }
+}

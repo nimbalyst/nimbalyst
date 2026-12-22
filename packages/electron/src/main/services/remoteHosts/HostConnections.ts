@@ -1,0 +1,1941 @@
+/**
+ * The main process's connections to remote agent hosts. One app-wide
+ * instance, built with injected dependencies (see `service.ts` for the
+ * production wiring); no Electron import, so it runs under vitest as is.
+ *
+ * - One `HostClient` per route (an SSH alias and folder) for the whole app,
+ *   shared by every window. A client starts on first demand, and at launch
+ *   for a route whose outbox is not empty, so a prompt left unconfirmed at
+ *   quit is reconciled. It runs until shutdown or until the host is removed.
+ * - Each route keeps its data in `<root>/<routeId>/<host dir>/`, a
+ *   `FileHostClientStore` (binding, outbox, cached session list, bounded
+ *   transcript tails). `route.json` beside it names the current host
+ *   directory: `unbound` until a replaced host is confirmed, then
+ *   `host-<hash of the new host id>`, so a live store never has to be
+ *   renamed and the old host's directory stays as it was.
+ * - Windows watch sessions by key (`host:<routeId>:<sessionId>`): the route
+ *   in the key owns the watch, so two routes to one host never share a view
+ *   and removing a route ends every view it owns, with one last publication.
+ *   Watches are ref-counted per session: the first watcher opens it on the
+ *   host, the last one to leave closes it, which also keeps one connection
+ *   under the host's limit of open sessions. A reconnect reopens what is
+ *   still watched (the client does that); a session the host paused is
+ *   reopened by the next watcher.
+ * - Currency. A view's session state is published only while main certifies
+ *   it as a current observation of this subscription (`certifiedState`): the
+ *   connection ready, the subscription neither paused nor unavailable, an
+ *   open of it answered on this connection, and the state from the live
+ *   boot and epoch. Every transition that ends that goes through
+ *   `invalidateObservation`; otherwise the published state is null and
+ *   nothing a window shows reads as what the host is doing now.
+ * - Host sessions are never written to the sessions database. A watcher gets
+ *   `HostSessionSnapshot`s: the existing `RemoteSessionSnapshot` shape, with
+ *   messages projected from the cached rows by a private `TranscriptRuntime`
+ *   that only processes rows newer than it has seen, plus a `host` part with
+ *   the rows, session state, connection and this session's outbox entries.
+ */
+
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, renameSync } from 'node:fs';
+import * as path from 'node:path';
+import type {
+  HostAnswerDecisionRequest,
+  HostCreateSessionResult,
+  HostError,
+  HostListProvidersResult,
+  HostListSessionsResult,
+  HostPromptOptions,
+  HostRegisterProjectResult,
+  HostSessionState,
+  HostSessionSummary,
+  HostStopResult,
+  HostSubmitPromptResult,
+  HostTranscriptEntry,
+} from '@nimbalyst/collab-protocol';
+import { HOST_CLIENT_MAX_OUTBOX } from '@nimbalyst/collab-protocol';
+import {
+  createHostClient,
+  HostConnectionLostError,
+  HostOutboxFullError,
+  HostOutboxUnconfirmedError,
+  HostRequestError,
+  HostStoreWriteError,
+  type CachedRange,
+  type HostAnswerOutcome,
+  type HostClient,
+  type HostClientEvent,
+  type HostClientStatus,
+  type HostOlderPage,
+  type OutboxEntry,
+  type RouteBinding,
+} from '@nimbalyst/runtime/sync/hostSession/hostClient';
+import { retryActs } from './retryActs';
+import { STORE_IN_USE, storeOpenFailed } from '../../../shared/remoteHostSentences';
+import {
+  createFileHostClientStore,
+  hostStoreHasOutbox,
+  HostStoreClosedError,
+  HostStoreLockedError,
+  HostStoreUnverifiedWriteError,
+  removeHostStore,
+  type FileHostClientState,
+  type FileHostClientStore,
+  type FileHostClientStoreOptions,
+  type FileStoreReport,
+} from '@nimbalyst/runtime/sync/hostSession/fileHostClientStore';
+import type { HostPipe } from '@nimbalyst/runtime/sync/hostSession/pipe';
+import type { SessionData } from '@nimbalyst/runtime/ai/server/types';
+import type { RemoteSessionSnapshot } from '../../../shared/remoteSessions';
+import type { HostListStore, RemoteHostRecord } from './hostList';
+import { hostSessionKey, parseHostSessionKey } from './sessionKey';
+import { HOST_VIEW_BOUNDS, HostProjection, rowBytes, type HostProjectionBounds } from './hostProjection';
+import { decorateHostTranscript, type HostCardPair, type HostDecisionCard, type HostOpenDecisionWithoutCard } from './hostTranscriptView';
+import { settlingRecord, type HostDecisionSettling } from '../../../shared/hostDecisionSettling';
+import { checkAddHostInput, type AddHostField, type AddHostFields } from './addHostInput';
+
+export type { HostDecisionSettling } from '../../../shared/hostDecisionSettling';
+
+/** How long a call that needs the connection waits for it before answering with the status. */
+export const HOST_READY_TIMEOUT_MS = 45_000;
+/**
+ * Settled outbox ids (resolved or failed for good) remembered per route
+ * beyond those still in the outbox, so a view never offers one again. An id
+ * whose entry is still in the outbox (its removal failed) is kept for as long
+ * as the entry is, so the list holds at most this many plus the outbox's own
+ * bound (`HOST_CLIENT_MAX_OUTBOX`, 100); an unreadable store defers the prune
+ * until it reads again.
+ */
+const RESOLVED_IDS_KEPT = 500;
+/** Reads of a session's state after an answer outcome, at most, before main gives up and the card follows the last state it has. */
+export const MAX_STATE_READ_ATTEMPTS = 3;
+/** Between two of those reads after a refusal the host asks to retry. */
+export const STATE_READ_RETRY_MS = 1_000;
+/** At most this many settling records per view; the oldest goes first. */
+export const MAX_SETTLING_RECORDS = 32;
+/** Decision kinds the desktop answers. */
+const DESKTOP_DECISION_KINDS = ['askUserQuestion', 'exitPlanMode'];
+const INITIAL_DIR = 'unbound';
+
+export interface HostConnectionsDeps {
+  /** `userData/remote-hosts`. Nothing is created under it until a host is added or used. */
+  root: string;
+  hostList: HostListStore;
+  /** The route's connect function (production: `createSshConnect` with the SSH policy). */
+  connectFor(record: RemoteHostRecord): (signal?: AbortSignal) => Promise<HostPipe>;
+  client: { name: string; version: string; instanceId: string };
+  log(event: string, data?: Record<string, unknown>): void;
+  /** Small host status, to every window. */
+  broadcastStatus(view: HostView): void;
+  /** A host left the host list, to every window (each drops its group, rows and selections: every session key of the route). */
+  broadcastRemoved?(routeId: string): void;
+  /**
+   * A route was bound to a different host (the person confirmed it), to every
+   * window: each drops what it showed of the route's sessions, which were the
+   * old host's, and lists the new host's. The route itself stays.
+   */
+  broadcastHostReplaced?(routeId: string): void;
+  /**
+   * Wake, unlock or an online edge (production: `onNetworkAvailable`).
+   * Subscribed when the service is created, which happens only once a host is
+   * configured or used; unsubscribed on shutdown.
+   */
+  onNetworkAvailable?(cb: () => void): () => void;
+  /** Checks an alias before it is stored; production uses the transport's own check. */
+  validateAlias?(alias: string): void;
+  snapshotDelayMs?: number;
+  readyTimeoutMs?: number;
+  newId?: () => string;
+  now?: () => number;
+  setTimer?: (cb: () => void, ms: number) => unknown;
+  clearTimer?: (handle: unknown) => void;
+  /** Tests: open the store another way (to fail a write). */
+  openStore?: (dir: string, onReport: (report: FileStoreReport) => void) => FileHostClientStore;
+  /** Tests: the store's file system seam, for opens and removals alike. */
+  storeOptions?: Pick<FileHostClientStoreOptions, 'fs'>;
+  /** What one watched session's view holds at most (cached tail plus loaded older rows). */
+  viewBounds?: HostProjectionBounds;
+  /** Resolved ids kept per route beyond those still in the outbox (default `RESOLVED_IDS_KEPT`). */
+  resolvedIdsKept?: number;
+  /** Between two state reads after a retryable refusal (default `STATE_READ_RETRY_MS`). */
+  stateReadRetryMs?: number;
+  /** Between two retries of a client's owed outbox removal (default: the client's `HOST_CLIENT_REMOVAL_RETRY_MS`). */
+  removalRetryMs?: number;
+  /** Bound on a view's settling records (`MAX_SETTLING_RECORDS`). */
+  maxSettlingRecords?: number;
+}
+
+export type HostConnectionState = HostClientStatus['state'] | 'stopped' | 'storeUnavailable';
+
+export interface HostView {
+  routeId: string;
+  label: string;
+  sshAlias: string;
+  remoteFolder: string;
+  projectId: string | null;
+  hostId: string | null;
+  hostName: string | null;
+  status: HostClientStatus | { state: 'stopped' } | { state: 'storeUnavailable'; message: string };
+  /**
+   * Unconfirmed requests in the outbox; null when the store cannot confirm
+   * what it holds (an unverified write it cannot read back, or another
+   * writer), never 0 for "unknown".
+   */
+  outbox: number | null;
+  /** Why `outbox` is null. */
+  outboxError?: string;
+  /**
+   * Of `outbox`, those in state `pending`: the ones the client sends by itself
+   * once connected. The rest wait for the person (Send again, Check status).
+   * Null when `outbox` is.
+   */
+  outboxPending: number | null;
+  /**
+   * Of `outbox`, those not being sent by themselves (not `pending`) that
+   * belong to no session: a create the host refused, say. Nothing on screen
+   * shows them yet. Null when `outbox` is.
+   */
+  outboxNoSession: number | null;
+  /**
+   * Another host directory of this route (a host it reached before a replaced
+   * host was confirmed) holds saved requests, or cannot be read. Those are
+   * never sent, and a removal keeps them.
+   */
+  earlierHostsUnsent: boolean;
+  /** What opening the store found (a kept copy of an unreadable file, and so on). */
+  storeReports: FileStoreReport[];
+  /** The folder is being registered on the host now. */
+  projectRegistering: boolean;
+  /** The host refused the folder (missing, not a directory, unreadable): its reason. Memory only; Retry asks again. */
+  projectError?: string;
+  /** Retry does something in this state (`retryActs`); `retry` is a no-op otherwise. */
+  retryActs: boolean;
+  error?: string;
+}
+
+export interface HostSessionListItem extends HostSessionSummary {
+  sessionKey: string;
+  routeId: string;
+  hostId: string;
+}
+
+export interface HostOutboxView {
+  id: string;
+  op: OutboxEntry['op'];
+  state: OutboxEntry['state'];
+  sessionId: string | null;
+  /** An answer's decision, so a view can hold that decision's card while its answer waits. */
+  decisionId?: string;
+  /** A prompt's text, so a view can show what is waiting. */
+  text?: string;
+  message?: string;
+  refusal?: HostError;
+  createdAt: number;
+  /**
+   * The client is working on it on its connection now (`HostClient.outboxLife`
+   * is `active`): a send queued, in flight or waiting out busy, or a status
+   * read for an entry sent to an earlier boot. Read from the client at each
+   * publication, never inferred. A pending entry that is not active on a ready
+   * connection is sent only by the person's Send again (or the next
+   * connection's pass).
+   */
+  active: boolean;
+  /**
+   * A send record exists on the stored entry now (`sentOnBootId` or `sends`). Not
+   * "ever transmitted": a chosen Send again resets both before its own send
+   * record is written.
+   */
+  wasSent: boolean;
+}
+
+export interface HostSessionSnapshot extends RemoteSessionSnapshot {
+  host: {
+    routeId: string;
+    hostId: string;
+    sessionId: string;
+    connection: HostView['status'];
+    epoch: string | null;
+    tailSeq: number;
+    cursor: number;
+    /**
+     * The session's state, non-null only while main certifies it as a current
+     * observation of this subscription (`certifiedState`). Null while
+     * connecting, before the open's reply on a new connection, after a host
+     * restart or an epoch change until the new state, while paused or
+     * unavailable, and in the last publication of a removed route.
+     */
+    state: HostSessionState | null;
+    /** No open of this session answered on this connection yet: what is shown is the cached tail. */
+    cached: boolean;
+    /** The last publication of a view whose route was removed: nothing follows it. */
+    removed?: true;
+    paused?: 'evicted' | 'catchUp';
+    unavailable?: string;
+    /** This session's outbox entries; null when the store cannot confirm what it holds, with `outboxError`. */
+    outbox: HostOutboxView[] | null;
+    outboxError?: string;
+    /** The route's name for the host, for what the view says. */
+    label: string;
+    /** Each question or plan card in `session.messages` with its decision. */
+    decisionCards: HostDecisionCard[];
+    /** Open decisions whose card is older than the rows held. */
+    openWithoutCard: HostOpenDecisionWithoutCard[];
+    /**
+     * Older rows loaded into this view (before the cached tail), and whether
+     * the host has more: null until a page said, `limitReached` once the view
+     * holds as much as it may.
+     */
+    older: { loaded: number; oldestSeq: number; hasOlder: boolean | null; limitReached: boolean };
+    /**
+     * Requests of this session that resolved since this app started (newest
+     * last). Every id whose entry is still in the outbox is here; others are
+     * bounded. A view treats them as done whatever a later write says.
+     */
+    resolvedIds: string[];
+    /** Requests of this session that failed for good since this app started (`outboxFailed`); same bound. Never live, whatever the disk still holds. */
+    failedIds: string[];
+    /**
+     * Decisions whose answer outcome reached main while it reads the
+     * session's state again (bounded, `MAX_STATE_READ_ATTEMPTS`). Each is
+     * removed in the publication that carries the read's state, or when the
+     * read gives up, the connection leaves ready, the epoch changes or the
+     * last watcher goes.
+     */
+    settling: HostDecisionSettling[];
+    /**
+     * This publication's place in main's order (one counter for the whole
+     * service, so it only grows). A reply carries `afterPubSeq`: a
+     * publication with a higher `pubSeq` was built after that reply settled.
+     */
+    pubSeq: number;
+  };
+}
+
+export type HostRequestOutcome<T> =
+  | { ok: true; id: string; result: T; afterPubSeq?: number }
+  | {
+    ok: false;
+    id: string;
+    afterPubSeq?: number;
+    /**
+     * After a failed save, what the outbox holds (`HostStoreWriteDisposition`):
+     * `notSaved`: nothing was kept and nothing will be sent. `queued`: saved,
+     * not sent yet; it is sent when the host is reached again, or, if the host
+     * restarted first, it is shown as needing the person's decision; its
+     * outcome arrives as an outbox event. `unchanged`: still waiting for the person as it
+     * was; nothing is sent by itself. `unverified`: whether it was saved could
+     * not be told; the outbox shows it if it was, and it is never shown as
+     * not saved. `closed`: the app is shutting down; the entry stays for the
+     * next launch.
+     */
+    state: 'needsUser' | 'notConfirmed' | 'refused' | 'hostReplaced' | 'notSaved' | 'queued' | 'unchanged' | 'unverified' | 'outboxFull' | 'closed' | 'failed';
+    message: string;
+    refusal?: HostError;
+  };
+
+export class HostConnectionsError extends Error {
+  constructor(
+    readonly code: 'unknownHost' | 'unknownSession' | 'notReady' | 'notRegistered' | 'invalidInput' | 'shutDown' | 'storeUnavailable' | 'cardMismatch',
+    message: string,
+    /** For `invalidInput`: which field of the add form it is about. */
+    readonly field?: AddHostField,
+  ) {
+    super(message);
+    this.name = 'HostConnectionsError';
+  }
+}
+
+/**
+ * A failed request as the outcome a view reads, or null for an error that
+ * says nothing about what was saved (the caller treats it as unknown).
+ * `beforeSave`: a `HostConnectionsError` is raised by the service before the
+ * client is called (validation, an unknown session, a store that would not
+ * open, a host not reached yet), so nothing was saved: `notSaved`.
+ */
+export function requestFailure(id: string, error: unknown, beforeSave = true): Extract<HostRequestOutcome<never>, { ok: false }> | null {
+  if (error instanceof HostOutboxUnconfirmedError) return { ok: false, id, state: error.state, message: error.message, ...(error.refusal ? { refusal: error.refusal } : {}) };
+  if (error instanceof HostStoreWriteError) return { ok: false, id, state: error.disposition, message: error.message };
+  if (error instanceof HostOutboxFullError) return { ok: false, id, state: 'outboxFull', message: error.message };
+  if (error instanceof HostConnectionLostError) return { ok: false, id, state: 'closed', message: 'Nimbalyst closed this connection. The request is kept and checked on the next launch.' };
+  if (error instanceof HostRequestError) return { ok: false, id, state: 'failed', message: error.message, refusal: error.error };
+  if (beforeSave && error instanceof HostConnectionsError) return { ok: false, id, state: 'notSaved', message: error.message };
+  return null;
+}
+
+/**
+ * An answer call that rejected, as an outcome the widget shows. The client
+ * rejects only for errors that are not about the answer; these say what is
+ * true of the answer's outbox entry. Null for anything else.
+ */
+export type HostAnswerFailure = { decisionId: string; answerId: string } & (
+  | { outcome: 'storeFailed'; disposition: HostStoreWriteError['disposition']; message: string }
+  | { outcome: 'notSent'; message: string }
+  /** The card the answer came from is not the one that raised this decision, or is no longer held: nothing was sent. */
+  | { outcome: 'notThisCard'; message: string }
+  | { outcome: 'connectionClosed'; message: string }
+  /** The host refused it for good (a `never` failure that is not about the answer, such as a malformed or too large request); nothing waits. */
+  | { outcome: 'notAccepted'; message: string }
+);
+
+/** What `answerDecision` resolves with: the client's outcome or a failure, and the publication it follows (`afterPubSeq`). */
+export type HostAnswerReply = (HostAnswerOutcome | HostAnswerFailure) & { afterPubSeq: number };
+
+export function answerFailure(ids: { decisionId: string; answerId: string }, error: unknown): HostAnswerFailure | null {
+  if (error instanceof HostStoreWriteError) return { ...ids, outcome: 'storeFailed', disposition: error.disposition, message: error.message };
+  if (error instanceof HostRequestError) return { ...ids, outcome: 'notAccepted', message: 'The host did not accept this answer.' };
+  if (error instanceof HostConnectionsError && error.code === 'cardMismatch') return { ...ids, outcome: 'notThisCard', message: error.message };
+  if (error instanceof HostConnectionsError) return { ...ids, outcome: 'notSent', message: error.message };
+  if (error instanceof HostConnectionLostError) return { ...ids, outcome: 'connectionClosed', message: 'The connection closed before the host answered. The answer is kept and checked on the next connection.' };
+  return null;
+}
+
+export interface AddHostInput extends AddHostFields {
+  label?: string;
+  sshAlias: string;
+  remoteFolder: string;
+  remoteCommand?: string[];
+  /** The host command as the form has it, one line (see `addHostInput.ts`); used when `remoteCommand` is not given. */
+  remoteCommandText?: string;
+  remoteStateDir?: string;
+}
+
+/**
+ * What confirming a replaced host came to. The confirmation names the host it
+ * confirms (the one the card showed); a route that now reaches another host,
+ * or none, is refused with what is true, and nothing changes.
+ */
+export type HostReplacementReply =
+  | { ok: true; hostId: string; keptUnconfirmed: number | null }
+  | { ok: false; reason: 'notReplaced'; message: string }
+  | { ok: false; reason: 'differentHost'; hostId: string; message: string };
+
+export interface HostConnections {
+  /**
+   * Checks the input (throws `invalidInput` with the field, saving nothing),
+   * saves the host and starts connecting, and returns its view at once. The
+   * folder is registered when the host is reached; a refusal shows as the
+   * view's `projectError`.
+   */
+  add(input: AddHostInput): Promise<HostView>;
+  list(): HostView[];
+  status(routeId: string): HostView;
+  /** Throws (and keeps the host) when its saved state cannot be opened for removal. */
+  /**
+   * `keptUnconfirmed`: requests the host had not confirmed, kept on disk (some
+   * may have reached the host; none is sent again).
+   */
+  remove(routeId: string): Promise<{ removed: true; keptUnconfirmed: number; keptRecovered: number }>;
+  /**
+   * Acts at once where it can: restarts a route that stopped or gave up,
+   * attempts now while waiting out a reconnect delay, asks for a refused folder
+   * again on a ready connection, and opens a store that could not be opened.
+   */
+  retry(routeId: string): HostView;
+  /**
+   * After `replacedHost`: bind the route to the host it reaches now. Every view
+   * of the route ends with a last publication; the old host's binding, outbox
+   * and cached tails stay in their directory, never sent to the new host
+   * (`keptUnconfirmed`: requests the old host had not confirmed). Refused, with
+   * a typed reply, unless the route reaches `hostId` now.
+   */
+  confirmReplacedHost(routeId: string, hostId: string): Promise<HostReplacementReply>;
+  listSessions(routeId: string): Promise<{ sessions: HostSessionListItem[]; cached: boolean; error?: string }>;
+  /** What the host reports for each provider (installed, signed in). Throws when the host is not ready. */
+  listProviders(routeId: string): Promise<HostListProvidersResult>;
+  createSession(routeId: string, input: { provider: string; model?: string; mode?: 'planning' | 'agent' | 'auto'; initialPrompt?: { text: string; options?: HostPromptOptions }; requestId?: string }): Promise<HostCreateSessionResult & { sessionKey: string }>;
+  /**
+   * Synchronous: the open goes to the host in the background, and snapshots
+   * follow. `onClosed`: main ended this watch itself (its route was removed),
+   * right after the watch's last publication; the caller lets go of it.
+   */
+  watch(sessionKey: string, watcherKey: string, listener: (snapshot: HostSessionSnapshot) => void, onClosed?: () => void): () => void;
+  submitPrompt(sessionKey: string, input: { text: string; promptId?: string; options?: HostPromptOptions }): Promise<HostRequestOutcome<HostSubmitPromptResult>>;
+  /**
+   * `card`: the drawn card the answer came from (its tool call id and the
+   * epoch it was drawn in). When given, the answer is sent only if that card
+   * was last published paired with `decisionId` and its presentation row is
+   * held; otherwise it throws `cardMismatch` and nothing is saved.
+   */
+  answerDecision(sessionKey: string, input: { decisionId: string; answer: HostAnswerDecisionRequest['answer']; answerId?: string; card?: { toolCallId: string; epoch: string } }): Promise<HostAnswerReply>;
+  /** Stops the session's running turn. */
+  stop(sessionKey: string): Promise<HostStopResult | { stopped: false; reason: 'noTurn' }>;
+  /**
+   * One older page from the host. When the session is watched and the page
+   * joins what its view shows, it is added to the view (`added` rows; none
+   * when `limitReached`).
+   */
+  loadOlder(sessionKey: string, beforeSeq: number): Promise<HostOlderPage & { added: number; limitReached: boolean }>;
+  sendAgain(routeId: string, id: string): Promise<HostRequestOutcome<unknown>>;
+  checkStatus(routeId: string, id: string): Promise<HostRequestOutcome<unknown>>;
+  outbox(routeId: string): HostOutboxView[];
+  /** Publishes a watched session's view again (reads the outbox again); nothing when it is not watched. */
+  refreshView(sessionKey: string): void;
+  /** Start every route whose outbox is not empty. Reads files only; starts nothing otherwise. */
+  startAtLaunch(): void;
+  /**
+   * Synchronous inside: closes every client (which aborts connect attempts and
+   * closes pipes), then flushes and closes every store. The range flush writes
+   * dirty cached tails with fsync, so its time grows with what is dirty; it is
+   * not time-bounded.
+   */
+  shutdown(): Promise<void>;
+}
+
+interface SessionView {
+  sessionId: string;
+  key: string;
+  watchers: Map<string, (snapshot: HostSessionSnapshot) => void>;
+  /** Per watcher: what to call when main ends the watch itself (route removal). */
+  closers: Map<string, () => void>;
+  range: CachedRange | null;
+  /** The last state accepted on this subscription; null once `invalidateObservation` ran. Published only through `certifiedState`. */
+  state: HostSessionState | null;
+  /** A transcript event of this open (or reopen) landed on a live, ready subscription. Cleared by `invalidateObservation`. */
+  openCurrent: boolean;
+  /** The newest rev accepted per boot, so a late state never replaces a newer one after `state` was cleared. Cleared on an epoch change. */
+  lastRev: { bootId: string; rev: number } | null;
+  paused?: 'evicted' | 'catchUp';
+  unavailable?: string;
+  projection: HostProjection;
+  /** Card to decision pairs for `pairsEpoch`, fixed when a card is first seen (see `hostTranscriptView.ts`). */
+  pairs: Map<string, HostCardPair>;
+  pairsEpoch: string | null;
+  /** The cards of the last publication: what a window can have drawn. */
+  drawn: Map<string, { decisionId: string | null; rowHeld: boolean }>;
+  drawnEpoch: string | null;
+  /** Older rows a window loaded, valid while the range still starts at `anchorSeq` in `epoch`. */
+  older: { epoch: string; anchorSeq: number; rows: HostTranscriptEntry[]; bytes: number; hasOlder: boolean; limitReached: boolean } | null;
+  olderVersion: number;
+  timer: unknown;
+  publishing: Promise<void> | null;
+  dirty: boolean;
+  closed: boolean;
+  /** Decisions whose outcome arrived while main reads the state again (`beginSettling`), by decision id. Memory only. */
+  settling: Map<string, SettlingEntry>;
+  /** The state read in progress (`runStateRead`); null when none is. */
+  stateRead: ViewStateRead | null;
+  /** Last generation given to a state read of this view. */
+  stateReadSeq: number;
+  /** The `pubSeq` of this view's last publication. */
+  pubSeq: number;
+  /** The last projection and drawing, kept so a publication still goes out when projecting the rows fails. */
+  lastProjected: SessionData['messages'];
+  lastShown: ReturnType<typeof decorateHostTranscript> | null;
+}
+
+interface SettlingEntry {
+  record: HostDecisionSettling;
+  /** The generation of the state read asked after this outcome arrived; the entry goes when that read finishes or gives up. */
+  waitForReadGen: number;
+}
+
+interface ViewStateRead {
+  gen: number;
+  /** Set when an outcome arrives while this read is out: the read asked after it, run when this one ends. */
+  nextGen: number | null;
+  /** Ends a retry wait early (disconnect, unwatch, epoch change); null when not waiting. */
+  cancelWait: (() => void) | null;
+}
+
+interface RouteEntry {
+  record: RemoteHostRecord;
+  store: FileHostClientStore | null;
+  storeError: string | null;
+  client: HostClient | null;
+  offEvents: (() => void) | null;
+  sessions: Map<string, SessionView>;
+  registering: Promise<string> | null;
+  lastState: string | null;
+  /** Settled outbox ids by session, oldest first: those still in the outbox, plus at most `RESOLVED_IDS_KEPT` others. `failed`: `outboxFailed`. */
+  resolved: Array<{ sessionId: string; id: string; failed: boolean }>;
+  /** Main's last read of this route's store failed: the next one that succeeds wakes every view (memory only). */
+  storeUnread: boolean;
+  /** The host's refusal of the folder, until a registration succeeds or Retry asks again (memory only). */
+  projectError: string | null;
+}
+
+const isListed = (v: HostOutboxView | null): v is HostOutboxView => v !== null;
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function statusMessage(status: HostView['status'], label: string): string {
+  switch (status.state) {
+    case 'unreachable': return status.lastFailure?.message ?? `Could not reach ${label}.`;
+    case 'incompatible': return status.message;
+    case 'replacedHost': return `${label} now reaches a different Nimbalyst host.`;
+    case 'closed': return 'The connection was closed.';
+    case 'storeUnavailable': return status.message;
+    case 'connecting': return status.lastFailure?.message ?? `Connecting to ${label}.`;
+    default: return `${label} is not connected.`;
+  }
+}
+
+const ANSWER_OUTCOMES = new Set(['applied', 'appliedUnknown', 'appliedUnconfirmed', 'decisionClosed', 'answerInFlight', 'answerRejected', 'decisionNotFound', 'notRecorded', 'notConfirmed', 'refused']);
+
+function isAnswerOutcome(value: unknown): value is HostAnswerOutcome {
+  const v = value as { decisionId?: unknown; answerId?: unknown; outcome?: unknown } | null;
+  return !!v && typeof v === 'object' && typeof v.decisionId === 'string' && typeof v.answerId === 'string' && typeof v.outcome === 'string' && ANSWER_OUTCOMES.has(v.outcome);
+}
+
+export function createHostConnections(deps: HostConnectionsDeps): HostConnections {
+  const now = deps.now ?? Date.now;
+  const newId = deps.newId ?? randomUUID;
+  const setTimer = deps.setTimer ?? ((cb, ms) => setTimeout(cb, ms));
+  const clearTimer = deps.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
+  const snapshotDelayMs = deps.snapshotDelayMs ?? 100;
+  const readyTimeoutMs = deps.readyTimeoutMs ?? HOST_READY_TIMEOUT_MS;
+  const viewBounds = deps.viewBounds ?? HOST_VIEW_BOUNDS;
+  const resolvedIdsKept = deps.resolvedIdsKept ?? RESOLVED_IDS_KEPT;
+  const stateReadRetryMs = deps.stateReadRetryMs ?? STATE_READ_RETRY_MS;
+  const maxSettlingRecords = deps.maxSettlingRecords ?? MAX_SETTLING_RECORDS;
+  const entries = new Map<string, RouteEntry>();
+  let shutDown = false;
+  /** The last `pubSeq` given to a publication, for every view of the service. Only grows. */
+  let pubCounter = 0;
+  /** Views whose projection or decoration threw on their last publication (memory only; for logging once per run of failures). */
+  const failingProjections = new WeakSet<SessionView>();
+  const failingDecorations = new WeakSet<SessionView>();
+  /** Wake, unlock or an online edge: every started route is nudged (see `HostClient.nudge`). */
+  const offNetwork = deps.onNetworkAvailable?.(() => {
+    if (shutDown) return;
+    const started = [...entries.values()].filter((entry) => entry.client);
+    deps.log('remote-hosts:network-available', { routes: started.length });
+    for (const entry of started) {
+      try { entry.client?.nudge(); } catch (error) { deps.log('remote-hosts:nudge-failed', { routeId: entry.record.routeId, error: errorMessage(error) }); }
+    }
+  }) ?? null;
+
+  // -------------------------------------------------------------------------
+  // Routes, stores and clients
+  // -------------------------------------------------------------------------
+
+  function recordOf(routeId: string): RemoteHostRecord {
+    const record = deps.hostList.list().find((r) => r.routeId === routeId);
+    if (!record) throw new HostConnectionsError('unknownHost', 'That remote host is not configured.');
+    return record;
+  }
+
+  function entryOf(routeId: string): RouteEntry {
+    if (shutDown) throw new HostConnectionsError('shutDown', 'Nimbalyst is quitting.');
+    const record = recordOf(routeId);
+    let entry = entries.get(routeId);
+    if (!entry) {
+      entry = { record, store: null, storeError: null, client: null, offEvents: null, sessions: new Map(), registering: null, lastState: null, resolved: [], storeUnread: false, projectError: null };
+      entries.set(routeId, entry);
+    } else {
+      entry.record = record;
+    }
+    return entry;
+  }
+
+  function routeDir(routeId: string): string {
+    return path.join(deps.root, routeId);
+  }
+
+  /** The current host directory of a route, from `route.json`; `unbound` when there is none yet. */
+  function currentHostDir(routeId: string): string {
+    const file = path.join(routeDir(routeId), 'route.json');
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as { current?: unknown };
+      if (typeof parsed.current === 'string' && /^[A-Za-z0-9_.-]{1,100}$/.test(parsed.current)) return path.join(routeDir(routeId), parsed.current);
+    } catch { /* none yet */ }
+    return path.join(routeDir(routeId), INITIAL_DIR);
+  }
+
+  /**
+   * Per route, whether a host directory other than the current one holds saved
+   * requests. Those directories are never written once the route moved on, so
+   * this is read once per route and again only when its current directory
+   * changes (a confirmed replaced host) or it is removed.
+   */
+  const earlierUnsent = new Map<string, boolean>();
+  function earlierHostsUnsent(routeId: string): boolean {
+    const known = earlierUnsent.get(routeId);
+    if (known !== undefined) return known;
+    const dir = routeDir(routeId);
+    const current = path.basename(currentHostDir(routeId));
+    let found = false;
+    try {
+      if (existsSync(dir)) {
+        for (const name of readdirSync(dir)) {
+          if (name === current || name === 'route.json' || name.startsWith('route.json.')) continue;
+          const hostDir = path.join(dir, name);
+          // Cannot tell counts as holding something: nothing typed is ever reported as gone.
+          if (statSync(hostDir).isDirectory() && hostStoreHasOutbox(hostDir)) { found = true; break; }
+        }
+      }
+    } catch {
+      found = true;
+    }
+    earlierUnsent.set(routeId, found);
+    return found;
+  }
+
+  function writeRouteFile(routeId: string, current: string): void {
+    const dir = routeDir(routeId);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = path.join(dir, 'route.json');
+    const temp = `${file}.tmp-${process.pid}`;
+    writeFileSync(temp, JSON.stringify({ current }), { mode: 0o600 });
+    renameSync(temp, file);
+  }
+
+  function ensureStore(entry: RouteEntry): FileHostClientStore {
+    if (entry.store) return entry.store;
+    const dir = currentHostDir(entry.record.routeId);
+    const onReport = (report: FileStoreReport) => deps.log('remote-hosts:store-report', { routeId: entry.record.routeId, ...report });
+    try {
+      if (!existsSync(path.join(routeDir(entry.record.routeId), 'route.json'))) writeRouteFile(entry.record.routeId, INITIAL_DIR);
+      entry.store = deps.openStore ? deps.openStore(dir, onReport) : createFileHostClientStore(dir, { ...deps.storeOptions, onReport });
+      entry.storeError = null;
+      return entry.store;
+    } catch (error) {
+      // The cause only, published and thrown alike: the settings card adds what to do when that control is on it.
+      entry.storeError = error instanceof HostStoreLockedError ? STORE_IN_USE : storeOpenFailed(errorMessage(error));
+      deps.log('remote-hosts:store-unavailable', { routeId: entry.record.routeId, error: errorMessage(error) });
+      // Whatever asked for the store, the route is now unavailable: every window learns it.
+      publishRoute(entry.record.routeId);
+      throw new HostConnectionsError('storeUnavailable', entry.storeError);
+    }
+  }
+
+  function ensureClient(entry: RouteEntry): HostClient {
+    if (entry.client) return entry.client;
+    const store = ensureStore(entry);
+    const { record } = entry;
+    const client = createHostClient({
+      connect: deps.connectFor(record),
+      store,
+      client: deps.client,
+      hostLabel: record.label,
+      renders: { decisionKinds: DESKTOP_DECISION_KINDS },
+      now,
+      ...(deps.removalRetryMs !== undefined ? { removalRetryMs: deps.removalRetryMs } : {}),
+      onStoreError: (error, write) => {
+        deps.log('remote-hosts:store-error', { routeId: record.routeId, op: write.op, id: write.id, error: error.message });
+        // A wakeup only, nothing recorded: what the entry is now (pending and
+        // not being sent, say, after a background pass's send record failed)
+        // is read from the store and the client by the next publication.
+        for (const view of entry.sessions.values()) schedule(entry, view);
+      },
+    });
+    entry.client = client;
+    entry.offEvents = client.onEvent((event) => onClientEvent(entry, event));
+    deps.log('remote-hosts:client-start', { routeId: record.routeId, alias: record.sshAlias });
+    client.start();
+    return client;
+  }
+
+  /**
+   * One verified read of an open store, or why it cannot be had. A store not
+   * opened yet reads as null. A read that succeeds after one of main's failed
+   * wakes the route's views (a publication may show the outbox as unknown),
+   * except `publishing`, which is building its publication from this read.
+   */
+  type StoreRead = { ok: true; state: FileHostClientState | null } | { ok: false; error: Error };
+  function readStoreSafe(store: FileHostClientStore | null, publishing?: SessionView): StoreRead {
+    if (!store) return { ok: true, state: null };
+    const route = [...entries.values()].find((e) => e.store === store);
+    let state: FileHostClientState;
+    try {
+      state = store.readFile();
+    } catch (error) {
+      if (route) route.storeUnread = true;
+      return { ok: false, error: error instanceof Error ? error : new Error(String(error)) };
+    }
+    if (route) storeReadable(route, publishing);
+    return { ok: true, state };
+  }
+
+  /**
+   * The one place a route's store is known to read again after main saw it
+   * fail: a read that succeeded (`readStoreSafe`) or a write of main's own that
+   * the store verified (the session list). Wakes the route's views, which may
+   * show the outbox as unknown, except `publishing`, which is building its
+   * publication from the read. Nothing when the last read did not fail, so an
+   * ordinary read or write publishes nothing.
+   */
+  function storeReadable(route: RouteEntry, publishing?: SessionView): void {
+    if (!route.storeUnread) return;
+    route.storeUnread = false;
+    for (const view of route.sessions.values()) if (view !== publishing) schedule(route, view);
+  }
+
+  /** A store error that means "cannot confirm what is saved", as the service's error; null for any other error. */
+  function storeUnavailable(error: unknown, what: 'outbox' | 'binding'): HostConnectionsError | null {
+    if (error instanceof HostConnectionsError) return null;
+    if (!(error instanceof HostStoreUnverifiedWriteError || error instanceof HostStoreLockedError || error instanceof HostStoreClosedError)) return null;
+    return new HostConnectionsError('storeUnavailable', what === 'outbox'
+      ? `Could not read this host's outbox: ${errorMessage(error)}`
+      : `Could not read which host this route is bound to: ${errorMessage(error)}`);
+  }
+
+  function viewOf(entry: RouteEntry | undefined, record: RemoteHostRecord, read: StoreRead = readStoreSafe(entry?.store ?? null)): HostView {
+    const store = entry?.store ?? null;
+    const live = entry?.client?.status();
+    // The live connection's binding when ready (its write may have failed), else the stored one.
+    const binding = live?.state === 'ready' ? live.binding : read.ok ? read.state?.binding ?? null : null;
+    const status: HostView['status'] = entry?.storeError
+      ? { state: 'storeUnavailable', message: entry.storeError }
+      : entry?.client ? entry.client.status() : { state: 'stopped' };
+    return {
+      routeId: record.routeId,
+      label: record.label,
+      sshAlias: record.sshAlias,
+      remoteFolder: record.remoteFolder,
+      projectId: record.projectId ?? null,
+      hostId: binding?.hostId ?? null,
+      hostName: binding?.hostName ?? null,
+      status,
+      // A settled entry whose removal failed is not work: not counted (`outboxView` does not list it either).
+      outbox: read.ok ? (read.state?.outbox ?? []).filter((e) => entry?.client?.outboxLife(e.id) !== 'removalOwed').length : null,
+      outboxPending: read.ok ? (read.state?.outbox ?? []).filter((e) => e.state === 'pending' && entry?.client?.outboxLife(e.id) !== 'removalOwed').length : null,
+      outboxNoSession: read.ok ? (read.state?.outbox ?? []).filter((e) => e.state !== 'pending' && sessionIdOfEntry(e) === null && entry?.client?.outboxLife(e.id) !== 'removalOwed').length : null,
+      earlierHostsUnsent: earlierHostsUnsent(record.routeId),
+      ...(read.ok ? {} : { outboxError: errorMessage(read.error) }),
+      storeReports: store ? [...store.reports] : [],
+      projectRegistering: !!entry?.registering,
+      ...(entry?.projectError ? { projectError: entry.projectError } : {}),
+      retryActs: retryActs({ status, projectId: record.projectId ?? null, projectRegistering: !!entry?.registering }),
+    };
+  }
+
+  function retryRoute(routeId: string): HostView {
+    const entry = entryOf(routeId);
+    // The published rule decides: what the page offers Retry for is exactly what this acts on.
+    const before = viewOf(entry, entry.record);
+    if (!before.retryActs) {
+      deps.log('remote-hosts:retry', { routeId, state: before.status.state, acted: false });
+      return before;
+    }
+    if (entry.storeError) { entry.storeError = null; entry.store = null; }
+    const client = ensureClient(entry);
+    if (client.status().state === 'ready' && !entry.record.projectId && !entry.registering) {
+      // Connected, but the folder is not registered (the host refused it, or an attempt ended with the
+      // connection): ask again now (the person may have created it).
+      void registerProject(entry).catch((error) => deps.log('remote-hosts:register-failed', { routeId, error: errorMessage(error) }));
+    } else {
+      // Restarts a stopped or given-up route, or attempts now while waiting out a delay.
+      client.retry();
+    }
+    deps.log('remote-hosts:retry', { routeId, state: client.status().state });
+    return viewOf(entry, entry.record);
+  }
+
+  async function confirmRoute(routeId: string, hostId: string): Promise<HostReplacementReply> {
+    const entry = entryOf(routeId);
+    const client = entry.client;
+    const status = client?.status();
+    if (!client || status?.state !== 'replacedHost') {
+      return { ok: false, reason: 'notReplaced', message: `${entry.record.label} was not waiting on a different host.` };
+    }
+    if (status.hostId !== hostId) {
+      // The card showed another host than the one the route reaches now: the person has not seen this one.
+      return { ok: false, reason: 'differentHost', hostId: status.hostId, message: `${entry.record.label} had reached another host than the one confirmed.` };
+    }
+    const oldStore = ensureStore(entry);
+    // Null when the old store cannot say; its file stays either way.
+    let keptUnconfirmed: number | null = null;
+    try { keptUnconfirmed = oldStore.readFile().outbox.length; } catch { /* unknown */ }
+    const dirName = `host-${createHash('sha256').update(status.hostId).digest('hex').slice(0, 32)}`;
+    const nextDir = path.join(routeDir(routeId), dirName);
+    const onReport = (report: FileStoreReport) => deps.log('remote-hosts:store-report', { routeId, ...report });
+    let nextStore: FileHostClientStore;
+    try {
+      nextStore = deps.openStore ? deps.openStore(nextDir, onReport) : createFileHostClientStore(nextDir, { ...deps.storeOptions, onReport });
+    } catch (error) {
+      deps.log('remote-hosts:confirm-failed', { routeId, error: errorMessage(error) });
+      // The cause, without the directory's path; nothing has changed yet.
+      throw new HostConnectionsError('storeUnavailable', error instanceof HostStoreLockedError
+        ? STORE_IN_USE
+        : 'The saved state for the new host could not be opened.');
+    }
+    // The directory is named for this host; one bound to another (damaged, or written by hand) is refused before
+    // anything changes. Checked here so the reason names no host id (the client's own check does).
+    let nextHostId: string | undefined;
+    try { nextHostId = nextStore.read().binding?.hostId; } catch (error) { try { nextStore.close(); } catch { /* unused */ } throw error; }
+    if (nextHostId !== undefined && nextHostId !== status.hostId) {
+      try { nextStore.close(); } catch { /* unused */ }
+      deps.log('remote-hosts:confirm-failed', { routeId, reason: 'storeOfAnotherHost' });
+      throw new HostConnectionsError('storeUnavailable', 'The saved state kept for the new host belongs to another host.');
+    }
+    // Every view was the old host's: each ends with a last publication, as removal does, and the client
+    // stops asking for its session, so nothing of the old host is opened on the new one.
+    const sessionIds = [...entry.sessions.keys()];
+    endViews(entry);
+    for (const sessionId of sessionIds) client.closeSession(sessionId);
+    // What the route knew of the old host goes before the client binds the new one (its ready can arrive
+    // within that call): the store, settled ids, the folder's project id (registered on the old host).
+    const previous = { record: entry.record, resolved: entry.resolved };
+    const withoutProject = (record: RemoteHostRecord): RemoteHostRecord => { const { projectId: _old, ...rest } = record; return rest; };
+    const current = deps.hostList.list().find((r) => r.routeId === routeId);
+    if (current) {
+      entry.record = withoutProject(current);
+      deps.hostList.put(entry.record);
+    }
+    entry.store = nextStore;
+    entry.resolved = [];
+    entry.storeUnread = false;
+    entry.projectError = null;
+    entry.registering = null;
+    // Windows drop the old host's rows before any status of the new host reaches them (its ready can come within
+    // the client's call). Harmless if the call below throws: they list the route's sessions again.
+    try { deps.broadcastHostReplaced?.(routeId); } catch (error) { deps.log('remote-hosts:broadcast-failed', { error: errorMessage(error) }); }
+    try {
+      client.confirmReplacedHost(nextStore);
+    } catch (error) {
+      entry.store = oldStore;
+      entry.resolved = previous.resolved;
+      entry.record = previous.record;
+      if (current) deps.hostList.put(current);
+      try { nextStore.close(); } catch { /* the store was never used */ }
+      throw error;
+    }
+    // Next launch opens the new host's directory. If this write fails, the next launch asks again (the client sees the replaced host).
+    try { writeRouteFile(routeId, dirName); } catch (error) { deps.log('remote-hosts:route-file-failed', { routeId, error: errorMessage(error) }); }
+    earlierUnsent.delete(routeId);
+    try { oldStore.close(); } catch (error) { deps.log('remote-hosts:store-close-failed', { routeId, error: errorMessage(error) }); }
+    // Ready may already have come (and found no project id, so registration started); if not, it starts on ready.
+    if (client.status().state === 'ready' && !entry.record.projectId && !entry.registering) {
+      void registerProject(entry).catch((error) => deps.log('remote-hosts:register-failed', { routeId, error: errorMessage(error) }));
+    }
+    deps.log('remote-hosts:host-replaced', { routeId, previousHostId: status.previousHostId, hostId: status.hostId, keptUnconfirmed });
+    broadcast(entry);
+    return { ok: true as const, hostId: status.hostId, keptUnconfirmed };
+  }
+
+  /**
+   * Publishes what main holds for a configured route now, whatever entry (if
+   * any) it has: the last word of an action that failed after changing
+   * something, so no window keeps showing the state before it. Nothing for a
+   * route that is no longer configured.
+   */
+  function publishRoute(routeId: string): void {
+    const record = deps.hostList.list().find((r) => r.routeId === routeId);
+    if (!record) return;
+    try { deps.broadcastStatus(viewOf(entries.get(routeId), record)); } catch (error) { deps.log('remote-hosts:broadcast-failed', { error: errorMessage(error) }); }
+  }
+
+  function broadcast(entry: RouteEntry): void {
+    // A removed route is never described again: windows learn routes from
+    // these, and a late one would bring a removed host back.
+    if (entries.get(entry.record.routeId) !== entry) return;
+    try { deps.broadcastStatus(viewOf(entry, entry.record)); } catch (error) { deps.log('remote-hosts:broadcast-failed', { error: errorMessage(error) }); }
+  }
+
+  function onClientEvent(entry: RouteEntry, event: HostClientEvent): void {
+    const routeId = entry.record.routeId;
+    switch (event.type) {
+      case 'status': {
+        const st = event.status.state;
+        const was = entry.lastState;
+        if (st !== entry.lastState) {
+          entry.lastState = st;
+          const failure = 'lastFailure' in event.status ? event.status.lastFailure : undefined;
+          deps.log('remote-hosts:status', { routeId, state: st, ...(failure ? { failure: failure.code } : {}) });
+        }
+        // Leaving ready ends every observation (1); entering ready starts none until each open is answered (2).
+        // A ready that follows ready is the same connection: nothing ends.
+        if (st !== 'ready' || was !== 'ready') for (const view of entry.sessions.values()) invalidateObservation(view);
+        // A new connection: the client opens every session it still has open again (it ends the open of a paused
+        // one, not of one the host said it did not have), and that open's reply says again whether the host has it.
+        if (st === 'ready' && was !== 'ready') for (const view of entry.sessions.values()) view.unavailable = undefined;
+        if (st === 'ready' && !entry.record.projectId) void registerProject(entry).catch((error) => deps.log('remote-hosts:register-failed', { routeId, error: errorMessage(error) }));
+        broadcast(entry);
+        for (const view of entry.sessions.values()) schedule(entry, view);
+        return;
+      }
+      case 'hostRestarted': {
+        deps.log('remote-hosts:host-restarted', { routeId, bootId: event.bootId });
+        // (3) Whatever main heard was the earlier boot's.
+        for (const view of entry.sessions.values()) { invalidateObservation(view); schedule(entry, view); }
+        return;
+      }
+      case 'epochChanged': {
+        deps.log('remote-hosts:epoch-changed', { routeId, epoch: event.epoch });
+        // (4) Another epoch: its revs start again.
+        for (const view of entry.sessions.values()) { invalidateObservation(view); view.lastRev = null; schedule(entry, view); }
+        return;
+      }
+      case 'outboxResolved':
+      case 'outboxFailed':
+      case 'outboxNeedsUser': {
+        const name = event.type === 'outboxResolved' ? 'outbox-resolved' : event.type === 'outboxFailed' ? 'outbox-failed' : 'outbox-needs-user';
+        deps.log(`remote-hosts:${name}`, { routeId, id: event.entry.id, op: event.entry.op, ...(event.type === 'outboxNeedsUser' ? { state: event.entry.state } : {}) });
+        const sessionId = sessionIdOfEntry(event.entry);
+        // Settled for good either way: an entry a failed removal left on disk is never live again.
+        if (event.type !== 'outboxNeedsUser' && sessionId) {
+          entry.resolved.push({ sessionId, id: event.entry.id, failed: event.type === 'outboxFailed' });
+          if (entry.resolved.length > resolvedIdsKept) pruneResolved(entry);
+        }
+        if (event.type === 'outboxResolved') {
+          // An answer entry resolves with its outcome (`HostAnswerOutcome`, see hostClient `resolveEntry`), once per life.
+          if (sessionId && event.entry.op === 'answerDecision' && isAnswerOutcome(event.result)) beginSettling(entry, sessionId, event.result);
+        }
+        broadcast(entry);
+        const view = sessionId ? entry.sessions.get(sessionId) : undefined;
+        if (view) schedule(entry, view);
+        return;
+      }
+      case 'outboxChanged': {
+        // What a publication shows of the outbox changed (an entry saved, sent or retired, or the store reading again).
+        // The route's count rides on its status; a view's entries on its publication, built from the store and the client then.
+        if (event.sessionId === undefined) {
+          broadcast(entry);
+          for (const view of entry.sessions.values()) schedule(entry, view);
+          return;
+        }
+        if (event.sessionId === null || event.countChanged) broadcast(entry);
+        const view = event.sessionId ? entry.sessions.get(event.sessionId) : undefined;
+        if (view) schedule(entry, view);
+        return;
+      }
+      case 'transcript': {
+        const view = entry.sessions.get(event.sessionId);
+        if (!view) return;
+        const epochChanged = !!view.range && view.range.epoch !== event.range.epoch;
+        // (8) Rows of another epoch than the state held: that state is not about them. (A reset page in the same
+        // epoch keeps it: the client applies the open reply's state just before this event.)
+        if (view.state && view.state.epoch !== event.range.epoch) { view.state = null; view.lastRev = null; endSettling(view); }
+        view.range = event.range;
+        // This open's rows landed on a live subscription: the next accepted state is a current observation.
+        if (entry.client?.status().state === 'ready' && !view.paused && !view.unavailable) view.openCurrent = true;
+        // A replaced range starts the projection over: nothing from the old one survives, nothing new is skipped.
+        if (event.replaced) { view.projection.reset(); dropOlder(view); }
+        // The old epoch's decisions are gone, and so is what main was settling for them.
+        if (event.replaced || epochChanged) endSettling(view);
+        schedule(entry, view);
+        return;
+      }
+      case 'sessionState': {
+        const view = entry.sessions.get(event.state.sessionId);
+        if (!view) return;
+        applyViewState(entry, view, event.state);
+        return;
+      }
+      case 'paused': {
+        const view = entry.sessions.get(event.sessionId);
+        if (!view) return;
+        view.paused = event.reason;
+        // (5) The host stopped sending this session's updates.
+        invalidateObservation(view);
+        deps.log('remote-hosts:session-paused', { routeId, sessionId: event.sessionId, reason: event.reason });
+        schedule(entry, view);
+        return;
+      }
+      case 'unavailable': {
+        const view = entry.sessions.get(event.sessionId);
+        if (!view) return;
+        view.unavailable = event.reason;
+        // (6) The host does not have this session.
+        invalidateObservation(view);
+        schedule(entry, view);
+        return;
+      }
+    }
+  }
+
+  /**
+   * The one place a view's observation ends: its state goes, it is not
+   * current until an open of it is answered again, and whatever main was
+   * settling ends. Called on every transition that ends a current
+   * observation (numbered at each call): the connection leaving ready (1) or
+   * entering it (2), a host restart (3), an epoch change (4), the session
+   * paused (5) or unavailable (6), a watcher reopening a paused or
+   * unavailable view (7), rows of another epoch (8, inline), and the route's
+   * removal (9).
+   */
+  function invalidateObservation(view: SessionView): void {
+    view.state = null;
+    view.openCurrent = false;
+    endSettling(view);
+  }
+
+  /**
+   * The one acceptance gate for a session state (state frames and the read
+   * after an outcome alike): taken only on a ready connection, for a
+   * subscription neither paused nor unavailable, from the live boot and
+   * epoch, and newer than any rev accepted from that boot, so a late frame
+   * never replaces a newer read. No hold depends on a rev.
+   */
+  function applyViewState(entry: RouteEntry, view: SessionView, state: HostSessionState): void {
+    const live = entry.client?.status();
+    if (live?.state !== 'ready' || view.paused || view.unavailable) return;
+    if (state.bootId !== live.binding.bootId || state.epoch !== live.binding.epoch) return;
+    if (view.lastRev && view.lastRev.bootId === state.bootId && state.rev <= view.lastRev.rev) return;
+    view.lastRev = { bootId: state.bootId, rev: state.rev };
+    view.state = state;
+    schedule(entry, view);
+  }
+
+  /**
+   * The one certification gate: the view's state as a current observation of
+   * this subscription, or null. Everything a publication says about what the
+   * host is doing now (the snapshot's state, `executing`, the queue, each
+   * card's decision state, the decisions asked before the rows held) is read
+   * from this, never from `view.state`.
+   */
+  function certifiedState(entry: RouteEntry, view: SessionView): HostSessionState | null {
+    const live = entry.client?.status();
+    const state = view.state;
+    if (live?.state !== 'ready' || view.paused || view.unavailable || !view.openCurrent || !state) return null;
+    if (state.bootId !== live.binding.bootId || state.epoch !== live.binding.epoch) return null;
+    if (view.range && view.range.epoch !== state.epoch) return null;
+    return state;
+  }
+
+  /**
+   * An answer outcome reached main (the client's `outboxResolved`, emitted
+   * once for every life it settles, background or not). For an outcome that says
+   * the host took the answer, may have applied it, or closed the decision,
+   * main records a settling entry, published to every window, and asks the
+   * host for the session's state once more after it (`runStateRead`). The
+   * entry goes when that read finishes or gives up. Nothing when no window
+   * watches the session or the connection is not ready.
+   */
+  function beginSettling(entry: RouteEntry, sessionId: string, outcome: HostAnswerOutcome): void {
+    const view = entry.sessions.get(sessionId);
+    const client = entry.client;
+    if (!view || view.closed || view.paused || view.unavailable || !client || client.status().state !== 'ready') return;
+    const record = settlingRecord(outcome);
+    if (!record) return;
+    let gen: number;
+    const read = view.stateRead;
+    if (read) {
+      // The read out now was asked before this outcome: one more follows it.
+      if (read.nextGen === null) read.nextGen = ++view.stateReadSeq;
+      gen = read.nextGen;
+    } else {
+      gen = ++view.stateReadSeq;
+      runStateRead(entry, view, client, gen);
+    }
+    // Newest last; bounded, oldest first out (each record is for one decision's latest outcome).
+    view.settling.delete(record.decisionId);
+    view.settling.set(record.decisionId, { record, waitForReadGen: gen });
+    for (const oldest of view.settling.keys()) {
+      if (view.settling.size <= maxSettlingRecords) break;
+      view.settling.delete(oldest);
+    }
+    schedule(entry, view);
+  }
+
+  /**
+   * Reads the session's state from the host, at most
+   * `MAX_STATE_READ_ATTEMPTS` times: again after a refusal the host asks to
+   * retry (`stateReadRetryMs` apart), never after a `never` refusal, a lost
+   * connection or a timeout (the client closes a silent pipe). A state read
+   * is applied through `applyViewState`. In every case the `finally` removes
+   * the settling entries this read was asked for and schedules a
+   * publication, so the state and the removal land in the same snapshot and
+   * nothing is held after the read ends. Stops early on unwatch, a client
+   * change or a connection that leaves ready.
+   */
+  function runStateRead(entry: RouteEntry, view: SessionView, client: HostClient, gen: number): void {
+    const read: ViewStateRead = { gen, nextGen: null, cancelWait: null };
+    view.stateRead = read;
+    const sessionId = view.sessionId;
+    const live = () => !view.closed && !view.paused && !view.unavailable && view.stateRead === read && entry.sessions.get(sessionId) === view && entry.client === client && client.status().state === 'ready';
+    const wait = () => new Promise<boolean>((resolve) => {
+      const handle = setTimer(() => { read.cancelWait = null; resolve(true); }, stateReadRetryMs);
+      read.cancelWait = () => { read.cancelWait = null; clearTimer(handle); resolve(false); };
+    });
+    void (async () => {
+      let attempts = 0;
+      try {
+        while (live()) {
+          attempts++;
+          try {
+            const state = await client.request<HostSessionState>({ type: 'getSessionState', sessionId });
+            if (live() && state && typeof state.rev === 'number') applyViewState(entry, view, state);
+            return;
+          } catch (error) {
+            const retryable = error instanceof HostRequestError && error.error.retry !== 'never';
+            if (!retryable || attempts >= MAX_STATE_READ_ATTEMPTS) {
+              // Once per read; the card then follows the last state main has. No host text here.
+              deps.log('remote-hosts:state-read-gave-up', { routeId: entry.record.routeId, sessionId, attempts, reason: error instanceof HostRequestError ? (retryable ? 'refused' : 'refusedForGood') : 'connection' });
+              return;
+            }
+          }
+          if (!(await wait())) return;
+        }
+      } finally {
+        for (const [decisionId, s] of [...view.settling]) if (s.waitForReadGen <= gen) view.settling.delete(decisionId);
+        const followUp = read.nextGen;
+        read.cancelWait?.();
+        const current = view.stateRead === read;
+        if (current) view.stateRead = null;
+        const still = !view.closed && entry.sessions.get(sessionId) === view;
+        if (current && still && followUp !== null && view.settling.size > 0 && !view.paused && !view.unavailable && entry.client === client && client.status().state === 'ready') runStateRead(entry, view, client, followUp);
+        else if (current) view.settling.clear();
+        if (still) schedule(entry, view);
+      }
+    })().catch((error: unknown) => {
+      // The cleanup above has run; a throwing logger or timer dependency ends the task here, never as an unhandled rejection.
+      try { deps.log('remote-hosts:state-read-task-failed', { sessionId, error: error instanceof Error ? error.name : typeof error }); } catch { /* the logger is what threw */ }
+    });
+  }
+
+  /** Ends any state read of a view and drops every settling entry (disconnect, epoch change, another boot, unwatch). */
+  function endSettling(view: SessionView): void {
+    const read = view.stateRead;
+    view.stateRead = null;
+    read?.cancelWait?.();
+    view.settling.clear();
+  }
+
+  /**
+   * A new call that can create an outbox entry under `id` (an answer, a
+   * prompt, a new session) starts a new life for it: main's retained record of
+   * an earlier life's settlement goes first, so it never speaks for the new one.
+   */
+  function forgetSettled(entry: RouteEntry, id: string): void {
+    if (entry.resolved.some((r) => r.id === id)) entry.resolved = entry.resolved.filter((r) => r.id !== id);
+  }
+
+  function sessionIdOfEntry(entry: OutboxEntry): string | null {
+    const request = entry.request as { sessionId?: unknown };
+    return typeof request.sessionId === 'string' ? request.sessionId : null;
+  }
+
+  /**
+   * Drops the oldest resolved ids beyond `RESOLVED_IDS_KEPT`, but never one
+   * whose entry is still in the outbox (a removal that failed): a view would
+   * offer it again. An unreadable store keeps them all until it reads again.
+   */
+  function pruneResolved(entry: RouteEntry): void {
+    const read = readStoreSafe(entry.store);
+    if (!read.ok) return;
+    const outstanding = new Set((read.state?.outbox ?? []).map((e) => e.id));
+    let droppable = entry.resolved.filter((r) => !outstanding.has(r.id)).length - resolvedIdsKept;
+    if (droppable <= 0) return;
+    entry.resolved = entry.resolved.filter((r) => {
+      if (droppable > 0 && !outstanding.has(r.id)) { droppable--; return false; }
+      return true;
+    });
+  }
+
+  /** Resolves with the binding once ready; rejects with the status when it settles elsewhere or the wait runs out. */
+  function ready(entry: RouteEntry): Promise<RouteBinding> {
+    const client = ensureClient(entry);
+    const settledElsewhere = (status: HostClientStatus) => status.state === 'unreachable' || status.state === 'incompatible' || status.state === 'replacedHost' || status.state === 'closed';
+    const first = client.status();
+    if (first.state === 'ready') return Promise.resolve(first.binding);
+    if (settledElsewhere(first)) return Promise.reject(new HostConnectionsError('notReady', statusMessage(first, entry.record.label)));
+    return new Promise<RouteBinding>((resolve, reject) => {
+      const timer = setTimer(() => {
+        off();
+        reject(new HostConnectionsError('notReady', statusMessage(client.status(), entry.record.label)));
+      }, readyTimeoutMs);
+      const off = client.onEvent((event) => {
+        if (event.type !== 'status') return;
+        if (event.status.state === 'ready') { clearTimer(timer); off(); resolve(event.status.binding); return; }
+        if (settledElsewhere(event.status)) { clearTimer(timer); off(); reject(new HostConnectionsError('notReady', statusMessage(event.status, entry.record.label))); }
+      });
+    });
+  }
+
+  function registerProject(entry: RouteEntry): Promise<string> {
+    if (entry.record.projectId) return Promise.resolve(entry.record.projectId);
+    if (entry.registering) return entry.registering;
+    const routeId = entry.record.routeId;
+    const attempt = (async () => {
+      const bound = await ready(entry);
+      const sameHost = () => { try { return bindingOf(entry, false)?.hostId === bound.hostId; } catch { return false; } };
+      let result: HostRegisterProjectResult;
+      try {
+        result = await ensureClient(entry).request<HostRegisterProjectResult>({ type: 'registerProject', requestId: `${routeId}:project`, path: entry.record.remoteFolder });
+      } catch (error) {
+        // The host answered and refused the folder: kept for the page until a later registration or Retry.
+        // Only for the host this route is still bound to; a refusal from a host since replaced says nothing now.
+        if (error instanceof HostRequestError && entries.get(routeId) === entry && sameHost()) {
+          entry.projectError = error.message;
+          deps.log('remote-hosts:project-refused', { routeId, code: error.error.code });
+        }
+        throw error;
+      }
+      // Re-read: the record may have changed while this was out.
+      const current = deps.hostList.list().find((r) => r.routeId === routeId);
+      if (!current) throw new HostConnectionsError('unknownHost', 'That remote host was removed.');
+      // Registered on a host this route is no longer bound to (a replaced host was confirmed meanwhile): not this host's project.
+      if (!sameHost()) throw new HostConnectionsError('notRegistered', 'The route now reaches a different host.');
+      const updated = { ...current, projectId: result.projectId };
+      deps.hostList.put(updated);
+      entry.record = updated;
+      entry.projectError = null;
+      deps.log('remote-hosts:project-registered', { routeId, projectId: result.projectId, created: result.created });
+      return result.projectId;
+    })();
+    entry.registering = attempt;
+    // The previous refusal was for the previous attempt; this one's outcome replaces it.
+    entry.projectError = null;
+    // Whatever the outcome, the page learns it: registering now, then registered or refused.
+    broadcast(entry);
+    attempt.finally(() => {
+      if (entry.registering === attempt) entry.registering = null;
+      broadcast(entry);
+    }).catch(() => {});
+    return attempt;
+  }
+
+  /**
+   * The host this route is bound to: the live connection's when it is ready
+   * (its binding may not have reached the store if that write failed), else
+   * the stored one.
+   */
+  function bindingOf(entry: RouteEntry, open = true): RouteBinding | null {
+    const live = entry.client?.status();
+    if (live?.state === 'ready') return live.binding;
+    return (open ? ensureStore(entry) : entry.store)?.read().binding ?? null;
+  }
+
+  /** The route a session key names (its owner), and the session. Opens nothing. */
+  function resolveKey(sessionKey: string): { entry: RouteEntry; sessionId: string } {
+    if (shutDown) throw new HostConnectionsError('shutDown', 'Nimbalyst is quitting.');
+    let parsed: { routeId: string; sessionId: string };
+    try { parsed = parseHostSessionKey(sessionKey); } catch { throw new HostConnectionsError('unknownSession', 'That is not a remote host session.'); }
+    if (!deps.hostList.list().some((r) => r.routeId === parsed.routeId)) throw new HostConnectionsError('unknownSession', 'That remote host session is not on a configured host.');
+    return { entry: entryOf(parsed.routeId), sessionId: parsed.sessionId };
+  }
+
+  // -------------------------------------------------------------------------
+  // Snapshots
+  // -------------------------------------------------------------------------
+
+  function schedule(entry: RouteEntry, view: SessionView): void {
+    if (view.closed) return;
+    view.dirty = true;
+    if (view.timer !== null || view.publishing) return;
+    view.timer = setTimer(() => {
+      view.timer = null;
+      view.dirty = false;
+      view.publishing = publish(entry, view).catch((error) => deps.log('remote-hosts:snapshot-failed', { sessionId: view.sessionId, error: errorMessage(error) })).finally(() => {
+        view.publishing = null;
+        if (view.dirty && !view.closed) schedule(entry, view);
+      });
+    }, snapshotDelayMs);
+  }
+
+  function providerOf(entry: RouteEntry, view: SessionView): string {
+    // Display only: a store that cannot say falls back to the default provider.
+    const read = readStoreSafe(entry.store, view);
+    return (read.ok ? read.state?.sessions?.sessions.find((s) => s.sessionId === view.sessionId)?.provider : undefined) ?? 'claude-code';
+  }
+
+  /** Older rows go when the range they were loaded before is no longer the one held (another epoch, or its front trimmed). */
+  function dropOlder(view: SessionView): void {
+    if (!view.older) return;
+    view.older = null;
+    view.olderVersion++;
+  }
+
+  /** The rows a view shows: loaded older rows (while they still join the range) then the cached range. */
+  function viewRows(view: SessionView): HostTranscriptEntry[] {
+    const range = view.range;
+    if (!range) return [];
+    if (view.older && (view.older.epoch !== range.epoch || range.rows[0]?.seq !== view.older.anchorSeq)) dropOlder(view);
+    return view.older ? [...view.older.rows, ...range.rows] : range.rows;
+  }
+
+  /** Project the shown rows; only rows newer than the last pass are processed, within the view's bound. */
+  async function project(entry: RouteEntry, view: SessionView, rows: HostTranscriptEntry[]): Promise<SessionData['messages']> {
+    const range = view.range;
+    if (!range || rows.length === 0) { view.projection.reset(); return []; }
+    return view.projection.project({ key: view.key, provider: providerOf(entry, view), epoch: range.epoch, rows, olderVersion: view.olderVersion });
+  }
+
+  async function publish(entry: RouteEntry, view: SessionView): Promise<void> {
+    const rows = viewRows(view);
+    // A projection that throws still publishes (the last messages it made), so
+    // a window waiting on a publication after a settled call always gets one.
+    let projected: SessionData['messages'];
+    try {
+      projected = await project(entry, view, rows);
+      view.lastProjected = projected;
+      failingProjections.delete(view);
+    } catch (error) {
+      // Once per run of failures, with no host text (the rows are the host's).
+      if (!failingProjections.has(view)) deps.log('remote-hosts:projection-failed', { sessionId: view.sessionId, error: error instanceof Error ? error.name : typeof error });
+      failingProjections.add(view);
+      projected = view.lastProjected;
+    }
+    // Everything below runs without a pause: the publication is made after every settlement main saw before this point.
+    if (view.closed || view.watchers.size === 0) return;
+    const snapshot = snapshotOf(entry, view, rows, projected, false);
+    for (const [watcherKey, listener] of [...view.watchers.entries()]) {
+      // A listener before this one may have shut the service down, removed
+      // the host, or ended this watcher: those that are gone get nothing.
+      if (shutDown || view.closed || view.watchers.get(watcherKey) !== listener) continue;
+      try { listener(snapshot); } catch (error) { deps.log('remote-hosts:watcher-threw', { error: errorMessage(error) }); }
+    }
+  }
+
+  /**
+   * One publication of a view, synchronously, from rows already projected.
+   * `removed`: the last one of a view whose route is being removed: closed,
+   * with no state, settling, outbox or open decisions, and no store read.
+   */
+  function snapshotOf(entry: RouteEntry, view: SessionView, rows: HostTranscriptEntry[], projected: SessionData['messages'], removed: boolean): HostSessionSnapshot {
+    view.pubSeq = ++pubCounter;
+    const epoch = view.range?.epoch ?? null;
+    if (view.pairsEpoch !== epoch) { view.pairs = new Map(); view.pairsEpoch = epoch; }
+    // The only state this publication speaks from: certified current, or none.
+    const current = removed ? null : certifiedState(entry, view);
+    let shown: ReturnType<typeof decorateHostTranscript>;
+    try {
+      shown = decorateHostTranscript(projected, rows, current, view.pairs);
+      view.lastShown = shown;
+      failingDecorations.delete(view);
+    } catch (error) {
+      if (!failingDecorations.has(view)) deps.log('remote-hosts:decorate-failed', { sessionId: view.sessionId, error: error instanceof Error ? error.name : typeof error });
+      failingDecorations.add(view);
+      // The rows last decorated, with nothing said about any decision now: what that decoration read from the
+      // state it had is not certified here, so every card's decision state is unknown and nothing is listed waiting.
+      const last = view.lastShown ?? { messages: [], decisionCards: [], openWithoutCard: [], hiddenAnswerPrompts: [] };
+      shown = { ...last, decisionCards: last.decisionCards.map((c) => ({ ...c, decisionState: 'unknown' as const })), openWithoutCard: [] };
+    }
+    const messages = shown.messages;
+    view.drawn = new Map(shown.decisionCards.map((c) => [c.toolCallId, c.provenance.kind === 'paired' ? { decisionId: c.provenance.decisionId, rowHeld: c.provenance.raisedRowHeld } : { decisionId: null, rowHeld: false }]));
+    view.drawnEpoch = epoch;
+    // One verified read for the whole snapshot (none for a removed route's last one: its store is closing).
+    const read: StoreRead = removed ? { ok: false, error: new Error('This host was removed.') } : readStoreSafe(entry.store, view);
+    const hostView = viewOf(entry, entry.record, read);
+    const connection: HostView['status'] = removed ? { state: 'closed' } : hostView.status;
+    const summary = read.ok ? read.state?.sessions?.sessions.find((s) => s.sessionId === view.sessionId) : undefined;
+    const binding = hostView.hostId ? { hostId: hostView.hostId } : null;
+    const outbox = read.ok ? (read.state?.outbox ?? []).filter((e) => sessionIdOfEntry(e) === view.sessionId).map((e) => outboxView(entry, e)).filter(isListed) : null;
+    const session: SessionData = {
+      id: view.key,
+      title: summary?.title || 'Remote session',
+      provider: summary?.provider ?? 'claude-code',
+      ...(summary?.model ? { model: summary.model } : {}),
+      sessionType: 'session',
+      mode: 'agent',
+      workspacePath: `${entry.record.label}:${entry.record.remoteFolder}`,
+      createdAt: summary?.createdAt ?? 0,
+      updatedAt: summary?.updatedAt ?? 0,
+      messages,
+      metadata: { remoteHostRouteId: entry.record.routeId, remoteHostId: binding?.hostId ?? null },
+    };
+    const range = view.range;
+    const snapshot: HostSessionSnapshot = {
+      session,
+      connected: connection.state === 'ready',
+      hostOnline: connection.state === 'ready',
+      syncing: connection.state === 'connecting',
+      executing: current?.status === 'running',
+      queuedPrompts: (current?.queue ?? []).map((q) => ({ id: q.promptId, prompt: '', timestamp: q.queuedAt })),
+      ...(view.unavailable ? { error: `The host does not have this session (${view.unavailable}).` } : connection.state !== 'ready' ? { error: statusMessage(connection, entry.record.label) } : {}),
+      host: {
+        routeId: entry.record.routeId,
+        hostId: binding?.hostId ?? '',
+        sessionId: view.sessionId,
+        connection,
+        epoch: range?.epoch ?? null,
+        tailSeq: range?.tailSeq ?? 0,
+        cursor: range?.cursor ?? 0,
+        state: current,
+        cached: !view.openCurrent,
+        ...(removed ? { removed: true as const } : {}),
+        ...(view.paused ? { paused: view.paused } : {}),
+        ...(view.unavailable ? { unavailable: view.unavailable } : {}),
+        outbox,
+        ...(read.ok ? {} : { outboxError: errorMessage(read.error) }),
+        label: entry.record.label,
+        decisionCards: shown.decisionCards,
+        openWithoutCard: shown.openWithoutCard,
+        older: {
+          loaded: view.older?.rows.length ?? 0,
+          oldestSeq: rows[0]?.seq ?? 0,
+          hasOlder: view.older ? view.older.hasOlder : null,
+          limitReached: view.older?.limitReached ?? false,
+        },
+        resolvedIds: entry.resolved.filter((r) => r.sessionId === view.sessionId && !r.failed).map((r) => r.id),
+        failedIds: entry.resolved.filter((r) => r.sessionId === view.sessionId && r.failed).map((r) => r.id),
+        settling: removed ? [] : [...view.settling.values()].map((s) => s.record),
+        pubSeq: view.pubSeq,
+      },
+    };
+    return snapshot;
+  }
+
+  /**
+   * An outbox entry as a view shows it, or null for a leftover the client
+   * settled whose removal it still owes (a failed removal left it on disk;
+   * the client never sends or reads it again). Whether the entry listed under
+   * an id is that leftover or a live one is the client's knowledge
+   * (`outboxLife`), asked here; main's retained settled ids never decide it,
+   * since a same-id retry makes a new life under an old id.
+   */
+  function outboxView(route: RouteEntry, entry: OutboxEntry): HostOutboxView | null {
+    // Asked of the client now, in the same synchronous step as the store read.
+    const life = route.client?.outboxLife(entry.id) ?? 'idle';
+    if (life === 'removalOwed') return null;
+    return {
+      id: entry.id,
+      op: entry.op,
+      state: entry.state,
+      sessionId: sessionIdOfEntry(entry),
+      ...(entry.op === 'answerDecision' && typeof (entry.request as { decisionId?: unknown }).decisionId === 'string' ? { decisionId: (entry.request as { decisionId: string }).decisionId } : {}),
+      ...(entry.op === 'submitPrompt' && typeof (entry.request as { text?: unknown }).text === 'string' ? { text: (entry.request as { text: string }).text } : {}),
+      ...(entry.message ? { message: entry.message } : {}),
+      ...(entry.refusal ? { refusal: entry.refusal } : {}),
+      createdAt: entry.createdAt,
+      active: life === 'active',
+      wasSent: entry.sentOnBootId !== null || entry.sends > 0,
+    };
+  }
+
+  /** A snapshot after a request was saved, for the session's watchers. */
+  function afterSave(entry: RouteEntry, sessionId: string): void {
+    const view = entry.sessions.get(sessionId);
+    if (view) schedule(entry, view);
+  }
+
+  /**
+   * The publication after a settled call whose reply carries `afterPubSeq`,
+   * to every view that could have received the reply: the session's, or,
+   * when main cannot name the session (its store read failed, or the entry
+   * is not there), every watched view of the route (they coalesce). A window
+   * holds the reply's word until a publication built after it, so one must come.
+   */
+  function afterCall(entry: RouteEntry, sessionId: string | null): void {
+    if (sessionId) { afterSave(entry, sessionId); return; }
+    for (const view of entry.sessions.values()) schedule(entry, view);
+  }
+
+  /**
+   * Adds an older page to a watched session's view when it joins what the
+   * view shows (same epoch, loaded before the oldest row shown). Refused as a
+   * whole when the view would hold more than its bound; `limitReached` then
+   * says so and nothing more is loaded into it.
+   */
+  function mergeOlder(entry: RouteEntry, sessionId: string, beforeSeq: number, page: HostOlderPage): { added: number; limitReached: boolean } {
+    const view = entry.sessions.get(sessionId);
+    const range = view?.range;
+    if (!view || !range || view.closed) return { added: 0, limitReached: false };
+    const shown = viewRows(view);
+    if (page.epoch !== range.epoch || shown.length === 0 || shown[0].seq !== beforeSeq) return { added: 0, limitReached: view.older?.limitReached ?? false };
+    const rows = page.messages.filter((row) => row.seq < beforeSeq);
+    const bytes = rows.reduce((sum, row) => sum + rowBytes(row), 0);
+    const heldRows = shown.length;
+    const heldBytes = shown.reduce((sum, row) => sum + rowBytes(row), 0);
+    const anchorSeq = range.rows[0]?.seq ?? 0;
+    const current = view.older ?? { epoch: range.epoch, anchorSeq, rows: [], bytes: 0, hasOlder: true, limitReached: false };
+    if (heldRows + rows.length > viewBounds.maxRows || heldBytes + bytes > viewBounds.maxBytes) {
+      view.older = { ...current, limitReached: true };
+      schedule(entry, view);
+      return { added: 0, limitReached: true };
+    }
+    view.older = { epoch: range.epoch, anchorSeq, rows: [...rows, ...current.rows], bytes: current.bytes + bytes, hasOlder: page.hasOlder, limitReached: false };
+    view.olderVersion++;
+    schedule(entry, view);
+    return { added: rows.length, limitReached: false };
+  }
+
+  /**
+   * Every view the route owns ends here, with one last publication to each
+   * watcher (closed, nothing current), then main lets go of the watch itself,
+   * so nothing is left waiting for a later one. Removal and a confirmed
+   * replaced host both end a route's views this way.
+   */
+  function endViews(entry: RouteEntry): void {
+    const routeId = entry.record.routeId;
+    for (const view of [...entry.sessions.values()]) {
+      // (9)
+      invalidateObservation(view);
+      if (view.timer !== null) { clearTimer(view.timer); view.timer = null; }
+      let last: HostSessionSnapshot | null = null;
+      try {
+        last = snapshotOf(entry, view, viewRows(view), view.lastProjected, true);
+      } catch (error) {
+        deps.log('remote-hosts:last-snapshot-failed', { routeId, sessionId: view.sessionId, error: errorMessage(error) });
+      }
+      view.closed = true;
+      const watchers = [...view.watchers.entries()];
+      const closers = new Map(view.closers);
+      view.watchers.clear();
+      view.closers.clear();
+      for (const [watcherKey, listener] of watchers) {
+        if (last) { try { listener(last); } catch (error) { deps.log('remote-hosts:watcher-threw', { error: errorMessage(error) }); } }
+        try { closers.get(watcherKey)?.(); } catch (error) { deps.log('remote-hosts:watcher-threw', { error: errorMessage(error) }); }
+      }
+    }
+    entry.sessions.clear();
+  }
+
+  // -------------------------------------------------------------------------
+  // Outcomes
+  // -------------------------------------------------------------------------
+
+  async function outcome<T>(id: string, run: () => Promise<T>): Promise<HostRequestOutcome<T>> {
+    try {
+      // A throw from the call itself is an outcome too.
+      return { ok: true, id, result: await Promise.resolve().then(run) };
+    } catch (error) {
+      const failure = requestFailure(id, error, false);
+      if (failure) return failure;
+      throw error;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Public surface
+  // -------------------------------------------------------------------------
+
+  return {
+    async add(input) {
+      if (shutDown) throw new HostConnectionsError('shutDown', 'Nimbalyst is quitting.');
+      const checked = checkAddHostInput(input, deps.validateAlias);
+      if (!checked.ok) throw new HostConnectionsError('invalidInput', checked.message, checked.field);
+      const { value } = checked;
+      const record: RemoteHostRecord = {
+        routeId: `rh_${newId()}`,
+        label: value.label ?? value.sshAlias,
+        sshAlias: value.sshAlias,
+        remoteFolder: value.remoteFolder,
+        ...(value.remoteCommand ? { remoteCommand: value.remoteCommand } : {}),
+        ...(value.remoteStateDir ? { remoteStateDir: value.remoteStateDir } : {}),
+        createdAt: now(),
+      };
+      deps.hostList.put(record);
+      deps.log('remote-hosts:added', { routeId: record.routeId, alias: record.sshAlias });
+      const entry = entryOf(record.routeId);
+      // Connecting starts now; the folder is registered when the host is reached (the `ready` status).
+      try {
+        ensureClient(entry);
+      } catch (error) {
+        // Kept: the host is added; the view says why it cannot connect, and Retry tries again. Every window learns
+        // the saved host now, so it has a card.
+        broadcast(entry);
+        return { ...viewOf(entry, entry.record), error: errorMessage(error) };
+      }
+      broadcast(entry);
+      return viewOf(entry, entry.record);
+    },
+
+    list() {
+      return deps.hostList.list().map((record) => viewOf(entries.get(record.routeId), record));
+    },
+
+    status(routeId) {
+      const record = recordOf(routeId);
+      return viewOf(entries.get(routeId), record);
+    },
+
+    async remove(routeId) {
+      const record = recordOf(routeId);
+      const entry = entries.get(routeId);
+      if (entry) {
+        endViews(entry);
+        try {
+          entry.offEvents?.();
+          entry.client?.close();
+          entry.store?.close();
+        } finally {
+          // A close that throws still leaves no closed entry cached for the route.
+          entries.delete(routeId);
+        }
+      }
+      // Each host directory is opened first (claimed, and the same keeping
+      // and reporting of interrupted or unreadable files an open does), then
+      // its cached tails go. A directory goes only when nothing the person
+      // typed is in it; otherwise client.json and recovered/ stay.
+      let keptUnconfirmed = 0;
+      let keptRecovered = 0;
+      const dir = routeDir(routeId);
+      const onReport = (report: FileStoreReport) => deps.log('remote-hosts:store-report', { routeId, ...report });
+      try {
+        if (existsSync(dir)) {
+          for (const name of readdirSync(dir)) {
+            const hostDir = path.join(dir, name);
+            if (name === 'route.json' || name.startsWith('route.json.') || !statSync(hostDir).isDirectory()) continue;
+            try {
+              const result = removeHostStore(hostDir, { ...deps.storeOptions, onReport });
+              keptUnconfirmed += result.keptUnsent;
+              keptRecovered += result.keptRecovered;
+            } catch (error) {
+              deps.log('remote-hosts:remove-failed', { routeId, dir: name, error: errorMessage(error) });
+              // The host stays configured, so the removal can be tried again.
+              // The cause only: Remove stays on the card, and this may be read after the state has moved on.
+              throw new HostConnectionsError('storeUnavailable', error instanceof HostStoreLockedError
+                ? STORE_IN_USE
+                : `This host's saved state could not be removed: ${errorMessage(error)}`);
+            }
+          }
+        }
+        deps.hostList.remove(routeId);
+      } catch (error) {
+        // The connection was already closed: the route is left stopped (Connect starts it again, Remove tries again).
+        // Every window learns that, not the state before the removal.
+        publishRoute(routeId);
+        throw error;
+      }
+      earlierUnsent.delete(routeId);
+      try { deps.broadcastRemoved?.(routeId); } catch (error) { deps.log('remote-hosts:broadcast-failed', { error: errorMessage(error) }); }
+      if (existsSync(dir) && readdirSync(dir).every((name) => name === 'route.json' || name.startsWith('route.json.'))) rmSync(dir, { recursive: true, force: true });
+      if (deps.hostList.list().length === 0) {
+        // The last host: the host list file goes, so a later launch creates nothing; the folder goes only when
+        // empty (a kept client.json with unsent prompts keeps its route folder, and so this one).
+        try { deps.hostList.removeFile?.(); } catch (error) { deps.log('remote-hosts:list-file-remove-failed', { error: errorMessage(error) }); }
+        try { if (existsSync(deps.root) && readdirSync(deps.root).length === 0) rmSync(deps.root, { recursive: true, force: true }); } catch (error) { deps.log('remote-hosts:root-remove-failed', { error: errorMessage(error) }); }
+      }
+      deps.log('remote-hosts:removed', { routeId, alias: record.sshAlias, keptUnconfirmed, keptRecovered });
+      return { removed: true, keptUnconfirmed, keptRecovered };
+    },
+
+    retry(routeId) {
+      // Whatever happens below (a store that will not open, a client that throws), every window learns the state left.
+      try { return retryRoute(routeId); } finally { publishRoute(routeId); }
+    },
+
+    async confirmReplacedHost(routeId, hostId) {
+      try {
+        return await confirmRoute(routeId, hostId);
+      } catch (error) {
+        // A confirmation that failed after ending views or touching the store: every window learns the state left.
+        publishRoute(routeId);
+        throw error;
+      }
+    },
+
+    async listSessions(routeId) {
+      const entry = entryOf(routeId);
+      const store = ensureStore(entry);
+      const fromCache = (error?: unknown) => {
+        const read = readStoreSafe(store);
+        const binding = read.ok ? read.state?.binding ?? null : null;
+        const cached = read.ok ? read.state?.sessions ?? null : null;
+        const why = error ?? (read.ok ? undefined : read.error);
+        return {
+          sessions: binding && cached ? cached.sessions.map((s) => ({ ...s, sessionKey: hostSessionKey(routeId, s.sessionId), routeId, hostId: binding.hostId })) : [],
+          cached: true,
+          ...(why !== undefined ? { error: errorMessage(why) } : {}),
+        };
+      };
+      try {
+        const projectId = await registerProject(entry);
+        const binding = await ready(entry);
+        const result = await ensureClient(entry).request<HostListSessionsResult>({ type: 'listSessions', projectId });
+        try {
+          store.setSessionList({ sessions: result.sessions, fetchedAt: now() });
+          // A verified write: if main last saw this store fail to read, it reads again, and the views are told.
+          storeReadable(entry);
+        } catch (error) {
+          deps.log('remote-hosts:store-error', { routeId, op: 'setSessionList', error: errorMessage(error) });
+          // A write that leaves the store unable to say what it holds: what the views show of the outbox is unknown now.
+          if (storeUnavailable(error, 'outbox')) for (const view of entry.sessions.values()) schedule(entry, view);
+        }
+        return { sessions: result.sessions.map((s) => ({ ...s, sessionKey: hostSessionKey(routeId, s.sessionId), routeId, hostId: binding.hostId })), cached: false };
+      } catch (error) {
+        if (error instanceof HostConnectionsError && (error.code === 'shutDown' || error.code === 'unknownHost')) throw error;
+        return fromCache(error);
+      }
+    },
+
+    async listProviders(routeId) {
+      const entry = entryOf(routeId);
+      await ready(entry);
+      return ensureClient(entry).request<HostListProvidersResult>({ type: 'listProviders' });
+    },
+
+    async createSession(routeId, input) {
+      const entry = entryOf(routeId);
+      const projectId = entry.record.projectId ?? await registerProject(entry);
+      const client = ensureClient(entry);
+      let binding: RouteBinding | null;
+      try {
+        binding = bindingOf(entry);
+      } catch (error) {
+        throw storeUnavailable(error, 'binding') ?? error;
+      }
+      if (!binding) throw new HostConnectionsError('notReady', `${entry.record.label} has not been reached yet.`);
+      if (input.requestId) forgetSettled(entry, input.requestId);
+      const result = await client.createSession({ projectId, ...input });
+      return { ...result, sessionKey: hostSessionKey(routeId, result.sessionId) };
+    },
+
+    watch(sessionKey, watcherKey, listener, onClosed) {
+      const { entry, sessionId } = resolveKey(sessionKey);
+      const client = ensureClient(entry);
+      let view = entry.sessions.get(sessionId);
+      if (!view) {
+        view = { sessionId, key: sessionKey, watchers: new Map(), closers: new Map(), range: client.range(sessionId), state: null, openCurrent: false, lastRev: null, projection: new HostProjection(viewBounds), pairs: new Map(), pairsEpoch: null, drawn: new Map(), drawnEpoch: null, older: null, olderVersion: 0, timer: null, publishing: null, dirty: false, closed: false, settling: new Map(), stateRead: null, stateReadSeq: 0, pubSeq: 0, lastProjected: [], lastShown: null };
+        entry.sessions.set(sessionId, view);
+      }
+      const current = view;
+      const first = current.watchers.size === 0;
+      current.watchers.set(watcherKey, listener);
+      if (onClosed) current.closers.set(watcherKey, onClosed); else current.closers.delete(watcherKey);
+      if (first || current.paused || current.unavailable) {
+        // (7) A reopen: nothing held is current until its reply lands.
+        if (current.paused || current.unavailable) invalidateObservation(current);
+        current.paused = undefined;
+        current.unavailable = undefined;
+        client.openSession(sessionId);
+        deps.log('remote-hosts:session-open', { routeId: entry.record.routeId, sessionId });
+      }
+      schedule(entry, current);
+      return () => {
+        if (current.watchers.get(watcherKey) !== listener) return;
+        current.watchers.delete(watcherKey);
+        current.closers.delete(watcherKey);
+        if (current.watchers.size > 0 || entry.sessions.get(sessionId) !== current) return;
+        current.closed = true;
+        endSettling(current);
+        if (current.timer !== null) { clearTimer(current.timer); current.timer = null; }
+        entry.sessions.delete(sessionId);
+        if (entry.client === client) client.closeSession(sessionId);
+        deps.log('remote-hosts:session-close', { routeId: entry.record.routeId, sessionId });
+      };
+    },
+
+    async submitPrompt(sessionKey, input) {
+      const { entry, sessionId } = resolveKey(sessionKey);
+      const client = ensureClient(entry);
+      if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 100_000) throw new HostConnectionsError('invalidInput', 'Enter a prompt of at most 100,000 characters.');
+      const promptId = input.promptId ?? newId();
+      forgetSettled(entry, promptId);
+      // The client reports the saved entry (`outboxChanged`); a snapshot then shows it waiting while the reply is out.
+      const result = outcome(promptId, () => client.submitPrompt({ sessionId, text: input.text, promptId, ...(input.options ? { options: input.options } : {}) }));
+      try {
+        const settled = await result;
+        return { ...settled, afterPubSeq: pubCounter };
+      } finally {
+        // And one after it settles, whatever it settled as (a send record that failed leaves it not being sent).
+        afterSave(entry, sessionId);
+      }
+    },
+
+    async answerDecision(sessionKey, input) {
+      const { entry, sessionId } = resolveKey(sessionKey);
+      const answerId = input.answerId ?? newId();
+      const ids = { decisionId: input.decisionId, answerId };
+      if (input.card) {
+        const view = entry.sessions.get(sessionId);
+        const drawn = view?.drawn.get(input.card.toolCallId);
+        if (!view || view.drawnEpoch !== input.card.epoch || !drawn || drawn.decisionId !== input.decisionId || !drawn.rowHeld) {
+          deps.log('remote-hosts:answer-card-mismatch', { sessionId, decisionId: input.decisionId, toolCallId: input.card.toolCallId });
+          // A publication after the refusal, so the window that asked sees a drawing made after it.
+          if (view) afterSave(entry, sessionId);
+          return { ...answerFailure(ids, new HostConnectionsError('cardMismatch', 'This card no longer matches a question the host is asking, so the answer was not sent.'))!, afterPubSeq: pubCounter };
+        }
+      }
+      const client = ensureClient(entry);
+      forgetSettled(entry, answerId);
+      // The saved entry and its send are reported by the client (`outboxChanged`), its settlement by `outboxResolved`.
+      const result = client.answerDecision({ sessionId, decisionId: input.decisionId, answer: input.answer, answerId });
+      // Every settled call, failed or not, is followed by one publication
+      // built after it (`afterPubSeq`), so a window's card never waits on a
+      // reply's word longer than that publication.
+      try {
+        const settled = await result;
+        return { ...settled, afterPubSeq: pubCounter };
+      } catch (error) {
+        const failure = answerFailure(ids, error);
+        if (failure) return { ...failure, afterPubSeq: pubCounter };
+        throw error;
+      } finally {
+        afterSave(entry, sessionId);
+      }
+    },
+
+    async stop(sessionKey) {
+      const { entry, sessionId } = resolveKey(sessionKey);
+      const binding = await ready(entry);
+      const client = ensureClient(entry);
+      // The running turn now, not as last shown.
+      const state = await client.request<HostSessionState>({ type: 'getSessionState', sessionId });
+      const promptId = state.turn?.promptId;
+      if (!promptId) return { stopped: false, reason: 'noTurn' };
+      const result = await client.request<HostStopResult>({ type: 'stop', sessionId, epoch: binding.epoch, promptId });
+      deps.log('remote-hosts:stop', { routeId: entry.record.routeId, sessionId, promptId, stopped: result.stopped });
+      return result;
+    },
+
+    async loadOlder(sessionKey, beforeSeq) {
+      const { entry, sessionId } = resolveKey(sessionKey);
+      if (!Number.isSafeInteger(beforeSeq) || beforeSeq < 1) throw new HostConnectionsError('invalidInput', 'beforeSeq must be a positive row number.');
+      await ready(entry);
+      const page = await ensureClient(entry).loadOlder(sessionId, beforeSeq);
+      return { ...page, ...mergeOlder(entry, sessionId, beforeSeq, page) };
+    },
+
+    async sendAgain(routeId, id) {
+      const entry = entryOf(routeId);
+      await ready(entry);
+      const stored = readStoreSafe(entry.store);
+      const waiting = stored.ok ? (stored.state?.outbox ?? []).find((e) => e.id === id) : undefined;
+      const sessionId = waiting ? sessionIdOfEntry(waiting) : null;
+      // The entry pending again, and its send, are reported by the client (`outboxChanged`).
+      const result = outcome(id, () => ensureClient(entry).sendAgain(id));
+      try {
+        return { ...(await result), afterPubSeq: pubCounter };
+      } finally {
+        afterCall(entry, sessionId);
+      }
+    },
+
+    async checkStatus(routeId, id) {
+      const entry = entryOf(routeId);
+      await ready(entry);
+      const stored = readStoreSafe(entry.store);
+      const asked = stored.ok ? (stored.state?.outbox ?? []).find((e) => e.id === id) : undefined;
+      const sessionId = asked ? sessionIdOfEntry(asked) : null;
+      try {
+        return { ...(await outcome(id, () => ensureClient(entry).checkStatus(id))), afterPubSeq: pubCounter };
+      } finally {
+        afterCall(entry, sessionId);
+      }
+    },
+
+    refreshView(sessionKey) {
+      // Only a view someone watches now, on the route its key names: any other
+      // key, or a host that is not configured, opens, allocates and throws nothing.
+      if (shutDown) return;
+      let parsed: { routeId: string; sessionId: string };
+      try { parsed = parseHostSessionKey(sessionKey); } catch { return; }
+      const entry = entries.get(parsed.routeId);
+      const view = entry?.sessions.get(parsed.sessionId);
+      if (entry && view && view.key === sessionKey && !view.closed) schedule(entry, view);
+    },
+
+    outbox(routeId) {
+      const entry = entryOf(routeId);
+      // Through `readStoreSafe`, so a read that finds the store readable again wakes the views that showed it unknown.
+      const read = readStoreSafe(ensureStore(entry));
+      // Never an empty list for "cannot say": the person would take it as not saved.
+      if (!read.ok) throw storeUnavailable(read.error, 'outbox') ?? read.error;
+      return (read.state?.outbox ?? []).map((e) => outboxView(entry, e)).filter(isListed);
+    },
+
+    startAtLaunch() {
+      if (shutDown) return;
+      for (const record of deps.hostList.list()) {
+        if (!hostStoreHasOutbox(currentHostDir(record.routeId))) continue;
+        try {
+          ensureClient(entryOf(record.routeId));
+          deps.log('remote-hosts:launch-start', { routeId: record.routeId, reason: 'outbox' });
+        } catch (error) {
+          deps.log('remote-hosts:launch-failed', { routeId: record.routeId, error: errorMessage(error) });
+        }
+      }
+    },
+
+    async shutdown() {
+      if (shutDown) return;
+      shutDown = true;
+      try { offNetwork?.(); } catch { /* nothing to undo */ }
+      for (const entry of entries.values()) {
+        for (const view of entry.sessions.values()) { view.closed = true; endSettling(view); if (view.timer !== null) clearTimer(view.timer); }
+        entry.sessions.clear();
+        // Closing ends a connect attempt (its signal stops ssh) and the pipe.
+        try { entry.client?.close(); } catch (error) { deps.log('remote-hosts:close-failed', { error: errorMessage(error) }); }
+        entry.offEvents?.();
+        try { entry.store?.close(); } catch (error) { deps.log('remote-hosts:store-close-failed', { error: errorMessage(error) }); }
+      }
+      deps.log('remote-hosts:shutdown', { routes: entries.size });
+      entries.clear();
+    },
+  };
+}

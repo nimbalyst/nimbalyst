@@ -1,0 +1,5 @@
+{
+  "type": "error",
+  "code": "busy",
+  "message": "More than 16 local connections."
+}

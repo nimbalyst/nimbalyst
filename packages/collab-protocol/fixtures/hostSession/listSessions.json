@@ -1,0 +1,7 @@
+{
+  "type": "listSessions",
+  "reqId": "r4",
+  "projectId": "prj_1",
+  "limit": 50,
+  "cursor": "50"
+}

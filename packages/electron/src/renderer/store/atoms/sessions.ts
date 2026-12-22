@@ -16,7 +16,7 @@ import {selectedMachineAtom, machineSessionSelectionsAtom} from './remoteMachine
  * 4. Use addSessionAtom/removeSessionAtom for optimistic updates
  */
 
-import { atom, type Getter, type Setter } from 'jotai';
+import { atom, type Getter, type SetStateAction, type Setter } from 'jotai';
 import { atomFamily } from '../debug/atomFamilyRegistry';
 import { store } from '@nimbalyst/runtime/store';
 import { ModelIdentifier, type ChatAttachment, type SessionData } from '@nimbalyst/runtime/ai/server/types';
@@ -30,6 +30,8 @@ import { isWorkstreamContainer, unreadSessionIdsInScope, type SessionListScope }
 import { workstreamStateAtom, setWorkstreamActiveChildAtom } from './workstreamState';
 import { clearSessionUnreadAtom, markSessionUnreadAtom } from './sessionActivity';
 import { aiInputHistoryAtom } from './aiInputUndo';
+import { hostSessionShownAtom, hostSessionShownIn, selectedHostSessionAtom } from './hostSessions';
+import { activeWorkspacePathAtom } from './openProjects';
 
 // SessionMeta is imported from @nimbalyst/runtime (canonical type).
 // Re-export for consumers that import from the store.
@@ -96,12 +98,25 @@ export const sessionListRootFromRegistryAtom = atom((get) => {
  */
 export const sessionListAtom = atom<SessionInfo[]>([]);
 
+/** The local session last made active, whether or not it is the one shown. */
+const localActiveSessionIdAtom = atom<string | null>(null);
+
 /**
  * Currently active session ID.
  * Used to determine which session panel is shown and
  * whether new messages should mark a session as unread.
+ *
+ * Reads as null while this window's project shows a remote host session
+ * (`hostSessionShownAtom`): no local session is the active one then, so
+ * voice, notifications, shortcuts and row highlights act on none. Writes
+ * keep the local value, which reads again once a local session is shown.
+ * Not persisted.
  */
-export const activeSessionIdAtom = atom<string | null>(null);
+export const activeSessionIdAtom = atom(
+  (get) => (get(hostSessionShownAtom) ? null : get(localActiveSessionIdAtom)),
+  // The same write type as the primitive it replaced: a value or a functional update.
+  (_get, set, next: SetStateAction<string | null>) => set(localActiveSessionIdAtom, next),
+);
 
 /** Last host turn observed in this window. A processing flag alone cannot identify it. */
 export const sessionHostTurnIdAtom = atomFamily((_sessionId: string) => atom<string | null>(null));
@@ -2438,6 +2453,17 @@ export const selectedWorkstreamAtom = atomFamily((_workspacePath: string) =>
   atom<{ type: WorkstreamType; id: string } | null>(null)
 );
 
+/**
+ * The local workstream the person is looking at: the stored selection, or
+ * null while that project shows a remote host session in its place. Read this,
+ * not `selectedWorkstreamAtom`, for anything that acts on "the workstream on
+ * screen" (a new session's parent, the workstream panel's actions). The stored
+ * selection, its restore and the selection fallback are untouched.
+ */
+export const viewedWorkstreamAtom = atomFamily((workspacePath: string) =>
+  atom((get) => (hostSessionShownIn(get, workspacePath) ? null : get(selectedWorkstreamAtom(workspacePath))))
+);
+
 // Persist helper for selected workstream - called inline (no debounce needed,
 // selection only changes on user click, not on rapid programmatic events).
 // Using a standalone function avoids stale-closure issues after Vite HMR
@@ -2483,6 +2509,8 @@ export const setSelectedWorkstreamAtom = atom(
   }) => {
     const prev = get(selectedWorkstreamAtom(workspacePath));
     set(selectedWorkstreamAtom(workspacePath), selection);
+    // A local selection replaces a remote host session shown in its place (memory only).
+    if (selection) set(selectedHostSessionAtom(workspacePath), null);
     if (selection) {
       const session = get(sessionRegistryAtom).get(selection.id);
       if (session) {
@@ -2561,6 +2589,9 @@ export const setActiveSessionInWorkstreamAtom = atom(
     // A workstream container has no transcript and must never be the active session.
     if (get(sessionRegistryAtom).get(sessionId)?.sessionType === 'workstream') return;
     set(setWorkstreamActiveChildAtom, { workstreamId, childId: sessionId });
+    // Opening a local session replaces a remote host session shown in its place (memory only).
+    const shownWorkspace = get(activeWorkspacePathAtom);
+    if (shownWorkspace) set(selectedHostSessionAtom(shownWorkspace), null);
     set(markSessionReadAtom, sessionId);
     // Also set the global active session so components like VoiceModeButton
     // (which live outside of the workstream context) can read it.

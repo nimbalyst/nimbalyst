@@ -1,0 +1,16 @@
+{
+  "type": "answerDecision",
+  "reqId": "r20",
+  "epoch": "m:2026-12-20 21:00:00",
+  "sessionId": "session-1",
+  "decisionId": "toolu_1",
+  "answerId": "answer-1",
+  "answer": {
+    "type": "answer",
+    "value": {
+      "answers": {
+        "Which database?": "SQLite"
+      }
+    }
+  }
+}

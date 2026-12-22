@@ -37,12 +37,12 @@ describe('ModelIdentifier', () => {
       expect(id.isExtendedContext).toBe(true);
     });
 
-    it('normalizes claude-code opus-5-5 alias to canonical opus', () => {
+    it('keeps an explicit claude-code opus-5-5 version instead of collapsing it to the opus alias', () => {
       const id = ModelIdentifier.parse('claude-code:opus-5-5-1m');
       expect(id.provider).toBe('claude-code');
-      expect(id.model).toBe('opus-1m');
-      expect(id.combined).toBe('claude-code:opus-1m');
-      expect(id.baseVariant).toBe('opus');
+      expect(id.model).toBe('opus-5-5-1m');
+      expect(id.combined).toBe('claude-code:opus-5-5-1m');
+      expect(id.baseVariant).toBe('opus-5-5');
       expect(id.isExtendedContext).toBe(true);
     });
 
@@ -119,15 +119,15 @@ describe('ModelIdentifier', () => {
       expect(id.isExtendedContext).toBe(true);
     });
 
-    it('accepts explicit opus-5-5 alias and normalizes to canonical opus', () => {
+    it('accepts an explicit opus-5-5 version and lower-cases it', () => {
       const id = ModelIdentifier.create('claude-code', 'Opus-5-5');
       expect(id.provider).toBe('claude-code');
-      expect(id.model).toBe('opus');
-      expect(id.combined).toBe('claude-code:opus');
+      expect(id.model).toBe('opus-5-5');
+      expect(id.combined).toBe('claude-code:opus-5-5');
     });
 
-    it.each(['claude-code', 'claude-code-cli'] as const)('normalizes sonnet-5-5 to canonical sonnet and keeps sonnet-5 pinned for %s', (provider) => {
-      expect(ModelIdentifier.create(provider, 'Sonnet-5-5').combined).toBe(`${provider}:sonnet`);
+    it.each(['claude-code', 'claude-code-cli'] as const)('keeps sonnet-5-5 and sonnet-5 pinned for %s', (provider) => {
+      expect(ModelIdentifier.create(provider, 'Sonnet-5-5').combined).toBe(`${provider}:sonnet-5-5`);
       const pinned = ModelIdentifier.parse(`${provider}:sonnet-5-1m`);
       expect(pinned.combined).toBe(`${provider}:sonnet-5-1m`);
       expect(pinned.baseVariant).toBe('sonnet-5');
@@ -280,7 +280,7 @@ describe('ModelIdentifier', () => {
     it('returns default ModelIdentifier for claude', () => {
       const id = ModelIdentifier.getDefaultForProvider('claude');
       expect(id.provider).toBe('claude');
-      expect(id.combined).toBe('claude:claude-opus-5-5');
+      expect(id.combined).toBe('claude:claude-opus-5-6');
     });
 
     it('returns default ModelIdentifier for claude-code', () => {
@@ -318,7 +318,7 @@ describe('ModelIdentifier', () => {
 
   describe('getDefaultModelId', () => {
     it('returns default model ID string for all providers', () => {
-      expect(ModelIdentifier.getDefaultModelId('claude')).toBe('claude:claude-opus-5-5');
+      expect(ModelIdentifier.getDefaultModelId('claude')).toBe('claude:claude-opus-5-6');
       expect(ModelIdentifier.getDefaultModelId('claude-code')).toBe('claude-code:opus');
       expect(ModelIdentifier.getDefaultModelId('openai')).toBe('openai:gpt-6.1-sol');
       expect(ModelIdentifier.getDefaultModelId('openai-codex')).toBe('openai-codex:gpt-6.2-sol');

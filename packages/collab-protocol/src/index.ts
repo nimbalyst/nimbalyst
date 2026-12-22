@@ -38,3 +38,4 @@ export * from './jwtScopes.js';
 export * from './syncClientInfo.js';
 export * from './htmlEmbedProtocol.js';
 export * from './htmlEmbedShell.js';
+export * from './hostSession.js';

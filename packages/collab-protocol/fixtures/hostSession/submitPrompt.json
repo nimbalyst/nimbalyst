@@ -1,0 +1,14 @@
+{
+  "type": "submitPrompt",
+  "reqId": "r6",
+  "sessionId": "session-1",
+  "epoch": "m:2026-12-20 21:00:00",
+  "promptId": "p-2",
+  "text": "Now run the tests",
+  "sentAt": 1797800000000,
+  "options": {
+    "model": "claude-code:sonnet",
+    "mode": "planning",
+    "effortLevel": "medium"
+  }
+}

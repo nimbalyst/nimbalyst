@@ -32,6 +32,7 @@ import {
   sessionListWorkspaceAtom,
   selectedWorkstreamAtom,
   sessionUnreadAtom,
+  activeSessionIdAtom,
   type SessionMeta,
 } from '../atoms/sessions';
 import {
@@ -54,6 +55,7 @@ import { TranscriptStreamAccumulator } from '../transcriptStreamAccumulator';
 import { sessionViewRetention } from '../sessionViewRetention';
 import { errorNotificationService } from '../../services/ErrorNotificationService';
 import { selectSessionActionAtom } from '../actions/sessionHistoryActions';
+import { selectedHostSessionAtom } from '../atoms/hostSessions';
 
 function seedRegistry(entries: Array<Partial<SessionMeta> & { id: string }>): void {
   const map = new Map(store.get(sessionRegistryAtom));
@@ -1538,6 +1540,47 @@ describe('unread: selected session in an unfocused window', () => {
     expect(store.get(sessionUnreadAtom(sid))).toBe(true);
     expect(store.get(globalSessionActivityAtom).get(WS)?.unread.has(sid) ?? false).toBe(true);
     expect(readSyncCalls(sid)).toHaveLength(0);
+  });
+});
+
+// A remote host session shown in Agent mode takes the local selection's place
+// without changing it. Output for the local session underneath is not being
+// read: it stays unread and no read state is written for it.
+describe('unread: a remote host session shown in place of the local selection', () => {
+  afterEach(() => {
+    store.set(windowFocusedAtom, false);
+    store.set(selectedHostSessionAtom(WS), null);
+    store.set(selectedWorkstreamAtom(WS), null);
+  });
+
+  it('marks the hidden local session unread and writes no read state for it, then reads it again once the host session is closed', async () => {
+    vi.useFakeTimers();
+    try {
+      const sid = uniqueSessionId('under-host');
+      seedRegistry([{ id: sid }]);
+      initWorkstreamState(WS);
+      store.set(selectedWorkstreamAtom(WS), { type: 'session', id: sid });
+      store.set(activeSessionIdAtom, sid);
+      store.set(activeWorkspacePathAtom, WS);
+      store.set(windowFocusedAtom, true);
+      store.set(selectedHostSessionAtom(WS), 'host:h:s1');
+      // No local session is the active one while the host session is shown.
+      expect(store.get(activeSessionIdAtom)).toBeNull();
+
+      handlers.get('ai:message-logged')!({ sessionId: sid, direction: 'output', workspacePath: WS });
+      await vi.advanceTimersByTimeAsync(6_000);
+
+      expect(store.get(sessionUnreadAtom(sid))).toBe(true);
+      const invoke = window.electronAPI.invoke as ReturnType<typeof vi.fn>;
+      const readWrites = invoke.mock.calls.filter(([channel, id, payload]) => channel === 'ai:updateSessionMetadata' && id === sid && payload?.metadata?.hasUnread === false);
+      expect(readWrites).toHaveLength(0);
+      // The stored local selection is exactly what it was, and it is active again once the host session is closed.
+      expect(store.get(selectedWorkstreamAtom(WS))).toEqual({ type: 'session', id: sid });
+      store.set(selectedHostSessionAtom(WS), null);
+      expect(store.get(activeSessionIdAtom)).toBe(sid);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

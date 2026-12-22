@@ -113,6 +113,42 @@ A refresh has three outcomes, and the line between them is **whether the request
 - **Worktree requests.** `onCreateWorktreeRequest` is not subscribed; the desktop is still the only worktree host.
 - **Durable replay of unpublished transcript rows.** A publication covers the whole send (`onMessageCreated` awaits the provider's `pushChange`, so encryption and transport are included) and reports what happened rather than throwing — a failed connect or a withheld write comes back as `{ published: false }`, which is *not* success, and treating it as such meant a node that had never connected reported zero failures while sending nothing. Shutdown waits up to 10s for in-flight publications and 15s for everything, and a row that did not publish is held and retried on **every** reconnect via `onConnectionGenerationChange`, not just the twelve-minute rotation. But that buffer is memory only and capped at 500 rows: a row still unsent when the process exits stays correct in the local database and invisible to every other device. Durable replay needs a published-watermark per session and is deferred.
 
+## `host`: a machine the desktop reaches over SSH (alpha)
+
+```sh
+nimbalyst-node host --config ./nimbalyst-node.config.json [--state-dir <dir>]
+```
+
+Long-running. Serves agent sessions on a private socket (`<state-dir>/host.sock`) to clients running as the same OS user. It needs no sync account. The desktop reaches it by running `nimbalyst-node bridge` on the machine over `ssh`, which joins the SSH connection to that socket; the bridge starts nothing and stores nothing. Sessions keep running when the desktop disconnects, and a desktop that reconnects catches up on the transcript and on any open question or plan approval.
+
+There is no installer or published package yet. To try it:
+
+1. On the machine that will run the agent, clone this repository and build as in "Build from a checkout" above.
+2. Sign in to Claude Code or Codex on that machine as you normally would. The host uses whichever is installed and signed in there and reports which ones a session can use.
+3. Write a config file with `databasePath` and `trust.mode` (see Configuration below). `sync` is not needed.
+4. Create the state directory if it does not exist. It must be owned by you and not writable by group or others. The default is `~/.nimbalyst-node`:
+
+   ```sh
+   mkdir -p ~/.nimbalyst-node && chmod 700 ~/.nimbalyst-node
+   ```
+
+5. Start the host and leave it running:
+
+   ```sh
+   node /path/to/checkout/packages/node/dist/bin/nimbalyst-node.js host --config /path/to/nimbalyst-node.config.json
+   ```
+
+6. In the desktop app, open Settings > Remote hosts and add the machine: a name, the SSH destination (an alias from your SSH config, or `user@host`), and the folder on that machine to work in. Under Advanced, set Host command to the same `node` and script path you used in step 5, without `host` and its arguments (the desktop adds `bridge` itself). `ssh` runs commands in a non-login shell, so give `node` by its full path if it is only on a login shell's `PATH`. Set State directory only if you passed `--state-dir`.
+
+`ssh` must reach the machine without a password prompt (a key in your SSH agent). The desktop runs the system `ssh` in batch mode and never asks for a password or reads SSH keys or configuration. If the connection fails, the host's card in Settings says why and what to run in a terminal.
+
+What to know before trying it:
+
+- Every tool is allowed on a host without asking, as `trust.mode: "bypass-all"` says. The agent has your permissions on that machine. Questions the agent asks and plans it wants approved still come to you in the session.
+- One host process owns a database and state directory at a time.
+- It has been run against a host on the same machine as the desktop, through a stand-in for `ssh`. It has not yet been run over SSH to a separate machine.
+- A host cannot be edited after it is added (remove it and add it again), attachments cannot be sent to a host session, and search matches host session titles only.
+
 ## Configuration
 
 `--config` is required and has no default. Provider API keys and MCP servers must be explicitly provisioned in that file. The agent child receives only OS/runtime environment locations plus Nimbalyst's managed options; ambient provider keys and endpoint overrides are excluded. CLI OAuth login can still use the current user's credential store.

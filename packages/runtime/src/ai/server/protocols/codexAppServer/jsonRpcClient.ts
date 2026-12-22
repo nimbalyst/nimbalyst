@@ -22,8 +22,15 @@ import type {
 
 export type NotificationHandler = (method: string, params: unknown) => void;
 
+/** What a server-request handler is told about the request beside its params. */
+export interface ServerRequestMeta {
+  /** The JSON-RPC id Codex gave the request; `serverRequest/resolved` names it. */
+  id: RpcId;
+}
+
 export type ServerRequestHandler = (
   params: unknown,
+  meta: ServerRequestMeta,
 ) => Promise<unknown> | unknown;
 
 export interface JsonRpcClientOptions {
@@ -199,7 +206,7 @@ export class JsonRpcClient {
         return;
       }
       Promise.resolve()
-        .then(() => handler(obj.params))
+        .then(() => handler(obj.params, { id }))
         .then((result) => this.writeLine(JSON.stringify({ jsonrpc: '2.0', id, result })))
         .catch((err) => this.respondError(id, -32000, err?.message ?? String(err)));
       return;

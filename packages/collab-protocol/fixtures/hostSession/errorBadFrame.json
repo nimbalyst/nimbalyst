@@ -1,0 +1,5 @@
+{
+  "type": "error",
+  "code": "badFrame",
+  "message": "A line was not valid JSON."
+}

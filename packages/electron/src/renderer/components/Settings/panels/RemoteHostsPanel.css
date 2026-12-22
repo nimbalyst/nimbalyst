@@ -1,0 +1,96 @@
+/* Settings > Remote hosts. Colors come only from the canonical --nim-* variables. */
+
+.remote-hosts-panel {
+  container-type: inline-size;
+  container-name: remote-hosts-panel;
+}
+
+.remote-host-add-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  margin-top: 10px;
+}
+
+.remote-host-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.remote-host-field-wide {
+  grid-column: 1 / -1;
+}
+
+.remote-host-field-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--nim-text);
+}
+
+.remote-host-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/*
+ * A name has no length limit: titles are cut off (truncate in the markup),
+ * and a sentence that contains a long unbroken name wraps inside the card
+ * instead of widening it.
+ */
+.remote-host-card,
+.remote-host-notice {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.remote-host-card {
+  padding: 12px;
+  border: 1px solid var(--nim-border);
+  border-radius: 8px;
+  background-color: var(--nim-bg-secondary);
+}
+
+.remote-host-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.remote-host-command-text {
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background-color: var(--nim-bg-tertiary);
+  color: var(--nim-text);
+  overflow-wrap: anywhere;
+}
+
+.remote-host-detail {
+  margin-top: 6px;
+  padding: 6px 8px;
+  max-height: 120px;
+  overflow: auto;
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-radius: 4px;
+  background-color: var(--nim-bg-tertiary);
+  color: var(--nim-text-muted);
+}
+
+.remote-host-confirm {
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--nim-border);
+  border-radius: 6px;
+  background-color: var(--nim-bg);
+}
+
+@container remote-hosts-panel (max-width: 520px) {
+  .remote-host-add-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

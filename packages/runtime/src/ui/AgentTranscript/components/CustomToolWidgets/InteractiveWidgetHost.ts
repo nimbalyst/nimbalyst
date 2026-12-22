@@ -9,6 +9,7 @@
  */
 
 import type React from 'react';
+import type { Atom } from 'jotai';
 import type { FeedbackAskArtifact } from '@nimbalyst/collab-protocol';
 import type { HunkSelection } from '../../../git/unifiedDiffModel';
 
@@ -22,6 +23,22 @@ export interface AskUserQuestionResponse {
   answers: Record<string, string>;
   cancelled?: boolean;
 }
+
+/**
+ * What a question or plan card shows when its host is the authority on the
+ * decision (`InteractiveWidgetHost.decisionStatusAtom`):
+ * - `open`: answerable; `note` is shown on the card when set.
+ * - `held`: not answerable now, with a title and the reason. No controls.
+ * - `answered`: closed with an answer; the card shows the transcript's result.
+ * - `transcript`: the call never was a decision on the host and has its own
+ *   result in the transcript; the card shows that result read-only, as a
+ *   local session's card shows a completed call.
+ */
+export type WidgetDecisionStatus =
+  | { phase: 'open'; note?: string }
+  | { phase: 'held'; title: string; text: string }
+  | { phase: 'answered' }
+  | { phase: 'transcript' };
 
 // ============================================================
 // RequestUserInput Types
@@ -230,6 +247,19 @@ export interface InteractiveWidgetHost {
 
   /** Discard a drafted feedback request without sending it. */
   feedbackRequestCancel?(draftId: string): Promise<void>;
+
+  // ============================================================
+  // Decision authority (remote host sessions only)
+  // ============================================================
+
+  /**
+   * Present only on a host that is the sole authority on its question and
+   * plan cards (a session on a remote agent host). Returns a read-only atom
+   * holding one card's status; the card then renders only that status and
+   * keeps no answer state of its own. Absent on every desktop local, mobile
+   * and no-op host, whose cards run their own answer state as before.
+   */
+  decisionStatusAtom?(toolCallId: string): Atom<WidgetDecisionStatus>;
 
   // ============================================================
   // ExitPlanMode Operations

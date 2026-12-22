@@ -614,6 +614,24 @@ export abstract class BaseAIProvider extends EventEmitter implements AIProvider 
   }
 
   /**
+   * `flushPendingWrites`, without waiting out the queue's idle window first.
+   * Used only when a host decision is about to be raised (never on the
+   * desktop's no-sink path), so the question lands after the text before it.
+   *
+   * The idle timer re-arms on every enqueue from any session in the process,
+   * so under steady streaming elsewhere `flushPendingWrites` alone can wait
+   * until a full batch accumulates. `flushBuffered` writes the rows buffered
+   * now, including this provider's, and stops there; other sessions' later
+   * rows keep their ordinary batching. The wait is still bounded by
+   * `flushPendingWrites`'s stall check when the database refuses writes.
+   */
+  protected async flushPendingWritesNow(): Promise<void> {
+    if (this.pendingWritePromises.size === 0) return;
+    void getSharedAgentMessageQueue().flushBuffered().catch(() => {});
+    await this.flushPendingWrites();
+  }
+
+  /**
    * Log an error to the database (non-blocking)
    * Helper method to reduce duplication across provider implementations
    * @param hidden - If true, marks the error message as hidden (won't appear in UI)

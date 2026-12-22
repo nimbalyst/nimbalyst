@@ -1,10 +1,13 @@
 import React, { useEffect } from 'react';
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { Provider } from 'jotai';
 import { store } from '@nimbalyst/runtime/store';
 import { workstreamStateAtom } from '../../../store/atoms/workstreamState';
 import { AgentMode } from '../AgentMode';
 import { activeWorkspacePathAtom } from '../../../store/atoms/openProjects';
+import { selectedHostSessionAtom } from '../../../store/atoms/hostSessions';
+import type { AgentModeRef } from '../AgentMode';
 
 vi.mock('../../../store', async () => {
   const { atom } = await import('jotai');
@@ -12,9 +15,16 @@ vi.mock('../../../store', async () => {
   const selected = atom({ id: 'restored-session', type: 'session' });
   const role = atom('standard');
   const { activeWorkspacePathAtom } = await import('../../../store/atoms/openProjects');
+  const { selectedHostSessionAtom } = await import('../../../store/atoms/hostSessions');
+  const viewed = new Map<string, import('jotai').Atom<{ id: string; type: string } | null>>();
   return {
     store,
     selectedWorkstreamAtom: () => selected,
+    // The real rule over the mocked selection: none while a host session is shown.
+    viewedWorkstreamAtom: (path: string) => {
+      if (!viewed.has(path)) viewed.set(path, atom((get) => (get(selectedHostSessionAtom(path)) ? null : get(selected))));
+      return viewed.get(path)!;
+    },
     sessionHistoryWidthAtom: atom(260), sessionHistoryCollapsedAtom: atom(false),
     sessionAgentRoleAtom: () => role, isRestoringNavigationAtom: atom(false),
     activeSessionIdAtom: atom(null), viewModeAtom: atom('list'),
@@ -46,6 +56,7 @@ vi.mock('../../../store/listeners/trayListeners', async () => ({
   initTrayListeners: () => () => {}, trayNewSessionRequestAtom: (await import('jotai')).atom(null),
 }));
 vi.mock('../../AgenticCoding/SessionHistory', () => ({ SessionHistory: () => null }));
+vi.mock('../../AgenticCoding/HostSessionPanel', () => ({ HostSessionPanel: () => null }));
 vi.mock('../../TrackerMode/SessionKanbanBoard', () => ({ SessionKanbanBoard: () => null }));
 vi.mock('../../BlitzDialog/BlitzDialog', () => ({ BlitzDialog: () => null }));
 vi.mock('../../MetaAgentMode/MetaAgentMode', () => ({ MetaAgentMode: () => null }));
@@ -76,4 +87,36 @@ it('initializes persistence before restored child effects and routes writes afte
   await act(async () => { await vi.advanceTimersByTimeAsync(500); });
   expect(invoke).toHaveBeenCalledWith('workspace:set-workstream-state', expect.objectContaining({ workspacePath: '/project-01', workstreamId: 'restored-session' }));
   expect(invoke).not.toHaveBeenCalledWith('workspace:set-workstream-state', expect.objectContaining({ workspacePath: '/project-32' }));
+});
+
+it('while a remote host session is shown, the workstream panel actions change nothing of the hidden workstream, in memory or saved', async () => {
+  vi.useFakeTimers();
+  const invoke = vi.fn(async (channel: string) => channel === 'workspace:get-state' ? {} : true);
+  vi.stubGlobal('window', Object.assign(window, { electronAPI: { invoke } }));
+  store.set(activeWorkspacePathAtom, '/project-44');
+  const ref = React.createRef<AgentModeRef>();
+  const panelStates: Array<{ available: boolean }> = [];
+  // The app's provider, so the component reads the store this test writes.
+  render(<Provider store={store}><AgentMode ref={ref} workspacePath="/project-44" workspaceName="project-44" onPanelStateChange={(state) => panelStates.push(state)} /></Provider>);
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(panelStates.at(-1)?.available).toBe(true);
+
+  act(() => { store.set(selectedHostSessionAtom('/project-44'), 'host:h:s1'); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  const before = JSON.stringify(store.get(workstreamStateAtom('restored-session')));
+  // The window offers no right panel for the hidden workstream (the pane control and its menu read this).
+  expect(panelStates.at(-1)?.available).toBe(false);
+  invoke.mockClear();
+  act(() => {
+    ref.current!.toggleRightPanel();
+    ref.current!.showRightPanel('edited-files');
+    ref.current!.nextTab();
+    ref.current!.previousTab();
+    ref.current!.closeActiveTab();
+    ref.current!.toggleEditorMaximized();
+  });
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(JSON.stringify(store.get(workstreamStateAtom('restored-session')))).toBe(before);
+  expect(invoke.mock.calls.filter(([channel]) => channel === 'workspace:set-workstream-state' || channel === 'app-settings:set')).toEqual([]);
+  act(() => { store.set(selectedHostSessionAtom('/project-44'), null); });
 });

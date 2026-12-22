@@ -45,17 +45,12 @@ import {
   AIModel,
   PermissionRequestContent,
   PermissionResponseContent,
-  CLAUDE_CODE_VARIANTS,
-  ModelIdentifier,
   resolveClaudeCodeModelVariant,
 } from '../types';
 import {
-  CLAUDE_CODE_VARIANT_VERSIONS,
-  CLAUDE_CODE_MODEL_LABELS,
-  CLAUDE_CODE_VARIANTS_WITH_1M,
   CLAUDE_CODE_SAFE_FALLBACK_MODEL,
-  baseContextWindowForVariant,
 } from '../../modelConstants';
+import { buildClaudeAgentModelRows } from './claudeCode/claudeAgentModelRows';
 import { withClaudeCustomModels } from '../../claudeCustomModels';
 import type { InterruptTurnResult, SteerTurnResult } from '../AIProvider';
 import { isBedrockToolSearchError } from '../utils/errorDetection';
@@ -100,6 +95,12 @@ import {
   pollForAskUserQuestionResponse,
   type PendingAskUserQuestionEntry,
 } from './claudeCode/askUserQuestion';
+import {
+  handleAskUserQuestionViaSink,
+  handleExitPlanModeViaSink,
+  type ClaudeLiveDecision,
+} from './claudeCode/decisionSinkAdapter';
+import type { DecisionSink } from '../decisionSink';
 
 import {
   resolveImmediateToolDecision as resolveImmediateToolDecisionHelper,
@@ -186,8 +187,8 @@ import { exitPlanModeDenialReason, type ExitPlanModeResponse } from '../../exitP
  * https://github.com/anthropics/claude-agent-sdk-typescript/blob/main/CHANGELOG.md
  * https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md
  */
-// CLAUDE_CODE_VARIANT_VERSIONS and CLAUDE_CODE_MODEL_LABELS now live in
-// `modelConstants.ts` so the renderer can share them — see comment there.
+// The model list comes from the Agent SDK (`claudeAgentModelCatalog.ts`); the
+// static fallback tables live in `modelConstants.ts`.
 
 export interface ScheduleWakeupRequest {
   sessionId: string;
@@ -571,6 +572,16 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
   // When Claude calls AskUserQuestion, we block until the UI provides answers via IPC
   private pendingAskUserQuestions: Map<string, PendingAskUserQuestionEntry> = new Map();
 
+  // Host decision sink. Null on every desktop: AskUserQuestion and ExitPlanMode
+  // then use the waiter maps above, unchanged. When a host installs a sink, those
+  // two tools raise a handle through it instead and the host owns the record.
+  private decisionSink: DecisionSink | null = null;
+  // A headless host's per-turn stop latch, read once at the last step before a
+  // turn's query is created or delivered. Null on every desktop.
+  private hostTurnSignal: AbortSignal | null = null;
+  private readonly liveDecisions = new Set<ClaudeLiveDecision>();
+  private readonly decisionGeneration = `claude-code:${randomUUID()}`;
+
   // Protocol capabilities from the latest system/init frame. Empty on CLIs that
   // predate the field, so feature-gated behavior stays off for them.
   private cliCapabilities: ReadonlySet<string> = new Set();
@@ -779,6 +790,8 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     workspacePath?: string,
     attachments?: any[]
   ): AsyncIterableIterator<StreamChunk> {
+    // The host's stop latch for this turn; undefined on every desktop.
+    const hostSignal = this.hostTurnSignal ?? undefined;
     // Capture before waiting on the control process. The flag is shared with
     // any overlapping calls to sendMessage.
     const hideMessages = this.markMessagesAsHidden;
@@ -788,7 +801,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     try {
       if (normal?.ready) await normal.ready;
       if (this.stopCount !== stopCount) return;
-      yield* this.sendMessageTurn(message, documentContext, sessionId, messages, workspacePath, attachments, hideMessages, normal);
+      yield* this.sendMessageTurn(message, documentContext, sessionId, messages, workspacePath, attachments, hideMessages, normal, hostSignal);
     } finally {
       normal?.end();
     }
@@ -799,6 +812,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     messages: any[] | undefined, workspacePath: string | undefined, attachments: any[] | undefined,
     hideMessages: boolean,
     normal: ReturnType<McpAppSessionActions['beginNormal']> | undefined,
+    hostSignal?: AbortSignal,
   ): AsyncIterableIterator<StreamChunk> {
     const startTime = Date.now();
 
@@ -962,6 +976,14 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         builtPromptController.end('superseded');
         return;
       }
+      // The host stopped this turn during preparation, when there was no query
+      // to interrupt. Nothing is awaited between this check and a fresh query
+      // below; an adopted query awaits the built prompt first, so
+      // `deliverToAdoptedQuery` checks the same signal again before it pushes.
+      if (hostSignal?.aborted) {
+        builtPromptController.end('stopped');
+        return;
+      }
       turnPromptController = adopted ? adopted.promptController : builtPromptController;
 
       const queryCallStart = Date.now();
@@ -974,8 +996,10 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       if (bindUuid) console.log(`[CLAUDE-CODE] DRAIN_HANDOFF: a background task settled during the drain; this turn starts at the CLI's reply to message ${bindUuid}`);
       if (takesCliTurn) console.log(`[CLAUDE-CODE] DRAIN_HANDOFF: the wake turn reads the CLI's own turn about the settled task(s); it sends the wake only if the CLI reports idle without starting one${this.cliSessionState.seen ? '' : ` (this CLI sends no state reports: falling back to ${CLI_TURN_START_MS}ms of silence)`}`);
       const delivered = adopted
-        ? await this.deliverToAdoptedQuery(adopted, promptInput, builtPromptController, bindUuid, !takesCliTurn)
+        ? await this.deliverToAdoptedQuery(adopted, promptInput, builtPromptController, bindUuid, !takesCliTurn, hostSignal)
         : null;
+      // Stopped while the follow-up was being read: nothing was pushed.
+      if (delivered?.stopped) return;
       // Held back until the CLI shows it starts no turn of its own.
       let unsentWake: Parameters<PromptStreamController['push']>[0] | null = delivered?.unsent ?? null;
       // A fresh CLI process has reported nothing yet.
@@ -3104,8 +3128,16 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     builtPromptController: PromptStreamController,
     uuid: string | null,
     send: boolean,
-  ): Promise<{ query: AsyncIterable<any>; unsent: Parameters<PromptStreamController['push']>[0] | null }> {
+    /** The host's stop latch; undefined on every desktop, where this check never fires. */
+    hostSignal?: AbortSignal,
+  ): Promise<{ query: AsyncIterable<any>; unsent: Parameters<PromptStreamController['push']>[0] | null; stopped?: true }> {
     const { value: followUp } = await promptInput[Symbol.asyncIterator]().next();
+    // The host stopped the turn while the follow-up was being read. Nothing is
+    // awaited between this check and the push below.
+    if (hostSignal?.aborted) {
+      builtPromptController.end('stopped');
+      return { query: adopted.query as unknown as AsyncIterable<any>, unsent: null, stopped: true };
+    }
     builtPromptController.end('adopted-live-query');
     if (send) {
       if (followUp && uuid) followUp.uuid = uuid;
@@ -3188,6 +3220,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
 
   private hasPendingUserInteraction(): boolean {
     return this.pendingExitPlanModeConfirmations.size > 0
+      || this.liveDecisions.size > 0
       || this.pendingAskUserQuestions.size > 0
       || this.permissions.pendingToolPermissions.size > 0
       || (this.permissionService?.hasPendingPermissions() ?? false);
@@ -3645,8 +3678,14 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     input: any,
     options: { signal: AbortSignal; toolUseID?: string },
   ): Promise<{ behavior: 'allow' | 'deny'; updatedInput?: any; message?: string }> {
-    // If not in planning mode, allow immediately (no confirmation needed)
-    if (this.currentMode !== 'planning') {
+    // If not in planning mode, allow immediately (no confirmation needed).
+    // Not on a host: the CLI enters plan mode for EnterPlanMode without calling
+    // canUseTool, so `currentMode` can still read agent here, and it refuses
+    // ExitPlanMode outside plan mode before asking. On a host this ask is the
+    // proof the CLI is planning, and the plan goes to the person: a host allows
+    // every tool, but questions and plan approvals still reach whoever is
+    // connected. The desktop path is unchanged.
+    if (this.currentMode !== 'planning' && !this.decisionSink) {
       return { behavior: 'allow', updatedInput: input };
     }
 
@@ -3656,6 +3695,20 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         behavior: 'deny',
         message: 'ExitPlanMode requires the planFilePath argument. Try ExitPlanMode again and include the fully qualified plan file path.',
       };
+    }
+
+    if (this.decisionSink) {
+      return handleExitPlanModeViaSink(
+        {
+          sink: this.decisionSink,
+          liveDecisions: this.liveDecisions,
+          sessionId,
+          generation: this.decisionGeneration,
+          flushBeforeRaise: () => this.flushPendingWritesNow(),
+          onApproved: () => { this.currentMode = 'agent'; },
+        },
+        { input, signal: options.signal, toolUseID: options.toolUseID },
+      );
     }
 
     const requestId = options.toolUseID || `exit-plan-${sessionId}-${Date.now()}`;
@@ -3806,6 +3859,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       pending.reject(new Error('Request aborted'));
     }
     this.pendingExitPlanModeConfirmations.clear();
+    this.closeLiveDecisions('exitPlanMode');
   }
 
   /**
@@ -3877,6 +3931,31 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       pending.reject(new Error('Request aborted'));
     }
     this.pendingAskUserQuestions.clear();
+    this.closeLiveDecisions('askUserQuestion');
+  }
+
+  /**
+   * Install the host's decision sink for this provider's turns, or remove it
+   * with null. Only a host calls this; with no sink every path is the desktop's.
+   */
+  public setDecisionSink(sink: DecisionSink | null): void {
+    this.decisionSink = sink;
+  }
+
+  /**
+   * Install the host's stop signal for the turns this provider starts, or
+   * remove it with null. A turn whose signal has aborted by the time its query
+   * would be created starts none. Only a host calls this.
+   */
+  public setHostTurnSignal(signal: AbortSignal | null): void {
+    this.hostTurnSignal = signal;
+  }
+
+  /** Abort and teardown close sink-raised decisions the way they reject the waiter maps. */
+  private closeLiveDecisions(kind: 'askUserQuestion' | 'exitPlanMode'): void {
+    for (const live of [...this.liveDecisions]) {
+      if (live.handle.kind === kind) live.close({ reason: 'aborted' });
+    }
   }
 
   /**
@@ -4375,6 +4454,19 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     options: { signal: AbortSignal },
     toolUseID?: string
   ): Promise<{ behavior: 'allow' | 'deny'; updatedInput?: any; message?: string }> {
+    if (this.decisionSink) {
+      return handleAskUserQuestionViaSink(
+        {
+          sink: this.decisionSink,
+          liveDecisions: this.liveDecisions,
+          sessionId,
+          generation: this.decisionGeneration,
+          flushBeforeRaise: () => this.flushPendingWritesNow(),
+          supportsUnansweredAnnotation: () => this.cliCapabilities.has(ASK_USER_QUESTION_UNANSWERED_CAPABILITY),
+        },
+        { input, signal: options.signal, toolUseID },
+      );
+    }
     return handleAskUserQuestionTool(
       {
         sessionId,
@@ -4491,35 +4583,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
    * Returns standard models plus Sonnet 1M variant (access controlled by Anthropic).
    */
   static async getModels(workspacePath?: string): Promise<AIModel[]> {
-    const models: AIModel[] = [];
-
-    // Add models in desired order
-    for (const variant of CLAUDE_CODE_VARIANTS) {
-      // Base model. Current-gen variants run 1M natively at a flat price, so
-      // their base window is 1M; legacy/haiku stay 200k (see
-      // baseContextWindowForVariant / GitHub #825).
-      models.push({
-        id: ModelIdentifier.create('claude-code', variant).combined,
-        name: `Claude Agent · ${CLAUDE_CODE_MODEL_LABELS[variant]} ${CLAUDE_CODE_VARIANT_VERSIONS[variant]}`,
-        provider: 'claude-code' as const,
-        maxTokens: 8192,
-        contextWindow: baseContextWindowForVariant(variant)
-      });
-
-      // Add a separate 1M (`-1m`) row only for variants that still gate 1M
-      // behind the suffix. Current-gen variants are excluded — their base row is
-      // already 1M, so a `-1m` row would be a redundant duplicate.
-      if ((CLAUDE_CODE_VARIANTS_WITH_1M as readonly string[]).includes(variant)) {
-        models.push({
-          id: ModelIdentifier.create('claude-code', `${variant}-1m`).combined,
-          name: `Claude Agent · ${CLAUDE_CODE_MODEL_LABELS[variant]} ${CLAUDE_CODE_VARIANT_VERSIONS[variant]} (1M)`,
-          provider: 'claude-code' as const,
-          maxTokens: 8192,
-          contextWindow: 1000000
-        });
-      }
-
-    }
+    // One row per model the SDK lists (static fallback until it has answered),
+    // plus `-1m` rows for the variants that gate 1M behind the suffix.
+    const models = buildClaudeAgentModelRows('claude-code', 'Claude Agent');
 
     // User-defined gateway models from Claude settings `modelPicker`.
     return withClaudeCustomModels('claude-code', models, workspacePath);

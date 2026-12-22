@@ -1,0 +1,10 @@
+{
+  "type": "reply",
+  "reqId": "r0",
+  "ok": false,
+  "error": {
+    "code": "notReady",
+    "message": "Send hello first.",
+    "retry": "afterState"
+  }
+}

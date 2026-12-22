@@ -1,7 +1,56 @@
-import { describe, it, expect } from 'vitest';
-import { resolveClaudeCodeModelVariant } from '../../types';
+// @vitest-environment node
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { resolveClaudeCodeModelVariant, getClaudeCodeVariants } from '../../types';
+import { claudeCodeVariantDisplayName } from '../../../modelConstants';
+import { resetClaudeAgentModelCatalog, setClaudeAgentModelCatalog } from '../../../claudeAgentModelCatalog';
 
 const DEFAULT_MODEL = 'claude-code:opus-1m';
+
+const explicit = (value: string, displayName: string) => ({ value, resolvedModel: value, displayName });
+/** The alias rows and pinned versions Agent SDK 0.3.355 lists. */
+const SDK_MODELS = [
+  { value: 'opus', resolvedModel: 'claude-opus-5-6', displayName: 'Opus 5.6' },
+  explicit('claude-opus-5-5', 'Opus 5.5'),
+  { value: 'sonnet', resolvedModel: 'claude-sonnet-5-6', displayName: 'Sonnet 5.6' },
+  explicit('claude-sonnet-5-5', 'Sonnet 5.5'),
+  { value: 'fable', resolvedModel: 'claude-fable-5-2', displayName: 'Fable 5.2' },
+  { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku 5.5' },
+  explicit('claude-fable-5-1', 'Fable 5.1'),
+  explicit('claude-haiku-4-5-20251001', 'Haiku 4.5'),
+  explicit('claude-sonnet-5', 'Sonnet 5'),
+  explicit('claude-opus-5', 'Opus 5'),
+  explicit('claude-fable-5', 'Fable 5'),
+  explicit('claude-opus-4-8', 'Opus 4.8'),
+  explicit('claude-opus-4-7', 'Opus 4.7'),
+  explicit('claude-opus-4-6', 'Opus 4.6'),
+  explicit('claude-sonnet-4-6', 'Sonnet 4.6'),
+];
+
+beforeEach(() => { setClaudeAgentModelCatalog(SDK_MODELS); });
+afterEach(() => resetClaudeAgentModelCatalog());
+
+describe('resolveClaudeCodeModelVariant without the SDK model list', () => {
+  it('lets the SDK resolve an alias and keeps explicit versions exact', () => {
+    resetClaudeAgentModelCatalog();
+    expect(resolveClaudeCodeModelVariant('claude-code:opus', DEFAULT_MODEL)).toBe('opus');
+    expect(resolveClaudeCodeModelVariant('claude-code:opus-1m', DEFAULT_MODEL)).toBe('opus[1m]');
+    expect(resolveClaudeCodeModelVariant('claude-code:opus-5-5', DEFAULT_MODEL)).toBe('claude-opus-5-5');
+    expect(resolveClaudeCodeModelVariant('claude-code:haiku-4-5', DEFAULT_MODEL)).toBe('claude-haiku-4-5-20251001');
+  });
+
+  // The bundled SDK resolves a bare alias itself (0.3.355: `opus` -> Opus 5.6),
+  // so the static rows must label that release, and the previous one must stay
+  // selectable as its own pinned row.
+  it('labels the static alias rows with the release the bundled SDK runs', () => {
+    resetClaudeAgentModelCatalog();
+    expect(claudeCodeVariantDisplayName('opus')).toBe('Opus 5.6');
+    expect(claudeCodeVariantDisplayName('sonnet')).toBe('Sonnet 5.6');
+    expect(claudeCodeVariantDisplayName('opus-5-5')).toBe('Opus 5.5');
+    expect(claudeCodeVariantDisplayName('sonnet-5-5')).toBe('Sonnet 5.5');
+    expect(getClaudeCodeVariants()).toEqual(expect.arrayContaining(['opus', 'opus-5-5', 'sonnet', 'sonnet-5-5']));
+    expect(resolveClaudeCodeModelVariant('claude-code:sonnet-5-5', DEFAULT_MODEL)).toBe('claude-sonnet-5-5');
+  });
+});
 
 describe('resolveClaudeCodeModelVariant', () => {
   it.each(['claude-code', 'claude-code-cli'])('resolves explicit 5.5 and preserves the 5 generation for %s', (provider) => {
@@ -15,12 +64,12 @@ describe('resolveClaudeCodeModelVariant', () => {
   });
 
   describe('standard variants (no extended context)', () => {
-    it('resolves sonnet to the pinned Sonnet 5.5 model id', () => {
-      expect(resolveClaudeCodeModelVariant('claude-code:sonnet', DEFAULT_MODEL)).toBe('claude-sonnet-5-5');
+    it('resolves sonnet to the model the SDK lists for sonnet (Sonnet 5.6)', () => {
+      expect(resolveClaudeCodeModelVariant('claude-code:sonnet', DEFAULT_MODEL)).toBe('claude-sonnet-5-6');
     });
 
     it('resolves opus variant', () => {
-      expect(resolveClaudeCodeModelVariant('claude-code:opus', DEFAULT_MODEL)).toBe('claude-opus-5-5');
+      expect(resolveClaudeCodeModelVariant('claude-code:opus', DEFAULT_MODEL)).toBe('claude-opus-5-6');
     });
 
     it('resolves haiku to Haiku 5.5 and keeps haiku-4-5 pinned', () => {
@@ -47,19 +96,19 @@ describe('resolveClaudeCodeModelVariant', () => {
     });
 
     it('uses default model when config model is undefined', () => {
-      expect(resolveClaudeCodeModelVariant(undefined, DEFAULT_MODEL)).toBe('claude-opus-5-5[1m]');
+      expect(resolveClaudeCodeModelVariant(undefined, DEFAULT_MODEL)).toBe('claude-opus-5-6[1m]');
     });
 
     it('uses default model when config model is empty string', () => {
-      expect(resolveClaudeCodeModelVariant('', DEFAULT_MODEL)).toBe('claude-opus-5-5[1m]');
+      expect(resolveClaudeCodeModelVariant('', DEFAULT_MODEL)).toBe('claude-opus-5-6[1m]');
     });
   });
 
   describe('extended context (1M) variants', () => {
-    it('sonnet-1m resolves to the pinned Sonnet 5.5 id with [1m]', () => {
+    it('sonnet-1m resolves to the SDK Sonnet 5.6 id with [1m]', () => {
       // CLI 2.1.284 accepts claude-sonnet-5-5[1m] (native 1M either way).
       const result = resolveClaudeCodeModelVariant('claude-code:sonnet-1m', DEFAULT_MODEL);
-      expect(result).toBe('claude-sonnet-5-5[1m]');
+      expect(result).toBe('claude-sonnet-5-6[1m]');
     });
 
     it('sonnet-5-1m preserves the previous generation with [1m]', () => {
@@ -67,9 +116,9 @@ describe('resolveClaudeCodeModelVariant', () => {
       expect(result).toBe('claude-sonnet-5[1m]');
     });
 
-    it('opus-1m resolves to pinned 5.5 with [1m]', () => {
+    it('opus-1m resolves to the SDK Opus 5.6 id with [1m]', () => {
       const result = resolveClaudeCodeModelVariant('claude-code:opus-1m', DEFAULT_MODEL);
-      expect(result).toBe('claude-opus-5-5[1m]');
+      expect(result).toBe('claude-opus-5-6[1m]');
     });
 
     it('haiku-1m resolves to claude-haiku-5-5[1m]', () => {
@@ -90,7 +139,7 @@ describe('resolveClaudeCodeModelVariant', () => {
 
   describe('SDK compatibility', () => {
     it('standard variants are valid SDK model values', () => {
-      const validSdkValues = ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'];
+      const validSdkValues = ['claude-sonnet-5-6', 'claude-opus-5-6', 'claude-haiku-5-5'];
       for (const variant of ['sonnet', 'opus', 'haiku']) {
         const result = resolveClaudeCodeModelVariant(`claude-code:${variant}`, DEFAULT_MODEL);
         expect(validSdkValues).toContain(result);
@@ -166,11 +215,11 @@ describe('resolveClaudeCodeModelVariant', () => {
     });
 
     it('handles raw variant names without provider prefix', () => {
-      expect(resolveClaudeCodeModelVariant('sonnet', DEFAULT_MODEL)).toBe('claude-sonnet-5-5');
+      expect(resolveClaudeCodeModelVariant('sonnet', DEFAULT_MODEL)).toBe('claude-sonnet-5-6');
     });
 
     it('handles raw variant names with -1m suffix', () => {
-      expect(resolveClaudeCodeModelVariant('opus-1m', DEFAULT_MODEL)).toBe('claude-opus-5-5[1m]');
+      expect(resolveClaudeCodeModelVariant('opus-1m', DEFAULT_MODEL)).toBe('claude-opus-5-6[1m]');
     });
 
     it('accepts raw pinned opus-5 without provider prefix', () => {

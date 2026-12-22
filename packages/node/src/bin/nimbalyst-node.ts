@@ -15,24 +15,35 @@
  * `--config` is required in both and has no default. Everything the node needs
  * -- including any credentials -- comes from that file, never from the
  * environment: see `config.ts`.
+ *
+ * SSH bridge to a running host (what `ssh <alias> nimbalyst-node bridge` runs):
+ *
+ *   nimbalyst-node bridge [--nonce <hex>] [--state-dir <dir>]
+ *
+ * Each mode loads only what it uses. The bridge in particular never loads the
+ * agent runtime or the database driver: it starts on every connect, and a
+ * broken native module must not stop it reporting that the host is down.
  */
 
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { loadConfig } from '../config.js';
-import { NimbalystNode } from '../NimbalystNode.js';
-import { serve } from '../serve/startServe.js';
 
 interface Args {
   config?: string;
   workspace?: string;
   prompt?: string;
   session?: string;
+  stateDir?: string;
+  nonce?: string;
   json?: boolean;
   help?: boolean;
 }
 
 const USAGE = `nimbalyst-node --config <file> --workspace <dir> --prompt <text>
 nimbalyst-node serve --config <file>
+nimbalyst-node host --config <file> [--state-dir <dir>]
+nimbalyst-node bridge [--nonce <hex>] [--state-dir <dir>]
 
 Run one turn:
   --config    <file>  Required. JSON config: databasePath and explicit trust.mode;
@@ -48,9 +59,30 @@ Serve (long-running headless device):
   Joins the user's personal sync as a headless device, claims create-session
   requests targeted at sync.deviceId, checks out the mapped repo branch, runs
   turns and streams transcripts. SIGTERM exits 0; a revoked credential exits 3.
+
+Host (local socket, no sync account):
+  --config    <file>  Required. databasePath and explicit trust.mode; "sync" is not needed.
+  --state-dir <dir>   Optional. Defaults to ~/.nimbalyst-node. Must exist, be owned by
+                      this user and not be group- or world-writable.
+
+  Serves host session operations on <state-dir>/host.sock to clients running as
+  the same OS user. Registered project directories are used in place.
+  SIGTERM exits 0.
+
+Bridge (what Nimbalyst runs over ssh):
+  --state-dir <dir>   Optional. The running host's state directory; defaults to
+                      ~/.nimbalyst-node.
+
+  Joins stdin and stdout to the running host's <state-dir>/host.sock. Starts
+  nothing and stores nothing. Exits 0 when either side closes, and 3 with a
+  "nimbalyst-bridge error=" line on stdout when no host can be reached.
 `;
 
-function parseArgs(argv: string[]): Args {
+/**
+ * `bridge` is the only mode that takes `--nonce`; every other mode refuses it
+ * as an unknown argument, as it did before the bridge existed.
+ */
+function parseArgs(argv: string[], mode: 'bridge' | 'other' = 'other'): Args {
   const args: Args = {};
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
@@ -59,6 +91,11 @@ function parseArgs(argv: string[]): Args {
       case '--workspace': args.workspace = argv[++i]; break;
       case '--prompt': args.prompt = argv[++i]; break;
       case '--session': args.session = argv[++i]; break;
+      case '--state-dir': args.stateDir = argv[++i]; break;
+      case '--nonce':
+        if (mode !== 'bridge') throw new Error(`unknown argument: ${flag}`);
+        args.nonce = argv[++i];
+        break;
       case '--json': args.json = true; break;
       case '-h':
       case '--help': args.help = true; break;
@@ -75,6 +112,10 @@ function parseArgs(argv: string[]): Args {
  * restarts the process it just deliberately stopped.
  */
 async function runServe(configPath: string): Promise<number> {
+  // The handlers go in only after the mode's modules have loaded, the order
+  // the static import gave. A signal during load ends the process by the
+  // default disposition, with nothing started.
+  const { serve } = await import('../serve/startServe.js');
   const controller = new AbortController();
   const stop = () => controller.abort();
   process.once('SIGTERM', stop);
@@ -89,8 +130,61 @@ async function runServe(configPath: string): Promise<number> {
   }
 }
 
+async function runHost(configPath: string, stateDir?: string): Promise<number> {
+  // Same order as `serve`: modules first, then the handlers.
+  const { startLocalHost } = await import('../serve/startLocalHost.js');
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  process.once('SIGTERM', stop);
+  process.once('SIGINT', stop);
+  try {
+    const { exitCode } = await startLocalHost({ config: loadConfig(configPath), ...(stateDir ? { stateDir: path.resolve(stateDir) } : {}), signal: controller.signal });
+    return exitCode;
+  } finally {
+    process.off('SIGTERM', stop);
+    process.off('SIGINT', stop);
+  }
+}
+
+async function runBridgeCommand(stateDir?: string, nonce?: string): Promise<number> {
+  const { runBridge } = await import('../serve/sshBridge.js');
+  return runBridge({
+    nonce,
+    stateDir: stateDir ? path.resolve(stateDir) : path.join(os.homedir(), '.nimbalyst-node'),
+    stdin: process.stdin,
+    stdout: process.stdout,
+    stderr: process.stderr,
+  });
+}
+
 async function main(): Promise<number> {
   const argv = process.argv.slice(2);
+
+  if (argv[0] === 'bridge') {
+    const args = parseArgs(argv.slice(1), 'bridge');
+    if (args.help) {
+      process.stdout.write(USAGE);
+      return 0;
+    }
+    if (args.config || args.workspace || args.prompt || args.session || args.json) {
+      process.stderr.write(`bridge takes only --nonce and --state-dir\n\n${USAGE}`);
+      return 2;
+    }
+    return runBridgeCommand(args.stateDir, args.nonce);
+  }
+
+  if (argv[0] === 'host') {
+    const args = parseArgs(argv.slice(1));
+    if (args.help) {
+      process.stdout.write(USAGE);
+      return 0;
+    }
+    if (!args.config) {
+      process.stderr.write(`missing required argument: --config\n\n${USAGE}`);
+      return 2;
+    }
+    return runHost(args.config, args.stateDir);
+  }
 
   if (argv[0] === 'serve') {
     const args = parseArgs(argv.slice(1));
@@ -121,6 +215,7 @@ async function main(): Promise<number> {
   const config = loadConfig(args.config!);
   const workspacePath = path.resolve(args.workspace!);
 
+  const { NimbalystNode } = await import('../NimbalystNode.js');
   const node = await NimbalystNode.open(config);
   try {
     const result = await node.runTurn({

@@ -1,0 +1,11 @@
+{
+  "type": "reply",
+  "reqId": "r20",
+  "ok": false,
+  "error": {
+    "code": "answerRejected",
+    "message": "hostStorageFailed",
+    "retry": "sameId",
+    "detail": "hostStorageFailed"
+  }
+}
