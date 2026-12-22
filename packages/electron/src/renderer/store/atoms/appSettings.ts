@@ -2055,6 +2055,8 @@ export interface WorkspacePermissionsState {
   allowedUrlPatterns: AllowedUrlPattern[];
   /** Issue #628: opt-in automatic reviewer for "Allow All" workspaces. */
   allowAllUsesClassifier: boolean;
+  /** Projects whose agents may ask this one. */
+  inboundProjects: string[];
   loading: boolean;
   error: string | null;
 }
@@ -2068,6 +2070,7 @@ const defaultWorkspacePermissionsState: WorkspacePermissionsState = {
   additionalDirectories: [],
   allowedUrlPatterns: [],
   allowAllUsesClassifier: false,
+  inboundProjects: [],
   loading: true,
   error: null,
 };
@@ -2113,6 +2116,7 @@ export async function loadWorkspacePermissions(workspacePath: string): Promise<W
         additionalDirectories: result.additionalDirectories || [],
         allowedUrlPatterns: result.allowedUrlPatterns || [],
         allowAllUsesClassifier: result.allowAllUsesClassifier === true,
+        inboundProjects: result.inboundProjects || [],
         loading: false,
         error: null,
       };

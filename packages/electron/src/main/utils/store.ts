@@ -673,6 +673,8 @@ export interface WorkspaceState {
   extensionConfiguration?: Record<string, Record<string, unknown>>;
   // Agent permissions for this project (allowed/denied patterns, trust status)
   agentPermissions?: AgentPermissions;
+  // Projects whose agents may ask this one. Outside agentPermissions, whose setters rebuild it.
+  agentInboundProjects?: string[];
   // Worktree session mode preferences (per agentic session)
   agentWorktreeSessionModes?: Record<string, 'agent' | 'files'>;
   // Diff tree view settings (file gutter grouping)
@@ -1081,6 +1083,7 @@ function createDefaultWorkspaceState(workspacePath: string): WorkspaceState {
     aiProviderOverrides: undefined,
     extensionConfiguration: undefined,
     agentPermissions: undefined,
+    agentInboundProjects: undefined,
     agentWorktreeSessionModes: undefined,
     diffTreeGroupByDirectory: undefined,
     fileGutterCollapsed: undefined,
@@ -1493,13 +1496,20 @@ export function getWorkspaceState(workspacePath: string): WorkspaceState {
  * resolution paid for all of it on every lookup. Only for fields that
  * normalizeWorkspaceState passes through unchanged; attachedFolders is sanitized.
  */
-export function getWorkspaceStateField<K extends 'localOrgBinding'>(
+export function getWorkspaceStateField<K extends 'localOrgBinding' | 'agentInboundProjects'>(
   workspacePath: string,
   field: K,
 ): WorkspaceState[K] {
   const raw = readWorkspaceStore()[workspaceKey(workspacePath)];
   const value = raw?.[field] !== undefined ? raw[field] : createDefaultWorkspaceState(workspacePath)[field];
   return value === undefined ? value : structuredClone(value);
+}
+
+/** Projects that let another project's agents ask them, from the stored entries alone. */
+export function getWorkspacePathsWithInboundProjects(): string[] {
+  return Object.entries(readWorkspaceStore())
+    .filter(([key, state]) => key.startsWith('ws:') && !!state?.agentInboundProjects?.length)
+    .map(([, state]) => state.workspacePath);
 }
 
 export function setWorkspaceState(workspacePath: string, state: WorkspaceState): WorkspaceState {

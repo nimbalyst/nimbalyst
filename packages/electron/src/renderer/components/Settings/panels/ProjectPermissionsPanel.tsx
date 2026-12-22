@@ -16,6 +16,7 @@ import {
   loadWorkspacePermissions,
   type PermissionMode,
 } from '../../../store/atoms/appSettings';
+import { InboundProjectsSection } from './InboundProjectsSection';
 import {
   PROJECT_TRUST_CHOICE_DESCRIPTIONS,
   PROJECT_TRUST_CHOICE_LABELS,
@@ -188,6 +189,13 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
       console.error('Failed to remove directory:', err);
       setError(err instanceof Error ? err.message : 'Failed to remove directory');
     }
+  };
+
+  const handleInboundProjectsChanged = async (change: 'add' | 'remove') => {
+    await loadPermissions();
+    setSuccess(change === 'add' ? 'Project added' : 'Project removed');
+    track('permission_setting_changed', { action: `${change}_inbound_project` });
+    setTimeout(() => setSuccess(null), 3000);
   };
 
   const handleAddUrlPattern = async () => {
@@ -498,6 +506,16 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
         </div>
       )}
 
+      {/* Inbound Projects Section - Only show when trusted */}
+      {permissions?.permissionMode !== null && (
+        <InboundProjectsSection
+          workspacePath={workspacePath}
+          projects={permissions.inboundProjects}
+          onChanged={handleInboundProjectsChanged}
+          onError={setError}
+        />
+      )}
+
       {/* Allowed URL Patterns Section - Only show when trusted */}
       {permissions?.permissionMode !== null && (
         <div className="permissions-section mb-6">
@@ -655,7 +673,8 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
       {permissions?.permissionMode !== null && (
         permissions?.allowedPatterns.length ||
         permissions?.allowedUrlPatterns?.length ||
-        permissions?.additionalDirectories?.length
+        permissions?.additionalDirectories?.length ||
+        permissions?.inboundProjects.length
       ) ? (
         <div className="permissions-footer pt-4 border-t border-[var(--nim-border)]">
           <button
