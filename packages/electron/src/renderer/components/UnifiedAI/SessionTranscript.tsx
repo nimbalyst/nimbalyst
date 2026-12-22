@@ -122,7 +122,7 @@ import {
   loadInitialQueuedPrompts,
 } from '../../store';
 import { streamCompletionSignalAtom, sessionStoppedPromptsAtom, sessionUnconfirmedSteersAtom } from '../../store/atoms/sessionTranscript';
-import { askSideQuestionAtom, parseSideQuestionCommand } from '../../store/atoms/sideQuestion';
+import { askSideQuestionAtom, handlesSideQuestionsInHost, parseSideQuestionCommand } from '../../store/atoms/sideQuestion';
 import { SideQuestionCard } from './SideQuestionCard';
 import { sessionBackgroundTasksAtom } from '../../store/atoms/sessionBackgroundTasks';
 import { sessionPromptAdditionsAtom, sessionLastSubmitAtAtom, sessionDraftLocalModifiedAtAtom, sessionHostTurnIdAtom, nextOptimisticId } from '../../store/atoms/sessions';
@@ -1299,7 +1299,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
     // composer. Checked before the busy branch because asking while the agent
     // works is the point; it never queues, steers or interrupts the turn.
     // Attachments stay in the draft for the next real message.
-    const sideQuestion = parseSideQuestionCommand(currentDraftInput);
+    const sideQuestion = handlesSideQuestionsInHost(provider) ? parseSideQuestionCommand(currentDraftInput) : null;
     if (sideQuestion) {
       setDraftInput('');
       blocked('slash_command_btw');
@@ -3077,9 +3077,8 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         tokenUsage={tokenUsage}
         provider={provider}
         onQueue={message => {
-          // A queued `/btw` would reach the agent as a turn; answer it now
-          // instead. The genuine CLI answers its own `/btw`.
-          const sideQuestion = isClaudeCliTerminalSession(provider) ? null : parseSideQuestionCommand(message);
+          // A queued `/btw` would reach the agent as a turn; answer it now instead.
+          const sideQuestion = handlesSideQuestionsInHost(provider) ? parseSideQuestionCommand(message) : null;
           if (sideQuestion) {
             void askSideQuestion({ sessionId, question: sideQuestion.question });
             return;

@@ -4,6 +4,7 @@ import { createStore } from 'jotai';
 import {
   askSideQuestionAtom,
   dismissSideQuestionAtom,
+  handlesSideQuestionsInHost,
   parseSideQuestionCommand,
   sessionSideQuestionAtom,
 } from '../sideQuestion';
@@ -101,4 +102,11 @@ it('keeps each session to its own card', async () => {
   invoke.mockResolvedValue({ ok: true, answer: 'a', synthetic: false });
   await store.set(askSideQuestionAtom, { sessionId: 's1', question: 'q' });
   expect(store.get(sessionSideQuestionAtom('s2'))).toBeNull();
+});
+
+it('answers /btw only in Claude Agent sessions and leaves it to every other agent', () => {
+  expect(handlesSideQuestionsInHost('claude-code')).toBe(true);
+  for (const provider of ['claude-code-cli', 'antigravity-gemini-agent', 'openai-codex', 'opencode', undefined]) {
+    expect(handlesSideQuestionsInHost(provider)).toBe(false);
+  }
 });

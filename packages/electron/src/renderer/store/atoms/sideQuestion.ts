@@ -27,6 +27,15 @@ export function parseSideQuestionCommand(draft: string): { question: string } | 
   return match ? { question: match[1].trim() } : null;
 }
 
+/**
+ * Only Claude Agent sessions answer `/btw` in Nimbalyst. Every other agent
+ * receives the draft unchanged, as before this feature: the Claude Code CLI
+ * and agy (Gemini) service their own `/btw`.
+ */
+export function handlesSideQuestionsInHost(provider: unknown): boolean {
+  return provider === 'claude-code';
+}
+
 export const sessionSideQuestionAtom = atomFamily((_sessionId: string) =>
   atom<SideQuestionState | null>(null)
 );
