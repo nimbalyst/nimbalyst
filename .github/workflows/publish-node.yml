@@ -1,0 +1,185 @@
+name: Publish agent host to npm
+
+# Publishes @nimbalyst/agent-host, built from packages/node (a private
+# workspace package) by packages/node/scripts/build-package.mjs.
+
+# Triggered manually only, for the same reason as publish-cli.yml and
+# publish-extension-sdk.yml: pushing version tags for a package to
+# nimbalyst/nimbalyst pollutes the repo's `releases.atom` feed, and
+# electron-updater's GitHub provider reads that feed and picks the topmost
+# <entry> -- a stray tag at the top 404s the desktop app's update check. Do not
+# add a tag trigger here.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Expected version (must match packages/node/package.json). Defaults to whatever is in package.json.'
+        type: string
+        required: false
+        default: ''
+      dry_run:
+        description: 'Dry run (build, test, pack and install, but do not publish)'
+        type: boolean
+        default: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # onnxruntime-node downloads its CUDA build from a GitHub release on Linux x64
+  # during postinstall; that asset 404s for 1.21.0 (2026-11-18) and nothing
+  # uses the CUDA provider, so skip it.
+  ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+  # Retry transient registry socket drops (ECONNRESET) instead of aborting the
+  # whole install.
+  pnpm_config_fetch_retries: '5'
+  pnpm_config_fetch_retry_mintimeout: '20000'
+  pnpm_config_fetch_retry_maxtimeout: '120000'
+  pnpm_config_fetch_timeout: '300000'
+
+concurrency:
+  group: publish-node-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Everything that checks a release candidate is split out of `publish`, so it
+  # never runs with publish authority: no environment, no id-token.
+  check:
+    name: Version, types and tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Verify the expected version, if given
+        env:
+          EXPECTED_VERSION: ${{ inputs.version }}
+        run: |
+          VERSION=$(node -p "require('./packages/node/package.json').version")
+          if [ -n "$EXPECTED_VERSION" ] && [ "$VERSION" != "$EXPECTED_VERSION" ]; then
+            echo "::error::Expected version ($EXPECTED_VERSION) does not match the package.json version ($VERSION)"
+            exit 1
+          fi
+          echo "Version: $VERSION"
+
+      # Reads the version from `packageManager` in the root package.json.
+      - name: Setup pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+          cache-dependency-path: 'pnpm-lock.yaml'
+
+      - name: Install dependencies
+        env:
+          # @vscode/ripgrep's postinstall resolves its prebuilt binary through
+          # api.github.com; unauthenticated runners share a 60 req/hr limit per
+          # egress IP and intermittently fail the whole install.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm install --frozen-lockfile
+
+      # The package build strips types without checking them, so they are checked
+      # here. The typecheck reads runtime's built Node declarations.
+      - name: Typecheck
+        run: |
+          pnpm run build:workspace-deps
+          pnpm --filter @nimbalyst/runtime run build:node
+          pnpm --filter @nimbalyst/node run typecheck
+
+      - name: Test
+        run: pnpm exec vitest run packages/node
+
+  verify:
+    name: Verify the tarball
+    uses: ./.github/workflows/host-package.yml
+    permissions:
+      contents: read
+
+  publish:
+    name: Publish @nimbalyst/agent-host
+    needs: [check, verify]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    # The npm trusted-publisher config for @nimbalyst/agent-host must name this
+    # workflow and `npm-publish`, or publishing fails to authenticate. There is
+    # no npm write token here and one must never be added as a workaround -- see
+    # MAINTAINERS.md. The first version has to be published by hand before that
+    # config can exist.
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      # Reads the version from `packageManager` in the root package.json.
+      - name: Setup pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          # Node 24 ships with npm >= 11.5.1, which is required for Trusted
+          # Publishing. Earlier majors need an `npm install -g npm@latest`
+          # upgrade step that hits a known self-replace bug on the runner.
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          cache: 'pnpm'
+          cache-dependency-path: 'pnpm-lock.yaml'
+
+      - name: Install dependencies
+        env:
+          # @vscode/ripgrep's postinstall resolves its prebuilt binary through
+          # api.github.com; unauthenticated runners share a 60 req/hr limit per
+          # egress IP and intermittently fail the whole install.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the package
+        run: pnpm --filter @nimbalyst/node run build:package
+
+      # `--provenance` is what triggers npm's OIDC exchange; without it the CLI
+      # publishes anonymously and bails on ENEEDAUTH even when id-token: write
+      # is granted.
+      #
+      # npm runs from the pack directory, not the repo root, which declares
+      # pnpm in `devEngines` and makes npm warn (EBADDEVENGINES) on every call.
+      # A version already on the registry is skipped. Only a 404 means "not
+      # published yet"; any other `npm view` error stops the job instead of
+      # being read as one.
+      - name: Publish to npm (Trusted Publishing via OIDC)
+        run: |
+          set -euo pipefail
+          STAGED="$GITHUB_WORKSPACE/packages/node/package-dist"
+          NAME=$(node -p "require('$STAGED/package.json').name")
+          VERSION=$(node -p "require('$STAGED/package.json').version")
+          PACK_DIR="$RUNNER_TEMP/pack-agent-host"
+          mkdir -p "$PACK_DIR"
+          cd "$PACK_DIR"
+          if PUBLISHED=$(npm view "$NAME@$VERSION" version 2> view-error.txt); then
+            if [ -n "$PUBLISHED" ]; then
+              echo "$NAME@$VERSION is already published; nothing to do"
+              exit 0
+            fi
+          elif ! grep -q 'E404' view-error.txt; then
+            cat view-error.txt
+            echo "::error::npm view $NAME@$VERSION failed"
+            exit 1
+          fi
+          npm pack "$STAGED" --pack-destination "$PACK_DIR"
+          npm publish "$(ls "$PACK_DIR"/*.tgz)" --access public --provenance
+
+      - name: Summary
+        run: |
+          VERSION=$(node -p "require('./packages/node/package-dist/package.json').version")
+          echo "Published @nimbalyst/agent-host@$VERSION"
+          echo "https://www.npmjs.com/package/@nimbalyst/agent-host/v/$VERSION"

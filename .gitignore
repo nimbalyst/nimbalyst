@@ -13,6 +13,7 @@ node_modules/
 # Build outputs
 dist/
 dist-node/
+packages/node/package-dist/
 #build/
 esm/build/
 split/build/

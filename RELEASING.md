@@ -205,6 +205,10 @@ If you need to create a release without the `/release` command:
 
 Publishing uses npm Trusted Publishing (OIDC) from the `npm-publish` environment; there is no npm token. The trusted-publisher config on npmjs.com must list this workflow and the `npm-publish` environment for both `@nimbalyst/cli` and `@nimbalyst/wiki-web`, or the publish step fails to authenticate. A package's very first version may have to be published by hand before its trusted-publisher config can be set.
 
+## Agent host
+
+`@nimbalyst/agent-host` (command `nimbalyst-node`, the machine side of Settings > Remote hosts) is published by the manual `.github/workflows/publish-node.yml` workflow, at the version in `packages/node/package.json`, independently of the desktop app. `/publish-npm host` runs the steps. The published package is a separate build of the private `packages/node` workspace; its README says how to build and check it. Trusted Publishing works as described above, with this workflow named in the package's own trusted-publisher config, and its first version has to be published by hand.
+
 ## Troubleshooting
 
 ### Release Notes Not Appearing in GitHub Release

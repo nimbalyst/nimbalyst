@@ -22,9 +22,9 @@ export interface NodeConfig {
   databasePath: string;
 
   /**
-   * Directory holding the numbered schema migrations. Defaults to the copy
-   * inside `packages/electron`, which is the only place they exist today --
-   * see `resolveSchemaDir` for why that is a finding and not a design.
+   * Directory holding the numbered schema migrations. Defaults to the copy in
+   * the published package, or the one inside `packages/electron` in a checkout;
+   * see `resolveSchemaDir`.
    */
   schemaDir?: string;
 

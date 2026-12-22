@@ -28,6 +28,8 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "build:package": "node scripts/build-package.mjs",
+    "verify:package": "node scripts/verify-package.mjs",
     "typecheck": "node ../../scripts/tsc-native.mjs -p tsconfig.json --noEmit",
     "test": "vitest run"
   },

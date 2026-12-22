@@ -39,16 +39,15 @@ export interface MigrationResult {
 const MIGRATION_FILE = /^(\d+)_(.+)\.sql$/;
 
 /**
- * The schema files live inside the Electron app package and nowhere else.
+ * In this repository the schema files live inside the Electron app package and
+ * nowhere else. The published package (`@nimbalyst/agent-host`) carries a copy
+ * in `schemas/`, made when it is built (`scripts/build-package.mjs`), and that
+ * copy wins: a host uses the schema it was built with even when it runs from a
+ * folder inside a checkout.
  *
- * That is a real limitation, not a convenience: a `@nimbalyst/node` installed
- * from a registry has no `packages/electron` to point at, so it must be handed
- * a `schemaDir` explicitly. Extracting the schema into a package both hosts
- * depend on -- the `tracker-core` treatment -- is the fix, and it is out of
- * scope for phase 0. Until then this resolves the in-repo copy and says plainly
- * what it looked for when it is not there.
+ * `from` replaces the running file's directory, for tests.
  */
-export function resolveSchemaDir(explicit?: string): string {
+export function resolveSchemaDir(explicit?: string, from?: string): string {
   if (explicit) {
     if (!existsSync(explicit)) {
       throw new Error(`[nimbalyst-node] configured schemaDir does not exist: ${explicit}`);
@@ -56,8 +55,10 @@ export function resolveSchemaDir(explicit?: string): string {
     return explicit;
   }
 
-  const here = path.dirname(fileURLToPath(import.meta.url));
+  const here = from ?? path.dirname(fileURLToPath(import.meta.url));
   const candidates = [
+    // From dist/chunks/ in the published package. This package has no such folder in a checkout.
+    path.resolve(here, '../../schemas'),
     // From dist/db/ or src/db/ inside a monorepo checkout.
     path.resolve(here, '../../../electron/src/main/database/sqlite/schemas'),
     path.resolve(here, '../../../../electron/src/main/database/sqlite/schemas'),
@@ -68,8 +69,8 @@ export function resolveSchemaDir(explicit?: string): string {
   }
 
   throw new Error(
-    '[nimbalyst-node] could not locate the SQLite schema directory. It currently ships only '
-    + `inside packages/electron; set "schemaDir" in your config file. Looked in:\n  `
+    '[nimbalyst-node] could not locate the SQLite schema directory. '
+    + 'Set "schemaDir" in your config file. Looked in:\n  '
     + candidates.join('\n  '),
   );
 }

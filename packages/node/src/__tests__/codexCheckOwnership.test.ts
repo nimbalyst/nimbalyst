@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFakeProcessTable, settleFake, type FakeProcessTable } from '../../../runtime/src/ai/server/protocols/__tests__/fakeProcessTable';
 
 /**
@@ -21,6 +21,10 @@ vi.mock('@nimbalyst/runtime/ai/server/protocols/supervisedProcess', () => import
 
 import { checkCodexSignIn, createOwnedCheckChildren } from '../host/codexDeps.js';
 
+// The check imports this on first use. Loaded here, so that real work is not
+// racing the bounded number of turns `settled` waits on a busy machine.
+beforeAll(async () => { await import('@nimbalyst/runtime/ai/server/protocols/supervisedProcess'); });
+
 let table: FakeProcessTable;
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
@@ -39,7 +43,7 @@ async function advance(ms: number, step = 20): Promise<void> {
   for (let t = 0; t < ms; t += step) { await vi.advanceTimersByTimeAsync(step); await settleFake(4); }
 }
 
-/** The check's result, letting real I/O (its lazy import) and the fake clock run until it settles. */
+/** The check's result, letting its event chains run until it settles. */
 async function settled<T>(promise: Promise<T>): Promise<T> {
   let done = false;
   void promise.then(() => { done = true; }, () => { done = true; });
