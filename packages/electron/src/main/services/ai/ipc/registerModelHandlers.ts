@@ -27,9 +27,6 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
   safeHandle('ai:getAllModels', async (event) => {
     // Clear cache to get fresh models
     ModelRegistry.clearCache();
-    // Settings is where a user looks for a newly released Claude model: re-read
-    // the SDK's model list rather than the hourly cache.
-    await refreshClaudeAgentModelCatalog({ force: true });
 
     // Settings lists OpenCode's discovered models as checkboxes, so this read
     // is scoped to the sending window's project too -- see ai:getModels.
@@ -46,6 +43,12 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
     // The terminal-CLI provider is off until the user opts in, so its variants
     // only need fetching once the settings toggle is on.
     if (resolveProviderEnabled('claude-code-cli', providerSettings['claude-code-cli'])) enabledSet.add('claude-code-cli');
+    // Re-read the bundled SDK's Claude model list in the background (hourly
+    // cache) instead of holding this response on a CLI process. A changed list
+    // re-reconciles and broadcasts a catalog change, so open menus re-read it.
+    if (enabledSet.has('claude-code') || enabledSet.has('claude-code-cli')) {
+      void refreshClaudeAgentModelCatalog();
+    }
     if (providerSettings['openai']?.enabled === true && !!apiKeys['openai']) enabledSet.add('openai');
     if (providerSettings['openai-codex']?.enabled === true) enabledSet.add('openai-codex');
     if (providerSettings['opencode']?.enabled === true) enabledSet.add('opencode');

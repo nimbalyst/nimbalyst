@@ -533,6 +533,17 @@ describe('resolveClaudeCliModelArg', () => {
     expect(resolveClaudeCliModelArg('SONNET')).toBe('claude-sonnet-5-5');
   });
 
+  it('sends the static pin for an alias before the SDK model list has loaded', () => {
+    resetClaudeAgentModelCatalog();
+    // The user's own `claude` may resolve `opus` to another release; the picker
+    // labels the static row Opus 5.6, so that is what the CLI is told to run.
+    expect(resolveClaudeCliModelArg('claude-code-cli:opus')).toBe('claude-opus-5-6');
+    expect(resolveClaudeCliModelArg('claude-code-cli:opus-1m')).toBe('claude-opus-5-6[1m]');
+    expect(resolveClaudeCliModelArg('claude-code-cli:sonnet')).toBe('claude-sonnet-5-6');
+    expect(resolveClaudeCliModelArg('claude-code-cli:opus-5-5')).toBe('claude-opus-5-5');
+    expect(resolveClaudeCliModelArg('claude-code-cli:sonnet-5-5')).toBe('claude-sonnet-5-5');
+  });
+
   it('passes an unrecognized bare model name through unchanged (CLI accepts full model names)', () => {
     expect(resolveClaudeCliModelArg('claude-opus-4-1-20250805')).toBe('claude-opus-4-1-20250805');
   });

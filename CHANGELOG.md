@@ -15,11 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 <!-- Changes to existing functionality go here -->
+- Claude Opus 5.6 and Sonnet 5.6 are available in Claude Agent, Claude Code CLI, and Claude API sessions, and Opus 5.6 is the Claude API default. Sessions and defaults set to Opus or Sonnet run 5.6 from their next turn, and Opus 5.5 and Sonnet 5.5 remain selectable. The Claude Agent and Claude Code CLI model lists now come from the Claude SDK bundled with Nimbalyst
 
 ### Fixed
 <!-- Bug fixes go here -->
 - A Stop sent to a remote sandbox session before its turn had started was ignored and the turn ran. It now prevents that turn from starting
-- Claude Agent and Claude Code CLI now list the models the bundled Claude SDK reports, so new models such as Opus 5.6 appear without a Nimbalyst update
 
 ### Removed
 <!-- Removed features go here -->

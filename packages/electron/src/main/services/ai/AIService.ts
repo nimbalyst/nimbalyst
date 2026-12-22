@@ -1433,12 +1433,13 @@ export class AIService {
 
     // The Claude Agent model list comes from the SDK. When it changes, enable
     // the models it added (same rule as a newly shipped variant) and tell open
-    // model menus to re-read.
+    // model menus and the paired mobile apps to re-read.
     onClaudeAgentModelCatalogChanged(() => {
       this.reconcileClaudeCodeModelList();
       this.cachedNormalizedProviderSettings = null;
       ModelRegistry.notifyCatalogChanged('claude-code');
       ModelRegistry.notifyCatalogChanged('claude-code-cli');
+      scheduleMobileSettingsSync();
     });
     void refreshClaudeAgentModelCatalog();
   }

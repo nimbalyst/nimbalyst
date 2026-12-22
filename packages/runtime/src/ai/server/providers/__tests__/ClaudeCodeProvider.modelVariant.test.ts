@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { resolveClaudeCodeModelVariant } from '../../types';
+import { resolveClaudeCodeModelVariant, getClaudeCodeVariants } from '../../types';
+import { claudeCodeVariantDisplayName } from '../../../modelConstants';
 import { resetClaudeAgentModelCatalog, setClaudeAgentModelCatalog } from '../../../claudeAgentModelCatalog';
 
 const DEFAULT_MODEL = 'claude-code:opus-1m';
@@ -35,6 +36,19 @@ describe('resolveClaudeCodeModelVariant without the SDK model list', () => {
     expect(resolveClaudeCodeModelVariant('claude-code:opus-1m', DEFAULT_MODEL)).toBe('opus[1m]');
     expect(resolveClaudeCodeModelVariant('claude-code:opus-5-5', DEFAULT_MODEL)).toBe('claude-opus-5-5');
     expect(resolveClaudeCodeModelVariant('claude-code:haiku-4-5', DEFAULT_MODEL)).toBe('claude-haiku-4-5-20251001');
+  });
+
+  // The bundled SDK resolves a bare alias itself (0.3.355: `opus` -> Opus 5.6),
+  // so the static rows must label that release, and the previous one must stay
+  // selectable as its own pinned row.
+  it('labels the static alias rows with the release the bundled SDK runs', () => {
+    resetClaudeAgentModelCatalog();
+    expect(claudeCodeVariantDisplayName('opus')).toBe('Opus 5.6');
+    expect(claudeCodeVariantDisplayName('sonnet')).toBe('Sonnet 5.6');
+    expect(claudeCodeVariantDisplayName('opus-5-5')).toBe('Opus 5.5');
+    expect(claudeCodeVariantDisplayName('sonnet-5-5')).toBe('Sonnet 5.5');
+    expect(getClaudeCodeVariants()).toEqual(expect.arrayContaining(['opus', 'opus-5-5', 'sonnet', 'sonnet-5-5']));
+    expect(resolveClaudeCodeModelVariant('claude-code:sonnet-5-5', DEFAULT_MODEL)).toBe('claude-sonnet-5-5');
   });
 });
 
