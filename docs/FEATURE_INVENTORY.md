@@ -170,6 +170,7 @@ Thirteen built-in provider lanes, plus any agent an extension contributes. Every
 - Sending while the agent works (Settings > Agent Features): Enter queues the message (default), interrupts and sends, or sends text-only messages into the running turn in Claude Agent and Codex app-server sessions. Unsupported messages go to the queue. If Codex delivery is uncertain, the text appears above the queue without an automatic retry.
 - Reports and status updates sent to an idle session can start a background turn after a batching delay while its project is open
 - Slash command typeahead
+- `/btw <question>` side questions in Claude Agent and Codex sessions: answered from the session's context in a dismissible card above the composer, including while the agent works, without tools, without interrupting or queueing behind the running turn, and without adding the question or answer to the conversation. Codex answers from finished turns only. Gemini and Claude Code CLI sessions pass `/btw` to the agent's own command
 - Action prompts dropdown in composer (reusable prompt presets defined in `nimbalyst-local/ai-actions.md`; pick to insert verbatim into the draft, with undo support). With a second agent installed and usable, the menu also lists a built-in "Review with <agent>" per other agent, which starts a background session on that agent to review the current one; built-ins need no actions file, give way to a user action with the same heading, and can be hidden from the menu
 
 ## Multi-Agent / Teams

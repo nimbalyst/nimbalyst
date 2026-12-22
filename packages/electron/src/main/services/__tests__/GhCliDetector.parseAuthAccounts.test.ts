@@ -49,6 +49,10 @@ describe('parseAuthAccounts', () => {
  * spawn timeout. A timeout is not an answer, and the PR panel's concurrent
  * status requests should not each spawn gh.
  */
+// Long enough for a just-written stub to start on a loaded machine (macOS
+// scans a new executable on first run), well short of the slow stub's 5 s.
+const STUB_TIMEOUT_MS = 2_000;
+
 describe('GhCliDetector.getStatus with a slow gh', () => {
   let dir: string;
   let callLog: string;
@@ -90,7 +94,7 @@ describe('GhCliDetector.getStatus with a slow gh', () => {
   });
 
   it('keeps the last login when gh auth status times out', async () => {
-    const detector = new GhCliDetector({ cacheMs: 0, timedOutCacheMs: 0, spawnTimeoutMs: 500 });
+    const detector = new GhCliDetector({ cacheMs: 0, timedOutCacheMs: 0, spawnTimeoutMs: STUB_TIMEOUT_MS });
     expect((await detector.getStatus()).authed).toBe(true);
 
     fs.writeFileSync(slowFlag, '');
@@ -100,7 +104,7 @@ describe('GhCliDetector.getStatus with a slow gh', () => {
 
   it('reports not signed in when the first probe times out', async () => {
     fs.writeFileSync(slowFlag, '');
-    const detector = new GhCliDetector({ spawnTimeoutMs: 500 });
+    const detector = new GhCliDetector({ spawnTimeoutMs: STUB_TIMEOUT_MS });
     expect(await detector.getStatus()).toMatchObject({ installed: true, authed: false });
   });
 });

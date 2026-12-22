@@ -2215,6 +2215,11 @@ export class OpenAICodexProvider extends BaseAgentProvider {
    *
    * Returns null if no enhancement is needed (no loaders configured).
    */
+  /** The Codex child environment for work outside a turn, such as a `/btw` side question. */
+  static codexChildEnvironment(): Record<string, string> | null {
+    return OpenAICodexProvider.buildCodexEnvironment();
+  }
+
   private static buildCodexEnvironment(): Record<string, string> | null {
     let shellEnv: Record<string, string> | null = null;
     let enhancedPath: string | null = null;

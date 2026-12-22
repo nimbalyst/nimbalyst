@@ -2552,6 +2552,15 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
    * then closes stdin, the "Stream closed" failure the persistent prompt
    * stream exists to avoid.
    */
+  /**
+   * The query a `/btw` side question can ride on: the running turn's, or null
+   * between turns (see claudeCode/sideQuestion.ts). The side question never
+   * enters this query's transcript or changes its turn state.
+   */
+  getSideQuestionLiveQuery(): Query | null {
+    return this.leadQuery;
+  }
+
   async steerCurrentTurn(sessionId: string, message: string): Promise<SteerTurnResult> {
     const text = message.trim();
     const controller = this.promptController;
