@@ -1316,10 +1316,20 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
     }, snapshotDelayMs);
   }
 
-  function providerOf(entry: RouteEntry, view: SessionView): string {
-    // Display only: a store that cannot say falls back to the default provider.
+  /**
+   * A session's provider. It picks the parser its rows are read with, so it is
+   * never a guess while rows are held: the host's own summary first, then the
+   * rows themselves (every row a host sends carries its provider as `source`).
+   * The cached list does not hold a session until a list is fetched after it
+   * was created, and a Codex session read as the default shows no reply.
+   */
+  function providerFor(summary: HostSessionSummary | undefined, rows: readonly HostTranscriptEntry[]): string {
+    return summary?.provider || rows[rows.length - 1]?.source || 'claude-code';
+  }
+
+  function providerOf(entry: RouteEntry, view: SessionView, rows: readonly HostTranscriptEntry[]): string {
     const read = readStoreSafe(entry.store, view);
-    return (read.ok ? read.state?.sessions?.sessions.find((s) => s.sessionId === view.sessionId)?.provider : undefined) ?? 'claude-code';
+    return providerFor(read.ok ? read.state?.sessions?.sessions.find((s) => s.sessionId === view.sessionId) : undefined, rows);
   }
 
   /** Older rows go when the range they were loaded before is no longer the one held (another epoch, or its front trimmed). */
@@ -1341,7 +1351,7 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
   async function project(entry: RouteEntry, view: SessionView, rows: HostTranscriptEntry[]): Promise<SessionData['messages']> {
     const range = view.range;
     if (!range || rows.length === 0) { view.projection.reset(); return []; }
-    return view.projection.project({ key: view.key, provider: providerOf(entry, view), epoch: range.epoch, rows, olderVersion: view.olderVersion });
+    return view.projection.project({ key: view.key, provider: providerOf(entry, view, rows), epoch: range.epoch, rows, olderVersion: view.olderVersion });
   }
 
   async function publish(entry: RouteEntry, view: SessionView): Promise<void> {
@@ -1407,7 +1417,7 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
     const session: SessionData = {
       id: view.key,
       title: summary?.title || 'Remote session',
-      provider: summary?.provider ?? 'claude-code',
+      provider: providerFor(summary, rows),
       ...(summary?.model ? { model: summary.model } : {}),
       sessionType: 'session',
       mode: 'agent',

@@ -679,6 +679,31 @@ describe('snapshots', () => {
     expect(texts(last)).not.toContain('old six');
   });
 
+  it('reads a session the cached list does not hold yet with its rows\' own provider, so a new Codex session shows its reply (shapes from a real host, 2026-12-22)', async () => {
+    const root = scratch();
+    const routeId = 'rh_00000000-0000-4000-8000-000000000012';
+    const hostList = createMemoryHostList([{ routeId, label: 'lab', sshAlias: 'lab-mac', remoteFolder: '/work', projectId: 'prj_s', createdAt: 1 }]);
+    // The shapes a Codex app-server turn left on a real host: the prompt, its echo, then the reply.
+    const item = (seq: number, body: Record<string, unknown>) => ({ seq, createdAt: 1_000 + seq, source: 'openai-codex', direction: 'output', content: JSON.stringify({ method: 'item/completed', params: { item: body, threadId: 't1', turnId: 'u1' } }), metadata: { eventType: 'item/completed', codexProvider: true, transport: 'app-server' }, hidden: false });
+    const codexRows = [
+      { seq: 9, createdAt: 1_009, source: 'openai-codex', direction: 'input', content: 'say codex ready', metadata: { mode: 'agent', promptId: 'request:r1' }, hidden: false },
+      item(10, { type: 'userMessage', id: 'i1', content: [{ type: 'text', text: 'say codex ready', text_elements: [] }] }),
+      item(11, { type: 'agentMessage', id: 'msg_1', text: 'codex ready', phase: 'final_answer' }),
+    ];
+    // The session was just created: no session list has been fetched, so the store cannot name its provider.
+    const hosts = scriptedHosts((f, send) => { if (f.type === 'open') send(page(f.reqId, codexRows as never, false)); });
+    const s = createHostConnections({ root, hostList, connectFor: () => hosts.connect, client: { name: 't', version: '0', instanceId: 't' }, log: () => {}, broadcastStatus: () => {}, snapshotDelayMs: 0, storeOptions: { fs: FAST_FS } });
+    cleanups.push(() => s.shutdown());
+    s.retry(routeId);
+    await waitFor('ready', () => s.status(routeId).status.state === 'ready');
+    const shown: HostSessionSnapshot[] = [];
+    s.watch(`host:${routeId}:s1`, '12:a', (snapshot) => shown.push(snapshot));
+    await waitFor('the page', () => (shown.at(-1)?.session.messages.length ?? 0) > 0);
+    const last = shown.at(-1)!;
+    expect(last.session.messages.map((m) => [m.type, m.text])).toEqual([['user_message', 'say codex ready'], ['assistant_message', 'codex ready']]);
+    expect(last.session.provider).toBe('openai-codex');
+  });
+
   const sessionState = (decisions: Array<{ decisionId: string; kind: string }>, rev = 1) => ({
     type: 'sessionState',
     state: { sessionId: 's1', epoch: 'm:e1', bootId: 'boot-1', rev, status: decisions.length ? 'waiting' : 'idle', turn: null, queue: [], queueTotal: 0, lastTurn: null, headSeq: 0,
