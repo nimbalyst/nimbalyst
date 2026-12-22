@@ -1,9 +1,19 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   buildClaudeCliModelSwitchCommand,
   switchClaudeCliModel,
   MODEL_SWITCH_WRITE_GAP_MS,
 } from '../claudeCliModelSwitch';
+import { resetClaudeAgentModelCatalog, setClaudeAgentModelCatalog } from '@nimbalyst/runtime/ai/claudeAgentModelCatalog';
+
+// The aliases as Agent SDK 0.3.336 resolves them (`supportedModels()`).
+beforeEach(() => {
+  setClaudeAgentModelCatalog([
+    { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus 5.5' },
+    { value: 'fable', resolvedModel: 'claude-fable-5-2', displayName: 'Fable 5.2' },
+  ]);
+});
+afterEach(() => resetClaudeAgentModelCatalog());
 
 /**
  * NIM-806 — mid-session model switching for claude-code-cli sessions.

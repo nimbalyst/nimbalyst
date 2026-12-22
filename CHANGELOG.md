@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Claude Agent and Claude Code CLI now list the models the bundled Claude SDK reports, so new models such as Opus 5.6 appear without a Nimbalyst update
 
 ### Removed
 <!-- Removed features go here -->

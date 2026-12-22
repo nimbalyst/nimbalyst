@@ -8,6 +8,7 @@ import { claudeCliSessionSupportsPlugins } from '.././claudeCliLauncherSingleton
 import { resolveProviderEnabled } from '.././modelEnablementFilter';
 import { listEnabledModels } from '../enabledModelCatalog';
 import { installModelCatalogBroadcast } from '../modelMenuDiscovery';
+import { refreshClaudeAgentModelCatalog } from '../claudeAgentModelCatalogLoader';
 import { type AIServiceContext } from './AIServiceContext';
 import { ModelRegistry, ProviderFactory } from '@nimbalyst/runtime/ai/server';
 import { type AIProviderType } from '@nimbalyst/runtime/ai/server/types';
@@ -26,6 +27,9 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
   safeHandle('ai:getAllModels', async (event) => {
     // Clear cache to get fresh models
     ModelRegistry.clearCache();
+    // Settings is where a user looks for a newly released Claude model: re-read
+    // the SDK's model list rather than the hourly cache.
+    await refreshClaudeAgentModelCatalog({ force: true });
 
     // Settings lists OpenCode's discovered models as checkboxes, so this read
     // is scoped to the sending window's project too -- see ai:getModels.

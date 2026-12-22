@@ -1,5 +1,17 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { buildClaudeCliSpawnConfig, resolveClaudeCliModelArg } from '../claudeCliSpawnConfig';
+import { resetClaudeAgentModelCatalog, setClaudeAgentModelCatalog } from '@nimbalyst/runtime/ai/claudeAgentModelCatalog';
+
+// The aliases as Agent SDK 0.3.336 resolves them (`supportedModels()`).
+beforeEach(() => {
+  setClaudeAgentModelCatalog([
+    { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus 5.5' },
+    { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet 5.5' },
+    { value: 'fable', resolvedModel: 'claude-fable-5-2', displayName: 'Fable 5.2' },
+    { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku 5.5' },
+  ]);
+});
+afterEach(() => resetClaudeAgentModelCatalog());
 
 /**
  * Spawn-config builder for the genuine `claude` CLI on the subscription

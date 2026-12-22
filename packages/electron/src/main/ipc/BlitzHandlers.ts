@@ -20,11 +20,7 @@ import { getDatabase } from '../database/initialize';
 import { getQueuedPromptsStore } from '../services/RepositoryManager';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { ModelIdentifier, type AIProviderType } from '@nimbalyst/runtime/ai/server/types';
-import {
-  CLAUDE_CODE_VARIANT_VERSIONS,
-  CLAUDE_CODE_MODEL_LABELS,
-  type ClaudeCodeVariant,
-} from '@nimbalyst/runtime/ai/modelConstants';
+import { claudeCodeVariantDisplayName } from '@nimbalyst/runtime/ai/modelConstants';
 import { AnalyticsService } from '../services/analytics/AnalyticsService';
 import { archiveWorktree } from './WorktreeHandlers';
 import type { BlitzCreateResult, WorktreeCreateResult } from '../../shared/ipc/types';
@@ -41,11 +37,7 @@ const MAX_BLITZ_WORKTREES = 10;
 function getBlitzSessionModelLabel(model: string): string {
   const parsed = ModelIdentifier.tryParse(model);
   if (parsed && parsed.provider === 'claude-code') {
-    const variant = parsed.baseVariant as ClaudeCodeVariant;
-    const label = CLAUDE_CODE_MODEL_LABELS[variant];
-    const version = CLAUDE_CODE_VARIANT_VERSIONS[variant];
-    if (label && version) return `${label} ${version}`;
-    return variant.charAt(0).toUpperCase() + variant.slice(1);
+    return claudeCodeVariantDisplayName(parsed.baseVariant);
   }
 
   // For other providers, extract the model part

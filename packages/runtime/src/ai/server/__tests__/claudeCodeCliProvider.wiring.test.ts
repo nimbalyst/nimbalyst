@@ -66,12 +66,14 @@ describe('claude-code-cli provider wiring (Phase 0)', () => {
   });
 
   describe('resolveClaudeCodeModelVariant accepts claude-code-cli', () => {
+    // Before the SDK model list loads, aliases go to the SDK to resolve.
     it('resolves a plain variant', () => {
-      expect(resolveClaudeCodeModelVariant('claude-code-cli:opus', 'opus')).toBe('claude-opus-5-5');
+      expect(resolveClaudeCodeModelVariant('claude-code-cli:opus', 'opus')).toBe('opus');
+      expect(resolveClaudeCodeModelVariant('claude-code-cli:opus-4-8', 'opus')).toBe('claude-opus-4-8');
     });
 
     it('appends the [1m] beta marker for extended context', () => {
-      expect(resolveClaudeCodeModelVariant('claude-code-cli:sonnet-1m', 'opus')).toBe('claude-sonnet-5-5[1m]');
+      expect(resolveClaudeCodeModelVariant('claude-code-cli:sonnet-1m', 'opus')).toBe('sonnet[1m]');
     });
 
     it('passes custom gateway models through verbatim and still rejects unknown ids', () => {

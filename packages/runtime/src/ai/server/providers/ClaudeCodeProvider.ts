@@ -45,17 +45,12 @@ import {
   AIModel,
   PermissionRequestContent,
   PermissionResponseContent,
-  CLAUDE_CODE_VARIANTS,
-  ModelIdentifier,
   resolveClaudeCodeModelVariant,
 } from '../types';
 import {
-  CLAUDE_CODE_VARIANT_VERSIONS,
-  CLAUDE_CODE_MODEL_LABELS,
-  CLAUDE_CODE_VARIANTS_WITH_1M,
   CLAUDE_CODE_SAFE_FALLBACK_MODEL,
-  baseContextWindowForVariant,
 } from '../../modelConstants';
+import { buildClaudeAgentModelRows } from './claudeCode/claudeAgentModelRows';
 import { withClaudeCustomModels } from '../../claudeCustomModels';
 import type { InterruptTurnResult, SteerTurnResult } from '../AIProvider';
 import { isBedrockToolSearchError } from '../utils/errorDetection';
@@ -186,8 +181,8 @@ import { exitPlanModeDenialReason, type ExitPlanModeResponse } from '../../exitP
  * https://github.com/anthropics/claude-agent-sdk-typescript/blob/main/CHANGELOG.md
  * https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md
  */
-// CLAUDE_CODE_VARIANT_VERSIONS and CLAUDE_CODE_MODEL_LABELS now live in
-// `modelConstants.ts` so the renderer can share them — see comment there.
+// The model list comes from the Agent SDK (`claudeAgentModelCatalog.ts`); the
+// static fallback tables live in `modelConstants.ts`.
 
 export interface ScheduleWakeupRequest {
   sessionId: string;
@@ -4482,35 +4477,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
    * Returns standard models plus Sonnet 1M variant (access controlled by Anthropic).
    */
   static async getModels(workspacePath?: string): Promise<AIModel[]> {
-    const models: AIModel[] = [];
-
-    // Add models in desired order
-    for (const variant of CLAUDE_CODE_VARIANTS) {
-      // Base model. Current-gen variants run 1M natively at a flat price, so
-      // their base window is 1M; legacy/haiku stay 200k (see
-      // baseContextWindowForVariant / GitHub #825).
-      models.push({
-        id: ModelIdentifier.create('claude-code', variant).combined,
-        name: `Claude Agent · ${CLAUDE_CODE_MODEL_LABELS[variant]} ${CLAUDE_CODE_VARIANT_VERSIONS[variant]}`,
-        provider: 'claude-code' as const,
-        maxTokens: 8192,
-        contextWindow: baseContextWindowForVariant(variant)
-      });
-
-      // Add a separate 1M (`-1m`) row only for variants that still gate 1M
-      // behind the suffix. Current-gen variants are excluded — their base row is
-      // already 1M, so a `-1m` row would be a redundant duplicate.
-      if ((CLAUDE_CODE_VARIANTS_WITH_1M as readonly string[]).includes(variant)) {
-        models.push({
-          id: ModelIdentifier.create('claude-code', `${variant}-1m`).combined,
-          name: `Claude Agent · ${CLAUDE_CODE_MODEL_LABELS[variant]} ${CLAUDE_CODE_VARIANT_VERSIONS[variant]} (1M)`,
-          provider: 'claude-code' as const,
-          maxTokens: 8192,
-          contextWindow: 1000000
-        });
-      }
-
-    }
+    // One row per model the SDK lists (static fallback until it has answered),
+    // plus `-1m` rows for the variants that gate 1M behind the suffix.
+    const models = buildClaudeAgentModelRows('claude-code', 'Claude Agent');
 
     // User-defined gateway models from Claude settings `modelPicker`.
     return withClaudeCustomModels('claude-code', models, workspacePath);

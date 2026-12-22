@@ -18,7 +18,7 @@
  */
 
 import { ModelIdentifier } from '@nimbalyst/runtime/ai/server/types';
-import { normalizeClaudeCodeVariant, CLAUDE_CODE_PINNED_SDK_MODELS } from '@nimbalyst/runtime/ai/modelConstants';
+import { normalizeClaudeCodeVariant, claudeCodeSdkModelForVariant } from '@nimbalyst/runtime/ai/modelConstants';
 import { claudeCustomModelName } from '@nimbalyst/runtime/ai/claudeCustomModels';
 
 /**
@@ -53,7 +53,7 @@ export function resolveClaudeCliModelArg(model: string | undefined): string | un
   const variant = normalizeClaudeCodeVariant(variantInput);
   if (variant) {
     // Share the SDK mapping so explicit versions never collapse to "latest".
-    const alias = CLAUDE_CODE_PINNED_SDK_MODELS[variant] ?? variant;
+    const alias = claudeCodeSdkModelForVariant(variant);
     return isExtended ? `${alias}[1m]` : alias;
   }
 

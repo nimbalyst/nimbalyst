@@ -2,6 +2,8 @@
  * Shared AI model constants available across hosts.
  */
 
+import { getClaudeAgentCatalogEntry, getClaudeAgentModelCatalog } from './claudeAgentModelCatalog';
+
 export interface ModelDefinition {
   id: string;
   displayName: string;
@@ -363,8 +365,99 @@ const CLAUDE_CODE_VARIANT_INPUT_MAP: Readonly<Record<ClaudeCodeVariantInput, Cla
   'haiku-4-5': 'haiku-4-5',
 };
 
+/** Model families an explicit Claude Agent variant (`<family>-<version>`) may name. */
+const CLAUDE_MODEL_FAMILIES = new Set(['opus', 'sonnet', 'haiku', 'fable', 'mythos']);
+const EXPLICIT_CLAUDE_VARIANT = /^([a-z]+)(?:-\d+)+$/;
+
+function isExplicitClaudeVariant(variant: string): boolean {
+  const match = EXPLICIT_CLAUDE_VARIANT.exec(variant);
+  if (!match) return false;
+  if (CLAUDE_MODEL_FAMILIES.has(match[1])) return true;
+  return getClaudeAgentModelCatalog()?.some(e => e.variant.split('-')[0] === match[1]) ?? false;
+}
+
+/**
+ * Normalize a requested Claude Agent variant to the picker variant id, or null
+ * when it is not one.
+ *
+ * The SDK catalog (`claudeAgentModelCatalog.ts`) is the source of truth once
+ * loaded: its variants are accepted as-is, and a version an alias currently
+ * resolves to (`opus-5-6` while `opus` is Opus 5.6) maps to that alias. An
+ * explicit version always names exactly that model, so a session saved on
+ * `opus-5-5` keeps running Opus 5.5 after `opus` moves to a newer release, even
+ * before the catalog has loaded.
+ */
 export function normalizeClaudeCodeVariant(variant: string): ClaudeCodeVariant | null {
-  return CLAUDE_CODE_VARIANT_INPUT_MAP[variant.toLowerCase() as ClaudeCodeVariantInput] ?? null;
+  const key = variant.toLowerCase();
+  const catalog = getClaudeAgentModelCatalog();
+  if (catalog) {
+    if (getClaudeAgentCatalogEntry(key)) return key as ClaudeCodeVariant;
+    const alias = catalog.find(e => !e.variant.includes('-') && e.sdkModel.toLowerCase() === `claude-${key}`);
+    if (alias) return alias.variant as ClaudeCodeVariant;
+  }
+  const mapped = CLAUDE_CODE_VARIANT_INPUT_MAP[key as ClaudeCodeVariantInput];
+  if (mapped === key) return mapped;
+  if (isExplicitClaudeVariant(key)) return key as ClaudeCodeVariant;
+  return mapped ?? null;
+}
+
+/**
+ * The model id the SDK / CLI is given for a picker variant: the model the SDK
+ * catalog lists for it, else a pinned id (dated ids such as Haiku 4.5), else
+ * `claude-<variant>` for an explicit version. Without a catalog an alias is
+ * passed through and the SDK resolves it to its current release.
+ */
+export function claudeCodeSdkModelForVariant(variant: string): string {
+  const key = variant.toLowerCase();
+  const entry = getClaudeAgentCatalogEntry(key);
+  if (entry) return entry.sdkModel;
+  if (!key.includes('-')) return key;
+  return CLAUDE_CODE_PINNED_SDK_MODELS[key as ClaudeCodeVariant] ?? `claude-${key}`;
+}
+
+/** Static variants with an effort control (Haiku 4.5 has none). */
+const STATIC_EFFORT_VARIANTS = new Set([
+  'fable', 'fable-5-1', 'fable-5', 'opus', 'opus-5', 'opus-4-8', 'opus-4-7', 'opus-4-6',
+  'sonnet', 'sonnet-5', 'sonnet-4-6', 'haiku',
+]);
+
+/**
+ * Whether a Claude Agent variant has an effort control: what the SDK catalog
+ * reports for it, else the static list, else by generation for a version only
+ * the SDK knows (Opus / Sonnet 4.6 and later, every 5.x model).
+ */
+export function claudeCodeVariantSupportsEffort(variant: string): boolean {
+  const key = variant.toLowerCase();
+  const entry = getClaudeAgentCatalogEntry(key);
+  if (entry) return (entry.effortLevels?.length ?? 0) > 0;
+  if (STATIC_EFFORT_VARIANTS.has(key)) return true;
+  const match = /^([a-z]+)-(\d+)(?:-(\d+))?$/.exec(key);
+  if (!match || !isExplicitClaudeVariant(key)) return false;
+  const major = Number(match[2]);
+  const minor = Number(match[3] ?? 0);
+  if (major >= 5) return true;
+  return match[1] !== 'haiku' && major === 4 && minor >= 6;
+}
+
+/** `opus-4-8` -> `Opus 4.8`. */
+function labelFromVariant(variant: string): string {
+  const [family, ...version] = variant.split('-');
+  const name = family.charAt(0).toUpperCase() + family.slice(1);
+  return version.length ? `${name} ${version.join('.')}` : name;
+}
+
+/**
+ * Display name for a picker variant (`Opus 5.6`): the SDK's name once the
+ * catalog is loaded, else the static tables, else derived from the id.
+ */
+export function claudeCodeVariantDisplayName(variant: string): string {
+  const key = variant.toLowerCase();
+  const entry = getClaudeAgentCatalogEntry(key);
+  if (entry) return entry.label;
+  const staticLabel = CLAUDE_CODE_MODEL_LABELS[key as ClaudeCodeVariant];
+  const staticVersion = CLAUDE_CODE_VARIANT_VERSIONS[key as ClaudeCodeVariant];
+  if (staticLabel && staticVersion) return `${staticLabel} ${staticVersion}`;
+  return labelFromVariant(key);
 }
 
 export const CLAUDE_CODE_VARIANT_VERSIONS: Record<ClaudeCodeVariant, string> = {
@@ -429,7 +522,11 @@ export function canDisableClaudeThinking(model: string | undefined): boolean {
   if (!model) return false;
   const raw = model.trim().toLowerCase().split(':').pop()!.replace(/(?:-1m|\[1m\])$/, '');
   const variant = normalizeClaudeCodeVariant(raw);
-  const resolved = variant ? (CLAUDE_CODE_PINNED_SDK_MODELS[variant] ?? variant) : raw;
+  // Without the SDK catalog an alias passes through unresolved; the static pin
+  // is the best guess at what it runs for this capability check.
+  const resolved = variant
+    ? (getClaudeAgentCatalogEntry(variant)?.sdkModel ?? CLAUDE_CODE_PINNED_SDK_MODELS[variant] ?? claudeCodeSdkModelForVariant(variant))
+    : raw;
   return /^claude-(?:opus|sonnet)-(?:4(?:-|$)|5(?:$|-\d{8}$))/.test(resolved);
 }
 
@@ -505,10 +602,13 @@ export const CLAUDE_CODE_VARIANTS_WITH_1M: readonly ClaudeCodeVariant[] = ['opus
  * `CLAUDE_CODE_NATIVE_1M_VARIANTS` for why the rest are seeded at 1M and how the
  * seed gets corrected at runtime on each path.
  */
-export function baseContextWindowForVariant(variant: ClaudeCodeVariant): number {
-  return (CLAUDE_CODE_NATIVE_1M_VARIANTS as readonly string[]).includes(variant)
-    ? 1_000_000
-    : 200_000;
+export function baseContextWindowForVariant(variant: string): number {
+  if ((CLAUDE_CODE_NATIVE_1M_VARIANTS as readonly string[]).includes(variant)) return 1_000_000;
+  if (variant in CLAUDE_CODE_VARIANT_VERSIONS) return 200_000;
+  // A variant only the SDK catalog knows: every 5.x model and every current
+  // alias runs 1M natively; older generations (Haiku 4.5, ...) are 200k.
+  const major = /^[a-z]+-(\d+)/.exec(variant)?.[1];
+  return major === undefined || Number(major) >= 5 ? 1_000_000 : 200_000;
 }
 
 /**
