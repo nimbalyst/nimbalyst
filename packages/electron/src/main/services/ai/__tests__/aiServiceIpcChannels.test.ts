@@ -183,6 +183,8 @@ const EXPECTED_CHANNELS: Record<string, string[]> = {
     'ai:cancelRequest',
     'ai:interruptCurrentTurn',
     'ai:steerCurrentTurn',
+    'ai:askSideQuestion',
+    'ai:cancelSideQuestion',
     'ai:compactSession',
   ],
   registerSettingsHandlers: [
@@ -275,12 +277,12 @@ describe('AIService IPC registrars', () => {
     });
   }
 
-  it('registers all 74 channels across the modules, with no duplicates', () => {
+  it('registers all 76 channels across the modules, with no duplicates', () => {
     for (const register of Object.values(REGISTRARS)) {
       register(stubContext);
     }
-    expect(registered).toHaveLength(74);
-    expect(new Set(registered).size).toBe(74);
+    expect(registered).toHaveLength(76);
+    expect(new Set(registered).size).toBe(76);
   });
 });
 

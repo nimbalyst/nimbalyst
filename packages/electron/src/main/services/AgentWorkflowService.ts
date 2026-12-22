@@ -107,6 +107,21 @@ const CODEX_BUILTIN_COMMAND_DESCRIPTIONS: Record<string, string> = {
   status: 'Display active model, sandbox, and session token usage information',
 };
 
+/**
+ * `/btw` is answered by Nimbalyst itself (SessionTranscript intercepts it and
+ * asks the CLI's side-question request), so it goes first: a same-named file
+ * would never run and must not take its place in the picker.
+ */
+export const SIDE_QUESTION_ENTRY: AgentWorkflowEntry = {
+  id: 'host:command:btw',
+  name: 'btw',
+  description: 'Ask a quick side question without interrupting the agent or adding to the conversation',
+  argumentHint: '<question>',
+  source: 'builtin',
+  kind: 'command',
+  sourceType: 'provider-native',
+};
+
 const CLAUDE_BUILTIN_COMMAND_DESCRIPTIONS: Record<string, string> = {
   compact: 'Reduces conversation history by summarizing older messages',
   clear: 'Start a new conversation session',
@@ -603,9 +618,10 @@ export class AgentWorkflowService {
     // that will actually run.
     const descriptorEntries = this.buildDescriptorEntries(snapshot.descriptors, provider);
     const nativeEntries = this.buildProviderNativeEntries(provider, options.nativeCommands ?? [], options.nativeSkills ?? []);
+    const hostEntries = provider === 'claude-code' ? [SIDE_QUESTION_ENTRY] : [];
     const providerEntries = provider === 'antigravity-gemini-agent'
       ? [...nativeEntries, ...descriptorEntries]
-      : [...descriptorEntries, ...nativeEntries];
+      : [...hostEntries, ...descriptorEntries, ...nativeEntries];
 
     const seenNames = new Set<string>();
     return providerEntries.filter(entry => {

@@ -120,6 +120,8 @@ import {
   loadInitialQueuedPrompts,
 } from '../../store';
 import { streamCompletionSignalAtom, sessionStoppedPromptsAtom, sessionUnconfirmedSteersAtom } from '../../store/atoms/sessionTranscript';
+import { askSideQuestionAtom, parseSideQuestionCommand } from '../../store/atoms/sideQuestion';
+import { SideQuestionCard } from './SideQuestionCard';
 import { sessionBackgroundTasksAtom } from '../../store/atoms/sessionBackgroundTasks';
 import { sessionPromptAdditionsAtom, sessionLastSubmitAtAtom, sessionDraftLocalModifiedAtAtom, sessionHostTurnIdAtom, nextOptimisticId } from '../../store/atoms/sessions';
 import { sessionApiRetryAtom } from '../../store/atoms/apiRetry';
@@ -644,6 +646,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   // Prompts a Stop took out of the queue (#1744); listed, never run.
   const [stoppedPrompts, setStoppedPrompts] = useAtom(sessionStoppedPromptsAtom(sessionId));
   const [unconfirmedSteers, setUnconfirmedSteers] = useAtom(sessionUnconfirmedSteersAtom(sessionId));
+  const askSideQuestion = useSetAtom(askSideQuestionAtom);
 
   // ============================================================
   // DB-derived pending prompts (durable across session switches/restarts)
@@ -1290,6 +1293,18 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       return;
     }
 
+    // `/btw <question>`: a side question answered in a card above the
+    // composer. Checked before the busy branch because asking while the agent
+    // works is the point; it never queues, steers or interrupts the turn.
+    // Attachments stay in the draft for the next real message.
+    const sideQuestion = parseSideQuestionCommand(currentDraftInput);
+    if (sideQuestion) {
+      setDraftInput('');
+      blocked('slash_command_btw');
+      void askSideQuestion({ sessionId, question: sideQuestion.question });
+      return;
+    }
+
     if (isLoading) {
       const busyMessage = currentDraftInput.trim();
       // #1978: queue (default), interrupt and send, or steer into the running
@@ -1498,7 +1513,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       }
       setIsProcessing(false);
     }
-  }, [sessionId, sessionData, isLoading, getEffectiveDocumentContext, aiMode, workspacePath, setDraftInput, setDraftAttachments, setLastSubmitAt, resetHistory, updateSessionStore, handleQueue, setIsProcessing, messages, sessionHasMessages, startedCliSessionId, mode, onClearSession, onClearAgentSession, clearAIInputHistory, provider, recordProviderUsageActivity, busySendBehavior, providerTakesMidTurnInput, sendQueuedNow, setUnconfirmedSteers]);
+  }, [sessionId, sessionData, isLoading, getEffectiveDocumentContext, aiMode, workspacePath, setDraftInput, setDraftAttachments, setLastSubmitAt, resetHistory, updateSessionStore, handleQueue, setIsProcessing, messages, sessionHasMessages, startedCliSessionId, mode, onClearSession, onClearAgentSession, clearAIInputHistory, provider, recordProviderUsageActivity, busySendBehavior, providerTakesMidTurnInput, sendQueuedNow, setUnconfirmedSteers, askSideQuestion]);
 
   // Launch a sibling session from a `launch: new-session` action prompt.
   // Builds the originating-session mention prefix here (in the renderer) so the
@@ -2982,6 +2997,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
           <button type="button" className="text-nim-accent" onClick={() => setUnconfirmedSteers([])}>Dismiss</button>
         </div>
       )}
+      <SideQuestionCard sessionId={sessionId} />
       <PromptQueueList
         queue={queuedPrompts}
         onCancel={handleCancelQueuedPrompt}
@@ -3059,6 +3075,13 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         tokenUsage={tokenUsage}
         provider={provider}
         onQueue={message => {
+          // A queued `/btw` would reach the agent as a turn; answer it now
+          // instead. The genuine CLI answers its own `/btw`.
+          const sideQuestion = isClaudeCliTerminalSession(provider) ? null : parseSideQuestionCommand(message);
+          if (sideQuestion) {
+            void askSideQuestion({ sessionId, question: sideQuestion.question });
+            return;
+          }
           if (steerIsTurnBound && busySendBehavior === 'steer' && submittingRef.current) return;
           void handleQueue(message);
         }}
