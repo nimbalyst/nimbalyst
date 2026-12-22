@@ -208,6 +208,7 @@ import {
   addNimAssetRoot,
   removeNimAssetRoot,
 } from './protocols/nimAssetProtocol';
+import { registerEmbedPlayerReferrer } from './protocols/embedPlayerReferrer';
 import {
   registerNimPreviewSchemeAsPrivileged,
   registerNimPreviewProtocolHandler,
@@ -1650,6 +1651,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     // Issue #146: wire up the `nim-asset://` request handler. Workspaces are
     // added to its allowlist below, as windows register their workspace path.
     registerNimAssetProtocolHandler();
+    registerEmbedPlayerReferrer();
 
     // `nim-preview://` serves HTML/CSS/JS assets from active workspaces to the
     // BrowserSessionService's WebContentsView. Workspaces are added to the
