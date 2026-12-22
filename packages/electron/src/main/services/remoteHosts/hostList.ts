@@ -4,10 +4,13 @@
  * tests use it as is; the settings-file version is in `hostListSettings.ts`.
  *
  * Stored per route: an id, a label, the alias, the remote folder, the optional
- * remote command and state directory, and the host project id once the folder
- * is registered. Never key material, host keys, passwords or an ssh config
- * copy: ssh and its agent keep those.
+ * remote command and state directory, the host project id once the folder is
+ * registered, and which host version Nimbalyst installed there, if it did.
+ * Never key material, host keys, passwords or an ssh config copy: ssh and its
+ * agent keep those.
  */
+
+import type { HostInstall } from '../../../shared/remoteHostSetup';
 
 export interface RemoteHostRecord {
   /** `rh_<uuid>`, minted when the host is added. */
@@ -20,6 +23,8 @@ export interface RemoteHostRecord {
   remoteStateDir?: string;
   /** From `registerProject` on `remoteFolder`, once it succeeded. */
   projectId?: string;
+  /** From the last Set up or Update of this route: its command is that install's launcher. Absent for a host installed any other way. */
+  installed?: HostInstall;
   createdAt: number;
 }
 
@@ -46,8 +51,15 @@ export function validRecords(value: unknown): RemoteHostRecord[] {
   }).map(knownFields);
 }
 
+/** Read back leniently: a note that is malformed counts as no note, and the record stays. */
+function validInstall(value: unknown): HostInstall | null {
+  const install = value as Partial<HostInstall> | null | undefined;
+  return install && typeof install === 'object' && typeof install.version === 'string' && typeof install.at === 'number' ? { version: install.version, at: install.at } : null;
+}
+
 /** Only the fields a record has; anything else read back (a field an earlier build wrote) is dropped, not carried forward. */
 function knownFields(record: RemoteHostRecord): RemoteHostRecord {
+  const installed = validInstall(record.installed);
   return {
     routeId: record.routeId,
     label: record.label,
@@ -56,6 +68,7 @@ function knownFields(record: RemoteHostRecord): RemoteHostRecord {
     ...(record.remoteCommand ? { remoteCommand: [...record.remoteCommand] } : {}),
     ...(record.remoteStateDir !== undefined ? { remoteStateDir: record.remoteStateDir } : {}),
     ...(record.projectId !== undefined ? { projectId: record.projectId } : {}),
+    ...(installed ? { installed } : {}),
     createdAt: record.createdAt,
   };
 }

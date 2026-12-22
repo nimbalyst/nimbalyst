@@ -86,6 +86,7 @@ import {
 import type { HostPipe } from '@nimbalyst/runtime/sync/hostSession/pipe';
 import type { SessionData } from '@nimbalyst/runtime/ai/server/types';
 import type { RemoteSessionSnapshot } from '../../../shared/remoteSessions';
+import type { HostInstall } from '../../../shared/remoteHostSetup';
 import type { HostListStore, RemoteHostRecord } from './hostList';
 import { hostSessionKey, parseHostSessionKey } from './sessionKey';
 import { HOST_VIEW_BOUNDS, HostProjection, rowBytes, type HostProjectionBounds } from './hostProjection';
@@ -209,6 +210,8 @@ export interface HostView {
   projectError?: string;
   /** Retry does something in this state (`retryActs`); `retry` is a no-op otherwise. */
   retryActs: boolean;
+  /** Nimbalyst's setup installed the host this route runs, and which version. Absent otherwise. */
+  installed?: HostInstall;
   error?: string;
 }
 
@@ -430,6 +433,20 @@ export interface HostConnections {
    * again on a ready connection, and opens a store that could not be opened.
    */
   retry(routeId: string): HostView;
+  /** The stored record of a route, as a copy. Throws `unknownHost`. */
+  record(routeId: string): RemoteHostRecord;
+  /** Every stored record, as copies. */
+  records(): RemoteHostRecord[];
+  /**
+   * The result of a setup action the person started. `command` becomes the
+   * route's stored command. `rebuild` connects anew with what is stored,
+   * whatever state the connection was in (a client that found the host too old
+   * never connects again by itself); what the windows watch stays watched.
+   * `installed: null` takes back the note that Nimbalyst installed the host.
+   * Not a general edit: the SSH destination, folder and state directory never
+   * change here.
+   */
+  setInstall(routeId: string, change: { installed: HostInstall | null; command?: string[]; rebuild?: boolean }): void;
   /**
    * After `replacedHost`: bind the route to the host it reaches now. Every view
    * of the route ends with a last publication; the old host's binding, outbox
@@ -728,6 +745,34 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
   }
 
   /**
+   * Ends the route's client and starts another from the stored record, over
+   * the same store. Requests out on the old connection answer as when a
+   * connection closes; their entries stay in the store, and the new client
+   * reconciles them when it connects, as after a restart.
+   */
+  function rebuildClient(entry: RouteEntry): void {
+    const old = entry.client;
+    entry.offEvents?.();
+    entry.offEvents = null;
+    entry.client = null;
+    entry.lastState = null;
+    old?.close();
+    for (const view of entry.sessions.values()) {
+      // (10) Nothing seen on the old connection is current; the new one opens what is watched.
+      invalidateObservation(view);
+      view.paused = undefined;
+      view.unavailable = undefined;
+    }
+    try {
+      const client = ensureClient(entry);
+      for (const sessionId of entry.sessions.keys()) client.openSession(sessionId);
+    } finally {
+      broadcast(entry);
+      for (const view of entry.sessions.values()) schedule(entry, view);
+    }
+  }
+
+  /**
    * One verified read of an open store, or why it cannot be had. A store not
    * opened yet reads as null. A read that succeeds after one of main's failed
    * wakes the route's views (a publication may show the outbox as unknown),
@@ -798,6 +843,7 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
       projectRegistering: !!entry?.registering,
       ...(entry?.projectError ? { projectError: entry.projectError } : {}),
       retryActs: retryActs({ status, projectId: record.projectId ?? null, projectRegistering: !!entry?.registering }),
+      ...(record.installed ? { installed: { ...record.installed } } : {}),
     };
   }
 
@@ -1043,8 +1089,8 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
    * observation (numbered at each call): the connection leaving ready (1) or
    * entering it (2), a host restart (3), an epoch change (4), the session
    * paused (5) or unavailable (6), a watcher reopening a paused or
-   * unavailable view (7), rows of another epoch (8, inline), and the route's
-   * removal (9).
+   * unavailable view (7), rows of another epoch (8, inline), the route's
+   * removal (9), and a client rebuilt after setup (10).
    */
   function invalidateObservation(view: SessionView): void {
     view.state = null;
@@ -1694,6 +1740,20 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
       return { removed: true, keptUnconfirmed, keptRecovered };
     },
 
+    record: (routeId) => ({ ...recordOf(routeId) }),
+
+    records: () => [...entries.values()].map((entry) => ({ ...entry.record })),
+
+    setInstall(routeId, { installed, command, rebuild }) {
+      const entry = entryOf(routeId);
+      const { installed: _previous, ...rest } = entry.record;
+      const record: RemoteHostRecord = { ...rest, ...(command ? { remoteCommand: [...command] } : {}), ...(installed ? { installed } : {}) };
+      deps.hostList.put(record);
+      entry.record = record;
+      deps.log('remote-hosts:install-recorded', { routeId, installed: installed?.version ?? null, commandChanged: !!command });
+      if (rebuild) rebuildClient(entry); else broadcast(entry);
+    },
+
     retry(routeId) {
       // Whatever happens below (a store that will not open, a client that throws), every window learns the state left.
       try { return retryRoute(routeId); } finally { publishRoute(routeId); }
@@ -1795,7 +1855,8 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
         endSettling(current);
         if (current.timer !== null) { clearTimer(current.timer); current.timer = null; }
         entry.sessions.delete(sessionId);
-        if (entry.client === client) client.closeSession(sessionId);
+        // The route's client now: setup may have replaced the one this watch opened the session on.
+        entry.client?.closeSession(sessionId);
         deps.log('remote-hosts:session-close', { routeId: entry.record.routeId, sessionId });
       };
     },

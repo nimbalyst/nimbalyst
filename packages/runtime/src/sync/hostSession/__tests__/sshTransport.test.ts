@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 import { hostFramingMarker, type HostFrame } from '@nimbalyst/collab-protocol';
 import { createHostClient, createMemoryHostClientStore, type HostClientStatus } from '../hostClient';
 import { formatBridgeErrorLine, formatBridgeVersionLine } from '../pipe';
-import { buildSshArgs, classifySshExit, createSshConnect, DEFAULT_SSH_POLICY, liveSshChildCount, quoteRemoteWord, sshChildEnv, type SshExitFacts, type SshProcess, type SshStart } from '../sshTransport';
+import { buildSshArgs, buildSshCommandArgs, classifySshExit, createSshConnect, DEFAULT_SSH_POLICY, liveSshChildCount, quoteRemoteWord, runSshCommand, sshChildEnv, type SshExitFacts, type SshProcess, type SshStart } from '../sshTransport';
 
 /**
  * The SSH transport with a scripted child process and recorded timers, so
@@ -572,5 +572,70 @@ describe('ssh policy', () => {
     l.client.retry();
     expect(await refusedAttempts(l, 6)).toBe(3);
     await closeAndDrain(l);
+  });
+});
+
+describe('one command of our own (runSshCommand)', () => {
+  function command(cooperative: boolean) {
+    const time = clock();
+    const abort = new AbortController();
+    const heard = { out: '', err: '' };
+    let child!: FakeChild;
+    const end = runSshCommand({
+      alias: 'devbox', words: ['sh', '-s', '--', '~/state dir', "it's"], input: 'echo hi\n', signal: abort.signal, ...time.transport,
+      env: { HOME: '/home/me', SECRET: 'x' },
+      startProcess: (start) => (child = new FakeChild(1, cooperative, start)),
+      onStdout: (text) => { heard.out += text; },
+      onStderr: (text) => { heard.err += text; },
+    });
+    return { time, abort, heard, end, child };
+  }
+
+  it('has the bridge\'s options, quoting and environment, keeps stdin open, and reports the exit once everything is read', async () => {
+    const before = liveSshChildCount();
+    const c = command(true);
+    const bridge = buildSshArgs({ alias: 'devbox' }, { connectTimeoutSeconds: 10 });
+    expect(c.child.start.args.slice(0, -1)).toEqual(bridge.slice(0, -1));
+    expect(c.child.start.args.at(-1)).toBe(`'sh' '-s' '--' ~/'state dir' 'it'\\''s'`);
+    expect(c.child.start.env).toEqual({ HOME: '/home/me', SSH_ASKPASS_REQUIRE: 'never' });
+    expect(() => buildSshCommandArgs('-oProxyCommand=id', ['sh'], { connectTimeoutSeconds: 10 })).toThrow(expect.objectContaining({ name: 'HostRouteError' }));
+    await settle();
+    expect(c.child.written).toEqual(['echo hi']);
+    expect(c.child.stdinEnded).toBe(false);
+    // A character split over two chunks arrives whole.
+    c.child.stdout.write(Buffer.from('caf\u00e9').subarray(0, 4));
+    c.child.stdout.write(Buffer.from('caf\u00e9').subarray(4));
+    c.child.die(3, null, 'last words');
+    await expect(c.end).resolves.toEqual({ ended: 'exit', exitCode: 3, signal: null });
+    expect(c.heard).toEqual({ out: 'caf\u00e9', err: 'last words' });
+    expect(c.time.pending()).toEqual([]);
+    expect(liveSshChildCount()).toBe(before);
+  });
+
+  it.each([true, false])('answers at once when the caller ends it, stops ssh, and asks nothing of it after its exit (cooperative: %s)', async (cooperative) => {
+    const before = liveSshChildCount();
+    const c = command(cooperative);
+    await settle();
+    c.abort.abort();
+    await expect(c.end).resolves.toEqual({ ended: 'stopped' });
+    if (!cooperative) {
+      // Tracked until it has gone, then killed after the grace.
+      await settle();
+      expect(liveSshChildCount()).toBe(before + 1);
+      expect(c.time.fire('transport')).toBe(true);
+    }
+    await settle();
+    expect(c.child.signals).toEqual(cooperative ? ['SIGTERM'] : ['SIGTERM', 'SIGKILL']);
+    expect(c.child.afterExit).toEqual([]);
+    expect(c.time.pending()).toEqual([]);
+    expect(liveSshChildCount()).toBe(before);
+    expect(getEventListeners(c.abort.signal, 'abort')).toHaveLength(0);
+  });
+
+  it('says ssh is missing', async () => {
+    const c = command(true);
+    c.child.emit('error', Object.assign(new Error('spawn ssh ENOENT'), { code: 'ENOENT', source: 'target' }));
+    c.child.die(null, null);
+    await expect(c.end).resolves.toMatchObject({ ended: 'notStarted', failure: { code: 'sshMissing' } });
   });
 });

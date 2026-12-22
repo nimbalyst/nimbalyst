@@ -12,7 +12,10 @@ import { createSshConnect, DEFAULT_SSH_POLICY, validateSshAlias, type SshPolicy 
 import { logger } from '../../utils/logger';
 import { createHostConnections, type HostConnections } from './HostConnections';
 import { createSettingsHostList } from './hostListSettings';
-import { devSshProgram } from './devSshProgram';
+import { createHostSetup, type HostSetup } from './hostSetup';
+import { runSetupAction } from './hostSetupStep';
+import { devSetupPackage, devSshProgram } from './devSshProgram';
+import { REMOTE_HOSTS_SETUP_CHANNEL } from '../../../shared/remoteHostSetup';
 import { onNetworkAvailable } from '../NetworkAvailability';
 
 /**
@@ -27,6 +30,7 @@ export const REMOTE_HOSTS_REMOVED_CHANNEL = 'remote-hosts:removed';
 export const REMOTE_HOSTS_REPLACED_CHANNEL = 'remote-hosts:host-replaced';
 
 let instance: HostConnections | null = null;
+let setup: HostSetup | null = null;
 
 export function remoteHostsRoot(): string {
   return path.join(app.getPath('userData'), 'remote-hosts');
@@ -66,8 +70,15 @@ export function getHostConnections(): HostConnections {
     },
     client: { name: 'nimbalyst-desktop', version: app.getVersion(), instanceId: randomUUID() },
     log: (event, data) => logger.main.info(`[RemoteHosts] ${event}`, data ?? {}),
-    broadcastStatus: (view) => broadcastToAllWindows(REMOTE_HOSTS_STATUS_CHANNEL, view),
-    broadcastRemoved: (routeId) => broadcastToAllWindows(REMOTE_HOSTS_REMOVED_CHANNEL, { routeId }),
+    broadcastStatus: (view) => {
+      broadcastToAllWindows(REMOTE_HOSTS_STATUS_CHANNEL, view);
+      // An installed host that is not running is started from here (hostSetup.ts).
+      getHostSetup().onRouteView(view);
+    },
+    broadcastRemoved: (routeId) => {
+      broadcastToAllWindows(REMOTE_HOSTS_REMOVED_CHANNEL, { routeId });
+      setup?.onRouteRemoved(routeId);
+    },
     broadcastHostReplaced: (routeId) => broadcastToAllWindows(REMOTE_HOSTS_REPLACED_CHANNEL, { routeId }),
     // Wake, unlock and an online edge: a waiting route attempts now, a ready one checks it is still connected.
     onNetworkAvailable,
@@ -76,8 +87,36 @@ export function getHostConnections(): HostConnections {
   return instance;
 }
 
+/** Setting up hosts, over the same routes. Built on first use, like the connections. */
+export function getHostSetup(): HostSetup {
+  setup ??= createHostSetup({
+    record: (routeId) => getHostConnections().record(routeId),
+    records: () => getHostConnections().records(),
+    setInstall: (routeId, change) => getHostConnections().setInstall(routeId, change),
+    reconnect: (routeId) => { getHostConnections().retry(routeId); },
+    run: (record, request) => {
+      const program = devSshProgram(app.isPackaged);
+      return runSetupAction({
+        ...request,
+        alias: record.sshAlias,
+        ...(record.remoteStateDir ? { stateDir: record.remoteStateDir } : {}),
+        ...(program ? { sshPath: program } : {}),
+        policy: DESKTOP_SSH_POLICY,
+        onSpawn: ({ pid }) => logger.main.info(`[RemoteHosts] remote-hosts:setup-ssh-spawned`, { alias: record.sshAlias, action: request.action, supervisorPid: pid, ...(program ? { standIn: true } : {}) }),
+      });
+    },
+    // Development builds only; null in a packaged app.
+    packageSpec: () => devSetupPackage(app.isPackaged),
+    publish: (state) => broadcastToAllWindows(REMOTE_HOSTS_SETUP_CHANNEL, state),
+    log: (event, data) => logger.main.info(`[RemoteHosts] ${event}`, data ?? {}),
+  });
+  return setup;
+}
+
 /** Only if something started it. */
 export async function shutdownHostConnections(): Promise<void> {
+  // First: a run ended here changes no route and starts no connection.
+  setup?.close();
   const current = instance;
   if (!current) return;
   await current.shutdown();

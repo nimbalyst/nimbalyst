@@ -14,17 +14,25 @@
 
 import { app, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { safeHandle } from '../../utils/ipcRegistry';
-import { getHostConnections } from './service';
-import { setDevSshProgram } from './devSshProgram';
+import { getHostConnections, getHostSetup } from './service';
+import { setDevSetupPackage, setDevSshProgram } from './devSshProgram';
 import { hostListExists } from './lifecycle';
 import type { HostPromptOptions } from '@nimbalyst/collab-protocol';
 import { answerFailure, HostConnectionsError, requestFailure, type AddHostInput, type HostSessionSnapshot, type HostView } from './HostConnections';
 import type { AddHostField } from './addHostInput';
+import type { HostSetupAction, HostSetupReply } from '../../../shared/remoteHostSetup';
 
 /** What the add form gets back: the saved host, or main's reason and the field it is about (nothing saved). */
 export type AddHostReply = { ok: true; view: HostView } | { ok: false; field?: AddHostField; message: string };
 
 const EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+
+const SETUP_CHANNELS: ReadonlyArray<readonly [string, Exclude<HostSetupAction, 'start'>]> = [
+  ['remote-hosts:setup-look', 'look'],
+  ['remote-hosts:setup', 'setup'],
+  ['remote-hosts:setup-update', 'update'],
+  ['remote-hosts:setup-uninstall', 'uninstall'],
+];
 
 const connections = () => getHostConnections();
 
@@ -152,7 +160,21 @@ export function registerRemoteHostHandlers(isPackaged: boolean = app.isPackaged)
   safeHandle('remote-hosts:list', async () => (hostListExists() ? connections().list() : []));
   safeHandle('remote-hosts:status', async (_event, routeId: string) => connections().status(requireString(routeId, 'routeId')));
   safeHandle('remote-hosts:remove', async (_event, routeId: string) => connections().remove(requireString(routeId, 'routeId')));
-  safeHandle('remote-hosts:retry', async (_event, routeId: string) => connections().retry(requireString(routeId, 'routeId')));
+  safeHandle('remote-hosts:retry', async (_event, routeId: string) => {
+    const id = requireString(routeId, 'routeId');
+    // Asking to connect also asks for an installed host to be started, if the next attempt finds none running.
+    getHostSetup().onRetry(id);
+    return connections().retry(id);
+  });
+  // Setting up the machine a route names (hostSetup.ts). Each answers as soon as the action has started
+  // (`HostSetupReply`); progress and outcome come on `remote-hosts:setup-changed` and from `setup-state`.
+  safeHandle('remote-hosts:setup-state', async (_event, routeId: string) => getHostSetup().state(requireString(routeId, 'routeId')));
+  for (const [channel, action] of SETUP_CHANNELS) {
+    safeHandle(channel, async (_event, routeId: string, input?: { node?: unknown }): Promise<HostSetupReply> => {
+      const node = input?.node === undefined ? undefined : requireString(input.node, 'node');
+      return getHostSetup().act(requireString(routeId, 'routeId'), action, node === undefined ? {} : { node });
+    });
+  }
   // The confirmation names the host the card showed; main refuses (a typed reply) if the route reaches another now.
   safeHandle('remote-hosts:confirm-replaced-host', async (_event, routeId: string, hostId: string) => connections().confirmReplacedHost(requireString(routeId, 'routeId'), requireString(hostId, 'hostId')));
   safeHandle('remote-hosts:list-sessions', async (_event, routeId: string) => connections().listSessions(requireString(routeId, 'routeId')));
@@ -205,6 +227,11 @@ export function registerRemoteHostHandlers(isPackaged: boolean = app.isPackaged)
   if (!isPackaged) {
     safeHandle('remote-hosts:dev-set-ssh-program', async (_event, file: unknown) => {
       setDevSshProgram(file === null ? null : requireString(file, 'file'), app.isPackaged);
+      return { ok: true };
+    });
+    // Another package for setup to install, such as a tarball already on the remote machine. Null: the published one.
+    safeHandle('remote-hosts:dev-set-setup-package', async (_event, spec: unknown) => {
+      setDevSetupPackage(spec === null ? null : requireString(spec, 'spec'), app.isPackaged);
       return { ok: true };
     });
   }

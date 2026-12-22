@@ -1157,6 +1157,65 @@ describe('setting up a host', () => {
     expect(listeners.size).toBe(0);
   });
 
+  it('after setup, connects with the new command from any state, keeps what windows watch, and stores nothing else', async () => {
+    const root = scratch();
+    const l = await lab();
+    const hostList = createMemoryHostList();
+    const launcher = '/home/me/.nimbalyst-node/bin/nimbalyst-node';
+    const commands: Array<string[] | undefined> = [];
+    let tooOld = false;
+    const views: Array<{ installed?: unknown }> = [];
+    const s = service(root, l, hostList, {
+      broadcastStatus: (view) => { views.push(view); },
+      // As `createSshConnect` does, the connect function keeps the command it was made with.
+      connectFor: (record) => (signal) => {
+        commands.push(record.remoteCommand);
+        if (tooOld) return Promise.reject(new HostRouteError({ code: 'bridgeUnsupported', message: 'Too old.', action: 'Update it.', transient: false, incompatible: 'updateHost' }));
+        if (record.remoteCommand?.[0] !== launcher) return Promise.reject(new HostRouteError({ code: 'commandNotFound', message: 'No command.', action: 'Install it.', transient: false }));
+        return l.connect(signal);
+      },
+    });
+    const added = await s.add({ label: 'lab', sshAlias: 'lab-mac', remoteFolder: l.projectDir, remoteCommandText: '/opt/typed' });
+    await waitFor('the missing command', () => s.status(added.routeId).status.state === 'unreachable');
+    expect(s.status(added.routeId)).not.toHaveProperty('installed');
+
+    s.setInstall(added.routeId, { command: [launcher], installed: { version: '0.1.0', at: 7 }, rebuild: true });
+    await waitFor('ready and registered', () => s.status(added.routeId).status.state === 'ready' && s.status(added.routeId).projectId);
+    expect(commands).toEqual([['/opt/typed'], [launcher]]);
+    const { projectId, ...record } = hostList.list()[0];
+    expect(record).toEqual({ routeId: added.routeId, label: 'lab', sshAlias: 'lab-mac', remoteFolder: l.projectDir, remoteCommand: [launcher], installed: { version: '0.1.0', at: 7 }, createdAt: expect.any(Number) });
+    expect(views.at(-1)).toMatchObject({ installed: { version: '0.1.0' } });
+
+    // A watched session, then a host found too old: that client is finished for good, and an update brings a new one.
+    const created = await s.createSession(added.routeId, { provider: 'claude-code' });
+    const shown: HostSessionSnapshot[] = [];
+    const unwatch = s.watch(created.sessionKey, 'w:1', (snapshot) => shown.push(snapshot));
+    await waitFor('the session', () => shown.at(-1)?.host.state);
+    tooOld = true;
+    l.dropConnection();
+    await waitFor('too old', () => s.status(added.routeId).status.state === 'incompatible');
+    s.retry(added.routeId);
+    expect(s.status(added.routeId).status.state).toBe('incompatible');
+    tooOld = false;
+    // An update keeps the command and still connects anew.
+    s.setInstall(added.routeId, { installed: { version: '0.2.0', at: 8 }, rebuild: true });
+    expect(s.records()).toMatchObject([{ remoteCommand: [launcher], installed: { version: '0.2.0' } }]);
+    await waitFor('ready again', () => s.status(added.routeId).status.state === 'ready');
+    await s.submitPrompt(created.sessionKey, { text: 'after the update' });
+    await waitFor('the turn in the same window', () => JSON.stringify(shown.at(-1)!.session.messages).includes('done: after the update'));
+    // The last watcher closes the session on the connection it is open on now.
+    unwatch();
+    await waitFor('the close', () => l.opensAndCloses(created.sessionId).at(-1)?.join() === 'open,close');
+
+    // Taking the note back changes neither the command nor the connection.
+    const attempts = commands.length;
+    s.setInstall(added.routeId, { installed: null });
+    expect(hostList.list()[0]).not.toHaveProperty('installed');
+    expect(hostList.list()[0]).toMatchObject({ remoteCommand: [launcher], projectId });
+    expect(s.status(added.routeId).status.state).toBe('ready');
+    expect(commands).toHaveLength(attempts);
+  });
+
   it('a replaced host, once confirmed, ends the old views, keeps the old host\'s unsent prompt on disk unsent, and starts fresh on the new host', async () => {
     const root = scratch();
     const first = await lab();

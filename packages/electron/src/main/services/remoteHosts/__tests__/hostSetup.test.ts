@@ -1,0 +1,451 @@
+// @vitest-environment node
+import { EventEmitter } from 'node:events';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { afterEach, describe, expect, it } from 'vitest';
+import { liveSshChildCount, type SshProcess, type SshStart } from '@nimbalyst/runtime/sync/hostSession/sshTransport';
+import { createHostSetup, SETUP_LINES_KEPT, type HostSetupDeps } from '../hostSetup';
+import { runSetupAction, SETUP_CONNECT_MS, SETUP_STEP_BOUNDS_MS, type SetupActionRequest, type SetupActionResult } from '../hostSetupStep';
+import { createMemoryHostList, validRecords, type RemoteHostRecord } from '../hostList';
+import { HOST_PACKAGE_VERSION, HOST_SETUP_SCRIPT } from '../hostSetupScript';
+import type { HostView } from '../HostConnections';
+import type { HostSetupState, HostSetupStepName } from '../../../../shared/remoteHostSetup';
+
+const cleanups: Array<() => void> = [];
+afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); });
+const settle = async () => { for (let i = 0; i < 8; i++) await new Promise<void>((resolve) => setImmediate(resolve)); };
+
+function clock() {
+  const timers = new Map<number, { cb: () => void; ms: number }>();
+  let next = 1;
+  return {
+    setTimer: (cb: () => void, ms: number) => { timers.set(next, { cb, ms }); return next++; },
+    clearTimer: (handle: unknown) => { timers.delete(handle as number); },
+    pending: () => [...timers.values()].map((timer) => timer.ms),
+    fire(ms: number) {
+      const found = [...timers].find(([, timer]) => timer.ms === ms);
+      if (!found) throw new Error(`no ${ms} ms timer; pending: ${[...timers.values()].map((t) => t.ms)}`);
+      timers.delete(found[0]);
+      found[1].cb();
+    },
+  };
+}
+
+/** A supervised ssh whose far side the test writes. */
+class ScriptedSsh extends EventEmitter implements SshProcess {
+  readonly stdin = new PassThrough();
+  readonly stdout = new PassThrough();
+  readonly stderr = new PassThrough();
+  readonly pid = 1;
+  ended = false;
+  sent = '';
+  constructor(readonly start: SshStart) { super(); this.stdin.on('data', (chunk) => { this.sent += chunk; }); }
+  owned() { return !this.ended; }
+  terminate() { this.end(null, 'SIGTERM'); }
+  kill() { this.end(null, 'SIGKILL'); }
+  terminateSync() {}
+  /** Prints as the script does, with the run id it was given. */
+  say(...facts: string[]) {
+    const [, action, run] = /'--' '(\w+)' '(\w+)'/.exec(this.start.args.at(-1)!)!;
+    for (const fact of facts) this.stdout.write(`nimbalyst-setup action=${action} run=${run} ${fact}\n`);
+  }
+  end(code: number | null, signal: string | null = null) {
+    if (this.ended) return;
+    this.ended = true;
+    this.stdout.end(); this.stderr.end();
+    setImmediate(() => { this.emit('exit', code, signal); setImmediate(() => this.emit('close')); });
+  }
+}
+
+describe('one setup action over ssh', () => {
+  function start(action: SetupActionRequest['action'], extra: Partial<SetupActionRequest> = {}) {
+    const time = clock();
+    const lines: string[] = [];
+    const steps: string[] = [];
+    const abort = new AbortController();
+    let ssh!: ScriptedSsh;
+    const result = runSetupAction({ alias: 'devbox', action, signal: abort.signal, onLine: (line) => lines.push(line), onStep: (step) => steps.push(step), onStepFailed: (step) => steps.push(`${step} failed`), ...time, startProcess: (process_) => (ssh = new ScriptedSsh(process_)), ...extra });
+    return { time, lines, steps, abort, result, ssh };
+  }
+
+  it('runs the real script through a supervised ssh and the remote shell, with values as arguments only', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'e16s-run-')));
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+    const home = join(root, 'home');
+    mkdirSync(home);
+    const ssh = join(root, 'ssh');
+    // sshd gives the words to the user's shell, in their home.
+    writeFileSync(ssh, `#!/bin/sh\necho "$*" > '${root}/args'\nfor last; do :; done\necho 'Welcome!'\ncd '${home}' && HOME='${home}' PATH=/usr/bin:/bin exec sh -c "$last"\n`);
+    chmodSync(ssh, 0o755);
+    const lines: string[] = [];
+    const node = join(root, "no'de $(touch pwned)");
+    writeFileSync(node, `#!/bin/sh\nexec '${process.execPath}' "$@"\n`);
+    chmodSync(node, 0o755);
+    const result = await runSetupAction({ alias: 'devbox', action: 'look', stateDir: '~/state $HOME', node, sshPath: ssh, signal: new AbortController().signal, onLine: (line) => lines.push(line) });
+    expect(result).toMatchObject({ ok: true, facts: { node, stateDir: join(home, 'state $HOME'), host: 'notServing' } });
+    expect(readFileSync(join(root, 'args'), 'utf8')).toContain('BatchMode=yes');
+    expect(lines).toEqual([]);
+    expect(liveSshChildCount()).toBe(0);
+  });
+
+  it('shows npm and host output and notes as lines, and only the script itself can say what step it is at and how it ended', async () => {
+    const s = start('setup', { packageSpec: '~/host.tgz', node: '/opt/node' });
+    await settle();
+    expect(s.ssh.sent).toBe(HOST_SETUP_SCRIPT);
+    expect(s.ssh.start.args.at(-1)).toMatch(/^'sh' '-s' '--' 'setup' '[0-9a-f]{16}' '' '\/opt\/node' ~\/'host.tgz' 'person'$/);
+    s.ssh.stdout.write('motd\nnimbalyst-setup action=setup run=0000000000000000 outcome=ok\n');
+    s.ssh.say('begin=1', 'stage=install', 'note=npm install');
+    // Node's own warning is a line like any other, not a failure.
+    s.ssh.stderr.write('(node:1) ExperimentalWarning: SQLite is an experimental feature\n\u001b[31mnimbalyst-setup action=setup stage=start outcome=ok\u001b[0m\npartial');
+    await settle();
+    s.ssh.end(0);
+    // Exit code 0 without a word from the script is no success.
+    expect(await s.result).toMatchObject({ ok: false, failure: { code: 'stepFailed', step: 'install' } });
+    expect(s.lines).toEqual(['npm install', '(node:1) ExperimentalWarning: SQLite is an experimental feature', 'nimbalyst-setup action=setup stage=start outcome=ok', 'partial']);
+    expect(s.steps).toEqual(['install']);
+    expect(s.time.pending()).toEqual([]);
+
+    const update = start('update');
+    update.ssh.say('begin=1', 'stage=install', 'stage=stop', 'stageFailed=install', 'stage=start', 'started=yes', 'failedStage=install', 'reason=npmFailed', 'message=npm install ended with code 1.', 'outcome=failed');
+    update.ssh.end(1);
+    expect(await update.result).toMatchObject({ ok: false, facts: { started: 'yes' }, failure: { code: 'npmFailed', step: 'install', message: 'npm install ended with code 1.' } });
+    expect(update.steps).toEqual(['install', 'stop', 'install failed', 'start']);
+  });
+
+  it('stops waiting at each bound, never as success, and does not claim that work it cannot see has ended', async () => {
+    const never = start('setup');
+    never.time.fire(SETUP_CONNECT_MS);
+    expect(await never.result).toMatchObject({ ok: false, failure: { code: 'noResponse' } });
+    expect(never.ssh.ended).toBe(true);
+
+    const silent = start('setup');
+    silent.ssh.say('begin=1', 'stage=install');
+    await settle();
+    // Output starts the wait again: one timer, not two.
+    silent.ssh.stderr.write('npm http fetch\n');
+    await settle();
+    expect(silent.time.pending().sort()).toEqual([SETUP_STEP_BOUNDS_MS.install.silent, SETUP_STEP_BOUNDS_MS.install.total].sort());
+    silent.time.fire(SETUP_STEP_BOUNDS_MS.install.silent);
+    const unsure = await silent.result;
+    expect(unsure).toMatchObject({ ok: false, failure: { code: 'stepSilent', step: 'install', uncertain: true, message: expect.stringMatching(/^devbox printed nothing for 10 minutes\. Nimbalyst stopped waiting; this may still be running on devbox\. .*busy until it ends\.$/) } });
+
+    // Each step has its own time, and the script's last word may have been lost with the connection.
+    const long = start('update');
+    long.ssh.say('begin=1', 'stage=install', 'stage=stop', 'stage=start', 'outcome=ok');
+    await settle();
+    long.time.fire(SETUP_STEP_BOUNDS_MS.start.total);
+    expect(await long.result).toMatchObject({ ok: false, failure: { code: 'stepTooLong', step: 'start', uncertain: true } });
+
+    const cancelled = start('setup');
+    cancelled.abort.abort();
+    expect(await cancelled.result).toMatchObject({ ok: false, failure: { code: 'cancelled' } });
+    // A look changes nothing, so nothing is left in doubt.
+    const look = start('look');
+    look.ssh.say('begin=1');
+    await settle();
+    look.time.fire(SETUP_STEP_BOUNDS_MS.look.silent);
+    expect(((await look.result) as Extract<SetupActionResult, { ok: false }>).failure).not.toHaveProperty('uncertain');
+    await settle();
+    for (const s of [never, silent, long, cancelled, look]) expect(s.time.pending()).toEqual([]);
+    expect(liveSshChildCount()).toBe(0);
+  });
+
+  it('gives ssh\'s own diagnosis before the script runs, and a lost connection after', async () => {
+    const refused = start('look');
+    refused.ssh.stderr.write('me@devbox: Permission denied (publickey).\r\n');
+    refused.ssh.end(255);
+    expect(await refused.result).toMatchObject({ ok: false, failure: { code: 'authRefused', step: 'look', action: expect.stringContaining('ssh devbox') } });
+    const noShell = start('look');
+    noShell.ssh.stderr.write('sh: command not found\n');
+    noShell.ssh.end(127);
+    expect(await noShell.result).toMatchObject({ ok: false, failure: { code: 'commandNotFound', message: expect.not.stringContaining('PATH') } });
+    const lost = start('update');
+    lost.ssh.say('begin=1', 'stage=install');
+    await settle();
+    lost.ssh.stderr.write('client_loop: send disconnect: Broken pipe\r\n');
+    lost.ssh.end(255);
+    expect(await lost.result).toMatchObject({ ok: false, failure: { code: 'connectionLost', step: 'install', uncertain: true, detail: expect.stringContaining('Broken pipe') } });
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+const LAUNCHER = '/home/me/.nimbalyst-node/install/nimbalyst-node';
+const LOOKED = { node: '/usr/bin/node', nodeVersion: '22.20.0', nodeSupported: 'yes', npm: '/usr/bin/npm', host: 'notServing', working: 'no' };
+const INSTALLED = { launcher: LAUNCHER, installedVersion: '0.1.0' };
+const INSTALL = { version: '0.1.0', at: 1 };
+const MANAGED = { installed: INSTALL, remoteCommand: [LAUNCHER] };
+
+function routeId(n: number) { return `rh_00000000-0000-4000-8000-00000000000${n}`; }
+
+type Answer = SetupActionResult | 'hold' | { steps: string[]; result: SetupActionResult };
+
+function setupLab(records: Array<Partial<RemoteHostRecord>> = [{}], answers: Partial<Record<string, Answer>> = {}) {
+  const list = createMemoryHostList(records.map((record, i) => ({ routeId: routeId(i), label: 'dev', sshAlias: 'devbox', remoteFolder: '/srv', createdAt: 1, ...record })));
+  const time = clock();
+  const ran: string[] = [];
+  const requests: Array<Parameters<HostSetupDeps['run']>[1]> = [];
+  const published: HostSetupState[] = [];
+  const reconnects: string[] = [];
+  const installs: unknown[] = [];
+  const release: Array<(result: SetupActionResult) => void> = [];
+  const setup = createHostSetup({
+    record: (id) => { const found = list.list().find((r) => r.routeId === id); if (!found) throw new Error('not configured'); return found; },
+    records: () => list.list(),
+    setInstall: (id, change) => { installs.push(change); const { installed: _was, ...record } = list.list().find((r) => r.routeId === id)!; list.put({ ...record, ...(change.command ? { remoteCommand: change.command } : {}), ...(change.installed ? { installed: change.installed } : {}) }); },
+    reconnect: (id) => { reconnects.push(id); },
+    run: (record, request) => {
+      ran.push(request.action === 'start' ? `start ${request.authority}` : request.action);
+      requests.push(request);
+      const answer = answers[request.action];
+      if (answer === 'hold') return new Promise((resolve) => {
+        release.push(resolve);
+        request.signal.addEventListener('abort', () => resolve({ ok: false, facts: {}, failure: { code: 'cancelled', step: 'start', message: 'x' } }));
+      });
+      if (answer && 'steps' in answer) {
+        for (const step of answer.steps) if (step.endsWith(' failed')) request.onStepFailed!(step.split(' ')[0] as 'install'); else request.onStep!(step as 'install');
+        return Promise.resolve(answer.result);
+      }
+      return Promise.resolve(answer ?? { ok: true, facts: request.action === 'look' ? LOOKED : request.action === 'setup' || request.action === 'update' ? INSTALLED : {} });
+    },
+    publish: (state) => { published.push(state); },
+    log: () => {},
+    now: () => 1_000_000,
+    ...time,
+  });
+  cleanups.push(() => setup.close());
+  const view = (status: Record<string, unknown>, n = 0) => { setup.onRouteView({ routeId: routeId(n), status } as unknown as HostView); };
+  const notRunning = { state: 'connecting', attempt: 2, waiting: true, lastFailure: { code: 'hostNotRunning' } };
+  /** One whole connect attempt that finds no host, as a route publishes it. */
+  const outage = async (n = 0) => { view({ state: 'connecting', attempt: 1 }, n); view(notRunning, n); await settle(); };
+  return { list, time, ran, requests, published, reconnects, installs, release, setup, view, notRunning, outage, run: (n = 0) => setup.state(routeId(n)).run };
+}
+
+const failure = (step: HostSetupStepName, code: string, more: { facts?: Record<string, string>; uncertain?: true } = {}): SetupActionResult => ({ ok: false, facts: more.facts ?? {}, failure: { code, step, message: 'why', ...(more.uncertain ? { uncertain: true } : {}) } });
+
+describe('the actions', () => {
+  it('sets up a host, publishes each step and the last lines, then changes the stored command once', async () => {
+    const l = setupLab([{ remoteCommand: ['/opt/typed'], remoteStateDir: '/srv/state' }], { setup: { steps: ['install', 'configure', 'start'], result: { ok: true, facts: INSTALLED } } });
+    const reply = l.setup.act(routeId(0), 'setup', { node: '/opt/node' });
+    expect(reply).toMatchObject({ ok: true, state: { run: { state: 'running', startedBy: 'person', steps: [{ step: 'look', state: 'running' }, { step: 'install', state: 'waiting' }, { step: 'configure' }, { step: 'start' }] } } });
+    // The route itself is untouched until everything has worked.
+    expect(l.list.list()[0].remoteCommand).toEqual(['/opt/typed']);
+    for (let i = 0; i < SETUP_LINES_KEPT + 5; i++) l.requests[0].onLine(`line ${i}`);
+    // Lines wait for one timer; they do not each go to every window.
+    expect(l.published).toHaveLength(1);
+    await settle();
+    expect(l.requests.map((r) => [r.action, r.node, r.packageSpec])).toEqual([['look', '/opt/node', undefined], ['setup', '/opt/node', `@nimbalyst/agent-host@${HOST_PACKAGE_VERSION}`]]);
+    expect(l.published.map((state) => state.run!.steps.find((step) => step.state === 'running')?.step)).toEqual(['look', 'install', 'configure', 'start', undefined]);
+    expect(l.installs).toEqual([{ command: [LAUNCHER], installed: { version: '0.1.0', at: 1_000_000 }, rebuild: true }]);
+    const last = l.published.at(-1)!;
+    expect(last).toMatchObject({ installed: { version: '0.1.0' }, look: { node: { version: '22.20.0' }, working: false }, run: { state: 'done', endedAt: 1_000_000 }, interruptsTurns: { update: true, setup: false } });
+    expect(last.run!.steps.every((step) => step.state === 'done')).toBe(true);
+    expect(last.run!.lines).toHaveLength(SETUP_LINES_KEPT);
+    expect(last.run!.lines.at(-1)).toBe(`line ${SETUP_LINES_KEPT + 4}`);
+    expect(l.time.pending()).toEqual([]);
+  });
+
+  it.each([
+    ['noNode', { host: 'unknown' }, undefined, /no Node on the PATH ssh commands get/],
+    ['nodeNotUsable', { host: 'unknown' }, '/opt/node', /\/opt\/node did not run as Node/],
+    ['nodeTooOld', { ...LOOKED, nodeVersion: '18.20.4', nodeSupported: 'no' }, undefined, /Node 18\.20\.4 at \/usr\/bin\/node/],
+    ['noNpm', { node: '/usr/bin/node', nodeVersion: '22.20.0', nodeSupported: 'yes' }, undefined, /no npm/],
+  ])('stops after looking: %s', async (code, facts, node, message) => {
+    const l = setupLab([{}], { look: { ok: true, facts: facts as unknown as Record<string, string> } });
+    l.setup.act(routeId(0), 'setup', node ? { node } : {});
+    await settle();
+    expect(l.ran).toEqual(['look']);
+    expect(l.run()).toMatchObject({ state: 'failed', failure: { code, step: 'look', message: expect.stringMatching(message) }, steps: [{ state: 'failed' }, { state: 'waiting' }, { state: 'waiting' }, { state: 'waiting' }] });
+    expect(l.installs).toEqual([]);
+  });
+
+  it('changes nothing when a setup fails, is cut off, or does not say where it installed, and does not try again by itself', async () => {
+    for (const [setup, state] of [
+      [failure('start', 'hostDidNotStart', { facts: INSTALLED }), 'failed'],
+      [failure('install', 'stepSilent', { uncertain: true }), 'uncertain'],
+      [{ ok: true as const, facts: { launcher: 'relative/install/nimbalyst-node', installedVersion: '0.1.0' } }, 'failed'],
+    ] as const) {
+      const l = setupLab([{}], { setup });
+      l.setup.act(routeId(0), 'setup');
+      await settle();
+      expect(l.run()).toMatchObject({ state });
+      expect(l.run()!.steps.some((step) => step.state === state)).toBe(true);
+      expect(l.installs).toEqual([]);
+      expect(l.time.pending()).toEqual([]);
+      expect(l.ran).toEqual(['look', 'setup']);
+    }
+  });
+
+  it('answers busy for this entry\'s own action and a node that is no path; what another entry is doing is for the machine to say', async () => {
+    const l = setupLab([{}, {}], { look: 'hold', update: failure('install', 'busy') });
+    expect(l.setup.act(routeId(0), 'setup', { node: 'node' })).toMatchObject({ ok: false, reason: 'invalidInput' });
+    expect(l.setup.act(routeId(0), 'setup')).toMatchObject({ ok: true });
+    expect(l.setup.act(routeId(0), 'uninstall')).toMatchObject({ ok: false, reason: 'busy' });
+    // This entry never ran Set up, and asks all the same.
+    expect(l.setup.act(routeId(1), 'update')).toMatchObject({ ok: true });
+    await settle();
+    expect(l.run(1)).toMatchObject({ state: 'failed', failure: { code: 'busy' } });
+    // Removing the route ends its run, and nothing is published for it.
+    l.setup.onRouteRemoved(routeId(0));
+    l.list.remove(routeId(0));
+    const count = l.published.length;
+    await settle();
+    expect(l.published).toHaveLength(count);
+    expect(l.installs).toEqual([]);
+  });
+
+  it('records what an update installed even when the host then does not start, and never changes a command by it', async () => {
+    const updated = { ok: true as const, facts: { ...INSTALLED, installedVersion: '0.2.0' } };
+    const l = setupLab([MANAGED, { remoteCommand: ['/opt/typed'] }], { update: { ...failure('start', 'hostDidNotStart'), facts: updated.facts } });
+    l.setup.act(routeId(0), 'update');
+    await settle();
+    expect(l.run()).toMatchObject({ state: 'failed', failure: { code: 'hostDidNotStart' }, steps: [{ step: 'install' }, { step: 'stop' }, { step: 'start', state: 'failed' }] });
+    l.setup.act(routeId(1), 'update');
+    await settle();
+    expect(l.installs).toEqual([{ installed: { version: '0.2.0', at: 1_000_000 }, rebuild: true }, { installed: null, rebuild: true }]);
+    expect(l.list.list().map((record) => record.remoteCommand)).toEqual([[LAUNCHER], ['/opt/typed']]);
+  });
+
+  it('shows an update that could not replace the program and the start of what was there, connects again, and keeps that failure on the card', async () => {
+    const l = setupLab([MANAGED], { update: { steps: ['install', 'stop', 'install failed', 'start'], result: failure('install', 'stepFailed') } });
+    l.setup.act(routeId(0), 'update');
+    await settle();
+    expect(l.run()).toMatchObject({ state: 'failed', failure: { code: 'stepFailed', step: 'install' }, steps: [{ step: 'install', state: 'failed' }, { step: 'stop', state: 'done' }, { step: 'start', state: 'done' }] });
+    expect(l.reconnects).toEqual([routeId(0)]);
+    expect(l.installs).toEqual([]);
+    await l.outage();
+    expect(l.ran).toEqual(['update']);
+  });
+
+  it('leaves the connection alone when an update\'s install failed, and the next outage still has its start', async () => {
+    const l = setupLab([MANAGED], { update: failure('install', 'npmFailed') });
+    l.view({ state: 'ready' });
+    l.setup.act(routeId(0), 'update');
+    await settle();
+    expect(l.run()).toMatchObject({ state: 'failed', steps: [{ step: 'install', state: 'failed' }, { step: 'stop', state: 'waiting' }, { step: 'start', state: 'waiting' }] });
+    expect(l.reconnects).toEqual([]);
+    expect(l.installs).toEqual([]);
+    await l.outage();
+    expect(l.ran).toEqual(['update', 'start connect']);
+  });
+
+  it('says which agents are not installed, in the run and in the look, and calls it done', async () => {
+    const facts = { ...INSTALLED, missingAgents: 'Claude, Codex' };
+    const l = setupLab([{}], { look: { ok: true, facts: { ...LOOKED, missingAgents: 'Codex' } }, setup: { ok: true, facts } });
+    l.setup.act(routeId(0), 'setup');
+    await settle();
+    expect(l.run()).toMatchObject({ state: 'done', missingAgents: ['Claude', 'Codex'] });
+    expect(l.setup.state(routeId(0)).look).toMatchObject({ missingAgents: ['Codex'] });
+    l.setup.act(routeId(0), 'uninstall');
+    await settle();
+    expect(l.run()).not.toHaveProperty('missingAgents');
+  });
+
+  it('after an update was cut off, the next attempt may ask for a start; after an uninstall it may not', async () => {
+    for (const [action, asks] of [['update', ['start connect']], ['uninstall', []]] as const) {
+      const l = setupLab([MANAGED], { [action]: failure('stop', 'connectionLost', { uncertain: true }) });
+      l.setup.act(routeId(0), action);
+      await settle();
+      await l.outage();
+      expect(l.ran, action).toEqual([action, ...asks]);
+    }
+  });
+
+  it('forgets the install after an uninstall and leaves the command', async () => {
+    const l = setupLab([MANAGED]);
+    l.setup.act(routeId(0), 'uninstall');
+    await settle();
+    expect(l.installs).toEqual([{ installed: null }]);
+    expect(l.list.list()[0]).toMatchObject({ remoteCommand: [LAUNCHER] });
+    await l.outage();
+    expect(l.ran).toEqual(['uninstall']);
+  });
+});
+
+describe('start on connect', () => {
+  it('asks only for an entry whose command is a launcher setup returned, whichever entry ran the setup', async () => {
+    const l = setupLab([MANAGED, { remoteCommand: [LAUNCHER] }, {}, { remoteCommand: ['/opt/typed'] }, { sshAlias: 'other', remoteCommand: [LAUNCHER] }]);
+    for (const n of [2, 3, 4]) await l.outage(n);
+    expect(l.ran).toEqual([]);
+    await l.outage(1);
+    expect(l.ran).toEqual(['start connect']);
+    expect(l.reconnects).toEqual([routeId(1)]);
+    // Starting changes no entry.
+    expect(l.installs).toEqual([]);
+  });
+
+  it('asks once until the route has connected again, whatever the machine answered, and as the person after Retry', async () => {
+    for (const start of [undefined, failure('start', 'startSpent'), failure('start', 'connectionLost', { uncertain: true })]) {
+      const l = setupLab([MANAGED], { ...(start ? { start } : {}) });
+      // Only an attempt that ended and says so counts.
+      l.view(l.notRunning);
+      l.view({ state: 'connecting', attempt: 1, lastFailure: { code: 'hostNotRunning' } });
+      l.view({ state: 'connecting', attempt: 1, waiting: true, lastFailure: { code: 'cannotConnect' } });
+      expect(l.ran).toEqual([]);
+      for (let i = 0; i < 5; i++) await l.outage();
+      l.view({ state: 'connecting', attempt: 9 });
+      l.view({ state: 'unreachable', since: 1, lastFailure: { code: 'hostNotRunning' } });
+      await settle();
+      expect(l.ran).toEqual(['start connect']);
+      expect(l.run()).toMatchObject({ startedBy: 'connect', state: !start ? 'done' : 'uncertain' in (start as { failure: object }).failure ? 'uncertain' : 'failed' });
+
+      l.setup.onRetry(routeId(0));
+      // The route says its old failure again before it attempts.
+      l.view(l.notRunning);
+      await settle();
+      expect(l.ran).toHaveLength(1);
+      await l.outage();
+      await l.outage();
+      expect(l.ran).toEqual(['start connect', 'start person']);
+      l.view({ state: 'ready' });
+      await l.outage();
+      expect(l.ran).toEqual(['start connect', 'start person', 'start connect']);
+    }
+  });
+
+  it('asks again at the next attempt while the machine is busy, still as the person after Retry, since busy started nothing', async () => {
+    const answers: Record<string, Answer> = { start: failure('start', 'busy') };
+    const l = setupLab([MANAGED], answers);
+    // As after an update was cut off: its helper is still ending npm there.
+    await l.outage();
+    await l.outage();
+    expect(l.ran).toEqual(['start connect', 'start connect']);
+    l.setup.onRetry(routeId(0));
+    await l.outage();
+    answers.start = failure('start', 'startSpent');
+    await l.outage();
+    await l.outage();
+    expect(l.ran.slice(2)).toEqual(['start person', 'start person']);
+  });
+
+  it('lets a start already under way finish before what the person asks for, and starts nothing during an action', async () => {
+    const l = setupLab([MANAGED], { start: 'hold', update: 'hold' });
+    await l.outage();
+    expect(l.setup.act(routeId(0), 'update')).toMatchObject({ ok: true, state: { run: { action: 'update', startedBy: 'person', lines: [expect.stringContaining('Waiting')] } } });
+    await settle();
+    expect(l.ran).toEqual(['start connect']);
+    expect(l.requests[0].signal.aborted).toBe(false);
+    l.release[0]({ ok: true, facts: {} });
+    await settle();
+    expect(l.ran).toEqual(['start connect', 'update']);
+    // The host an update stopped is not an outage.
+    await l.outage();
+    expect(l.ran).toHaveLength(2);
+    expect(l.run()).toMatchObject({ action: 'update', state: 'running' });
+    // Quitting ends it, changes no route and leaves no timer.
+    l.setup.close();
+    await settle();
+    expect(l.installs).toEqual([]);
+    expect(l.time.pending()).toEqual([]);
+  });
+});
+
+describe('the stored note', () => {
+  it('survives a read, and a malformed one is no note rather than a lost host', () => {
+    const record = { routeId: routeId(0), label: 'dev', sshAlias: 'devbox', remoteFolder: '/srv', createdAt: 1 };
+    expect(validRecords([{ ...record, installed: { ...INSTALL, extra: 1 } }])).toEqual([{ ...record, installed: INSTALL }]);
+    expect(validRecords([{ ...record, installed: 'yes' }])).toEqual([record]);
+  });
+});
