@@ -34,6 +34,8 @@ The last command runs in the foreground until you stop it; leave it running. The
 
 The host uses the sign-in stored for your user on that machine. If you already use `claude` or `codex` there as the same user, there is nothing to do.
 
+The user that counts is the one the desktop's `ssh` command runs as, which `ssh <destination> whoami` prints. On some machines an interactive login becomes a different user (a profile that switches to root, for example). Start the host and sign in as the user that command prints; `ssh -t <destination> <program>` runs a program as that user with a terminal attached.
+
 If not, the programs the host installed can sign in. They are not on your `PATH`, so find them (shown for an npm install):
 
 ```sh
@@ -42,6 +44,8 @@ ls "$(npm root -g)"/@nimbalyst/agent-host/node_modules/@openai/codex-*/vendor/*/
 ```
 
 Run the first one and type `/login`. Run the second one with `login`, or `login --device-auth` on a machine with no browser. Until an agent is signed in, a session on the host ends with that agent's own sign-in error.
+
+On Linux, Codex logs an error at the start of a turn when `bubblewrap` is not installed (it uses it for its sandbox). The turn still completed without it on the Alpine machine below; install `bubblewrap` with your package manager to give Codex what it asks for.
 
 `~/.nimbalyst-node` is the default state directory. It must be owned by you and not writable by group or others. To use another one, pass `--state-dir <dir>`.
 
@@ -103,8 +107,11 @@ What has and has not been run:
 
 - macOS on Apple silicon: installed from the packed package with npm and with pnpm, started, and answered a client through `nimbalyst-node bridge`, the command the desktop runs over SSH.
 - Alpine Linux (musl) on arm64: installed with npm and passed the same checks.
-- Glibc Linux and Intel Macs: not run yet.
-- SSH: the desktop connected to the Alpine host over a real SSH connection, registered a folder and started a session, which ended with Claude Code's sign-in error because nobody had signed in there. A turn that an agent answers has not been run over SSH yet; the desktop has run those only with a host on the same machine, through a stand-in for `ssh`. Signing in with the installed programs as described above has not been run either.
+- Glibc Linux on x64 and arm64, and an Intel Mac: installed with npm and with pnpm and passed the same checks on GitHub's runners.
+- SSH: the desktop connected to the Alpine host over a real SSH connection and registered a folder. A Claude Code session started from the desktop was answered, and the reply arrived in the desktop's copy of the session. After the host was stopped and started again, the desktop reconnected by itself and the sessions were still there.
+- Codex over SSH: Codex answered on the host and its reply reached the desktop, but the desktop's copy of the session held only the prompt. That is a desktop bug, not yet fixed.
+- Signing in with the installed programs, as described above, was done on the Alpine host for both agents.
+- Not run: the desktop app as released (the runs above used a development build), a question or plan approval over SSH, and a machine that needs the Host command field.
 - Windows as a host: not supported.
 
 ### How it works
