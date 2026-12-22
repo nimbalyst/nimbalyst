@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- An agent can ask an agent in another project a question and get its answer back. Choose which projects may ask in the asked project's Settings > Project Permissions. Not available for OpenCode sessions.
 
 ### Changed
 <!-- Changes to existing functionality go here -->

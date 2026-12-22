@@ -48,6 +48,8 @@ export abstract class BaseAgentProvider extends BaseAIProvider {
     'mcp__nimbalyst-host__send_prompt',
     'mcp__nimbalyst-host__notify_user',
     'mcp__nimbalyst-host__respond_to_prompt',
+    'mcp__nimbalyst-host__list_askable_projects',
+    'mcp__nimbalyst-host__ask_project',
     'mcp__nimbalyst-host__get_session_summary',
     'mcp__nimbalyst-host__get_workstream_overview',
     'mcp__nimbalyst-host__list_recent_sessions',

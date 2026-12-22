@@ -129,6 +129,7 @@ import {
   dispatchSessionContextTool,
 } from "./sessionContextServer";
 import { META_AGENT_TOOL_DEFS, dispatchMetaAgentTool } from "./metaAgentServer";
+import { PROJECT_ASK_TOOL_DEFS, PROJECT_ASK_TOOL_NAMES, dispatchProjectAskTool, mayAskProjects } from "./projectAskTools";
 import {
   buildSessionMetaToolSchemas,
   dispatchSessionMetaTool,
@@ -465,6 +466,7 @@ export function createSharedMcpServer(
       ...settingsToolSchemas,
       ...SESSION_CONTEXT_TOOL_SCHEMAS,
       ...META_AGENT_TOOL_DEFS,
+      ...(mayAskProjects(principal) ? PROJECT_ASK_TOOL_DEFS : []),
       ...sessionMetaSchemas,
     ];
   }
@@ -826,6 +828,9 @@ export function createSharedMcpServer(
               args
             );
             return { content: [{ type: "text", text }], isError: false };
+          }
+          if (PROJECT_ASK_TOOL_NAMES.has(toolName)) {
+            return dispatchProjectAskTool(toolName, args, principal);
           }
           if (toolName === "update_session_meta") {
             return dispatchSessionMetaTool(name, args, sessionId ?? "");

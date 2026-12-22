@@ -24,6 +24,7 @@ vi.mock('../tools/interactiveToolHandlers', async (importOriginal) => ({
 }));
 
 import { McpConfigService, type McpConfigServiceDeps } from '@nimbalyst/runtime/ai/server/services/McpConfigService';
+import { setProjectAskTools } from '../projectAskTools';
 import { generateMcpAuthToken, mintMcpToken } from '../mcpAuth';
 import { shutdownHttpServer, startMcpHttpServer } from '../httpServer';
 import { shutdownExtensionDevServer, startExtensionDevServer } from '../extensionDevServer';
@@ -160,6 +161,40 @@ describe('who the unified server says is calling', () => {
     for (const workspacePath of [OWN, OTHER]) {
       expect((await send(launchToken, mcp({ workspacePath }), { body: initialize })).status).toBe(200);
       expect((await send(launchToken, mcp({ workspacePath }, devPort), { body: initialize })).status).toBe(200);
+    }
+  });
+});
+
+describe('ask_project', () => {
+  const call = async (token: string, method: string, params: object = {}) => {
+    const url = mcp({ workspacePath: OWN, sessionId: 'mine' });
+    const transport = (await send(token, url, { body: initialize })).headers.get('mcp-session-id')!;
+    const text = await (await send(token, url, { transport, body: { jsonrpc: '2.0', id: 2, method, params } })).text();
+    return JSON.parse(/data: (.*)/.exec(text)?.[1] ?? text);
+  };
+  const askArgs = { name: 'ask_project', arguments: { project: OTHER, question: 'How?' } };
+  const project = () => mintMcpToken({ sessionId: 'mine', workspacePath: OWN, sharedRegistration: true })!;
+
+  it('is offered only to a caller whose own session the token proves', async () => {
+    const offered = async (token: string) =>
+      (await call(token, 'tools/list')).result.tools.map((tool: { name: string }) => tool.name).filter((name: string) => /ask/.test(name));
+    expect((await offered(sessionToken())).sort()).toEqual(['ask_project', 'list_askable_projects']);
+    expect(await offered(launchToken)).toEqual([]);
+    expect(await offered(project())).toEqual([]);
+  });
+
+  it('acts as the session in the token, and refuses a caller that only claims one', async () => {
+    const ask = vi.fn(async (principal: { kind?: string } | undefined) => {
+      if (principal?.kind !== 'session') throw new Error('not verified');
+      return { requestId: 'r1', project: OTHER };
+    });
+    setProjectAskTools({ ask, listAskable: vi.fn(async () => []) });
+    const accepted = await call(sessionToken(), 'tools/call', askArgs);
+    expect(accepted.result).toMatchObject({ isError: false });
+    expect(ask).toHaveBeenLastCalledWith({ kind: 'session', sessionId: 'mine', workspacePath: OWN }, { project: OTHER, question: 'How?', requestId: undefined });
+    for (const token of [launchToken, project()]) {
+      const refused = await call(token, 'tools/call', askArgs);
+      expect(refused.result).toMatchObject({ isError: true });
     }
   });
 });

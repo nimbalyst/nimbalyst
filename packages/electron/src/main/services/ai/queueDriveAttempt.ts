@@ -48,12 +48,13 @@ export interface QueueDriveAttemptDeps<W> {
 }
 
 /**
- * Only a remote-originated delivery may open a window. Boot recovery must not
+ * Only a remote-originated delivery may open a window, or a question between
+ * projects and its answer (ask_project), which the asked project's user allowed. Boot recovery must not
  * race window restore into a wall of duplicate windows, and a scheduled wakeup
  * keeps its existing "wait until the user opens the project" contract.
  */
 export function allowsAutoOpen(reason: DriveReason): boolean {
-  return reason === 'mobile-control' || reason === 'mobile-index' || reason === 'send-now';
+  return reason === 'mobile-control' || reason === 'mobile-index' || reason === 'send-now' || reason === 'project-ask';
 }
 
 export async function runQueueDriveAttempt<W>(

@@ -31,6 +31,7 @@ export type DriveReason =
   | 'held-report'
   | 'wakeup'
   | 'agent-wake'
+  | 'project-ask'
   | 'restart-continuation'
   | 'safety-sweep'
   | 'drain-follow-up';

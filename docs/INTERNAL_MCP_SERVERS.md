@@ -8,14 +8,14 @@ Nimbalyst runs MCP servers **inside the Electron main process** to provide AI ca
 
 ### Consolidated topology (one port, many endpoints)
 
-A **single unified internal HTTP server** (`httpServer.ts`) hosts every first-party endpoint on one port and one bearer token (Issue #146). Each endpoint is its own `config[name]` to the agent (the SDK namespaces tools by config-key, so `mcp__<server>__<tool>`), with its own load policy. The single source of truth for the layout is `packages/runtime/src/ai/server/services/mcpTopology.ts`; registration is in `McpConfigService.getMcpServersConfig`.
+A **single unified internal HTTP server** (`httpServer.ts`) hosts every first-party endpoint on one port (Issue #146). Each caller authenticates with a bearer token that says who it is; see [Who is calling](#who-is-calling). Each endpoint is its own `config[name]` to the agent (the SDK namespaces tools by config-key, so `mcp__<server>__<tool>`), with its own load policy. The single source of truth for the layout is `packages/runtime/src/ai/server/services/mcpTopology.ts`; registration is in `McpConfigService.getMcpServersConfig`.
 
 Three orthogonal axes (see `mcpTopology.ts`): **server boundary** = the unit of user-meaningful opt-out; **load policy** = eager (`alwaysLoad`) / deferred (surfaced by ToolSearch on intent) / conditional; **transport** = one port, one endpoint path per server.
 
 | Server (config-key) | Endpoint | Load policy | Tools |
 | --- | --- | --- | --- |
 | `nimbalyst` (core) | `/mcp/core` | per-tool eager/deferred | AskUserQuestion, PromptForUserInput, display_to_user, and update_session_meta are always loaded. capture_editor_screenshot, get_session_edited_files, and developer_git_commit_proposal defer through ToolSearch. The endpoint carries the long `tool_timeout_sec` because commit-proposal and user-input calls block on user input. |
-| `nimbalyst-host` | `/mcp/host` | deferred | App config (settings_get_overview, appearance_\*, ai_\*, analytics_set_enabled, features_toggle, extension_set_enabled, sync_set_for_project, workspace_create/open/set_trust); session-context (get_session_summary, get_workstream_\*, list_recent_sessions, schedule_wakeup, update_session_board, update_session_boards); child-session orchestration (create_session, spawn_session, send_prompt, notify_user, respond_to_prompt, get_session_status/result, list_spawned_sessions, list_worktrees, ai_list_models, consume_session_inbox). The settings tools are dropped for the meta-agent profile and the settings kill-switch (`hostExcludeSettings` flag); session-context + meta-agent stay. |
+| `nimbalyst-host` | `/mcp/host` | deferred | App config (settings_get_overview, appearance_\*, ai_\*, analytics_set_enabled, features_toggle, extension_set_enabled, sync_set_for_project, workspace_create/open/set_trust); session-context (get_session_summary, get_workstream_\*, list_recent_sessions, schedule_wakeup, update_session_board, update_session_boards); child-session orchestration (create_session, spawn_session, send_prompt, notify_user, respond_to_prompt, get_session_status/result, list_spawned_sessions, list_worktrees, ai_list_models, consume_session_inbox); questions to other projects (list_askable_projects, ask_project), listed only for a caller with its own session token. The settings tools are dropped for the meta-agent profile and the settings kill-switch (`hostExcludeSettings` flag); session-context + meta-agent stay. |
 | `nimbalyst-trackers` | `/mcp/trackers` | deferred + per-project opt-out | tracker CRUD + config (`tracker_*`). The whole server is omitted when the per-project **Trackers → AI Agent Access** toggle (`trackersEnabled`) is off. |
 | `nimbalyst-situational` | `/mcp/situational` | deferred | voice_agent_speak/stop; collaborative document body and inline-comment tools (`readCollabDoc`, `applyCollabDocEdit`, `readCollabDocComments`, `replyToCollabDocComment`, `createCollabDocComment`); organization-member and resource-sharing reads (`findOrgMembers`, `getResourceSharingStatus`); cross-user feedback drafting (`RequestFeedback`); feedback_anonymize_text/get_environment/open_github_issue. |
 | `nimbalyst-<ext>` (one per extension) | `/mcp/ext/<id>` | deferred | Each active extension contributes its own server (`nimbalyst-excalidraw`, `nimbalyst-slides`, …) so the extension long-tail leaves the eager path. Surfaced by ToolSearch on intent — creation flows work with no file open. |
@@ -80,6 +80,36 @@ Settings writes route through `SettingsControlService` (allow-list, deny-list fo
 3. **Workspace Context**: Workspace paths are passed via query parameters
 4. **IPC Bridge**: Services coordinate with renderer via IPC handlers
 5. **SSE Transport**: MCP protocol uses Server-Sent Events over HTTP
+
+### Who is calling
+
+`mcpAuth.ts` turns the bearer token into a principal, and `mcpConnectionIdentity.ts` derives the session and project from it. The `sessionId` and `workspacePath` in the URL may agree with the token but cannot override it: a mismatch is a 403. Worktrees and other spellings of the same folder count as the same project. Each transport remembers the principal that opened it and refuses requests from any other.
+
+| Principal | Token | Who holds it | What it proves |
+| --- | --- | --- | --- |
+| `session` | Session ID and project path, signed with the launch token | Every provider that builds its MCP configuration per session, the Claude CLI permission hook, and the extension-dev server entry | One agent session in one project |
+| `workspace` | Project path, signed with the launch token | OpenCode, whose shared server keeps one registration per server name and directory | One project. The session is still a claim, checked to belong to that project |
+| `app` | The launch token itself | The `nim` CLI and Nimbalyst's own processes | A process the user started. Session and project are both claims |
+
+Tokens are minted by `mintMcpToken`, are not stored, and stop working when Nimbalyst restarts. Never put the launch token in a configuration, environment variable or hook handed to an agent.
+
+### Changing another project's trust
+
+`workspace_set_trust` on the caller's own project works as it always has. For any other project, `SettingsControlService` asks the user first through `requestHostConfirmation`, in every permission mode, and refuses when there is no session to ask in. The card expires after 10 minutes. An answer that arrives after the tool call has ended changes nothing.
+
+### Questions between projects
+
+`ask_project` starts a top-level session in another project and returns a `requestId` at once. The final response of that turn arrives later as a message in the asking session.
+
+- **Permission.** The asked project's user lists the projects that may ask it in Project Permissions. The list is `agentInboundProjects` in that project's workspace state, one direction per entry, empty by default, and no agent tool writes it. The permission and the project's trust are checked on every question, and the permission again before an answer is sent.
+- **What the permission is not.** It is not a sandbox. The new session runs under the asked project's own trust and permission mode, so a question can lead it to do anything an agent there can do.
+- **What goes back.** Only the final response of a turn that a question started. Turns the asked project's user starts in the same session are not sent, though a later answer can draw on them; the session shows a notice that says so.
+- **Follow-ups.** Pass the `requestId`. Only the session that asked first may do this. A follow-up waits for the current turn and is never merged with other queued prompts.
+- **Limits.** Three unanswered questions and 20 an hour per asking session, follow-ups included. The hourly count is kept in memory. A session started by a question, and any session it spawns, cannot ask.
+- **Windows.** The question opens the asked project when no window has it, and the answer opens the asking project (drive reason `project-ask`).
+- **Who can call it.** Only a `session` principal, so not the `nim` CLI and not OpenCode.
+
+The service is `services/projectAsk/ProjectAskService.ts`. Its state is `projectAsk` in the asked session's metadata.
 
 ### Collaborative document comments
 
@@ -522,6 +552,7 @@ app.whenReady().then(async () => {
 2. **No External Access**: Internal MCP servers should never be exposed to the network
 3. **Validate Input**: Always validate tool parameters before processing
 4. **File Path Validation**: Restrict file operations to allowed directories
+5. **Caller Identity**: Take the session and project from the connection's principal, never from tool arguments
 
 ### Error Handling
 

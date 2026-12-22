@@ -153,6 +153,8 @@ describe('runQueueDriveAttempt', () => {
   it('only lets a remote-originated delivery open a window', () => {
     expect(allowsAutoOpen('mobile-control')).toBe(true);
     expect(allowsAutoOpen('mobile-index')).toBe(true);
+    expect(allowsAutoOpen('project-ask')).toBe(true);
+    expect(allowsAutoOpen('meta-agent')).toBe(false);
     // Boot recovery would race window restore; a wakeup keeps its existing
     // "wait for the user to open the project" contract.
     expect(allowsAutoOpen('boot-recovery')).toBe(false);

@@ -230,6 +230,7 @@ import { recoverPendingSubmissionsOnBoot } from './services/ai/pendingSubmission
 import { takeLateAnswersForRunningTurn } from './services/ai/requestUserInputOrphanedAnswer';
 import { ExtensionDevService } from './services/ExtensionDevService';
 import { MetaAgentService } from './services/MetaAgentService';
+import { startProjectAskService } from './services/projectAsk/startProjectAskService';
 import { notificationService } from './services/NotificationService';
 // SuperLoopProgressService import removed - server disabled (leaking into non-super-loop sessions)
 import { registerMockupHandlers } from './ipc/MockupHandlers';
@@ -2928,6 +2929,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     } catch (error) {
         logger.mcp.error('Failed to start meta-agent MCP server:', error);
     }
+    startProjectAskService(aiService);
 
     // Start session wakeup scheduler (persistent scheduled re-invocations)
     try {

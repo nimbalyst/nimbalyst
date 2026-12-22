@@ -153,6 +153,9 @@ function contextFitsHead(head: CoalescibleQueuedPrompt, row: CoalescibleQueuedPr
 }
 
 function canMerge(prompt: CoalescibleQueuedPrompt): boolean {
+  // The response to a question from another project is sent to that project, so
+  // its turn must not also be answering someone else.
+  if (prompt.documentContext?.promptProvenance?.origin === 'project-question') return false;
   return authorOf(prompt) !== null && !isSlashCommand(prompt);
 }
 

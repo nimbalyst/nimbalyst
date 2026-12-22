@@ -106,6 +106,8 @@ export type PromptProvenanceOrigin =
   | 'composer'
   | 'session-orchestration'
   | 'child-session-update'
+  | 'project-question'
+  | 'project-answer'
   | 'mobile'
   | 'automation'
   | 'extension-widget'

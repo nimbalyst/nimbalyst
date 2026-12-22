@@ -47,6 +47,7 @@ export const INTERNAL_MCP_TOOLS: readonly string[] = [
   'mcp__nimbalyst-host__get_workstream_overview',
   'mcp__nimbalyst-host__list_recent_sessions',
   'mcp__nimbalyst-host__get_workstream_edited_files',
+  'mcp__nimbalyst-host__list_askable_projects',
   // Run Manager (built-in developer-mode extension, server `nimbalyst-run`).
   // These act only on targets already in the project's `.nimbalyst/run.json`.
   // `run_configure` is deliberately absent: it defines a command that will

@@ -290,6 +290,17 @@ describe('queuedPromptDispatcher', () => {
     expect(sender([row('1', 's1'), row('2', 's2')])).toEqual({ actor: 'agent', origin: 'session-orchestration' });
   });
 
+  // Its final response goes back to the asking project, so a turn it shares
+  // would send that project a reply to somebody else's message too.
+  it('gives a question from another project a turn of its own, labeled with that project', () => {
+    const row = (id: string, provenance: Record<string, unknown>) => ({ id, prompt: `from ${id}`, documentContext: { promptProvenance: provenance } as any });
+    const question = row('q', { actor: 'agent', origin: 'project-question', originSessionId: 'asker-id', originProjectName: 'website' });
+    const human = row('h', { actor: 'human', origin: 'composer' });
+    expect(selectCoalescibleRun([question, human])).toEqual([question]);
+    expect(selectCoalescibleRun([human, question])).toEqual([human]);
+    expect(mergeClaimedRun([question], () => 'Asker').prompt).toMatch(/^\[\d\d:\d\d · session: Asker \(asker-id\) in project website\]\nfrom q$/);
+  });
+
   describe('queued prompt coalescing', () => {
     const agentPrompt = (
       id: string,

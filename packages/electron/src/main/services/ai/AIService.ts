@@ -962,7 +962,7 @@ export class AIService {
   /**
    * Check if a provider is enabled for a workspace, considering project-level overrides.
    */
-  private isProviderEnabledForWorkspace(provider: string, workspacePath?: string): boolean {
+  public isProviderEnabledForWorkspace(provider: string, workspacePath?: string): boolean {
     // A deprecated provider cannot be turned on, globally or per project.
     if (isDeprecatedProvider(provider)) return false;
     const providerSettings = this.getSettingsStore().get('providerSettings', {}) as any;
