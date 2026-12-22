@@ -3674,8 +3674,14 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     input: any,
     options: { signal: AbortSignal; toolUseID?: string },
   ): Promise<{ behavior: 'allow' | 'deny'; updatedInput?: any; message?: string }> {
-    // If not in planning mode, allow immediately (no confirmation needed)
-    if (this.currentMode !== 'planning') {
+    // If not in planning mode, allow immediately (no confirmation needed).
+    // Not on a host: the CLI enters plan mode for EnterPlanMode without calling
+    // canUseTool, so `currentMode` can still read agent here, and it refuses
+    // ExitPlanMode outside plan mode before asking. On a host this ask is the
+    // proof the CLI is planning, and the plan goes to the person: a host allows
+    // every tool, but questions and plan approvals still reach whoever is
+    // connected. The desktop path is unchanged.
+    if (this.currentMode !== 'planning' && !this.decisionSink) {
       return { behavior: 'allow', updatedInput: input };
     }
 

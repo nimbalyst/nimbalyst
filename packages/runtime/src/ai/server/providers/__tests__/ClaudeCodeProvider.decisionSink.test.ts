@@ -119,6 +119,31 @@ describe('ClaudeCodeProvider with a host decision sink', () => {
     expect(decisionRowsWrittenByProvider(logAgentMessage)).toBe(0);
   });
 
+  // Observed on a real host: the CLI accepts EnterPlanMode without calling
+  // canUseTool (it reports the switch only as a `system/status` frame with
+  // `permissionMode: 'plan'`), and refuses ExitPlanMode outside plan mode before
+  // asking. So the provider's own mode still reads agent when the CLI asks
+  // about ExitPlanMode, and that ask is the proof the CLI is planning.
+  it('raises a plan approval when the agent entered plan mode itself and the provider still reads agent, and waits for it', async () => {
+    const { broker, provider, canUseTool, opened } = hostProvider();
+    (provider as any).currentMode = 'agent';
+    const input = { plan: 'print hello\n', planFilePath: '/proj/nimbalyst-local/plans/p.md' };
+
+    const waiting = opened();
+    let settled = false;
+    const result = canUseTool('ExitPlanMode', input, { signal: new AbortController().signal, toolUseID: 'toolu_self' });
+    void result.then(() => { settled = true; });
+    expect(await waiting).toBe('toolu_self');
+    expect(broker.listOpen(SESSION)).toMatchObject([{ decisionId: 'toolu_self', kind: 'exitPlanMode', request: input }]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+
+    await broker.answerDecision({ sessionId: SESSION, decisionId: 'toolu_self', answerId: 'a', answer: { type: 'answer', value: { approved: true } } });
+    expect(await result).toEqual({ behavior: 'allow', updatedInput: input });
+    expect((provider as any).currentMode).toBe('agent');
+    expect(rowOf('toolu_self')).toMatchObject({ state: 'answered' });
+  });
+
   it('closes the decision as cancelled and denies when the turn aborts mid-wait', async () => {
     const { broker, provider, canUseTool, opened } = hostProvider();
     const controller = new AbortController();
@@ -381,5 +406,17 @@ describe('ClaudeCodeProvider with no decision sink (the desktop path, pinned)', 
     provider.resolveExitPlanModeConfirmation('toolu_e', { approved: true }, SESSION);
     expect(await result).toEqual({ behavior: 'allow', updatedInput: input });
     expect(JSON.parse(logAgentMessage.mock.calls[1][3] as string)).toMatchObject({ type: 'exit_plan_mode_response', requestId: 'toolu_e', approved: true });
+  });
+
+  // Unchanged on purpose in this round: the desktop still allows an ExitPlanMode
+  // at once when its own mode reads agent, which is what it reads when the agent
+  // entered plan mode itself. Pinned so a change to the desktop is deliberate.
+  it('ExitPlanMode while the provider reads agent is still allowed at once with no request row or event', async () => {
+    const { provider, logAgentMessage, emit, canUseTool } = desktopProvider();
+    (provider as any).currentMode = 'agent';
+    const input = { plan: '# Plan', planFilePath: '/proj/plan.md' };
+    expect(await canUseTool('ExitPlanMode', input, { signal: new AbortController().signal, toolUseID: 'toolu_f' })).toEqual({ behavior: 'allow', updatedInput: input });
+    expect(logAgentMessage).not.toHaveBeenCalled();
+    expect(emit.mock.calls.map((c) => c[0])).not.toContain('exitPlanMode:confirm');
   });
 });

@@ -1,5 +1,8 @@
 // @vitest-environment node
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
@@ -23,12 +26,14 @@ const { handlers, sandbox, host, load, electronApp } = vi.hoisted(() => ({
   },
   // How many times the host service was asked for.
   load: { loads: 0 },
-  electronApp: { isPackaged: false },
+  electronApp: { isPackaged: false, userData: '', getPath: (_name: string) => electronApp.userData },
   host: {
-    watch: vi.fn((_key: string, _watcher: string, listener: (snapshot: unknown) => void) => { host.listener = listener; return () => { host.unwatched += 1; }; }),
+    watch: vi.fn((_key: string, _watcher: string, listener: (snapshot: unknown) => void, onClosed?: () => void) => { host.listener = listener; host.onClosed = onClosed ?? null; return () => { host.unwatched += 1; }; }),
     submitPrompt: vi.fn(async (_key: string, input: { text: string }) => ({ ok: true, id: 'p-host', result: { promptId: 'p-host', status: 'queued', duplicate: false, text: input.text } })),
     stop: vi.fn(async () => ({ stopped: true, status: 'cancelled' })),
     listener: null as null | ((snapshot: unknown) => void),
+    /** What main calls when it ends the watch itself (route removal). */
+    onClosed: null as null | (() => void),
     unwatched: 0,
   },
 }));
@@ -45,6 +50,8 @@ vi.mock('../service', () => ({
 import { registerRemoteSessionHandlers } from '../../ai/ipc/registerRemoteSessionHandlers';
 import { registerRemoteHostHandlers } from '../registerRemoteHostHandlers';
 import { devSshProgram, setDevSshProgram } from '../devSshProgram';
+import { HostConnectionsError } from '../HostConnections';
+import { HostConnectionLostError, HostStoreWriteError } from '@nimbalyst/runtime/sync/hostSession/hostClient';
 
 class Sender extends EventEmitter {
   readonly id = 7;
@@ -84,14 +91,19 @@ describe('remote-session channels with the host branch', () => {
 
   it('sends a host session to the host service, with snapshots only to the watching window', async () => {
     const sender = new Sender();
-    const key = 'host:host_abc:s-1';
+    const key = 'host:rh_abc:s-1';
     await expect(call('ai:watchRemoteSession', sender, key, '/ignored', 'w-2')).resolves.toEqual({ success: true });
-    expect(host.watch).toHaveBeenCalledWith(key, '7:w-2', expect.any(Function));
+    expect(host.watch).toHaveBeenCalledWith(key, '7:w-2', expect.any(Function), expect.any(Function));
     host.listener!({ session: { id: key } });
     expect(sender.sent).toEqual([['ai:remoteSessionSnapshot', { watchId: 'w-2', snapshot: { session: { id: key } } }]]);
     await expect(call('ai:queueRemotePrompt', sender, key, '/ignored', 'hello', [], { model: 'm', mode: 'agent', effortLevel: 'bogus' })).resolves.toMatchObject({ promptId: 'p-host', ok: true });
     expect(host.submitPrompt).toHaveBeenCalledWith(key, { text: 'hello', options: { model: 'm', mode: 'agent' } });
-    await expect(call('ai:queueRemotePrompt', sender, key, '/ignored', 'with a file', [{ id: 'a' }])).rejects.toThrow(/Attachments/);
+    // Refusals before anything is saved are outcomes the view reads, not throws.
+    await expect(call('ai:queueRemotePrompt', sender, key, '/ignored', 'with a file', [{ id: 'a' }], { promptId: 'p-file' })).resolves.toMatchObject({ ok: false, id: 'p-file', state: 'notSaved', message: expect.stringMatching(/Attachments/) });
+    await expect(call('ai:queueRemotePrompt', sender, key, '/ignored', '   ', [])).resolves.toMatchObject({ ok: false, state: 'notSaved' });
+    // The view's prompt id reaches the service.
+    await call('ai:queueRemotePrompt', sender, key, '/ignored', 'named', [], { promptId: 'p-named' });
+    expect(host.submitPrompt).toHaveBeenLastCalledWith(key, { text: 'named', promptId: 'p-named' });
     await expect(call('ai:cancelRemoteSession', sender, key, '/ignored')).resolves.toEqual({ stopped: true, status: 'cancelled' });
     await call('ai:unwatchRemoteSession', sender, 'w-2');
     expect(host.unwatched).toBe(1);
@@ -102,9 +114,27 @@ describe('remote-session channels with the host branch', () => {
     expect(sandbox.unwatched).toBe(0);
   });
 
+  it('a watch main ended itself (its route removed) is gone: its last publication reaches the window, and nothing is left registered', async () => {
+    const sender = new Sender();
+    await call('ai:watchRemoteSession', sender, 'host:rh_abc:s-4', '/ignored', 'w-5');
+    expect(sender.listenerCount('destroyed')).toBe(1);
+    host.listener!({ session: { id: 'host:rh_abc:s-4' }, host: { removed: true } });
+    host.onClosed!();
+    expect(sender.sent).toHaveLength(1);
+    expect(sender.listenerCount('destroyed')).toBe(0);
+    // The window lets go later, or closes: nothing is called again, and nothing more is sent.
+    const before = host.unwatched;
+    await call('ai:unwatchRemoteSession', sender, 'w-5');
+    sender.destroyed = true;
+    sender.emit('destroyed');
+    host.listener!({ session: { id: 'host:rh_abc:s-4' } });
+    expect(host.unwatched).toBe(before);
+    expect(sender.sent).toHaveLength(1);
+  });
+
   it('ends a host watch when its window is destroyed, once', async () => {
     const sender = new Sender();
-    await call('ai:watchRemoteSession', sender, 'host:host_abc:s-2', '/ignored', 'w-3');
+    await call('ai:watchRemoteSession', sender, 'host:rh_abc:s-2', '/ignored', 'w-3');
     sender.destroyed = true;
     sender.emit('destroyed');
     expect(host.unwatched).toBe(1);
@@ -131,7 +161,7 @@ describe('remote-session channels with the host branch', () => {
   it('leaves nothing subscribed under a watch id reused from a host session for a sandbox session, and the reverse', async () => {
     // Host first, then the sandbox under the same id, then unwatch.
     const one = new Sender();
-    await call('ai:watchRemoteSession', one, 'host:host_abc:s-1', '/ignored', 'w-1');
+    await call('ai:watchRemoteSession', one, 'host:rh_abc:s-1', '/ignored', 'w-1');
     await call('ai:watchRemoteSession', one, 'sandbox-session', '/work', 'w-1');
     expect(host.unwatched).toBe(1);
     await call('ai:unwatchRemoteSession', one, 'w-1');
@@ -141,7 +171,7 @@ describe('remote-session channels with the host branch', () => {
     const two = new Sender();
     (two as { id: number }).id = 8;
     await call('ai:watchRemoteSession', two, 'sandbox-session', '/work', 'w-2');
-    await call('ai:watchRemoteSession', two, 'host:host_abc:s-2', '/ignored', 'w-2');
+    await call('ai:watchRemoteSession', two, 'host:rh_abc:s-2', '/ignored', 'w-2');
     expect(sandbox.unwatched).toBe(2);
     await call('ai:unwatchRemoteSession', two, 'w-2');
     expect(host.unwatched).toBe(2);
@@ -156,18 +186,18 @@ describe('remote-session channels with the host branch', () => {
     // Nothing in a host watch is awaited, so it is registered before its handler returns.
     const closed = new Sender();
     closed.destroyed = true;
-    await expect(call('ai:watchRemoteSession', closed, 'host:host_abc:s-3', '/ignored', 'w-3')).resolves.toEqual({ success: true });
+    await expect(call('ai:watchRemoteSession', closed, 'host:rh_abc:s-3', '/ignored', 'w-3')).resolves.toEqual({ success: true });
     expect(host.watch).not.toHaveBeenCalled();
     expect(closed.listenerCount('destroyed')).toBe(0);
     const sender = new Sender();
-    const watching = call('ai:watchRemoteSession', sender, 'host:host_abc:s-4', '/ignored', 'w-4');
+    const watching = call('ai:watchRemoteSession', sender, 'host:rh_abc:s-4', '/ignored', 'w-4');
     // Registered synchronously: an unwatch sent right behind it, before the handler's promise settles, finds it.
     expect(host.watch).toHaveBeenCalledTimes(1);
     await call('ai:unwatchRemoteSession', sender, 'w-4');
     await watching;
     expect(host.unwatched).toBe(1);
     expect(sender.listenerCount('destroyed')).toBe(0);
-    host.listener!({ session: { id: 'host:host_abc:s-4' } });
+    host.listener!({ session: { id: 'host:rh_abc:s-4' } });
     expect(sender.sent).toEqual([]);
   });
 
@@ -195,5 +225,55 @@ describe('remote-session channels with the host branch', () => {
     (host as unknown as { add: typeof add }).add = add;
     await call('remote-hosts:add', sender, { sshAlias: 'lab', remoteFolder: '/work', sshPath: '/tmp/evil' });
     expect(add).toHaveBeenCalledWith({ sshAlias: 'lab', remoteFolder: '/work' });
+  });
+
+  it('answers an answer or a new session whose save failed with what is true of it, instead of an error the view cannot read', async () => {
+    registerRemoteHostHandlers(false);
+    const sender = new Sender();
+    const h = host as unknown as Record<string, unknown>;
+    const answer = { decisionId: 'd1', answerId: 'a1', answer: { type: 'answer', value: { answers: { Q: 'A' } } }, card: { toolCallId: 'toolu_q', epoch: 'e1' } };
+    h.answerDecision = vi.fn(async () => { throw new HostStoreWriteError('a1', new Error('disk full'), 'unverified'); });
+    await expect(call('remote-hosts:answer-decision', sender, 'host:h:s', answer)).resolves.toMatchObject({ decisionId: 'd1', answerId: 'a1', outcome: 'storeFailed', disposition: 'unverified' });
+    h.answerDecision = vi.fn(async () => { throw new HostConnectionsError('unknownSession', 'gone'); });
+    await expect(call('remote-hosts:answer-decision', sender, 'host:h:s', answer)).resolves.toMatchObject({ outcome: 'notSent', message: 'gone' });
+    h.answerDecision = vi.fn(async () => { throw new HostConnectionLostError({ code: 'closed' } as never); });
+    await expect(call('remote-hosts:answer-decision', sender, 'host:h:s', answer)).resolves.toMatchObject({ outcome: 'connectionClosed' });
+    h.answerDecision = vi.fn(async () => { throw new Error('something else'); });
+    await expect(call('remote-hosts:answer-decision', sender, 'host:h:s', answer)).rejects.toThrow(/something else/);
+    h.answerDecision = vi.fn(async () => ({ decisionId: 'd1', answerId: 'a1', outcome: 'applied', state: 'answered', duplicate: false }));
+    await expect(call('remote-hosts:answer-decision', sender, 'host:h:s', answer)).resolves.toMatchObject({ outcome: 'applied' });
+    expect((h.answerDecision as ReturnType<typeof vi.fn>).mock.calls[0][1]).toMatchObject({ decisionId: 'd1', card: { toolCallId: 'toolu_q', epoch: 'e1' } });
+    // An answer that does not say which card it came from is refused before it reaches the host.
+    const { card: _card, ...withoutCard } = answer;
+    await expect(call('remote-hosts:answer-decision', sender, 'host:h:s', withoutCard)).rejects.toThrow(/card the answer came from/);
+
+    h.createSession = vi.fn(async () => { throw new HostStoreWriteError('r1', new Error('disk full'), 'queued'); });
+    await expect(call('remote-hosts:create-session', sender, 'rh_1', { provider: 'claude-code', requestId: 'r1' })).resolves.toMatchObject({ ok: false, id: 'r1', state: 'queued' });
+    h.createSession = vi.fn(async () => { throw new HostConnectionsError('notReady', 'lab has not been reached yet.'); });
+    await expect(call('remote-hosts:create-session', sender, 'rh_1', { provider: 'claude-code', requestId: 'r2' })).resolves.toMatchObject({ ok: false, id: 'r2', state: 'notSaved' });
+    h.createSession = vi.fn(async () => ({ sessionId: 's9', sessionKey: 'host:h:s9' }));
+    await expect(call('remote-hosts:create-session', sender, 'rh_1', { provider: 'claude-code' })).resolves.toMatchObject({ ok: true, sessionKey: 'host:h:s9' });
+  });
+
+  it('lists no hosts without creating the host service while no host list file exists, and lists them once it does', async () => {
+    registerRemoteHostHandlers(false);
+    const sender = new Sender();
+    const dir = mkdtempSync(join(tmpdir(), 'nimbalyst-remote-hosts-list-'));
+    try {
+      electronApp.userData = dir;
+      await expect(call('remote-hosts:list', sender)).resolves.toEqual([]);
+      expect(load.loads).toBe(0);
+      writeFileSync(join(dir, 'remote-hosts.json'), '{}');
+      const h = host as unknown as Record<string, unknown>;
+      h.list = vi.fn(() => [{ routeId: 'rh_1', label: 'lab' }]);
+      await expect(call('remote-hosts:list', sender)).resolves.toEqual([{ routeId: 'rh_1', label: 'lab' }]);
+      expect(load.loads).toBe(1);
+      // Providers come from the host service for that route.
+      h.listProviders = vi.fn(async () => ({ providers: [{ provider: 'claude-code', installed: true, signIn: 'unknown', checkedAt: 1 }] }));
+      await expect(call('remote-hosts:list-providers', sender, 'rh_1')).resolves.toMatchObject({ providers: [{ provider: 'claude-code' }] });
+      expect(h.listProviders).toHaveBeenCalledWith('rh_1');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

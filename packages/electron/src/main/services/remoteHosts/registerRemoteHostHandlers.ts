@@ -16,8 +16,9 @@ import { app, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { safeHandle } from '../../utils/ipcRegistry';
 import { getHostConnections } from './service';
 import { setDevSshProgram } from './devSshProgram';
+import { hostListExists } from './lifecycle';
 import type { HostPromptOptions } from '@nimbalyst/collab-protocol';
-import type { AddHostInput, HostSessionSnapshot } from './HostConnections';
+import { answerFailure, requestFailure, type AddHostInput, type HostSessionSnapshot } from './HostConnections';
 
 const EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 
@@ -58,16 +59,18 @@ export async function watchHostSession(event: IpcMainInvokeEvent, sessionKey: st
   // A window already gone gets nothing.
   if (sender.isDestroyed()) return { success: true };
   let ended = false;
-  const unwatch = connections().watch(sessionKey, key, (snapshot: HostSessionSnapshot) => {
-    if (!ended && !sender.isDestroyed()) sender.send('ai:remoteSessionSnapshot', { watchId, snapshot });
-  });
+  let unwatch: (() => void) | null = null;
   const cleanup = () => {
     if (ended) return;
     ended = true;
-    unwatch();
+    unwatch?.();
     if (hostWatches.get(key) === cleanup) hostWatches.delete(key);
     sender.removeListener('destroyed', cleanup);
   };
+  // Main ends the watch itself when its route is removed, right after its last publication: the entry goes now.
+  unwatch = connections().watch(sessionKey, key, (snapshot: HostSessionSnapshot) => {
+    if (!ended && !sender.isDestroyed()) sender.send('ai:remoteSessionSnapshot', { watchId, snapshot });
+  }, cleanup);
   hostWatches.set(key, cleanup);
   sender.once('destroyed', cleanup);
   return { success: true };
@@ -79,17 +82,34 @@ export function unwatchHostSession(event: IpcMainInvokeEvent, watchId: unknown):
   hostWatches.get(`${event.sender.id}:${watchId}`)?.();
 }
 
-/** `ai:queueRemotePrompt` for a `host:` key. The prompt goes to the route's outbox and is on disk before it is sent. */
+/**
+ * `ai:queueRemotePrompt` for a `host:` key. The prompt goes to the route's
+ * outbox and is on disk before it is sent. Every answer is an outcome the
+ * view reads (`HostRequestOutcome`): a refusal before anything was saved
+ * (attachments, empty text, an unknown session) is `notSaved`; a call that
+ * fails in a way that says nothing about what was saved still rejects, and
+ * the view treats it as unknown. `options.promptId` lets the view name the
+ * prompt before the answer arrives, so it can find it in the outbox.
+ */
 export async function queueHostPrompt(sessionKey: string, prompt: unknown, attachments: unknown, options: unknown) {
-  if (Array.isArray(attachments) && attachments.length > 0) throw new Error('Attachments cannot be sent to a remote host yet.');
-  const picked = options && typeof options === 'object' ? options as { model?: unknown; mode?: unknown; effortLevel?: unknown } : {};
+  const picked = options && typeof options === 'object' ? options as { model?: unknown; mode?: unknown; effortLevel?: unknown; promptId?: unknown } : {};
+  const promptId = typeof picked.promptId === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(picked.promptId) ? picked.promptId : undefined;
+  const refuse = (message: string) => ({ ok: false as const, id: promptId ?? '', promptId: promptId ?? '', state: 'notSaved' as const, message });
+  if (Array.isArray(attachments) && attachments.length > 0) return refuse('Attachments cannot be sent to a remote host yet.');
+  if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 100_000) return refuse('Enter a prompt of at most 100,000 characters.');
   const hostOptions: HostPromptOptions = {
     ...(typeof picked.model === 'string' ? { model: picked.model } : {}),
     ...(picked.mode === 'planning' || picked.mode === 'agent' ? { mode: picked.mode as 'planning' | 'agent' } : {}),
     ...(typeof picked.effortLevel === 'string' && EFFORT_LEVELS.has(picked.effortLevel) ? { effortLevel: picked.effortLevel as NonNullable<HostPromptOptions['effortLevel']> } : {}),
   };
-  const outcome = await connections().submitPrompt(sessionKey, { text: requireString(prompt, 'prompt'), ...(Object.keys(hostOptions).length > 0 ? { options: hostOptions } : {}) });
-  return { promptId: outcome.id, ...outcome };
+  try {
+    const outcome = await connections().submitPrompt(sessionKey, { text: prompt, ...(promptId ? { promptId } : {}), ...(Object.keys(hostOptions).length > 0 ? { options: hostOptions } : {}) });
+    return { promptId: outcome.id, ...outcome };
+  } catch (error) {
+    const failure = requestFailure(promptId ?? '', error);
+    if (failure) return { promptId: failure.id, ...failure };
+    throw error;
+  }
 }
 
 /** `ai:cancelRemoteSession` for a `host:` key: stop the running turn. */
@@ -112,34 +132,57 @@ export function registerRemoteHostHandlers(isPackaged: boolean = app.isPackaged)
       ...(typeof input.remoteStateDir === 'string' ? { remoteStateDir: input.remoteStateDir } : {}),
     });
   });
-  safeHandle('remote-hosts:list', async () => connections().list());
+  // Every window's session list asks this once at start. With no host list
+  // file it answers without creating the service, a store or a client.
+  safeHandle('remote-hosts:list', async () => (hostListExists() ? connections().list() : []));
   safeHandle('remote-hosts:status', async (_event, routeId: string) => connections().status(requireString(routeId, 'routeId')));
   safeHandle('remote-hosts:remove', async (_event, routeId: string) => connections().remove(requireString(routeId, 'routeId')));
   safeHandle('remote-hosts:retry', async (_event, routeId: string) => connections().retry(requireString(routeId, 'routeId')));
   safeHandle('remote-hosts:list-sessions', async (_event, routeId: string) => connections().listSessions(requireString(routeId, 'routeId')));
+  safeHandle('remote-hosts:list-providers', async (_event, routeId: string) => connections().listProviders(requireString(routeId, 'routeId')));
   safeHandle('remote-hosts:create-session', async (_event, routeId: string, input: { provider?: unknown; model?: unknown; mode?: unknown; initialPrompt?: unknown; requestId?: unknown }) => {
     const prompt = input?.initialPrompt as { text?: unknown } | undefined;
+    const requestId = typeof input?.requestId === 'string' ? input.requestId : '';
+    // Failures arrive as outcomes, like a prompt's, so a later screen can tell not saved from queued.
     return connections().createSession(requireString(routeId, 'routeId'), {
       provider: requireString(input?.provider, 'provider'),
       ...(typeof input?.model === 'string' ? { model: input.model } : {}),
       ...(input?.mode === 'planning' || input?.mode === 'agent' || input?.mode === 'auto' ? { mode: input.mode } : {}),
       ...(prompt && typeof prompt.text === 'string' && prompt.text.trim() ? { initialPrompt: { text: prompt.text } } : {}),
       ...(typeof input?.requestId === 'string' ? { requestId: input.requestId } : {}),
+    }).then((result) => ({ ok: true as const, ...result }), (error: unknown) => {
+      const failure = requestFailure(requestId, error);
+      if (failure) return failure;
+      throw error;
     });
   });
-  safeHandle('remote-hosts:answer-decision', async (_event, sessionKey: string, input: { decisionId?: unknown; answerId?: unknown; answer?: unknown }) => {
+  safeHandle('remote-hosts:answer-decision', async (_event, sessionKey: string, input: { decisionId?: unknown; answerId?: unknown; answer?: unknown; card?: unknown }) => {
     const answer = input?.answer as { type?: unknown; value?: unknown } | undefined;
     if (!answer || (answer.type !== 'answer' && answer.type !== 'decline')) throw new Error('An answer or a decline is required.');
-    return connections().answerDecision(requireString(sessionKey, 'sessionKey'), {
-      decisionId: requireString(input.decisionId, 'decisionId'),
-      answer: answer.type === 'decline' ? { type: 'decline' } : { type: 'answer', value: answer.value },
-      ...(typeof input.answerId === 'string' ? { answerId: input.answerId } : {}),
-    });
+    const decisionId = requireString(input.decisionId, 'decisionId');
+    const answerId = typeof input.answerId === 'string' ? input.answerId : '';
+    // A window answers from a drawn card; the service checks the card still raised this decision.
+    const card = input.card as { toolCallId?: unknown; epoch?: unknown } | undefined;
+    if (!card || typeof card !== 'object') throw new Error('The card the answer came from is required.');
+    try {
+      return await connections().answerDecision(requireString(sessionKey, 'sessionKey'), {
+        decisionId,
+        answer: answer.type === 'decline' ? { type: 'decline' } : { type: 'answer', value: answer.value },
+        ...(answerId ? { answerId } : {}),
+        card: { toolCallId: requireString(card.toolCallId, 'card.toolCallId'), epoch: requireString(card.epoch, 'card.epoch') },
+      });
+    } catch (error) {
+      // What became of the answer's outbox entry, as an outcome the widget shows.
+      const failure = answerFailure({ decisionId, answerId }, error);
+      if (failure) return failure;
+      throw error;
+    }
   });
   safeHandle('remote-hosts:load-older', async (_event, sessionKey: string, beforeSeq: number) => connections().loadOlder(requireString(sessionKey, 'sessionKey'), beforeSeq));
   safeHandle('remote-hosts:send-again', async (_event, routeId: string, id: string) => connections().sendAgain(requireString(routeId, 'routeId'), requireString(id, 'id')));
   safeHandle('remote-hosts:check-status', async (_event, routeId: string, id: string) => connections().checkStatus(requireString(routeId, 'routeId'), requireString(id, 'id')));
   safeHandle('remote-hosts:outbox', async (_event, routeId: string) => connections().outbox(requireString(routeId, 'routeId')));
+  safeHandle('remote-hosts:refresh-view', async (_event, sessionKey: string) => connections().refreshView(requireString(sessionKey, 'sessionKey')));
   // Development builds only, never registered in a packaged app: an in-memory
   // stand-in for ssh, for checking the route on one machine. Not persisted.
   if (!isPackaged) {

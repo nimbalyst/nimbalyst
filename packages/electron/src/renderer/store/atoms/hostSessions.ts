@@ -1,0 +1,61 @@
+/**
+ * Renderer state for sessions on a remote host (`host:<routeId>:<sessionId>`
+ * keys: each is owned by the route in it). The transcript itself arrives as snapshots in
+ * `remoteSessionSnapshotAtom`; this holds what this window did, which a
+ * snapshot cannot tell it, and the host groups in the session list. All of it
+ * is memory only: the desktop writes nothing about host sessions.
+ */
+
+import { atom, type Getter } from 'jotai';
+import { atomFamily } from '../debug/atomFamilyRegistry';
+import { activeWorkspacePathAtom } from './openProjects';
+import { EMPTY_HOST_INTENTS, type HostIntentsState } from '../../components/UnifiedAI/hostSessionOutbox';
+import type { HostRouteView, HostSessionListState, HostSessionRowData } from '../../components/AgenticCoding/hostGroupView';
+
+/** Prompts this window sent to a host session, per session key (memory only, see `hostSessionOutbox.ts`). */
+export const hostIntentsAtom = atomFamily((_sessionKey: string) => atom<HostIntentsState>(EMPTY_HOST_INTENTS));
+
+/** The configured hosts, in the host list's order. Empty, and never fetched again, when none is configured. */
+export const hostRouteIdsAtom = atom<string[]>([]);
+
+/** One host's label and connection, updated by `remote-hosts:status-changed`. */
+export const hostRouteAtom = atomFamily((_routeId: string) => atom<HostRouteView | null>(null));
+
+/** One host's session list as last fetched. */
+export const hostSessionListAtom = atomFamily((_routeId: string) => atom<HostSessionListState>({ phase: 'loading' }));
+
+/** One host session's row. */
+export const hostSessionItemAtom = atomFamily((_sessionKey: string) => atom<HostSessionRowData | null>(null));
+
+/** Whether a host's group is open in the list (memory only). */
+export const hostGroupExpandedAtom = atomFamily((_routeId: string) => atom<boolean>(true));
+
+/**
+ * The host session shown in Agent mode for a project, or null. Kept apart
+ * from the local selection on purpose: selecting a local session writes its
+ * read state and persists the selection, and neither may happen for a host
+ * session. Selecting a local session clears this.
+ */
+export const selectedHostSessionAtom = atomFamily((_workspacePath: string) => atom<string | null>(null));
+
+/**
+ * The rule for everything that asks which local session the person is
+ * looking at: while a project shows a host session, none. The stored local
+ * selection underneath is untouched, so it is exactly what it was when the
+ * person returns to a local session.
+ */
+export function hostSessionShownIn(get: Getter, workspacePath: string | null): boolean {
+  return !!workspacePath && get(selectedHostSessionAtom(workspacePath)) !== null;
+}
+
+/** `hostSessionShownIn` for the project this window shows. */
+export const hostSessionShownAtom = atom((get) => hostSessionShownIn(get, get(activeWorkspacePathAtom)));
+
+/**
+ * The person asked to see something local in a project that shows a host
+ * session (a tracker link, a feedback result): show the local selection again
+ * first, so what opens is on screen. Writes memory only.
+ */
+export const leaveHostSessionViewAtom = atom(null, (_get, set, workspacePath: string) => {
+  set(selectedHostSessionAtom(workspacePath), null);
+});

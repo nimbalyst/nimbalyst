@@ -19,7 +19,7 @@ import type { LiveDecisionHandle, ProviderAnswer, ProviderClosure } from '@nimba
 import { openDatabase } from '../../../../../../node/src/db/openDatabase';
 import { createNodeSessionStore } from '../../../../../../node/src/store/NodeSessionStore';
 import { createNodeAgentMessagesStore } from '../../../../../../node/src/store/NodeAgentMessagesStore';
-import { createCommitNotifier, withCommitNotifications } from '../../../../../../node/src/serve/hostBackend';
+import { createCommitNotifier, createPromptIdStamps, stampingPromptIds, withCommitNotifications, withPromptIds } from '../../../../../../node/src/serve/hostBackend';
 import { createLocalHost } from '../../../../../../node/src/serve/startLocalHost';
 
 type HostRunTurn = Parameters<typeof createLocalHost>[0]['runTurn'];
@@ -80,11 +80,13 @@ async function startLabIn(directory: string) {
   const db = openDatabase(join(directory, 'nimbalyst.sqlite')).db;
   const sessionStore = createNodeSessionStore(db);
   const commits = createCommitNotifier();
-  const messages = withCommitNotifications(createNodeAgentMessagesStore(db), commits);
+  // The production host's prompt-id stamp, as `startLocalHost` installs it.
+  const promptIds = createPromptIdStamps();
+  const messages = withCommitNotifications(withPromptIds(createNodeAgentMessagesStore(db), promptIds), commits);
   const turns: LabTurn[] = [];
   const questions: LabQuestion[] = [];
 
-  const runTurn: HostRunTurn = async (input) => {
+  const runTurn: HostRunTurn = stampingPromptIds(promptIds, async (input) => {
     const turn: LabTurn = { sessionId: input.sessionId, prompt: input.prompt };
     turns.push(turn);
     let stop!: () => void;
@@ -105,7 +107,7 @@ async function startLabIn(directory: string) {
     await messages.create({ sessionId: input.sessionId, source: 'claude-code', direction: 'output', content: JSON.stringify({ type: 'text', content: `done: ${input.prompt}` }), createdAt: new Date() });
     turn.outcome = wasStopped ? 'stopped' : 'completed';
     return {};
-  };
+  });
 
   let host: ReturnType<typeof createLocalHost>;
   try {

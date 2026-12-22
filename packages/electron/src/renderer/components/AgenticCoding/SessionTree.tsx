@@ -1,3 +1,4 @@
+import { hostSessionShownIn } from '../../store/atoms/hostSessions';
 import React, { useMemo } from 'react';
 import { atom, useAtom, useAtomValue, useStore, type Getter } from 'jotai';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
@@ -187,7 +188,7 @@ export function SessionTreeRow(props: SessionTreeRowHandlers & VisibleSessionTre
   // selection and none of its sessions is open (the empty-workstream state).
   const isSelectedContainer = useAtomValue(
     useMemo(
-      () => atom((get) => isContainer && get(selectedWorkstreamAtom(props.projectPath || row.workspaceId || ''))?.id === row.id),
+      () => atom((get) => isContainer && !hostSessionShownIn(get, props.projectPath || row.workspaceId || '') && get(selectedWorkstreamAtom(props.projectPath || row.workspaceId || ''))?.id === row.id),
       [isContainer, props.projectPath, row.workspaceId, row.id]
     )
   );

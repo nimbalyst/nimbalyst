@@ -27,7 +27,10 @@ import {
   createSqliteCreateRequestDeps,
   createSqliteHostSessionIndex,
   createSqliteTranscriptSource,
+  createPromptIdStamps,
+  stampingPromptIds,
   withCommitNotifications,
+  withPromptIds,
   type CommitNotifier,
 } from './hostBackend.js';
 import { deriveEpoch, resolveHostId } from './hostIdentity.js';
@@ -408,8 +411,10 @@ export async function startLocalHost(options: StartLocalHostOptions): Promise<{ 
     log,
     openNode: async () => {
       const commits = createCommitNotifier();
+      // Host only: each turn's prompt row carries its prompt id (serve and the one-turn command line do not).
+      const promptIds = createPromptIdStamps();
       const node = await NimbalystNode.open(options.config, {
-        decorateAgentMessagesStore: (store) => withCommitNotifications(store, commits),
+        decorateAgentMessagesStore: (store) => withCommitNotifications(withPromptIds(store, promptIds), commits),
       }, { exclusiveDatabase: true });
       return {
         db: node.database,
@@ -419,7 +424,7 @@ export async function startLocalHost(options: StartLocalHostOptions): Promise<{ 
           configuredDeviceId: options.config.sync?.deviceId,
           providers: createLocalHostProviders(options.config, stateDir),
           createSession: (input) => createLocalSessionRow(node.sessionManager, input),
-          runTurn: async (input) => {
+          runTurn: stampingPromptIds(promptIds, async (input) => {
             const result = await node.runTurn({
               sessionId: input.sessionId,
               workspacePath: input.workspacePath,
@@ -431,7 +436,7 @@ export async function startLocalHost(options: StartLocalHostOptions): Promise<{ 
               provider: input.provider,
             });
             return { error: result.error };
-          },
+          }),
           noteInterrupted: writeInterruptedNote,
         },
       };

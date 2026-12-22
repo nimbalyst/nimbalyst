@@ -425,6 +425,12 @@ export interface HostTranscriptEntry {
   source: string;
   direction: string;
   content: string;
+  /**
+   * The row's metadata as stored. A local host's turn stamps `promptId` (the
+   * queued prompt's id) on the input row it writes for that prompt; an
+   * answer given after its turn runs as prompt `decision:<decisionId>`, so a
+   * client can recognise that row exactly. Hosts without the stamp leave it out.
+   */
   metadata?: Record<string, unknown>;
   hidden: boolean;
 }

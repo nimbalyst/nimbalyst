@@ -28,7 +28,7 @@ import { createHostLinePipe, createMemoryPipePair, openClientLinePipe, type Byte
 import { createHostClient, createMemoryHostClientStore, type HostClientEvent } from '@nimbalyst/runtime/sync/hostSession/hostClient';
 import { createNodeSessionStore } from '../store/NodeSessionStore.js';
 import { createNodeAgentMessagesStore } from '../store/NodeAgentMessagesStore.js';
-import { createCommitNotifier, createSqliteTranscriptSource, withCommitNotifications } from '../serve/hostBackend.js';
+import { createCommitNotifier, createPromptIdStamps, createSqliteTranscriptSource, stampingPromptIds, withCommitNotifications, withPromptIds } from '../serve/hostBackend.js';
 import { projectTranscriptRow } from '@nimbalyst/runtime/sync/hostSession/transcriptPages';
 import { execFile, execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -799,6 +799,43 @@ describe('transcript publication', () => {
     expect(await store.retryFailed()).toBe(0);
     expect(sent).toEqual(['orphan']);
     expect(store.failedCount()).toBe(0);
+  });
+});
+
+describe('prompt ids on a local host turn', () => {
+  it('stamps the turn\'s prompt id on its first plain input row only, and nothing outside a turn', async () => {
+    const written: Array<{ sessionId: string; direction: string; metadata?: Record<string, unknown> }> = [];
+    const base = {
+      create: async (message: (typeof written)[number]) => { written.push(message); },
+      createMany: async (messages: (typeof written)) => { written.push(...messages); },
+      list: async () => [],
+    };
+    const stamps = createPromptIdStamps();
+    const store = withPromptIds(base as never, stamps);
+    const row = (sessionId: string, direction: string, metadata?: Record<string, unknown>) => ({ sessionId, source: 'claude-code', direction, content: '{}', ...(metadata ? { metadata } : {}) }) as never;
+    // Outside a turn: written as it was.
+    await store.create(row('s1', 'input'));
+    const turn = stampingPromptIds(stamps, async (input: { sessionId: string; promptId?: string }) => {
+      await store.create(row(input.sessionId, 'input', { deliveredMidTurn: true }));
+      await store.createMany!([row(input.sessionId, 'input', { mode: 'agent' }), row(input.sessionId, 'output'), row(input.sessionId, 'input')]);
+      await store.create(row('s2', 'input'));
+      return {};
+    });
+    await turn({ sessionId: 's1', promptId: 'decision:toolu_1' });
+    // After the turn: written as it was.
+    await store.create(row('s1', 'input'));
+    expect(written.map((m) => m.metadata ?? null)).toEqual([
+      null,
+      { deliveredMidTurn: true },
+      { mode: 'agent', promptId: 'decision:toolu_1' },
+      null,
+      null,
+      null,
+      null,
+    ]);
+    // A turn with no prompt id stamps nothing.
+    await stampingPromptIds(stamps, async () => { await store.create(row('s3', 'input')); return {}; })({ sessionId: 's3' });
+    expect(written.at(-1)!.metadata).toBeUndefined();
   });
 });
 

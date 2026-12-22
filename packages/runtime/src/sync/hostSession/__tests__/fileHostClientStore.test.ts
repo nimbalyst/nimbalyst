@@ -1784,6 +1784,9 @@ describe('what a caller is told after a failed write', () => {
  *       host the desktop was ready on, else the one client.json was bound to,
  *       else the first host client.json is bound to afterwards), and nothing
  *       runs on a host unless client.json is bound to it;
+ *   (i) an id this desktop resolved or failed is never sent or status-read
+ *       again by it, unless the person submitted under that id since (a
+ *       settled leftover whose removal failed is only ever removed);
  *   and a direct read of the store equals client.json or throws, and
  *   client.json is always well formed (envelope, binding, every entry).
  *
@@ -1948,8 +1951,14 @@ async function durabilityExplore(seed: number, steps: number, pin: DPin, parents
     conns.push(conn);
     const types = new Map<string, string>();
     clientPair.host.onFrame((frame) => {
-      const f = frame as unknown as { reqId?: string; type: string };
+      const f = frame as unknown as { reqId?: string; type: string; promptId?: string; answerId?: string; ops?: Array<{ promptId?: string; answerId?: string }> };
       if (f.reqId) types.set(f.reqId, f.type);
+      // (i): what the desktop that owns this connection sends about an id it settled.
+      const sender = currentDesktop();
+      if (sender && sender.gen === waiting.owner) {
+        const about = f.type === 'submitPrompt' ? [f.promptId] : f.type === 'answerDecision' ? [f.answerId] : f.type === 'getOperationStatus' ? (f.ops ?? []).map((op) => op.promptId ?? op.answerId) : [];
+        for (const id of about) if (id && sender.settled.has(id)) violate('settledLeftoverResent', `${f.type} for ${id}, which desktop ${sender.gen} settled`);
+      }
       conn.toHost.send(frame);
     });
     hostPair.client.onFrame((frame) => {
@@ -2053,7 +2062,8 @@ async function durabilityExplore(seed: number, steps: number, pin: DPin, parents
   // The desktop: one store and client at a time over the same directory.
   let generation = 0;
   /** `reached`: the host this desktop's client last became ready on, in this run of it. */
-  let desktop: { gen: number; store: FileHostClientStore; client: HostClient; resolved: Map<string, number>; reached: string | null } | null = null;
+  /** `settled`: ids this desktop resolved or failed, not submitted under since (i). */
+  let desktop: { gen: number; store: FileHostClientStore; client: HostClient; resolved: Map<string, number>; settled: Set<string>; reached: string | null } | null = null;
   const currentDesktop = () => desktop;
   const openDesktop = () => {
     const gen = ++generation;
@@ -2075,9 +2085,10 @@ async function durabilityExplore(seed: number, steps: number, pin: DPin, parents
       onStoreError: (_error, write) => { if (write.id) storeErrorStep.set(write.id, step); },
     });
     const resolved = new Map<string, number>();
-    const me = { gen, store, client, resolved, reached: null as string | null };
+    const me = { gen, store, client, resolved, settled: new Set<string>(), reached: null as string | null };
     client.onEvent((event) => {
       if (event.type === 'status' && event.status.state === 'ready') me.reached = event.status.binding.hostId;
+      if (event.type === 'outboxResolved' || event.type === 'outboxFailed') me.settled.add(event.entry.id);
       // The person sees an entry resolve or fail in the transcript and acts on it no more. An event
       // about an entry holding the intent's text is a claim about that id (c).
       if (event.type === 'outboxResolved' || event.type === 'outboxFailed' || event.type === 'outboxNeedsUser') {
@@ -2251,6 +2262,8 @@ async function durabilityExplore(seed: number, steps: number, pin: DPin, parents
   const mayChange = (id: string) => { const claim = claims.get(id); return !claim || claim.outcome === 'notSaved' || claim.outcome === 'unverified'; };
   const send = (intent: DIntent, id: string, client: HostClient, text = intent.text) => {
     noteWrite(text);
+    // A submission under the id: it may start a new life, which may be sent.
+    desktop?.settled.delete(id);
     return intent.kind === 'prompt'
       ? client.submitPrompt({ sessionId: 's1', text, promptId: id })
       : client.answerDecision({ sessionId: 's1', decisionId: intent.decisionId!, answer: { type: 'answer', value: text }, answerId: id });

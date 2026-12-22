@@ -1143,6 +1143,18 @@ describe('host session operations', () => {
     host.responder.close();
   });
 
+  it('refuses a client prompt id in the range the host keeps for answers, and queues nothing for it', async () => {
+    const { host, c, sessionId } = await hostWithSession();
+    const reply = await c.request({ type: 'submitPrompt', sessionId, epoch: 'm:epoch-1', promptId: 'decision:toolu_1', text: 'hello' });
+    expect(reply).toMatchObject({ ok: false, error: { code: 'invalidRequest', message: expect.stringContaining('decision:') } });
+    expect(host.queue.get('decision:toolu_1')).toBeNull();
+    // Only the prefix is reserved: an id that merely contains it is a prompt like any other.
+    expect(await c.request({ type: 'submitPrompt', sessionId, epoch: 'm:epoch-1', promptId: 'p-decision:1', text: 'later' })).toMatchObject({ ok: true, result: { duplicate: false } });
+    await host.runtime.idle();
+    expect(host.executions).toEqual(['first', 'later']);
+    host.responder.close();
+  });
+
   it('runs the initial prompt before a follow-up that races it, whatever its sender timestamp', async () => {
     for (const route of ['submitPrompt'] as const) {
       const host = makeHost();

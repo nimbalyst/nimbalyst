@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { describe, expect, it } from 'vitest';
 
 import {
+  HOST_CLIENT_BUSY_RETRY_MS,
   hostFramingMarker,
   type HostFrame,
   type HostLiveFrame,
@@ -17,6 +18,8 @@ import {
   type HostTranscriptEntry,
 } from '@nimbalyst/collab-protocol';
 import {
+  HOST_CLIENT_REMOVAL_RETRY_ATTEMPTS,
+  HOST_CLIENT_REMOVAL_RETRY_MS,
   createHostClient,
   createMemoryHostClientStore,
   type HostClient,
@@ -38,7 +41,7 @@ function seedEntry(store: HostClientStore, entry: OutboxEntry): void {
   store.update((state) => ({ next: { ...state, outbox: state.outbox.some((e) => e.id === entry.id) ? state.outbox.map((e) => (e.id === entry.id ? entry : e)) : [...state.outbox, entry] }, result: undefined }));
 }
 import { createFileHostClientStore, type FileHostClientStore } from '../fileHostClientStore';
-import { FAST_FS } from './storeFaults';
+import { FAST_FS, faultFs } from './storeFaults';
 import { createHostResponder, type HostBackend, type HostDecisionRecord } from '../hostResponder';
 import { createMemoryPipePair, openClientLinePipe, type ByteDuplex, type HostPipe } from '../pipe';
 import type { TranscriptRow } from '../transcriptPages';
@@ -621,6 +624,57 @@ describe('bounds', () => {
     await settle();
     expect(pulls).toBeLessThan(30);
     expect(host.types()).toContain('close');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Readiness does not survive the connection
+// ---------------------------------------------------------------------------
+
+describe('readiness ends with the connection, whoever closes it', () => {
+  /** A ready client on a host that never answers prompts; reconnects get a pipe that never opens. */
+  async function readyWithSilentHost() {
+    const timers = manualTimers();
+    const host = scriptedHost(() => {});
+    let connects = 0;
+    const c = makeClient(() => {
+      connects += 1;
+      return connects === 1 ? Promise.resolve(host.pair.client) : new Promise<HostPipe>(() => {});
+    }, { setTimer: timers.setTimer, clearTimer: timers.clearTimer, random: () => 1 });
+    c.client.start();
+    await c.client.whenReady();
+    await settle();
+    expect(c.client.status().state).toBe('ready');
+    return { ...c, timers, host };
+  }
+
+  it('a request that times out on an open pipe leaves ready in that same transition, and says so before anything else', async () => {
+    const c = await readyWithSilentHost();
+    void c.client.submitPrompt({ sessionId: 's1', text: 'hi', promptId: 'p1' }).catch(() => {});
+    await settle();
+    const deadline = c.timers.live((ms) => ms === 30_000);
+    expect(deadline).toHaveLength(1);
+    const before = c.events.length;
+    c.timers.fire(deadline[0]);
+    // Synchronously, before any later turn (the reconnect's first step is a 0 ms timer).
+    expect(c.client.status()).toMatchObject({ state: 'connecting', lastFailure: { code: 'connectionDropped', message: 'No reply to submitPrompt within 30000 ms.', transient: true } });
+    const after = c.events.slice(before);
+    expect(after[0]).toMatchObject({ type: 'status', status: { state: 'connecting' } });
+    expect(after.filter((e) => e.type === 'status' && e.status.state === 'ready')).toEqual([]);
+  });
+
+  it('a close with no failure leaves ready as the close is delivered, and says so before anything else', async () => {
+    const c = await readyWithSilentHost();
+    void c.client.submitPrompt({ sessionId: 's1', text: 'hi', promptId: 'p1' }).catch(() => {});
+    await settle();
+    const before = c.events.length;
+    c.host.pair.host.close({ code: 'closed' });
+    // The memory pipe delivers the far side's close on a microtask; the reconnect's 0 ms timer is a macrotask.
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(c.client.status()).toMatchObject({ state: 'connecting', lastFailure: { code: 'connectionDropped', transient: true } });
+    const after = c.events.slice(before);
+    expect(after.length).toBeGreaterThan(0);
+    expect(after[0]).toMatchObject({ type: 'status', status: { state: 'connecting' } });
   });
 });
 
@@ -1266,6 +1320,8 @@ describe('a store write that throws', () => {
     const store: MemoryHostClientStore = {
       ...inner,
       update: <R,>(fn: (state: HostClientState) => HostClientUpdate<R>) => inner.update((state) => {
+        // A failure of the update as a whole (its read), before anything is decided.
+        fail('update');
         const decision = fn(state);
         if (decision.next !== undefined) {
           for (const entry of decision.next.outbox) {
@@ -1366,6 +1422,741 @@ describe('a store write that throws', () => {
     control.failing = (what) => what === 'remove';
     await expect(c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' })).resolves.toMatchObject({ promptId: 'p1' });
     expect(errors).toEqual(['disk full (remove)']);
+  });
+
+  // outboxLife: what the client knows of an entry's current life (rows of the consult's matrix, checked on the real client).
+  it('outboxLife row 6: an entry whose first send record failed is not active; Send again sends it and it is active until it settles', async () => {
+    const held: Array<() => void> = [];
+    const host = scriptedHost((frame, pipe) => {
+      const { reqId, promptId } = frame as unknown as { reqId: string; promptId: string };
+      if (frame.type === 'submitPrompt') held.push(() => pipe.send({ type: 'reply', reqId, ok: true, result: { promptId, status: 'queued', duplicate: false } }));
+    });
+    const { store, control } = flakyStore();
+    const c = makeClient(async () => host.pair.client, { store, onStoreError: () => {} });
+    c.client.start();
+    await c.client.whenReady();
+    expect(c.client.outboxLife('p1')).toBe('idle');
+    control.failing = (what, entry) => what === 'put' && entry?.sentOnBootId !== null;
+    await expect(c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' })).rejects.toMatchObject({ disposition: 'queued' });
+    control.failing = null;
+    expect(store.read().outbox).toEqual([expect.objectContaining({ id: 'p1', state: 'pending', sentOnBootId: null, sends: 0 })]);
+    expect(c.client.outboxLife('p1')).toBe('idle');
+    const again = c.client.sendAgain('p1');
+    await settle();
+    expect(host.types().filter((t) => t === 'submitPrompt')).toHaveLength(1);
+    const events = c.events.length;
+    expect(c.client.outboxLife('p1')).toBe('active');
+    // Read-only: asking changes nothing and emits nothing.
+    expect(c.client.outboxLife('p1')).toBe('active');
+    expect(c.events.length).toBe(events);
+    held[0]();
+    await again;
+    // Settled and removed: nothing is owed for it.
+    expect(store.read().outbox).toEqual([]);
+    expect(c.client.outboxLife('p1')).toBe('idle');
+  });
+
+  it('outboxLife rows 2 and 3: in flight and in a busy wait it is active; with no connection it is not', async () => {
+    const timers = manualTimers();
+    let replies = 0;
+    const host = hostPerConnection((frame, pipe) => {
+      const { reqId, promptId } = frame as unknown as { reqId: string; promptId: string };
+      if (frame.type !== 'submitPrompt') return;
+      replies++;
+      if (replies === 1) pipe.send(busyReply(reqId));
+      else if (replies === 2) pipe.send({ type: 'reply', reqId, ok: true, result: { promptId, status: 'queued', duplicate: false } });
+      // The third send (next connection) is held: in flight.
+    });
+    // One connection only: the next attempt never connects.
+    const c = makeClient(() => (host.connects() === 0 ? host.connect() : new Promise<HostPipe>(() => {})), { setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    c.client.start();
+    await c.client.whenReady();
+    const first = c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' });
+    await settle();
+    // Busy: the item waits out its retry delay and is still the client's.
+    expect(timers.live((ms) => ms === HOST_CLIENT_BUSY_RETRY_MS)).toHaveLength(1);
+    expect(c.client.outboxLife('p1')).toBe('active');
+    timers.fire(timers.live((ms) => ms === HOST_CLIENT_BUSY_RETRY_MS)[0]);
+    await first;
+    expect(c.client.outboxLife('p1')).toBe('idle');
+    void c.client.submitPrompt({ sessionId: 's1', text: 'y', promptId: 'p2' }).catch(() => {});
+    await settle();
+    expect(c.client.outboxLife('p2')).toBe('active');
+    host.pipes.at(-1)!.close({ code: 'closed' });
+    await settle();
+    expect(c.client.status().state).not.toBe('ready');
+    expect(c.client.outboxLife('p2')).toBe('idle');
+  });
+
+  it('outboxLife rows 5 and 7 (earlier boot): Send again on an entry sent to an earlier boot reads its status first and never sends it to the new boot', async () => {
+    const held: Array<() => void> = [];
+    const host = scriptedHost((frame, pipe) => {
+      if (frame.type !== 'getOperationStatus') return;
+      const f = frame as unknown as { reqId: string; ops: HostOperationRef[] };
+      const reply = () => pipe.send({ type: 'reply', reqId: f.reqId, ok: true, result: { results: f.ops.map((op) => ({ ...op, recorded: false })) } } as never);
+      // The connection pass reads at once; the read Send again starts is held.
+      if (held.length === 0 && !host.received.some((x) => x.type === 'getOperationStatus' && x !== frame)) reply();
+      else held.push(reply);
+    });
+    const { store, control } = flakyStore();
+    seedEntry(store, outboxEntry(1, 'boot-0'));
+    // The pass's "not recorded" write fails: the entry stays pending, sent to boot-0.
+    control.failing = (what) => what === 'put';
+    const c = makeClient(async () => host.pair.client, { store, onStoreError: () => {} });
+    c.client.start();
+    await c.client.whenReady();
+    control.failing = null;
+    expect(store.read().outbox).toEqual([expect.objectContaining({ id: 'p1', state: 'pending', sentOnBootId: 'boot-0', sends: 1 })]);
+    expect(c.client.outboxLife('p1')).toBe('idle');
+    const again = c.client.sendAgain('p1');
+    await settle();
+    // A status read, not a send: the new boot never receives the prompt.
+    expect(held).toHaveLength(1);
+    expect(host.types().filter((t) => t === 'submitPrompt')).toEqual([]);
+    expect(c.client.outboxLife('p1')).toBe('active');
+    held[0]();
+    await expect(again).rejects.toMatchObject({ state: 'needsUser' });
+    expect(c.client.outboxLife('p1')).toBe('idle');
+    expect(store.read().outbox).toEqual([expect.objectContaining({ id: 'p1', state: 'needsUser' })]);
+    expect(host.types().filter((t) => t === 'submitPrompt')).toEqual([]);
+  });
+
+  it('outboxLife row 7 (same boot): a refusal whose waiting-state write fails leaves a pending entry that is not active and was sent', async () => {
+    const host = scriptedHost((frame, pipe) => {
+      const { reqId } = frame as unknown as { reqId: string };
+      if (frame.type === 'submitPrompt') pipe.send({ type: 'reply', reqId, ok: false, error: { code: 'providerNotSignedIn', message: 'Sign in.', retry: 'afterState' } });
+    });
+    const { store, control } = flakyStore();
+    const c = makeClient(async () => host.pair.client, { store, onStoreError: () => {} });
+    c.client.start();
+    await c.client.whenReady();
+    control.failing = (what, entry) => what === 'put' && entry?.state === 'refused';
+    await expect(c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' })).rejects.toMatchObject({ state: 'refused' });
+    control.failing = null;
+    expect(store.read().outbox).toEqual([expect.objectContaining({ id: 'p1', state: 'pending', sentOnBootId: 'boot-1', sends: 1 })]);
+    expect(c.client.status().state).toBe('ready');
+    expect(c.client.outboxLife('p1')).toBe('idle');
+  });
+
+  it('outboxLife rows 8 and 9: a settled entry whose removal failed is owed its removal, not active, and the next write drops it', async () => {
+    const host = scriptedHost((frame, pipe) => {
+      const { reqId, promptId } = frame as unknown as { reqId: string; promptId: string };
+      if (frame.type !== 'submitPrompt') return;
+      if (promptId === 'p1') pipe.send({ type: 'reply', reqId, ok: false, error: { code: 'invalidRequest', message: 'Bad.', retry: 'never' } });
+      else pipe.send({ type: 'reply', reqId, ok: true, result: { promptId, status: 'queued', duplicate: false } });
+    });
+    const { store, control } = flakyStore();
+    const c = makeClient(async () => host.pair.client, { store, onStoreError: () => {} });
+    c.client.start();
+    await c.client.whenReady();
+    control.failing = (what) => what === 'remove';
+    await expect(c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' })).rejects.toMatchObject({ name: 'HostRequestError' });
+    expect(store.read().outbox.map((e) => [e.id, e.state])).toEqual([['p1', 'pending']]);
+    expect(c.client.outboxLife('p1')).toBe('removalOwed');
+    control.failing = null;
+    // The next save commits without p1.
+    await expect(c.client.submitPrompt({ sessionId: 's1', text: 'y', promptId: 'p2' })).resolves.toMatchObject({ promptId: 'p2' });
+    expect(store.read().outbox).toEqual([]);
+    expect(c.events.filter((e) => e.type === 'outboxFailed' || e.type === 'outboxResolved').map((e) => e.type)).toEqual(['outboxFailed', 'outboxResolved']);
+    expect(c.client.outboxLife('p1')).toBe('idle');
+    expect(c.client.outboxLife('p2')).toBe('idle');
+  });
+
+  it('outboxLife and a failed join: a second Send again whose store read fails leaves the first send active, and the host gets one copy', async () => {
+    const held: Array<() => void> = [];
+    const host = scriptedHost((frame, pipe) => {
+      const { reqId, promptId } = frame as unknown as { reqId: string; promptId: string };
+      if (frame.type === 'submitPrompt') held.push(() => pipe.send({ type: 'reply', reqId, ok: true, result: { promptId, status: 'queued', duplicate: false } }));
+    });
+    const { store, control } = flakyStore();
+    const c = makeClient(async () => host.pair.client, { store, onStoreError: () => {} });
+    c.client.start();
+    await c.client.whenReady();
+    control.failing = (what, entry) => what === 'put' && entry?.sentOnBootId !== null;
+    await expect(c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' })).rejects.toMatchObject({ disposition: 'queued' });
+    control.failing = null;
+    const first = c.client.sendAgain('p1');
+    await settle();
+    expect(c.client.outboxLife('p1')).toBe('active');
+    control.failing = (what) => what === 'update';
+    await expect(c.client.sendAgain('p1')).rejects.toMatchObject({ name: 'HostStoreWriteError' });
+    control.failing = null;
+    expect(c.client.outboxLife('p1')).toBe('active');
+    held[0]();
+    await first;
+    expect(host.types().filter((t) => t === 'submitPrompt')).toHaveLength(1);
+    expect(c.client.outboxLife('p1')).toBe('idle');
+  });
+
+  // Lives under one id: each settlement is reported once, and a removal that landed leaves nothing owed.
+  it('outboxLife per life: an id created anew after it settled is a new life (active, then idle when its send record fails)', async () => {
+    const held: Array<() => void> = [];
+    let sends = 0;
+    const host = scriptedHost((frame, pipe) => {
+      const { reqId, promptId } = frame as unknown as { reqId: string; promptId: string };
+      if (frame.type !== 'submitPrompt') return;
+      sends++;
+      const reply = () => pipe.send({ type: 'reply', reqId, ok: true, result: { promptId, status: 'queued', duplicate: sends > 1 } });
+      if (sends === 2) held.push(reply); else reply();
+    });
+    const { store, control } = flakyStore();
+    const c = makeClient(async () => host.pair.client, { store, onStoreError: () => {} });
+    c.client.start();
+    await c.client.whenReady();
+    await expect(c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' })).resolves.toMatchObject({ promptId: 'p1' });
+    expect(store.read().outbox).toEqual([]);
+    expect(c.client.outboxLife('p1')).toBe('idle');
+    // The same id again: created anew, a life of its own.
+    const second = c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' });
+    await settle();
+    expect(c.client.outboxLife('p1')).toBe('active');
+    held[0]();
+    await second;
+    expect(c.client.outboxLife('p1')).toBe('idle');
+    // A third life whose send record write fails: saved, not sent.
+    control.failing = (what, entry) => what === 'put' && entry?.sentOnBootId !== null;
+    await expect(c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' })).rejects.toMatchObject({ disposition: 'queued' });
+    control.failing = null;
+    expect(store.read().outbox).toEqual([expect.objectContaining({ id: 'p1', state: 'pending', sends: 0 })]);
+    expect(c.client.outboxLife('p1')).toBe('idle');
+    expect(c.events.filter((e) => e.type === 'outboxResolved').length).toBe(2);
+  });
+
+  it('outboxLife of a leftover: owed its removal on the same client across a reconnect (the pass neither sends nor reads it), idle to a new client over the same store', async () => {
+    const timers = manualTimers();
+    const hosts = hostPerConnection((frame, pipe) => {
+      if (frame.type !== 'submitPrompt') return;
+      const { reqId, promptId } = frame as unknown as { reqId: string; promptId: string };
+      pipe.send({ type: 'reply', reqId, ok: true, result: { promptId, status: 'queued', duplicate: hosts.connects() > 1 } });
+    });
+    const { store, control } = flakyStore();
+    const c = makeClient(hosts.connect, { store, onStoreError: () => {}, setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    c.client.start();
+    await c.client.whenReady();
+    control.failing = (what) => what === 'remove';
+    await expect(c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' })).resolves.toMatchObject({ promptId: 'p1' });
+    expect(store.read().outbox.map((e) => [e.id, e.state])).toEqual([['p1', 'pending']]);
+    expect(c.client.outboxLife('p1')).toBe('removalOwed');
+    hosts.pipes[0].close({ code: 'closed' });
+    await settle(8);
+    expect(hosts.connects()).toBe(2);
+    expect(c.client.status().state).toBe('ready');
+    // The pass skipped the leftover (its binding write, which would drop it, fails too): nothing sent or read.
+    expect(hosts.received[1].filter((f) => f.type === 'submitPrompt' || f.type === 'getOperationStatus')).toEqual([]);
+    expect(store.read().outbox.map((e) => e.id)).toEqual(['p1']);
+    expect(c.client.outboxLife('p1')).toBe('removalOwed');
+    expect(c.events.filter((e) => e.type === 'outboxResolved').length).toBe(1);
+    control.failing = null;
+    c.client.close();
+    // A restarted desktop: a new client over the same store has no memory of it.
+    const restarted = makeClient(async () => new Promise<HostPipe>(() => {}), { store });
+    expect(restarted.client.outboxLife('p1')).toBe('idle');
+  });
+
+  /** A file store with injected faults, and a host that queues each prompt once (a repeat is a duplicate). */
+  async function faultedClient(extra: Partial<HostClientOptions> = {}) {
+    const dir = mkdtempSync(path.join(tmpdir(), 'nimbalyst-outbox-life-'));
+    const shim = faultFs();
+    const store = createFileHostClientStore(dir, { fs: { ...FAST_FS, ...shim.fs } });
+    const queued: string[] = [];
+    const host = scriptedHost((frame, pipe) => {
+      if (frame.type !== 'submitPrompt') return;
+      const { reqId, promptId } = frame as unknown as { reqId: string; promptId: string };
+      const duplicate = queued.includes(promptId);
+      if (!duplicate) queued.push(promptId);
+      pipe.send({ type: 'reply', reqId, ok: true, result: { promptId, status: 'queued', duplicate } });
+    });
+    const c = makeClient(async () => host.pair.client, { store, onStoreError: () => {}, ...extra });
+    c.client.start();
+    await c.client.whenReady();
+    const done = () => { c.client.close(); store.close(); rmSync(dir, { recursive: true, force: true }); };
+    return { ...c, store, shim, host, queued, done, sent: () => host.received.filter((f) => f.type === 'submitPrompt').map((f) => (f as unknown as { promptId: string }).promptId) };
+  }
+
+  it('outboxLife after a failed enqueue: a new life whose save landed but could not be verified is idle', async () => {
+    const c = await faultedClient();
+    try {
+      await c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' });
+      expect(c.client.outboxLife('p1')).toBe('idle');
+      // The save lands, and reading it back fails.
+      c.shim.arm({ op: 'renameSync', kind: 'throwAfter', then: { op: 'readFileSync', kind: 'throw' } });
+      await expect(c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' })).rejects.toMatchObject({ disposition: 'unverified' });
+      expect(c.store.read().outbox.map((e) => [e.id, e.state])).toEqual([['p1', 'pending']]);
+      expect(c.client.outboxLife('p1')).toBe('idle');
+    } finally { c.done(); }
+  });
+
+  it('outboxLife after a failed enqueue over a leftover: a save that lands drops the leftover with it; an unverified save under its id leaves nothing owed and sends nothing', async () => {
+    const c = await faultedClient();
+    try {
+      // Writes: the save, the send record, the removal. The removal fails: a leftover on disk.
+      c.shim.arm({ op: 'renameSync', kind: 'throw', nth: 3 });
+      await c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' });
+      expect(c.store.read().outbox.map((e) => e.id)).toEqual(['p1']);
+      expect(c.client.outboxLife('p1')).toBe('removalOwed');
+      // The store loses track of client.json (another save lands and cannot be read back), then the enqueue's own read fails.
+      c.shim.arm({ op: 'renameSync', kind: 'throwAfter', then: { op: 'readFileSync', kind: 'throw', then: { op: 'readFileSync', kind: 'throw' } } });
+      await expect(c.client.submitPrompt({ sessionId: 's1', text: 'y', promptId: 'p2' })).rejects.toMatchObject({ disposition: 'unverified' });
+      // The store cannot confirm what it holds, so the enqueue cannot say: unverified, and p1 is no longer owed.
+      await expect(c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' })).rejects.toMatchObject({ disposition: 'unverified' });
+      expect(c.client.outboxLife('p1')).toBe('idle');
+      // p2's save landed without the leftover: p1 is gone (the host took it once), p2 waits for Send again.
+      expect(c.store.read().outbox.map((e) => [e.id, e.state])).toEqual([['p2', 'pending']]);
+      await expect(c.client.sendAgain('p1')).rejects.toThrow('No outbox entry p1');
+      expect(c.sent()).toEqual(['p1']);
+      await expect(c.client.sendAgain('p2')).resolves.toMatchObject({ promptId: 'p2' });
+      expect(c.sent()).toEqual(['p1', 'p2']);
+      expect(c.queued).toEqual(['p1', 'p2']);
+    } finally { c.done(); }
+  });
+
+  /**
+   * p1 sent and resolved on a ready connection, its removal failing once: a
+   * settled leftover on disk. Manual timers, so nothing retries by itself.
+   * The host queues each prompt once and has a record of every one it saw.
+   */
+  async function promptLeftover() {
+    const timers = manualTimers();
+    const sent: Array<{ promptId: string; text: string }> = [];
+    const host = scriptedHost((frame, pipe) => {
+      const f = frame as unknown as { reqId: string; promptId: string; text: string; ops: HostOperationRef[] };
+      if (frame.type === 'submitPrompt') {
+        const duplicate = sent.some((s) => s.promptId === f.promptId);
+        sent.push({ promptId: f.promptId, text: f.text });
+        pipe.send({ type: 'reply', reqId: f.reqId, ok: true, result: { promptId: f.promptId, status: 'queued', duplicate } });
+      } else if (frame.type === 'getOperationStatus') {
+        pipe.send({ type: 'reply', reqId: f.reqId, ok: true, result: { results: f.ops.map((op) => ({ ...op, recorded: true, status: 'queued' })) } } as never);
+      }
+    });
+    const { store, control } = flakyStore();
+    const c = makeClient(async () => host.pair.client, { store, onStoreError: () => {}, setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    c.client.start();
+    await c.client.whenReady();
+    let failures = 1;
+    control.failing = (what) => what === 'remove' && failures-- > 0;
+    await expect(c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' })).resolves.toMatchObject({ promptId: 'p1' });
+    control.failing = null;
+    expect(store.read().outbox.map((e) => [e.id, e.state])).toEqual([['p1', 'pending']]);
+    return { ...c, store, control, host, timers, sent };
+  }
+
+  it('settled leftover, row 2: one sent five times is neither marked not confirmed nor sent on a same-boot reconnect', async () => {
+    const timers = manualTimers();
+    const hosts = hostPerConnection((frame, pipe) => {
+      if (frame.type !== 'submitPrompt') return;
+      const { reqId, promptId } = frame as unknown as { reqId: string; promptId: string };
+      pipe.send({ type: 'reply', reqId, ok: true, result: { promptId, status: 'queued', duplicate: false } });
+    });
+    const { store, control } = flakyStore();
+    seedBinding(store, { ...ids, hostName: 'lab', protocol: 1 });
+    seedEntry(store, { ...outboxEntry(1, 'boot-1'), sends: 4 });
+    // Every write that drops an entry fails, for good.
+    control.failing = (what) => what === 'remove';
+    const c = makeClient(hosts.connect, { store, onStoreError: () => {}, setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    c.client.start();
+    await c.client.whenReady();
+    await settle();
+    // The pass sent it a fifth time and the host took it; its removal failed.
+    expect(store.read().outbox).toEqual([expect.objectContaining({ id: 'p1', sends: 5, state: 'pending' })]);
+    expect(c.events.filter((e) => e.type === 'outboxResolved')).toHaveLength(1);
+    hosts.pipes[0].close({ code: 'closed' });
+    await settle(8);
+    expect(hosts.connects()).toBe(2);
+    expect(c.client.status().state).toBe('ready');
+    expect(hosts.received[1].filter((f) => f.type === 'submitPrompt' || f.type === 'getOperationStatus')).toEqual([]);
+    expect(c.events.filter((e) => e.type === 'outboxNeedsUser')).toEqual([]);
+    expect(store.read().outbox.map((e) => e.state)).not.toContain('notConfirmed');
+  });
+
+  it('settled leftover, row 3: a reconnect never sends a settled answer ahead of a new one', async () => {
+    const timers = manualTimers();
+    const hosts = hostPerConnection((frame, pipe, n) => {
+      if (frame.type !== 'answerDecision') return;
+      const f = frame as unknown as { reqId: string; decisionId: string; answerId: string };
+      if (n === 1) pipe.send({ type: 'reply', reqId: f.reqId, ok: false, error: { code: 'answerRejected', message: 'Could not read the decision.', retry: 'sameId', detail: 'hostStorageFailed' } });
+      else pipe.send({ type: 'reply', reqId: f.reqId, ok: true, result: { outcome: 'applied', state: 'answered', decisionId: f.decisionId, answerId: f.answerId } });
+    });
+    const { store, control } = flakyStore();
+    const c = makeClient(hosts.connect, { store, onStoreError: () => {}, setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    c.client.start();
+    await c.client.whenReady();
+    let failures = 1;
+    control.failing = (what) => what === 'remove' && failures-- > 0;
+    await expect(c.client.answerDecision({ sessionId: 's1', decisionId: 'd1', answerId: 'a1', answer: { type: 'answer', value: 'Red' } })).resolves.toMatchObject({ outcome: 'answerRejected' });
+    expect(store.read().outbox.map((e) => e.id)).toEqual(['a1']);
+    hosts.pipes[0].close({ code: 'closed' });
+    // Before the next connection is ready, the person answers Blue under a new id.
+    const blue = c.client.answerDecision({ sessionId: 's1', decisionId: 'd1', answerId: 'a2', answer: { type: 'answer', value: 'Blue' } });
+    await settle(8);
+    await expect(blue).resolves.toMatchObject({ outcome: 'applied' });
+    expect(hosts.received[1].filter((f) => f.type === 'answerDecision').map((f) => (f as unknown as { answerId: string }).answerId)).toEqual(['a2']);
+  });
+
+  it('settled leftover, row 5: the same request again under its id is a new life: sent once more, and its settlement reported', async () => {
+    const c = await promptLeftover();
+    await expect(c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' })).resolves.toMatchObject({ promptId: 'p1' });
+    expect(c.sent.map((s) => s.promptId)).toEqual(['p1', 'p1']);
+    expect(c.events.filter((e) => e.type === 'outboxResolved' && e.entry.id === 'p1')).toHaveLength(2);
+    expect(c.store.read().outbox).toEqual([]);
+  });
+
+  it('settled leftover, row 6: a different request under its id replaces it and is sent', async () => {
+    const c = await promptLeftover();
+    await expect(c.client.submitPrompt({ sessionId: 's1', text: 'y', promptId: 'p1' })).resolves.toMatchObject({ promptId: 'p1' });
+    expect(c.sent).toEqual([{ promptId: 'p1', text: 'x' }, { promptId: 'p1', text: 'y' }]);
+    expect(c.store.read().outbox).toEqual([]);
+  });
+
+  it('settled leftover, row 7: it does not count toward the outbox bound', async () => {
+    const c = await promptLeftover();
+    for (let i = 100; i < 199; i++) seedEntry(c.store, { ...outboxEntry(i, 'boot-1'), state: 'needsUser', message: 'lab has no record of this.' });
+    expect(c.store.read().outbox).toHaveLength(100);
+    await expect(c.client.submitPrompt({ sessionId: 's1', text: 'z', promptId: 'p2' })).resolves.toMatchObject({ promptId: 'p2' });
+    expect(c.store.read().outbox.map((e) => e.id)).not.toContain('p1');
+  });
+
+  it('settled leftover, row 8: a save under its id that fails before it lands is not saved, whatever the body', async () => {
+    const c = await promptLeftover();
+    c.control.failing = (what) => what === 'put';
+    await expect(c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' })).rejects.toMatchObject({ name: 'HostStoreWriteError', disposition: 'notSaved' });
+    await expect(c.client.submitPrompt({ sessionId: 's1', text: 'y', promptId: 'p1' })).rejects.toMatchObject({ name: 'HostStoreWriteError', disposition: 'notSaved' });
+    c.control.failing = null;
+    await settle();
+    expect(c.sent.map((s) => s.promptId)).toEqual(['p1']);
+  });
+
+  it('settled leftover, row 9: Send again does not send it', async () => {
+    const c = await promptLeftover();
+    await expect(c.client.sendAgain('p1')).rejects.toThrow('No outbox entry p1');
+    await settle();
+    expect(c.sent.map((s) => s.promptId)).toEqual(['p1']);
+  });
+
+  it('settled leftover, row 10: Check status does not read it', async () => {
+    const c = await promptLeftover();
+    await expect(c.client.checkStatus('p1')).rejects.toThrow('No outbox entry p1');
+    await settle();
+    expect(c.host.types()).not.toContain('getOperationStatus');
+  });
+
+  const removalTimers = (timers: ReturnType<typeof manualTimers>) => timers.live((ms) => ms === HOST_CLIENT_REMOVAL_RETRY_MS);
+
+  it('a removal that fails once is retried on the client\'s one timer, and sends nothing', async () => {
+    const c = await promptLeftover();
+    expect(c.client.outboxLife('p1')).toBe('removalOwed');
+    expect(removalTimers(c.timers)).toHaveLength(1);
+    c.timers.fire(removalTimers(c.timers)[0]);
+    expect(c.store.read().outbox).toEqual([]);
+    expect(c.client.outboxLife('p1')).toBe('idle');
+    expect(removalTimers(c.timers)).toEqual([]);
+    expect(c.sent.map((s) => s.promptId)).toEqual(['p1']);
+  });
+
+  it('a removal that fails twice is removed by the second retry', async () => {
+    const c = await promptLeftover();
+    c.control.failing = (what) => what === 'remove';
+    c.timers.fire(removalTimers(c.timers)[0]);
+    expect(c.store.read().outbox.map((e) => e.id)).toEqual(['p1']);
+    expect(removalTimers(c.timers)).toHaveLength(1);
+    c.control.failing = null;
+    c.timers.fire(removalTimers(c.timers)[0]);
+    expect(c.store.read().outbox).toEqual([]);
+    expect(removalTimers(c.timers)).toEqual([]);
+  });
+
+  it(`a removal that fails for good is retried ${HOST_CLIENT_REMOVAL_RETRY_ATTEMPTS} times, then rides along with the next save`, async () => {
+    const c = await promptLeftover();
+    c.control.failing = (what) => what === 'remove';
+    for (let i = 0; i < HOST_CLIENT_REMOVAL_RETRY_ATTEMPTS; i++) {
+      expect(removalTimers(c.timers), `retry ${i + 1}`).toHaveLength(1);
+      c.timers.fire(removalTimers(c.timers)[0]);
+    }
+    expect(removalTimers(c.timers)).toEqual([]);
+    expect(c.client.outboxLife('p1')).toBe('removalOwed');
+    expect(c.store.read().outbox.map((e) => e.id)).toEqual(['p1']);
+    c.control.failing = null;
+    await expect(c.client.submitPrompt({ sessionId: 's1', text: 'y', promptId: 'p2' })).resolves.toMatchObject({ promptId: 'p2' });
+    expect(c.store.read().outbox).toEqual([]);
+    expect(c.client.outboxLife('p1')).toBe('idle');
+    expect(c.sent.map((s) => s.promptId)).toEqual(['p1', 'p2']);
+  });
+
+  it('close() and a confirmed replaced host end the removal retry; nothing is written after them', async () => {
+    const closed = await promptLeftover();
+    const [timer] = removalTimers(closed.timers);
+    closed.client.close();
+    expect((timer as unknown as { cleared: boolean }).cleared).toBe(true);
+    expect(closed.store.read().outbox.map((e) => e.id)).toEqual(['p1']);
+
+    const timers = manualTimers();
+    let connects = 0;
+    const pipes: HostPipe[] = [];
+    const connect = async () => {
+      connects += 1;
+      // The second connection reaches a different host.
+      const host = scriptedHost((frame, pipe) => {
+        const { reqId, promptId } = frame as unknown as { reqId: string; promptId: string };
+        if (frame.type === 'submitPrompt') pipe.send({ type: 'reply', reqId, ok: true, result: { promptId, status: 'queued', duplicate: false } });
+      }, connects === 1 ? ids : { ...ids, hostId: 'host-c' });
+      pipes.push(host.pair.host);
+      return host.pair.client;
+    };
+    const { store, control } = flakyStore();
+    const c = makeClient(connect, { store, onStoreError: () => {}, setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    c.client.start();
+    await c.client.whenReady();
+    control.failing = (what) => what === 'remove';
+    await c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' });
+    const [armed] = removalTimers(timers);
+    expect(armed).toBeDefined();
+    pipes[0].close({ code: 'closed' });
+    await settle(8);
+    expect(c.client.status().state).toBe('replacedHost');
+    c.client.confirmReplacedHost(createMemoryHostClientStore());
+    expect((armed as unknown as { cleared: boolean }).cleared).toBe(true);
+    expect(c.client.outboxLife('p1')).toBe('idle');
+    // The old host's store keeps its leftover; the new host gets nothing of it.
+    expect(store.read().outbox.map((e) => e.id)).toEqual(['p1']);
+    await settle(8);
+    expect(c.client.status().state).toBe('ready');
+  });
+
+  it('a store bound to another host gets no owed removal written, from the retry or from a save', async () => {
+    const c = await promptLeftover();
+    // What is saved now belongs to another host (written underneath this client).
+    seedBinding(c.store, { hostId: 'host-x', hostName: 'other', epoch: 'm:x', bootId: 'boot-x', protocol: 1 });
+    c.timers.fire(removalTimers(c.timers)[0]);
+    expect(c.store.read().outbox.map((e) => e.id)).toEqual(['p1']);
+    await expect(c.client.submitPrompt({ sessionId: 's1', text: 'y', promptId: 'p2' })).rejects.toMatchObject({ name: 'HostStoreWriteError' });
+    expect(c.client.status().state).toBe('replacedHost');
+    expect(c.store.read()).toMatchObject({ binding: { hostId: 'host-x' }, outbox: [expect.objectContaining({ id: 'p1' })] });
+    expect(c.store.read().outbox).toHaveLength(1);
+  });
+
+  it('a removal that lands but cannot be read back is confirmed by the retry, with no second write, and the store reading again is reported', async () => {
+    const timers = manualTimers();
+    const c = await faultedClient({ setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    try {
+      // Writes: the save, the send record, the removal. The removal lands, and reading it back fails.
+      c.shim.arm({ op: 'renameSync', kind: 'throwAfter', nth: 3, then: { op: 'readFileSync', kind: 'throw' } });
+      await c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' });
+      expect(c.client.outboxLife('p1')).toBe('removalOwed');
+      const renames = c.shim.calls.filter((call) => call.op === 'renameSync').length;
+      const before = c.events.length;
+      timers.fire(removalTimers(timers)[0]);
+      expect(c.client.outboxLife('p1')).toBe('idle');
+      expect(c.shim.calls.filter((call) => call.op === 'renameSync').length).toBe(renames);
+      expect(c.events.slice(before)).toEqual([{ type: 'outboxChanged' }]);
+      expect(c.store.read().outbox).toEqual([]);
+    } finally { c.done(); }
+  });
+
+  for (const op of ['submitPrompt', 'answerDecision', 'createSession'] as const) {
+    for (const ending of ['resolved', 'failed'] as const) {
+      it(`a ${ending} ${op} whose removal fails is neither status-read nor handed to the person when the host restarts with the client up`, async () => {
+        const timers = manualTimers();
+        const hosts = hostPerConnection((frame, pipe) => {
+          const f = frame as unknown as { reqId: string; promptId: string; requestId: string; decisionId: string; answerId: string; ops: HostOperationRef[] };
+          if (frame.type === 'getOperationStatus') { pipe.send({ type: 'reply', reqId: f.reqId, ok: true, result: { results: f.ops.map((o) => ({ ...o, recorded: false, outcome: 'notRecorded' })) } } as never); return; }
+          if (frame.type !== op) return;
+          if (ending === 'failed') { pipe.send({ type: 'reply', reqId: f.reqId, ok: false, error: { code: 'invalidRequest', message: 'Bad.', retry: 'never' } }); return; }
+          const result = op === 'submitPrompt' ? { promptId: f.promptId, status: 'queued', duplicate: false }
+            : op === 'createSession' ? { sessionId: 's9', created: true }
+            : { outcome: 'applied', state: 'answered', decisionId: f.decisionId, answerId: f.answerId };
+          pipe.send({ type: 'reply', reqId: f.reqId, ok: true, result } as never);
+        }, (n) => `boot-${n}`);
+        const { store, control } = flakyStore();
+        const c = makeClient(hosts.connect, { store, onStoreError: () => {}, setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+        c.client.start();
+        await c.client.whenReady();
+        // Every write that drops an entry fails, the binding write on the next connection too.
+        control.failing = (what) => what === 'remove';
+        const call = op === 'submitPrompt' ? c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'k1' })
+          : op === 'createSession' ? c.client.createSession({ requestId: 'k1', projectId: 'prj', provider: 'claude-code' } as never)
+          : c.client.answerDecision({ sessionId: 's1', decisionId: 'd1', answerId: 'k1', answer: { type: 'answer', value: 'Red' } });
+        await call.catch(() => {});
+        expect(store.read().outbox.map((e) => e.id)).toEqual(['k1']);
+        hosts.pipes[0].close({ code: 'closed' });
+        await settle(8);
+        expect(hosts.connects()).toBe(2);
+        expect(c.client.status().state).toBe('ready');
+        expect(hosts.received[1].filter((f) => f.type === op || f.type === 'getOperationStatus')).toEqual([]);
+        expect(c.events.filter((e) => e.type === 'outboxNeedsUser')).toEqual([]);
+        expect(store.read().outbox.map((e) => [e.id, e.state])).toEqual([['k1', 'pending']]);
+        expect(c.client.outboxLife('k1')).toBe('removalOwed');
+      });
+    }
+  }
+
+  for (const body of ['same', 'different'] as const) {
+    it(`a ${body}-body save over a settled leftover that lands but cannot be read back is unverified; nothing then drops it, and Send again sends it once`, async () => {
+      const timers = manualTimers();
+      const c = await faultedClient({ setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+      try {
+        c.shim.arm({ op: 'renameSync', kind: 'throw', nth: 3 });
+        await c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' });
+        expect(c.client.outboxLife('p1')).toBe('removalOwed');
+        const text = body === 'same' ? 'x' : 'y';
+        c.shim.arm({ op: 'renameSync', kind: 'throwAfter', then: { op: 'readFileSync', kind: 'throw' } });
+        await expect(c.client.submitPrompt({ sessionId: 's1', text, promptId: 'p1' })).rejects.toMatchObject({ disposition: 'unverified' });
+        expect(c.client.outboxLife('p1')).toBe('idle');
+        // The removal retry and a later save both leave it alone.
+        for (const timer of removalTimers(timers)) timers.fire(timer);
+        await c.client.submitPrompt({ sessionId: 's1', text: 'z', promptId: 'p2' });
+        const saved = c.store.read().outbox;
+        expect(saved.map((e) => [e.id, e.state, (e.request as { text: string }).text, e.sends])).toEqual([['p1', 'pending', text, 0]]);
+        await expect(c.client.sendAgain('p1')).resolves.toMatchObject({ promptId: 'p1' });
+        expect(c.sent()).toEqual(['p1', 'p2', 'p1']);
+        expect(c.store.read().outbox).toEqual([]);
+      } finally { c.done(); }
+    });
+  }
+
+  it('F14, removal succeeding: two recorded status replies for a reopened entry resolve it once', async () => {
+    const held: Array<() => void> = [];
+    const host = scriptedHost((frame, pipe) => {
+      if (frame.type !== 'getOperationStatus') return;
+      const f = frame as unknown as { reqId: string; ops: HostOperationRef[] };
+      held.push(() => pipe.send({ type: 'reply', reqId: f.reqId, ok: true, result: { results: f.ops.map((op) => ({ ...op, recorded: true, status: 'queued' })) } } as never));
+    });
+    const store = createMemoryHostClientStore();
+    seedEntry(store, { ...outboxEntry(1, 'boot-0'), state: 'needsUser', message: 'lab has no record of this.' });
+    const c = makeClient(async () => host.pair.client, { store });
+    c.client.start();
+    await c.client.whenReady();
+    const reads = [c.client.checkStatus('p1'), c.client.checkStatus('p1')];
+    await settle();
+    expect(held).toHaveLength(2);
+    held[0]();
+    await settle();
+    expect(store.read().outbox).toEqual([]);
+    expect(c.client.outboxLife('p1')).toBe('idle');
+    held[1]();
+    await settle();
+    expect(c.events.filter((event) => event.type === 'outboxResolved')).toHaveLength(1);
+    await Promise.allSettled(reads);
+  });
+
+  it('outboxChanged: a save, its send and its send record, and the send ending without an outcome, each name the session', async () => {
+    const timers = manualTimers();
+    const hosts = hostPerConnection(() => { /* every reply is held: the send stays in flight */ });
+    // The second connect waits for the test, so what holds while disconnected does not depend on how soon the reconnect pass runs.
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const connect = async () => { if (hosts.connects() > 0) await gate; return hosts.connect(); };
+    const c = makeClient(connect, { setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    c.client.start();
+    await c.client.whenReady();
+    const at = c.events.length;
+    void c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' }).catch(() => {});
+    void c.client.createSession({ requestId: 'c1', projectId: 'prj', provider: 'claude-code' } as never).catch(() => {});
+    const changed = () => c.events.slice(at).filter((e) => e.type === 'outboxChanged');
+    // Saved (count may change), queued, send record written; the create has no session.
+    expect(changed()).toEqual([
+      { type: 'outboxChanged', sessionId: 's1', countChanged: true }, { type: 'outboxChanged', sessionId: 's1' }, { type: 'outboxChanged', sessionId: 's1' },
+      { type: 'outboxChanged', sessionId: null, countChanged: true }, { type: 'outboxChanged', sessionId: null }, { type: 'outboxChanged', sessionId: null },
+    ]);
+    expect(c.client.outboxLife('p1')).toBe('active');
+    const before = changed().length;
+    hosts.pipes[0].close({ code: 'closed' });
+    await settle();
+    expect(c.client.outboxLife('p1')).toBe('idle');
+    // Each send item retired with the connection says so.
+    expect(changed().slice(before)).toEqual([{ type: 'outboxChanged', sessionId: 's1' }, { type: 'outboxChanged', sessionId: null }]);
+    expect(hosts.connects()).toBe(1);
+    // Released, the same-boot pass sends both again.
+    release();
+    await settle(8);
+    expect(hosts.connects()).toBe(2);
+    expect(c.client.outboxLife('p1')).toBe('active');
+    expect(hosts.received[1].filter((f) => f.type === 'submitPrompt' || f.type === 'createSession').map((f) => f.type)).toEqual(['submitPrompt', 'createSession']);
+    c.client.close();
+  });
+
+  it('outboxChanged: a status read for an entry sent to an earlier boot starting and ending', async () => {
+    const held: Array<() => void> = [];
+    const host = scriptedHost((frame, pipe) => {
+      if (frame.type !== 'getOperationStatus') return;
+      const f = frame as unknown as { reqId: string; ops: HostOperationRef[] };
+      const reply = () => pipe.send({ type: 'reply', reqId: f.reqId, ok: true, result: { results: f.ops.map((op) => ({ ...op, recorded: false })) } } as never);
+      if (held.length === 0 && !host.received.some((x) => x.type === 'getOperationStatus' && x !== frame)) reply();
+      else held.push(reply);
+    });
+    const { store, control } = flakyStore();
+    seedEntry(store, outboxEntry(1, 'boot-0'));
+    control.failing = (what) => what === 'put';
+    const c = makeClient(async () => host.pair.client, { store, onStoreError: () => {} });
+    c.client.start();
+    await c.client.whenReady();
+    control.failing = null;
+    const at = c.events.length;
+    const again = c.client.sendAgain('p1');
+    await settle();
+    expect(c.client.outboxLife('p1')).toBe('active');
+    // Queued, the item retired (it is never sent to the new boot), the status read started.
+    expect(c.events.slice(at).filter((e) => e.type === 'outboxChanged')).toEqual([{ type: 'outboxChanged', sessionId: 's1' }, { type: 'outboxChanged', sessionId: 's1' }, { type: 'outboxChanged', sessionId: 's1' }]);
+    const mid = c.events.length;
+    held[0]();
+    await expect(again).rejects.toMatchObject({ state: 'needsUser' });
+    expect(c.events.slice(mid).filter((e) => e.type === 'outboxChanged')).toEqual([{ type: 'outboxChanged', sessionId: 's1' }]);
+  });
+
+  it('a store that stays unreadable: retries stop at their bound, every call says unverified, and the connection waits; once it reads, the next connection is ready with nothing owed', async () => {
+    const timers = manualTimers();
+    const dir = mkdtempSync(path.join(tmpdir(), 'nimbalyst-outbox-unreadable-'));
+    const shim = faultFs();
+    const store = createFileHostClientStore(dir, { fs: { ...FAST_FS, ...shim.fs } });
+    const hosts = hostPerConnection((frame, pipe) => {
+      const { reqId, promptId } = frame as unknown as { reqId: string; promptId: string };
+      if (frame.type === 'submitPrompt') pipe.send({ type: 'reply', reqId, ok: true, result: { promptId, status: 'queued', duplicate: false } });
+    });
+    const c = makeClient(hosts.connect, { store, onStoreError: () => {}, setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    try {
+      c.client.start();
+      await c.client.whenReady();
+      // The removal lands and cannot be read back; from then on client.json cannot be read.
+      let unreadable = () => {};
+      shim.arm({ op: 'renameSync', kind: 'throwAfter', nth: 3, then: { op: 'readFileSync', kind: 'throw' } });
+      const done = c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' });
+      await settle();
+      unreadable = shim.persist({ op: 'readFileSync', kind: 'throw', on: (f) => f.endsWith('client.json') });
+      await done;
+      expect(c.client.outboxLife('p1')).toBe('removalOwed');
+      for (let i = 0; i < HOST_CLIENT_REMOVAL_RETRY_ATTEMPTS; i++) timers.fire(removalTimers(timers)[0]);
+      expect(removalTimers(timers)).toEqual([]);
+      expect(c.client.outboxLife('p1')).toBe('removalOwed');
+      await expect(c.client.submitPrompt({ sessionId: 's1', text: 'y', promptId: 'p2' })).rejects.toMatchObject({ disposition: 'unverified' });
+      await expect(c.client.sendAgain('p1')).rejects.toMatchObject({ disposition: 'unverified' });
+      await expect(c.client.checkStatus('p1')).rejects.toMatchObject({ disposition: 'unverified' });
+      hosts.pipes[0].close({ code: 'closed' });
+      await settle(8);
+      expect(c.client.status()).toMatchObject({ state: 'connecting', lastFailure: { code: 'storeUnreadable' } });
+      unreadable();
+      for (let i = 0; i < 5 && c.client.status().state !== 'ready'; i++) {
+        for (const timer of timers.live((ms) => ms > 0 && ms < HOST_CLIENT_REMOVAL_RETRY_MS && ms !== HOST_CLIENT_BUSY_RETRY_MS)) timers.fire(timer);
+        await settle(8);
+      }
+      expect(c.client.status().state).toBe('ready');
+      expect(c.client.outboxLife('p1')).toBe('idle');
+      expect(store.read().outbox).toEqual([]);
+      expect(c.events.some((e) => e.type === 'outboxChanged' && !('sessionId' in e))).toBe(true);
+      expect(hosts.received.flat().filter((f) => f.type === 'submitPrompt').map((f) => (f as unknown as { promptId: string }).promptId)).toEqual(['p1']);
+    } finally {
+      c.client.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('outboxLife after a failed enqueue that saved nothing: a settled and removed id stays idle, with nothing on disk', async () => {
+    const c = await faultedClient();
+    try {
+      await c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' });
+      c.shim.arm({ op: 'renameSync', kind: 'throw' });
+      await expect(c.client.submitPrompt({ sessionId: 's1', text: 'x', promptId: 'p1' })).rejects.toMatchObject({ disposition: 'notSaved' });
+      expect(c.store.read().outbox).toEqual([]);
+      expect(c.client.outboxLife('p1')).toBe('idle');
+    } finally { c.done(); }
   });
 });
 
@@ -2033,7 +2824,7 @@ async function exploreRun(seed: number, steps: number, pinned: XPinned | undefin
       if (!chance(transition ? 0.3 : needsUser ? 0.5 : 0.12)) return;
       const act = needsUser && chance(0.7) ? 'sendAgain' : pick(['close', 'sendAgain', 'sendAgain', 'closeSession', 'openSession', 'submit']);
       note(`  listener ${act} inside ${describeEvent(event)}`);
-      const sessionId = 'sessionId' in event ? event.sessionId : pick(['s1', 's2']);
+      const sessionId = 'sessionId' in event && typeof event.sessionId === 'string' ? event.sessionId : pick(['s1', 's2']);
       if (act === 'close') doClose();
       else if (act === 'sendAgain') doSendAgain('entry' in event ? event.entry.id : undefined);
       else if (act === 'closeSession') doCloseSession(sessionId);

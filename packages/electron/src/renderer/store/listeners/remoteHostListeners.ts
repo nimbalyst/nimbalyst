@@ -1,0 +1,187 @@
+/**
+ * The remote hosts this window lists, and their session lists.
+ *
+ * Started once at app startup. It asks `remote-hosts:list` once (with no host
+ * configured, main answers an empty list without creating anything) and
+ * subscribes to `remote-hosts:status-changed` (a host added in any window
+ * appears) and `remote-hosts:removed` (a host removed in any window goes,
+ * with its rows and any view of one of its sessions). A session key names
+ * its route (`host:<routeId>:<sessionId>`), so what a route owns is found by
+ * its key alone, and two routes to one host never share a row or selection. Session lists are fetched
+ * only for a host whose group is shown (`refreshHostSessions`), again when
+ * that host becomes ready, and on request.
+ *
+ * One owner for which routes this window knows: `known`, a token per route,
+ * set when the route is first described and deleted when it is removed.
+ * Every continuation that writes route-keyed state (a session list reply, a
+ * create reply and what follows it) takes the route's token before it waits
+ * and writes only if the route still has that token when it lands
+ * (`hostRouteToken`). Nothing is kept about a removed route, so the map is
+ * bounded by the routes main lists. A removed route cannot come back:
+ * main sends no status for it after its removal (it stops the route's events
+ * before it broadcasts the removal, and IPC to a window is ordered), and the
+ * one list reply that could still describe it (the startup list) is fenced by
+ * `described` until it lands, after which `described` is dropped.
+ */
+
+import { store } from '@nimbalyst/runtime/store';
+import { hostRouteAtom, hostRouteIdsAtom, hostSessionItemAtom, hostSessionListAtom, selectedHostSessionAtom } from '../atoms/hostSessions';
+import { isHostSessionKey, parseHostSessionKey } from '../../../shared/hostSessionKey';
+import type { HostRouteView, HostSessionListState, HostSessionRowData } from '../../components/AgenticCoding/hostGroupView';
+
+interface HostViewPayload { routeId: string; label: string; status: HostRouteView['status']; error?: string }
+interface HostSessionPayload { sessionKey: string; routeId: string; title?: string; provider: string; status: string; openDecisions?: number; queued?: number; updatedAt: number }
+
+let stop: (() => void) | undefined;
+/** Hosts whose group asked for its sessions; only those are refreshed when they become ready. */
+const shown = new Set<string>();
+const inFlight = new Map<string, { token: number; attempt: Promise<void> }>();
+/** The routes this window knows, each with the token it was learned under. */
+const known = new Map<string, { token: number }>();
+let tokens = 0;
+
+/** The token this window knows a route under now, or undefined when it does not know the route. */
+export function hostRouteToken(routeId: string): number | undefined {
+  return known.get(routeId)?.token;
+}
+
+function routeOf(view: HostViewPayload): HostRouteView {
+  return { routeId: view.routeId, label: view.label, status: view.status, ...(view.error ? { error: view.error } : {}) };
+}
+
+function putRoute(view: HostViewPayload): void {
+  const was = known.get(view.routeId);
+  known.set(view.routeId, { token: was?.token ?? ++tokens });
+  const previous = store.get(hostRouteAtom(view.routeId));
+  store.set(hostRouteAtom(view.routeId), routeOf(view));
+  const ids = store.get(hostRouteIdsAtom);
+  if (!ids.includes(view.routeId)) store.set(hostRouteIdsAtom, [...ids, view.routeId]);
+  if (view.status.state === 'ready' && previous?.status.state !== 'ready' && shown.has(view.routeId)) void refreshHostSessions(view.routeId);
+}
+
+/** The route a host session key names, or null for any other key. */
+function routeOfKey(key: string | null): string | null {
+  if (!isHostSessionKey(key)) return null;
+  try { return parseHostSessionKey(key).routeId; } catch { return null; }
+}
+
+/**
+ * A host left the host list: its token goes (so no reply already out writes
+ * for it), its group, rows and list state go, and every project showing one of
+ * its sessions shows its local selection again. What the route owns is found
+ * by the route in each key, so a row a refresh already dropped does not
+ * matter, and nothing another route owns is touched. Main ended the route's
+ * watches itself, each with a last publication.
+ */
+function dropRoute(routeId: string): void {
+  known.delete(routeId);
+  inFlight.delete(routeId);
+  shown.delete(routeId);
+  for (const workspacePath of [...selectedHostSessionAtom.getParams()]) {
+    if (routeOfKey(store.get(selectedHostSessionAtom(workspacePath))) === routeId) store.set(selectedHostSessionAtom(workspacePath), null);
+  }
+  for (const key of [...hostSessionItemAtom.getParams()]) if (routeOfKey(key) === routeId) hostSessionItemAtom.remove(key);
+  store.set(hostRouteIdsAtom, store.get(hostRouteIdsAtom).filter((id) => id !== routeId));
+  hostSessionListAtom.remove(routeId);
+  hostRouteAtom.remove(routeId);
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Fetches one host's sessions. Calls made while one is out share it. A route
+ * this window does not know is not fetched, and a reply that lands after the
+ * route was removed (or after its token changed) writes nothing.
+ */
+export function refreshHostSessions(routeId: string): Promise<void> {
+  const token = hostRouteToken(routeId);
+  if (token === undefined) return Promise.resolve();
+  shown.add(routeId);
+  const running = inFlight.get(routeId);
+  if (running && running.token === token) return running.attempt;
+  const current = () => hostRouteToken(routeId) === token;
+  const attempt = (async () => {
+    let next: HostSessionListState;
+    try {
+      const result = await window.electronAPI.invoke('remote-hosts:list-sessions', routeId) as { sessions: HostSessionPayload[]; cached: boolean; error?: string };
+      if (!current()) return;
+      const previous = store.get(hostSessionListAtom(routeId));
+      const keys = result.sessions.map((s) => s.sessionKey);
+      for (const s of result.sessions) {
+        const row: HostSessionRowData = {
+          sessionKey: s.sessionKey,
+          routeId,
+          title: s.title ?? '',
+          provider: s.provider,
+          status: s.status,
+          openDecisions: s.openDecisions ?? 0,
+          queued: s.queued ?? 0,
+          updatedAt: s.updatedAt,
+        };
+        store.set(hostSessionItemAtom(s.sessionKey), row);
+      }
+      if (previous.phase === 'loaded') {
+        const kept = new Set(keys);
+        for (const key of previous.keys) if (!kept.has(key)) hostSessionItemAtom.remove(key);
+      }
+      next = { phase: 'loaded', keys, cached: result.cached, ...(result.error ? { error: result.error } : {}) };
+    } catch (error) {
+      if (!current()) return;
+      next = { phase: 'failed', error: errorText(error) };
+    }
+    store.set(hostSessionListAtom(routeId), next);
+  })().finally(() => { if (inFlight.get(routeId)?.attempt === attempt) inFlight.delete(routeId); });
+  inFlight.set(routeId, { token, attempt });
+  return attempt;
+}
+
+export function initRemoteHostListeners(): () => void {
+  if (stop) return () => {};
+  let active = true;
+  // Until the startup list lands: routes an event has described (added or
+  // removed) since it was asked for. The list's older view of them is not
+  // applied, so a host removed while the list was out is not brought back.
+  // Dropped once the list lands; no later reply describes a route.
+  let described: Set<string> | null = new Set<string>();
+  const unsubscribe = window.electronAPI?.on?.('remote-hosts:status-changed', (view: HostViewPayload) => {
+    if (!view || typeof view.routeId !== 'string') return;
+    described?.add(view.routeId);
+    putRoute(view);
+  });
+  const unsubscribeRemoved = window.electronAPI?.on?.('remote-hosts:removed', (payload: { routeId?: unknown }) => {
+    if (!payload || typeof payload.routeId !== 'string') return;
+    described?.add(payload.routeId);
+    dropRoute(payload.routeId);
+  });
+  void window.electronAPI?.invoke?.('remote-hosts:list').then((views: HostViewPayload[]) => {
+    const seen = described;
+    described = null;
+    if (!active || !Array.isArray(views)) return;
+    // A status event that arrived first is newer than this list's view of that host.
+    for (const view of views) if (!seen?.has(view.routeId)) putRoute(view);
+  }, (error: unknown) => {
+    described = null;
+    console.warn('[RemoteHosts] Could not read the remote host list; no host groups are shown.', error);
+  });
+  stop = () => {
+    active = false;
+    if (typeof unsubscribe === 'function') unsubscribe();
+    if (typeof unsubscribeRemoved === 'function') unsubscribeRemoved();
+  };
+  return () => {
+    stop?.();
+    stop = undefined;
+    shown.clear();
+    known.clear();
+    inFlight.clear();
+    for (const routeId of store.get(hostRouteIdsAtom)) {
+      const list = store.get(hostSessionListAtom(routeId));
+      if (list.phase === 'loaded') for (const key of list.keys) hostSessionItemAtom.remove(key);
+      hostSessionListAtom.remove(routeId);
+      hostRouteAtom.remove(routeId);
+    }
+    store.set(hostRouteIdsAtom, []);
+  };
+}

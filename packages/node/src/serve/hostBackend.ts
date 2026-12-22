@@ -24,7 +24,7 @@ import type { AgentMessagesStore } from '@nimbalyst/runtime/storage/repositories
 import type { QueuedPromptStore } from './queuedPrompts.js';
 import type { CreateRequestRecord, HostRuntime, HostRuntimeDeps } from './hostRuntime.js';
 import { ProjectPathError, type ProjectRegistry } from './projects.js';
-import type { DecisionBroker } from './decisionBroker.js';
+import { ANSWER_PROMPT_PREFIX, type DecisionBroker } from './decisionBroker.js';
 import type { ProviderStatusChecker } from './providerStatus.js';
 
 /** The broker as the wire sees it. `DecisionBroker` is the production one. */
@@ -90,6 +90,70 @@ export function withCommitNotifications(store: AgentMessagesStore, notifier: Com
       else for (const message of messages) await store.create(message);
       for (const sessionId of new Set(messages.map((message) => message.sessionId))) notifier.notify(sessionId);
     },
+  };
+}
+
+/**
+ * Local host only: the prompt id each running turn is for, by session, so
+ * the turn's input row can carry it (`withPromptIds`).
+ */
+export interface PromptIdStamps {
+  begin(sessionId: string, promptId: string): void;
+  end(sessionId: string, promptId: string): void;
+  /** The id to stamp on this row, once per turn; null for any other row. */
+  take(message: { sessionId: string; direction: string; metadata?: Record<string, unknown> }): string | null;
+}
+
+export function createPromptIdStamps(): PromptIdStamps {
+  const pending = new Map<string, string>();
+  return {
+    begin(sessionId, promptId) { pending.set(sessionId, promptId); },
+    end(sessionId, promptId) { if (pending.get(sessionId) === promptId) pending.delete(sessionId); },
+    take(message) {
+      if (message.direction !== 'input') return null;
+      const promptId = pending.get(message.sessionId);
+      if (!promptId) return null;
+      // Rows a turn writes besides its prompt: a message steered in mid-turn, a reminder, an injected teammate message.
+      const meta = message.metadata ?? {};
+      if (meta.deliveredMidTurn === true || meta.promptType !== undefined || meta.messageType !== undefined) return null;
+      pending.delete(message.sessionId);
+      return promptId;
+    },
+  };
+}
+
+/**
+ * Local host only: the first plain input row a turn writes is its prompt;
+ * it gets `metadata.promptId`, before the insert, so pages and live frames
+ * both carry it. The desktop recognises an answer's prompt
+ * (`decision:<decisionId>`) by it. Every other row is written as it was.
+ */
+export function withPromptIds(store: AgentMessagesStore, stamps: PromptIdStamps): AgentMessagesStore {
+  const stamp = <T extends { sessionId: string; direction: string; metadata?: Record<string, unknown> }>(message: T): T => {
+    const promptId = stamps.take(message);
+    return promptId ? { ...message, metadata: { ...(message.metadata ?? {}), promptId } } : message;
+  };
+  return {
+    ...store,
+    create: (message) => store.create(stamp(message)),
+    createMany: async (messages) => {
+      const stamped = messages.map(stamp);
+      if (store.createMany) await store.createMany(stamped);
+      else for (const message of stamped) await store.create(message);
+    },
+  };
+}
+
+/** Wraps a host turn runner so its turn's input row is stamped with the turn's prompt id. */
+export function stampingPromptIds<I extends { sessionId: string; promptId?: string }, R>(stamps: PromptIdStamps, runTurn: (input: I) => Promise<R>): (input: I) => Promise<R> {
+  return async (input) => {
+    if (!input.promptId) return runTurn(input);
+    stamps.begin(input.sessionId, input.promptId);
+    try {
+      return await runTurn(input);
+    } finally {
+      stamps.end(input.sessionId, input.promptId);
+    }
   };
 }
 
@@ -485,6 +549,11 @@ export function createHostBackend(options: HostBackendOptions): HostBackend {
     async submitPrompt(request) {
       const sessionId = requireSession(request.sessionId);
       const promptId = requireString(request.promptId, 'promptId');
+      // Reserved for the prompt an answer is delivered as: a client prompt with
+      // such an id would take the queue row that answer needs.
+      if (promptId.startsWith(ANSWER_PROMPT_PREFIX)) {
+        throw new HostOperationError('invalidRequest', `promptId must not start with "${ANSWER_PROMPT_PREFIX}"; the host keeps those ids for answers delivered as prompts.`);
+      }
       if (typeof request.text !== 'string') throw new HostOperationError('invalidRequest', 'text must be a string.');
       // A repeat of an accepted prompt reports its status, whatever the sign-in is now.
       if (!runtime.promptStatus(sessionId, promptId)) {

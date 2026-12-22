@@ -60,6 +60,12 @@ export interface RunTurnInput {
    */
   decisionSink?: DecisionSink;
   /**
+   * The queued prompt this turn runs. Read only by the local host, which
+   * stamps it on the turn's input row (`withPromptIds`); `serve` and the
+   * one-turn command line pass their runner the fields they always did.
+   */
+  promptId?: string;
+  /**
    * The provider the route runs this session on. Set only by the local host,
    * from the session's stored provider. Absent on the sandbox route, whose
    * runner runs Claude for every row as it always has.
@@ -271,6 +277,7 @@ export function createTurnExecutor(deps: TurnExecutorDeps): TurnExecutor {
       }
       const result = await deps.runTurn({
         sessionId,
+        promptId: row.id,
         workspacePath,
         prompt: row.prompt,
         attachments: row.attachments,

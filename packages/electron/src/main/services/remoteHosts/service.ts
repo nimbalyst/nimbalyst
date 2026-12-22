@@ -22,6 +22,7 @@ import { devSshProgram } from './devSshProgram';
 export const DESKTOP_SSH_POLICY: SshPolicy = DEFAULT_SSH_POLICY;
 
 export const REMOTE_HOSTS_STATUS_CHANNEL = 'remote-hosts:status-changed';
+export const REMOTE_HOSTS_REMOVED_CHANNEL = 'remote-hosts:removed';
 
 let instance: HostConnections | null = null;
 
@@ -64,6 +65,7 @@ export function getHostConnections(): HostConnections {
     client: { name: 'nimbalyst-desktop', version: app.getVersion(), instanceId: randomUUID() },
     log: (event, data) => logger.main.info(`[RemoteHosts] ${event}`, data ?? {}),
     broadcastStatus: (view) => broadcastToAllWindows(REMOTE_HOSTS_STATUS_CHANNEL, view),
+    broadcastRemoved: (routeId) => broadcastToAllWindows(REMOTE_HOSTS_REMOVED_CHANNEL, { routeId }),
     validateAlias: validateSshAlias,
   });
   return instance;

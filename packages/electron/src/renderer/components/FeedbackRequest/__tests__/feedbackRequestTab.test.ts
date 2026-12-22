@@ -31,6 +31,7 @@ import {
 import { windowModeAtom } from '../../../store/atoms/windowMode';
 import { activeCollabScopeAtom } from '../../../store/atoms/collabDocuments';
 import { selectedWorkstreamAtom } from '../../../store/atoms/sessions';
+import { selectedHostSessionAtom } from '../../../store/atoms/hostSessions';
 import {
   initWorkstreamState,
   setWorkstreamResourcesAtom,
@@ -168,6 +169,22 @@ describe('feedback tracker artifact actions', () => {
     const action = result.current(trackerArtifact);
     expect(action.unavailableReason).toBeUndefined();
     expect(action.open).toBeTypeOf('function');
+  });
+
+  it('opening a tracker item while a remote host session is shown leaves the host view and shows the item in the local workstream', () => {
+    const workstreamId = newWorkstream('transcript');
+    store.set(activeCollabScopeAtom, SCOPE);
+    store.set(trackerItemsMapAtom, new Map(TRACKER_ITEMS));
+    store.set(selectedWorkstreamAtom(WORKSPACE), { type: 'workstream', id: workstreamId });
+    store.set(selectedHostSessionAtom(WORKSPACE), 'host:h:s1');
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(Provider, { store }, children);
+    const { result } = renderHook(() => useFeedbackArtifactActionResolver(WORKSPACE), { wrapper });
+
+    // Nothing listens: the workstream panel is not mounted while the host session is shown.
+    act(() => { result.current(trackerArtifact).open!(); });
+    expect(store.get(selectedHostSessionAtom(WORKSPACE))).toBeNull();
+    expect(store.get(selectedWorkstreamAtom(WORKSPACE))).toEqual({ type: 'workstream', id: workstreamId });
+    expect(openResourceIds(workstreamId)).toEqual(['tracker://tracker-item-1']);
   });
 });
 

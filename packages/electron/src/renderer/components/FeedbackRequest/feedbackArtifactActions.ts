@@ -29,10 +29,14 @@ import type {
 import { trackerItemsMapAtom } from '@nimbalyst/runtime/plugins/TrackerPlugin/trackerDataAtoms';
 import type { TrackerRecord } from '@nimbalyst/runtime/core/TrackerRecord';
 
+import { store } from '@nimbalyst/runtime/store';
 import {
   selectedWorkstreamAtom,
   setActiveSessionInWorkstreamAtom,
 } from '../../store/atoms/sessions';
+import { leaveHostSessionViewAtom, selectedHostSessionAtom } from '../../store/atoms/hostSessions';
+import { addWorkstreamTrackerAtom } from '../../store/atoms/workstreamState';
+import { revealWorkstreamEditorAtom } from '../../store/atoms/agentFileViewer';
 import { activeCollabScopeAtom } from '../../store/atoms/collabDocuments';
 import { openSharedDocumentInTab } from '../../utils/openSharedDocumentInTab';
 
@@ -44,6 +48,8 @@ export interface FeedbackArtifactResolutionState {
   trackerItems: ReadonlyMap<string, TrackerRecord>;
   /** The workstream a tracker item would open into; null when none is picked. */
   workstreamId: string | null;
+  /** Set while the project shows a remote host session in place of that workstream: shows the workstream again. */
+  leaveHostView?: () => void;
 }
 
 function unavailable(reason: string): FeedbackArtifactAction {
@@ -105,13 +111,24 @@ export function resolveFeedbackArtifactAction(
   const projectId = state.scope?.indexConfig.teamProjectId ?? artifact.ref.projectId;
   return {
     open: () => {
-      window.dispatchEvent(new CustomEvent(FEEDBACK_TRACKER_OPEN_EVENT, {
+      // The person asked to see it, so a host session shown in its place gives way first.
+      const leftHostView = state.leaveHostView !== undefined;
+      state.leaveHostView?.();
+      const event = new CustomEvent(FEEDBACK_TRACKER_OPEN_EVENT, {
         detail: {
           workstreamId,
           trackerItemId: tracker.id,
           ...(projectId ? { projectId } : {}),
         },
-      }));
+        cancelable: true,
+      });
+      window.dispatchEvent(event);
+      // The workstream panel that handles the event mounts only once the host
+      // view is gone, so its tabs are seeded instead (as a tracker link does).
+      if (leftHostView && !event.defaultPrevented) {
+        store.set(addWorkstreamTrackerAtom, { workstreamId, trackerItemId: tracker.id });
+        store.set(revealWorkstreamEditorAtom, workstreamId);
+      }
     },
   };
 }
@@ -152,13 +169,16 @@ export function useFeedbackArtifactActionResolver(
   // A stable family key even with no workspace: the empty member is always null,
   // which is the same answer a conditional hook would have to produce anyway.
   const selection = useAtomValue(selectedWorkstreamAtom(workspacePath ?? ''));
+  const hostSessionShown = useAtomValue(selectedHostSessionAtom(workspacePath ?? '')) !== null;
+  const leaveHostView = useSetAtom(leaveHostSessionViewAtom);
 
   return useMemo(() => {
     const state: FeedbackArtifactResolutionState = {
       scope,
       trackerItems,
       workstreamId: workspacePath ? selection?.id ?? null : null,
+      ...(workspacePath && hostSessionShown ? { leaveHostView: () => leaveHostView(workspacePath) } : {}),
     };
     return (artifact: FeedbackArtifact) => resolveFeedbackArtifactAction(artifact, state);
-  }, [scope, trackerItems, selection, workspacePath]);
+  }, [scope, trackerItems, selection, workspacePath, hostSessionShown, leaveHostView]);
 }

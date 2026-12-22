@@ -11,6 +11,7 @@ import {
 } from '../../store/atoms/titleBarCreate';
 import { Virtuoso, VirtuosoHandle } from 'react-virtuoso';
 import { CollapsibleGroup } from './CollapsibleGroup';
+import { HostSessionGroups } from './HostSessionGroups';
 import { WorktreeBaseBranchPicker } from './WorktreeBaseBranchPicker';
 import { SessionListItem } from './SessionListItem';
 import { SessionTreeRow, readTreeExpanded, sessionTreeSearchExpandAtom, useVisibleSessionTreeRows, type VisibleSessionTreeRow } from './SessionTree.tsx';
@@ -2992,6 +2993,7 @@ const SessionHistoryComponent: React.FC = () => {
             Create a new session to get started
           </p>
         </div>
+        <HostSessionGroups workspacePath={workspacePath} query="" otherFilterActive={false} scrolls />
         {/* Mount the new-session dropdown here too. Without this, clicking +
             in the empty state opens the dropdown state but the JSX is missing
             from this return path - the previous render site was only in the
@@ -3751,6 +3753,7 @@ const SessionHistoryComponent: React.FC = () => {
             />
           ) : null
         )}
+        <HostSessionGroups workspacePath={workspacePath} query={searchQuery} otherFilterActive={hasTagFilter || hasPhaseFilter || hasUnreadFilter} />
       </div>
 
       <ArchiveProgress />

@@ -164,6 +164,11 @@ const fixtures: Record<string, unknown> = {
   'live.json': {
     type: 'live', sessionId: 'session-1', epoch, messages: [{ ...entry, seq: 44 }], prevSeq: 42, headSeq: 47, more: true,
   } satisfies Server<'live'>,
+  /** The input row of an answer given after its turn: the host stamps its prompt id. */
+  'liveAnswerPrompt.json': {
+    type: 'live', sessionId: 'session-1', epoch, prevSeq: 44, headSeq: 46, more: false,
+    messages: [{ seq: 46, createdAt: 1797800000200, source: 'claude-code', direction: 'input', content: '{"prompt":"You asked me: \\"Which database?\\"\\n\\nMy answer: SQLite"}', metadata: { mode: 'agent', promptId: 'decision:toolu_1' }, hidden: false }],
+  } satisfies Server<'live'>,
   'unavailable.json': { type: 'unavailable', reqId: 'r12', sessionId: 'session-9', reason: 'unknownSession' } satisfies Server<'unavailable'>,
   'sessionState.json': { type: 'sessionState', state } satisfies Server<'sessionState'>,
   'paused.json': { type: 'paused', sessionId: 'session-1' } satisfies Server<'paused'>,

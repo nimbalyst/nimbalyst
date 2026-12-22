@@ -41,7 +41,7 @@
  *   `range`) and listener registration run outside one.
  * - Every outbox write is one `store.update` that decides from the entry as
  *   stored (never from an entry read earlier), and is stamped after it
- *   commits (`stampEntry`, `removeEntry`); the store has a generation. Apart
+ *   commits (`stampEntry`, `settleEntry`); the store has a generation. Apart
  *   from the binding step, each goes through `clientUpdate`, which keeps the
  *   host rule: client.json never holds outbox work for a host other than its
  *   binding, and nothing goes to a host unless the file is bound to it. Every outbox outcome applied after an await (a send's
@@ -61,6 +61,14 @@
  *   inside the transition that settles it. An id is an operation's
  *   idempotency key: repeating the same operation under it joins its entry,
  *   and a different operation under it is refused (`enqueue`).
+ * - An entry this client settled (resolved or failed) has one future:
+ *   removal (`removalOwed`). If the removal fails, the leftover is never sent,
+ *   status-read, joined, reset or handed to the person again, and a new
+ *   request under its id replaces it; the removal is retried on one bounded
+ *   timer and rides along with the next write that commits.
+ * - Whatever a caller reads about the outbox (the entries, `outboxLife`, the
+ *   store being readable) is followed by an event when it changes: a
+ *   settlement, `outboxNeedsUser`, or `outboxChanged`.
  * - `close()` and an incompatible host set one terminal state, checked first
  *   by every public entry point; the connect attempt and its deadline belong
  *   to the client and end with it.
@@ -129,6 +137,17 @@ export interface RouteBinding {
 }
 
 export type OutboxOp = 'createSession' | 'submitPrompt' | 'answerDecision';
+
+/** `HostClient.outboxLife`: what the client knows of an outbox entry's current life. */
+export type HostOutboxLife = 'active' | 'removalOwed' | 'idle';
+
+/**
+ * A settled entry whose removal from the store failed is removed again on a
+ * timer this many times, this far apart, before it waits for the next write
+ * that commits (any outbox write or binding drops it in the same commit).
+ */
+export const HOST_CLIENT_REMOVAL_RETRY_ATTEMPTS = 3;
+export const HOST_CLIENT_REMOVAL_RETRY_MS = 1_500;
 
 export interface OutboxEntry {
   /** The idempotency key: `promptId` for a submit, `requestId` for a create, `answerId` for an answer. */
@@ -283,6 +302,16 @@ export type HostClientEvent =
   | { type: 'outboxResolved'; entry: OutboxEntry; result: unknown }
   | { type: 'outboxFailed'; entry: OutboxEntry; error: HostError }
   | { type: 'outboxNeedsUser'; entry: OutboxEntry }
+  /**
+   * Something a caller reads about the outbox changed with no event above to
+   * say so: an entry saved, reset or recorded as sent, a send or a status
+   * read of it starting or ending (`outboxLife`), or the store reading again
+   * after it could not say what it holds. `sessionId`: the session of the
+   * entry that changed; null for an entry with no session (a new session's
+   * create); omitted when it concerns every entry (the store reads again).
+   * `countChanged`: an entry may have been added to the store.
+   */
+  | { type: 'outboxChanged'; sessionId?: string | null; countChanged?: true }
   /** `replaced`: the range was replaced rather than extended (no cache, or a reset page); a view built from the old one starts over. */
   | { type: 'transcript'; sessionId: string; range: CachedRange; live: boolean; replaced: boolean }
   | { type: 'sessionState'; state: HostSessionState }
@@ -462,6 +491,8 @@ export interface HostClientOptions {
   random?: () => number;
   setTimer?: (cb: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
+  /** Between two retries of an owed removal (default `HOST_CLIENT_REMOVAL_RETRY_MS`). */
+  removalRetryMs?: number;
   protocol?: { min: number; max: number };
   /** Decision kinds this client can show and answer. Undeclared kinds arrive as decline-only. */
   renders?: HostClientRenders;
@@ -516,7 +547,7 @@ interface EntryRef { gen: number; id: string; life: number; version: number }
  * (`finished`) synchronously, inside the transition that settles it, so a
  * listener that runs after that transition never joins a finished item.
  */
-interface SendItem { id: string; life: number; finished: boolean; done: Promise<void>; resolve(): void }
+interface SendItem { id: string; life: number; finished: boolean; done: Promise<void>; resolve(): void; sessionId: string | null }
 
 /** Whether a reply arrived while its connection scope owned the connection; set in the frame listener. */
 interface Receipt { owned: boolean }
@@ -586,6 +617,26 @@ export interface HostClient {
    */
   checkStatus(id: string): Promise<unknown>;
   /**
+   * What this client knows of outbox entry `id`'s current life. Read-only: no
+   * field, timer or event changes.
+   * - `active`: working on it on the connection it owns now: a send of it is
+   *   queued, in flight or waiting out a busy reply, or a status read for an
+   *   entry sent to an earlier boot is out. A Check status read of a pending
+   *   entry is not counted.
+   * - `removalOwed`: this client resolved or failed the id's life in this
+   *   process and has not yet confirmed its removal from the store. An entry
+   *   on disk under it is a settled leftover: never sent, status-read, joined
+   *   or handed to the person again; only removed (a new request under the
+   *   id replaces it). Memory only, so a restarted client has none; cleared
+   *   with the store on a replaced host.
+   * - `idle`: neither: nothing sends it until the person's Send again or the
+   *   next connection's pass (no connection, or a send record or
+   *   waiting-state write failed).
+   * Every change of it is followed by an event (`outboxChanged`, or a
+   * settlement).
+   */
+  outboxLife(id: string): HostOutboxLife;
+  /**
    * Answer a decision. Mint `answerId` once per answer and pass the same one
    * to any retry of it; omitted, one is minted here. Resolves with the outcome
    * (refusals included); rejects only for errors that are not about the answer.
@@ -623,6 +674,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
   const setTimer = options.setTimer ?? ((cb, ms) => setTimeout(cb, ms));
   const clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
   const newId = options.newId ?? (() => globalThis.crypto.randomUUID());
+  const removalRetryMs = options.removalRetryMs ?? HOST_CLIENT_REMOVAL_RETRY_MS;
   const hostLabel = options.hostLabel ?? 'The host';
   const protocol = options.protocol ?? { min: HOST_PROTOCOL_MIN, max: HOST_PROTOCOL_MAX };
   const onStoreError = options.onStoreError ?? ((error, write) => console.error(`[hostClient] store ${write.op} failed`, write.id ?? '', error));
@@ -669,25 +721,65 @@ export function createHostClient(options: HostClientOptions): HostClient {
    * With no live binding (before the first host answered, or after
    * `confirmReplacedHost`), `fn` runs as is: an entry written then goes to
    * the first host the file is bound to.
+   *
+   * Settled entries (`removalOwed`) are not in the state `fn` sees, so no
+   * decision can act on one, join one or count it toward the bound, and any
+   * write `fn` makes drops them in the same commit; that runs after the host
+   * check, so nothing is written to another host's store. When `fn` writes
+   * nothing, they are dropped by a separate attempt whose failure is only
+   * reported, as with the binding. Ids the verified state no longer holds
+   * leave the set.
    */
   function clientUpdate<R>(fn: (state: HostClientState) => HostClientUpdate<R>): R {
     const live = binding;
-    type Outcome = { replaced: RouteBinding } | { value: R; unbound: boolean };
-    const outcome = store.update<Outcome>((state) => {
+    const owedNow = new Set(removalOwed);
+    type Outcome = { replaced: RouteBinding } | { value: R; unbound: boolean; wrote: boolean; owedOnDisk: boolean };
+    const outcome = storeUpdate<Outcome>((state) => {
       if (live && state.binding && state.binding.hostId !== live.hostId) return { result: { replaced: state.binding } };
-      const decided = fn(state);
+      const owedOnDisk = owedNow.size > 0 && state.outbox.some((e) => owedNow.has(e.id));
+      const decided = fn(owedOnDisk ? { ...state, outbox: state.outbox.filter((e) => !owedNow.has(e.id)) } : state);
       const unbound = !!live && !state.binding;
-      if (!decided.next) return { result: { value: decided.result, unbound } };
-      return { next: unbound ? { ...decided.next, binding: live } : decided.next, result: { value: decided.result, unbound: false } };
+      if (!decided.next) return { result: { value: decided.result, unbound, wrote: false, owedOnDisk } };
+      return { next: unbound ? { ...decided.next, binding: live } : decided.next, result: { value: decided.result, unbound: false, wrote: true, owedOnDisk } };
     });
     if ('replaced' in outcome) {
       if (live) becomeReplaced(outcome.replaced.hostId, live);
       throw new RouteReplacedError(outcome.replaced.hostId);
     }
+    // Verified: what was owed is gone now (written out) or was already gone.
+    if (outcome.wrote || !outcome.owedOnDisk) forgetOwed(owedNow);
     if (outcome.unbound && live) {
-      storeWrite('setBinding', undefined, () => store.update((state) => (state.binding ? { result: undefined } : { next: { ...state, binding: live }, result: undefined })));
+      storeWrite('setBinding', undefined, () => storeUpdate((state) => (state.binding ? { result: undefined } : { next: { ...state, binding: live }, result: undefined })));
     }
+    if (!outcome.wrote && outcome.owedOnDisk) drainOwedRemovals();
     return outcome.value;
+  }
+
+  /**
+   * The store, read or updated with what the client learns from it: a store
+   * that could not say what it holds (an unverified write or read) and now
+   * can is reported once, to every entry (`outboxChanged`), since whatever
+   * read it last may have shown the outbox as unknown.
+   */
+  function storeRead(): HostClientState {
+    return noteStore(() => store.read());
+  }
+  function storeUpdate<R>(fn: (state: HostClientState) => HostClientUpdate<R>): R {
+    return noteStore(() => store.update(fn));
+  }
+  function noteStore<T>(op: () => T): T {
+    let value: T;
+    try {
+      value = op();
+    } catch (error) {
+      if ((error as { unverified?: unknown } | null)?.unverified === true) storeUnknown = true;
+      throw error;
+    }
+    if (storeUnknown) {
+      storeUnknown = false;
+      emit({ type: 'outboxChanged' });
+    }
+    return value;
   }
 
   /** The route reaches `next`, but what is saved belongs to `previousHostId`: stop and wait for the person. */
@@ -703,11 +795,12 @@ export function createHostClient(options: HostClientOptions): HostClient {
     let entry: OutboxEntry | undefined;
     try {
       // Throws whenever the store cannot confirm what it holds: then it cannot say "not saved", or anything else.
-      entry = store.read().outbox.find((e) => e.id === id);
+      entry = storeRead().outbox.find((e) => e.id === id);
     } catch {
       return new HostStoreWriteError(id, cause, 'unverified');
     }
-    if (!entry) return new HostStoreWriteError(id, cause, 'notSaved');
+    // A settled leftover under the id is not what was asked for: the write failed before it landed, so nothing new is there.
+    if (!entry || removalOwed.has(id)) return new HostStoreWriteError(id, cause, 'notSaved');
     // Nothing was written, and the id holds another operation: the same refusal the write itself would have given.
     // Told "queued", the person would wait for a request that is not saved.
     if (attempted && operationKey(entry.op, entry.request) !== operationKey(attempted.op, attempted.request)) return differentRequestError(id);
@@ -813,6 +906,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
 
   function becomeIncompatible(action: 'updateHost' | 'updateClient', message: string, readyError: Error, code: 'framingUnsupported' | 'protocolUnsupported', detail: string): void {
     stopReconnecting();
+    stopRemovalRetry();
     const error = new HostConnectionLostError({ code, message: detail });
     terminal = { error, ready: new Error(message) };
     setStatus({ state: 'incompatible', action, message });
@@ -997,6 +1091,19 @@ export function createHostClient(options: HostClientOptions): HostClient {
   function onPipeClosed(closedPipe: HostPipe, reason: PipeCloseReason): void {
     if (pipe !== closedPipe) return;
     pipe = null;
+    // Readiness does not survive the connection, whoever closed it (the peer,
+    // the transport, or this client's own request deadline) and whether or not
+    // the close says why: `ready` goes here, before any event this close
+    // raises, not when the next attempt starts, which may be a minute. A route
+    // that knows why it ended (an ssh that exited) says so; otherwise the close
+    // is reported as a dropped connection.
+    if (!terminal) {
+      const failure = reason.failure ?? (status.state === 'ready' ? droppedFailure(reason) : undefined);
+      if (failure) {
+        lastFailure = failure;
+        if (status.state === 'ready' || status.state === 'connecting') setStatus({ state: 'connecting', attempt, lastFailure: failure });
+      }
+    }
     for (const [reqId, request] of pending) {
       clearTimer(request.timer);
       request.reject(new HostConnectionLostError(reason));
@@ -1004,13 +1111,17 @@ export function createHostClient(options: HostClientOptions): HostClient {
     }
     if (scope && scope.pipe === closedPipe) { disposeScope(scope); scope = null; }
     if (terminal) return;
-    // A route that knows why the connection ended (an ssh that exited) says
-    // so, now rather than when the next attempt starts, which may be a minute.
-    if (reason.failure) {
-      lastFailure = reason.failure;
-      if (status.state === 'ready' || status.state === 'connecting') setStatus({ state: 'connecting', attempt, lastFailure: reason.failure });
-    }
     scheduleReconnect();
+  }
+
+  /** A connection that was working ended with no route diagnosis: the client's own timeout, or a plain close. */
+  function droppedFailure(reason: PipeCloseReason): HostRouteFailure {
+    return {
+      code: 'connectionDropped',
+      message: reason.message ?? `The connection to ${hostLabel} ended.`,
+      action: 'Nimbalyst reconnects and catches up by itself.',
+      transient: true,
+    };
   }
 
   /** The scope still owns the connection and the client can still act on it. */
@@ -1057,7 +1168,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
     let previous: RouteBinding | null;
     try {
       // A binding this run holds but could not write counts as much as a saved one.
-      previous = store.read().binding ?? binding;
+      previous = storeRead().binding ?? binding;
     } catch (error) {
       // Which host this route was bound to cannot be read: comparing against
       // nothing would let a replaced host in, so this connection is not used.
@@ -1086,21 +1197,25 @@ export function createHostClient(options: HostClientOptions): HostClient {
       if (!live()) return null;
       type Bound = { kind: 'replaced'; previousHostId: string } | { kind: 'bound'; outbox: OutboxEntry[] };
       const held = binding;
+      // Settled entries are never sent or read again: dropped with the binding
+      // (after the host check), or skipped when that write fails.
+      const owedNow = new Set(removalOwed);
       const decide = (state: HostClientState): Bound => {
         const bound = state.binding ?? held;
-        return bound && bound.hostId !== next.hostId ? { kind: 'replaced', previousHostId: bound.hostId } : { kind: 'bound', outbox: state.outbox };
+        return bound && bound.hostId !== next.hostId ? { kind: 'replaced', previousHostId: bound.hostId } : { kind: 'bound', outbox: state.outbox.filter((e) => !owedNow.has(e.id)) };
       };
       let bound: Bound;
       try {
-        bound = store.update<Bound>((state) => {
+        bound = storeUpdate<Bound>((state) => {
           const decided = decide(state);
-          return decided.kind === 'replaced' ? { result: decided } : { next: { ...state, binding: next }, result: decided };
+          return decided.kind === 'replaced' ? { result: decided } : { next: { ...state, binding: next, outbox: decided.outbox }, result: decided };
         });
+        if (bound.kind === 'bound') forgetOwed(owedNow);
       } catch (error) {
         reportStoreError('setBinding', undefined, error);
         let verified: HostClientState;
         try {
-          verified = store.read();
+          verified = storeRead();
         } catch (readError) {
           // What is saved for this host cannot be confirmed: never ready on it.
           storeUnreadable(readError);
@@ -1150,7 +1265,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
       // that cannot say does not become ready.
       let outbox: OutboxEntry[];
       try {
-        outbox = store.read().outbox;
+        outbox = storeRead().outbox;
       } catch (error) {
         storeUnreadable(error);
         s.pipe.close({ code: 'closed' });
@@ -1160,19 +1275,19 @@ export function createHostClient(options: HostClientOptions): HostClient {
       s.bound = true;
       const sends: Promise<void>[] = [];
       for (const entry of outbox) {
-        if (entry.state !== 'pending') continue;
+        if (entry.state !== 'pending' || removalOwed.has(entry.id)) continue;
         if (entry.sentOnBootId !== null && entry.sentOnBootId !== next.bootId) continue;
         if (entry.sentOnBootId === next.bootId && entry.sends >= HOST_CLIENT_MAX_RESEND_CONNECTIONS) {
           entryNeedsUser(entry, 'notConfirmed', `Not confirmed by ${next.hostName}.`);
           continue;
         }
-        sends.push(queueTransmit(entry.id));
+        sends.push(queueTransmit(entry.id, sessionOf(entry)));
       }
       // The writes above may have left the store unable to say what it holds
       // (a write that landed unconfirmed); the last thing before ready is a
       // verified read, or the connection is not used.
       try {
-        store.read();
+        storeRead();
       } catch (error) {
         storeUnreadable(error);
         s.pipe.close({ code: 'closed' });
@@ -1289,13 +1404,13 @@ export function createHostClient(options: HostClientOptions): HostClient {
    * Whether a result may still be applied to the entry life `ref` was taken
    * from: admitted, the same store, the same life and, with `exact`, no write
    * since. Memory only: the write that applies the result re-reads the entry
-   * inside `update`, so a result for an entry already removed changes nothing,
-   * and one for an entry whose removal failed removes it now. An entry this
-   * client already resolved is not refused here: `resolveEntry` and
-   * `failEntry` emit once per entry (`finished`).
+   * inside `update`. Every ref names a life of at least 1 (`ensureStamp`) and
+   * settling a life deletes its stamp, so a second result for a life this
+   * client already resolved or failed is refused here, whether or not its
+   * removal from the store has been confirmed.
    */
   function commitTarget(receipt: Receipt, ref: EntryRef, exact: boolean): boolean {
-    if (!admitted(receipt) || ref.gen !== storeGen) return false;
+    if (!admitted(receipt) || ref.gen !== storeGen || removalOwed.has(ref.id)) return false;
     const stamp = stampOf(ref.id);
     return stamp.life === ref.life && (!exact || stamp.version === ref.version);
   }
@@ -1351,9 +1466,9 @@ export function createHostClient(options: HostClientOptions): HostClient {
 
   /**
    * Every outbox write is one `store.update` that decides from the entry as
-   * stored; after it commits, `stampEntry` (or `removeEntry`) stamps the
-   * entry: `life` changes when it is created or removed, `version` on any
-   * write. `storeGen` changes when the store is swapped. A worker that awaits
+   * stored; after it commits, `stampEntry` stamps the entry, and
+   * `settleEntry` deletes its stamp: `life` changes when it is created or
+   * settled, `version` on any write. `storeGen` changes when the store is swapped. A worker that awaits
    * (a send, a status read) captures a ref first and applies its result only
    * when `commitTarget` passes, so an older result never lands on a newer
    * state: a removed or recreated entry, a resend, another status read, or
@@ -1362,42 +1477,113 @@ export function createHostClient(options: HostClientOptions): HostClient {
    */
   const stamps = new Map<string, { life: number; version: number }>();
   let stampSeq = 0;
-  /**
-   * Ids this client already resolved or failed. The stamp fence does not
-   * cover an entry this client never stamped (one read from the store), so a
-   * second recorded reply for it would settle it again; the event goes out
-   * once per entry, until the id is created anew.
-   */
-  const finished = new Set<string>();
   let storeGen = 0;
+  /**
+   * Ids whose life this client resolved or failed in this process and whose
+   * removal from the store it has not confirmed. Such an entry has one
+   * future: removal. It is invisible to every decision (`clientUpdate`,
+   * `bindAndResume`, `checkStatus`), so it is never sent, status-read,
+   * joined, reset or handed to the person again; a new request under the id
+   * replaces it. Added only by `settleEntry`; an id leaves when a verified
+   * write drops it or a verified read shows it gone, when a save under the id
+   * could not be verified (that save may be on disk, and is never dropped on
+   * a guess), and with the store on a replaced host. Memory only.
+   */
+  const removalOwed = new Set<string>();
+  /** The one removal retry timer, and how many it has fired since an id last became owed. */
+  let removalTimer: unknown = null;
+  let removalAttempts = 0;
+  /** The store could not say what it holds at its last use (an unverified write or read). */
+  let storeUnknown = false;
 
   function stampOf(id: string): { life: number; version: number } {
     return stamps.get(id) ?? { life: 0, version: 0 };
   }
 
-  function refTo(id: string): EntryRef {
-    return { gen: storeGen, id, ...stampOf(id) };
+  /**
+   * The entry's stamp, giving an entry this client never stamped (one read
+   * from the store) a life of its own first. Every ref and send item names a
+   * life of at least 1, so the deleted stamp of a settled life fences every
+   * late result for it.
+   */
+  function ensureStamp(id: string): { life: number; version: number } {
+    let stamp = stamps.get(id);
+    if (!stamp) {
+      stampSeq += 1;
+      stamp = { life: stampSeq, version: stampSeq };
+      stamps.set(id, stamp);
+    }
+    return stamp;
   }
 
-  /**
-   * Stamp an entry after a write to it committed. An entry read from the
-   * store has life 0 until its first stamp gives it a life of its own, so the
-   * stamp `removeEntry` deletes is a fence for it too.
-   */
+  function refTo(id: string): EntryRef {
+    return { gen: storeGen, id, ...ensureStamp(id) };
+  }
+
+  /** Stamp an entry after a write to it committed. */
   function stampEntry(id: string, created: boolean): EntryRef {
-    if (created) finished.delete(id);
     stampSeq += 1;
     stamps.set(id, { life: created ? stampSeq : (stampOf(id).life || stampSeq), version: stampSeq });
     return refTo(id);
   }
 
-  function removeEntry(id: string): void {
+  /** The session an entry is for; null for a new session's create. */
+  function sessionOf(entry: OutboxEntry): string | null {
+    const request = entry.request as { sessionId?: unknown };
+    return entry.op !== 'createSession' && typeof request.sessionId === 'string' ? request.sessionId : null;
+  }
+
+  /** The entry's life is over in this client: its stamp goes (fencing late results), and its removal is owed. */
+  function settleEntry(id: string): void {
     stamps.delete(id);
-    // Left in the store when this fails: the next pass sends it again under
-    // the same key, and the host's dedupe (or a status read) settles it again.
-    storeWrite('removeOutbox', id, () => clientUpdate((state) => (state.outbox.some((e) => e.id === id)
-      ? { next: { ...state, outbox: state.outbox.filter((e) => e.id !== id) }, result: undefined }
-      : { result: undefined })));
+    if (!removalOwed.has(id)) {
+      removalOwed.add(id);
+      removalAttempts = 0;
+    }
+    drainOwedRemovals(id);
+  }
+
+  function forgetOwed(ids: Iterable<string>): void {
+    for (const id of ids) removalOwed.delete(id);
+    if (removalOwed.size === 0) stopRemovalRetry();
+  }
+
+  /**
+   * Remove every owed entry from the store in one write, after the host
+   * check (a store bound to another host gets nothing). Ids it does not hold
+   * leave the set with nothing written. A failure is reported and retried on
+   * the client's one timer, a bounded number of times; a closed store or one
+   * another writer took is not retried.
+   */
+  function drainOwedRemovals(reportId?: string): void {
+    if (removalOwed.size === 0) return;
+    const owedNow = new Set(removalOwed);
+    const live = binding;
+    try {
+      const done = storeUpdate<boolean>((state) => {
+        if (live && state.binding && state.binding.hostId !== live.hostId) return { result: false };
+        const kept = state.outbox.filter((e) => !owedNow.has(e.id));
+        return kept.length === state.outbox.length ? { result: true } : { next: { ...state, outbox: kept }, result: true };
+      });
+      if (done) forgetOwed(owedNow);
+    } catch (error) {
+      reportStoreError('removeOutbox', reportId, error);
+      const name = (error as { name?: unknown } | null)?.name;
+      if (name !== 'HostStoreLockedError' && name !== 'HostStoreClosedError') scheduleRemovalRetry();
+    }
+  }
+
+  function scheduleRemovalRetry(): void {
+    if (terminal || removalTimer !== null || removalOwed.size === 0 || removalAttempts >= HOST_CLIENT_REMOVAL_RETRY_ATTEMPTS) return;
+    removalAttempts += 1;
+    removalTimer = setTimer(() => transition(() => {
+      removalTimer = null;
+      if (!terminal) drainOwedRemovals();
+    }), removalRetryMs);
+  }
+
+  function stopRemovalRetry(): void {
+    if (removalTimer !== null) { clearTimer(removalTimer); removalTimer = null; }
   }
 
   // -------------------------------------------------------------------------
@@ -1443,20 +1629,18 @@ export function createHostClient(options: HostClientOptions): HostClient {
     return true;
   }
 
+  // Once per life: every caller reaches these through `commitTarget`, which
+  // refuses a life `settleEntry` ended.
   function resolveEntry(entry: OutboxEntry, result: unknown): void {
-    const first = !finished.has(entry.id);
-    finished.add(entry.id);
-    removeEntry(entry.id);
+    settleEntry(entry.id);
     settleOutbox(entry.id, { ok: true, value: result });
-    if (first) emit({ type: 'outboxResolved', entry, result });
+    emit({ type: 'outboxResolved', entry, result });
   }
 
   function failEntry(entry: OutboxEntry, error: HostRequestError): void {
-    const first = !finished.has(entry.id);
-    finished.add(entry.id);
-    removeEntry(entry.id);
+    settleEntry(entry.id);
     settleOutbox(entry.id, { ok: false, error });
-    if (first) emit({ type: 'outboxFailed', entry, error: error.error });
+    emit({ type: 'outboxFailed', entry, error: error.error });
   }
 
   /**
@@ -1469,6 +1653,8 @@ export function createHostClient(options: HostClientOptions): HostClient {
    * the next connection's pass treats the older state by the resend rules.
    */
   function entryWaits(fallback: OutboxEntry, change: (stored: OutboxEntry) => OutboxEntry): void {
+    // A settled life is never handed to the person, even when the store cannot be written.
+    if (removalOwed.has(fallback.id)) return;
     const box: { written: OutboxEntry | null } = { written: null };
     const saved = storeWrite('putOutbox', fallback.id, () => {
       box.written = clientUpdate((state) => {
@@ -1528,10 +1714,13 @@ export function createHostClient(options: HostClientOptions): HostClient {
   // connection scope and end with it (see `disposeScope`). A send item belongs
   // to one entry life and is retired inside the transition that settles it.
 
+  // A live item is what makes an entry `active` (`outboxLife`): creating or
+  // retiring one is reported (`outboxChanged`).
   function finishItem(s: ConnectionScope, item: SendItem): void {
     if (item.finished) return;
     item.finished = true;
     if (s.queued.get(item.id) === item) s.queued.delete(item.id);
+    emit({ type: 'outboxChanged', sessionId: item.sessionId });
     item.resolve();
   }
 
@@ -1540,19 +1729,20 @@ export function createHostClient(options: HostClientOptions): HostClient {
    * item for that life is joined (its send, busy wait or reply settles the
    * entry); an item for an earlier life does not count. Resolves once the item
    * is retired: settled, kept for later, or the connection went; with no
-   * connection, at once.
+   * connection, or for a settled life, at once.
    */
-  function queueTransmit(id: string): Promise<void> {
+  function queueTransmit(id: string, sessionId: string | null): Promise<void> {
     const s = scope;
-    if (!s || s.disposed) return Promise.resolve();
-    const life = stampOf(id).life;
+    if (!s || s.disposed || removalOwed.has(id)) return Promise.resolve();
+    const life = ensureStamp(id).life;
     const existing = s.queued.get(id);
     if (existing && !existing.finished && existing.life === life) return existing.done;
     let resolve!: () => void;
     const done = new Promise<void>((r) => { resolve = r; });
-    const item: SendItem = { id, life, finished: false, done, resolve };
+    const item: SendItem = { id, life, finished: false, done, resolve, sessionId };
     s.queued.set(id, item);
     s.sendQueue.push(item);
+    emit({ type: 'outboxChanged', sessionId });
     pumpOutbox(s);
     return done;
   }
@@ -1562,7 +1752,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
       const item = s.sendQueue.shift()!;
       if (item.finished) continue;
       const current = binding;
-      if (stampOf(item.id).life !== item.life || !current || !s.bound || !owning(s)) { finishItem(s, item); continue; }
+      if (stampOf(item.id).life !== item.life || removalOwed.has(item.id) || !current || !s.bound || !owning(s)) { finishItem(s, item); continue; }
       // Which boot it goes to is on disk before it goes, or it does not go.
       // Only an entry still pending, and not sent to another boot, is sent.
       let decided: { kind: 'send' | 'otherBoot'; entry: OutboxEntry } | null;
@@ -1591,6 +1781,8 @@ export function createHostClient(options: HostClientOptions): HostClient {
       }
       const sending = decided.entry;
       const ref = stampEntry(item.id, false);
+      // The send record is on disk (`wasSent`).
+      emit({ type: 'outboxChanged', sessionId: item.sessionId });
       // The item follows the entry's life, so a later queueTransmit joins it.
       item.life = ref.life;
       s.outboxInFlight += 1;
@@ -1659,12 +1851,14 @@ export function createHostClient(options: HostClientOptions): HostClient {
    * that ends first leaves it to the next connection's pass.
    */
   function askOtherBoot(s: ConnectionScope, entry: OutboxEntry, current: RouteBinding): void {
-    if (s.statusReads.has(entry.id)) return;
+    if (removalOwed.has(entry.id) || s.statusReads.has(entry.id)) return;
     s.statusReads.add(entry.id);
+    emit({ type: 'outboxChanged', sessionId: sessionOf(entry) });
     const ref = refTo(entry.id);
     const receipt: Receipt = { owned: false };
     void readStatus(s, [refFor(entry)], receipt).then((results) => transition(() => {
       s.statusReads.delete(entry.id);
+      emit({ type: 'outboxChanged', sessionId: sessionOf(entry) });
       if (results === 'lost' || !commitTarget(receipt, ref, true)) return;
       if (results === 'failed') entryNeedsUser(entry, 'notConfirmed', `Could not check with ${current.hostName} whether this arrived before it restarted.`);
       else adoptStatus(entry, results[0], current);
@@ -1770,6 +1964,9 @@ export function createHostClient(options: HostClientOptions): HostClient {
    * it, and Check status reads it), since a client cannot tell a person's
    * second tap from a retry loop. A different operation under an id already in
    * the outbox is refused; it never replaces another operation's entry.
+   * A settled leftover under the id (`removalOwed`) is not an entry here: the
+   * new request replaces it in the same commit, whatever its body, as if its
+   * removal had landed, and it does not count toward the bound.
    * All of it is decided inside one `update` from the outbox as stored, as is
    * the outbox bound.
    */
@@ -1797,7 +1994,18 @@ export function createHostClient(options: HostClientOptions): HostClient {
           return { next: { ...state, outbox: [...state.outbox, entry] }, result: { kind: 'created' } };
         });
       } catch (error) {
-        return Promise.reject(failedWriteError(entry.id, error, entry));
+        const failure = failedWriteError(entry.id, error, entry);
+        // A save over a settled leftover that may have landed: the entry under
+        // the id may be this new request, so its removal is no longer owed
+        // (nothing is dropped on a guess). If the save did not land, the
+        // leftover is an ordinary saved entry again, as after a restart: Send
+        // again sends it under the same id, which the host takes once.
+        // `notSaved`: nothing new is on disk, and the removal stays owed.
+        if (failure instanceof HostStoreWriteError && failure.disposition === 'unverified' && removalOwed.delete(entry.id)) {
+          if (removalOwed.size === 0) stopRemovalRetry();
+          emit({ type: 'outboxChanged', sessionId: sessionOf(entry), countChanged: true });
+        }
+        return Promise.reject(failure);
       }
       switch (decided.kind) {
         case 'conflict': return Promise.reject(differentRequestError(entry.id));
@@ -1808,14 +2016,16 @@ export function createHostClient(options: HostClientOptions): HostClient {
         }
         case 'existingPending': {
           const joined = waitForOutbox<T>(entry.id);
-          if (readyScope() && binding) void queueTransmit(entry.id);
+          if (readyScope() && binding) void queueTransmit(entry.id, sessionOf(entry));
           return joined;
         }
         case 'created': {
+          // A new life, also when it replaced a settled leftover under the id.
           stampEntry(entry.id, true);
+          emit({ type: 'outboxChanged', sessionId: sessionOf(entry), countChanged: true });
           // Before `ready`, the connection's pass picks it up.
           const result = waitForOutbox<T>(entry.id);
-          if (readyScope() && binding) void queueTransmit(entry.id);
+          if (readyScope() && binding) void queueTransmit(entry.id, sessionOf(entry));
           return result;
         }
       }
@@ -2041,6 +2251,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
         const closed = new HostConnectionLostError({ code: 'closed' });
         terminal = { error: closed, ready: closed };
         stopReconnecting();
+        stopRemovalRetry();
         connectAttempt?.abandon();
         pipe?.close({ code: 'closed' });
         if (scope) { disposeScope(scope); scope = null; }
@@ -2087,7 +2298,11 @@ export function createHostClient(options: HostClientOptions): HostClient {
         // Bound to no host until the new store's binding step: the old host's binding is never written into it.
         binding = null;
         stamps.clear();
-        finished.clear();
+        // The old host's leftovers stay in its store; this client no longer writes it.
+        stopRemovalRetry();
+        removalOwed.clear();
+        removalAttempts = 0;
+        storeUnknown = false;
         lastState.clear();
         const s = scope;
         if (!s || !owning(s) || s.pipe.closed) {
@@ -2162,30 +2377,36 @@ export function createHostClient(options: HostClientOptions): HostClient {
     sendAgain(id: string): Promise<unknown> {
       return transition(() => {
         if (terminal) return Promise.reject(terminal.error);
-        let decided: 'missing' | 'notConnected' | 'alreadyPending' | 'reset';
+        type Decided = { kind: 'missing' } | { kind: 'notConnected' | 'alreadyPending' | 'reset'; sessionId: string | null };
+        let decided: Decided;
         try {
-          decided = clientUpdate<typeof decided>((state) => {
+          // A settled leftover is not in the state `clientUpdate` hands over: missing.
+          decided = clientUpdate<Decided>((state) => {
             const existing = state.outbox.find((e) => e.id === id);
-            if (!existing) return { result: 'missing' };
-            if (!binding || status.state !== 'ready') return { result: 'notConnected' };
+            if (!existing) return { result: { kind: 'missing' } };
+            const sessionId = sessionOf(existing);
+            if (!binding || status.state !== 'ready') return { result: { kind: 'notConnected', sessionId } };
             // Already on its way, or held back by a failed send record: nothing
             // is written, and this joins its send.
-            if (existing.state === 'pending') return { result: 'alreadyPending' };
+            if (existing.state === 'pending') return { result: { kind: 'alreadyPending', sessionId } };
             // The person chose this: pending again, never sent as far as the
             // resend rules go (so a failed send record still sends it on the
             // next connection), and a fresh send bound.
             const { message: _message, refusal: _refusal, ...rest } = existing;
             const reset: OutboxEntry = { ...rest, state: 'pending', sentOnBootId: null, sends: 0 };
-            return { next: { ...state, outbox: replaceOutboxEntry(state.outbox, reset) }, result: 'reset' };
+            return { next: { ...state, outbox: replaceOutboxEntry(state.outbox, reset) }, result: { kind: 'reset', sessionId } };
           });
         } catch (error) {
           return Promise.reject(failedWriteError(id, error));
         }
-        if (decided === 'missing') return Promise.reject(new Error(`No outbox entry ${id}`));
-        if (decided === 'notConnected') return Promise.reject(new HostConnectionLostError({ code: 'notConnected' }));
-        if (decided === 'reset') stampEntry(id, false);
+        if (decided.kind === 'missing') return Promise.reject(new Error(`No outbox entry ${id}`));
+        if (decided.kind === 'notConnected') return Promise.reject(new HostConnectionLostError({ code: 'notConnected' }));
+        if (decided.kind === 'reset') {
+          stampEntry(id, false);
+          emit({ type: 'outboxChanged', sessionId: decided.sessionId });
+        }
         const result = waitForOutbox(id);
-        void queueTransmit(id);
+        void queueTransmit(id, decided.sessionId);
         return result;
       });
     },
@@ -2197,11 +2418,12 @@ export function createHostClient(options: HostClientOptions): HostClient {
         if (terminal) return Promise.reject(terminal.error);
         let entry: OutboxEntry | undefined;
         try {
-          entry = store.read().outbox.find((e) => e.id === id);
+          entry = storeRead().outbox.find((e) => e.id === id);
         } catch (error) {
           return Promise.reject(new HostStoreWriteError(id, error, 'unverified'));
         }
-        if (!entry) return Promise.reject(new Error(`No outbox entry ${id}`));
+        // A settled leftover is never read again: as if its removal had landed.
+        if (!entry || removalOwed.has(id)) return Promise.reject(new Error(`No outbox entry ${id}`));
         const current = binding;
         const s = readyScope();
         if (!current || !s) return Promise.reject(new HostConnectionLostError({ code: 'notConnected' }));
@@ -2229,6 +2451,16 @@ export function createHostClient(options: HostClientOptions): HostClient {
         );
         return promise;
       });
+    },
+
+    outboxLife(id: string): HostOutboxLife {
+      if (removalOwed.has(id)) return 'removalOwed';
+      const s = scope;
+      if (s && !s.disposed && owning(s)) {
+        const item = s.queued.get(id);
+        if ((item && !item.finished) || s.statusReads.has(id)) return 'active';
+      }
+      return 'idle';
     },
 
     openSession(sessionId: string): void {

@@ -1,5 +1,7 @@
 import { track } from '../../analytics/track';
 import { RemoteSessionTranscript } from './RemoteSessionTranscript';
+import { HostSessionTranscript } from './HostSessionTranscript';
+import { isHostSessionKey } from '../../../shared/hostSessionKey';
 /**
  * SessionTranscript - Encapsulated transcript + input for a single session
  *
@@ -3077,6 +3079,9 @@ LocalSessionTranscript.displayName = 'LocalSessionTranscript';
 
 export const SessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscriptProps>((props, ref) => {
   const remoteHost = useAtomValue(sessionRemoteHostAtom(props.sessionId));
+  // A session on a remote host (`host:` key) is never in the sessions
+  // database or the registry; its own view reads the host's snapshots.
+  if (isHostSessionKey(props.sessionId)) return <HostSessionTranscript key={props.sessionId} {...props} ref={ref} />;
   return remoteHost
     ? <RemoteSessionTranscript key={props.sessionId} {...props} ref={ref} />
     : <LocalSessionTranscript {...props} ref={ref} />;

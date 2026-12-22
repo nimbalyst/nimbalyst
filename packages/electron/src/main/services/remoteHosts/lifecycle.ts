@@ -13,7 +13,8 @@ import { existsSync } from 'node:fs';
 import * as path from 'node:path';
 import { getHostConnections, shutdownHostConnections } from './service';
 
-function hostListExists(): boolean {
+/** One directory entry: whether any host was ever added. Creates nothing. */
+export function hostListExists(): boolean {
   return existsSync(path.join(app.getPath('userData'), 'remote-hosts.json'));
 }
 

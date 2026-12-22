@@ -19,7 +19,7 @@
 import React from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import * as rtl from '@testing-library/react';
-import { createStore, Provider as JotaiProvider } from 'jotai';
+import { atom, createStore, Provider as JotaiProvider } from 'jotai';
 import type { TranscriptViewMessage } from '../../../../ai/server/transcript/TranscriptProjector';
 import type { CustomToolWidgetProps } from '../CustomToolWidgets/index';
 import type { InteractiveWidgetHost } from '../CustomToolWidgets/InteractiveWidgetHost';
@@ -31,6 +31,7 @@ import { exitPlanModeDenialReason } from '../../../../ai/exitPlanModeDeferral';
 import { store as globalStore } from '../../../../store/store';
 import { extensionToolWaitsRevisionAtom } from '../../../../store/atoms/extensionToolWaits';
 import { setInteractiveWidgetHost } from '../../../../store/atoms/interactiveWidgetHost';
+import type { WidgetDecisionStatus } from '../CustomToolWidgets/InteractiveWidgetHost';
 
 const { render, screen, fireEvent, waitFor } = rtl;
 
@@ -1002,6 +1003,45 @@ describe('AskUserQuestionWidget', () => {
     expect((screen.getByTestId('ask-user-question-cancel') as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it('under host authority, a saved answer is held without Submit, and reads answered only from the transcript’s result', async () => {
+    const id = 'toolu_remote_q';
+    const args = { questions: [{ question: 'Which framework?', header: 'Framework', options: [{ label: 'React', description: '' }, { label: 'Vue', description: '' }], multiSelect: false }] };
+    const base = makeToolMessage('AskUserQuestion', args).toolCall!;
+    const pending = makeToolMessage('AskUserQuestion', args, undefined, { toolCall: { ...base, providerToolCallId: id } });
+    const answered = makeToolMessage('AskUserQuestion', args, undefined, { toolCall: { ...base, providerToolCallId: id, status: 'completed', isError: false, result: JSON.stringify({ answers: { 'Which framework?': 'Vue' } }) } });
+    // The host's status for this card (a remote host session supplies a read-only one).
+    const status = atom<WidgetDecisionStatus>({ phase: 'open' });
+    const host = {
+      decisionStatusAtom: (toolCallId: string) => { expect(toolCallId).toBe(id); return status; },
+      askUserQuestionSubmit: vi.fn(async () => {
+        globalStore.set(status, { phase: 'held', title: 'Saved, waiting for the host', text: 'Your answer is saved on this computer and is sent when lab is reached.' });
+      }),
+    };
+    setInteractiveWidgetHost('remote-q', host as unknown as InteractiveWidgetHost);
+    const view = render(
+      <JotaiProvider store={globalStore}>
+        <AskUserQuestionWidget message={pending} isExpanded={false} onToggle={() => {}} sessionId="remote-q" />
+      </JotaiProvider>
+    );
+    fireEvent.click(screen.getAllByTestId('ask-user-question-option')[0]);
+    await rtl.act(async () => { fireEvent.click(screen.getByTestId('ask-user-question-submit')); });
+    expect(host.askUserQuestionSubmit).toHaveBeenCalledWith(id, { 'Which framework?': 'React' });
+    expect(screen.getByTestId('ask-user-question-widget').dataset.state).toBe('held');
+    expect(screen.getByTestId('ask-user-question-held').textContent).toMatch(/saved on this computer/);
+    expect(screen.queryByTestId('ask-user-question-submit')).toBeNull();
+    // The host closes it with another window's answer: that is what the card shows.
+    rtl.act(() => globalStore.set(status, { phase: 'answered' }));
+    view.rerender(
+      <JotaiProvider store={globalStore}>
+        <AskUserQuestionWidget message={answered} isExpanded={false} onToggle={() => {}} sessionId="remote-q" />
+      </JotaiProvider>
+    );
+    expect(screen.getByTestId('ask-user-question-widget').dataset.state).toBe('completed');
+    expect(screen.getByTestId('ask-user-question-widget').textContent).toContain('Selected: Vue');
+    expect(screen.getByTestId('ask-user-question-widget').textContent).not.toContain('Selected: React');
+    setInteractiveWidgetHost('remote-q', null);
+  });
+
   it('renders completed state with answers', () => {
     const message = makeToolMessage(
       'AskUserQuestion',
@@ -1863,6 +1903,53 @@ describe('ExitPlanModeWidget', () => {
     const widget = screen.getByTestId('exit-plan-mode-widget');
     expect(widget.dataset.state).toBe('denied');
     expect(screen.getByText('Continued Planning')).toBeDefined();
+  });
+
+  // A remote host session cannot start a session from the plan, and is the
+  // authority on the decision: it supplies the card's status. Local hosts do not.
+  it('under host authority, a saved approval is shown as saved, never approved; the host’s result decides, over this card’s own click', async () => {
+    const id = 'toolu_remote_plan';
+    const call = makeToolMessage('ExitPlanMode').toolCall!;
+    const pending = makeToolMessage('ExitPlanMode', { planFilePath: 'plan.md' }, undefined, { toolCall: { ...call, providerToolCallId: id, arguments: { planFilePath: 'plan.md' } } });
+    const denied = makeToolMessage('ExitPlanMode', { planFilePath: 'plan.md' }, 'Plan denied: Keep planning', { toolCall: { ...call, providerToolCallId: id, arguments: { planFilePath: 'plan.md' }, result: 'Plan denied: Keep planning', status: 'completed' } });
+    const status = atom<WidgetDecisionStatus>({ phase: 'open' });
+    const host = {
+      decisionStatusAtom: () => status,
+      exitPlanModeApprove: vi.fn(async () => {
+        globalStore.set(status, { phase: 'held', title: 'Saved, waiting for the host', text: 'Your answer is saved on this computer and is sent when lab is reached.' });
+      }),
+    };
+    setInteractiveWidgetHost('remote-plan', host as unknown as InteractiveWidgetHost);
+    const view = render(
+      <JotaiProvider store={globalStore}>
+        <ExitPlanModeWidget message={pending} isExpanded={false} onToggle={() => {}} sessionId="remote-plan" />
+      </JotaiProvider>
+    );
+    expect(screen.queryByTestId('exit-plan-mode-new-session')).toBeNull();
+    await rtl.act(async () => { fireEvent.click(screen.getByTestId('exit-plan-mode-approve')); });
+    expect(host.exitPlanModeApprove).toHaveBeenCalledWith(id);
+    expect(screen.getByTestId('exit-plan-mode-widget').dataset.state).toBe('held');
+    expect(screen.getByTestId('exit-plan-mode-held').textContent).toMatch(/saved on this computer/);
+    expect(screen.queryByTestId('exit-plan-mode-approve')).toBeNull();
+    // Another window denied it first: the host's result is what the card shows, not this click's approval.
+    rtl.act(() => globalStore.set(status, { phase: 'answered' }));
+    view.rerender(
+      <JotaiProvider store={globalStore}>
+        <ExitPlanModeWidget message={denied} isExpanded={false} onToggle={() => {}} sessionId="remote-plan" />
+      </JotaiProvider>
+    );
+    expect(screen.getByTestId('exit-plan-mode-widget').dataset.state).toBe('denied');
+    // Listed open again with a note (a refusal): answerable, the note shown.
+    rtl.act(() => globalStore.set(status, { phase: 'open', note: 'lab is not reachable. Answering again resends the same answer.' }));
+    view.rerender(
+      <JotaiProvider store={globalStore}>
+        <ExitPlanModeWidget message={pending} isExpanded={false} onToggle={() => {}} sessionId="remote-plan" />
+      </JotaiProvider>
+    );
+    expect(screen.getByTestId('exit-plan-mode-widget').dataset.state).toBe('pending');
+    expect(screen.getByTestId('exit-plan-mode-notice').textContent).toBe('lab is not reachable. Answering again resends the same answer.');
+    expect(screen.getByTestId('exit-plan-mode-approve')).not.toBeNull();
+    setInteractiveWidgetHost('remote-plan', null);
   });
 
   // Starting a new session stops this one with a non-approval, which used to

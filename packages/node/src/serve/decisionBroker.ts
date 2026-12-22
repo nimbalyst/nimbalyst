@@ -181,9 +181,12 @@ export interface AnswerPromptQueue {
   queued(sessionId: string, promptId: string): void;
 }
 
+/** The prefix of the queue ids answers are delivered under; reserved, so no client prompt can take one. */
+export const ANSWER_PROMPT_PREFIX = 'decision:';
+
 /** The queue id an answer given after its turn is delivered under. One per decision. */
 export function answerPromptId(decisionId: string): string {
-  return `decision:${decisionId}`;
+  return `${ANSWER_PROMPT_PREFIX}${decisionId}`;
 }
 
 /**

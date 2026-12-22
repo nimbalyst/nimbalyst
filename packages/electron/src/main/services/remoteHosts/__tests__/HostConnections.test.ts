@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -83,7 +83,7 @@ describe('restart journey', () => {
     expect(added.status.state).toBe('ready');
     expect((await first.listSessions(added.routeId)).sessions).toEqual([]);
     const created = await first.createSession(added.routeId, { provider: 'claude-code' });
-    expect(created.sessionKey).toBe(`host:${l.host.hostId}:${created.sessionId}`);
+    expect(created.sessionKey).toBe(`host:${added.routeId}:${created.sessionId}`);
     expect((await first.listSessions(added.routeId)).sessions.map((s) => s.sessionKey)).toEqual([created.sessionKey]);
 
     const snapshots: HostSessionSnapshot[] = [];
@@ -103,7 +103,7 @@ describe('restart journey', () => {
     await waitFor('the held turn to run', () => snapshots.at(-1)?.host.state?.status === 'running' && snapshots.at(-1)?.host.state?.turn?.promptId);
     expect(await first.stop(created.sessionKey)).toMatchObject({ stopped: true });
     await waitFor('the stop to land', () => l.turns[1]?.outcome === 'stopped');
-    await waitFor('the transcript to show both turns', () => snapshots.at(-1)!.host.rows.filter((row) => row.direction === 'output').length >= 2);
+    await waitFor('the transcript to show both turns', () => snapshots.at(-1)!.session.messages.filter((m) => m.type === 'assistant_message').length >= 2);
     expect(snapshots.at(-1)!.session.id).toBe(created.sessionKey);
     // Projected by the desktop's transcript runtime: the prompt, the host's question rows as the tool call they answer, the reply.
     const projected = snapshots.at(-1)!.session.messages;
@@ -137,7 +137,8 @@ describe('restart journey', () => {
     await waitFor('the answer to reach the turn', () => l.questions[1]?.delivered.length === 1);
     await waitFor('the connection to drop', () => second.status(added.routeId).status.state === 'connecting');
     await second.shutdown();
-    await expect(lostAnswer).rejects.toThrow(/closed/);
+    // Main answers with what is true of the entry: kept, checked on the next connection.
+    await expect(lostAnswer).resolves.toMatchObject({ outcome: 'connectionClosed' });
     releaseAgain();
 
     // Third launch: the answer is reconciled, not delivered again.
@@ -177,7 +178,7 @@ describe('ref-counted opens and the service lifecycle', () => {
     const seenByA = a.length;
     await waitFor('the session to be reopened', () => l.opensAndCloses(sessionId)[1]?.includes('open'));
     await s.submitPrompt(key, { text: 'after the drop' });
-    await waitFor('the turn to reach the window still watching', () => b.at(-1)!.host.rows.some((row) => row.content.includes('after the drop')));
+    await waitFor('the turn to reach the window still watching', () => JSON.stringify(b.at(-1)!.session.messages).includes('after the drop'));
     expect(a.length).toBe(seenByA);
     expect(l.opensAndCloses(sessionId)).toEqual([['open'], ['open']]);
 
@@ -246,7 +247,7 @@ describe('ref-counted opens and the service lifecycle', () => {
     await expect(s.submitPrompt(created.sessionKey, { text: 'saved' })).resolves.toMatchObject({ ok: true });
     await waitFor('the saved prompt to run', () => l.turns.length === 1);
     expect(l.turns.map((turn) => turn.prompt)).toEqual(['saved']);
-    await waitFor('the window to see it', () => shown.at(-1)?.host.rows.some((row) => row.content.includes('done: saved')));
+    await waitFor('the window to see it', () => JSON.stringify(shown.at(-1)?.session.messages ?? []).includes('done: saved'));
   });
 
   it('reports a prompt that is saved but whose send could not be recorded as queued, and runs it once on the next connection', async () => {
@@ -430,6 +431,27 @@ describe('removing a host', () => {
     expect(existsSync(join(hostDir, 'ranges'))).toBe(false);
     expect(readFileSync(join(hostDir, 'client.json'), 'utf8')).toContain('keep me');
     expect(() => s.status(kept.routeId)).toThrow(/not configured/);
+  });
+
+  it('tells every window when a host is added and when it is removed (live check, 2026-12-22)', async () => {
+    const root = scratch();
+    const l = await lab();
+    const statuses: Array<{ routeId: string }> = [];
+    const removed: Array<{ routeId: string }> = [];
+    const s = service(root, l, createMemoryHostList(), {
+      broadcastStatus: (view) => statuses.push(view),
+      broadcastRemoved: (routeId: string) => removed.push({ routeId }),
+    } as Partial<HostConnectionsDeps>);
+    const added = await s.add({ sshAlias: 'lab-mac', remoteFolder: l.projectDir });
+    expect(statuses.some((v) => v.routeId === added.routeId)).toBe(true);
+    await waitFor('the host id', () => s.status(added.routeId).hostId !== null);
+    await s.remove(added.routeId);
+    // The route is all a window needs: every session key it owns names it.
+    expect(removed).toEqual([{ routeId: added.routeId }]);
+    // Nothing describes the removed host afterwards.
+    const after = statuses.length;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(statuses.slice(after).filter((v) => v.routeId === added.routeId)).toEqual([]);
   });
 
   it('removes the whole route directory when nothing is unsent', async () => {
@@ -616,17 +638,283 @@ describe('snapshots', () => {
     s.retry('rh_00000000-0000-4000-8000-000000000002');
     await waitFor('ready', () => s.status('rh_00000000-0000-4000-8000-000000000002').status.state === 'ready');
     const shown: HostSessionSnapshot[] = [];
-    s.watch('host:host-s:s1', '5:a', (snapshot) => shown.push(snapshot));
+    s.watch('host:rh_00000000-0000-4000-8000-000000000002:s1', '5:a', (snapshot) => shown.push(snapshot));
     const texts = (snapshot: HostSessionSnapshot | undefined) => JSON.stringify(snapshot?.session.messages ?? []);
     await waitFor('the first page', () => texts(shown.at(-1)).includes('old six'));
     hosts.pipes[0].close({ code: 'closed' } as never);
     await waitFor('the reset page', () => texts(shown.at(-1)).includes('eight'));
     const last = shown.at(-1)!;
-    expect(last.host.rows.map((r) => r.seq)).toEqual([6, 7, 8]);
+    // The raw rows are not sent to windows; the projected messages are what a window shows.
+    expect('rows' in last.host).toBe(false);
     expect(last.session.messages).toHaveLength(3);
     expect(texts(last)).toContain('new six');
     expect(texts(last)).not.toContain('old five');
     expect(texts(last)).not.toContain('old six');
+  });
+
+  const sessionState = (decisions: Array<{ decisionId: string; kind: string }>, rev = 1) => ({
+    type: 'sessionState',
+    state: { sessionId: 's1', epoch: 'm:e1', bootId: 'boot-1', rev, status: decisions.length ? 'waiting' : 'idle', turn: null, queue: [], queueTotal: 0, lastTurn: null, headSeq: 0,
+      decisions: decisions.map((d) => ({ decisionId: d.decisionId, kind: d.kind, title: 'Color', promptId: 'p1', state: 'open', openedAt: 1, bodyBytes: 10, renderable: true, declineAvailable: true })) },
+  });
+  const QUESTION = { questions: [{ header: 'Color', question: 'Red or blue?', options: [{ label: 'Red', description: '' }, { label: 'Blue', description: '' }], multiSelect: false }] };
+  const questionRow = (seq: number) => ({ seq, createdAt: 1_000 + seq, source: 'claude-code', direction: 'output', content: JSON.stringify({ type: 'nimbalyst_tool_use', id: 'toolu_q', name: 'AskUserQuestion', input: QUESTION }), metadata: { decisionId: 'toolu_q', kind: 'askUserQuestion' }, hidden: false });
+  const olderPage = (reqId: string, rows: ReturnType<typeof row>[], hasOlder: boolean) => ({ type: 'page', reqId, sessionId: 's1', epoch: 'm:e1', messages: rows, oldestSeq: rows[0]?.seq ?? 0, newestSeq: rows.at(-1)?.seq ?? 0, prevSeq: 0, hasOlder, hasNewer: true, headSeq: 12, reset: false });
+
+  it('pairs a question card with its open decision, and loads older rows into the view until its bound', async () => {
+    const root = scratch();
+    const routeId = 'rh_00000000-0000-4000-8000-000000000004';
+    const hostList = createMemoryHostList([{ routeId, label: 'lab', sshAlias: 'lab-mac', remoteFolder: '/work', projectId: 'prj_s', createdAt: 1 }]);
+    const hosts = scriptedHosts((f, send) => {
+      if (f.type === 'open') {
+        send(page(f.reqId, [row(10, 'ask me'), questionRow(12)], false));
+        send(sessionState([{ decisionId: 'toolu_q', kind: 'askUserQuestion' }]));
+      }
+      if (f.type === 'pull' && f.direction === 'older') {
+        if (f.cursor === 10) send(olderPage(f.reqId, [row(6, 'old six'), row(8, 'old eight')], true));
+        else send(olderPage(f.reqId, [row(2, 'old two'), row(4, 'old four')], false));
+      }
+    });
+    const s = createHostConnections({ root, hostList, connectFor: () => hosts.connect, client: { name: 't', version: '0', instanceId: 't' }, log: () => {}, broadcastStatus: () => {}, snapshotDelayMs: 0, storeOptions: { fs: FAST_FS }, viewBounds: { maxRows: 5, maxBytes: 1_000_000 } });
+    cleanups.push(() => s.shutdown());
+    s.retry(routeId);
+    await waitFor('ready', () => s.status(routeId).status.state === 'ready');
+    const shown: HostSessionSnapshot[] = [];
+    s.watch(`host:${routeId}:s1`, '6:a', (snapshot) => shown.push(snapshot));
+    const first = await waitFor('the open question', () => shown.find((x) => x.host.decisionCards.length > 0 && x.host.state));
+    expect(first.host.decisionCards).toEqual([{ toolCallId: 'toolu_q', kind: 'askUserQuestion', provenance: { kind: 'paired', decisionId: 'toolu_q', rowSeq: 12, raisedRowHeld: true }, decisionState: 'open', closedBy: null, callEnded: false }]);
+    // An answer from a card the window did not draw paired with this decision, or from another epoch, is not sent.
+    await expect(s.answerDecision(`host:${routeId}:s1`, { decisionId: 'toolu_q', answer: { type: 'decline' }, card: { toolCallId: 'toolu_other', epoch: 'm:e1' } })).resolves.toMatchObject({ outcome: 'notThisCard' });
+    await expect(s.answerDecision(`host:${routeId}:s1`, { decisionId: 'toolu_q', answer: { type: 'decline' }, card: { toolCallId: 'toolu_q', epoch: 'm:e0' } })).resolves.toMatchObject({ outcome: 'notThisCard' });
+    await expect(s.answerDecision(`host:${routeId}:s1`, { decisionId: 'toolu_x', answer: { type: 'decline' }, card: { toolCallId: 'toolu_q', epoch: 'm:e1' } })).resolves.toMatchObject({ outcome: 'notThisCard' });
+    expect(s.outbox(routeId)).toEqual([]);
+    expect(first.host.label).toBe('lab');
+    expect(first.host.older).toEqual({ loaded: 0, oldestSeq: 10, hasOlder: null, limitReached: false });
+
+    const loaded = await s.loadOlder(`host:${routeId}:s1`, 10);
+    expect(loaded).toMatchObject({ added: 2, limitReached: false, hasOlder: true });
+    const withOlder = await waitFor('the older rows', () => shown.find((x) => x.host.older.loaded === 2));
+    expect(withOlder.host.older).toEqual({ loaded: 2, oldestSeq: 6, hasOlder: true, limitReached: false });
+    expect(withOlder.session.messages.filter((m) => m.type === 'user_message').map((m) => m.text)).toEqual(['old six', 'old eight', 'ask me']);
+    expect(withOlder.host.decisionCards).toHaveLength(1);
+
+    // Four held; two more would pass the bound of five, so nothing is added.
+    expect(await s.loadOlder(`host:${routeId}:s1`, 6)).toMatchObject({ added: 0, limitReached: true });
+    const full = await waitFor('the bound', () => shown.find((x) => x.host.older.limitReached));
+    expect(full.host.older.loaded).toBe(2);
+    // A page that does not join what is shown is not added.
+    expect(await s.loadOlder(`host:${routeId}:s1`, 10)).toMatchObject({ added: 0 });
+  });
+
+  it('shows a prompt waiting while its reply is out, then remembers it as resolved', async () => {
+    const root = scratch();
+    const routeId = 'rh_00000000-0000-4000-8000-000000000005';
+    const hostList = createMemoryHostList([{ routeId, label: 'lab', sshAlias: 'lab-mac', remoteFolder: '/work', projectId: 'prj_s', createdAt: 1 }]);
+    let reply: (() => void) | null = null;
+    const hosts = scriptedHosts((f, send) => {
+      if (f.type === 'open') send(page(f.reqId, [row(1, 'one')], false));
+      if (f.type === 'submitPrompt') reply = () => send({ type: 'reply', reqId: f.reqId, ok: true, result: { promptId: f.promptId, status: 'queued', duplicate: false } });
+    });
+    const s = createHostConnections({ root, hostList, connectFor: () => hosts.connect, client: { name: 't', version: '0', instanceId: 't' }, log: () => {}, broadcastStatus: () => {}, snapshotDelayMs: 0, storeOptions: { fs: FAST_FS } });
+    cleanups.push(() => s.shutdown());
+    s.retry(routeId);
+    await waitFor('ready', () => s.status(routeId).status.state === 'ready');
+    const shown: HostSessionSnapshot[] = [];
+    s.watch(`host:${routeId}:s1`, '7:a', (snapshot) => shown.push(snapshot));
+    await waitFor('the first page', () => shown.length > 0);
+    const sent = s.submitPrompt(`host:${routeId}:s1`, { text: 'two', promptId: 'p-two' });
+    const waiting = await waitFor('the waiting prompt', () => shown.find((x) => x.host.outbox?.some((e) => e.id === 'p-two')));
+    expect(waiting.host.outbox).toEqual([expect.objectContaining({ id: 'p-two', op: 'submitPrompt', state: 'pending', sessionId: 's1' })]);
+    expect(waiting.host.resolvedIds).toEqual([]);
+    await waitFor('the send', () => reply !== null);
+    reply!();
+    await expect(sent).resolves.toMatchObject({ ok: true, id: 'p-two' });
+    const after = await waitFor('the resolved prompt', () => shown.find((x) => x.host.resolvedIds.includes('p-two')));
+    expect(after.host.outbox).toEqual([]);
+  });
+
+  it('names an answer entry\'s decision and whether the client is sending it, publishes settling while the state read after an outcome is out, and shows Send again pending while its reply is out', async () => {
+    const root = scratch();
+    const routeId = 'rh_00000000-0000-4000-8000-000000000007';
+    const hostList = createMemoryHostList([{ routeId, label: 'lab', sshAlias: 'lab-mac', remoteFolder: '/work', projectId: 'prj_s', createdAt: 1 }]);
+    const held = new Map<string, () => void>();
+    const reads: Array<() => void> = [];
+    let refuseNext = true;
+    let rev = 1;
+    const hosts = scriptedHosts((f, send) => {
+      if (f.type === 'open') {
+        send(page(f.reqId, [row(10, 'ask me'), questionRow(12)], false));
+        send(sessionState([{ decisionId: 'toolu_q', kind: 'askUserQuestion' }]));
+      }
+      // Each read is held until the test releases it; the host still lists the question open.
+      if (f.type === 'getSessionState') reads.push(() => send({ type: 'reply', reqId: f.reqId, ok: true, result: sessionState([{ decisionId: 'toolu_q', kind: 'askUserQuestion' }], ++rev).state }));
+      if (f.type !== 'answerDecision') return;
+      if (f.answerId === 'ans-2' && refuseNext) {
+        refuseNext = false;
+        send({ type: 'reply', reqId: f.reqId, ok: false, error: { code: 'providerNotSignedIn', message: 'Claude is not signed in.', retry: 'afterState' } });
+        return;
+      }
+      held.set(f.answerId, () => send({ type: 'reply', reqId: f.reqId, ok: true, result: { outcome: 'applied', state: 'answered', decisionId: f.decisionId, answerId: f.answerId } }));
+    });
+    const s = createHostConnections({ root, hostList, connectFor: () => hosts.connect, client: { name: 't', version: '0', instanceId: 't' }, log: () => {}, broadcastStatus: () => {}, snapshotDelayMs: 0, storeOptions: { fs: FAST_FS } });
+    cleanups.push(() => s.shutdown());
+    s.retry(routeId);
+    await waitFor('ready', () => s.status(routeId).status.state === 'ready');
+    const shown: HostSessionSnapshot[] = [];
+    s.watch(`host:${routeId}:s1`, '9:a', (snapshot) => shown.push(snapshot));
+    await waitFor('the open question', () => shown.find((x) => x.host.decisionCards.length > 0 && x.host.state));
+
+    const first = s.answerDecision(`host:${routeId}:s1`, { decisionId: 'toolu_q', answerId: 'ans-1', answer: { type: 'answer', value: { answers: { q: 'Yes' } } }, card: { toolCallId: 'toolu_q', epoch: 'm:e1' } });
+    const waiting = await waitFor('the waiting answer', () => shown.find((x) => x.host.outbox?.some((e) => e.id === 'ans-1')));
+    // Asked of the client: it is sending it, and its send record is on disk.
+    expect(waiting.host.outbox).toEqual([expect.objectContaining({ id: 'ans-1', op: 'answerDecision', state: 'pending', decisionId: 'toolu_q', active: true, wasSent: true })]);
+    expect(waiting.host.settling).toEqual([]);
+    await waitFor('the answer sent', () => held.has('ans-1'));
+    held.get('ans-1')!();
+    const reply = await first;
+    expect(reply).toMatchObject({ outcome: 'applied' });
+    // The publication that follows the reply is numbered after it, and carries main's settling record while its read is out.
+    const settling = await waitFor('settling published', () => shown.find((x) => x.host.settling.length === 1));
+    expect(settling.host.settling).toEqual([{ decisionId: 'toolu_q', kind: 'answerSent' }]);
+    expect(settling.host.pubSeq).toBeGreaterThan(reply.afterPubSeq);
+    expect(settling.host.resolvedIds).toEqual(['ans-1']);
+    expect(reads).toHaveLength(1);
+    const stateBefore = settling.host.state!.rev;
+    reads.shift()!();
+    // The read's state and the record's removal land in one publication.
+    const settled = await waitFor('settled', () => shown.find((x) => x.host.settling.length === 0 && x.host.state!.rev > stateBefore));
+    expect(settled.host.state!.rev).toBeGreaterThan(stateBefore);
+    expect(shown.some((x) => x.host.settling.length === 1 && x.host.state!.rev > stateBefore)).toBe(false);
+
+    // Refused until the cause is fixed: the entry waits for Send again, and no read is asked for it.
+    await expect(s.answerDecision(`host:${routeId}:s1`, { decisionId: 'toolu_q', answerId: 'ans-2', answer: { type: 'decline' } })).resolves.toMatchObject({ outcome: 'refused' });
+    await waitFor('the refused entry', () => shown.find((x) => x.host.outbox?.some((e) => e.id === 'ans-2' && e.state === 'refused')));
+    expect(reads).toHaveLength(0);
+    const before = shown.length;
+    const again = s.sendAgain(routeId, 'ans-2');
+    // Pending again while the reply is out, before anything resolves it.
+    const pending = await waitFor('Send again shown pending', () => shown.slice(before).find((x) => x.host.outbox?.some((e) => e.id === 'ans-2' && e.state === 'pending')));
+    expect(pending.host.outbox?.find((e) => e.id === 'ans-2')).toMatchObject({ decisionId: 'toolu_q', active: true });
+    await waitFor('the second send', () => held.has('ans-2'));
+    held.get('ans-2')!();
+    const sent = await again;
+    expect(sent).toMatchObject({ ok: true, result: expect.objectContaining({ outcome: 'applied', answerId: 'ans-2' }) });
+    expect(typeof sent.afterPubSeq).toBe('number');
+    await waitFor('settling for Send again', () => shown.find((x) => x.host.settling.length === 1 && x.host.pubSeq > sent.afterPubSeq!));
+    reads.shift()!();
+    await waitFor('settled again', () => shown.at(-1)!.host.settling.length === 0);
+    expect(shown.at(-1)!.host.resolvedIds).toEqual(['ans-1', 'ans-2']);
+  });
+
+  it('a settling record carries no host text: a 600 KiB reason appears nowhere in what is published', async () => {
+    const root = scratch();
+    const routeId = 'rh_00000000-0000-4000-8000-000000000009';
+    const hostList = createMemoryHostList([{ routeId, label: 'lab', sshAlias: 'lab-mac', remoteFolder: '/work', projectId: 'prj_s', createdAt: 1 }]);
+    const reason = `HUGE-REASON-${'x'.repeat(600 * 1024)}`;
+    let release: (() => void) | null = null;
+    const hosts = scriptedHosts((f, send) => {
+      if (f.type === 'open') {
+        send(page(f.reqId, [row(10, 'ask me'), questionRow(12)], false));
+        send(sessionState([{ decisionId: 'toolu_q', kind: 'askUserQuestion' }]));
+      }
+      if (f.type === 'getSessionState') release = () => send({ type: 'reply', reqId: f.reqId, ok: true, result: sessionState([], 2).state });
+      if (f.type === 'answerDecision') send({ type: 'reply', reqId: f.reqId, ok: false, error: { code: 'decisionClosed', message: 'Closed.', retry: 'never', state: 'cancelled', reason } });
+    });
+    const s = createHostConnections({ root, hostList, connectFor: () => hosts.connect, client: { name: 't', version: '0', instanceId: 't' }, log: () => {}, broadcastStatus: () => {}, snapshotDelayMs: 0, storeOptions: { fs: FAST_FS } });
+    cleanups.push(() => s.shutdown());
+    s.retry(routeId);
+    await waitFor('ready', () => s.status(routeId).status.state === 'ready');
+    const shown: HostSessionSnapshot[] = [];
+    s.watch(`host:${routeId}:s1`, '11:a', (snapshot) => shown.push(snapshot));
+    await waitFor('the open question', () => shown.find((x) => x.host.decisionCards.length > 0 && x.host.state));
+    await expect(s.answerDecision(`host:${routeId}:s1`, { decisionId: 'toolu_q', answerId: 'big-1', answer: { type: 'decline' }, card: { toolCallId: 'toolu_q', epoch: 'm:e1' } })).resolves.toMatchObject({ outcome: 'decisionClosed', state: 'cancelled' });
+    const settling = await waitFor('the settling record', () => shown.find((x) => x.host.settling.length === 1));
+    expect(settling.host.settling).toEqual([{ decisionId: 'toolu_q', kind: 'closed', closedState: 'cancelled' }]);
+    const published = JSON.stringify(settling.host);
+    expect(published).not.toContain('HUGE-REASON');
+    expect(published.length).toBeLessThan(64 * 1024);
+    release!();
+    await waitFor('settled', () => shown.at(-1)!.host.settling.length === 0);
+  });
+
+  it('refreshView publishes a watched view again, and does nothing for a key nobody watches or a host that is not configured', async () => {
+    const root = scratch();
+    const routeId = 'rh_00000000-0000-4000-8000-000000000008';
+    const hostList = createMemoryHostList([{ routeId, label: 'lab', sshAlias: 'lab-mac', remoteFolder: '/work', projectId: 'prj_s', createdAt: 1 }]);
+    const frames: string[] = [];
+    const hosts = scriptedHosts((f, send) => {
+      frames.push(`${f.type}:${f.sessionId ?? ''}`);
+      if (f.type === 'open') send(page(f.reqId, [row(1, 'one')], false));
+    });
+    const s = createHostConnections({ root, hostList, connectFor: () => hosts.connect, client: { name: 't', version: '0', instanceId: 't' }, log: () => {}, broadcastStatus: () => {}, snapshotDelayMs: 0, storeOptions: { fs: FAST_FS } });
+    cleanups.push(() => s.shutdown());
+    s.retry(routeId);
+    await waitFor('ready', () => s.status(routeId).status.state === 'ready');
+    const shown: HostSessionSnapshot[] = [];
+    s.watch(`host:${routeId}:s1`, '10:a', (snapshot) => shown.push(snapshot));
+    await waitFor('the first page', () => shown.length > 0);
+    // Settled: nothing else is scheduled.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const before = shown.length;
+    const framesBefore = frames.length;
+
+    s.refreshView(`host:${routeId}:s1`);
+    await waitFor('the refreshed publication', () => shown.length > before);
+
+    const after = shown.length;
+    expect(() => s.refreshView(`host:${routeId}:s2`)).not.toThrow();
+    expect(() => s.refreshView('host:rh_no-such-route:s1')).not.toThrow();
+    expect(() => s.refreshView('not a key')).not.toThrow();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(shown.length).toBe(after);
+    // No session was opened for them on the host.
+    expect(frames.slice(framesBefore)).toEqual([]);
+  });
+
+  it('keeps a resolved id for as long as its entry stays in the outbox (not listed: the client owes its removal), however many others resolve after it; the next save drops it', async () => {
+    const root = scratch();
+    const routeId = 'rh_00000000-0000-4000-8000-000000000006';
+    const hostList = createMemoryHostList([{ routeId, label: 'lab', sshAlias: 'lab-mac', remoteFolder: '/work', projectId: 'prj_s', createdAt: 1 }]);
+    let failWrites = false;
+    const held: Array<() => void> = [];
+    const hosts = scriptedHosts((f, send) => {
+      if (f.type === 'open') send(page(f.reqId, [row(1, 'one')], false));
+      if (f.type !== 'submitPrompt') return;
+      const reply = () => send({ type: 'reply', reqId: f.reqId, ok: true, result: { promptId: f.promptId, status: 'queued', duplicate: false } });
+      if (f.promptId.startsWith('p-stale')) held.push(reply);
+      else reply();
+    });
+    const s = createHostConnections({
+      root, hostList, connectFor: () => hosts.connect, client: { name: 't', version: '0', instanceId: 't' }, log: () => {}, broadcastStatus: () => {}, snapshotDelayMs: 0,
+      resolvedIdsKept: 1,
+      openStore: (dir, onReport) => createFileHostClientStore(dir, { onReport, fs: { ...FAST_FS, renameSync: (from, to) => { if (failWrites && String(to).endsWith('client.json')) throw new Error('ENOSPC: no space left on device'); renameSync(from, to); } } }),
+    });
+    cleanups.push(() => s.shutdown());
+    s.retry(routeId);
+    await waitFor('ready', () => s.status(routeId).status.state === 'ready');
+    const shown: HostSessionSnapshot[] = [];
+    s.watch(`host:${routeId}:s1`, '8:a', (snapshot) => shown.push(snapshot));
+    await waitFor('the first page', () => shown.length > 0);
+    const clientJson = () => readFileSync(join(root, readdirSync(root, { recursive: true }).map(String).find((p) => p.endsWith('client.json'))!), 'utf8');
+    // Two saved, then both removals fail once the host has answered: resolved, and still in the outbox, past the bound of one.
+    const stale = [s.submitPrompt(`host:${routeId}:s1`, { text: 'stale 1', promptId: 'p-stale-1' }), s.submitPrompt(`host:${routeId}:s1`, { text: 'stale 2', promptId: 'p-stale-2' })];
+    await waitFor('the stale prompts sent', () => held.length === 2);
+    failWrites = true;
+    held.splice(0).forEach((reply) => reply());
+    for (const p of stale) await expect(p).resolves.toMatchObject({ ok: true });
+    const both = await waitFor('both stale entries resolved', () => shown.find((x) => x.host.resolvedIds.includes('p-stale-2')));
+    failWrites = false;
+    expect(both.host.resolvedIds).toEqual(['p-stale-1', 'p-stale-2']);
+    // Still on disk, and neither listed nor counted: the client settled them and owes their removal.
+    expect(clientJson()).toContain('p-stale-1');
+    expect(s.outbox(routeId).map((e) => e.id)).toEqual([]);
+    expect(s.status(routeId).outbox).toBe(0);
+    // The next save drops both leftovers; then they are bounded like any other id.
+    await s.submitPrompt(`host:${routeId}:s1`, { text: 'a', promptId: 'p-a' });
+    expect(clientJson()).not.toContain('p-stale');
+    const last = await waitFor('p-a resolved', () => shown.find((x) => x.host.resolvedIds.includes('p-a')));
+    expect(last.host.outbox?.map((e) => e.id)).toEqual([]);
+    expect(last.host.resolvedIds).toEqual(['p-a']);
   });
 
   it('gives nothing to the watchers after one that shut the service down during a publication', async () => {
@@ -639,8 +927,8 @@ describe('snapshots', () => {
     await waitFor('ready', () => s.status('rh_00000000-0000-4000-8000-000000000003').status.state === 'ready');
     const order: string[] = [];
     let quit: Promise<void> | null = null;
-    s.watch('host:host-s:s1', '5:first', () => { order.push('first'); quit ??= s.shutdown(); });
-    s.watch('host:host-s:s1', '5:second', () => { order.push('second'); });
+    s.watch('host:rh_00000000-0000-4000-8000-000000000003:s1', '5:first', () => { order.push('first'); quit ??= s.shutdown(); });
+    s.watch('host:rh_00000000-0000-4000-8000-000000000003:s1', '5:second', () => { order.push('second'); });
     await waitFor('the first watcher', () => order.length > 0);
     await quit;
     expect(order).toEqual(['first']);
