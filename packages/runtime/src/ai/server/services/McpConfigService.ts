@@ -245,6 +245,9 @@ export class McpConfigService {
           url:
             endpointUrl('/mcp/host', MCP_HOST) +
             (excludeSettings ? '&hostExcludeSettings=1' : ''),
+          // workspace_set_trust waits for the user when it targets another project.
+          tool_timeout_sec: INTERACTIVE_TOOL_TIMEOUT_SEC,
+          timeout: INTERACTIVE_TOOL_TIMEOUT_SEC * 1000,
           ...(authHeaders ? { headers: { ...authHeaders } } : {}),
         };
       }

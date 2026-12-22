@@ -28,7 +28,7 @@ const h = vi.hoisted(() => {
   };
 });
 
-vi.mock('electron', () => ({ ipcMain: h.ipcMain }));
+vi.mock('electron', () => ({ ipcMain: h.ipcMain, BrowserWindow: { getAllWindows: () => [] } }));
 vi.mock('../../../utils/logger', () => ({ logger: { main: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } }));
 vi.mock('../../../mcp/tools/interactivePromptTranscript', () => ({
   persistInteractivePromptToolResult: vi.fn(async (a: { sessionId: string; toolUseId: string; result: any }) => { h.rows.push(a); }),
@@ -124,6 +124,24 @@ const answerQuestion = (sendMessageHandler: () => unknown, questionId: string) =
 };
 
 describe('an answer for a card with no live waiter', () => {
+  // The app restarted while a trust confirmation was open. Resuming with
+  // { allow: true } would tell the agent it was approved when nothing was applied.
+  it('closes a host confirmation without delivering the yes to the agent or another form', async () => {
+    h.provider = 'openai-codex';
+    const otherForm = vi.fn();
+    h.ipcMain.on(`request-user-input-response:${sid}:__fallback__`, otherForm);
+    const resume = vi.fn(async () => undefined);
+    configureRequestUserInputResume(resume);
+
+    expect(await respondToForm('host-confirm-1')).toMatchObject({ success: false, error: expect.stringContaining('nothing was changed') });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(otherForm).not.toHaveBeenCalled();
+    expect(resume).not.toHaveBeenCalled();
+    expect(h.queued.size).toBe(0);
+    expect(h.rows).toEqual([expect.objectContaining({ toolUseId: 'host-confirm-1', result: expect.objectContaining({ cancelled: true, answers: {} }) })]);
+  });
+
   it('closes its own form and leaves the live form and its turn alone', async () => {
     const liveForm = vi.fn();
     h.ipcMain.on(`request-user-input-response:${sid}:toolu_live`, vi.fn());

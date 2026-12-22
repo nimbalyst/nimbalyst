@@ -803,7 +803,7 @@ export function createSharedMcpServer(
             if (excludeHostSettings) {
               throw new Error(`Tool "${toolName}" is not available in this session`);
             }
-            return dispatchSettingsTool(name, args, sessionId ?? "", workspacePath);
+            return dispatchSettingsTool(name, args, sessionId ?? "", workspacePath, request, extra);
           }
           if (SESSION_CONTEXT_TOOL_NAMES.has(toolName)) {
             return dispatchSessionContextTool(name, args, sessionId ?? "", workspacePath ?? "");
