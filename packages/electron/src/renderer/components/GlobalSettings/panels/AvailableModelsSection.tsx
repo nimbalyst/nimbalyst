@@ -4,6 +4,10 @@ import {
   registerModelEffortLevels,
   type EffortLevel,
 } from '@nimbalyst/runtime/ai/server/effortLevels';
+import {
+  registerClaudeAgentCatalogFromModels,
+  type ClaudeSdkModelInfo,
+} from '@nimbalyst/runtime/ai/claudeAgentModelCatalog';
 import type { Model } from '../../Settings/SettingsView';
 import { supportsEffortLevel } from '../../../utils/modelUtils';
 import { useModelEffortLevelsVersion } from '../../../hooks/useModelEffortLevelsVersion';
@@ -42,6 +46,7 @@ export function AvailableModelsSection({
   // Register them so each row offers that model's own levels, and re-render
   // when the registry changes.
   useEffect(() => {
+    registerClaudeAgentCatalogFromModels(models as readonly { claudeSdkModel?: ClaudeSdkModelInfo }[]);
     registerModelEffortLevels(models as readonly { id: string; effortLevels?: readonly string[] }[]);
   }, [models]);
   useModelEffortLevelsVersion();

@@ -17,7 +17,7 @@ import {
 } from '@nimbalyst/runtime/ai/server';
 import {
   ModelIdentifier,
-  CLAUDE_CODE_VARIANTS,
+  isClaudeCodeVariant,
   AI_PROVIDER_TYPES,
   type AIProviderType,
 } from '@nimbalyst/runtime/ai/server/types';
@@ -282,7 +282,7 @@ export function extractModelForProvider(
     return parsed.model;
   }
 
-  if (provider === 'claude' && (CLAUDE_CODE_VARIANTS as readonly string[]).includes(fullModel.toLowerCase())) {
+  if (provider === 'claude' && isClaudeCodeVariant(fullModel)) {
     logger.main.warn(`[AIService] Session has Claude Code variant "${fullModel}" with claude provider - using default model`);
     return null;
   }
