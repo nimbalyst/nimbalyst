@@ -32,7 +32,8 @@ export function findTurn(inputs: InputRow[], queuedPromptId: string): TurnRange 
     (metadata?.promptProvenance as { queuedPromptId?: string } | undefined)?.queuedPromptId === queuedPromptId);
   if (start === -1) return null;
   const next = inputs.slice(start + 1).find((input) => !continuesTurn(input));
-  return { afterId: inputs[start].id, beforeId: next?.id ?? null };
+  // A completion boundary is itself the final output, so include that row.
+  return { afterId: inputs[start].id, beforeId: next ? next.id + (next.metadata?.claudeCliTurnBoundary === 'completed' ? 1 : 0) : null };
 }
 
 function parseObject(content: string): Record<string, any> | null {
@@ -75,6 +76,8 @@ export async function finalResponse(rows: RawMessage[], provider: string): Promi
   const isReasoning = reasoningTest(rows, provider);
   const segments: RawMessage[][] = [[]];
   for (const row of rows) {
+    // The CLI proxy tags subagent rows as hidden without a parent tool id.
+    if (provider === 'claude-code-cli' && row.hidden) continue;
     if (row.metadata?.promptType === 'system_reminder') continue;
     if (isReasoning(row)) segments.push([]);
     else segments[segments.length - 1].push(row);
@@ -101,10 +104,11 @@ function parseMetadata(metadata: unknown): Record<string, unknown> | undefined {
   return (value as Record<string, unknown> | null) ?? undefined;
 }
 
-/** Every input of a session, oldest first, without its content. */
+/** Inputs and CLI completion boundaries, oldest first, without their content. */
 export async function readInputs(db: TurnQueryDb, sessionId: string): Promise<InputRow[]> {
   const { rows } = await db.query(
-    `SELECT id, metadata FROM ai_agent_messages WHERE session_id = $1 AND direction = 'input' ORDER BY id ASC`,
+    `SELECT id, metadata FROM ai_agent_messages WHERE session_id = $1
+      AND (direction = 'input' OR metadata->>'claudeCliTurnBoundary' = 'completed') ORDER BY id ASC`,
     [sessionId],
   );
   return rows.map((row) => ({ id: Number(row.id), metadata: parseMetadata(row.metadata) }));

@@ -1,18 +1,18 @@
 import React, { useEffect, useState } from 'react';
 
 interface InboundProjectsSectionProps {
-  /** The project being configured: the one that would be asked. */
+  /** The project whose Settings panel is open. */
   workspacePath: string;
-  /** Projects whose agents may ask it. */
-  projects: string[];
-  onChanged: (change: 'add' | 'remove') => Promise<void>;
+  orchestration: { project: string | null; targets: string[] };
+  onChanged: (change: 'add' | 'remove' | 'select') => Promise<void>;
   onError: (message: string) => void;
 }
 
 const nameOf = (projectPath: string) => projectPath.split(/[\\/]/).filter(Boolean).pop() ?? projectPath;
 
-/** Project Permissions: which other projects' agents may ask this one. */
-export const InboundProjectsSection: React.FC<InboundProjectsSectionProps> = ({ workspacePath, projects, onChanged, onError }) => {
+/** One local orchestration configuration, visible from every project's Settings. */
+export const InboundProjectsSection: React.FC<InboundProjectsSectionProps> = ({ workspacePath, orchestration, onChanged, onError }) => {
+  const { project, targets: projects } = orchestration;
   const [recent, setRecent] = useState<Array<{ path: string; name: string }>>([]);
   const [saving, setSaving] = useState(false);
 
@@ -24,10 +24,14 @@ export const InboundProjectsSection: React.FC<InboundProjectsSectionProps> = ({ 
     return () => { current = false; };
   }, []);
 
-  const change = async (kind: 'add' | 'remove', projectPath: string) => {
+  const change = async (kind: 'add' | 'remove' | 'select', projectPath: string) => {
     setSaving(true);
     try {
-      await window.electronAPI.invoke(`permissions:${kind}InboundProject`, workspacePath, projectPath);
+      if (kind === 'select') {
+        await window.electronAPI.invoke('permissions:setOrchestrationProject', projectPath || null);
+      } else {
+        await window.electronAPI.invoke(`permissions:${kind}InboundProject`, projectPath, project);
+      }
       await onChanged(kind);
     } catch (err) {
       console.error(`Failed to ${kind} project:`, err);
@@ -37,22 +41,37 @@ export const InboundProjectsSection: React.FC<InboundProjectsSectionProps> = ({ 
     }
   };
 
-  const available = recent.filter((item) => item.path !== workspacePath && !projects.includes(item.path));
+  const choices = [...recent];
+  for (const candidate of [workspacePath, project]) {
+    if (candidate && !choices.some(item => item.path === candidate)) choices.push({ path: candidate, name: nameOf(candidate) });
+  }
+  const available = choices.filter((item) => item.path !== project && !projects.includes(item.path));
 
   return (
     <div className="permissions-section permissions-inbound-projects mb-6">
       <div className="permissions-section-header flex items-center gap-2 text-sm font-medium text-[var(--nim-text)] mb-2">
-        <span>Projects Whose Agents May Ask This One</span>
+        <span>Project Orchestration</span>
         <span className="permissions-section-count text-xs px-1.5 py-0.5 rounded bg-[var(--nim-bg-tertiary)] text-[var(--nim-text-muted)]">{projects.length}</span>
       </div>
       <p className="permissions-section-description text-xs text-[var(--nim-text-muted)] mb-3">
-        Agents in a listed project can start a session here with a question and get its answers back.
-        That session runs with this project&apos;s trust and permission mode, so a question can lead it to change files or run commands, not only read.
-        Agents here cannot ask the listed project unless its own settings allow it.
+        Choose one central project on this machine to delegate tasks to the projects below.
+        It can follow up with sessions it creates and receive their final reports.
+        Each task runs with its target project&apos;s trust and permissions, including file changes and commands.
+        Target projects cannot delegate onward or start conversations with other projects.
       </p>
+      <label className="block text-xs text-[var(--nim-text)] mb-3">
+        Orchestration project
+        <select aria-label="Orchestration project" value={project ?? ''} disabled={saving}
+          className="block max-w-full mt-1 px-2 py-1.5 rounded border border-[var(--nim-border)] bg-[var(--nim-bg)] text-[var(--nim-text)]"
+          onChange={e => void change('select', e.target.value)}>
+          <option value="">None (disabled)</option>
+          {choices.map(item => <option key={item.path} value={item.path}>{`${item.name} (${item.path})`}</option>)}
+        </select>
+      </label>
+      <p className="text-xs text-[var(--nim-text-muted)] mb-3">Changing the orchestration project clears its target list. This setting applies across this desktop app.</p>
       {projects.length === 0 ? (
         <div className="permissions-empty-state text-xs text-[var(--nim-text-faint)] py-4 px-3 mb-3 rounded bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)]">
-          No projects. Agents in other projects cannot ask this one.
+          No target projects selected. Cross-project delegation is disabled.
         </div>
       ) : (
         <div className="permissions-inbound-list flex flex-col gap-2 mb-3">
@@ -80,9 +99,9 @@ export const InboundProjectsSection: React.FC<InboundProjectsSectionProps> = ({ 
       )}
       <select
         className="permissions-inbound-add max-w-full px-2 py-1.5 rounded text-xs border border-[var(--nim-border)] bg-[var(--nim-bg)] text-[var(--nim-text)] disabled:opacity-50"
-        aria-label="Add a project whose agents may ask this one"
+        aria-label="Add a delegation target"
         value=""
-        disabled={saving || available.length === 0}
+        disabled={saving || !project || available.length === 0}
         onChange={(e) => { if (e.target.value) void change('add', e.target.value); }}
       >
         <option value="">{available.length === 0 ? 'No other recent projects' : 'Add a project...'}</option>

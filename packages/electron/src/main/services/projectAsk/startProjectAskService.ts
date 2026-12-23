@@ -11,6 +11,9 @@ import { logger } from '../../utils/logger';
 import { getDefaultAIModel } from '../../utils/store';
 import type { DriveReason } from '../ai/QueueDriveService';
 import { listProjectsAcceptingFrom } from '../agentInboundProjects';
+import { setProjectPromptPermission } from './projectPromptPermission';
+import { sameWorkspaceIdentity } from '../../utils/workspaceIdentity';
+import { BrowserWindow } from 'electron';
 import { getPermissionService, resolveWorkspacePathForPermissions } from '../PermissionService';
 import { getQueuedPromptsStore } from '../RepositoryManager';
 import { broadcastSessionCreated } from '../session/broadcastSessionCreated';
@@ -19,6 +22,7 @@ import { LIST_ASKED_BY_SQL, ProjectAskService, type ProjectAskSession, type Sett
 
 /** The slice of AIService this service drives. */
 export interface ProjectAskQueue {
+  publishQueueStateToSync?(sessionId: string): Promise<void>;
   queuePromptForSession(sessionId: string, prompt: string, attachments: undefined, context: { promptProvenance: PromptProvenance }): Promise<{ id: string }>;
   driveQueuedPrompts(sessionId: string, workspacePath: string, reason: DriveReason): Promise<{ kind: string }>;
   isProviderEnabledForWorkspace(provider: string, workspacePath?: string): boolean;
@@ -97,6 +101,23 @@ export function startProjectAskService(ai: ProjectAskQueue): void {
     logError: (message, error) => logger.main.error(message, error),
   });
   setProjectAskTools(service);
+  setProjectPromptPermission(async (sessionId, sourceId) => {
+    const target = await AISessionsRepository.get(sessionId);
+    const source = await AISessionsRepository.get(sourceId);
+    const state = target?.metadata?.projectAsk as { sourceSessionId?: string } | undefined;
+    if (!target?.workspacePath || !source?.workspacePath || source.isArchived || target.isArchived || state?.sourceSessionId !== sourceId) return () => false;
+    const targetPath = target.workspacePath;
+    const sourcePath = source.workspacePath;
+    const trustPath = await resolveWorkspacePathForPermissions(targetPath);
+    return () => getPermissionService().getPermissionMode(trustPath) !== null
+      && listProjectsAcceptingFrom(sourcePath).some(path => sameWorkspaceIdentity(path, targetPath));
+  }, async id => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) window.webContents.send('ai:queuedPromptsReceived', { sessionId: id });
+    }
+    await ai.publishQueueStateToSync?.(id);
+    await service.onSessionSettled(id, 'error');
+  });
   unsubscribe?.();
   unsubscribe = getSessionStateManager().subscribe((event) => {
     const outcome = SETTLED[event.type];

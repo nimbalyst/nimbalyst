@@ -2057,6 +2057,7 @@ export interface WorkspacePermissionsState {
   allowAllUsesClassifier: boolean;
   /** Projects whose agents may ask this one. */
   inboundProjects: string[];
+  orchestration: { project: string | null; targets: string[] };
   loading: boolean;
   error: string | null;
 }
@@ -2071,6 +2072,7 @@ const defaultWorkspacePermissionsState: WorkspacePermissionsState = {
   allowedUrlPatterns: [],
   allowAllUsesClassifier: false,
   inboundProjects: [],
+  orchestration: { project: null, targets: [] },
   loading: true,
   error: null,
 };
@@ -2117,6 +2119,7 @@ export async function loadWorkspacePermissions(workspacePath: string): Promise<W
         allowedUrlPatterns: result.allowedUrlPatterns || [],
         allowAllUsesClassifier: result.allowAllUsesClassifier === true,
         inboundProjects: result.inboundProjects || [],
+        orchestration: result.orchestration || { project: null, targets: [] },
         loading: false,
         error: null,
       };

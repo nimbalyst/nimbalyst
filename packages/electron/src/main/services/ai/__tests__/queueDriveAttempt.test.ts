@@ -27,6 +27,11 @@ const run = (deps: QueueDriveAttemptDeps<FakeWindow>, reason: DriveReason = 'mob
   runQueueDriveAttempt(deps, { sessionId: 's1', workspacePath: '/ws', reason });
 
 describe('runQueueDriveAttempt', () => {
+  it('does not let a removed delegation auto-open a window for unrelated pending prompts', async () => {
+    const deps = createDeps({ hasPendingProjectAsk: async () => false });
+    await run(deps, 'project-ask');
+    expect(deps.resolveWindow).toHaveBeenCalledWith('/ws', false);
+  });
   it('never resolves a window when nothing is pending', async () => {
     const deps = createDeps({ listPendingIds: vi.fn(async () => []) });
 

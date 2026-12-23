@@ -10,7 +10,8 @@ import { track } from '../../../analytics/track';
  */
 
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
-import { useAtom } from 'jotai';
+import { useAtom, useAtomValue } from 'jotai';
+import { permissionsChangedVersionAtom } from '../../../store/atoms/permissions';
 import {
   workspacePermissionsAtomFamily,
   loadWorkspacePermissions,
@@ -63,9 +64,10 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
     }
   }, [workspacePath, setPermissionsState]);
 
+  const permissionsChangedVersion = useAtomValue(permissionsChangedVersionAtom);
   useEffect(() => {
     loadPermissions();
-  }, [loadPermissions]);
+  }, [loadPermissions, permissionsChangedVersion]);
 
   // Track screen open
   useEffect(() => {
@@ -191,10 +193,10 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
     }
   };
 
-  const handleInboundProjectsChanged = async (change: 'add' | 'remove') => {
+  const handleInboundProjectsChanged = async (change: 'add' | 'remove' | 'select') => {
     await loadPermissions();
-    setSuccess(change === 'add' ? 'Project added' : 'Project removed');
-    track('permission_setting_changed', { action: `${change}_inbound_project` });
+    setSuccess(change === 'select' ? 'Orchestration project updated' : change === 'add' ? 'Target project added' : 'Target project removed');
+    if (change !== 'select') track('permission_setting_changed', { action: `${change}_inbound_project` });
     setTimeout(() => setSuccess(null), 3000);
   };
 
@@ -506,11 +508,11 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
         </div>
       )}
 
-      {/* Inbound Projects Section - Only show when trusted */}
-      {permissions?.permissionMode !== null && (
+      {/* Local orchestration configuration; target trust is checked when delegating. */}
+      {!loading && !permissions.error && (
         <InboundProjectsSection
           workspacePath={workspacePath}
-          projects={permissions.inboundProjects}
+          orchestration={permissions.orchestration}
           onChanged={handleInboundProjectsChanged}
           onError={setError}
         />

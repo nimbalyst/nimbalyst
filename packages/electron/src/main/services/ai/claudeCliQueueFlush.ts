@@ -17,6 +17,7 @@
  */
 
 import { releaseUndeliveredClaim } from './releaseUndeliveredClaim';
+import { projectPromptPermission, PROJECT_TASK_REVOKED, reportRejectedProjectPrompt } from '../projectAsk/projectPromptPermission';
 import { isSessionStopping, runWhenSessionStopEnds, sessionStopGeneration, stoppedSince } from './sessionStopGeneration';
 import { QUEUED_PROMPT_STOPPED_MESSAGE } from '../PGLiteQueuedPromptsStore';
 import { getAgentSessionPromptSource } from '@nimbalyst/runtime/ai/server/promptAttribution';
@@ -116,6 +117,15 @@ export async function flushNextClaudeCliQueuedPrompt(
   // Read at the same point as the check above; a later Stop changes it.
   const stopGeneration = sessionStopGeneration(args.sessionId);
   const stopCovers = () => stoppedSince(args.sessionId, stopGeneration);
+  const isProjectAllowed = await projectPromptPermission(args.sessionId, pending[0]);
+  const rejectProject = async () => {
+    await deps.fail(pending[0].id, PROJECT_TASK_REVOKED);
+    await reportRejectedProjectPrompt(args.sessionId);
+  };
+  const continueAfterRejection = () => pending.length > 1
+    ? flushNextClaudeCliQueuedPrompt(args, { ...deps, listPending: async () => pending.slice(1) })
+    : Promise.resolve(false);
+  if (!isProjectAllowed()) { await rejectProject(); return continueAfterRejection(); }
   const claimed = await deps.claim(pending[0].id);
   if (!claimed) return false;
   // The CLI Stop does not sweep claimed rows, so this flush settles its own.
@@ -141,6 +151,7 @@ export async function flushNextClaudeCliQueuedPrompt(
   // After it says go, the prompt is typed whole and counts as sent.
   let typingStarted = false;
   const beforeFirstByte = (): 'go' | 'stopped' | 'busy' => {
+    if (!isProjectAllowed()) return 'stopped';
     if (stopCovers()) return 'stopped';
     if (deps.isIdleNow && !deps.isIdleNow(args.sessionId)) return 'busy';
     typingStarted = true;
@@ -148,6 +159,7 @@ export async function flushNextClaudeCliQueuedPrompt(
   };
   try {
     const labeled = await labelSender(claimed, deps.resolveSessionTitle);
+    if (!isProjectAllowed()) { await rejectProject(); return continueAfterRejection(); }
     const { submitted, stopped, busy } = await deps.submit({
       sessionId: args.sessionId,
       workspacePath: args.workspacePath,
@@ -157,7 +169,8 @@ export async function flushNextClaudeCliQueuedPrompt(
       beforeFirstByte,
     });
     if (stopped) {
-      await markStopped();
+      if (!isProjectAllowed()) { await rejectProject(); return continueAfterRejection(); }
+      else await markStopped();
       return false;
     }
     if (busy) {

@@ -10,7 +10,7 @@ import { dialog, BrowserWindow } from 'electron';
 import { ClaudeCodeProvider } from '@nimbalyst/runtime/ai/server';
 import { getPermissionService, resolveWorkspacePathForPermissions } from '../services/PermissionService';
 import { ClaudeSettingsManager } from '../services/ClaudeSettingsManager';
-import { addInboundProject, clearInboundProjects, getInboundProjects, removeInboundProject } from '../services/agentInboundProjects';
+import { addInboundProject, clearInboundProjects, getInboundProjects, removeInboundProject, getProjectOrchestration, setOrchestrationProject } from '../services/agentInboundProjects';
 import { logger } from '../utils/logger';
 import {
   getDefaultBackendModuleLifecycleDeps,
@@ -142,6 +142,7 @@ export function registerPermissionHandlers(): void {
         allowedUrlPatterns,
         allowAllUsesClassifier: permissionService.getAllowAllUsesClassifier(resolvedPath),
         inboundProjects: await getInboundProjects(workspacePath),
+        orchestration: getProjectOrchestration(),
       };
     } catch (error) {
       logger.main.error('[PermissionHandlers] Failed to get workspace permissions:', error);
@@ -310,8 +311,17 @@ export function registerPermissionHandlers(): void {
     }
   });
 
-  // Which projects' agents may ask this one. `workspacePath` is the project being
-  // asked; `projectPath` is the one doing the asking.
+  // User-only settings UI. Deliberately absent from agent settings tools.
+  safeHandle('permissions:setOrchestrationProject', async (_event, projectPath: string | null) => {
+    const previous = getProjectOrchestration();
+    await setOrchestrationProject(projectPath);
+    for (const project of new Set([previous.project, ...previous.targets, projectPath])) {
+      if (project) broadcastPermissionChange(project);
+    }
+    return { success: true };
+  });
+
+  // The target is first; the selected central project is second.
   const changeInboundProjects = (change: typeof addInboundProject) =>
     async (_event: Electron.IpcMainInvokeEvent, workspacePath: string, projectPath: string) => {
       if (!workspacePath) {
@@ -322,6 +332,7 @@ export function registerPermissionHandlers(): void {
       }
       await change(workspacePath, projectPath);
       broadcastPermissionChange(workspacePath);
+      broadcastPermissionChange(projectPath);
       return { success: true };
     };
   safeHandle('permissions:addInboundProject', changeInboundProjects(addInboundProject));

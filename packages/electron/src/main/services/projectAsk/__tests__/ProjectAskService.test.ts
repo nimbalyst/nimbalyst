@@ -37,7 +37,7 @@ function world() {
       sessions.set(id, { ...session, metadata: { ...session.metadata, projectAsk } });
     },
     listMessages: async (id: string, limit: number) => (rows.get(id) ?? []).slice(-limit),
-    listInputs: async (id: string) => (rows.get(id) ?? []).filter((row) => row.direction === 'input'),
+    listInputs: async (id: string) => (rows.get(id) ?? []).filter((row) => row.direction === 'input' || row.metadata?.claudeCliTurnBoundary === 'completed'),
     listOutputs: async (id: string, turn: { afterId: number; beforeId: number | null }, limit: number) => {
       hooks.beforeOutputs?.();
       const found = (rows.get(id) ?? []).filter((row) =>
@@ -97,6 +97,32 @@ const ask = (question = 'How is auth done?', requestId?: string, principal: McpP
 const acp = (update: object) => ({ direction: 'output' as const, content: JSON.stringify({ type: 'session/update', sessionId: 's', update }) });
 
 describe('ask_project', () => {
+  it('waits through intermediate CLI responses and returns only the task turn after an idle boundary', async () => {
+    w.addSession('source', A, { provider: 'claude-code-cli' });
+    const { requestId } = await ask();
+    w.sessions.get(requestId)!.provider = 'claude-code-cli';
+    w.start(requestId);
+    w.log(requestId, 'output', 'Intermediate response');
+    await w.service.onSessionSettled(requestId, 'completed');
+    expect(w.answers()).toEqual([]);
+    w.useTool(requestId);
+    w.log(requestId, 'output', 'Final report');
+    w.add(requestId, { direction: 'output', content: '{}', hidden: true, metadata: { claudeCliTurnBoundary: 'completed' } });
+    w.log(requestId, 'output', 'Later raw terminal private reply');
+    await w.end(requestId);
+    expect(w.answers()[0].prompt).toContain('Final report');
+    expect(w.answers()[0].prompt).not.toContain('private reply');
+  });
+
+  it('still returns a report after the source project moved and its request keeps the old label', async () => {
+    const { requestId } = await ask();
+    const state = w.sessions.get(requestId)!.metadata!.projectAsk as { sourceProject: string };
+    state.sourceProject = '/old/source-path';
+    w.start(requestId);
+    w.log(requestId, 'output', 'Report after move');
+    await w.end(requestId);
+    expect(w.answers()[0].prompt).toContain('Report after move');
+  });
   it('creates a top-level session in the asked project, says who asked, and opens that project', async () => {
     const { requestId } = await ask();
     expect(w.sessions.get(requestId)).toMatchObject({ workspacePath: B, metadata: { projectAsk: { sourceSessionId: 'source', sourceProjectName: 'asking' } } });
@@ -131,6 +157,23 @@ describe('ask_project', () => {
     for (const id of [requestId, 'child', 'grandchild']) {
       await expect(ask('q', undefined, session(id, B))).rejects.toThrow('asked by another project');
     }
+  });
+
+  it('does not grant delegation through an ancestry cycle or a chain beyond the traversal limit', async () => {
+    w.addSession('cycle', A, { createdBySessionId: 'cycle' });
+    await expect(ask('q', undefined, session('cycle'))).rejects.toThrow('ancestry');
+    for (let depth = 0; depth < 51; depth += 1) {
+      w.addSession(`deep-${depth}`, A, { createdBySessionId: depth === 50 ? 'source' : `deep-${depth + 1}` });
+    }
+    await expect(ask('q', undefined, session('deep-0'))).rejects.toThrow('ancestry');
+    expect(w.queue).toEqual([]);
+  });
+
+  it('keeps delegated descendants restricted after a move, fork or deleted creator without restricting an ordinary orphan', async () => {
+    w.addSession('delegated-orphan', A, { metadata: { projectDelegated: true }, createdBySessionId: null });
+    await expect(ask('q', undefined, session('delegated-orphan'))).rejects.toThrow('asked by another project');
+    w.addSession('ordinary-orphan', A, { createdBySessionId: 'deleted-parent' });
+    await expect(ask('q', undefined, session('ordinary-orphan'))).resolves.toHaveProperty('requestId');
   });
 
   it('stops at 3 unanswered questions, follow-ups included, even when asked at once, and at 20 an hour', async () => {

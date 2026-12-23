@@ -201,6 +201,8 @@ export const HOST_TOOLS: readonly string[] = [
   // Questions to other projects; served only to a caller with its own session token.
   'list_askable_projects',
   'ask_project',
+  'list_delegation_projects',
+  'delegate_to_project',
   // NOTE: `applyDiff` / `streamContent` are intentionally NOT declared here.
   // They have live CallTool handlers (httpServer switch) + renderer IPC
   // listeners, but no ListTools schema — they are deliberately unadvertised so

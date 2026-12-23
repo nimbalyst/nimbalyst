@@ -66,7 +66,7 @@ beforeAll(async () => {
     CREATE TABLE ai_sessions(id TEXT PRIMARY KEY, is_archived BOOLEAN, workspace_id TEXT);
     CREATE TABLE ai_agent_messages (
       id SERIAL PRIMARY KEY, session_id TEXT REFERENCES ai_sessions(id), source TEXT, direction TEXT,
-      content TEXT, created_at TIMESTAMPTZ, provider_message_id TEXT, hidden BOOLEAN
+      content TEXT, created_at TIMESTAMPTZ, provider_message_id TEXT, hidden BOOLEAN, metadata JSONB
     );
     INSERT INTO ai_sessions VALUES ('forms-session', FALSE, '/forms');
   `);

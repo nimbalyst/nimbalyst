@@ -83,7 +83,8 @@ export async function runQueueDriveAttempt<W>(
     || ((deps.isChainActive(sessionId) || deps.isSessionBusy(sessionId)) && !deps.canDispatchIntoDrain?.(sessionId));
   if (isBlocked()) return { kind: 'deferred', reason: 'session-busy' };
 
-  const mayOpen = allowsAutoOpen(reason) || (!!projectAsk && !!await deps.hasPendingProjectAsk?.(sessionId));
+  const mayOpen = (reason !== 'project-ask' && allowsAutoOpen(reason))
+    || ((reason === 'project-ask' || !!projectAsk) && !!await deps.hasPendingProjectAsk?.(sessionId));
   const resolved = await deps.resolveWindow(workspacePath, mayOpen);
   if (resolved.kind === 'terminal') {
     const failed = await deps.failAllPending(

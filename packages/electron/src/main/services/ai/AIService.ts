@@ -1,4 +1,5 @@
 import { reservePromptAnswer } from './PromptAnswerReservation';
+import { authorizedPendingProjectPrompts } from '../projectAsk/projectPromptPermission';
 import { sessionInbox } from './sessionInboxService';
 import { resolveProviderApiKey } from './resolveProviderApiKey';
 import { SAVED_CREDENTIAL, withoutProviderConfigCredentials } from '../../../shared/providerCredentials';
@@ -526,7 +527,7 @@ export class AIService {
 
     return runQueueDriveAttempt<Electron.BrowserWindow>(
       {
-        listPendingIds: async (id) => (await queueStore.listPending(id)).map((row) => row.id),
+        listPendingIds: async (id) => (await authorizedPendingProjectPrompts(id, queueStore)).map((row) => row.id),
         isChainActive: (id) => this.sessionsProcessingQueue.has(id),
         isSessionBusy: (id) => {
           const liveState = getSessionStateManager().getSessionState(id);

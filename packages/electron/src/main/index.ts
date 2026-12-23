@@ -2743,6 +2743,8 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
       logger.main.error('[Main] Boot sweep failed:', sweepErr);
     }
 
+    // Queue recovery must have the delegation policy before inspecting pending tasks.
+    startProjectAskService(aiService);
     await recoverPendingSubmissionsOnBoot(getPendingSubmissionStore());
 
     // Check for pending restart continuations and queue continuation prompts
@@ -2929,7 +2931,6 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     } catch (error) {
         logger.mcp.error('Failed to start meta-agent MCP server:', error);
     }
-    startProjectAskService(aiService);
 
     // Start session wakeup scheduler (persistent scheduled re-invocations)
     try {

@@ -24,6 +24,7 @@ import { encodeWorkspaceDir } from './ClaudeCodeSessionScanner';
 import { createGit } from './gitClient';
 import { clearProjectMoving, isProjectMoving, markProjectMoving } from './projectMoveRegistry';
 import { sanitizeGitRepositoryEnv } from './gitRepositoryEnv';
+import { moveProjectOrchestration } from './agentInboundProjects';
 
 // Import store utilities - we'll need to access the underlying stores directly
 import {
@@ -303,6 +304,7 @@ export class ProjectMigrationService {
         this.migrateWorkspaceSettings(pair.oldPath, pair.newPath, pair.settingsUndo);
       }
       this.updateRecentWorkspaces(oldPath, newPath, project.settingsUndo);
+      project.settingsUndo.push(moveProjectOrchestration(oldPath, newPath));
 
       // Step 6: Relink git worktrees. The move itself succeeded; a repair
       // failure is reported as a warning so the user can run it by hand.

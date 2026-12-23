@@ -1,11 +1,11 @@
 /**
- * ask_project: an agent in one project asks an agent in another a question.
+ * Task delegation from the user-selected orchestration project.
  *
  * The question starts a new top-level session in the asked project, under that
  * project's trust and permission mode. The asking session gets back the final
  * response of each question and nothing else. The user of the asked project
- * allows this per asking project (agentInboundProjects.ts); that is permission
- * to ask, not a sandbox around what the asked session does.
+ * selects the central project and its targets (agentInboundProjects.ts).
+ * This is permission to delegate, not a sandbox around the target session.
  *
  * State lives on the asked session's metadata (`projectAsk`). Which turn a
  * question started is read from the transcript, where every provider records the
@@ -96,8 +96,8 @@ export function readProjectAsk(metadata: unknown): ProjectAskState | null {
 
 function questionPrompt(question: string, askingProject: string): string {
   return [
-    `[Question from another project]`,
-    `An agent working in the project "${askingProject}" asks the question below. The user of this project allows agents there to ask. It comes from that agent, not from the user.`,
+    `[Task delegated from orchestration project]`,
+    `An agent working in the orchestration project "${askingProject}" delegates the task below. The user selected this project as an allowed target. This task comes from that agent, not directly from the user. Work under this project's own permissions.`,
     `Your final message in this turn is sent back to it. It sees nothing else from this session.`,
     '',
     question,
@@ -171,8 +171,8 @@ export class ProjectAskService {
   ): Promise<{ requestId: string; project: string }> {
     const { sourceSessionId, sourceProject } = this.requireSession(principal);
     const question = args.question?.trim();
-    if (!question) throw new Error('question is required');
-    if (!args.project?.trim()) throw new Error('project is required. Call list_askable_projects for the projects you can ask.');
+    if (!question) throw new Error('task is required');
+    if (!args.project?.trim()) throw new Error('project is required. Call list_delegation_projects for allowed targets.');
 
     const source = await this.deps.getSession(sourceSessionId);
     if (!source) throw new Error('This session is not saved yet, so an answer could not be delivered to it.');
@@ -182,20 +182,21 @@ export class ProjectAskService {
     // Before the request is read: this can settle that request's earlier questions.
     await this.enforceLimits(sourceSessionId);
     const asked = args.requestId ? await this.requireOwnRequest(args.requestId, sourceSessionId, project) : null;
+    await this.requireAskable(args.project.trim(), sourceProject);
 
     const name = basename(sourceProject);
     const state: ProjectAskState = (asked && readProjectAsk(asked.metadata))
       || { sourceSessionId, sourceProject, sourceProjectName: name, open: [] };
     const requestId = asked?.id ?? await this.deps.createSession({
       workspacePath: project,
-      title: `Question from ${name}`,
+      title: `Task from ${name}`,
       metadata: { projectAsk: state },
       source,
     });
     const promptId = await this.deps.queuePrompt(requestId, questionPrompt(question, name), {
       actor: 'agent',
       origin: 'project-question',
-      messageKind: 'question',
+      messageKind: 'instruction',
       originSessionId: sourceSessionId,
       originProjectName: name,
     });
@@ -214,11 +215,13 @@ export class ProjectAskService {
   private async refuseIfAskedItself(source: ProjectAskSession): Promise<void> {
     let session: ProjectAskSession | null = source;
     for (let depth = 0; session && depth < MAX_SPAWN_DEPTH; depth += 1) {
-      if (readProjectAsk(session.metadata)) {
+      if (readProjectAsk(session.metadata) || session.metadata?.projectDelegated === true) {
         throw new Error('This session was asked by another project, or was started by one that was, so it cannot ask other projects itself.');
       }
-      session = session.createdBySessionId ? await this.deps.getSession(session.createdBySessionId) : null;
+      if (!session.createdBySessionId) return;
+      session = await this.deps.getSession(session.createdBySessionId);
     }
+    if (session) throw new Error('Cannot verify this session ancestry for project delegation.');
   }
 
   private async requireAskable(requested: string, sourceProject: string): Promise<string> {
@@ -228,7 +231,7 @@ export class ProjectAskService {
     const project = this.deps.projectsAccepting(sourceProject).find((candidate) => sameWorkspaceIdentity(candidate, requested));
     if (!project) {
       throw new Error(
-        `"${requested}" does not let agents in "${basename(sourceProject)}" ask it. The user can allow it in that project's Settings, under Project Permissions, "Projects Whose Agents May Ask This One".`,
+        `"${requested}" is not an allowed delegation target for "${basename(sourceProject)}". Only the user-selected orchestration project can delegate. Configure it in Settings > Project Permissions > Project Orchestration.`,
       );
     }
     if (!this.deps.folderExists(project)) throw new Error(`The folder ${project} no longer exists.`);
@@ -330,7 +333,7 @@ export class ProjectAskService {
     if (!source?.workspacePath || source.isArchived || !asked.workspacePath) return;
     const name = basename(asked.workspacePath);
     // Removing the permission ends the exchange, including an answer in progress.
-    const allowed = this.deps.projectsAccepting(state.sourceProject)
+    const allowed = this.deps.projectsAccepting(resolveCallerWorkspaceId(source.workspacePath))
       .some((project) => sameWorkspaceIdentity(project, asked.workspacePath));
     await this.deps.queuePrompt(
       source.id,

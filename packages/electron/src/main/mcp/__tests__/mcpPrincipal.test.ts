@@ -177,8 +177,8 @@ describe('ask_project', () => {
 
   it('is offered only to a caller whose own session the token proves', async () => {
     const offered = async (token: string) =>
-      (await call(token, 'tools/list')).result.tools.map((tool: { name: string }) => tool.name).filter((name: string) => /ask/.test(name));
-    expect((await offered(sessionToken())).sort()).toEqual(['ask_project', 'list_askable_projects']);
+      (await call(token, 'tools/list')).result.tools.map((tool: { name: string }) => tool.name).filter((name: string) => /delegat|ask_project|list_askable/.test(name));
+    expect((await offered(sessionToken())).sort()).toEqual(['delegate_to_project', 'list_delegation_projects']);
     expect(await offered(launchToken)).toEqual([]);
     expect(await offered(project())).toEqual([]);
   });
@@ -192,6 +192,9 @@ describe('ask_project', () => {
     const accepted = await call(sessionToken(), 'tools/call', askArgs);
     expect(accepted.result).toMatchObject({ isError: false });
     expect(ask).toHaveBeenLastCalledWith({ kind: 'session', sessionId: 'mine', workspacePath: OWN }, { project: OTHER, question: 'How?', requestId: undefined });
+    const delegated = await call(sessionToken(), 'tools/call', { name: 'delegate_to_project', arguments: { project: OTHER, task: 'Build it' } });
+    expect(delegated.result).toMatchObject({ isError: false });
+    expect(ask).toHaveBeenLastCalledWith({ kind: 'session', sessionId: 'mine', workspacePath: OWN }, { project: OTHER, question: 'Build it', requestId: undefined });
     for (const token of [launchToken, project()]) {
       const refused = await call(token, 'tools/call', askArgs);
       expect(refused.result).toMatchObject({ isError: true });

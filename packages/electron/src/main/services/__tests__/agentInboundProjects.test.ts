@@ -26,6 +26,8 @@ vi.mock('../PermissionService', () => ({ resolveWorkspacePathForPermissions: asy
 import * as store from '../../utils/store';
 import {
   addInboundProject, getInboundProjects, isInboundProjectAllowed, listProjectsAcceptingFrom, removeInboundProject,
+  getProjectOrchestration, setOrchestrationProject,
+  moveProjectOrchestration, clearInboundProjects,
 } from '../agentInboundProjects';
 
 let root: string;
@@ -40,12 +42,52 @@ beforeAll(() => {
   mkdirSync(asked);
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
-beforeEach(() => {
+beforeEach(async () => {
   disk.entries = {};
   store.invalidateWorkspaceStoreCache();
+  await setOrchestrationProject(asking);
 });
 
 describe('agent inbound projects', () => {
+  it('keeps subfolder project identities distinct from a trusted parent and clears the exact target', async () => {
+    const hub = path.join(asking, 'subfolder');
+    const target = path.join(asked, 'subfolder');
+    await setOrchestrationProject(hub);
+    await addInboundProject(target, hub);
+    expect(getProjectOrchestration()).toEqual({ project: hub, targets: [target] });
+    expect(listProjectsAcceptingFrom(asking)).toEqual([]);
+    expect(await isInboundProjectAllowed(asked, hub)).toBe(false);
+    await clearInboundProjects(target);
+    expect(listProjectsAcceptingFrom(hub)).toEqual([]);
+  });
+
+  it('moves the central project and targets and restores them on rollback', async () => {
+    await addInboundProject(asked, asking);
+    const undoHub = moveProjectOrchestration(asking, asking + '-moved');
+    const undoTarget = moveProjectOrchestration(asked, asked + '-moved');
+    expect(getProjectOrchestration()).toEqual({ project: asking + '-moved', targets: [asked + '-moved'] });
+    undoTarget();
+    undoHub();
+    expect(getProjectOrchestration()).toEqual({ project: asking, targets: [asked] });
+  });
+  it('requires an explicit central project; old peer grants confer no authority', async () => {
+    await setOrchestrationProject(null);
+    store.updateWorkspaceState(asked, s => { s.agentInboundProjects = [asking]; });
+    expect(listProjectsAcceptingFrom(asking)).toEqual([]);
+    await expect(addInboundProject(asked, asking)).rejects.toThrow('orchestration project');
+    expect(getProjectOrchestration()).toEqual({ project: null, targets: [] });
+  });
+
+  it('only the selected central project delegates, and replacing it clears targets', async () => {
+    await addInboundProject(asked, asking);
+    await expect(addInboundProject(asking, asked)).rejects.toThrow('orchestration project');
+    await setOrchestrationProject(asked);
+    expect(listProjectsAcceptingFrom(asking)).toEqual([]);
+    expect(listProjectsAcceptingFrom(asked)).toEqual([]);
+    expect(getProjectOrchestration()).toEqual({ project: asked, targets: [] });
+    await setOrchestrationProject(asking);
+    expect(listProjectsAcceptingFrom(asking)).toEqual([]);
+  });
   it('starts empty and allows one direction only', async () => {
     expect(await isInboundProjectAllowed(asked, asking)).toBe(false);
     await addInboundProject(asked, asking);

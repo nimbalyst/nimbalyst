@@ -146,6 +146,8 @@ export const DEFAULT_DATABASE_MAINTENANCE: DatabaseMaintenanceSettings = {
 export type TrayStripStyle = FleetStatusStyle;
 
 interface AppStoreSchema {
+  /** User-selected central project and its delegation targets; local to this install. */
+  projectOrchestration?: { project: string | null; targets: string[] };
   mobileSettingsVersion?: number;
   /** When OpenCode text began syncing as one row per part; see services/sync/openCodeTextCoalescing.ts. */
   openCodeTextCoalescingSince?: number;
@@ -673,7 +675,7 @@ export interface WorkspaceState {
   extensionConfiguration?: Record<string, Record<string, unknown>>;
   // Agent permissions for this project (allowed/denied patterns, trust status)
   agentPermissions?: AgentPermissions;
-  // Projects whose agents may ask this one. Outside agentPermissions, whose setters rebuild it.
+  // Legacy peer grants, retained on disk but ignored by central project orchestration.
   agentInboundProjects?: string[];
   // Worktree session mode preferences (per agentic session)
   agentWorktreeSessionModes?: Record<string, 'agent' | 'files'>;
@@ -1503,13 +1505,6 @@ export function getWorkspaceStateField<K extends 'localOrgBinding' | 'agentInbou
   const raw = readWorkspaceStore()[workspaceKey(workspacePath)];
   const value = raw?.[field] !== undefined ? raw[field] : createDefaultWorkspaceState(workspacePath)[field];
   return value === undefined ? value : structuredClone(value);
-}
-
-/** Projects that let another project's agents ask them, from the stored entries alone. */
-export function getWorkspacePathsWithInboundProjects(): string[] {
-  return Object.entries(readWorkspaceStore())
-    .filter(([key, state]) => key.startsWith('ws:') && !!state?.agentInboundProjects?.length)
-    .map(([, state]) => state.workspacePath);
 }
 
 export function setWorkspaceState(workspacePath: string, state: WorkspaceState): WorkspaceState {
@@ -2806,6 +2801,15 @@ export function isSettingsAgentToolsDisabled(): boolean {
 
 export function setSettingsAgentToolsDisabled(disabled: boolean): void {
   getAppStore().set('settingsAgentToolsDisabled', disabled);
+}
+
+export function getStoredProjectOrchestration(): { project: string | null; targets: string[] } {
+  const stored = getAppStore().get('projectOrchestration');
+  return { project: stored?.project ?? null, targets: stored?.targets ?? [] };
+}
+
+export function saveProjectOrchestration(config: { project: string | null; targets: string[] }): void {
+  getAppStore().set('projectOrchestration', config);
 }
 
 // Per-project agent tracker-tools opt-out. The `nimbalyst-trackers` MCP server

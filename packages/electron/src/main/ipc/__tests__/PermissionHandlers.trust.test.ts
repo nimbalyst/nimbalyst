@@ -49,6 +49,8 @@ vi.mock('../../utils/dialogPaths', () => ({
 }));
 
 const inbound = vi.hoisted(() => ({
+  getProjectOrchestration: vi.fn(() => ({ project: '/ws/asking', targets: [] })),
+  setOrchestrationProject: vi.fn(async () => {}),
   getInboundProjects: vi.fn(async () => ['/ws/asking']),
   addInboundProject: vi.fn(async () => {}),
   removeInboundProject: vi.fn(async () => {}),
@@ -59,6 +61,12 @@ vi.mock('../../services/agentInboundProjects', () => inbound);
 import { registerPermissionHandlers } from '../PermissionHandlers';
 
 describe('PermissionHandlers trust retries backend modules', () => {
+  it('lets the settings UI select or disable the central project', async () => {
+    await handlers.get('permissions:setOrchestrationProject')!({}, '/ws/central');
+    expect(inbound.setOrchestrationProject).toHaveBeenCalledWith('/ws/central');
+    await handlers.get('permissions:setOrchestrationProject')!({}, null);
+    expect(inbound.setOrchestrationProject).toHaveBeenCalledWith(null);
+  });
   beforeEach(() => {
     handlers.clear();
     retryBackendModulesAwaitingTrust.mockClear();

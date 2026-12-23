@@ -14,8 +14,8 @@ export const AskedByProjectNotice: React.FC<{ sessionId: string }> = ({ sessionI
     <div className="asked-by-project-notice flex items-start gap-2 px-3 py-2 text-xs text-[var(--nim-text-muted)] bg-[var(--nim-bg-secondary)] border-b border-[var(--nim-border)] select-text">
       <MaterialSymbol icon="forum" size={16} />
       <span>
-        Shared with an agent in <strong className="font-medium text-[var(--nim-text)]">{project}</strong>.
-        {' '}It gets the final response to each question it asks. Those responses can draw on anything in this session, including what you write.
+        Task delegated by an agent in <strong className="font-medium text-[var(--nim-text)]">{project}</strong>.
+        {' '}It receives the final report for its task and follow-ups. Reports can draw on anything in this session, including what you write. This session cannot delegate to other projects.
       </span>
     </div>
   );
