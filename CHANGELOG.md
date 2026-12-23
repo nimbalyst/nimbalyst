@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- A session follows the right worktree when the agent runs `cd <worktree>; ...` with no space before the semicolon. (#2309)
 
 ### Removed
 <!-- Removed features go here -->
