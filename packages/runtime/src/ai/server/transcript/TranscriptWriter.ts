@@ -64,6 +64,7 @@ export class TranscriptWriter {
       extensionWidget?: UserMessagePayload['extensionWidget'];
       extensionPanel?: UserMessagePayload['extensionPanel'];
       mcpApp?: UserMessagePayload['mcpApp'];
+      agentSession?: UserMessagePayload['agentSession'];
       rawMessageId?: number;
     },
   ): Promise<TranscriptEvent> {
@@ -76,6 +77,7 @@ export class TranscriptWriter {
       ...(options?.extensionWidget ? { extensionWidget: options.extensionWidget } : {}),
       ...(options?.extensionPanel ? { extensionPanel: options.extensionPanel } : {}),
       ...(options?.mcpApp ? { mcpApp: options.mcpApp } : {}),
+      ...(options?.agentSession ? { agentSession: options.agentSession } : {}),
       ...(options?.rawMessageId ? { rawMessageId: options.rawMessageId } : {}),
     };
 

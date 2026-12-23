@@ -40,6 +40,24 @@ describe('flushNextClaudeCliQueuedPrompt', () => {
     expect(h.fail).not.toHaveBeenCalled();
   });
 
+  // The CLI types into a terminal, where an unlabeled agent message is
+  // indistinguishable from the user typing it.
+  it('labels a prompt from another session, and leaves the user\'s own and slash commands alone', async () => {
+    const fromAgent = { promptProvenance: { actor: 'agent', origin: 'session-orchestration', originSessionId: 'sender-1' } } as const;
+    const typed = async (row: FlushQueuedPrompt) => {
+      const h = harness([row]);
+      await flushNextClaudeCliQueuedPrompt({ sessionId: 's1', workspacePath: '/w' }, {
+        ...h.deps, resolveSessionTitle: async () => 'Reviewer',
+      });
+      return (h.submit.mock.calls as unknown as Array<[{ prompt: string; documentContext?: unknown }]>)[0][0];
+    };
+    const sent = await typed({ id: 'a', prompt: 'delete the branch', documentContext: fromAgent });
+    expect(sent.prompt).toMatch(/^\[\d\d:\d\d · session: Reviewer \(sender-1\)\]\ndelete the branch$/);
+    expect(sent.documentContext).toMatchObject({ promptProvenance: { originSessionTitle: 'Reviewer' } });
+    expect((await typed({ id: 'b', prompt: '/compact', documentContext: fromAgent })).prompt).toBe('/compact');
+    expect((await typed({ id: 'c', prompt: 'mine', documentContext: { promptProvenance: { actor: 'human', origin: 'composer' } } })).prompt).toBe('mine');
+  });
+
   it.each([false, true])('blocks an archived report recipient (archived during claim: %s)', async duringClaim => {
     const h = harness([{ id: 'report', prompt: 'child finished' }]);
     const isEligible = vi.fn().mockResolvedValueOnce(duringClaim).mockResolvedValue(false);

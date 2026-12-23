@@ -34,7 +34,7 @@ import { getAgentWorkflowService } from '../AgentWorkflowService';
 import { resolveAttachmentStagingAllowDirectories } from '../attachments/attachmentStagingRoot';
 import { resolveClaudePermissionHookScriptPath } from './claudeCliPermissionHookPath';
 import { getPermissionService } from '../PermissionService';
-import { startClaudeCliProxyObservation, fireClaudeCliTurnCompletion } from './claudeCliObservationSingleton';
+import { startClaudeCliProxyObservation, fireClaudeCliTurnCompletion, recordClaudeCliTurnBoundary } from './claudeCliObservationSingleton';
 import { flushNextClaudeCliQueuedPromptForSession } from './claudeCliQueueFlushSingleton';
 import { maybeAutoNameClaudeCliSessionProduction } from './claudeCliSessionAutoNameSingleton';
 import type { ClaudeTurnState } from './claudeCliPidState';
@@ -343,6 +343,8 @@ export async function ensureClaudeCliSession(
       const effortLevel = await resolveClaudeCliEffortLevel(input, session?.metadata?.effortLevel, session?.model);
 
       firstIdleReportSignal?.throwIfAborted();
+      let turnStateVersion = 0;
+      const recordsDelegationBoundary = !!session?.metadata?.projectAsk;
       await launcher.launch({
         sessionId: input.sessionId,
         workspacePath: input.workspacePath,
@@ -355,29 +357,36 @@ export async function ensureClaudeCliSession(
         rows: input.rows,
         additionalDirectories,
         onTurnState: (state: ClaudeTurnState) => {
+          const version = ++turnStateVersion;
+          const observedAt = Date.now();
           // First, so a flush this triggers sees the state it reacts to (#1744).
-          noteClaudeCliTurnState(input.sessionId, state);
+          if (state !== 'idle') noteClaudeCliTurnState(input.sessionId, state);
           // idle is the terminal turn boundary; running/waiting are mid-turn.
           // Root the file watcher at the spawn cwd (the worktree for worktree
           // sessions), where edits actually land.
           const watchRoot = resolvedCwd ?? input.workspacePath;
           if (state === 'idle') {
-            void stateManager.updateActivity({ sessionId: input.sessionId, status: 'idle', isStreaming: false });
-            // Delay the watcher stop so post-turn fs events still attribute.
-            cliFileWatcher.scheduleStop(input.sessionId, 500);
-            // PID idle is the authoritative whole-turn boundary (covers in-process
-            // Task sub-agents) — fire completion notification/sound/analytics here,
-            // not per proxy message, so sub-agent end_turns don't spuriously notify.
-            fireClaudeCliTurnCompletion(input.sessionId, input.workspacePath);
-            // NIM-822: deterministic host-driven naming — if the agent's
-            // opportunistic update_session_meta call didn't name the session by
-            // its first completed turn, derive a title from the first prompt.
-            void maybeAutoNameClaudeCliSessionProduction(input.sessionId);
-            // Flush the next queued prompt (if any) into the now-idle CLI. The
-            // write restarts the CLI, so the following idle drains the next one.
-            const reportSignal = firstIdleReportSignal;
-            firstIdleReportSignal = undefined;
-            void flushNextClaudeCliQueuedPromptForSession(input.sessionId, input.workspacePath, reportSignal);
+            const publishIdle = () => {
+              // A newer running/waiting event wins while transcript writes finish.
+              if (turnStateVersion !== version) return;
+              noteClaudeCliTurnState(input.sessionId, state, recordsDelegationBoundary ? observedAt : undefined);
+              void stateManager.updateActivity({ sessionId: input.sessionId, status: 'idle', isStreaming: false });
+              // Delay the watcher stop so post-turn fs events still attribute.
+              cliFileWatcher.scheduleStop(input.sessionId, 500);
+              // PID idle is the authoritative whole-turn boundary (covers in-process
+              // Task sub-agents), not an individual proxy message's end_turn.
+              fireClaudeCliTurnCompletion(input.sessionId, input.workspacePath);
+              void maybeAutoNameClaudeCliSessionProduction(input.sessionId);
+              // Flush only after the previous turn's boundary is persisted.
+              const reportSignal = firstIdleReportSignal;
+              firstIdleReportSignal = undefined;
+              void flushNextClaudeCliQueuedPromptForSession(input.sessionId, input.workspacePath, reportSignal);
+            };
+            if (recordsDelegationBoundary) {
+              void recordClaudeCliTurnBoundary(input.sessionId)
+                .catch(err => console.warn('[ClaudeCliLauncher] Failed to record idle boundary:', err))
+                .then(publishIdle);
+            } else publishIdle();
           } else if (state === 'running') {
             void stateManager.updateActivity({ sessionId: input.sessionId, status: 'running', isStreaming: true });
             // Idempotent; cancels any pending scheduled-stop from a prior turn.
@@ -389,12 +398,16 @@ export async function ensureClaudeCliSession(
           }
         },
         onExit: (exitCode) => {
+          ++turnStateVersion;
           forgetClaudeCliSession(input.sessionId);
           console.log(`[ClaudeCliLauncher] Claude CLI exited for ${input.sessionId} with code ${exitCode}; ending AI session state`);
           void cliFileWatcher.stopForSession(input.sessionId).catch(() => {});
-          void stateManager.endSession(input.sessionId).catch((err) => {
-            console.warn('[ClaudeCliLauncher] Failed to end session after CLI exit:', err);
-          });
+          const end = () => { void stateManager.endSession(input.sessionId).catch(err => console.warn('[ClaudeCliLauncher] Failed to end session after CLI exit:', err)); };
+          if (recordsDelegationBoundary) {
+            void recordClaudeCliTurnBoundary(input.sessionId)
+              .catch(err => console.warn('[ClaudeCliLauncher] Failed to record exit boundary:', err))
+              .then(end);
+          } else end();
         },
       });
 

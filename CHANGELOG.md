@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 <!-- New features go here -->
 - After 200 AI prompts, the tips in a new session can include a request to star Nimbalyst on GitHub, with a "No thanks" option that retires it.
+- Delegate tasks from one chosen orchestration project to selected target projects, follow up with the sessions it creates, and receive their final reports. Configure this in Settings > Project Permissions > Project Orchestration. Not available for OpenCode sessions.
 
 ### Changed
 <!-- Changes to existing functionality go here -->

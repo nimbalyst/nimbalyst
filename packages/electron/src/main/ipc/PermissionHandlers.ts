@@ -10,6 +10,7 @@ import { dialog, BrowserWindow } from 'electron';
 import { ClaudeCodeProvider } from '@nimbalyst/runtime/ai/server';
 import { getPermissionService, resolveWorkspacePathForPermissions } from '../services/PermissionService';
 import { ClaudeSettingsManager } from '../services/ClaudeSettingsManager';
+import { addInboundProject, clearInboundProjects, getInboundProjects, removeInboundProject, getProjectOrchestration, setOrchestrationProject } from '../services/agentInboundProjects';
 import { logger } from '../utils/logger';
 import {
   getDefaultBackendModuleLifecycleDeps,
@@ -140,6 +141,8 @@ export function registerPermissionHandlers(): void {
         additionalDirectories,
         allowedUrlPatterns,
         allowAllUsesClassifier: permissionService.getAllowAllUsesClassifier(resolvedPath),
+        inboundProjects: await getInboundProjects(workspacePath),
+        orchestration: getProjectOrchestration(),
       };
     } catch (error) {
       logger.main.error('[PermissionHandlers] Failed to get workspace permissions:', error);
@@ -277,6 +280,7 @@ export function registerPermissionHandlers(): void {
       for (const dir of settings.permissions.additionalDirectories || []) {
         await claudeSettingsManager.removeAdditionalDirectory(workspacePath, dir);
       }
+      await clearInboundProjects(workspacePath);
       logger.main.info('[PermissionHandlers] Permissions reset to defaults:', workspacePath);
       broadcastPermissionChange(workspacePath);
       return { success: true };
@@ -306,6 +310,33 @@ export function registerPermissionHandlers(): void {
       throw error;
     }
   });
+
+  // User-only settings UI. Deliberately absent from agent settings tools.
+  safeHandle('permissions:setOrchestrationProject', async (_event, projectPath: string | null) => {
+    const previous = getProjectOrchestration();
+    await setOrchestrationProject(projectPath);
+    for (const project of new Set([previous.project, ...previous.targets, projectPath])) {
+      if (project) broadcastPermissionChange(project);
+    }
+    return { success: true };
+  });
+
+  // The target is first; the selected central project is second.
+  const changeInboundProjects = (change: typeof addInboundProject) =>
+    async (_event: Electron.IpcMainInvokeEvent, workspacePath: string, projectPath: string) => {
+      if (!workspacePath) {
+        throw new Error('workspacePath is required');
+      }
+      if (!projectPath) {
+        throw new Error('projectPath is required');
+      }
+      await change(workspacePath, projectPath);
+      broadcastPermissionChange(workspacePath);
+      broadcastPermissionChange(projectPath);
+      return { success: true };
+    };
+  safeHandle('permissions:addInboundProject', changeInboundProjects(addInboundProject));
+  safeHandle('permissions:removeInboundProject', changeInboundProjects(removeInboundProject));
 
   // Denied patterns are no longer persisted - deny is just a one-time action
   // This handler is kept for backward compatibility but does nothing

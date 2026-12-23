@@ -17,8 +17,11 @@
  */
 
 import { releaseUndeliveredClaim } from './releaseUndeliveredClaim';
+import { projectPromptPermission, PROJECT_TASK_REVOKED, reportRejectedProjectPrompt } from '../projectAsk/projectPromptPermission';
 import { isSessionStopping, runWhenSessionStopEnds, sessionStopGeneration, stoppedSince } from './sessionStopGeneration';
 import { QUEUED_PROMPT_STOPPED_MESSAGE } from '../PGLiteQueuedPromptsStore';
+import { getAgentSessionPromptSource } from '@nimbalyst/runtime/ai/server/promptAttribution';
+import { mergeClaimedRun, type CoalescibleQueuedPrompt } from './coalesceQueuedPrompts';
 import type { ChatAttachment } from '@nimbalyst/runtime/ai/server/types';
 import type { ClaudeCliDocumentContext } from './claudeCliPromptComposer';
 
@@ -28,9 +31,12 @@ export interface FlushQueuedPrompt {
   attachments?: unknown[] | null;
   /** Active-doc/selection context captured at queue time (NIM-818). */
   documentContext?: ClaudeCliDocumentContext | null;
+  createdAt?: number;
 }
 
 export interface FlushClaudeCliQueueDeps {
+  /** Names the session that sent an agent's prompt. */
+  resolveSessionTitle?: (sessionId: string) => Promise<string | undefined>;
   listPending: (sessionId: string) => Promise<FlushQueuedPrompt[]>;
   releaseClaim?: (id: string) => Promise<void>;
   isEligible?: (sessionId: string) => Promise<boolean>;
@@ -70,6 +76,15 @@ export interface FlushClaudeCliQueueDeps {
   onBusy?: () => void;
 }
 
+/** The same sender label the other providers get, since the terminal shows only text. */
+async function labelSender(claimed: FlushQueuedPrompt, resolveSessionTitle: FlushClaudeCliQueueDeps['resolveSessionTitle']): Promise<FlushQueuedPrompt> {
+  const sender = getAgentSessionPromptSource(claimed.documentContext?.promptProvenance);
+  // The prompt still goes out, labeled by session id, when the title is unavailable.
+  const title = sender && await resolveSessionTitle?.(sender.sessionId).catch(() => undefined);
+  const row = { ...claimed, prompt: claimed.prompt ?? '' } as CoalescibleQueuedPrompt;
+  return mergeClaimedRun([row], () => title) as FlushQueuedPrompt;
+}
+
 /**
  * Claim + submit the oldest pending queued prompt for the session. Returns true
  * iff a prompt was claimed and written to the PTY. Marks the prompt completed on
@@ -102,6 +117,15 @@ export async function flushNextClaudeCliQueuedPrompt(
   // Read at the same point as the check above; a later Stop changes it.
   const stopGeneration = sessionStopGeneration(args.sessionId);
   const stopCovers = () => stoppedSince(args.sessionId, stopGeneration);
+  const isProjectAllowed = await projectPromptPermission(args.sessionId, pending[0]);
+  const rejectProject = async () => {
+    await deps.fail(pending[0].id, PROJECT_TASK_REVOKED);
+    await reportRejectedProjectPrompt(args.sessionId);
+  };
+  const continueAfterRejection = () => pending.length > 1
+    ? flushNextClaudeCliQueuedPrompt(args, { ...deps, listPending: async () => pending.slice(1) })
+    : Promise.resolve(false);
+  if (!isProjectAllowed()) { await rejectProject(); return continueAfterRejection(); }
   const claimed = await deps.claim(pending[0].id);
   if (!claimed) return false;
   // The CLI Stop does not sweep claimed rows, so this flush settles its own.
@@ -127,22 +151,26 @@ export async function flushNextClaudeCliQueuedPrompt(
   // After it says go, the prompt is typed whole and counts as sent.
   let typingStarted = false;
   const beforeFirstByte = (): 'go' | 'stopped' | 'busy' => {
+    if (!isProjectAllowed()) return 'stopped';
     if (stopCovers()) return 'stopped';
     if (deps.isIdleNow && !deps.isIdleNow(args.sessionId)) return 'busy';
     typingStarted = true;
     return 'go';
   };
   try {
+    const labeled = await labelSender(claimed, deps.resolveSessionTitle);
+    if (!isProjectAllowed()) { await rejectProject(); return continueAfterRejection(); }
     const { submitted, stopped, busy } = await deps.submit({
       sessionId: args.sessionId,
       workspacePath: args.workspacePath,
-      prompt: claimed.prompt ?? '',
+      prompt: labeled.prompt ?? '',
       attachments: (claimed.attachments as ChatAttachment[] | undefined) ?? undefined,
-      documentContext: claimed.documentContext ?? undefined,
+      documentContext: labeled.documentContext ?? undefined,
       beforeFirstByte,
     });
     if (stopped) {
-      await markStopped();
+      if (!isProjectAllowed()) { await rejectProject(); return continueAfterRejection(); }
+      else await markStopped();
       return false;
     }
     if (busy) {

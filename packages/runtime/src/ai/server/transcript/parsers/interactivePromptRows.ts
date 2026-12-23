@@ -1,6 +1,6 @@
-import { isBackgroundedToolAck, stripMcpPrefix } from '../../interactivePromptTools';
+import { HOST_CONFIRMATION_ID_PREFIX, isBackgroundedToolAck, isHostConfirmationId, stripMcpPrefix } from '../../interactivePromptTools';
 import type { RawMessage } from '../TranscriptTransformer';
-import type { CanonicalEventDescriptor, ParseContext } from './IRawMessageParser';
+import type { CanonicalEventDescriptor, IRawMessageParser, ParseContext } from './IRawMessageParser';
 
 /**
  * Contract mirrors `ClaudeCodeRawParser.parseNimbalystToolUse` and
@@ -46,6 +46,34 @@ export function parseNimbalystToolResult(
     isError,
     result: typeof record.result === 'string' ? record.result : JSON.stringify(record.result) ?? '',
   }];
+}
+
+/**
+ * Parse one raw row, taking the host's own confirmation cards first. Most
+ * provider parsers drop `nimbalyst_tool_use` rows, because their agents render
+ * prompts from their own tool calls. A host confirmation has no such call, so
+ * dropping its row would leave the user with nothing to answer.
+ */
+export async function parseRawMessage(
+  parser: IRawMessageParser,
+  msg: RawMessage,
+  context: ParseContext,
+): Promise<CanonicalEventDescriptor[]> {
+  if (!msg.hidden && msg.direction === 'output' && msg.content.includes(HOST_CONFIRMATION_ID_PREFIX)) {
+    let record: Record<string, unknown> | null = null;
+    try {
+      record = JSON.parse(msg.content);
+    } catch {
+      // Plain text that mentions the prefix: the provider's own row.
+    }
+    if (record?.type === 'nimbalyst_tool_use' && isHostConfirmationId(record.id as string)) {
+      return parseNimbalystToolUse(record, msg, context);
+    }
+    if (record?.type === 'nimbalyst_tool_result' && isHostConfirmationId(record.tool_use_id as string)) {
+      return parseNimbalystToolResult(record);
+    }
+  }
+  return parser.parseMessage(msg, context);
 }
 
 // Persisted by SessionHandlers when the user resolves the commit proposal

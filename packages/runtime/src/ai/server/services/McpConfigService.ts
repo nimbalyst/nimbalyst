@@ -82,12 +82,13 @@ export interface McpConfigServiceDeps {
   extensionMcpServerNamesLoader?: ((workspacePath?: string) => readonly (string | ExtensionMcpServerRegistration)[]) | null;
 
   /**
-   * Per-launch bearer token for the internal Nimbalyst MCP HTTP servers.
-   * When set, the service emits an `Authorization: Bearer <token>` header on
-   * each `nimbalyst-*` server config. When null, no auth header is sent
-   * (test/legacy compatibility).
+   * Makes the bearer token the internal Nimbalyst MCP HTTP servers identify
+   * this caller by, sent as `Authorization: Bearer <token>` on each
+   * `nimbalyst-*` server config. A function, so the secret the tokens are
+   * signed with never reaches a provider. When null, or when it returns null,
+   * no auth header is sent (test/legacy compatibility).
    */
-  mcpAuthToken?: string | null;
+  mintMcpToken?: ((scope: { sessionId?: string; workspacePath?: string; sharedRegistration?: boolean }) => string | null) | null;
 
   /** Loader for user and workspace MCP server configs */
   mcpConfigLoader: ((workspacePath?: string) => Promise<Record<string, any>>) | null;
@@ -137,6 +138,12 @@ export class McpConfigService {
       toolAllowlist?: Record<string, readonly string[]>;
       /** Compact discovery over the enabled internal servers, optionally restricted to named tools. */
       toolProxy?: true | Record<string, readonly string[]>;
+      /**
+       * The agent keeps one registration for every session of a project, so a
+       * later session's config replaces an earlier one's. The token then names
+       * the project only; a session token would identify the wrong session.
+       */
+      sharedRegistration?: boolean;
     }
   ): Promise<Record<string, any>> {
     const { sessionId, workspacePath, profile = 'standard' } = options;
@@ -146,11 +153,12 @@ export class McpConfigService {
     const isMetaAgent = profile === 'meta-agent';
 
     // Authorization header for the internal Nimbalyst MCP HTTP servers.
-    // Issue #146: localhost MCP servers require a per-launch bearer token.
+    // Issue #146: localhost MCP servers require a bearer token.
     // Both the Claude Agent SDK and Codex SDK accept `headers` on remote MCP
     // server configs and forward them on every request.
-    const authHeaders: Record<string, string> | undefined = this.deps.mcpAuthToken
-      ? { Authorization: `Bearer ${this.deps.mcpAuthToken}` }
+    const token = this.deps.mintMcpToken?.({ sessionId, workspacePath, sharedRegistration: options.sharedRegistration });
+    const authHeaders: Record<string, string> | undefined = token
+      ? { Authorization: `Bearer ${token}` }
       : undefined;
 
     // The internal Nimbalyst MCP surface is served by the unified HTTP server on
@@ -245,6 +253,9 @@ export class McpConfigService {
           url:
             endpointUrl('/mcp/host', MCP_HOST) +
             (excludeSettings ? '&hostExcludeSettings=1' : ''),
+          // workspace_set_trust waits for the user when it targets another project.
+          tool_timeout_sec: INTERACTIVE_TOOL_TIMEOUT_SEC,
+          timeout: INTERACTIVE_TOOL_TIMEOUT_SEC * 1000,
           ...(authHeaders ? { headers: { ...authHeaders } } : {}),
         };
       }

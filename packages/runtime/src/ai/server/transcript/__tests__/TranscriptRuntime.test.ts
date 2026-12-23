@@ -57,6 +57,20 @@ describe('TranscriptRuntime', () => {
     expect(transcriptPromptSenderLabel(message)).toBe('From com.test.colors panel');
   });
 
+  it.each([
+    ['a titled session', { originSessionId: 'abcdef12-3456', originSessionTitle: 'Fix the menu' }, 'From Fix the menu'],
+    ['a session in another project', { originSessionId: 'abcdef12-3456', originSessionTitle: 'Fix the menu', originProjectName: 'website' }, 'From Fix the menu in project website'],
+    ['a row written before titles were recorded', { originSessionId: 'abcdef12-3456' }, 'From session abcdef12'],
+    ['a batch from several sessions', {}, 'From another session'],
+  ])('never presents a prompt from %s as the user\'s', async (_name, sender, label) => {
+    const row = userInput(1, 'recipient', 'Please review the diff');
+    row.metadata = { promptProvenance: { actor: 'agent', origin: 'session-orchestration', ...sender } };
+    const human = userInput(2, 'recipient', 'Mine');
+    human.metadata = { promptProvenance: { actor: 'human', origin: 'composer' } };
+    const messages = await new TranscriptRuntime(makeRawStore([row, human])).getViewMessages('recipient', 'claude-code');
+    expect(messages.map(transcriptPromptSenderLabel)).toEqual([label, undefined]);
+  });
+
   it('resolves the same tool among multiple calls in a raw row when replay omits the preceding prose', async () => {
     const sessionId = 'raw-widget-sources';
     const provider = 'claude-code';

@@ -34,7 +34,8 @@ import { findWindowByWorkspace } from "../window/WindowManager";
 import { reuseOpenWorkspaceWindow } from "../window/reuseOpenWorkspaceWindow";
 import { getRestartSignalPath, getPackageRoot } from "../utils/appPaths";
 import { setActiveExtensionDevTools, type ExtensionDevToolHandlers } from "./mcpToolProxy";
-import { requireMcpAuth } from "./mcpAuth";
+import { authenticateMcpRequest, sameMcpPrincipal, type McpPrincipal } from "./mcpAuth";
+import { identifyMcpConnection } from "./mcpConnectionIdentity";
 import { selectRestartSessions } from "./restartContinuationSelection";
 import { tailFile, grepTailFile } from "./logTail";
 import { app as electronApp } from "electron";
@@ -606,12 +607,14 @@ function formatManifestWarnings(warnings: ManifestWarning[]): string {
 // Store active SSE transports
 interface TransportMetadata {
   transport: SSEServerTransport;
+  principal: McpPrincipal;
   workspacePath?: string;
 }
 const activeTransports = new Map<string, TransportMetadata>();
 
 interface StreamableTransportMetadata {
   transport: StreamableHTTPServerTransport;
+  principal: McpPrincipal;
   workspacePath?: string;
 }
 const activeStreamableTransports = new Map<
@@ -2806,22 +2809,28 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
           return;
         }
 
-        // Issue #146: every non-OPTIONS request to /mcp must carry the
-        // per-launch bearer token.
-        if (pathname === "/mcp" && !requireMcpAuth(req)) {
+        // Issue #146: every non-OPTIONS request to /mcp must carry a bearer
+        // token.
+        const principal = pathname === "/mcp" ? authenticateMcpRequest(req) : null;
+        if (pathname === "/mcp" && !principal) {
           res.writeHead(401);
           res.end("Unauthorized");
           return;
         }
 
         // Handle SSE GET request to establish connection
-        if (pathname === "/mcp" && req.method === "GET") {
+        if (principal && req.method === "GET") {
           // Streamable HTTP GET (session established, uses Mcp-Session-Id header)
           if (mcpSessionIdHeader) {
             const metadata = activeStreamableTransports.get(mcpSessionIdHeader);
             if (!metadata) {
               res.writeHead(404);
               res.end("Streamable session not found");
+              return;
+            }
+            if (!sameMcpPrincipal(metadata.principal, principal)) {
+              res.writeHead(403);
+              res.end("This connection belongs to a different caller");
               return;
             }
 
@@ -2840,16 +2849,24 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
             return;
           }
 
-          const workspacePath = parsedUrl.query.workspacePath as
-            | string
-            | undefined;
+          const identity = await identifyMcpConnection(principal, {
+            workspacePath: typeof parsedUrl.query.workspacePath === "string" ? parsedUrl.query.workspacePath : undefined,
+            sessionId: callerSessionId,
+          });
+          if (!identity.ok) {
+            res.writeHead(403);
+            res.end(identity.reason);
+            return;
+          }
+          const { workspacePath, sessionId } = identity;
 
-          const server = createExtensionDevMcpServer(workspacePath, callerSessionId);
+          const server = createExtensionDevMcpServer(workspacePath, sessionId);
 
           // Create SSE transport
           const transport = new SSEServerTransport("/mcp", res);
           activeTransports.set(transport.sessionId, {
             transport,
+            principal,
             workspacePath,
           });
 
@@ -2870,7 +2887,7 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
                 res.end();
               }
             });
-        } else if (pathname === "/mcp" && req.method === "POST") {
+        } else if (principal && req.method === "POST") {
           // Legacy SSE POST flow: route to existing SSE transport if found
           const legacyTransportSessionId = parsedUrl.query.sessionId as
             | string
@@ -2888,6 +2905,11 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
             : undefined;
 
           if (legacyMetadata && !mcpSessionIdHeader) {
+            if (!sameMcpPrincipal(legacyMetadata.principal, principal)) {
+              res.writeHead(403);
+              res.end("This connection belongs to a different caller");
+              return;
+            }
             try {
               await legacyMetadata.transport.handlePostMessage(req, res);
             } catch (error) {
@@ -2928,6 +2950,12 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
             return;
           }
 
+          if (streamableMetadata && !sameMcpPrincipal(streamableMetadata.principal, principal)) {
+            res.writeHead(403);
+            res.end("This connection belongs to a different caller");
+            return;
+          }
+
           if (!streamableMetadata) {
             if (!isInitializePayload(parsedBody)) {
               res.writeHead(400);
@@ -2935,15 +2963,23 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
               return;
             }
 
-            const workspacePath = parsedUrl.query.workspacePath as
-              | string
-              | undefined;
-            const server = createExtensionDevMcpServer(workspacePath, callerSessionId);
+            const identity = await identifyMcpConnection(principal, {
+              workspacePath: typeof parsedUrl.query.workspacePath === "string" ? parsedUrl.query.workspacePath : undefined,
+              sessionId: callerSessionId,
+            });
+            if (!identity.ok) {
+              res.writeHead(403);
+              res.end(identity.reason);
+              return;
+            }
+            const { workspacePath, sessionId } = identity;
+            const server = createExtensionDevMcpServer(workspacePath, sessionId);
             const transport = new StreamableHTTPServerTransport({
               sessionIdGenerator: () => randomUUID(),
               onsessioninitialized: (streamableSessionId) => {
                 activeStreamableTransports.set(streamableSessionId, {
                   transport,
+                  principal,
                   workspacePath,
                 });
               },
@@ -2964,7 +3000,7 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
             };
 
             await server.connect(transport);
-            streamableMetadata = { transport, workspacePath };
+            streamableMetadata = { transport, principal, workspacePath };
           }
 
           try {
@@ -2983,7 +3019,7 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
               res.end("Internal server error");
             }
           }
-        } else if (pathname === "/mcp" && req.method === "DELETE") {
+        } else if (principal && req.method === "DELETE") {
           // Streamable HTTP session termination
           if (!mcpSessionIdHeader) {
             res.writeHead(400);
@@ -2995,6 +3031,11 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
           if (!metadata) {
             res.writeHead(404);
             res.end("Streamable session not found");
+            return;
+          }
+          if (!sameMcpPrincipal(metadata.principal, principal)) {
+            res.writeHead(403);
+            res.end("This connection belongs to a different caller");
             return;
           }
 
