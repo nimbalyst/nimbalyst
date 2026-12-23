@@ -9,6 +9,7 @@ import {
 } from '../../../store/atoms/appSettings';
 import { openAICodexAuthVersionAtom } from '../../../store/atoms/openAICodexAuth';
 import { AvailableModelsSection, type ModelEffortDefaultsProps } from './AvailableModelsSection';
+import { settingAnchor } from '../../Settings/settingsControls';
 
 interface OpenAICodexPanelProps {
   config: ProviderConfig;
@@ -158,14 +159,14 @@ export function OpenAICodexPanel({
 
       <SettingsToggle
         variant="enable"
-        name="Enable OpenAI Codex"
+        settingId="openai-codex.enabled"
         checked={config.enabled || false}
         onChange={onToggle}
       />
 
       <SettingsToggle
         variant="enable"
-        name="Show Usage Indicator"
+        settingId="openai-codex.usage-indicator"
         description="Display Codex usage limits in the navigation gutter"
         checked={usageIndicatorEnabled}
         onChange={setUsageIndicatorEnabled}
@@ -175,6 +176,7 @@ export function OpenAICodexPanel({
 
       {config.enabled && (
         <AvailableModelsSection
+          settingId="openai-codex.models"
           models={availableModels}
           hiddenModels={config.hiddenModels || []}
           loading={loading}
@@ -185,7 +187,7 @@ export function OpenAICodexPanel({
       )}
 
       {config.enabled && (
-        <div data-testid="codex-auth-section" className="codex-auth-section provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
+        <div data-testid="codex-auth-section" {...settingAnchor('openai-codex.sign-in')} className="codex-auth-section provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
           <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">Sign In</h4>
 
           {isLoggedIn ? (

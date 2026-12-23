@@ -10,6 +10,7 @@ import { useStore } from 'jotai';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { sessionLaunchPopupRequestAtom } from '../../../store/atoms/appCommands';
 import { sessionLaunchDraftAtom } from '../../../store/atoms/sessionLaunchPopup';
+import { errorNotificationService } from '../../../services/ErrorNotificationService';
 import type { FocusSnapshot } from './focusSnapshot';
 import { rankPaletteEntries } from './rankPaletteEntries';
 import type { PaletteEntry, PaletteSource } from './types';
@@ -220,7 +221,13 @@ export function CommandsPane({
 
   const applyOption = (value: string | undefined) => {
     if (value === undefined || !picker || !pickerEntry) return;
-    if (value !== picker.value) picker.apply(value);
+    if (value !== picker.value) {
+      const { title } = pickerEntry;
+      const { apply } = picker;
+      void (async () => apply(value))().catch((error: unknown) => {
+        errorNotificationService.showError(title, error instanceof Error ? error.message : String(error));
+      });
+    }
     remember(pickerEntry.id);
     onClosePicker();
   };

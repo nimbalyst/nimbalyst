@@ -596,7 +596,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 
 - Back/forward history (Cmd+[ / Cmd+])
 - Cross-mode navigation
-- Command palette (Cmd+Shift+P) — a Quick Open "Commands" tab that searches menu and extension commands, every settings page, and session and file names together. Notification settings and the theme are changed in place from a list of values; an exact issue key opens its tracker item; typing `>` in most other tabs narrows to commands and settings. Individual controls on other settings pages are not searchable yet.
+- Command palette (Cmd+Shift+P) — a Quick Open "Commands" tab that searches menu and extension commands, settings pages and the individual settings on them, and session and file names together. On/off settings and fixed choices that take effect at once, and the theme, are changed in place from a list of values; other settings open on their page at the control; an exact issue key opens its tracker item; typing `>` in most other tabs narrows to commands and settings. Settings that extensions add are found by page only.
 - Project switcher (Cmd+P)
 - Session quick open (Cmd+L) — Shift+Tab searches message contents, not just titles
 - Prompt quick open (Cmd+Shift+L), with filters for user-authored and agent-sent prompts

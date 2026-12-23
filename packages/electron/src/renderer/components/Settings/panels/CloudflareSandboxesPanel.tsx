@@ -33,6 +33,7 @@ import {
 } from '../../../../shared/cloudflareSandbox';
 import { invokeSandbox } from './CloudflareSandboxClient';
 import { CloudflareSandboxStatusCard } from './CloudflareSandboxStatusCard';
+import { settingAnchor } from '../settingsControls';
 
 type PendingOperation = 'none' | 'signing-in' | 'planning' | 'deploying';
 
@@ -336,7 +337,7 @@ function CloudflareSandboxesContent({ workspacePath }: { workspacePath?: string 
       </div>
 
       {/* 1. Prerequisites */}
-      <section className={sectionClass} data-testid="cloudflare-prerequisites-section">
+      <section className={sectionClass} data-testid="cloudflare-prerequisites-section" {...settingAnchor('cloudflare-sandboxes.prerequisites')}>
         <div className="flex items-center justify-between gap-3 mb-2">
           <h4 className={headingClass}>Prerequisites</h4>
           <button
@@ -375,7 +376,7 @@ function CloudflareSandboxesContent({ workspacePath }: { workspacePath?: string 
       </section>
 
       {/* 2. Wrangler profile */}
-      <section className={sectionClass} data-testid="cloudflare-profile-section">
+      <section className={sectionClass} data-testid="cloudflare-profile-section" {...settingAnchor('cloudflare-sandboxes.sign-in')}>
         <h4 className={headingClass}>Cloudflare sign-in</h4>
         <p className={hintClass}>
           Pick one of your Wrangler profiles, or sign in to create a new named profile. Profiles let
@@ -462,7 +463,7 @@ function CloudflareSandboxesContent({ workspacePath }: { workspacePath?: string 
       </section>
 
       {/* 3. Account */}
-      <section className={sectionClass} data-testid="cloudflare-account-section">
+      <section className={sectionClass} data-testid="cloudflare-account-section" {...settingAnchor('cloudflare-sandboxes.account')}>
         <h4 className={headingClass}>Cloudflare account</h4>
         {selectionError && <p role="alert" className={hintClass}>{selectionError}</p>}
         <p className={hintClass}>
@@ -499,7 +500,7 @@ function CloudflareSandboxesContent({ workspacePath }: { workspacePath?: string 
       </section>
 
       {/* 4. Review and deploy */}
-      <section className={sectionClass} data-testid="cloudflare-deploy-section">
+      <section className={sectionClass} data-testid="cloudflare-deploy-section" {...settingAnchor('cloudflare-sandboxes.deploy')}>
         <h4 className={headingClass}>Review and deploy</h4>
         <p className={hintClass}>
           Review exactly what will be created in your account, and what it costs, before deploying.

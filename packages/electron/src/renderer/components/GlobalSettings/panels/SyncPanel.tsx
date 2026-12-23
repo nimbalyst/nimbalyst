@@ -16,6 +16,7 @@ import { DIALOG_IDS } from '../../../dialogs';
 import { AccountLoginForm } from '../../Accounts/AccountLoginForm';
 import { AccountOrgList } from './AccountOrgList';
 import { groupOrganizationsByAccount } from './accountOrganizations';
+import { settingAnchor } from '../../Settings/settingsControls';
 
 // SyncConfig is now exported from appSettings.ts
 // Re-export for backward compatibility
@@ -396,7 +397,7 @@ export function SyncPanel() {
       </div>
       {/* Delete Account */}
       {stytchAuth.isAuthenticated && (
-        <div className="sync-account-section provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
+        <div {...settingAnchor('account.delete')} className="sync-account-section provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
           <h4 className="provider-panel-section-title text-[15px] font-semibold mb-2 text-[var(--nim-text)]">Danger Zone</h4>
           {!showDeleteConfirm ? (
             <button

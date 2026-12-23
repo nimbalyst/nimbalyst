@@ -17,7 +17,6 @@ import {
   aiProviderSettingsAtom,
   developerModeAtom,
   notificationSettingsAtom,
-  setNotificationSettingsAtom,
 } from '../../../store/atoms/appSettings';
 import { dbActiveBackendAtom } from '../../../store/atoms/dbMigration';
 import { teamsConfiguredAtom } from '../../../store/atoms/settingsDomains';
@@ -26,9 +25,10 @@ import { themeListChangedVersionAtom } from '../../../store/atoms/themeList';
 import { windowMenuBarAtom } from '../../../store/atoms/windowMenu';
 import { shouldShowDirectChatProviderSettings } from '../../../utils/chatProviderVisibility';
 import { getFileName } from '../../../utils/pathUtils';
+import { applySettingEditAtom, settingEditsAtom, settingSwitchesAtom } from '../../Settings/settingsEdits';
 import { toSettingsRoute, useExtensionSettingsRoutes } from '../../Settings/ExtensionSettingsRoutes';
 import { buildMenuEntries } from './menuCommands';
-import { buildNotificationEntries, buildSettingsRouteEntries, type OpenSettings } from './settingsEntries';
+import { buildSettingControlEntries, buildSettingsRouteEntries, type OpenSettings } from './settingsEntries';
 import type { PaletteEntry } from './types';
 
 const isMac = typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac');
@@ -80,7 +80,9 @@ export function useCommandEntries(workspacePath: string, nothingSelected: boolea
   const store = useStore();
   const menuBar = useAtomValue(windowMenuBarAtom);
   const notifications = useAtomValue(notificationSettingsAtom);
-  const updateNotifications = useSetAtom(setNotificationSettingsAtom);
+  const edits = useAtomValue(settingEditsAtom);
+  const switches = useAtomValue(settingSwitchesAtom);
+  const applyEdit = useSetAtom(applySettingEditAtom);
   const setOpenSettings = useSetAtom(openSettingsCommandAtom);
   const developerMode = useAtomValue(developerModeAtom);
   const teamsConfigured = useAtomValue(teamsConfiguredAtom);
@@ -97,11 +99,12 @@ export function useCommandEntries(workspacePath: string, nothingSelected: boolea
   const themeId = useAtomValue(themeIdAtom);
 
   return useMemo(() => {
-    const openSettings: OpenSettings = (destination, anchor) => setOpenSettings({
+    const openSettings: OpenSettings = (destination, anchor, fallbackAnchor) => setOpenSettings({
       category: destination.category,
       scope: destination.scope,
       destination,
       anchor,
+      fallbackAnchor,
       focusControl: anchor !== undefined,
       timestamp: Date.now(),
     });
@@ -169,14 +172,18 @@ export function useCommandEntries(workspacePath: string, nothingSelected: boolea
       };
     });
 
+    const context = { developerMode, showDirectChatProviders, teamsConfigured, pgliteActive };
+    const projectName = getFileName(workspacePath);
     return [
-      ...buildNotificationEntries(notifications, updateNotifications, openSettings),
+      ...buildSettingControlEntries({
+        context, workspacePath, projectName, edits, switches, applyEdit, openSettings,
+      }),
       ...buildSettingsRouteEntries({
-        context: { developerMode, showDirectChatProviders, teamsConfigured, pgliteActive },
+        context,
         extensionRoutes: extensionRoutes.map(toSettingsRoute),
         extensionProviders,
         workspacePath,
-        projectName: getFileName(workspacePath),
+        projectName,
         openSettings,
       }),
       ...actions,
@@ -184,7 +191,7 @@ export function useCommandEntries(workspacePath: string, nothingSelected: boolea
       ...buildMenuEntries(menuBar, isMac, nothingSelected),
     ];
   }, [
-    store, menuBar, notifications, updateNotifications, setOpenSettings, developerMode, teamsConfigured,
+    store, menuBar, notifications, edits, switches, applyEdit, setOpenSettings, developerMode, teamsConfigured,
     pgliteActive, showDirectChatProviders, extensionRoutes, extensionProviders, extensionCommands, themes,
     themeId, workspacePath, nothingSelected,
   ]);

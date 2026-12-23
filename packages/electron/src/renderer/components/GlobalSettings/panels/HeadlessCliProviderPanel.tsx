@@ -23,7 +23,7 @@ export interface HeadlessCliProviderPanelProps {
   config: ProviderConfig;
   onToggle: (enabled: boolean) => void;
   /** CLIManager tool id, e.g. 'grok-build'. */
-  toolId: string;
+  toolId: 'grok-build' | 'cursor-agent';
   title: string;
   description: string;
   /** Binary name, shown in the login instructions. */
@@ -202,7 +202,7 @@ export function HeadlessCliProviderPanel({
 
       <SettingsToggle
         variant="enable"
-        name={`Enable ${title}`}
+        settingId={`${toolId}.enabled`}
         checked={config.enabled || false}
         onChange={onToggle}
       />

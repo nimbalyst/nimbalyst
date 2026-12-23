@@ -35,26 +35,28 @@ import {
   restorePreviousProjectsAtom,
   allowUnlimitedProjectsAtom,
 } from '../../../store/atoms/openProjects';
+import { SETTINGS_CONTROLS, settingAnchor, type SettingId } from '../../Settings/settingsControls';
+import { CHAT_SEND_KEY_OPTIONS, EXTERNAL_EDITOR_OPTIONS } from '../../Settings/settingsEdits';
 
 /** Reusable compact dropdown row */
 function DropdownRow({
   value,
   onChange,
-  name,
+  settingId,
   description,
   options,
 }: {
   value: string | number;
   onChange: (value: string) => void;
-  name: string;
+  settingId: SettingId;
   description: string;
   options: { value: string | number; label: string }[];
 }) {
   return (
-    <div className="setting-item py-2">
+    <div {...settingAnchor(settingId)} className="setting-item py-2">
       <div className="flex items-center justify-between gap-4">
         <div className="setting-text flex flex-col gap-0 min-w-0">
-          <span className="setting-name text-sm font-medium text-[var(--nim-text)]">{name}</span>
+          <span className="setting-name text-sm font-medium text-[var(--nim-text)]">{SETTINGS_CONTROLS[settingId].title}</span>
           <span className="setting-description text-xs leading-snug text-[var(--nim-text-muted)]">
             {description}
           </span>
@@ -115,7 +117,7 @@ function ShellCommandRow() {
             : 'Open folders and files from a terminal with "nimbalyst ." Installs a link in /usr/local/bin.';
 
   return (
-    <div className="shell-command-setting setting-item py-2 flex items-center justify-between gap-4">
+    <div {...settingAnchor('advanced.shell-command')} className="shell-command-setting setting-item py-2 flex items-center justify-between gap-4">
       <div className="setting-text flex flex-col gap-0 min-w-0">
         <span className="setting-name text-sm font-medium text-[var(--nim-text)]">Shell Command</span>
         <span className="setting-description text-xs leading-snug text-[var(--nim-text-muted)] select-text">{description}</span>
@@ -263,7 +265,7 @@ export function AdvancedPanel() {
       </div>
 
       {/* Application Mode - Always shown at the top */}
-      <div className="provider-panel-section">
+      <div {...settingAnchor('advanced.mode')} className="provider-panel-section">
           <h4 className="provider-panel-section-title" onClick={handleModeClick}>Application Mode</h4>
           <p className="provider-panel-hint">
             Choose between a simplified experience or full developer features. This applies to every project.
@@ -420,7 +422,7 @@ export function AdvancedPanel() {
           Choose which release stream Nimbalyst pulls auto-updates from. Switching channels keeps your installed version until a newer release is available. Installing an older version requires a manual download and install. Alpha and beta features are configured separately on each feature&apos;s settings page.
         </p>
 
-        <div className="setting-item py-3">
+        <div {...settingAnchor('advanced.update-channel')} className="setting-item py-3">
           <div className="setting-text flex flex-col gap-0.5">
             <span className="setting-name text-sm font-medium text-[var(--nim-text)]">Update Channel</span>
             <span className="setting-description text-xs leading-relaxed text-[var(--nim-text-muted)]">
@@ -467,39 +469,36 @@ export function AdvancedPanel() {
         <SettingsToggle
           checked={analyticsEnabled}
           onChange={(checked) => updateSettings({ analyticsEnabled: checked })}
-          name="Send Anonymous Usage Data"
+          settingId="advanced.usage-data"
           description="Help improve Nimbalyst by sending anonymous usage data. No prompts or personal info collected."
         />
 
         <SettingsToggle
           checked={spellcheckEnabled}
           onChange={(checked) => updateSettings({ spellcheckEnabled: checked })}
-          name="Spellcheck"
+          settingId="advanced.spellcheck"
           description="Enable the system spellchecker in editors and text inputs."
         />
 
         <DropdownRow
           value={chatSendKey}
           onChange={(val) => updateSettings({ chatSendKey: val as ChatSendKey })}
-          name="Send AI Messages With"
+          settingId="advanced.send-key"
           description="Key that sends a message from the AI chat input. The other key inserts a new line."
-          options={[
-            { value: 'enter', label: 'Enter (Shift+Enter for new line)' },
-            { value: 'mod-enter', label: `${navigator.platform.startsWith('Mac') ? 'Cmd' : 'Ctrl'}+Enter (Enter for new line)` },
-          ]}
+          options={CHAT_SEND_KEY_OPTIONS}
         />
 
         <SettingsToggle
           checked={showDirectChatProviders}
           onChange={(checked) => updateSettings({ showDirectChatProviders: checked })}
-          name="Show Chat Providers"
+          settingId="advanced.chat-providers"
           description="Show Claude Chat, OpenAI, and LM Studio in provider settings and new-session model selection."
         />
 
         <SettingsToggle
           checked={walkthroughsEnabled}
           onChange={(checked) => updateSettings({ walkthroughsEnabled: checked })}
-          name="Show Feature Guides"
+          settingId="advanced.feature-guides"
           description={`Walkthrough guides for new features and tips.${walkthroughsTotalCount > 0 ? ` (${walkthroughsViewedCount}/${walkthroughsTotalCount} viewed)` : ''}`}
         />
 
@@ -521,7 +520,7 @@ export function AdvancedPanel() {
         <SettingsToggle
           checked={trackerAutomation.enabled}
           onChange={(checked) => setTrackerAutomation({ enabled: checked })}
-          name="Link Commits to Tracker Items"
+          settingId="advanced.link-commits"
           description="Link git commits to tracker items via session relationships and issue key parsing (e.g. NIM-123 in commit messages)."
         />
 
@@ -529,7 +528,7 @@ export function AdvancedPanel() {
           <SettingsToggle
             checked={trackerAutomation.autoCloseOnCommit}
             onChange={(checked) => setTrackerAutomation({ autoCloseOnCommit: checked })}
-            name="Close Items on Fixes/Closes/Resolves"
+            settingId="advanced.close-items"
             description="Change tracker item status to done when a commit message uses a closing keyword."
           />
         )}
@@ -544,22 +543,13 @@ export function AdvancedPanel() {
         <DropdownRow
           value={externalEditorType}
           onChange={(val) => updateExternalEditorSettings({ editorType: val as ExternalEditorType })}
-          name="External Editor"
+          settingId="advanced.external-editor"
           description="Editor for the 'Open in...' context menu option."
-          options={[
-            { value: 'none', label: 'None' },
-            { value: 'vscode', label: 'VS Code' },
-            { value: 'cursor', label: 'Cursor' },
-            { value: 'webstorm', label: 'WebStorm' },
-            { value: 'sublime', label: 'Sublime Text' },
-            { value: 'vim', label: 'Vim (Terminal)' },
-            { value: 'nvim', label: 'Neovim (Terminal)' },
-            { value: 'custom', label: 'Custom...' },
-          ]}
+          options={EXTERNAL_EDITOR_OPTIONS}
         />
 
         {externalEditorType === 'custom' && (
-          <div className="py-2 pl-7">
+          <div className="py-2 pl-7" {...settingAnchor('advanced.external-editor')}>
             <input
               type="text"
               value={externalEditorCustomPath || ''}
@@ -573,14 +563,14 @@ export function AdvancedPanel() {
         <SettingsToggle
           checked={extensionDevToolsEnabled}
           onChange={(checked) => updateSettings({ extensionDevToolsEnabled: checked })}
-          name="Extension Dev Tools"
+          settingId="advanced.extension-dev-tools"
           description="Enable MCP tools for building, installing, and hot-reloading extensions."
         />
 
         <DropdownRow
           value={maxHeapSizeMB}
           onChange={(val) => updateSettings({ maxHeapSizeMB: parseInt(val, 10) })}
-          name="Max Heap Size"
+          settingId="advanced.max-heap"
           description="V8 memory limit. Increase if you get out-of-memory crashes. Requires restart."
           options={[
             { value: 2048, label: '2 GB' },
@@ -597,7 +587,7 @@ export function AdvancedPanel() {
             <DropdownRow
               value={preferredTerminalShell}
               onChange={(val) => updateSettings({ preferredTerminalShell: val as PreferredTerminalShell })}
-              name="Preferred Terminal Shell"
+              settingId="advanced.terminal-shell"
               description="Choose which detected Windows shell new terminals should open with. Auto follows the built-in priority."
               options={terminalShellOptions}
             />
@@ -628,7 +618,7 @@ export function AdvancedPanel() {
         <DropdownRow
           value={historyMaxAgeDays}
           onChange={(val) => updateSettings({ historyMaxAgeDays: parseInt(val, 10) })}
-          name="History Retention"
+          settingId="advanced.history-retention"
           description="Max age of file history snapshots before automatic cleanup."
           options={[
             { value: 7, label: '7 days' },
@@ -644,7 +634,7 @@ export function AdvancedPanel() {
         <DropdownRow
           value={historyMaxSnapshots}
           onChange={(val) => updateSettings({ historyMaxSnapshots: parseInt(val, 10) })}
-          name="Max Snapshots Per File"
+          settingId="advanced.max-snapshots"
           description="Oldest snapshots beyond this limit are deleted."
           options={[
             { value: 50, label: '50' },
@@ -656,7 +646,7 @@ export function AdvancedPanel() {
         />
 
         {/* Custom PATH */}
-        <div className="setting-item py-2">
+        <div {...settingAnchor('advanced.custom-path')} className="setting-item py-2">
           <div className="setting-text flex flex-col gap-0 mb-2">
             <span className="setting-name text-sm font-medium text-[var(--nim-text)]">Custom PATH Directories</span>
             <span className="setting-description text-xs leading-snug text-[var(--nim-text-muted)]">
@@ -752,7 +742,7 @@ function MultiProjectModeToggle() {
     <SettingsToggle
       checked={enabled}
       onChange={handleChange}
-      name="Multi-project Mode"
+      settingId="advanced.multi-project"
       description="Open multiple projects in a single window via a project rail. When off, each project opens in its own window."
     />
   );
@@ -767,7 +757,7 @@ function UnlimitedProjectsToggle() {
   return (
     <div className="project-limit-setting" data-testid="project-limit-setting">
       <SettingsToggle
-        name="Allow unlimited projects"
+        settingId="advanced.unlimited-projects"
         checked={allowUnlimited}
         onChange={async checked => {
           setError(null);
@@ -798,7 +788,7 @@ function RestorePreviousProjectsToggle() {
     <SettingsToggle
       checked={enabled}
       onChange={setEnabled}
-      name="Restore last session's projects on launch"
+      settingId="advanced.restore-projects"
       description={
         isMultiProject
           ? 'When on, the project rail rehydrates with every project that was open at last close. When off, only the project you pick from the launch screen opens.'

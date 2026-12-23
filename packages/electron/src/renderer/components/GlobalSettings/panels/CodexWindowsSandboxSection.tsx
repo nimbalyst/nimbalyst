@@ -3,6 +3,7 @@ import { useAtomValue } from 'jotai';
 import type { WindowsSandboxMode, WindowsSandboxState } from '@nimbalyst/runtime/ai/server/protocols/codexAppServer/windowsSandbox';
 import { activeWorkspacePathAtom } from '../../../store/atoms/openProjects';
 import { openAICodexSandboxStateAtom } from '../../../store/atoms/openAICodexAuth';
+import { settingAnchor } from '../../Settings/settingsControls';
 
 export function CodexWindowsSandboxSection() {
   const workspacePath = useAtomValue(activeWorkspacePathAtom);
@@ -32,7 +33,7 @@ export function CodexWindowsSandboxSection() {
   };
 
   return (
-    <section className="py-4 mb-4 border-b border-[var(--nim-border)] text-sm text-[var(--nim-text)]">
+    <section {...settingAnchor('openai-codex.sandbox')} className="py-4 mb-4 border-b border-[var(--nim-border)] text-sm text-[var(--nim-text)]">
       <h4 className="text-base font-semibold mb-3">Windows sandbox</h4>
       <p className="text-[var(--nim-text-muted)] mb-3">Enables Codex to edit your project with workspace permissions. Recommended setup may ask for Windows administrator approval.</p>
       <p role="status">{busy ? 'Checking or setting up Windows sandbox…' : current.readiness === 'ready' ? 'Sandbox configured.' : current.readiness === 'updateRequired' ? 'Sandbox update required.' : 'Sandbox setup required.'}</p>

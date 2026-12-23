@@ -1,21 +1,32 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { NotificationSettings } from '../../../../store/atoms/appSettings';
+import type { SettingId } from '../../../Settings/settingsControls';
+import type { SettingEdit } from '../../../Settings/settingsEdits';
 import type { SerializedMenuBar } from '../../../../../shared/menuBar';
 import { buildMenuEntries, formatMenuShortcut, runMenuCommand } from '../menuCommands';
 import { rankPaletteEntries } from '../rankPaletteEntries';
-import { buildNotificationEntries, buildSettingsRouteEntries } from '../settingsEntries';
+import { buildSettingControlEntries, buildSettingsRouteEntries, type SettingControlEntriesInput } from '../settingsEntries';
 import type { PaletteEntry } from '../types';
 
-const notifications: NotificationSettings = {
-  completionSoundEnabled: true,
-  completionSoundType: 'bell',
-  completionSoundCustomName: null,
-  completionSoundVolume: 100,
-  osNotificationsEnabled: false,
-  notifyWhenFocused: false,
-  sessionBlockedNotificationsEnabled: true,
-};
+const onOff = (value: 'on' | 'off'): SettingEdit => ({
+  options: [{ value: 'on', label: 'On' }, { value: 'off', label: 'Off' }],
+  value,
+});
+
+const context = { developerMode: false, showDirectChatProviders: false, teamsConfigured: false };
+
+const controls = (input: Partial<SettingControlEntriesInput> = {}) => buildSettingControlEntries({
+  context,
+  workspacePath: '/work/app',
+  projectName: 'app',
+  edits: { 'notifications.completion-sounds': onOff('on') },
+  switches: { 'notifications.completion-sounds': true },
+  applyEdit: vi.fn(),
+  openSettings: vi.fn(),
+  ...input,
+});
+const control = (id: SettingId, input: Partial<SettingControlEntriesInput> = {}) =>
+  controls(input).find((entry) => entry.id === `setting:${id}`);
 
 const menuBar = (revision = 1, extra: SerializedMenuBar['items'] = []): SerializedMenuBar => ({
   revision,
@@ -39,7 +50,7 @@ const menuBar = (revision = 1, extra: SerializedMenuBar['items'] = []): Serializ
 });
 
 const routes = () => buildSettingsRouteEntries({
-  context: { developerMode: false, showDirectChatProviders: false, teamsConfigured: false },
+  context,
   extensionRoutes: [],
   extensionProviders: [],
   workspacePath: '/work/app',
@@ -52,20 +63,23 @@ const actions: PaletteEntry[] = [
   { id: 'a:theme', source: 'actions', title: 'Change Theme…', aliases: ['theme'], icon: '', primaryLabel: '' },
 ];
 
-function search(query: string, settings = notifications, recents: string[] = []): string[] {
-  const entries = [...buildNotificationEntries(settings, vi.fn(), vi.fn()), ...routes(), ...actions];
+function search(query: string, recents: string[] = []): string[] {
+  const entries = [...controls(), ...routes(), ...actions];
   return rankPaletteEntries(entries, query, recents).map(({ entry }) => entry.id);
 }
 
 describe('palette search', () => {
   it.each(['sound', 'ding', 'mute agent', 'SOUND '])('finds completion sounds for "%s"', (query) => {
-    expect(search(query)[0]).toBe('setting:notifications:completion-sounds');
+    expect(search(query)[0]).toBe('setting:notifications.completion-sounds');
   });
 
   it.each([
     ['worktree', 'a:worktree'],
     ['theme', 'a:theme'],
-    ['sound type', 'setting:notifications:sound-type'],
+    ['sound type', 'setting:notifications.sound-type'],
+    ['spellcheck', 'setting:advanced.spellcheck'],
+    ['telemetry', 'setting:advanced.usage-data'],
+    ['branch base', 'setting:project-worktrees.default-base'],
   ])('puts the plan\'s first result first for "%s"', (query, id) => {
     expect(search(query)[0]).toBe(id);
   });
@@ -80,10 +94,10 @@ describe('palette search', () => {
   });
 
   it('lets recent use break a tie but not beat a better match', () => {
-    expect(search('mcp servers', notifications, ['settings:application:mcp-servers'])[0])
+    expect(search('mcp servers', ['settings:application:mcp-servers'])[0])
       .toBe('settings:application:mcp-servers');
-    expect(search('sound', notifications, ['settings:application:notifications'])[0])
-      .toBe('setting:notifications:completion-sounds');
+    expect(search('sound', ['settings:application:notifications'])[0])
+      .toBe('setting:notifications.completion-sounds');
   });
 
   it('returns nothing for letters merely scattered through titles', () => {
@@ -91,31 +105,55 @@ describe('palette search', () => {
   });
 });
 
-describe('notification settings', () => {
-  const find = (settings: NotificationSettings, id: string, update = vi.fn(), open = vi.fn()) =>
-    buildNotificationEntries(settings, update, open).find((entry) => entry.id === `setting:notifications:${id}`)!;
-
-  it('changes only the one field', () => {
-    const update = vi.fn();
-    find(notifications, 'completion-sounds', update).picker!.apply('off');
-    expect(update).toHaveBeenCalledExactlyOnceWith({ completionSoundEnabled: false });
+describe('individual settings', () => {
+  it('open on their page at the control, with the switch it waits for as the fallback', () => {
+    const openSettings = vi.fn();
+    void control('voice-mode.voice', { openSettings })!.run!();
+    expect(openSettings).toHaveBeenCalledExactlyOnceWith(
+      { scope: 'application', category: 'voice-mode' }, 'voice-mode.voice', 'voice-mode.button',
+    );
   });
 
-  it('leads to the prerequisite, and never turns it on, while the control is hidden', () => {
-    const update = vi.fn();
-    const open = vi.fn();
-    const entry = find({ ...notifications, completionSoundEnabled: false }, 'sound-type', update, open);
+  it('of a project open for the project in this window', () => {
+    const openSettings = vi.fn();
+    void control('project-worktrees.default-base', { openSettings })!.run!();
+    expect(openSettings.mock.calls[0][0]).toEqual({
+      scope: 'project', category: 'project-worktrees', target: { kind: 'workspace', workspacePath: '/work/app' },
+    });
+  });
+
+  it('are left out while the sidebar does not list their page', () => {
+    expect(control('openai.enabled')).toBeUndefined();
+    expect(control('openai.enabled', { context: { ...context, showDirectChatProviders: true } })).toBeDefined();
+  });
+
+  it('lead to the switch, and never turn it on, while it hides them', () => {
+    const applyEdit = vi.fn();
+    const openSettings = vi.fn();
+    const entry = control('notifications.sound-type', {
+      edits: { 'notifications.completion-sounds': onOff('off'), 'notifications.sound-type': onOff('on') },
+      switches: { 'notifications.completion-sounds': false },
+      applyEdit,
+      openSettings,
+    })!;
     expect(entry.picker).toBeUndefined();
-    expect(entry.leadsTo).toBe('setting:notifications:completion-sounds');
+    expect(entry.leadsTo).toBe('setting:notifications.completion-sounds');
+    expect(entry.subtitle).toContain('Requires Completion Sounds');
     entry.openInSettings!();
-    expect(open).toHaveBeenCalledWith(expect.anything(), 'notifications-completion-sounds');
-    expect(update).not.toHaveBeenCalled();
+    expect(openSettings).toHaveBeenCalledWith(expect.anything(), 'notifications.completion-sounds', undefined);
+    expect(applyEdit).not.toHaveBeenCalled();
   });
 
-  it('offers Custom only once a sound file has been chosen', () => {
-    const values = (settings: NotificationSettings) => find(settings, 'sound-type').picker!.options.map((o) => o.value);
-    expect(values(notifications)).not.toContain('custom');
-    expect(values({ ...notifications, completionSoundCustomName: 'gong.wav' })).toContain('custom');
+  it('open on the page when the switch hiding them can only be changed there', () => {
+    const openSettings = vi.fn();
+    const entry = control('advanced.unlimited-projects', {
+      edits: { 'advanced.unlimited-projects': onOff('off') },
+      switches: { 'advanced.multi-project': false },
+      openSettings,
+    })!;
+    expect(entry.leadsTo).toBeUndefined();
+    void entry.run!();
+    expect(openSettings).toHaveBeenCalledWith(expect.anything(), 'advanced.multi-project', undefined);
   });
 });
 

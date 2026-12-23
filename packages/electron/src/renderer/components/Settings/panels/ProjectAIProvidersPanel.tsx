@@ -5,6 +5,7 @@ import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { getProviderIcon } from '@nimbalyst/runtime/ui/icons/ProviderIcons';
 import { advancedSettingsAtom } from '../../../store/atoms/appSettings';
 import { isProviderVisible } from '../../../utils/chatProviderVisibility';
+import { settingAnchor } from '../settingsControls';
 
 interface ProviderOverride {
   enabled?: boolean;
@@ -442,7 +443,7 @@ export function ProjectAIProvidersPanel({ workspacePath, workspaceName }: Projec
       </div>
 
       {/* Tracker Automation Override */}
-      <div className="tracker-automation-override mt-6 pt-4 border-t border-[var(--nim-border)]">
+      <div {...settingAnchor('project-ai-providers.tracker-automation')} className="tracker-automation-override mt-6 pt-4 border-t border-[var(--nim-border)]">
         <h3 className="text-sm font-semibold text-[var(--nim-text)] mb-3">Tracker Automation</h3>
         <div className="flex items-center gap-3 mb-2">
           <select

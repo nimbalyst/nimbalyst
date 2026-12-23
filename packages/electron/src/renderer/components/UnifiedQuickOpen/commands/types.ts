@@ -11,7 +11,8 @@ export interface PalettePicker {
   options: readonly PaletteOption[];
   /** The option in effect now. */
   value: string;
-  apply: (value: string) => void;
+  /** Rejects when the change could not be saved. */
+  apply: (value: string) => void | Promise<void>;
 }
 
 export interface PaletteEntry {

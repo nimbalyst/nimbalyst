@@ -21,6 +21,7 @@ import { requestConfirmation } from '../../../dialogs/requestConfirmation';
 import { formatDuration } from './database/dbFormat';
 import { StorageOverview } from './storage/StorageOverview';
 import { callIpc, finiteCount, formatSize, optionalCount, plural } from './storage/storageIpc';
+import { settingAnchor } from '../../Settings/settingsControls';
 
 type PolicyDays = 0 | 30 | 90 | 180;
 type CleanupDays = 7 | 14 | 30 | 90 | 180;
@@ -519,7 +520,7 @@ export function StoragePanel(): React.ReactElement {
         </div>
       )}
 
-      <div className={`${sectionClass} storage-cleanup`}>
+      <div {...settingAnchor('storage.cleanup')} className={`${sectionClass} storage-cleanup`}>
         <h4 className={sectionTitleClass}>Free up space</h4>
         <p className={`${mutedClass} mb-3`}>
           A one-time cleanup. Estimate first; nothing is removed until you confirm.
@@ -646,7 +647,7 @@ export function StoragePanel(): React.ReactElement {
           A daily pass that removes data older than the chosen age and leaves a marker in the transcript.
         </p>
         <div className="flex flex-col gap-2">
-          <label className="flex items-center justify-between gap-3">
+          <label {...settingAnchor('storage.keep-tool-output')} className="flex items-center justify-between gap-3">
             <span className="flex flex-col">
               <span className="text-sm text-[var(--nim-text)]">Keep tool output</span>
               <span className={smallMutedClass}>Tool names, arguments, and diffs are always kept.</span>
@@ -664,7 +665,7 @@ export function StoragePanel(): React.ReactElement {
               ))}
             </select>
           </label>
-          <label className="flex items-center justify-between gap-3">
+          <label {...settingAnchor('storage.keep-prompt-images')} className="flex items-center justify-between gap-3">
             <span className="flex flex-col">
               <span className="text-sm text-[var(--nim-text)]">Keep prompt images</span>
               <span className={smallMutedClass}>Prompt text, PDFs, and project files are always kept.</span>
@@ -695,7 +696,7 @@ export function StoragePanel(): React.ReactElement {
         <p className={`${mutedClass} mb-3`}>
           Each backup is a full copy. Lowering the count removes extra copies at the next successful backup and leaves fewer recovery options. It keeps older migration and recovery files in place.
         </p>
-        <label className="flex items-center justify-between gap-3">
+        <label {...settingAnchor('storage.backups')} className="flex items-center justify-between gap-3">
           <span className="text-sm text-[var(--nim-text)]">Backup copies kept</span>
           <select
             aria-label="Backup copies kept"
@@ -715,7 +716,7 @@ export function StoragePanel(): React.ReactElement {
         <p className="text-sm text-[var(--nim-error)] mb-4" role="alert">{settingsError}</p>
       )}
 
-      <div className={`${sectionClass} storage-compact`}>
+      <div {...settingAnchor('storage.compact')} className={`${sectionClass} storage-compact`}>
         <h4 className={sectionTitleClass}>Compact database</h4>
         <p className={`${mutedClass} mb-3`}>
           Cleanup frees space inside the database file. Compacting rewrites the file so your disk gets it back.

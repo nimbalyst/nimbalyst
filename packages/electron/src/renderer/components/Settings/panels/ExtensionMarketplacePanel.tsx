@@ -4,6 +4,7 @@ import { useAtomValue } from 'jotai';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { useTheme } from '../../../hooks/useTheme';
 import { marketplaceInstallProgressAtom } from '../../../store/atoms/appCommands';
+import { settingAnchor } from '../settingsControls';
 
 // Registry types (mirror main process types)
 interface RegistryExtension {
@@ -729,7 +730,7 @@ export function ExtensionMarketplacePanel({
       )}
 
       {/* Install from GitHub URL */}
-      <div className="mt-8 pt-6 border-t border-[var(--nim-border)]">
+      <div {...settingAnchor('marketplace.github')} className="mt-8 pt-6 border-t border-[var(--nim-border)]">
         <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--nim-text-faint)] m-0 mb-3">
           Install from GitHub
         </h4>

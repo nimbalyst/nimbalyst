@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ProviderConfig } from '../../Settings/SettingsView';
 import { SettingsToggle } from '../SettingsToggle';
+import { settingAnchor } from '../../Settings/settingsControls';
 
 /** Endpoint as returned by the main process; the key itself never leaves main. */
 interface EndpointView {
@@ -109,10 +110,10 @@ export function OpenAICompatiblePanel({ config, onToggle }: OpenAICompatiblePane
         </p>
       </div>
 
-      <SettingsToggle variant="enable" name="Enable OpenAI-compatible endpoints" checked={config.enabled} onChange={onToggle} />
+      <SettingsToggle variant="enable" settingId="openai-compatible.enabled" checked={config.enabled} onChange={onToggle} />
 
       {config.enabled && (
-        <div className="provider-panel-section py-4 mb-4">
+        <div {...settingAnchor('openai-compatible.endpoints')} className="provider-panel-section py-4 mb-4">
           <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">Endpoints</h4>
 
           {endpoints.length === 0 && !draft && (

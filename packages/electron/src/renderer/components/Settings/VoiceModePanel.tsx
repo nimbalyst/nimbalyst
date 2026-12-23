@@ -32,6 +32,7 @@ import { useDialog } from '../../contexts/DialogContext';
 import { AlphaBadge, SETTINGS_ALPHA_TOOLTIP } from '../common/AlphaBadge';
 import { buildVoiceProjectSummaryPrompt, VOICE_PROJECT_SUMMARY_PATH } from './voiceModeSummaryPrompt';
 import type { SessionCreateResult } from '../../../shared/ipc/types';
+import { settingAnchor } from './settingsControls';
 
 interface VoiceModePanelProps {
   /** Optional workspace path for project-specific features like summary generation */
@@ -293,7 +294,7 @@ export const VoiceModePanel: React.FC<VoiceModePanelProps> = ({
       <div className="provider-panel-section mb-6">
         <h4 className="provider-panel-section-title text-base font-medium mb-4 text-[var(--nim-text)]">Enable Voice Mode</h4>
 
-        <div className="setting-item py-3 mb-3">
+        <div {...settingAnchor('voice-mode.api-key')} className="setting-item py-3 mb-3">
           <div className="setting-text flex flex-col gap-0.5">
             <span className="setting-name text-sm font-medium text-[var(--nim-text)]">OpenAI API Key</span>
             <span className="setting-description text-xs text-[var(--nim-text-muted)]">
@@ -310,7 +311,7 @@ export const VoiceModePanel: React.FC<VoiceModePanelProps> = ({
           />
         </div>
 
-        <div className="setting-item py-3">
+        <div {...settingAnchor('voice-mode.button')} className="setting-item py-3">
           <label className="setting-label flex items-start gap-3 cursor-pointer">
             <input
               type="checkbox"
@@ -373,7 +374,7 @@ export const VoiceModePanel: React.FC<VoiceModePanelProps> = ({
       {enabled && hasOpenAIKey && (
         <>
           <div className="provider-panel-section mb-6">
-            <div className="setting-item py-3">
+            <div {...settingAnchor('voice-mode.model')} className="setting-item py-3">
               <label htmlFor="voice-model" className="setting-name text-sm font-medium text-[var(--nim-text)]">Voice model</label>
               <p className="setting-description text-xs text-[var(--nim-text-muted)] mt-1">
                 The model you talk to. Your coding agent is configured separately.
@@ -395,7 +396,7 @@ export const VoiceModePanel: React.FC<VoiceModePanelProps> = ({
             </div>
 
             {activeEngine === 'realtime' && model !== 'gpt-realtime' && (
-              <div className="setting-item py-3">
+              <div {...settingAnchor('voice-mode.effort')} className="setting-item py-3">
                 <div className="setting-text flex flex-col gap-0.5">
                   <span className="setting-name text-sm font-medium text-[var(--nim-text)]">Reasoning Effort</span>
                   <span className="setting-description text-xs text-[var(--nim-text-muted)]">
@@ -422,7 +423,7 @@ export const VoiceModePanel: React.FC<VoiceModePanelProps> = ({
           <div className="provider-panel-section mb-6">
             <h4 className="provider-panel-section-title text-base font-medium mb-4 text-[var(--nim-text)]">Voice Settings</h4>
 
-            <div className="setting-item py-3">
+            <div {...settingAnchor('voice-mode.voice')} className="setting-item py-3">
               <div className="setting-text flex flex-col gap-0.5">
                 <span className="setting-name text-sm font-medium text-[var(--nim-text)]">Voice</span>
                 <span className="setting-description text-xs text-[var(--nim-text-muted)]">
@@ -486,7 +487,7 @@ export const VoiceModePanel: React.FC<VoiceModePanelProps> = ({
             </p>
 
             {/* Mode Selection */}
-            <div className="setting-item py-3 mb-4">
+            <div {...settingAnchor('voice-mode.input-mode')} className="setting-item py-3 mb-4">
               <div className="setting-text flex flex-col gap-0.5">
                 <span className="setting-name text-sm font-medium text-[var(--nim-text)]">Input Mode</span>
                 <span className="setting-description text-xs text-[var(--nim-text-muted)]">
@@ -507,7 +508,7 @@ export const VoiceModePanel: React.FC<VoiceModePanelProps> = ({
             {currentTurnDetection.mode === 'server_vad' && (
               <>
                 {/* VAD Threshold */}
-                <div className="setting-item py-3 mb-4">
+                <div {...settingAnchor('voice-mode.sensitivity')} className="setting-item py-3 mb-4">
                   <div className="setting-text flex flex-col gap-0.5">
                     <span className="setting-name text-sm font-medium text-[var(--nim-text)]">Voice Detection Sensitivity</span>
                     <span className="setting-description text-xs text-[var(--nim-text-muted)]">
@@ -532,7 +533,7 @@ export const VoiceModePanel: React.FC<VoiceModePanelProps> = ({
                 </div>
 
                 {/* Silence Duration */}
-                <div className="setting-item py-3 mb-4">
+                <div {...settingAnchor('voice-mode.pause')} className="setting-item py-3 mb-4">
                   <div className="setting-text flex flex-col gap-0.5">
                     <span className="setting-name text-sm font-medium text-[var(--nim-text)]">Pause Before Processing</span>
                     <span className="setting-description text-xs text-[var(--nim-text-muted)]">
@@ -560,7 +561,7 @@ export const VoiceModePanel: React.FC<VoiceModePanelProps> = ({
             )}
 
             {/* Interruptible setting */}
-            <div className="setting-item py-3">
+            <div {...settingAnchor('voice-mode.interruptions')} className="setting-item py-3">
               <label className="setting-label flex items-start gap-3 cursor-pointer">
                 <input
                   type="checkbox"
@@ -578,7 +579,7 @@ export const VoiceModePanel: React.FC<VoiceModePanelProps> = ({
             </div>
 
             {/* Listen Window Duration */}
-            <div className="setting-item py-3">
+            <div {...settingAnchor('voice-mode.listen-window')} className="setting-item py-3">
               <div className="setting-text flex flex-col gap-0.5">
                 <span className="setting-name text-sm font-medium text-[var(--nim-text)]">Listen Window Duration</span>
                 <span className="setting-description text-xs text-[var(--nim-text-muted)]">
@@ -608,7 +609,7 @@ export const VoiceModePanel: React.FC<VoiceModePanelProps> = ({
             <h4 className="provider-panel-section-title text-base font-medium mb-4 text-[var(--nim-text)]">Command Submission</h4>
 
             {/* Submit Delay */}
-            <div className="setting-item py-3 mb-4">
+            <div {...settingAnchor('voice-mode.submit-delay')} className="setting-item py-3 mb-4">
               <div className="setting-text flex flex-col gap-0.5">
                 <span className="setting-name text-sm font-medium text-[var(--nim-text)]">Review Delay Before Submitting</span>
                 <span className="setting-description text-xs text-[var(--nim-text-muted)]">
@@ -636,7 +637,7 @@ export const VoiceModePanel: React.FC<VoiceModePanelProps> = ({
 
           {/* Project Summary Section */}
           {workspacePath && (
-            <div className="voice-mode-project-summary provider-panel-section mb-6">
+            <div {...settingAnchor('voice-mode.project-summary')} className="voice-mode-project-summary provider-panel-section mb-6">
               <h4 className="provider-panel-section-title text-base font-medium mb-4 text-[var(--nim-text)]">Project Summary</h4>
               <p className="provider-panel-hint text-sm text-[var(--nim-text-muted)] mb-3">
                 The voice assistant uses an AI-generated summary of your project to understand context.
@@ -753,7 +754,7 @@ export const VoiceModePanel: React.FC<VoiceModePanelProps> = ({
             </p>
           </div>
 
-          <div className="provider-panel-section mb-6">
+          <div {...settingAnchor('voice-mode.prompts')} className="provider-panel-section mb-6">
             <h4 className="provider-panel-section-title text-base font-medium mb-4 text-[var(--nim-text)]">System Prompt Customization</h4>
             <p className="provider-panel-hint text-sm text-[var(--nim-text-muted)] mb-4">
               Customize the behavior of the voice agent and coding agent during voice mode sessions.

@@ -1910,7 +1910,11 @@ export default function App() {
     incrementSettingsKey();
     setTimeout(() => setActiveMode('settings'), 0);
 
-    revealSettingAnchor(openSettingsCommand.anchor, openSettingsCommand.focusControl);
+    revealSettingAnchor(
+      openSettingsCommand.anchor,
+      openSettingsCommand.focusControl,
+      openSettingsCommand.fallbackAnchor,
+    );
   }, [openSettingsCommand, setSettingsDestination, setSettingsInitialCategory, setSettingsInitialScope, incrementSettingsKey]);
 
   // Custom event dispatched by the runtime-side CodexAuthRequiredWidget. Lives

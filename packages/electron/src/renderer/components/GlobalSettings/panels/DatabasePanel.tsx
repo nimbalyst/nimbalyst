@@ -46,6 +46,7 @@ import {
   MigratedCopiesSection,
   MigrationBlockedSection,
 } from './database/MigrationStateSections';
+import { settingAnchor } from '../../Settings/settingsControls';
 
 type Backend = 'pglite' | 'sqlite';
 
@@ -375,7 +376,7 @@ export function DatabasePanel(): React.ReactElement {
 
       {/* Dry run section ------------------------------------------------- */}
       {status?.activeBackend === 'pglite' && (
-        <div className="provider-panel-section mb-6">
+        <div {...settingAnchor('database.dry-run')} className="provider-panel-section mb-6">
           <h4 className="provider-panel-section-title text-base font-semibold mb-2 text-[var(--nim-text)]">
             Test the SQLite migration (dry run)
           </h4>
@@ -434,7 +435,7 @@ export function DatabasePanel(): React.ReactElement {
 
       {/* Migrate (gated) section ----------------------------------------- */}
       {status?.activeBackend === 'pglite' && (
-        <div className="provider-panel-section mb-6">
+        <div {...settingAnchor('database.migrate')} className="provider-panel-section mb-6">
           <h4 className="provider-panel-section-title text-base font-semibold mb-2 text-[var(--nim-text)]">
             Migrate to SQLite
           </h4>
@@ -473,7 +474,7 @@ export function DatabasePanel(): React.ReactElement {
 
       {/* Rollback section (only visible if a migrated dir exists) -------- */}
       {status && status.migratedDirs.length > 0 && (
-        <div className="provider-panel-section mb-6">
+        <div {...settingAnchor('database.restore')} className="provider-panel-section mb-6">
           <h4 className="provider-panel-section-title text-base font-semibold mb-2 text-[var(--nim-text)]">
             Restore previous PGLite database
           </h4>

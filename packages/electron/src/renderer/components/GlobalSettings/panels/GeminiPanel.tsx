@@ -264,7 +264,7 @@ export function GeminiPanel({
 
       <SettingsToggle
         variant="enable"
-        name="Enable Gemini"
+        settingId="antigravity-gemini-agent.enabled"
         checked={config.enabled || false}
         onChange={onToggle}
       />
@@ -279,6 +279,7 @@ export function GeminiPanel({
         <>
           {availableModels && onModelVisibilityToggle && onSetAllVisible && (
             <AvailableModelsSection
+              settingId="antigravity-gemini-agent.models"
               models={availableModels}
               hiddenModels={config.hiddenModels || []}
               loading={loading}
