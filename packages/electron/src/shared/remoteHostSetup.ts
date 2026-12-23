@@ -120,7 +120,10 @@ export interface HostSetupState {
   look: HostLook | null;
   /** A setup, update or uninstall of this entry ran since that look, so the machine may be different now. */
   lookStale: boolean;
-  /** Why the newest look failed, kept through other runs until a look or an install works. Null when it did not fail. */
+  /**
+   * Why a look failed, kept until one has worked: a look by itself, or the one in a Set up that ended done and found the
+   * agents' programs. No failed or uncertain run takes it back, whatever it installed. Null otherwise.
+   */
   lookFailed: string | null;
   /** This entry has a host command of its own that is not the launcher of an install Nimbalyst made, by the records: Set up replaces it. */
   typedCommand: boolean;

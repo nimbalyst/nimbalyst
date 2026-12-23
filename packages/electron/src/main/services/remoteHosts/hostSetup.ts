@@ -114,7 +114,7 @@ interface Route {
   look: HostLook | null;
   /** The machine was, or may have been, changed from here since `look`. */
   lookStale: boolean;
-  /** Why the newest look failed, until a look or an install works. */
+  /** Why a look failed, until one has worked. */
   lookFailed: string | null;
   /** Its last published status. */
   status: HostView['status'] | null;
@@ -245,7 +245,7 @@ export function createHostSetup(deps: HostSetupDeps): HostSetup {
         const problem = lookFailure(found, aliasOf(routeId), node);
         route.look = { ...found, problem };
         route.lookStale = false;
-        route.lookFailed = null;
+        if (run.action === 'look') route.lookFailed = null;
         // `look` alone reports these; setup stops on them.
         const missing = run.action === 'setup' ? problem : null;
         if (missing) { failure = { ...missing, step: 'look' }; mark('look', 'failed'); }
@@ -262,7 +262,6 @@ export function createHostSetup(deps: HostSetupDeps): HostSetup {
       const missing = missingAgentsFrom(result.facts);
       if (missing.length) run.missingAgents = missing;
       if (installedVersion && launcher && LAUNCHER_PATH.test(launcher)) {
-        route.lookFailed = null;
         install = { command: launcher, installed: { version: installedVersion.slice(0, 100), at: now() } };
       } else if (result.ok && (run.action === 'setup' || run.action === 'update')) {
         // The launcher goes into the stored command, so it is held to what a command word may be.
@@ -288,6 +287,8 @@ export function createHostSetup(deps: HostSetupDeps): HostSetup {
       // Busy says nothing about the host and started nothing: the next attempt asks again. (`asked` is off already if the route connected meanwhile.)
       if (run.action === 'start' && failure?.code === 'busy' && route.asked) { route.asked = false; route.retried = run.startedBy === 'person'; }
     }
+    // Its look came before the install, so it counts only if it found the programs. What an install names is no look.
+    if (run.action === 'setup' && !failure && (route.look?.programs.claude || route.look?.programs.codex)) route.lookFailed = null;
     route.attempting = false;
     run.state = !failure ? 'done' : failure.uncertain ? 'uncertain' : 'failed';
     if (failure) run.failure = failure;

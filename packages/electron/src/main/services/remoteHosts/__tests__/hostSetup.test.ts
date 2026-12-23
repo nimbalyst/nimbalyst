@@ -588,6 +588,42 @@ describe('the look a page asks for by itself', () => {
     expect(l.ran).toEqual(['look', 'look', 'look', 'update', 'look']);
   });
 
+  it('keeps saying that the look failed until a look has worked: an update or a setup that names an install is no look', async () => {
+    const PROGRAM = '/home/me/.nimbalyst-node/install/node_modules/@openai/codex-linux-arm64/vendor/t/bin/codex';
+    const found: Answer = { ok: true, facts: { ...LOOKED, codexProgram: PROGRAM } };
+    const answers: Partial<Record<string, Answer>> = { look: failure('look', 'cannotConnect') };
+    const l = setupLab([MANAGED], answers);
+    const state = () => l.setup.state(routeId(0));
+    const card = () => remoteHostSetupView({ routeId: routeId(0), label: 'dev', sshAlias: 'devbox', status: { state: 'ready' }, installed: state().installed! }, { state: state(), providers: [{ provider: 'openai-codex', installed: true, signIn: 'notSignedIn' }] }, null)!;
+    const act = async (action: 'look' | 'setup' | 'update') => { l.setup.act(routeId(0), action); await settle(); };
+    l.view({ state: 'ready' });
+    l.setup.lookByItself(routeId(0));
+    await settle();
+    // The new host could not be stopped, so the new program stays and is named, and the failure on the card holds back a look.
+    answers.update = failure('start', 'hostDidNotStart', { facts: INSTALLED });
+    await act('update');
+    l.view({ state: 'ready' });
+    expect(l.setup.lookByItself(routeId(0))).toBe(false);
+    expect(card()).toMatchObject({ signIn: [], lookAgain: expect.stringContaining('why') });
+    // The same where nobody knows how it ended, and for a setup that failed after its own look had worked.
+    answers.update = failure('start', 'connectionLost', { facts: INSTALLED, uncertain: true });
+    await act('update');
+    expect(state().lookFailed).toBe('why');
+    answers.look = found;
+    answers.setup = failure('start', 'hostDidNotStart', { facts: INSTALLED });
+    await act('setup');
+    expect(state().lookFailed).toBe('why');
+    // One that worked, but found no program before it installed them, leaves that to the look that follows.
+    answers.setup = { ok: true, facts: INSTALLED };
+    answers.look = { ok: true, facts: LOOKED };
+    await act('setup');
+    expect(state()).toMatchObject({ run: { state: 'done' }, lookFailed: 'why' });
+    answers.look = found;
+    await act('setup');
+    expect(state()).toMatchObject({ run: { state: 'done' }, lookFailed: null });
+    expect(card().signIn).toHaveLength(1);
+  });
+
   it('never replaces a failure that is shown, or a run that is going, whatever the window that asked still had on screen', async () => {
     const l = setupLab([{}], { setup: failure('install', 'npmFailed') });
     l.view(missing);
