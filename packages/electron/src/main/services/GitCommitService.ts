@@ -593,7 +593,22 @@ export async function executeGitCommit(
             }
           }
           if (remaining.size) {
-            await stagingGit.raw(['--literal-pathspecs', 'add', '--all', ...literalPathspecArgs(pathspecIndex, [...remaining])]);
+            // `add --all` exits 1 for a tracked file below an ignored folder, even
+            // though it stages the change; `add --update` never checks ignore rules
+            // (#2302). ls-files takes no pathspec file, so a selection too long for
+            // argv lists the whole index instead. That list is not commit output,
+            // so this instance does not stream it to `onOutput`.
+            const listing = await createGit(workspacePath, {}, { ...gitEnv, GIT_INDEX_FILE: tempIndexPath })
+              .raw(['--literal-pathspecs', 'ls-files', '-z', ...(pathspecIndex ? [] : ['--', ...remaining])]);
+            const indexed = new Set(listing.split('\0'));
+            const trackedFiles = [...remaining].filter(file => indexed.has(file));
+            const newFiles = [...remaining].filter(file => !indexed.has(file));
+            if (trackedFiles.length) {
+              await stagingGit.raw(['--literal-pathspecs', 'add', '--update', ...literalPathspecArgs(pathspecIndex, trackedFiles)]);
+            }
+            if (newFiles.length) {
+              await stagingGit.raw(['--literal-pathspecs', 'add', '--all', ...literalPathspecArgs(pathspecIndex, newFiles)]);
+            }
           }
         }
 

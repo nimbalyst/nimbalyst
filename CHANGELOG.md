@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Commit proposals include changes to tracked files inside an ignored folder. (#2302)
 
 ### Removed
 <!-- Removed features go here -->
