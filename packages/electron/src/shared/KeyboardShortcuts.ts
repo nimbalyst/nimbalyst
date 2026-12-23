@@ -95,7 +95,7 @@ export const KeyboardShortcuts = {
 
   // Window Menu
   window: {
-    workspaceManager: 'Cmd+P',
+    commandPalette: 'Cmd+Shift+P',
     sessionManager: 'Cmd+Shift+H',
     sessionQuickOpen: 'Cmd+L',
     promptQuickOpen: 'Cmd+Shift+L',
@@ -103,7 +103,7 @@ export const KeyboardShortcuts = {
     globalSearch: 'Cmd+Shift+O',
     teamQuickOpen: 'Cmd+Shift+D',
     organizationManager: 'Cmd+Alt+O',
-    projectQuickOpen: 'Cmd+Shift+P',
+    projectQuickOpen: 'Cmd+P',
     kanbanView: 'Cmd+Shift+K',
     newWorktree: 'Cmd+Alt+W',
     aiModels: 'Cmd+,',

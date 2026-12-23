@@ -18,7 +18,7 @@ import {
 } from '../store/atoms/openProjects';
 import { prRemoteAtom } from '../store/atoms/pullRequests';
 import { developerModeAtom } from '../store/atoms/appSettings';
-import { sessionLaunchPopupRequestAtom, trackerQuickCreateRequestAtom } from '../store/atoms/appCommands';
+import { newWorktreeRequestAtom, sessionLaunchPopupRequestAtom, trackerQuickCreateRequestAtom } from '../store/atoms/appCommands';
 import { titleBarCreateMenusAtom, type TitleBarCreateMenuItem } from '../store/atoms/titleBarCreate';
 import { shortcutDigit } from '../../shared/shortcutRegistry';
 import { isShortcut } from '../keyboard/isShortcut';
@@ -169,6 +169,25 @@ export function useKeyboardShortcuts({
     openPendingDialog();
     return store.sub(titleBarCreateMenusAtom, openPendingDialog);
   }, [activeMode]);
+
+  const openNewWorktreeDialogRef = useRef(() => {});
+  openNewWorktreeDialogRef.current = () => {
+    if (isFullscreenPanelActive) exitFullscreenPanel();
+
+    const worktreeItem = activeMode === 'agent' ? findNewWorktreeMenuItem() : undefined;
+    if (worktreeItem) {
+      if (!worktreeItem.disabled) worktreeItem.onSelect();
+    } else {
+      pendingWorktreeDialogRef.current = true;
+      setActiveMode('agent');
+    }
+  };
+
+  // The command palette asks for the same dialog.
+  useEffect(() => {
+    if (!workspaceMode) return;
+    return store.sub(newWorktreeRequestAtom, () => openNewWorktreeDialogRef.current());
+  }, [workspaceMode]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent): void => {
@@ -360,15 +379,7 @@ export function useKeyboardShortcuts({
         e.preventDefault();
         e.stopPropagation();
 
-        if (isFullscreenPanelActive) exitFullscreenPanel();
-
-        const worktreeItem = activeMode === 'agent' ? findNewWorktreeMenuItem() : undefined;
-        if (worktreeItem) {
-          if (!worktreeItem.disabled) worktreeItem.onSelect();
-        } else {
-          pendingWorktreeDialogRef.current = true;
-          setActiveMode('agent');
-        }
+        openNewWorktreeDialogRef.current();
       }
 
       // Multi-project rail shortcuts (only when rail is enabled).

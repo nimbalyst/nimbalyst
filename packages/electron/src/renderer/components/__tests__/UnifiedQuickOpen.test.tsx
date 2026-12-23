@@ -15,6 +15,9 @@ import {
 import { windowModeAtom } from '../../store/atoms/windowMode';
 import { store as globalStore } from '@nimbalyst/runtime/store';
 import { settingAtom } from '../../store/atoms/settingAtomFamily';
+import { notificationSettingsAtom } from '../../store/atoms/appSettings';
+import { sessionLaunchDraftAtom } from '../../store/atoms/sessionLaunchPopup';
+import { windowMenuBarAtom } from '../../store/atoms/windowMenu';
 import { openNavigationDialogRequestAtom } from '../../store/atoms/appCommands';
 
 const { openUnifiedQuickOpenMock } = vi.hoisted(() => ({
@@ -717,5 +720,162 @@ describe('UnifiedQuickOpen — Team tab', () => {
         expect.objectContaining({ initialTab: 'team' }),
       );
     });
+  });
+});
+
+describe('UnifiedQuickOpen — Commands tab', () => {
+  const MENU = {
+    revision: 3,
+    inWindow: false,
+    items: [{
+      id: '0', label: 'Edit', type: 'submenu' as const, enabled: true, submenu: [
+        { id: '0.0', label: 'Copy', type: 'normal' as const, enabled: true },
+        { id: '0.1', label: 'Find...', type: 'normal' as const, enabled: true },
+      ],
+    }],
+  };
+
+  beforeEach(() => {
+    setupElectronApiMock([{ id: 't1', issueKey: 'NIM-42', title: 'Broken thing', type: 'bug', status: 'to-do' }]);
+    Object.assign(window.electronAPI, {
+      send: vi.fn(),
+      getWindowMenuBar: vi.fn().mockResolvedValue(MENU),
+      invokeWindowMenuItem: vi.fn().mockResolvedValue({ invoked: true }),
+    });
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+  });
+
+  afterEach(() => {
+    delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  });
+
+  const openCommands = (overrides = {}) => {
+    const store = createStore();
+    store.set(windowMenuBarAtom, MENU);
+    store.set(notificationSettingsAtom, { ...store.get(notificationSettingsAtom), completionSoundEnabled: true });
+    renderQuickOpen({ initialTab: 'commands', ...overrides }, store);
+    return store;
+  };
+  const press = (key: string, init = {}) => fireEvent.keyDown(window, { key, ...init });
+  const selected = () => screen.getByRole('option', { selected: true }).textContent;
+  const input = () => screen.getByTestId('unified-quick-open-search') as HTMLInputElement;
+  const activeTab = () => screen.getByRole('tab', { selected: true }).getAttribute('data-tab');
+
+  it('changes a setting only when a value is chosen, then returns to the results', () => {
+    const store = openCommands();
+    const soundOn = () => store.get(notificationSettingsAtom).completionSoundEnabled;
+    typeSearch('ding');
+    expect(selected()).toContain('Completion Sounds');
+
+    press('Enter');
+    expect(selected()).toContain('On');
+    press('ArrowDown');
+    expect(selected()).toContain('Off');
+    expect(soundOn()).toBe(true);
+
+    press('Escape');
+    expect(input().value).toBe('ding');
+    expect(soundOn()).toBe(true);
+
+    press('Enter');
+    press('ArrowDown');
+    press('Enter');
+    expect(soundOn()).toBe(false);
+    expect(input().value).toBe('ding');
+    expect(selected()).toContain('Off');
+  });
+
+  it('leaves Enter to an input method that is still composing', () => {
+    openCommands();
+    typeSearch('ding');
+    press('Enter', { isComposing: true });
+    expect(input().value).toBe('ding');
+  });
+
+  it('narrows from another tab on a leading >, and deleting it goes back', () => {
+    renderQuickOpen({ initialTab: 'files' });
+    typeSearch('app');
+    typeSearch('>app');
+    expect(activeTab()).toBe('commands');
+    typeSearch('');
+    expect(activeTab()).toBe('files');
+    expect(input().value).toBe('app');
+  });
+
+  it('searches file contents for a leading > instead of narrowing', () => {
+    renderQuickOpen({ initialTab: 'in-files' });
+    typeSearch('>Submit<');
+    expect(activeTab()).toBe('in-files');
+  });
+
+  it('jumps between Commands and Projects with their shortcuts while open', () => {
+    renderQuickOpen({ initialTab: 'files' });
+    press('P', { code: 'KeyP', ctrlKey: true, shiftKey: true });
+    expect(activeTab()).toBe('commands');
+    press('p', { code: 'KeyP', ctrlKey: true });
+    expect(activeTab()).toBe('projects');
+  });
+
+  it('gives focus back to the editor before running a menu command', async () => {
+    const editor = document.createElement('textarea');
+    document.body.appendChild(editor);
+    editor.focus();
+    const focusedAtInvoke: Array<Element | null> = [];
+    vi.mocked(window.electronAPI.invokeWindowMenuItem).mockImplementation(async () => {
+      focusedAtInvoke.push(document.activeElement);
+      return { invoked: true };
+    });
+    openCommands();
+    act(() => input().focus());
+    typeSearch('find');
+    press('Enter');
+
+    await waitFor(() => expect(focusedAtInvoke).toEqual([editor]));
+    expect(window.electronAPI.invokeWindowMenuItem).toHaveBeenCalledWith('0.1', 3);
+    editor.remove();
+  });
+
+  it('does not run Copy when nothing was selected', () => {
+    const onClose = vi.fn();
+    openCommands({ onClose });
+    typeSearch('copy');
+    expect(selected()).toContain('Select something first');
+    press('Enter');
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('puts an exact issue key above everything else', async () => {
+    const onTrackerSelect = vi.fn();
+    openCommands({ onTrackerSelect });
+    typeSearch('NIM-42');
+    await waitFor(() => expect(selected()).toContain('Broken thing'));
+    press('Enter');
+    expect(onTrackerSelect).toHaveBeenCalledWith('t1');
+  });
+
+  it('never shows a late file reply under a newer query', async () => {
+    let answerFirst: (files: unknown[]) => void = () => {};
+    vi.mocked(window.electronAPI.searchWorkspaceFileNames).mockImplementation((_path, q) =>
+      q === 'alpha'
+        ? new Promise((resolve) => { answerFirst = resolve; })
+        : Promise.resolve([{ path: `${WORKSPACE}/beta.ts`, type: 'file' }]));
+    openCommands();
+    typeSearch('alpha');
+    await waitFor(() => expect(window.electronAPI.searchWorkspaceFileNames).toHaveBeenCalledTimes(1));
+    typeSearch('beta');
+    await screen.findByText('beta.ts');
+    await act(async () => answerFirst([{ path: `${WORKSPACE}/alpha.ts`, type: 'file' }]));
+    expect(screen.queryByText('alpha.ts')).toBeNull();
+    screen.getByText('beta.ts');
+  });
+
+  it('drafts an unmatched query for an agent without losing an existing draft', async () => {
+    const store = openCommands();
+    const draftAtom = sessionLaunchDraftAtom(WORKSPACE);
+    store.set(draftAtom, { ...store.get(draftAtom), value: 'unsent' });
+    typeSearch('why is the build slow');
+    expect(selected()).toContain('Ask agent');
+    press('Enter');
+    await waitFor(() => expect(store.get(draftAtom).value).toBe('unsent\n\nwhy is the build slow'));
   });
 });

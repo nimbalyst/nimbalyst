@@ -793,6 +793,16 @@ export async function createApplicationMenu() {
         {
             label: 'View',
             submenu: [
+                {
+                    label: 'Command Palette...',
+                    shortcut: 'window.commandPalette',
+                    registerAccelerator: false, // Handled by renderer keyboard handler
+                    click: () => {
+                        const focused = getFocusedWindow();
+                        if (focused) focused.webContents.send('open-navigation-dialog', 'command-palette');
+                    }
+                },
+                { type: 'separator' },
                 // View Modes
                 {
                     label: 'Files Mode',
@@ -1138,13 +1148,12 @@ export async function createApplicationMenu() {
                 {
                     // Opens the start page, or brings it forward if it is open.
                     label: 'Projects',
-                    shortcut: 'window.workspaceManager',
                     click: async () => {
                         // Track menu action
                         AnalyticsService.getInstance().sendEvent('menu_action_used', {
                             menu: 'window',
                             action: 'project_manager',
-                            hasKeyboardEquivalent: true,
+                            hasKeyboardEquivalent: false,
                         });
                         createEmptyWindow();
                     }

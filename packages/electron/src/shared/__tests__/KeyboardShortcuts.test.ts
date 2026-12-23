@@ -217,7 +217,7 @@ describe('registry entries keep the inputs their old handlers accepted', () => {
 
   it('quick-open chords ignore Alt, as before', () => {
     expect(matchesShortcut(press({ key: 'o', code: 'KeyO', ctrlKey: true, altKey: true }), 'file.open', { isMac: false })).toBe(true);
-    expect(matchesShortcut(press({ key: 'P', code: 'KeyP', ctrlKey: true, altKey: true, shiftKey: true }), 'window.projectQuickOpen', { isMac: false })).toBe(true);
+    expect(matchesShortcut(press({ key: 'P', code: 'KeyP', ctrlKey: true, altKey: true, shiftKey: true }), 'window.commandPalette', { isMac: false })).toBe(true);
   });
 
   // Restored (review V4-06): inputs the old handlers handled that the first
@@ -237,7 +237,8 @@ describe('registry entries keep the inputs their old handlers accepted', () => {
   it.each([
     ['file.open', 'o', 'KeyO', false],
     ['window.sessionQuickOpen', 'l', 'KeyL', false],
-    ['window.projectQuickOpen', 'p', 'KeyP', true],
+    ['window.projectQuickOpen', 'p', 'KeyP', false],
+    ['window.commandPalette', 'p', 'KeyP', true],
     ['window.contentSearch', 'f', 'KeyF', true],
     ['window.teamQuickOpen', 'd', 'KeyD', true],
   ] as const)('%s with Alt held requires the character, as before', (id, key, code, shiftKey) => {

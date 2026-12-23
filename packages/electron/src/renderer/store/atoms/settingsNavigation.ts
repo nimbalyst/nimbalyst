@@ -184,5 +184,7 @@ export const openSettingsCommandAtom = atom<{
   destination?: SettingsDestination;
   /** Optional data-testid to scrollIntoView once the selected panel renders. */
   anchor?: string;
+  /** Also focus and briefly highlight the control inside `anchor`. */
+  focusControl?: boolean;
   timestamp: number;
 } | null>(null);

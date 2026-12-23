@@ -2,7 +2,7 @@ import { track } from '../analytics/track';
 /**
  * UnifiedQuickOpen
  *
- * One dialog combining file, content, session, prompt, project, tracker,
+ * One dialog combining command, file, content, session, prompt, project, tracker,
  * semantic, and shared-team navigation behind one search input + tab strip.
  *
  * Each pane owns its own data loading and keyboard handling (when active);
@@ -71,6 +71,8 @@ import { revealEditorPosition } from './TabEditor/editorRevealCommand';
 import { parseFileMask, matchesFileMask } from '@nimbalyst/extension-sdk/file-mask';
 import type { TrackerItem } from '@nimbalyst/runtime/core/DocumentService';
 
+import { CommandsPane } from './UnifiedQuickOpen/commands/CommandsPane';
+import { captureFocus, type FocusSnapshot } from './UnifiedQuickOpen/commands/focusSnapshot';
 import { attachWorkspaceFolderWithPicker } from '../store/actions/workspaceFolders';
 import { openFolderAsProject, switchToProject, PROJECT_LIMIT_WARNING } from '../store/actions/railProjects';
 import { errorNotificationService } from '../services/ErrorNotificationService';
@@ -83,6 +85,7 @@ const isMac =
 // -----------------------------------------------------------------------------
 
 export type UnifiedQuickOpenTab =
+  | 'commands'
   | 'search'
   | 'files'
   | 'in-files'
@@ -120,6 +123,7 @@ const TEAM_TAB_SPEC: TabSpec = {
 };
 
 const TAB_SPECS: TabSpec[] = [
+  { id: 'commands', label: 'Commands', shortcut: KeyboardShortcuts.window.commandPalette },
   { id: 'files', label: 'Files', shortcut: KeyboardShortcuts.file.open },
   { id: 'in-files', label: 'In Files', shortcut: KeyboardShortcuts.window.contentSearch },
   { id: 'sessions', label: 'Sessions', shortcut: KeyboardShortcuts.window.sessionQuickOpen },
@@ -127,6 +131,9 @@ const TAB_SPECS: TabSpec[] = [
   { id: 'projects', label: 'Projects', shortcut: KeyboardShortcuts.window.projectQuickOpen },
   { id: 'trackers', label: 'Trackers' },
 ];
+
+/** Tabs that search text, where a leading `>` is part of what to look for. */
+const TEXT_SEARCH_TABS: ReadonlySet<UnifiedQuickOpenTab> = new Set(['in-files', 'prompts']);
 
 const FUTURE_TABS: DisabledTabSpec[] = [];
 
@@ -413,6 +420,13 @@ export const UnifiedQuickOpen: React.FC<UnifiedQuickOpenProps> = ({
   const [trackerTypeFilter, setTrackerTypeFilter] = usePersistedFilterValue(SELECTED_TRACKER_TYPE_KEY);
   const [storedFileSource, setStoredFileSource] = usePersistedFilterValue(SELECTED_FILE_SOURCE_KEY);
   const fileSourceScope = toFileSourceScope(storedFileSource);
+  // The Commands entry whose values are being chosen, and the query to go back to.
+  const [commandPicker, setCommandPicker] = useState<
+    { entryId: string; title: string; returnQuery: string } | null
+  >(null);
+  // Where a leading `>` was typed, so that deleting it goes back there.
+  const [narrowedFrom, setNarrowedFrom] = useState<{ tab: UnifiedQuickOpenTab; query: string } | null>(null);
+  const [focusSnapshot, setFocusSnapshot] = useState<FocusSnapshot | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const trackerTypeFilterRef = useRef<FilterChipHandle>(null);
   // Whether the nimbalyst-memory engine is running for this workspace. `null`
@@ -455,6 +469,11 @@ export const UnifiedQuickOpen: React.FC<UnifiedQuickOpenProps> = ({
     [onTrackerSelect, setWindowMode, setTrackerLayout],
   );
 
+  // Before the search field takes focus, note where it was.
+  useLayoutEffect(() => {
+    if (isOpen) setFocusSnapshot(captureFocus());
+  }, [isOpen]);
+
   // Reset on open. We intentionally do NOT reset the filter chips — the user
   // wants those to feel sticky across opens within a session.
   useEffect(() => {
@@ -463,6 +482,8 @@ export const UnifiedQuickOpen: React.FC<UnifiedQuickOpenProps> = ({
       setMemoryScope(initialTab === 'trackers' ? 'trackers' : 'all');
       setPromptActorScope('all');
       setQuery('');
+      setCommandPicker(null);
+      setNarrowedFrom(null);
       setSessionFileFilter(null);
       // Focus shortly after mount so React has time to render the input.
       setTimeout(() => inputRef.current?.focus(), 50);
@@ -515,9 +536,59 @@ export const UnifiedQuickOpen: React.FC<UnifiedQuickOpenProps> = ({
 
   // Switch tabs without losing focus on the input.
   const switchTab = useCallback((tab: UnifiedQuickOpenTab) => {
+    if (activeTab === 'commands' && tab !== 'commands') {
+      // Carry the search over, without the prefix that only Commands reads.
+      setQuery((current) => (commandPicker?.returnQuery ?? current).replace(/^>\s*/, ''));
+      setCommandPicker(null);
+    }
+    setNarrowedFrom(null);
     setActiveTab(tab);
     setTimeout(() => inputRef.current?.focus(), 0);
-  }, []);
+  }, [activeTab, commandPicker]);
+
+  const handleQueryChange = (next: string) => {
+    if (next.startsWith('>') && !query.startsWith('>') && activeTab !== 'commands' && !TEXT_SEARCH_TABS.has(activeTab)) {
+      setNarrowedFrom({ tab: activeTab, query });
+      setActiveTab('commands');
+    } else if (narrowedFrom && next === '' && !commandPicker) {
+      setActiveTab(narrowedFrom.tab);
+      setQuery(narrowedFrom.query);
+      setNarrowedFrom(null);
+      return;
+    }
+    setQuery(next);
+  };
+
+  const openCommandPicker = useCallback((entryId: string, title: string) => {
+    setCommandPicker({ entryId, title, returnQuery: query });
+    setQuery('');
+    inputRef.current?.focus();
+  }, [query]);
+
+  const closeCommandPicker = useCallback(() => {
+    if (!commandPicker) return;
+    setQuery(commandPicker.returnQuery);
+    setCommandPicker(null);
+    inputRef.current?.focus();
+  }, [commandPicker]);
+
+  /** Close and give focus back. Resolves once the dialog is gone. */
+  const dismissToPreviousFocus = useCallback(async () => {
+    onClose();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    focusSnapshot?.restore();
+  }, [onClose, focusSnapshot]);
+
+  const runCommand = useCallback(async (title: string, run: () => void | Promise<void>) => {
+    await dismissToPreviousFocus();
+    try {
+      await run();
+      return true;
+    } catch (error) {
+      errorNotificationService.showError(title, error instanceof Error ? error.message : String(error));
+      return false;
+    }
+  }, [dismissToPreviousFocus]);
 
   const openTrackerTypeFilter = useCallback(() => {
     if (searchAvailable === true) {
@@ -601,7 +672,9 @@ export const UnifiedQuickOpen: React.FC<UnifiedQuickOpenProps> = ({
     activeTab === 'sessions' && !!query.trim() && !query.startsWith('@');
 
   const placeholder =
-    activeTab === 'search'
+    activeTab === 'commands'
+      ? commandPicker ? 'Choose a value...' : 'Search commands, settings, sessions and files...'
+      : activeTab === 'search'
       ? memoryScope === 'trackers'
         ? 'Search trackers by title, key, or meaning...'
         : memoryScope === 'docs'
@@ -625,15 +698,16 @@ export const UnifiedQuickOpen: React.FC<UnifiedQuickOpenProps> = ({
     <>
       <div
         className="unified-quick-open-backdrop fixed inset-0 z-[99998] nim-animate-fade-in bg-black/50"
-        onClick={onClose}
+        onClick={activeTab === 'commands' ? () => void dismissToPreviousFocus() : onClose}
       />
       <div
-        className="unified-quick-open-modal fixed top-[15%] left-1/2 -translate-x-1/2 w-[92%] max-w-[820px] max-h-[70vh] flex flex-col overflow-hidden rounded-lg z-[99999] bg-nim border border-nim shadow-[0_20px_60px_rgba(0,0,0,0.3)]"
+        className="unified-quick-open-modal fixed top-[15%] left-1/2 -translate-x-1/2 w-[92%] max-w-[900px] max-h-[70vh] flex flex-col overflow-hidden rounded-lg z-[99999] bg-nim border border-nim shadow-[0_20px_60px_rgba(0,0,0,0.3)]"
         data-testid="unified-quick-open"
       >
-        {/* Tab strip — equal-width tabs so the row stays stable when switching. */}
+        {/* Tab strip. Tabs share the spare width, and shed their shortcut hints
+            when up to eight of them would not fit; the tooltips keep them. */}
         <div
-          className="unified-quick-open-tabs flex items-stretch border-b border-nim bg-nim-secondary"
+          className="unified-quick-open-tabs [container-type:inline-size] flex items-stretch border-b border-nim bg-nim-secondary"
           role="tablist"
         >
           {visibleTabs.map((tab) => {
@@ -650,7 +724,7 @@ export const UnifiedQuickOpen: React.FC<UnifiedQuickOpenProps> = ({
                     ? `${tab.label} (${getShortcutDisplay(tab.shortcut)})`
                     : tab.label
                 }
-                className={`unified-quick-open-tab flex-1 min-w-0 flex items-center justify-center gap-1.5 px-2 py-1.5 text-[13px] font-medium whitespace-nowrap border-b-2 cursor-pointer transition-colors duration-100 ${
+                className={`unified-quick-open-tab flex-auto min-w-0 flex items-center justify-center gap-1.5 px-2 py-1.5 text-[13px] font-medium whitespace-nowrap border-b-2 cursor-pointer transition-colors duration-100 ${
                   active
                     ? 'text-nim border-[var(--nim-primary)] bg-nim'
                     : 'text-nim-muted border-transparent hover:text-nim hover:bg-nim-hover'
@@ -661,7 +735,7 @@ export const UnifiedQuickOpen: React.FC<UnifiedQuickOpenProps> = ({
                 <span>{tab.label}</span>
                 {tab.shortcut && (
                   <kbd
-                    className={`unified-quick-open-tab-shortcut inline-flex shrink-0 items-center justify-center rounded border text-center leading-none ${
+                    className={`unified-quick-open-tab-shortcut inline-flex [@container(max-width:860px)]:hidden shrink-0 items-center justify-center rounded border text-center leading-none ${
                       active
                         ? 'bg-transparent'
                         : 'text-nim-faint border-nim bg-nim-secondary'
@@ -719,6 +793,11 @@ export const UnifiedQuickOpen: React.FC<UnifiedQuickOpenProps> = ({
             they're always reachable without leaving the keyboard row. */}
         <div className="unified-quick-open-search-bar px-2 py-1.5 border-b border-nim bg-nim">
           <div className="flex items-center gap-2">
+            {commandPicker && (
+              <span className="unified-quick-open-picker-crumb shrink-0 max-w-[50%] truncate text-sm text-nim-muted">
+                {commandPicker.title} ›
+              </span>
+            )}
             <div className="flex-1 min-w-0 relative">
               <input
                 ref={inputRef}
@@ -728,7 +807,7 @@ export const UnifiedQuickOpen: React.FC<UnifiedQuickOpenProps> = ({
                 }`}
                 placeholder={placeholder}
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => handleQueryChange(e.target.value)}
                 data-testid="unified-quick-open-search"
               />
               {showSessionContentHint &&
@@ -793,6 +872,28 @@ export const UnifiedQuickOpen: React.FC<UnifiedQuickOpenProps> = ({
         {/* Active pane — others are mounted but hidden so their data stays
             loaded and re-activating a tab is instant. */}
         <div className="unified-quick-open-results flex-1 overflow-hidden flex flex-col min-h-[260px]">
+          {/* Not kept mounted: it follows the menu, themes and settings while it is. */}
+          {activeTab === 'commands' && (
+            <CommandsPane
+              query={query}
+              setQuery={setQuery}
+              pickerEntryId={commandPicker?.entryId ?? null}
+              onOpenPicker={openCommandPicker}
+              onClosePicker={closeCommandPicker}
+              inputRef={inputRef}
+              focus={focusSnapshot}
+              workspacePath={workspacePath}
+              onShowAll={switchTab}
+              onFileSelect={onFileSelect}
+              onSessionSelect={onSessionSelect}
+              onTrackerSelect={(trackerId) => {
+                handleTrackerSelectDefault(trackerId);
+                onClose();
+              }}
+              onRun={runCommand}
+              onDismiss={() => void dismissToPreviousFocus()}
+            />
+          )}
           {searchAvailable === true && (
             <div className={activeTab === 'search' ? 'contents' : 'hidden'}>
               <div className="memory-search-pane flex-1 min-h-0 flex flex-col">
@@ -928,8 +1029,8 @@ export const UnifiedQuickOpen: React.FC<UnifiedQuickOpenProps> = ({
           </div>
         </div>
 
-        {/* Footer */}
-        <div className="unified-quick-open-footer flex justify-between gap-3 px-4 py-2 border-t border-nim bg-nim-secondary">
+        {/* Footer. The Commands tab shows what its selected row does instead. */}
+        {activeTab !== 'commands' && <div className="unified-quick-open-footer flex justify-between gap-3 px-4 py-2 border-t border-nim bg-nim-secondary">
           <div className="flex gap-4 flex-wrap">
             <FooterHint kbd="↑↓" label="Navigate" />
             <FooterHint
@@ -943,7 +1044,7 @@ export const UnifiedQuickOpen: React.FC<UnifiedQuickOpenProps> = ({
             )}
             <FooterHint kbd="Esc" label="Close" />
           </div>
-        </div>
+        </div>}
       </div>
     </>
   );

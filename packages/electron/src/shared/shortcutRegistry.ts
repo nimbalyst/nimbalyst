@@ -114,7 +114,7 @@ export const SHORTCUT_INFO: Record<ShortcutId, ShortcutInfo> = {
   'view.forceReload': { label: 'Force Reload' },
   'view.toggleFullScreen': { label: 'Toggle Full Screen' },
 
-  'window.workspaceManager': { label: 'Projects' },
+  'window.commandPalette': { label: 'Command Palette', match: IGNORE_ALT },
   // No route: displayed by HelpContent only, with no accelerator or handler.
   'window.sessionManager': { label: 'Session Manager', configurable: false },
   'window.sessionQuickOpen': { label: 'Session Quick Open', match: IGNORE_ALT },

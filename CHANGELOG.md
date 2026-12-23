@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- New features go here -->
 - After 200 AI prompts, the tips in a new session can include a request to star Nimbalyst on GitHub, with a "No thanks" option that retires it.
 - Delegate tasks from one chosen orchestration project to selected target projects, follow up with the sessions it creates, and receive their final reports. Configure this in Settings > Project Permissions > Project Orchestration. Not available for OpenCode sessions.
+- Command palette (Cmd/Ctrl+Shift+P): search menu commands, extension commands, settings pages, sessions and files in one list, and change notification settings or the theme without leaving it.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
@@ -19,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Remote hosts (alpha): a prompt to a host session now runs with the host's default effort and model unless you choose one in the composer. It previously sent effort "high" every time. The composer shows "Default" and the planning tag for Claude Code sessions.
 - Remote hosts (alpha): an older Nimbalyst no longer opens or rewrites a host's saved state written by a newer version. That host shows as unavailable there and can be removed.
 - Remote hosts (alpha): a host can have several folders. Add or remove a folder on the host's card in Settings > Remote hosts; each folder has its own group in the session list.
+- Switch Project moved from Cmd/Ctrl+Shift+P to Cmd/Ctrl+P. The Projects start page, which used Cmd/Ctrl+P, is in the Window menu and no longer has a shortcut.
 
 ### Fixed
 <!-- Bug fixes go here -->

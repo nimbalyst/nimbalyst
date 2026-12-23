@@ -169,6 +169,7 @@ import { DatabaseMaintenanceNotice } from './components/DatabaseMaintenanceNotic
 import { initDbMigrationListeners } from './store/listeners/dbMigrationListeners';
 import { initOpenAICodexAuthListeners } from './store/listeners/openAICodexAuthListeners';
 import { initThemeListener } from './store/listeners/themeListeners';
+import { revealSettingAnchor } from './components/Settings/revealSettingAnchor';
 import { initWindowMenuListener } from './store/listeners/windowMenuListeners';
 import { initProjectAppearanceListener } from './store/listeners/projectAppearanceListeners';
 import { initWorkspaceActivationListeners } from './store/listeners/workspaceActivationListeners';
@@ -1893,8 +1894,7 @@ export default function App() {
 
   // React to openSettingsCommandAtom (used by tips to navigate to settings).
   // anchor: optional data-testid the consumer wants scrolled into view once the
-  // selected panel renders. We poll briefly because the panel mounts on a
-  // separate React commit and may not be in the DOM on the first frame.
+  // selected panel renders.
   const openSettingsCommand = useAtomValue(openSettingsCommandAtom);
   const openSettingsCommandProcessedRef = useRef<number | null>(null);
   useEffect(() => {
@@ -1910,19 +1910,7 @@ export default function App() {
     incrementSettingsKey();
     setTimeout(() => setActiveMode('settings'), 0);
 
-    const anchor = openSettingsCommand.anchor;
-    if (anchor) {
-      let attempts = 0;
-      const tryScroll = () => {
-        const el = document.querySelector(`[data-testid="${anchor}"]`);
-        if (el instanceof HTMLElement) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          return;
-        }
-        if (attempts++ < 20) setTimeout(tryScroll, 50);
-      };
-      setTimeout(tryScroll, 50);
-    }
+    revealSettingAnchor(openSettingsCommand.anchor, openSettingsCommand.focusControl);
   }, [openSettingsCommand, setSettingsDestination, setSettingsInitialCategory, setSettingsInitialScope, incrementSettingsKey]);
 
   // Custom event dispatched by the runtime-side CodexAuthRequiredWidget. Lives
