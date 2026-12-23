@@ -2660,7 +2660,9 @@ describe('host session operations over ssh', () => {
           });
           client.start();
           await client.whenReady();
-          process.stdout.write(JSON.stringify({ sshPid }) + '\\n', () => { if (mode === 'exit') process.exit(0); });
+          // \`exit\` waits for the test's word: it reads that ssh and the remote are alive first.
+          if (mode === 'exit') process.stdin.once('data', () => process.exit(0));
+          process.stdout.write(JSON.stringify({ sshPid }) + '\\n');
           setInterval(() => {}, 1000);`,
         resolveDir: lab.directory, loader: 'ts',
       },
@@ -2669,12 +2671,13 @@ describe('host session operations over ssh', () => {
     });
     try {
       for (const mode of ['exit', 'kill'] as const) {
-        const desktop = startDesktop([script, lab.stateDir, mode], 'ignore');
+        const desktop = startDesktop([script, lab.stateDir, mode], mode === 'exit' ? 'pipe' : 'ignore');
         const { sshPid } = await firstReport<{ sshPid: number }>(desktop, 5_000);
         const remote = ssh.remotes().find((entry) => entry.ssh === sshPid)!;
         expect([processAlive(sshPid), processAlive(remote.remote)]).toEqual([true, true]);
         // `exit`: the exit hook ends the child. `kill`: nothing runs in the
         // desktop; ssh's stdin ends with it, and the chain unwinds from there.
+        if (mode === 'exit') desktop.stdin!.write('exit\n');
         if (mode === 'kill' && !ended(desktop)) desktop.kill('SIGKILL');
         await exitOf(desktop, 3_000);
         await vi.waitFor(() => expect({ mode, alive: [processAlive(sshPid), processAlive(remote.remote)] }).toEqual({ mode, alive: [false, false] }));
